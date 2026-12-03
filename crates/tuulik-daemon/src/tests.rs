@@ -662,7 +662,42 @@ async fn live_imap_sync_executor_single_flight_oauth_refresh_and_revocation() {
         "ya29.fresh-token"
     );
 
-    // 2. Permanent revocation (`invalid_grant`) maps to `MailError::AuthExpired`
+    // 2. Reactive server-side rejection of a locally non-expired token
+    //    triggers a single `force_refresh` and succeeds on retry.
+    let non_expired_rejected = OAuthTokenSet {
+        access_token: "ya29.rejected-early-by-server".to_owned(),
+        refresh_token: Some("1//refresh-token-valid".to_owned()),
+        expires_at_epoch: i64::MAX / 2,
+        token_type: "Bearer".to_owned(),
+        scope: None,
+    };
+    cred_store
+        .save_token_set("acc-oauth-reactive", &non_expired_rejected)
+        .expect("seed reactive");
+    let calls_before_reactive = http.calls.load(Ordering::SeqCst);
+    let mut reactive_account = account.clone();
+    reactive_account.id = "acc-oauth-reactive".to_owned();
+    let reactive_secret = SecretString::new(
+        serde_json::to_string(&StoredOAuthBundle {
+            tokens: non_expired_rejected,
+            client_id: Some("client-id".to_owned()),
+            token_url: None,
+            redirect_uri: None,
+            provider_id: Some("gmail".to_owned()),
+        })
+        .expect("json"),
+    );
+    executor
+        .sync_account_async(&reactive_account, &reactive_secret, &checkpoint)
+        .await
+        .expect("reactive force_refresh retry must succeed");
+    assert_eq!(
+        http.calls.load(Ordering::SeqCst),
+        calls_before_reactive + 1,
+        "server rejection must trigger exactly one reactive force_refresh"
+    );
+
+    // 3. Permanent revocation (`invalid_grant`) maps to `MailError::AuthExpired`
     //    and records `SyncStatus::AuthExpired` via the auth sink.
     http.revoke.store(true, Ordering::SeqCst);
     cred_store
