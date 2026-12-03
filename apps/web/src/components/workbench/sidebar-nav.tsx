@@ -5,6 +5,7 @@ import {
   InboxIcon,
   MailIcon,
   MoonIcon,
+  PlusIcon,
   RefreshCwIcon,
   SettingsIcon,
   ShieldAlertIcon,
@@ -49,10 +50,10 @@ import type {
 export interface SidebarNavProps {
   accounts: AccountSummary[] | undefined;
   accountsLoading: boolean;
-  accountsError: Error | null;
+  accountsError: unknown;
   categories: CategorySummary[] | undefined;
   categoriesLoading: boolean;
-  categoriesError: Error | null;
+  categoriesError: unknown;
   daemonStatus: DaemonStatus | undefined;
   aiRoutingStatus: AiRoutingStatus | undefined;
   selectedAccountId: string | null;
@@ -61,6 +62,7 @@ export interface SidebarNavProps {
   onSelectAccount: (accountId: string) => void;
   onSelectCategory: (categoryId: string) => void;
   onOpenCommandPalette: () => void;
+  onOpenAddAccount: () => void;
   onOpenApprovals: () => void;
   onOpenAiRouting: () => void;
   onOpenSettings: () => void;
@@ -103,6 +105,7 @@ export function SidebarNav({
   onSelectAccount,
   onSelectCategory,
   onOpenCommandPalette,
+  onOpenAddAccount,
   onOpenApprovals,
   onOpenAiRouting,
   onOpenSettings,
@@ -180,8 +183,18 @@ export function SidebarNav({
           <nav aria-label="Tuulik 导航栏" className="flex flex-col gap-1 py-1.5">
             {/* Unified Inbox & Accounts */}
             <SidebarGroup className="py-1">
-              <SidebarGroupLabel className="px-2.5 text-[11px] font-medium text-muted-foreground">
-                收件箱与多账号
+              <SidebarGroupLabel className="flex items-center justify-between px-2.5 text-[11px] font-medium text-muted-foreground">
+                <span>收件箱与多账号</span>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="xs"
+                  onClick={onOpenAddAccount}
+                  className="h-5 gap-1 px-1.5 text-[11px] text-muted-foreground hover:text-foreground"
+                >
+                  <PlusIcon className="size-3" aria-hidden="true" />
+                  <span>添加账号</span>
+                </Button>
               </SidebarGroupLabel>
               <SidebarGroupContent>
                 <SidebarMenu>
@@ -208,7 +221,7 @@ export function SidebarNav({
                     </div>
                   )}
 
-                  {accountsError && !accountsLoading && (
+                  {Boolean(accountsError) && !accountsLoading && (
                     <div className="mx-2 my-1 rounded-md border border-destructive/30 bg-destructive/5 p-2 text-xs text-destructive">
                       <p className="font-medium">账号状态读取失败</p>
                       <Button
@@ -288,7 +301,7 @@ export function SidebarNav({
                     </div>
                   )}
 
-                  {categoriesError && !categoriesLoading && (
+                  {Boolean(categoriesError) && !categoriesLoading && (
                     <div className="mx-2 my-1 rounded-md border border-destructive/30 bg-destructive/5 p-2 text-xs text-destructive">
                       <p className="font-medium">AI 分类读取失败</p>
                       <Button

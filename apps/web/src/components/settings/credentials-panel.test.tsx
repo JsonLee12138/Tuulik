@@ -29,6 +29,7 @@ function createTestQueryClient() {
 }
 
 function createTransportStub(overrides: Partial<TuulikTransport> = {}): TuulikTransport {
+  const mock = new BrowserMockTransport();
   return {
     mode: "tauri",
     getDaemonStatus: vi.fn().mockResolvedValue(DEFAULT_MOCK_DAEMON_STATUS),
@@ -39,6 +40,13 @@ function createTransportStub(overrides: Partial<TuulikTransport> = {}): TuulikTr
     listCredentials: vi.fn().mockResolvedValue(DEFAULT_MOCK_CREDENTIALS),
     saveCredential: vi.fn().mockResolvedValue(DEFAULT_MOCK_CREDENTIALS[0]),
     deleteCredential: vi.fn().mockResolvedValue({ deleted: true }),
+    detectMailProvider: vi.fn((input) => mock.detectMailProvider(input)),
+    createAccount: vi.fn((input) => mock.createAccount(input)),
+    triggerAccountSync: vi.fn((input) => mock.triggerAccountSync(input)),
+    listMessages: vi.fn((input) => mock.listMessages(input)),
+    searchMessages: vi.fn((input) => mock.searchMessages(input)),
+    getMessageDetail: vi.fn((input) => mock.getMessageDetail(input)),
+    markMessageRead: vi.fn((input) => mock.markMessageRead(input)),
     ...overrides,
   };
 }
@@ -225,6 +233,13 @@ describe("CredentialsPanel (JSO-377)", () => {
       listCredentials: () => baseTransport.listCredentials(),
       saveCredential: saveSpy,
       deleteCredential: (input) => baseTransport.deleteCredential(input),
+      detectMailProvider: (input) => baseTransport.detectMailProvider(input),
+      createAccount: (input) => baseTransport.createAccount(input),
+      triggerAccountSync: (input) => baseTransport.triggerAccountSync(input),
+      listMessages: (input) => baseTransport.listMessages(input),
+      searchMessages: (input) => baseTransport.searchMessages(input),
+      getMessageDetail: (input) => baseTransport.getMessageDetail(input),
+      markMessageRead: (input) => baseTransport.markMessageRead(input),
     };
 
     const { queryClient } = renderCredentialsPanel(transport);

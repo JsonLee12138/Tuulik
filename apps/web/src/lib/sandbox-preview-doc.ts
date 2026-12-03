@@ -1,4 +1,5 @@
 import type { ResolvedTheme } from "@/lib/theme";
+import type { MessageDetail } from "@/services/transport";
 
 export interface SandboxedPreviewContent {
   subject: string;
@@ -7,6 +8,8 @@ export interface SandboxedPreviewContent {
   bodyMetadataNote?: string;
 }
 
+const ALLOWED_HTTP_SANDBOX_HOST = "tuulik-mail.localhost";
+
 function escapeHtml(text: string): string {
   return text
     .replaceAll("&", "&amp;")
@@ -14,6 +17,47 @@ function escapeHtml(text: string): string {
     .replaceAll(">", "&gt;")
     .replaceAll('"', "&quot;")
     .replaceAll("'", "&#39;");
+}
+
+/**
+ * Safely toggles `remoteImages=1` on a sanitized backend message URL while
+ * preserving existing query parameters and strictly allowing only:
+ * - `tuulik-mail:` custom protocol URLs
+ * - `http:` / `https:` URLs targeting `tuulik-mail.localhost` (Tauri Windows custom protocol mapping)
+ *
+ * Protocol-relative (`//`, `/\`), arbitrary external `http:`/`https:` hosts,
+ * and dangerous schemes (`javascript:`, `data:`) are fail-closed to `null`.
+ */
+export function buildSanitizedMessageUrl(
+  rawUrl: string,
+  allowRemoteImages: boolean,
+): string | null {
+  const trimmed = rawUrl.trim();
+  if (!trimmed || trimmed.startsWith("//") || trimmed.startsWith("/\\")) {
+    return null;
+  }
+
+  try {
+    const parsed = new URL(trimmed);
+    const protocol = parsed.protocol.toLowerCase();
+    const isCustomMailProtocol = protocol === "tuulik-mail:";
+    const isLocalhostMailProtocol =
+      (protocol === "http:" || protocol === "https:") &&
+      parsed.hostname.toLowerCase() === ALLOWED_HTTP_SANDBOX_HOST;
+
+    if (!isCustomMailProtocol && !isLocalhostMailProtocol) {
+      return null;
+    }
+
+    if (allowRemoteImages) {
+      parsed.searchParams.set("remoteImages", "1");
+    } else {
+      parsed.searchParams.delete("remoteImages");
+    }
+    return parsed.toString();
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -78,4 +122,40 @@ export function buildSandboxedPreviewSrcDoc(
   </article>
 </body>
 </html>`;
+}
+
+/**
+ * Browser-mock fallback renderer for `MessageDetail` inside strict `<iframe sandbox="" srcDoc={...} />`.
+ * Escapes all untrusted fields, strips scripts/handlers completely, and surfaces per-message remote
+ * image consent state without triggering external network fetches.
+ */
+export function buildSandboxedMessageSrcDoc(
+  detail: MessageDetail,
+  theme: ResolvedTheme,
+  allowRemoteImages: boolean,
+): string {
+  const paragraphs = detail.bodyText
+    .split(/\r?\n\s*\r?\n/)
+    .map((block) => block.trim())
+    .filter((block) => block.length > 0);
+
+  const otpMatch = detail.subject.match(/\b(\d{6})\b/);
+  const otpHint =
+    detail.categoryId === "verification" && otpMatch ? otpMatch[1] : undefined;
+
+  const remoteImageNote = detail.hasRemoteImages
+    ? allowRemoteImages
+      ? `远程图片状态：已仅对本封邮件开启按需加载（${detail.remoteImageCount} 张外部图片已放行，脚本仍严格禁用）`
+      : `远程图片状态：已阻断 ${detail.remoteImageCount} 张远程图片与潜在追踪像素`
+    : "本封邮件不含远程外部图片资源";
+
+  return buildSandboxedPreviewSrcDoc(
+    {
+      subject: detail.subject,
+      otpHint,
+      bodyParagraphs: paragraphs.length > 0 ? paragraphs : [detail.bodyText || "（空正文）"],
+      bodyMetadataNote: remoteImageNote,
+    },
+    theme,
+  );
 }

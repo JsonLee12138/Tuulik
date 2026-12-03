@@ -2,7 +2,9 @@ import { describe, expect, it } from "vitest";
 import {
   formatApprovalWindow,
   formatBytes,
+  formatDateTimeLabel,
   formatHitRate,
+  formatRelativeTime,
   formatScheduleLabel,
   getApprovalKindLabel,
   getApprovalSourceLabel,
@@ -92,5 +94,13 @@ describe("Presentation format helpers", () => {
 
     expect(getUrgencyMeta("instant").shortLabel).toBe("Instant");
     expect(getUrgencyMeta("future_urgency").shortLabel).toBe("Digest");
+  });
+
+  it("formats future timestamps as absolute dates instead of '刚刚' in formatRelativeTime", () => {
+    const now = new Date("2026-12-03T12:00:00Z").getTime();
+    const futureIso = "2026-12-03T12:15:00Z";
+    expect(formatRelativeTime(futureIso, now)).toBe(formatDateTimeLabel(futureIso));
+    expect(formatRelativeTime("2026-12-03T11:59:30Z", now)).toBe("刚刚");
+    expect(formatRelativeTime("2026-12-03T11:55:00Z", now)).toBe("5 分钟前");
   });
 });

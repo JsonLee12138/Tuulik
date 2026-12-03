@@ -6,7 +6,17 @@ import {
   ResizablePanelGroup,
 } from "@/components/ui/resizable";
 import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar";
+import { toast } from "@/components/ui/toast";
+import { useDebouncedValue } from "@/hooks/use-debounced-value";
 import { useIsMobile } from "@/hooks/use-mobile";
+import { sanitizeCredentialError } from "@/services/queries/credentials";
+import {
+  DEFAULT_MESSAGE_PAGE_SIZE,
+  useInfiniteMessages,
+  useMarkMessageRead,
+  useSearchMessages,
+  useTriggerAccountSync,
+} from "@/services/queries/messages";
 import {
   tuulikQueryKeys,
   useAccounts,
@@ -15,12 +25,13 @@ import {
   useDaemonStatus,
   usePendingApprovals,
 } from "@/services/queries/workbench";
+import type { MessageSearchHit, MessageSummary } from "@/services/transport";
 import { useTuulikTransport } from "@/services/transport/context";
+import { AddAccountDialog } from "./add-account-dialog";
 import { AiRoutingSheet } from "./ai-routing-sheet";
 import { ApprovalsSheet } from "./approvals-sheet";
 import { CommandPalette } from "./command-palette";
 import { MessageListPane } from "./message-list-pane";
-import { PHASE_1B_PREVIEW_MESSAGES } from "./preview-messages";
 import { ReadingPane } from "./reading-pane";
 import { SettingsSheet } from "./settings-sheet";
 import { SidebarNav } from "./sidebar-nav";
@@ -30,7 +41,6 @@ export function TuulikWorkbench() {
   const transport = useTuulikTransport();
   const queryClient = useQueryClient();
   const isMobile = useIsMobile();
-  const isTauriPendingPhase2 = transport.mode === "tauri";
 
   const daemonQuery = useDaemonStatus();
   const accountsQuery = useAccounts();
@@ -40,18 +50,44 @@ export function TuulikWorkbench() {
 
   const [selectedAccountId, setSelectedAccountId] = useState<string | null>(null);
   const [selectedCategoryId, setSelectedCategoryId] = useState<string | null>(null);
+  const [unreadOnly, setUnreadOnly] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const [batchMode, setBatchMode] = useState(false);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
-  const [selectedMessageId, setSelectedMessageId] = useState<string | null>(() =>
-    isTauriPendingPhase2 ? null : (PHASE_1B_PREVIEW_MESSAGES[0]?.id ?? null),
-  );
+  const [selectedMessageId, setSelectedMessageId] = useState<string | null>(null);
   const [mobilePane, setMobilePane] = useState<"list" | "reader">("list");
+  const [syncError, setSyncError] = useState<string | null>(null);
 
   const [commandOpen, setCommandOpen] = useState(false);
+  const [addAccountOpen, setAddAccountOpen] = useState(false);
   const [approvalsOpen, setApprovalsOpen] = useState(false);
   const [aiRoutingOpen, setAiRoutingOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+
+  const debouncedSearchQuery = useDebouncedValue(searchQuery, 200);
+  const trimmedSearch = searchQuery.trim();
+  const trimmedDebouncedSearch = debouncedSearchQuery.trim();
+  const isSearchActive = trimmedSearch.length > 0;
+
+  const messagesQuery = useInfiniteMessages({
+    accountId: selectedAccountId ?? undefined,
+    categoryId: selectedCategoryId ?? undefined,
+    unreadOnly: unreadOnly || undefined,
+    limit: DEFAULT_MESSAGE_PAGE_SIZE,
+  });
+
+  const inlineSearchQuery = useSearchMessages(
+    {
+      query: trimmedDebouncedSearch,
+      accountId: selectedAccountId ?? undefined,
+      categoryId: selectedCategoryId ?? undefined,
+      limit: 30,
+    },
+    trimmedDebouncedSearch.length > 0,
+  );
+
+  const markReadMutation = useMarkMessageRead();
+  const syncMutation = useTriggerAccountSync();
 
   const accounts = useMemo(() => accountsQuery.data ?? [], [accountsQuery.data]);
   const categories = useMemo(() => categoriesQuery.data ?? [], [categoriesQuery.data]);
@@ -71,30 +107,64 @@ export function TuulikWorkbench() {
     [categories, selectedCategoryId],
   );
 
-  const sourceMessages = useMemo(
-    () => (isTauriPendingPhase2 ? [] : PHASE_1B_PREVIEW_MESSAGES),
-    [isTauriPendingPhase2],
-  );
-
-  const visibleMessages = useMemo(() => {
-    const normalizedQuery = searchQuery.trim().toLowerCase();
-    return sourceMessages.filter((msg) => {
-      if (selectedAccountId && msg.accountId !== selectedAccountId) {
-        return false;
-      }
-      if (selectedCategoryId && msg.categoryId !== selectedCategoryId) {
-        return false;
-      }
-      if (normalizedQuery) {
-        const haystack =
-          `${msg.fromName} ${msg.fromEmail} ${msg.subject} ${msg.snippet}`.toLowerCase();
-        if (!haystack.includes(normalizedQuery)) {
-          return false;
+  const pagedMessages = useMemo(() => {
+    const pages = messagesQuery.data?.pages ?? [];
+    const seen = new Set<string>();
+    const flattened: MessageSummary[] = [];
+    for (const page of pages) {
+      for (const item of page.items) {
+        if (!seen.has(item.id)) {
+          seen.add(item.id);
+          flattened.push(item);
         }
       }
-      return true;
-    });
-  }, [searchQuery, selectedAccountId, selectedCategoryId, sourceMessages]);
+    }
+    return flattened;
+  }, [messagesQuery.data]);
+
+  const pagedMessagesById = useMemo(
+    () => new Map(pagedMessages.map((item) => [item.id, item])),
+    [pagedMessages],
+  );
+
+  const visibleMessages = useMemo<MessageSummary[]>(() => {
+    if (!isSearchActive) {
+      return pagedMessages;
+    }
+    if (trimmedSearch !== trimmedDebouncedSearch) {
+      const lowered = trimmedSearch.toLowerCase();
+      return pagedMessages.filter((msg) => {
+        if (unreadOnly && msg.isRead) {
+          return false;
+        }
+        const haystack = `${msg.fromName} ${msg.fromEmail} ${msg.subject} ${msg.snippet}`.toLowerCase();
+        return haystack.includes(lowered);
+      });
+    }
+    const hits = inlineSearchQuery.data ?? [];
+    return hits
+      .filter((hit) => (!unreadOnly ? true : !hit.isRead))
+      .map((hit) => {
+        const cached = pagedMessagesById.get(hit.id);
+        return {
+          ...hit,
+          isStarred: cached?.isStarred ?? false,
+          hasAttachments: cached?.hasAttachments ?? false,
+        };
+      });
+  }, [
+    inlineSearchQuery.data,
+    isSearchActive,
+    pagedMessages,
+    pagedMessagesById,
+    trimmedDebouncedSearch,
+    trimmedSearch,
+    unreadOnly,
+  ]);
+
+  const totalCount = isSearchActive
+    ? visibleMessages.length
+    : (messagesQuery.data?.pages[0]?.total ?? pagedMessages.length);
 
   // Enforce "what you see is what you act on": hidden messages are never retained in batch selection.
   const visibleSelectedIds = useMemo(() => {
@@ -111,15 +181,11 @@ export function TuulikWorkbench() {
     return pruned;
   }, [selectedIds, visibleMessages]);
 
-  const activeMessage = useMemo(() => {
-    if (visibleMessages.length === 0) {
-      return null;
+  const activeMessageId = useMemo(() => {
+    if (selectedMessageId) {
+      return selectedMessageId;
     }
-    return (
-      visibleMessages.find((msg) => msg.id === selectedMessageId) ??
-      visibleMessages[0] ??
-      null
-    );
+    return visibleMessages[0]?.id ?? null;
   }, [selectedMessageId, visibleMessages]);
 
   const clearSelection = useCallback(() => {
@@ -129,6 +195,7 @@ export function TuulikWorkbench() {
   const handleSelectUnifiedInbox = useCallback(() => {
     setSelectedAccountId(null);
     setSelectedCategoryId(null);
+    setSelectedMessageId(null);
     clearSelection();
     setMobilePane("list");
   }, [clearSelection]);
@@ -137,6 +204,7 @@ export function TuulikWorkbench() {
     (accountId: string) => {
       setSelectedAccountId(accountId);
       setSelectedCategoryId(null);
+      setSelectedMessageId(null);
       clearSelection();
       setMobilePane("list");
     },
@@ -146,54 +214,34 @@ export function TuulikWorkbench() {
   const handleSelectCategory = useCallback(
     (categoryId: string) => {
       setSelectedCategoryId(categoryId);
+      setSelectedMessageId(null);
       clearSelection();
       setMobilePane("list");
     },
     [clearSelection],
   );
 
-  const handleSearchChange = useCallback(
-    (nextQuery: string) => {
-      setSearchQuery(nextQuery);
-      const normalized = nextQuery.trim().toLowerCase();
-      setSelectedIds((prev) => {
-        if (prev.size === 0) {
-          return prev;
-        }
-        const matchingIds = new Set(
-          sourceMessages
-            .filter((msg) => {
-              if (selectedAccountId && msg.accountId !== selectedAccountId) {
-                return false;
-              }
-              if (selectedCategoryId && msg.categoryId !== selectedCategoryId) {
-                return false;
-              }
-              if (normalized) {
-                const haystack =
-                  `${msg.fromName} ${msg.fromEmail} ${msg.subject} ${msg.snippet}`.toLowerCase();
-                return haystack.includes(normalized);
-              }
-              return true;
-            })
-            .map((msg) => msg.id),
-        );
-        const pruned = new Set<string>();
-        for (const id of prev) {
-          if (matchingIds.has(id)) {
-            pruned.add(id);
-          }
-        }
-        return pruned.size === prev.size ? prev : pruned;
-      });
+  const handleToggleUnreadOnly = useCallback(
+    (next: boolean) => {
+      setUnreadOnly(next);
+      setSelectedMessageId(null);
+      clearSelection();
     },
-    [selectedAccountId, selectedCategoryId, sourceMessages],
+    [clearSelection],
   );
+
+  const handleSearchChange = useCallback((nextQuery: string) => {
+    setSearchQuery(nextQuery);
+    setSelectedMessageId(null);
+    setSelectedIds((prev) => (prev.size === 0 ? prev : new Set()));
+  }, []);
 
   const handleClearFilters = useCallback(() => {
     setSelectedAccountId(null);
     setSelectedCategoryId(null);
+    setUnreadOnly(false);
     setSearchQuery("");
+    setSelectedMessageId(null);
     clearSelection();
   }, [clearSelection]);
 
@@ -232,47 +280,176 @@ export function TuulikWorkbench() {
     [visibleMessages],
   );
 
+  const handleToggleMessageRead = useCallback(
+    (messageId: string, nextIsRead: boolean) => {
+      markReadMutation.mutate(
+        { messageId, isRead: nextIsRead },
+        {
+          onError: (error) => {
+            toast.add({
+              type: "error",
+              title: "更新已读状态失败",
+              description: sanitizeCredentialError(
+                error,
+                undefined,
+                "无法更新邮件已读状态，请稍后重试。",
+              ),
+            });
+          },
+        },
+      );
+    },
+    [markReadMutation],
+  );
+
   const handleSelectMessage = useCallback(
-    (messageId: string) => {
-      setSelectedMessageId(messageId);
+    (message: MessageSummary) => {
+      setSelectedMessageId(message.id);
       if (isMobile) {
         setMobilePane("reader");
       }
+      if (!message.isRead) {
+        handleToggleMessageRead(message.id, true);
+      }
     },
-    [isMobile],
+    [handleToggleMessageRead, isMobile],
   );
 
+  const handleSelectSearchHit = useCallback(
+    (hit: MessageSearchHit) => {
+      if (selectedAccountId && selectedAccountId !== hit.accountId) {
+        setSelectedAccountId(null);
+      }
+      if (selectedCategoryId && selectedCategoryId !== hit.categoryId) {
+        setSelectedCategoryId(null);
+      }
+      if (unreadOnly && hit.isRead) {
+        setUnreadOnly(false);
+      }
+      setSearchQuery("");
+      clearSelection();
+      setSelectedMessageId(hit.id);
+      if (isMobile) {
+        setMobilePane("reader");
+      }
+      if (!hit.isRead) {
+        handleToggleMessageRead(hit.id, true);
+      }
+    },
+    [
+      clearSelection,
+      handleToggleMessageRead,
+      isMobile,
+      selectedAccountId,
+      selectedCategoryId,
+      unreadOnly,
+    ],
+  );
+
+  const handleTriggerSync = useCallback(() => {
+    setSyncError(null);
+    syncMutation.mutate(
+      selectedAccountId ? { accountId: selectedAccountId } : {},
+      {
+        onSuccess: (result) => {
+          if (result.errors.length > 0) {
+            const firstErr = sanitizeCredentialError(
+              result.errors[0]?.message,
+              undefined,
+              "部分账号同步失败",
+            );
+            setSyncError(firstErr);
+            toast.add({
+              type: "warning",
+              title: `同步完成（${result.errors.length} 个账号存在异常）`,
+              description: firstErr,
+            });
+            return;
+          }
+          setSyncError(null);
+          toast.add({
+            type: "success",
+            title: "邮件同步完成",
+            description: `已同步 ${result.syncedAccounts} 个账号，新拉取 ${result.fetchedMessages} 封邮件。`,
+          });
+        },
+        onError: (error) => {
+          const message = sanitizeCredentialError(
+            error,
+            undefined,
+            "邮件同步失败，请检查守护进程或网络状态后重试。",
+          );
+          setSyncError(message);
+          toast.add({
+            type: "error",
+            title: "邮件同步失败",
+            description: message,
+          });
+        },
+      },
+    );
+  }, [selectedAccountId, syncMutation]);
+
+  const handleLoadMore = useCallback(() => {
+    if (messagesQuery.hasNextPage && !messagesQuery.isFetchingNextPage) {
+      void messagesQuery.fetchNextPage();
+    }
+  }, [messagesQuery]);
+
   const handleRetryAll = useCallback(() => {
+    setSyncError(null);
     void queryClient.invalidateQueries({ queryKey: tuulikQueryKeys.all });
   }, [queryClient]);
 
-  const listLoading = accountsQuery.isLoading || categoriesQuery.isLoading;
-  const listError =
-    (accountsQuery.error as Error | null) ??
-    (categoriesQuery.error as Error | null) ??
+  const listLoading =
+    accountsQuery.isLoading ||
+    categoriesQuery.isLoading ||
+    (!isSearchActive && messagesQuery.isLoading) ||
+    (isSearchActive && inlineSearchQuery.isPending);
+  const listError: unknown =
+    accountsQuery.error ??
+    categoriesQuery.error ??
+    (isSearchActive ? inlineSearchQuery.error : messagesQuery.error) ??
     null;
+
+  const isInlineSearching =
+    isSearchActive &&
+    (trimmedSearch !== trimmedDebouncedSearch ||
+      inlineSearchQuery.isPending ||
+      inlineSearchQuery.isFetching);
 
   const messageListPane = (
     <MessageListPane
       messages={visibleMessages}
-      selectedMessageId={activeMessage?.id ?? null}
+      totalCount={totalCount}
+      hasMore={!isSearchActive && Boolean(messagesQuery.hasNextPage)}
+      isFetchingNextPage={messagesQuery.isFetchingNextPage}
+      selectedMessageId={activeMessageId}
       activeAccount={activeAccount}
       activeCategory={activeCategory}
+      unreadOnly={unreadOnly}
       categoriesById={categoriesById}
       searchQuery={searchQuery}
+      isSearching={isInlineSearching}
       batchMode={batchMode}
       selectedIds={visibleSelectedIds}
       isLoading={listLoading}
+      isSyncing={syncMutation.isPending}
       error={listError}
-      isTauriPendingPhase2={isTauriPendingPhase2}
+      syncError={syncError}
       onSearchChange={handleSearchChange}
+      onToggleUnreadOnly={handleToggleUnreadOnly}
       onSelectMessage={handleSelectMessage}
+      onToggleMessageRead={handleToggleMessageRead}
+      onLoadMore={handleLoadMore}
+      onSync={handleTriggerSync}
       onToggleBatchMode={handleToggleBatchMode}
       onToggleMessageSelection={handleToggleMessageSelection}
       onToggleSelectAllVisible={handleToggleSelectAllVisible}
       onClearFilters={handleClearFilters}
       onRetry={handleRetryAll}
       onOpenApprovals={() => setApprovalsOpen(true)}
+      onOpenAddAccount={() => setAddAccountOpen(true)}
     />
   );
 
@@ -285,10 +462,10 @@ export function TuulikWorkbench() {
         <SidebarNav
           accounts={accountsQuery.data}
           accountsLoading={accountsQuery.isLoading}
-          accountsError={accountsQuery.error as Error | null}
+          accountsError={accountsQuery.error}
           categories={categoriesQuery.data}
           categoriesLoading={categoriesQuery.isLoading}
-          categoriesError={categoriesQuery.error as Error | null}
+          categoriesError={categoriesQuery.error}
           daemonStatus={daemonQuery.data}
           aiRoutingStatus={aiRoutingQuery.data}
           selectedAccountId={selectedAccountId}
@@ -297,6 +474,7 @@ export function TuulikWorkbench() {
           onSelectAccount={handleSelectAccount}
           onSelectCategory={handleSelectCategory}
           onOpenCommandPalette={() => setCommandOpen(true)}
+          onOpenAddAccount={() => setAddAccountOpen(true)}
           onOpenApprovals={() => setApprovalsOpen(true)}
           onOpenAiRouting={() => setAiRoutingOpen(true)}
           onOpenSettings={() => setSettingsOpen(true)}
@@ -306,9 +484,11 @@ export function TuulikWorkbench() {
         <SidebarInset className="min-h-0 min-w-0 flex-1 overflow-hidden">
           {isMobile ? (
             <div className="h-full min-h-0 w-full overflow-hidden">
-              {mobilePane === "reader" && activeMessage ? (
+              {mobilePane === "reader" && activeMessageId ? (
                 <ReadingPane
-                  message={activeMessage}
+                  messageId={activeMessageId}
+                  categoriesById={categoriesById}
+                  onToggleRead={handleToggleMessageRead}
                   showBackButton
                   onBackToList={() => setMobilePane("list")}
                 />
@@ -328,7 +508,11 @@ export function TuulikWorkbench() {
               <ResizableHandle withHandle />
 
               <ResizablePanel defaultSize="62%" minSize="38%">
-                <ReadingPane message={activeMessage} />
+                <ReadingPane
+                  messageId={activeMessageId}
+                  categoriesById={categoriesById}
+                  onToggleRead={handleToggleMessageRead}
+                />
               </ResizablePanel>
             </ResizablePanelGroup>
           )}
@@ -339,10 +523,10 @@ export function TuulikWorkbench() {
         transportMode={transport.mode}
         daemonStatus={daemonQuery.data}
         daemonLoading={daemonQuery.isLoading}
-        daemonError={daemonQuery.error as Error | null}
+        daemonError={daemonQuery.error}
         aiRoutingStatus={aiRoutingQuery.data}
         aiLoading={aiRoutingQuery.isLoading}
-        aiError={aiRoutingQuery.error as Error | null}
+        aiError={aiRoutingQuery.error}
         onOpenApprovals={() => setApprovalsOpen(true)}
         onOpenAiRouting={() => setAiRoutingOpen(true)}
       />
@@ -352,7 +536,7 @@ export function TuulikWorkbench() {
         onOpenChange={setApprovalsOpen}
         proposals={approvalsQuery.data}
         isLoading={approvalsQuery.isLoading}
-        error={approvalsQuery.error as Error | null}
+        error={approvalsQuery.error}
         onRetry={() => {
           void approvalsQuery.refetch();
         }}
@@ -364,7 +548,7 @@ export function TuulikWorkbench() {
         aiRoutingStatus={aiRoutingQuery.data}
         daemonStatus={daemonQuery.data}
         isLoading={aiRoutingQuery.isLoading}
-        error={aiRoutingQuery.error as Error | null}
+        error={aiRoutingQuery.error}
         onRetry={() => {
           void aiRoutingQuery.refetch();
         }}
@@ -373,6 +557,11 @@ export function TuulikWorkbench() {
       <SettingsSheet
         open={settingsOpen}
         onOpenChange={setSettingsOpen}
+      />
+
+      <AddAccountDialog
+        open={addAccountOpen}
+        onOpenChange={setAddAccountOpen}
       />
 
       <CommandPalette
@@ -385,6 +574,9 @@ export function TuulikWorkbench() {
         onSelectUnifiedInbox={handleSelectUnifiedInbox}
         onSelectAccount={handleSelectAccount}
         onSelectCategory={handleSelectCategory}
+        onSelectSearchHit={handleSelectSearchHit}
+        onOpenAddAccount={() => setAddAccountOpen(true)}
+        onTriggerSync={handleTriggerSync}
         onOpenApprovals={() => setApprovalsOpen(true)}
         onOpenAiRouting={() => setAiRoutingOpen(true)}
         onOpenSettings={() => setSettingsOpen(true)}

@@ -5,11 +5,24 @@ import {
   type AiRoutingStatus,
   type ApprovalProposalSummary,
   type CategorySummary,
+  type CreateAccountInput,
   type CredentialSummary,
   type DaemonStatus,
   type DeleteCredentialInput,
   type DeleteCredentialResult,
+  type DetectMailProviderInput,
+  type GetMessageDetailInput,
+  type ListMessagesInput,
+  type ListMessagesResult,
+  type MarkMessageReadInput,
+  type MarkMessageReadResult,
+  type MessageDetail,
+  type MessageSearchHit,
+  type ProviderDetection,
   type SaveCredentialInput,
+  type SearchMessagesInput,
+  type TriggerAccountSyncInput,
+  type TriggerAccountSyncResult,
   type TuulikTransport,
 } from "./types";
 
@@ -17,6 +30,16 @@ export type TauriInvoker = <T>(
   command: string,
   args?: Record<string, unknown>,
 ) => Promise<T>;
+
+function compactArgs(entries: Record<string, unknown>): Record<string, unknown> {
+  const result: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(entries)) {
+    if (value !== undefined) {
+      result[key] = value;
+    }
+  }
+  return result;
+}
 
 export class TauriTransport implements TuulikTransport {
   readonly mode = "tauri" as const;
@@ -63,6 +86,78 @@ export class TauriTransport implements TuulikTransport {
   deleteCredential(input: DeleteCredentialInput): Promise<DeleteCredentialResult> {
     return this.invoker<DeleteCredentialResult>(TUULIK_COMMANDS.deleteCredential, {
       id: input.id,
+    });
+  }
+
+  detectMailProvider(input: DetectMailProviderInput): Promise<ProviderDetection> {
+    return this.invoker<ProviderDetection>(TUULIK_COMMANDS.detectMailProvider, {
+      email: input.email,
+    });
+  }
+
+  createAccount(input: CreateAccountInput): Promise<AccountSummary> {
+    return this.invoker<AccountSummary>(
+      TUULIK_COMMANDS.createAccount,
+      compactArgs({
+        email: input.email,
+        displayName: input.displayName,
+        providerId: input.providerId,
+        authMode: input.authMode,
+        imapHost: input.imapHost,
+        imapPort: input.imapPort,
+        smtpHost: input.smtpHost,
+        smtpPort: input.smtpPort,
+        secret: input.secret,
+      }),
+    );
+  }
+
+  triggerAccountSync(
+    input: TriggerAccountSyncInput = {},
+  ): Promise<TriggerAccountSyncResult> {
+    return this.invoker<TriggerAccountSyncResult>(
+      TUULIK_COMMANDS.triggerAccountSync,
+      compactArgs({
+        accountId: input.accountId,
+      }),
+    );
+  }
+
+  listMessages(input: ListMessagesInput = {}): Promise<ListMessagesResult> {
+    return this.invoker<ListMessagesResult>(
+      TUULIK_COMMANDS.listMessages,
+      compactArgs({
+        accountId: input.accountId,
+        categoryId: input.categoryId,
+        unreadOnly: input.unreadOnly,
+        limit: input.limit,
+        offset: input.offset,
+      }),
+    );
+  }
+
+  searchMessages(input: SearchMessagesInput): Promise<MessageSearchHit[]> {
+    return this.invoker<MessageSearchHit[]>(
+      TUULIK_COMMANDS.searchMessages,
+      compactArgs({
+        query: input.query,
+        accountId: input.accountId,
+        categoryId: input.categoryId,
+        limit: input.limit,
+      }),
+    );
+  }
+
+  getMessageDetail(input: GetMessageDetailInput): Promise<MessageDetail> {
+    return this.invoker<MessageDetail>(TUULIK_COMMANDS.getMessageDetail, {
+      messageId: input.messageId,
+    });
+  }
+
+  markMessageRead(input: MarkMessageReadInput): Promise<MarkMessageReadResult> {
+    return this.invoker<MarkMessageReadResult>(TUULIK_COMMANDS.markMessageRead, {
+      messageId: input.messageId,
+      isRead: input.isRead,
     });
   }
 }

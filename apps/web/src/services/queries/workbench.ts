@@ -1,6 +1,10 @@
 import { queryOptions, useQuery } from "@tanstack/react-query";
 import { useTuulikTransport } from "@/services/transport/context";
-import type { TuulikTransport } from "@/services/transport";
+import type {
+  ListMessagesInput,
+  SearchMessagesInput,
+  TuulikTransport,
+} from "@/services/transport";
 
 export const tuulikQueryKeys = {
   all: ["tuulik"] as const,
@@ -10,6 +14,15 @@ export const tuulikQueryKeys = {
   pendingApprovals: () => [...tuulikQueryKeys.all, "pending-approvals"] as const,
   aiRoutingStatus: () => [...tuulikQueryKeys.all, "ai-routing-status"] as const,
   credentials: () => [...tuulikQueryKeys.all, "credentials"] as const,
+  messages: () => [...tuulikQueryKeys.all, "messages"] as const,
+  messageList: (filters: Omit<ListMessagesInput, "offset">) =>
+    [...tuulikQueryKeys.messages(), "list", filters] as const,
+  messageDetail: (messageId: string) =>
+    [...tuulikQueryKeys.messages(), "detail", messageId] as const,
+  messageSearch: (params: SearchMessagesInput) =>
+    [...tuulikQueryKeys.messages(), "search", params] as const,
+  providerDetection: (email: string) =>
+    [...tuulikQueryKeys.all, "provider-detection", email.trim().toLowerCase()] as const,
 };
 
 export function daemonStatusQueryOptions(transport: TuulikTransport) {

@@ -243,4 +243,264 @@ describe("Tuulik Transport Layer", () => {
       deleted: false,
     });
   });
+
+  it("invokes all 7 Phase 2 Tauri commands with flat top-level camelCase args and strips undefined optionals", async () => {
+    const providerDetection = {
+      providerId: "netease_163",
+      displayName: "网易 163 邮箱",
+      region: "china" as const,
+      imapHost: "imap.163.com",
+      imapPort: 993,
+      smtpHost: "smtp.163.com",
+      smtpPort: 465,
+      recommendedAuth: "appPassword" as const,
+      requiresRfc2971Id: true,
+      maxConcurrentConnections: 2,
+      setupHint: "已启用 RFC 2971 ID 兼容",
+    };
+
+    const createdAccount = {
+      id: "acc-demo-163",
+      email: "demo@163.com",
+      displayName: "网易测试",
+      providerId: "netease_163",
+      syncStatus: "idle" as const,
+      unreadCount: 0,
+      lastSyncAt: null,
+      lastError: null,
+    };
+
+    const syncResult = {
+      syncedAccounts: 1,
+      fetchedMessages: 5,
+      errors: [],
+    };
+
+    const listResult = {
+      items: [],
+      total: 0,
+      hasMore: false,
+    };
+
+    const searchHits = [
+      {
+        id: "msg-1",
+        accountId: "acc-demo-163",
+        threadId: "thr-1",
+        fromName: "阿里云安全中心",
+        fromEmail: "security@notice.aliyun.com",
+        subject: "验证码 849216",
+        snippet: "一次性验证码",
+        categoryId: "verification",
+        urgency: "instant",
+        isRead: false,
+        receivedAt: "2026-12-03T12:00:00Z",
+      },
+    ];
+
+    const detail = {
+      id: "msg-1",
+      accountId: "acc-demo-163",
+      threadId: "thr-1",
+      fromName: "阿里云安全中心",
+      fromEmail: "security@notice.aliyun.com",
+      toEmails: ["demo@163.com"],
+      ccEmails: [],
+      subject: "验证码 849216",
+      categoryId: "verification",
+      urgency: "instant",
+      isRead: false,
+      isStarred: false,
+      receivedAt: "2026-12-03T12:00:00Z",
+      bodyText: "body",
+      sanitizedHtmlUrl: "tuulik-mail://localhost/messages/msg-1",
+      hasRemoteImages: true,
+      remoteImageCount: 2,
+      attachments: [],
+    };
+
+    const invoker = vi.fn(async (command: string) => {
+      switch (command) {
+        case TUULIK_COMMANDS.detectMailProvider:
+          return providerDetection;
+        case TUULIK_COMMANDS.createAccount:
+          return createdAccount;
+        case TUULIK_COMMANDS.triggerAccountSync:
+          return syncResult;
+        case TUULIK_COMMANDS.listMessages:
+          return listResult;
+        case TUULIK_COMMANDS.searchMessages:
+          return searchHits;
+        case TUULIK_COMMANDS.getMessageDetail:
+          return detail;
+        case TUULIK_COMMANDS.markMessageRead:
+          return { updated: true };
+        default:
+          throw new Error(`Unexpected command: ${command}`);
+      }
+    });
+
+    const transport = new TauriTransport(
+      invoker as <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>,
+    );
+
+    expect(await transport.detectMailProvider({ email: "demo@163.com" })).toEqual(
+      providerDetection,
+    );
+    expect(
+      await transport.createAccount({
+        email: "demo@163.com",
+        displayName: "网易测试",
+        providerId: "netease_163",
+        authMode: "appPassword",
+        imapHost: "imap.163.com",
+        imapPort: 993,
+        smtpHost: undefined,
+        smtpPort: undefined,
+        secret: "auth-code-16chars",
+      }),
+    ).toEqual(createdAccount);
+    expect(await transport.triggerAccountSync({ accountId: "acc-demo-163" })).toEqual(
+      syncResult,
+    );
+    expect(await transport.triggerAccountSync()).toEqual(syncResult);
+    expect(
+      await transport.listMessages({
+        accountId: "acc-demo-163",
+        categoryId: undefined,
+        unreadOnly: true,
+        limit: 20,
+        offset: 10,
+      }),
+    ).toEqual(listResult);
+    expect(
+      await transport.searchMessages({
+        query: "验证码",
+        accountId: undefined,
+        limit: 12,
+      }),
+    ).toEqual(searchHits);
+    expect(await transport.getMessageDetail({ messageId: "msg-1" })).toEqual(detail);
+    expect(
+      await transport.markMessageRead({ messageId: "msg-1", isRead: true }),
+    ).toEqual({ updated: true });
+
+    expect(invoker).toHaveBeenNthCalledWith(1, "detect_mail_provider", {
+      email: "demo@163.com",
+    });
+    expect(invoker).toHaveBeenNthCalledWith(2, "create_account", {
+      email: "demo@163.com",
+      displayName: "网易测试",
+      providerId: "netease_163",
+      authMode: "appPassword",
+      imapHost: "imap.163.com",
+      imapPort: 993,
+      secret: "auth-code-16chars",
+    });
+    expect(invoker).toHaveBeenNthCalledWith(3, "trigger_account_sync", {
+      accountId: "acc-demo-163",
+    });
+    expect(invoker).toHaveBeenNthCalledWith(4, "trigger_account_sync", {});
+    expect(invoker).toHaveBeenNthCalledWith(5, "list_messages", {
+      accountId: "acc-demo-163",
+      unreadOnly: true,
+      limit: 20,
+      offset: 10,
+    });
+    expect(invoker).toHaveBeenNthCalledWith(6, "search_messages", {
+      query: "验证码",
+      limit: 12,
+    });
+    expect(invoker).toHaveBeenNthCalledWith(7, "get_message_detail", {
+      messageId: "msg-1",
+    });
+    expect(invoker).toHaveBeenNthCalledWith(8, "mark_message_read", {
+      messageId: "msg-1",
+      isRead: true,
+    });
+  });
+
+  it("supports all 7 Phase 2 operations in BrowserMockTransport without retaining secrets", async () => {
+    const transport = new BrowserMockTransport();
+
+    // Provider detection across China, Overseas, and Custom domains
+    const netease = await transport.detectMailProvider({ email: "demo@163.com" });
+    expect(netease.region).toBe("china");
+    expect(netease.requiresRfc2971Id).toBe(true);
+    expect(netease.recommendedAuth).toBe("appPassword");
+    expect(netease.setupHint).toContain("RFC 2971");
+
+    const qq = await transport.detectMailProvider({ email: "10001@qq.com" });
+    expect(qq.region).toBe("china");
+    expect(qq.recommendedAuth).toBe("appPassword");
+
+    const gmail = await transport.detectMailProvider({ email: "alice@gmail.com" });
+    expect(gmail.region).toBe("overseas");
+    expect(gmail.recommendedAuth).toBe("oauth2Pkce");
+
+    const outlook = await transport.detectMailProvider({ email: "bob@outlook.com" });
+    expect(outlook.region).toBe("overseas");
+    expect(outlook.recommendedAuth).toBe("oauth2Pkce");
+
+    const custom = await transport.detectMailProvider({ email: "ops@company.internal" });
+    expect(custom.region).toBe("custom");
+    expect(custom.recommendedAuth).toBe("basicTls");
+
+    // Account creation never retains secret & triggers initial sync welcome message
+    const secret = "NE163-TOP-SECRET-AUTH-9988";
+    const created = await transport.createAccount({
+      email: "demo@163.com",
+      displayName: "网易测试账号",
+      providerId: netease.providerId,
+      authMode: "appPassword",
+      secret,
+    });
+    expect(JSON.stringify(created)).not.toContain(secret);
+    const accountsAfterCreate = await transport.listAccounts();
+    expect(accountsAfterCreate.some((acc) => acc.id === created.id)).toBe(true);
+    expect(JSON.stringify(accountsAfterCreate)).not.toContain(secret);
+
+    const syncRes = await transport.triggerAccountSync({ accountId: created.id });
+    expect(syncRes.syncedAccounts).toBe(1);
+    expect(syncRes.fetchedMessages).toBeGreaterThanOrEqual(1);
+    expect(syncRes.errors).toEqual([]);
+
+    // Pagination & filtering
+    const page1 = await transport.listMessages({ limit: 10, offset: 0 });
+    expect(page1.items).toHaveLength(10);
+    expect(page1.hasMore).toBe(true);
+    expect(page1.total).toBeGreaterThan(10);
+
+    const page2 = await transport.listMessages({ limit: 10, offset: 10 });
+    expect(page2.items.length).toBeGreaterThan(0);
+
+    const unreadOnlyList = await transport.listMessages({ unreadOnly: true, limit: 50 });
+    expect(unreadOnlyList.items.every((item) => !item.isRead)).toBe(true);
+
+    // Bilingual search (Chinese + English case-insensitive including body text)
+    const zhHits = await transport.searchMessages({ query: "验证码" });
+    expect(zhHits.some((hit) => hit.subject.includes("849216"))).toBe(true);
+
+    const enHits = await transport.searchMessages({ query: "cloudflare" });
+    expect(enHits.some((hit) => hit.fromName === "Cloudflare Billing")).toBe(true);
+
+    // Detail + mark read updates unread status & account counters
+    const target = page1.items.find((item) => !item.isRead);
+    expect(target).toBeDefined();
+    if (!target) {
+      throw new Error("Expected at least one unread mock message");
+    }
+    const detail = await transport.getMessageDetail({ messageId: target.id });
+    expect(detail.id).toBe(target.id);
+    expect(detail.sanitizedHtmlUrl).toContain("tuulik-mail://");
+
+    const markResult = await transport.markMessageRead({
+      messageId: target.id,
+      isRead: true,
+    });
+    expect(markResult).toEqual({ updated: true });
+
+    const detailAfter = await transport.getMessageDetail({ messageId: target.id });
+    expect(detailAfter.isRead).toBe(true);
+  });
 });

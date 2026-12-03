@@ -31,6 +31,7 @@ import {
   getApprovalSourceLabel,
   isDestructiveApprovalKind,
 } from "@/lib/format";
+import { sanitizeCredentialError } from "@/services/queries/credentials";
 import type { ApprovalProposalSummary } from "@/services/transport";
 
 export interface ApprovalsSheetProps {
@@ -38,7 +39,7 @@ export interface ApprovalsSheetProps {
   onOpenChange: (open: boolean) => void;
   proposals: ApprovalProposalSummary[] | undefined;
   isLoading: boolean;
-  error: Error | null;
+  error: unknown;
   onRetry: () => void;
 }
 
@@ -78,7 +79,13 @@ export function ApprovalsSheet({
               <Alert variant="destructive">
                 <AlertTitle>待审批队列加载失败</AlertTitle>
                 <AlertDescription className="mt-1 space-y-2">
-                  <p>{error.message}</p>
+                  <p>
+                    {sanitizeCredentialError(
+                      error,
+                      undefined,
+                      "无法读取待审批提案队列，请检查守护进程连接。",
+                    )}
+                  </p>
                   <Button type="button" variant="outline" size="sm" onClick={onRetry}>
                     <RefreshCwIcon className="size-3.5" aria-hidden="true" />
                     重新获取

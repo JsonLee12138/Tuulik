@@ -12,10 +12,10 @@ export interface StatusBarProps {
   transportMode: TransportMode;
   daemonStatus: DaemonStatus | undefined;
   daemonLoading: boolean;
-  daemonError: Error | null;
+  daemonError: unknown;
   aiRoutingStatus: AiRoutingStatus | undefined;
   aiLoading: boolean;
-  aiError: Error | null;
+  aiError: unknown;
   onOpenApprovals: () => void;
   onOpenAiRouting: () => void;
 }
