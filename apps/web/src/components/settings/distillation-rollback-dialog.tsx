@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { Loader2Icon, RotateCcwIcon } from "lucide-react";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -35,6 +35,7 @@ export function DistillationRollbackDialog({
   onRolledBack,
 }: DistillationRollbackDialogProps) {
   const rollbackMutation = useRollbackDistillationRun();
+  const inFlightRef = useRef(false);
   const [rollbackError, setRollbackError] = useState<string | null>(null);
   const [prevTargetId, setPrevTargetId] = useState<string | null>(
     target?.id ?? null,
@@ -54,10 +55,11 @@ export function DistillationRollbackDialog({
   };
 
   const handleConfirmRollback = async () => {
-    if (!target || rollbackMutation.isPending) {
+    if (!target || rollbackMutation.isPending || inFlightRef.current) {
       return;
     }
 
+    inFlightRef.current = true;
     const currentTarget = target;
     setRollbackError(null);
 
@@ -93,6 +95,8 @@ export function DistillationRollbackDialog({
           "回滚规则蒸馏批次失败，请稍后重试",
         ),
       );
+    } finally {
+      inFlightRef.current = false;
     }
   };
 

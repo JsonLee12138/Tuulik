@@ -25,7 +25,11 @@ import {
   useDaemonStatus,
   usePendingApprovals,
 } from "@/services/queries/workbench";
-import type { MessageSearchHit, MessageSummary } from "@/services/transport";
+import type {
+  CleanupExecutionResult,
+  MessageSearchHit,
+  MessageSummary,
+} from "@/services/transport";
 import { useTuulikTransport } from "@/services/transport/context";
 import { AddAccountDialog } from "./add-account-dialog";
 import { ApprovalsSheet } from "./approvals-sheet";
@@ -85,8 +89,10 @@ export function TuulikWorkbench() {
 
   const openReviewCenter = useCallback(() => {
     setApprovalsOpen(true);
-    void approvalsQuery.refetch();
-  }, [approvalsQuery]);
+    void queryClient.invalidateQueries({
+      queryKey: tuulikQueryKeys.pendingApprovals(),
+    });
+  }, [queryClient]);
 
   const debouncedSearchQuery = useDebouncedValue(searchQuery, 200);
   const trimmedSearch = searchQuery.trim();
@@ -227,6 +233,23 @@ export function TuulikWorkbench() {
   const clearSelection = useCallback(() => {
     setSelectedIds((prev) => (prev.size === 0 ? prev : new Set()));
   }, []);
+
+  const handleCleanupApplied = useCallback(
+    (_result: CleanupExecutionResult, appliedMessageIds: string[]) => {
+      if (appliedMessageIds.length === 0) {
+        return;
+      }
+      clearSelection();
+      const appliedSet = new Set(appliedMessageIds);
+      if (selectedMessageId && appliedSet.has(selectedMessageId)) {
+        setSelectedMessageId(null);
+      }
+      if (isMobile && activeMessageId && appliedSet.has(activeMessageId)) {
+        setMobilePane("list");
+      }
+    },
+    [activeMessageId, clearSelection, isMobile, selectedMessageId],
+  );
 
   const handleSelectUnifiedInbox = useCallback(() => {
     setSelectedAccountId(null);
@@ -578,7 +601,7 @@ export function TuulikWorkbench() {
         request={cleanupRequest}
         onOpenChange={setCleanupOpen}
         onOpenReviewCenter={openReviewCenter}
-        onCleanupApplied={clearSelection}
+        onCleanupApplied={handleCleanupApplied}
       />
 
       <ApprovalsSheet

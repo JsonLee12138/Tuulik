@@ -70,7 +70,10 @@ export interface CleanupReviewDialogProps {
   request: CleanupPlanRequest | null;
   onOpenChange: (open: boolean) => void;
   onOpenReviewCenter: () => void;
-  onCleanupApplied?: (result: CleanupExecutionResult) => void;
+  onCleanupApplied?: (
+    result: CleanupExecutionResult,
+    appliedMessageIds: string[],
+  ) => void;
 }
 
 const ACTION_OPTIONS: CleanupAction[] = ["archive", "trash", "expunge"];
@@ -80,7 +83,10 @@ interface CleanupReviewDialogBodyProps {
   request: CleanupPlanRequest;
   onOpenChange: (open: boolean) => void;
   onOpenReviewCenter: () => void;
-  onCleanupApplied?: (result: CleanupExecutionResult) => void;
+  onCleanupApplied?: (
+    result: CleanupExecutionResult,
+    appliedMessageIds: string[],
+  ) => void;
 }
 
 function CleanupReviewDialogBody({
@@ -97,7 +103,9 @@ function CleanupReviewDialogBody({
 
   const [activeAction, setActiveAction] = useState<CleanupAction>(request.action);
   const [refreshNonce, setRefreshNonce] = useState(0);
-  const [expungeConfirmed, setExpungeConfirmed] = useState(false);
+  const [expungeConfirmedPlanId, setExpungeConfirmedPlanId] = useState<
+    string | null
+  >(null);
   const [reason, setReason] = useState("");
   const [executionResult, setExecutionResult] =
     useState<CleanupExecutionResult | null>(null);
@@ -129,10 +137,15 @@ function CleanupReviewDialogBody({
   const plan = planQuery.data ?? null;
   const actionMeta = getCleanupActionMeta(activeAction);
   const isExpunge = activeAction === "expunge";
+  const expungeConfirmed = Boolean(
+    plan && expungeConfirmedPlanId === plan.planId,
+  );
   const canExecute = Boolean(
     plan &&
       plan.eligibleCount > 0 &&
+      plan.eligibleMessageIds.length > 0 &&
       (!isExpunge || expungeConfirmed) &&
+      !planQuery.isFetching &&
       !executeMutation.isPending &&
       !executionResult,
   );
@@ -142,7 +155,7 @@ function CleanupReviewDialogBody({
       return;
     }
     setActiveAction(nextAction);
-    setExpungeConfirmed(false);
+    setExpungeConfirmedPlanId(null);
     setExecutionResult(null);
     setExecutionError(null);
   };
@@ -160,20 +173,26 @@ function CleanupReviewDialogBody({
         reason: reason.trim() || null,
       });
       setExecutionResult(result);
+      const failedIds = new Set(result.errors.map((err) => err.messageId));
+      const appliedIds = plan.eligibleMessageIds.filter(
+        (id) => !failedIds.has(id),
+      );
       if (result.status === "completed") {
         toast.add({
           type: "success",
           title: `已完成${actionMeta.shortLabel}`,
           description: `共处理 ${result.affectedCount} 封邮件（审计单号：${result.auditId}）。`,
         });
-        onCleanupApplied?.(result);
+        onCleanupApplied?.(result, appliedIds);
       } else if (result.status === "partial") {
         toast.add({
           type: "warning",
           title: `${actionMeta.shortLabel}部分完成`,
           description: `成功 ${result.affectedCount} 封，失败 ${result.errors.length} 封。`,
         });
-        onCleanupApplied?.(result);
+        onCleanupApplied?.(result, appliedIds);
+      } else {
+        onCleanupApplied?.(result, []);
       }
     } catch (error) {
       setExecutionError(
@@ -223,24 +242,46 @@ function CleanupReviewDialogBody({
         className="max-h-[90svh] overflow-y-auto sm:max-w-xl"
       >
       <DialogHeader>
-        <div className="flex flex-wrap items-center gap-2 pr-6">
-          <DialogTitle className="flex items-center gap-2">
-            {isExpunge ? (
-              <ShieldAlertIcon
-                className="size-4.5 text-destructive"
-                aria-hidden="true"
-              />
-            ) : (
-              <ShieldCheckIcon
-                className="size-4.5 text-foreground"
-                aria-hidden="true"
-              />
-            )}
-            <span>Mark-and-Review 批量清理预览</span>
-          </DialogTitle>
-          <Badge variant="secondary" className="h-5 rounded-sm px-1.5 text-[11px]">
-            {scopeBadgeText}
-          </Badge>
+        <div className="flex flex-wrap items-center justify-between gap-2 pr-6">
+          <div className="flex flex-wrap items-center gap-2">
+            <DialogTitle className="flex items-center gap-2">
+              {isExpunge ? (
+                <ShieldAlertIcon
+                  className="size-4.5 text-destructive"
+                  aria-hidden="true"
+                />
+              ) : (
+                <ShieldCheckIcon
+                  className="size-4.5 text-foreground"
+                  aria-hidden="true"
+                />
+              )}
+              <span>Mark-and-Review 批量清理预览</span>
+            </DialogTitle>
+            <Badge variant="secondary" className="h-5 rounded-sm px-1.5 text-[11px]">
+              {scopeBadgeText}
+            </Badge>
+          </div>
+
+          <Button
+            type="button"
+            variant="ghost"
+            size="xs"
+            aria-label="刷新清理预览"
+            disabled={
+              planQuery.isFetching ||
+              executeMutation.isPending ||
+              Boolean(executionResult)
+            }
+            onClick={() => setRefreshNonce((prev) => prev + 1)}
+            className="h-7 gap-1 px-2 text-[11px]"
+          >
+            <RefreshCwIcon
+              className={cn("size-3", planQuery.isFetching && "animate-spin")}
+              aria-hidden="true"
+            />
+            <span>刷新清理预览</span>
+          </Button>
         </div>
         <DialogDescription>
           先预览命中范围、Top 发件人与 CleanupGuard 自动排除项，确认后再提交执行或落入合并审批队列。
@@ -332,6 +373,7 @@ function CleanupReviewDialogBody({
               type="button"
               variant="outline"
               size="xs"
+              disabled={planQuery.isFetching}
               onClick={() => setRefreshNonce((prev) => prev + 1)}
             >
               <RefreshCwIcon className="size-3" aria-hidden="true" />
@@ -516,9 +558,11 @@ function CleanupReviewDialogBody({
                         id={expungeCheckboxId}
                         checked={expungeConfirmed}
                         onCheckedChange={(checked) =>
-                          setExpungeConfirmed(Boolean(checked))
+                          setExpungeConfirmedPlanId(
+                            checked && plan ? plan.planId : null,
+                          )
                         }
-                        disabled={executeMutation.isPending}
+                        disabled={planQuery.isFetching || executeMutation.isPending}
                         className="mt-0.5"
                       />
                       <span className="font-medium leading-relaxed">

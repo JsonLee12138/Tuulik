@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import {
   ActivityIcon,
   AlertTriangleIcon,
@@ -102,11 +102,13 @@ export function AnalyticsDistillationPanel() {
   const statsQuery = useAnalysisStats(windowDays);
   const runsQuery = useDistillationRuns(20);
   const runDistillationMutation = useRunDistillation();
+  const inFlightRef = useRef(false);
 
   const handleRunDistillation = async (tier: DistillationTier) => {
-    if (runDistillationMutation.isPending || runningTier !== null) {
+    if (runDistillationMutation.isPending || runningTier !== null || inFlightRef.current) {
       return;
     }
+    inFlightRef.current = true;
     setRunningTier(tier);
     setTriggerError(null);
     const tierMeta = getDistillationTierMeta(tier);
@@ -126,6 +128,7 @@ export function AnalyticsDistillationPanel() {
         ),
       );
     } finally {
+      inFlightRef.current = false;
       setRunningTier(null);
     }
   };

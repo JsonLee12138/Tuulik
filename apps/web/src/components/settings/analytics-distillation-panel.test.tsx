@@ -1,9 +1,14 @@
 import { QueryClient } from "@tanstack/react-query";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { AppProviders } from "@/components/providers";
-import { BrowserMockTransport, type TuulikTransport } from "@/services/transport";
+import {
+  BrowserMockTransport,
+  type DistillationRunSummary,
+  type RollbackDistillationRunResult,
+  type TuulikTransport,
+} from "@/services/transport";
 import { AnalyticsDistillationPanel } from "./analytics-distillation-panel";
 
 function createTestQueryClient() {
@@ -210,5 +215,90 @@ describe("Phase 3B AnalyticsDistillationPanel", () => {
         /周蒸馏完成：识别 1 条低准确率规则并入队 1 条审阅提案/,
       ),
     ).toBeInTheDocument();
+  });
+
+  it("ignores rapid double clicks during synchronous dispatch of distillation and rollback", async () => {
+    const user = userEvent.setup();
+    const transport = new BrowserMockTransport();
+
+    let resolveRun!: (value: DistillationRunSummary) => void;
+    const runSpy = vi.spyOn(transport, "runDistillation").mockImplementation(
+      () =>
+        new Promise<DistillationRunSummary>((res) => {
+          resolveRun = res;
+        }),
+    );
+
+    let resolveRollback!: (value: RollbackDistillationRunResult) => void;
+    const rollbackSpy = vi
+      .spyOn(transport, "rollbackDistillationRun")
+      .mockImplementation(
+        () =>
+          new Promise<RollbackDistillationRunResult>((res) => {
+            resolveRollback = res;
+          }),
+      );
+
+    renderPanel(transport);
+
+    const distillSection = await screen.findByRole("region", {
+      name: "规则蒸馏审阅与一键回滚",
+    });
+    await within(distillSection).findAllByRole("button", {
+      name: /一键回滚批次：distill-monthly-/,
+    });
+    const dailyBtn = within(distillSection).getByRole("button", {
+      name: "立即执行日蒸馏",
+    });
+
+    fireEvent.click(dailyBtn);
+    fireEvent.click(dailyBtn);
+    await waitFor(() => {
+      expect(runSpy).toHaveBeenCalledTimes(1);
+    });
+    await Promise.resolve();
+    expect(runSpy).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      resolveRun({
+        id: "distill-daily-test",
+        tier: "daily",
+        status: "completed",
+        recordsAnalyzed: 12,
+        rulesCreated: 1,
+        rulesDisabled: 0,
+        proposalsQueued: 0,
+        rollbackAvailable: true,
+        rolledBackAt: null,
+        summary: "测试并发防护日蒸馏完成",
+        createdAt: "2026-12-03T12:00:00Z",
+      });
+    });
+
+    const rollbackBtns = await within(distillSection).findAllByRole("button", {
+      name: /一键回滚批次：distill-monthly-/,
+    });
+    await user.click(rollbackBtns[0]!);
+
+    const dialog = await screen.findByRole("alertdialog");
+    const confirmRollbackBtn = within(dialog).getByRole("button", {
+      name: "确认回滚",
+    });
+
+    fireEvent.click(confirmRollbackBtn);
+    fireEvent.click(confirmRollbackBtn);
+    await waitFor(() => {
+      expect(rollbackSpy).toHaveBeenCalledTimes(1);
+    });
+    await Promise.resolve();
+    expect(rollbackSpy).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      resolveRollback({
+        rolledBack: true,
+        restoredRulesCount: 1,
+        restoredProfileVersion: 3,
+      });
+    });
   });
 });

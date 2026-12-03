@@ -1,4 +1,5 @@
 import {
+  type InfiniteData,
   queryOptions,
   useMutation,
   useQueryClient,
@@ -7,6 +8,8 @@ import type {
   CleanupExecutionResult,
   CleanupPlan,
   ExecuteCleanupInput,
+  ListMessagesResult,
+  MessageSearchHit,
   PlanCleanupInput,
   RecordMessageBehaviorInput,
   RecordMessageBehaviorResult,
@@ -39,22 +42,8 @@ export function cleanupPlanQueryOptions(
     staleTime: 0,
     gcTime: 0,
     retry: false,
-  });
-}
-
-export function usePlanCleanup() {
-  const transport = useTuulikTransport();
-
-  return useMutation<CleanupPlan, Error, PlanCleanupInput>({
-    mutationFn: async (input) => {
-      try {
-        return await transport.planCleanup(input);
-      } catch (error) {
-        throw new Error(
-          sanitizeCredentialError(error, undefined, "生成清理预览失败，请稍后重试"),
-        );
-      }
-    },
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
   });
 }
 
@@ -72,9 +61,69 @@ export function useExecuteCleanup() {
         );
       }
     },
-    onSuccess: async () => {
+    onSuccess: async (result, variables) => {
+      const listPrefix = [...tuulikQueryKeys.messages(), "list"] as const;
+      const searchPrefix = [...tuulikQueryKeys.messages(), "search"] as const;
+
+      if (result.status !== "queuedForReview") {
+        const failedIds = new Set(result.errors.map((err) => err.messageId));
+        const appliedIds = variables.messageIds.filter(
+          (id) => !failedIds.has(id),
+        );
+        const appliedSet = new Set(appliedIds);
+
+        if (appliedSet.size > 0) {
+          queryClient.setQueriesData<InfiniteData<ListMessagesResult, number>>(
+            { queryKey: listPrefix },
+            (previous) => {
+              if (!previous) {
+                return previous;
+              }
+              let totalRemoved = 0;
+              const filteredPages = previous.pages.map((page) => {
+                const nextItems = page.items.filter(
+                  (item) => !appliedSet.has(item.id),
+                );
+                totalRemoved += page.items.length - nextItems.length;
+                return { page, nextItems };
+              });
+              if (totalRemoved === 0) {
+                return previous;
+              }
+              return {
+                ...previous,
+                pages: filteredPages.map(({ page, nextItems }) => ({
+                  ...page,
+                  items: nextItems,
+                  total: Math.max(0, page.total - totalRemoved),
+                })),
+              };
+            },
+          );
+
+          queryClient.setQueriesData<MessageSearchHit[]>(
+            { queryKey: searchPrefix },
+            (previous) => {
+              if (!previous) {
+                return previous;
+              }
+              const next = previous.filter((hit) => !appliedSet.has(hit.id));
+              return next.length === previous.length ? previous : next;
+            },
+          );
+
+          for (const appliedId of appliedIds) {
+            queryClient.removeQueries({
+              queryKey: tuulikQueryKeys.messageDetail(appliedId),
+              exact: true,
+            });
+          }
+        }
+      }
+
       await Promise.all([
-        queryClient.invalidateQueries({ queryKey: tuulikQueryKeys.messages() }),
+        queryClient.invalidateQueries({ queryKey: listPrefix }),
+        queryClient.invalidateQueries({ queryKey: searchPrefix }),
         queryClient.invalidateQueries({ queryKey: tuulikQueryKeys.accounts() }),
         queryClient.invalidateQueries({ queryKey: tuulikQueryKeys.categories() }),
         queryClient.invalidateQueries({ queryKey: tuulikQueryKeys.pendingApprovals() }),

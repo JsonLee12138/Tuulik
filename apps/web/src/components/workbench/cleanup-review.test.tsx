@@ -265,4 +265,159 @@ describe("Phase 4A Mark-and-Review Unified Bulk Cleanup", () => {
       );
     });
   });
+
+  it("does not silently refetch preview on window focus and resets expunge confirmation when refreshed planId changes", async () => {
+    const user = userEvent.setup();
+    const transport = new BrowserMockTransport();
+    const basePlanCleanup = transport.planCleanup.bind(transport);
+    const planSpy = vi.spyOn(transport, "planCleanup");
+
+    renderWorkbench(transport);
+
+    await user.click(await screen.findByRole("button", { name: /清理垃圾箱/ }));
+    await waitFor(() => {
+      expect(planSpy).toHaveBeenCalledTimes(1);
+    });
+
+    const dialog = await screen.findByRole("dialog");
+    const confirmCheckbox = await within(dialog).findByRole("checkbox", {
+      name: /我确认永久删除这 2 封邮件，此操作不可恢复/,
+    });
+    const submitBtn = within(dialog).getByRole("button", {
+      name: /提交永久删除至审批队列/,
+    });
+
+    await user.click(confirmCheckbox);
+    expect(confirmCheckbox).toBeChecked();
+    expect(submitBtn).toBeEnabled();
+
+    // Window focus must NOT trigger silent background refresh of the preview snapshot
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    await Promise.resolve();
+    expect(planSpy).toHaveBeenCalledTimes(1);
+
+    // Next manual refresh yields a different planId -> confirmation checkbox must automatically reset
+    planSpy.mockImplementationOnce(async (input) => {
+      const nextPlan = await basePlanCleanup(input);
+      return {
+        ...nextPlan,
+        planId: `${nextPlan.planId}-refreshed-v2`,
+      };
+    });
+
+    await user.click(
+      within(dialog).getByRole("button", { name: "刷新清理预览" }),
+    );
+    await waitFor(() => {
+      expect(planSpy).toHaveBeenCalledTimes(2);
+    });
+
+    const refreshedCheckbox = await within(dialog).findByRole("checkbox", {
+      name: /我确认永久删除这 2 封邮件，此操作不可恢复/,
+    });
+    const refreshedSubmitBtn = within(dialog).getByRole("button", {
+      name: /提交永久删除至审批队列/,
+    });
+    expect(refreshedCheckbox).not.toBeChecked();
+    expect(refreshedSubmitBtn).toBeDisabled();
+  });
+
+  it("prunes cleaned message caches and clears active reading state without flashing 邮件详情加载失败", async () => {
+    const user = userEvent.setup();
+    const transport = new BrowserMockTransport();
+    const origGetDetail = transport.getMessageDetail.bind(transport);
+    const origExecuteCleanup = transport.executeCleanup.bind(transport);
+
+    let promo07Cleaned = false;
+    vi.spyOn(transport, "executeCleanup").mockImplementation(async (input) => {
+      const res = await origExecuteCleanup(input);
+      if (input.messageIds.includes("msg-promo-cloud-07")) {
+        promo07Cleaned = true;
+      }
+      return res;
+    });
+    const detailSpy = vi
+      .spyOn(transport, "getMessageDetail")
+      .mockImplementation(async (input) => {
+        if (promo07Cleaned && input.messageId === "msg-promo-cloud-07") {
+          throw new Error("NOT_FOUND: msg-promo-cloud-07");
+        }
+        return origGetDetail(input);
+      });
+
+    renderWorkbench(transport);
+    const nav = screen.getByRole("navigation", { name: "Tuulik 导航栏" });
+    await user.click(await within(nav).findByRole("button", { name: /营销推广/ }));
+    await screen.findByRole("heading", { level: 1, name: "营销推广" });
+
+    const listRegion = screen.getByRole("region", { name: "邮件列表" });
+    await user.click(
+      await within(listRegion).findByText("双十二云主机限时 1.5 折，新老同享续费礼包"),
+    );
+
+    const readerRegion = screen.getByRole("region", { name: "安全沙盒邮件阅读区" });
+    expect(
+      await within(readerRegion).findByRole("heading", {
+        level: 2,
+        name: "双十二云主机限时 1.5 折，新老同享续费礼包",
+      }),
+    ).toBeInTheDocument();
+
+    detailSpy.mockClear();
+    await user.click(
+      within(readerRegion).getByRole("button", { name: "移至垃圾箱" }),
+    );
+
+    const dialog = await screen.findByRole("dialog");
+    await user.click(
+      await within(dialog).findByRole("button", {
+        name: /确认执行移至垃圾箱 \(1\)/,
+      }),
+    );
+    expect(
+      await within(dialog).findByText(/已完成清理（处理 1 封邮件）/),
+    ).toBeInTheDocument();
+    await user.click(within(dialog).getByRole("button", { name: "关闭" }));
+
+    expect(screen.queryByText("邮件详情加载失败")).not.toBeInTheDocument();
+    expect(
+      within(listRegion).queryByText("双十二云主机限时 1.5 折，新老同享续费礼包"),
+    ).not.toBeInTheDocument();
+    expect(detailSpy).not.toHaveBeenCalledWith({
+      messageId: "msg-promo-cloud-07",
+    });
+  });
+
+  it("disables CategoryCleanupBar filter controls and shows manual selection notice when items are checked", async () => {
+    const user = userEvent.setup();
+    renderWorkbench(new BrowserMockTransport());
+
+    const nav = screen.getByRole("navigation", { name: "Tuulik 导航栏" });
+    await user.click(await within(nav).findByRole("button", { name: /营销推广/ }));
+    await screen.findByRole("heading", { level: 1, name: "营销推广" });
+
+    const cleanupBar = screen.getByRole("region", { name: "分类批量清理工具栏" });
+    await user.click(within(cleanupBar).getByRole("button", { name: "批量清理与退订" }));
+
+    await user.click(screen.getByRole("button", { name: "批量选择" }));
+    const batchBar = screen.getByRole("region", { name: "批量操作栏" });
+    await user.click(
+      within(batchBar).getByRole("checkbox", { name: "全选当前列表邮件" }),
+    );
+
+    expect(
+      within(cleanupBar).getByText(/已勾选邮件，将以手动勾选范围为准/),
+    ).toBeInTheDocument();
+    expect(
+      within(cleanupBar).getByRole("radio", { name: "30 天前" }),
+    ).toBeDisabled();
+    expect(
+      within(cleanupBar).getByRole("radio", { name: "清理筛选：仅未读" }),
+    ).toBeDisabled();
+    expect(
+      within(cleanupBar).getByLabelText("按发件人邮箱筛选"),
+    ).toBeDisabled();
+  });
 });

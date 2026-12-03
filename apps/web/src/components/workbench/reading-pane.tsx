@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   ArchiveIcon,
   ArrowLeftIcon,
@@ -44,20 +44,21 @@ import {
 } from "@/lib/sandbox-preview-doc";
 import { useTheme } from "@/lib/theme";
 import { cn } from "@/lib/utils";
-import { useUnsubscribeSender } from "@/services/queries/cleanup";
+import { useRecordMessageBehavior } from "@/services/queries/cleanup";
 import { sanitizeCredentialError } from "@/services/queries/credentials";
 import { useMessageDetail } from "@/services/queries/messages";
 import type {
   CategorySummary,
   TuulikTransport,
-  UnsubscribeSenderResult,
 } from "@/services/transport";
 import { useTuulikTransport } from "@/services/transport/context";
 import type { CleanupPlanRequest } from "./cleanup-review-dialog";
 import { MarkTriagePopover } from "./mark-triage-popover";
 import { UnsubscribeResultBanner } from "./unsubscribe-result-banner";
+import { useTargetUnsubscribe } from "./use-target-unsubscribe";
 
 // Session-level deduplication per transport instance so re-renders or mobile pane toggles never double-report `opened`.
+const MAX_REPORTED_OPENED_CACHE = 5_000;
 const reportedOpenedByTransport = new WeakMap<TuulikTransport, Set<string>>();
 
 export interface ReadingPaneProps {
@@ -82,30 +83,19 @@ export function ReadingPane({
   const transport = useTuulikTransport();
   const { resolvedTheme } = useTheme();
   const detailQuery = useMessageDetail(messageId);
-  const unsubscribeMutation = useUnsubscribeSender();
+  const { mutateAsync: recordBehavior } = useRecordMessageBehavior();
+  const {
+    result: unsubResult,
+    error: unsubError,
+    isPending: isUnsubscribing,
+    trigger: handleUnsubscribeSender,
+    dismiss: dismissUnsubscribe,
+  } = useTargetUnsubscribe(messageId);
   const [viewMode, setViewMode] = useState<ReadingViewMode>("html");
   // Per-message consent map: allowing remote images on one message never leaks to other messages.
   const [allowedRemoteImageIds, setAllowedRemoteImageIds] = useState<Set<string>>(
     () => new Set(),
   );
-  const [trackedMessageId, setTrackedMessageId] = useState<string | null>(messageId);
-  const [unsubResult, setUnsubResult] = useState<UnsubscribeSenderResult | null>(
-    null,
-  );
-  const [unsubError, setUnsubError] = useState<string | null>(null);
-  const activeMessageIdRef = useRef<string | null>(messageId);
-  const unsubSeqRef = useRef(0);
-
-  if (trackedMessageId !== messageId) {
-    setTrackedMessageId(messageId);
-    setUnsubResult(null);
-    setUnsubError(null);
-  }
-
-  useEffect(() => {
-    activeMessageIdRef.current = messageId;
-    unsubSeqRef.current += 1;
-  }, [messageId]);
 
   const detail = detailQuery.data ?? null;
 
@@ -122,13 +112,17 @@ export function ReadingPane({
     if (reportedSet.has(detail.id)) {
       return;
     }
+    if (reportedSet.size >= MAX_REPORTED_OPENED_CACHE) {
+      const oldestKey = reportedSet.values().next().value;
+      if (oldestKey !== undefined) {
+        reportedSet.delete(oldestKey);
+      }
+    }
     reportedSet.add(detail.id);
-    void transport
-      .recordMessageBehavior({ messageId: detail.id, action: "opened" })
-      .catch(() => {
-        // Silent best-effort telemetry: never interrupt reading on transient failure.
-      });
-  }, [detail?.id, transport]);
+    void recordBehavior({ messageId: detail.id, action: "opened" }).catch(() => {
+      // Silent best-effort telemetry: never interrupt reading on transient failure.
+    });
+  }, [detail?.id, recordBehavior, transport]);
   const allowRemoteImages = detail ? allowedRemoteImageIds.has(detail.id) : false;
   const categoryList = useMemo(
     () => Array.from(categoriesById.values()),
@@ -188,7 +182,7 @@ export function ReadingPane({
     );
   }
 
-  if (detailQuery.isLoading) {
+  if (detailQuery.isLoading || (detailQuery.isPending && !detailQuery.error)) {
     return (
       <section
         aria-label="邮件阅读区加载中"
@@ -274,37 +268,6 @@ export function ReadingPane({
       title: label,
       description,
     });
-  };
-
-  const handleUnsubscribeSender = async () => {
-    if (unsubscribeMutation.isPending) {
-      return;
-    }
-    const targetId = detail.id;
-    const seq = unsubSeqRef.current + 1;
-    unsubSeqRef.current = seq;
-    setUnsubResult(null);
-    setUnsubError(null);
-    try {
-      const result = await unsubscribeMutation.mutateAsync({ messageId: targetId });
-      if (
-        activeMessageIdRef.current !== targetId ||
-        unsubSeqRef.current !== seq
-      ) {
-        return;
-      }
-      setUnsubResult(result);
-    } catch (error) {
-      if (
-        activeMessageIdRef.current !== targetId ||
-        unsubSeqRef.current !== seq
-      ) {
-        return;
-      }
-      setUnsubError(
-        sanitizeCredentialError(error, undefined, "一键退订请求失败，请稍后重试"),
-      );
-    }
   };
 
   return (
@@ -419,12 +382,12 @@ export function ReadingPane({
             type="button"
             variant="outline"
             size="xs"
-            disabled={unsubscribeMutation.isPending}
+            disabled={isUnsubscribing}
             onClick={() => void handleUnsubscribeSender()}
             aria-label="退订发件人"
             className="h-7 gap-1 px-2 text-[11px]"
           >
-            {unsubscribeMutation.isPending ? (
+            {isUnsubscribing ? (
               <Loader2Icon className="size-3 animate-spin" aria-hidden="true" />
             ) : (
               <BellOffIcon className="size-3" aria-hidden="true" />
@@ -574,12 +537,9 @@ export function ReadingPane({
             <UnsubscribeResultBanner
               result={unsubResult}
               error={unsubError}
-              isRetrying={unsubscribeMutation.isPending}
+              isRetrying={isUnsubscribing}
               onRetry={() => void handleUnsubscribeSender()}
-              onDismiss={() => {
-                setUnsubResult(null);
-                setUnsubError(null);
-              }}
+              onDismiss={dismissUnsubscribe}
             />
           </div>
         )}

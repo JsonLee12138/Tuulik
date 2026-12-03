@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { useCallback, useMemo, type KeyboardEvent } from "react";
 import {
   ArchiveIcon,
   BellOffIcon,
@@ -41,19 +41,18 @@ import {
   getUrgencyMeta,
 } from "@/lib/format";
 import { cn } from "@/lib/utils";
-import { useUnsubscribeSender } from "@/services/queries/cleanup";
 import { sanitizeCredentialError } from "@/services/queries/credentials";
 import type {
   AccountSummary,
   CategorySummary,
   CleanupAction,
   MessageSummary,
-  UnsubscribeSenderResult,
 } from "@/services/transport";
 import { CategoryCleanupBar } from "./category-cleanup-bar";
 import type { CleanupPlanRequest } from "./cleanup-review-dialog";
 import { MarkTriagePopover } from "./mark-triage-popover";
 import { UnsubscribeResultBanner } from "./unsubscribe-result-banner";
+import { useTargetUnsubscribe } from "./use-target-unsubscribe";
 
 export interface MessageListPaneProps {
   messages: MessageSummary[];
@@ -122,20 +121,15 @@ export function MessageListPane({
   onOpenAddAccount,
   onRequestCleanup,
 }: MessageListPaneProps) {
-  const unsubscribeMutation = useUnsubscribeSender();
-  const batchUnsubSeqRef = useRef(0);
-  const [batchUnsubResult, setBatchUnsubResult] =
-    useState<UnsubscribeSenderResult | null>(null);
-  const [batchUnsubError, setBatchUnsubError] = useState<string | null>(null);
   const singleSelectedId =
     selectedIds.size === 1 ? (Array.from(selectedIds)[0] ?? null) : null;
-  const [trackedSingleSelectedId, setTrackedSingleSelectedId] =
-    useState(singleSelectedId);
-  if (trackedSingleSelectedId !== singleSelectedId) {
-    setTrackedSingleSelectedId(singleSelectedId);
-    setBatchUnsubResult(null);
-    setBatchUnsubError(null);
-  }
+  const {
+    result: batchUnsubResult,
+    error: batchUnsubError,
+    isPending: isBatchUnsubscribing,
+    trigger: handleBatchUnsubscribe,
+    dismiss: dismissBatchUnsubscribe,
+  } = useTargetUnsubscribe(singleSelectedId);
   const scopeTitle = activeCategory
     ? activeCategory.name
     : activeAccount
@@ -214,32 +208,6 @@ export function MessageListPane({
       title: `已预览批量动作：${actionLabel}`,
       description: `已圈选 ${selectedIds.size} 封邮件。`,
     });
-  };
-
-  const handleBatchUnsubscribe = async () => {
-    if (!singleSelectedId || unsubscribeMutation.isPending) {
-      return;
-    }
-    const seq = batchUnsubSeqRef.current + 1;
-    batchUnsubSeqRef.current = seq;
-    setBatchUnsubResult(null);
-    setBatchUnsubError(null);
-    try {
-      const result = await unsubscribeMutation.mutateAsync({
-        messageId: singleSelectedId,
-      });
-      if (batchUnsubSeqRef.current !== seq) {
-        return;
-      }
-      setBatchUnsubResult(result);
-    } catch (error) {
-      if (batchUnsubSeqRef.current !== seq) {
-        return;
-      }
-      setBatchUnsubError(
-        sanitizeCredentialError(error, undefined, "退订请求执行失败，请稍后重试"),
-      );
-    }
   };
 
   const categoryList = useMemo(
@@ -479,11 +447,11 @@ export function MessageListPane({
                   type="button"
                   variant="outline"
                   size="xs"
-                  disabled={unsubscribeMutation.isPending}
+                  disabled={isBatchUnsubscribing}
                   onClick={() => void handleBatchUnsubscribe()}
                   className="h-6.5 gap-1 px-2 text-[11px]"
                 >
-                  {unsubscribeMutation.isPending ? (
+                  {isBatchUnsubscribing ? (
                     <Loader2Icon className="size-3 animate-spin" aria-hidden="true" />
                   ) : (
                     <BellOffIcon className="size-3" aria-hidden="true" />
@@ -507,12 +475,9 @@ export function MessageListPane({
           <UnsubscribeResultBanner
             result={batchUnsubResult}
             error={batchUnsubError}
-            isRetrying={unsubscribeMutation.isPending}
+            isRetrying={isBatchUnsubscribing}
             onRetry={() => void handleBatchUnsubscribe()}
-            onDismiss={() => {
-              setBatchUnsubResult(null);
-              setBatchUnsubError(null);
-            }}
+            onDismiss={dismissBatchUnsubscribe}
           />
         </div>
       )}

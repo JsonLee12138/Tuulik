@@ -11,12 +11,15 @@ export function getSafeMailtoHref(target: string | null | undefined): string | n
   if (trimmed.length === 0) {
     return null;
   }
-  // Reject ASCII control characters (newlines, tabs, null bytes) to avoid header/URI smuggling.
+  // Reject ASCII and percent-encoded control characters (e.g. %0a, %0d) to avoid header/URI smuggling.
   for (let i = 0; i < trimmed.length; i += 1) {
     const code = trimmed.charCodeAt(i);
     if (code <= 0x1f || code === 0x7f) {
       return null;
     }
+  }
+  if (/(?:%0[0-9a-f]|%1[0-9a-f]|%7f)/i.test(trimmed)) {
+    return null;
   }
   if (!/^mailto:/i.test(trimmed)) {
     return null;
@@ -26,8 +29,30 @@ export function getSafeMailtoHref(target: string | null | undefined): string | n
     return null;
   }
   const recipientPart = body.split("?")[0]?.trim() ?? "";
-  if (recipientPart.length === 0 || !recipientPart.includes("@")) {
+  if (recipientPart.length === 0) {
     return null;
+  }
+  const recipients = recipientPart.split(",").map((addr) => addr.trim());
+  for (const recipient of recipients) {
+    if (recipient.length === 0) {
+      return null;
+    }
+    const parts = recipient.split("@");
+    if (parts.length !== 2) {
+      return null;
+    }
+    const [local, domain] = parts;
+    if (
+      !local ||
+      !domain ||
+      /\s/.test(local) ||
+      /\s/.test(domain) ||
+      domain.startsWith(".") ||
+      domain.endsWith(".") ||
+      domain.includes("..")
+    ) {
+      return null;
+    }
   }
   return `mailto:${body}`;
 }

@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useState } from "react";
 import {
   ArchiveIcon,
   BellOffIcon,
@@ -15,16 +15,14 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { handleRadioGroupKeyDown } from "@/lib/radiogroup-key";
 import { cn } from "@/lib/utils";
-import { useUnsubscribeSender } from "@/services/queries/cleanup";
-import { sanitizeCredentialError } from "@/services/queries/credentials";
 import type {
   AccountSummary,
   CategorySummary,
   CleanupAction,
-  UnsubscribeSenderResult,
 } from "@/services/transport";
 import type { CleanupPlanRequest } from "./cleanup-review-dialog";
 import { UnsubscribeResultBanner } from "./unsubscribe-result-banner";
+import { useTargetUnsubscribe } from "./use-target-unsubscribe";
 
 type ReadFilterState = "all" | "unread" | "read";
 
@@ -70,34 +68,27 @@ export function CategoryCleanupBar({
   const [readFilter, setReadFilter] = useState<ReadFilterState>("all");
   const [senderEmail, setSenderEmail] = useState("");
 
-  const unsubscribeMutation = useUnsubscribeSender();
-  const unsubSeqRef = useRef(0);
-  const [unsubResult, setUnsubResult] = useState<UnsubscribeSenderResult | null>(
-    null,
-  );
-  const [unsubError, setUnsubError] = useState<string | null>(null);
-
   const targetUnsubscribeId =
     selectedIds.size === 1
       ? (Array.from(selectedIds)[0] ?? null)
       : activeMessageId;
-  const [trackedTargetId, setTrackedTargetId] = useState(targetUnsubscribeId);
+
+  const {
+    result: unsubResult,
+    error: unsubError,
+    isPending: isUnsubscribing,
+    trigger: handleUnsubscribe,
+    dismiss: dismissUnsubscribe,
+  } = useTargetUnsubscribe(targetUnsubscribeId, scopeResetKey);
 
   if (prevScopeKey !== scopeResetKey) {
     setPrevScopeKey(scopeResetKey);
     setOlderThanDays(null);
     setReadFilter("all");
     setSenderEmail("");
-    setUnsubResult(null);
-    setUnsubError(null);
   }
 
-  if (trackedTargetId !== targetUnsubscribeId) {
-    setTrackedTargetId(targetUnsubscribeId);
-    setUnsubResult(null);
-    setUnsubError(null);
-  }
-
+  const hasManualSelection = selectedIds.size > 0;
   const trimmedSender = senderEmail.trim();
   const hasCleanupFilters = Boolean(
     olderThanDays !== null || readFilter !== "all" || trimmedSender.length > 0,
@@ -133,33 +124,6 @@ export function CategoryCleanupBar({
       action,
       scopeLabel: `${scopeTitle}${hasCleanupFilters ? "（已筛选）" : ""}`,
     });
-  };
-
-  const handleUnsubscribe = async () => {
-    if (!targetUnsubscribeId || unsubscribeMutation.isPending) {
-      return;
-    }
-    const seq = unsubSeqRef.current + 1;
-    unsubSeqRef.current = seq;
-    const requestedId = targetUnsubscribeId;
-    setUnsubResult(null);
-    setUnsubError(null);
-    try {
-      const result = await unsubscribeMutation.mutateAsync({
-        messageId: requestedId,
-      });
-      if (unsubSeqRef.current !== seq) {
-        return;
-      }
-      setUnsubResult(result);
-    } catch (error) {
-      if (unsubSeqRef.current !== seq) {
-        return;
-      }
-      setUnsubError(
-        sanitizeCredentialError(error, undefined, "一键退订请求失败，请稍后重试"),
-      );
-    }
   };
 
   const resetFilters = () => {
@@ -231,127 +195,167 @@ export function CategoryCleanupBar({
 
       {expanded && (
         <div className="mt-2 space-y-2 border-t border-border/70 pt-2">
-          {/* Time & Read filters */}
-          <div className="flex flex-wrap items-center gap-2">
-            <div
-              role="radiogroup"
-              aria-label="清理时间范围"
-              onKeyDown={(event) => {
-                const values = OLDER_THAN_OPTIONS.map((opt) => opt.value);
-                handleRadioGroupKeyDown(
-                  event,
-                  values,
-                  values.indexOf(olderThanDays),
-                  setOlderThanDays,
-                );
-              }}
-              className="flex flex-wrap items-center gap-1"
+          {hasManualSelection && (
+            <p
+              role="status"
+              className="rounded-md border border-border bg-muted/60 px-2.5 py-1.5 text-[11px] font-medium text-foreground"
             >
-              {OLDER_THAN_OPTIONS.map((opt, index) => {
-                const isSelected = olderThanDays === opt.value;
-                const activeIndex = OLDER_THAN_OPTIONS.findIndex(
-                  (item) => item.value === olderThanDays,
-                );
-                return (
-                  <button
-                    key={opt.label}
-                    type="button"
-                    role="radio"
-                    aria-checked={isSelected}
-                    tabIndex={index === (activeIndex >= 0 ? activeIndex : 0) ? 0 : -1}
-                    onClick={() => setOlderThanDays(opt.value)}
-                    className={cn(
-                      "rounded-md border px-2 py-0.5 text-[11px] transition-colors focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none",
-                      isSelected
-                        ? "border-foreground bg-foreground text-background font-medium"
-                        : "border-border bg-background text-muted-foreground hover:bg-muted hover:text-foreground",
-                    )}
-                  >
-                    {opt.label}
-                  </button>
-                );
-              })}
+              已勾选邮件，将以手动勾选范围为准（共 {selectedIds.size} 封），以下条件筛选已禁用。
+            </p>
+          )}
+
+          {/* Time & Read filters + Sender filter */}
+          <fieldset
+            disabled={hasManualSelection}
+            className={cn(
+              "m-0 space-y-2 border-0 p-0",
+              hasManualSelection && "opacity-60",
+            )}
+          >
+            <div className="flex flex-wrap items-center gap-2">
+              <div
+                role="radiogroup"
+                aria-label="清理时间范围"
+                onKeyDown={(event) => {
+                  if (hasManualSelection) {
+                    return;
+                  }
+                  const values = OLDER_THAN_OPTIONS.map((opt) => opt.value);
+                  handleRadioGroupKeyDown(
+                    event,
+                    values,
+                    values.indexOf(olderThanDays),
+                    setOlderThanDays,
+                  );
+                }}
+                className="flex flex-wrap items-center gap-1"
+              >
+                {OLDER_THAN_OPTIONS.map((opt, index) => {
+                  const isSelected = olderThanDays === opt.value;
+                  const activeIndex = OLDER_THAN_OPTIONS.findIndex(
+                    (item) => item.value === olderThanDays,
+                  );
+                  return (
+                    <button
+                      key={opt.label}
+                      type="button"
+                      role="radio"
+                      aria-checked={isSelected}
+                      disabled={hasManualSelection}
+                      tabIndex={
+                        index === (activeIndex >= 0 ? activeIndex : 0) ? 0 : -1
+                      }
+                      onClick={() => {
+                        if (!hasManualSelection) {
+                          setOlderThanDays(opt.value);
+                        }
+                      }}
+                      className={cn(
+                        "rounded-md border px-2 py-0.5 text-[11px] transition-colors focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none disabled:cursor-not-allowed",
+                        isSelected
+                          ? "border-foreground bg-foreground text-background font-medium"
+                          : "border-border bg-background text-muted-foreground hover:bg-muted hover:text-foreground",
+                      )}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div
+                role="radiogroup"
+                aria-label="清理已读状态"
+                onKeyDown={(event) => {
+                  if (hasManualSelection) {
+                    return;
+                  }
+                  const values = READ_FILTER_OPTIONS.map((opt) => opt.value);
+                  handleRadioGroupKeyDown(
+                    event,
+                    values,
+                    values.indexOf(readFilter),
+                    setReadFilter,
+                  );
+                }}
+                className="flex flex-wrap items-center gap-1"
+              >
+                {READ_FILTER_OPTIONS.map((opt, index) => {
+                  const isSelected = readFilter === opt.value;
+                  const activeIndex = READ_FILTER_OPTIONS.findIndex(
+                    (item) => item.value === readFilter,
+                  );
+                  return (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      role="radio"
+                      aria-label={opt.ariaLabel}
+                      aria-checked={isSelected}
+                      disabled={hasManualSelection}
+                      tabIndex={
+                        index === (activeIndex >= 0 ? activeIndex : 0) ? 0 : -1
+                      }
+                      onClick={() => {
+                        if (!hasManualSelection) {
+                          setReadFilter(opt.value);
+                        }
+                      }}
+                      className={cn(
+                        "rounded-md border px-2 py-0.5 text-[11px] transition-colors focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none disabled:cursor-not-allowed",
+                        isSelected
+                          ? "border-foreground bg-muted font-medium text-foreground"
+                          : "border-border bg-background text-muted-foreground hover:bg-muted/50 hover:text-foreground",
+                      )}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
             </div>
 
-            <div
-              role="radiogroup"
-              aria-label="清理已读状态"
-              onKeyDown={(event) => {
-                const values = READ_FILTER_OPTIONS.map((opt) => opt.value);
-                handleRadioGroupKeyDown(
-                  event,
-                  values,
-                  values.indexOf(readFilter),
-                  setReadFilter,
-                );
-              }}
-              className="flex flex-wrap items-center gap-1"
-            >
-              {READ_FILTER_OPTIONS.map((opt, index) => {
-                const isSelected = readFilter === opt.value;
-                const activeIndex = READ_FILTER_OPTIONS.findIndex(
-                  (item) => item.value === readFilter,
-                );
-                return (
-                  <button
-                    key={opt.value}
+            {/* Sender filter + reset */}
+            <div className="flex flex-wrap items-center gap-1.5">
+              <div className="relative min-w-40 flex-1">
+                <Input
+                  type="text"
+                  value={senderEmail}
+                  disabled={hasManualSelection}
+                  onChange={(event) => setSenderEmail(event.currentTarget.value)}
+                  aria-label="按发件人邮箱筛选"
+                  placeholder="按发件人邮箱筛选（如 promo@）"
+                  className="h-7 bg-background pr-7 text-xs"
+                />
+                {senderEmail && (
+                  <Button
                     type="button"
-                    role="radio"
-                    aria-label={opt.ariaLabel}
-                    aria-checked={isSelected}
-                    tabIndex={index === (activeIndex >= 0 ? activeIndex : 0) ? 0 : -1}
-                    onClick={() => setReadFilter(opt.value)}
-                    className={cn(
-                      "rounded-md border px-2 py-0.5 text-[11px] transition-colors focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none",
-                      isSelected
-                        ? "border-foreground bg-muted font-medium text-foreground"
-                        : "border-border bg-background text-muted-foreground hover:bg-muted/50 hover:text-foreground",
-                    )}
+                    variant="ghost"
+                    size="icon-xs"
+                    disabled={hasManualSelection}
+                    aria-label="清空发件人筛选"
+                    onClick={() => setSenderEmail("")}
+                    className="absolute top-1/2 right-1 -translate-y-1/2"
                   >
-                    {opt.label}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
+                    <XIcon className="size-3" aria-hidden="true" />
+                  </Button>
+                )}
+              </div>
 
-          {/* Sender filter + unsubscribe + reset */}
-          <div className="flex flex-wrap items-center gap-1.5">
-            <div className="relative min-w-40 flex-1">
-              <Input
-                type="text"
-                value={senderEmail}
-                onChange={(event) => setSenderEmail(event.currentTarget.value)}
-                aria-label="按发件人邮箱筛选"
-                placeholder="按发件人邮箱筛选（如 promo@）"
-                className="h-7 bg-background pr-7 text-xs"
-              />
-              {senderEmail && (
+              {hasCleanupFilters && (
                 <Button
                   type="button"
                   variant="ghost"
-                  size="icon-xs"
-                  aria-label="清空发件人筛选"
-                  onClick={() => setSenderEmail("")}
-                  className="absolute top-1/2 right-1 -translate-y-1/2"
+                  size="xs"
+                  disabled={hasManualSelection}
+                  onClick={resetFilters}
+                  className="h-7 px-2 text-[11px] text-muted-foreground hover:text-foreground"
                 >
-                  <XIcon className="size-3" aria-hidden="true" />
+                  重置条件
                 </Button>
               )}
             </div>
-
-            {hasCleanupFilters && (
-              <Button
-                type="button"
-                variant="ghost"
-                size="xs"
-                onClick={resetFilters}
-                className="h-7 px-2 text-[11px] text-muted-foreground hover:text-foreground"
-              >
-                重置条件
-              </Button>
-            )}
-          </div>
+          </fieldset>
 
           {/* Cleanup action buttons */}
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -396,11 +400,11 @@ export function CategoryCleanupBar({
                 type="button"
                 variant="secondary"
                 size="xs"
-                disabled={!targetUnsubscribeId || unsubscribeMutation.isPending}
+                disabled={!targetUnsubscribeId || isUnsubscribing}
                 onClick={() => void handleUnsubscribe()}
                 className="h-7 gap-1 px-2 text-[11px]"
               >
-                {unsubscribeMutation.isPending ? (
+                {isUnsubscribing ? (
                   <Loader2Icon className="size-3 animate-spin" aria-hidden="true" />
                 ) : (
                   <BellOffIcon className="size-3" aria-hidden="true" />
@@ -413,12 +417,9 @@ export function CategoryCleanupBar({
           <UnsubscribeResultBanner
             result={unsubResult}
             error={unsubError}
-            isRetrying={unsubscribeMutation.isPending}
+            isRetrying={isUnsubscribing}
             onRetry={() => void handleUnsubscribe()}
-            onDismiss={() => {
-              setUnsubResult(null);
-              setUnsubError(null);
-            }}
+            onDismiss={dismissUnsubscribe}
           />
         </div>
       )}
