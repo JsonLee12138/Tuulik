@@ -37,17 +37,27 @@ export function sanitizeCredentialError(
     raw = fallback;
   }
 
-  if (!secret) {
-    return raw;
-  }
-
   let sanitized = raw;
-  const candidates = new Set<string>([secret, secret.trim()].filter((item) => item.length > 0));
-  for (const candidate of candidates) {
-    if (sanitized.includes(candidate)) {
-      sanitized = sanitized.split(candidate).join("[已脱敏]");
+  if (secret) {
+    const candidates = new Set<string>(
+      [secret, secret.trim()].filter((item) => item.length > 0),
+    );
+    for (const candidate of candidates) {
+      if (sanitized.includes(candidate)) {
+        sanitized = sanitized.split(candidate).join("[已脱敏]");
+      }
     }
   }
+
+  // Defensive pattern redaction for unexpected raw backend strings leaking tokens or secrets.
+  sanitized = sanitized
+    .replace(/\bBearer\s+[A-Za-z0-9._~+/-]+=*/gi, "Bearer [已脱敏]")
+    .replace(
+      /\b(password|passwd|secret|token|auth[_-]?code|api[_-]?key)\s*([:=])\s*\S+/gi,
+      "$1$2[已脱敏]",
+    )
+    .replace(/\bsk-[A-Za-z0-9_-]{8,}\b/g, "[已脱敏]");
+
   return sanitized;
 }
 

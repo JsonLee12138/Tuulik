@@ -450,4 +450,90 @@ describe("TuulikWorkbench Phase 2 Unified Inbox & Sandbox", () => {
     expect(screen.getByText("Tauri IPC")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "添加邮箱账号" })).toBeInTheDocument();
   });
+
+  it("R4: shows loading skeleton instead of flashing empty state while inline FTS5 search is in flight", async () => {
+    const user = userEvent.setup();
+    const transport = new BrowserMockTransport();
+    let resolveSearch!: (hits: []) => void;
+    const searchSpy = vi.spyOn(transport, "searchMessages").mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveSearch = resolve;
+        }),
+    );
+
+    renderWorkbench(transport);
+    await screen.findByRole("list", { name: "邮件会话列表" });
+
+    const searchInput = screen.getByRole("searchbox", { name: "搜索邮件列表" });
+    act(() => {
+      searchInput.focus();
+    });
+    await user.type(searchInput, "pending-fts5-query", { skipClick: true });
+
+    await waitFor(() => {
+      expect(searchSpy).toHaveBeenCalledWith(
+        expect.objectContaining({ query: "pending-fts5-query" }),
+      );
+    });
+
+    // While searchMessages is pending, must display loading skeleton and NEVER flash empty state
+    expect(screen.getByLabelText("邮件列表加载中")).toBeInTheDocument();
+    expect(screen.queryByText("当前筛选下没有匹配的邮件")).not.toBeInTheDocument();
+
+    // Once resolved with [], cleanly displays empty state
+    act(() => {
+      resolveSearch([]);
+    });
+    expect(await screen.findByText("当前筛选下没有匹配的邮件")).toBeInTheDocument();
+  });
+
+  it("R5: renders raw Tauri string rejections cleanly and redacts embedded secret tokens", async () => {
+    const rawSecret = "ghp_supersecrettoken998877";
+    const transport = new BrowserMockTransport();
+    vi.spyOn(transport, "listMessages").mockRejectedValue(
+      `IPC daemon auth failed: token=${rawSecret} on socket`,
+    );
+
+    renderWorkbench(transport);
+
+    expect(await screen.findByText("无法读取守护进程数据")).toBeInTheDocument();
+    expect(
+      screen.getByText("IPC daemon auth failed: token=[已脱敏] on socket"),
+    ).toBeInTheDocument();
+    expect(document.body.textContent).not.toContain(rawSecret);
+  });
+
+  it("Nit #2: moves DOM focus on ArrowDown/ArrowUp in message list while ignoring row action buttons", async () => {
+    renderWorkbench();
+
+    const list = await screen.findByRole("list", { name: "邮件会话列表" });
+    const rowButtons = list.querySelectorAll<HTMLButtonElement>(
+      'button[data-message-item-button="true"]',
+    );
+    expect(rowButtons.length).toBeGreaterThanOrEqual(2);
+
+    const firstRowBtn = rowButtons[0]!;
+    const secondRowBtn = rowButtons[1]!;
+
+    // Pressing ArrowDown on the first message button selects & focuses the second message button
+    act(() => {
+      firstRowBtn.focus();
+    });
+    fireEvent.keyDown(firstRowBtn, { key: "ArrowDown" });
+    await waitFor(() => {
+      expect(document.activeElement).toBe(secondRowBtn);
+    });
+
+    // Pressing ArrowUp on a row's toggle-read button must NOT hijack focus/selection
+    const toggleButtons = list.querySelectorAll<HTMLButtonElement>(
+      'button[data-row-action="toggle-read"]',
+    );
+    const secondToggleBtn = toggleButtons[1]!;
+    act(() => {
+      secondToggleBtn.focus();
+    });
+    fireEvent.keyDown(secondToggleBtn, { key: "ArrowUp" });
+    expect(document.activeElement).toBe(secondToggleBtn);
+  });
 });

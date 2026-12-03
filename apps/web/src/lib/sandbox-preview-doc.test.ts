@@ -49,7 +49,7 @@ describe("buildSandboxedPreviewSrcDoc", () => {
 });
 
 describe("buildSanitizedMessageUrl", () => {
-  it("preserves existing query parameters when toggling remoteImages=1", () => {
+  it("allows tuulik-mail: and tuulik-mail.localhost http/https URLs while preserving query params", () => {
     const enabled = buildSanitizedMessageUrl(
       "tuulik-mail://localhost/messages/msg-1?theme=dark&v=2",
       true,
@@ -63,9 +63,28 @@ describe("buildSanitizedMessageUrl", () => {
       false,
     );
     expect(disabled).toBe("tuulik-mail://localhost/messages/msg-1?theme=dark");
+
+    const httpLocal = buildSanitizedMessageUrl(
+      "http://tuulik-mail.localhost/messages/msg-2?theme=light",
+      true,
+    );
+    expect(httpLocal).toBe(
+      "http://tuulik-mail.localhost/messages/msg-2?theme=light&remoteImages=1",
+    );
+
+    const httpsLocal = buildSanitizedMessageUrl(
+      "https://tuulik-mail.localhost/messages/msg-3?remoteImages=1&mode=strict",
+      false,
+    );
+    expect(httpsLocal).toBe("https://tuulik-mail.localhost/messages/msg-3?mode=strict");
   });
 
-  it("rejects dangerous schemes like javascript: and data:", () => {
+  it("rejects protocol-relative URLs, external HTTP(S) domains, relative paths, and dangerous schemes", () => {
+    expect(buildSanitizedMessageUrl("//evil.example/x", true)).toBeNull();
+    expect(buildSanitizedMessageUrl("/\\evil.example/x", true)).toBeNull();
+    expect(buildSanitizedMessageUrl("https://evil.example/x", true)).toBeNull();
+    expect(buildSanitizedMessageUrl("http://evil.example/x", false)).toBeNull();
+    expect(buildSanitizedMessageUrl("/messages/msg-1", true)).toBeNull();
     expect(buildSanitizedMessageUrl("javascript:alert(1)", true)).toBeNull();
     expect(buildSanitizedMessageUrl("data:text/html,<script>1</script>", false)).toBeNull();
     expect(buildSanitizedMessageUrl("   ", true)).toBeNull();

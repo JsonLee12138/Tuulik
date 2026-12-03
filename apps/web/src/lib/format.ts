@@ -72,6 +72,9 @@ export function formatRelativeTime(isoValue: string, nowMs: number = Date.now())
   }
 
   const diffMs = nowMs - targetMs;
+  if (diffMs < 0) {
+    return formatDateTimeLabel(isoValue);
+  }
   if (diffMs < 60_000) {
     return "刚刚";
   }

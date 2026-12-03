@@ -327,6 +327,7 @@ export function TuulikWorkbench() {
         setUnreadOnly(false);
       }
       setSearchQuery("");
+      clearSelection();
       setSelectedMessageId(hit.id);
       if (isMobile) {
         setMobilePane("reader");
@@ -336,6 +337,7 @@ export function TuulikWorkbench() {
       }
     },
     [
+      clearSelection,
       handleToggleMessageRead,
       isMobile,
       selectedAccountId,
@@ -402,11 +404,12 @@ export function TuulikWorkbench() {
   const listLoading =
     accountsQuery.isLoading ||
     categoriesQuery.isLoading ||
-    (!isSearchActive && messagesQuery.isLoading);
-  const listError =
-    (accountsQuery.error as Error | null) ??
-    (categoriesQuery.error as Error | null) ??
-    (isSearchActive ? (inlineSearchQuery.error as Error | null) : (messagesQuery.error as Error | null)) ??
+    (!isSearchActive && messagesQuery.isLoading) ||
+    (isSearchActive && inlineSearchQuery.isPending);
+  const listError: unknown =
+    accountsQuery.error ??
+    categoriesQuery.error ??
+    (isSearchActive ? inlineSearchQuery.error : messagesQuery.error) ??
     null;
 
   const isInlineSearching =
@@ -459,10 +462,10 @@ export function TuulikWorkbench() {
         <SidebarNav
           accounts={accountsQuery.data}
           accountsLoading={accountsQuery.isLoading}
-          accountsError={accountsQuery.error as Error | null}
+          accountsError={accountsQuery.error}
           categories={categoriesQuery.data}
           categoriesLoading={categoriesQuery.isLoading}
-          categoriesError={categoriesQuery.error as Error | null}
+          categoriesError={categoriesQuery.error}
           daemonStatus={daemonQuery.data}
           aiRoutingStatus={aiRoutingQuery.data}
           selectedAccountId={selectedAccountId}
@@ -520,10 +523,10 @@ export function TuulikWorkbench() {
         transportMode={transport.mode}
         daemonStatus={daemonQuery.data}
         daemonLoading={daemonQuery.isLoading}
-        daemonError={daemonQuery.error as Error | null}
+        daemonError={daemonQuery.error}
         aiRoutingStatus={aiRoutingQuery.data}
         aiLoading={aiRoutingQuery.isLoading}
-        aiError={aiRoutingQuery.error as Error | null}
+        aiError={aiRoutingQuery.error}
         onOpenApprovals={() => setApprovalsOpen(true)}
         onOpenAiRouting={() => setAiRoutingOpen(true)}
       />
@@ -533,7 +536,7 @@ export function TuulikWorkbench() {
         onOpenChange={setApprovalsOpen}
         proposals={approvalsQuery.data}
         isLoading={approvalsQuery.isLoading}
-        error={approvalsQuery.error as Error | null}
+        error={approvalsQuery.error}
         onRetry={() => {
           void approvalsQuery.refetch();
         }}
@@ -545,7 +548,7 @@ export function TuulikWorkbench() {
         aiRoutingStatus={aiRoutingQuery.data}
         daemonStatus={daemonQuery.data}
         isLoading={aiRoutingQuery.isLoading}
-        error={aiRoutingQuery.error as Error | null}
+        error={aiRoutingQuery.error}
         onRetry={() => {
           void aiRoutingQuery.refetch();
         }}

@@ -26,6 +26,7 @@ import {
   formatScheduleLabel,
   hitRateToPercent,
 } from "@/lib/format";
+import { sanitizeCredentialError } from "@/services/queries/credentials";
 import type { AiRoutingStatus, DaemonStatus } from "@/services/transport";
 
 export interface AiRoutingSheetProps {
@@ -34,7 +35,7 @@ export interface AiRoutingSheetProps {
   aiRoutingStatus: AiRoutingStatus | undefined;
   daemonStatus: DaemonStatus | undefined;
   isLoading: boolean;
-  error: Error | null;
+  error: unknown;
   onRetry: () => void;
 }
 
@@ -76,7 +77,13 @@ export function AiRoutingSheet({
               <Alert variant="destructive">
                 <AlertTitle>AI 引擎状态读取失败</AlertTitle>
                 <AlertDescription className="mt-1 space-y-2">
-                  <p>{error.message}</p>
+                  <p>
+                    {sanitizeCredentialError(
+                      error,
+                      undefined,
+                      "无法读取 AI 引擎状态，请检查守护进程连接。",
+                    )}
+                  </p>
                   <Button type="button" variant="outline" size="sm" onClick={onRetry}>
                     <RefreshCwIcon className="size-3.5" aria-hidden="true" />
                     重试连接

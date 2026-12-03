@@ -99,14 +99,69 @@ export function useSearchMessages(
 }
 
 interface MarkReadRollbackContext {
-  previousLists: Array<[readonly unknown[], InfiniteData<ListMessagesResult, number> | undefined]>;
-  previousDetail: MessageDetail | undefined;
-  previousSearches: Array<[readonly unknown[], MessageSearchHit[] | undefined]>;
+  previousIsRead: boolean;
 }
+
+const MARK_MESSAGE_READ_MUTATION_KEY = [
+  ...tuulikQueryKeys.messages(),
+  "mark-read",
+] as const;
 
 export function useMarkMessageRead() {
   const transport = useTuulikTransport();
   const queryClient = useQueryClient();
+
+  const applyReadStateForMessage = (messageId: string, isRead: boolean) => {
+    const listPrefix = [...tuulikQueryKeys.messages(), "list"] as const;
+    const searchPrefix = [...tuulikQueryKeys.messages(), "search"] as const;
+    const detailKey = tuulikQueryKeys.messageDetail(messageId);
+
+    const lists = queryClient.getQueriesData<
+      InfiniteData<ListMessagesResult, number>
+    >({
+      queryKey: listPrefix,
+    });
+    for (const [queryKey, data] of lists) {
+      if (!data) {
+        continue;
+      }
+      queryClient.setQueryData<InfiniteData<ListMessagesResult, number>>(
+        queryKey,
+        {
+          ...data,
+          pages: data.pages.map((page) => ({
+            ...page,
+            items: page.items.map((item) =>
+              item.id === messageId ? { ...item, isRead } : item,
+            ),
+          })),
+        },
+      );
+    }
+
+    const detail = queryClient.getQueryData<MessageDetail>(detailKey);
+    if (detail) {
+      queryClient.setQueryData<MessageDetail>(detailKey, {
+        ...detail,
+        isRead,
+      });
+    }
+
+    const searches = queryClient.getQueriesData<MessageSearchHit[]>({
+      queryKey: searchPrefix,
+    });
+    for (const [queryKey, hits] of searches) {
+      if (!hits) {
+        continue;
+      }
+      queryClient.setQueryData<MessageSearchHit[]>(
+        queryKey,
+        hits.map((hit) =>
+          hit.id === messageId ? { ...hit, isRead } : hit,
+        ),
+      );
+    }
+  };
 
   return useMutation<
     MarkMessageReadResult,
@@ -114,6 +169,7 @@ export function useMarkMessageRead() {
     MarkMessageReadInput,
     MarkReadRollbackContext
   >({
+    mutationKey: MARK_MESSAGE_READ_MUTATION_KEY,
     mutationFn: async (input) => {
       try {
         return await transport.markMessageRead(input);
@@ -134,82 +190,63 @@ export function useMarkMessageRead() {
         queryClient.cancelQueries({ queryKey: searchPrefix }),
       ]);
 
-      const previousLists = queryClient.getQueriesData<
-        InfiniteData<ListMessagesResult, number>
-      >({
-        queryKey: listPrefix,
-      });
-      const previousDetail = queryClient.getQueryData<MessageDetail>(detailKey);
-      const previousSearches = queryClient.getQueriesData<MessageSearchHit[]>({
-        queryKey: searchPrefix,
-      });
+      let previousIsRead: boolean | undefined =
+        queryClient.getQueryData<MessageDetail>(detailKey)?.isRead;
 
-      for (const [queryKey, data] of previousLists) {
-        if (!data) {
-          continue;
-        }
-        queryClient.setQueryData<InfiniteData<ListMessagesResult, number>>(
-          queryKey,
-          {
-            ...data,
-            pages: data.pages.map((page) => ({
-              ...page,
-              items: page.items.map((item) =>
-                item.id === variables.messageId
-                  ? { ...item, isRead: variables.isRead }
-                  : item,
-              ),
-            })),
-          },
-        );
-      }
-
-      if (previousDetail) {
-        queryClient.setQueryData<MessageDetail>(detailKey, {
-          ...previousDetail,
-          isRead: variables.isRead,
+      if (previousIsRead === undefined) {
+        const lists = queryClient.getQueriesData<
+          InfiniteData<ListMessagesResult, number>
+        >({
+          queryKey: listPrefix,
         });
-      }
-
-      for (const [queryKey, hits] of previousSearches) {
-        if (!hits) {
-          continue;
+        for (const [, data] of lists) {
+          const found = data?.pages
+            .flatMap((page) => page.items)
+            .find((item) => item.id === variables.messageId);
+          if (found) {
+            previousIsRead = found.isRead;
+            break;
+          }
         }
-        queryClient.setQueryData<MessageSearchHit[]>(
-          queryKey,
-          hits.map((hit) =>
-            hit.id === variables.messageId
-              ? { ...hit, isRead: variables.isRead }
-              : hit,
-          ),
-        );
       }
 
-      return { previousLists, previousDetail, previousSearches };
+      if (previousIsRead === undefined) {
+        const searches = queryClient.getQueriesData<MessageSearchHit[]>({
+          queryKey: searchPrefix,
+        });
+        for (const [, hits] of searches) {
+          const found = hits?.find((hit) => hit.id === variables.messageId);
+          if (found) {
+            previousIsRead = found.isRead;
+            break;
+          }
+        }
+      }
+
+      applyReadStateForMessage(variables.messageId, variables.isRead);
+
+      return { previousIsRead: previousIsRead ?? !variables.isRead };
     },
     onError: (_error, variables, context) => {
       if (!context) {
         return;
       }
-      for (const [queryKey, data] of context.previousLists) {
-        queryClient.setQueryData(queryKey, data);
-      }
-      if (context.previousDetail !== undefined) {
-        queryClient.setQueryData(
-          tuulikQueryKeys.messageDetail(variables.messageId),
-          context.previousDetail,
-        );
-      }
-      for (const [queryKey, hits] of context.previousSearches) {
-        queryClient.setQueryData(queryKey, hits);
-      }
+      // Targeted per-message rollback avoids clobbering concurrent mutations on other messages.
+      applyReadStateForMessage(variables.messageId, context.previousIsRead);
     },
     onSettled: async (_data, _error, variables) => {
+      // Only refetch when this is the last in-flight mark-read mutation to prevent stale race overwrites.
+      if (queryClient.isMutating({ mutationKey: MARK_MESSAGE_READ_MUTATION_KEY }) > 1) {
+        return;
+      }
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: tuulikQueryKeys.accounts() }),
         queryClient.invalidateQueries({ queryKey: tuulikQueryKeys.categories() }),
         queryClient.invalidateQueries({
           queryKey: [...tuulikQueryKeys.messages(), "list"],
+        }),
+        queryClient.invalidateQueries({
+          queryKey: [...tuulikQueryKeys.messages(), "search"],
         }),
         queryClient.invalidateQueries({
           queryKey: tuulikQueryKeys.messageDetail(variables.messageId),

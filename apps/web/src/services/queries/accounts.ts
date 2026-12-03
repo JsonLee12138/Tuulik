@@ -75,6 +75,7 @@ export function useCreateAccount() {
     onSuccess: async () => {
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: tuulikQueryKeys.accounts() }),
+        queryClient.invalidateQueries({ queryKey: tuulikQueryKeys.credentials() }),
         queryClient.invalidateQueries({ queryKey: tuulikQueryKeys.daemonStatus() }),
       ]);
     },

@@ -50,10 +50,10 @@ import type {
 export interface SidebarNavProps {
   accounts: AccountSummary[] | undefined;
   accountsLoading: boolean;
-  accountsError: Error | null;
+  accountsError: unknown;
   categories: CategorySummary[] | undefined;
   categoriesLoading: boolean;
-  categoriesError: Error | null;
+  categoriesError: unknown;
   daemonStatus: DaemonStatus | undefined;
   aiRoutingStatus: AiRoutingStatus | undefined;
   selectedAccountId: string | null;
@@ -221,7 +221,7 @@ export function SidebarNav({
                     </div>
                   )}
 
-                  {accountsError && !accountsLoading && (
+                  {Boolean(accountsError) && !accountsLoading && (
                     <div className="mx-2 my-1 rounded-md border border-destructive/30 bg-destructive/5 p-2 text-xs text-destructive">
                       <p className="font-medium">账号状态读取失败</p>
                       <Button
@@ -301,7 +301,7 @@ export function SidebarNav({
                     </div>
                   )}
 
-                  {categoriesError && !categoriesLoading && (
+                  {Boolean(categoriesError) && !categoriesLoading && (
                     <div className="mx-2 my-1 rounded-md border border-destructive/30 bg-destructive/5 p-2 text-xs text-destructive">
                       <p className="font-medium">AI 分类读取失败</p>
                       <Button

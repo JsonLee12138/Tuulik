@@ -8,7 +8,7 @@ export interface SandboxedPreviewContent {
   bodyMetadataNote?: string;
 }
 
-const ALLOWED_SANDBOX_PROTOCOLS = new Set(["tuulik-mail:", "http:", "https:"]);
+const ALLOWED_HTTP_SANDBOX_HOST = "tuulik-mail.localhost";
 
 function escapeHtml(text: string): string {
   return text
@@ -21,23 +21,34 @@ function escapeHtml(text: string): string {
 
 /**
  * Safely toggles `remoteImages=1` on a sanitized backend message URL while
- * preserving existing query parameters and rejecting disallowed schemes
- * (e.g. `javascript:`, `data:`).
+ * preserving existing query parameters and strictly allowing only:
+ * - `tuulik-mail:` custom protocol URLs
+ * - `http:` / `https:` URLs targeting `tuulik-mail.localhost` (Tauri Windows custom protocol mapping)
+ *
+ * Protocol-relative (`//`, `/\`), arbitrary external `http:`/`https:` hosts,
+ * and dangerous schemes (`javascript:`, `data:`) are fail-closed to `null`.
  */
 export function buildSanitizedMessageUrl(
   rawUrl: string,
   allowRemoteImages: boolean,
 ): string | null {
   const trimmed = rawUrl.trim();
-  if (!trimmed) {
+  if (!trimmed || trimmed.startsWith("//") || trimmed.startsWith("/\\")) {
     return null;
   }
 
   try {
     const parsed = new URL(trimmed);
-    if (!ALLOWED_SANDBOX_PROTOCOLS.has(parsed.protocol.toLowerCase())) {
+    const protocol = parsed.protocol.toLowerCase();
+    const isCustomMailProtocol = protocol === "tuulik-mail:";
+    const isLocalhostMailProtocol =
+      (protocol === "http:" || protocol === "https:") &&
+      parsed.hostname.toLowerCase() === ALLOWED_HTTP_SANDBOX_HOST;
+
+    if (!isCustomMailProtocol && !isLocalhostMailProtocol) {
       return null;
     }
+
     if (allowRemoteImages) {
       parsed.searchParams.set("remoteImages", "1");
     } else {
@@ -45,20 +56,7 @@ export function buildSanitizedMessageUrl(
     }
     return parsed.toString();
   } catch {
-    if (!trimmed.startsWith("/")) {
-      return null;
-    }
-    const [withoutHash, hashPart] = trimmed.split("#", 2);
-    const [pathname, queryPart] = (withoutHash ?? "").split("?", 2);
-    const params = new URLSearchParams(queryPart ?? "");
-    if (allowRemoteImages) {
-      params.set("remoteImages", "1");
-    } else {
-      params.delete("remoteImages");
-    }
-    const qs = params.toString();
-    const rebuilt = `${pathname ?? ""}${qs ? `?${qs}` : ""}`;
-    return hashPart !== undefined ? `${rebuilt}#${hashPart}` : rebuilt;
+    return null;
   }
 }
 

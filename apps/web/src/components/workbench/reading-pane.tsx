@@ -502,6 +502,7 @@ export function ReadingPane({
         <div className="relative flex min-h-0 flex-1 flex-col bg-background">
           {useDirectSanitizedSrc && resolvedHtmlUrl ? (
             <iframe
+              key={detail.id}
               sandbox=""
               referrerPolicy="no-referrer"
               src={resolvedHtmlUrl}
@@ -510,6 +511,7 @@ export function ReadingPane({
             />
           ) : (
             <iframe
+              key={detail.id}
               sandbox=""
               referrerPolicy="no-referrer"
               srcDoc={fallbackSrcDoc}

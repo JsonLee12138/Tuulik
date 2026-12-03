@@ -38,6 +38,7 @@ import {
   getUrgencyMeta,
 } from "@/lib/format";
 import { cn } from "@/lib/utils";
+import { sanitizeCredentialError } from "@/services/queries/credentials";
 import type {
   AccountSummary,
   CategorySummary,
@@ -60,7 +61,7 @@ export interface MessageListPaneProps {
   selectedIds: Set<string>;
   isLoading: boolean;
   isSyncing: boolean;
-  error: Error | null;
+  error: unknown;
   syncError: string | null;
   onSearchChange: (value: string) => void;
   onToggleUnreadOnly: (next: boolean) => void;
@@ -138,6 +139,15 @@ export function MessageListPane({
       if (event.key !== "ArrowDown" && event.key !== "ArrowUp") {
         return;
       }
+      // Ignore arrow key events originating from batch checkboxes or row quick-action buttons.
+      const targetEl = event.target instanceof HTMLElement ? event.target : null;
+      if (
+        targetEl?.closest(
+          '[role="checkbox"], input[type="checkbox"], [data-row-action="toggle-read"]',
+        )
+      ) {
+        return;
+      }
       event.preventDefault();
       const currentIndex = messages.findIndex((msg) => msg.id === selectedMessageId);
       const nextIndex =
@@ -147,6 +157,11 @@ export function MessageListPane({
       const nextMessage = messages[nextIndex];
       if (nextMessage) {
         onSelectMessage(nextMessage);
+        const listEl = event.currentTarget;
+        const buttons = listEl.querySelectorAll<HTMLButtonElement>(
+          'button[data-message-item-button="true"]',
+        );
+        buttons[nextIndex]?.focus();
       }
     },
     [messages, selectedMessageId, onSelectMessage],
@@ -367,7 +382,7 @@ export function MessageListPane({
 
       {/* List content with Loading / Error / Empty states */}
       <ScrollArea className="min-h-0 flex-1">
-        {isLoading ? (
+        {isLoading || (searchQuery.trim().length > 0 && isSearching && messages.length === 0) ? (
           <div className="space-y-3 p-3" role="status" aria-label="邮件列表加载中">
             {Array.from({ length: 5 }).map((_, index) => (
               <div
@@ -388,7 +403,13 @@ export function MessageListPane({
             <Alert variant="destructive">
               <AlertTitle>无法读取守护进程数据</AlertTitle>
               <AlertDescription className="mt-1 space-y-2">
-                <p>{error.message || "与本地 tuulik-daemon 的 IPC 通信暂时中断。"}</p>
+                <p>
+                  {sanitizeCredentialError(
+                    error,
+                    undefined,
+                    "与本地 tuulik-daemon 的 IPC 通信暂时中断。",
+                  )}
+                </p>
                 <Button type="button" variant="outline" size="sm" onClick={onRetry}>
                   <RefreshCwIcon className="size-3.5" aria-hidden="true" />
                   重试连接
@@ -473,6 +494,7 @@ export function MessageListPane({
 
                     <button
                       type="button"
+                      data-message-item-button="true"
                       aria-current={isSelected ? "true" : undefined}
                       onClick={() => onSelectMessage(message)}
                       className="flex min-w-0 flex-1 flex-col gap-1 rounded-sm text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
@@ -559,6 +581,7 @@ export function MessageListPane({
                         type="button"
                         variant="ghost"
                         size="icon-xs"
+                        data-row-action="toggle-read"
                         aria-label={
                           message.isRead
                             ? `标为未读：${message.subject}`
