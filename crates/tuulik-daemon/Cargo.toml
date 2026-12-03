@@ -1,0 +1,24 @@
+[package]
+name = "tuulik-daemon"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Headless desktop background daemon, tri-platform Factory+Adapter implementations, scheduler, and local IPC boundary for Tuulik"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tuulik-ai = { workspace = true, features = ["ai-cli"] }
+tuulik-core.workspace = true
+tuulik-mail.workspace = true
+zeroize.workspace = true
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "tuulik-daemon"
+path = "src/main.rs"

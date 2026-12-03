@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Tuulik
+GenericName=Intelligent Email Client
+Comment=Quiet-by-default multi-account email client with wind-chime notifications
+Exec=@BINDIR@/tuulik-app %u
+Icon=tuulik
+Terminal=false
+Categories=Network;Email;
+Keywords=email;mail;imap;smtp;mcp;ai;
+StartupNotify=true
+StartupWMClass=tuulik
+X-AppVersion=@VERSION@

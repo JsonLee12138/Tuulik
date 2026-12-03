@@ -1,0 +1,29 @@
+[package]
+name = "tuulik-app"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Thin Tauri v2 desktop shell forwarding Day-1 commands to TuulikService"
+
+[features]
+default = []
+# Enabled by `tauri build` once `apps/web/dist` has been built. Left off in
+# default workspace builds so `cargo check/clippy/test` succeed with `devUrl`
+# while `apps/web/dist` does not exist yet (tauri.conf.json keeps the exact
+# `frontendDist = "../../apps/web/dist"` contract).
+custom-protocol = ["tauri/custom-protocol"]
+
+[build-dependencies]
+tauri-build.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+tauri.workspace = true
+tuulik-core.workspace = true
+tuulik-daemon.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,37 @@
+# Tuulik: build, lint, test, and CI entry points.
+
+CARGO ?= cargo
+
+.PHONY: help build lint test ci fmt check-core clean
+
+help:
+	@echo "Tuulik"
+	@echo
+	@echo "  make build       compile workspace (debug)"
+	@echo "  make lint        rustfmt --check and clippy -D warnings"
+	@echo "  make test        run full Rust workspace unit tests"
+	@echo "  make check-core  verify cross-platform core feature matrix"
+	@echo "  make ci          run full lint, test, and feature matrix gates"
+	@echo "  make fmt         format workspace in place"
+	@echo "  make clean       cargo clean"
+
+build:
+	$(CARGO) build --workspace
+
+lint:
+	$(CARGO) xtask lint
+
+test:
+	$(CARGO) xtask test
+
+check-core:
+	$(CARGO) xtask check-core
+
+ci:
+	$(CARGO) xtask ci
+
+fmt:
+	$(CARGO) xtask fmt-fix
+
+clean:
+	$(CARGO) clean

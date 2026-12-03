@@ -1,0 +1,308 @@
+//! Platform-agnostic domain types shared across desktop and future mobile
+//! targets.
+
+use serde::{Deserialize, Serialize};
+
+/// Wind-chime notification urgency level decoupled from mail category.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Urgency {
+    Instant,
+    Digest,
+    Silent,
+}
+
+impl Urgency {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Instant => "instant",
+            Self::Digest => "digest",
+            Self::Silent => "silent",
+        }
+    }
+
+    pub fn from_db(value: &str) -> Option<Self> {
+        match value {
+            "instant" => Some(Self::Instant),
+            "digest" => Some(Self::Digest),
+            "silent" => Some(Self::Silent),
+            _ => None,
+        }
+    }
+}
+
+/// Sync health state for a configured email account.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SyncStatus {
+    Idle,
+    Syncing,
+    Error,
+    AuthExpired,
+}
+
+impl SyncStatus {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Idle => "idle",
+            Self::Syncing => "syncing",
+            Self::Error => "error",
+            Self::AuthExpired => "auth_expired",
+        }
+    }
+
+    pub fn from_db(value: &str) -> Option<Self> {
+        match value {
+            "idle" => Some(Self::Idle),
+            "syncing" => Some(Self::Syncing),
+            "error" => Some(Self::Error),
+            "auth_expired" => Some(Self::AuthExpired),
+            _ => None,
+        }
+    }
+}
+
+/// Authentication mechanism for a mail account.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AuthMode {
+    Oauth2Pkce,
+    AppPassword,
+    BasicTls,
+}
+
+impl AuthMode {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Oauth2Pkce => "oauth2_pkce",
+            Self::AppPassword => "app_password",
+            Self::BasicTls => "basic_tls",
+        }
+    }
+}
+
+/// Provenance of a message triage decision.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TriageSource {
+    UserMark,
+    L0Rule,
+    L1Decision,
+    L2Llm,
+    Fallback,
+}
+
+impl TriageSource {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::UserMark => "user_mark",
+            Self::L0Rule => "l0_rule",
+            Self::L1Decision => "l1_decision",
+            Self::L2Llm => "l2_llm",
+            Self::Fallback => "fallback",
+        }
+    }
+}
+
+/// Matching strategy for an L0 deterministic rule.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum RuleMatchType {
+    Sender,
+    Domain,
+    ListId,
+    Header,
+    SubjectPattern,
+}
+
+impl RuleMatchType {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Sender => "sender",
+            Self::Domain => "domain",
+            Self::ListId => "list_id",
+            Self::Header => "header",
+            Self::SubjectPattern => "subject_pattern",
+        }
+    }
+}
+
+/// Origin of an L0 rule.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum RuleSource {
+    User,
+    DailyDistill,
+    WeeklyDistill,
+    MonthlyDistill,
+}
+
+impl RuleSource {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::User => "user",
+            Self::DailyDistill => "daily_distill",
+            Self::WeeklyDistill => "weekly_distill",
+            Self::MonthlyDistill => "monthly_distill",
+        }
+    }
+}
+
+/// Cadence tier for periodic rule distillation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum DistillationTier {
+    Daily,
+    Weekly,
+    Monthly,
+}
+
+impl DistillationTier {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Daily => "daily",
+            Self::Weekly => "weekly",
+            Self::Monthly => "monthly",
+        }
+    }
+}
+
+/// Lifecycle state of a distillation run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum DistillationStatus {
+    Running,
+    Completed,
+    Failed,
+}
+
+impl DistillationStatus {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Running => "running",
+            Self::Completed => "completed",
+            Self::Failed => "failed",
+        }
+    }
+}
+
+/// High-risk proposal category stored in `approval_queue` (ADR-002).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ApprovalKind {
+    ExpungeMessages,
+    BulkCrossCategoryDelete,
+    HighRiskUnsubscribe,
+    HighRiskRuleChange,
+}
+
+impl ApprovalKind {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::ExpungeMessages => "expunge_messages",
+            Self::BulkCrossCategoryDelete => "bulk_cross_category_delete",
+            Self::HighRiskUnsubscribe => "high_risk_unsubscribe",
+            Self::HighRiskRuleChange => "high_risk_rule_change",
+        }
+    }
+
+    pub fn from_db(value: &str) -> Option<Self> {
+        match value {
+            "expunge_messages" => Some(Self::ExpungeMessages),
+            "bulk_cross_category_delete" => Some(Self::BulkCrossCategoryDelete),
+            "high_risk_unsubscribe" => Some(Self::HighRiskUnsubscribe),
+            "high_risk_rule_change" => Some(Self::HighRiskRuleChange),
+            _ => None,
+        }
+    }
+
+    /// Destructive deletions require OS-native verification (Touch ID /
+    /// password) before execution (ADR-002).
+    pub const fn requires_os_auth(self) -> bool {
+        matches!(self, Self::ExpungeMessages | Self::BulkCrossCategoryDelete)
+    }
+}
+
+/// Origin of an approval proposal.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ApprovalSource {
+    McpClient,
+    DaemonDistill,
+    BulkCleanup,
+    UserWorkflow,
+}
+
+impl ApprovalSource {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::McpClient => "mcp_client",
+            Self::DaemonDistill => "daemon_distill",
+            Self::BulkCleanup => "bulk_cleanup",
+            Self::UserWorkflow => "user_workflow",
+        }
+    }
+
+    pub fn from_db(value: &str) -> Option<Self> {
+        match value {
+            "mcp_client" => Some(Self::McpClient),
+            "daemon_distill" => Some(Self::DaemonDistill),
+            "bulk_cleanup" => Some(Self::BulkCleanup),
+            "user_workflow" => Some(Self::UserWorkflow),
+            _ => None,
+        }
+    }
+}
+
+/// Lifecycle state of an entry in `approval_queue`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ApprovalStatus {
+    PendingBatchReview,
+    Approved,
+    Rejected,
+    Expired,
+}
+
+impl ApprovalStatus {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::PendingBatchReview => "pending_batch_review",
+            Self::Approved => "approved",
+            Self::Rejected => "rejected",
+            Self::Expired => "expired",
+        }
+    }
+
+    pub fn from_db(value: &str) -> Option<Self> {
+        match value {
+            "pending_batch_review" => Some(Self::PendingBatchReview),
+            "approved" => Some(Self::Approved),
+            "rejected" => Some(Self::Rejected),
+            "expired" => Some(Self::Expired),
+            _ => None,
+        }
+    }
+}
+
+/// Runtime access mode for `tuulik mcp [--read-only]`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum McpAccessMode {
+    ReadOnly,
+    ReadWrite,
+}
+
+/// Three-tier MCP tool permission taxonomy defined in ADR-002.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum McpToolTier {
+    /// Always allowed, zero write side effects.
+    L1ReadOnly,
+    /// Classification and reversible organization; disabled under `--read-only`,
+    /// always audited.
+    L2ReversibleWrite,
+    /// High-risk irreversible action; queued in `approval_queue` for batched
+    /// review and Fail-Closed OS authentication.
+    L3HighRiskApproval,
+}

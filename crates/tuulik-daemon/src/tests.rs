@@ -1,0 +1,226 @@
+use std::path::PathBuf;
+
+use tuulik_core::{
+    BatchedApprovalPolicy, DistillationTier, NotificationPayload,
+    OsAuthChallenge, ScheduledTask, Urgency,
+};
+
+use crate::DaemonRuntime;
+use crate::ipc::{
+    IPC_PROTOCOL_VERSION, IpcAuthHello, IpcEndpoint, IpcError, IpcRequest,
+    MAX_SOCKET_PATH_BYTES,
+};
+use crate::platform::auth::OsAuthFactory;
+use crate::platform::autostart::AutostartFactory;
+use crate::platform::keystore::KeyStoreFactory;
+use crate::platform::notification::NotificationFactory;
+use crate::platform::{DesktopEnv, DesktopOs, WINDOWS_CREATE_NO_WINDOW};
+use crate::scheduler::{
+    DaemonScheduler, DistillationScheduleConfig, SchedulerClock,
+};
+
+fn env_for(os: DesktopOs) -> DesktopEnv {
+    DesktopEnv {
+        os,
+        home: Some(PathBuf::from("/Users/alex")),
+        xdg_config_home: Some(PathBuf::from("/home/alex/.config")),
+        appdata: Some(PathBuf::from(r"C:\Users\alex\AppData\Roaming")),
+        display: Some(":0".to_owned()),
+        wayland_display: None,
+        username: Some("alex".to_owned()),
+    }
+}
+
+#[test]
+fn tri_platform_factories_compile_and_render_all_three_oses() {
+    let daemon_bin = PathBuf::from("/usr/local/bin/tuulik-daemon");
+    let challenge = OsAuthChallenge {
+        title: "Tuulik — Expunge".to_owned(),
+        reason: "Permanently delete 12 messages".to_owned(),
+        affected_count: 12,
+    };
+    let notify = NotificationPayload {
+        title: "OTP Code".to_owned(),
+        body: "Code 123456".to_owned(),
+        urgency: Urgency::Instant,
+        otp_code: Some("123456".to_owned()),
+    };
+
+    for os in [DesktopOs::MacOs, DesktopOs::Linux, DesktopOs::Windows] {
+        let env = env_for(os);
+        let auto = AutostartFactory::adapter_for(os)
+            .render_spec(&env, &daemon_bin)
+            .expect("autostart spec");
+        assert_eq!(auto.os, os);
+
+        let auth_plan =
+            OsAuthFactory::adapter_for(os).build_command_plan(&challenge);
+        assert_eq!(auth_plan.os, os);
+        // Never interpolate untrusted reason into script; pass via env var.
+        assert!(
+            auth_plan
+                .env_vars
+                .iter()
+                .any(|(k, v)| k == "TUULIK_AUTH_REASON"
+                    && v == &challenge.reason)
+        );
+
+        let notify_plan =
+            NotificationFactory::adapter_for(os).build_dispatch_plan(&notify);
+        assert_eq!(notify_plan.os, os);
+
+        let ks_info = KeyStoreFactory::adapter_for(os).info();
+        assert_eq!(ks_info.os, os);
+
+        if os == DesktopOs::Windows {
+            assert_eq!(auto.creation_flags, Some(WINDOWS_CREATE_NO_WINDOW));
+            assert_eq!(
+                auth_plan.creation_flags,
+                Some(WINDOWS_CREATE_NO_WINDOW)
+            );
+            assert_eq!(
+                notify_plan.creation_flags,
+                Some(WINDOWS_CREATE_NO_WINDOW)
+            );
+        }
+    }
+}
+
+#[test]
+fn headless_linux_session_fails_closed_for_auth_and_approval() {
+    let mut linux_headless = env_for(DesktopOs::Linux);
+    linux_headless.display = None;
+    linux_headless.wayland_display = None;
+    assert!(!linux_headless.has_gui_session());
+
+    let runtime = DaemonRuntime::boot(
+        linux_headless,
+        PathBuf::from("/usr/bin/tuulik-daemon"),
+        tuulik_core::Storage::open_in_memory().expect("db"),
+        "secret-token",
+    );
+    let challenge = OsAuthChallenge {
+        title: "Expunge".to_owned(),
+        reason: "Delete permanently".to_owned(),
+        affected_count: 5,
+    };
+    let verified = runtime
+        .service
+        .adapters()
+        .os_auth_verifier
+        .verify(&challenge)
+        .expect("verify returns bool");
+    assert!(!verified);
+
+    // Background scheduler accepts tasks cleanly.
+    runtime
+        .service
+        .adapters()
+        .background_scheduler
+        .schedule(&ScheduledTask {
+            task_id: "daily-distill".to_owned(),
+            description: "Daily tactical rule distillation".to_owned(),
+            interval_secs: 86_400,
+        })
+        .expect("schedule");
+}
+
+#[test]
+fn ipc_endpoint_respects_posix_socket_limit_and_dispatches_day1_methods() {
+    let mut long_env = env_for(DesktopOs::Linux);
+    long_env.xdg_config_home = Some(PathBuf::from("/very/long/".repeat(12)));
+    match IpcEndpoint::resolve(&long_env) {
+        IpcEndpoint::UnixSocket(path) => {
+            assert!(path.as_os_str().len() <= MAX_SOCKET_PATH_BYTES);
+            assert!(path.starts_with("/tmp"));
+        }
+        IpcEndpoint::WindowsNamedPipe(_) => panic!("expected unix socket"),
+    }
+
+    let win_endpoint = IpcEndpoint::resolve(&env_for(DesktopOs::Windows));
+    assert!(matches!(win_endpoint, IpcEndpoint::WindowsNamedPipe(_)));
+
+    let runtime =
+        DaemonRuntime::boot_in_memory("tok-12345").expect("boot runtime");
+
+    assert!(
+        runtime
+            .ipc
+            .authenticate(&IpcAuthHello {
+                token: "wrong".to_owned(),
+                client_kind: "tauri".to_owned(),
+                protocol_version: IPC_PROTOCOL_VERSION,
+            })
+            .is_err()
+    );
+    runtime
+        .ipc
+        .authenticate(&IpcAuthHello {
+            token: "tok-12345".to_owned(),
+            client_kind: "tauri".to_owned(),
+            protocol_version: IPC_PROTOCOL_VERSION,
+        })
+        .expect("valid token");
+
+    for method in [
+        "get_daemon_status",
+        "list_accounts",
+        "list_categories",
+        "list_pending_approvals",
+        "get_ai_routing_status",
+    ] {
+        let resp = runtime
+            .ipc
+            .dispatch(&IpcRequest {
+                req_id: 1,
+                method: method.to_owned(),
+                params: serde_json::Value::Null,
+            })
+            .expect("dispatch ok");
+        assert!(resp.ok);
+        assert!(resp.result.is_some());
+    }
+
+    assert!(matches!(
+        runtime.ipc.dispatch(&IpcRequest {
+            req_id: 2,
+            method: "unknown.method".to_owned(),
+            params: serde_json::Value::Null,
+        }),
+        Err(IpcError::UnknownMethod(_))
+    ));
+}
+
+#[test]
+fn daemon_scheduler_triggers_distillation_tiers_and_batch_approval_windows() {
+    let scheduler = DaemonScheduler::new(
+        DistillationScheduleConfig::default(),
+        BatchedApprovalPolicy::default(),
+    );
+
+    let daily_tick = scheduler.evaluate_tick(&SchedulerClock {
+        hhmm: "03:00".to_owned(),
+        day_of_week: 2,
+        day_of_month: 15,
+        pending_approval_count: 1,
+    });
+    assert_eq!(daily_tick.due_distillations, vec![DistillationTier::Daily]);
+    assert!(!daily_tick.trigger_batch_approval_review);
+
+    let review_tick = scheduler.evaluate_tick(&SchedulerClock {
+        hhmm: "12:30".to_owned(),
+        day_of_week: 2,
+        day_of_month: 15,
+        pending_approval_count: 1,
+    });
+    assert!(review_tick.due_distillations.is_empty());
+    assert!(review_tick.trigger_batch_approval_review);
+
+    let threshold_tick = scheduler.evaluate_tick(&SchedulerClock {
+        hhmm: "14:00".to_owned(),
+        day_of_week: 2,
+        day_of_month: 15,
+        pending_approval_count: 5,
+    });
+    assert!(threshold_tick.trigger_batch_approval_review);
+}

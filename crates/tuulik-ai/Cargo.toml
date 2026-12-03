@@ -1,0 +1,25 @@
+[package]
+name = "tuulik-ai"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Unified multi-AI engine combining DecisionSlot (Laya/Jev/fallback), GenerativeSlot (Direct API + feature-gated ai-cli), and v2 AgentBackend boundary"
+
+[features]
+default = []
+# Desktop-only local AI CLI subprocess adapter (Agy / Pi / Codex / Custom).
+# Disabled by default so mobile (Flutter FFI) builds stay 100% pure Rust with
+# zero subprocess dependencies.
+ai-cli = []
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tuulik-core.workspace = true
+zeroize.workspace = true
+
+[lints]
+workspace = true

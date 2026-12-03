@@ -1,0 +1,16 @@
+[package]
+name = "tuulik-mail"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Cross-platform email provider registry (domestic & international) and IMAP/IDLE/SMTP/JMAP transport abstractions for Tuulik"
+
+[dependencies]
+serde.workspace = true
+thiserror.workspace = true
+tuulik-core.workspace = true
+
+[lints]
+workspace = true

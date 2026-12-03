@@ -1,0 +1,267 @@
+//! Versioned cross-platform DTO contract shared by Tauri IPC and future
+//! Flutter FFI/RPC bindings.
+//!
+//! All externally serialized payloads enforce `camelCase` field names in
+//! strict alignment with `docs/ARCHITECTURE_DECISIONS.md` (Day-1 Contract).
+
+use serde::{Deserialize, Serialize};
+
+use crate::domain::{
+    ApprovalKind, ApprovalSource, ApprovalStatus, AuthMode, DistillationStatus,
+    DistillationTier, RuleMatchType, RuleSource, SyncStatus, TriageSource,
+    Urgency,
+};
+
+/// Monotonic schema version for cross-platform DTO compatibility checks.
+pub const DTO_SCHEMA_VERSION: u32 = 1;
+
+/// Day-1 Contract #1: `get_daemon_status`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DaemonStatusDto {
+    pub connected: bool,
+    pub daemon_version: String,
+    pub rss_bytes: u64,
+    pub active_accounts: u32,
+    pub next_distillation_at: Option<String>,
+    pub pending_approval_count: u32,
+}
+
+/// Day-1 Contract #2: `list_accounts` element.
+///
+/// Strictly excludes credentials, passwords, and OAuth tokens.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountSummaryDto {
+    pub id: String,
+    pub email: String,
+    pub display_name: String,
+    pub provider_id: String,
+    pub sync_status: SyncStatus,
+    pub unread_count: u32,
+    pub last_sync_at: Option<String>,
+}
+
+/// Day-1 Contract #3: `list_categories` element.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CategorySummaryDto {
+    pub id: String,
+    pub name: String,
+    pub default_urgency: Urgency,
+    pub unread_count: u32,
+    pub total_count: u32,
+    pub color_token: String,
+}
+
+/// Day-1 Contract #4: `list_pending_approvals` element.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApprovalProposalSummaryDto {
+    pub id: String,
+    pub kind: ApprovalKind,
+    pub title: String,
+    pub affected_count: u32,
+    pub source: ApprovalSource,
+    pub created_at: String,
+    pub scheduled_window: Option<String>,
+}
+
+/// Day-1 Contract #5: `get_ai_routing_status`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiRoutingStatusDto {
+    pub decision_provider: String,
+    pub generative_provider: String,
+    pub l0_hit_rate_30d: f64,
+    pub ai_calls_30d: u64,
+}
+
+/// Lightweight message summary returned from FTS5 search queries.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MessageSearchHitDto {
+    pub id: String,
+    pub account_id: String,
+    pub from_email: String,
+    pub subject: String,
+    pub snippet: String,
+    pub category_id: String,
+    pub urgency: Urgency,
+    pub is_read: bool,
+    pub received_at: i64,
+}
+
+/// Operator review decision for a queued approval proposal.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApprovalDecisionDto {
+    pub proposal_id: String,
+    pub approved: bool,
+    pub reviewer_note: Option<String>,
+}
+
+/// Result of resolving an approval proposal.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApprovalResolutionDto {
+    pub proposal_id: String,
+    pub status: ApprovalStatus,
+    pub os_auth_verified: bool,
+}
+
+/// Insert payload for creating an account record.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NewAccount {
+    pub id: String,
+    pub email: String,
+    pub display_name: String,
+    pub provider_id: String,
+    pub auth_mode: AuthMode,
+    pub credential_ref: String,
+    pub imap_host: String,
+    pub imap_port: u16,
+    pub smtp_host: String,
+    pub smtp_port: u16,
+    pub sync_status: SyncStatus,
+    pub last_sync_at: Option<String>,
+    pub created_at: i64,
+}
+
+/// Insert payload for creating a category record.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NewCategory {
+    pub id: String,
+    pub name: String,
+    pub description_prompt: String,
+    pub default_urgency: Urgency,
+    pub color_token: String,
+    pub is_builtin: bool,
+    pub sort_order: i32,
+}
+
+/// Insert payload for storing an indexed message.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NewMessage {
+    pub id: String,
+    pub account_id: String,
+    pub remote_uid: i64,
+    pub thread_id: String,
+    pub from_name: Option<String>,
+    pub from_email: String,
+    pub from_domain: String,
+    pub subject: String,
+    pub snippet: String,
+    pub body_text: String,
+    pub category_id: String,
+    pub urgency: Urgency,
+    pub triage_source: TriageSource,
+    pub is_read: bool,
+    pub is_starred: bool,
+    pub received_at: i64,
+}
+
+/// Insert payload for an L0 deterministic rule.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NewRule {
+    pub id: String,
+    pub match_type: RuleMatchType,
+    pub match_value: String,
+    pub account_scope: Option<String>,
+    pub target_category_id: String,
+    pub urgency_override: Option<Urgency>,
+    pub source: RuleSource,
+    pub pinned: bool,
+    pub priority: i32,
+    pub created_at: i64,
+}
+
+/// Insert payload for `analysis_records` ledger.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NewAnalysisRecord {
+    pub id: String,
+    pub message_id: String,
+    pub account_id: String,
+    pub from_email: String,
+    pub from_domain: String,
+    pub subject_fingerprint: String,
+    pub source: TriageSource,
+    pub predicted_category: String,
+    pub predicted_urgency: Urgency,
+    pub confidence: f64,
+    pub latency_ms: u32,
+    pub prompt_tokens: u32,
+    pub completion_tokens: u32,
+    pub created_at: i64,
+}
+
+/// Insert payload for `correction_memory`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NewCorrectionMemory {
+    pub id: String,
+    pub from_email: Option<String>,
+    pub from_domain: String,
+    pub subject_fingerprint: String,
+    pub user_reason: String,
+    pub target_category_id: String,
+    pub target_urgency: Option<Urgency>,
+    pub created_at: i64,
+}
+
+/// Insert payload for `user_profile_prompts`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NewUserProfilePrompt {
+    pub prompt_text: String,
+    pub distill_run_id: Option<String>,
+    pub is_active: bool,
+    pub created_at: i64,
+}
+
+/// Insert payload for `distillation_runs`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NewDistillationRun {
+    pub id: String,
+    pub tier: DistillationTier,
+    pub window_start: i64,
+    pub window_end: i64,
+    pub status: DistillationStatus,
+    pub stats_json: String,
+    pub started_at: i64,
+    pub finished_at: Option<i64>,
+}
+
+/// Insert payload for `approval_queue`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NewApprovalProposal {
+    pub id: String,
+    pub kind: ApprovalKind,
+    pub title: String,
+    pub affected_count: u32,
+    pub source: ApprovalSource,
+    pub payload_json: String,
+    pub urgent_interactive: bool,
+    pub created_at: String,
+    pub scheduled_window: Option<String>,
+}
+
+/// Insert payload for `audit_logs`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NewAuditLog {
+    pub id: String,
+    pub actor: String,
+    pub action: String,
+    pub affected_count: u32,
+    pub os_auth_verified: bool,
+    pub detail_json: String,
+    pub created_at: i64,
+}

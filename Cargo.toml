@@ -1,0 +1,95 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/tuulik-core",
+    "crates/tuulik-mail",
+    "crates/tuulik-ai",
+    "crates/tuulik-daemon",
+    "crates/tuulik-app",
+    "xtask",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.97"
+license = "GPL-3.0-only"
+repository = "https://github.com/JsonLee12138/Tuulik.git"
+
+[workspace.dependencies]
+tuulik-core = { path = "crates/tuulik-core" }
+tuulik-mail = { path = "crates/tuulik-mail" }
+tuulik-ai = { path = "crates/tuulik-ai" }
+tuulik-daemon = { path = "crates/tuulik-daemon" }
+
+aes-gcm = "0.10"
+base64 = "0.22"
+hmac = "0.12"
+rand_core = { version = "0.6", features = ["getrandom"] }
+rusqlite = { version = "0.32", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+tauri = { version = "2", default-features = false, features = ["wry"] }
+tauri-build = { version = "2", default-features = false }
+tempfile = "3"
+thiserror = "2"
+uuid = { version = "1", features = ["v4"] }
+zeroize = { version = "1", features = ["derive"] }
+
+# Strict workspace lint gates modeled after Ruum.
+# `cargo xtask lint` adds `-D warnings` so warnings fail the gate.
+[workspace.lints.rust]
+unsafe_code = "deny"
+unused_lifetimes = "warn"
+trivial_casts = "warn"
+trivial_numeric_casts = "warn"
+missing_debug_implementations = "warn"
+rust_2018_idioms = { level = "deny", priority = -1 }
+
+[workspace.lints.clippy]
+all = { level = "deny", priority = -1 }
+pedantic = { level = "deny", priority = -1 }
+nursery = { level = "warn", priority = -1 }
+
+# Deliberate allowances with explicit rationale (aligned with Ruum):
+#   module_name_repetitions    - domain types like `provider::ProviderRegistry`
+#                                read clearer than inventing aliases.
+#   missing_errors_doc         - internal workspace crates with self-evident
+#   missing_panics_doc           error types and contracts.
+#   must_use_candidate         - excessive noise on small helpers/builders.
+#   struct_excessive_bools     - provider capability profiles naturally carry
+#                                explicit boolean protocol flags.
+#   cast_precision_loss        - metrics/hit-rate f64 calculations are bounded.
+#   cast_possible_truncation     counts converted between SQLite i64 and u32/u64
+#   cast_sign_loss               are non-negative and bounded by schema checks.
+#   cast_lossless              - explicit casts keep numeric conversions clear.
+#   similar_names              - protocol/crypto field pairs (e.g. key/nonce).
+#   too_many_lines             - linear migration SQL / registry definitions.
+#   option_if_let_else         - explicit `if let` preserves borrow clarity.
+#   multiple_crate_versions    - transitive dependencies from Tauri ecosystem.
+module_name_repetitions = "allow"
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+must_use_candidate = "allow"
+struct_excessive_bools = "allow"
+cast_precision_loss = "allow"
+cast_possible_truncation = "allow"
+cast_sign_loss = "allow"
+cast_lossless = "allow"
+similar_names = "allow"
+too_many_lines = "allow"
+option_if_let_else = "allow"
+multiple_crate_versions = "allow"
+
+[profile.dev]
+debug = "limited"
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 1
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+overflow-checks = true

@@ -1,0 +1,641 @@
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use tempfile::TempDir;
+use zeroize::Zeroizing;
+
+use crate::adapters::{
+    ApprovalPrompter, KeyStore, OsAuthChallenge, OsAuthVerifier,
+    PlatformAdapters,
+};
+use crate::approval::{BatchedApprovalPolicy, McpCallDecision};
+use crate::credentials::{
+    AI_CREDENTIAL_SERVICE, CREDENTIALS_FILE_NAME, LazyCredentialStore,
+    MAIL_CREDENTIAL_SERVICE, SecretString,
+};
+use crate::domain::{
+    ApprovalKind, ApprovalSource, ApprovalStatus, AuthMode, DistillationStatus,
+    DistillationTier, McpAccessMode, RuleMatchType, RuleSource, SyncStatus,
+    TriageSource, Urgency,
+};
+use crate::dto::{
+    ApprovalDecisionDto, ApprovalProposalSummaryDto, NewAccount,
+    NewAnalysisRecord, NewApprovalProposal, NewCorrectionMemory,
+    NewDistillationRun, NewMessage, NewRule, NewUserProfilePrompt,
+};
+use crate::error::CoreError;
+use crate::service::{ServiceRuntimeInfo, TuulikService};
+use crate::storage::Storage;
+
+struct CountingKeyStore {
+    secret: [u8; 32],
+    calls: AtomicUsize,
+}
+
+impl CountingKeyStore {
+    fn new(seed: u8) -> Self {
+        Self {
+            secret: [seed; 32],
+            calls: AtomicUsize::new(0),
+        }
+    }
+
+    fn call_count(&self) -> usize {
+        self.calls.load(Ordering::SeqCst)
+    }
+}
+
+impl KeyStore for CountingKeyStore {
+    fn get_or_create_root_secret(
+        &self,
+    ) -> Result<Zeroizing<[u8; 32]>, CoreError> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        Ok(Zeroizing::new(self.secret))
+    }
+}
+
+struct StubOsAuth {
+    allow: bool,
+}
+
+impl OsAuthVerifier for StubOsAuth {
+    fn verify(&self, _challenge: &OsAuthChallenge) -> Result<bool, CoreError> {
+        Ok(self.allow)
+    }
+}
+
+struct ApproveAllPrompter;
+
+impl ApprovalPrompter for ApproveAllPrompter {
+    fn prompt_batch_review(
+        &self,
+        proposals: &[ApprovalProposalSummaryDto],
+    ) -> Result<Vec<ApprovalDecisionDto>, CoreError> {
+        Ok(proposals
+            .iter()
+            .map(|p| ApprovalDecisionDto {
+                proposal_id: p.id.clone(),
+                approved: true,
+                reviewer_note: Some("approved in batch review".to_owned()),
+            })
+            .collect())
+    }
+}
+
+#[test]
+fn sqlite_migration_creates_all_ten_tables_and_fts5() {
+    let dir = TempDir::new().expect("tempdir");
+    let db_path = dir.path().join("tuulik.db");
+
+    let storage = Storage::open(&db_path).expect("open db");
+    assert_eq!(storage.schema_version().expect("version"), 1);
+
+    let tables = storage.list_table_names().expect("tables");
+    for required in [
+        "accounts",
+        "messages",
+        "messages_fts",
+        "categories",
+        "rules",
+        "analysis_records",
+        "correction_memory",
+        "user_profile_prompts",
+        "distillation_runs",
+        "approval_queue",
+        "audit_logs",
+    ] {
+        assert!(
+            tables.iter().any(|t| t == required),
+            "missing required table `{required}` in {tables:?}"
+        );
+    }
+
+    // Re-opening runs migration idempotently.
+    drop(storage);
+    let reopened = Storage::open(&db_path).expect("reopen db");
+    assert_eq!(reopened.schema_version().expect("version"), 1);
+
+    // Verify auxiliary tables accept writes cleanly.
+    reopened
+        .insert_distillation_run(&NewDistillationRun {
+            id: "run-1".to_owned(),
+            tier: DistillationTier::Daily,
+            window_start: 1_700_000_000,
+            window_end: 1_700_086_400,
+            status: DistillationStatus::Completed,
+            stats_json: "{}".to_owned(),
+            started_at: 1_700_086_400,
+            finished_at: Some(1_700_086_405),
+        })
+        .expect("insert distillation run");
+    let version = reopened
+        .insert_user_profile_prompt(&NewUserProfilePrompt {
+            prompt_text: "Prefer instant alerts for OTP and security."
+                .to_owned(),
+            distill_run_id: Some("run-1".to_owned()),
+            is_active: true,
+            created_at: 1_700_086_410,
+        })
+        .expect("insert user profile prompt");
+    assert_eq!(version, 1);
+    reopened
+        .insert_correction_memory(&NewCorrectionMemory {
+            id: "mem-1".to_owned(),
+            from_email: Some("billing@cloud.example".to_owned()),
+            from_domain: "cloud.example".to_owned(),
+            subject_fingerprint: "invoice #".to_owned(),
+            user_reason: "Invoices go to finance".to_owned(),
+            target_category_id: "finance".to_owned(),
+            target_urgency: Some(Urgency::Digest),
+            created_at: 1_700_086_420,
+        })
+        .expect("insert correction memory");
+}
+
+#[test]
+fn fts5_trigram_search_matches_chinese_and_english_messages() {
+    let service = TuulikService::new_in_memory().expect("service");
+    service
+        .add_account(&NewAccount {
+            id: "acc-1".to_owned(),
+            email: "alex@163.com".to_owned(),
+            display_name: "Alex 163".to_owned(),
+            provider_id: "netease_163".to_owned(),
+            auth_mode: AuthMode::AppPassword,
+            credential_ref: "tuulik.mail:acc-1".to_owned(),
+            imap_host: "imap.163.com".to_owned(),
+            imap_port: 993,
+            smtp_host: "smtp.163.com".to_owned(),
+            smtp_port: 465,
+            sync_status: SyncStatus::Idle,
+            last_sync_at: Some("2026-12-03T06:00:00Z".to_owned()),
+            created_at: 1_700_000_000,
+        })
+        .expect("add account");
+
+    service
+        .add_message(&NewMessage {
+            id: "msg-zh".to_owned(),
+            account_id: "acc-1".to_owned(),
+            remote_uid: 101,
+            thread_id: "thr-1".to_owned(),
+            from_name: Some("阿里云安全中心".to_owned()),
+            from_email: "security@aliyun.com".to_owned(),
+            from_domain: "aliyun.com".to_owned(),
+            subject: "您的登录验证码 849201".to_owned(),
+            snippet: "验证码有效期 5 分钟".to_owned(),
+            body_text: "您正在登录控制台，验证码为 849201，请勿泄露。"
+                .to_owned(),
+            category_id: "verification".to_owned(),
+            urgency: Urgency::Instant,
+            triage_source: TriageSource::L0Rule,
+            is_read: false,
+            is_starred: false,
+            received_at: 1_700_000_100,
+        })
+        .expect("add chinese msg");
+
+    service
+        .add_message(&NewMessage {
+            id: "msg-en".to_owned(),
+            account_id: "acc-1".to_owned(),
+            remote_uid: 102,
+            thread_id: "thr-2".to_owned(),
+            from_name: Some("GitHub".to_owned()),
+            from_email: "notifications@github.com".to_owned(),
+            from_domain: "github.com".to_owned(),
+            subject: "Pull Request #42 merged".to_owned(),
+            snippet: "Phase 1A Rust workspace ready".to_owned(),
+            body_text: "Merged PR for Tuulik workspace architecture."
+                .to_owned(),
+            category_id: "collab".to_owned(),
+            urgency: Urgency::Digest,
+            triage_source: TriageSource::L1Decision,
+            is_read: true,
+            is_starred: false,
+            received_at: 1_700_000_200,
+        })
+        .expect("add english msg");
+
+    let zh_hits = service.search_messages("验证码", 10).expect("zh search");
+    assert_eq!(zh_hits.len(), 1);
+    assert_eq!(zh_hits[0].id, "msg-zh");
+
+    let en_hits = service.search_messages("workspace", 10).expect("en search");
+    assert_eq!(en_hits.len(), 1);
+    assert_eq!(en_hits[0].id, "msg-en");
+}
+
+#[test]
+fn day1_contract_dtos_serialize_to_exact_camel_case_schema() {
+    let storage = Storage::open_in_memory().expect("storage");
+    let service = TuulikService::new(
+        storage,
+        PlatformAdapters::headless_default(),
+        BatchedApprovalPolicy::default(),
+        ServiceRuntimeInfo {
+            connected: true,
+            daemon_version: "0.1.0".to_owned(),
+            rss_bytes: 18_874_368,
+            next_distillation_at: Some("2026-12-04T03:00:00Z".to_owned()),
+            decision_provider: "laya-sidecar".to_owned(),
+            generative_provider: "openai-direct".to_owned(),
+        },
+    );
+
+    service
+        .add_account(&NewAccount {
+            id: "acc-gmail".to_owned(),
+            email: "dev@gmail.com".to_owned(),
+            display_name: "Personal Gmail".to_owned(),
+            provider_id: "gmail".to_owned(),
+            auth_mode: AuthMode::Oauth2Pkce,
+            credential_ref: "tuulik.mail:acc-gmail".to_owned(),
+            imap_host: "imap.gmail.com".to_owned(),
+            imap_port: 993,
+            smtp_host: "smtp.gmail.com".to_owned(),
+            smtp_port: 465,
+            sync_status: SyncStatus::Idle,
+            last_sync_at: Some("2026-12-03T06:30:00Z".to_owned()),
+            created_at: 1_700_000_000,
+        })
+        .expect("add account");
+
+    let now_secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("clock")
+        .as_secs()
+        .cast_signed();
+
+    service
+        .add_message(&NewMessage {
+            id: "m1".to_owned(),
+            account_id: "acc-gmail".to_owned(),
+            remote_uid: 1,
+            thread_id: "t1".to_owned(),
+            from_name: Some("Auth".to_owned()),
+            from_email: "no-reply@service.test".to_owned(),
+            from_domain: "service.test".to_owned(),
+            subject: "Code 123456".to_owned(),
+            snippet: "Your code".to_owned(),
+            body_text: "Code 123456".to_owned(),
+            category_id: "verification".to_owned(),
+            urgency: Urgency::Instant,
+            triage_source: TriageSource::L0Rule,
+            is_read: false,
+            is_starred: false,
+            received_at: now_secs,
+        })
+        .expect("add msg 1");
+
+    service
+        .add_rule(&NewRule {
+            id: "rule-1".to_owned(),
+            match_type: RuleMatchType::Sender,
+            match_value: "no-reply@service.test".to_owned(),
+            account_scope: None,
+            target_category_id: "verification".to_owned(),
+            urgency_override: Some(Urgency::Instant),
+            source: RuleSource::User,
+            pinned: true,
+            priority: 100,
+            created_at: now_secs,
+        })
+        .expect("add rule");
+
+    // 3 L0 hits + 1 L1 decision -> 75% L0 hit rate, 1 AI call.
+    for (idx, source) in [
+        TriageSource::L0Rule,
+        TriageSource::L0Rule,
+        TriageSource::L0Rule,
+        TriageSource::L1Decision,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        service
+            .record_analysis(&NewAnalysisRecord {
+                id: format!("ar-{idx}"),
+                message_id: "m1".to_owned(),
+                account_id: "acc-gmail".to_owned(),
+                from_email: "no-reply@service.test".to_owned(),
+                from_domain: "service.test".to_owned(),
+                subject_fingerprint: "code #".to_owned(),
+                source,
+                predicted_category: "verification".to_owned(),
+                predicted_urgency: Urgency::Instant,
+                confidence: 0.99,
+                latency_ms: 4,
+                prompt_tokens: 0,
+                completion_tokens: 0,
+                created_at: now_secs,
+            })
+            .expect("record analysis");
+    }
+
+    service
+        .submit_approval_proposal(
+            NewApprovalProposal {
+                id: "prop-1".to_owned(),
+                kind: ApprovalKind::ExpungeMessages,
+                title: "Expunge 42 old promotions".to_owned(),
+                affected_count: 42,
+                source: ApprovalSource::McpClient,
+                payload_json: r#"{"messageIds":["m1"]}"#.to_owned(),
+                urgent_interactive: false,
+                created_at: "2026-12-03T10:15:00Z".to_owned(),
+                scheduled_window: None,
+            },
+            "10:15",
+        )
+        .expect("submit proposal");
+
+    // 1. get_daemon_status
+    let daemon = service.get_daemon_status().expect("daemon status");
+    let daemon_json = serde_json::to_value(&daemon).expect("json");
+    assert_eq!(daemon_json["connected"], true);
+    assert_eq!(daemon_json["daemonVersion"], "0.1.0");
+    assert_eq!(daemon_json["rssBytes"], 18_874_368);
+    assert_eq!(daemon_json["activeAccounts"], 1);
+    assert_eq!(daemon_json["nextDistillationAt"], "2026-12-04T03:00:00Z");
+    assert_eq!(daemon_json["pendingApprovalCount"], 1);
+
+    // 2. list_accounts
+    let accounts = service.list_accounts().expect("accounts");
+    let accounts_json = serde_json::to_value(&accounts).expect("json");
+    assert_eq!(accounts_json[0]["id"], "acc-gmail");
+    assert_eq!(accounts_json[0]["displayName"], "Personal Gmail");
+    assert_eq!(accounts_json[0]["providerId"], "gmail");
+    assert_eq!(accounts_json[0]["syncStatus"], "idle");
+    assert_eq!(accounts_json[0]["unreadCount"], 1);
+    assert!(accounts_json[0].get("credentialRef").is_none());
+
+    // 3. list_categories
+    let categories = service.list_categories().expect("categories");
+    let verification = categories
+        .iter()
+        .find(|c| c.id == "verification")
+        .expect("verification category");
+    let cat_json = serde_json::to_value(verification).expect("json");
+    assert_eq!(cat_json["id"], "verification");
+    assert_eq!(cat_json["defaultUrgency"], "instant");
+    assert_eq!(cat_json["unreadCount"], 1);
+    assert_eq!(cat_json["totalCount"], 1);
+    assert_eq!(cat_json["colorToken"], "amber");
+
+    // 4. list_pending_approvals
+    let approvals = service.list_pending_approvals().expect("approvals");
+    assert_eq!(approvals.len(), 1);
+    let prop_json = serde_json::to_value(&approvals[0]).expect("json");
+    assert_eq!(prop_json["id"], "prop-1");
+    assert_eq!(prop_json["kind"], "expungeMessages");
+    assert_eq!(prop_json["title"], "Expunge 42 old promotions");
+    assert_eq!(prop_json["affectedCount"], 42);
+    assert_eq!(prop_json["source"], "mcpClient");
+    assert_eq!(prop_json["createdAt"], "2026-12-03T10:15:00Z");
+    assert_eq!(prop_json["scheduledWindow"], "12:30");
+
+    // 5. get_ai_routing_status
+    let routing = service.get_ai_routing_status().expect("routing");
+    let routing_json = serde_json::to_value(&routing).expect("json");
+    assert_eq!(routing_json["decisionProvider"], "laya-sidecar");
+    assert_eq!(routing_json["generativeProvider"], "openai-direct");
+    assert!((routing.l0_hit_rate_30d - 0.75).abs() < 1e-6);
+    assert_eq!(routing_json["aiCalls30d"], 1);
+}
+
+#[test]
+fn mcp_three_tier_permissions_and_batched_approval_fail_closed() {
+    let policy = BatchedApprovalPolicy {
+        review_windows: vec!["12:30".to_owned(), "18:30".to_owned()],
+        batch_threshold: 2,
+        allow_urgent_interactive: true,
+        urgent_cooldown_secs: 300,
+    };
+
+    // Fail-closed headless adapters deny OS auth by default.
+    let fail_closed_service = TuulikService::new(
+        Storage::open_in_memory().expect("storage"),
+        PlatformAdapters::headless_default(),
+        policy.clone(),
+        ServiceRuntimeInfo::default(),
+    );
+
+    // L1 allowed in both modes; L2 & L3 denied in --read-only.
+    assert_eq!(
+        fail_closed_service.evaluate_mcp_tool(
+            "list_pending_approvals",
+            McpAccessMode::ReadOnly,
+            false,
+            "10:00",
+            None,
+            1000,
+        ),
+        McpCallDecision::AllowReadOnly
+    );
+    assert!(matches!(
+        fail_closed_service.evaluate_mcp_tool(
+            "classify_messages",
+            McpAccessMode::ReadOnly,
+            false,
+            "10:00",
+            None,
+            1000,
+        ),
+        McpCallDecision::Deny { .. }
+    ));
+    assert_eq!(
+        fail_closed_service.evaluate_mcp_tool(
+            "classify_messages",
+            McpAccessMode::ReadWrite,
+            false,
+            "10:00",
+            None,
+            1000,
+        ),
+        McpCallDecision::AllowAuditedWrite
+    );
+    assert_eq!(
+        fail_closed_service.evaluate_mcp_tool(
+            "expunge_messages",
+            McpAccessMode::ReadWrite,
+            false,
+            "10:00",
+            None,
+            1000,
+        ),
+        McpCallDecision::QueueForBatchApproval {
+            scheduled_window: Some("12:30".to_owned()),
+        }
+    );
+    // Urgent interactive respects cooldown.
+    assert_eq!(
+        fail_closed_service.evaluate_mcp_tool(
+            "expunge_messages",
+            McpAccessMode::ReadWrite,
+            true,
+            "10:00",
+            Some(900),
+            1000,
+        ),
+        McpCallDecision::QueueForBatchApproval {
+            scheduled_window: Some("12:30".to_owned()),
+        }
+    );
+    assert_eq!(
+        fail_closed_service.evaluate_mcp_tool(
+            "expunge_messages",
+            McpAccessMode::ReadWrite,
+            true,
+            "10:00",
+            Some(600),
+            1000,
+        ),
+        McpCallDecision::PromptUrgentInteractive
+    );
+
+    // Submitting a destructive expunge proposal and trying to approve without
+    // OS auth fails closed.
+    fail_closed_service
+        .submit_approval_proposal(
+            NewApprovalProposal {
+                id: "expunge-1".to_owned(),
+                kind: ApprovalKind::ExpungeMessages,
+                title: "Expunge spam".to_owned(),
+                affected_count: 10,
+                source: ApprovalSource::McpClient,
+                payload_json: "{}".to_owned(),
+                urgent_interactive: false,
+                created_at: "2026-12-03T11:00:00Z".to_owned(),
+                scheduled_window: None,
+            },
+            "11:00",
+        )
+        .expect("enqueue");
+
+    let denied = fail_closed_service.resolve_approval(
+        &ApprovalDecisionDto {
+            proposal_id: "expunge-1".to_owned(),
+            approved: true,
+            reviewer_note: None,
+        },
+        "2026-12-03T12:30:00Z",
+    );
+    assert!(matches!(denied, Err(CoreError::PermissionDenied(_))));
+
+    // With verified OS auth + interactive prompter, batch threshold triggers
+    // consolidated review and marks proposals approved with audit trail.
+    let mut adapters = PlatformAdapters::headless_default();
+    adapters.approval_prompter = Arc::new(ApproveAllPrompter);
+    adapters.os_auth_verifier = Arc::new(StubOsAuth { allow: true });
+
+    let interactive_service = TuulikService::new(
+        Storage::open_in_memory().expect("storage"),
+        adapters,
+        policy,
+        ServiceRuntimeInfo::default(),
+    );
+
+    for id in ["p1", "p2"] {
+        interactive_service
+            .submit_approval_proposal(
+                NewApprovalProposal {
+                    id: id.to_owned(),
+                    kind: ApprovalKind::ExpungeMessages,
+                    title: format!("Expunge batch {id}"),
+                    affected_count: 5,
+                    source: ApprovalSource::McpClient,
+                    payload_json: "{}".to_owned(),
+                    urgent_interactive: false,
+                    created_at: "2026-12-03T11:00:00Z".to_owned(),
+                    scheduled_window: None,
+                },
+                "11:00",
+            )
+            .expect("enqueue");
+    }
+
+    // Threshold == 2 triggers review even outside 12:30 / 18:30.
+    let resolved = interactive_service
+        .flush_batch_review_if_due("11:05", "2026-12-03T11:05:00Z")
+        .expect("batch review");
+    assert_eq!(resolved.len(), 2);
+    assert!(resolved.iter().all(|r| {
+        r.status == ApprovalStatus::Approved && r.os_auth_verified
+    }));
+    assert!(
+        interactive_service
+            .list_pending_approvals()
+            .expect("empty queue")
+            .is_empty()
+    );
+}
+
+#[test]
+fn lazy_credential_store_short_circuits_and_encrypts_with_aad() {
+    let dir = TempDir::new().expect("tempdir");
+    let enc_path = dir.path().join(CREDENTIALS_FILE_NAME);
+    let key_store = Arc::new(CountingKeyStore::new(0x42));
+
+    let store = LazyCredentialStore::new(
+        enc_path.clone(),
+        "uid:501:alex",
+        key_store.clone(),
+    );
+
+    // Zero KeyStore calls on construction, get, and delete before any secret is
+    // written.
+    assert_eq!(key_store.call_count(), 0);
+    assert_eq!(
+        store
+            .get(MAIL_CREDENTIAL_SERVICE, "acc-1")
+            .expect("lazy get"),
+        None
+    );
+    assert!(
+        !store
+            .delete(MAIL_CREDENTIAL_SERVICE, "acc-1")
+            .expect("lazy delete")
+    );
+    assert_eq!(key_store.call_count(), 0);
+
+    let secret = SecretString::new("sk-tuulik-super-secret-token");
+    assert_eq!(format!("{secret:?}"), "SecretString(<redacted>)");
+
+    store
+        .set(AI_CREDENTIAL_SERVICE, "openai", &secret)
+        .expect("set secret");
+    assert!(key_store.call_count() >= 1);
+
+    // Plaintext must never appear on disk.
+    let raw_bytes = std::fs::read(&enc_path).expect("read enc file");
+    assert!(!raw_bytes.windows(9).any(|w| w == b"sk-tuulik"));
+
+    // Roundtrip decrypt succeeds with matching AAD and root key.
+    let loaded = store
+        .get(AI_CREDENTIAL_SERVICE, "openai")
+        .expect("get secret")
+        .expect("present");
+    assert_eq!(loaded.expose(), "sk-tuulik-super-secret-token");
+
+    // Wrong OS user AAD must fail decryption.
+    let wrong_aad_store = LazyCredentialStore::new(
+        enc_path.clone(),
+        "uid:999:mallory",
+        key_store,
+    );
+    assert!(matches!(
+        wrong_aad_store.get(AI_CREDENTIAL_SERVICE, "openai"),
+        Err(CoreError::Credential(_))
+    ));
+
+    // Tampered ciphertext must fail AEAD authentication.
+    let mut tampered = raw_bytes;
+    let last = tampered.len() - 1;
+    tampered[last] ^= 0xFF;
+    std::fs::write(&enc_path, tampered).expect("write tampered");
+    assert!(matches!(
+        store.get(AI_CREDENTIAL_SERVICE, "openai"),
+        Err(CoreError::Credential(_))
+    ));
+}

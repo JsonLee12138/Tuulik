@@ -1,0 +1,7 @@
+# House style aligned with Ruum: 4-space indent, 80 columns.
+# Only stable rustfmt options are enabled so `cargo fmt --check` runs
+# deterministically on the pinned stable toolchain.
+edition = "2024"
+max_width = 80
+use_field_init_shorthand = true
+use_try_shorthand = true

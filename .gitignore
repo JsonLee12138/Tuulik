@@ -1,0 +1,12 @@
+/target
+.artifacts/
+.codex/
+.code-review-graph/
+apps/web/node_modules/
+apps/web/dist/
+crates/tuulik-app/gen/
+.DS_Store
+*.db
+*.db-shm
+*.db-wal
+*.enc
