@@ -19,7 +19,7 @@
 
 mod worker;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::fmt;
 use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex as StdMutex, RwLock as StdRwLock};
@@ -612,28 +612,32 @@ impl SyncSupervisor {
             watcher.abort();
             let _ = watcher.await;
         }
-        let mut handles: Vec<JoinHandle<()>> = self
+        let mut remaining: VecDeque<JoinHandle<()>> = self
             .handle
             .workers
             .write()
-            .map(|mut map| map.drain().map(|(_, h)| h).collect())
+            .map(|mut map| {
+                let mut entries: Vec<(String, JoinHandle<()>)> =
+                    map.drain().collect();
+                entries.sort_by(|a, b| a.0.cmp(&b.0));
+                entries.into_iter().map(|(_, h)| h).collect()
+            })
             .unwrap_or_default();
 
         let timed_out = tokio::time::timeout(timeout, async {
-            for h in &mut handles {
+            while let Some(h) = remaining.front_mut() {
                 let _ = h.await;
+                remaining.pop_front();
             }
         })
         .await
         .is_err();
 
         if timed_out {
-            for h in &handles {
-                if !h.is_finished() {
-                    h.abort();
-                }
+            for h in &remaining {
+                h.abort();
             }
-            for h in handles {
+            for h in remaining {
                 let _ = h.await;
             }
         }

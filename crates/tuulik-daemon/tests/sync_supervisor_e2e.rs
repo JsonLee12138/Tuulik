@@ -1523,3 +1523,208 @@ async fn idle_unsupported_polls_and_condstore_flag_update_emits_only_new_uids()
 
     sup2.shutdown_and_wait(Duration::from_secs(2)).await;
 }
+
+#[tokio::test]
+async fn shutdown_and_wait_timeout_with_fast_and_stalled_accounts_does_not_panic()
+ {
+    #[derive(Debug)]
+    struct SelectiveStallConnector {
+        fast_addr: SocketAddr,
+        stalled_port: u16,
+    }
+
+    impl ImapStreamConnector for SelectiveStallConnector {
+        fn connect<'a>(
+            &'a self,
+            _host: &'a str,
+            port: u16,
+        ) -> BoxImapStreamFuture<'a> {
+            let fast_addr = self.fast_addr;
+            let should_stall = port == self.stalled_port;
+            Box::pin(async move {
+                if should_stall {
+                    // Block well beyond `shutdown_and_wait`'s timeout so the
+                    // supervisor must abort this task after the sibling fast
+                    // worker has already completed cleanly.
+                    tokio::time::sleep(Duration::from_secs(30)).await;
+                }
+                let tcp = TcpStream::connect(fast_addr).await?;
+                let boxed: Box<dyn AsyncImapStream> = Box::new(tcp);
+                Ok(boxed)
+            })
+        }
+    }
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let fast_addr = listener.local_addr().expect("addr");
+    tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            tokio::spawn(async move {
+                let mut reader = BufReader::new(stream);
+                let _ = reader.get_mut().write_all(b"* OK Ready\r\n").await;
+                let mut line = String::new();
+                while reader.read_line(&mut line).await.unwrap_or(0) > 0 {
+                    let trimmed = line.trim().to_owned();
+                    line.clear();
+                    let mut parts = trimmed.splitn(2, ' ');
+                    let tag = parts.next().unwrap_or("T0").to_owned();
+                    let cmd = parts.next().unwrap_or("").to_owned();
+                    let upper = cmd.to_ascii_uppercase();
+                    if upper == "CAPABILITY" {
+                        let _ = reader
+                            .get_mut()
+                            .write_all(
+                                format!(
+                                    "* CAPABILITY IMAP4rev1 IDLE\r\n{tag} OK\r\n"
+                                )
+                                .as_bytes(),
+                            )
+                            .await;
+                    } else if upper.starts_with("SELECT ") {
+                        let _ = reader
+                            .get_mut()
+                            .write_all(
+                                format!(
+                                    "* 0 EXISTS\r\n* OK [UIDVALIDITY 1]\r\n* OK [UIDNEXT 1]\r\n{tag} OK\r\n"
+                                )
+                                .as_bytes(),
+                            )
+                            .await;
+                    } else if upper == "IDLE" {
+                        let _ =
+                            reader.get_mut().write_all(b"+ idling\r\n").await;
+                        let mut done = String::new();
+                        if reader.read_line(&mut done).await.unwrap_or(0) == 0 {
+                            break;
+                        }
+                        let _ = reader
+                            .get_mut()
+                            .write_all(format!("{tag} OK\r\n").as_bytes())
+                            .await;
+                    } else {
+                        let _ = reader
+                            .get_mut()
+                            .write_all(format!("{tag} OK\r\n").as_bytes())
+                            .await;
+                    }
+                }
+            });
+        }
+    });
+
+    let dir = TempDir::new().expect("tempdir");
+    let storage = Storage::open(&dir.path().join("tuulik.db")).expect("db");
+    let ks =
+        Arc::new(FileRootKeyStore::new(dir.path().join(ROOT_KEY_FILE_NAME)));
+    let cred_store = Arc::new(LazyCredentialStore::new(
+        dir.path().join(CREDENTIALS_FILE_NAME),
+        "tuulik:test:shutdown-timeout".to_owned(),
+        ks,
+    ));
+    let service = TuulikService::new(
+        storage,
+        PlatformAdapters::headless_default(),
+        BatchedApprovalPolicy::default(),
+        ServiceRuntimeInfo::default(),
+    )
+    .with_credential_store(cred_store)
+    .into_shared();
+
+    let det_a =
+        ProviderRegistry::detect_provider_dto("a@gmail.com").expect("det a");
+    let acc_a = service
+        .create_account_with_secret(
+            &CreateAccountRequest {
+                email: "a@gmail.com".to_owned(),
+                display_name: "Account A".to_owned(),
+                provider_id: Some("gmail".to_owned()),
+                auth_mode: AuthMode::AppPassword,
+                imap_host: Some("127.0.0.1".to_owned()),
+                imap_port: Some(11_111),
+                smtp_host: None,
+                smtp_port: None,
+                secret: "pass".to_owned(),
+            },
+            &det_a,
+        )
+        .expect("create a");
+
+    let det_b =
+        ProviderRegistry::detect_provider_dto("b@gmail.com").expect("det b");
+    let acc_b = service
+        .create_account_with_secret(
+            &CreateAccountRequest {
+                email: "b@gmail.com".to_owned(),
+                display_name: "Account B".to_owned(),
+                provider_id: Some("gmail".to_owned()),
+                auth_mode: AuthMode::AppPassword,
+                imap_host: Some("127.0.0.1".to_owned()),
+                imap_port: Some(22_222),
+                smtp_host: None,
+                smtp_port: None,
+                secret: "pass".to_owned(),
+            },
+            &det_b,
+        )
+        .expect("create b");
+
+    // Assign the stalled port to whichever account sorts second so `h0`
+    // (fast) deterministically completes BEFORE `h1` (stalled) triggers the
+    // shutdown timeout — directly exercising the Round 2 double-poll fix.
+    let (fast_id, stalled_port) = if acc_a.id < acc_b.id {
+        (acc_a.id.clone(), 22_222)
+    } else {
+        (acc_b.id.clone(), 11_111)
+    };
+
+    let executor = Arc::new(LiveImapSyncExecutor::new().with_connector(
+        Arc::new(SelectiveStallConnector {
+            fast_addr,
+            stalled_port,
+        }),
+    ));
+    let supervisor = SyncSupervisor::start(
+        service,
+        executor,
+        SupervisorConfig {
+            heartbeat_override: Some(Duration::from_secs(30)),
+            io_timeout: Duration::from_secs(5),
+            ..SupervisorConfig::default()
+        },
+        Arc::new(AlwaysReachableProbe),
+    );
+    let handle = supervisor.handle().clone();
+
+    // Wait until the fast account reaches `Idling` while the stalled account
+    // stays blocked inside `connect()`.
+    timeout(Duration::from_secs(2), async {
+        loop {
+            let snap = handle.snapshot();
+            if snap.accounts.iter().any(|a| {
+                a.account_id == fast_id && a.state == IdleFsmState::Idling
+            }) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("fast account must reach Idling");
+
+    // Shut down with a short timeout: fast account exits cleanly (`h0` popped),
+    // stalled account times out and gets aborted without double-polling `h0`.
+    let started = Instant::now();
+    timeout(
+        Duration::from_secs(2),
+        supervisor.shutdown_and_wait(Duration::from_millis(80)),
+    )
+    .await
+    .expect(
+        "shutdown_and_wait must return promptly after aborting stalled task",
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(1),
+        "shutdown_and_wait took unexpectedly long: {:?}",
+        started.elapsed()
+    );
+}
