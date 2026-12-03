@@ -303,16 +303,37 @@ describe("Phase 3A Settings Panels", () => {
       expect(await screen.findByText("已撤销 L0 本地硬规则")).toBeInTheDocument();
     });
 
-    it("renders empty states when no hard rules or semantic memories exist", async () => {
-      const transport = new BrowserMockTransport({
+    it("renders empty states when no hard rules or semantic memories exist and tolerates null userNote", async () => {
+      const emptyTransport = new BrowserMockTransport({
         hardRules: [],
         correctionMemories: [],
       });
 
-      renderWithProviders(<RulesMemoryPanel />, transport);
+      const { unmount } = renderWithProviders(<RulesMemoryPanel />, emptyTransport);
 
       expect(await screen.findByText("暂无 L0 本地硬规则")).toBeInTheDocument();
       expect(screen.getByText("暂无 AI 语义纠错记忆")).toBeInTheDocument();
+      unmount();
+
+      const nullNoteTransport = new BrowserMockTransport({
+        hardRules: [],
+        correctionMemories: [
+          {
+            id: "mem-null-note",
+            senderDomain: "example.com",
+            subjectPattern: "Weekly summary",
+            originalCategoryId: "promo",
+            correctedCategoryId: "newsletter",
+            correctedUrgency: null,
+            userNote: null,
+            createdAt: "2026-12-03T12:00:00Z",
+          },
+        ],
+      });
+
+      renderWithProviders(<RulesMemoryPanel />, nullNoteTransport);
+      expect(await screen.findByText("example.com")).toBeInTheDocument();
+      expect(screen.getByText("Weekly summary")).toBeInTheDocument();
     });
   });
 });

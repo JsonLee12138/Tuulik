@@ -376,7 +376,7 @@ export function RulesMemoryPanel({ daemonStatus }: RulesMemoryPanelProps) {
                     )}
                   </div>
 
-                  {memory.userNote && (
+                  {memory.userNote && memory.userNote.trim().length > 0 && (
                     <p className="rounded-md bg-muted/50 px-2.5 py-1.5 text-xs leading-relaxed text-muted-foreground">
                       「{memory.userNote}」
                     </p>

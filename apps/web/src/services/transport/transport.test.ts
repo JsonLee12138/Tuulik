@@ -753,7 +753,7 @@ describe("Tuulik Transport Layer", () => {
       await transport.deleteRule({ ruleId: markResult.createdRuleId! }),
     ).toEqual({ deleted: false });
 
-    // Semantic memory creation
+    // Semantic memory creation (with note and with null userNote)
     const memResult = await transport.markMessageTriage({
       messageId: "msg-finance-cloudflare-04",
       categoryId: "finance",
@@ -763,12 +763,26 @@ describe("Tuulik Transport Layer", () => {
     });
     expect(memResult.createdMemoryId).toBeTruthy();
     expect(memResult.multiPurposeSenderWarning).toBeNull();
+    const memNoNoteResult = await transport.markMessageTriage({
+      messageId: "msg-work-contract-03",
+      categoryId: "work",
+      urgency: "digest",
+      scope: "semanticMemory",
+      userNote: null,
+    });
+    expect(memNoNoteResult.createdMemoryId).toBeTruthy();
     const rulesAfterMem = await transport.listRules();
     expect(
       rulesAfterMem.correctionMemories.some(
         (mem) =>
           mem.id === memResult.createdMemoryId &&
           mem.userNote === "云服务月度账单统一归入账单与云资源",
+      ),
+    ).toBe(true);
+    expect(
+      rulesAfterMem.correctionMemories.some(
+        (mem) =>
+          mem.id === memNoNoteResult.createdMemoryId && mem.userNote === null,
       ),
     ).toBe(true);
   });

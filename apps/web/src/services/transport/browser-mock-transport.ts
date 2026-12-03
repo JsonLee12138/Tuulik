@@ -1606,7 +1606,7 @@ export class BrowserMockTransport implements TuulikTransport {
         originalCategoryId: previousCategoryId,
         correctedCategoryId: input.categoryId,
         correctedUrgency: requestedUrgency,
-        userNote: input.userNote?.trim() ?? "",
+        userNote: input.userNote?.trim() || null,
         createdAt: nowIso,
       };
       this.correctionMemories = [newMemory, ...this.correctionMemories];

@@ -321,7 +321,7 @@ export interface CorrectionMemorySummary {
   originalCategoryId: string;
   correctedCategoryId: string;
   correctedUrgency: UrgencyLevel | null;
-  userNote: string;
+  userNote: string | null;
   createdAt: string;
 }
 
