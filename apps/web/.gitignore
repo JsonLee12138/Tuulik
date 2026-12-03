@@ -1,0 +1,23 @@
+# Dependencies
+node_modules/
+
+# Build & TanStack Start outputs
+dist/
+.output/
+.tanstack/
+.nitro/
+.vinxi/
+.dist-spa-tmp/
+
+# Test & coverage
+coverage/
+
+# Logs & OS files
+*.log
+.DS_Store
+*.tsbuildinfo
+
+# Local env files
+.env
+.env.*
+!.env.example

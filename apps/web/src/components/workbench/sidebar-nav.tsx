@@ -1,0 +1,391 @@
+import {
+  BellRingIcon,
+  CommandIcon,
+  CpuIcon,
+  InboxIcon,
+  MailIcon,
+  MoonIcon,
+  RefreshCwIcon,
+  ShieldAlertIcon,
+  SunIcon,
+} from "lucide-react";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Kbd } from "@/components/ui/kbd";
+import { ScrollArea } from "@/components/ui/scroll-area";
+import { Separator } from "@/components/ui/separator";
+import {
+  Sidebar,
+  SidebarContent,
+  SidebarFooter,
+  SidebarGroup,
+  SidebarGroupContent,
+  SidebarGroupLabel,
+  SidebarHeader,
+  SidebarMenu,
+  SidebarMenuBadge,
+  SidebarMenuButton,
+  SidebarMenuItem,
+} from "@/components/ui/sidebar";
+import { Skeleton } from "@/components/ui/skeleton";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import {
+  formatHitRate,
+  getCategoryDotClass,
+  getProviderLabel,
+  SYNC_STATUS_META,
+  URGENCY_META,
+} from "@/lib/format";
+import { useTheme } from "@/lib/theme";
+import { cn } from "@/lib/utils";
+import type {
+  AccountSummary,
+  AiRoutingStatus,
+  CategorySummary,
+  DaemonStatus,
+} from "@/services/transport";
+
+export interface SidebarNavProps {
+  accounts: AccountSummary[] | undefined;
+  accountsLoading: boolean;
+  accountsError: Error | null;
+  categories: CategorySummary[] | undefined;
+  categoriesLoading: boolean;
+  categoriesError: Error | null;
+  daemonStatus: DaemonStatus | undefined;
+  aiRoutingStatus: AiRoutingStatus | undefined;
+  selectedAccountId: string | null;
+  selectedCategoryId: string | null;
+  onSelectUnifiedInbox: () => void;
+  onSelectAccount: (accountId: string) => void;
+  onSelectCategory: (categoryId: string) => void;
+  onOpenCommandPalette: () => void;
+  onOpenApprovals: () => void;
+  onOpenAiRouting: () => void;
+  onRetryLoad: () => void;
+}
+
+function TuulikMark() {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      fill="none"
+      aria-hidden="true"
+      className="size-4.5 shrink-0 text-foreground"
+    >
+      <path
+        d="M5 5.5h14M8.5 5.5v7.5M12 5.5v11.5M15.5 5.5v9.25"
+        stroke="currentColor"
+        strokeWidth="1.75"
+        strokeLinecap="round"
+      />
+      <circle cx="8.5" cy="14.75" r="1.25" fill="currentColor" />
+      <circle cx="12" cy="18.75" r="1.25" fill="currentColor" />
+      <circle cx="15.5" cy="16.5" r="1.25" fill="currentColor" />
+    </svg>
+  );
+}
+
+export function SidebarNav({
+  accounts,
+  accountsLoading,
+  accountsError,
+  categories,
+  categoriesLoading,
+  categoriesError,
+  daemonStatus,
+  aiRoutingStatus,
+  selectedAccountId,
+  selectedCategoryId,
+  onSelectUnifiedInbox,
+  onSelectAccount,
+  onSelectCategory,
+  onOpenCommandPalette,
+  onOpenApprovals,
+  onOpenAiRouting,
+  onRetryLoad,
+}: SidebarNavProps) {
+  const { resolvedTheme, toggleTheme } = useTheme();
+  const isUnifiedActive = selectedAccountId === null && selectedCategoryId === null;
+  const totalUnread = (accounts ?? []).reduce((sum, item) => sum + item.unreadCount, 0);
+  const pendingApprovalCount = daemonStatus?.pendingApprovalCount ?? 0;
+
+  return (
+    <Sidebar
+      collapsible="offcanvas"
+      className="border-r border-sidebar-border md:bottom-7 md:h-[calc(100svh-1.75rem)]"
+    >
+      <SidebarHeader className="gap-2.5 border-b border-sidebar-border px-3 py-2.5">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex min-w-0 items-center gap-2">
+            <span className="flex size-7 shrink-0 items-center justify-center rounded-md border border-sidebar-border bg-background">
+              <TuulikMark />
+            </span>
+            <div className="flex min-w-0 items-baseline gap-1.5">
+              <span className="truncate text-sm font-semibold tracking-tight text-sidebar-foreground">
+                Tuulik
+              </span>
+              <span className="text-xs text-muted-foreground">风铃</span>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-1">
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon-sm"
+                    aria-label={
+                      resolvedTheme === "dark" ? "切换为浅色主题" : "切换为深色主题"
+                    }
+                    onClick={toggleTheme}
+                  />
+                }
+              >
+                {resolvedTheme === "dark" ? (
+                  <SunIcon className="size-3.5" aria-hidden="true" />
+                ) : (
+                  <MoonIcon className="size-3.5" aria-hidden="true" />
+                )}
+              </TooltipTrigger>
+              <TooltipContent side="bottom">
+                {resolvedTheme === "dark" ? "切换浅色主题" : "切换深色主题"}
+              </TooltipContent>
+            </Tooltip>
+          </div>
+        </div>
+
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          onClick={onOpenCommandPalette}
+          className="h-8 w-full justify-between bg-background/80 px-2.5 text-xs font-normal text-muted-foreground hover:text-foreground"
+        >
+          <span className="flex items-center gap-1.5 truncate">
+            <CommandIcon className="size-3.5 shrink-0" aria-hidden="true" />
+            <span className="truncate">命令面板与快捷跳转</span>
+          </span>
+          <Kbd className="h-5 px-1.5 text-[10px]">⌘K</Kbd>
+        </Button>
+      </SidebarHeader>
+
+      <SidebarContent className="min-h-0 overflow-hidden">
+        <ScrollArea className="h-full">
+          <nav aria-label="Tuulik 导航栏" className="flex flex-col gap-1 py-1.5">
+            {/* Unified Inbox & Accounts */}
+            <SidebarGroup className="py-1">
+              <SidebarGroupLabel className="px-2.5 text-[11px] font-medium text-muted-foreground">
+                收件箱与多账号
+              </SidebarGroupLabel>
+              <SidebarGroupContent>
+                <SidebarMenu>
+                  <SidebarMenuItem>
+                    <SidebarMenuButton
+                      isActive={isUnifiedActive}
+                      onClick={onSelectUnifiedInbox}
+                      className="h-8 px-2.5"
+                    >
+                      <InboxIcon className="size-4 shrink-0" aria-hidden="true" />
+                      <span className="truncate font-medium">合并收件箱</span>
+                    </SidebarMenuButton>
+                    {totalUnread > 0 && (
+                      <SidebarMenuBadge className="tabular-nums text-[11px]">
+                        {totalUnread}
+                      </SidebarMenuBadge>
+                    )}
+                  </SidebarMenuItem>
+
+                  {accountsLoading && (
+                    <div className="space-y-1.5 px-2.5 py-1" aria-label="账号列表加载中">
+                      <Skeleton className="h-7 w-full rounded-md" />
+                      <Skeleton className="h-7 w-5/6 rounded-md" />
+                    </div>
+                  )}
+
+                  {accountsError && !accountsLoading && (
+                    <div className="mx-2 my-1 rounded-md border border-destructive/30 bg-destructive/5 p-2 text-xs text-destructive">
+                      <p className="font-medium">账号状态读取失败</p>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="xs"
+                        onClick={onRetryLoad}
+                        className="mt-1 h-6 px-1.5 text-destructive hover:text-destructive"
+                      >
+                        <RefreshCwIcon className="size-3" aria-hidden="true" />
+                        重试
+                      </Button>
+                    </div>
+                  )}
+
+                  {!accountsLoading &&
+                    !accountsError &&
+                    (accounts ?? []).map((account) => {
+                      const syncMeta = SYNC_STATUS_META[account.syncStatus];
+                      const isActive =
+                        selectedAccountId === account.id && selectedCategoryId === null;
+                      return (
+                        <SidebarMenuItem key={account.id}>
+                          <SidebarMenuButton
+                            isActive={isActive}
+                            onClick={() => onSelectAccount(account.id)}
+                            className="h-auto min-h-9 items-center px-2.5 py-1.5"
+                          >
+                            <span className="relative flex size-4 shrink-0 items-center justify-center">
+                              <MailIcon className="size-3.5 text-muted-foreground" aria-hidden="true" />
+                              <span
+                                title={syncMeta.label}
+                                className={cn(
+                                  "absolute -right-0.5 -bottom-0.5 size-1.5 rounded-full ring-2 ring-sidebar",
+                                  syncMeta.dotClass,
+                                )}
+                              />
+                            </span>
+                            <span className="flex min-w-0 flex-1 flex-col text-left leading-tight">
+                              <span className="truncate text-xs font-medium text-sidebar-foreground">
+                                {account.displayName}
+                              </span>
+                              <span className="truncate text-[11px] text-muted-foreground">
+                                {getProviderLabel(account.providerId)} · {account.email}
+                              </span>
+                            </span>
+                          </SidebarMenuButton>
+                          {account.unreadCount > 0 && (
+                            <SidebarMenuBadge className="tabular-nums text-[11px]">
+                              {account.unreadCount}
+                            </SidebarMenuBadge>
+                          )}
+                        </SidebarMenuItem>
+                      );
+                    })}
+                </SidebarMenu>
+              </SidebarGroupContent>
+            </SidebarGroup>
+
+            <Separator className="mx-2.5 w-auto bg-sidebar-border" />
+
+            {/* AI Categories with Wind-Chime Urgency Badges */}
+            <SidebarGroup className="py-1">
+              <SidebarGroupLabel className="flex items-center justify-between px-2.5 text-[11px] font-medium text-muted-foreground">
+                <span>AI 分类与风铃策略</span>
+                <BellRingIcon className="size-3 opacity-60" aria-hidden="true" />
+              </SidebarGroupLabel>
+              <SidebarGroupContent>
+                <SidebarMenu>
+                  {categoriesLoading && (
+                    <div className="space-y-1.5 px-2.5 py-1" aria-label="分类列表加载中">
+                      <Skeleton className="h-7 w-full rounded-md" />
+                      <Skeleton className="h-7 w-11/12 rounded-md" />
+                      <Skeleton className="h-7 w-4/5 rounded-md" />
+                    </div>
+                  )}
+
+                  {categoriesError && !categoriesLoading && (
+                    <div className="mx-2 my-1 rounded-md border border-destructive/30 bg-destructive/5 p-2 text-xs text-destructive">
+                      <p className="font-medium">AI 分类读取失败</p>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="xs"
+                        onClick={onRetryLoad}
+                        className="mt-1 h-6 px-1.5 text-destructive hover:text-destructive"
+                      >
+                        <RefreshCwIcon className="size-3" aria-hidden="true" />
+                        重试
+                      </Button>
+                    </div>
+                  )}
+
+                  {!categoriesLoading &&
+                    !categoriesError &&
+                    (categories ?? []).map((category) => {
+                      const urgency = URGENCY_META[category.defaultUrgency];
+                      const isActive = selectedCategoryId === category.id;
+                      return (
+                        <SidebarMenuItem key={category.id}>
+                          <SidebarMenuButton
+                            isActive={isActive}
+                            onClick={() => onSelectCategory(category.id)}
+                            className="h-8.5 gap-2 px-2.5 pr-2"
+                          >
+                            <span
+                              aria-hidden="true"
+                              className={cn(
+                                "size-2 shrink-0 rounded-full",
+                                getCategoryDotClass(category.colorToken),
+                              )}
+                            />
+                            <span className="min-w-0 flex-1 truncate text-xs font-medium">
+                              {category.name}
+                            </span>
+                            <Badge
+                              variant="outline"
+                              className={cn(
+                                "h-4.5 rounded-sm px-1.5 text-[10px] font-medium leading-none",
+                                urgency.badgeClass,
+                              )}
+                            >
+                              {urgency.shortLabel}
+                            </Badge>
+                            <span
+                              aria-label={`${category.name} 未读 ${category.unreadCount}`}
+                              className="w-5 text-right text-[11px] tabular-nums text-muted-foreground"
+                            >
+                              {category.unreadCount}
+                            </span>
+                          </SidebarMenuButton>
+                        </SidebarMenuItem>
+                      );
+                    })}
+                </SidebarMenu>
+              </SidebarGroupContent>
+            </SidebarGroup>
+          </nav>
+        </ScrollArea>
+      </SidebarContent>
+
+      {/* Governance & AI Engine Entries */}
+      <SidebarFooter className="gap-1 border-t border-sidebar-border p-2">
+        <SidebarMenu>
+          <SidebarMenuItem>
+            <SidebarMenuButton
+              onClick={onOpenApprovals}
+              className="h-8.5 justify-between px-2.5"
+            >
+              <span className="flex min-w-0 items-center gap-2">
+                <ShieldAlertIcon className="size-4 shrink-0 text-amber-600 dark:text-amber-400" aria-hidden="true" />
+                <span className="truncate text-xs font-medium">待审批提案队列</span>
+              </span>
+              <Badge
+                variant={pendingApprovalCount > 0 ? "default" : "secondary"}
+                className="h-5 min-w-5 justify-center rounded-full px-1.5 text-[11px] tabular-nums"
+              >
+                {pendingApprovalCount}
+              </Badge>
+            </SidebarMenuButton>
+          </SidebarMenuItem>
+
+          <SidebarMenuItem>
+            <SidebarMenuButton
+              onClick={onOpenAiRouting}
+              className="h-8.5 justify-between px-2.5"
+            >
+              <span className="flex min-w-0 items-center gap-2">
+                <CpuIcon className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+                <span className="truncate text-xs font-medium">AI 引擎与规则蒸馏</span>
+              </span>
+              {aiRoutingStatus && (
+                <span className="text-[11px] tabular-nums text-muted-foreground">
+                  L0 {formatHitRate(aiRoutingStatus.l0HitRate30d)}
+                </span>
+              )}
+            </SidebarMenuButton>
+          </SidebarMenuItem>
+        </SidebarMenu>
+      </SidebarFooter>
+    </Sidebar>
+  );
+}
