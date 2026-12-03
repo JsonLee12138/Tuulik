@@ -6,7 +6,8 @@
 
 pub mod cn_providers;
 pub mod error;
-pub mod imap_sync;
+pub mod imap;
+pub use imap as imap_sync;
 pub mod mime_decode;
 pub mod mutf7;
 pub mod oauth;
@@ -18,7 +19,7 @@ pub use cn_providers::{
     resolve_cn_policy_by_email, sync_cn_imap_stream,
 };
 pub use error::MailError;
-pub use imap_sync::{
+pub use imap::{
     AccountConcurrencyLimiter, DEFAULT_IMAP_IO_TIMEOUT,
     DEFAULT_UID_FETCH_WINDOW, ImapCredentials, ImapSession, RawMessageDecoder,
     SelectedMailbox, connect_imap_tls, make_snippet, parse_rfc5322_message,

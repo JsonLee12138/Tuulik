@@ -1,0 +1,494 @@
+//! Parsers for IMAP `SELECT`, `LIST`, `FETCH`, UID windowing, and RFC 5322
+//! message envelopes.
+
+use mail_parser::{Address, MessageParser, MimeHeaders};
+
+use crate::imap::wire::{
+    ImapLiteral, ImapResponseItem, extract_bracketed_section,
+    strip_prefix_ignore_ascii_case,
+};
+use crate::imap::{RawMessageDecoder, SelectedMailbox};
+use crate::provider::{CanonicalFolderRole, ProviderProfile, ProviderRegistry};
+use crate::transport::{
+    DiscoveredFolder, FetchedAttachmentMeta, FetchedEnvelope,
+};
+
+/// Parse raw RFC 5322 bytes into a [`FetchedEnvelope`] using `mail-parser`.
+pub fn parse_rfc5322_message(
+    raw: &[u8],
+    _fallback_charset: Option<&str>,
+) -> FetchedEnvelope {
+    let parsed = MessageParser::default().parse(raw);
+    let Some(msg) = parsed else {
+        let fallback = String::from_utf8_lossy(raw).into_owned();
+        let snippet = make_snippet(&fallback);
+        return FetchedEnvelope {
+            remote_uid: 0,
+            message_id: None,
+            thread_id: None,
+            gmail_labels: Vec::new(),
+            from_name: None,
+            from_email: "unknown@invalid".to_owned(),
+            to_emails: Vec::new(),
+            cc_emails: Vec::new(),
+            subject: String::new(),
+            snippet,
+            body_text: fallback,
+            body_html: None,
+            attachments: Vec::new(),
+            is_read: false,
+            is_starred: false,
+            received_at: 0,
+        };
+    };
+
+    let (from_name, from_email) = extract_first_address(msg.from());
+    let to_emails = extract_all_addresses(msg.to());
+    let cc_emails = extract_all_addresses(msg.cc());
+    let subject = msg.subject().unwrap_or_default().to_owned();
+    let message_id = msg.message_id().map(|id| format!("<{id}>"));
+    let received_at = msg.date().map_or(0, mail_parser::DateTime::to_timestamp);
+
+    let body_html = msg.body_html(0).map(std::borrow::Cow::into_owned);
+    let body_text = msg.body_text(0).map_or_else(
+        || {
+            body_html
+                .as_deref()
+                .map(strip_html_tags_basic)
+                .unwrap_or_default()
+        },
+        std::borrow::Cow::into_owned,
+    );
+    let snippet = make_snippet(&body_text);
+
+    let attachments = msg
+        .attachments()
+        .enumerate()
+        .map(|(idx, part)| {
+            let filename = part.attachment_name().map_or_else(
+                || format!("attachment-{}", idx + 1),
+                str::to_owned,
+            );
+            let mime_type = part.content_type().map_or_else(
+                || "application/octet-stream".to_owned(),
+                |ct| match ct.subtype() {
+                    Some(sub) => format!("{}/{sub}", ct.ctype()),
+                    None => ct.ctype().to_owned(),
+                },
+            );
+            FetchedAttachmentMeta {
+                id: format!("att-{}", idx + 1),
+                filename,
+                mime_type,
+                size_bytes: part.contents().len() as u64,
+            }
+        })
+        .collect();
+
+    FetchedEnvelope {
+        remote_uid: 0,
+        message_id,
+        thread_id: None,
+        gmail_labels: Vec::new(),
+        from_name,
+        from_email,
+        to_emails,
+        cc_emails,
+        subject,
+        snippet,
+        body_text,
+        body_html,
+        attachments,
+        is_read: false,
+        is_starred: false,
+        received_at,
+    }
+}
+
+/// Create a UTF-8 safe single-line snippet (max 160 Unicode scalar values).
+pub fn make_snippet(body: &str) -> String {
+    let mut out = String::new();
+    let mut prev_ws = true;
+    let mut count = 0_usize;
+    for ch in body.chars() {
+        if ch.is_whitespace() {
+            if !prev_ws && count < 160 {
+                out.push(' ');
+                count += 1;
+            }
+            prev_ws = true;
+        } else {
+            if count >= 160 {
+                break;
+            }
+            out.push(ch);
+            count += 1;
+            prev_ws = false;
+        }
+    }
+    out.trim().to_owned()
+}
+
+pub(crate) fn build_uid_fetch_windows(
+    start_uid: u32,
+    uid_next: Option<u32>,
+    window_size: u32,
+) -> Vec<(u32, Option<u32>)> {
+    let step = window_size.max(1);
+    let Some(next_uid) = uid_next else {
+        return vec![(start_uid, None)];
+    };
+    if next_uid <= start_uid {
+        return Vec::new();
+    }
+    let end_uid = next_uid - 1;
+    let mut windows = Vec::new();
+    let mut cursor = start_uid;
+    while cursor <= end_uid {
+        let win_end = cursor.saturating_add(step - 1).min(end_uid);
+        windows.push((cursor, Some(win_end)));
+        if win_end == u32::MAX || win_end == end_uid {
+            break;
+        }
+        cursor = win_end + 1;
+    }
+    windows
+}
+
+pub(crate) fn parse_select_untagged(line: &str, info: &mut SelectedMailbox) {
+    // `* 42 EXISTS`
+    if let Some(rest) = line.strip_prefix("* ") {
+        let mut tokens = rest.split_whitespace();
+        if let (Some(num), Some(kind)) = (tokens.next(), tokens.next())
+            && kind.eq_ignore_ascii_case("EXISTS")
+            && let Ok(count) = num.parse::<u32>()
+        {
+            info.exists = count;
+        }
+    }
+
+    if let Some(bracket) = extract_bracketed_section(line) {
+        let mut parts = bracket.split_whitespace();
+        if let (Some(key), Some(val)) = (parts.next(), parts.next()) {
+            if key.eq_ignore_ascii_case("UIDVALIDITY")
+                && let Ok(v) = val.parse::<u32>()
+            {
+                info.uid_validity = Some(v);
+            } else if key.eq_ignore_ascii_case("UIDNEXT")
+                && let Ok(v) = val.parse::<u32>()
+            {
+                info.uid_next = Some(v);
+            } else if key.eq_ignore_ascii_case("HIGHESTMODSEQ")
+                && let Ok(v) = val.parse::<u64>()
+            {
+                info.highest_modseq = Some(v);
+            }
+        }
+    }
+}
+
+pub(crate) fn parse_list_line(
+    item: &ImapResponseItem,
+    profile: &ProviderProfile,
+    folder_decoder: fn(&str) -> String,
+) -> Option<DiscoveredFolder> {
+    let rest = strip_prefix_ignore_ascii_case(&item.header, "* LIST ")?;
+    let flags_start = rest.find('(')?;
+    let flags_after = rest.get(flags_start + 1..)?;
+    let flags_rel_end = flags_after.find(')')?;
+    let flags_raw = flags_after.get(..flags_rel_end)?;
+    let after_flags = flags_after.get(flags_rel_end + 1..)?.trim_start();
+
+    let (delimiter, after_delim) =
+        if let Some(rem) = strip_prefix_ignore_ascii_case(after_flags, "NIL") {
+            (None, rem.trim_start())
+        } else if let Some(quoted) = after_flags.strip_prefix('"') {
+            let (delim_val, rem) = parse_quoted_string_tail(quoted)?;
+            (Some(delim_val), rem.trim_start())
+        } else {
+            let (tok, rem) = after_flags.split_once(' ')?;
+            (Some(tok.to_owned()), rem.trim_start())
+        };
+
+    let remote_name_raw = if let Some(lit) = item.literals.first() {
+        String::from_utf8_lossy(&lit.bytes).into_owned()
+    } else if let Some(quoted) = after_delim.strip_prefix('"') {
+        let (name, _) = parse_quoted_string_tail(quoted)?;
+        name
+    } else {
+        after_delim.trim().to_owned()
+    };
+
+    let flags_lower: Vec<String> = flags_raw
+        .split_whitespace()
+        .map(str::to_ascii_lowercase)
+        .collect();
+    let selectable = !flags_lower.iter().any(|f| f == "\\noselect");
+    let display_name = folder_decoder(&remote_name_raw);
+
+    let role = role_from_imap_flags(&flags_lower).unwrap_or_else(|| {
+        ProviderRegistry::map_folder_role(profile, &display_name)
+    });
+
+    Some(DiscoveredFolder {
+        remote_name_raw,
+        display_name,
+        role,
+        selectable,
+        delimiter,
+    })
+}
+
+pub(crate) fn parse_fetch_item(
+    item: &ImapResponseItem,
+    fallback_charset: Option<&str>,
+    raw_decoder: Option<RawMessageDecoder>,
+    max_modseq: &mut Option<u64>,
+) -> Option<FetchedEnvelope> {
+    let upper = item.header.to_ascii_uppercase();
+    if !upper.starts_with("* ") || !upper.contains(" FETCH (") {
+        return None;
+    }
+
+    let uid = extract_u32_field(&item.header, "UID")?;
+    if let Some(modseq) = extract_modseq_field(&item.header) {
+        *max_modseq = Some(max_modseq.map_or(modseq, |prev| prev.max(modseq)));
+    }
+    let flags =
+        extract_parenthesized_after(&item.header, "FLAGS").unwrap_or_default();
+    let is_read = flags
+        .split_whitespace()
+        .any(|f| f.eq_ignore_ascii_case("\\Seen"));
+    let is_starred = flags
+        .split_whitespace()
+        .any(|f| f.eq_ignore_ascii_case("\\Flagged"));
+
+    let gm_thrid = extract_u64_field(&item.header, "X-GM-THRID");
+    let gm_labels = extract_parenthesized_after(&item.header, "X-GM-LABELS")
+        .map(|raw| {
+            parse_imap_list_tokens(raw)
+                .into_iter()
+                .map(|tok| resolve_literal_token(&tok, &item.literals))
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+
+    let raw_body = item
+        .literals
+        .iter()
+        .find(|lit| {
+            lit.attr_context.starts_with("BODY[")
+                || lit.attr_context == "RFC822"
+        })
+        .map_or(&b""[..], |lit| lit.bytes.as_slice());
+    let mut env = match raw_decoder {
+        Some(decoder) => decoder(raw_body, fallback_charset),
+        None => parse_rfc5322_message(raw_body, fallback_charset),
+    };
+    env.remote_uid = uid;
+    env.is_read = is_read;
+    env.is_starred = is_starred;
+    if let Some(thrid) = gm_thrid {
+        env.thread_id = Some(format!("gm-{thrid}"));
+    } else if env.thread_id.is_none() {
+        env.thread_id = env
+            .message_id
+            .clone()
+            .or_else(|| Some(format!("uid-{uid}")));
+    }
+    env.gmail_labels = gm_labels;
+    Some(env)
+}
+
+fn strip_html_tags_basic(html: &str) -> String {
+    let mut out = String::with_capacity(html.len());
+    let mut in_tag = false;
+    for ch in html.chars() {
+        match ch {
+            '<' => in_tag = true,
+            '>' => {
+                in_tag = false;
+                out.push(' ');
+            }
+            _ if !in_tag => out.push(ch),
+            _ => {}
+        }
+    }
+    out
+}
+
+fn extract_first_address(
+    addr: Option<&Address<'_>>,
+) -> (Option<String>, String) {
+    let Some(addr) = addr else {
+        return (None, "unknown@invalid".to_owned());
+    };
+    if let Some(first) = addr.first() {
+        let name = first.name().map(str::to_owned);
+        let email = first.address().unwrap_or("unknown@invalid").to_owned();
+        return (name, email);
+    }
+    (None, "unknown@invalid".to_owned())
+}
+
+fn extract_all_addresses(addr: Option<&Address<'_>>) -> Vec<String> {
+    let Some(addr) = addr else {
+        return Vec::new();
+    };
+    addr.iter()
+        .filter_map(|item| item.address().map(str::to_owned))
+        .collect()
+}
+
+fn role_from_imap_flags(flags: &[String]) -> Option<CanonicalFolderRole> {
+    for flag in flags {
+        match flag.as_str() {
+            "\\inbox" => return Some(CanonicalFolderRole::Inbox),
+            "\\sent" => return Some(CanonicalFolderRole::Sent),
+            "\\drafts" => return Some(CanonicalFolderRole::Drafts),
+            "\\trash" => return Some(CanonicalFolderRole::Trash),
+            "\\junk" => return Some(CanonicalFolderRole::Spam),
+            "\\archive" | "\\all" => return Some(CanonicalFolderRole::Archive),
+            _ => {}
+        }
+    }
+    None
+}
+
+fn parse_quoted_string_tail(input: &str) -> Option<(String, &str)> {
+    let mut out = String::new();
+    let mut escaped = false;
+    for (idx, ch) in input.char_indices() {
+        if escaped {
+            out.push(ch);
+            escaped = false;
+        } else if ch == '\\' {
+            escaped = true;
+        } else if ch == '"' {
+            return Some((out, input.get(idx + 1..)?));
+        } else {
+            out.push(ch);
+        }
+    }
+    None
+}
+
+fn resolve_literal_token(token: &str, literals: &[ImapLiteral]) -> String {
+    if let Some(rest) = token.strip_prefix("__TUULIK_LIT_")
+        && let Some(idx_str) = rest.strip_suffix("__")
+        && let Ok(idx) = idx_str.parse::<usize>()
+        && let Some(lit) = literals.get(idx)
+    {
+        return String::from_utf8_lossy(&lit.bytes).into_owned();
+    }
+    token.to_owned()
+}
+
+fn extract_u32_field(line: &str, key: &str) -> Option<u32> {
+    extract_u64_field(line, key).and_then(|v| u32::try_from(v).ok())
+}
+
+fn extract_u64_field(line: &str, key: &str) -> Option<u64> {
+    let upper = line.to_ascii_uppercase();
+    let needle = format!("{} ", key.to_ascii_uppercase());
+    let mut search_from = 0_usize;
+    while let Some(rel) = upper.get(search_from..)?.find(&needle) {
+        let abs = search_from + rel;
+        let boundary_ok = abs == 0
+            || matches!(upper.as_bytes().get(abs - 1), Some(b' ' | b'('));
+        if boundary_ok {
+            let val_start = abs + needle.len();
+            let digits: String = line
+                .get(val_start..)
+                .unwrap_or("")
+                .chars()
+                .take_while(char::is_ascii_digit)
+                .collect();
+            if let Ok(parsed) = digits.parse::<u64>() {
+                return Some(parsed);
+            }
+        }
+        search_from = abs + needle.len();
+    }
+    None
+}
+
+fn extract_modseq_field(line: &str) -> Option<u64> {
+    let inner = extract_parenthesized_after(line, "MODSEQ")?;
+    inner.trim().parse::<u64>().ok()
+}
+
+fn extract_parenthesized_after<'a>(
+    line: &'a str,
+    key: &str,
+) -> Option<&'a str> {
+    let upper = line.to_ascii_uppercase();
+    let needle = format!("{} (", key.to_ascii_uppercase());
+    let pos = upper.find(&needle)?;
+    let start = pos + needle.len();
+    let rest = line.get(start..)?;
+    let mut in_quotes = false;
+    let mut escaped = false;
+    let mut depth = 1_usize;
+    for (idx, ch) in rest.char_indices() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        match ch {
+            '\\' if in_quotes => escaped = true,
+            '"' => in_quotes = !in_quotes,
+            '(' if !in_quotes => depth += 1,
+            ')' if !in_quotes => {
+                depth -= 1;
+                if depth == 0 {
+                    return rest.get(..idx);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn parse_imap_list_tokens(raw: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut chars = raw.chars().peekable();
+    while let Some(&ch) = chars.peek() {
+        if ch.is_whitespace() {
+            chars.next();
+            continue;
+        }
+        if ch == '"' {
+            chars.next();
+            let mut val = String::new();
+            let mut escaped = false;
+            for c in chars.by_ref() {
+                if escaped {
+                    val.push(c);
+                    escaped = false;
+                } else if c == '\\' {
+                    escaped = true;
+                } else if c == '"' {
+                    break;
+                } else {
+                    val.push(c);
+                }
+            }
+            out.push(val);
+        } else {
+            let mut val = String::new();
+            while let Some(&c) = chars.peek() {
+                if c.is_whitespace() {
+                    break;
+                }
+                val.push(c);
+                chars.next();
+            }
+            if !val.is_empty() {
+                out.push(val);
+            }
+        }
+    }
+    out
+}

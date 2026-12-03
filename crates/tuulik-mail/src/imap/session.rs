@@ -1,0 +1,611 @@
+//! Asynchronous `IMAP4rev1` [`ImapSession`] command and sync driver.
+
+use std::collections::BTreeSet;
+use std::fmt;
+use std::time::Duration;
+
+use tokio::io::{
+    AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt,
+    BufReader,
+};
+use tokio::time::timeout;
+use zeroize::Zeroizing;
+
+use crate::error::MailError;
+use crate::imap::parser::{
+    build_uid_fetch_windows, parse_fetch_item, parse_list_line,
+    parse_select_untagged,
+};
+use crate::imap::wire::{
+    ImapLiteral, ImapResponseItem, MAX_IMAP_BATCH_BYTES, MAX_IMAP_HEADER_BYTES,
+    MAX_IMAP_LINE_BYTES, MAX_IMAP_LITERAL_BYTES, MAX_IMAP_LITERALS_PER_ITEM,
+    TaggedOutcome, classify_auth_failure, extract_bracketed_section,
+    extract_preceding_attr_context, is_human_status_line, parse_tagged_line,
+    quote_imap_string, split_trailing_literal, strip_prefix_ignore_ascii_case,
+};
+use crate::imap::{
+    DEFAULT_IMAP_IO_TIMEOUT, DEFAULT_UID_FETCH_WINDOW, ImapCredentials,
+    RawMessageDecoder, SelectedMailbox,
+};
+use crate::oauth::build_xoauth2_sasl_response;
+use crate::provider::{ProviderProfile, build_rfc2971_id_command};
+use crate::transport::{DiscoveredFolder, SyncBatch, SyncCheckpoint};
+
+/// Asynchronous `IMAP4rev1` client session over any `AsyncRead + AsyncWrite`
+/// stream.
+pub struct ImapSession<S> {
+    pub(crate) reader: BufReader<S>,
+    pub(crate) tag_counter: u64,
+    capabilities: BTreeSet<String>,
+    greeting: String,
+    pub(crate) io_timeout: Duration,
+    fetch_window_size: u32,
+}
+
+impl<S> fmt::Debug for ImapSession<S> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ImapSession")
+            .field("tag_counter", &self.tag_counter)
+            .field("capabilities", &self.capabilities)
+            .field("io_timeout", &self.io_timeout)
+            .field("fetch_window_size", &self.fetch_window_size)
+            .finish_non_exhaustive()
+    }
+}
+
+impl<S: AsyncRead + AsyncWrite + Unpin + Send> ImapSession<S> {
+    /// Wrap a connected stream with [`DEFAULT_IMAP_IO_TIMEOUT`] and consume
+    /// the server's initial `* OK` greeting.
+    pub async fn from_stream(stream: S) -> Result<Self, MailError> {
+        Self::from_stream_with_timeout(stream, DEFAULT_IMAP_IO_TIMEOUT).await
+    }
+
+    /// Wrap a connected stream with an explicit per-operation I/O timeout and
+    /// consume the server's initial `* OK` greeting.
+    pub async fn from_stream_with_timeout(
+        stream: S,
+        io_timeout: Duration,
+    ) -> Result<Self, MailError> {
+        let mut session = Self {
+            reader: BufReader::new(stream),
+            tag_counter: 0,
+            capabilities: BTreeSet::new(),
+            greeting: String::new(),
+            io_timeout,
+            fetch_window_size: DEFAULT_UID_FETCH_WINDOW,
+        };
+        let greeting = session.read_line_bounded().await?;
+        if !greeting.starts_with("* OK") && !greeting.starts_with("* PREAUTH") {
+            return Err(MailError::Protocol(format!(
+                "unexpected IMAP greeting: {greeting}"
+            )));
+        }
+        session.absorb_inline_capabilities(&greeting);
+        session.greeting = greeting;
+        Ok(session)
+    }
+
+    /// Configure the per-operation I/O timeout for subsequent IMAP commands.
+    pub const fn set_io_timeout(&mut self, io_timeout: Duration) {
+        self.io_timeout = io_timeout;
+    }
+
+    /// Configure the maximum UID window size per `UID FETCH` command (minimum
+    /// `1`).
+    pub fn set_fetch_window_size(&mut self, window_size: u32) {
+        self.fetch_window_size = window_size.max(1);
+    }
+
+    pub fn greeting(&self) -> &str {
+        &self.greeting
+    }
+
+    pub const fn capabilities(&self) -> &BTreeSet<String> {
+        &self.capabilities
+    }
+
+    pub fn has_capability(&self, cap: &str) -> bool {
+        self.capabilities.contains(&cap.to_ascii_uppercase())
+    }
+
+    /// Query server capabilities via `CAPABILITY`.
+    pub async fn capability(&mut self) -> Result<&BTreeSet<String>, MailError> {
+        let outcome = self.run_command("CAPABILITY").await?;
+        if !outcome.status.eq_ignore_ascii_case("OK") {
+            return Err(MailError::Protocol(format!(
+                "CAPABILITY failed: {} {}",
+                outcome.status, outcome.text
+            )));
+        }
+        for item in &outcome.untagged {
+            if let Some(rest) =
+                strip_prefix_ignore_ascii_case(&item.header, "* CAPABILITY ")
+            {
+                for token in rest.split_whitespace() {
+                    self.capabilities.insert(token.to_ascii_uppercase());
+                }
+            }
+        }
+        self.absorb_inline_capabilities(&outcome.text);
+        Ok(&self.capabilities)
+    }
+
+    /// Authenticate via `LOGIN` or `AUTHENTICATE XOAUTH2`.
+    pub async fn authenticate(
+        &mut self,
+        creds: &ImapCredentials,
+    ) -> Result<(), MailError> {
+        let outcome = match creds {
+            ImapCredentials::Password { username, password } => {
+                let user_q = quote_imap_string(username)?;
+                let pass_q = quote_imap_string(password.expose())?;
+                let cmd = Zeroizing::new(format!("LOGIN {user_q} {pass_q}"));
+                self.run_command(cmd.as_str()).await?
+            }
+            ImapCredentials::XOAuth2 {
+                email,
+                access_token,
+            } => {
+                let sasl =
+                    build_xoauth2_sasl_response(email, access_token.expose())?;
+                let cmd = Zeroizing::new(format!(
+                    "AUTHENTICATE XOAUTH2 {}",
+                    sasl.as_str()
+                ));
+                self.run_xoauth2_command(cmd.as_str()).await?
+            }
+        };
+
+        if outcome.status.eq_ignore_ascii_case("OK") {
+            self.absorb_inline_capabilities(&outcome.text);
+            for item in &outcome.untagged {
+                if let Some(rest) = strip_prefix_ignore_ascii_case(
+                    &item.header,
+                    "* CAPABILITY ",
+                ) {
+                    for token in rest.split_whitespace() {
+                        self.capabilities.insert(token.to_ascii_uppercase());
+                    }
+                }
+            }
+            Ok(())
+        } else {
+            Err(classify_auth_failure(
+                &outcome.status,
+                &outcome.text,
+                creds.account_label(),
+            ))
+        }
+    }
+
+    /// Send RFC 2971 `ID` client identification (required by `NetEase` 163/126/
+    /// Yeah/Qiye servers to avoid `NO SELECT Unsafe Login`).
+    pub async fn send_rfc2971_id(
+        &mut self,
+        version: &str,
+    ) -> Result<(), MailError> {
+        let cmd = build_rfc2971_id_command(version)?;
+        let outcome = self.run_command(&cmd).await?;
+        if !outcome.status.eq_ignore_ascii_case("OK") {
+            return Err(MailError::Protocol(format!(
+                "RFC 2971 ID rejected: {} {}",
+                outcome.status, outcome.text
+            )));
+        }
+        Ok(())
+    }
+
+    /// Discover remote folders via `LIST "" "*"` and normalize system folder
+    /// roles.
+    pub async fn list_folders(
+        &mut self,
+        profile: &ProviderProfile,
+        folder_decoder: fn(&str) -> String,
+    ) -> Result<Vec<DiscoveredFolder>, MailError> {
+        let outcome = self.run_command("LIST \"\" \"*\"").await?;
+        if !outcome.status.eq_ignore_ascii_case("OK") {
+            return Err(MailError::Protocol(format!(
+                "LIST failed: {} {}",
+                outcome.status, outcome.text
+            )));
+        }
+
+        let mut folders = Vec::new();
+        for item in &outcome.untagged {
+            if let Some(parsed) = parse_list_line(item, profile, folder_decoder)
+            {
+                folders.push(parsed);
+            }
+        }
+        Ok(folders)
+    }
+
+    /// Open a mailbox with `SELECT` (or read-only `EXAMINE`) and parse
+    /// `UIDVALIDITY`, `UIDNEXT`, `HIGHESTMODSEQ`, and `EXISTS`.
+    pub async fn select_folder(
+        &mut self,
+        folder: &str,
+        read_only: bool,
+    ) -> Result<SelectedMailbox, MailError> {
+        let verb = if read_only { "EXAMINE" } else { "SELECT" };
+        let folder_q = quote_imap_string(folder)?;
+        let cmd = if self.has_capability("CONDSTORE") {
+            format!("{verb} {folder_q} (CONDSTORE)")
+        } else {
+            format!("{verb} {folder_q}")
+        };
+        let outcome = self.run_command(&cmd).await?;
+        if !outcome.status.eq_ignore_ascii_case("OK") {
+            return Err(MailError::Protocol(format!(
+                "{verb} `{folder}` failed: {} {}",
+                outcome.status, outcome.text
+            )));
+        }
+
+        let mut info = SelectedMailbox {
+            folder: folder.to_owned(),
+            read_only,
+            ..SelectedMailbox::default()
+        };
+        for item in &outcome.untagged {
+            parse_select_untagged(&item.header, &mut info);
+        }
+        parse_select_untagged(&outcome.text, &mut info);
+        Ok(info)
+    }
+
+    /// Perform incremental synchronization of `checkpoint.folder` using
+    /// `UIDVALIDITY` validation, `CONDSTORE` (`CHANGEDSINCE`), `UID FETCH`,
+    /// `mail-parser`, and optional Gmail `X-GM-EXT-1` metadata.
+    pub async fn sync_folder(
+        &mut self,
+        profile: &ProviderProfile,
+        checkpoint: &SyncCheckpoint,
+        raw_decoder: Option<RawMessageDecoder>,
+    ) -> Result<SyncBatch, MailError> {
+        let selected = self.select_folder(&checkpoint.folder, false).await?;
+
+        let uid_validity_reset = matches!(
+            (checkpoint.uid_validity, selected.uid_validity),
+            (Some(old), Some(new)) if old != new
+        );
+
+        let effective_last_uid = if uid_validity_reset {
+            0
+        } else {
+            checkpoint.last_seen_uid
+        };
+        let effective_modseq = if uid_validity_reset {
+            None
+        } else {
+            checkpoint.highest_modseq
+        };
+
+        let use_condstore =
+            self.has_capability("CONDSTORE") && effective_modseq.is_some();
+        let use_gmail =
+            profile.use_gmail_extensions && self.has_capability("X-GM-EXT-1");
+
+        // Short-circuit when the mailbox is empty or already up-to-date.
+        let already_caught_up = if selected.exists == 0 {
+            true
+        } else if use_condstore {
+            selected.highest_modseq.is_some()
+                && selected.highest_modseq == effective_modseq
+                && selected.uid_next.is_some_and(|next| {
+                    next <= effective_last_uid.saturating_add(1)
+                })
+        } else {
+            selected.uid_next.is_some_and(|next| {
+                next <= effective_last_uid.saturating_add(1)
+            })
+        };
+
+        if already_caught_up {
+            return Ok(SyncBatch {
+                next_checkpoint: SyncCheckpoint {
+                    folder: checkpoint.folder.clone(),
+                    uid_validity: selected
+                        .uid_validity
+                        .or(checkpoint.uid_validity),
+                    highest_modseq: selected
+                        .highest_modseq
+                        .or(effective_modseq),
+                    last_seen_uid: effective_last_uid,
+                },
+                messages: Vec::new(),
+                expunged_uids: Vec::new(),
+                uid_validity_reset,
+            });
+        }
+
+        let mut items = "UID FLAGS INTERNALDATE BODY.PEEK[]".to_owned();
+        if use_gmail {
+            items.push_str(" X-GM-THRID X-GM-LABELS");
+        }
+
+        let range_start = if use_condstore {
+            1
+        } else {
+            effective_last_uid.saturating_add(1)
+        };
+        let window_ranges = build_uid_fetch_windows(
+            range_start,
+            selected.uid_next,
+            self.fetch_window_size,
+        );
+
+        let mut messages = Vec::new();
+        let mut max_uid = effective_last_uid;
+        let mut max_modseq = selected.highest_modseq.or(effective_modseq);
+        let mut total_batch_bytes = 0_usize;
+
+        for (win_start, win_end_opt) in window_ranges {
+            let range_expr = match win_end_opt {
+                Some(win_end) => format!("{win_start}:{win_end}"),
+                None => format!("{win_start}:*"),
+            };
+            let cmd = if let (true, Some(modseq)) =
+                (use_condstore, effective_modseq)
+            {
+                format!(
+                    "UID FETCH {range_expr} ({items}) (CHANGEDSINCE {modseq})"
+                )
+            } else {
+                format!("UID FETCH {range_expr} ({items})")
+            };
+
+            let outcome = self.run_command(&cmd).await?;
+            if !outcome.status.eq_ignore_ascii_case("OK") {
+                return Err(MailError::Protocol(format!(
+                    "UID FETCH failed: {} {}",
+                    outcome.status, outcome.text
+                )));
+            }
+
+            for item in &outcome.untagged {
+                let item_bytes: usize =
+                    item.literals.iter().map(|lit| lit.bytes.len()).sum();
+                total_batch_bytes =
+                    total_batch_bytes.saturating_add(item_bytes);
+                if total_batch_bytes > MAX_IMAP_BATCH_BYTES {
+                    return Err(MailError::Protocol(format!(
+                        "IMAP sync batch exceeded {MAX_IMAP_BATCH_BYTES} byte ceiling"
+                    )));
+                }
+                if let Some(fetched) = parse_fetch_item(
+                    item,
+                    profile.fallback_charset,
+                    raw_decoder,
+                    &mut max_modseq,
+                ) {
+                    // RFC 3501 §6.4.8: `UID FETCH N:*` always returns the
+                    // highest UID even if it is <= last_seen_uid; filter
+                    // duplicates unless CONDSTORE explicitly requested changed
+                    // items.
+                    if !use_condstore
+                        && fetched.remote_uid <= effective_last_uid
+                    {
+                        continue;
+                    }
+                    if fetched.remote_uid > max_uid {
+                        max_uid = fetched.remote_uid;
+                    }
+                    messages.push(fetched);
+                }
+            }
+        }
+
+        Ok(SyncBatch {
+            next_checkpoint: SyncCheckpoint {
+                folder: checkpoint.folder.clone(),
+                uid_validity: selected.uid_validity.or(checkpoint.uid_validity),
+                highest_modseq: max_modseq,
+                last_seen_uid: max_uid,
+            },
+            messages,
+            expunged_uids: Vec::new(),
+            uid_validity_reset,
+        })
+    }
+
+    /// Gracefully end the IMAP session with `LOGOUT`.
+    pub async fn logout(&mut self) -> Result<(), MailError> {
+        let _ = self.run_command("LOGOUT").await?;
+        Ok(())
+    }
+
+    pub(crate) fn next_tag(&mut self) -> String {
+        self.tag_counter = self.tag_counter.saturating_add(1);
+        format!("T{:04}", self.tag_counter)
+    }
+
+    pub(crate) async fn write_all_bounded(
+        &mut self,
+        bytes: &[u8],
+    ) -> Result<(), MailError> {
+        timeout(self.io_timeout, self.reader.get_mut().write_all(bytes))
+            .await
+            .map_err(|_| {
+                MailError::Transport("IMAP command write timed out".to_owned())
+            })??;
+        timeout(self.io_timeout, self.reader.get_mut().flush())
+            .await
+            .map_err(|_| {
+                MailError::Transport("IMAP command flush timed out".to_owned())
+            })??;
+        Ok(())
+    }
+
+    pub(crate) async fn read_exact_bounded(
+        &mut self,
+        buf: &mut [u8],
+    ) -> Result<(), MailError> {
+        timeout(self.io_timeout, self.reader.read_exact(buf))
+            .await
+            .map_err(|_| {
+                MailError::Transport("IMAP literal read timed out".to_owned())
+            })??;
+        Ok(())
+    }
+
+    pub(crate) async fn run_command(
+        &mut self,
+        command: &str,
+    ) -> Result<TaggedOutcome, MailError> {
+        let tag = self.next_tag();
+        let wire = Zeroizing::new(format!("{tag} {command}\r\n"));
+        self.write_all_bounded(wire.as_bytes()).await?;
+        self.read_until_tag(&tag).await
+    }
+
+    async fn run_xoauth2_command(
+        &mut self,
+        command: &str,
+    ) -> Result<TaggedOutcome, MailError> {
+        let tag = self.next_tag();
+        let wire = Zeroizing::new(format!("{tag} {command}\r\n"));
+        self.write_all_bounded(wire.as_bytes()).await?;
+
+        let mut untagged = Vec::new();
+        loop {
+            let line = self.read_line_bounded().await?;
+            if line.starts_with('+') {
+                // XOAUTH2 error challenge: respond with empty CRLF to receive
+                // the final tagged NO/BAD per Google/Microsoft XOAUTH2 spec.
+                self.write_all_bounded(b"\r\n").await?;
+                continue;
+            }
+            if let Some(rest) = line.strip_prefix(&tag)
+                && rest.starts_with(' ')
+            {
+                return Ok(parse_tagged_line(rest.trim_start(), untagged));
+            }
+            let item = self.read_response_item(line).await?;
+            untagged.push(item);
+        }
+    }
+
+    pub(crate) async fn read_until_tag(
+        &mut self,
+        tag: &str,
+    ) -> Result<TaggedOutcome, MailError> {
+        let mut untagged = Vec::new();
+        loop {
+            let line = self.read_line_bounded().await?;
+            if let Some(rest) = line.strip_prefix(tag)
+                && rest.starts_with(' ')
+            {
+                return Ok(parse_tagged_line(rest.trim_start(), untagged));
+            }
+            let item = self.read_response_item(line).await?;
+            untagged.push(item);
+        }
+    }
+
+    pub(crate) async fn read_response_item(
+        &mut self,
+        first_line: String,
+    ) -> Result<ImapResponseItem, MailError> {
+        // Human-readable status lines (`* OK`, `* NO`, `* BAD`, `* BYE`,
+        // `* CAPABILITY`, `* FLAGS`, etc.) cannot carry IMAP literals; never
+        // interpret a trailing `{123}` in status text as a literal byte count.
+        if is_human_status_line(&first_line) {
+            return Ok(ImapResponseItem {
+                header: first_line,
+                literals: Vec::new(),
+            });
+        }
+
+        let mut header = first_line;
+        let mut literals = Vec::new();
+
+        while let Some((lit_len, prefix_len)) = split_trailing_literal(&header)
+        {
+            if literals.len() >= MAX_IMAP_LITERALS_PER_ITEM {
+                return Err(MailError::Protocol(format!(
+                    "IMAP response exceeded {MAX_IMAP_LITERALS_PER_ITEM} literals ceiling"
+                )));
+            }
+            if lit_len > MAX_IMAP_LITERAL_BYTES {
+                return Err(MailError::Protocol(format!(
+                    "IMAP literal size {lit_len} exceeds ceiling"
+                )));
+            }
+
+            let attr_context = extract_preceding_attr_context(
+                header.get(..prefix_len).unwrap_or(""),
+            );
+            let mut buf = vec![0_u8; lit_len];
+            self.read_exact_bounded(&mut buf).await?;
+
+            let lit_idx = literals.len();
+            literals.push(ImapLiteral {
+                attr_context,
+                bytes: buf,
+            });
+
+            // Replace `{N}` with a deterministic placeholder so downstream
+            // attribute parsers (e.g. `X-GM-LABELS`) can resolve non-body
+            // literals without colliding with `BODY[]`.
+            header.truncate(prefix_len);
+            let placeholder = format!("__TUULIK_LIT_{lit_idx}__");
+            let continuation = self.read_line_bounded().await?;
+            let next_len = header
+                .len()
+                .saturating_add(placeholder.len())
+                .saturating_add(continuation.len())
+                .saturating_add(1);
+            if next_len > MAX_IMAP_HEADER_BYTES {
+                return Err(MailError::Protocol(format!(
+                    "IMAP response header exceeded {MAX_IMAP_HEADER_BYTES} byte ceiling"
+                )));
+            }
+            header.push_str(&placeholder);
+            header.push(' ');
+            header.push_str(&continuation);
+        }
+
+        Ok(ImapResponseItem { header, literals })
+    }
+
+    pub(crate) async fn read_line_bounded(
+        &mut self,
+    ) -> Result<String, MailError> {
+        let mut raw = Vec::new();
+        let limit = (MAX_IMAP_LINE_BYTES.saturating_add(1)) as u64;
+        let n = timeout(
+            self.io_timeout,
+            (&mut self.reader).take(limit).read_until(b'\n', &mut raw),
+        )
+        .await
+        .map_err(|_| {
+            MailError::Transport("IMAP line read timed out".to_owned())
+        })??;
+        if n == 0 {
+            return Err(MailError::Transport(
+                "IMAP server closed connection unexpectedly".to_owned(),
+            ));
+        }
+        if raw.len() > MAX_IMAP_LINE_BYTES {
+            return Err(MailError::Protocol(
+                "IMAP response line exceeds 1 MiB ceiling".to_owned(),
+            ));
+        }
+        while raw.last().is_some_and(|b| matches!(b, b'\r' | b'\n')) {
+            raw.pop();
+        }
+        Ok(String::from_utf8_lossy(&raw).into_owned())
+    }
+
+    fn absorb_inline_capabilities(&mut self, line: &str) {
+        if let Some(bracket) = extract_bracketed_section(line)
+            && let Some(rest) =
+                strip_prefix_ignore_ascii_case(bracket, "CAPABILITY ")
+        {
+            for token in rest.split_whitespace() {
+                self.capabilities.insert(token.to_ascii_uppercase());
+            }
+        }
+    }
+}

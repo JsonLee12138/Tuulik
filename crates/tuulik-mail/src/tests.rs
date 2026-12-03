@@ -9,7 +9,7 @@ use tokio::net::TcpListener;
 use tuulik_core::{AuthMode, ProviderRegion, SecretString, SyncStatus};
 
 use crate::error::MailError;
-use crate::imap_sync::{
+use crate::imap::{
     AccountConcurrencyLimiter, ImapCredentials, ImapSession, sync_imap_stream,
 };
 use crate::oauth::{

@@ -5,7 +5,7 @@
 use tokio::io::{AsyncRead, AsyncWrite};
 
 use crate::error::MailError;
-use crate::imap_sync::{
+use crate::imap::{
     AccountConcurrencyLimiter, ImapCredentials, sync_imap_stream,
 };
 use crate::mime_decode::parse_cn_tolerant_message;
