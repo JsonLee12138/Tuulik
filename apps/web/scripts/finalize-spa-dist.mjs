@@ -12,32 +12,55 @@ function promoteClientSpaBundle() {
     throw new Error(`Expected Vite output directory at ${distDir}`);
   }
 
-  if (fs.existsSync(clientDir)) {
-    const tempDir = path.join(rootDir, ".dist-spa-tmp");
-    fs.rmSync(tempDir, { recursive: true, force: true });
-    fs.cpSync(clientDir, tempDir, { recursive: true });
+  let tempRoot = null;
+  let backupDistDir = null;
+  let movedDistToBackup = false;
 
-    // Remove nested client/server outputs and promote pure SPA bundle to apps/web/dist
-    fs.rmSync(distDir, { recursive: true, force: true });
-    fs.renameSync(tempDir, distDir);
-  } else if (fs.existsSync(serverDir)) {
-    fs.rmSync(serverDir, { recursive: true, force: true });
+  try {
+    if (fs.existsSync(clientDir)) {
+      tempRoot = fs.mkdtempSync(path.join(rootDir, ".dist-spa-tmp-"));
+      const stagedClientDir = path.join(tempRoot, "client");
+      backupDistDir = path.join(tempRoot, "dist-backup");
+
+      // Move client assets out on the same filesystem before swapping dist/
+      fs.renameSync(clientDir, stagedClientDir);
+      fs.renameSync(distDir, backupDistDir);
+      movedDistToBackup = true;
+
+      fs.renameSync(stagedClientDir, distDir);
+      movedDistToBackup = false;
+    } else if (fs.existsSync(serverDir)) {
+      fs.rmSync(serverDir, { recursive: true, force: true });
+    }
+
+    const indexHtmlPath = path.join(distDir, "index.html");
+    const shellHtmlPath = path.join(distDir, "_shell.html");
+
+    if (!fs.existsSync(indexHtmlPath) && fs.existsSync(shellHtmlPath)) {
+      fs.copyFileSync(shellHtmlPath, indexHtmlPath);
+    }
+
+    if (!fs.existsSync(indexHtmlPath)) {
+      throw new Error(
+        `SPA build did not produce ${indexHtmlPath}. Found: ${fs.readdirSync(distDir).join(", ")}`,
+      );
+    }
+
+    console.log(`[tuulik-web] Pure SPA bundle ready at ${indexHtmlPath}`);
+  } catch (error) {
+    if (movedDistToBackup && backupDistDir && fs.existsSync(backupDistDir) && !fs.existsSync(distDir)) {
+      try {
+        fs.renameSync(backupDistDir, distDir);
+      } catch (rollbackError) {
+        console.error("[tuulik-web] Failed to restore dist/ backup:", rollbackError);
+      }
+    }
+    throw error;
+  } finally {
+    if (tempRoot && fs.existsSync(tempRoot)) {
+      fs.rmSync(tempRoot, { recursive: true, force: true });
+    }
   }
-
-  const indexHtmlPath = path.join(distDir, "index.html");
-  const shellHtmlPath = path.join(distDir, "_shell.html");
-
-  if (!fs.existsSync(indexHtmlPath) && fs.existsSync(shellHtmlPath)) {
-    fs.copyFileSync(shellHtmlPath, indexHtmlPath);
-  }
-
-  if (!fs.existsSync(indexHtmlPath)) {
-    throw new Error(
-      `SPA build did not produce ${indexHtmlPath}. Found: ${fs.readdirSync(distDir).join(", ")}`,
-    );
-  }
-
-  console.log(`[tuulik-web] Pure SPA bundle ready at ${indexHtmlPath}`);
 }
 
 promoteClientSpaBundle();

@@ -1,4 +1,5 @@
 import { useCallback, useMemo, useState, type CSSProperties } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import {
   ResizableHandle,
   ResizablePanel,
@@ -7,6 +8,7 @@ import {
 import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar";
 import { useIsMobile } from "@/hooks/use-mobile";
 import {
+  tuulikQueryKeys,
   useAccounts,
   useAiRoutingStatus,
   useCategories,
@@ -25,7 +27,9 @@ import { StatusBar } from "./status-bar";
 
 export function TuulikWorkbench() {
   const transport = useTuulikTransport();
+  const queryClient = useQueryClient();
   const isMobile = useIsMobile();
+  const isTauriPendingPhase2 = transport.mode === "tauri";
 
   const daemonQuery = useDaemonStatus();
   const accountsQuery = useAccounts();
@@ -38,8 +42,8 @@ export function TuulikWorkbench() {
   const [searchQuery, setSearchQuery] = useState("");
   const [batchMode, setBatchMode] = useState(false);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
-  const [selectedMessageId, setSelectedMessageId] = useState<string | null>(
-    PHASE_1B_PREVIEW_MESSAGES[0]?.id ?? null,
+  const [selectedMessageId, setSelectedMessageId] = useState<string | null>(() =>
+    isTauriPendingPhase2 ? null : (PHASE_1B_PREVIEW_MESSAGES[0]?.id ?? null),
   );
   const [mobilePane, setMobilePane] = useState<"list" | "reader">("list");
 
@@ -65,9 +69,14 @@ export function TuulikWorkbench() {
     [categories, selectedCategoryId],
   );
 
+  const sourceMessages = useMemo(
+    () => (isTauriPendingPhase2 ? [] : PHASE_1B_PREVIEW_MESSAGES),
+    [isTauriPendingPhase2],
+  );
+
   const visibleMessages = useMemo(() => {
     const normalizedQuery = searchQuery.trim().toLowerCase();
-    return PHASE_1B_PREVIEW_MESSAGES.filter((msg) => {
+    return sourceMessages.filter((msg) => {
       if (selectedAccountId && msg.accountId !== selectedAccountId) {
         return false;
       }
@@ -83,7 +92,22 @@ export function TuulikWorkbench() {
       }
       return true;
     });
-  }, [searchQuery, selectedAccountId, selectedCategoryId]);
+  }, [searchQuery, selectedAccountId, selectedCategoryId, sourceMessages]);
+
+  // Enforce "what you see is what you act on": hidden messages are never retained in batch selection.
+  const visibleSelectedIds = useMemo(() => {
+    if (selectedIds.size === 0) {
+      return selectedIds;
+    }
+    const visibleIdSet = new Set(visibleMessages.map((msg) => msg.id));
+    const pruned = new Set<string>();
+    for (const id of selectedIds) {
+      if (visibleIdSet.has(id)) {
+        pruned.add(id);
+      }
+    }
+    return pruned;
+  }, [selectedIds, visibleMessages]);
 
   const activeMessage = useMemo(() => {
     if (visibleMessages.length === 0) {
@@ -96,28 +120,80 @@ export function TuulikWorkbench() {
     );
   }, [selectedMessageId, visibleMessages]);
 
+  const clearSelection = useCallback(() => {
+    setSelectedIds((prev) => (prev.size === 0 ? prev : new Set()));
+  }, []);
+
   const handleSelectUnifiedInbox = useCallback(() => {
     setSelectedAccountId(null);
     setSelectedCategoryId(null);
+    clearSelection();
     setMobilePane("list");
-  }, []);
+  }, [clearSelection]);
 
-  const handleSelectAccount = useCallback((accountId: string) => {
-    setSelectedAccountId(accountId);
-    setSelectedCategoryId(null);
-    setMobilePane("list");
-  }, []);
+  const handleSelectAccount = useCallback(
+    (accountId: string) => {
+      setSelectedAccountId(accountId);
+      setSelectedCategoryId(null);
+      clearSelection();
+      setMobilePane("list");
+    },
+    [clearSelection],
+  );
 
-  const handleSelectCategory = useCallback((categoryId: string) => {
-    setSelectedCategoryId(categoryId);
-    setMobilePane("list");
-  }, []);
+  const handleSelectCategory = useCallback(
+    (categoryId: string) => {
+      setSelectedCategoryId(categoryId);
+      clearSelection();
+      setMobilePane("list");
+    },
+    [clearSelection],
+  );
+
+  const handleSearchChange = useCallback(
+    (nextQuery: string) => {
+      setSearchQuery(nextQuery);
+      const normalized = nextQuery.trim().toLowerCase();
+      setSelectedIds((prev) => {
+        if (prev.size === 0) {
+          return prev;
+        }
+        const matchingIds = new Set(
+          sourceMessages
+            .filter((msg) => {
+              if (selectedAccountId && msg.accountId !== selectedAccountId) {
+                return false;
+              }
+              if (selectedCategoryId && msg.categoryId !== selectedCategoryId) {
+                return false;
+              }
+              if (normalized) {
+                const haystack =
+                  `${msg.fromName} ${msg.fromEmail} ${msg.subject} ${msg.snippet}`.toLowerCase();
+                return haystack.includes(normalized);
+              }
+              return true;
+            })
+            .map((msg) => msg.id),
+        );
+        const pruned = new Set<string>();
+        for (const id of prev) {
+          if (matchingIds.has(id)) {
+            pruned.add(id);
+          }
+        }
+        return pruned.size === prev.size ? prev : pruned;
+      });
+    },
+    [selectedAccountId, selectedCategoryId, sourceMessages],
+  );
 
   const handleClearFilters = useCallback(() => {
     setSelectedAccountId(null);
     setSelectedCategoryId(null);
     setSearchQuery("");
-  }, []);
+    clearSelection();
+  }, [clearSelection]);
 
   const handleToggleBatchMode = useCallback(() => {
     setBatchMode((prev) => {
@@ -165,26 +241,38 @@ export function TuulikWorkbench() {
   );
 
   const handleRetryAll = useCallback(() => {
-    void Promise.all([
-      daemonQuery.refetch(),
-      accountsQuery.refetch(),
-      categoriesQuery.refetch(),
-      approvalsQuery.refetch(),
-      aiRoutingQuery.refetch(),
-    ]);
-  }, [
-    accountsQuery,
-    aiRoutingQuery,
-    approvalsQuery,
-    categoriesQuery,
-    daemonQuery,
-  ]);
+    void queryClient.invalidateQueries({ queryKey: tuulikQueryKeys.all });
+  }, [queryClient]);
 
   const listLoading = accountsQuery.isLoading || categoriesQuery.isLoading;
   const listError =
     (accountsQuery.error as Error | null) ??
     (categoriesQuery.error as Error | null) ??
     null;
+
+  const messageListPane = (
+    <MessageListPane
+      messages={visibleMessages}
+      selectedMessageId={activeMessage?.id ?? null}
+      activeAccount={activeAccount}
+      activeCategory={activeCategory}
+      categoriesById={categoriesById}
+      searchQuery={searchQuery}
+      batchMode={batchMode}
+      selectedIds={visibleSelectedIds}
+      isLoading={listLoading}
+      error={listError}
+      isTauriPendingPhase2={isTauriPendingPhase2}
+      onSearchChange={handleSearchChange}
+      onSelectMessage={handleSelectMessage}
+      onToggleBatchMode={handleToggleBatchMode}
+      onToggleMessageSelection={handleToggleMessageSelection}
+      onToggleSelectAllVisible={handleToggleSelectAllVisible}
+      onClearFilters={handleClearFilters}
+      onRetry={handleRetryAll}
+      onOpenApprovals={() => setApprovalsOpen(true)}
+    />
+  );
 
   return (
     <div className="flex h-svh w-full flex-col overflow-hidden bg-background text-foreground">
@@ -222,26 +310,7 @@ export function TuulikWorkbench() {
                   onBackToList={() => setMobilePane("list")}
                 />
               ) : (
-                <MessageListPane
-                  messages={visibleMessages}
-                  selectedMessageId={activeMessage?.id ?? null}
-                  activeAccount={activeAccount}
-                  activeCategory={activeCategory}
-                  categoriesById={categoriesById}
-                  searchQuery={searchQuery}
-                  batchMode={batchMode}
-                  selectedIds={selectedIds}
-                  isLoading={listLoading}
-                  error={listError}
-                  onSearchChange={setSearchQuery}
-                  onSelectMessage={handleSelectMessage}
-                  onToggleBatchMode={handleToggleBatchMode}
-                  onToggleMessageSelection={handleToggleMessageSelection}
-                  onToggleSelectAllVisible={handleToggleSelectAllVisible}
-                  onClearFilters={handleClearFilters}
-                  onRetry={handleRetryAll}
-                  onOpenApprovals={() => setApprovalsOpen(true)}
-                />
+                messageListPane
               )}
             </div>
           ) : (
@@ -250,26 +319,7 @@ export function TuulikWorkbench() {
               className="h-full min-h-0 w-full"
             >
               <ResizablePanel defaultSize="38%" minSize="26%" maxSize="55%">
-                <MessageListPane
-                  messages={visibleMessages}
-                  selectedMessageId={activeMessage?.id ?? null}
-                  activeAccount={activeAccount}
-                  activeCategory={activeCategory}
-                  categoriesById={categoriesById}
-                  searchQuery={searchQuery}
-                  batchMode={batchMode}
-                  selectedIds={selectedIds}
-                  isLoading={listLoading}
-                  error={listError}
-                  onSearchChange={setSearchQuery}
-                  onSelectMessage={handleSelectMessage}
-                  onToggleBatchMode={handleToggleBatchMode}
-                  onToggleMessageSelection={handleToggleMessageSelection}
-                  onToggleSelectAllVisible={handleToggleSelectAllVisible}
-                  onClearFilters={handleClearFilters}
-                  onRetry={handleRetryAll}
-                  onOpenApprovals={() => setApprovalsOpen(true)}
-                />
+                {messageListPane}
               </ResizablePanel>
 
               <ResizableHandle withHandle />
@@ -289,6 +339,7 @@ export function TuulikWorkbench() {
         daemonError={daemonQuery.error as Error | null}
         aiRoutingStatus={aiRoutingQuery.data}
         aiLoading={aiRoutingQuery.isLoading}
+        aiError={aiRoutingQuery.error as Error | null}
         onOpenApprovals={() => setApprovalsOpen(true)}
         onOpenAiRouting={() => setAiRoutingOpen(true)}
       />

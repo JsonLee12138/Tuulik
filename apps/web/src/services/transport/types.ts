@@ -50,6 +50,10 @@ export interface ApprovalProposalSummary {
 export interface AiRoutingStatus {
   decisionProvider: string;
   generativeProvider: string;
+  /**
+   * 30-day L0 hard-rule interception rate expressed as a normalized ratio in `[0, 1]`
+   * (e.g. `0.742` represents `74.2%`).
+   */
   l0HitRate30d: number;
   aiCalls30d: number;
 }

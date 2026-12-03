@@ -15,6 +15,7 @@ export interface StatusBarProps {
   daemonError: Error | null;
   aiRoutingStatus: AiRoutingStatus | undefined;
   aiLoading: boolean;
+  aiError: Error | null;
   onOpenApprovals: () => void;
   onOpenAiRouting: () => void;
 }
@@ -26,6 +27,7 @@ export function StatusBar({
   daemonError,
   aiRoutingStatus,
   aiLoading,
+  aiError,
   onOpenApprovals,
   onOpenAiRouting,
 }: StatusBarProps) {
@@ -34,7 +36,7 @@ export function StatusBar({
   return (
     <footer
       aria-label="守护进程与 AI 路由状态条"
-      className="flex h-7 shrink-0 items-center justify-between gap-3 border-t border-border bg-sidebar px-3 text-[11px] text-muted-foreground select-none"
+      className="flex h-(--status-bar-height) shrink-0 items-center justify-between gap-3 border-t border-border bg-sidebar px-3 text-[11px] text-muted-foreground select-none"
     >
       {/* Left: Daemon connection, version, RSS, next distillation */}
       <div className="flex min-w-0 items-center gap-2.5 overflow-hidden">
@@ -85,7 +87,7 @@ export function StatusBar({
 
       {/* Right: AI Routing & 30d L0 Hit Rate + Pending Approvals */}
       <div className="flex shrink-0 items-center gap-2.5">
-        {daemonStatus && daemonStatus.pendingApprovalCount > 0 && (
+        {daemonStatus && !daemonError && daemonStatus.pendingApprovalCount > 0 && (
           <button
             type="button"
             onClick={onOpenApprovals}
@@ -106,6 +108,8 @@ export function StatusBar({
           <CpuIcon className="size-3 shrink-0" aria-hidden="true" />
           {aiLoading ? (
             <span>AI 状态检测中...</span>
+          ) : aiError ? (
+            <span>AI 路由异常</span>
           ) : aiRoutingStatus ? (
             <span className="flex items-center gap-2 tabular-nums">
               <span className="hidden max-w-44 truncate lg:inline">

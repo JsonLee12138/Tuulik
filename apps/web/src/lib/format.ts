@@ -15,12 +15,20 @@ export function formatBytes(bytes: number): string {
   return `${value.toFixed(decimals)} ${units[unitIndex]}`;
 }
 
-export function formatHitRate(rate: number): string {
-  if (!Number.isFinite(rate) || rate < 0) {
-    return "0.0%";
+/**
+ * Converts a normalized `[0, 1]` hit-rate ratio into a clamped `[0, 100]` percentage.
+ * Non-finite or negative values resolve to `0`; values above `1` clamp to `100`.
+ */
+export function hitRateToPercent(ratio: number): number {
+  if (!Number.isFinite(ratio) || ratio <= 0) {
+    return 0;
   }
-  const normalized = rate <= 1 ? rate * 100 : rate;
-  return `${Math.min(100, normalized).toFixed(1)}%`;
+  const clamped = Math.min(1, ratio);
+  return clamped * 100;
+}
+
+export function formatHitRate(ratio: number): string {
+  return `${hitRateToPercent(ratio).toFixed(1)}%`;
 }
 
 export function formatScheduleLabel(value: string | null): string {
@@ -57,24 +65,35 @@ export function getProviderLabel(providerId: string): string {
   return PROVIDER_LABELS[providerId] ?? providerId;
 }
 
-export const SYNC_STATUS_META: Record<
-  AccountSyncStatus,
-  { label: string; dotClass: string }
-> = {
+export interface SyncStatusMeta {
+  label: string;
+  dotClass: string;
+}
+
+export const SYNC_STATUS_META: Record<AccountSyncStatus, SyncStatusMeta> = {
   idle: { label: "IDLE 保活", dotClass: "bg-emerald-500" },
   syncing: { label: "同步中", dotClass: "bg-sky-500" },
   error: { label: "连接异常", dotClass: "bg-destructive" },
   auth_expired: { label: "需重新授权", dotClass: "bg-amber-500" },
 };
 
-export const URGENCY_META: Record<
-  UrgencyLevel,
-  {
-    shortLabel: string;
-    zhLabel: string;
-    badgeClass: string;
-  }
-> = {
+const FALLBACK_SYNC_STATUS_META: SyncStatusMeta = {
+  label: "状态未知",
+  dotClass: "bg-neutral-400",
+};
+
+export function getSyncStatusMeta(status: string): SyncStatusMeta {
+  return (SYNC_STATUS_META as Record<string, SyncStatusMeta | undefined>)[status] ??
+    FALLBACK_SYNC_STATUS_META;
+}
+
+export interface UrgencyMeta {
+  shortLabel: string;
+  zhLabel: string;
+  badgeClass: string;
+}
+
+export const URGENCY_META: Record<UrgencyLevel, UrgencyMeta> = {
   instant: {
     shortLabel: "Instant",
     zhLabel: "秒达",
@@ -94,6 +113,17 @@ export const URGENCY_META: Record<
       "border-border bg-muted/70 text-muted-foreground dark:bg-muted/50",
   },
 };
+
+const FALLBACK_URGENCY_META: UrgencyMeta = {
+  shortLabel: "Digest",
+  zhLabel: "默认",
+  badgeClass: "border-border bg-muted/70 text-muted-foreground",
+};
+
+export function getUrgencyMeta(urgency: string): UrgencyMeta {
+  return (URGENCY_META as Record<string, UrgencyMeta | undefined>)[urgency] ??
+    FALLBACK_URGENCY_META;
+}
 
 const CATEGORY_DOT_CLASSES: Record<string, string> = {
   rose: "bg-rose-500",

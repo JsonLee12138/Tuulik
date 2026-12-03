@@ -33,8 +33,8 @@ import {
   formatHitRate,
   getCategoryDotClass,
   getProviderLabel,
-  SYNC_STATUS_META,
-  URGENCY_META,
+  getSyncStatusMeta,
+  getUrgencyMeta,
 } from "@/lib/format";
 import { useTheme } from "@/lib/theme";
 import { cn } from "@/lib/utils";
@@ -113,7 +113,7 @@ export function SidebarNav({
   return (
     <Sidebar
       collapsible="offcanvas"
-      className="border-r border-sidebar-border md:bottom-7 md:h-[calc(100svh-1.75rem)]"
+      className="border-r border-sidebar-border md:bottom-(--status-bar-height) md:h-[calc(100svh-var(--status-bar-height))]"
     >
       <SidebarHeader className="gap-2.5 border-b border-sidebar-border px-3 py-2.5">
         <div className="flex items-center justify-between gap-2">
@@ -224,7 +224,7 @@ export function SidebarNav({
                   {!accountsLoading &&
                     !accountsError &&
                     (accounts ?? []).map((account) => {
-                      const syncMeta = SYNC_STATUS_META[account.syncStatus];
+                      const syncMeta = getSyncStatusMeta(account.syncStatus);
                       const isActive =
                         selectedAccountId === account.id && selectedCategoryId === null;
                       return (
@@ -237,12 +237,14 @@ export function SidebarNav({
                             <span className="relative flex size-4 shrink-0 items-center justify-center">
                               <MailIcon className="size-3.5 text-muted-foreground" aria-hidden="true" />
                               <span
+                                aria-hidden="true"
                                 title={syncMeta.label}
                                 className={cn(
                                   "absolute -right-0.5 -bottom-0.5 size-1.5 rounded-full ring-2 ring-sidebar",
                                   syncMeta.dotClass,
                                 )}
                               />
+                              <span className="sr-only">{syncMeta.label}</span>
                             </span>
                             <span className="flex min-w-0 flex-1 flex-col text-left leading-tight">
                               <span className="truncate text-xs font-medium text-sidebar-foreground">
@@ -302,7 +304,7 @@ export function SidebarNav({
                   {!categoriesLoading &&
                     !categoriesError &&
                     (categories ?? []).map((category) => {
-                      const urgency = URGENCY_META[category.defaultUrgency];
+                      const urgency = getUrgencyMeta(category.defaultUrgency);
                       const isActive = selectedCategoryId === category.id;
                       return (
                         <SidebarMenuItem key={category.id}>

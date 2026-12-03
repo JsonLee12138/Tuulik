@@ -7,7 +7,7 @@ dist/
 .tanstack/
 .nitro/
 .vinxi/
-.dist-spa-tmp/
+.dist-spa-tmp*/
 
 # Test & coverage
 coverage/

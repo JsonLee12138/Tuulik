@@ -107,6 +107,18 @@ describe("Tuulik Transport Layer", () => {
     });
   });
 
+  it("propagates Tauri invoke errors without swallowing them", async () => {
+    const ipcError = new Error("daemon socket disconnected");
+    const invoker = vi.fn().mockRejectedValue(ipcError);
+    const transport = new TauriTransport(invoker as <T>(cmd: string) => Promise<T>);
+
+    await expect(transport.getDaemonStatus()).rejects.toThrow("daemon socket disconnected");
+    await expect(transport.listAccounts()).rejects.toThrow("daemon socket disconnected");
+    await expect(transport.listCategories()).rejects.toThrow("daemon socket disconnected");
+    await expect(transport.listPendingApprovals()).rejects.toThrow("daemon socket disconnected");
+    await expect(transport.getAiRoutingStatus()).rejects.toThrow("daemon socket disconnected");
+  });
+
   it("uses @tauri-apps/api/core invoke by default in TauriTransport", async () => {
     const core = await import("@tauri-apps/api/core");
     const mockedInvoke = vi.mocked(core.invoke);

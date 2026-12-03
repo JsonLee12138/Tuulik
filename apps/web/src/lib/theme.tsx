@@ -11,7 +11,16 @@ import {
 export type ThemePreference = "system" | "light" | "dark";
 export type ResolvedTheme = "light" | "dark";
 
-const STORAGE_KEY = "tuulik.theme.preference";
+export const THEME_STORAGE_KEY = "tuulik.theme.preference";
+
+/**
+ * Synchronous first-paint theme boot script injected into `<head>` to prevent dark-mode FOUC.
+ * NOTE (Phase 1A Tauri CSP): When locking down `app.security.csp` in `tauri.conf.json`,
+ * allow this inline boot script via its SHA-256 hash or matching `script-src` policy.
+ */
+export const THEME_INIT_SCRIPT = `(function(){try{var p=localStorage.getItem(${JSON.stringify(
+  THEME_STORAGE_KEY,
+)});var m=window.matchMedia&&window.matchMedia("(prefers-color-scheme: dark)").matches;var d=p==="dark"||(p!=="light"&&m);var r=document.documentElement;r.classList.toggle("dark",d);r.style.colorScheme=d?"dark":"light";}catch(_e){}})();`;
 
 interface ThemeContextValue {
   preference: ThemePreference;
@@ -27,7 +36,7 @@ function readStoredPreference(): ThemePreference {
     return "system";
   }
   try {
-    const raw = window.localStorage.getItem(STORAGE_KEY);
+    const raw = window.localStorage.getItem(THEME_STORAGE_KEY);
     if (raw === "light" || raw === "dark" || raw === "system") {
       return raw;
     }
@@ -91,7 +100,7 @@ export function ThemeProvider({
     setPreferenceState(next);
     if (typeof window !== "undefined") {
       try {
-        window.localStorage.setItem(STORAGE_KEY, next);
+        window.localStorage.setItem(THEME_STORAGE_KEY, next);
       } catch {
         // Ignore restricted storage environments.
       }

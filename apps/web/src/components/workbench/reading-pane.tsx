@@ -21,13 +21,11 @@ import {
 import { Separator } from "@/components/ui/separator";
 import { toast } from "@/components/ui/toast";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { URGENCY_META } from "@/lib/format";
+import { getUrgencyMeta } from "@/lib/format";
+import { buildSandboxedPreviewSrcDoc } from "@/lib/sandbox-preview-doc";
 import { useTheme } from "@/lib/theme";
 import { cn } from "@/lib/utils";
-import {
-  buildSandboxedPreviewSrcDoc,
-  type PreviewMessage,
-} from "./preview-messages";
+import type { PreviewMessage } from "./preview-messages";
 
 export interface ReadingPaneProps {
   message: PreviewMessage | null;
@@ -70,7 +68,7 @@ export function ReadingPane({
     );
   }
 
-  const urgency = URGENCY_META[message.urgency];
+  const urgency = getUrgencyMeta(message.urgency);
   const senderInitial = message.fromName.slice(0, 1).toUpperCase();
 
   const notifyPhase2Action = (label: string, detail: string) => {

@@ -26,7 +26,7 @@ import { ScrollArea } from "@/components/ui/scroll-area";
 import { SidebarTrigger } from "@/components/ui/sidebar";
 import { Skeleton } from "@/components/ui/skeleton";
 import { toast } from "@/components/ui/toast";
-import { getCategoryDotClass, URGENCY_META } from "@/lib/format";
+import { getCategoryDotClass, getUrgencyMeta } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import type { AccountSummary, CategorySummary } from "@/services/transport";
 import type { PreviewMessage } from "./preview-messages";
@@ -42,6 +42,7 @@ export interface MessageListPaneProps {
   selectedIds: Set<string>;
   isLoading: boolean;
   error: Error | null;
+  isTauriPendingPhase2?: boolean;
   onSearchChange: (value: string) => void;
   onSelectMessage: (messageId: string) => void;
   onToggleBatchMode: () => void;
@@ -63,6 +64,7 @@ export function MessageListPane({
   selectedIds,
   isLoading,
   error,
+  isTauriPendingPhase2 = false,
   onSearchChange,
   onSelectMessage,
   onToggleBatchMode,
@@ -78,11 +80,16 @@ export function MessageListPane({
       ? activeAccount.displayName
       : "合并收件箱";
 
-  const scopeSubtitle = activeCategory
-    ? `${URGENCY_META[activeCategory.defaultUrgency].shortLabel} · ${URGENCY_META[activeCategory.defaultUrgency].zhLabel}`
+  const activeCategoryUrgency = activeCategory
+    ? getUrgencyMeta(activeCategory.defaultUrgency)
+    : null;
+  const scopeSubtitle = activeCategoryUrgency
+    ? `${activeCategoryUrgency.shortLabel} · ${activeCategoryUrgency.zhLabel}`
     : activeAccount
       ? activeAccount.email
-      : "全账号聚合视图 · Phase 1B 骨架预览";
+      : isTauriPendingPhase2
+        ? "Tauri IPC 已连接 · Phase 2 接入真实邮件流"
+        : "全账号聚合视图 · Phase 1B 骨架预览";
 
   const allVisibleSelected =
     messages.length > 0 && messages.every((msg) => selectedIds.has(msg.id));
@@ -151,11 +158,10 @@ export function MessageListPane({
           <Input
             type="search"
             value={searchQuery}
-            onValueChange={onSearchChange}
-            onChange={(event) => onSearchChange(event.target.value)}
+            onChange={(event) => onSearchChange(event.currentTarget.value)}
             placeholder="搜索发件人、主题或正文（Phase 2 接入本地 FTS5）"
             aria-label="搜索邮件列表"
-            className="h-8 bg-muted/40 pl-8 pr-8 text-xs shadow-none"
+            className="h-8 bg-muted/40 pl-8 pr-8 text-xs shadow-none [&::-webkit-search-cancel-button]:hidden [&::-webkit-search-decoration]:hidden"
           />
           {searchQuery && (
             <Button
@@ -287,30 +293,36 @@ export function MessageListPane({
               <EmptyMedia variant="icon">
                 <InboxIcon className="size-5" aria-hidden="true" />
               </EmptyMedia>
-              <EmptyTitle className="text-sm">当前筛选下没有匹配的预览邮件</EmptyTitle>
+              <EmptyTitle className="text-sm">
+                {isTauriPendingPhase2
+                  ? "等待 Phase 2 邮件引擎接入"
+                  : "当前筛选下没有匹配的预览邮件"}
+              </EmptyTitle>
               <EmptyDescription className="text-xs">
-                尝试清除搜索关键词或切换回合并收件箱。
+                {isTauriPendingPhase2
+                  ? "桌面 Tauri IPC 通道已就绪，左侧账号、AI 分类与状态条均实时读取本地守护进程；邮件列表与沙盒正文流将于 Phase 2 接通。"
+                  : "尝试清除搜索关键词或切换回合并收件箱。"}
               </EmptyDescription>
             </EmptyHeader>
-            <EmptyContent>
-              <Button type="button" variant="outline" size="sm" onClick={onClearFilters}>
-                返回合并收件箱
-              </Button>
-            </EmptyContent>
+            {!isTauriPendingPhase2 && (
+              <EmptyContent>
+                <Button type="button" variant="outline" size="sm" onClick={onClearFilters}>
+                  返回合并收件箱
+                </Button>
+              </EmptyContent>
+            )}
           </Empty>
         ) : (
-          <ul role="listbox" aria-label="邮件会话列表" className="divide-y divide-border/70">
+          <ul aria-label="邮件会话列表" className="divide-y divide-border/70">
             {messages.map((message) => {
               const isSelected = message.id === selectedMessageId;
               const isChecked = selectedIds.has(message.id);
-              const urgency = URGENCY_META[message.urgency];
+              const urgency = getUrgencyMeta(message.urgency);
               const categoryMeta = categoriesById.get(message.categoryId);
 
               return (
                 <li
                   key={message.id}
-                  role="option"
-                  aria-selected={isSelected}
                   className={cn(
                     "group relative flex items-start gap-2.5 px-3 py-2.5 transition-colors",
                     isSelected
@@ -332,8 +344,9 @@ export function MessageListPane({
 
                   <button
                     type="button"
+                    aria-current={isSelected ? "true" : undefined}
                     onClick={() => onSelectMessage(message.id)}
-                    className="flex min-w-0 flex-1 flex-col gap-1 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded-sm"
+                    className="flex min-w-0 flex-1 flex-col gap-1 rounded-sm text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                   >
                     <div className="flex w-full items-center justify-between gap-2">
                       <span className="flex min-w-0 items-center gap-1.5">

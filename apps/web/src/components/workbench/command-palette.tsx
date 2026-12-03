@@ -20,7 +20,7 @@ import {
   CommandSeparator,
   CommandShortcut,
 } from "@/components/ui/command";
-import { getProviderLabel, URGENCY_META } from "@/lib/format";
+import { getProviderLabel, getUrgencyMeta } from "@/lib/format";
 import { useTheme } from "@/lib/theme";
 import type { AccountSummary, CategorySummary } from "@/services/transport";
 
@@ -57,6 +57,15 @@ export function CommandPalette({
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
+      if (
+        event.isComposing ||
+        event.repeat ||
+        event.defaultPrevented ||
+        event.altKey ||
+        event.shiftKey
+      ) {
+        return;
+      }
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
         event.preventDefault();
         onOpenChange(!open);
@@ -136,7 +145,7 @@ export function CommandPalette({
                     <TagIcon aria-hidden="true" />
                     <span>{category.name}</span>
                     <CommandShortcut>
-                      {URGENCY_META[category.defaultUrgency].shortLabel}
+                      {getUrgencyMeta(category.defaultUrgency).shortLabel}
                     </CommandShortcut>
                   </CommandItem>
                 ))}

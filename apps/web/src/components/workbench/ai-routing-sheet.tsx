@@ -21,7 +21,11 @@ import {
 } from "@/components/ui/sheet";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { formatHitRate, formatScheduleLabel } from "@/lib/format";
+import {
+  formatHitRate,
+  formatScheduleLabel,
+  hitRateToPercent,
+} from "@/lib/format";
 import type { AiRoutingStatus, DaemonStatus } from "@/services/transport";
 
 export interface AiRoutingSheetProps {
@@ -44,9 +48,7 @@ export function AiRoutingSheet({
   onRetry,
 }: AiRoutingSheetProps) {
   const hitRatePercent = aiRoutingStatus
-    ? aiRoutingStatus.l0HitRate30d <= 1
-      ? Math.round(aiRoutingStatus.l0HitRate30d * 100)
-      : Math.round(aiRoutingStatus.l0HitRate30d)
+    ? Math.round(hitRateToPercent(aiRoutingStatus.l0HitRate30d))
     : 0;
 
   return (
