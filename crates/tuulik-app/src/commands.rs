@@ -11,8 +11,11 @@ use std::sync::Arc;
 use tauri::State;
 use tuulik_core::{
     AccountSummaryDto, AiRoutingStatusDto, ApprovalProposalSummaryDto,
-    CategorySummaryDto, CredentialKind, CredentialSummaryDto, DaemonStatusDto,
-    DeleteCredentialResponse, SaveCredentialRequest,
+    AuthMode, CategorySummaryDto, CreateAccountRequest, CredentialKind,
+    CredentialSummaryDto, DaemonStatusDto, DeleteCredentialResponse,
+    ListMessagesRequest, MarkMessageReadResponseDto, MessageDetailDto,
+    MessageListResponseDto, MessageSearchHitDto, ProviderDetectionDto,
+    SaveCredentialRequest, SearchMessagesRequest, TriggerSyncResponseDto,
 };
 
 use crate::ipc_client::DaemonBridge;
@@ -78,6 +81,56 @@ impl AppState {
         id: &str,
     ) -> Result<DeleteCredentialResponse, String> {
         self.bridge.delete_credential(id)
+    }
+
+    pub fn detect_mail_provider(
+        &self,
+        email: &str,
+    ) -> Result<ProviderDetectionDto, String> {
+        self.bridge.detect_mail_provider(email)
+    }
+
+    pub fn create_account(
+        &self,
+        request: &CreateAccountRequest,
+    ) -> Result<AccountSummaryDto, String> {
+        self.bridge.create_account(request)
+    }
+
+    pub fn trigger_account_sync(
+        &self,
+        account_id: Option<&str>,
+    ) -> Result<TriggerSyncResponseDto, String> {
+        self.bridge.trigger_account_sync(account_id)
+    }
+
+    pub fn list_messages(
+        &self,
+        request: &ListMessagesRequest,
+    ) -> Result<MessageListResponseDto, String> {
+        self.bridge.list_messages(request)
+    }
+
+    pub fn search_messages(
+        &self,
+        request: &SearchMessagesRequest,
+    ) -> Result<Vec<MessageSearchHitDto>, String> {
+        self.bridge.search_messages(request)
+    }
+
+    pub fn get_message_detail(
+        &self,
+        message_id: &str,
+    ) -> Result<MessageDetailDto, String> {
+        self.bridge.get_message_detail(message_id)
+    }
+
+    pub fn mark_message_read(
+        &self,
+        message_id: &str,
+        is_read: bool,
+    ) -> Result<MarkMessageReadResponseDto, String> {
+        self.bridge.mark_message_read(message_id, is_read)
     }
 
     pub fn shutdown_daemon(&self) -> Result<(), String> {
@@ -179,11 +232,6 @@ pub async fn list_credentials(
 }
 
 /// Day-2 Credentials Contract #2: `save_credential`.
-///
-/// Matches frontend `invoke('save_credential', { id, label, kind,
-/// accountOrProvider, secret })`. Secret is immediately wrapped in
-/// [`SaveCredentialRequest`] (redacted `Debug`, zeroized on drop) and
-/// forwarded to `tuulik-daemon` on a blocking worker thread.
 #[tauri::command]
 #[allow(
     clippy::needless_pass_by_value,
@@ -214,8 +262,6 @@ pub async fn save_credential(
 }
 
 /// Day-2 Credentials Contract #3: `delete_credential`.
-///
-/// Matches frontend `invoke('delete_credential', { id })`.
 #[tauri::command]
 #[allow(
     clippy::needless_pass_by_value,
@@ -227,4 +273,170 @@ pub async fn delete_credential(
 ) -> Result<DeleteCredentialResponse, String> {
     let bridge = state.bridge.clone();
     run_blocking_ipc(bridge, move |b| b.delete_credential(&id)).await
+}
+
+/// Phase 2 Contract #1: `detect_mail_provider`.
+///
+/// Matches frontend `invoke('detect_mail_provider', { email })`.
+#[tauri::command]
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "Tauri command macro injects arguments and tauri::State by value"
+)]
+pub async fn detect_mail_provider(
+    state: State<'_, AppState>,
+    email: String,
+) -> Result<ProviderDetectionDto, String> {
+    let bridge = state.bridge.clone();
+    run_blocking_ipc(bridge, move |b| b.detect_mail_provider(&email)).await
+}
+
+/// Phase 2 Contract #2: `create_account`.
+///
+/// Matches frontend `invoke('create_account', { email, displayName,
+/// providerId?, authMode, imapHost?, imapPort?, smtpHost?, smtpPort?,
+/// secret })`.
+#[tauri::command]
+#[allow(
+    clippy::needless_pass_by_value,
+    clippy::too_many_arguments,
+    reason = "Tauri v2 flat camelCase command signature matches frontend contract"
+)]
+pub async fn create_account(
+    state: State<'_, AppState>,
+    email: String,
+    display_name: String,
+    provider_id: Option<String>,
+    auth_mode: AuthMode,
+    imap_host: Option<String>,
+    imap_port: Option<u16>,
+    smtp_host: Option<String>,
+    smtp_port: Option<u16>,
+    secret: String,
+) -> Result<AccountSummaryDto, String> {
+    let request = CreateAccountRequest {
+        email,
+        display_name,
+        provider_id,
+        auth_mode,
+        imap_host,
+        imap_port,
+        smtp_host,
+        smtp_port,
+        secret,
+    };
+    let bridge = state.bridge.clone();
+    run_blocking_ipc(bridge, move |b| {
+        let res = b.create_account(&request);
+        drop(request);
+        res
+    })
+    .await
+}
+
+/// Phase 2 Contract #3: `trigger_account_sync`.
+///
+/// Matches frontend `invoke('trigger_account_sync', { accountId? })`.
+#[tauri::command]
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "Tauri command macro injects arguments and tauri::State by value"
+)]
+pub async fn trigger_account_sync(
+    state: State<'_, AppState>,
+    account_id: Option<String>,
+) -> Result<TriggerSyncResponseDto, String> {
+    let bridge = state.bridge.clone();
+    run_blocking_ipc(bridge, move |b| {
+        b.trigger_account_sync(account_id.as_deref())
+    })
+    .await
+}
+
+/// Phase 2 Contract #4: `list_messages`.
+///
+/// Matches frontend `invoke('list_messages', { accountId?, categoryId?,
+/// unreadOnly?, limit?, offset? })`.
+#[tauri::command]
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "Tauri command macro injects arguments and tauri::State by value"
+)]
+pub async fn list_messages(
+    state: State<'_, AppState>,
+    account_id: Option<String>,
+    category_id: Option<String>,
+    unread_only: Option<bool>,
+    limit: Option<u32>,
+    offset: Option<u32>,
+) -> Result<MessageListResponseDto, String> {
+    let request = ListMessagesRequest {
+        account_id,
+        category_id,
+        unread_only,
+        limit,
+        offset,
+    };
+    let bridge = state.bridge.clone();
+    run_blocking_ipc(bridge, move |b| b.list_messages(&request)).await
+}
+
+/// Phase 2 Contract #5: `search_messages`.
+///
+/// Matches frontend `invoke('search_messages', { query, accountId?,
+/// categoryId?, limit? })`.
+#[tauri::command]
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "Tauri command macro injects arguments and tauri::State by value"
+)]
+pub async fn search_messages(
+    state: State<'_, AppState>,
+    query: String,
+    account_id: Option<String>,
+    category_id: Option<String>,
+    limit: Option<u32>,
+) -> Result<Vec<MessageSearchHitDto>, String> {
+    let request = SearchMessagesRequest {
+        query,
+        account_id,
+        category_id,
+        limit,
+    };
+    let bridge = state.bridge.clone();
+    run_blocking_ipc(bridge, move |b| b.search_messages(&request)).await
+}
+
+/// Phase 2 Contract #6: `get_message_detail`.
+///
+/// Matches frontend `invoke('get_message_detail', { messageId })`.
+#[tauri::command]
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "Tauri command macro injects arguments and tauri::State by value"
+)]
+pub async fn get_message_detail(
+    state: State<'_, AppState>,
+    message_id: String,
+) -> Result<MessageDetailDto, String> {
+    let bridge = state.bridge.clone();
+    run_blocking_ipc(bridge, move |b| b.get_message_detail(&message_id)).await
+}
+
+/// Phase 2 Contract #7: `mark_message_read`.
+///
+/// Matches frontend `invoke('mark_message_read', { messageId, isRead })`.
+#[tauri::command]
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "Tauri command macro injects arguments and tauri::State by value"
+)]
+pub async fn mark_message_read(
+    state: State<'_, AppState>,
+    message_id: String,
+    is_read: bool,
+) -> Result<MarkMessageReadResponseDto, String> {
+    let bridge = state.bridge.clone();
+    run_blocking_ipc(bridge, move |b| b.mark_message_read(&message_id, is_read))
+        .await
 }

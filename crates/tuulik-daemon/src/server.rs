@@ -42,6 +42,7 @@ use crate::platform::keystore::{
 };
 use crate::platform::{DesktopEnv, DesktopPlatformFactory};
 use crate::scheduler::{DaemonScheduler, DistillationScheduleConfig};
+use crate::sync_runner::AccountSyncExecutor;
 
 /// Hard ceiling on simultaneous active client handler threads.
 pub const MAX_ACTIVE_CONNECTIONS: usize = 64;
@@ -143,6 +144,7 @@ pub struct DaemonConfig {
     pub daemon_executable: PathBuf,
     pub endpoint_override: Option<IpcEndpoint>,
     pub key_store_override: Option<Arc<dyn KeyStore>>,
+    pub sync_executor_override: Option<Arc<dyn AccountSyncExecutor>>,
     pub max_connections: usize,
 }
 
@@ -171,6 +173,7 @@ impl DaemonConfig {
             daemon_executable,
             endpoint_override: None,
             key_store_override: None,
+            sync_executor_override: None,
             max_connections: MAX_ACTIVE_CONNECTIONS,
         }
     }
@@ -188,6 +191,17 @@ impl DaemonConfig {
     #[must_use]
     pub fn with_key_store(mut self, key_store: Arc<dyn KeyStore>) -> Self {
         self.key_store_override = Some(key_store);
+        self
+    }
+
+    /// Inject a custom [`AccountSyncExecutor`] (for deterministic integration
+    /// tests without live external mail servers).
+    #[must_use]
+    pub fn with_sync_executor(
+        mut self,
+        executor: Arc<dyn AccountSyncExecutor>,
+    ) -> Self {
+        self.sync_executor_override = Some(executor);
         self
     }
 
@@ -351,11 +365,15 @@ impl DaemonServer {
 
         let shutdown_signal = Arc::new(ShutdownSignal::new(endpoint.clone()));
         let hook_signal = shutdown_signal.clone();
-        let dispatcher = Arc::new(IpcDispatcher::with_shutdown_hook(
+        let mut raw_dispatcher = IpcDispatcher::with_shutdown_hook(
             service.clone(),
             token.as_str(),
             Arc::new(move || hook_signal.signal_and_wake()),
-        ));
+        );
+        if let Some(executor) = config.sync_executor_override {
+            raw_dispatcher = raw_dispatcher.with_sync_executor(executor);
+        }
+        let dispatcher = Arc::new(raw_dispatcher);
 
         let max_connections = config.max_connections.max(1);
         let accept_shutdown = shutdown_signal.clone();

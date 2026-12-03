@@ -27,9 +27,11 @@ thiserror.workspace = true
 tracing.workspace = true
 tuulik-core.workspace = true
 tuulik-daemon.workspace = true
+url.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+tuulik-mail.workspace = true
 
 [lints]
 workspace = true

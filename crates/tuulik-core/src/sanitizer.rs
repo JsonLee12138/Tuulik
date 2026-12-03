@@ -54,9 +54,9 @@ pub fn render_sandboxed_email_document(
     result
 }
 
-/// Render a plain-text email body safely as an HTML5 document with full HTML
+/// Render a plain-text email body safely as an HTML fragment with full HTML
 /// entity escaping.
-pub fn render_plaintext_as_email_document(
+pub fn render_plaintext_as_html_fragment(
     body_text: &str,
 ) -> SanitizedHtmlResult {
     let escaped = escape_html_text(body_text);
@@ -64,11 +64,21 @@ pub fn render_plaintext_as_email_document(
         "<pre style=\"white-space:pre-wrap;word-break:break-word;font-family:inherit;margin:0\">{escaped}</pre>"
     );
     SanitizedHtmlResult {
-        html: wrap_email_document(&body),
+        html: body,
         has_remote_images: false,
         remote_image_count: 0,
         stripped_tracking_pixels: 0,
     }
+}
+
+/// Render a plain-text email body safely as an HTML5 document with full HTML
+/// entity escaping.
+pub fn render_plaintext_as_email_document(
+    body_text: &str,
+) -> SanitizedHtmlResult {
+    let mut result = render_plaintext_as_html_fragment(body_text);
+    result.html = wrap_email_document(&result.html);
+    result
 }
 
 fn wrap_email_document(sanitized_body_fragment: &str) -> String {

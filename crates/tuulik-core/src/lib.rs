@@ -54,7 +54,8 @@ pub use dto::{
 pub use error::CoreError;
 pub use sanitizer::{
     SanitizedHtmlResult, render_plaintext_as_email_document,
-    render_sandboxed_email_document, sanitize_email_html,
+    render_plaintext_as_html_fragment, render_sandboxed_email_document,
+    sanitize_email_html,
 };
 pub use service::{ServiceRuntimeInfo, TuulikService, validate_message_id};
 pub use storage::{

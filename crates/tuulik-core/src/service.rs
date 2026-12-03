@@ -30,7 +30,7 @@ use crate::dto::{
 };
 use crate::error::CoreError;
 use crate::sanitizer::{
-    render_plaintext_as_email_document, render_sandboxed_email_document,
+    render_plaintext_as_html_fragment, sanitize_email_html,
 };
 use crate::storage::{
     AccountSyncRecord, CredentialMetadataRecord, Storage, SyncCheckpointRecord,
@@ -498,9 +498,9 @@ impl TuulikService {
 
         let rendered = match stored.body_html_sanitized.as_deref() {
             Some(html) if !html.trim().is_empty() => {
-                render_sandboxed_email_document(html, allow_remote_images)
+                sanitize_email_html(html, allow_remote_images)
             }
-            _ => render_plaintext_as_email_document(&stored.body_text),
+            _ => render_plaintext_as_html_fragment(&stored.body_text),
         };
 
         Ok(RenderedMessageHtmlDto {

@@ -30,14 +30,23 @@ use serde_json::Value;
 use thiserror::Error;
 use tuulik_core::{
     AccountSummaryDto, AiRoutingStatusDto, ApprovalProposalSummaryDto,
-    CategorySummaryDto, CoreError, CredentialSummaryDto, DaemonStatusDto,
-    DeleteCredentialRequest, DeleteCredentialResponse, SaveCredentialRequest,
+    CategorySummaryDto, CoreError, CreateAccountRequest, CredentialSummaryDto,
+    DaemonStatusDto, DeleteCredentialRequest, DeleteCredentialResponse,
+    DetectMailProviderRequest, GetMessageDetailRequest, ListMessagesRequest,
+    MarkMessageReadRequest, MarkMessageReadResponseDto, MessageDetailDto,
+    MessageListResponseDto, MessageSearchHitDto, ProviderDetectionDto,
+    RenderMessageHtmlRequest, RenderedMessageHtmlDto, SaveCredentialRequest,
+    SearchMessagesRequest, TriggerAccountSyncRequest, TriggerSyncResponseDto,
     TuulikService, write_atomic_private,
 };
+use tuulik_mail::{ProviderRegistry, ServerOverrides};
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::lock::ensure_private_dir;
 use crate::platform::{DesktopEnv, DesktopOs};
+use crate::sync_runner::{
+    AccountSyncExecutor, LiveImapSyncExecutor, run_account_sync,
+};
 
 /// Safe Unix domain socket path byte cap below POSIX `sun_path` 104/108 limit.
 pub const MAX_SOCKET_PATH_BYTES: usize = 96;
@@ -388,6 +397,7 @@ pub struct IpcDispatcher {
     service: Arc<TuulikService>,
     expected_token: Zeroizing<String>,
     shutdown_hook: Option<ShutdownHook>,
+    sync_executor: Arc<dyn AccountSyncExecutor>,
 }
 
 impl fmt::Debug for IpcDispatcher {
@@ -407,6 +417,7 @@ impl IpcDispatcher {
             service,
             expected_token: Zeroizing::new(expected_token.into()),
             shutdown_hook: None,
+            sync_executor: Arc::new(LiveImapSyncExecutor::new()),
         }
     }
 
@@ -421,7 +432,19 @@ impl IpcDispatcher {
             service,
             expected_token: Zeroizing::new(expected_token.into()),
             shutdown_hook: Some(shutdown_hook),
+            sync_executor: Arc::new(LiveImapSyncExecutor::new()),
         }
+    }
+
+    /// Override the account sync executor (used for deterministic IPC sync
+    /// tests).
+    #[must_use]
+    pub fn with_sync_executor(
+        mut self,
+        executor: Arc<dyn AccountSyncExecutor>,
+    ) -> Self {
+        self.sync_executor = executor;
+        self
     }
 
     /// Validate a client handshake frame using constant-time byte comparison.
@@ -511,6 +534,109 @@ impl IpcDispatcher {
                 serde_json::json!({
                     "exists": self.service.credential_exists(&payload.id)?,
                 })
+            }
+            "detect_mail_provider" | "account.detect_provider" => {
+                let payload: DetectMailProviderRequest =
+                    serde_json::from_value(params).map_err(|err| {
+                        IpcError::InvalidParams(err.to_string())
+                    })?;
+                let detected =
+                    ProviderRegistry::detect_provider_dto(&payload.email)
+                        .map_err(|err| {
+                            IpcError::InvalidParams(err.to_string())
+                        })?;
+                serde_json::to_value(detected)?
+            }
+            "create_account" | "account.add" => {
+                let payload: CreateAccountRequest =
+                    serde_json::from_value(params).map_err(|err| {
+                        IpcError::InvalidParams(err.to_string())
+                    })?;
+                let overrides = ServerOverrides {
+                    provider_id: payload.provider_id.clone(),
+                    imap_host: payload.imap_host.clone(),
+                    imap_port: payload.imap_port,
+                    smtp_host: payload.smtp_host.clone(),
+                    smtp_port: payload.smtp_port,
+                    auth_mode: Some(payload.auth_mode),
+                };
+                let resolved =
+                    ProviderRegistry::detect_provider_dto_with_hooks(
+                        &payload.email,
+                        &[],
+                        &[],
+                        Some(&overrides),
+                    )
+                    .map_err(|err| IpcError::InvalidParams(err.to_string()))?;
+                let summary = self
+                    .service
+                    .create_account_with_secret(&payload, &resolved)?;
+                serde_json::to_value(summary)?
+            }
+            "trigger_account_sync" | "account.sync_now" => {
+                let payload: TriggerAccountSyncRequest = if params.is_null() {
+                    TriggerAccountSyncRequest::default()
+                } else {
+                    serde_json::from_value(params).map_err(|err| {
+                        IpcError::InvalidParams(err.to_string())
+                    })?
+                };
+                let outcome = run_account_sync(
+                    &self.service,
+                    self.sync_executor.as_ref(),
+                    payload.account_id.as_deref(),
+                )?;
+                serde_json::to_value(outcome)?
+            }
+            "list_messages" | "mail.list_unified" => {
+                let payload: ListMessagesRequest = if params.is_null() {
+                    ListMessagesRequest::default()
+                } else {
+                    serde_json::from_value(params).map_err(|err| {
+                        IpcError::InvalidParams(err.to_string())
+                    })?
+                };
+                serde_json::to_value(self.service.list_messages(&payload)?)?
+            }
+            "search_messages" | "mail.search_fts" => {
+                let payload: SearchMessagesRequest =
+                    serde_json::from_value(params).map_err(|err| {
+                        IpcError::InvalidParams(err.to_string())
+                    })?;
+                serde_json::to_value(
+                    self.service.search_messages_filtered(&payload)?,
+                )?
+            }
+            "get_message_detail" | "mail.get_message" => {
+                let payload: GetMessageDetailRequest =
+                    serde_json::from_value(params).map_err(|err| {
+                        IpcError::InvalidParams(err.to_string())
+                    })?;
+                serde_json::to_value(
+                    self.service.get_message_detail(&payload.message_id)?,
+                )?
+            }
+            "mark_message_read" | "mail.mark_read" => {
+                let payload: MarkMessageReadRequest =
+                    serde_json::from_value(params).map_err(|err| {
+                        IpcError::InvalidParams(err.to_string())
+                    })?;
+                serde_json::to_value(
+                    self.service.mark_message_read(
+                        &payload.message_id,
+                        payload.is_read,
+                    )?,
+                )?
+            }
+            "render_message_html" | "mail.render_html" => {
+                let payload: RenderMessageHtmlRequest =
+                    serde_json::from_value(params).map_err(|err| {
+                        IpcError::InvalidParams(err.to_string())
+                    })?;
+                serde_json::to_value(self.service.render_message_html(
+                    &payload.message_id,
+                    payload.allow_remote_images,
+                )?)?
             }
             other => return Err(IpcError::UnknownMethod(other.to_owned())),
         };
@@ -749,6 +875,84 @@ impl IpcClient {
             id: id.to_owned(),
         })?;
         self.call("delete_credential", params)
+    }
+
+    pub fn detect_mail_provider(
+        &mut self,
+        email: &str,
+    ) -> Result<ProviderDetectionDto, IpcError> {
+        let params = serde_json::to_value(DetectMailProviderRequest {
+            email: email.to_owned(),
+        })?;
+        self.call("detect_mail_provider", params)
+    }
+
+    pub fn create_account(
+        &mut self,
+        req: &CreateAccountRequest,
+    ) -> Result<AccountSummaryDto, IpcError> {
+        let params = serde_json::to_value(req)?;
+        self.call("create_account", params)
+    }
+
+    pub fn trigger_account_sync(
+        &mut self,
+        account_id: Option<&str>,
+    ) -> Result<TriggerSyncResponseDto, IpcError> {
+        let params = serde_json::to_value(TriggerAccountSyncRequest {
+            account_id: account_id.map(str::to_owned),
+        })?;
+        self.call("trigger_account_sync", params)
+    }
+
+    pub fn list_messages(
+        &mut self,
+        req: &ListMessagesRequest,
+    ) -> Result<MessageListResponseDto, IpcError> {
+        let params = serde_json::to_value(req)?;
+        self.call("list_messages", params)
+    }
+
+    pub fn search_messages(
+        &mut self,
+        req: &SearchMessagesRequest,
+    ) -> Result<Vec<MessageSearchHitDto>, IpcError> {
+        let params = serde_json::to_value(req)?;
+        self.call("search_messages", params)
+    }
+
+    pub fn get_message_detail(
+        &mut self,
+        message_id: &str,
+    ) -> Result<MessageDetailDto, IpcError> {
+        let params = serde_json::to_value(GetMessageDetailRequest {
+            message_id: message_id.to_owned(),
+        })?;
+        self.call("get_message_detail", params)
+    }
+
+    pub fn mark_message_read(
+        &mut self,
+        message_id: &str,
+        is_read: bool,
+    ) -> Result<MarkMessageReadResponseDto, IpcError> {
+        let params = serde_json::to_value(MarkMessageReadRequest {
+            message_id: message_id.to_owned(),
+            is_read,
+        })?;
+        self.call("mark_message_read", params)
+    }
+
+    pub fn render_message_html(
+        &mut self,
+        message_id: &str,
+        allow_remote_images: bool,
+    ) -> Result<RenderedMessageHtmlDto, IpcError> {
+        let params = serde_json::to_value(RenderMessageHtmlRequest {
+            message_id: message_id.to_owned(),
+            allow_remote_images,
+        })?;
+        self.call("render_message_html", params)
     }
 }
 

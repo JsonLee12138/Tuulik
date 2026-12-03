@@ -8,12 +8,17 @@ use serde_json::Value;
 use tempfile::TempDir;
 use tuulik_core::{
     AccountSummaryDto, AiRoutingStatusDto, ApprovalProposalSummaryDto,
-    CategorySummaryDto, CredentialKind, CredentialSummaryDto, DaemonStatusDto,
-    DeleteCredentialResponse, SaveCredentialRequest,
+    AuthMode, CategorySummaryDto, CreateAccountRequest, CredentialKind,
+    CredentialSummaryDto, DaemonStatusDto, DeleteCredentialResponse,
+    ListMessagesRequest, MarkMessageReadResponseDto, MessageDetailDto,
+    MessageListResponseDto, MessageSearchHitDto, ProviderDetectionDto,
+    RenderedMessageHtmlDto, SaveCredentialRequest, SearchMessagesRequest,
+    TriggerSyncResponseDto,
 };
 use tuulik_daemon::platform::{DesktopOs, WINDOWS_CREATE_NO_WINDOW};
 use tuulik_daemon::{
-    DaemonConfig, DaemonServer, DaemonServerHandle, IpcEndpoint,
+    AccountSyncExecutor, DaemonConfig, DaemonServer, DaemonServerHandle,
+    IpcEndpoint,
 };
 
 use crate::commands::AppState;
@@ -471,10 +476,228 @@ impl DaemonBridge for HangingShutdownBridge {
     ) -> Result<DeleteCredentialResponse, String> {
         Err("unused".to_owned())
     }
+    fn detect_mail_provider(
+        &self,
+        _email: &str,
+    ) -> Result<ProviderDetectionDto, String> {
+        Err("unused".to_owned())
+    }
+    fn create_account(
+        &self,
+        _req: &CreateAccountRequest,
+    ) -> Result<AccountSummaryDto, String> {
+        Err("unused".to_owned())
+    }
+    fn trigger_account_sync(
+        &self,
+        _account_id: Option<&str>,
+    ) -> Result<TriggerSyncResponseDto, String> {
+        Err("unused".to_owned())
+    }
+    fn list_messages(
+        &self,
+        _req: &ListMessagesRequest,
+    ) -> Result<MessageListResponseDto, String> {
+        Err("unused".to_owned())
+    }
+    fn search_messages(
+        &self,
+        _req: &SearchMessagesRequest,
+    ) -> Result<Vec<MessageSearchHitDto>, String> {
+        Err("unused".to_owned())
+    }
+    fn get_message_detail(
+        &self,
+        _message_id: &str,
+    ) -> Result<MessageDetailDto, String> {
+        Err("unused".to_owned())
+    }
+    fn mark_message_read(
+        &self,
+        _message_id: &str,
+        _is_read: bool,
+    ) -> Result<MarkMessageReadResponseDto, String> {
+        Err("unused".to_owned())
+    }
+    fn render_message_html(
+        &self,
+        _message_id: &str,
+        _allow_remote_images: bool,
+    ) -> Result<RenderedMessageHtmlDto, String> {
+        Err("unused".to_owned())
+    }
     fn shutdown_daemon(&self) -> Result<(), String> {
         std::thread::sleep(Duration::from_secs(5));
         Ok(())
     }
+}
+
+#[derive(Debug)]
+struct StaticSyncExecutor;
+
+impl AccountSyncExecutor for StaticSyncExecutor {
+    fn sync_account(
+        &self,
+        _account: &tuulik_core::AccountSyncRecord,
+        _secret: &tuulik_core::SecretString,
+        checkpoint: &tuulik_mail::SyncCheckpoint,
+    ) -> Result<tuulik_mail::SyncBatch, tuulik_mail::MailError> {
+        Ok(tuulik_mail::SyncBatch {
+            next_checkpoint: tuulik_mail::SyncCheckpoint {
+                folder: checkpoint.folder.clone(),
+                uid_validity: Some(500),
+                highest_modseq: Some(10),
+                last_seen_uid: 1,
+            },
+            messages: vec![tuulik_mail::FetchedEnvelope {
+                remote_uid: 1,
+                message_id: Some("<sync-1@tuulik.test>".to_owned()),
+                thread_id: Some("thr-sync-1".to_owned()),
+                gmail_labels: Vec::new(),
+                from_name: Some("Tuulik Bot".to_owned()),
+                from_email: "bot@tuulik.test".to_owned(),
+                to_emails: vec!["dev@163.com".to_owned()],
+                cc_emails: Vec::new(),
+                subject: "Phase 2 Sync 验证码测试".to_owned(),
+                snippet: "Sync body".to_owned(),
+                body_text: "Sync body with 验证码 123456".to_owned(),
+                body_html: Some(
+                    "<p>Welcome</p><script>alert(1)</script><img src=\"https://cdn.example.com/banner.png\" width=\"300\" height=\"100\">"
+                        .to_owned(),
+                ),
+                attachments: Vec::new(),
+                is_read: false,
+                is_starred: false,
+                received_at: 1_700_000_999,
+            }],
+            expunged_uids: Vec::new(),
+            uid_validity_reset: false,
+        })
+    }
+}
+
+#[test]
+fn app_state_forwards_all_seven_phase2_commands_and_mail_protocol_over_live_ipc()
+ {
+    let dir = TempDir::new().expect("tempdir");
+    let server = DaemonServer::start(
+        DaemonConfig::for_data_dir(dir.path().to_path_buf())
+            .with_file_root_key()
+            .with_sync_executor(Arc::new(StaticSyncExecutor)),
+    )
+    .expect("start daemon server");
+
+    let spawner =
+        Arc::new(CallbackSpawner::new(|_| Err("should not spawn".to_owned())));
+    let launcher = DaemonLauncher::with_spawner(
+        DaemonLaunchConfig {
+            os: DesktopOs::current(),
+            data_dir: server.data_dir().to_path_buf(),
+            endpoint: server.endpoint().clone(),
+            daemon_bin: PathBuf::from("tuulik-daemon"),
+            connect_timeout: Duration::from_secs(2),
+            initial_backoff: Duration::from_millis(20),
+            max_backoff: Duration::from_millis(100),
+        },
+        spawner,
+    );
+    let bridge = Arc::new(LiveDaemonBridge::new(launcher));
+    let state = AppState::new(bridge.clone());
+
+    // 1. detect_mail_provider
+    let detected = state
+        .detect_mail_provider("dev@163.com")
+        .expect("detect_mail_provider");
+    assert_eq!(detected.provider_id, "netease_163");
+    assert!(detected.requires_rfc2971_id);
+
+    // 2. create_account
+    let created = state
+        .create_account(&CreateAccountRequest {
+            email: "dev@163.com".to_owned(),
+            display_name: "Dev 163".to_owned(),
+            provider_id: None,
+            auth_mode: AuthMode::AppPassword,
+            imap_host: None,
+            imap_port: None,
+            smtp_host: None,
+            smtp_port: None,
+            secret: "netease-secret-never-leak".to_owned(),
+        })
+        .expect("create_account");
+    assert_eq!(created.email, "dev@163.com");
+
+    // 3. trigger_account_sync
+    let sync_res = state
+        .trigger_account_sync(Some(&created.id))
+        .expect("trigger_account_sync");
+    assert_eq!(sync_res.synced_accounts, 1);
+    assert_eq!(sync_res.fetched_messages, 1);
+    assert!(sync_res.errors.is_empty());
+
+    // 4. list_messages
+    let list = state
+        .list_messages(&ListMessagesRequest {
+            account_id: Some(created.id),
+            category_id: None,
+            unread_only: Some(true),
+            limit: Some(20),
+            offset: Some(0),
+        })
+        .expect("list_messages");
+    assert_eq!(list.total, 1);
+    assert_eq!(list.items.len(), 1);
+    let msg_id = list.items[0].id.clone();
+
+    // 5. search_messages
+    let hits = state
+        .search_messages(&SearchMessagesRequest {
+            query: "验证码".to_owned(),
+            account_id: None,
+            category_id: None,
+            limit: Some(10),
+        })
+        .expect("search_messages");
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].id, msg_id);
+
+    // 6. get_message_detail
+    let detail = state
+        .get_message_detail(&msg_id)
+        .expect("get_message_detail");
+    assert_eq!(
+        detail.sanitized_html_url,
+        format!("tuulik-mail://localhost/message/{msg_id}?remoteImages=0")
+    );
+    assert!(detail.has_remote_images);
+    assert_eq!(detail.remote_image_count, 1);
+
+    // Verify tuulik-mail:// protocol renders sanitized HTML via live daemon IPC.
+    let proto_resp = crate::mail_protocol::handle_mail_protocol_request(
+        &detail.sanitized_html_url,
+        bridge.as_ref(),
+    );
+    assert_eq!(proto_resp.status(), tauri::http::StatusCode::OK);
+    let html_body = String::from_utf8(proto_resp.into_body()).expect("utf8");
+    assert!(!html_body.contains("<script"));
+    assert!(
+        html_body
+            .contains("data-tuulik-src=\"https://cdn.example.com/banner.png\"")
+    );
+
+    // 7. mark_message_read
+    let read_res = state
+        .mark_message_read(&msg_id, true)
+        .expect("mark_message_read");
+    assert!(read_res.updated);
+    assert!(
+        state
+            .get_message_detail(&msg_id)
+            .expect("detail after read")
+            .is_read
+    );
+
+    server.shutdown();
 }
 
 #[test]

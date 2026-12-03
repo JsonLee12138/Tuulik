@@ -1,0 +1,454 @@
+//! Sandboxed `tuulik-mail://` custom URI scheme protocol handler for Tauri v2.
+//!
+//! Enforces:
+//! - Canonical URL `tuulik-mail://localhost/message/<id>?remoteImages=0|1`,
+//!   Tauri cross-platform mapped `http(s)://tuulik-mail.localhost/message/<id>`,
+//!   and legacy alias `tuulik-mail://msg/<id>/body?allow_remote=0|1`,
+//! - Strict `<id>` validation (illegal IDs / traversal -> `400`, missing ->
+//!   `404`),
+//! - Strict security headers on **every** response (including error responses),
+//! - Defense-in-depth zero-trust HTML sanitization via
+//!   [`tuulik_core::render_sandboxed_email_document`].
+
+use tauri::http::{Response, StatusCode, header};
+use tuulik_core::{render_sandboxed_email_document, validate_message_id};
+use url::Url;
+
+use crate::ipc_client::DaemonBridge;
+
+/// Registered Tauri v2 custom protocol scheme name.
+pub const MAIL_PROTOCOL_SCHEME: &str = "tuulik-mail";
+
+/// Default strict CSP blocking all remote images, scripts, and network calls.
+pub const CSP_REMOTE_IMAGES_BLOCKED: &str = "default-src 'none'; script-src 'none'; connect-src 'none'; style-src 'unsafe-inline'; img-src data: cid:;";
+
+/// Relaxed-image CSP permitting only `https:` remote images while keeping
+/// scripts and network connections strictly disabled.
+pub const CSP_REMOTE_IMAGES_ALLOWED: &str = "default-src 'none'; script-src 'none'; connect-src 'none'; style-src 'unsafe-inline'; img-src https: data: cid:;";
+
+/// Parsed and validated target extracted from a `tuulik-mail://` URI.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MailProtocolTarget {
+    pub message_id: String,
+    pub allow_remote_images: bool,
+}
+
+/// Parse error for malformed or disallowed `tuulik-mail://` URLs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MailProtocolError {
+    pub status: StatusCode,
+    pub message: String,
+}
+
+/// Parse and strictly validate a `tuulik-mail://` (or Tauri cross-platform
+/// `http(s)://tuulik-mail.localhost`) URI.
+pub fn parse_mail_protocol_url(
+    raw_uri: &str,
+) -> Result<MailProtocolTarget, MailProtocolError> {
+    let url = Url::parse(raw_uri).map_err(|_| MailProtocolError {
+        status: StatusCode::BAD_REQUEST,
+        message: "malformed tuulik-mail URL".to_owned(),
+    })?;
+
+    let scheme = url.scheme();
+    let host = url.host_str().unwrap_or("");
+    let raw_path = url.path();
+
+    // Reject encoded traversal/separators before segment parsing.
+    let lower_raw_path = raw_path.to_ascii_lowercase();
+    if lower_raw_path.contains("%2e")
+        || lower_raw_path.contains("%2f")
+        || lower_raw_path.contains("%5c")
+        || raw_path.contains("..")
+    {
+        return Err(MailProtocolError {
+            status: StatusCode::BAD_REQUEST,
+            message: "path traversal rejected".to_owned(),
+        });
+    }
+
+    let segments: Vec<&str> =
+        raw_path.split('/').filter(|seg| !seg.is_empty()).collect();
+
+    let message_id = match (scheme, host) {
+        (MAIL_PROTOCOL_SCHEME, "localhost")
+        | ("http" | "https", "tuulik-mail.localhost") => {
+            match segments.as_slice() {
+                ["message", id] | ["msg", id, "body"] => *id,
+                _ => {
+                    return Err(MailProtocolError {
+                        status: StatusCode::BAD_REQUEST,
+                        message: "unsupported tuulik-mail route".to_owned(),
+                    });
+                }
+            }
+        }
+        (MAIL_PROTOCOL_SCHEME, "msg") => match segments.as_slice() {
+            [id, "body"] => *id,
+            _ => {
+                return Err(MailProtocolError {
+                    status: StatusCode::BAD_REQUEST,
+                    message: "unsupported legacy tuulik-mail route".to_owned(),
+                });
+            }
+        },
+        _ => {
+            return Err(MailProtocolError {
+                status: StatusCode::BAD_REQUEST,
+                message: "invalid tuulik-mail scheme or host".to_owned(),
+            });
+        }
+    };
+
+    let validated_id =
+        validate_message_id(message_id).map_err(|_| MailProtocolError {
+            status: StatusCode::BAD_REQUEST,
+            message: "invalid message identifier".to_owned(),
+        })?;
+
+    let mut allow_remote_images = false;
+    for (k, v) in url.query_pairs() {
+        if k == "remoteImages" || k == "allow_remote" {
+            allow_remote_images = v == "1" || v.eq_ignore_ascii_case("true");
+        }
+    }
+
+    Ok(MailProtocolTarget {
+        message_id: validated_id.to_owned(),
+        allow_remote_images,
+    })
+}
+
+/// Serve a `tuulik-mail://` request through `bridge`, enforcing strict CSP,
+/// `nosniff`, `no-referrer`, and defense-in-depth Rust HTML sanitization.
+pub fn handle_mail_protocol_request(
+    uri: &str,
+    bridge: &dyn DaemonBridge,
+) -> Response<Vec<u8>> {
+    let target = match parse_mail_protocol_url(uri) {
+        Ok(target) => target,
+        Err(err) => {
+            return build_error_response(err.status, &err.message);
+        }
+    };
+
+    let rendered = match bridge
+        .render_message_html(&target.message_id, target.allow_remote_images)
+    {
+        Ok(rendered) => rendered,
+        Err(err) => {
+            let lower = err.to_ascii_lowercase();
+            let status = if lower.contains("not found") {
+                StatusCode::NOT_FOUND
+            } else if lower.contains("invalid input") {
+                StatusCode::BAD_REQUEST
+            } else {
+                StatusCode::INTERNAL_SERVER_ERROR
+            };
+            let safe_msg = match status {
+                StatusCode::NOT_FOUND => "Message not found",
+                StatusCode::BAD_REQUEST => "Invalid message request",
+                _ => "Unable to render message",
+            };
+            return build_error_response(status, safe_msg);
+        }
+    };
+
+    // Defense-in-depth: always pass the body through `tuulik-core`'s zero-trust
+    // sanitizer before emitting the HTTP response bytes.
+    let doc = render_sandboxed_email_document(
+        &rendered.html,
+        target.allow_remote_images,
+    );
+    let csp = if target.allow_remote_images {
+        CSP_REMOTE_IMAGES_ALLOWED
+    } else {
+        CSP_REMOTE_IMAGES_BLOCKED
+    };
+
+    build_html_response(StatusCode::OK, csp, doc.html.into_bytes())
+}
+
+fn build_error_response(
+    status: StatusCode,
+    message: &str,
+) -> Response<Vec<u8>> {
+    let body = format!(
+        "<!DOCTYPE html><html><head><meta charset=\"utf-8\"></head><body><p>{message}</p></body></html>"
+    );
+    build_html_response(status, CSP_REMOTE_IMAGES_BLOCKED, body.into_bytes())
+}
+
+fn build_html_response(
+    status: StatusCode,
+    csp: &'static str,
+    body: Vec<u8>,
+) -> Response<Vec<u8>> {
+    Response::builder()
+        .status(status)
+        .header(header::CONTENT_TYPE, "text/html; charset=utf-8")
+        .header("X-Content-Type-Options", "nosniff")
+        .header("Referrer-Policy", "no-referrer")
+        .header("Content-Security-Policy", csp)
+        .body(body)
+        .unwrap_or_else(|_| Response::new(Vec::new()))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+
+    use tauri::http::StatusCode;
+    use tuulik_core::{
+        AccountSummaryDto, AiRoutingStatusDto, ApprovalProposalSummaryDto,
+        CategorySummaryDto, CreateAccountRequest, CredentialSummaryDto,
+        DaemonStatusDto, DeleteCredentialResponse, ListMessagesRequest,
+        MarkMessageReadResponseDto, MessageDetailDto, MessageListResponseDto,
+        MessageSearchHitDto, ProviderDetectionDto, RenderedMessageHtmlDto,
+        SaveCredentialRequest, SearchMessagesRequest, TriggerSyncResponseDto,
+    };
+
+    use super::{
+        CSP_REMOTE_IMAGES_ALLOWED, CSP_REMOTE_IMAGES_BLOCKED,
+        handle_mail_protocol_request, parse_mail_protocol_url,
+    };
+    use crate::ipc_client::DaemonBridge;
+
+    #[derive(Debug, Default)]
+    struct MockHtmlBridge {
+        bodies: HashMap<String, String>,
+    }
+
+    impl DaemonBridge for MockHtmlBridge {
+        fn get_daemon_status(&self) -> Result<DaemonStatusDto, String> {
+            Err("unused".to_owned())
+        }
+        fn list_accounts(&self) -> Result<Vec<AccountSummaryDto>, String> {
+            Err("unused".to_owned())
+        }
+        fn list_categories(&self) -> Result<Vec<CategorySummaryDto>, String> {
+            Err("unused".to_owned())
+        }
+        fn list_pending_approvals(
+            &self,
+        ) -> Result<Vec<ApprovalProposalSummaryDto>, String> {
+            Err("unused".to_owned())
+        }
+        fn get_ai_routing_status(&self) -> Result<AiRoutingStatusDto, String> {
+            Err("unused".to_owned())
+        }
+        fn list_credentials(
+            &self,
+        ) -> Result<Vec<CredentialSummaryDto>, String> {
+            Err("unused".to_owned())
+        }
+        fn save_credential(
+            &self,
+            _req: &SaveCredentialRequest,
+        ) -> Result<CredentialSummaryDto, String> {
+            Err("unused".to_owned())
+        }
+        fn delete_credential(
+            &self,
+            _id: &str,
+        ) -> Result<DeleteCredentialResponse, String> {
+            Err("unused".to_owned())
+        }
+        fn detect_mail_provider(
+            &self,
+            _email: &str,
+        ) -> Result<ProviderDetectionDto, String> {
+            Err("unused".to_owned())
+        }
+        fn create_account(
+            &self,
+            _req: &CreateAccountRequest,
+        ) -> Result<AccountSummaryDto, String> {
+            Err("unused".to_owned())
+        }
+        fn trigger_account_sync(
+            &self,
+            _account_id: Option<&str>,
+        ) -> Result<TriggerSyncResponseDto, String> {
+            Err("unused".to_owned())
+        }
+        fn list_messages(
+            &self,
+            _req: &ListMessagesRequest,
+        ) -> Result<MessageListResponseDto, String> {
+            Err("unused".to_owned())
+        }
+        fn search_messages(
+            &self,
+            _req: &SearchMessagesRequest,
+        ) -> Result<Vec<MessageSearchHitDto>, String> {
+            Err("unused".to_owned())
+        }
+        fn get_message_detail(
+            &self,
+            _message_id: &str,
+        ) -> Result<MessageDetailDto, String> {
+            Err("unused".to_owned())
+        }
+        fn mark_message_read(
+            &self,
+            _message_id: &str,
+            _is_read: bool,
+        ) -> Result<MarkMessageReadResponseDto, String> {
+            Err("unused".to_owned())
+        }
+        fn render_message_html(
+            &self,
+            message_id: &str,
+            _allow_remote_images: bool,
+        ) -> Result<RenderedMessageHtmlDto, String> {
+            self.bodies
+                .get(message_id)
+                .map(|html| RenderedMessageHtmlDto {
+                    message_id: message_id.to_owned(),
+                    html: html.clone(),
+                    has_remote_images: true,
+                    remote_image_count: 1,
+                })
+                .ok_or_else(|| format!("not found: message `{message_id}`"))
+        }
+        fn shutdown_daemon(&self) -> Result<(), String> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn parses_canonical_tauri_mapped_and_legacy_urls_and_rejects_invalid_ids() {
+        let canonical = parse_mail_protocol_url(
+            "tuulik-mail://localhost/message/msg-123?remoteImages=0",
+        )
+        .expect("canonical url");
+        assert_eq!(canonical.message_id, "msg-123");
+        assert!(!canonical.allow_remote_images);
+
+        let mapped = parse_mail_protocol_url(
+            "http://tuulik-mail.localhost/message/msg_456?remoteImages=1",
+        )
+        .expect("mapped url");
+        assert_eq!(mapped.message_id, "msg_456");
+        assert!(mapped.allow_remote_images);
+
+        let legacy = parse_mail_protocol_url(
+            "tuulik-mail://msg/msg.789/body?allow_remote=1",
+        )
+        .expect("legacy alias");
+        assert_eq!(legacy.message_id, "msg.789");
+        assert!(legacy.allow_remote_images);
+
+        for invalid in [
+            "tuulik-mail://localhost/message/../../etc/passwd",
+            "tuulik-mail://localhost/message/%2e%2e",
+            "tuulik-mail://evil.example/message/msg-1",
+            "tuulik-mail://localhost/other/msg-1",
+            "tuulik-mail://localhost/message/bad$id",
+            "https://example.com/message/msg-1",
+        ] {
+            let err = parse_mail_protocol_url(invalid)
+                .expect_err("must reject invalid URL");
+            assert_eq!(err.status, StatusCode::BAD_REQUEST);
+        }
+    }
+
+    #[test]
+    fn enforces_csp_headers_sanitizes_xss_and_blocks_missing_or_illegal_ids() {
+        let mut bridge = MockHtmlBridge::default();
+        bridge.bodies.insert(
+            "msg-001".to_owned(),
+            "<p>Hello</p><script>alert(1)</script><img src=\"https://cdn.example.com/a.png\" width=\"300\" height=\"200\"><img src=\"https://track.example.com/p.gif\" width=\"1\" height=\"1\">".to_owned(),
+        );
+
+        // 1. Default (`remoteImages=0`): strict blocked CSP + XSS & pixel
+        //    stripped + remote image rewritten to `data-tuulik-src`.
+        let blocked = handle_mail_protocol_request(
+            "tuulik-mail://localhost/message/msg-001?remoteImages=0",
+            &bridge,
+        );
+        assert_eq!(blocked.status(), StatusCode::OK);
+        assert_eq!(
+            blocked.headers().get("Content-Type").expect("ct"),
+            "text/html; charset=utf-8"
+        );
+        assert_eq!(
+            blocked
+                .headers()
+                .get("X-Content-Type-Options")
+                .expect("nosniff"),
+            "nosniff"
+        );
+        assert_eq!(
+            blocked.headers().get("Referrer-Policy").expect("referrer"),
+            "no-referrer"
+        );
+        assert_eq!(
+            blocked
+                .headers()
+                .get("Content-Security-Policy")
+                .expect("csp"),
+            CSP_REMOTE_IMAGES_BLOCKED
+        );
+        let blocked_body =
+            String::from_utf8(blocked.into_body()).expect("utf8");
+        assert!(!blocked_body.contains("<script"));
+        assert!(!blocked_body.contains("track.example.com"));
+        assert!(
+            blocked_body
+                .contains("data-tuulik-src=\"https://cdn.example.com/a.png\"")
+        );
+        assert!(
+            !blocked_body.contains(" src=\"https://cdn.example.com/a.png\"")
+        );
+
+        // 2. Allowed (`remoteImages=1`): `img-src https: data: cid:` CSP +
+        //    legit https image rendered while XSS & tracker remain stripped.
+        let allowed = handle_mail_protocol_request(
+            "tuulik-mail://localhost/message/msg-001?remoteImages=1",
+            &bridge,
+        );
+        assert_eq!(allowed.status(), StatusCode::OK);
+        assert_eq!(
+            allowed
+                .headers()
+                .get("Content-Security-Policy")
+                .expect("csp"),
+            CSP_REMOTE_IMAGES_ALLOWED
+        );
+        let allowed_body =
+            String::from_utf8(allowed.into_body()).expect("utf8");
+        assert!(!allowed_body.contains("<script"));
+        assert!(!allowed_body.contains("track.example.com"));
+        assert!(allowed_body.contains("src=\"https://cdn.example.com/a.png\""));
+
+        // 3. Illegal ID returns 400 with strict blocked CSP.
+        let bad_req = handle_mail_protocol_request(
+            "tuulik-mail://localhost/message/..%2fsecret",
+            &bridge,
+        );
+        assert_eq!(bad_req.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            bad_req
+                .headers()
+                .get("Content-Security-Policy")
+                .expect("csp"),
+            CSP_REMOTE_IMAGES_BLOCKED
+        );
+
+        // 4. Non-existent message ID returns 404 with strict blocked CSP.
+        let missing = handle_mail_protocol_request(
+            "tuulik-mail://localhost/message/msg-does-not-exist?remoteImages=1",
+            &bridge,
+        );
+        assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+        assert_eq!(
+            missing
+                .headers()
+                .get("Content-Security-Policy")
+                .expect("csp"),
+            CSP_REMOTE_IMAGES_BLOCKED
+        );
+    }
+}

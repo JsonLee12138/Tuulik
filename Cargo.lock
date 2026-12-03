@@ -4559,6 +4559,8 @@ dependencies = [
  "tracing",
  "tuulik-core",
  "tuulik-daemon",
+ "tuulik-mail",
+ "url",
 ]
 
 [[package]]
@@ -4592,11 +4594,13 @@ dependencies = [
  "serde_json",
  "tempfile",
  "thiserror 2.0.21",
+ "tokio",
  "tracing",
  "tracing-subscriber",
  "tuulik-ai",
  "tuulik-core",
  "tuulik-mail",
+ "uuid",
  "zeroize",
 ]
 

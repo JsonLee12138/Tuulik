@@ -6,6 +6,7 @@ pub mod commands;
 pub mod daemon_launcher;
 pub mod ipc_client;
 pub mod lifecycle;
+pub mod mail_protocol;
 
 use std::sync::{Arc, mpsc};
 use std::thread;
@@ -18,15 +19,20 @@ use tauri::tray::{
 use tauri::{Manager, RunEvent, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 
 use crate::commands::{
-    AppState, delete_credential, get_ai_routing_status, get_daemon_status,
-    list_accounts, list_categories, list_credentials, list_pending_approvals,
-    save_credential,
+    AppState, create_account, delete_credential, detect_mail_provider,
+    get_ai_routing_status, get_daemon_status, get_message_detail,
+    list_accounts, list_categories, list_credentials, list_messages,
+    list_pending_approvals, mark_message_read, save_credential,
+    search_messages, trigger_account_sync,
 };
 use crate::daemon_launcher::{DaemonLaunchConfig, DaemonLauncher};
 use crate::ipc_client::{DaemonBridge, LiveDaemonBridge};
 use crate::lifecycle::{
     CloseDecision, ExitDecision, MAIN_WINDOW_LABEL, OpenWindowAction, TRAY_ID,
     TRAY_MENU_OPEN_MAIN, TRAY_MENU_QUIT,
+};
+use crate::mail_protocol::{
+    MAIL_PROTOCOL_SCHEME, handle_mail_protocol_request,
 };
 
 /// Upper bound waited on tray "退出" for best-effort graceful daemon shutdown
@@ -37,8 +43,18 @@ pub const TRAY_QUIT_SHUTDOWN_TIMEOUT: Duration = Duration::from_millis(1500);
 /// commands, system tray menu ("打开主窗口" / "退出"), and
 /// close-destroys-`WebView` interception.
 pub fn build_tauri_app(state: AppState) -> tauri::Builder<tauri::Wry> {
+    let protocol_bridge = state.bridge.clone();
     tauri::Builder::default()
         .manage(state)
+        .register_uri_scheme_protocol(
+            MAIL_PROTOCOL_SCHEME,
+            move |_ctx, request| {
+                handle_mail_protocol_request(
+                    &request.uri().to_string(),
+                    protocol_bridge.as_ref(),
+                )
+            },
+        )
         .setup(|app| {
             setup_system_tray(app)?;
             Ok(())
@@ -68,6 +84,13 @@ pub fn build_tauri_app(state: AppState) -> tauri::Builder<tauri::Wry> {
             list_credentials,
             save_credential,
             delete_credential,
+            detect_mail_provider,
+            create_account,
+            trigger_account_sync,
+            list_messages,
+            search_messages,
+            get_message_detail,
+            mark_message_read,
         ])
 }
 

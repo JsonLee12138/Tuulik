@@ -8,6 +8,7 @@ pub mod lock;
 pub mod platform;
 pub mod scheduler;
 pub mod server;
+pub mod sync_runner;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -32,6 +33,9 @@ use crate::scheduler::{DaemonScheduler, DistillationScheduleConfig};
 pub use crate::server::{
     CONNECTION_IO_TIMEOUT, DaemonConfig, DaemonServer, DaemonServerHandle,
     HANDSHAKE_IO_TIMEOUT, MAX_ACTIVE_CONNECTIONS,
+};
+pub use crate::sync_runner::{
+    AccountSyncExecutor, LiveImapSyncExecutor, run_account_sync,
 };
 
 /// Top-level headless daemon runtime container.

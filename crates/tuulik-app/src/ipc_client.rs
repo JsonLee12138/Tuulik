@@ -9,8 +9,11 @@ use std::sync::Mutex;
 
 use tuulik_core::{
     AccountSummaryDto, AiRoutingStatusDto, ApprovalProposalSummaryDto,
-    CategorySummaryDto, CredentialSummaryDto, DaemonStatusDto,
-    DeleteCredentialResponse, SaveCredentialRequest,
+    CategorySummaryDto, CreateAccountRequest, CredentialSummaryDto,
+    DaemonStatusDto, DeleteCredentialResponse, ListMessagesRequest,
+    MarkMessageReadResponseDto, MessageDetailDto, MessageListResponseDto,
+    MessageSearchHitDto, ProviderDetectionDto, RenderedMessageHtmlDto,
+    SaveCredentialRequest, SearchMessagesRequest, TriggerSyncResponseDto,
 };
 use tuulik_daemon::{DEFAULT_SHUTDOWN_IO_TIMEOUT, IpcClient, IpcError};
 
@@ -34,6 +37,40 @@ pub trait DaemonBridge: Send + Sync + fmt::Debug {
         &self,
         id: &str,
     ) -> Result<DeleteCredentialResponse, String>;
+    fn detect_mail_provider(
+        &self,
+        email: &str,
+    ) -> Result<ProviderDetectionDto, String>;
+    fn create_account(
+        &self,
+        req: &CreateAccountRequest,
+    ) -> Result<AccountSummaryDto, String>;
+    fn trigger_account_sync(
+        &self,
+        account_id: Option<&str>,
+    ) -> Result<TriggerSyncResponseDto, String>;
+    fn list_messages(
+        &self,
+        req: &ListMessagesRequest,
+    ) -> Result<MessageListResponseDto, String>;
+    fn search_messages(
+        &self,
+        req: &SearchMessagesRequest,
+    ) -> Result<Vec<MessageSearchHitDto>, String>;
+    fn get_message_detail(
+        &self,
+        message_id: &str,
+    ) -> Result<MessageDetailDto, String>;
+    fn mark_message_read(
+        &self,
+        message_id: &str,
+        is_read: bool,
+    ) -> Result<MarkMessageReadResponseDto, String>;
+    fn render_message_html(
+        &self,
+        message_id: &str,
+        allow_remote_images: bool,
+    ) -> Result<RenderedMessageHtmlDto, String>;
     fn shutdown_daemon(&self) -> Result<(), String>;
 }
 
@@ -162,6 +199,66 @@ impl DaemonBridge for LiveDaemonBridge {
         self.execute(|client| client.delete_credential(id))
     }
 
+    fn detect_mail_provider(
+        &self,
+        email: &str,
+    ) -> Result<ProviderDetectionDto, String> {
+        self.execute(|client| client.detect_mail_provider(email))
+    }
+
+    fn create_account(
+        &self,
+        req: &CreateAccountRequest,
+    ) -> Result<AccountSummaryDto, String> {
+        self.execute(|client| client.create_account(req))
+    }
+
+    fn trigger_account_sync(
+        &self,
+        account_id: Option<&str>,
+    ) -> Result<TriggerSyncResponseDto, String> {
+        self.execute(|client| client.trigger_account_sync(account_id))
+    }
+
+    fn list_messages(
+        &self,
+        req: &ListMessagesRequest,
+    ) -> Result<MessageListResponseDto, String> {
+        self.execute(|client| client.list_messages(req))
+    }
+
+    fn search_messages(
+        &self,
+        req: &SearchMessagesRequest,
+    ) -> Result<Vec<MessageSearchHitDto>, String> {
+        self.execute(|client| client.search_messages(req))
+    }
+
+    fn get_message_detail(
+        &self,
+        message_id: &str,
+    ) -> Result<MessageDetailDto, String> {
+        self.execute(|client| client.get_message_detail(message_id))
+    }
+
+    fn mark_message_read(
+        &self,
+        message_id: &str,
+        is_read: bool,
+    ) -> Result<MarkMessageReadResponseDto, String> {
+        self.execute(|client| client.mark_message_read(message_id, is_read))
+    }
+
+    fn render_message_html(
+        &self,
+        message_id: &str,
+        allow_remote_images: bool,
+    ) -> Result<RenderedMessageHtmlDto, String> {
+        self.execute(|client| {
+            client.render_message_html(message_id, allow_remote_images)
+        })
+    }
+
     fn shutdown_daemon(&self) -> Result<(), String> {
         let cached = self
             .client
@@ -172,17 +269,11 @@ impl DaemonBridge for LiveDaemonBridge {
         if let Some(mut client) = cached {
             match client.shutdown_with_timeout(DEFAULT_SHUTDOWN_IO_TIMEOUT) {
                 Ok(()) => return Ok(()),
-                Err(err) if is_reconnectable(&err) => {
-                    // Cached connection went stale (e.g., daemon restarted
-                    // with a new ipc.token); fall through to a one-shot fresh
-                    // connect with short timeout without spawning a new daemon.
-                }
+                Err(err) if is_reconnectable(&err) => {}
                 Err(err) => return Err(err.to_string()),
             }
         }
 
-        // One-shot short-timeout connect only if daemon is already online
-        // (never launch a daemon during quit).
         let cfg = self.launcher.config();
         match IpcClient::connect_from_data_dir_timeout(
             &cfg.endpoint,
