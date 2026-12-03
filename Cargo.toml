@@ -23,6 +23,7 @@ tuulik-ai = { path = "crates/tuulik-ai" }
 tuulik-daemon = { path = "crates/tuulik-daemon" }
 
 aes-gcm = "0.10"
+ammonia = "4"
 base64 = "0.22"
 encoding_rs = "0.8"
 hmac = "0.12"

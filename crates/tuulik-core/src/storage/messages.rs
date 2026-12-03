@@ -1,13 +1,38 @@
-//! Category, message, and FTS5 message search persistence operations.
+//! Category and message DAO operations (`list_messages`, `get_message_detail`,
+//! `mark_message_read`, rich upsert with HTML sanitization).
 
-use rusqlite::params;
+use rusqlite::{OptionalExtension, params};
 
 use super::{Storage, parse_db_enum};
 use crate::domain::Urgency;
 use crate::dto::{
-    CategorySummaryDto, MessageSearchHitDto, NewCategory, NewMessage,
+    CategorySummaryDto, ListMessagesRequest, MessageAttachmentDto,
+    MessageDetailDto, MessageListResponseDto, MessageSummaryDto, NewCategory,
+    NewMessage, NewMessageRecord,
 };
 use crate::error::CoreError;
+use crate::sanitizer::sanitize_email_html;
+
+const DEFAULT_LIST_LIMIT: u32 = 50;
+const MAX_LIST_LIMIT: u32 = 200;
+
+/// Stored HTML/text source loaded for `tuulik-mail://` sandboxed rendering.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StoredMessageHtml {
+    pub id: String,
+    pub body_text: String,
+    pub body_html_sanitized: Option<String>,
+}
+
+/// Canonical `tuulik-mail://` URL for viewing message `message_id` inside the
+/// sandboxed iframe reader.
+pub fn build_sanitized_html_url(
+    message_id: &str,
+    allow_remote_images: bool,
+) -> String {
+    let flag = u8::from(allow_remote_images);
+    format!("tuulik-mail://localhost/message/{message_id}?remoteImages={flag}")
+}
 
 impl Storage {
     /// Insert or update a category definition.
@@ -115,44 +140,286 @@ impl Storage {
         Ok(())
     }
 
-    /// Full-text substring search over `messages_fts` (trigram tokenizer).
-    pub fn search_messages_fts(
+    /// Upsert a rich message record, sanitizing any HTML body with
+    /// `allow_remote_images = false` so untrusted XSS/tracking pixels are
+    /// stripped prior to persistence.
+    pub fn upsert_message_record(
         &self,
-        query: &str,
-        limit: u32,
-    ) -> Result<Vec<MessageSearchHitDto>, CoreError> {
-        let trimmed = query.trim();
-        if trimmed.is_empty() {
-            return Ok(Vec::new());
-        }
-        // Quote the search phrase so FTS5 treats punctuation safely.
-        let escaped = format!("\"{}\"", trimmed.replace('"', "\"\""));
+        msg: &NewMessageRecord,
+    ) -> Result<(), CoreError> {
+        let (sanitized_html, has_remote_images, remote_image_count) =
+            if let Some(raw_html) = &msg.body_html {
+                let res = sanitize_email_html(raw_html, false);
+                (
+                    Some(res.html),
+                    res.has_remote_images,
+                    res.remote_image_count,
+                )
+            } else {
+                (None, false, 0)
+            };
+
+        let to_json = serde_json::to_string(&msg.to_emails)?;
+        let cc_json = serde_json::to_string(&msg.cc_emails)?;
+        let attachments_json = serde_json::to_string(&msg.attachments)?;
+
+        self.conn.execute(
+            "INSERT INTO messages (
+                id, account_id, remote_uid, thread_id, from_name, from_email,
+                from_domain, to_json, cc_json, subject, snippet, body_text,
+                body_html_sanitized, has_remote_images, remote_image_count,
+                attachments_json, is_read, is_starred, category_id, urgency,
+                triage_source, received_at, created_at
+            ) VALUES (
+                ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12,
+                ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?22
+            )
+            ON CONFLICT(account_id, remote_uid) DO UPDATE SET
+                thread_id = excluded.thread_id,
+                from_name = excluded.from_name,
+                from_email = excluded.from_email,
+                from_domain = excluded.from_domain,
+                to_json = excluded.to_json,
+                cc_json = excluded.cc_json,
+                subject = excluded.subject,
+                snippet = excluded.snippet,
+                body_text = excluded.body_text,
+                body_html_sanitized = excluded.body_html_sanitized,
+                has_remote_images = excluded.has_remote_images,
+                remote_image_count = excluded.remote_image_count,
+                attachments_json = excluded.attachments_json,
+                is_read = excluded.is_read,
+                is_starred = excluded.is_starred,
+                category_id = excluded.category_id,
+                urgency = excluded.urgency,
+                received_at = excluded.received_at",
+            params![
+                msg.id,
+                msg.account_id,
+                msg.remote_uid,
+                msg.thread_id,
+                msg.from_name,
+                msg.from_email,
+                msg.from_domain,
+                to_json,
+                cc_json,
+                msg.subject,
+                msg.snippet,
+                msg.body_text,
+                sanitized_html,
+                i32::from(has_remote_images),
+                i64::try_from(remote_image_count).unwrap_or(i64::MAX),
+                attachments_json,
+                i32::from(msg.is_read),
+                i32::from(msg.is_starred),
+                msg.category_id,
+                msg.urgency.as_str(),
+                msg.triage_source.as_str(),
+                msg.received_at,
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Paginated inbox message query supporting optional `account_id`,
+    /// `category_id`, `unread_only`, `limit`, and `offset`.
+    pub fn list_messages(
+        &self,
+        req: &ListMessagesRequest,
+    ) -> Result<MessageListResponseDto, CoreError> {
+        let limit = req
+            .limit
+            .unwrap_or(DEFAULT_LIST_LIMIT)
+            .clamp(1, MAX_LIST_LIMIT);
+        let offset = req.offset.unwrap_or(0);
+        let unread_only = i32::from(req.unread_only.unwrap_or(false));
+
+        let total_i64: i64 = self.conn.query_row(
+            "SELECT COUNT(*)
+             FROM messages m
+             WHERE m.is_deleted_local = 0
+               AND (?1 IS NULL OR m.account_id = ?1)
+               AND (?2 IS NULL OR m.category_id = ?2)
+               AND (?3 = 0 OR m.is_read = 0)",
+            params![req.account_id, req.category_id, unread_only],
+            |row| row.get(0),
+        )?;
+        let total = total_i64.max(0) as u64;
+
         let mut stmt = self.conn.prepare(
             "SELECT
-                m.id, m.account_id, m.from_email, m.subject, m.snippet,
-                m.category_id, m.urgency, m.is_read, m.received_at
-             FROM messages_fts f
-             JOIN messages m ON m.id = f.message_id
-             WHERE messages_fts MATCH ?1 AND m.is_deleted_local = 0
-             ORDER BY m.received_at DESC
-             LIMIT ?2",
+                m.id, m.account_id, m.thread_id, m.from_name, m.from_email,
+                m.subject, m.snippet, m.category_id, m.urgency, m.is_read,
+                m.is_starred, m.attachments_json, m.received_at
+             FROM messages m
+             WHERE m.is_deleted_local = 0
+               AND (?1 IS NULL OR m.account_id = ?1)
+               AND (?2 IS NULL OR m.category_id = ?2)
+               AND (?3 = 0 OR m.is_read = 0)
+             ORDER BY m.received_at DESC, m.id DESC
+             LIMIT ?4 OFFSET ?5",
         )?;
-        let rows =
-            stmt.query_map(params![escaped, i64::from(limit)], |row| {
-                let urgency_raw: String = row.get(6)?;
-                let is_read_int: i64 = row.get(7)?;
-                Ok(MessageSearchHitDto {
+        let rows = stmt.query_map(
+            params![
+                req.account_id,
+                req.category_id,
+                unread_only,
+                i64::from(limit),
+                i64::from(offset),
+            ],
+            |row| {
+                let urgency_raw: String = row.get(8)?;
+                let is_read_int: i64 = row.get(9)?;
+                let is_starred_int: i64 = row.get(10)?;
+                let att_json: String = row.get(11)?;
+                let has_attachments = parse_attachments_non_empty(&att_json);
+                Ok(MessageSummaryDto {
                     id: row.get(0)?,
                     account_id: row.get(1)?,
-                    from_email: row.get(2)?,
-                    subject: row.get(3)?,
-                    snippet: row.get(4)?,
-                    category_id: row.get(5)?,
-                    urgency: parse_db_enum(6, &urgency_raw, Urgency::from_db)?,
+                    thread_id: row.get(2)?,
+                    from_name: row.get(3)?,
+                    from_email: row.get(4)?,
+                    subject: row.get(5)?,
+                    snippet: row.get(6)?,
+                    category_id: row.get(7)?,
+                    urgency: parse_db_enum(8, &urgency_raw, Urgency::from_db)?,
                     is_read: is_read_int != 0,
-                    received_at: row.get(8)?,
+                    is_starred: is_starred_int != 0,
+                    has_attachments,
+                    received_at: row.get(12)?,
                 })
-            })?;
-        rows.collect::<Result<Vec<_>, _>>().map_err(CoreError::from)
+            },
+        )?;
+        let items = rows.collect::<Result<Vec<_>, _>>()?;
+        let has_more =
+            (u64::from(offset).saturating_add(items.len() as u64)) < total;
+        Ok(MessageListResponseDto {
+            items,
+            total,
+            has_more,
+        })
     }
+
+    /// Fetch full detail for a single message including recipients,
+    /// attachments, remote image counts, and the `tuulik-mail://` sandbox URL.
+    pub fn get_message_detail(
+        &self,
+        message_id: &str,
+    ) -> Result<Option<MessageDetailDto>, CoreError> {
+        self.conn
+            .query_row(
+                "SELECT
+                    id, account_id, thread_id, from_name, from_email,
+                    to_json, cc_json, subject, category_id, urgency,
+                    is_read, is_starred, received_at, body_text,
+                    has_remote_images, remote_image_count, attachments_json
+                 FROM messages
+                 WHERE id = ?1 AND is_deleted_local = 0",
+                params![message_id],
+                |row| {
+                    let id: String = row.get(0)?;
+                    let to_raw: String = row.get(5)?;
+                    let cc_raw: String = row.get(6)?;
+                    let urgency_raw: String = row.get(9)?;
+                    let is_read_int: i64 = row.get(10)?;
+                    let is_starred_int: i64 = row.get(11)?;
+                    let has_remote_int: i64 = row.get(14)?;
+                    let remote_count_i64: i64 = row.get(15)?;
+                    let att_raw: String = row.get(16)?;
+
+                    let to_emails: Vec<String> =
+                        serde_json::from_str(&to_raw).unwrap_or_default();
+                    let cc_emails: Vec<String> =
+                        serde_json::from_str(&cc_raw).unwrap_or_default();
+                    let attachments: Vec<MessageAttachmentDto> =
+                        serde_json::from_str(&att_raw).unwrap_or_default();
+
+                    Ok(MessageDetailDto {
+                        sanitized_html_url: build_sanitized_html_url(
+                            &id, false,
+                        ),
+                        id,
+                        account_id: row.get(1)?,
+                        thread_id: row.get(2)?,
+                        from_name: row.get(3)?,
+                        from_email: row.get(4)?,
+                        to_emails,
+                        cc_emails,
+                        subject: row.get(7)?,
+                        category_id: row.get(8)?,
+                        urgency: parse_db_enum(
+                            9,
+                            &urgency_raw,
+                            Urgency::from_db,
+                        )?,
+                        is_read: is_read_int != 0,
+                        is_starred: is_starred_int != 0,
+                        received_at: row.get(12)?,
+                        body_text: row.get(13)?,
+                        has_remote_images: has_remote_int != 0,
+                        remote_image_count: remote_count_i64.max(0) as usize,
+                        attachments,
+                    })
+                },
+            )
+            .optional()
+            .map_err(CoreError::from)
+    }
+
+    /// Fetch the stored HTML/text body source of a message for sandboxed
+    /// rendering by `tuulik-mail://`.
+    pub fn get_message_html_source(
+        &self,
+        message_id: &str,
+    ) -> Result<Option<StoredMessageHtml>, CoreError> {
+        self.conn
+            .query_row(
+                "SELECT id, body_text, body_html_sanitized
+                 FROM messages
+                 WHERE id = ?1 AND is_deleted_local = 0",
+                params![message_id],
+                |row| {
+                    Ok(StoredMessageHtml {
+                        id: row.get(0)?,
+                        body_text: row.get(1)?,
+                        body_html_sanitized: row.get(2)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(CoreError::from)
+    }
+
+    /// Toggle a message's read status. Returns `true` if a row was updated.
+    pub fn mark_message_read(
+        &self,
+        message_id: &str,
+        is_read: bool,
+    ) -> Result<bool, CoreError> {
+        let affected = self.conn.execute(
+            "UPDATE messages
+             SET is_read = ?2
+             WHERE id = ?1 AND is_deleted_local = 0",
+            params![message_id, i32::from(is_read)],
+        )?;
+        Ok(affected > 0)
+    }
+
+    /// Remove all locally cached messages for `account_id` (used when remote
+    /// `UIDVALIDITY` changes and a full folder rebuild is required).
+    pub fn delete_messages_for_account(
+        &self,
+        account_id: &str,
+    ) -> Result<usize, CoreError> {
+        let deleted = self.conn.execute(
+            "DELETE FROM messages WHERE account_id = ?1",
+            params![account_id],
+        )?;
+        Ok(deleted)
+    }
+}
+
+pub(super) fn parse_attachments_non_empty(att_json: &str) -> bool {
+    serde_json::from_str::<Vec<MessageAttachmentDto>>(att_json)
+        .is_ok_and(|list| !list.is_empty())
 }

@@ -1,5 +1,6 @@
 //! `tuulik-core`: 100% cross-platform core domain, storage, credentials,
-//! approval policy, and unified [`TuulikService`] facade.
+//! zero-trust HTML sanitizer, approval policy, and unified [`TuulikService`]
+//! facade.
 //!
 //! This crate is intentionally free of desktop GUI, Tauri, tray, and desktop-
 //! specific OS dependencies so desktop and future Flutter mobile targets share
@@ -11,6 +12,7 @@ pub mod credentials;
 pub mod domain;
 pub mod dto;
 pub mod error;
+pub mod sanitizer;
 pub mod service;
 pub mod storage;
 
@@ -35,18 +37,29 @@ pub use domain::{
     Urgency,
 };
 pub use dto::{
-    AccountSummaryDto, AiRoutingStatusDto, ApprovalDecisionDto,
-    ApprovalProposalSummaryDto, ApprovalResolutionDto, CategorySummaryDto,
-    CredentialSummaryDto, DTO_SCHEMA_VERSION, DaemonStatusDto,
-    DeleteCredentialRequest, DeleteCredentialResponse, MessageSearchHitDto,
-    NewAccount, NewAnalysisRecord, NewApprovalProposal, NewAuditLog,
-    NewCategory, NewCorrectionMemory, NewDistillationRun, NewMessage, NewRule,
-    NewUserProfilePrompt, ProviderDetectionDto, SaveCredentialRequest,
+    AccountSummaryDto, AccountSyncErrorDto, AiRoutingStatusDto,
+    ApprovalDecisionDto, ApprovalProposalSummaryDto, ApprovalResolutionDto,
+    CategorySummaryDto, CreateAccountRequest, CredentialSummaryDto,
+    DTO_SCHEMA_VERSION, DaemonStatusDto, DeleteCredentialRequest,
+    DeleteCredentialResponse, DetectMailProviderRequest,
+    GetMessageDetailRequest, ListMessagesRequest, MarkMessageReadRequest,
+    MarkMessageReadResponseDto, MessageAttachmentDto, MessageDetailDto,
+    MessageListResponseDto, MessageSearchHitDto, MessageSummaryDto, NewAccount,
+    NewAnalysisRecord, NewApprovalProposal, NewAuditLog, NewCategory,
+    NewCorrectionMemory, NewDistillationRun, NewMessage, NewMessageRecord,
+    NewRule, NewUserProfilePrompt, ProviderDetectionDto,
+    RenderMessageHtmlRequest, RenderedMessageHtmlDto, SaveCredentialRequest,
+    SearchMessagesRequest, TriggerAccountSyncRequest, TriggerSyncResponseDto,
 };
 pub use error::CoreError;
-pub use service::{ServiceRuntimeInfo, TuulikService};
+pub use sanitizer::{
+    SanitizedHtmlResult, render_plaintext_as_email_document,
+    render_sandboxed_email_document, sanitize_email_html,
+};
+pub use service::{ServiceRuntimeInfo, TuulikService, validate_message_id};
 pub use storage::{
-    AiWindowStats, ApprovalRecord, CredentialMetadataRecord, Storage,
+    AccountSyncRecord, AiWindowStats, ApprovalRecord, CredentialMetadataRecord,
+    Storage, StoredMessageHtml, SyncCheckpointRecord, build_sanitized_html_url,
 };
 
 #[cfg(test)]

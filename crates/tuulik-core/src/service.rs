@@ -12,17 +12,29 @@ use crate::adapters::{OsAuthChallenge, PlatformAdapters};
 use crate::approval::{
     BatchedApprovalPolicy, McpCallDecision, evaluate_mcp_tool_call,
 };
-use crate::credentials::{LazyCredentialStore, SecretString};
-use crate::domain::{ApprovalStatus, McpAccessMode};
+use crate::credentials::{
+    LazyCredentialStore, MAIL_CREDENTIAL_SERVICE, SecretString,
+};
+use crate::domain::{
+    ApprovalStatus, AuthMode, CredentialKind, McpAccessMode, SyncStatus,
+};
 use crate::dto::{
     AccountSummaryDto, AiRoutingStatusDto, ApprovalDecisionDto,
     ApprovalProposalSummaryDto, ApprovalResolutionDto, CategorySummaryDto,
-    CredentialSummaryDto, DaemonStatusDto, DeleteCredentialResponse,
-    MessageSearchHitDto, NewAccount, NewAnalysisRecord, NewApprovalProposal,
-    NewAuditLog, NewCategory, NewMessage, NewRule, SaveCredentialRequest,
+    CreateAccountRequest, CredentialSummaryDto, DaemonStatusDto,
+    DeleteCredentialResponse, ListMessagesRequest, MarkMessageReadResponseDto,
+    MessageDetailDto, MessageListResponseDto, MessageSearchHitDto, NewAccount,
+    NewAnalysisRecord, NewApprovalProposal, NewAuditLog, NewCategory,
+    NewMessage, NewMessageRecord, NewRule, ProviderDetectionDto,
+    RenderedMessageHtmlDto, SaveCredentialRequest, SearchMessagesRequest,
 };
 use crate::error::CoreError;
-use crate::storage::{CredentialMetadataRecord, Storage};
+use crate::sanitizer::{
+    render_plaintext_as_email_document, render_sandboxed_email_document,
+};
+use crate::storage::{
+    AccountSyncRecord, CredentialMetadataRecord, Storage, SyncCheckpointRecord,
+};
 
 const THIRTY_DAYS_SECS: i64 = 30 * 24 * 60 * 60;
 
@@ -199,6 +211,315 @@ impl TuulikService {
     /// Register a mail account.
     pub fn add_account(&self, account: &NewAccount) -> Result<(), CoreError> {
         self.lock_storage()?.insert_account(account)
+    }
+
+    /// Create a mail account with encrypted credential storage via
+    /// [`LazyCredentialStore`], returning a sanitized [`AccountSummaryDto`]
+    /// with zero plaintext secrets.
+    pub fn create_account_with_secret(
+        &self,
+        req: &CreateAccountRequest,
+        resolved: &ProviderDetectionDto,
+    ) -> Result<AccountSummaryDto, CoreError> {
+        let email = req.email.trim().to_ascii_lowercase();
+        if email.is_empty()
+            || !email.contains('@')
+            || email.chars().any(char::is_whitespace)
+            || email.chars().any(char::is_control)
+        {
+            return Err(CoreError::InvalidInput(
+                "account `email` must be a valid email address".to_owned(),
+            ));
+        }
+        let display_name =
+            validate_credential_text("displayName", &req.display_name)?;
+        validate_credential_secret(&req.secret)?;
+
+        let store = self.credential_store.as_ref().ok_or_else(|| {
+            CoreError::Credential(
+                "credential store is not configured".to_owned(),
+            )
+        })?;
+
+        let account_id = format!("acc-{}", Uuid::new_v4());
+        let imap_host = req
+            .imap_host
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&resolved.imap_host)
+            .to_owned();
+        let imap_port = req
+            .imap_port
+            .filter(|&p| p > 0)
+            .unwrap_or(resolved.imap_port);
+        let smtp_host = req
+            .smtp_host
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&resolved.smtp_host)
+            .to_owned();
+        let smtp_port = req
+            .smtp_port
+            .filter(|&p| p > 0)
+            .unwrap_or(resolved.smtp_port);
+        let provider_id = req
+            .provider_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&resolved.provider_id)
+            .to_owned();
+
+        let credential_ref = format!("{MAIL_CREDENTIAL_SERVICE}:{account_id}");
+        let cred_kind = match req.auth_mode {
+            AuthMode::Oauth2Pkce => CredentialKind::MailOauthToken,
+            AuthMode::AppPassword | AuthMode::BasicTls => {
+                CredentialKind::MailPassword
+            }
+        };
+
+        let _cred_guard = self.lock_credential_ops()?;
+        let secret = SecretString::new(req.secret.as_str());
+        store.set(MAIL_CREDENTIAL_SERVICE, &account_id, &secret)?;
+
+        let now_secs = unix_now_secs();
+        let updated_at = format_unix_rfc3339(now_secs);
+        let new_account = NewAccount {
+            id: account_id.clone(),
+            email: email.clone(),
+            display_name: display_name.clone(),
+            provider_id: provider_id.clone(),
+            auth_mode: req.auth_mode,
+            credential_ref: credential_ref.clone(),
+            imap_host,
+            imap_port,
+            smtp_host,
+            smtp_port,
+            sync_status: SyncStatus::Idle,
+            last_sync_at: None,
+            created_at: now_secs,
+        };
+        let account_audit = NewAuditLog {
+            id: Uuid::new_v4().to_string(),
+            actor: "ipc_client".to_owned(),
+            action: "account.create".to_owned(),
+            affected_count: 1,
+            os_auth_verified: false,
+            detail_json: serde_json::json!({
+                "accountId": account_id,
+                "providerId": provider_id,
+                "authMode": req.auth_mode,
+                "credentialRef": credential_ref,
+            })
+            .to_string(),
+            created_at: now_secs,
+        };
+        let cred_meta = CredentialMetadataRecord {
+            id: account_id.clone(),
+            label: format!("{display_name} ({email})"),
+            kind: cred_kind,
+            account_or_provider: email.clone(),
+            service_namespace: MAIL_CREDENTIAL_SERVICE.to_owned(),
+            credential_ref: credential_ref.clone(),
+            updated_at: updated_at.clone(),
+            created_at: updated_at,
+        };
+        let cred_audit = NewAuditLog {
+            id: Uuid::new_v4().to_string(),
+            actor: "ipc_client".to_owned(),
+            action: "credential.save".to_owned(),
+            affected_count: 1,
+            os_auth_verified: false,
+            detail_json: serde_json::json!({
+                "credentialId": account_id,
+                "kind": cred_kind,
+                "accountOrProvider": email,
+                "credentialRef": credential_ref,
+            })
+            .to_string(),
+            created_at: now_secs,
+        };
+
+        let db_outcome = {
+            let mut storage = self.lock_storage()?;
+            let res = storage
+                .insert_account_with_audit(
+                    &new_account,
+                    resolved.max_concurrent_connections,
+                    &account_audit,
+                )
+                .and_then(|()| {
+                    storage.upsert_credential_metadata_with_audit(
+                        &cred_meta,
+                        &cred_audit,
+                    )
+                });
+            drop(storage);
+            res
+        };
+
+        if let Err(err) = db_outcome {
+            let _ = store.delete(MAIL_CREDENTIAL_SERVICE, &account_id);
+            return Err(err);
+        }
+
+        tracing::info!(
+            account_id = %account_id,
+            provider_id = %provider_id,
+            "created mail account with encrypted credential"
+        );
+
+        Ok(AccountSummaryDto {
+            id: account_id,
+            email,
+            display_name,
+            provider_id,
+            sync_status: SyncStatus::Idle,
+            unread_count: 0,
+            last_sync_at: None,
+        })
+    }
+
+    /// List internal sync records for all configured accounts or a single
+    /// `account_id`.
+    pub fn list_account_sync_records(
+        &self,
+        account_id: Option<&str>,
+    ) -> Result<Vec<AccountSyncRecord>, CoreError> {
+        self.lock_storage()?.list_account_sync_records(account_id)
+    }
+
+    /// Read a mail account's decrypted secret from [`LazyCredentialStore`]
+    /// without ever exposing it to DTOs or logs.
+    pub fn get_account_secret(
+        &self,
+        account_id: &str,
+    ) -> Result<Option<SecretString>, CoreError> {
+        let Some(store) = &self.credential_store else {
+            return Ok(None);
+        };
+        store.get(MAIL_CREDENTIAL_SERVICE, account_id)
+    }
+
+    /// Update an account's sync status and last sync timestamp.
+    pub fn update_account_sync_status(
+        &self,
+        account_id: &str,
+        status: SyncStatus,
+        last_sync_at: Option<&str>,
+        last_error: Option<&str>,
+    ) -> Result<bool, CoreError> {
+        self.lock_storage()?.update_account_sync_status(
+            account_id,
+            status,
+            last_sync_at,
+            last_error,
+            unix_now_secs(),
+        )
+    }
+
+    /// Fetch persisted sync checkpoint for `(account_id, folder)`.
+    pub fn get_sync_checkpoint(
+        &self,
+        account_id: &str,
+        folder: &str,
+    ) -> Result<Option<SyncCheckpointRecord>, CoreError> {
+        self.lock_storage()?.get_sync_checkpoint(account_id, folder)
+    }
+
+    /// Persist or update a sync checkpoint for `(account_id, folder)`.
+    pub fn upsert_sync_checkpoint(
+        &self,
+        checkpoint: &SyncCheckpointRecord,
+    ) -> Result<(), CoreError> {
+        self.lock_storage()?.upsert_sync_checkpoint(checkpoint)
+    }
+
+    /// Upsert a rich message record (sanitizing HTML automatically).
+    pub fn upsert_message_record(
+        &self,
+        msg: &NewMessageRecord,
+    ) -> Result<(), CoreError> {
+        self.lock_storage()?.upsert_message_record(msg)
+    }
+
+    /// Delete all locally cached messages for `account_id` (used on
+    /// `UIDVALIDITY` reset).
+    pub fn delete_messages_for_account(
+        &self,
+        account_id: &str,
+    ) -> Result<usize, CoreError> {
+        self.lock_storage()?.delete_messages_for_account(account_id)
+    }
+
+    /// Phase 2 Contract #4: `list_messages`.
+    pub fn list_messages(
+        &self,
+        req: &ListMessagesRequest,
+    ) -> Result<MessageListResponseDto, CoreError> {
+        self.lock_storage()?.list_messages(req)
+    }
+
+    /// Phase 2 Contract #5: `search_messages` with optional account/category
+    /// filters and short-query fallback.
+    pub fn search_messages_filtered(
+        &self,
+        req: &SearchMessagesRequest,
+    ) -> Result<Vec<MessageSearchHitDto>, CoreError> {
+        self.lock_storage()?.search_messages_filtered(req)
+    }
+
+    /// Phase 2 Contract #6: `get_message_detail`.
+    pub fn get_message_detail(
+        &self,
+        message_id: &str,
+    ) -> Result<MessageDetailDto, CoreError> {
+        let id = validate_message_id(message_id)?;
+        self.lock_storage()?
+            .get_message_detail(id)?
+            .ok_or_else(|| CoreError::NotFound(format!("message `{id}`")))
+    }
+
+    /// Render a message's sanitized HTML document for `tuulik-mail://`.
+    ///
+    /// Always runs the zero-trust sanitizer before returning HTML.
+    pub fn render_message_html(
+        &self,
+        message_id: &str,
+        allow_remote_images: bool,
+    ) -> Result<RenderedMessageHtmlDto, CoreError> {
+        let id = validate_message_id(message_id)?;
+        let stored = self
+            .lock_storage()?
+            .get_message_html_source(id)?
+            .ok_or_else(|| CoreError::NotFound(format!("message `{id}`")))?;
+
+        let rendered = match stored.body_html_sanitized.as_deref() {
+            Some(html) if !html.trim().is_empty() => {
+                render_sandboxed_email_document(html, allow_remote_images)
+            }
+            _ => render_plaintext_as_email_document(&stored.body_text),
+        };
+
+        Ok(RenderedMessageHtmlDto {
+            message_id: stored.id,
+            html: rendered.html,
+            has_remote_images: rendered.has_remote_images,
+            remote_image_count: rendered.remote_image_count,
+        })
+    }
+
+    /// Phase 2 Contract #7: `mark_message_read`.
+    pub fn mark_message_read(
+        &self,
+        message_id: &str,
+        is_read: bool,
+    ) -> Result<MarkMessageReadResponseDto, CoreError> {
+        let id = validate_message_id(message_id)?;
+        let updated = self.lock_storage()?.mark_message_read(id, is_read)?;
+        Ok(MarkMessageReadResponseDto { updated })
     }
 
     /// Upsert a category definition.
@@ -642,6 +963,37 @@ impl TuulikService {
     ) -> Result<Vec<(String, u32, String)>, CoreError> {
         self.lock_storage()?.list_audit_log_details()
     }
+}
+
+/// Validate a message identifier used by `get_message_detail`,
+/// `mark_message_read`, and `tuulik-mail://` protocol requests.
+pub fn validate_message_id(raw: &str) -> Result<&str, CoreError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed != raw {
+        return Err(CoreError::InvalidInput(
+            "message `id` must be non-empty without surrounding whitespace"
+                .to_owned(),
+        ));
+    }
+    if trimmed.len() > 128 {
+        return Err(CoreError::InvalidInput(
+            "message `id` exceeds 128 characters".to_owned(),
+        ));
+    }
+    if trimmed.contains("..") {
+        return Err(CoreError::InvalidInput(
+            "message `id` must not contain `..`".to_owned(),
+        ));
+    }
+    if !trimmed
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+    {
+        return Err(CoreError::InvalidInput(
+            "message `id` contains illegal characters".to_owned(),
+        ));
+    }
+    Ok(trimmed)
 }
 
 fn validate_credential_id(raw: &str) -> Result<&str, CoreError> {

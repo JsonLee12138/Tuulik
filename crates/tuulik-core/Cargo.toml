@@ -9,6 +9,7 @@ description = "Cross-platform core domain, SQLite/FTS5 storage, service facade, 
 
 [dependencies]
 aes-gcm.workspace = true
+ammonia.workspace = true
 base64.workspace = true
 hmac.workspace = true
 rand_core.workspace = true

@@ -158,18 +158,249 @@ pub struct DeleteCredentialResponse {
     pub deleted: bool,
 }
 
-/// Lightweight message summary returned from FTS5 search queries.
+/// Attachment metadata included in [`MessageDetailDto`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct MessageSearchHitDto {
+pub struct MessageAttachmentDto {
+    pub id: String,
+    pub filename: String,
+    pub mime_type: String,
+    pub size_bytes: u64,
+}
+
+/// Phase 2 Contract #4 element: `list_messages`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MessageSummaryDto {
     pub id: String,
     pub account_id: String,
+    pub thread_id: String,
+    pub from_name: Option<String>,
     pub from_email: String,
     pub subject: String,
     pub snippet: String,
     pub category_id: String,
     pub urgency: Urgency,
     pub is_read: bool,
+    pub is_starred: bool,
+    pub has_attachments: bool,
+    pub received_at: i64,
+}
+
+/// Phase 2 Contract #4 response: `list_messages`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MessageListResponseDto {
+    pub items: Vec<MessageSummaryDto>,
+    pub total: u64,
+    pub has_more: bool,
+}
+
+/// Phase 2 Contract #4 request payload: `list_messages`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ListMessagesRequest {
+    pub account_id: Option<String>,
+    pub category_id: Option<String>,
+    pub unread_only: Option<bool>,
+    pub limit: Option<u32>,
+    pub offset: Option<u32>,
+}
+
+/// Phase 2 Contract #5 request payload: `search_messages`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchMessagesRequest {
+    pub query: String,
+    pub account_id: Option<String>,
+    pub category_id: Option<String>,
+    pub limit: Option<u32>,
+}
+
+/// Phase 2 Contract #5 element: message search hit returned from FTS5
+/// (`trigram`) / short-query fallback search.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MessageSearchHitDto {
+    pub id: String,
+    pub account_id: String,
+    pub thread_id: String,
+    pub from_name: Option<String>,
+    pub from_email: String,
+    pub subject: String,
+    pub snippet: String,
+    pub matched_snippet: String,
+    pub category_id: String,
+    pub urgency: Urgency,
+    pub is_read: bool,
+    pub is_starred: bool,
+    pub has_attachments: bool,
+    pub received_at: i64,
+    pub score: f64,
+}
+
+/// Phase 2 Contract #6 request payload: `get_message_detail`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GetMessageDetailRequest {
+    pub message_id: String,
+}
+
+/// Phase 2 Contract #6 response: `get_message_detail`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MessageDetailDto {
+    pub id: String,
+    pub account_id: String,
+    pub thread_id: String,
+    pub from_name: Option<String>,
+    pub from_email: String,
+    pub to_emails: Vec<String>,
+    pub cc_emails: Vec<String>,
+    pub subject: String,
+    pub category_id: String,
+    pub urgency: Urgency,
+    pub is_read: bool,
+    pub is_starred: bool,
+    pub received_at: i64,
+    pub body_text: String,
+    pub sanitized_html_url: String,
+    pub has_remote_images: bool,
+    pub remote_image_count: usize,
+    pub attachments: Vec<MessageAttachmentDto>,
+}
+
+/// Phase 2 Contract #7 request payload: `mark_message_read`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MarkMessageReadRequest {
+    pub message_id: String,
+    pub is_read: bool,
+}
+
+/// Phase 2 Contract #7 response: `mark_message_read`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MarkMessageReadResponseDto {
+    pub updated: bool,
+}
+
+/// Phase 2 Contract #1 request payload: `detect_mail_provider`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DetectMailProviderRequest {
+    pub email: String,
+}
+
+/// Phase 2 Contract #2 request payload: `create_account`.
+///
+/// Plaintext `secret` is zeroized on drop and strictly redacted in
+/// [`fmt::Debug`].
+#[derive(
+    Clone, PartialEq, Eq, Serialize, Deserialize, Zeroize, ZeroizeOnDrop,
+)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateAccountRequest {
+    #[zeroize(skip)]
+    pub email: String,
+    #[zeroize(skip)]
+    pub display_name: String,
+    #[zeroize(skip)]
+    pub provider_id: Option<String>,
+    #[zeroize(skip)]
+    pub auth_mode: AuthMode,
+    #[zeroize(skip)]
+    pub imap_host: Option<String>,
+    #[zeroize(skip)]
+    pub imap_port: Option<u16>,
+    #[zeroize(skip)]
+    pub smtp_host: Option<String>,
+    #[zeroize(skip)]
+    pub smtp_port: Option<u16>,
+    pub secret: String,
+}
+
+impl fmt::Debug for CreateAccountRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CreateAccountRequest")
+            .field("email", &self.email)
+            .field("display_name", &self.display_name)
+            .field("provider_id", &self.provider_id)
+            .field("auth_mode", &self.auth_mode)
+            .field("imap_host", &self.imap_host)
+            .field("imap_port", &self.imap_port)
+            .field("smtp_host", &self.smtp_host)
+            .field("smtp_port", &self.smtp_port)
+            .field("secret", &"[REDACTED]")
+            .finish()
+    }
+}
+
+/// Phase 2 Contract #3 request payload: `trigger_account_sync`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TriggerAccountSyncRequest {
+    pub account_id: Option<String>,
+}
+
+/// Per-account error detail inside [`TriggerSyncResponseDto`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountSyncErrorDto {
+    pub account_id: String,
+    pub message: String,
+}
+
+/// Phase 2 Contract #3 response: `trigger_account_sync`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TriggerSyncResponseDto {
+    pub synced_accounts: u32,
+    pub fetched_messages: u32,
+    pub errors: Vec<AccountSyncErrorDto>,
+}
+
+/// Internal IPC request for rendering sanitized email HTML via `tuulik-mail://`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RenderMessageHtmlRequest {
+    pub message_id: String,
+    pub allow_remote_images: bool,
+}
+
+/// Internal IPC response for rendering sanitized email HTML via `tuulik-mail://`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RenderedMessageHtmlDto {
+    pub message_id: String,
+    pub html: String,
+    pub has_remote_images: bool,
+    pub remote_image_count: usize,
+}
+
+/// Rich message upsert payload used by sync ingestion and Phase 2 tests.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NewMessageRecord {
+    pub id: String,
+    pub account_id: String,
+    pub remote_uid: i64,
+    pub thread_id: String,
+    pub from_name: Option<String>,
+    pub from_email: String,
+    pub from_domain: String,
+    pub to_emails: Vec<String>,
+    pub cc_emails: Vec<String>,
+    pub subject: String,
+    pub snippet: String,
+    pub body_text: String,
+    pub body_html: Option<String>,
+    pub attachments: Vec<MessageAttachmentDto>,
+    pub category_id: String,
+    pub urgency: Urgency,
+    pub triage_source: TriageSource,
+    pub is_read: bool,
+    pub is_starred: bool,
     pub received_at: i64,
 }
 

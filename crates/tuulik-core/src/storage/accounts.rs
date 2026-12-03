@@ -1,11 +1,41 @@
-//! Mail account persistence operations.
+//! Mail account and sync-checkpoint persistence operations.
 
-use rusqlite::params;
+use rusqlite::{OptionalExtension, params};
 
 use super::{Storage, parse_db_enum};
-use crate::domain::SyncStatus;
-use crate::dto::{AccountSummaryDto, NewAccount};
+use crate::domain::{AuthMode, SyncStatus};
+use crate::dto::{AccountSummaryDto, NewAccount, NewAuditLog};
 use crate::error::CoreError;
+
+/// Internal account record including server connection metadata (never
+/// plaintext secrets).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AccountSyncRecord {
+    pub id: String,
+    pub email: String,
+    pub display_name: String,
+    pub provider_id: String,
+    pub auth_mode: AuthMode,
+    pub credential_ref: String,
+    pub imap_host: String,
+    pub imap_port: u16,
+    pub smtp_host: String,
+    pub smtp_port: u16,
+    pub max_concurrency: u8,
+    pub sync_status: SyncStatus,
+    pub last_sync_at: Option<String>,
+}
+
+/// Persisted incremental sync checkpoint for `(account_id, folder)`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SyncCheckpointRecord {
+    pub account_id: String,
+    pub folder: String,
+    pub uid_validity: Option<u32>,
+    pub highest_modseq: Option<u64>,
+    pub last_seen_uid: u32,
+    pub updated_at: i64,
+}
 
 impl Storage {
     /// Insert a mail account record.
@@ -38,6 +68,106 @@ impl Storage {
             ],
         )?;
         Ok(())
+    }
+
+    /// Atomically insert a mail account record alongside its audit log entry.
+    pub fn insert_account_with_audit(
+        &mut self,
+        account: &NewAccount,
+        max_concurrency: u8,
+        audit: &NewAuditLog,
+    ) -> Result<(), CoreError> {
+        let tx = self.conn.transaction()?;
+        tx.execute(
+            "INSERT INTO accounts (
+                id, email, display_name, provider_id, auth_mode,
+                credential_ref, imap_host, imap_port, smtp_host, smtp_port,
+                max_concurrency, sync_status, last_sync_at, created_at,
+                updated_at
+            ) VALUES (
+                ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14,
+                ?14
+            )",
+            params![
+                account.id,
+                account.email,
+                account.display_name,
+                account.provider_id,
+                account.auth_mode.as_str(),
+                account.credential_ref,
+                account.imap_host,
+                i64::from(account.imap_port),
+                account.smtp_host,
+                i64::from(account.smtp_port),
+                i64::from(max_concurrency.max(1)),
+                account.sync_status.as_str(),
+                account.last_sync_at,
+                account.created_at,
+            ],
+        )?;
+        tx.execute(
+            "INSERT INTO audit_logs (
+                id, actor, action, affected_count, os_auth_verified,
+                detail_json, created_at
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![
+                audit.id,
+                audit.actor,
+                audit.action,
+                i64::from(audit.affected_count),
+                i32::from(audit.os_auth_verified),
+                audit.detail_json,
+                audit.created_at,
+            ],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Fetch a single sanitized [`AccountSummaryDto`] by `account_id`.
+    pub fn get_account_summary(
+        &self,
+        account_id: &str,
+    ) -> Result<Option<AccountSummaryDto>, CoreError> {
+        self.conn
+            .query_row(
+                "SELECT
+                    a.id,
+                    a.email,
+                    a.display_name,
+                    a.provider_id,
+                    a.sync_status,
+                    COALESCE(SUM(CASE
+                        WHEN m.id IS NOT NULL
+                             AND m.is_read = 0
+                             AND m.is_deleted_local = 0
+                        THEN 1 ELSE 0 END), 0) AS unread_count,
+                    a.last_sync_at
+                 FROM accounts a
+                 LEFT JOIN messages m ON m.account_id = a.id
+                 WHERE a.id = ?1
+                 GROUP BY a.id",
+                params![account_id],
+                |row| {
+                    let sync_raw: String = row.get(4)?;
+                    let unread_i64: i64 = row.get(5)?;
+                    Ok(AccountSummaryDto {
+                        id: row.get(0)?,
+                        email: row.get(1)?,
+                        display_name: row.get(2)?,
+                        provider_id: row.get(3)?,
+                        sync_status: parse_db_enum(
+                            4,
+                            &sync_raw,
+                            SyncStatus::from_db,
+                        )?,
+                        unread_count: unread_i64.max(0) as u32,
+                        last_sync_at: row.get(6)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(CoreError::from)
     }
 
     /// List account summaries with derived unread counts and zero credential
@@ -75,6 +205,135 @@ impl Storage {
             })
         })?;
         rows.collect::<Result<Vec<_>, _>>().map_err(CoreError::from)
+    }
+
+    /// List internal sync records for all accounts or a single `account_id`.
+    pub fn list_account_sync_records(
+        &self,
+        account_id: Option<&str>,
+    ) -> Result<Vec<AccountSyncRecord>, CoreError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT
+                id, email, display_name, provider_id, auth_mode,
+                credential_ref, imap_host, imap_port, smtp_host, smtp_port,
+                max_concurrency, sync_status, last_sync_at
+             FROM accounts
+             WHERE (?1 IS NULL OR id = ?1)
+             ORDER BY created_at ASC, email ASC",
+        )?;
+        let rows = stmt.query_map(params![account_id], |row| {
+            let auth_raw: String = row.get(4)?;
+            let imap_port_i64: i64 = row.get(7)?;
+            let smtp_port_i64: i64 = row.get(9)?;
+            let max_conc_i64: i64 = row.get(10)?;
+            let sync_raw: String = row.get(11)?;
+            Ok(AccountSyncRecord {
+                id: row.get(0)?,
+                email: row.get(1)?,
+                display_name: row.get(2)?,
+                provider_id: row.get(3)?,
+                auth_mode: parse_db_enum(4, &auth_raw, AuthMode::from_db)?,
+                credential_ref: row.get(5)?,
+                imap_host: row.get(6)?,
+                imap_port: imap_port_i64.clamp(0, i64::from(u16::MAX)) as u16,
+                smtp_host: row.get(8)?,
+                smtp_port: smtp_port_i64.clamp(0, i64::from(u16::MAX)) as u16,
+                max_concurrency: max_conc_i64.clamp(1, i64::from(u8::MAX))
+                    as u8,
+                sync_status: parse_db_enum(11, &sync_raw, SyncStatus::from_db)?,
+                last_sync_at: row.get(12)?,
+            })
+        })?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(CoreError::from)
+    }
+
+    /// Update an account's sync status, timestamp, and optional error message.
+    pub fn update_account_sync_status(
+        &self,
+        account_id: &str,
+        status: SyncStatus,
+        last_sync_at: Option<&str>,
+        last_error: Option<&str>,
+        updated_at: i64,
+    ) -> Result<bool, CoreError> {
+        let affected = self.conn.execute(
+            "UPDATE accounts
+             SET sync_status = ?2,
+                 last_sync_at = COALESCE(?3, last_sync_at),
+                 last_error = ?4,
+                 updated_at = ?5
+             WHERE id = ?1",
+            params![
+                account_id,
+                status.as_str(),
+                last_sync_at,
+                last_error,
+                updated_at,
+            ],
+        )?;
+        Ok(affected > 0)
+    }
+
+    /// Fetch persisted sync checkpoint for `(account_id, folder)`.
+    pub fn get_sync_checkpoint(
+        &self,
+        account_id: &str,
+        folder: &str,
+    ) -> Result<Option<SyncCheckpointRecord>, CoreError> {
+        self.conn
+            .query_row(
+                "SELECT account_id, folder, uid_validity, highest_modseq,
+                        last_seen_uid, updated_at
+                 FROM sync_checkpoints
+                 WHERE account_id = ?1 AND folder = ?2",
+                params![account_id, folder],
+                |row| {
+                    let uid_val: Option<i64> = row.get(2)?;
+                    let modseq: Option<i64> = row.get(3)?;
+                    let last_uid: i64 = row.get(4)?;
+                    Ok(SyncCheckpointRecord {
+                        account_id: row.get(0)?,
+                        folder: row.get(1)?,
+                        uid_validity: uid_val
+                            .and_then(|v| u32::try_from(v).ok()),
+                        highest_modseq: modseq
+                            .and_then(|v| u64::try_from(v).ok()),
+                        last_seen_uid: last_uid.max(0) as u32,
+                        updated_at: row.get(5)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(CoreError::from)
+    }
+
+    /// Persist or update a sync checkpoint for `(account_id, folder)`.
+    pub fn upsert_sync_checkpoint(
+        &self,
+        checkpoint: &SyncCheckpointRecord,
+    ) -> Result<(), CoreError> {
+        self.conn.execute(
+            "INSERT INTO sync_checkpoints (
+                account_id, folder, uid_validity, highest_modseq,
+                last_seen_uid, updated_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT(account_id, folder) DO UPDATE SET
+                uid_validity = excluded.uid_validity,
+                highest_modseq = excluded.highest_modseq,
+                last_seen_uid = excluded.last_seen_uid,
+                updated_at = excluded.updated_at",
+            params![
+                checkpoint.account_id,
+                checkpoint.folder,
+                checkpoint.uid_validity.map(i64::from),
+                checkpoint
+                    .highest_modseq
+                    .map(|v| i64::try_from(v).unwrap_or(i64::MAX)),
+                i64::from(checkpoint.last_seen_uid),
+                checkpoint.updated_at,
+            ],
+        )?;
+        Ok(())
     }
 
     /// Count active configured accounts.

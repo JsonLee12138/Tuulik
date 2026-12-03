@@ -1,7 +1,8 @@
 //! `SQLite` (`rusqlite` bundled + FTS5) schema migrations and repository layer.
 //!
-//! Covers all 10 Tuulik core tables plus the `messages_fts` trigram virtual
-//! table for fast Chinese/English substring search.
+//! Covers all 10 Tuulik core tables plus `credential_metadata`,
+//! `sync_checkpoints`, and the `messages_fts` trigram virtual table for fast
+//! Chinese/English substring search.
 
 mod accounts;
 mod analytics;
@@ -9,14 +10,18 @@ mod approvals;
 mod credentials;
 mod messages;
 mod schema;
+pub mod search;
 
 use std::path::Path;
 
 use rusqlite::Connection;
 
+pub use self::accounts::{AccountSyncRecord, SyncCheckpointRecord};
 pub use self::analytics::AiWindowStats;
 pub use self::approvals::ApprovalRecord;
 pub use self::credentials::CredentialMetadataRecord;
+pub use self::messages::{StoredMessageHtml, build_sanitized_html_url};
+pub use self::search::{build_safe_fts5_match_query, escape_sql_like};
 use crate::error::CoreError;
 
 /// Cross-platform `SQLite` + FTS5 repository for Tuulik.

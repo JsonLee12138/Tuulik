@@ -8,6 +8,28 @@ use crate::error::CoreError;
 
 const SCHEMA_VERSION_1: i64 = 1;
 const SCHEMA_VERSION_2: i64 = 2;
+const SCHEMA_VERSION_3: i64 = 3;
+
+const MIGRATION_V3_SQL: &str = r"
+ALTER TABLE messages ADD COLUMN to_json TEXT NOT NULL DEFAULT '[]';
+ALTER TABLE messages ADD COLUMN cc_json TEXT NOT NULL DEFAULT '[]';
+ALTER TABLE messages ADD COLUMN attachments_json TEXT NOT NULL DEFAULT '[]';
+ALTER TABLE messages ADD COLUMN has_remote_images INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE messages ADD COLUMN remote_image_count INTEGER NOT NULL DEFAULT 0;
+
+CREATE TABLE IF NOT EXISTS sync_checkpoints (
+    account_id     TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    folder         TEXT NOT NULL,
+    uid_validity   INTEGER,
+    highest_modseq INTEGER,
+    last_seen_uid  INTEGER NOT NULL DEFAULT 0,
+    updated_at     INTEGER NOT NULL,
+    PRIMARY KEY (account_id, folder)
+);
+
+CREATE INDEX IF NOT EXISTS idx_messages_account_time
+    ON messages (account_id, received_at DESC, is_deleted_local);
+";
 
 const MIGRATION_V2_SQL: &str = r"
 CREATE TABLE IF NOT EXISTS credential_metadata (
@@ -355,6 +377,17 @@ impl Storage {
                 "INSERT INTO schema_migrations (version, applied_at)
                  VALUES (?1, strftime('%s', 'now'))",
                 params![SCHEMA_VERSION_2],
+            )?;
+            tx.commit()?;
+        }
+
+        if current_version < SCHEMA_VERSION_3 {
+            let tx = self.conn.transaction()?;
+            tx.execute_batch(MIGRATION_V3_SQL)?;
+            tx.execute(
+                "INSERT INTO schema_migrations (version, applied_at)
+                 VALUES (?1, strftime('%s', 'now'))",
+                params![SCHEMA_VERSION_3],
             )?;
             tx.commit()?;
         }

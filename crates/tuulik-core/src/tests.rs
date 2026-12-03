@@ -89,7 +89,7 @@ fn sqlite_migration_creates_all_ten_tables_and_fts5() {
     let db_path = dir.path().join("tuulik.db");
 
     let storage = Storage::open(&db_path).expect("open db");
-    assert_eq!(storage.schema_version().expect("version"), 2);
+    assert_eq!(storage.schema_version().expect("version"), 3);
 
     let tables = storage.list_table_names().expect("tables");
     for required in [
@@ -105,6 +105,7 @@ fn sqlite_migration_creates_all_ten_tables_and_fts5() {
         "approval_queue",
         "audit_logs",
         "credential_metadata",
+        "sync_checkpoints",
     ] {
         assert!(
             tables.iter().any(|t| t == required),
@@ -115,7 +116,7 @@ fn sqlite_migration_creates_all_ten_tables_and_fts5() {
     // Re-opening runs migration idempotently.
     drop(storage);
     let reopened = Storage::open(&db_path).expect("reopen db");
-    assert_eq!(reopened.schema_version().expect("version"), 2);
+    assert_eq!(reopened.schema_version().expect("version"), 3);
 
     // Verify auxiliary tables accept writes cleanly.
     reopened
@@ -1214,4 +1215,181 @@ fn concurrent_save_and_delete_credential_preserves_consistency_and_accurate_audi
             );
         }
     }
+}
+
+#[test]
+fn phase2_message_dao_and_account_creation_enforce_camel_case_and_zero_plaintext()
+ {
+    use crate::domain::ProviderRegion;
+    use crate::dto::{
+        CreateAccountRequest, ListMessagesRequest, MessageAttachmentDto,
+        NewMessageRecord, ProviderDetectionDto, SearchMessagesRequest,
+    };
+
+    let dir = TempDir::new().expect("tempdir");
+    let db_path = dir.path().join("tuulik.db");
+    let enc_path = dir.path().join(CREDENTIALS_FILE_NAME);
+    let key_store = Arc::new(CountingKeyStore::new(0x91));
+    let cred_store = Arc::new(LazyCredentialStore::new(
+        enc_path,
+        "uid:501:alex",
+        key_store,
+    ));
+
+    let service = TuulikService::new(
+        Storage::open(&db_path).expect("storage"),
+        PlatformAdapters::headless_default(),
+        BatchedApprovalPolicy::default(),
+        ServiceRuntimeInfo::default(),
+    )
+    .with_credential_store(cred_store.clone());
+
+    let raw_secret = "super-secret-imap-auth-code-9988";
+    let create_req = CreateAccountRequest {
+        email: "dev@163.com".to_owned(),
+        display_name: "Dev 163".to_owned(),
+        provider_id: None,
+        auth_mode: AuthMode::AppPassword,
+        imap_host: None,
+        imap_port: None,
+        smtp_host: None,
+        smtp_port: None,
+        secret: raw_secret.to_owned(),
+    };
+    let debug_req = format!("{create_req:?}");
+    assert!(!debug_req.contains(raw_secret));
+    assert!(debug_req.contains("[REDACTED]"));
+
+    let detected = ProviderDetectionDto {
+        provider_id: "netease_163".to_owned(),
+        display_name: "NetEase 163 Mail".to_owned(),
+        region: ProviderRegion::China,
+        imap_host: "imap.163.com".to_owned(),
+        imap_port: 993,
+        smtp_host: "smtp.163.com".to_owned(),
+        smtp_port: 465,
+        recommended_auth: AuthMode::AppPassword,
+        requires_rfc2971_id: true,
+        max_concurrent_connections: 3,
+        setup_hint: "Use NetEase auth code".to_owned(),
+    };
+
+    let account = service
+        .create_account_with_secret(&create_req, &detected)
+        .expect("create account");
+    let account_json = serde_json::to_value(&account).expect("json");
+    assert_eq!(account_json["email"], "dev@163.com");
+    assert_eq!(account_json["displayName"], "Dev 163");
+    assert_eq!(account_json["providerId"], "netease_163");
+    assert!(!account_json.to_string().contains(raw_secret));
+
+    let stored_secret = cred_store
+        .get(MAIL_CREDENTIAL_SERVICE, &account.id)
+        .expect("get")
+        .expect("present");
+    assert_eq!(stored_secret.expose(), raw_secret);
+
+    service
+        .upsert_message_record(&NewMessageRecord {
+            id: "msg-p2-1".to_owned(),
+            account_id: account.id.clone(),
+            remote_uid: 101,
+            thread_id: "thr-p2-1".to_owned(),
+            from_name: Some("Billing".to_owned()),
+            from_email: "billing@example.com".to_owned(),
+            from_domain: "example.com".to_owned(),
+            to_emails: vec!["dev@163.com".to_owned()],
+            cc_emails: vec!["finance@example.com".to_owned()],
+            subject: "Invoice Q4".to_owned(),
+            snippet: "Your Q4 invoice is ready".to_owned(),
+            body_text: "Your Q4 invoice is ready".to_owned(),
+            body_html: Some(
+                "<p>Invoice</p><script>alert(1)</script><img src=\"https://cdn.example.com/logo.png\" width=\"200\" height=\"80\"><img src=\"https://track.example.com/p.gif\" width=\"1\" height=\"1\">"
+                    .to_owned(),
+            ),
+            attachments: vec![MessageAttachmentDto {
+                id: "att-1".to_owned(),
+                filename: "q4.pdf".to_owned(),
+                mime_type: "application/pdf".to_owned(),
+                size_bytes: 2048,
+            }],
+            category_id: "finance".to_owned(),
+            urgency: Urgency::Digest,
+            triage_source: TriageSource::L1Decision,
+            is_read: false,
+            is_starred: true,
+            received_at: 1_700_000_500,
+        })
+        .expect("upsert msg");
+
+    let list = service
+        .list_messages(&ListMessagesRequest {
+            account_id: Some(account.id),
+            category_id: Some("finance".to_owned()),
+            unread_only: Some(true),
+            limit: Some(10),
+            offset: Some(0),
+        })
+        .expect("list messages");
+    assert_eq!(list.total, 1);
+    assert!(!list.has_more);
+    assert_eq!(list.items.len(), 1);
+    let list_json = serde_json::to_value(&list).expect("json");
+    assert_eq!(list_json["hasMore"], false);
+    assert_eq!(list_json["items"][0]["hasAttachments"], true);
+    assert_eq!(list_json["items"][0]["isRead"], false);
+
+    let detail = service.get_message_detail("msg-p2-1").expect("get detail");
+    let detail_json = serde_json::to_value(&detail).expect("json");
+    assert_eq!(
+        detail_json["sanitizedHtmlUrl"],
+        "tuulik-mail://localhost/message/msg-p2-1?remoteImages=0"
+    );
+    assert_eq!(detail_json["hasRemoteImages"], true);
+    assert_eq!(detail_json["remoteImageCount"], 1);
+    assert_eq!(detail_json["toEmails"][0], "dev@163.com");
+    assert_eq!(detail_json["ccEmails"][0], "finance@example.com");
+    assert_eq!(detail_json["attachments"][0]["filename"], "q4.pdf");
+
+    let rendered_blocked = service
+        .render_message_html("msg-p2-1", false)
+        .expect("render blocked");
+    assert!(!rendered_blocked.html.contains("<script"));
+    assert!(!rendered_blocked.html.contains("track.example.com"));
+    assert!(
+        rendered_blocked
+            .html
+            .contains("data-tuulik-src=\"https://cdn.example.com/logo.png\"")
+    );
+
+    let rendered_allowed = service
+        .render_message_html("msg-p2-1", true)
+        .expect("render allowed");
+    assert!(
+        rendered_allowed
+            .html
+            .contains("src=\"https://cdn.example.com/logo.png\"")
+    );
+
+    let hits = service
+        .search_messages_filtered(&SearchMessagesRequest {
+            query: "Invoice".to_owned(),
+            ..SearchMessagesRequest::default()
+        })
+        .expect("search");
+    assert_eq!(hits.len(), 1);
+    let hit_json = serde_json::to_value(&hits[0]).expect("json");
+    assert_eq!(hit_json["threadId"], "thr-p2-1");
+    assert!(hit_json.get("matchedSnippet").is_some());
+
+    let marked = service
+        .mark_message_read("msg-p2-1", true)
+        .expect("mark read");
+    assert!(marked.updated);
+    assert!(
+        service
+            .get_message_detail("msg-p2-1")
+            .expect("re-read")
+            .is_read
+    );
 }
