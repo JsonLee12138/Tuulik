@@ -25,10 +25,18 @@ import {
   useDaemonStatus,
   usePendingApprovals,
 } from "@/services/queries/workbench";
-import type { MessageSearchHit, MessageSummary } from "@/services/transport";
+import type {
+  CleanupExecutionResult,
+  MessageSearchHit,
+  MessageSummary,
+} from "@/services/transport";
 import { useTuulikTransport } from "@/services/transport/context";
 import { AddAccountDialog } from "./add-account-dialog";
 import { ApprovalsSheet } from "./approvals-sheet";
+import {
+  CleanupReviewDialog,
+  type CleanupPlanRequest,
+} from "./cleanup-review-dialog";
 import { CommandPalette } from "./command-palette";
 import { MessageListPane } from "./message-list-pane";
 import { ReadingPane } from "./reading-pane";
@@ -62,11 +70,29 @@ export function TuulikWorkbench() {
   const [approvalsOpen, setApprovalsOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState<SettingsTab>("credentials");
+  const [cleanupOpen, setCleanupOpen] = useState(false);
+  const [cleanupSessionKey, setCleanupSessionKey] = useState(0);
+  const [cleanupRequest, setCleanupRequest] = useState<CleanupPlanRequest | null>(
+    null,
+  );
 
   const openSettingsAt = useCallback((tab: SettingsTab) => {
     setSettingsTab(tab);
     setSettingsOpen(true);
   }, []);
+
+  const openCleanupReview = useCallback((request: CleanupPlanRequest) => {
+    setCleanupSessionKey((prev) => prev + 1);
+    setCleanupRequest(request);
+    setCleanupOpen(true);
+  }, []);
+
+  const openReviewCenter = useCallback(() => {
+    setApprovalsOpen(true);
+    void queryClient.invalidateQueries({
+      queryKey: tuulikQueryKeys.pendingApprovals(),
+    });
+  }, [queryClient]);
 
   const debouncedSearchQuery = useDebouncedValue(searchQuery, 200);
   const trimmedSearch = searchQuery.trim();
@@ -105,6 +131,18 @@ export function TuulikWorkbench() {
     () => accounts.find((item) => item.id === selectedAccountId) ?? null,
     [accounts, selectedAccountId],
   );
+
+  const openTrashCleanup = useCallback(() => {
+    const accountLabel = activeAccount
+      ? `${activeAccount.displayName} · 垃圾箱`
+      : "全账号垃圾箱";
+    openCleanupReview({
+      scope: "trash",
+      accountId: selectedAccountId ?? null,
+      action: "expunge",
+      scopeLabel: accountLabel,
+    });
+  }, [activeAccount, openCleanupReview, selectedAccountId]);
 
   const activeCategory = useMemo(
     () => categories.find((item) => item.id === selectedCategoryId) ?? null,
@@ -195,6 +233,23 @@ export function TuulikWorkbench() {
   const clearSelection = useCallback(() => {
     setSelectedIds((prev) => (prev.size === 0 ? prev : new Set()));
   }, []);
+
+  const handleCleanupApplied = useCallback(
+    (_result: CleanupExecutionResult, appliedMessageIds: string[]) => {
+      if (appliedMessageIds.length === 0) {
+        return;
+      }
+      clearSelection();
+      const appliedSet = new Set(appliedMessageIds);
+      if (selectedMessageId && appliedSet.has(selectedMessageId)) {
+        setSelectedMessageId(null);
+      }
+      if (isMobile && activeMessageId && appliedSet.has(activeMessageId)) {
+        setMobilePane("list");
+      }
+    },
+    [activeMessageId, clearSelection, isMobile, selectedMessageId],
+  );
 
   const handleSelectUnifiedInbox = useCallback(() => {
     setSelectedAccountId(null);
@@ -452,8 +507,9 @@ export function TuulikWorkbench() {
       onToggleSelectAllVisible={handleToggleSelectAllVisible}
       onClearFilters={handleClearFilters}
       onRetry={handleRetryAll}
-      onOpenApprovals={() => setApprovalsOpen(true)}
+      onOpenApprovals={openReviewCenter}
       onOpenAddAccount={() => setAddAccountOpen(true)}
+      onRequestCleanup={openCleanupReview}
     />
   );
 
@@ -479,7 +535,8 @@ export function TuulikWorkbench() {
           onSelectCategory={handleSelectCategory}
           onOpenCommandPalette={() => setCommandOpen(true)}
           onOpenAddAccount={() => setAddAccountOpen(true)}
-          onOpenApprovals={() => setApprovalsOpen(true)}
+          onOpenApprovals={openReviewCenter}
+          onOpenTrashCleanup={openTrashCleanup}
           onOpenAiRouting={() => openSettingsAt("ai")}
           onOpenNotifications={() => openSettingsAt("notifications")}
           onOpenSettings={() => openSettingsAt("credentials")}
@@ -494,6 +551,7 @@ export function TuulikWorkbench() {
                   messageId={activeMessageId}
                   categoriesById={categoriesById}
                   onToggleRead={handleToggleMessageRead}
+                  onRequestCleanup={openCleanupReview}
                   showBackButton
                   onBackToList={() => setMobilePane("list")}
                 />
@@ -517,6 +575,7 @@ export function TuulikWorkbench() {
                   messageId={activeMessageId}
                   categoriesById={categoriesById}
                   onToggleRead={handleToggleMessageRead}
+                  onRequestCleanup={openCleanupReview}
                 />
               </ResizablePanel>
             </ResizablePanelGroup>
@@ -532,8 +591,17 @@ export function TuulikWorkbench() {
         aiRoutingStatus={aiRoutingQuery.data}
         aiLoading={aiRoutingQuery.isLoading}
         aiError={aiRoutingQuery.error}
-        onOpenApprovals={() => setApprovalsOpen(true)}
+        onOpenApprovals={openReviewCenter}
         onOpenAiRouting={() => openSettingsAt("ai")}
+      />
+
+      <CleanupReviewDialog
+        open={cleanupOpen}
+        sessionKey={cleanupSessionKey}
+        request={cleanupRequest}
+        onOpenChange={setCleanupOpen}
+        onOpenReviewCenter={openReviewCenter}
+        onCleanupApplied={handleCleanupApplied}
       />
 
       <ApprovalsSheet
@@ -573,8 +641,10 @@ export function TuulikWorkbench() {
         onSelectSearchHit={handleSelectSearchHit}
         onOpenAddAccount={() => setAddAccountOpen(true)}
         onTriggerSync={handleTriggerSync}
-        onOpenApprovals={() => setApprovalsOpen(true)}
+        onOpenApprovals={openReviewCenter}
+        onOpenTrashCleanup={openTrashCleanup}
         onOpenAiRouting={() => openSettingsAt("ai")}
+        onOpenAnalytics={() => openSettingsAt("analytics")}
         onOpenNotifications={() => openSettingsAt("notifications")}
         onOpenRules={() => openSettingsAt("rules")}
         onOpenSettings={() => openSettingsAt("credentials")}

@@ -55,6 +55,15 @@ function createTransportStub(overrides: Partial<TuulikTransport> = {}): TuulikTr
     deleteRule: vi.fn((input) => mock.deleteRule(input)),
     getNotificationPolicy: vi.fn(() => mock.getNotificationPolicy()),
     saveNotificationPolicy: vi.fn((input) => mock.saveNotificationPolicy(input)),
+    recordMessageBehavior: vi.fn((input) => mock.recordMessageBehavior(input)),
+    getAnalysisStats: vi.fn((input) => mock.getAnalysisStats(input)),
+    listDistillationRuns: vi.fn((input) => mock.listDistillationRuns(input)),
+    runDistillation: vi.fn((input) => mock.runDistillation(input)),
+    rollbackDistillationRun: vi.fn((input) => mock.rollbackDistillationRun(input)),
+    planCleanup: vi.fn((input) => mock.planCleanup(input)),
+    executeCleanup: vi.fn((input) => mock.executeCleanup(input)),
+    resolveApprovalBatch: vi.fn((input) => mock.resolveApprovalBatch(input)),
+    unsubscribeSender: vi.fn((input) => mock.unsubscribeSender(input)),
     ...overrides,
   };
 }
@@ -256,6 +265,15 @@ describe("CredentialsPanel (JSO-377)", () => {
       deleteRule: (input) => baseTransport.deleteRule(input),
       getNotificationPolicy: () => baseTransport.getNotificationPolicy(),
       saveNotificationPolicy: (input) => baseTransport.saveNotificationPolicy(input),
+      recordMessageBehavior: (input) => baseTransport.recordMessageBehavior(input),
+      getAnalysisStats: (input) => baseTransport.getAnalysisStats(input),
+      listDistillationRuns: (input) => baseTransport.listDistillationRuns(input),
+      runDistillation: (input) => baseTransport.runDistillation(input),
+      rollbackDistillationRun: (input) => baseTransport.rollbackDistillationRun(input),
+      planCleanup: (input) => baseTransport.planCleanup(input),
+      executeCleanup: (input) => baseTransport.executeCleanup(input),
+      resolveApprovalBatch: (input) => baseTransport.resolveApprovalBatch(input),
+      unsubscribeSender: (input) => baseTransport.unsubscribeSender(input),
     };
 
     const { queryClient } = renderCredentialsPanel(transport);

@@ -1,6 +1,7 @@
 import { useCallback, useMemo, type KeyboardEvent } from "react";
 import {
   ArchiveIcon,
+  BellOffIcon,
   CheckSquareIcon,
   InboxIcon,
   Loader2Icon,
@@ -10,6 +11,7 @@ import {
   PlusIcon,
   RefreshCwIcon,
   SearchIcon,
+  ShieldAlertIcon,
   ShieldCheckIcon,
   StarIcon,
   TagIcon,
@@ -43,9 +45,14 @@ import { sanitizeCredentialError } from "@/services/queries/credentials";
 import type {
   AccountSummary,
   CategorySummary,
+  CleanupAction,
   MessageSummary,
 } from "@/services/transport";
+import { CategoryCleanupBar } from "./category-cleanup-bar";
+import type { CleanupPlanRequest } from "./cleanup-review-dialog";
 import { MarkTriagePopover } from "./mark-triage-popover";
+import { UnsubscribeResultBanner } from "./unsubscribe-result-banner";
+import { useTargetUnsubscribe } from "./use-target-unsubscribe";
 
 export interface MessageListPaneProps {
   messages: MessageSummary[];
@@ -78,6 +85,7 @@ export interface MessageListPaneProps {
   onRetry: () => void;
   onOpenApprovals: () => void;
   onOpenAddAccount: () => void;
+  onRequestCleanup?: (request: CleanupPlanRequest) => void;
 }
 
 export function MessageListPane({
@@ -111,7 +119,17 @@ export function MessageListPane({
   onRetry,
   onOpenApprovals,
   onOpenAddAccount,
+  onRequestCleanup,
 }: MessageListPaneProps) {
+  const singleSelectedId =
+    selectedIds.size === 1 ? (Array.from(selectedIds)[0] ?? null) : null;
+  const {
+    result: batchUnsubResult,
+    error: batchUnsubError,
+    isPending: isBatchUnsubscribing,
+    trigger: handleBatchUnsubscribe,
+    dismiss: dismissBatchUnsubscribe,
+  } = useTargetUnsubscribe(singleSelectedId);
   const scopeTitle = activeCategory
     ? activeCategory.name
     : activeAccount
@@ -169,11 +187,26 @@ export function MessageListPane({
     [messages, selectedMessageId, onSelectMessage],
   );
 
-  const notifyPlaceholderBatchAction = (actionLabel: string) => {
+  const triggerSelectedCleanup = (action: CleanupAction, actionLabel: string) => {
+    const selectedList = Array.from(selectedIds);
+    if (selectedList.length === 0) {
+      return;
+    }
+    if (onRequestCleanup) {
+      onRequestCleanup({
+        scope: "selectedMessages",
+        accountId: activeAccount?.id ?? null,
+        categoryId: activeCategory?.id ?? null,
+        messageIds: selectedList,
+        action,
+        scopeLabel: `已选 ${selectedList.length} 封邮件`,
+      });
+      return;
+    }
     toast.add({
       type: "info",
       title: `已预览批量动作：${actionLabel}`,
-      description: `已圈选 ${selectedIds.size} 封邮件。后续批量变更将写入幂等 mutation_queue 并经 CleanupGuard 校验。`,
+      description: `已圈选 ${selectedIds.size} 封邮件。`,
     });
   };
 
@@ -334,56 +367,118 @@ export function MessageListPane({
         )}
       </header>
 
+      {/* Category & Inbox Cleanup Bar */}
+      {onRequestCleanup && (
+        <CategoryCleanupBar
+          activeAccount={activeAccount}
+          activeCategory={activeCategory}
+          selectedIds={selectedIds}
+          activeMessageId={selectedMessageId}
+          onRequestCleanup={onRequestCleanup}
+        />
+      )}
+
       {/* Batch selection action bar */}
       {batchMode && (
         <div
           role="region"
           aria-label="批量操作栏"
-          className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border bg-muted/50 px-3 py-2 text-xs"
+          className="flex shrink-0 flex-col gap-2 border-b border-border bg-muted/50 px-3 py-2 text-xs"
         >
-          <label className="flex cursor-pointer items-center gap-2 font-medium text-foreground">
-            <Checkbox
-              checked={allVisibleSelected}
-              onCheckedChange={(checked) => onToggleSelectAllVisible(Boolean(checked))}
-              aria-label="全选当前列表邮件"
-            />
-            <span className="tabular-nums">已选 {selectedIds.size} 封</span>
-          </label>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <label className="flex cursor-pointer items-center gap-2 font-medium text-foreground">
+                <Checkbox
+                  checked={allVisibleSelected}
+                  onCheckedChange={(checked) => onToggleSelectAllVisible(Boolean(checked))}
+                  aria-label="全选当前列表邮件"
+                />
+                <span className="tabular-nums">已选 {selectedIds.size} 封</span>
+              </label>
+              {selectedIds.size > 0 && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="xs"
+                  onClick={() => onToggleSelectAllVisible(false)}
+                  className="h-6 px-1.5 text-[11px] text-muted-foreground hover:text-foreground"
+                >
+                  清空选择
+                </Button>
+              )}
+            </div>
 
-          <div className="flex items-center gap-1">
-            <Button
-              type="button"
-              variant="outline"
-              size="xs"
-              disabled={selectedIds.size === 0}
-              onClick={() => notifyPlaceholderBatchAction("归档")}
-              className="h-6.5 gap-1 px-2 text-[11px]"
-            >
-              <ArchiveIcon className="size-3" aria-hidden="true" />
-              归档
-            </Button>
-            <Button
-              type="button"
-              variant="outline"
-              size="xs"
-              disabled={selectedIds.size === 0}
-              onClick={() => notifyPlaceholderBatchAction("移至垃圾箱")}
-              className="h-6.5 gap-1 px-2 text-[11px]"
-            >
-              <Trash2Icon className="size-3" aria-hidden="true" />
-              移至垃圾箱
-            </Button>
-            <Button
-              type="button"
-              variant="secondary"
-              size="xs"
-              onClick={onOpenApprovals}
-              className="h-6.5 gap-1 px-2 text-[11px]"
-            >
-              <ShieldCheckIcon className="size-3" aria-hidden="true" />
-              审批队列
-            </Button>
+            <div className="flex flex-wrap items-center gap-1">
+              <Button
+                type="button"
+                variant="outline"
+                size="xs"
+                disabled={selectedIds.size === 0}
+                onClick={() => triggerSelectedCleanup("archive", "归档")}
+                className="h-6.5 gap-1 px-2 text-[11px]"
+              >
+                <ArchiveIcon className="size-3" aria-hidden="true" />
+                归档
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                size="xs"
+                disabled={selectedIds.size === 0}
+                onClick={() => triggerSelectedCleanup("trash", "移至垃圾箱")}
+                className="h-6.5 gap-1 px-2 text-[11px]"
+              >
+                <Trash2Icon className="size-3" aria-hidden="true" />
+                移至垃圾箱
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                size="xs"
+                disabled={selectedIds.size === 0}
+                onClick={() => triggerSelectedCleanup("expunge", "彻底删除")}
+                className="h-6.5 gap-1 border-destructive/30 px-2 text-[11px] text-destructive hover:bg-destructive/10 hover:text-destructive"
+              >
+                <ShieldAlertIcon className="size-3" aria-hidden="true" />
+                彻底删除
+              </Button>
+              {singleSelectedId && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="xs"
+                  disabled={isBatchUnsubscribing}
+                  onClick={() => void handleBatchUnsubscribe()}
+                  className="h-6.5 gap-1 px-2 text-[11px]"
+                >
+                  {isBatchUnsubscribing ? (
+                    <Loader2Icon className="size-3 animate-spin" aria-hidden="true" />
+                  ) : (
+                    <BellOffIcon className="size-3" aria-hidden="true" />
+                  )}
+                  退订发件人
+                </Button>
+              )}
+              <Button
+                type="button"
+                variant="secondary"
+                size="xs"
+                onClick={onOpenApprovals}
+                className="h-6.5 gap-1 px-2 text-[11px]"
+              >
+                <ShieldCheckIcon className="size-3" aria-hidden="true" />
+                审批队列
+              </Button>
+            </div>
           </div>
+
+          <UnsubscribeResultBanner
+            result={batchUnsubResult}
+            error={batchUnsubError}
+            isRetrying={isBatchUnsubscribing}
+            onRetry={() => void handleBatchUnsubscribe()}
+            onDismiss={dismissBatchUnsubscribe}
+          />
         </div>
       )}
 

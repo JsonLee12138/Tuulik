@@ -10,6 +10,7 @@ import {
   SettingsIcon,
   ShieldAlertIcon,
   SunIcon,
+  Trash2Icon,
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -64,6 +65,7 @@ export interface SidebarNavProps {
   onOpenCommandPalette: () => void;
   onOpenAddAccount: () => void;
   onOpenApprovals: () => void;
+  onOpenTrashCleanup?: () => void;
   onOpenAiRouting: () => void;
   onOpenNotifications?: () => void;
   onOpenSettings: () => void;
@@ -108,6 +110,7 @@ export function SidebarNav({
   onOpenCommandPalette,
   onOpenAddAccount,
   onOpenApprovals,
+  onOpenTrashCleanup,
   onOpenAiRouting,
   onOpenNotifications,
   onOpenSettings,
@@ -384,6 +387,26 @@ export function SidebarNav({
       {/* Governance & AI Engine Entries */}
       <SidebarFooter className="gap-1 border-t border-sidebar-border p-2">
         <SidebarMenu>
+          {onOpenTrashCleanup && (
+            <SidebarMenuItem>
+              <SidebarMenuButton
+                onClick={onOpenTrashCleanup}
+                className="h-8.5 justify-between px-2.5"
+              >
+                <span className="flex min-w-0 items-center gap-2">
+                  <Trash2Icon
+                    className="size-4 shrink-0 text-muted-foreground"
+                    aria-hidden="true"
+                  />
+                  <span className="truncate text-xs font-medium">清理垃圾箱</span>
+                </span>
+                <span className="text-[11px] text-muted-foreground">
+                  Review
+                </span>
+              </SidebarMenuButton>
+            </SidebarMenuItem>
+          )}
+
           <SidebarMenuItem>
             <SidebarMenuButton
               onClick={onOpenApprovals}

@@ -3,8 +3,12 @@ import type {
   AccountSyncStatus,
   AiCliPreset,
   ApprovalProposalKind,
+  ApprovalResolutionStatus,
+  CleanupAction,
   CredentialKind,
   DecisionProvider,
+  DistillationRunStatus,
+  DistillationTier,
   GenerativeProvider,
   HardRuleMatchType,
   HardRuleSource,
@@ -417,3 +421,172 @@ export const TRIAGE_SCOPE_OPTIONS: ReadonlyArray<{
     description: "写入语义纠错记忆，适合同一平台区分不同主题场景",
   },
 ];
+
+export function formatTokenCount(count: number): string {
+  if (!Number.isFinite(count) || count <= 0) {
+    return "0";
+  }
+  return new Intl.NumberFormat("en-US").format(Math.round(count));
+}
+
+export interface CleanupActionMeta {
+  value: CleanupAction;
+  label: string;
+  shortLabel: string;
+  description: string;
+  isDestructive: boolean;
+}
+
+export const CLEANUP_ACTION_META: Record<CleanupAction, CleanupActionMeta> = {
+  archive: {
+    value: "archive",
+    label: "批量归档",
+    shortLabel: "归档",
+    description: "将符合条件的邮件移出收件箱并归档保留，可随时检索恢复。",
+    isDestructive: false,
+  },
+  trash: {
+    value: "trash",
+    label: "移至垃圾箱",
+    shortLabel: "移至垃圾箱",
+    description: "可逆移入垃圾箱，不直接销毁原文；受星标与白名单护栏自动保护。",
+    isDestructive: false,
+  },
+  expunge: {
+    value: "expunge",
+    label: "永久删除（Expunge）",
+    shortLabel: "永久删除",
+    description:
+      "不可恢复地彻底销毁邮件。确认后将按 ADR-002 进入待审批提案队列并需 OS 鉴权。",
+    isDestructive: true,
+  },
+};
+
+export function getCleanupActionMeta(action: string): CleanupActionMeta {
+  return (
+    (CLEANUP_ACTION_META as Record<string, CleanupActionMeta | undefined>)[
+      action
+    ] ?? CLEANUP_ACTION_META.trash
+  );
+}
+
+export interface DistillationTierMeta {
+  label: string;
+  badgeClass: string;
+}
+
+export const DISTILLATION_TIER_META: Record<
+  DistillationTier,
+  DistillationTierMeta
+> = {
+  daily: {
+    label: "日蒸馏",
+    badgeClass:
+      "border-sky-500/25 bg-sky-500/10 text-sky-700 dark:border-sky-400/30 dark:bg-sky-400/15 dark:text-sky-300",
+  },
+  weekly: {
+    label: "周蒸馏",
+    badgeClass:
+      "border-indigo-500/25 bg-indigo-500/10 text-indigo-700 dark:border-indigo-400/30 dark:bg-indigo-400/15 dark:text-indigo-300",
+  },
+  monthly: {
+    label: "月蒸馏",
+    badgeClass:
+      "border-amber-500/25 bg-amber-500/10 text-amber-700 dark:border-amber-400/30 dark:bg-amber-400/15 dark:text-amber-300",
+  },
+};
+
+export function getDistillationTierMeta(tier: string): DistillationTierMeta {
+  return (
+    (DISTILLATION_TIER_META as Record<string, DistillationTierMeta | undefined>)[
+      tier
+    ] ?? { label: tier, badgeClass: "border-border bg-muted text-muted-foreground" }
+  );
+}
+
+export interface DistillationStatusMeta {
+  label: string;
+  badgeClass: string;
+}
+
+export const DISTILLATION_STATUS_META: Record<
+  DistillationRunStatus,
+  DistillationStatusMeta
+> = {
+  running: {
+    label: "执行中",
+    badgeClass:
+      "border-sky-500/25 bg-sky-500/10 text-sky-700 dark:border-sky-400/30 dark:bg-sky-400/15 dark:text-sky-300",
+  },
+  completed: {
+    label: "已完成",
+    badgeClass:
+      "border-emerald-500/25 bg-emerald-500/10 text-emerald-700 dark:border-emerald-400/30 dark:bg-emerald-400/15 dark:text-emerald-300",
+  },
+  failed: {
+    label: "执行失败",
+    badgeClass:
+      "border-destructive/30 bg-destructive/10 text-destructive",
+  },
+};
+
+export function getDistillationStatusMeta(
+  status: string,
+): DistillationStatusMeta {
+  return (
+    (
+      DISTILLATION_STATUS_META as Record<
+        string,
+        DistillationStatusMeta | undefined
+      >
+    )[status] ?? {
+      label: status,
+      badgeClass: "border-border bg-muted text-muted-foreground",
+    }
+  );
+}
+
+export interface ApprovalResolutionMeta {
+  label: string;
+  badgeClass: string;
+}
+
+export const APPROVAL_RESOLUTION_META: Record<
+  ApprovalResolutionStatus,
+  ApprovalResolutionMeta
+> = {
+  approved: {
+    label: "已批准",
+    badgeClass:
+      "border-emerald-500/25 bg-emerald-500/10 text-emerald-700 dark:border-emerald-400/30 dark:bg-emerald-400/15 dark:text-emerald-300",
+  },
+  executed: {
+    label: "已执行",
+    badgeClass:
+      "border-emerald-500/25 bg-emerald-500/10 text-emerald-700 dark:border-emerald-400/30 dark:bg-emerald-400/15 dark:text-emerald-300",
+  },
+  rejected: {
+    label: "已驳回",
+    badgeClass: "border-border bg-muted text-muted-foreground",
+  },
+  failed: {
+    label: "执行失败",
+    badgeClass: "border-destructive/30 bg-destructive/10 text-destructive",
+  },
+};
+
+export function getApprovalResolutionMeta(
+  status: string,
+): ApprovalResolutionMeta {
+  return (
+    (
+      APPROVAL_RESOLUTION_META as Record<
+        string,
+        ApprovalResolutionMeta | undefined
+      >
+    )[status] ?? {
+      label: status,
+      badgeClass: "border-border bg-muted text-muted-foreground",
+    }
+  );
+}

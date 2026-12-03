@@ -374,6 +374,197 @@ export interface NotificationPolicy {
 
 export type SaveNotificationPolicyInput = NotificationPolicy;
 
+export type MessageBehaviorAction =
+  | "opened"
+  | "archived"
+  | "trashed"
+  | "deleted"
+  | "ignored";
+
+export interface RecordMessageBehaviorInput {
+  messageId: string;
+  action: MessageBehaviorAction;
+}
+
+export interface RecordMessageBehaviorResult {
+  recorded: boolean;
+}
+
+export interface GetAnalysisStatsInput {
+  windowDays?: number | null;
+}
+
+export interface AnalysisStats {
+  windowDays: number;
+  totalAnalyzed: number;
+  l0RuleHits: number;
+  l1DecisionCalls: number;
+  l2LlmCalls: number;
+  userMarks: number;
+  correctedCount: number;
+  /**
+   * Normalized ratio in `[0, 1]` representing L0 rule hit rate.
+   */
+  l0HitRate: number;
+  estimatedTokensSaved: number;
+  totalPromptTokens: number;
+  totalCompletionTokens: number;
+  avgLatencyMs: number;
+}
+
+export type DistillationTier = "daily" | "weekly" | "monthly";
+
+export type DistillationRunStatus = "running" | "completed" | "failed";
+
+export interface DistillationRunSummary {
+  id: string;
+  tier: DistillationTier;
+  status: DistillationRunStatus;
+  recordsAnalyzed: number;
+  rulesCreated: number;
+  rulesDisabled: number;
+  proposalsQueued: number;
+  rollbackAvailable: boolean;
+  rolledBackAt: string | null;
+  summary: string;
+  createdAt: string;
+}
+
+export interface UserProfilePrompt {
+  id: string;
+  version: number;
+  promptText: string;
+  tokenCount: number;
+  sourceRunId: string | null;
+  createdAt: string;
+}
+
+export interface ListDistillationRunsInput {
+  limit?: number | null;
+}
+
+export interface ListDistillationRunsResult {
+  runs: DistillationRunSummary[];
+  activeProfile: UserProfilePrompt | null;
+}
+
+export interface RunDistillationInput {
+  tier: DistillationTier;
+}
+
+export interface RollbackDistillationRunInput {
+  runId: string;
+}
+
+export interface RollbackDistillationRunResult {
+  rolledBack: boolean;
+  restoredRulesCount: number;
+  restoredProfileVersion: number | null;
+}
+
+export type CleanupScope = "trash" | "category" | "selectedMessages";
+
+export type CleanupAction = "archive" | "trash" | "expunge";
+
+export interface PlanCleanupInput {
+  scope: CleanupScope;
+  accountId?: string | null;
+  categoryId?: string | null;
+  messageIds?: string[] | null;
+  olderThanDays?: number | null;
+  senderEmail?: string | null;
+  unreadOnly?: boolean | null;
+  readOnly?: boolean | null;
+  action: CleanupAction;
+}
+
+export interface CleanupSenderBucket {
+  senderEmail: string;
+  count: number;
+}
+
+export interface CleanupPlan {
+  planId: string;
+  action: CleanupAction;
+  candidateCount: number;
+  eligibleCount: number;
+  excludedStarredCount: number;
+  excludedWhitelistCount: number;
+  eligibleMessageIds: string[];
+  topSenders: CleanupSenderBucket[];
+  requiresApprovalQueue: boolean;
+  warning: string | null;
+}
+
+export interface ExecuteCleanupInput {
+  action: CleanupAction;
+  messageIds: string[];
+  reason?: string | null;
+  urgentInteractive?: boolean | null;
+}
+
+export type CleanupExecutionStatus = "completed" | "queuedForReview" | "partial";
+
+export interface CleanupExecutionError {
+  messageId: string;
+  message: string;
+}
+
+export interface CleanupExecutionResult {
+  status: CleanupExecutionStatus;
+  affectedCount: number;
+  queuedProposalId: string | null;
+  scheduledWindow: string | null;
+  auditId: string;
+  errors: CleanupExecutionError[];
+}
+
+export interface ApprovalBatchDecision {
+  proposalId: string;
+  approved: boolean;
+  reviewerNote?: string | null;
+}
+
+export interface ResolveApprovalBatchInput {
+  decisions: ApprovalBatchDecision[];
+}
+
+export type ApprovalResolutionStatus =
+  | "approved"
+  | "rejected"
+  | "executed"
+  | "failed";
+
+export interface ApprovalResolutionItem {
+  proposalId: string;
+  status: ApprovalResolutionStatus;
+  osAuthVerified: boolean;
+  message: string | null;
+}
+
+export interface ResolveApprovalBatchResult {
+  results: ApprovalResolutionItem[];
+}
+
+export type UnsubscribeStatus =
+  | "unsubscribed"
+  | "mailtoRequired"
+  | "unsupported"
+  | "failed";
+
+export type UnsubscribeMethod = "rfc8058OneClick" | "mailto" | "none";
+
+export interface UnsubscribeSenderInput {
+  messageId: string;
+}
+
+export interface UnsubscribeSenderResult {
+  status: UnsubscribeStatus;
+  method: UnsubscribeMethod;
+  target: string | null;
+  message: string;
+}
+
 export const TUULIK_COMMANDS = {
   getDaemonStatus: "get_daemon_status",
   listAccounts: "list_accounts",
@@ -398,6 +589,15 @@ export const TUULIK_COMMANDS = {
   deleteRule: "delete_rule",
   getNotificationPolicy: "get_notification_policy",
   saveNotificationPolicy: "save_notification_policy",
+  recordMessageBehavior: "record_message_behavior",
+  getAnalysisStats: "get_analysis_stats",
+  listDistillationRuns: "list_distillation_runs",
+  runDistillation: "run_distillation",
+  rollbackDistillationRun: "rollback_distillation_run",
+  planCleanup: "plan_cleanup",
+  executeCleanup: "execute_cleanup",
+  resolveApprovalBatch: "resolve_approval_batch",
+  unsubscribeSender: "unsubscribe_sender",
 } as const;
 
 export type TuulikCommandName = (typeof TUULIK_COMMANDS)[keyof typeof TUULIK_COMMANDS];
@@ -429,4 +629,21 @@ export interface TuulikTransport {
   deleteRule(input: DeleteRuleInput): Promise<DeleteRuleResult>;
   getNotificationPolicy(): Promise<NotificationPolicy>;
   saveNotificationPolicy(input: SaveNotificationPolicyInput): Promise<NotificationPolicy>;
+  recordMessageBehavior(
+    input: RecordMessageBehaviorInput,
+  ): Promise<RecordMessageBehaviorResult>;
+  getAnalysisStats(input?: GetAnalysisStatsInput): Promise<AnalysisStats>;
+  listDistillationRuns(
+    input?: ListDistillationRunsInput,
+  ): Promise<ListDistillationRunsResult>;
+  runDistillation(input: RunDistillationInput): Promise<DistillationRunSummary>;
+  rollbackDistillationRun(
+    input: RollbackDistillationRunInput,
+  ): Promise<RollbackDistillationRunResult>;
+  planCleanup(input: PlanCleanupInput): Promise<CleanupPlan>;
+  executeCleanup(input: ExecuteCleanupInput): Promise<CleanupExecutionResult>;
+  resolveApprovalBatch(
+    input: ResolveApprovalBatchInput,
+  ): Promise<ResolveApprovalBatchResult>;
+  unsubscribeSender(input: UnsubscribeSenderInput): Promise<UnsubscribeSenderResult>;
 }

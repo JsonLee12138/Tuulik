@@ -1,0 +1,124 @@
+import {
+  queryOptions,
+  useMutation,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
+import type {
+  AnalysisStats,
+  DistillationRunSummary,
+  ListDistillationRunsResult,
+  RollbackDistillationRunInput,
+  RollbackDistillationRunResult,
+  RunDistillationInput,
+  TuulikTransport,
+} from "@/services/transport";
+import { useTuulikTransport } from "@/services/transport/context";
+import { sanitizeCredentialError } from "./credentials";
+import { tuulikQueryKeys } from "./workbench";
+
+export function analysisStatsQueryOptions(
+  transport: TuulikTransport,
+  windowDays: number,
+) {
+  return queryOptions<AnalysisStats, Error>({
+    queryKey: tuulikQueryKeys.analysisStats(windowDays),
+    queryFn: async () => {
+      try {
+        return await transport.getAnalysisStats({ windowDays });
+      } catch (error) {
+        throw new Error(
+          sanitizeCredentialError(error, undefined, "读取分析台账统计失败，请稍后重试"),
+        );
+      }
+    },
+    staleTime: 15_000,
+  });
+}
+
+export function useAnalysisStats(windowDays: number) {
+  const transport = useTuulikTransport();
+  return useQuery(analysisStatsQueryOptions(transport, windowDays));
+}
+
+export function distillationRunsQueryOptions(
+  transport: TuulikTransport,
+  limit: number | null = 20,
+) {
+  return queryOptions<ListDistillationRunsResult, Error>({
+    queryKey: tuulikQueryKeys.distillationRuns(limit),
+    queryFn: async () => {
+      try {
+        return await transport.listDistillationRuns({ limit });
+      } catch (error) {
+        throw new Error(
+          sanitizeCredentialError(error, undefined, "读取规则蒸馏记录失败，请稍后重试"),
+        );
+      }
+    },
+    staleTime: 15_000,
+  });
+}
+
+export function useDistillationRuns(limit: number | null = 20) {
+  const transport = useTuulikTransport();
+  return useQuery(distillationRunsQueryOptions(transport, limit));
+}
+
+export function useRunDistillation() {
+  const transport = useTuulikTransport();
+  const queryClient = useQueryClient();
+
+  return useMutation<DistillationRunSummary, Error, RunDistillationInput>({
+    mutationFn: async (input) => {
+      try {
+        return await transport.runDistillation(input);
+      } catch (error) {
+        throw new Error(
+          sanitizeCredentialError(error, undefined, "手动执行规则蒸馏失败，请稍后重试"),
+        );
+      }
+    },
+    onSuccess: async () => {
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: tuulikQueryKeys.distillationRunsAll() }),
+        queryClient.invalidateQueries({ queryKey: tuulikQueryKeys.rules() }),
+        queryClient.invalidateQueries({ queryKey: tuulikQueryKeys.pendingApprovals() }),
+        queryClient.invalidateQueries({ queryKey: tuulikQueryKeys.daemonStatus() }),
+        queryClient.invalidateQueries({ queryKey: tuulikQueryKeys.aiRoutingStatus() }),
+        queryClient.invalidateQueries({ queryKey: tuulikQueryKeys.analysisStatsAll() }),
+      ]);
+    },
+  });
+}
+
+export function useRollbackDistillationRun() {
+  const transport = useTuulikTransport();
+  const queryClient = useQueryClient();
+
+  return useMutation<
+    RollbackDistillationRunResult,
+    Error,
+    RollbackDistillationRunInput
+  >({
+    mutationFn: async (input) => {
+      try {
+        return await transport.rollbackDistillationRun(input);
+      } catch (error) {
+        throw new Error(
+          sanitizeCredentialError(error, undefined, "回滚规则蒸馏批次失败，请稍后重试"),
+        );
+      }
+    },
+    onSuccess: async () => {
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: tuulikQueryKeys.distillationRunsAll() }),
+        queryClient.invalidateQueries({ queryKey: tuulikQueryKeys.rules() }),
+        queryClient.invalidateQueries({ queryKey: tuulikQueryKeys.pendingApprovals() }),
+        queryClient.invalidateQueries({ queryKey: tuulikQueryKeys.daemonStatus() }),
+        queryClient.invalidateQueries({ queryKey: tuulikQueryKeys.aiRoutingStatus() }),
+        queryClient.invalidateQueries({ queryKey: tuulikQueryKeys.analysisStatsAll() }),
+      ]);
+    },
+  });
+}

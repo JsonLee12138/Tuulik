@@ -4,8 +4,15 @@ import type {
   AiEngineConfig,
   AiProbeResult,
   AiRoutingStatus,
+  AnalysisStats,
   ApprovalProposalSummary,
+  ApprovalResolutionItem,
   CategorySummary,
+  CleanupAction,
+  CleanupExecutionError,
+  CleanupExecutionResult,
+  CleanupPlan,
+  CleanupSenderBucket,
   CorrectionMemorySummary,
   CreateAccountInput,
   CredentialSummary,
@@ -15,20 +22,34 @@ import type {
   DeleteRuleInput,
   DeleteRuleResult,
   DetectMailProviderInput,
+  DistillationRunSummary,
+  ExecuteCleanupInput,
+  GetAnalysisStatsInput,
   GetMessageDetailInput,
   HardRuleSummary,
+  ListDistillationRunsInput,
+  ListDistillationRunsResult,
   ListMessagesInput,
   ListMessagesResult,
   MarkMessageReadInput,
   MarkMessageReadResult,
   MarkMessageTriageInput,
+  MessageBehaviorAction,
   MessageDetail,
   MessageSearchHit,
   MessageSummary,
   NotificationPolicy,
+  PlanCleanupInput,
   ProbeAiSlotInput,
   ProviderDetection,
+  RecordMessageBehaviorInput,
+  RecordMessageBehaviorResult,
+  ResolveApprovalBatchInput,
+  ResolveApprovalBatchResult,
+  RollbackDistillationRunInput,
+  RollbackDistillationRunResult,
   RuleListResponse,
+  RunDistillationInput,
   SaveAiConfigInput,
   SaveCredentialInput,
   SaveNotificationPolicyInput,
@@ -37,6 +58,9 @@ import type {
   TriggerAccountSyncInput,
   TriggerAccountSyncResult,
   TuulikTransport,
+  UnsubscribeSenderInput,
+  UnsubscribeSenderResult,
+  UserProfilePrompt,
 } from "./types";
 
 export interface BrowserMockTransportOptions {
@@ -48,11 +72,20 @@ export interface BrowserMockTransportOptions {
   aiRoutingStatus?: AiRoutingStatus;
   credentials?: CredentialSummary[];
   messages?: MessageDetail[];
+  trashedMessages?: MessageDetail[];
+  whitelistedSenders?: string[];
   syncErrors?: AccountSyncError[];
   aiConfig?: AiEngineConfig;
   hardRules?: HardRuleSummary[];
   correctionMemories?: CorrectionMemorySummary[];
   notificationPolicy?: NotificationPolicy;
+  analysisStatsByWindow?: Partial<Record<number, AnalysisStats>>;
+  distillationRuns?: DistillationRunSummary[];
+  activeProfile?: UserProfilePrompt | null;
+  unsubscribeResults?: Record<string, UnsubscribeSenderResult>;
+  partialCleanupErrorIds?: string[];
+  approvalFailProposalIds?: string[];
+  approvalOsAuthFailIds?: string[];
   failMethods?: Partial<Record<string, Error | string>>;
 }
 
@@ -317,6 +350,199 @@ export const DEFAULT_MOCK_CORRECTION_MEMORIES: CorrectionMemorySummary[] = [
 
 function minutesAgoIso(minutes: number): string {
   return new Date(Date.now() - minutes * 60_000).toISOString();
+}
+
+export const DEFAULT_MOCK_WHITELISTED_SENDERS: string[] = [
+  "security@notice.aliyun.com",
+  "security@qq.com",
+  "billing@cloudflare.com",
+  "zhiyuan.lin@tuulik.dev",
+];
+
+export const DEFAULT_MOCK_ANALYSIS_STATS_BY_WINDOW: Record<number, AnalysisStats> = {
+  7: {
+    windowDays: 7,
+    totalAnalyzed: 312,
+    l0RuleHits: 241,
+    l1DecisionCalls: 53,
+    l2LlmCalls: 18,
+    userMarks: 9,
+    correctedCount: 2,
+    l0HitRate: 0.772,
+    estimatedTokensSaved: 214_800,
+    totalPromptTokens: 18_420,
+    totalCompletionTokens: 4_190,
+    avgLatencyMs: 24,
+  },
+  30: {
+    windowDays: 30,
+    totalAnalyzed: 1_624,
+    l0RuleHits: 1_205,
+    l1DecisionCalls: 316,
+    l2LlmCalls: 103,
+    userMarks: 34,
+    correctedCount: 7,
+    l0HitRate: 0.742,
+    estimatedTokensSaved: 1_086_400,
+    totalPromptTokens: 96_250,
+    totalCompletionTokens: 21_840,
+    avgLatencyMs: 29,
+  },
+  90: {
+    windowDays: 90,
+    totalAnalyzed: 4_890,
+    l0RuleHits: 3_482,
+    l1DecisionCalls: 1_042,
+    l2LlmCalls: 366,
+    userMarks: 91,
+    correctedCount: 19,
+    l0HitRate: 0.712,
+    estimatedTokensSaved: 3_124_600,
+    totalPromptTokens: 298_400,
+    totalCompletionTokens: 67_120,
+    avgLatencyMs: 33,
+  },
+};
+
+export const DEFAULT_MOCK_USER_PROFILE: UserProfilePrompt = {
+  id: "profile-v3",
+  version: 3,
+  promptText: [
+    "核心偏好：1) 安全验证码与登录提醒始终 Instant 秒达；",
+    "2) 阿里云账单与 Cloudflare 发票归入「账单与云资源」，保持 Digest；",
+    "3) GitHub / Linear 工程动态归入「代码与协作动态」；",
+    "4) 促销与活动营销邮件默认 Silent 静默并优先纳入 90 天清理候选。",
+  ].join("\n"),
+  tokenCount: 138,
+  sourceRunId: "distill-monthly-01",
+  createdAt: "2026-12-01T04:30:00+08:00",
+};
+
+export const DEFAULT_MOCK_DISTILLATION_RUNS: DistillationRunSummary[] = [
+  {
+    id: "distill-monthly-01",
+    tier: "monthly",
+    status: "completed",
+    recordsAnalyzed: 1_624,
+    rulesCreated: 2,
+    rulesDisabled: 1,
+    proposalsQueued: 1,
+    rollbackAvailable: true,
+    rolledBackAt: null,
+    summary: "提炼月度用户偏好画像 v3（138 tokens <= 500 上限），并推荐清理休眠促销源。",
+    createdAt: "2026-12-01T04:30:00+08:00",
+  },
+  {
+    id: "distill-weekly-02",
+    tier: "weekly",
+    status: "completed",
+    recordsAnalyzed: 386,
+    rulesCreated: 1,
+    rulesDisabled: 1,
+    proposalsQueued: 1,
+    rollbackAvailable: true,
+    rolledBackAt: null,
+    summary: "停用 1 条高纠错 L0 规则（noreply@aliyun.com），新增云资源关键词规则提案待审阅。",
+    createdAt: "2026-12-03T04:00:00+08:00",
+  },
+  {
+    id: "distill-daily-03",
+    tier: "daily",
+    status: "completed",
+    recordsAnalyzed: 64,
+    rulesCreated: 1,
+    rulesDisabled: 0,
+    proposalsQueued: 0,
+    rollbackAvailable: false,
+    rolledBackAt: null,
+    summary: "零 Token 统计固化高频发件人 digest@this-week-in-rust.org 为 L0 静默规则。",
+    createdAt: "2026-12-03T03:00:00+08:00",
+  },
+];
+
+export function createDefaultMockTrashedMessages(): MessageDetail[] {
+  return [
+    {
+      id: "msg-trash-promo-101",
+      accountId: "acc-gmail-personal",
+      threadId: "thr-trash-101",
+      fromName: "Cloud Deals Weekly",
+      fromEmail: "promo@clouddeals.example.com",
+      toEmails: ["alex.chen@gmail.com"],
+      ccEmails: [],
+      subject: "【已过期】黑五云存储优惠券即将失效",
+      categoryId: "promo",
+      urgency: "silent",
+      isRead: true,
+      isStarred: false,
+      receivedAt: minutesAgoIso(144_000),
+      bodyText: "黑五促销通知，已移入垃圾箱超过 90 天。",
+      sanitizedHtmlUrl: "tuulik-mail://localhost/messages/msg-trash-promo-101",
+      hasRemoteImages: false,
+      remoteImageCount: 0,
+      attachments: [],
+    },
+    {
+      id: "msg-trash-promo-102",
+      accountId: "acc-qq-archive",
+      threadId: "thr-trash-102",
+      fromName: "会员活动中心",
+      fromEmail: "promo@clouddeals.example.com",
+      toEmails: ["284910382@qq.com"],
+      ccEmails: [],
+      subject: "双十一会员积分清零提醒",
+      categoryId: "promo",
+      urgency: "silent",
+      isRead: true,
+      isStarred: false,
+      receivedAt: minutesAgoIso(57_600),
+      bodyText: "会员积分过期提醒，已移入垃圾箱超过 30 天。",
+      sanitizedHtmlUrl: "tuulik-mail://localhost/messages/msg-trash-promo-102",
+      hasRemoteImages: false,
+      remoteImageCount: 0,
+      attachments: [],
+    },
+    {
+      id: "msg-trash-starred-103",
+      accountId: "acc-feishu-work",
+      threadId: "thr-trash-103",
+      fromName: "设计评审归档",
+      fromEmail: "design-archive@tuulik.dev",
+      toEmails: ["alex@tuulik.dev"],
+      ccEmails: [],
+      subject: "【星标保护】Tuulik 品牌字体授权凭证备忘",
+      categoryId: "work",
+      urgency: "digest",
+      isRead: true,
+      isStarred: true,
+      receivedAt: minutesAgoIso(72_000),
+      bodyText: "已加星标的字体授权备忘，受 CleanupGuard 永久排除保护。",
+      sanitizedHtmlUrl: "tuulik-mail://localhost/messages/msg-trash-starred-103",
+      hasRemoteImages: false,
+      remoteImageCount: 0,
+      attachments: [],
+    },
+    {
+      id: "msg-trash-whitelist-104",
+      accountId: "acc-gmail-personal",
+      threadId: "thr-trash-104",
+      fromName: "Cloudflare Billing",
+      fromEmail: "billing@cloudflare.com",
+      toEmails: ["alex.chen@gmail.com"],
+      ccEmails: [],
+      subject: "【白名单保护】Invoice #CF-2026-0901 Receipt",
+      categoryId: "finance",
+      urgency: "digest",
+      isRead: true,
+      isStarred: false,
+      receivedAt: minutesAgoIso(86_400),
+      bodyText: "来自白名单发件人的历史账单回执，CleanupGuard 自动跳过。",
+      sanitizedHtmlUrl: "tuulik-mail://localhost/messages/msg-trash-whitelist-104",
+      hasRemoteImages: false,
+      remoteImageCount: 0,
+      attachments: [],
+    },
+  ];
 }
 
 export function createDefaultMockMessages(): MessageDetail[] {
@@ -957,6 +1183,53 @@ function buildRoutingSummaryFromConfig(
   };
 }
 
+interface DistillationRollbackSnapshot {
+  hardRules: HardRuleSummary[];
+  activeProfile: UserProfilePrompt | null;
+  queuedProposalIds: string[];
+  restoredRulesCount: number;
+  restoredProfileVersion: number | null;
+}
+
+function cloneDistillationRun(run: DistillationRunSummary): DistillationRunSummary {
+  return { ...run };
+}
+
+function cloneUserProfile(
+  profile: UserProfilePrompt | null,
+): UserProfilePrompt | null {
+  return profile ? { ...profile } : null;
+}
+
+function cloneAnalysisStats(stats: AnalysisStats): AnalysisStats {
+  return { ...stats };
+}
+
+function isMessageOlderThanDays(receivedAt: string, olderThanDays: number): boolean {
+  const timestamp = new Date(receivedAt).getTime();
+  if (!Number.isFinite(timestamp)) {
+    return false;
+  }
+  const cutoffMs = Date.now() - olderThanDays * 24 * 60 * 60 * 1000;
+  return timestamp <= cutoffMs;
+}
+
+function buildTopSenders(messages: MessageDetail[]): CleanupSenderBucket[] {
+  const counts = new Map<string, number>();
+  for (const msg of messages) {
+    const key = msg.fromEmail.toLowerCase();
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
+  return Array.from(counts.entries())
+    .map(([senderEmail, count]) => ({ senderEmail, count }))
+    .sort((a, b) => b.count - a.count || a.senderEmail.localeCompare(b.senderEmail))
+    .slice(0, 5);
+}
+
+function isDestructiveKind(kind: string): boolean {
+  return kind === "expungeMessages" || kind === "bulkCrossCategoryDelete";
+}
+
 function wait(ms: number): Promise<void> {
   if (ms <= 0) {
     return Promise.resolve();
@@ -972,17 +1245,41 @@ export class BrowserMockTransport implements TuulikTransport {
   private daemonStatus: DaemonStatus;
   private accounts: AccountSummary[];
   private categories: CategorySummary[];
-  private readonly pendingApprovals: ApprovalProposalSummary[];
+  private pendingApprovals: ApprovalProposalSummary[];
   private aiRoutingStatus: AiRoutingStatus;
   private credentials: CredentialSummary[];
   private messages: MessageDetail[];
+  private trashedMessages: MessageDetail[];
+  private archivedMessages: MessageDetail[] = [];
+  private readonly whitelistedSenders: Set<string>;
   private readonly syncErrors: AccountSyncError[];
   private aiConfig: AiEngineConfig;
   private hardRules: HardRuleSummary[];
   private correctionMemories: CorrectionMemorySummary[];
   private notificationPolicy: NotificationPolicy;
+  private analysisStatsByWindow: Map<number, AnalysisStats>;
+  private distillationRuns: DistillationRunSummary[];
+  private activeProfile: UserProfilePrompt | null;
+  private readonly distillationSnapshots = new Map<string, DistillationRollbackSnapshot>();
+  private readonly queuedCleanupByProposalId = new Map<
+    string,
+    { action: CleanupAction; messageIds: string[] }
+  >();
+  private readonly behaviorLog: Array<{
+    messageId: string;
+    action: MessageBehaviorAction;
+    recordedAt: string;
+  }> = [];
+  private readonly unsubscribeOverrides: Record<string, UnsubscribeSenderResult>;
+  private readonly partialCleanupErrorIds: Set<string>;
+  private readonly approvalFailProposalIds: Set<string>;
+  private readonly approvalOsAuthFailIds: Set<string>;
   private ruleSeq = 1;
   private memorySeq = 1;
+  private planSeq = 1;
+  private auditSeq = 1;
+  private proposalSeq = 1;
+  private distillSeq = 1;
   private readonly failMethods: Partial<Record<string, Error | string>>;
 
   constructor(options: BrowserMockTransportOptions = {}) {
@@ -995,11 +1292,22 @@ export class BrowserMockTransport implements TuulikTransport {
     this.pendingApprovals = (options.pendingApprovals ?? DEFAULT_MOCK_APPROVALS).map((item) => ({
       ...item,
     }));
+    if (!options.daemonStatus && options.pendingApprovals) {
+      this.daemonStatus.pendingApprovalCount = this.pendingApprovals.length;
+    }
     this.aiRoutingStatus = { ...(options.aiRoutingStatus ?? DEFAULT_MOCK_AI_ROUTING) };
     this.credentials = (options.credentials ?? DEFAULT_MOCK_CREDENTIALS).map((item) => ({
       ...item,
     }));
     this.messages = (options.messages ?? createDefaultMockMessages()).map(cloneMessageDetail);
+    this.trashedMessages = (
+      options.trashedMessages ?? createDefaultMockTrashedMessages()
+    ).map(cloneMessageDetail);
+    this.whitelistedSenders = new Set(
+      (options.whitelistedSenders ?? DEFAULT_MOCK_WHITELISTED_SENDERS).map((s) =>
+        s.trim().toLowerCase(),
+      ),
+    );
     this.syncErrors = (options.syncErrors ?? []).map((item) => ({ ...item }));
     this.aiConfig = cloneAiEngineConfig(options.aiConfig ?? DEFAULT_MOCK_AI_CONFIG);
     this.hardRules = (options.hardRules ?? DEFAULT_MOCK_HARD_RULES).map((item) => ({
@@ -1011,6 +1319,60 @@ export class BrowserMockTransport implements TuulikTransport {
     this.notificationPolicy = cloneNotificationPolicy(
       options.notificationPolicy ?? DEFAULT_MOCK_NOTIFICATION_POLICY,
     );
+
+    this.analysisStatsByWindow = new Map<number, AnalysisStats>();
+    for (const [daysKey, stats] of Object.entries(
+      DEFAULT_MOCK_ANALYSIS_STATS_BY_WINDOW,
+    )) {
+      this.analysisStatsByWindow.set(Number(daysKey), cloneAnalysisStats(stats));
+    }
+    if (options.analysisStatsByWindow) {
+      for (const [daysKey, stats] of Object.entries(options.analysisStatsByWindow)) {
+        if (stats) {
+          this.analysisStatsByWindow.set(Number(daysKey), cloneAnalysisStats(stats));
+        }
+      }
+    }
+
+    this.distillationRuns = (
+      options.distillationRuns ?? DEFAULT_MOCK_DISTILLATION_RUNS
+    ).map(cloneDistillationRun);
+    this.activeProfile = cloneUserProfile(
+      "activeProfile" in options
+        ? (options.activeProfile ?? null)
+        : DEFAULT_MOCK_USER_PROFILE,
+    );
+
+    // Pre-seed rollback snapshots for default completed runs that advertise rollbackAvailable.
+    for (const run of this.distillationRuns) {
+      if (run.rollbackAvailable && !run.rolledBackAt) {
+        const previousVersion =
+          run.tier === "monthly" && this.activeProfile && this.activeProfile.version > 1
+            ? this.activeProfile.version - 1
+            : null;
+        this.distillationSnapshots.set(run.id, {
+          hardRules: this.hardRules.map((item) => ({ ...item })),
+          activeProfile:
+            previousVersion !== null && this.activeProfile
+              ? {
+                  ...this.activeProfile,
+                  id: `profile-v${previousVersion}`,
+                  version: previousVersion,
+                  sourceRunId: null,
+                }
+              : cloneUserProfile(this.activeProfile),
+          queuedProposalIds:
+            run.id === "distill-weekly-02" ? ["prop-distill-weekly-demote"] : [],
+          restoredRulesCount: run.rulesCreated + run.rulesDisabled,
+          restoredProfileVersion: previousVersion,
+        });
+      }
+    }
+
+    this.unsubscribeOverrides = { ...(options.unsubscribeResults ?? {}) };
+    this.partialCleanupErrorIds = new Set(options.partialCleanupErrorIds ?? []);
+    this.approvalFailProposalIds = new Set(options.approvalFailProposalIds ?? []);
+    this.approvalOsAuthFailIds = new Set(options.approvalOsAuthFailIds ?? []);
     this.failMethods = { ...(options.failMethods ?? {}) };
   }
 
@@ -1682,5 +2044,627 @@ export class BrowserMockTransport implements TuulikTransport {
     };
 
     return cloneNotificationPolicy(this.notificationPolicy);
+  }
+
+  private syncPendingApprovalCount(): void {
+    this.daemonStatus = {
+      ...this.daemonStatus,
+      pendingApprovalCount: this.pendingApprovals.length,
+    };
+  }
+
+  private removeMessagesFromPools(
+    targetIds: Set<string>,
+    action: CleanupAction,
+  ): void {
+    if (targetIds.size === 0) {
+      return;
+    }
+    const categoryDeltas = new Map<string, number>();
+
+    const nextActive: MessageDetail[] = [];
+    for (const msg of this.messages) {
+      if (!targetIds.has(msg.id)) {
+        nextActive.push(msg);
+        continue;
+      }
+      categoryDeltas.set(msg.categoryId, (categoryDeltas.get(msg.categoryId) ?? 0) + 1);
+      if (action === "trash") {
+        this.trashedMessages = [cloneMessageDetail(msg), ...this.trashedMessages];
+      } else if (action === "archive") {
+        this.archivedMessages = [cloneMessageDetail(msg), ...this.archivedMessages];
+      }
+    }
+    this.messages = nextActive;
+
+    if (action === "expunge") {
+      this.trashedMessages = this.trashedMessages.filter(
+        (msg) => !targetIds.has(msg.id),
+      );
+      this.archivedMessages = this.archivedMessages.filter(
+        (msg) => !targetIds.has(msg.id),
+      );
+    }
+
+    if (categoryDeltas.size > 0) {
+      this.categories = this.categories.map((cat) => {
+        const delta = categoryDeltas.get(cat.id) ?? 0;
+        if (delta === 0) {
+          return cat;
+        }
+        return {
+          ...cat,
+          totalCount: Math.max(0, cat.totalCount - delta),
+        };
+      });
+    }
+
+    this.recalculateUnreadCounts();
+  }
+
+  getRecordedBehaviors(): ReadonlyArray<{
+    messageId: string;
+    action: MessageBehaviorAction;
+    recordedAt: string;
+  }> {
+    return this.behaviorLog.map((entry) => ({ ...entry }));
+  }
+
+  getArchivedMessages(): MessageDetail[] {
+    return this.archivedMessages.map(cloneMessageDetail);
+  }
+
+  async recordMessageBehavior(
+    input: RecordMessageBehaviorInput,
+  ): Promise<RecordMessageBehaviorResult> {
+    await wait(this.delayMs);
+    this.maybeThrow("recordMessageBehavior");
+    const messageId = input.messageId.trim();
+    if (!messageId) {
+      return { recorded: false };
+    }
+    this.behaviorLog.push({
+      messageId,
+      action: input.action,
+      recordedAt: new Date().toISOString(),
+    });
+    if (input.action !== "opened") {
+      for (const [days, stats] of this.analysisStatsByWindow.entries()) {
+        this.analysisStatsByWindow.set(days, {
+          ...stats,
+          userMarks: stats.userMarks + 1,
+        });
+      }
+    }
+    return { recorded: true };
+  }
+
+  async getAnalysisStats(
+    input: GetAnalysisStatsInput = {},
+  ): Promise<AnalysisStats> {
+    await wait(this.delayMs);
+    this.maybeThrow("getAnalysisStats");
+    const windowDays = input.windowDays ?? 30;
+    const preset = this.analysisStatsByWindow.get(windowDays);
+    if (preset) {
+      return cloneAnalysisStats(preset);
+    }
+    const base = this.analysisStatsByWindow.get(30) ?? DEFAULT_MOCK_ANALYSIS_STATS_BY_WINDOW[30]!;
+    const factor = Math.max(0.1, windowDays / 30);
+    return {
+      ...cloneAnalysisStats(base),
+      windowDays,
+      totalAnalyzed: Math.round(base.totalAnalyzed * factor),
+      l0RuleHits: Math.round(base.l0RuleHits * factor),
+      l1DecisionCalls: Math.round(base.l1DecisionCalls * factor),
+      l2LlmCalls: Math.round(base.l2LlmCalls * factor),
+      estimatedTokensSaved: Math.round(base.estimatedTokensSaved * factor),
+      totalPromptTokens: Math.round(base.totalPromptTokens * factor),
+      totalCompletionTokens: Math.round(base.totalCompletionTokens * factor),
+    };
+  }
+
+  async listDistillationRuns(
+    input: ListDistillationRunsInput = {},
+  ): Promise<ListDistillationRunsResult> {
+    await wait(this.delayMs);
+    this.maybeThrow("listDistillationRuns");
+    const limit = input.limit ?? 20;
+    const runs =
+      limit > 0
+        ? this.distillationRuns.slice(0, limit).map(cloneDistillationRun)
+        : [];
+    return {
+      runs,
+      activeProfile: cloneUserProfile(this.activeProfile),
+    };
+  }
+
+  async runDistillation(
+    input: RunDistillationInput,
+  ): Promise<DistillationRunSummary> {
+    await wait(this.delayMs);
+    this.maybeThrow("runDistillation");
+
+    const nowIso = new Date().toISOString();
+    const seq = this.distillSeq;
+    this.distillSeq += 1;
+    const runId = `distill-${input.tier}-${seq}`;
+
+    const preRulesSnapshot = this.hardRules.map((item) => ({ ...item }));
+    const preProfileSnapshot = cloneUserProfile(this.activeProfile);
+    const queuedProposalIds: string[] = [];
+
+    let rulesCreated = 0;
+    let rulesDisabled = 0;
+    let proposalsQueued = 0;
+    let recordsAnalyzed = 64;
+    let summary: string;
+
+    if (input.tier === "daily") {
+      recordsAnalyzed = 78;
+      const newRuleId = `rule-daily-distill-${seq}`;
+      const newRule: HardRuleSummary = {
+        id: newRuleId,
+        matchType: "sender",
+        matchValue: `digest-${seq}@newsletter.tuulik.dev`,
+        targetCategoryId: "newsletter",
+        targetUrgency: "silent",
+        source: "dailyDistill",
+        hitCount: 0,
+        enabled: true,
+        createdAt: nowIso,
+      };
+      this.hardRules = [newRule, ...this.hardRules];
+      rulesCreated = 1;
+      summary = `日蒸馏完成：零 Token 统计固化 ${rulesCreated} 条高频发件人 L0 静默规则。`;
+    } else if (input.tier === "weekly") {
+      recordsAnalyzed = 392;
+      rulesDisabled = 1;
+      proposalsQueued = 1;
+      const proposalId = `prop-weekly-distill-${this.proposalSeq}`;
+      this.proposalSeq += 1;
+      queuedProposalIds.push(proposalId);
+      this.pendingApprovals = [
+        {
+          id: proposalId,
+          kind: "highRiskRuleChange",
+          title: `周蒸馏提案 #${seq}：停用高纠错发件人硬规则并迁移至语义记忆`,
+          affectedCount: 8,
+          source: "daemonDistill",
+          createdAt: nowIso,
+          scheduledWindow: "今日 18:30 合并审阅窗",
+        },
+        ...this.pendingApprovals,
+      ];
+      this.syncPendingApprovalCount();
+      summary = `周蒸馏完成：识别 ${rulesDisabled} 条低准确率规则并入队 ${proposalsQueued} 条审阅提案。`;
+    } else {
+      recordsAnalyzed = 1_640;
+      const nextVersion = (this.activeProfile?.version ?? 0) + 1;
+      this.activeProfile = {
+        id: `profile-v${nextVersion}`,
+        version: nextVersion,
+        promptText: [
+          `核心偏好 v${nextVersion}：1) 验证码与安全告警始终 Instant 秒达；`,
+          "2) 云账单与电子发票自动归入「账单与云资源」；",
+          "3) 研发协作动态保持 Digest 合并；4) 促销与低打开周刊保持 Silent 并纳入月度清理候选。",
+        ].join("\n"),
+        tokenCount: 152,
+        sourceRunId: runId,
+        createdAt: nowIso,
+      };
+      rulesCreated = 1;
+      summary = `月蒸馏完成：更新用户偏好画像至 v${nextVersion}（152 tokens <= 500 上限）。`;
+    }
+
+    this.distillationSnapshots.set(runId, {
+      hardRules: preRulesSnapshot,
+      activeProfile: preProfileSnapshot,
+      queuedProposalIds,
+      restoredRulesCount: rulesCreated + rulesDisabled,
+      restoredProfileVersion: preProfileSnapshot?.version ?? null,
+    });
+
+    const createdRun: DistillationRunSummary = {
+      id: runId,
+      tier: input.tier,
+      status: "completed",
+      recordsAnalyzed,
+      rulesCreated,
+      rulesDisabled,
+      proposalsQueued,
+      rollbackAvailable: true,
+      rolledBackAt: null,
+      summary,
+      createdAt: nowIso,
+    };
+
+    this.distillationRuns = [createdRun, ...this.distillationRuns];
+    this.daemonStatus = {
+      ...this.daemonStatus,
+      nextDistillationAt: nowIso,
+    };
+
+    return cloneDistillationRun(createdRun);
+  }
+
+  async rollbackDistillationRun(
+    input: RollbackDistillationRunInput,
+  ): Promise<RollbackDistillationRunResult> {
+    await wait(this.delayMs);
+    this.maybeThrow("rollbackDistillationRun");
+
+    const runIndex = this.distillationRuns.findIndex((item) => item.id === input.runId);
+    if (runIndex < 0) {
+      throw new Error(`未找到蒸馏批次（ID: ${input.runId}）`);
+    }
+    const targetRun = this.distillationRuns[runIndex]!;
+    if (!targetRun.rollbackAvailable || targetRun.rolledBackAt !== null) {
+      return {
+        rolledBack: false,
+        restoredRulesCount: 0,
+        restoredProfileVersion: this.activeProfile?.version ?? null,
+      };
+    }
+
+    const snapshot = this.distillationSnapshots.get(targetRun.id);
+    let restoredRulesCount = targetRun.rulesCreated + targetRun.rulesDisabled;
+    let restoredProfileVersion: number | null = this.activeProfile?.version ?? null;
+
+    if (snapshot) {
+      this.hardRules = snapshot.hardRules.map((item) => ({ ...item }));
+      this.activeProfile = cloneUserProfile(snapshot.activeProfile);
+      restoredRulesCount = snapshot.restoredRulesCount;
+      restoredProfileVersion = snapshot.restoredProfileVersion;
+
+      if (snapshot.queuedProposalIds.length > 0) {
+        const dropSet = new Set(snapshot.queuedProposalIds);
+        this.pendingApprovals = this.pendingApprovals.filter(
+          (item) => !dropSet.has(item.id),
+        );
+        this.syncPendingApprovalCount();
+      }
+    }
+
+    this.distillationRuns[runIndex] = {
+      ...targetRun,
+      rollbackAvailable: false,
+      rolledBackAt: new Date().toISOString(),
+    };
+
+    return {
+      rolledBack: true,
+      restoredRulesCount,
+      restoredProfileVersion,
+    };
+  }
+
+  async planCleanup(input: PlanCleanupInput): Promise<CleanupPlan> {
+    await wait(this.delayMs);
+    this.maybeThrow("planCleanup");
+
+    if (input.unreadOnly && input.readOnly) {
+      throw new Error("不能同时筛选「仅未读」与「仅已读」");
+    }
+
+    let pool: MessageDetail[];
+    if (input.scope === "trash") {
+      pool = this.trashedMessages;
+    } else if (input.scope === "selectedMessages") {
+      const requestedIds = new Set(input.messageIds ?? []);
+      pool = [...this.messages, ...this.trashedMessages].filter((msg) =>
+        requestedIds.has(msg.id),
+      );
+    } else {
+      pool = this.messages;
+    }
+
+    const senderFilter = input.senderEmail?.trim().toLowerCase() ?? "";
+    const filtered = pool.filter((msg) => {
+      if (input.accountId && msg.accountId !== input.accountId) {
+        return false;
+      }
+      if (input.categoryId && msg.categoryId !== input.categoryId) {
+        return false;
+      }
+      if (
+        typeof input.olderThanDays === "number" &&
+        input.olderThanDays > 0 &&
+        !isMessageOlderThanDays(msg.receivedAt, input.olderThanDays)
+      ) {
+        return false;
+      }
+      if (senderFilter && !msg.fromEmail.toLowerCase().includes(senderFilter)) {
+        return false;
+      }
+      if (input.unreadOnly && msg.isRead) {
+        return false;
+      }
+      if (input.readOnly && !msg.isRead) {
+        return false;
+      }
+      return true;
+    });
+
+    let excludedStarredCount = 0;
+    let excludedWhitelistCount = 0;
+    const eligible: MessageDetail[] = [];
+
+    for (const msg of filtered) {
+      if (msg.isStarred) {
+        excludedStarredCount += 1;
+        continue;
+      }
+      if (this.whitelistedSenders.has(msg.fromEmail.trim().toLowerCase())) {
+        excludedWhitelistCount += 1;
+        continue;
+      }
+      eligible.push(msg);
+    }
+
+    const requiresApprovalQueue = input.action === "expunge";
+    let warning: string | null = null;
+    if (requiresApprovalQueue) {
+      warning =
+        "永久删除不可恢复：确认后将写入待审批提案队列（Review Center），需经过 OS 生物/密码鉴权后方可最终执行。";
+    } else if (excludedStarredCount > 0 || excludedWhitelistCount > 0) {
+      warning =
+        "CleanupGuard 已自动保护并排除星标邮件与白名单发件人，仅对其余候选邮件执行操作。";
+    } else if (eligible.length === 0) {
+      warning = "当前筛选条件下没有可执行清理的邮件。";
+    }
+
+    const planId = `plan-${this.planSeq}`;
+    this.planSeq += 1;
+
+    return {
+      planId,
+      action: input.action,
+      candidateCount: filtered.length,
+      eligibleCount: eligible.length,
+      excludedStarredCount,
+      excludedWhitelistCount,
+      eligibleMessageIds: eligible.map((msg) => msg.id),
+      topSenders: buildTopSenders(eligible),
+      requiresApprovalQueue,
+      warning,
+    };
+  }
+
+  async executeCleanup(
+    input: ExecuteCleanupInput,
+  ): Promise<CleanupExecutionResult> {
+    await wait(this.delayMs);
+    this.maybeThrow("executeCleanup");
+
+    const uniqueIds = Array.from(
+      new Set(input.messageIds.map((id) => id.trim()).filter(Boolean)),
+    );
+    const auditId = `audit-cleanup-${this.auditSeq}`;
+    this.auditSeq += 1;
+
+    if (uniqueIds.length === 0) {
+      return {
+        status: "completed",
+        affectedCount: 0,
+        queuedProposalId: null,
+        scheduledWindow: null,
+        auditId,
+        errors: [],
+      };
+    }
+
+    if (input.action === "expunge" && !input.urgentInteractive) {
+      const proposalId = `prop-cleanup-${this.proposalSeq}`;
+      this.proposalSeq += 1;
+      const scheduledWindow = "今日 18:30 合并审阅窗";
+      const reasonSuffix = input.reason?.trim()
+        ? `（原因：${input.reason.trim()}）`
+        : "";
+
+      this.pendingApprovals = [
+        {
+          id: proposalId,
+          kind: "expungeMessages",
+          title: `永久删除 ${uniqueIds.length} 封已确认清理邮件${reasonSuffix}`,
+          affectedCount: uniqueIds.length,
+          source: "bulkCleanup",
+          createdAt: new Date().toISOString(),
+          scheduledWindow,
+        },
+        ...this.pendingApprovals,
+      ];
+      this.queuedCleanupByProposalId.set(proposalId, {
+        action: "expunge",
+        messageIds: uniqueIds,
+      });
+      this.syncPendingApprovalCount();
+
+      return {
+        status: "queuedForReview",
+        affectedCount: uniqueIds.length,
+        queuedProposalId: proposalId,
+        scheduledWindow,
+        auditId,
+        errors: [],
+      };
+    }
+
+    const errors: CleanupExecutionError[] = [];
+    const succeededIds = new Set<string>();
+    for (const id of uniqueIds) {
+      if (this.partialCleanupErrorIds.has(id)) {
+        errors.push({
+          messageId: id,
+          message: "远端 IMAP UID 同步锁冲突，已保留原邮件待下次重试",
+        });
+      } else {
+        succeededIds.add(id);
+      }
+    }
+
+    this.removeMessagesFromPools(succeededIds, input.action);
+
+    return {
+      status: errors.length > 0 ? "partial" : "completed",
+      affectedCount: succeededIds.size,
+      queuedProposalId: null,
+      scheduledWindow: null,
+      auditId,
+      errors,
+    };
+  }
+
+  async resolveApprovalBatch(
+    input: ResolveApprovalBatchInput,
+  ): Promise<ResolveApprovalBatchResult> {
+    await wait(this.delayMs);
+    this.maybeThrow("resolveApprovalBatch");
+
+    const results: ApprovalResolutionItem[] = [];
+
+    for (const decision of input.decisions) {
+      const idx = this.pendingApprovals.findIndex(
+        (item) => item.id === decision.proposalId,
+      );
+      if (idx < 0) {
+        results.push({
+          proposalId: decision.proposalId,
+          status: "failed",
+          osAuthVerified: false,
+          message: "未找到对应待审批提案，可能已在其他会话处理。",
+        });
+        continue;
+      }
+
+      const proposal = this.pendingApprovals[idx]!;
+      const noteText = decision.reviewerNote?.trim() ?? "";
+
+      if (!decision.approved) {
+        this.pendingApprovals = this.pendingApprovals.filter(
+          (item) => item.id !== proposal.id,
+        );
+        this.queuedCleanupByProposalId.delete(proposal.id);
+        results.push({
+          proposalId: proposal.id,
+          status: "rejected",
+          osAuthVerified: false,
+          message: noteText ? `已驳回（备注：${noteText}）` : "已驳回该高危/规则提案。",
+        });
+        continue;
+      }
+
+      const isDestructive = isDestructiveKind(proposal.kind);
+
+      if (isDestructive && this.approvalOsAuthFailIds.has(proposal.id)) {
+        results.push({
+          proposalId: proposal.id,
+          status: "failed",
+          osAuthVerified: false,
+          message:
+            "OS 生物识别 / 密码鉴权未通过或被取消，按 ADR-002 Fail-Closed 策略拒绝执行。",
+        });
+        continue;
+      }
+
+      if (this.approvalFailProposalIds.has(proposal.id)) {
+        results.push({
+          proposalId: proposal.id,
+          status: "failed",
+          osAuthVerified: isDestructive,
+          message: "执行提案失败：远端邮箱返回状态冲突，请稍后重试。",
+        });
+        continue;
+      }
+
+      if (isDestructive) {
+        const queued = this.queuedCleanupByProposalId.get(proposal.id);
+        if (queued) {
+          this.removeMessagesFromPools(new Set(queued.messageIds), queued.action);
+          this.queuedCleanupByProposalId.delete(proposal.id);
+        }
+        this.pendingApprovals = this.pendingApprovals.filter(
+          (item) => item.id !== proposal.id,
+        );
+        results.push({
+          proposalId: proposal.id,
+          status: "executed",
+          osAuthVerified: true,
+          message: noteText
+            ? `OS 鉴权已验证，已执行永久清理（备注：${noteText}）。`
+            : "OS 生物/密码鉴权已验证，永久清理已执行并记录审计日志。",
+        });
+      } else {
+        this.pendingApprovals = this.pendingApprovals.filter(
+          (item) => item.id !== proposal.id,
+        );
+        results.push({
+          proposalId: proposal.id,
+          status: "approved",
+          osAuthVerified: false,
+          message: noteText
+            ? `已批准生效（备注：${noteText}）。`
+            : "已批准提案并同步更新规则引擎。",
+        });
+      }
+    }
+
+    this.syncPendingApprovalCount();
+    return { results };
+  }
+
+  async unsubscribeSender(
+    input: UnsubscribeSenderInput,
+  ): Promise<UnsubscribeSenderResult> {
+    await wait(this.delayMs);
+    this.maybeThrow("unsubscribeSender");
+
+    const override = this.unsubscribeOverrides[input.messageId];
+    if (override) {
+      return { ...override };
+    }
+
+    const msg =
+      this.messages.find((item) => item.id === input.messageId) ??
+      this.trashedMessages.find((item) => item.id === input.messageId);
+    if (!msg) {
+      return {
+        status: "failed",
+        method: "none",
+        target: null,
+        message: `未找到目标邮件（ID: ${input.messageId}），无法读取退订头信息。`,
+      };
+    }
+
+    const fromEmail = msg.fromEmail.toLowerCase();
+    if (
+      msg.categoryId === "promo" ||
+      fromEmail.includes("this-week-in-rust") ||
+      fromEmail.includes("clouddeals")
+    ) {
+      return {
+        status: "unsubscribed",
+        method: "rfc8058OneClick",
+        target: `https://unsubscribe.example.com/rfc8058/${encodeURIComponent(msg.id)}`,
+        message: `已向 ${msg.fromEmail} 发送 RFC 8058 List-Unsubscribe-Post 一键退订请求。`,
+      };
+    }
+
+    if (fromEmail.includes("tanstack.com")) {
+      return {
+        status: "mailtoRequired",
+        method: "mailto",
+        target: `mailto:unsubscribe@tanstack.com?subject=${encodeURIComponent("Unsubscribe alex.chen@gmail.com")}`,
+        message: `发件人 ${msg.fromEmail} 仅提供 mailto 退订方式，请点击下方安全链接打开邮件客户端发送退订确认。`,
+      };
+    }
+
+    return {
+      status: "unsupported",
+      method: "none",
+      target: null,
+      message: `邮件「${msg.subject}」未携带 RFC 8058 或 mailto List-Unsubscribe 头部，不支持自动退订。`,
+    };
   }
 }

@@ -800,4 +800,339 @@ describe("Tuulik Transport Layer", () => {
       ),
     ).toBe(false);
   });
+
+  it("invokes all 9 Phase 3B + 4A Tauri commands with flat top-level camelCase payloads", async () => {
+    const analysisStats = {
+      windowDays: 30,
+      totalAnalyzed: 500,
+      l0RuleHits: 380,
+      l1DecisionCalls: 90,
+      l2LlmCalls: 30,
+      userMarks: 12,
+      correctedCount: 3,
+      l0HitRate: 0.76,
+      estimatedTokensSaved: 420_000,
+      totalPromptTokens: 25_000,
+      totalCompletionTokens: 5_000,
+      avgLatencyMs: 22,
+    };
+
+    const distillationRunsResult = {
+      runs: [
+        {
+          id: "run-1",
+          tier: "monthly" as const,
+          status: "completed" as const,
+          recordsAnalyzed: 500,
+          rulesCreated: 2,
+          rulesDisabled: 1,
+          proposalsQueued: 1,
+          rollbackAvailable: true,
+          rolledBackAt: null,
+          summary: "月蒸馏完成",
+          createdAt: "2026-12-03T04:30:00Z",
+        },
+      ],
+      activeProfile: {
+        id: "prof-1",
+        version: 2,
+        promptText: "核心偏好",
+        tokenCount: 120,
+        sourceRunId: "run-1",
+        createdAt: "2026-12-03T04:30:00Z",
+      },
+    };
+
+    const rollbackResult = {
+      rolledBack: true,
+      restoredRulesCount: 3,
+      restoredProfileVersion: 1,
+    };
+
+    const cleanupPlan = {
+      planId: "plan-1",
+      action: "expunge" as const,
+      candidateCount: 4,
+      eligibleCount: 2,
+      excludedStarredCount: 1,
+      excludedWhitelistCount: 1,
+      eligibleMessageIds: ["m1", "m2"],
+      topSenders: [{ senderEmail: "promo@example.com", count: 2 }],
+      requiresApprovalQueue: true,
+      warning: "永久删除需要审批",
+    };
+
+    const cleanupExecResult = {
+      status: "queuedForReview" as const,
+      affectedCount: 2,
+      queuedProposalId: "prop-99",
+      scheduledWindow: "18:30",
+      auditId: "audit-99",
+      errors: [],
+    };
+
+    const batchResult = {
+      results: [
+        {
+          proposalId: "prop-99",
+          status: "executed" as const,
+          osAuthVerified: true,
+          message: "OK",
+        },
+      ],
+    };
+
+    const unsubscribeResult = {
+      status: "unsubscribed" as const,
+      method: "rfc8058OneClick" as const,
+      target: "https://unsub.example.com",
+      message: "已退订",
+    };
+
+    const invoker = vi.fn(async (command: string) => {
+      switch (command) {
+        case TUULIK_COMMANDS.recordMessageBehavior:
+          return { recorded: true };
+        case TUULIK_COMMANDS.getAnalysisStats:
+          return analysisStats;
+        case TUULIK_COMMANDS.listDistillationRuns:
+          return distillationRunsResult;
+        case TUULIK_COMMANDS.runDistillation:
+          return distillationRunsResult.runs[0];
+        case TUULIK_COMMANDS.rollbackDistillationRun:
+          return rollbackResult;
+        case TUULIK_COMMANDS.planCleanup:
+          return cleanupPlan;
+        case TUULIK_COMMANDS.executeCleanup:
+          return cleanupExecResult;
+        case TUULIK_COMMANDS.resolveApprovalBatch:
+          return batchResult;
+        case TUULIK_COMMANDS.unsubscribeSender:
+          return unsubscribeResult;
+        default:
+          throw new Error(`Unexpected command: ${command}`);
+      }
+    });
+
+    const transport = new TauriTransport(
+      invoker as <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>,
+    );
+
+    expect(
+      await transport.recordMessageBehavior({ messageId: "m1", action: "opened" }),
+    ).toEqual({ recorded: true });
+    expect(await transport.getAnalysisStats({ windowDays: 7 })).toEqual(analysisStats);
+    expect(await transport.getAnalysisStats()).toEqual(analysisStats);
+    expect(await transport.listDistillationRuns({ limit: 15 })).toEqual(
+      distillationRunsResult,
+    );
+    expect(await transport.runDistillation({ tier: "weekly" })).toEqual(
+      distillationRunsResult.runs[0],
+    );
+    expect(await transport.rollbackDistillationRun({ runId: "run-1" })).toEqual(
+      rollbackResult,
+    );
+    expect(
+      await transport.planCleanup({
+        scope: "category",
+        accountId: null,
+        categoryId: "promo",
+        messageIds: undefined,
+        olderThanDays: 30,
+        senderEmail: "promo@",
+        unreadOnly: null,
+        readOnly: true,
+        action: "expunge",
+      }),
+    ).toEqual(cleanupPlan);
+    expect(
+      await transport.executeCleanup({
+        action: "expunge",
+        messageIds: ["m1", "m2"],
+        reason: "清理过期广告",
+        urgentInteractive: undefined,
+      }),
+    ).toEqual(cleanupExecResult);
+    expect(
+      await transport.resolveApprovalBatch({
+        decisions: [
+          {
+            proposalId: "prop-99",
+            approved: true,
+            reviewerNote: "确认删除",
+          },
+          {
+            proposalId: "prop-100",
+            approved: false,
+            reviewerNote: undefined,
+          },
+        ],
+      }),
+    ).toEqual(batchResult);
+    expect(await transport.unsubscribeSender({ messageId: "m1" })).toEqual(
+      unsubscribeResult,
+    );
+
+    expect(invoker).toHaveBeenNthCalledWith(1, "record_message_behavior", {
+      messageId: "m1",
+      action: "opened",
+    });
+    expect(invoker).toHaveBeenNthCalledWith(2, "get_analysis_stats", {
+      windowDays: 7,
+    });
+    expect(invoker).toHaveBeenNthCalledWith(3, "get_analysis_stats", {});
+    expect(invoker).toHaveBeenNthCalledWith(4, "list_distillation_runs", {
+      limit: 15,
+    });
+    expect(invoker).toHaveBeenNthCalledWith(5, "run_distillation", {
+      tier: "weekly",
+    });
+    expect(invoker).toHaveBeenNthCalledWith(6, "rollback_distillation_run", {
+      runId: "run-1",
+    });
+    expect(invoker).toHaveBeenNthCalledWith(7, "plan_cleanup", {
+      scope: "category",
+      accountId: null,
+      categoryId: "promo",
+      olderThanDays: 30,
+      senderEmail: "promo@",
+      unreadOnly: null,
+      readOnly: true,
+      action: "expunge",
+    });
+    expect(invoker).toHaveBeenNthCalledWith(8, "execute_cleanup", {
+      action: "expunge",
+      messageIds: ["m1", "m2"],
+      reason: "清理过期广告",
+    });
+    expect(invoker).toHaveBeenNthCalledWith(9, "resolve_approval_batch", {
+      decisions: [
+        {
+          proposalId: "prop-99",
+          approved: true,
+          reviewerNote: "确认删除",
+        },
+        {
+          proposalId: "prop-100",
+          approved: false,
+        },
+      ],
+    });
+    expect(invoker).toHaveBeenNthCalledWith(10, "unsubscribe_sender", {
+      messageId: "m1",
+    });
+  });
+
+  it("supports all 9 Phase 3B + 4A stateful flows in BrowserMockTransport", async () => {
+    const transport = new BrowserMockTransport();
+
+    // 1. Telemetry behavior
+    expect(
+      await transport.recordMessageBehavior({
+        messageId: "msg-otp-aliyun-01",
+        action: "opened",
+      }),
+    ).toEqual({ recorded: true });
+    expect(transport.getRecordedBehaviors()).toHaveLength(1);
+
+    // 2. Analysis stats across windows
+    const stats7 = await transport.getAnalysisStats({ windowDays: 7 });
+    const stats30 = await transport.getAnalysisStats({ windowDays: 30 });
+    const stats90 = await transport.getAnalysisStats({ windowDays: 90 });
+    expect(stats7.windowDays).toBe(7);
+    expect(stats30.windowDays).toBe(30);
+    expect(stats90.windowDays).toBe(90);
+    expect(stats7.l0HitRate).toBeGreaterThanOrEqual(0);
+    expect(stats7.l0HitRate).toBeLessThanOrEqual(1);
+
+    // 3. Distillation run + rollback restores profile & rules
+    const initialDistill = await transport.listDistillationRuns();
+    expect(initialDistill.activeProfile?.version).toBe(3);
+
+    const dailyRun = await transport.runDistillation({ tier: "daily" });
+    expect(dailyRun.tier).toBe("daily");
+    expect(dailyRun.rulesCreated).toBe(1);
+
+    const monthlyRun = await transport.runDistillation({ tier: "monthly" });
+    expect(monthlyRun.tier).toBe("monthly");
+    const afterMonthly = await transport.listDistillationRuns();
+    expect(afterMonthly.activeProfile?.version).toBe(4);
+
+    const rollbackMonthly = await transport.rollbackDistillationRun({
+      runId: monthlyRun.id,
+    });
+    expect(rollbackMonthly.rolledBack).toBe(true);
+    expect(rollbackMonthly.restoredProfileVersion).toBe(3);
+    const afterRollback = await transport.listDistillationRuns();
+    expect(afterRollback.activeProfile?.version).toBe(3);
+
+    // 4. Plan cleanup (trash scope excludes starred & whitelist)
+    const trashPlan = await transport.planCleanup({
+      scope: "trash",
+      action: "expunge",
+    });
+    expect(trashPlan.candidateCount).toBe(4);
+    expect(trashPlan.eligibleCount).toBe(2);
+    expect(trashPlan.excludedStarredCount).toBe(1);
+    expect(trashPlan.excludedWhitelistCount).toBe(1);
+    expect(trashPlan.requiresApprovalQueue).toBe(true);
+    expect(trashPlan.topSenders[0]).toEqual({
+      senderEmail: "promo@clouddeals.example.com",
+      count: 2,
+    });
+
+    // 5. Execute expunge -> queues into Review Center -> resolveApprovalBatch executes with OS auth
+    const execQueued = await transport.executeCleanup({
+      action: "expunge",
+      messageIds: trashPlan.eligibleMessageIds,
+      reason: "清理过期垃圾箱广告",
+    });
+    expect(execQueued.status).toBe("queuedForReview");
+    expect(execQueued.queuedProposalId).toBeTruthy();
+
+    const approvals = await transport.listPendingApprovals();
+    expect(
+      approvals.some((item) => item.id === execQueued.queuedProposalId),
+    ).toBe(true);
+
+    const resolved = await transport.resolveApprovalBatch({
+      decisions: [
+        {
+          proposalId: execQueued.queuedProposalId!,
+          approved: true,
+          reviewerNote: "确认永久清理",
+        },
+      ],
+    });
+    expect(resolved.results[0]).toMatchObject({
+      proposalId: execQueued.queuedProposalId,
+      status: "executed",
+      osAuthVerified: true,
+    });
+
+    const trashPlanAfter = await transport.planCleanup({
+      scope: "trash",
+      action: "expunge",
+    });
+    expect(trashPlanAfter.eligibleCount).toBe(0);
+
+    // 6. Unsubscribe sender across RFC 8058, mailtoRequired, and unsupported
+    const rfcUnsub = await transport.unsubscribeSender({
+      messageId: "msg-newsletter-rust-05",
+    });
+    expect(rfcUnsub.status).toBe("unsubscribed");
+    expect(rfcUnsub.method).toBe("rfc8058OneClick");
+
+    const mailtoUnsub = await transport.unsubscribeSender({
+      messageId: "msg-newsletter-tanstack-11",
+    });
+    expect(mailtoUnsub.status).toBe("mailtoRequired");
+    expect(mailtoUnsub.method).toBe("mailto");
+    expect(mailtoUnsub.target).toMatch(/^mailto:/);
+
+    const unsupportedUnsub = await transport.unsubscribeSender({
+      messageId: "msg-otp-aliyun-01",
+    });
+    expect(unsupportedUnsub.status).toBe("unsupported");
+  });
 });

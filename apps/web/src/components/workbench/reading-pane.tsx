@@ -1,11 +1,13 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   ArchiveIcon,
   ArrowLeftIcon,
+  BellOffIcon,
   Code2Icon,
   FileTextIcon,
   ImageIcon,
   ImageOffIcon,
+  Loader2Icon,
   LockIcon,
   MailIcon,
   MailOpenIcon,
@@ -42,16 +44,28 @@ import {
 } from "@/lib/sandbox-preview-doc";
 import { useTheme } from "@/lib/theme";
 import { cn } from "@/lib/utils";
+import { useRecordMessageBehavior } from "@/services/queries/cleanup";
 import { sanitizeCredentialError } from "@/services/queries/credentials";
 import { useMessageDetail } from "@/services/queries/messages";
-import type { CategorySummary } from "@/services/transport";
+import type {
+  CategorySummary,
+  TuulikTransport,
+} from "@/services/transport";
 import { useTuulikTransport } from "@/services/transport/context";
+import type { CleanupPlanRequest } from "./cleanup-review-dialog";
 import { MarkTriagePopover } from "./mark-triage-popover";
+import { UnsubscribeResultBanner } from "./unsubscribe-result-banner";
+import { useTargetUnsubscribe } from "./use-target-unsubscribe";
+
+// Session-level deduplication per transport instance so re-renders or mobile pane toggles never double-report `opened`.
+const MAX_REPORTED_OPENED_CACHE = 5_000;
+const reportedOpenedByTransport = new WeakMap<TuulikTransport, Set<string>>();
 
 export interface ReadingPaneProps {
   messageId: string | null;
   categoriesById: Map<string, CategorySummary>;
   onToggleRead: (messageId: string, nextIsRead: boolean) => void;
+  onRequestCleanup?: (request: CleanupPlanRequest) => void;
   showBackButton?: boolean;
   onBackToList?: () => void;
 }
@@ -62,12 +76,21 @@ export function ReadingPane({
   messageId,
   categoriesById,
   onToggleRead,
+  onRequestCleanup,
   showBackButton = false,
   onBackToList,
 }: ReadingPaneProps) {
   const transport = useTuulikTransport();
   const { resolvedTheme } = useTheme();
   const detailQuery = useMessageDetail(messageId);
+  const { mutateAsync: recordBehavior } = useRecordMessageBehavior();
+  const {
+    result: unsubResult,
+    error: unsubError,
+    isPending: isUnsubscribing,
+    trigger: handleUnsubscribeSender,
+    dismiss: dismissUnsubscribe,
+  } = useTargetUnsubscribe(messageId);
   const [viewMode, setViewMode] = useState<ReadingViewMode>("html");
   // Per-message consent map: allowing remote images on one message never leaks to other messages.
   const [allowedRemoteImageIds, setAllowedRemoteImageIds] = useState<Set<string>>(
@@ -75,6 +98,31 @@ export function ReadingPane({
   );
 
   const detail = detailQuery.data ?? null;
+
+  // Silent behavior telemetry on opening a message, deduplicated per session & transport.
+  useEffect(() => {
+    if (!detail?.id) {
+      return;
+    }
+    let reportedSet = reportedOpenedByTransport.get(transport);
+    if (!reportedSet) {
+      reportedSet = new Set<string>();
+      reportedOpenedByTransport.set(transport, reportedSet);
+    }
+    if (reportedSet.has(detail.id)) {
+      return;
+    }
+    if (reportedSet.size >= MAX_REPORTED_OPENED_CACHE) {
+      const oldestKey = reportedSet.values().next().value;
+      if (oldestKey !== undefined) {
+        reportedSet.delete(oldestKey);
+      }
+    }
+    reportedSet.add(detail.id);
+    void recordBehavior({ messageId: detail.id, action: "opened" }).catch(() => {
+      // Silent best-effort telemetry: never interrupt reading on transient failure.
+    });
+  }, [detail?.id, recordBehavior, transport]);
   const allowRemoteImages = detail ? allowedRemoteImageIds.has(detail.id) : false;
   const categoryList = useMemo(
     () => Array.from(categoriesById.values()),
@@ -134,7 +182,7 @@ export function ReadingPane({
     );
   }
 
-  if (detailQuery.isLoading) {
+  if (detailQuery.isLoading || (detailQuery.isPending && !detailQuery.error)) {
     return (
       <section
         aria-label="邮件阅读区加载中"
@@ -330,6 +378,23 @@ export function ReadingPane({
             }
           />
 
+          <Button
+            type="button"
+            variant="outline"
+            size="xs"
+            disabled={isUnsubscribing}
+            onClick={() => void handleUnsubscribeSender()}
+            aria-label="退订发件人"
+            className="h-7 gap-1 px-2 text-[11px]"
+          >
+            {isUnsubscribing ? (
+              <Loader2Icon className="size-3 animate-spin" aria-hidden="true" />
+            ) : (
+              <BellOffIcon className="size-3" aria-hidden="true" />
+            )}
+            <span className="hidden sm:inline">退订发件人</span>
+          </Button>
+
           <Tooltip>
             <TooltipTrigger
               render={
@@ -337,13 +402,24 @@ export function ReadingPane({
                   type="button"
                   variant="ghost"
                   size="icon-sm"
-                  aria-label="归档（占位）"
-                  onClick={() =>
-                    notifyUpcomingAction(
-                      "归档队列（后续阶段接入）",
-                      "写操作将经持久化幂等 mutation_queue 由 tuulik-daemon 异步回写远端邮局。",
-                    )
-                  }
+                  aria-label="归档此邮件"
+                  onClick={() => {
+                    if (onRequestCleanup) {
+                      onRequestCleanup({
+                        scope: "selectedMessages",
+                        accountId: detail.accountId,
+                        categoryId: detail.categoryId,
+                        messageIds: [detail.id],
+                        action: "archive",
+                        scopeLabel: `单封归档：${detail.fromName}`,
+                      });
+                    } else {
+                      notifyUpcomingAction(
+                        "归档预览",
+                        "请在工作台上下文中发起 Mark-and-Review 归档确认。",
+                      );
+                    }
+                  }}
                 />
               }
             >
@@ -359,13 +435,24 @@ export function ReadingPane({
                   type="button"
                   variant="ghost"
                   size="icon-sm"
-                  aria-label="移至垃圾箱（占位）"
-                  onClick={() =>
-                    notifyUpcomingAction(
-                      "可逆移至垃圾箱（Phase 4A 接入）",
-                      "批量或永久删除均须通过 CleanupGuard 白名单/星标护栏与 Mark-and-Review 确认。",
-                    )
-                  }
+                  aria-label="移至垃圾箱"
+                  onClick={() => {
+                    if (onRequestCleanup) {
+                      onRequestCleanup({
+                        scope: "selectedMessages",
+                        accountId: detail.accountId,
+                        categoryId: detail.categoryId,
+                        messageIds: [detail.id],
+                        action: "trash",
+                        scopeLabel: `移至垃圾箱：${detail.fromName}`,
+                      });
+                    } else {
+                      notifyUpcomingAction(
+                        "可逆移至垃圾箱",
+                        "请在工作台上下文中发起 Mark-and-Review 清理确认。",
+                      );
+                    }
+                  }}
                 />
               }
             >
@@ -442,6 +529,18 @@ export function ReadingPane({
                 </span>
               </span>
             ))}
+          </div>
+        )}
+
+        {(unsubResult || unsubError) && (
+          <div className="pt-1">
+            <UnsubscribeResultBanner
+              result={unsubResult}
+              error={unsubError}
+              isRetrying={isUnsubscribing}
+              onRetry={() => void handleUnsubscribeSender()}
+              onDismiss={dismissUnsubscribe}
+            />
           </div>
         )}
       </header>
