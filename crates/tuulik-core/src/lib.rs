@@ -31,7 +31,8 @@ pub use credentials::{
 pub use domain::{
     ApprovalKind, ApprovalSource, ApprovalStatus, AuthMode, CredentialKind,
     DistillationStatus, DistillationTier, McpAccessMode, McpToolTier,
-    RuleMatchType, RuleSource, SyncStatus, TriageSource, Urgency,
+    ProviderRegion, RuleMatchType, RuleSource, SyncStatus, TriageSource,
+    Urgency,
 };
 pub use dto::{
     AccountSummaryDto, AiRoutingStatusDto, ApprovalDecisionDto,
@@ -40,7 +41,7 @@ pub use dto::{
     DeleteCredentialRequest, DeleteCredentialResponse, MessageSearchHitDto,
     NewAccount, NewAnalysisRecord, NewApprovalProposal, NewAuditLog,
     NewCategory, NewCorrectionMemory, NewDistillationRun, NewMessage, NewRule,
-    NewUserProfilePrompt, SaveCredentialRequest,
+    NewUserProfilePrompt, ProviderDetectionDto, SaveCredentialRequest,
 };
 pub use error::CoreError;
 pub use service::{ServiceRuntimeInfo, TuulikService};

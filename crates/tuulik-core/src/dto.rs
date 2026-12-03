@@ -11,8 +11,8 @@ use zeroize::{Zeroize, ZeroizeOnDrop};
 
 use crate::domain::{
     ApprovalKind, ApprovalSource, ApprovalStatus, AuthMode, CredentialKind,
-    DistillationStatus, DistillationTier, RuleMatchType, RuleSource,
-    SyncStatus, TriageSource, Urgency,
+    DistillationStatus, DistillationTier, ProviderRegion, RuleMatchType,
+    RuleSource, SyncStatus, TriageSource, Urgency,
 };
 
 /// Monotonic schema version for cross-platform DTO compatibility checks.
@@ -28,6 +28,23 @@ pub struct DaemonStatusDto {
     pub active_accounts: u32,
     pub next_distillation_at: Option<String>,
     pub pending_approval_count: u32,
+}
+
+/// Phase 2 Contract #1: `detect_mail_provider`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderDetectionDto {
+    pub provider_id: String,
+    pub display_name: String,
+    pub region: ProviderRegion,
+    pub imap_host: String,
+    pub imap_port: u16,
+    pub smtp_host: String,
+    pub smtp_port: u16,
+    pub recommended_auth: AuthMode,
+    pub requires_rfc2971_id: bool,
+    pub max_concurrent_connections: u8,
+    pub setup_hint: String,
 }
 
 /// Day-1 Contract #2: `list_accounts` element.

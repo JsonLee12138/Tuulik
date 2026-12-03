@@ -79,6 +79,24 @@ impl AuthMode {
             Self::BasicTls => "basic_tls",
         }
     }
+
+    pub fn from_db(value: &str) -> Option<Self> {
+        match value {
+            "oauth2_pkce" => Some(Self::Oauth2Pkce),
+            "app_password" => Some(Self::AppPassword),
+            "basic_tls" => Some(Self::BasicTls),
+            _ => None,
+        }
+    }
+}
+
+/// Geographic/compatibility classification for an email provider.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ProviderRegion {
+    Overseas,
+    China,
+    Custom,
 }
 
 /// Provenance of a message triage decision.

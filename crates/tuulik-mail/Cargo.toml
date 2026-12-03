@@ -8,9 +8,25 @@ repository.workspace = true
 description = "Cross-platform email provider registry (domestic & international) and IMAP/IDLE/SMTP/JMAP transport abstractions for Tuulik"
 
 [dependencies]
+base64.workspace = true
+encoding_rs.workspace = true
+mail-parser.workspace = true
+rand_core.workspace = true
+rustls.workspace = true
 serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
 thiserror.workspace = true
+tokio.workspace = true
+tokio-rustls.workspace = true
+tracing.workspace = true
 tuulik-core.workspace = true
+url.workspace = true
+webpki-roots.workspace = true
+zeroize.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
 
 [lints]
 workspace = true

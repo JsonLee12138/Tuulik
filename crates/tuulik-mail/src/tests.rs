@@ -1,13 +1,60 @@
-use tuulik_core::AuthMode;
+use std::collections::HashMap;
+use std::fmt::Write as _;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::net::TcpListener;
+use tuulik_core::{AuthMode, ProviderRegion, SecretString, SyncStatus};
 
 use crate::error::MailError;
+use crate::imap_sync::{
+    AccountConcurrencyLimiter, ImapCredentials, ImapSession, sync_imap_stream,
+};
+use crate::oauth::{
+    AccountAuthStateSink, BoxOAuthFuture, OAuthCredentialBackend,
+    OAuthHttpClient, OAuthHttpResponse, OAuthProviderConfig, OAuthTokenSet,
+    PkceSession, SingleFlightTokenRefresher, build_authorization_url,
+    build_xoauth2_sasl_response, exchange_authorization_code,
+    verify_oauth_state,
+};
 use crate::provider::{
-    CanonicalFolderRole, ProviderRegistry, build_rfc2971_id_command,
+    CanonicalFolderRole, ProviderRegistry, ServerOverrides,
+    build_rfc2971_id_command,
 };
 use crate::transport::{
     BasicSyncEngine, FetchedEnvelope, IdleKeepalivePolicy, MailTransport,
     MockMailTransport, ProtocolKind, SessionState, SyncCheckpoint, SyncEngine,
 };
+
+fn sample_envelope(
+    uid: u32,
+    message_id: &str,
+    from: &str,
+    subject: &str,
+    body: &str,
+    received_at: i64,
+) -> FetchedEnvelope {
+    FetchedEnvelope {
+        remote_uid: uid,
+        message_id: Some(message_id.to_owned()),
+        thread_id: Some(message_id.to_owned()),
+        gmail_labels: Vec::new(),
+        from_name: None,
+        from_email: from.to_owned(),
+        to_emails: Vec::new(),
+        cc_emails: Vec::new(),
+        subject: subject.to_owned(),
+        snippet: body.to_owned(),
+        body_text: body.to_owned(),
+        body_html: None,
+        attachments: Vec::new(),
+        is_read: false,
+        is_starred: false,
+        received_at,
+    }
+}
 
 #[test]
 fn detects_overseas_and_domestic_providers_with_quirk_flags() {
@@ -16,9 +63,17 @@ fn detects_overseas_and_domestic_providers_with_quirk_flags() {
         .expect("valid email")
         .expect("gmail profile");
     assert_eq!(gmail.id, "gmail");
+    assert_eq!(gmail.region, ProviderRegion::Overseas);
     assert!(gmail.use_gmail_extensions);
     assert!(gmail.auth_modes.contains(&AuthMode::Oauth2Pkce));
     assert!(!gmail.requires_rfc2971_id);
+
+    let gmail_dto = ProviderRegistry::detect_provider_dto("Alice@Gmail.com")
+        .expect("gmail dto");
+    assert_eq!(gmail_dto.provider_id, "gmail");
+    assert_eq!(gmail_dto.region, ProviderRegion::Overseas);
+    assert_eq!(gmail_dto.recommended_auth, AuthMode::Oauth2Pkce);
+    assert!(!gmail_dto.setup_hint.is_empty());
 
     // Outlook / M365
     let outlook = ProviderRegistry::detect_by_email("bob@hotmail.com")
@@ -40,9 +95,45 @@ fn detects_overseas_and_domestic_providers_with_quirk_flags() {
     assert_eq!(fastmail.id, "fastmail");
     assert!(fastmail.supports_jmap);
 
+    // Yahoo
+    let yahoo = ProviderRegistry::detect_by_email("user@yahoo.com")
+        .expect("valid")
+        .expect("yahoo");
+    assert_eq!(yahoo.id, "yahoo");
+    assert_eq!(yahoo.imap_host, "imap.mail.yahoo.com");
+
+    // Custom domain fallback + explicit overrides
+    let custom = ProviderRegistry::detect_provider_dto_with_hooks(
+        "dev@selfhosted.example",
+        &[],
+        &[],
+        Some(&ServerOverrides {
+            imap_host: Some("mail.selfhosted.example".to_owned()),
+            imap_port: Some(1993),
+            smtp_host: Some("smtp.selfhosted.example".to_owned()),
+            smtp_port: Some(587),
+            auth_mode: Some(AuthMode::AppPassword),
+            provider_id: None,
+        }),
+    )
+    .expect("custom dto");
+    assert_eq!(custom.provider_id, "custom");
+    assert_eq!(custom.region, ProviderRegion::Custom);
+    assert_eq!(custom.imap_host, "mail.selfhosted.example");
+    assert_eq!(custom.imap_port, 1993);
+    assert_eq!(custom.smtp_port, 587);
+    assert_eq!(custom.recommended_auth, AuthMode::AppPassword);
+
     // NetEase 163 / 126 / Yeah / Qiye (RFC 2971 required)
     for (email, expected_id, expected_imap, expected_smtp) in [
         ("dev@163.com", "netease_163", "imap.163.com", "smtp.163.com"),
+        (
+            "vip@vip.163.com",
+            "netease_163",
+            "imap.163.com",
+            "smtp.163.com",
+        ),
+        ("vip@188.com", "netease_163", "imap.163.com", "smtp.163.com"),
         ("dev@126.com", "netease_126", "imap.126.com", "smtp.126.com"),
         (
             "user@yeah.net",
@@ -61,6 +152,7 @@ fn detects_overseas_and_domestic_providers_with_quirk_flags() {
             .expect("valid email")
             .expect("netease profile");
         assert_eq!(profile.id, expected_id);
+        assert_eq!(profile.region, ProviderRegion::China);
         assert_eq!(profile.imap_host, expected_imap);
         assert_eq!(profile.smtp_host, expected_smtp);
         assert!(
@@ -102,6 +194,7 @@ fn detects_overseas_and_domestic_providers_with_quirk_flags() {
         .expect("valid")
         .expect("feishu");
     assert_eq!(feishu.id, "feishu");
+    assert_eq!(feishu.region, ProviderRegion::China);
     assert_eq!(feishu.imap_host, "imap.feishu.cn");
     assert_eq!(feishu.smtp_host, "smtp.feishu.cn");
 
@@ -109,12 +202,14 @@ fn detects_overseas_and_domestic_providers_with_quirk_flags() {
         .expect("valid")
         .expect("lark");
     assert_eq!(lark.id, "lark");
+    assert_eq!(lark.region, ProviderRegion::Overseas);
     assert_eq!(lark.imap_host, "imap.larksuite.com");
     assert_eq!(lark.smtp_host, "smtp.larksuite.com");
 
-    // Sina & 139 (GB18030 fallback)
+    // Sina, Sohu & 139 (GB18030 fallback)
     for (email, expected_id) in [
         ("old@sina.com", "sina"),
+        ("old@sohu.com", "sohu"),
         ("13800138000@139.com", "mail_139"),
     ] {
         let profile = ProviderRegistry::detect_by_email(email)
@@ -163,7 +258,6 @@ fn rfc2971_command_folder_mapping_and_mock_sync_engine() {
     assert!(cmd.starts_with("ID (\"name\" \"Tuulik\""));
     assert!(cmd.contains("\"version\" \"0.1.0\""));
 
-    // Reject IMAP injection payloads in version string.
     for bad in ["", "0.1.0\" INJECT", "0.1.0\\bad", "0.1.0\r\nA2 LOGOUT"] {
         assert!(
             build_rfc2971_id_command(bad).is_err(),
@@ -189,22 +283,22 @@ fn rfc2971_command_folder_mapping_and_mock_sync_engine() {
     let transport = MockMailTransport {
         protocol: Some(ProtocolKind::ImapSmtp),
         pending_messages: vec![
-            FetchedEnvelope {
-                remote_uid: 10,
-                message_id: Some("<10@test>".to_owned()),
-                from_email: "a@example.com".to_owned(),
-                subject: "First".to_owned(),
-                body_text: "Hello".to_owned(),
-                received_at: 100,
-            },
-            FetchedEnvelope {
-                remote_uid: 11,
-                message_id: Some("<11@test>".to_owned()),
-                from_email: "b@example.com".to_owned(),
-                subject: "Second".to_owned(),
-                body_text: "World".to_owned(),
-                received_at: 200,
-            },
+            sample_envelope(
+                10,
+                "<10@test>",
+                "a@example.com",
+                "First",
+                "Hello",
+                100,
+            ),
+            sample_envelope(
+                11,
+                "<11@test>",
+                "b@example.com",
+                "Second",
+                "World",
+                200,
+            ),
         ],
     };
     assert_eq!(transport.protocol_kind(), ProtocolKind::ImapSmtp);
@@ -224,4 +318,605 @@ fn rfc2971_command_folder_mapping_and_mock_sync_engine() {
     assert_eq!(batch.messages.len(), 1);
     assert_eq!(batch.messages[0].remote_uid, 11);
     assert_eq!(batch.next_checkpoint.last_seen_uid, 11);
+}
+
+#[derive(Default)]
+struct MemoryOAuthStore {
+    tokens: Mutex<HashMap<String, OAuthTokenSet>>,
+    save_calls: AtomicUsize,
+}
+
+impl OAuthCredentialBackend for MemoryOAuthStore {
+    fn load_token_set(
+        &self,
+        account_id: &str,
+    ) -> Result<Option<OAuthTokenSet>, MailError> {
+        let guard = self.tokens.lock().expect("lock memory store");
+        Ok(guard.get(account_id).cloned())
+    }
+
+    fn save_token_set(
+        &self,
+        account_id: &str,
+        tokens: &OAuthTokenSet,
+    ) -> Result<(), MailError> {
+        self.save_calls.fetch_add(1, Ordering::SeqCst);
+        self.tokens
+            .lock()
+            .expect("lock memory store")
+            .insert(account_id.to_owned(), tokens.clone());
+        Ok(())
+    }
+}
+
+#[derive(Default)]
+struct RecordingAuthSink {
+    statuses: Mutex<Vec<(String, SyncStatus)>>,
+}
+
+impl AccountAuthStateSink for RecordingAuthSink {
+    fn mark_auth_status(
+        &self,
+        account_id: &str,
+        status: SyncStatus,
+        _reason: Option<&str>,
+    ) -> Result<(), MailError> {
+        self.statuses
+            .lock()
+            .expect("lock sink")
+            .push((account_id.to_owned(), status));
+        Ok(())
+    }
+}
+
+struct MockOAuthHttp {
+    calls: AtomicUsize,
+    delay: Duration,
+    response: OAuthHttpResponse,
+}
+
+impl OAuthHttpClient for MockOAuthHttp {
+    fn post_form<'a>(
+        &'a self,
+        _url: &'a str,
+        _form_fields: &'a [(String, String)],
+    ) -> BoxOAuthFuture<'a, OAuthHttpResponse> {
+        let delay = self.delay;
+        let response = self.response.clone();
+        Box::pin(async move {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            if !delay.is_zero() {
+                tokio::time::sleep(delay).await;
+            }
+            Ok(response)
+        })
+    }
+}
+
+#[tokio::test]
+async fn oauth2_pkce_xoauth2_and_single_flight_refresh_coalesce_concurrent_calls()
+ {
+    let cfg = OAuthProviderConfig::gmail(
+        "byo-gmail-client-id",
+        "http://127.0.0.1:42100/callback",
+    );
+    let pkce = PkceSession::generate();
+    assert!(format!("{pkce:?}").contains("[REDACTED]"));
+    assert!(!format!("{pkce:?}").contains(pkce.code_verifier()));
+
+    let auth_url =
+        build_authorization_url(&cfg, &pkce, Some("alice@gmail.com"))
+            .expect("auth url");
+    assert!(auth_url.contains("code_challenge_method=S256"));
+    assert!(auth_url.contains("client_id=byo-gmail-client-id"));
+    assert!(auth_url.contains("access_type=offline"));
+
+    verify_oauth_state(pkce.state(), pkce.state()).expect("state matches");
+    assert!(verify_oauth_state(pkce.state(), "tampered").is_err());
+
+    // Verify XOAUTH2 SASL exact format.
+    let sasl = build_xoauth2_sasl_response("alice@gmail.com", "ya29.token123")
+        .expect("xoauth2");
+    let decoded = base64::Engine::decode(
+        &base64::engine::general_purpose::STANDARD,
+        sasl.as_str(),
+    )
+    .expect("base64 decode");
+    assert_eq!(
+        decoded,
+        b"user=alice@gmail.com\x01auth=Bearer ya29.token123\x01\x01"
+    );
+
+    // Code exchange test.
+    let exchange_http = MockOAuthHttp {
+        calls: AtomicUsize::new(0),
+        delay: Duration::ZERO,
+        response: OAuthHttpResponse {
+            status: 200,
+            body: r#"{"access_token":"ya29.init","refresh_token":"1//ref1","expires_in":3600,"token_type":"Bearer"}"#.to_owned(),
+        },
+    };
+    let initial = exchange_authorization_code(
+        &exchange_http,
+        &cfg,
+        &pkce,
+        "auth-code-123",
+        1_700_000_000,
+    )
+    .await
+    .expect("exchange code");
+    assert_eq!(initial.access_token, "ya29.init");
+    assert_eq!(initial.refresh_token.as_deref(), Some("1//ref1"));
+
+    // Single-flight refresh: 10 concurrent tasks hit expiring account -> exactly
+    // 1 upstream HTTP request and persisted write-back.
+    let store = Arc::new(MemoryOAuthStore::default());
+    store
+        .save_token_set(
+            "acc-gmail",
+            &OAuthTokenSet {
+                access_token: "ya29.stale".to_owned(),
+                refresh_token: Some("1//ref1".to_owned()),
+                expires_at_epoch: 1_700_000_050,
+                token_type: "Bearer".to_owned(),
+                scope: None,
+            },
+        )
+        .expect("seed expiring token");
+    let initial_saves = store.save_calls.load(Ordering::SeqCst);
+
+    let refresh_http = Arc::new(MockOAuthHttp {
+        calls: AtomicUsize::new(0),
+        delay: Duration::from_millis(40),
+        response: OAuthHttpResponse {
+            status: 200,
+            body: r#"{"access_token":"ya29.fresh","expires_in":3600,"token_type":"Bearer"}"#.to_owned(),
+        },
+    });
+    let sink = Arc::new(RecordingAuthSink::default());
+    let refresher = Arc::new(SingleFlightTokenRefresher::new(
+        refresh_http.clone(),
+        store.clone(),
+        sink.clone(),
+    ));
+
+    let mut handles = Vec::new();
+    for _ in 0..10 {
+        let r = refresher.clone();
+        let c = cfg.clone();
+        handles.push(tokio::spawn(async move {
+            r.get_valid_token("acc-gmail", &c, Some(1_700_000_000))
+                .await
+        }));
+    }
+    for h in handles {
+        let tok = h.await.expect("join").expect("refreshed token");
+        assert_eq!(tok.access_token, "ya29.fresh");
+        assert_eq!(tok.refresh_token.as_deref(), Some("1//ref1"));
+    }
+
+    assert_eq!(
+        refresh_http.calls.load(Ordering::SeqCst),
+        1,
+        "single-flight must coalesce 10 concurrent refreshes into 1 HTTP call"
+    );
+    assert_eq!(store.save_calls.load(Ordering::SeqCst), initial_saves + 1);
+    let persisted = store
+        .load_token_set("acc-gmail")
+        .expect("load")
+        .expect("present");
+    assert_eq!(persisted.access_token, "ya29.fresh");
+}
+
+#[tokio::test]
+async fn oauth2_invalid_grant_marks_auth_expired_without_retry_loop() {
+    let cfg = OAuthProviderConfig::outlook(
+        "byo-m365-client-id",
+        "http://127.0.0.1:42100/callback",
+    );
+    let store = Arc::new(MemoryOAuthStore::default());
+    store
+        .save_token_set(
+            "acc-outlook",
+            &OAuthTokenSet {
+                access_token: "eyJ.expired".to_owned(),
+                refresh_token: Some("0.revoked".to_owned()),
+                expires_at_epoch: 1_700_000_000,
+                token_type: "Bearer".to_owned(),
+                scope: None,
+            },
+        )
+        .expect("seed");
+
+    let http = Arc::new(MockOAuthHttp {
+        calls: AtomicUsize::new(0),
+        delay: Duration::ZERO,
+        response: OAuthHttpResponse {
+            status: 400,
+            body: r#"{"error":"invalid_grant","error_description":"AADSTS70000: refresh token expired"}"#.to_owned(),
+        },
+    });
+    let sink = Arc::new(RecordingAuthSink::default());
+    let refresher =
+        SingleFlightTokenRefresher::new(http.clone(), store, sink.clone());
+
+    let err1 = refresher
+        .get_valid_token("acc-outlook", &cfg, Some(1_700_000_100))
+        .await
+        .expect_err("must fail with AuthExpired");
+    assert!(
+        matches!(err1, MailError::AuthExpired(ref id) if id == "acc-outlook")
+    );
+    assert_eq!(http.calls.load(Ordering::SeqCst), 1);
+
+    // Subsequent calls must short-circuit as AuthExpired without issuing
+    // another external HTTP request (zero retry loop).
+    let err2 = refresher
+        .get_valid_token("acc-outlook", &cfg, Some(1_700_000_200))
+        .await
+        .expect_err("must stay AuthExpired");
+    assert!(matches!(err2, MailError::AuthExpired(_)));
+    assert_eq!(http.calls.load(Ordering::SeqCst), 1);
+
+    let recorded = sink.statuses.lock().expect("lock sink").clone();
+    assert_eq!(
+        recorded,
+        vec![("acc-outlook".to_owned(), SyncStatus::AuthExpired)]
+    );
+}
+
+#[derive(Clone)]
+struct MockImapMsg {
+    uid: u32,
+    modseq: u64,
+    flags: String,
+    gm_thrid: Option<u64>,
+    gm_labels: Vec<String>,
+    raw_rfc5322: Vec<u8>,
+}
+
+struct MockImapState {
+    uid_validity: u32,
+    messages: Vec<MockImapMsg>,
+    capabilities: Vec<String>,
+}
+
+async fn spawn_mock_imap_server(
+    state: Arc<Mutex<MockImapState>>,
+) -> std::net::SocketAddr {
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind loopback");
+    let addr = listener.local_addr().expect("local addr");
+
+    tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            let st = state.clone();
+            tokio::spawn(async move {
+                let mut reader = BufReader::new(stream);
+                let _ = reader
+                    .get_mut()
+                    .write_all(b"* OK Tuulik Mock IMAP Ready\r\n")
+                    .await;
+                let mut line = String::new();
+                loop {
+                    line.clear();
+                    let Ok(n) = reader.read_line(&mut line).await else {
+                        break;
+                    };
+                    if n == 0 {
+                        break;
+                    }
+                    let trimmed = line.trim();
+                    let mut parts = trimmed.splitn(2, ' ');
+                    let tag = parts.next().unwrap_or("A0").to_owned();
+                    let cmd = parts.next().unwrap_or("").to_owned();
+                    let upper = cmd.to_ascii_uppercase();
+
+                    if upper == "CAPABILITY" {
+                        let caps =
+                            st.lock().expect("lock").capabilities.join(" ");
+                        let resp = format!(
+                            "* CAPABILITY {caps}\r\n{tag} OK CAPABILITY completed\r\n"
+                        );
+                        let _ =
+                            reader.get_mut().write_all(resp.as_bytes()).await;
+                    } else if upper.starts_with("LOGIN ")
+                        || upper.starts_with("AUTHENTICATE XOAUTH2 ")
+                    {
+                        let resp = format!("{tag} OK Authenticated\r\n");
+                        let _ =
+                            reader.get_mut().write_all(resp.as_bytes()).await;
+                    } else if upper.starts_with("LIST ") {
+                        let resp = format!(
+                            "* LIST (\\HasNoChildren) \"/\" \"INBOX\"\r\n\
+                             * LIST (\\HasNoChildren \\Sent) \"/\" \"[Gmail]/Sent Mail\"\r\n\
+                             {tag} OK LIST completed\r\n"
+                        );
+                        let _ =
+                            reader.get_mut().write_all(resp.as_bytes()).await;
+                    } else if upper.starts_with("SELECT ")
+                        || upper.starts_with("EXAMINE ")
+                    {
+                        let (exists, uidv, uidnext, max_modseq) = {
+                            let guard = st.lock().expect("lock");
+                            let max_uid = guard
+                                .messages
+                                .iter()
+                                .map(|m| m.uid)
+                                .max()
+                                .unwrap_or(0);
+                            let max_ms = guard
+                                .messages
+                                .iter()
+                                .map(|m| m.modseq)
+                                .max()
+                                .unwrap_or(1);
+                            (
+                                guard.messages.len(),
+                                guard.uid_validity,
+                                max_uid + 1,
+                                max_ms,
+                            )
+                        };
+                        let resp = format!(
+                            "* {exists} EXISTS\r\n\
+                             * OK [UIDVALIDITY {uidv}] UIDs valid\r\n\
+                             * OK [UIDNEXT {uidnext}] Predicted next UID\r\n\
+                             * OK [HIGHESTMODSEQ {max_modseq}] Highest\r\n\
+                             {tag} OK [READ-WRITE] SELECT completed\r\n"
+                        );
+                        let _ =
+                            reader.get_mut().write_all(resp.as_bytes()).await;
+                    } else if upper.starts_with("UID FETCH ") {
+                        let changed_since: Option<u64> = upper
+                            .split("CHANGEDSINCE ")
+                            .nth(1)
+                            .and_then(|s| s.trim_end_matches(')').parse().ok());
+                        let start_uid: u32 = upper
+                            .strip_prefix("UID FETCH ")
+                            .and_then(|s| s.split(':').next())
+                            .and_then(|n| n.parse().ok())
+                            .unwrap_or(1);
+                        let msgs = st.lock().expect("lock").messages.clone();
+                        for (idx, msg) in msgs.iter().enumerate() {
+                            let include = if let Some(since) = changed_since {
+                                msg.modseq > since
+                            } else {
+                                msg.uid >= start_uid
+                            };
+                            if !include {
+                                continue;
+                            }
+                            let mut extra = String::new();
+                            if let Some(thrid) = msg.gm_thrid {
+                                let _ =
+                                    write!(&mut extra, " X-GM-THRID {thrid}");
+                            }
+                            if !msg.gm_labels.is_empty() {
+                                let labels = msg
+                                    .gm_labels
+                                    .iter()
+                                    .map(|l| {
+                                        if l.starts_with('\\')
+                                            && !l.contains(' ')
+                                        {
+                                            l.clone()
+                                        } else {
+                                            let escaped = l
+                                                .replace('\\', "\\\\")
+                                                .replace('"', "\\\"");
+                                            format!("\"{escaped}\"")
+                                        }
+                                    })
+                                    .collect::<Vec<_>>()
+                                    .join(" ");
+                                let _ = write!(
+                                    &mut extra,
+                                    " X-GM-LABELS ({labels})"
+                                );
+                            }
+                            let seq = idx + 1;
+                            let head = format!(
+                                "* {seq} FETCH (UID {} MODSEQ ({}) FLAGS ({}){extra} BODY[] {{{}}}\r\n",
+                                msg.uid,
+                                msg.modseq,
+                                msg.flags,
+                                msg.raw_rfc5322.len()
+                            );
+                            let _ = reader
+                                .get_mut()
+                                .write_all(head.as_bytes())
+                                .await;
+                            let _ = reader
+                                .get_mut()
+                                .write_all(&msg.raw_rfc5322)
+                                .await;
+                            let _ = reader.get_mut().write_all(b")\r\n").await;
+                        }
+                        let done = format!("{tag} OK UID FETCH completed\r\n");
+                        let _ =
+                            reader.get_mut().write_all(done.as_bytes()).await;
+                    } else if upper == "LOGOUT" {
+                        let resp = format!(
+                            "* BYE Closing\r\n{tag} OK LOGOUT completed\r\n"
+                        );
+                        let _ =
+                            reader.get_mut().write_all(resp.as_bytes()).await;
+                        break;
+                    } else {
+                        let resp = format!("{tag} BAD Unsupported command\r\n");
+                        let _ =
+                            reader.get_mut().write_all(resp.as_bytes()).await;
+                    }
+                }
+            });
+        }
+    });
+
+    addr
+}
+
+#[tokio::test]
+async fn imap_sync_handles_initial_incremental_uidvalidity_reset_and_gmail_extensions()
+ {
+    let raw_msg1 = b"From: Alice <alice@example.com>\r\n\
+                     To: bob@gmail.com\r\n\
+                     Subject: Phase 2 Sync Test\r\n\
+                     Message-ID: <msg1@example.com>\r\n\
+                     Date: Thu, 03 Dec 2026 08:00:00 +0000\r\n\
+                     Content-Type: text/plain; charset=utf-8\r\n\r\n\
+                     Hello from Gmail IMAP!";
+    let state = Arc::new(Mutex::new(MockImapState {
+        uid_validity: 1001,
+        capabilities: vec![
+            "IMAP4rev1".to_owned(),
+            "AUTH=XOAUTH2".to_owned(),
+            "CONDSTORE".to_owned(),
+            "X-GM-EXT-1".to_owned(),
+        ],
+        messages: vec![MockImapMsg {
+            uid: 10,
+            modseq: 500,
+            flags: "\\Seen \\Flagged".to_owned(),
+            gm_thrid: Some(1_789_012_345),
+            gm_labels: vec!["\\Inbox".to_owned(), "Important".to_owned()],
+            raw_rfc5322: raw_msg1.to_vec(),
+        }],
+    }));
+
+    let addr = spawn_mock_imap_server(state.clone()).await;
+    let gmail = ProviderRegistry::by_id("gmail").expect("gmail profile");
+    let limiter = AccountConcurrencyLimiter::new();
+    let creds = ImapCredentials::XOAuth2 {
+        email: "bob@gmail.com".to_owned(),
+        access_token: SecretString::new("ya29.mock-access-token"),
+    };
+
+    // Verify LIST + folder role normalization.
+    {
+        let stream =
+            tokio::net::TcpStream::connect(addr).await.expect("connect");
+        let mut session =
+            ImapSession::from_stream(stream).await.expect("greeting");
+        session.capability().await.expect("cap");
+        assert!(session.has_capability("X-GM-EXT-1"));
+        session.authenticate(&creds).await.expect("xoauth2");
+        let folders = session
+            .list_folders(gmail, str::to_owned)
+            .await
+            .expect("list");
+        assert_eq!(folders.len(), 2);
+        assert_eq!(folders[0].role, CanonicalFolderRole::Inbox);
+        assert_eq!(folders[1].role, CanonicalFolderRole::Sent);
+        session.logout().await.expect("logout");
+    }
+
+    // 1. Initial sync fetches UID 10 with Gmail X-GM-THRID and X-GM-LABELS.
+    let stream1 = tokio::net::TcpStream::connect(addr)
+        .await
+        .expect("connect 1");
+    let batch1 = sync_imap_stream(
+        stream1,
+        "acc-gmail",
+        gmail,
+        &creds,
+        &SyncCheckpoint {
+            folder: "INBOX".to_owned(),
+            uid_validity: None,
+            highest_modseq: None,
+            last_seen_uid: 0,
+        },
+        &limiter,
+        None,
+    )
+    .await
+    .expect("initial sync");
+
+    assert!(!batch1.uid_validity_reset);
+    assert_eq!(batch1.messages.len(), 1);
+    assert_eq!(batch1.messages[0].remote_uid, 10);
+    assert_eq!(
+        batch1.messages[0].thread_id.as_deref(),
+        Some("gm-1789012345")
+    );
+    assert_eq!(
+        batch1.messages[0].gmail_labels,
+        vec!["\\Inbox", "Important"]
+    );
+    assert!(batch1.messages[0].is_read);
+    assert!(batch1.messages[0].is_starred);
+    assert_eq!(batch1.next_checkpoint.uid_validity, Some(1001));
+    assert_eq!(batch1.next_checkpoint.last_seen_uid, 10);
+    assert_eq!(batch1.next_checkpoint.highest_modseq, Some(500));
+
+    // 2. Incremental sync catches up only newly arrived UID 11 via CONDSTORE.
+    let raw_msg2 = b"From: Carol <carol@example.com>\r\n\
+                     To: bob@gmail.com\r\n\
+                     Subject: Delta Mail\r\n\
+                     Message-ID: <msg2@example.com>\r\n\
+                     Content-Type: text/plain; charset=utf-8\r\n\r\n\
+                     Incremental body.";
+    state.lock().expect("lock").messages.push(MockImapMsg {
+        uid: 11,
+        modseq: 510,
+        flags: String::new(),
+        gm_thrid: Some(1_789_012_346),
+        gm_labels: vec!["\\Inbox".to_owned()],
+        raw_rfc5322: raw_msg2.to_vec(),
+    });
+
+    let stream2 = tokio::net::TcpStream::connect(addr)
+        .await
+        .expect("connect 2");
+    let batch2 = sync_imap_stream(
+        stream2,
+        "acc-gmail",
+        gmail,
+        &creds,
+        &batch1.next_checkpoint,
+        &limiter,
+        None,
+    )
+    .await
+    .expect("incremental sync");
+    assert!(!batch2.uid_validity_reset);
+    assert_eq!(batch2.messages.len(), 1);
+    assert_eq!(batch2.messages[0].remote_uid, 11);
+    assert_eq!(batch2.next_checkpoint.last_seen_uid, 11);
+    assert_eq!(batch2.next_checkpoint.highest_modseq, Some(510));
+
+    // 3. UIDVALIDITY change triggers automatic cursor reset and full rebuild.
+    {
+        let mut guard = state.lock().expect("lock");
+        guard.uid_validity = 2002;
+        guard.messages = vec![MockImapMsg {
+            uid: 1,
+            modseq: 10,
+            flags: String::new(),
+            gm_thrid: Some(9_000_000_001),
+            gm_labels: vec!["\\Inbox".to_owned()],
+            raw_rfc5322: raw_msg2.to_vec(),
+        }];
+    }
+
+    let stream3 = tokio::net::TcpStream::connect(addr)
+        .await
+        .expect("connect 3");
+    let batch3 = sync_imap_stream(
+        stream3,
+        "acc-gmail",
+        gmail,
+        &creds,
+        &batch2.next_checkpoint,
+        &limiter,
+        None,
+    )
+    .await
+    .expect("uidvalidity rebuild");
+    assert!(batch3.uid_validity_reset);
+    assert_eq!(batch3.messages.len(), 1);
+    assert_eq!(batch3.messages[0].remote_uid, 1);
+    assert_eq!(batch3.next_checkpoint.uid_validity, Some(2002));
+    assert_eq!(batch3.next_checkpoint.last_seen_uid, 1);
 }

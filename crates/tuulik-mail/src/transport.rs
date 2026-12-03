@@ -1,12 +1,16 @@
 //! Protocol-agnostic [`MailTransport`] and [`SyncEngine`] abstractions.
 //!
 //! v1 targets IMAP/IDLE + SMTP while preserving [`ProtocolKind::JmapReserved`]
-//! so Fastmail/Stalwart JMAP support can plug in cleanly in v2.
+//! and [`ProtocolKind::GraphReserved`] so Fastmail/Stalwart JMAP and Microsoft
+//! Graph transports can plug in cleanly in v2.
+
+use std::future::Future;
+use std::pin::Pin;
 
 use serde::{Deserialize, Serialize};
 
 use crate::error::MailError;
-use crate::provider::ProviderProfile;
+use crate::provider::{CanonicalFolderRole, ProviderProfile};
 
 /// Underlying mail wire protocol.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -15,6 +19,8 @@ pub enum ProtocolKind {
     ImapSmtp,
     /// Reserved for v2 native JMAP transport (Fastmail / Stalwart).
     JmapReserved,
+    /// Reserved for v2 Microsoft Graph transport (Outlook / M365).
+    GraphReserved,
 }
 
 /// Connection & synchronization state for a single account session.
@@ -41,15 +47,57 @@ pub struct SyncCheckpoint {
     pub last_seen_uid: u32,
 }
 
-/// Minimal fetched message envelope returned by [`MailTransport`].
+/// Discovered remote folder returned by `LIST`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiscoveredFolder {
+    pub remote_name_raw: String,
+    pub display_name: String,
+    pub role: CanonicalFolderRole,
+    pub selectable: bool,
+    pub delimiter: Option<String>,
+}
+
+/// Attachment metadata parsed from a fetched RFC 5322 message.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FetchedAttachmentMeta {
+    pub id: String,
+    pub filename: String,
+    pub mime_type: String,
+    pub size_bytes: u64,
+}
+
+/// Fetched message envelope & parsed body returned by [`MailTransport`] or
+/// async IMAP sync.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FetchedEnvelope {
     pub remote_uid: u32,
     pub message_id: Option<String>,
+    #[serde(default)]
+    pub thread_id: Option<String>,
+    #[serde(default)]
+    pub gmail_labels: Vec<String>,
+    #[serde(default)]
+    pub from_name: Option<String>,
     pub from_email: String,
+    #[serde(default)]
+    pub to_emails: Vec<String>,
+    #[serde(default)]
+    pub cc_emails: Vec<String>,
     pub subject: String,
+    #[serde(default)]
+    pub snippet: String,
     pub body_text: String,
+    #[serde(default)]
+    pub body_html: Option<String>,
+    #[serde(default)]
+    pub attachments: Vec<FetchedAttachmentMeta>,
+    #[serde(default)]
+    pub is_read: bool,
+    #[serde(default)]
+    pub is_starred: bool,
     pub received_at: i64,
 }
 
@@ -60,6 +108,10 @@ pub struct SyncBatch {
     pub next_checkpoint: SyncCheckpoint,
     pub messages: Vec<FetchedEnvelope>,
     pub expunged_uids: Vec<u32>,
+    /// True when the server's `UIDVALIDITY` changed and local folder state
+    /// must be rebuilt from scratch.
+    #[serde(default)]
+    pub uid_validity_reset: bool,
 }
 
 /// Outbound SMTP/JMAP message payload.
@@ -111,7 +163,11 @@ impl IdleKeepalivePolicy {
     }
 }
 
-/// Cross-platform mail transport abstraction (IMAP/IDLE + SMTP; JMAP v2).
+/// Boxed future alias for async mail transport implementations.
+pub type BoxMailFuture<'a, T> =
+    Pin<Box<dyn Future<Output = Result<T, MailError>> + Send + 'a>>;
+
+/// Cross-platform mail transport abstraction (IMAP/IDLE + SMTP; JMAP/Graph v2).
 pub trait MailTransport: Send + Sync {
     fn protocol_kind(&self) -> ProtocolKind;
 
@@ -131,6 +187,19 @@ pub trait MailTransport: Send + Sync {
         &self,
         message: &OutboundMessage,
     ) -> Result<String, MailError>;
+}
+
+/// Async mail transport abstraction for Tokio-driven IMAP/IDLE, JMAP, and
+/// Graph implementations.
+pub trait AsyncMailTransport: Send + Sync {
+    fn protocol_kind(&self) -> ProtocolKind;
+
+    fn list_folders(&self) -> BoxMailFuture<'_, Vec<DiscoveredFolder>>;
+
+    fn sync_incremental<'a>(
+        &'a self,
+        checkpoint: &'a SyncCheckpoint,
+    ) -> BoxMailFuture<'a, SyncBatch>;
 }
 
 /// High-level synchronization engine coordinating checkpoints and transport
@@ -182,6 +251,7 @@ impl MailTransport for MockMailTransport {
             },
             messages: new_msgs,
             expunged_uids: Vec::new(),
+            uid_validity_reset: false,
         })
     }
 
