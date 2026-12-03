@@ -1011,7 +1011,7 @@ impl SingleFlightTokenRefresher {
         }
 
         // Fast path: stored token is still fresh (and not the rejected token).
-        if let Some(existing) = self.credentials.load_token_set(account_id)?
+        if let Some(existing) = self.load_token_set_async(account_id).await?
             && !existing.is_expiring_soon(now, self.refresh_margin_secs)
             && match force_failed_token {
                 None => true,
@@ -1094,7 +1094,7 @@ impl SingleFlightTokenRefresher {
             return RefreshOutcome::AuthExpired(account_id.to_owned());
         }
 
-        let stored = match self.credentials.load_token_set(account_id) {
+        let stored = match self.load_token_set_async(account_id).await {
             Ok(Some(tokens)) => tokens,
             Ok(None) => {
                 self.mark_account_expired(
@@ -1157,8 +1157,9 @@ impl SingleFlightTokenRefresher {
         match parse_token_response(&resp, Some(refresh_token), now, account_id)
         {
             Ok(refreshed) => {
-                if let Err(err) =
-                    self.credentials.save_token_set(account_id, &refreshed)
+                if let Err(err) = self
+                    .save_token_set_async(account_id, refreshed.clone())
+                    .await
                 {
                     return RefreshOutcome::TransientError(err.to_string());
                 }
@@ -1181,21 +1182,71 @@ impl SingleFlightTokenRefresher {
         }
     }
 
+    async fn load_token_set_async(
+        &self,
+        account_id: &str,
+    ) -> Result<Option<OAuthTokenSet>, MailError> {
+        let backend = self.credentials.clone();
+        let id = account_id.to_owned();
+        tokio::task::spawn_blocking(move || backend.load_token_set(&id))
+            .await
+            .map_err(|err| {
+                MailError::OAuth(format!(
+                    "OAuth credential load task failed: {err}"
+                ))
+            })?
+    }
+
+    async fn save_token_set_async(
+        &self,
+        account_id: &str,
+        tokens: OAuthTokenSet,
+    ) -> Result<(), MailError> {
+        let backend = self.credentials.clone();
+        let id = account_id.to_owned();
+        tokio::task::spawn_blocking(move || {
+            backend.save_token_set(&id, &tokens)
+        })
+        .await
+        .map_err(|err| {
+            MailError::OAuth(format!(
+                "OAuth credential save task failed: {err}"
+            ))
+        })?
+    }
+
     async fn mark_account_expired(&self, account_id: &str, reason: &str) {
         self.expired_accounts
             .lock()
             .await
             .insert(account_id.to_owned());
-        if let Err(err) = self.auth_sink.mark_auth_status(
-            account_id,
-            SyncStatus::AuthExpired,
-            Some(reason),
-        ) {
-            tracing::warn!(
-                account_id = %account_id,
-                error = %err,
-                "failed to persist auth_expired status"
-            );
+        let sink = self.auth_sink.clone();
+        let id = account_id.to_owned();
+        let reason_owned = reason.to_owned();
+        let res = tokio::task::spawn_blocking(move || {
+            sink.mark_auth_status(
+                &id,
+                SyncStatus::AuthExpired,
+                Some(&reason_owned),
+            )
+        })
+        .await;
+        match res {
+            Ok(Ok(())) => {}
+            Ok(Err(err)) => {
+                tracing::warn!(
+                    account_id = %account_id,
+                    error = %err,
+                    "failed to persist auth_expired status"
+                );
+            }
+            Err(err) => {
+                tracing::warn!(
+                    account_id = %account_id,
+                    error = %err,
+                    "auth_expired sink task panicked"
+                );
+            }
         }
     }
 }

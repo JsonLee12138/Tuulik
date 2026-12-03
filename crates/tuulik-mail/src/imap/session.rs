@@ -17,8 +17,8 @@ use crate::imap::parser::{
     parse_list_line, parse_search_uids, parse_select_untagged,
 };
 use crate::imap::wire::{
-    ImapLiteral, ImapResponseItem, MAX_IMAP_BATCH_BYTES, MAX_IMAP_HEADER_BYTES,
-    MAX_IMAP_LINE_BYTES, MAX_IMAP_LITERAL_BYTES, MAX_IMAP_LITERALS_PER_ITEM,
+    ImapLiteral, ImapResponseItem, MAX_IMAP_HEADER_BYTES, MAX_IMAP_LINE_BYTES,
+    MAX_IMAP_LITERAL_BYTES, MAX_IMAP_LITERALS_PER_ITEM, ReadBudget,
     TaggedOutcome, classify_auth_failure, extract_bracketed_section,
     extract_preceding_attr_context, is_human_status_line, parse_tagged_line,
     quote_imap_string, split_trailing_literal, strip_prefix_ignore_ascii_case,
@@ -30,6 +30,12 @@ use crate::imap::{
 use crate::oauth::build_xoauth2_sasl_response;
 use crate::provider::{ProviderProfile, build_rfc2971_id_command};
 use crate::transport::{DiscoveredFolder, SyncBatch, SyncCheckpoint};
+
+/// Result of reading one bounded IMAP response line.
+enum LineRead {
+    Line(String),
+    Oversized { needs_drain: bool },
+}
 
 /// Asynchronous `IMAP4rev1` client session over any `AsyncRead + AsyncWrite`
 /// stream.
@@ -330,53 +336,62 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> ImapSession<S> {
             effective_last_uid.saturating_add(1)
         };
 
-        // Sparse-mailbox optimization: query existing UIDs via
-        // `UID SEARCH UID <start>:*` before windowing `UID FETCH` so mailboxes
-        // with large gaps before `UIDNEXT` never waste round-trips on empty
-        // windows. Falls back cleanly to arithmetic UIDNEXT windowing if a
-        // server rejects `UID SEARCH`.
-        let fetch_expressions: Vec<String> =
-            match self.uid_search_from(range_start).await? {
-                Some(mut uids) => {
-                    if !use_condstore {
-                        uids.retain(|&uid| uid > effective_last_uid);
-                    }
-                    if uids.is_empty() {
-                        return Ok(SyncBatch {
-                            next_checkpoint: SyncCheckpoint {
-                                folder: checkpoint.folder.clone(),
-                                uid_validity: selected
-                                    .uid_validity
-                                    .or(checkpoint.uid_validity),
-                                highest_modseq: selected
-                                    .highest_modseq
-                                    .or(effective_modseq),
-                                last_seen_uid: effective_last_uid,
-                            },
-                            messages: Vec::new(),
-                            expunged_uids: Vec::new(),
-                            uid_validity_reset,
-                        });
-                    }
-                    build_uid_sequence_windows(&uids, self.fetch_window_size)
-                }
-                None => build_uid_fetch_windows(
-                    range_start,
-                    selected.uid_next,
-                    self.fetch_window_size,
-                )
-                .into_iter()
-                .map(|(win_start, win_end_opt)| match win_end_opt {
-                    Some(win_end) => format!("{win_start}:{win_end}"),
-                    None => format!("{win_start}:*"),
-                })
-                .collect(),
+        // Sparse-mailbox optimization:
+        // - Under CONDSTORE (`effective_modseq` present), query only modified
+        //   UIDs via `UID SEARCH MODSEQ <modseq + 1>` instead of scanning the
+        //   entire `1:*` mailbox.
+        // - Without CONDSTORE, query existing UIDs via
+        //   `UID SEARCH UID <start>:*`.
+        // - Falls back cleanly to arithmetic `UIDNEXT` windowing if a server
+        //   rejects `UID SEARCH` or returns an oversized (> 1 MiB) `* SEARCH`
+        //   line.
+        let search_uids =
+            if let (true, Some(modseq)) = (use_condstore, effective_modseq) {
+                self.uid_search_modseq(modseq.saturating_add(1)).await?
+            } else {
+                self.uid_search_from(range_start).await?
             };
+        let fetch_expressions: Vec<String> = match search_uids {
+            Some(mut uids) => {
+                if !use_condstore {
+                    uids.retain(|&uid| uid > effective_last_uid);
+                }
+                if uids.is_empty() {
+                    return Ok(SyncBatch {
+                        next_checkpoint: SyncCheckpoint {
+                            folder: checkpoint.folder.clone(),
+                            uid_validity: selected
+                                .uid_validity
+                                .or(checkpoint.uid_validity),
+                            highest_modseq: selected
+                                .highest_modseq
+                                .or(effective_modseq),
+                            last_seen_uid: effective_last_uid,
+                        },
+                        messages: Vec::new(),
+                        expunged_uids: Vec::new(),
+                        uid_validity_reset,
+                    });
+                }
+                build_uid_sequence_windows(&uids, self.fetch_window_size)
+            }
+            None => build_uid_fetch_windows(
+                range_start,
+                selected.uid_next,
+                self.fetch_window_size,
+            )
+            .into_iter()
+            .map(|(win_start, win_end_opt)| match win_end_opt {
+                Some(win_end) => format!("{win_start}:{win_end}"),
+                None => format!("{win_start}:*"),
+            })
+            .collect(),
+        };
 
         let mut messages = Vec::new();
         let mut max_uid = effective_last_uid;
         let mut max_modseq = selected.highest_modseq.or(effective_modseq);
-        let mut total_batch_bytes = 0_usize;
+        let mut batch_budget = ReadBudget::batch_default();
 
         for range_expr in fetch_expressions {
             let cmd = if let (true, Some(modseq)) =
@@ -389,7 +404,13 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> ImapSession<S> {
                 format!("UID FETCH {range_expr} ({items})")
             };
 
-            let outcome = self.run_command(&cmd).await?;
+            let outcome = self
+                .run_command_with_budget(
+                    &cmd,
+                    self.io_timeout,
+                    &mut batch_budget,
+                )
+                .await?;
             if !outcome.status.eq_ignore_ascii_case("OK") {
                 return Err(MailError::Protocol(format!(
                     "UID FETCH failed: {} {}",
@@ -398,15 +419,6 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> ImapSession<S> {
             }
 
             for item in &outcome.untagged {
-                let item_bytes: usize =
-                    item.literals.iter().map(|lit| lit.bytes.len()).sum();
-                total_batch_bytes =
-                    total_batch_bytes.saturating_add(item_bytes);
-                if total_batch_bytes > MAX_IMAP_BATCH_BYTES {
-                    return Err(MailError::Protocol(format!(
-                        "IMAP sync batch exceeded {MAX_IMAP_BATCH_BYTES} byte ceiling"
-                    )));
-                }
                 if let Some(fetched) = parse_fetch_item(
                     item,
                     profile.fallback_charset,
@@ -447,25 +459,106 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> ImapSession<S> {
     /// `UID SEARCH UID <start_uid>:*`.
     ///
     /// Returns `Ok(None)` when the server rejects `UID SEARCH` with `NO`/`BAD`
-    /// so callers can gracefully fall back to `UIDNEXT`-bounded windows.
+    /// or returns an oversized (`> 1 MiB`) `* SEARCH` line so callers can
+    /// gracefully fall back to `UIDNEXT`-bounded windows without corrupting
+    /// stream framing.
     pub async fn uid_search_from(
         &mut self,
         start_uid: u32,
     ) -> Result<Option<Vec<u32>>, MailError> {
         let start = start_uid.max(1);
-        let outcome = self
-            .run_command(&format!("UID SEARCH UID {start}:*"))
-            .await?;
-        if !outcome.status.eq_ignore_ascii_case("OK") {
-            return Ok(None);
+        self.run_uid_search_tolerant(&format!("UID SEARCH UID {start}:*"))
+            .await
+    }
+
+    /// Query UIDs modified at or above `min_modseq` via RFC 7162
+    /// `UID SEARCH MODSEQ <min_modseq>`.
+    ///
+    /// Returns `Ok(None)` when the server rejects `UID SEARCH MODSEQ` or
+    /// returns an oversized (`> 1 MiB`) `* SEARCH` line so callers can fall
+    /// back safely to `UIDNEXT`-bounded `CHANGEDSINCE` fetches.
+    pub async fn uid_search_modseq(
+        &mut self,
+        min_modseq: u64,
+    ) -> Result<Option<Vec<u32>>, MailError> {
+        let floor = min_modseq.max(1);
+        self.run_uid_search_tolerant(&format!("UID SEARCH MODSEQ {floor}"))
+            .await
+    }
+
+    async fn run_uid_search_tolerant(
+        &mut self,
+        command: &str,
+    ) -> Result<Option<Vec<u32>>, MailError> {
+        const MAX_OVERSIZED_LINE_DRAIN_BYTES: usize = 16 * 1024 * 1024;
+
+        let tag = self.next_tag();
+        let wire = Zeroizing::new(format!("{tag} {command}\r\n"));
+        self.write_all_bounded(wire.as_bytes()).await?;
+
+        let mut untagged = Vec::new();
+        let mut oversized = false;
+        let mut budget = ReadBudget::batch_default();
+
+        loop {
+            match self.read_line_or_oversized(self.io_timeout).await? {
+                LineRead::Line(line) => {
+                    if let Some(rest) = line.strip_prefix(&tag)
+                        && rest.starts_with(' ')
+                    {
+                        let outcome =
+                            parse_tagged_line(rest.trim_start(), untagged);
+                        if oversized
+                            || !outcome.status.eq_ignore_ascii_case("OK")
+                        {
+                            return Ok(None);
+                        }
+                        return Ok(Some(parse_search_uids(&outcome.untagged)));
+                    }
+                    budget.consume_untagged()?;
+                    let item = self
+                        .read_response_item_with_budget(
+                            line,
+                            self.io_timeout,
+                            &mut budget,
+                        )
+                        .await?;
+                    if !oversized {
+                        untagged.push(item);
+                    }
+                }
+                LineRead::Oversized { needs_drain } => {
+                    oversized = true;
+                    untagged.clear();
+                    budget.consume_untagged()?;
+                    if needs_drain {
+                        self.drain_until_newline(
+                            self.io_timeout,
+                            MAX_OVERSIZED_LINE_DRAIN_BYTES,
+                        )
+                        .await?;
+                    }
+                }
+            }
         }
-        Ok(Some(parse_search_uids(&outcome.untagged)))
     }
 
     /// Send `NOOP` as a keepalive probe and return any untagged server lines
     /// received alongside the `OK` completion (such as `EXISTS`/`EXPUNGE`).
     pub async fn noop(&mut self) -> Result<Vec<String>, MailError> {
-        let outcome = self.run_command("NOOP").await?;
+        self.noop_with_timeout(self.io_timeout).await
+    }
+
+    /// Send `NOOP` with an explicit per-call I/O timeout without mutating
+    /// `self.io_timeout`.
+    pub async fn noop_with_timeout(
+        &mut self,
+        io_timeout: Duration,
+    ) -> Result<Vec<String>, MailError> {
+        let mut budget = ReadBudget::batch_default();
+        let outcome = self
+            .run_command_with_budget("NOOP", io_timeout, &mut budget)
+            .await?;
         if !outcome.status.eq_ignore_ascii_case("OK") {
             return Err(MailError::Protocol(format!(
                 "NOOP failed: {} {}",
@@ -481,7 +574,19 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> ImapSession<S> {
 
     /// Gracefully end the IMAP session with `LOGOUT`.
     pub async fn logout(&mut self) -> Result<(), MailError> {
-        let _ = self.run_command("LOGOUT").await?;
+        self.logout_with_timeout(self.io_timeout).await
+    }
+
+    /// Gracefully end the IMAP session with `LOGOUT` using an explicit I/O
+    /// timeout.
+    pub async fn logout_with_timeout(
+        &mut self,
+        io_timeout: Duration,
+    ) -> Result<(), MailError> {
+        let mut budget = ReadBudget::batch_default();
+        let _ = self
+            .run_command_with_budget("LOGOUT", io_timeout, &mut budget)
+            .await?;
         Ok(())
     }
 
@@ -494,12 +599,20 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> ImapSession<S> {
         &mut self,
         bytes: &[u8],
     ) -> Result<(), MailError> {
-        timeout(self.io_timeout, self.reader.get_mut().write_all(bytes))
+        self.write_all_with_timeout(bytes, self.io_timeout).await
+    }
+
+    pub(crate) async fn write_all_with_timeout(
+        &mut self,
+        bytes: &[u8],
+        io_timeout: Duration,
+    ) -> Result<(), MailError> {
+        timeout(io_timeout, self.reader.get_mut().write_all(bytes))
             .await
             .map_err(|_| {
                 MailError::Transport("IMAP command write timed out".to_owned())
             })??;
-        timeout(self.io_timeout, self.reader.get_mut().flush())
+        timeout(io_timeout, self.reader.get_mut().flush())
             .await
             .map_err(|_| {
                 MailError::Transport("IMAP command flush timed out".to_owned())
@@ -507,11 +620,12 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> ImapSession<S> {
         Ok(())
     }
 
-    pub(crate) async fn read_exact_bounded(
+    pub(crate) async fn read_exact_with_timeout(
         &mut self,
         buf: &mut [u8],
+        io_timeout: Duration,
     ) -> Result<(), MailError> {
-        timeout(self.io_timeout, self.reader.read_exact(buf))
+        timeout(io_timeout, self.reader.read_exact(buf))
             .await
             .map_err(|_| {
                 MailError::Transport("IMAP literal read timed out".to_owned())
@@ -523,10 +637,23 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> ImapSession<S> {
         &mut self,
         command: &str,
     ) -> Result<TaggedOutcome, MailError> {
+        let mut budget = ReadBudget::batch_default();
+        self.run_command_with_budget(command, self.io_timeout, &mut budget)
+            .await
+    }
+
+    pub(crate) async fn run_command_with_budget(
+        &mut self,
+        command: &str,
+        io_timeout: Duration,
+        budget: &mut ReadBudget,
+    ) -> Result<TaggedOutcome, MailError> {
         let tag = self.next_tag();
         let wire = Zeroizing::new(format!("{tag} {command}\r\n"));
-        self.write_all_bounded(wire.as_bytes()).await?;
-        self.read_until_tag(&tag).await
+        self.write_all_with_timeout(wire.as_bytes(), io_timeout)
+            .await?;
+        self.read_until_tag_with_budget(&tag, io_timeout, budget)
+            .await
     }
 
     async fn run_xoauth2_command(
@@ -538,6 +665,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> ImapSession<S> {
         self.write_all_bounded(wire.as_bytes()).await?;
 
         let mut untagged = Vec::new();
+        let mut budget = ReadBudget::batch_default();
         loop {
             let line = self.read_line_bounded().await?;
             if line.starts_with('+') {
@@ -551,31 +679,45 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> ImapSession<S> {
             {
                 return Ok(parse_tagged_line(rest.trim_start(), untagged));
             }
-            let item = self.read_response_item(line).await?;
+            budget.consume_untagged()?;
+            let item = self
+                .read_response_item_with_budget(
+                    line,
+                    self.io_timeout,
+                    &mut budget,
+                )
+                .await?;
             untagged.push(item);
         }
     }
 
-    pub(crate) async fn read_until_tag(
+    pub(crate) async fn read_until_tag_with_budget(
         &mut self,
         tag: &str,
+        io_timeout: Duration,
+        budget: &mut ReadBudget,
     ) -> Result<TaggedOutcome, MailError> {
         let mut untagged = Vec::new();
         loop {
-            let line = self.read_line_bounded().await?;
+            let line = self.read_line_with_timeout(io_timeout).await?;
             if let Some(rest) = line.strip_prefix(tag)
                 && rest.starts_with(' ')
             {
                 return Ok(parse_tagged_line(rest.trim_start(), untagged));
             }
-            let item = self.read_response_item(line).await?;
+            budget.consume_untagged()?;
+            let item = self
+                .read_response_item_with_budget(line, io_timeout, budget)
+                .await?;
             untagged.push(item);
         }
     }
 
-    pub(crate) async fn read_response_item(
+    pub(crate) async fn read_response_item_with_budget(
         &mut self,
         first_line: String,
+        io_timeout: Duration,
+        budget: &mut ReadBudget,
     ) -> Result<ImapResponseItem, MailError> {
         // Human-readable status lines (`* OK`, `* NO`, `* BAD`, `* BYE`,
         // `* CAPABILITY`, `* FLAGS`, etc.) cannot carry IMAP literals; never
@@ -602,12 +744,15 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> ImapSession<S> {
                     "IMAP literal size {lit_len} exceeds ceiling"
                 )));
             }
+            // Enforce cumulative batch/command literal budget BEFORE allocating
+            // `vec![0_u8; lit_len]` so malicious servers cannot trigger OOM.
+            budget.reserve_literal_bytes(lit_len)?;
 
             let attr_context = extract_preceding_attr_context(
                 header.get(..prefix_len).unwrap_or(""),
             );
             let mut buf = vec![0_u8; lit_len];
-            self.read_exact_bounded(&mut buf).await?;
+            self.read_exact_with_timeout(&mut buf, io_timeout).await?;
 
             let lit_idx = literals.len();
             literals.push(ImapLiteral {
@@ -620,7 +765,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> ImapSession<S> {
             // literals without colliding with `BODY[]`.
             header.truncate(prefix_len);
             let placeholder = format!("__TUULIK_LIT_{lit_idx}__");
-            let continuation = self.read_line_bounded().await?;
+            let continuation = self.read_line_with_timeout(io_timeout).await?;
             let next_len = header
                 .len()
                 .saturating_add(placeholder.len())
@@ -642,10 +787,29 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> ImapSession<S> {
     pub(crate) async fn read_line_bounded(
         &mut self,
     ) -> Result<String, MailError> {
+        self.read_line_with_timeout(self.io_timeout).await
+    }
+
+    pub(crate) async fn read_line_with_timeout(
+        &mut self,
+        io_timeout: Duration,
+    ) -> Result<String, MailError> {
+        match self.read_line_or_oversized(io_timeout).await? {
+            LineRead::Line(line) => Ok(line),
+            LineRead::Oversized { .. } => Err(MailError::Protocol(
+                "IMAP response line exceeds 1 MiB ceiling".to_owned(),
+            )),
+        }
+    }
+
+    async fn read_line_or_oversized(
+        &mut self,
+        io_timeout: Duration,
+    ) -> Result<LineRead, MailError> {
         let mut raw = Vec::new();
         let limit = (MAX_IMAP_LINE_BYTES.saturating_add(1)) as u64;
         let n = timeout(
-            self.io_timeout,
+            io_timeout,
             (&mut self.reader).take(limit).read_until(b'\n', &mut raw),
         )
         .await
@@ -658,14 +822,52 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> ImapSession<S> {
             ));
         }
         if raw.len() > MAX_IMAP_LINE_BYTES {
-            return Err(MailError::Protocol(
-                "IMAP response line exceeds 1 MiB ceiling".to_owned(),
-            ));
+            let needs_drain = raw.last().copied() != Some(b'\n');
+            return Ok(LineRead::Oversized { needs_drain });
         }
         while raw.last().is_some_and(|b| matches!(b, b'\r' | b'\n')) {
             raw.pop();
         }
-        Ok(String::from_utf8_lossy(&raw).into_owned())
+        Ok(LineRead::Line(String::from_utf8_lossy(&raw).into_owned()))
+    }
+
+    async fn drain_until_newline(
+        &mut self,
+        io_timeout: Duration,
+        max_drain_bytes: usize,
+    ) -> Result<(), MailError> {
+        let mut drained = 0_usize;
+        let mut chunk = Vec::new();
+        while drained < max_drain_bytes {
+            chunk.clear();
+            let remaining = max_drain_bytes.saturating_sub(drained);
+            let step_limit = remaining.min(64 * 1024) as u64;
+            let n = timeout(
+                io_timeout,
+                (&mut self.reader)
+                    .take(step_limit)
+                    .read_until(b'\n', &mut chunk),
+            )
+            .await
+            .map_err(|_| {
+                MailError::Transport(
+                    "IMAP oversized line drain timed out".to_owned(),
+                )
+            })??;
+            if n == 0 {
+                return Err(MailError::Transport(
+                    "IMAP server closed connection during oversized line drain"
+                        .to_owned(),
+                ));
+            }
+            drained = drained.saturating_add(n);
+            if chunk.last().copied() == Some(b'\n') {
+                return Ok(());
+            }
+        }
+        Err(MailError::Protocol(
+            "IMAP oversized line exceeded safe drain ceiling".to_owned(),
+        ))
     }
 
     fn absorb_inline_capabilities(&mut self, line: &str) {

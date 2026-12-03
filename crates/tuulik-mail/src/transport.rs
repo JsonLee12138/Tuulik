@@ -179,8 +179,28 @@ impl NewMailEvent {
         batch: &SyncBatch,
         synced_at_epoch: i64,
     ) -> Self {
-        let messages: Vec<NewMailSummary> = batch
-            .messages
+        Self::from_new_envelopes(
+            account_id,
+            batch.next_checkpoint.folder.clone(),
+            &batch.messages,
+            batch.expunged_uids.len() as u32,
+            batch.uid_validity_reset,
+            synced_at_epoch,
+        )
+    }
+
+    /// Build a structured [`NewMailEvent`] from the exact slice of newly
+    /// arrived [`FetchedEnvelope`]s (excluding e.g. `CONDSTORE` flag updates
+    /// on previously ingested UIDs).
+    pub fn from_new_envelopes(
+        account_id: impl Into<String>,
+        folder: impl Into<String>,
+        envelopes: &[FetchedEnvelope],
+        expunged_count: u32,
+        uid_validity_reset: bool,
+        synced_at_epoch: i64,
+    ) -> Self {
+        let messages: Vec<NewMailSummary> = envelopes
             .iter()
             .map(|msg| NewMailSummary {
                 remote_uid: msg.remote_uid,
@@ -193,10 +213,10 @@ impl NewMailEvent {
             .collect();
         Self {
             account_id: account_id.into(),
-            folder: batch.next_checkpoint.folder.clone(),
+            folder: folder.into(),
             new_count: messages.len() as u32,
-            expunged_count: batch.expunged_uids.len() as u32,
-            uid_validity_reset: batch.uid_validity_reset,
+            expunged_count,
+            uid_validity_reset,
             messages,
             synced_at_epoch,
         }

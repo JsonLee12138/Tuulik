@@ -1452,3 +1452,304 @@ async fn sparse_large_uidnext_mailbox_uses_uid_search_to_avoid_empty_windows() {
     );
     assert_eq!(batch.next_checkpoint.last_seen_uid, 999_999);
 }
+
+#[tokio::test]
+async fn imap_single_command_literal_budget_fails_closed_before_allocation() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+
+    tokio::spawn(async move {
+        if let Ok((stream, _)) = listener.accept().await {
+            let mut reader = BufReader::new(stream);
+            let _ = reader.get_mut().write_all(b"* OK Ready\r\n").await;
+            let mut line = String::new();
+            while reader.read_line(&mut line).await.unwrap_or(0) > 0 {
+                let tag =
+                    line.split_whitespace().next().unwrap_or("T0").to_owned();
+                let upper = line.to_ascii_uppercase();
+                line.clear();
+                if upper.contains("CAPABILITY") {
+                    let _ = reader
+                        .get_mut()
+                        .write_all(
+                            format!("* CAPABILITY IMAP4rev1\r\n{tag} OK\r\n")
+                                .as_bytes(),
+                        )
+                        .await;
+                } else if upper.contains("SELECT ") {
+                    let _ = reader
+                        .get_mut()
+                        .write_all(
+                            format!(
+                                "* 3 EXISTS\r\n* OK [UIDVALIDITY 1]\r\n* OK [UIDNEXT 4]\r\n{tag} OK\r\n"
+                            )
+                            .as_bytes(),
+                        )
+                        .await;
+                } else if upper.contains("UID SEARCH") {
+                    let _ = reader
+                        .get_mut()
+                        .write_all(
+                            format!("* SEARCH 1 2 3\r\n{tag} OK\r\n")
+                                .as_bytes(),
+                        )
+                        .await;
+                } else if upper.contains("UID FETCH") {
+                    // Send two 25 MiB payloads (50 MiB total <= 64 MiB), then
+                    // advertise a 3rd 20 MiB literal (70 MiB > 64 MiB) WITHOUT
+                    // writing its bytes. Pre-allocation budget enforcement MUST
+                    // reject immediately with `MailError::Protocol` instead of
+                    // allocating or blocking for 20 MiB.
+                    let chunk = vec![b'a'; 25 * 1024 * 1024];
+                    for uid in [1_u32, 2_u32] {
+                        let hdr = format!(
+                            "* {uid} FETCH (UID {uid} FLAGS () BODY[] {{{}}}\r\n",
+                            chunk.len()
+                        );
+                        if reader
+                            .get_mut()
+                            .write_all(hdr.as_bytes())
+                            .await
+                            .is_err()
+                            || reader.get_mut().write_all(&chunk).await.is_err()
+                            || reader
+                                .get_mut()
+                                .write_all(b")\r\n")
+                                .await
+                                .is_err()
+                        {
+                            break;
+                        }
+                    }
+                    let over = format!(
+                        "* 3 FETCH (UID 3 FLAGS () BODY[] {{{}}}\r\n",
+                        20 * 1024 * 1024
+                    );
+                    let _ = reader.get_mut().write_all(over.as_bytes()).await;
+                    let _ = reader.get_mut().flush().await;
+                    tokio::time::sleep(Duration::from_secs(2)).await;
+                    break;
+                } else {
+                    let _ = reader
+                        .get_mut()
+                        .write_all(format!("{tag} OK\r\n").as_bytes())
+                        .await;
+                }
+            }
+        }
+    });
+
+    let gmail = ProviderRegistry::by_id("gmail").expect("gmail");
+    let stream = tokio::net::TcpStream::connect(addr).await.expect("connect");
+    let mut session =
+        ImapSession::from_stream_with_timeout(stream, Duration::from_secs(5))
+            .await
+            .expect("greeting");
+    session.capability().await.expect("cap");
+
+    let err = session
+        .sync_folder(
+            gmail,
+            &SyncCheckpoint {
+                folder: "INBOX".to_owned(),
+                uid_validity: None,
+                highest_modseq: None,
+                last_seen_uid: 0,
+            },
+            None,
+        )
+        .await
+        .expect_err(
+            "exceeding 64 MiB single-command literal budget must fail closed",
+        );
+    assert!(
+        matches!(
+            err,
+            MailError::Protocol(ref msg)
+                if msg.contains("exceeded") && msg.contains("ceiling")
+        ),
+        "expected Protocol budget ceiling error before allocation, got {err:?}"
+    );
+}
+
+#[tokio::test]
+async fn imap_condstore_uses_uid_search_modseq_and_oversized_search_falls_back()
+{
+    // Part 1: Verify CONDSTORE uses `UID SEARCH MODSEQ <modseq+1>` (not `1:*`).
+    let search_cmds = Arc::new(Mutex::new(Vec::<String>::new()));
+    let search_srv = search_cmds.clone();
+
+    let listener1 = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr1 = listener1.local_addr().expect("addr");
+    tokio::spawn(async move {
+        if let Ok((stream, _)) = listener1.accept().await {
+            let mut reader = BufReader::new(stream);
+            let _ = reader.get_mut().write_all(b"* OK Ready\r\n").await;
+            let mut line = String::new();
+            while reader.read_line(&mut line).await.unwrap_or(0) > 0 {
+                let trimmed = line.trim().to_owned();
+                line.clear();
+                let mut parts = trimmed.splitn(2, ' ');
+                let tag = parts.next().unwrap_or("T0").to_owned();
+                let cmd = parts.next().unwrap_or("").to_owned();
+                let upper = cmd.to_ascii_uppercase();
+                if upper == "CAPABILITY" {
+                    let _ = reader
+                        .get_mut()
+                        .write_all(
+                            format!(
+                                "* CAPABILITY IMAP4rev1 CONDSTORE\r\n{tag} OK\r\n"
+                            )
+                            .as_bytes(),
+                        )
+                        .await;
+                } else if upper.starts_with("SELECT ") {
+                    let _ = reader
+                        .get_mut()
+                        .write_all(
+                            format!(
+                                "* 5 EXISTS\r\n* OK [UIDVALIDITY 7]\r\n* OK [UIDNEXT 10]\r\n* OK [HIGHESTMODSEQ 55]\r\n{tag} OK\r\n"
+                            )
+                            .as_bytes(),
+                        )
+                        .await;
+                } else if upper.starts_with("UID SEARCH ") {
+                    search_srv.lock().expect("lock").push(cmd);
+                    let _ = reader
+                        .get_mut()
+                        .write_all(
+                            format!("* SEARCH 9\r\n{tag} OK\r\n").as_bytes(),
+                        )
+                        .await;
+                } else if upper.starts_with("UID FETCH ") {
+                    let raw =
+                        "From: a@example.com\r\nSubject: Modseq\r\n\r\nHi";
+                    let resp = format!(
+                        "* 5 FETCH (UID 9 MODSEQ (55) FLAGS () BODY[] {{{}}}\r\n{raw})\r\n{tag} OK\r\n",
+                        raw.len()
+                    );
+                    let _ = reader.get_mut().write_all(resp.as_bytes()).await;
+                } else {
+                    let _ = reader
+                        .get_mut()
+                        .write_all(format!("{tag} OK\r\n").as_bytes())
+                        .await;
+                }
+            }
+        }
+    });
+
+    let gmail = ProviderRegistry::by_id("gmail").expect("gmail");
+    let mut sess1 = ImapSession::from_stream_with_timeout(
+        tokio::net::TcpStream::connect(addr1).await.expect("c1"),
+        Duration::from_secs(2),
+    )
+    .await
+    .expect("g1");
+    sess1.capability().await.expect("cap1");
+    let batch1 = sess1
+        .sync_folder(
+            gmail,
+            &SyncCheckpoint {
+                folder: "INBOX".to_owned(),
+                uid_validity: Some(7),
+                highest_modseq: Some(50),
+                last_seen_uid: 8,
+            },
+            None,
+        )
+        .await
+        .expect("condstore sync");
+    assert_eq!(
+        *search_cmds.lock().expect("lock"),
+        vec!["UID SEARCH MODSEQ 51"]
+    );
+    assert_eq!(batch1.messages.len(), 1);
+    assert_eq!(batch1.messages[0].remote_uid, 9);
+
+    // Part 2: Oversized (> 1 MiB) `* SEARCH` response drains cleanly and falls
+    // back to UIDNEXT-windowed `UID FETCH` without stream corruption.
+    let listener2 = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr2 = listener2.local_addr().expect("addr");
+    tokio::spawn(async move {
+        if let Ok((stream, _)) = listener2.accept().await {
+            let mut reader = BufReader::new(stream);
+            let _ = reader.get_mut().write_all(b"* OK Ready\r\n").await;
+            let mut line = String::new();
+            while reader.read_line(&mut line).await.unwrap_or(0) > 0 {
+                let trimmed = line.trim().to_owned();
+                line.clear();
+                let mut parts = trimmed.splitn(2, ' ');
+                let tag = parts.next().unwrap_or("T0").to_owned();
+                let cmd = parts.next().unwrap_or("").to_owned();
+                let upper = cmd.to_ascii_uppercase();
+                if upper == "CAPABILITY" {
+                    let _ = reader
+                        .get_mut()
+                        .write_all(
+                            format!("* CAPABILITY IMAP4rev1\r\n{tag} OK\r\n")
+                                .as_bytes(),
+                        )
+                        .await;
+                } else if upper.starts_with("SELECT ") {
+                    let _ = reader
+                        .get_mut()
+                        .write_all(
+                            format!(
+                                "* 1 EXISTS\r\n* OK [UIDVALIDITY 9]\r\n* OK [UIDNEXT 3]\r\n{tag} OK\r\n"
+                            )
+                            .as_bytes(),
+                        )
+                        .await;
+                } else if upper.starts_with("UID SEARCH ") {
+                    // Emit a > 1 MiB `* SEARCH` line followed by tagged OK.
+                    let mut giant = String::from("* SEARCH");
+                    while giant.len() <= 1_100_000 {
+                        giant.push_str(" 123456");
+                    }
+                    giant.push_str("\r\n");
+                    let _ = reader.get_mut().write_all(giant.as_bytes()).await;
+                    let _ = reader
+                        .get_mut()
+                        .write_all(format!("{tag} OK SEARCH\r\n").as_bytes())
+                        .await;
+                } else if upper.starts_with("UID FETCH ") {
+                    let raw = "From: fallback@example.com\r\nSubject: Fallback\r\n\r\nOK";
+                    let resp = format!(
+                        "* 1 FETCH (UID 2 FLAGS () BODY[] {{{}}}\r\n{raw})\r\n{tag} OK\r\n",
+                        raw.len()
+                    );
+                    let _ = reader.get_mut().write_all(resp.as_bytes()).await;
+                } else {
+                    let _ = reader
+                        .get_mut()
+                        .write_all(format!("{tag} OK\r\n").as_bytes())
+                        .await;
+                }
+            }
+        }
+    });
+
+    let mut sess2 = ImapSession::from_stream_with_timeout(
+        tokio::net::TcpStream::connect(addr2).await.expect("c2"),
+        Duration::from_secs(5),
+    )
+    .await
+    .expect("g2");
+    sess2.capability().await.expect("cap2");
+    let batch2 = sess2
+        .sync_folder(
+            gmail,
+            &SyncCheckpoint {
+                folder: "INBOX".to_owned(),
+                uid_validity: Some(9),
+                highest_modseq: None,
+                last_seen_uid: 1,
+            },
+            None,
+        )
+        .await
+        .expect("oversized SEARCH must fall back cleanly to UID FETCH");
+    assert_eq!(batch2.messages.len(), 1);
+    assert_eq!(batch2.messages[0].remote_uid, 2);
+}

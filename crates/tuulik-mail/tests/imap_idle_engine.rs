@@ -678,3 +678,223 @@ async fn qq_concurrency_cap_coordinates_idle_and_concurrent_syncs_without_deadlo
     assert_eq!(limiter.available_permits("acc-qq").await, Some(2));
     assert_eq!(limiter.active_permits("acc-qq").await, 0);
 }
+
+#[tokio::test]
+async fn imap_idle_manual_sync_interrupt_rejects_partial_buffered_line() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+
+    tokio::spawn(async move {
+        if let Ok((stream, _)) = listener.accept().await {
+            let mut reader = BufReader::new(stream);
+            let _ = reader.get_mut().write_all(b"* OK Ready\r\n").await;
+            let mut line = String::new();
+            while reader.read_line(&mut line).await.unwrap_or(0) > 0 {
+                let tag =
+                    line.split_whitespace().next().unwrap_or("T0").to_owned();
+                let upper = line.to_ascii_uppercase();
+                line.clear();
+                if upper.contains("CAPABILITY") {
+                    let _ = reader
+                        .get_mut()
+                        .write_all(
+                            format!(
+                                "* CAPABILITY IMAP4rev1 IDLE\r\n{tag} OK\r\n"
+                            )
+                            .as_bytes(),
+                        )
+                        .await;
+                } else if upper.contains("IDLE") {
+                    // Send continuation, then a partial (no `\n`) line so
+                    // client's `raw_buf` becomes non-empty before interrupt.
+                    let _ = reader.get_mut().write_all(b"+ idling\r\n").await;
+                    let _ = reader.get_mut().write_all(b"* 5 EXI").await;
+                    let _ = reader.get_mut().flush().await;
+                    tokio::time::sleep(Duration::from_secs(2)).await;
+                    break;
+                } else {
+                    let _ = reader
+                        .get_mut()
+                        .write_all(format!("{tag} OK\r\n").as_bytes())
+                        .await;
+                }
+            }
+        }
+    });
+
+    let profile = ProviderRegistry::by_id("gmail").expect("gmail");
+    let cfg = IdleEngineConfig::from_profile(profile)
+        .with_heartbeat_interval(Duration::from_secs(5))
+        .with_io_timeout(Duration::from_secs(2));
+    let mut session = ImapSession::from_stream_with_timeout(
+        TcpStream::connect(addr).await.expect("connect"),
+        Duration::from_secs(2),
+    )
+    .await
+    .expect("greeting");
+    session.capability().await.expect("cap");
+
+    let (tx, mut rx) = mpsc::channel(2);
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(40)).await;
+        let _ = tx.send(IdleInterrupt::ManualSync).await;
+    });
+
+    let err = session
+        .idle_once(&cfg, &mut rx)
+        .await
+        .expect_err("partial buffered line on ManualSync must fail closed");
+    assert!(
+        matches!(err, tuulik_mail::MailError::Transport(_)),
+        "expected Transport error, got {err:?}"
+    );
+}
+
+#[tokio::test]
+async fn imap_idle_manual_sync_interrupt_preserves_server_bye() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+
+    tokio::spawn(async move {
+        if let Ok((stream, _)) = listener.accept().await {
+            let mut reader = BufReader::new(stream);
+            let _ = reader.get_mut().write_all(b"* OK Ready\r\n").await;
+            let mut line = String::new();
+            while reader.read_line(&mut line).await.unwrap_or(0) > 0 {
+                let tag =
+                    line.split_whitespace().next().unwrap_or("T0").to_owned();
+                let upper = line.to_ascii_uppercase();
+                line.clear();
+                if upper.contains("CAPABILITY") {
+                    let _ = reader
+                        .get_mut()
+                        .write_all(
+                            format!(
+                                "* CAPABILITY IMAP4rev1 IDLE\r\n{tag} OK\r\n"
+                            )
+                            .as_bytes(),
+                        )
+                        .await;
+                } else if upper.contains("IDLE") {
+                    let _ = reader.get_mut().write_all(b"+ idling\r\n").await;
+                    let mut done = String::new();
+                    let _ = reader.read_line(&mut done).await;
+                    let _ = reader
+                        .get_mut()
+                        .write_all(
+                            format!(
+                                "* BYE server closing before DONE\r\n{tag} OK IDLE\r\n"
+                            )
+                            .as_bytes(),
+                        )
+                        .await;
+                    break;
+                } else {
+                    let _ = reader
+                        .get_mut()
+                        .write_all(format!("{tag} OK\r\n").as_bytes())
+                        .await;
+                }
+            }
+        }
+    });
+
+    let profile = ProviderRegistry::by_id("gmail").expect("gmail");
+    let cfg = IdleEngineConfig::from_profile(profile)
+        .with_heartbeat_interval(Duration::from_secs(5))
+        .with_io_timeout(Duration::from_secs(2));
+    let mut session = ImapSession::from_stream_with_timeout(
+        TcpStream::connect(addr).await.expect("connect"),
+        Duration::from_secs(2),
+    )
+    .await
+    .expect("greeting");
+    session.capability().await.expect("cap");
+
+    let (tx, mut rx) = mpsc::channel(2);
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(25)).await;
+        let _ = tx.send(IdleInterrupt::ManualSync).await;
+    });
+
+    let outcome = session
+        .idle_once(&cfg, &mut rx)
+        .await
+        .expect("idle_once should surface ServerBye");
+    assert!(
+        matches!(
+            outcome,
+            IdleWaitOutcome::ServerBye(ref reason)
+                if reason.contains("server closing before DONE")
+        ),
+        "expected ServerBye, got {outcome:?}"
+    );
+}
+
+#[tokio::test]
+async fn imap_idle_phase1_continuation_interruptible_by_shutdown() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+
+    tokio::spawn(async move {
+        if let Ok((stream, _)) = listener.accept().await {
+            let mut reader = BufReader::new(stream);
+            let _ = reader.get_mut().write_all(b"* OK Ready\r\n").await;
+            let mut line = String::new();
+            while reader.read_line(&mut line).await.unwrap_or(0) > 0 {
+                let tag =
+                    line.split_whitespace().next().unwrap_or("T0").to_owned();
+                let upper = line.to_ascii_uppercase();
+                line.clear();
+                if upper.contains("CAPABILITY") {
+                    let _ = reader
+                        .get_mut()
+                        .write_all(
+                            format!(
+                                "* CAPABILITY IMAP4rev1 IDLE\r\n{tag} OK\r\n"
+                            )
+                            .as_bytes(),
+                        )
+                        .await;
+                } else if upper.contains("IDLE") {
+                    // Deliberately stall and never send `+ idling`.
+                    tokio::time::sleep(Duration::from_secs(5)).await;
+                    break;
+                } else {
+                    let _ = reader
+                        .get_mut()
+                        .write_all(format!("{tag} OK\r\n").as_bytes())
+                        .await;
+                }
+            }
+        }
+    });
+
+    let profile = ProviderRegistry::by_id("gmail").expect("gmail");
+    let cfg = IdleEngineConfig::from_profile(profile)
+        .with_heartbeat_interval(Duration::from_secs(10))
+        .with_io_timeout(Duration::from_secs(5));
+    let mut session = ImapSession::from_stream_with_timeout(
+        TcpStream::connect(addr).await.expect("connect"),
+        Duration::from_secs(5),
+    )
+    .await
+    .expect("greeting");
+    session.capability().await.expect("cap");
+
+    let (tx, mut rx) = mpsc::channel(2);
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        let _ = tx.send(IdleInterrupt::Shutdown).await;
+    });
+
+    let outcome =
+        timeout(Duration::from_millis(500), session.idle_once(&cfg, &mut rx))
+            .await
+            .expect("Shutdown must interrupt Phase 1 continuation immediately")
+            .expect("interrupted ok");
+    assert_eq!(
+        outcome,
+        IdleWaitOutcome::Interrupted(IdleInterrupt::Shutdown)
+    );
+}

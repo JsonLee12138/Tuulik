@@ -8,7 +8,8 @@
 //!     15–25 minutes (`900–1500s`, safely under RFC 2177's 29-minute limit).
 //!   - Overridable via [`IdleEngineConfig::with_heartbeat_interval`] for
 //!     deterministic millisecond/second unit & integration tests.
-//! - Literal-safe, cancel-safe bounded line reading during `IDLE`.
+//! - Literal-safe, cancel-safe bounded line reading during `IDLE` with
+//!   explicit per-call timeouts (never mutating `self.io_timeout`).
 //! - Clean handling of `EXISTS`, `EXPUNGE`, `RECENT`, `* BYE`, `NO`/`BAD`,
 //!   missing `IDLE` capability, heartbeat renewal (`DONE -> NOOP`), and
 //!   external interrupts (`ManualSync`, `Suspend`, `Wake`, `NetworkChanged`,
@@ -18,14 +19,15 @@ use std::time::Duration;
 
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite};
 use tokio::sync::mpsc;
-use tokio::time::{Instant, timeout};
+use tokio::time::Instant;
 use tuulik_core::ProviderRegion;
 
 use crate::error::MailError;
 use crate::imap::DEFAULT_IMAP_IO_TIMEOUT;
 use crate::imap::session::ImapSession;
 use crate::imap::wire::{
-    MAX_IMAP_LINE_BYTES, parse_tagged_line, strip_prefix_ignore_ascii_case,
+    MAX_IMAP_LINE_BYTES, ReadBudget, parse_tagged_line,
+    strip_prefix_ignore_ascii_case,
 };
 use crate::provider::ProviderProfile;
 
@@ -43,9 +45,12 @@ pub const CN_MAX_HEARTBEAT_SECS: u64 = 480;
 /// (`15 min`, excluding cross-border gateways with explicit shorter profiles).
 pub const OVERSEAS_DEFAULT_MIN_HEARTBEAT_SECS: u64 = 900;
 
-/// Bounded timeout used when sending `DONE` during an external interrupt so
-/// suspend/shutdown never hangs on a half-open TCP socket.
+/// Bounded timeout used when sending `DONE` during a manual-sync interrupt.
 const INTERRUPT_DONE_MAX_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// Tight timeout used when sending `DONE` during `Suspend`/`Shutdown` so
+/// lifecycle teardown never blocks on a half-open TCP socket.
+const LIFECYCLE_DONE_MAX_TIMEOUT: Duration = Duration::from_millis(500);
 
 /// Configuration driving one `IMAP IDLE` wait cycle.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -201,8 +206,9 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> ImapSession<S> {
     ///
     /// - Immediately returns [`IdleWaitOutcome::IdleUnsupported`] when `IDLE`
     ///   is absent from server capabilities (or rejected by the server).
-    /// - Sends `<tag> IDLE\r\n`, waits for `+ ` continuation, then awaits the
-    ///   first of:
+    /// - Sends `<tag> IDLE\r\n`, waits for `+ ` continuation (interruptible by
+    ///   `interrupt_rx` and bounded by an overall `config.io_timeout`
+    ///   deadline), then awaits the first of:
     ///   1. Server push (`EXISTS` / `EXPUNGE` / `RECENT` / `* BYE`),
     ///   2. Heartbeat expiry (`DONE` -> `NOOP` -> [`IdleWaitOutcome::HeartbeatRenewed`]),
     ///   3. External [`IdleInterrupt`] on `interrupt_rx`.
@@ -222,17 +228,90 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> ImapSession<S> {
 
         let tag = self.next_tag();
         let start_cmd = format!("{tag} IDLE\r\n");
-        self.write_all_bounded_with_timeout(
-            start_cmd.as_bytes(),
-            config.io_timeout,
-        )
-        .await?;
+        self.write_all_with_timeout(start_cmd.as_bytes(), config.io_timeout)
+            .await?;
 
-        // Phase 1: await `+` continuation (consuming any pre-continuation
-        // untagged responses safely).
+        // Phase 1: await `+` continuation with an overall deadline and
+        // interrupt responsiveness so shutdown/suspend never stalls.
         let mut pre_changes = Vec::new();
+        let mut budget = ReadBudget::batch_default();
+        let phase1_deadline = Instant::now() + config.io_timeout;
+        let mut phase1_buf = Vec::new();
         loop {
-            let line = self.read_line_with_timeout(config.io_timeout).await?;
+            enum Phase1Step {
+                Line(Result<usize, std::io::Error>),
+                Timeout,
+                Interrupt(Option<IdleInterrupt>),
+            }
+
+            let Some(remaining) =
+                phase1_deadline.checked_duration_since(Instant::now())
+            else {
+                return Err(MailError::Transport(
+                    "IMAP IDLE continuation timed out".to_owned(),
+                ));
+            };
+
+            let step = {
+                let limit = (MAX_IMAP_LINE_BYTES.saturating_add(1)) as u64;
+                let mut limited = (&mut self.reader).take(limit);
+                let read_fut = limited.read_until(b'\n', &mut phase1_buf);
+                let sleep_fut = tokio::time::sleep(remaining);
+                let recv_fut = interrupt_rx.recv();
+
+                tokio::select! {
+                    biased;
+                    sig = recv_fut => Phase1Step::Interrupt(sig),
+                    () = sleep_fut => Phase1Step::Timeout,
+                    res = read_fut => Phase1Step::Line(res),
+                }
+            };
+
+            let line = match step {
+                Phase1Step::Timeout => {
+                    return Err(MailError::Transport(
+                        "IMAP IDLE continuation timed out".to_owned(),
+                    ));
+                }
+                Phase1Step::Interrupt(sig_opt) => {
+                    let sig = sig_opt.unwrap_or(IdleInterrupt::Shutdown);
+                    if sig == IdleInterrupt::ManualSync {
+                        // `IDLE` is already in flight on the wire without `+`;
+                        // force reconnect rather than desynchronizing.
+                        return Err(MailError::Transport(
+                            "IMAP IDLE interrupted by ManualSync before continuation"
+                                .to_owned(),
+                        ));
+                    }
+                    return Ok(IdleWaitOutcome::Interrupted(sig));
+                }
+                Phase1Step::Line(Ok(0)) => {
+                    return Err(MailError::Transport(
+                        "IMAP server closed connection awaiting IDLE continuation"
+                            .to_owned(),
+                    ));
+                }
+                Phase1Step::Line(Err(err)) => return Err(MailError::Io(err)),
+                Phase1Step::Line(Ok(_)) => {
+                    if phase1_buf.len() > MAX_IMAP_LINE_BYTES {
+                        return Err(MailError::Protocol(
+                            "IMAP response line exceeds 1 MiB ceiling"
+                                .to_owned(),
+                        ));
+                    }
+                    while phase1_buf
+                        .last()
+                        .is_some_and(|b| matches!(b, b'\r' | b'\n'))
+                    {
+                        phase1_buf.pop();
+                    }
+                    let owned =
+                        String::from_utf8_lossy(&phase1_buf).into_owned();
+                    phase1_buf.clear();
+                    owned
+                }
+            };
+
             if line.starts_with('+') {
                 break;
             }
@@ -251,7 +330,10 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> ImapSession<S> {
                     Ok(IdleWaitOutcome::MailboxChanged(pre_changes))
                 };
             }
-            let item = self.read_response_item(line).await?;
+            budget.consume_untagged()?;
+            let item = self
+                .read_response_item_with_budget(line, remaining, &mut budget)
+                .await?;
             if let Some(reason) = parse_server_bye(&item.header) {
                 return Ok(IdleWaitOutcome::ServerBye(reason));
             }
@@ -336,7 +418,14 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> ImapSession<S> {
                         )));
                     }
 
-                    let item = self.read_response_item(line).await?;
+                    budget.consume_untagged()?;
+                    let item = self
+                        .read_response_item_with_budget(
+                            line,
+                            config.io_timeout,
+                            &mut budget,
+                        )
+                        .await?;
                     if let Some(reason) = parse_server_bye(&item.header) {
                         return Ok(IdleWaitOutcome::ServerBye(reason));
                     }
@@ -371,14 +460,12 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> ImapSession<S> {
                         return Ok(IdleWaitOutcome::MailboxChanged(changes));
                     }
 
-                    // Send `NOOP` to verify live socket health and catch any
-                    // notifications queued on the server before re-entering
+                    // Send `NOOP` with explicit `config.io_timeout` (never
+                    // mutating `self.io_timeout`) to verify socket health and
+                    // drain any queued server notifications before re-entering
                     // `IDLE`.
-                    let saved_timeout = self.io_timeout;
-                    self.io_timeout = config.io_timeout;
-                    let noop_res = self.noop().await;
-                    self.io_timeout = saved_timeout;
-                    let untagged = noop_res?;
+                    let untagged =
+                        self.noop_with_timeout(config.io_timeout).await?;
                     for line in untagged {
                         if let Some(reason) = parse_server_bye(&line) {
                             return Ok(IdleWaitOutcome::ServerBye(reason));
@@ -394,16 +481,45 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> ImapSession<S> {
                 }
                 WaitStep::Interrupt(sig_opt) => {
                     let sig = sig_opt.unwrap_or(IdleInterrupt::Shutdown);
-                    let done_timeout =
-                        config.io_timeout.min(INTERRUPT_DONE_MAX_TIMEOUT);
-                    if raw_buf.is_empty()
-                        && let Err(err) =
-                            self.finish_idle_done(&tag, done_timeout).await
-                        && sig == IdleInterrupt::ManualSync
-                    {
-                        return Err(err);
+                    let max_done = match sig {
+                        IdleInterrupt::Suspend | IdleInterrupt::Shutdown => {
+                            LIFECYCLE_DONE_MAX_TIMEOUT
+                        }
+                        IdleInterrupt::ManualSync
+                        | IdleInterrupt::Wake
+                        | IdleInterrupt::NetworkChanged => {
+                            INTERRUPT_DONE_MAX_TIMEOUT
+                        }
+                    };
+                    let done_timeout = config.io_timeout.min(max_done);
+                    if !raw_buf.is_empty() {
+                        if sig == IdleInterrupt::ManualSync {
+                            // Never reuse a session whose reader already
+                            // consumed a partial line: force clean reconnect.
+                            return Err(MailError::Transport(
+                                "incomplete IMAP line buffered during ManualSync interrupt"
+                                    .to_owned(),
+                            ));
+                        }
+                        return Ok(IdleWaitOutcome::Interrupted(sig));
                     }
-                    return Ok(IdleWaitOutcome::Interrupted(sig));
+
+                    match self.finish_idle_done(&tag, done_timeout).await {
+                        Ok((_, Some(reason)))
+                            if sig == IdleInterrupt::ManualSync =>
+                        {
+                            // Never swallow `* BYE` received before tagged
+                            // `DONE` completion when caller expects to reuse
+                            // the session for an immediate sync.
+                            return Ok(IdleWaitOutcome::ServerBye(reason));
+                        }
+                        Err(err) if sig == IdleInterrupt::ManualSync => {
+                            return Err(err);
+                        }
+                        Ok(_) | Err(_) => {
+                            return Ok(IdleWaitOutcome::Interrupted(sig));
+                        }
+                    }
                 }
             }
         }
@@ -414,12 +530,20 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> ImapSession<S> {
         tag: &str,
         io_timeout: Duration,
     ) -> Result<(Vec<MailboxChangeKind>, Option<String>), MailError> {
-        self.write_all_bounded_with_timeout(b"DONE\r\n", io_timeout)
-            .await?;
+        let deadline = Instant::now() + io_timeout;
+        self.write_all_with_timeout(b"DONE\r\n", io_timeout).await?;
         let mut changes = Vec::new();
-        let mut server_bye = None;
+        let mut budget = ReadBudget::batch_default();
+
         loop {
-            let line = self.read_line_with_timeout(io_timeout).await?;
+            let Some(remaining) =
+                deadline.checked_duration_since(Instant::now())
+            else {
+                return Err(MailError::Transport(
+                    "IMAP DONE completion timed out".to_owned(),
+                ));
+            };
+            let line = self.read_line_with_timeout(remaining).await?;
             if let Some(rest) = line.strip_prefix(tag)
                 && rest.starts_with(' ')
             {
@@ -430,43 +554,18 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> ImapSession<S> {
                         outcome.status, outcome.text
                     )));
                 }
-                return Ok((changes, server_bye));
+                return Ok((changes, None));
             }
-            let item = self.read_response_item(line).await?;
+            budget.consume_untagged()?;
+            let item = self
+                .read_response_item_with_budget(line, remaining, &mut budget)
+                .await?;
             if let Some(reason) = parse_server_bye(&item.header) {
-                server_bye = Some(reason);
-                return Ok((changes, server_bye));
+                return Ok((changes, Some(reason)));
             }
             if let Some(change) = parse_mailbox_change(&item.header) {
                 changes.push(change);
             }
         }
-    }
-
-    async fn write_all_bounded_with_timeout(
-        &mut self,
-        bytes: &[u8],
-        io_timeout: Duration,
-    ) -> Result<(), MailError> {
-        let saved = self.io_timeout;
-        self.io_timeout = io_timeout;
-        let res = self.write_all_bounded(bytes).await;
-        self.io_timeout = saved;
-        res
-    }
-
-    async fn read_line_with_timeout(
-        &mut self,
-        io_timeout: Duration,
-    ) -> Result<String, MailError> {
-        let saved = self.io_timeout;
-        self.io_timeout = io_timeout;
-        let res = timeout(io_timeout, self.read_line_bounded())
-            .await
-            .map_err(|_| {
-                MailError::Transport("IMAP IDLE read timed out".to_owned())
-            })?;
-        self.io_timeout = saved;
-        res
     }
 }

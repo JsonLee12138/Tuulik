@@ -19,6 +19,55 @@ pub(crate) const MAX_IMAP_LITERALS_PER_ITEM: usize = 32;
 /// (`64 MiB`).
 pub(crate) const MAX_IMAP_BATCH_BYTES: usize = 64 << 20;
 
+/// Maximum untagged response items allowed in a single IMAP command or sync
+/// batch to prevent unbounded memory growth from malicious/broken servers.
+pub(crate) const MAX_IMAP_UNTAGGED_ITEMS: usize = 65_536;
+
+/// Pre-allocation budget enforced across IMAP response parsing so oversized
+/// literals or untagged floods fail closed BEFORE allocating memory.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ReadBudget {
+    pub(crate) remaining_literal_bytes: usize,
+    pub(crate) remaining_untagged_items: usize,
+}
+
+impl ReadBudget {
+    pub(crate) const fn batch_default() -> Self {
+        Self {
+            remaining_literal_bytes: MAX_IMAP_BATCH_BYTES,
+            remaining_untagged_items: MAX_IMAP_UNTAGGED_ITEMS,
+        }
+    }
+
+    pub(crate) fn consume_untagged(&mut self) -> Result<(), MailError> {
+        if self.remaining_untagged_items == 0 {
+            return Err(MailError::Protocol(format!(
+                "IMAP response exceeded {MAX_IMAP_UNTAGGED_ITEMS} untagged items ceiling"
+            )));
+        }
+        self.remaining_untagged_items -= 1;
+        Ok(())
+    }
+
+    pub(crate) fn reserve_literal_bytes(
+        &mut self,
+        len: usize,
+    ) -> Result<(), MailError> {
+        if len > MAX_IMAP_LITERAL_BYTES {
+            return Err(MailError::Protocol(format!(
+                "IMAP literal size {len} exceeds ceiling"
+            )));
+        }
+        if len > self.remaining_literal_bytes {
+            return Err(MailError::Protocol(format!(
+                "IMAP sync batch exceeded {MAX_IMAP_BATCH_BYTES} byte ceiling"
+            )));
+        }
+        self.remaining_literal_bytes -= len;
+        Ok(())
+    }
+}
+
 /// Single IMAP literal paired with the attribute context that preceded `{N}`
 /// (e.g. `BODY[]`, `RFC822`, `X-GM-LABELS`).
 #[derive(Debug, Clone)]
