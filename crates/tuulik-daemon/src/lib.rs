@@ -3,12 +3,14 @@
 //! `Factory + Adapter`, periodic distillation/approval scheduling, and local
 //! IPC dispatch.
 
+pub mod idle_fsm;
 pub mod ipc;
 pub mod lock;
 pub mod platform;
 pub mod scheduler;
 pub mod server;
 pub mod sync_runner;
+pub mod sync_supervisor;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -19,6 +21,11 @@ use tuulik_core::{
 };
 use tuulik_mail::ProviderRegistry;
 
+pub use crate::idle_fsm::{
+    BackoffPolicy, DEFAULT_BACKOFF_BASE, DEFAULT_BACKOFF_JITTER_PCT,
+    DEFAULT_BACKOFF_MAX, DEFAULT_WAKE_JUMP_THRESHOLD, IdleFsmAction,
+    IdleFsmEvent, IdleFsmState, IdleStateMachine, WallClockJumpDetector,
+};
 pub use crate::ipc::{
     DAEMON_SOCKET_FILE_NAME, DEFAULT_IPC_IO_TIMEOUT,
     DEFAULT_SHUTDOWN_IO_TIMEOUT, IPC_PROTOCOL_VERSION, IPC_TOKEN_FILE_NAME,
@@ -38,6 +45,12 @@ pub use crate::sync_runner::{
     AccountSyncExecutor, AsyncImapStream, BoxImapStreamFuture,
     ImapStreamConnector, LiveImapSyncExecutor, ServiceAuthStateSink,
     TlsImapStreamConnector, run_account_sync,
+};
+pub use crate::sync_supervisor::{
+    AccountRuntimeStatus, AlwaysReachableProbe, DEFAULT_EVENT_BUS_CAPACITY,
+    DEFAULT_POLL_FALLBACK_INTERVAL, DEFAULT_WAKE_CHECK_INTERVAL, DaemonEvent,
+    DaemonEventBus, NetworkProbe, SupervisorConfig, SupervisorSignal,
+    SupervisorSnapshot, SyncSupervisor, SyncSupervisorHandle,
 };
 
 /// Top-level headless daemon runtime container.

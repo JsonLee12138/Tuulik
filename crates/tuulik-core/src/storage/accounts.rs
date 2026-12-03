@@ -38,6 +38,21 @@ pub struct SyncCheckpointRecord {
     pub updated_at: i64,
 }
 
+/// Persisted mail arrival / sync notification event for Phase 3 notification
+/// engine consumption.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MailEventRecord {
+    pub id: String,
+    pub account_id: String,
+    pub folder: String,
+    pub event_type: String,
+    pub new_count: u32,
+    pub expunged_count: u32,
+    pub payload_json: String,
+    pub created_at: i64,
+    pub consumed_at: Option<i64>,
+}
+
 impl Storage {
     /// Insert a mail account record.
     pub fn insert_account(
@@ -441,5 +456,76 @@ impl Storage {
             |row| row.get(0),
         )?;
         Ok(count.max(0) as u32)
+    }
+
+    /// Persist a structured mail arrival or sync event into `mail_events`.
+    pub fn insert_mail_event(
+        &self,
+        event: &MailEventRecord,
+    ) -> Result<(), CoreError> {
+        self.conn.execute(
+            "INSERT INTO mail_events (
+                id, account_id, folder, event_type, new_count,
+                expunged_count, payload_json, created_at, consumed_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            params![
+                event.id,
+                event.account_id,
+                event.folder,
+                event.event_type,
+                i64::from(event.new_count),
+                i64::from(event.expunged_count),
+                event.payload_json,
+                event.created_at,
+                event.consumed_at,
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// List unconsumed mail arrival events in chronological order (bounded by
+    /// `limit`) for Phase 3 notification subscribers.
+    pub fn list_unconsumed_mail_events(
+        &self,
+        limit: u32,
+    ) -> Result<Vec<MailEventRecord>, CoreError> {
+        let bounded = i64::from(limit.clamp(1, 500));
+        let mut stmt = self.conn.prepare(
+            "SELECT id, account_id, folder, event_type, new_count,
+                    expunged_count, payload_json, created_at, consumed_at
+             FROM mail_events
+             WHERE consumed_at IS NULL
+             ORDER BY created_at ASC, id ASC
+             LIMIT ?1",
+        )?;
+        let rows = stmt.query_map(params![bounded], |row| {
+            let new_cnt: i64 = row.get(4)?;
+            let exp_cnt: i64 = row.get(5)?;
+            Ok(MailEventRecord {
+                id: row.get(0)?,
+                account_id: row.get(1)?,
+                folder: row.get(2)?,
+                event_type: row.get(3)?,
+                new_count: new_cnt.max(0) as u32,
+                expunged_count: exp_cnt.max(0) as u32,
+                payload_json: row.get(6)?,
+                created_at: row.get(7)?,
+                consumed_at: row.get(8)?,
+            })
+        })?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(CoreError::from)
+    }
+
+    /// Mark a persisted mail event as consumed by downstream notification logic.
+    pub fn mark_mail_event_consumed(
+        &self,
+        event_id: &str,
+        consumed_at: i64,
+    ) -> Result<bool, CoreError> {
+        let affected = self.conn.execute(
+            "UPDATE mail_events SET consumed_at = ?2 WHERE id = ?1",
+            params![event_id, consumed_at],
+        )?;
+        Ok(affected > 0)
     }
 }

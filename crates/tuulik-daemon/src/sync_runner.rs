@@ -227,6 +227,15 @@ impl LiveImapSyncExecutor {
         self.token_refresher.as_ref()
     }
 
+    /// Establish a raw async IMAP stream via the configured connector.
+    pub async fn connect_stream(
+        &self,
+        host: &str,
+        port: u16,
+    ) -> Result<Box<dyn AsyncImapStream>, MailError> {
+        self.connector.connect(host, port).await
+    }
+
     /// Resolve effective [`ImapCredentials`] for `account`, performing a
     /// proactive single-flight `OAuth2` refresh when `AuthMode::Oauth2Pkce` is
     /// active and refresh metadata is available.

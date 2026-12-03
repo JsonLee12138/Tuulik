@@ -60,7 +60,8 @@ pub use sanitizer::{
 pub use service::{ServiceRuntimeInfo, TuulikService, validate_message_id};
 pub use storage::{
     AccountSyncRecord, AiWindowStats, ApprovalRecord, CredentialMetadataRecord,
-    Storage, StoredMessageHtml, SyncCheckpointRecord, build_sanitized_html_url,
+    MailEventRecord, Storage, StoredMessageHtml, SyncCheckpointRecord,
+    build_sanitized_html_url,
 };
 
 #[cfg(test)]

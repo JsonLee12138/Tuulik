@@ -89,7 +89,7 @@ fn sqlite_migration_creates_all_ten_tables_and_fts5() {
     let db_path = dir.path().join("tuulik.db");
 
     let storage = Storage::open(&db_path).expect("open db");
-    assert_eq!(storage.schema_version().expect("version"), 3);
+    assert_eq!(storage.schema_version().expect("version"), 4);
 
     let tables = storage.list_table_names().expect("tables");
     for required in [
@@ -106,6 +106,7 @@ fn sqlite_migration_creates_all_ten_tables_and_fts5() {
         "audit_logs",
         "credential_metadata",
         "sync_checkpoints",
+        "mail_events",
     ] {
         assert!(
             tables.iter().any(|t| t == required),
@@ -116,7 +117,7 @@ fn sqlite_migration_creates_all_ten_tables_and_fts5() {
     // Re-opening runs migration idempotently.
     drop(storage);
     let reopened = Storage::open(&db_path).expect("reopen db");
-    assert_eq!(reopened.schema_version().expect("version"), 3);
+    assert_eq!(reopened.schema_version().expect("version"), 4);
 
     // Verify auxiliary tables accept writes cleanly.
     reopened

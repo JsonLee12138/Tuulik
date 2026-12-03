@@ -16,7 +16,9 @@ use std::path::Path;
 
 use rusqlite::Connection;
 
-pub use self::accounts::{AccountSyncRecord, SyncCheckpointRecord};
+pub use self::accounts::{
+    AccountSyncRecord, MailEventRecord, SyncCheckpointRecord,
+};
 pub use self::analytics::AiWindowStats;
 pub use self::approvals::ApprovalRecord;
 pub use self::credentials::CredentialMetadataRecord;

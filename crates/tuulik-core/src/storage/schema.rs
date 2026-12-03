@@ -9,6 +9,24 @@ use crate::error::CoreError;
 const SCHEMA_VERSION_1: i64 = 1;
 const SCHEMA_VERSION_2: i64 = 2;
 const SCHEMA_VERSION_3: i64 = 3;
+const SCHEMA_VERSION_4: i64 = 4;
+
+const MIGRATION_V4_SQL: &str = r"
+CREATE TABLE IF NOT EXISTS mail_events (
+    id             TEXT PRIMARY KEY,
+    account_id     TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    folder         TEXT NOT NULL,
+    event_type     TEXT NOT NULL,
+    new_count      INTEGER NOT NULL DEFAULT 0,
+    expunged_count INTEGER NOT NULL DEFAULT 0,
+    payload_json   TEXT NOT NULL,
+    created_at     INTEGER NOT NULL,
+    consumed_at    INTEGER
+);
+
+CREATE INDEX IF NOT EXISTS idx_mail_events_unconsumed
+    ON mail_events (consumed_at, created_at ASC);
+";
 
 const MIGRATION_V3_SQL: &str = r"
 ALTER TABLE messages ADD COLUMN to_json TEXT NOT NULL DEFAULT '[]';
@@ -388,6 +406,17 @@ impl Storage {
                 "INSERT INTO schema_migrations (version, applied_at)
                  VALUES (?1, strftime('%s', 'now'))",
                 params![SCHEMA_VERSION_3],
+            )?;
+            tx.commit()?;
+        }
+
+        if current_version < SCHEMA_VERSION_4 {
+            let tx = self.conn.transaction()?;
+            tx.execute_batch(MIGRATION_V4_SQL)?;
+            tx.execute(
+                "INSERT INTO schema_migrations (version, applied_at)
+                 VALUES (?1, strftime('%s', 'now'))",
+                params![SCHEMA_VERSION_4],
             )?;
             tx.commit()?;
         }

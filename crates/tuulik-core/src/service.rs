@@ -33,7 +33,8 @@ use crate::sanitizer::{
     render_plaintext_as_html_fragment, sanitize_email_html,
 };
 use crate::storage::{
-    AccountSyncRecord, CredentialMetadataRecord, Storage, SyncCheckpointRecord,
+    AccountSyncRecord, CredentialMetadataRecord, MailEventRecord, Storage,
+    SyncCheckpointRecord,
 };
 
 const THIRTY_DAYS_SECS: i64 = 30 * 24 * 60 * 60;
@@ -430,6 +431,32 @@ impl TuulikService {
         checkpoint: &SyncCheckpointRecord,
     ) -> Result<(), CoreError> {
         self.lock_storage()?.upsert_sync_checkpoint(checkpoint)
+    }
+
+    /// Persist a structured mail arrival / sync event for Phase 3 notification
+    /// engine subscribers.
+    pub fn record_mail_event(
+        &self,
+        event: &MailEventRecord,
+    ) -> Result<(), CoreError> {
+        self.lock_storage()?.insert_mail_event(event)
+    }
+
+    /// List unconsumed mail arrival events in chronological order.
+    pub fn list_unconsumed_mail_events(
+        &self,
+        limit: u32,
+    ) -> Result<Vec<MailEventRecord>, CoreError> {
+        self.lock_storage()?.list_unconsumed_mail_events(limit)
+    }
+
+    /// Mark a mail arrival event as consumed.
+    pub fn mark_mail_event_consumed(
+        &self,
+        event_id: &str,
+    ) -> Result<bool, CoreError> {
+        self.lock_storage()?
+            .mark_mail_event_consumed(event_id, unix_now_secs())
     }
 
     /// Upsert a rich message record (sanitizing HTML automatically).
