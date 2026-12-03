@@ -465,7 +465,8 @@ impl DaemonServer {
                             Arc::new(AlwaysReachableProbe),
                         );
                         let handle = supervisor.handle().clone();
-                        let bg_shutdown = Arc::new(tokio::sync::Notify::new());
+                        let (bg_shutdown_tx, bg_shutdown_rx) =
+                            tokio::sync::watch::channel(false);
                         let bell_sink =
                             Arc::new(BellRuntimeSink::new(sup_service.clone()));
                         let triage_pipeline = Arc::new(TriagePipeline::new(
@@ -475,25 +476,22 @@ impl DaemonServer {
                         let triage_task = spawn_triage_event_consumer(
                             handle.event_bus(),
                             triage_pipeline,
-                            bg_shutdown.clone(),
+                            bg_shutdown_rx.clone(),
                         );
                         let digest_task = spawn_digest_flush_loop(
                             sup_service,
                             DEFAULT_DIGEST_POLL_INTERVAL,
-                            bg_shutdown.clone(),
+                            bg_shutdown_rx,
                         );
                         let _ = handle_tx.send(Ok(handle));
                         // Wait cleanly on Notify with zero idle CPU polling.
                         sup_shutdown.wait_async().await;
-                        bg_shutdown.notify_waiters();
+                        let _ = bg_shutdown_tx.send(true);
                         let _ = tokio::time::timeout(
-                            Duration::from_secs(1),
-                            triage_task,
-                        )
-                        .await;
-                        let _ = tokio::time::timeout(
-                            Duration::from_secs(1),
-                            digest_task,
+                            Duration::from_millis(800),
+                            async {
+                                let _ = tokio::join!(triage_task, digest_task);
+                            },
                         )
                         .await;
                         supervisor

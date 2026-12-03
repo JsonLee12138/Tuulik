@@ -14,8 +14,9 @@ use std::fmt;
 use std::io::ErrorKind;
 use std::process::{Command, Stdio};
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use tuulik_core::{
     BellMailEvent, CoreError, DigestFlushOutcome, NotificationPayload,
@@ -30,6 +31,10 @@ use crate::triage_pipeline::{BellDispatchSink, TriagedBellDispatch};
 
 /// Default tick interval for checking due persistent Wind Chime digests (`30s`).
 pub const DEFAULT_DIGEST_POLL_INTERVAL: Duration = Duration::from_secs(30);
+
+/// Maximum wall-clock wait for an OS notification helper subprocess (`4s`)
+/// before killing it and degrading gracefully.
+pub const NOTIFICATION_COMMAND_TIMEOUT: Duration = Duration::from_secs(4);
 
 /// Prepared OS notification dispatch command (testable across all three OSes).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -48,6 +53,7 @@ pub enum NotificationExecutionOutcome {
     SkippedHeadless,
     FallbackBinaryMissing { program: String },
     FallbackNonZeroExit { program: String, exit_code: i32 },
+    FallbackTimedOut { program: String },
 }
 
 /// Subprocess execution boundary for OS notifications (injectable for
@@ -90,30 +96,18 @@ impl NotificationCommandRunner for OsNotificationCommandRunner {
             let _ = WINDOWS_CREATE_NO_WINDOW;
         }
 
-        match cmd.status() {
-            Ok(status) if status.success() => {
-                Ok(NotificationExecutionOutcome::Delivered)
-            }
-            Ok(status) => {
-                let code = status.code().unwrap_or(-1);
-                tracing::warn!(
-                    program = %plan.program,
-                    exit_code = code,
-                    "OS notification helper exited non-zero; falling back gracefully"
-                );
-                Ok(NotificationExecutionOutcome::FallbackNonZeroExit {
-                    program: plan.program.clone(),
-                    exit_code: code,
-                })
-            }
+        let mut child = match cmd.spawn() {
+            Ok(child) => child,
             Err(err) if err.kind() == ErrorKind::NotFound => {
                 tracing::warn!(
                     program = %plan.program,
                     "OS notification binary not found; degrading gracefully"
                 );
-                Ok(NotificationExecutionOutcome::FallbackBinaryMissing {
-                    program: plan.program.clone(),
-                })
+                return Ok(
+                    NotificationExecutionOutcome::FallbackBinaryMissing {
+                        program: plan.program.clone(),
+                    },
+                );
             }
             Err(err) => {
                 tracing::warn!(
@@ -121,9 +115,65 @@ impl NotificationCommandRunner for OsNotificationCommandRunner {
                     error = %err,
                     "failed to spawn OS notification helper; degrading gracefully"
                 );
-                Ok(NotificationExecutionOutcome::FallbackBinaryMissing {
-                    program: plan.program.clone(),
-                })
+                return Ok(
+                    NotificationExecutionOutcome::FallbackBinaryMissing {
+                        program: plan.program.clone(),
+                    },
+                );
+            }
+        };
+
+        let deadline = Instant::now() + NOTIFICATION_COMMAND_TIMEOUT;
+        loop {
+            match child.try_wait() {
+                Ok(Some(status)) if status.success() => {
+                    return Ok(NotificationExecutionOutcome::Delivered);
+                }
+                Ok(Some(status)) => {
+                    let code = status.code().unwrap_or(-1);
+                    tracing::warn!(
+                        program = %plan.program,
+                        exit_code = code,
+                        "OS notification helper exited non-zero; falling back gracefully"
+                    );
+                    return Ok(
+                        NotificationExecutionOutcome::FallbackNonZeroExit {
+                            program: plan.program.clone(),
+                            exit_code: code,
+                        },
+                    );
+                }
+                Ok(None) => {
+                    if Instant::now() >= deadline {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        tracing::warn!(
+                            program = %plan.program,
+                            timeout_ms = NOTIFICATION_COMMAND_TIMEOUT.as_millis(),
+                            "OS notification helper timed out; killed and degraded gracefully"
+                        );
+                        return Ok(
+                            NotificationExecutionOutcome::FallbackTimedOut {
+                                program: plan.program.clone(),
+                            },
+                        );
+                    }
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                Err(err) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    tracing::warn!(
+                        program = %plan.program,
+                        error = %err,
+                        "failed polling OS notification helper; degrading gracefully"
+                    );
+                    return Ok(
+                        NotificationExecutionOutcome::FallbackBinaryMissing {
+                            program: plan.program.clone(),
+                        },
+                    );
+                }
             }
         }
     }
@@ -270,16 +320,56 @@ pub fn current_utc_hhmm() -> String {
     format!("{hour:02}:{minute:02}")
 }
 
+/// Format current local wall-clock `(YYYY-MM-DD, HH:MM)` in the host OS
+/// timezone.
+pub fn current_local_date_and_hhmm() -> (String, String) {
+    let now = chrono::Local::now();
+    (
+        now.format("%Y-%m-%d").to_string(),
+        now.format("%H:%M").to_string(),
+    )
+}
+
+/// Format current local wall-clock time as `"HH:MM"` in the host OS timezone.
+pub fn current_local_hhmm() -> String {
+    current_local_date_and_hhmm().1
+}
+
+/// Injectable local wall-clock source for Wind Chime quiet hours and
+/// fixed-time digest slots.
+pub trait LocalClock: Send + Sync + fmt::Debug {
+    /// Return `(local_date_yyyy_mm_dd, local_hhmm)`.
+    fn now_local_date_and_hhmm(&self) -> (String, String);
+}
+
+/// Default production [`LocalClock`] backed by the host OS local timezone.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SystemLocalClock;
+
+impl LocalClock for SystemLocalClock {
+    fn now_local_date_and_hhmm(&self) -> (String, String) {
+        current_local_date_and_hhmm()
+    }
+}
+
 /// Runtime bridge connecting [`crate::triage_pipeline::TriagePipeline`] outputs
 /// to [`TuulikService::route_bell_notification`].
 #[derive(Clone, Debug)]
 pub struct BellRuntimeSink {
     service: Arc<TuulikService>,
+    clock: Arc<dyn LocalClock>,
 }
 
 impl BellRuntimeSink {
-    pub const fn new(service: Arc<TuulikService>) -> Self {
-        Self { service }
+    pub fn new(service: Arc<TuulikService>) -> Self {
+        Self::with_clock(service, Arc::new(SystemLocalClock))
+    }
+
+    pub fn with_clock(
+        service: Arc<TuulikService>,
+        clock: Arc<dyn LocalClock>,
+    ) -> Self {
+        Self { service, clock }
     }
 }
 
@@ -300,7 +390,7 @@ impl BellDispatchSink for BellRuntimeSink {
             matched_pinned_silent_rule: dispatch.matched_pinned_silent_rule,
             received_at: dispatch.received_at,
         };
-        let hhmm = current_utc_hhmm();
+        let (_, hhmm) = self.clock.now_local_date_and_hhmm();
         if let Err(err) = self.service.route_bell_notification(&event, &hhmm) {
             tracing::warn!(
                 message_id = %dispatch.message_id,
@@ -311,27 +401,55 @@ impl BellDispatchSink for BellRuntimeSink {
     }
 }
 
-/// Spawn the background Wind Chime digest flush loop with clean cooperative
-/// cancellation when `shutdown_notify` triggers.
+/// Spawn the background Wind Chime digest flush loop using the host local
+/// timezone clock and stateful `watch` shutdown signaling.
 pub fn spawn_digest_flush_loop(
     service: Arc<TuulikService>,
     poll_interval: Duration,
-    shutdown_notify: Arc<tokio::sync::Notify>,
+    shutdown_rx: watch::Receiver<bool>,
+) -> JoinHandle<()> {
+    spawn_digest_flush_loop_with_clock(
+        service,
+        poll_interval,
+        Arc::new(SystemLocalClock),
+        shutdown_rx,
+    )
+}
+
+/// Spawn the background Wind Chime digest flush loop with an injectable
+/// [`LocalClock`] (used for deterministic cross-day and quiet-hours tests).
+pub fn spawn_digest_flush_loop_with_clock(
+    service: Arc<TuulikService>,
+    poll_interval: Duration,
+    clock: Arc<dyn LocalClock>,
+    mut shutdown_rx: watch::Receiver<bool>,
 ) -> JoinHandle<()> {
     let interval = poll_interval.max(Duration::from_millis(50));
     tokio::spawn(async move {
-        let mut last_fixed_hhmm: Option<String> = None;
+        let mut last_fixed_key: Option<String> = None;
         let mut was_in_quiet = false;
 
         loop {
+            if *shutdown_rx.borrow() {
+                break;
+            }
             tokio::select! {
                 biased;
-                () = shutdown_notify.notified() => break,
+                res = shutdown_rx.changed() => {
+                    if res.is_err() || *shutdown_rx.borrow() {
+                        break;
+                    }
+                }
                 () = tokio::time::sleep(interval) => {
-                    let hhmm = current_utc_hhmm();
+                    let (local_date, hhmm) = clock.now_local_date_and_hhmm();
+                    let slot_key = format!("{local_date} {hhmm}");
+                    if last_fixed_key.as_deref() != Some(slot_key.as_str()) {
+                        last_fixed_key = None;
+                    }
                     let svc = service.clone();
                     let hhmm_clone = hhmm.clone();
-                    let last_clone = last_fixed_hhmm.clone();
+                    let slot_key_clone = slot_key.clone();
+                    let last_clone = last_fixed_key.clone();
                     let force_after_quiet = was_in_quiet;
 
                     let tick = tokio::task::spawn_blocking(move || {
@@ -341,8 +459,9 @@ pub fn spawn_digest_flush_loop(
                             &hhmm_clone,
                         );
                         let force = force_after_quiet && !in_quiet;
-                        let outcome = svc.flush_digest_notifications(
+                        let outcome = svc.flush_digest_notifications_with_key(
                             &hhmm_clone,
+                            &slot_key_clone,
                             last_clone.as_deref(),
                             force,
                         )?;
@@ -357,7 +476,7 @@ pub fn spawn_digest_flush_loop(
                                 outcome,
                                 DigestFlushOutcome::Flushed { .. }
                             ) {
-                                last_fixed_hhmm = Some(hhmm);
+                                last_fixed_key = Some(slot_key);
                             }
                         }
                         Ok(Err(err)) => {
@@ -619,17 +738,232 @@ mod tests {
             )
             .expect("route");
 
-        let shutdown = Arc::new(tokio::sync::Notify::new());
+        let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
         let handle = spawn_digest_flush_loop(
             service,
             Duration::from_millis(50),
-            shutdown.clone(),
+            shutdown_rx,
         );
         tokio::time::sleep(Duration::from_millis(90)).await;
-        shutdown.notify_waiters();
+        let _ = shutdown_tx.send(true);
         tokio::time::timeout(Duration::from_secs(1), handle)
             .await
             .expect("flush loop must stop promptly on shutdown")
+            .expect("join ok");
+    }
+
+    #[test]
+    fn linux_notification_adapter_escapes_pango_markup_in_body() {
+        let adapter = NotificationFactory::adapter_for(DesktopOs::Linux);
+        let plan = adapter.build_dispatch_plan(&NotificationPayload {
+            title: "Alert".to_owned(),
+            body: r#"Click <a href="https://evil.test">here</a> & win"#
+                .to_owned(),
+            urgency: Urgency::Instant,
+            otp_code: None,
+        });
+        assert_eq!(plan.program, "notify-send");
+        let body_arg = plan.args.last().expect("body arg");
+        assert!(!body_arg.contains("<a "));
+        assert!(
+            body_arg.contains("&lt;a href=&quot;https://evil.test&quot;&gt;")
+        );
+        assert!(body_arg.contains("&amp; win"));
+    }
+
+    #[tokio::test]
+    async fn digest_flush_loop_flushes_same_fixed_time_on_consecutive_days_and_honors_presignaled_shutdown()
+     {
+        use super::{LocalClock, spawn_digest_flush_loop_with_clock};
+
+        #[derive(Debug)]
+        struct StepClock {
+            now: Mutex<(String, String)>,
+        }
+
+        impl StepClock {
+            fn new(date: &str, hhmm: &str) -> Self {
+                Self {
+                    now: Mutex::new((date.to_owned(), hhmm.to_owned())),
+                }
+            }
+
+            fn set(&self, date: &str, hhmm: &str) {
+                *self.now.lock().expect("lock") =
+                    (date.to_owned(), hhmm.to_owned());
+            }
+        }
+
+        impl LocalClock for StepClock {
+            fn now_local_date_and_hhmm(&self) -> (String, String) {
+                self.now.lock().expect("lock").clone()
+            }
+        }
+
+        #[derive(Debug, Default)]
+        struct VecSink(Mutex<Vec<NotificationPayload>>);
+
+        impl NotificationSink for VecSink {
+            fn send(
+                &self,
+                payload: &NotificationPayload,
+            ) -> Result<(), CoreError> {
+                self.0.lock().expect("lock").push(payload.clone());
+                Ok(())
+            }
+        }
+
+        let sink = Arc::new(VecSink::default());
+        let mut adapters = PlatformAdapters::headless_default();
+        adapters.notification_sink = sink.clone();
+        let service = TuulikService::new(
+            Storage::open_in_memory().expect("db"),
+            adapters,
+            tuulik_core::BatchedApprovalPolicy::default(),
+            tuulik_core::ServiceRuntimeInfo::default(),
+        )
+        .into_shared();
+
+        service
+            .add_account(&NewAccount {
+                id: "acc-days".to_owned(),
+                email: "days@example.com".to_owned(),
+                display_name: "Days".to_owned(),
+                provider_id: "gmail".to_owned(),
+                auth_mode: AuthMode::AppPassword,
+                credential_ref: "tuulik.mail:acc-days".to_owned(),
+                imap_host: "imap.gmail.com".to_owned(),
+                imap_port: 993,
+                smtp_host: "smtp.gmail.com".to_owned(),
+                smtp_port: 465,
+                sync_status: SyncStatus::Idle,
+                last_sync_at: None,
+                created_at: 1_700_000_000,
+            })
+            .expect("acc");
+        for (id, uid) in [("m-day1", 1), ("m-day2", 2)] {
+            service
+                .add_message(&NewMessage {
+                    id: id.to_owned(),
+                    account_id: "acc-days".to_owned(),
+                    remote_uid: uid,
+                    thread_id: format!("t-{uid}"),
+                    from_name: None,
+                    from_email: "ci@github.com".to_owned(),
+                    from_domain: "github.com".to_owned(),
+                    subject: format!("Digest {id}"),
+                    snippet: "OK".to_owned(),
+                    body_text: "OK".to_owned(),
+                    category_id: "collab".to_owned(),
+                    urgency: Urgency::Digest,
+                    triage_source: TriageSource::L0Rule,
+                    is_read: false,
+                    is_starred: false,
+                    received_at: 1_700_000_000 + uid,
+                })
+                .expect("msg");
+        }
+        service
+            .save_notification_policy(&NotificationPolicyDto {
+                digest_interval_minutes: 120,
+                digest_fixed_times: vec!["09:00".to_owned()],
+                quiet_hours_enabled: false,
+                ..NotificationPolicyDto::default()
+            })
+            .expect("policy");
+
+        // Enqueue Day 1 digest item.
+        service
+            .route_bell_notification(
+                &BellMailEvent {
+                    message_id: "m-day1".to_owned(),
+                    account_id: "acc-days".to_owned(),
+                    from_email: "ci@github.com".to_owned(),
+                    subject: "Digest m-day1".to_owned(),
+                    category_id: "collab".to_owned(),
+                    category_name: "Collaboration".to_owned(),
+                    urgency: Urgency::Digest,
+                    ai_summary: None,
+                    extracted_otp: None,
+                    otp_confidence: 0.0,
+                    otp_action_hint: None,
+                    matched_pinned_silent_rule: false,
+                    received_at: 1_700_000_001,
+                },
+                "08:55",
+            )
+            .expect("enqueue day 1");
+
+        let clock = Arc::new(StepClock::new("2026-12-04", "09:00"));
+        let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+        let handle = spawn_digest_flush_loop_with_clock(
+            service.clone(),
+            Duration::from_millis(50),
+            clock.clone(),
+            shutdown_rx,
+        );
+
+        // Wait for Day 1 09:00 flush.
+        for _ in 0..30 {
+            if !sink.0.lock().expect("lock").is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        assert_eq!(sink.0.lock().expect("lock").len(), 1);
+
+        // Enqueue Day 2 item and advance clock directly to Day 2 09:00.
+        service
+            .route_bell_notification(
+                &BellMailEvent {
+                    message_id: "m-day2".to_owned(),
+                    account_id: "acc-days".to_owned(),
+                    from_email: "ci@github.com".to_owned(),
+                    subject: "Digest m-day2".to_owned(),
+                    category_id: "collab".to_owned(),
+                    category_name: "Collaboration".to_owned(),
+                    urgency: Urgency::Digest,
+                    ai_summary: None,
+                    extracted_otp: None,
+                    otp_confidence: 0.0,
+                    otp_action_hint: None,
+                    matched_pinned_silent_rule: false,
+                    received_at: 1_700_000_002,
+                },
+                "08:55",
+            )
+            .expect("enqueue day 2");
+        clock.set("2026-12-05", "09:00");
+
+        for _ in 0..30 {
+            if sink.0.lock().expect("lock").len() >= 2 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        assert_eq!(
+            sink.0.lock().expect("lock").len(),
+            2,
+            "Day 2 09:00 must flush cleanly despite matching Day 1 HH:MM"
+        );
+
+        let _ = shutdown_tx.send(true);
+        tokio::time::timeout(Duration::from_secs(1), handle)
+            .await
+            .expect("stop loop")
+            .expect("join ok");
+
+        // Pre-signaled watch shutdown must exit immediately without waiting.
+        let (_pre_tx, pre_rx) = tokio::sync::watch::channel(true);
+        let pre_handle = spawn_digest_flush_loop_with_clock(
+            service,
+            Duration::from_mins(1),
+            clock,
+            pre_rx,
+        );
+        tokio::time::timeout(Duration::from_millis(500), pre_handle)
+            .await
+            .expect("pre-signaled shutdown must exit immediately")
             .expect("join ok");
     }
 }

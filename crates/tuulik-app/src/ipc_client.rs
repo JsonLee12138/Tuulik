@@ -371,7 +371,7 @@ impl DaemonBridge for LiveDaemonBridge {
             .connect_or_launch()
             .map_err(|err| err.to_string())?;
         client
-            .set_io_timeout(Some(Duration::from_secs(20)))
+            .set_io_timeout(Some(Duration::from_secs(25)))
             .map_err(|err| err.to_string())?;
         client.probe_ai_slot(req).map_err(|err| err.to_string())
     }

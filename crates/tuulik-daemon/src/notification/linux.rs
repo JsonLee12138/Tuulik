@@ -4,7 +4,8 @@
 use tuulik_core::{NotificationPayload, Urgency};
 
 use super::{
-    NotificationAdapter, NotificationDispatchPlan, sanitize_notification_text,
+    NotificationAdapter, NotificationDispatchPlan, escape_xml_text,
+    sanitize_notification_text,
 };
 use crate::platform::DesktopOs;
 
@@ -27,7 +28,7 @@ impl NotificationAdapter for LinuxNotificationAdapter {
             Urgency::Silent => "low",
         };
         let title = sanitize_notification_text(&payload.title, 160);
-        let body = if let Some(otp) = &payload.otp_code {
+        let raw_body = if let Some(otp) = &payload.otp_code {
             let safe_otp = sanitize_notification_text(otp, 32);
             let safe_body = sanitize_notification_text(&payload.body, 360);
             if safe_body.contains(&safe_otp) {
@@ -38,6 +39,10 @@ impl NotificationAdapter for LinuxNotificationAdapter {
         } else {
             sanitize_notification_text(&payload.body, 400)
         };
+        // Escape XML/Pango markup (`<a href>`, `<b>`, `&`) so notification
+        // daemons like GNOME Shell / dunst cannot interpret untrusted email
+        // text as clickable links or markup.
+        let body = escape_xml_text(&raw_body);
 
         NotificationDispatchPlan {
             os: DesktopOs::Linux,

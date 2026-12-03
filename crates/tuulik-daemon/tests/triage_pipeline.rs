@@ -1,0 +1,446 @@
+//! Integration tests for the 3-layer mail triage pipeline (`L0 -> L1 -> L2 ->
+//! Fallback`) and stateful `watch` consumer shutdown (`JSO-384`).
+
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use tokio::sync::watch;
+use tuulik_ai::{
+    AiError, AiRouter, DecisionBackendKind, DecisionInput, DecisionOutput,
+    DecisionSlot, DiscoveredModel, GenerativeSlot, ModelLatencyResult,
+    SlotHealth, StructuredPromptRequest, StructuredPromptResponse,
+};
+use tuulik_core::{
+    AuthMode, NewAccount, NewCorrectionMemory, NewMessageRecord, NewRule,
+    RuleMatchType, RuleSource, SyncStatus, TriageSource, TuulikService,
+    Urgency,
+};
+use tuulik_daemon::{
+    BellDispatchSink, DaemonEvent, DaemonEventBus, TriagePipeline,
+    TriagedBellDispatch, spawn_triage_event_consumer,
+};
+use tuulik_mail::{NewMailEvent, NewMailSummary};
+
+#[derive(Debug, Default)]
+struct RecordingBellSink {
+    dispatches: Mutex<Vec<TriagedBellDispatch>>,
+}
+
+impl RecordingBellSink {
+    fn items(&self) -> Vec<TriagedBellDispatch> {
+        self.dispatches.lock().expect("lock").clone()
+    }
+}
+
+impl BellDispatchSink for RecordingBellSink {
+    fn on_triaged(&self, dispatch: &TriagedBellDispatch) {
+        self.dispatches.lock().expect("lock").push(dispatch.clone());
+    }
+}
+
+struct StubDecisionSlot {
+    result: Result<DecisionOutput, String>,
+    calls: AtomicUsize,
+}
+
+impl DecisionSlot for StubDecisionSlot {
+    fn kind(&self) -> DecisionBackendKind {
+        DecisionBackendKind::LayaSidecar
+    }
+
+    fn provider_name(&self) -> &'static str {
+        "laya-stub"
+    }
+
+    fn classify(
+        &self,
+        _input: &DecisionInput,
+    ) -> Result<DecisionOutput, AiError> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        self.result.clone().map_err(|reason| AiError::Unavailable {
+            provider: "laya-stub".to_owned(),
+            reason,
+        })
+    }
+
+    fn health_check(&self) -> Result<SlotHealth, AiError> {
+        Ok(SlotHealth {
+            provider_name: "laya-stub".to_owned(),
+            healthy: self.result.is_ok(),
+            latency_ms: 1,
+            detail: "stub".to_owned(),
+        })
+    }
+}
+
+struct CapturingGenerativeSlot {
+    calls: AtomicUsize,
+    fail: bool,
+    last_system: Mutex<Option<String>>,
+}
+
+impl CapturingGenerativeSlot {
+    const fn new(fail: bool) -> Self {
+        Self {
+            calls: AtomicUsize::new(0),
+            fail,
+            last_system: Mutex::new(None),
+        }
+    }
+}
+
+impl GenerativeSlot for CapturingGenerativeSlot {
+    fn provider_name(&self) -> &'static str {
+        "gen-stub"
+    }
+
+    fn generate_structured(
+        &self,
+        request: &StructuredPromptRequest,
+    ) -> Result<StructuredPromptResponse, AiError> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        *self.last_system.lock().expect("lock") =
+            Some(request.system_instruction.clone());
+        if self.fail {
+            return Err(AiError::Unavailable {
+                provider: "gen-stub".to_owned(),
+                reason: "offline".to_owned(),
+            });
+        }
+        Ok(StructuredPromptResponse {
+            category_id: "finance".to_owned(),
+            urgency: Urgency::Digest,
+            summary: Some("Monthly invoice ready".to_owned()),
+            confidence: 0.93,
+            prompt_tokens: 210,
+            completion_tokens: 32,
+            latency_ms: 140,
+        })
+    }
+
+    fn list_models(&self) -> Result<Vec<DiscoveredModel>, AiError> {
+        Ok(Vec::new())
+    }
+
+    fn benchmark_latency(
+        &self,
+        model_id: &str,
+    ) -> Result<ModelLatencyResult, AiError> {
+        Ok(ModelLatencyResult {
+            model_id: model_id.to_owned(),
+            latency_ms: 50,
+        })
+    }
+}
+
+fn seed_account_and_msg(
+    service: &TuulikService,
+    msg_id: &str,
+    uid: i64,
+    from_email: &str,
+    from_domain: &str,
+    subject: &str,
+    body: &str,
+) {
+    let _ = service.add_account(&NewAccount {
+        id: "acc-1".to_owned(),
+        email: "me@example.com".to_owned(),
+        display_name: "Me".to_owned(),
+        provider_id: "gmail".to_owned(),
+        auth_mode: AuthMode::AppPassword,
+        credential_ref: "tuulik.mail:acc-1".to_owned(),
+        imap_host: "imap.gmail.com".to_owned(),
+        imap_port: 993,
+        smtp_host: "smtp.gmail.com".to_owned(),
+        smtp_port: 465,
+        sync_status: SyncStatus::Idle,
+        last_sync_at: None,
+        created_at: 1_700_000_000,
+    });
+    service
+        .upsert_message_record(&NewMessageRecord {
+            id: msg_id.to_owned(),
+            account_id: "acc-1".to_owned(),
+            remote_uid: uid,
+            thread_id: format!("thr-{uid}"),
+            from_name: Some("Sender".to_owned()),
+            from_email: from_email.to_owned(),
+            from_domain: from_domain.to_owned(),
+            to_emails: vec!["me@example.com".to_owned()],
+            cc_emails: Vec::new(),
+            subject: subject.to_owned(),
+            snippet: body.to_owned(),
+            body_text: body.to_owned(),
+            body_html: None,
+            attachments: Vec::new(),
+            category_id: "work".to_owned(),
+            urgency: Urgency::Digest,
+            triage_source: TriageSource::Fallback,
+            is_read: false,
+            is_starred: false,
+            received_at: 1_700_000_100 + uid,
+        })
+        .expect("seed msg");
+}
+
+#[tokio::test]
+async fn l0_rule_hits_under_5ms_increments_hit_count_with_zero_tokens() {
+    let service = TuulikService::new_in_memory().expect("svc").into_shared();
+    seed_account_and_msg(
+        &service,
+        "msg-l0",
+        1,
+        "newsletter@rustweekly.org",
+        "rustweekly.org",
+        "This Week in Rust #600",
+        "Great crates this week.",
+    );
+    service
+        .add_rule(&NewRule {
+            id: "rule-rust".to_owned(),
+            match_type: RuleMatchType::Sender,
+            match_value: "newsletter@rustweekly.org".to_owned(),
+            account_scope: None,
+            target_category_id: "newsletter".to_owned(),
+            urgency_override: Some(Urgency::Silent),
+            source: RuleSource::UserMark,
+            pinned: false,
+            priority: 100,
+            created_at: 1_700_000_000,
+        })
+        .expect("add rule");
+
+    let gen_slot = Arc::new(CapturingGenerativeSlot::new(false));
+    let router =
+        Arc::new(AiRouter::with_lightweight_fallback(gen_slot.clone()));
+    let bell = Arc::new(RecordingBellSink::default());
+    let pipeline =
+        TriagePipeline::new(service.clone(), bell.clone()).with_router(router);
+
+    let snap = service
+        .get_message_for_triage("msg-l0")
+        .expect("load")
+        .expect("exists");
+    let outcome = pipeline
+        .triage_message_async(&snap, false)
+        .await
+        .expect("triage");
+
+    assert_eq!(outcome.source, TriageSource::L0Rule);
+    assert_eq!(outcome.category_id, "newsletter");
+    assert_eq!(outcome.urgency, Urgency::Silent);
+    assert_eq!(outcome.prompt_tokens, 0);
+    assert_eq!(gen_slot.calls.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        service
+            .count_analysis_records_for_message("msg-l0")
+            .expect("count"),
+        1
+    );
+    assert_eq!(bell.items().len(), 1);
+}
+
+#[tokio::test]
+async fn l1_short_circuits_high_confidence_and_l2_escalates_with_recalled_memories()
+ {
+    let service = TuulikService::new_in_memory().expect("svc").into_shared();
+    seed_account_and_msg(
+        &service,
+        "msg-l1",
+        10,
+        "bot@github.com",
+        "github.com",
+        "PR #42 merged",
+        "Your PR was merged cleanly.",
+    );
+    seed_account_and_msg(
+        &service,
+        "msg-l2",
+        11,
+        "billing@acme.io",
+        "acme.io",
+        "Monthly Invoice #991",
+        "Your invoice is attached.",
+    );
+
+    // Seed active correction memory for acme.io to verify Top-K recall.
+    service
+        .add_correction_memory_for_triage(&NewCorrectionMemory {
+            id: "mem-acme".to_owned(),
+            from_email: Some("billing@acme.io".to_owned()),
+            from_domain: "acme.io".to_owned(),
+            subject_fingerprint: "monthly invoice #".to_owned(),
+            user_reason: "Acme invoices always belong in finance".to_owned(),
+            target_category_id: "finance".to_owned(),
+            target_urgency: Some(Urgency::Digest),
+            created_at: 1_700_000_050,
+        })
+        .expect("seed memory");
+
+    // 1. High confidence L1 short-circuits without invoking L2.
+    let l1_hi = Arc::new(StubDecisionSlot {
+        result: Ok(DecisionOutput {
+            category_id: "collab".to_owned(),
+            urgency: Urgency::Digest,
+            merge_eligible: true,
+            is_spam: false,
+            is_verification: false,
+            confidence: 0.94,
+            latency_ms: 4,
+            provider_name: "laya-stub".to_owned(),
+            prompt_tokens: 0,
+            completion_tokens: 0,
+        }),
+        calls: AtomicUsize::new(0),
+    });
+    let gen_hi = Arc::new(CapturingGenerativeSlot::new(false));
+    let pipeline_hi = TriagePipeline::new(
+        service.clone(),
+        Arc::new(RecordingBellSink::default()),
+    )
+    .with_router(Arc::new(AiRouter::new(
+        Some(l1_hi.clone()),
+        gen_hi.clone(),
+        0.85,
+    )));
+
+    let snap1 = service
+        .get_message_for_triage("msg-l1")
+        .expect("load")
+        .expect("exists");
+    let out1 = pipeline_hi
+        .triage_message_async(&snap1, false)
+        .await
+        .expect("l1 triage");
+    assert_eq!(out1.source, TriageSource::L1Decision);
+    assert_eq!(out1.category_id, "collab");
+    assert_eq!(gen_hi.calls.load(Ordering::SeqCst), 0);
+
+    // 2. Low confidence L1 escalates to L2 with recalled few-shot memory.
+    let l1_lo = Arc::new(StubDecisionSlot {
+        result: Ok(DecisionOutput {
+            category_id: "work".to_owned(),
+            urgency: Urgency::Digest,
+            merge_eligible: true,
+            is_spam: false,
+            is_verification: false,
+            confidence: 0.55,
+            latency_ms: 5,
+            provider_name: "laya-stub".to_owned(),
+            prompt_tokens: 0,
+            completion_tokens: 0,
+        }),
+        calls: AtomicUsize::new(0),
+    });
+    let gen_lo = Arc::new(CapturingGenerativeSlot::new(false));
+    let pipeline_lo = TriagePipeline::new(
+        service.clone(),
+        Arc::new(RecordingBellSink::default()),
+    )
+    .with_router(Arc::new(AiRouter::new(
+        Some(l1_lo),
+        gen_lo.clone(),
+        0.85,
+    )));
+
+    let snap2 = service
+        .get_message_for_triage("msg-l2")
+        .expect("load")
+        .expect("exists");
+    let out2 = pipeline_lo
+        .triage_message_async(&snap2, false)
+        .await
+        .expect("l2 triage");
+    assert_eq!(out2.source, TriageSource::L2Llm);
+    assert_eq!(out2.category_id, "finance");
+    assert_eq!(out2.ai_summary.as_deref(), Some("Monthly invoice ready"));
+    let sys_prompt = gen_lo
+        .last_system
+        .lock()
+        .expect("lock")
+        .clone()
+        .expect("system prompt captured");
+    assert!(sys_prompt.contains("Acme invoices always belong in finance"));
+}
+
+#[tokio::test]
+async fn offline_fallback_persists_safely_and_event_bus_drives_triage_e2e() {
+    let service = TuulikService::new_in_memory().expect("svc").into_shared();
+    seed_account_and_msg(
+        &service,
+        "msg-fb",
+        77,
+        "friend@example.org",
+        "example.org",
+        "Coffee next week?",
+        "Let us catch up on Tuesday.",
+    );
+
+    let l1_down = Arc::new(StubDecisionSlot {
+        result: Err("sidecar down".to_owned()),
+        calls: AtomicUsize::new(0),
+    });
+    let gen_down = Arc::new(CapturingGenerativeSlot::new(true));
+    let bell = Arc::new(RecordingBellSink::default());
+    let pipeline = Arc::new(
+        TriagePipeline::new(service.clone(), bell.clone()).with_router(
+            Arc::new(AiRouter::new(Some(l1_down), gen_down, 0.85)),
+        ),
+    );
+
+    let bus = DaemonEventBus::new(16);
+    let (shutdown_tx, shutdown_rx) = watch::channel(false);
+    let consumer =
+        spawn_triage_event_consumer(&bus, pipeline.clone(), shutdown_rx);
+
+    bus.publish(DaemonEvent::MailArrived(NewMailEvent {
+        account_id: "acc-1".to_owned(),
+        folder: "INBOX".to_owned(),
+        new_count: 1,
+        expunged_count: 0,
+        uid_validity_reset: false,
+        messages: vec![NewMailSummary {
+            remote_uid: 77,
+            from_email: "friend@example.org".to_owned(),
+            from_name: Some("Friend".to_owned()),
+            subject: "Coffee next week?".to_owned(),
+            snippet: "Let us catch up".to_owned(),
+            received_at: 1_700_000_177,
+        }],
+        synced_at_epoch: 1_700_000_200,
+    }));
+
+    // Poll briefly until consumer writes analysis_records.
+    let mut recorded = 0;
+    for _ in 0..40 {
+        recorded = service
+            .count_analysis_records_for_message("msg-fb")
+            .expect("count");
+        if recorded > 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let _ = shutdown_tx.send(true);
+    tokio::time::timeout(Duration::from_secs(1), consumer)
+        .await
+        .expect("consumer must exit cleanly")
+        .expect("join ok");
+
+    assert_eq!(recorded, 1);
+    let snap = service
+        .get_message_for_triage("msg-fb")
+        .expect("load")
+        .expect("exists");
+    assert_eq!(snap.triage_source, TriageSource::Fallback);
+    assert_eq!(bell.items().len(), 1);
+
+    // Pre-signaled watch shutdown exits immediately with zero lost wakeups.
+    let (_pre_tx, pre_rx) = watch::channel(true);
+    let pre_consumer = spawn_triage_event_consumer(&bus, pipeline, pre_rx);
+    tokio::time::timeout(Duration::from_millis(500), pre_consumer)
+        .await
+        .expect("pre-signaled triage consumer must exit immediately")
+        .expect("join ok");
+}

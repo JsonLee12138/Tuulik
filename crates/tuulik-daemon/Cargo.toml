@@ -8,6 +8,7 @@ repository.workspace = true
 description = "Headless desktop background daemon, tri-platform Factory+Adapter implementations, scheduler, and local IPC boundary for Tuulik"
 
 [dependencies]
+chrono.workspace = true
 interprocess.workspace = true
 rand_core.workspace = true
 serde.workspace = true

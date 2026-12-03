@@ -4595,6 +4595,7 @@ dependencies = [
 name = "tuulik-daemon"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "interprocess",
  "keyring",
  "rand_core",

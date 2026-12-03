@@ -49,12 +49,15 @@ pub use crate::ipc::{
 pub use crate::lock::{DAEMON_LOCK_FILE_NAME, InstanceLock};
 pub use crate::notification::{
     BellRuntimeSink, DEFAULT_DIGEST_POLL_INTERVAL, DesktopNotificationSink,
-    LinuxNotificationAdapter, MACOS_OSASCRIPT_ARGV_BODY,
-    MacOsNotificationAdapter, NotificationAdapter, NotificationCommandRunner,
-    NotificationDispatchPlan, NotificationExecutionOutcome,
-    NotificationFactory, OsNotificationCommandRunner, WINDOWS_TOAST_PS_SCRIPT,
-    WindowsNotificationAdapter, current_utc_hhmm, escape_xml_text,
+    LinuxNotificationAdapter, LocalClock, MACOS_OSASCRIPT_ARGV_BODY,
+    MacOsNotificationAdapter, NOTIFICATION_COMMAND_TIMEOUT,
+    NotificationAdapter, NotificationCommandRunner, NotificationDispatchPlan,
+    NotificationExecutionOutcome, NotificationFactory,
+    OsNotificationCommandRunner, SystemLocalClock, WINDOWS_TOAST_PS_SCRIPT,
+    WindowsNotificationAdapter, current_local_date_and_hhmm,
+    current_local_hhmm, current_utc_hhmm, escape_xml_text,
     sanitize_notification_text, spawn_digest_flush_loop,
+    spawn_digest_flush_loop_with_clock,
 };
 use crate::platform::{DesktopEnv, DesktopPlatformFactory};
 use crate::scheduler::{DaemonScheduler, DistillationScheduleConfig};

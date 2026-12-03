@@ -28,7 +28,9 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use thiserror::Error;
-use tuulik_ai::{CancelToken, DEFAULT_PROBE_TIMEOUT, probe_ai_slot};
+use tuulik_ai::{
+    CancelToken, DEFAULT_PROBE_TIMEOUT, probe_ai_slot_sync_with_secret,
+};
 use tuulik_core::{
     AccountSummaryDto, AiEngineConfigDto, AiRoutingStatusDto,
     ApprovalProposalSummaryDto, AutostartStatusDto, CategorySummaryDto,
@@ -732,14 +734,67 @@ impl IpcDispatcher {
                         IpcError::InvalidParams(err.to_string())
                     })?;
                 let config = self.service.get_ai_config()?;
-                let store = self.service.credential_store().map(Arc::as_ref);
-                let result = probe_ai_slot(
-                    &config,
-                    store,
-                    &payload,
-                    &CancelToken::new(),
-                    DEFAULT_PROBE_TIMEOUT,
-                );
+                let cred_id = match payload.slot {
+                    tuulik_core::AiSlotKind::Decision => {
+                        config.decision_slot.credential_id.as_deref()
+                    }
+                    tuulik_core::AiSlotKind::Generative => {
+                        config.generative_slot.credential_id.as_deref()
+                    }
+                };
+                let secret_res =
+                    match cred_id.map(str::trim).filter(|s| !s.is_empty()) {
+                        Some(id) => self.service.get_ai_credential_secret(id),
+                        None => Ok(None),
+                    };
+                let result = match secret_res {
+                    Ok(secret) => probe_ai_slot_sync_with_secret(
+                        &config,
+                        secret,
+                        &payload,
+                        &CancelToken::new(),
+                        DEFAULT_PROBE_TIMEOUT,
+                    ),
+                    Err(err) => {
+                        let provider = match payload.slot {
+                            tuulik_core::AiSlotKind::Decision => config
+                                .decision_slot
+                                .provider
+                                .as_str()
+                                .to_owned(),
+                            tuulik_core::AiSlotKind::Generative => config
+                                .generative_slot
+                                .provider
+                                .as_str()
+                                .to_owned(),
+                        };
+                        let model = payload
+                            .model_override
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map_or_else(
+                                || match payload.slot {
+                                    tuulik_core::AiSlotKind::Decision => {
+                                        config.decision_slot.model.clone()
+                                    }
+                                    tuulik_core::AiSlotKind::Generative => {
+                                        config.generative_slot.model.clone()
+                                    }
+                                },
+                                str::to_owned,
+                            );
+                        ProbeAiSlotResponseDto {
+                            ok: false,
+                            slot: payload.slot,
+                            provider,
+                            model,
+                            latency_ms: 0,
+                            message: err.to_string(),
+                            available_models: Vec::new(),
+                        }
+                    }
+                };
                 serde_json::to_value(result)?
             }
             "list_rules" | "triage.list_rules" => {
