@@ -1,3 +1,4 @@
+import { useState } from "react";
 import {
   KeyRoundIcon,
   MonitorIcon,
@@ -60,6 +61,18 @@ export function SettingsSheet({
   defaultTab = "credentials",
 }: SettingsSheetProps) {
   const { preference, setPreference } = useTheme();
+  const [activeTab, setActiveTab] = useState<SettingsTab>(defaultTab);
+  const [prevSync, setPrevSync] = useState<{ open: boolean; defaultTab: SettingsTab }>({
+    open,
+    defaultTab,
+  });
+
+  if (open !== prevSync.open || defaultTab !== prevSync.defaultTab) {
+    setPrevSync({ open, defaultTab });
+    if (open) {
+      setActiveTab(defaultTab);
+    }
+  }
 
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
@@ -76,7 +89,15 @@ export function SettingsSheet({
 
         <ScrollArea className="min-h-0 flex-1">
           <div className="p-5">
-            <Tabs defaultValue={defaultTab} className="gap-4">
+            <Tabs
+              value={activeTab}
+              onValueChange={(nextValue) => {
+                if (nextValue === "credentials" || nextValue === "appearance") {
+                  setActiveTab(nextValue);
+                }
+              }}
+              className="gap-4"
+            >
               <TabsList className="w-full">
                 <TabsTrigger value="credentials" className="flex-1 gap-1.5">
                   <KeyRoundIcon className="size-3.5" aria-hidden="true" />
@@ -89,7 +110,7 @@ export function SettingsSheet({
               </TabsList>
 
               <TabsContent value="credentials" className="min-w-0">
-                <CredentialsPanel />
+                <CredentialsPanel headingLevel={3} />
               </TabsContent>
 
               <TabsContent value="appearance" className="space-y-4">

@@ -38,6 +38,10 @@ if (typeof HTMLElement !== "undefined" && !HTMLElement.prototype.scrollIntoView)
   HTMLElement.prototype.scrollIntoView = vi.fn();
 }
 
+if (typeof window !== "undefined") {
+  window.scrollTo = vi.fn();
+}
+
 if (typeof Element !== "undefined" && !Element.prototype.getAnimations) {
   Element.prototype.getAnimations = () => [];
 }

@@ -1,8 +1,9 @@
 import { QueryClient } from "@tanstack/react-query";
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AppProviders } from "@/components/providers";
+import { sanitizeCredentialError, useSaveCredential } from "@/services/queries/credentials";
 import {
   BrowserMockTransport,
   DEFAULT_MOCK_ACCOUNTS,
@@ -45,6 +46,7 @@ function createTransportStub(overrides: Partial<TuulikTransport> = {}): TuulikTr
 function renderCredentialsPanel(
   transport: TuulikTransport = new BrowserMockTransport(),
   queryClient: QueryClient = createTestQueryClient(),
+  headingLevel: 2 | 3 = 2,
 ) {
   return {
     queryClient,
@@ -54,11 +56,33 @@ function renderCredentialsPanel(
         transport={transport}
         defaultThemePreference="light"
       >
-        <CredentialsPanel />
+        <CredentialsPanel headingLevel={headingLevel} />
       </AppProviders>,
     ),
   };
 }
+
+function assertNoSecretInMutationCache(queryClient: QueryClient, secret: string) {
+  for (const mutation of queryClient.getMutationCache().getAll()) {
+    expect(JSON.stringify(mutation.state)).not.toContain(secret);
+    const errorMessage =
+      mutation.state.error instanceof Error
+        ? mutation.state.error.message
+        : String(mutation.state.error ?? "");
+    expect(errorMessage).not.toContain(secret);
+  }
+}
+
+describe("sanitizeCredentialError", () => {
+  it("preserves raw Tauri v2 string rejections and redacts plaintext secrets", () => {
+    expect(sanitizeCredentialError("系统钥匙串已锁定")).toBe("系统钥匙串已锁定");
+    expect(
+      sanitizeCredentialError("写入失败: sk-raw-tauri-secret-1122", "sk-raw-tauri-secret-1122"),
+    ).toBe("写入失败: [已脱敏]");
+    expect(sanitizeCredentialError("   ", undefined, "默认兜底")).toBe("默认兜底");
+    expect(sanitizeCredentialError(null, undefined, "默认兜底")).toBe("默认兜底");
+  });
+});
 
 describe("CredentialsPanel (JSO-377)", () => {
   beforeEach(() => {
@@ -70,7 +94,7 @@ describe("CredentialsPanel (JSO-377)", () => {
     vi.restoreAllMocks();
   });
 
-  it("renders masked credential summaries including configured and unconfigured states", async () => {
+  it("renders masked credential summaries and enforces semantic heading levels", async () => {
     const fixtures: CredentialSummary[] = [
       ...DEFAULT_MOCK_CREDENTIALS,
       {
@@ -84,7 +108,7 @@ describe("CredentialsPanel (JSO-377)", () => {
     ];
     const transport = new BrowserMockTransport({ credentials: fixtures });
 
-    renderCredentialsPanel(transport);
+    const { unmount } = renderCredentialsPanel(transport, createTestQueryClient(), 2);
 
     const list = await screen.findByRole("list", { name: "已配置凭据列表" });
     expect(within(list).getByText("个人主邮箱 OAuth 令牌")).toBeInTheDocument();
@@ -95,9 +119,19 @@ describe("CredentialsPanel (JSO-377)", () => {
     expect(within(list).getByText("AI API Key")).toBeInTheDocument();
     expect(within(list).getAllByText("已安全加密").length).toBe(3);
     expect(within(list).getByText("未配置")).toBeInTheDocument();
+
+    // Default headingLevel={2} renders real <h2> for both sections
+    expect(screen.getByRole("heading", { level: 2, name: "已配置凭据" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { level: 2, name: "新增加密凭据" })).toBeInTheDocument();
+    unmount();
+
+    // headingLevel={3} renders real <h3> for Sheet context beneath <h2> SheetTitle
+    renderCredentialsPanel(transport, createTestQueryClient(), 3);
+    expect(await screen.findByRole("heading", { level: 3, name: "已配置凭据" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { level: 3, name: "新增加密凭据" })).toBeInTheDocument();
   });
 
-  it("displays loading skeleton, empty guidance, and error alert with retry", async () => {
+  it("displays loading skeleton, empty guidance, and error alert with retry (including raw Tauri string errors)", async () => {
     // 1. Loading state
     const neverResolving = new Promise<never>(() => {});
     const loadingTransport = createTransportStub({
@@ -116,17 +150,17 @@ describe("CredentialsPanel (JSO-377)", () => {
     expect(await screen.findByText("尚未配置任何加密凭据")).toBeInTheDocument();
     unmountEmpty();
 
-    // 3. Error state + retry
+    // 3. Error state with raw Tauri v2 string rejection + retry
     const user = userEvent.setup();
     const listCredentials = vi
       .fn<() => Promise<CredentialSummary[]>>()
-      .mockRejectedValueOnce(new Error("keystore daemon unavailable"))
+      .mockRejectedValueOnce("系统钥匙串已锁定")
       .mockResolvedValueOnce(DEFAULT_MOCK_CREDENTIALS);
     const errorTransport = createTransportStub({ listCredentials });
 
     renderCredentialsPanel(errorTransport);
     expect(await screen.findByText("凭据列表加载失败")).toBeInTheDocument();
-    expect(screen.getByText("keystore daemon unavailable")).toBeInTheDocument();
+    expect(screen.getByText("系统钥匙串已锁定")).toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: "重新加载" }));
     expect(await screen.findByText("个人主邮箱 OAuth 令牌")).toBeInTheDocument();
@@ -141,7 +175,6 @@ describe("CredentialsPanel (JSO-377)", () => {
     renderCredentialsPanel(transport);
     await screen.findByRole("list", { name: "已配置凭据列表" });
 
-    // Fill whitespace-only values to verify trim validation
     await user.type(screen.getByLabelText("凭据标识（ID）"), "   ");
     await user.type(screen.getByLabelText("显示名称"), "   ");
     await user.type(screen.getByLabelText("关联账号或 AI Provider"), "   ");
@@ -160,7 +193,7 @@ describe("CredentialsPanel (JSO-377)", () => {
     expect(screen.getByLabelText("密钥内容")).toHaveAttribute("aria-invalid", "true");
   });
 
-  it("submits new credential with pending guard, clears secret immediately, and leaks zero plaintext anywhere", async () => {
+  it("submits new credential with synchronous double-submit guard, clears secret, and leaks zero plaintext", async () => {
     const user = userEvent.setup();
     const secretPlaintext = "sk-super-secret-plaintext-884129";
 
@@ -171,14 +204,13 @@ describe("CredentialsPanel (JSO-377)", () => {
     const debugSpy = vi.spyOn(console, "debug").mockImplementation(() => {});
 
     let resolveSave!: (value: CredentialSummary) => void;
+    let pendingSummary: CredentialSummary | undefined;
     const baseTransport = new BrowserMockTransport();
     const saveSpy = vi.fn((input) => {
       return new Promise<CredentialSummary>((resolve) => {
-        resolveSave = (summary) => resolve(summary);
+        resolveSave = resolve;
         void baseTransport.saveCredential(input).then((summary) => {
-          // Hold resolution so we can assert loading disabled state first
-          (resolveSave as unknown as { pendingSummary?: CredentialSummary }).pendingSummary =
-            summary;
+          pendingSummary = summary;
         });
       });
     });
@@ -209,33 +241,34 @@ describe("CredentialsPanel (JSO-377)", () => {
     await user.type(screen.getByLabelText("关联账号或 AI Provider"), "DeepSeek API");
     await user.type(secretInput, secretPlaintext);
 
-    await user.click(screen.getByRole("button", { name: "保存加密凭据" }));
+    // Rapid double-submit before React flushes isSaving must only invoke transport once with intact secret
+    const form = secretInput.closest("form");
+    expect(form).not.toBeNull();
+    fireEvent.submit(form!);
+    fireEvent.submit(form!);
 
-    // In-flight disabled guard prevents duplicate submission
     const pendingButton = await screen.findByRole("button", { name: "正在安全保存..." });
     expect(pendingButton).toBeDisabled();
     expect(saveSpy).toHaveBeenCalledTimes(1);
+    expect(saveSpy).toHaveBeenCalledWith({
+      id: "ai.deepseek.chat",
+      label: "DeepSeek 对话密钥",
+      kind: "aiApiKey",
+      accountOrProvider: "DeepSeek API",
+      secret: secretPlaintext,
+    });
 
     // Ensure MutationCache never holds the plaintext secret even while in-flight
-    const inFlightMutationDump = JSON.stringify(
-      queryClient.getMutationCache().getAll().map((m) => m.state),
-    );
-    expect(inFlightMutationDump).not.toContain(secretPlaintext);
+    assertNoSecretInMutationCache(queryClient, secretPlaintext);
 
-    // Finish the save operation
     await waitFor(() => {
-      expect(
-        (resolveSave as unknown as { pendingSummary?: CredentialSummary }).pendingSummary,
-      ).toBeDefined();
+      expect(pendingSummary).toBeDefined();
     });
-    const summary = (resolveSave as unknown as { pendingSummary: CredentialSummary })
-      .pendingSummary;
     await act(async () => {
-      resolveSave(summary);
+      resolveSave(pendingSummary!);
       await Promise.resolve();
     });
 
-    // Secret input must be cleared immediately and list refreshed with masked item
     await waitFor(() => {
       expect(screen.getByLabelText("密钥内容")).toHaveValue("");
     });
@@ -250,9 +283,7 @@ describe("CredentialsPanel (JSO-377)", () => {
     expect(
       JSON.stringify(queryClient.getQueryCache().getAll().map((q) => q.state.data)),
     ).not.toContain(secretPlaintext);
-    expect(
-      JSON.stringify(queryClient.getMutationCache().getAll().map((m) => m.state)),
-    ).not.toContain(secretPlaintext);
+    assertNoSecretInMutationCache(queryClient, secretPlaintext);
 
     for (const spy of [logSpy, infoSpy, warnSpy, errorSpy, debugSpy]) {
       const output = spy.mock.calls.map((call) => call.join(" ")).join("\n");
@@ -260,15 +291,82 @@ describe("CredentialsPanel (JSO-377)", () => {
     }
   });
 
-  it("populates metadata for updating an existing credential while keeping secret empty", async () => {
+  it("isolates secrets via WeakMap and blocks concurrent overlapping useSaveCredential calls", async () => {
+    let resolveFirst!: (summary: CredentialSummary) => void;
+    const saveCredentialMock = vi.fn(
+      () =>
+        new Promise<CredentialSummary>((resolve) => {
+          resolveFirst = resolve;
+        }),
+    );
+    const transport = createTransportStub({ saveCredential: saveCredentialMock });
+    let capturedSave!: ReturnType<typeof useSaveCredential>["saveCredential"];
+
+    function Harness() {
+      const { saveCredential } = useSaveCredential();
+      capturedSave = saveCredential;
+      return null;
+    }
+
+    render(
+      <AppProviders
+        queryClient={createTestQueryClient()}
+        transport={transport}
+        defaultThemePreference="light"
+      >
+        <Harness />
+      </AppProviders>,
+    );
+
+    const firstPromise = capturedSave({
+      id: "mail.race.1",
+      label: "First",
+      kind: "mailPassword",
+      accountOrProvider: "first@example.com",
+      secret: "first-secret-value",
+    });
+
+    await expect(
+      capturedSave({
+        id: "mail.race.2",
+        label: "Second",
+        kind: "mailPassword",
+        accountOrProvider: "second@example.com",
+        secret: "second-secret-value",
+      }),
+    ).rejects.toThrow("凭据保存正在进行中");
+
+    await waitFor(() => {
+      expect(saveCredentialMock).toHaveBeenCalledTimes(1);
+    });
+    expect(saveCredentialMock).toHaveBeenCalledWith({
+      id: "mail.race.1",
+      label: "First",
+      kind: "mailPassword",
+      accountOrProvider: "first@example.com",
+      secret: "first-secret-value",
+    });
+
+    await act(async () => {
+      resolveFirst(DEFAULT_MOCK_CREDENTIALS[0]!);
+      await firstPromise;
+    });
+  });
+
+  it("populates metadata for update, resets password visibility across mode switches, and cancels rAF on unmount", async () => {
     const user = userEvent.setup();
     const transport = new BrowserMockTransport();
 
-    renderCredentialsPanel(transport);
+    const { unmount } = renderCredentialsPanel(transport);
     await screen.findByRole("list", { name: "已配置凭据列表" });
 
-    await user.click(screen.getByRole("button", { name: "更新凭据 网易 163 IMAP 授权码" }));
+    // Reveal password in create mode
+    await user.click(screen.getByRole("button", { name: "Show password" }));
+    expect(screen.getByLabelText("密钥内容")).toHaveAttribute("type", "text");
 
+    // Switching to edit mode must reset password visibility back to hidden
+    await user.click(screen.getByRole("button", { name: "更新凭据 网易 163 IMAP 授权码" }));
+    expect(screen.getByLabelText("密钥内容")).toHaveAttribute("type", "password");
     expect(screen.getByLabelText("凭据标识（ID）")).toHaveValue("mail.netease163.billing");
     expect(screen.getByLabelText("凭据标识（ID）")).toHaveAttribute("readonly");
     expect(screen.getByLabelText("显示名称")).toHaveValue("网易 163 IMAP 授权码");
@@ -276,6 +374,14 @@ describe("CredentialsPanel (JSO-377)", () => {
     expect(screen.getByLabelText("密钥内容")).toHaveValue("");
     expect(screen.getByText(/正在覆盖更新凭据「网易 163 IMAP 授权码」/)).toBeInTheDocument();
 
+    // Reveal password in edit mode then cancel -> must reset back to hidden
+    await user.click(screen.getByRole("button", { name: "Show password" }));
+    expect(screen.getByLabelText("密钥内容")).toHaveAttribute("type", "text");
+    await user.click(screen.getByRole("button", { name: "取消更新" }));
+    expect(screen.getByLabelText("密钥内容")).toHaveAttribute("type", "password");
+
+    // Re-enter edit mode and complete update
+    await user.click(screen.getByRole("button", { name: "更新凭据 网易 163 IMAP 授权码" }));
     await user.clear(screen.getByLabelText("显示名称"));
     await user.type(screen.getByLabelText("显示名称"), "网易 163 轮换授权码");
     await user.type(screen.getByLabelText("密钥内容"), "rotated-app-pass-9182");
@@ -284,18 +390,26 @@ describe("CredentialsPanel (JSO-377)", () => {
     expect(await screen.findByText("网易 163 轮换授权码")).toBeInTheDocument();
     expect(screen.getByLabelText("密钥内容")).toHaveValue("");
     expect(document.body.innerHTML).not.toContain("rotated-app-pass-9182");
+
+    // Verify requestAnimationFrame cleanup on unmount while edit focus rAF is pending
+    const rafHandle = 4242;
+    const rafSpy = vi.spyOn(window, "requestAnimationFrame").mockReturnValue(rafHandle);
+    const cancelRafSpy = vi.spyOn(window, "cancelAnimationFrame").mockImplementation(() => {});
+
+    await user.click(screen.getByRole("button", { name: "更新凭据 个人主邮箱 OAuth 令牌" }));
+    expect(rafSpy).toHaveBeenCalled();
+    unmount();
+    expect(cancelRafSpy).toHaveBeenCalledWith(rafHandle);
   });
 
-  it("sanitizes save errors so plaintext secrets are never echoed in alerts or toasts", async () => {
+  it("sanitizes both Error and raw Tauri string save failures before they reach MutationCache", async () => {
     const user = userEvent.setup();
     const leakedSecret = "sk-must-never-echo-4499";
     const transport = createTransportStub({
-      saveCredential: vi
-        .fn()
-        .mockRejectedValue(new Error(`Keychain rejected value: ${leakedSecret}`)),
+      saveCredential: vi.fn().mockRejectedValue(`Keychain rejected value: ${leakedSecret}`),
     });
 
-    renderCredentialsPanel(transport);
+    const { queryClient } = renderCredentialsPanel(transport);
     await screen.findByRole("list", { name: "已配置凭据列表" });
 
     await user.type(screen.getByLabelText("凭据标识（ID）"), "ai.test.fail");
@@ -307,20 +421,24 @@ describe("CredentialsPanel (JSO-377)", () => {
     expect(await screen.findByText("保存凭据失败")).toBeInTheDocument();
     expect(screen.getByText("Keychain rejected value: [已脱敏]")).toBeInTheDocument();
     expect(document.body.textContent).not.toContain(leakedSecret);
+
+    // Critical #1 regression check: MutationCache must NEVER store the raw secret in state or Error.message
+    assertNoSecretInMutationCache(queryClient, leakedSecret);
+
     // Retains editing context so user can fix/retry without re-entering metadata
     expect(screen.getByLabelText("凭据标识（ID）")).toHaveValue("ai.test.fail");
     expect(screen.getByLabelText("显示名称")).toHaveValue("测试失败密钥");
   });
 
-  it("requires secondary confirmation before deleting a credential and handles cancel, confirm, and failure", async () => {
+  it("requires secondary confirmation before deleting and distinguishes deleted=true vs deleted=false", async () => {
     const user = userEvent.setup();
     const transport = new BrowserMockTransport();
 
-    renderCredentialsPanel(transport);
+    const { unmount } = renderCredentialsPanel(transport);
     const list = await screen.findByRole("list", { name: "已配置凭据列表" });
     expect(within(list).getByText("OpenAI 直连 API Key")).toBeInTheDocument();
 
-    // Open dialog and cancel -> item stays intact
+    // Cancel keeps item intact
     await user.click(screen.getByRole("button", { name: "删除凭据 OpenAI 直连 API Key" }));
     const dialog = await screen.findByRole("alertdialog");
     expect(within(dialog).getByText("确认删除凭据")).toBeInTheDocument();
@@ -332,7 +450,7 @@ describe("CredentialsPanel (JSO-377)", () => {
     });
     expect(within(list).getByText("OpenAI 直连 API Key")).toBeInTheDocument();
 
-    // Open dialog and confirm -> item removed
+    // Confirm removes item and shows deleted=true toast
     await user.click(screen.getByRole("button", { name: "删除凭据 OpenAI 直连 API Key" }));
     const confirmDialog = await screen.findByRole("alertdialog");
     await user.click(within(confirmDialog).getByRole("button", { name: "确认删除" }));
@@ -344,12 +462,26 @@ describe("CredentialsPanel (JSO-377)", () => {
       expect(within(list).queryByText("OpenAI 直连 API Key")).not.toBeInTheDocument();
     });
     expect(await screen.findByText("凭据已删除")).toBeInTheDocument();
+    unmount();
+
+    // deleted=false branch displays synced-missing notice instead of "凭据已删除"
+    const alreadyMissingTransport = createTransportStub({
+      deleteCredential: vi.fn().mockResolvedValue({ deleted: false }),
+    });
+    renderCredentialsPanel(alreadyMissingTransport);
+    await screen.findByRole("list", { name: "已配置凭据列表" });
+
+    await user.click(screen.getByRole("button", { name: "删除凭据 个人主邮箱 OAuth 令牌" }));
+    const missingDialog = await screen.findByRole("alertdialog");
+    await user.click(within(missingDialog).getByRole("button", { name: "确认删除" }));
+
+    expect(await screen.findByText("凭据已不存在，列表已同步")).toBeInTheDocument();
   });
 
-  it("displays an error alert inside the confirmation dialog when deletion fails", async () => {
+  it("displays raw Tauri string error inside confirmation dialog when deletion fails", async () => {
     const user = userEvent.setup();
     const transport = createTransportStub({
-      deleteCredential: vi.fn().mockRejectedValue(new Error("OS keychain locked")),
+      deleteCredential: vi.fn().mockRejectedValue("OS keychain locked"),
     });
 
     renderCredentialsPanel(transport);

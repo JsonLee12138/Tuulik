@@ -19,18 +19,23 @@ interface CredentialSaveMetadata {
 }
 
 /**
- * Strips any accidental reflection of a plaintext secret from error messages
- * before displaying UI feedback (ADR-001).
+ * Extracts readable error text from both `Error` instances and raw Tauri v2
+ * `string` rejections (`Result<T, String>`), then strips any accidental
+ * reflection of a plaintext secret before displaying or caching errors (ADR-001).
  */
 export function sanitizeCredentialError(
   error: unknown,
   secret?: string,
   fallback = "操作失败，请检查守护进程连接后重试",
 ): string {
-  const raw =
-    error instanceof Error && error.message.trim().length > 0
-      ? error.message.trim()
-      : fallback;
+  let raw: string;
+  if (typeof error === "string" && error.trim().length > 0) {
+    raw = error.trim();
+  } else if (error instanceof Error && error.message.trim().length > 0) {
+    raw = error.message.trim();
+  } else {
+    raw = fallback;
+  }
 
   if (!secret) {
     return raw;
@@ -62,24 +67,37 @@ export function useCredentials() {
 /**
  * Saves or updates an encrypted credential via the active transport.
  *
- * Security (ADR-001): Plaintext `secret` is passed through a short-lived ref
- * cleared immediately on read so it is NEVER stored inside TanStack Query's
- * `MutationCache` (`variables`) or `QueryCache`.
+ * Security & concurrency guarantees (ADR-001):
+ * - Plaintext `secret` is stored in a per-call `WeakMap<CredentialSaveMetadata, string>`
+ *   keyed by the invocation's metadata object (invisible to `JSON.stringify` and
+ *   TanStack Query's `MutationCache`) and deleted immediately upon read and in `finally`.
+ * - Transport rejections (including raw Tauri `string` errors) are caught and
+ *   sanitized inside `mutationFn` before re-throwing so raw secrets never enter
+ *   TanStack Query's `MutationCache` (`mutation.state.error`).
+ * - A synchronous `inFlightRef` guards against duplicate overlapping submissions
+ *   triggered before React flushes `isPending`.
  */
 export function useSaveCredential() {
   const transport = useTuulikTransport();
   const queryClient = useQueryClient();
-  const pendingSecretRef = useRef<string | null>(null);
+  const pendingSecretsRef = useRef<WeakMap<CredentialSaveMetadata, string>>(new WeakMap());
+  const inFlightRef = useRef(false);
 
   const mutation = useMutation<CredentialSummary, Error, CredentialSaveMetadata>({
     gcTime: 0,
     mutationFn: async (metadata) => {
-      const secret = pendingSecretRef.current ?? "";
-      pendingSecretRef.current = null;
-      return transport.saveCredential({
-        ...metadata,
-        secret,
-      });
+      const secret = pendingSecretsRef.current.get(metadata) ?? "";
+      pendingSecretsRef.current.delete(metadata);
+      try {
+        return await transport.saveCredential({
+          ...metadata,
+          secret,
+        });
+      } catch (error) {
+        throw new Error(
+          sanitizeCredentialError(error, secret, "凭据保存失败，请稍后重试"),
+        );
+      }
     },
     onSuccess: async () => {
       await queryClient.invalidateQueries({
@@ -92,16 +110,24 @@ export function useSaveCredential() {
 
   const saveCredential = useCallback(
     async (input: SaveCredentialInput): Promise<CredentialSummary> => {
-      pendingSecretRef.current = input.secret;
+      if (inFlightRef.current) {
+        throw new Error("凭据保存正在进行中，请勿重复提交");
+      }
+
+      const metadata: CredentialSaveMetadata = {
+        id: input.id,
+        label: input.label,
+        kind: input.kind,
+        accountOrProvider: input.accountOrProvider,
+      };
+
+      inFlightRef.current = true;
+      pendingSecretsRef.current.set(metadata, input.secret);
       try {
-        return await mutateAsync({
-          id: input.id,
-          label: input.label,
-          kind: input.kind,
-          accountOrProvider: input.accountOrProvider,
-        });
+        return await mutateAsync(metadata);
       } finally {
-        pendingSecretRef.current = null;
+        pendingSecretsRef.current.delete(metadata);
+        inFlightRef.current = false;
       }
     },
     [mutateAsync],
@@ -120,7 +146,15 @@ export function useDeleteCredential() {
 
   return useMutation<DeleteCredentialResult, Error, DeleteCredentialInput>({
     gcTime: 0,
-    mutationFn: (input) => transport.deleteCredential(input),
+    mutationFn: async (input) => {
+      try {
+        return await transport.deleteCredential(input);
+      } catch (error) {
+        throw new Error(
+          sanitizeCredentialError(error, undefined, "删除凭据失败，请稍后重试"),
+        );
+      }
+    },
     onSuccess: async () => {
       await queryClient.invalidateQueries({
         queryKey: tuulikQueryKeys.credentials(),

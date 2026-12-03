@@ -192,7 +192,16 @@ describe("TuulikWorkbench Phase 1B Shell", () => {
     await user.keyboard("{Escape}");
     await user.click(screen.getByRole("button", { name: /设置/ }));
     expect(await screen.findByRole("tab", { name: "凭据管理" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { level: 3, name: "已配置凭据" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { level: 3, name: "新增加密凭据" })).toBeInTheDocument();
     expect(await screen.findByText("个人主邮箱 OAuth 令牌")).toBeInTheDocument();
+
+    // Switch to Appearance tab, close sheet, reopen -> controlled Tabs resets cleanly to default "凭据管理"
+    await user.click(screen.getByRole("tab", { name: "外观与偏好" }));
+    expect(await screen.findByText("界面主题")).toBeInTheDocument();
+    await user.keyboard("{Escape}");
+    await user.click(screen.getByRole("button", { name: /设置/ }));
+    expect(await screen.findByRole("heading", { level: 3, name: "已配置凭据" })).toBeInTheDocument();
   });
 
   it("handles Cmd/Ctrl+K with IME/modifier/repeat guards and toggles light/dark theme", async () => {
