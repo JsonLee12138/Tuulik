@@ -26,7 +26,7 @@ use interprocess::local_socket::{
     Listener, ListenerOptions, Stream as LocalSocketStream,
 };
 use tuulik_core::{
-    BatchedApprovalPolicy, CREDENTIALS_FILE_NAME, KeyStore,
+    AutostartManager, BatchedApprovalPolicy, CREDENTIALS_FILE_NAME, KeyStore,
     LazyCredentialStore, ServiceRuntimeInfo, Storage, TuulikService,
 };
 
@@ -43,6 +43,10 @@ use crate::platform::keystore::{
 use crate::platform::{DesktopEnv, DesktopPlatformFactory};
 use crate::scheduler::{DaemonScheduler, DistillationScheduleConfig};
 use crate::sync_runner::{AccountSyncExecutor, LiveImapSyncExecutor};
+use crate::sync_supervisor::{
+    AlwaysReachableProbe, SupervisorConfig, SyncSupervisor,
+    SyncSupervisorHandle,
+};
 
 /// Hard ceiling on simultaneous active client handler threads.
 pub const MAX_ACTIVE_CONNECTIONS: usize = 64;
@@ -59,15 +63,17 @@ struct ShutdownSignal {
     requested: AtomicBool,
     lock: Mutex<bool>,
     cvar: Condvar,
+    async_notify: tokio::sync::Notify,
     endpoint: IpcEndpoint,
 }
 
 impl ShutdownSignal {
-    const fn new(endpoint: IpcEndpoint) -> Self {
+    fn new(endpoint: IpcEndpoint) -> Self {
         Self {
             requested: AtomicBool::new(false),
             lock: Mutex::new(false),
             cvar: Condvar::new(),
+            async_notify: tokio::sync::Notify::new(),
             endpoint,
         }
     }
@@ -82,11 +88,18 @@ impl ShutdownSignal {
             *guard = true;
             self.cvar.notify_all();
         }
+        self.async_notify.notify_waiters();
         if !was_already_requested {
             // Wake the blocking `listener.accept()` call cleanly.
             if let Ok(name) = self.endpoint.to_socket_name() {
                 let _ = LocalSocketStream::connect(name);
             }
+        }
+    }
+
+    async fn wait_async(&self) {
+        while !self.requested.load(Ordering::Acquire) {
+            self.async_notify.notified().await;
         }
     }
 
@@ -144,7 +157,9 @@ pub struct DaemonConfig {
     pub daemon_executable: PathBuf,
     pub endpoint_override: Option<IpcEndpoint>,
     pub key_store_override: Option<Arc<dyn KeyStore>>,
+    pub autostart_manager_override: Option<Arc<dyn AutostartManager>>,
     pub sync_executor_override: Option<Arc<dyn AccountSyncExecutor>>,
+    pub enable_supervisor: Option<bool>,
     pub max_connections: usize,
 }
 
@@ -155,6 +170,7 @@ impl fmt::Debug for DaemonConfig {
             .field("data_dir", &self.data_dir)
             .field("daemon_executable", &self.daemon_executable)
             .field("endpoint_override", &self.endpoint_override)
+            .field("enable_supervisor", &self.enable_supervisor)
             .field("max_connections", &self.max_connections)
             .finish_non_exhaustive()
     }
@@ -173,7 +189,9 @@ impl DaemonConfig {
             daemon_executable,
             endpoint_override: None,
             key_store_override: None,
+            autostart_manager_override: None,
             sync_executor_override: None,
+            enable_supervisor: None,
             max_connections: MAX_ACTIVE_CONNECTIONS,
         }
     }
@@ -194,6 +212,17 @@ impl DaemonConfig {
         self
     }
 
+    /// Inject a custom [`AutostartManager`] (e.g. zero-side-effect in-memory
+    /// adapter for IPC tests).
+    #[must_use]
+    pub fn with_autostart_manager(
+        mut self,
+        manager: Arc<dyn AutostartManager>,
+    ) -> Self {
+        self.autostart_manager_override = Some(manager);
+        self
+    }
+
     /// Inject a custom [`AccountSyncExecutor`] (for deterministic integration
     /// tests without live external mail servers).
     #[must_use]
@@ -202,6 +231,16 @@ impl DaemonConfig {
         executor: Arc<dyn AccountSyncExecutor>,
     ) -> Self {
         self.sync_executor_override = Some(executor);
+        self
+    }
+
+    /// Explicitly enable or disable the background `IMAP IDLE`
+    /// [`SyncSupervisor`] thread. Defaults to enabled in production and
+    /// disabled when `sync_executor_override` is injected for offline unit
+    /// tests.
+    #[must_use]
+    pub const fn with_supervisor_enabled(mut self, enabled: bool) -> Self {
+        self.enable_supervisor = Some(enabled);
         self
     }
 
@@ -233,6 +272,8 @@ pub struct DaemonServerHandle {
     endpoint: IpcEndpoint,
     service: Arc<TuulikService>,
     scheduler: DaemonScheduler,
+    supervisor_handle: Option<SyncSupervisorHandle>,
+    supervisor_thread: Option<JoinHandle<()>>,
     shutdown_signal: Arc<ShutdownSignal>,
     accept_thread: Option<JoinHandle<()>>,
     _lock: InstanceLock,
@@ -268,6 +309,10 @@ impl DaemonServerHandle {
         &self.scheduler
     }
 
+    pub const fn supervisor(&self) -> Option<&SyncSupervisorHandle> {
+        self.supervisor_handle.as_ref()
+    }
+
     pub fn is_shutdown_requested(&self) -> bool {
         self.shutdown_signal.is_requested()
     }
@@ -284,8 +329,14 @@ impl DaemonServerHandle {
     }
 
     fn stop_inner(&mut self) {
+        if let Some(sup) = &self.supervisor_handle {
+            sup.shutdown();
+        }
         self.shutdown_signal.signal_and_wake();
         if let Some(handle) = self.accept_thread.take() {
+            let _ = handle.join();
+        }
+        if let Some(handle) = self.supervisor_thread.take() {
             let _ = handle.join();
         }
         cleanup_unix_socket(&self.endpoint);
@@ -323,6 +374,9 @@ impl DaemonServer {
                 Arc::new(DesktopKeyStore::new(config.env.clone()))
             });
         adapters.key_store = key_store.clone();
+        if let Some(autostart_mgr) = config.autostart_manager_override.clone() {
+            adapters.autostart_manager = autostart_mgr;
+        }
 
         let aad_binding = format!(
             "tuulik:user:{}",
@@ -346,7 +400,8 @@ impl DaemonServer {
             ServiceRuntimeInfo {
                 connected: true,
                 daemon_version: env!("CARGO_PKG_VERSION").to_owned(),
-                rss_bytes: 0,
+                rss_bytes: crate::ipc::sample_current_process_rss_bytes()
+                    .unwrap_or(0),
                 next_distillation_at: Some("03:00".to_owned()),
                 decision_provider: "laya-sidecar".to_owned(),
                 generative_provider: "direct-api".to_owned(),
@@ -367,18 +422,82 @@ impl DaemonServer {
         let hook_signal = shutdown_signal.clone();
         let shared_limiter =
             Arc::new(tuulik_mail::AccountConcurrencyLimiter::new());
+        let live_executor = Arc::new(LiveImapSyncExecutor::with_service_oauth(
+            shared_limiter,
+            credential_store,
+            service.clone(),
+        ));
         let default_executor: Arc<dyn AccountSyncExecutor> =
-            Arc::new(LiveImapSyncExecutor::with_service_oauth(
-                shared_limiter,
-                credential_store,
-                service.clone(),
-            ));
+            live_executor.clone();
+
+        let should_start_supervisor = config
+            .enable_supervisor
+            .unwrap_or_else(|| config.sync_executor_override.is_none());
+        let (supervisor_handle, supervisor_thread) = if should_start_supervisor
+        {
+            let (handle_tx, handle_rx) = std::sync::mpsc::channel::<
+                Result<SyncSupervisorHandle, String>,
+            >();
+            let sup_service = service.clone();
+            let sup_executor = live_executor;
+            let sup_shutdown = shutdown_signal.clone();
+            let sup_thread = thread::Builder::new()
+                .name("tuulik-sync-supervisor".to_owned())
+                .spawn(move || {
+                    let rt = match tokio::runtime::Builder::new_current_thread()
+                        .enable_all()
+                        .build()
+                    {
+                        Ok(rt) => rt,
+                        Err(err) => {
+                            let _ = handle_tx.send(Err(err.to_string()));
+                            return;
+                        }
+                    };
+                    rt.block_on(async move {
+                        let supervisor = SyncSupervisor::start(
+                            sup_service,
+                            sup_executor,
+                            SupervisorConfig::default(),
+                            Arc::new(AlwaysReachableProbe),
+                        );
+                        let handle = supervisor.handle().clone();
+                        let _ = handle_tx.send(Ok(handle));
+                        // Wait cleanly on Notify with zero idle CPU polling.
+                        sup_shutdown.wait_async().await;
+                        supervisor
+                            .shutdown_and_wait(Duration::from_secs(2))
+                            .await;
+                    });
+                })?;
+            match handle_rx.recv() {
+                Ok(Ok(handle)) => (Some(handle), Some(sup_thread)),
+                Ok(Err(err)) => {
+                    let _ = sup_thread.join();
+                    return Err(IpcError::Protocol(format!(
+                        "failed to start sync supervisor: {err}"
+                    )));
+                }
+                Err(_) => {
+                    let _ = sup_thread.join();
+                    return Err(IpcError::Protocol(
+                        "sync supervisor exited during startup".to_owned(),
+                    ));
+                }
+            }
+        } else {
+            (None, None)
+        };
+
         let mut raw_dispatcher = IpcDispatcher::with_shutdown_hook(
             service.clone(),
             token.as_str(),
             Arc::new(move || hook_signal.signal_and_wake()),
         )
         .with_sync_executor(default_executor);
+        if let Some(sup) = supervisor_handle.clone() {
+            raw_dispatcher = raw_dispatcher.with_supervisor(sup);
+        }
         if let Some(executor) = config.sync_executor_override {
             raw_dispatcher = raw_dispatcher.with_sync_executor(executor);
         }
@@ -408,6 +527,8 @@ impl DaemonServer {
             endpoint,
             service,
             scheduler,
+            supervisor_handle,
+            supervisor_thread,
             shutdown_signal,
             accept_thread: Some(accept_thread),
             _lock: lock,

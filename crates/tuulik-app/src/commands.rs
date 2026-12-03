@@ -11,11 +11,12 @@ use std::sync::Arc;
 use tauri::State;
 use tuulik_core::{
     AccountSummaryDto, AiRoutingStatusDto, ApprovalProposalSummaryDto,
-    AuthMode, CategorySummaryDto, CreateAccountRequest, CredentialKind,
-    CredentialSummaryDto, DaemonStatusDto, DeleteCredentialResponse,
-    ListMessagesRequest, MarkMessageReadResponseDto, MessageDetailDto,
-    MessageListResponseDto, MessageSearchHitDto, ProviderDetectionDto,
-    SaveCredentialRequest, SearchMessagesRequest, TriggerSyncResponseDto,
+    AuthMode, AutostartStatusDto, CategorySummaryDto, CreateAccountRequest,
+    CredentialKind, CredentialSummaryDto, DaemonStatusDto,
+    DeleteCredentialResponse, ListMessagesRequest, MarkMessageReadResponseDto,
+    MessageDetailDto, MessageListResponseDto, MessageSearchHitDto,
+    ProviderDetectionDto, SaveCredentialRequest, SearchMessagesRequest,
+    TraySyncSummaryDto, TriggerSyncResponseDto,
 };
 
 use crate::ipc_client::DaemonBridge;
@@ -131,6 +132,21 @@ impl AppState {
         is_read: bool,
     ) -> Result<MarkMessageReadResponseDto, String> {
         self.bridge.mark_message_read(message_id, is_read)
+    }
+
+    pub fn autostart_status(&self) -> Result<AutostartStatusDto, String> {
+        self.bridge.get_autostart_status()
+    }
+
+    pub fn set_autostart_enabled(
+        &self,
+        enabled: bool,
+    ) -> Result<AutostartStatusDto, String> {
+        self.bridge.set_autostart_enabled(enabled)
+    }
+
+    pub fn tray_summary(&self) -> Result<TraySyncSummaryDto, String> {
+        self.bridge.get_tray_summary()
     }
 
     pub fn shutdown_daemon(&self) -> Result<(), String> {
@@ -439,4 +455,33 @@ pub async fn mark_message_read(
     let bridge = state.bridge.clone();
     run_blocking_ipc(bridge, move |b| b.mark_message_read(&message_id, is_read))
         .await
+}
+
+/// Phase 2B Autostart Contract #1: `get_autostart_status`.
+#[tauri::command]
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "Tauri command macro injects tauri::State<'_, AppState> by value"
+)]
+pub async fn get_autostart_status(
+    state: State<'_, AppState>,
+) -> Result<AutostartStatusDto, String> {
+    let bridge = state.bridge.clone();
+    run_blocking_ipc(bridge, DaemonBridge::get_autostart_status).await
+}
+
+/// Phase 2B Autostart Contract #2: `set_autostart_enabled`.
+///
+/// Matches frontend `invoke('set_autostart_enabled', { enabled })`.
+#[tauri::command]
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "Tauri command macro injects arguments and tauri::State by value"
+)]
+pub async fn set_autostart_enabled(
+    state: State<'_, AppState>,
+    enabled: bool,
+) -> Result<AutostartStatusDto, String> {
+    let bridge = state.bridge.clone();
+    run_blocking_ipc(bridge, move |b| b.set_autostart_enabled(enabled)).await
 }

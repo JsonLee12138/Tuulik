@@ -8,12 +8,12 @@ use serde_json::Value;
 use tempfile::TempDir;
 use tuulik_core::{
     AccountSummaryDto, AiRoutingStatusDto, ApprovalProposalSummaryDto,
-    AuthMode, CategorySummaryDto, CreateAccountRequest, CredentialKind,
-    CredentialSummaryDto, DaemonStatusDto, DeleteCredentialResponse,
-    ListMessagesRequest, MarkMessageReadResponseDto, MessageDetailDto,
-    MessageListResponseDto, MessageSearchHitDto, ProviderDetectionDto,
-    RenderedMessageHtmlDto, SaveCredentialRequest, SearchMessagesRequest,
-    TriggerSyncResponseDto,
+    AuthMode, AutostartStatusDto, CategorySummaryDto, CreateAccountRequest,
+    CredentialKind, CredentialSummaryDto, DaemonStatusDto,
+    DeleteCredentialResponse, ListMessagesRequest, MarkMessageReadResponseDto,
+    MessageDetailDto, MessageListResponseDto, MessageSearchHitDto,
+    ProviderDetectionDto, RenderedMessageHtmlDto, SaveCredentialRequest,
+    SearchMessagesRequest, TraySyncSummaryDto, TriggerSyncResponseDto,
 };
 use tuulik_daemon::platform::{DesktopOs, WINDOWS_CREATE_NO_WINDOW};
 use tuulik_daemon::{
@@ -530,6 +530,18 @@ impl DaemonBridge for HangingShutdownBridge {
     ) -> Result<RenderedMessageHtmlDto, String> {
         Err("unused".to_owned())
     }
+    fn get_autostart_status(&self) -> Result<AutostartStatusDto, String> {
+        Err("unused".to_owned())
+    }
+    fn set_autostart_enabled(
+        &self,
+        _enabled: bool,
+    ) -> Result<AutostartStatusDto, String> {
+        Err("unused".to_owned())
+    }
+    fn get_tray_summary(&self) -> Result<TraySyncSummaryDto, String> {
+        Err("unused".to_owned())
+    }
     fn shutdown_daemon(&self) -> Result<(), String> {
         std::thread::sleep(Duration::from_secs(5));
         Ok(())
@@ -834,6 +846,99 @@ fn ipc_reconnect_excludes_timeouts_and_slow_sync_does_not_block_ui_reads() {
         .expect("sync thread")
         .expect("sync succeeds");
     assert_eq!(sync_res.synced_accounts, 1);
+
+    server.shutdown();
+}
+
+#[test]
+fn app_state_forwards_autostart_and_tray_summary_while_webview_closed() {
+    use tuulik_core::{AutostartManager, CoreError};
+
+    #[derive(Debug, Default)]
+    struct ToggleAutostart {
+        enabled: Mutex<bool>,
+    }
+
+    impl AutostartManager for ToggleAutostart {
+        fn is_enabled(&self) -> Result<bool, CoreError> {
+            Ok(*self.enabled.lock().expect("lock"))
+        }
+
+        fn set_enabled(&self, enabled: bool) -> Result<(), CoreError> {
+            *self.enabled.lock().expect("lock") = enabled;
+            Ok(())
+        }
+
+        fn status_detail(&self) -> Result<AutostartStatusDto, CoreError> {
+            Ok(AutostartStatusDto {
+                enabled: *self.enabled.lock().expect("lock"),
+                supported: true,
+                platform: "macos".to_owned(),
+                method: "launchd".to_owned(),
+                target: "~/Library/LaunchAgents/io.github.jsonlee12138.tuulik.daemon.plist"
+                    .to_owned(),
+                requires_approval: false,
+            })
+        }
+    }
+
+    let dir = TempDir::new().expect("tempdir");
+    let server = DaemonServer::start(
+        DaemonConfig::for_data_dir(dir.path().to_path_buf())
+            .with_file_root_key()
+            .with_autostart_manager(Arc::new(ToggleAutostart::default()))
+            .with_sync_executor(Arc::new(StaticSyncExecutor)),
+    )
+    .expect("start daemon server");
+
+    let spawner =
+        Arc::new(CallbackSpawner::new(|_| Err("should not spawn".to_owned())));
+    let launcher = DaemonLauncher::with_spawner(
+        DaemonLaunchConfig {
+            os: DesktopOs::current(),
+            data_dir: server.data_dir().to_path_buf(),
+            endpoint: server.endpoint().clone(),
+            daemon_bin: PathBuf::from("tuulik-daemon"),
+            connect_timeout: Duration::from_secs(2),
+            initial_backoff: Duration::from_millis(20),
+            max_backoff: Duration::from_millis(100),
+        },
+        spawner,
+    );
+    let state = AppState::new(Arc::new(LiveDaemonBridge::new(launcher)));
+
+    // 1. Autostart get/set roundtrip through AppState -> LiveDaemonBridge -> IPC.
+    let s0 = state.autostart_status().expect("autostart initial");
+    assert!(!s0.enabled);
+    assert_eq!(s0.method, "launchd");
+
+    let s1 = state.set_autostart_enabled(true).expect("enable autostart");
+    assert!(s1.enabled);
+
+    // 2. Closing main window destroys WebView while tray stays resident and
+    //    daemon continues serving tray summary + manual sync.
+    assert_eq!(
+        state.lifecycle.on_close_requested(MAIN_WINDOW_LABEL),
+        CloseDecision::DestroyWebViewAndStayResident
+    );
+    assert_eq!(
+        state.lifecycle.on_exit_requested(None),
+        ExitDecision::PreventExitStayInTray
+    );
+    assert!(!state.lifecycle.snapshot().main_window_open);
+
+    let summary = state
+        .tray_summary()
+        .expect("tray summary while window closed");
+    assert_eq!(summary.total_accounts, 0);
+
+    // Reopening from tray recreates a fresh WebView window.
+    assert_eq!(
+        state.lifecycle.on_open_main_window(false),
+        OpenWindowAction::RecreateWebView
+    );
+    state.lifecycle.mark_main_window_opened();
+    assert!(state.lifecycle.snapshot().main_window_open);
 
     server.shutdown();
 }

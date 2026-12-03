@@ -30,14 +30,15 @@ use serde_json::Value;
 use thiserror::Error;
 use tuulik_core::{
     AccountSummaryDto, AiRoutingStatusDto, ApprovalProposalSummaryDto,
-    CategorySummaryDto, CoreError, CreateAccountRequest, CredentialSummaryDto,
-    DaemonStatusDto, DeleteCredentialRequest, DeleteCredentialResponse,
-    DetectMailProviderRequest, GetMessageDetailRequest, ListMessagesRequest,
-    MarkMessageReadRequest, MarkMessageReadResponseDto, MessageDetailDto,
-    MessageListResponseDto, MessageSearchHitDto, ProviderDetectionDto,
-    RenderMessageHtmlRequest, RenderedMessageHtmlDto, SaveCredentialRequest,
-    SearchMessagesRequest, TriggerAccountSyncRequest, TriggerSyncResponseDto,
-    TuulikService, write_atomic_private,
+    AutostartStatusDto, CategorySummaryDto, CoreError, CreateAccountRequest,
+    CredentialSummaryDto, DaemonStatusDto, DeleteCredentialRequest,
+    DeleteCredentialResponse, DetectMailProviderRequest,
+    GetMessageDetailRequest, ListMessagesRequest, MarkMessageReadRequest,
+    MarkMessageReadResponseDto, MessageDetailDto, MessageListResponseDto,
+    MessageSearchHitDto, ProviderDetectionDto, RenderMessageHtmlRequest,
+    RenderedMessageHtmlDto, SaveCredentialRequest, SearchMessagesRequest,
+    SetAutostartEnabledRequest, TraySyncSummaryDto, TriggerAccountSyncRequest,
+    TriggerSyncResponseDto, TuulikService, write_atomic_private,
 };
 use tuulik_mail::{ProviderRegistry, ServerOverrides};
 use zeroize::{Zeroize, Zeroizing};
@@ -46,6 +47,10 @@ use crate::lock::ensure_private_dir;
 use crate::platform::{DesktopEnv, DesktopOs};
 use crate::sync_runner::{
     AccountSyncExecutor, LiveImapSyncExecutor, run_account_sync,
+};
+use crate::sync_supervisor::SyncSupervisorHandle;
+use crate::tray::{
+    summarize_persisted_accounts, summarize_supervisor_snapshot,
 };
 
 /// Safe Unix domain socket path byte cap below POSIX `sun_path` 104/108 limit.
@@ -398,6 +403,7 @@ pub struct IpcDispatcher {
     expected_token: Zeroizing<String>,
     shutdown_hook: Option<ShutdownHook>,
     sync_executor: Arc<dyn AccountSyncExecutor>,
+    supervisor: Option<SyncSupervisorHandle>,
 }
 
 impl fmt::Debug for IpcDispatcher {
@@ -418,6 +424,7 @@ impl IpcDispatcher {
             expected_token: Zeroizing::new(expected_token.into()),
             shutdown_hook: None,
             sync_executor: Arc::new(LiveImapSyncExecutor::new()),
+            supervisor: None,
         }
     }
 
@@ -433,6 +440,7 @@ impl IpcDispatcher {
             expected_token: Zeroizing::new(expected_token.into()),
             shutdown_hook: Some(shutdown_hook),
             sync_executor: Arc::new(LiveImapSyncExecutor::new()),
+            supervisor: None,
         }
     }
 
@@ -444,6 +452,15 @@ impl IpcDispatcher {
         executor: Arc<dyn AccountSyncExecutor>,
     ) -> Self {
         self.sync_executor = executor;
+        self
+    }
+
+    /// Attach an active [`SyncSupervisorHandle`] so IPC reflects live IDLE
+    /// status summaries, spawns workers for newly added accounts, and forwards
+    /// manual sync triggers cleanly.
+    #[must_use]
+    pub fn with_supervisor(mut self, supervisor: SyncSupervisorHandle) -> Self {
+        self.supervisor = Some(supervisor);
         self
     }
 
@@ -493,7 +510,38 @@ impl IpcDispatcher {
                 serde_json::json!({ "shuttingDown": true })
             }
             "get_daemon_status" | "system.status" => {
-                serde_json::to_value(self.service.get_daemon_status()?)?
+                let mut status = self.service.get_daemon_status()?;
+                if let Some(rss) = sample_current_process_rss_bytes() {
+                    status.rss_bytes = rss;
+                }
+                serde_json::to_value(status)?
+            }
+            "get_autostart_status" | "system.autostart_status" => {
+                serde_json::to_value(self.service.get_autostart_status()?)?
+            }
+            "set_autostart_enabled" | "system.set_autostart" => {
+                let payload: SetAutostartEnabledRequest =
+                    serde_json::from_value(params).map_err(|err| {
+                        IpcError::InvalidParams(err.to_string())
+                    })?;
+                serde_json::to_value(
+                    self.service.set_autostart_enabled(payload.enabled)?,
+                )?
+            }
+            "get_tray_summary" | "system.tray_summary" => {
+                let summary = if let Some(sup) = &self.supervisor {
+                    let snap = sup.snapshot();
+                    if snap.total_accounts > 0 {
+                        summarize_supervisor_snapshot(&snap)
+                    } else {
+                        let accounts = self.service.list_accounts()?;
+                        summarize_persisted_accounts(&accounts)
+                    }
+                } else {
+                    let accounts = self.service.list_accounts()?;
+                    summarize_persisted_accounts(&accounts)
+                };
+                serde_json::to_value(summary)?
             }
             "list_accounts" | "account.list" => {
                 serde_json::to_value(self.service.list_accounts()?)?
@@ -571,6 +619,15 @@ impl IpcDispatcher {
                 let summary = self
                     .service
                     .create_account_with_secret(&payload, &resolved)?;
+                if let Some(sup) = &self.supervisor
+                    && let Ok(records) = self
+                        .service
+                        .list_account_sync_records(Some(&summary.id))
+                {
+                    for rec in records {
+                        sup.ensure_account_worker(rec);
+                    }
+                }
                 serde_json::to_value(summary)?
             }
             "trigger_account_sync" | "account.sync_now" => {
@@ -581,6 +638,12 @@ impl IpcDispatcher {
                         IpcError::InvalidParams(err.to_string())
                     })?
                 };
+                if let Some(sup) = &self.supervisor {
+                    match payload.account_id.as_deref() {
+                        Some(id) => sup.trigger_sync_account(id),
+                        None => sup.trigger_sync_all(),
+                    }
+                }
                 let outcome = run_account_sync(
                     &self.service,
                     self.sync_executor.as_ref(),
@@ -829,6 +892,25 @@ impl IpcClient {
         self.call("system.status", Value::Null)
     }
 
+    pub fn get_autostart_status(
+        &mut self,
+    ) -> Result<AutostartStatusDto, IpcError> {
+        self.call("get_autostart_status", Value::Null)
+    }
+
+    pub fn set_autostart_enabled(
+        &mut self,
+        enabled: bool,
+    ) -> Result<AutostartStatusDto, IpcError> {
+        let params =
+            serde_json::to_value(SetAutostartEnabledRequest { enabled })?;
+        self.call("set_autostart_enabled", params)
+    }
+
+    pub fn get_tray_summary(&mut self) -> Result<TraySyncSummaryDto, IpcError> {
+        self.call("get_tray_summary", Value::Null)
+    }
+
     pub fn list_accounts(
         &mut self,
     ) -> Result<Vec<AccountSummaryDto>, IpcError> {
@@ -965,4 +1047,38 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
         diff |= lhs ^ rhs;
     }
     diff == 0
+}
+
+/// Best-effort zero-`unsafe` resident set size (RSS) sampler in bytes for
+/// `get_daemon_status`.
+#[cfg(target_os = "linux")]
+pub(crate) fn sample_current_process_rss_bytes() -> Option<u64> {
+    let raw = fs::read_to_string("/proc/self/statm").ok()?;
+    let resident_pages: u64 = raw.split_whitespace().nth(1)?.parse().ok()?;
+    Some(resident_pages.saturating_mul(4096))
+}
+
+/// Best-effort zero-`unsafe` resident set size (RSS) sampler in bytes for
+/// `get_daemon_status`.
+#[cfg(target_os = "macos")]
+pub(crate) fn sample_current_process_rss_bytes() -> Option<u64> {
+    let pid = std::process::id().to_string();
+    let out = std::process::Command::new("ps")
+        .args(["-o", "rss=", "-p", &pid])
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let kib: u64 = String::from_utf8_lossy(&out.stdout).trim().parse().ok()?;
+    Some(kib.saturating_mul(1024))
+}
+
+/// Best-effort zero-`unsafe` resident set size (RSS) sampler in bytes for
+/// `get_daemon_status`.
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+pub(crate) fn sample_current_process_rss_bytes() -> Option<u64> {
+    None
 }

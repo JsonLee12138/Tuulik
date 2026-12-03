@@ -20,13 +20,14 @@ use crate::domain::{
 };
 use crate::dto::{
     AccountSummaryDto, AiRoutingStatusDto, ApprovalDecisionDto,
-    ApprovalProposalSummaryDto, ApprovalResolutionDto, CategorySummaryDto,
-    CreateAccountRequest, CredentialSummaryDto, DaemonStatusDto,
-    DeleteCredentialResponse, ListMessagesRequest, MarkMessageReadResponseDto,
-    MessageDetailDto, MessageListResponseDto, MessageSearchHitDto, NewAccount,
-    NewAnalysisRecord, NewApprovalProposal, NewAuditLog, NewCategory,
-    NewMessage, NewMessageRecord, NewRule, ProviderDetectionDto,
-    RenderedMessageHtmlDto, SaveCredentialRequest, SearchMessagesRequest,
+    ApprovalProposalSummaryDto, ApprovalResolutionDto, AutostartStatusDto,
+    CategorySummaryDto, CreateAccountRequest, CredentialSummaryDto,
+    DaemonStatusDto, DeleteCredentialResponse, ListMessagesRequest,
+    MarkMessageReadResponseDto, MessageDetailDto, MessageListResponseDto,
+    MessageSearchHitDto, NewAccount, NewAnalysisRecord, NewApprovalProposal,
+    NewAuditLog, NewCategory, NewMessage, NewMessageRecord, NewRule,
+    ProviderDetectionDto, RenderedMessageHtmlDto, SaveCredentialRequest,
+    SearchMessagesRequest,
 };
 use crate::error::CoreError;
 use crate::sanitizer::{
@@ -167,6 +168,24 @@ impl TuulikService {
             next_distillation_at: info.next_distillation_at,
             pending_approval_count,
         })
+    }
+
+    /// Phase 2B Autostart Contract: query OS login autostart registration
+    /// status via [`PlatformAdapters::autostart_manager`].
+    pub fn get_autostart_status(
+        &self,
+    ) -> Result<AutostartStatusDto, CoreError> {
+        self.adapters.autostart_manager.status_detail()
+    }
+
+    /// Phase 2B Autostart Contract: enable or disable OS login autostart via
+    /// [`PlatformAdapters::autostart_manager`] and return the updated status.
+    pub fn set_autostart_enabled(
+        &self,
+        enabled: bool,
+    ) -> Result<AutostartStatusDto, CoreError> {
+        self.adapters.autostart_manager.set_enabled(enabled)?;
+        self.adapters.autostart_manager.status_detail()
     }
 
     /// Day-1 Contract #2: `list_accounts`.

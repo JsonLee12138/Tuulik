@@ -30,6 +30,41 @@ pub struct DaemonStatusDto {
     pub pending_approval_count: u32,
 }
 
+/// Phase 2B Autostart Contract: `get_autostart_status` /
+/// `set_autostart_enabled` response.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AutostartStatusDto {
+    pub enabled: bool,
+    pub supported: bool,
+    pub platform: String,
+    pub method: String,
+    pub target: String,
+    pub requires_approval: bool,
+}
+
+/// Phase 2B Autostart Contract: `set_autostart_enabled` request payload.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SetAutostartEnabledRequest {
+    pub enabled: bool,
+}
+
+/// Phase 2B System Tray multi-account sync status summary.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TraySyncSummaryDto {
+    pub total_accounts: u32,
+    pub idling_accounts: u32,
+    pub syncing_accounts: u32,
+    pub reconnecting_accounts: u32,
+    pub suspended_accounts: u32,
+    pub auth_expired_accounts: u32,
+    pub last_sync_at: Option<String>,
+    pub status_line: String,
+    pub tooltip: String,
+}
+
 /// Phase 2 Contract #1: `detect_mail_provider`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

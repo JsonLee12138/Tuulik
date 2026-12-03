@@ -20,16 +20,16 @@ use tauri::{Manager, RunEvent, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 
 use crate::commands::{
     AppState, create_account, delete_credential, detect_mail_provider,
-    get_ai_routing_status, get_daemon_status, get_message_detail,
-    list_accounts, list_categories, list_credentials, list_messages,
-    list_pending_approvals, mark_message_read, save_credential,
-    search_messages, trigger_account_sync,
+    get_ai_routing_status, get_autostart_status, get_daemon_status,
+    get_message_detail, list_accounts, list_categories, list_credentials,
+    list_messages, list_pending_approvals, mark_message_read, save_credential,
+    search_messages, set_autostart_enabled, trigger_account_sync,
 };
 use crate::daemon_launcher::{DaemonLaunchConfig, DaemonLauncher};
 use crate::ipc_client::{DaemonBridge, LiveDaemonBridge};
 use crate::lifecycle::{
     CloseDecision, ExitDecision, MAIN_WINDOW_LABEL, OpenWindowAction, TRAY_ID,
-    TRAY_MENU_OPEN_MAIN, TRAY_MENU_QUIT,
+    TRAY_MENU_OPEN_MAIN, TRAY_MENU_QUIT, TRAY_MENU_STATUS, TRAY_MENU_SYNC_ALL,
 };
 use crate::mail_protocol::{
     MAIL_PROTOCOL_SCHEME, handle_mail_protocol_request,
@@ -94,6 +94,8 @@ pub fn build_tauri_app(state: AppState) -> tauri::Builder<tauri::Wry> {
             search_messages,
             get_message_detail,
             mark_message_read,
+            get_autostart_status,
+            set_autostart_enabled,
         ])
 }
 
@@ -185,12 +187,21 @@ pub fn shutdown_daemon_with_bound(
 }
 
 fn setup_system_tray(app: &tauri::App) -> tauri::Result<()> {
+    let status_item = MenuItemBuilder::with_id(
+        TRAY_MENU_STATUS,
+        "Tuulik · 后台守护进程运行中",
+    )
+    .enabled(false)
+    .build(app)?;
     let open_item = MenuItemBuilder::with_id(TRAY_MENU_OPEN_MAIN, "打开主窗口")
         .build(app)?;
+    let sync_all_item =
+        MenuItemBuilder::with_id(TRAY_MENU_SYNC_ALL, "立即同步全部账号")
+            .build(app)?;
     let quit_item =
         MenuItemBuilder::with_id(TRAY_MENU_QUIT, "退出").build(app)?;
     let menu = MenuBuilder::new(app)
-        .items(&[&open_item, &quit_item])
+        .items(&[&status_item, &open_item, &sync_all_item, &quit_item])
         .build()?;
 
     let mut tray_builder = TrayIconBuilder::with_id(TRAY_ID)
@@ -199,6 +210,7 @@ fn setup_system_tray(app: &tauri::App) -> tauri::Result<()> {
         .tooltip("Tuulik")
         .on_menu_event(|app, event| match event.id().as_ref() {
             TRAY_MENU_OPEN_MAIN => open_or_recreate_main_window(app),
+            TRAY_MENU_SYNC_ALL => handle_tray_sync_all(app),
             TRAY_MENU_QUIT => handle_tray_quit(app),
             _ => {}
         })
@@ -218,7 +230,54 @@ fn setup_system_tray(app: &tauri::App) -> tauri::Result<()> {
     }
 
     tray_builder.build(app)?;
+    refresh_tray_tooltip_async(app.handle());
     Ok(())
+}
+
+fn handle_tray_sync_all(app: &tauri::AppHandle) {
+    let state = app.state::<AppState>();
+    let bridge = state.bridge.clone();
+    let app_handle = app.clone();
+    let _ = thread::Builder::new()
+        .name("tuulik-tray-sync-all".to_owned())
+        .spawn(move || {
+            match bridge.trigger_account_sync(None) {
+                Ok(outcome) => {
+                    tracing::info!(
+                        synced_accounts = outcome.synced_accounts,
+                        fetched_messages = outcome.fetched_messages,
+                        errors = outcome.errors.len(),
+                        "tray sync-all completed"
+                    );
+                }
+                Err(err) => {
+                    tracing::warn!(
+                        error = %err,
+                        "tray sync-all failed"
+                    );
+                }
+            }
+            if let Ok(summary) = bridge.get_tray_summary()
+                && let Some(tray) = app_handle.tray_by_id(TRAY_ID)
+            {
+                let _ = tray.set_tooltip(Some(summary.tooltip));
+            }
+        });
+}
+
+fn refresh_tray_tooltip_async(app: &tauri::AppHandle) {
+    let state = app.state::<AppState>();
+    let bridge = state.bridge.clone();
+    let app_handle = app.clone();
+    let _ = thread::Builder::new()
+        .name("tuulik-tray-status".to_owned())
+        .spawn(move || {
+            if let Ok(summary) = bridge.get_tray_summary()
+                && let Some(tray) = app_handle.tray_by_id(TRAY_ID)
+            {
+                let _ = tray.set_tooltip(Some(summary.tooltip));
+            }
+        });
 }
 
 fn open_or_recreate_main_window(app: &tauri::AppHandle) {

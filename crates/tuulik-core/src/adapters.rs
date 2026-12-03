@@ -12,7 +12,9 @@ use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
 use crate::domain::Urgency;
-use crate::dto::{ApprovalDecisionDto, ApprovalProposalSummaryDto};
+use crate::dto::{
+    ApprovalDecisionDto, ApprovalProposalSummaryDto, AutostartStatusDto,
+};
 use crate::error::CoreError;
 
 /// Payload sent to [`NotificationSink`].
@@ -68,6 +70,18 @@ pub trait ApprovalPrompter: Send + Sync {
 pub trait AutostartManager: Send + Sync {
     fn is_enabled(&self) -> Result<bool, CoreError>;
     fn set_enabled(&self, enabled: bool) -> Result<(), CoreError>;
+
+    /// Return rich platform autostart status metadata for IPC & settings UI.
+    fn status_detail(&self) -> Result<AutostartStatusDto, CoreError> {
+        Ok(AutostartStatusDto {
+            enabled: self.is_enabled()?,
+            supported: false,
+            platform: "unknown".to_owned(),
+            method: "none".to_owned(),
+            target: String::new(),
+            requires_approval: false,
+        })
+    }
 }
 
 /// Platform background task scheduler (desktop daemon timer / mobile OS fetch).

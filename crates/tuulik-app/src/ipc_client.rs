@@ -11,11 +11,12 @@ use std::time::Duration;
 
 use tuulik_core::{
     AccountSummaryDto, AiRoutingStatusDto, ApprovalProposalSummaryDto,
-    CategorySummaryDto, CreateAccountRequest, CredentialSummaryDto,
-    DaemonStatusDto, DeleteCredentialResponse, ListMessagesRequest,
-    MarkMessageReadResponseDto, MessageDetailDto, MessageListResponseDto,
-    MessageSearchHitDto, ProviderDetectionDto, RenderedMessageHtmlDto,
-    SaveCredentialRequest, SearchMessagesRequest, TriggerSyncResponseDto,
+    AutostartStatusDto, CategorySummaryDto, CreateAccountRequest,
+    CredentialSummaryDto, DaemonStatusDto, DeleteCredentialResponse,
+    ListMessagesRequest, MarkMessageReadResponseDto, MessageDetailDto,
+    MessageListResponseDto, MessageSearchHitDto, ProviderDetectionDto,
+    RenderedMessageHtmlDto, SaveCredentialRequest, SearchMessagesRequest,
+    TraySyncSummaryDto, TriggerSyncResponseDto,
 };
 use tuulik_daemon::{DEFAULT_SHUTDOWN_IO_TIMEOUT, IpcClient, IpcError};
 
@@ -77,6 +78,12 @@ pub trait DaemonBridge: Send + Sync + fmt::Debug {
         message_id: &str,
         allow_remote_images: bool,
     ) -> Result<RenderedMessageHtmlDto, String>;
+    fn get_autostart_status(&self) -> Result<AutostartStatusDto, String>;
+    fn set_autostart_enabled(
+        &self,
+        enabled: bool,
+    ) -> Result<AutostartStatusDto, String>;
+    fn get_tray_summary(&self) -> Result<TraySyncSummaryDto, String>;
     fn shutdown_daemon(&self) -> Result<(), String>;
 }
 
@@ -299,6 +306,21 @@ impl DaemonBridge for LiveDaemonBridge {
         self.execute(|client| {
             client.render_message_html(message_id, allow_remote_images)
         })
+    }
+
+    fn get_autostart_status(&self) -> Result<AutostartStatusDto, String> {
+        self.execute(IpcClient::get_autostart_status)
+    }
+
+    fn set_autostart_enabled(
+        &self,
+        enabled: bool,
+    ) -> Result<AutostartStatusDto, String> {
+        self.execute(|client| client.set_autostart_enabled(enabled))
+    }
+
+    fn get_tray_summary(&self) -> Result<TraySyncSummaryDto, String> {
+        self.execute(IpcClient::get_tray_summary)
     }
 
     fn shutdown_daemon(&self) -> Result<(), String> {

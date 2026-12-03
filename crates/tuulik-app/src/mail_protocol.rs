@@ -314,6 +314,22 @@ mod tests {
                 })
                 .ok_or_else(|| format!("not found: message `{message_id}`"))
         }
+        fn get_autostart_status(
+            &self,
+        ) -> Result<tuulik_core::AutostartStatusDto, String> {
+            Err("unused".to_owned())
+        }
+        fn set_autostart_enabled(
+            &self,
+            _enabled: bool,
+        ) -> Result<tuulik_core::AutostartStatusDto, String> {
+            Err("unused".to_owned())
+        }
+        fn get_tray_summary(
+            &self,
+        ) -> Result<tuulik_core::TraySyncSummaryDto, String> {
+            Err("unused".to_owned())
+        }
         fn shutdown_daemon(&self) -> Result<(), String> {
             Ok(())
         }

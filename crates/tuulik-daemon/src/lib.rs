@@ -3,6 +3,7 @@
 //! `Factory + Adapter`, periodic distillation/approval scheduling, and local
 //! IPC dispatch.
 
+pub mod autostart;
 pub mod idle_fsm;
 pub mod ipc;
 pub mod lock;
@@ -11,6 +12,7 @@ pub mod scheduler;
 pub mod server;
 pub mod sync_runner;
 pub mod sync_supervisor;
+pub mod tray;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -21,6 +23,14 @@ use tuulik_core::{
 };
 use tuulik_mail::ProviderRegistry;
 
+pub use crate::autostart::{
+    AutostartAdapter, AutostartCommandRunner, AutostartFactory, AutostartFs,
+    AutostartRegistrationState, AutostartSpec, CommandOutput,
+    DesktopAutostartManager, LINUX_SYSTEMD_UNIT_NAME, LinuxAutostartAdapter,
+    MACOS_LAUNCH_AGENT_LABEL, MacOsAutostartAdapter, MacOsSmAppServiceBridge,
+    OsAutostartCommandRunner, OsAutostartFs, WINDOWS_RUN_KEY,
+    WINDOWS_RUN_VALUE, WindowsAutostartAdapter,
+};
 pub use crate::idle_fsm::{
     BackoffPolicy, DEFAULT_BACKOFF_BASE, DEFAULT_BACKOFF_JITTER_PCT,
     DEFAULT_BACKOFF_MAX, DEFAULT_WAKE_JUMP_THRESHOLD, IdleFsmAction,
@@ -51,6 +61,12 @@ pub use crate::sync_supervisor::{
     DEFAULT_POLL_FALLBACK_INTERVAL, DEFAULT_WAKE_CHECK_INTERVAL, DaemonEvent,
     DaemonEventBus, NetworkProbe, SupervisorConfig, SupervisorSignal,
     SupervisorSnapshot, SyncSupervisor, SyncSupervisorHandle,
+};
+pub use crate::tray::{
+    TRAY_ITEM_AUTOSTART, TRAY_ITEM_OPEN_MAIN, TRAY_ITEM_QUIT, TRAY_ITEM_STATUS,
+    TRAY_ITEM_SYNC_ALL, TrayAction, TrayActionDispatcher, TrayActionResult,
+    TrayMenuItemModel, TrayMenuModel, build_tray_menu_model,
+    summarize_persisted_accounts, summarize_supervisor_snapshot,
 };
 
 /// Top-level headless daemon runtime container.

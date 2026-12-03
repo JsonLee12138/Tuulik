@@ -20,8 +20,14 @@ pub const MAIN_WINDOW_LABEL: &str = "main";
 /// Stable identifier of the system tray icon.
 pub const TRAY_ID: &str = "tuulik-tray";
 
+/// Tray menu item ID displaying live multi-account sync status summary.
+pub const TRAY_MENU_STATUS: &str = "sync_status";
+
 /// Tray menu item ID for opening/recreating the main window.
 pub const TRAY_MENU_OPEN_MAIN: &str = "open_main";
+
+/// Tray menu item ID for triggering immediate sync across all accounts.
+pub const TRAY_MENU_SYNC_ALL: &str = "sync_all_now";
 
 /// Tray menu item ID for explicitly quitting Tuulik.
 pub const TRAY_MENU_QUIT: &str = "quit";
