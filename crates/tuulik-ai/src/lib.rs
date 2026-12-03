@@ -20,7 +20,8 @@ pub use crate::generative::ai_cli as cli_adapter;
 
 pub use benchmark::{
     DEFAULT_PROBE_TIMEOUT, probe_ai_slot, probe_ai_slot_async,
-    probe_ai_slot_with_secret, resolve_ai_api_key,
+    probe_ai_slot_sync_with_secret, probe_ai_slot_with_secret,
+    resolve_ai_api_key,
 };
 pub use decision::{
     DecisionBackendKind, DecisionInput, DecisionOutput, DecisionSlot,

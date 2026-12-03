@@ -5,12 +5,14 @@
 //! `credentialId`. Plaintext API keys are never logged, never returned in
 //! response DTOs, and actively scrubbed from error strings.
 
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use tuulik_core::{
-    AI_CREDENTIAL_SERVICE, AiEngineConfigDto, AiSlotKind, DecisionSlotProvider,
-    GenerativeSlotProvider, LazyCredentialStore, ProbeAiSlotRequest,
-    ProbeAiSlotResponseDto, SecretString,
+    AI_CREDENTIAL_SERVICE, AiEngineConfigDto, AiSlotKind,
+    CUSTOM_CREDENTIAL_SERVICE, DecisionSlotProvider, GenerativeSlotProvider,
+    LazyCredentialStore, ProbeAiSlotRequest, ProbeAiSlotResponseDto,
+    SecretString,
 };
 
 use crate::decision::{
@@ -23,8 +25,9 @@ use crate::http::{CancelToken, redact_secret, run_async_blocking};
 /// Default timeout for `probe_ai_slot` connectivity checks (`10s`).
 pub const DEFAULT_PROBE_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// Resolve an AI provider secret strictly via [`LazyCredentialStore`] under
-/// [`AI_CREDENTIAL_SERVICE`].
+/// Resolve an AI provider secret via [`LazyCredentialStore`], checking
+/// [`AI_CREDENTIAL_SERVICE`] first and falling back to
+/// [`CUSTOM_CREDENTIAL_SERVICE`] so custom-namespace credentials also resolve.
 pub fn resolve_ai_api_key(
     credential_store: Option<&LazyCredentialStore>,
     credential_id: Option<&str>,
@@ -38,20 +41,59 @@ pub fn resolve_ai_api_key(
             "credential store unavailable to resolve credential `{cred_id}`"
         )));
     };
-    store.get(AI_CREDENTIAL_SERVICE, cred_id).map_err(|err| {
-        AiError::InvalidConfig(format!(
-            "failed to load credential `{cred_id}`: {err}"
-        ))
+    if let Some(secret) =
+        store.get(AI_CREDENTIAL_SERVICE, cred_id).map_err(|err| {
+            AiError::InvalidConfig(format!(
+                "failed to load credential `{cred_id}`: {err}"
+            ))
+        })?
+    {
+        return Ok(Some(secret));
+    }
+    store
+        .get(CUSTOM_CREDENTIAL_SERVICE, cred_id)
+        .map_err(|err| {
+            AiError::InvalidConfig(format!(
+                "failed to load credential `{cred_id}`: {err}"
+            ))
+        })
+}
+
+async fn resolve_ai_api_key_async(
+    credential_store: Option<Arc<LazyCredentialStore>>,
+    credential_id: Option<String>,
+) -> Result<Option<SecretString>, AiError> {
+    let Some(cred_id) = credential_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+    else {
+        return Ok(None);
+    };
+    let Some(store) = credential_store else {
+        return Err(AiError::InvalidConfig(format!(
+            "credential store unavailable to resolve credential `{cred_id}`"
+        )));
+    };
+    tokio::task::spawn_blocking(move || {
+        resolve_ai_api_key(Some(store.as_ref()), Some(cred_id.as_str()))
     })
+    .await
+    .map_err(|err| AiError::Unavailable {
+        provider: "credential-store".to_owned(),
+        reason: format!("credential lookup task panicked: {err}"),
+    })?
 }
 
 /// Probe either the System 1 (`decision`) or System 2 (`generative`) slot.
 ///
-/// Fetches `availableModels`, measures true round-trip `latencyMs`, and honors
-/// cooperative cancellation (`cancel`) and `timeout`.
+/// Fetches `availableModels`, measures true round-trip `latencyMs`, offloads
+/// credential store I/O onto a blocking thread, and honors cooperative
+/// cancellation (`cancel`) plus a single shared `timeout` deadline.
 pub async fn probe_ai_slot_async(
     config: &AiEngineConfigDto,
-    credential_store: Option<&LazyCredentialStore>,
+    credential_store: Option<Arc<LazyCredentialStore>>,
     request: &ProbeAiSlotRequest,
     cancel: &CancelToken,
     timeout: Duration,
@@ -126,13 +168,31 @@ pub fn probe_ai_slot(
         }
     };
 
+    probe_ai_slot_sync_with_secret(
+        config,
+        resolved_secret,
+        request,
+        cancel,
+        timeout,
+    )
+}
+
+/// Synchronous probe entrypoint when the caller has already resolved the slot
+/// secret (for example via `TuulikService::get_ai_credential_secret`).
+pub fn probe_ai_slot_sync_with_secret(
+    config: &AiEngineConfigDto,
+    secret: Option<SecretString>,
+    request: &ProbeAiSlotRequest,
+    cancel: &CancelToken,
+    timeout: Duration,
+) -> ProbeAiSlotResponseDto {
     let cfg = config.clone();
     let req = request.clone();
     let tok = cancel.clone();
     match run_async_blocking(async move {
         Ok(probe_ai_slot_with_secret(
             &cfg,
-            resolved_secret.as_ref(),
+            secret.as_ref(),
             &req,
             &tok,
             timeout,
@@ -177,15 +237,17 @@ pub async fn probe_ai_slot_with_secret(
 
 async fn probe_decision_slot(
     config: &AiEngineConfigDto,
-    credential_store: Option<&LazyCredentialStore>,
+    credential_store: Option<Arc<LazyCredentialStore>>,
     request: &ProbeAiSlotRequest,
     cancel: &CancelToken,
     timeout: Duration,
 ) -> ProbeAiSlotResponseDto {
-    let secret = match resolve_ai_api_key(
+    let secret = match resolve_ai_api_key_async(
         credential_store,
-        config.decision_slot.credential_id.as_deref(),
-    ) {
+        config.decision_slot.credential_id.clone(),
+    )
+    .await
+    {
         Ok(s) => s,
         Err(err) => {
             return ProbeAiSlotResponseDto {
@@ -337,15 +399,17 @@ async fn probe_decision_with_secret(
 
 async fn probe_generative_slot(
     config: &AiEngineConfigDto,
-    credential_store: Option<&LazyCredentialStore>,
+    credential_store: Option<Arc<LazyCredentialStore>>,
     request: &ProbeAiSlotRequest,
     cancel: &CancelToken,
     timeout: Duration,
 ) -> ProbeAiSlotResponseDto {
-    let secret = match resolve_ai_api_key(
+    let secret = match resolve_ai_api_key_async(
         credential_store,
-        config.generative_slot.credential_id.as_deref(),
-    ) {
+        config.generative_slot.credential_id.clone(),
+    )
+    .await
+    {
         Ok(s) => s,
         Err(err) => {
             return ProbeAiSlotResponseDto {
@@ -380,6 +444,7 @@ async fn probe_generative_with_secret(
     let model = slot_effective_model(config, request);
     let timeout_ms = u64::try_from(timeout.as_millis()).unwrap_or(10_000);
     let started = Instant::now();
+    let deadline = started + timeout;
 
     let protocol = match config.generative_slot.provider {
         GenerativeSlotProvider::OpenAi => Some(DirectApiProtocol::OpenAi),
@@ -412,10 +477,30 @@ async fn probe_generative_with_secret(
                 };
             }
         };
-        let slot = DirectApiSlot::new(direct_cfg);
-        let available_models = match slot.list_models_async(cancel).await {
-            Ok(models) => models.into_iter().map(|m| m.id).collect::<Vec<_>>(),
-            Err(AiError::Cancelled) => {
+        let slot = DirectApiSlot::new(direct_cfg.clone());
+        let list_timeout = deadline.saturating_duration_since(Instant::now());
+        if list_timeout.is_zero() {
+            return ProbeAiSlotResponseDto {
+                ok: false,
+                slot: AiSlotKind::Generative,
+                provider,
+                model,
+                latency_ms: u64::try_from(started.elapsed().as_millis())
+                    .unwrap_or(u64::MAX),
+                message: AiError::Timeout { timeout_ms }.to_string(),
+                available_models: Vec::new(),
+            };
+        }
+        let available_models = match tokio::time::timeout(
+            list_timeout,
+            slot.list_models_async(cancel),
+        )
+        .await
+        {
+            Ok(Ok(models)) => {
+                models.into_iter().map(|m| m.id).collect::<Vec<_>>()
+            }
+            Ok(Err(AiError::Cancelled)) => {
                 return ProbeAiSlotResponseDto {
                     ok: false,
                     slot: AiSlotKind::Generative,
@@ -427,7 +512,7 @@ async fn probe_generative_with_secret(
                     available_models: Vec::new(),
                 };
             }
-            Err(err) => {
+            Ok(Err(err)) => {
                 return ProbeAiSlotResponseDto {
                     ok: false,
                     slot: AiSlotKind::Generative,
@@ -436,6 +521,18 @@ async fn probe_generative_with_secret(
                     latency_ms: u64::try_from(started.elapsed().as_millis())
                         .unwrap_or(u64::MAX),
                     message: redact_secret(&err.to_string(), Some(api_key)),
+                    available_models: Vec::new(),
+                };
+            }
+            Err(_) => {
+                return ProbeAiSlotResponseDto {
+                    ok: false,
+                    slot: AiSlotKind::Generative,
+                    provider,
+                    model,
+                    latency_ms: u64::try_from(started.elapsed().as_millis())
+                        .unwrap_or(u64::MAX),
+                    message: AiError::Timeout { timeout_ms }.to_string(),
                     available_models: Vec::new(),
                 };
             }
@@ -462,8 +559,32 @@ async fn probe_generative_with_secret(
             };
         }
 
-        match slot.benchmark_latency_async(&probe_model, cancel).await {
-            Ok(bench) => ProbeAiSlotResponseDto {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return ProbeAiSlotResponseDto {
+                ok: false,
+                slot: AiSlotKind::Generative,
+                provider,
+                model: probe_model,
+                latency_ms: u64::try_from(started.elapsed().as_millis())
+                    .unwrap_or(u64::MAX),
+                message: AiError::Timeout { timeout_ms }.to_string(),
+                available_models,
+            };
+        }
+        let remaining_ms = u64::try_from(remaining.as_millis())
+            .unwrap_or(timeout_ms)
+            .max(1);
+        let bench_slot =
+            DirectApiSlot::new(direct_cfg.with_timeout_ms(remaining_ms));
+
+        match tokio::time::timeout(
+            remaining,
+            bench_slot.benchmark_latency_async(&probe_model, cancel),
+        )
+        .await
+        {
+            Ok(Ok(bench)) => ProbeAiSlotResponseDto {
                 ok: true,
                 slot: AiSlotKind::Generative,
                 provider,
@@ -477,7 +598,7 @@ async fn probe_generative_with_secret(
                 ),
                 available_models,
             },
-            Err(err) => ProbeAiSlotResponseDto {
+            Ok(Err(err)) => ProbeAiSlotResponseDto {
                 ok: false,
                 slot: AiSlotKind::Generative,
                 provider,
@@ -485,6 +606,16 @@ async fn probe_generative_with_secret(
                 latency_ms: u64::try_from(started.elapsed().as_millis())
                     .unwrap_or(u64::MAX),
                 message: redact_secret(&err.to_string(), Some(api_key)),
+                available_models,
+            },
+            Err(_) => ProbeAiSlotResponseDto {
+                ok: false,
+                slot: AiSlotKind::Generative,
+                provider,
+                model: probe_model,
+                latency_ms: u64::try_from(started.elapsed().as_millis())
+                    .unwrap_or(u64::MAX),
+                message: AiError::Timeout { timeout_ms }.to_string(),
                 available_models,
             },
         }

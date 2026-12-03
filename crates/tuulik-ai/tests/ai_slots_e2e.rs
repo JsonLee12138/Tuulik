@@ -303,6 +303,7 @@ async fn direct_api_supports_openai_anthropic_compat_and_ollama_and_parses_noisy
         subject: "Q4 contract".to_owned(),
         body_preview: "Please review today".to_owned(),
         max_output_tokens: 128,
+        pre_rendered_user_prompt: None,
     };
 
     // OpenAI
@@ -387,11 +388,11 @@ async fn direct_api_supports_openai_anthropic_compat_and_ollama_and_parses_noisy
 async fn probe_ai_slot_uses_credential_store_measures_latency_and_redacts_secrets()
  {
     let dir = TempDir::new().expect("tempdir");
-    let store = LazyCredentialStore::new(
+    let store = Arc::new(LazyCredentialStore::new(
         dir.path().join("creds.enc"),
         "tuulik:test-user",
         Arc::new(StaticKeyStore([7_u8; 32])),
-    );
+    ));
     let api_secret = "sk-probe-secret-must-never-leak-999";
     store
         .set(
@@ -443,7 +444,7 @@ async fn probe_ai_slot_uses_credential_store_measures_latency_and_redacts_secret
 
     let probe = probe_ai_slot_async(
         &config,
-        Some(&store),
+        Some(Arc::clone(&store)),
         &ProbeAiSlotRequest {
             slot: AiSlotKind::Generative,
             model_override: Some("gpt-4.1-nano".to_owned()),
@@ -611,6 +612,7 @@ async fn ai_cli_mock_executes_isolates_args_plans_windows_stdin_and_cancels_clea
                     subject: "Urgent launch".to_owned(),
                     body_preview: "Ship now".to_owned(),
                     max_output_tokens: 128,
+                    pre_rendered_user_prompt: None,
                 },
                 None,
                 &CancelToken::new(),
@@ -620,6 +622,25 @@ async fn ai_cli_mock_executes_isolates_args_plans_windows_stdin_and_cancels_clea
         assert_eq!(resp.category_id, "work");
         assert_eq!(resp.urgency, Urgency::Instant);
         assert_eq!(resp.summary.as_deref(), Some("From mock CLI"));
+
+        // NUL bytes in from_email/subject are sanitized instead of causing
+        // Command::env InvalidInput failure.
+        let nul_resp = slot
+            .generate_structured_async(
+                &StructuredPromptRequest {
+                    system_instruction: "classify".to_owned(),
+                    from_email: "boss\0@company.com".to_owned(),
+                    subject: "Urgent\0launch".to_owned(),
+                    body_preview: "Ship now".to_owned(),
+                    max_output_tokens: 128,
+                    pre_rendered_user_prompt: None,
+                },
+                None,
+                &CancelToken::new(),
+            )
+            .await
+            .expect("nul-sanitized mock cli run");
+        assert_eq!(nul_resp.category_id, "work");
 
         // Sleeping script cancelled promptly via CancelToken (no orphan hang).
         let sleep_script = dir.path().join("mock-ai-slow.sh");
@@ -653,6 +674,7 @@ async fn ai_cli_mock_executes_isolates_args_plans_windows_stdin_and_cancels_clea
                     subject: "s".to_owned(),
                     body_preview: "b".to_owned(),
                     max_output_tokens: 64,
+                    pre_rendered_user_prompt: None,
                 },
                 None,
                 &cancel,
@@ -663,5 +685,423 @@ async fn ai_cli_mock_executes_isolates_args_plans_windows_stdin_and_cancels_clea
             started.elapsed() < Duration::from_secs(2),
             "cancelled CLI child must terminate promptly"
         );
+
+        // Large (> 64 KiB pipe buffer) stdin payload into a CLI ignoring stdin
+        // must time out promptly without deadlocking on stdin.write_all().
+        let huge_stdin_slot = AiCliSlot::new(AiCliConfig {
+            tool: AiCliTool::Custom,
+            binary_override: Some(sleep_script.to_string_lossy().into_owned()),
+            model_id: None,
+            extra_args: Vec::new(),
+        })
+        .expect("valid slow slot")
+        .with_timeout(Duration::from_millis(150));
+        let started_big = std::time::Instant::now();
+        let big_res = huge_stdin_slot
+            .generate_structured_async(
+                &StructuredPromptRequest {
+                    system_instruction: "classify".to_owned(),
+                    from_email: "a@b.com".to_owned(),
+                    subject: "huge stdin".to_owned(),
+                    body_preview: "x".repeat(256 * 1024),
+                    max_output_tokens: 64,
+                    pre_rendered_user_prompt: None,
+                },
+                None,
+                &CancelToken::new(),
+            )
+            .await;
+        assert!(matches!(big_res, Err(AiError::Timeout { .. })));
+        assert!(
+            started_big.elapsed() < Duration::from_secs(2),
+            "large stdin write must not deadlock timeout"
+        );
+
+        // CLI emitting > 2 MiB stdout must be rejected cleanly without OOM.
+        let flood_script = dir.path().join("mock-ai-flood.sh");
+        std::fs::write(
+            &flood_script,
+            "#!/bin/sh\ndd if=/dev/zero bs=1048576 count=3 2>/dev/null | tr '\\0' 'A'\n",
+        )
+        .expect("write flood script");
+        std::fs::set_permissions(
+            &flood_script,
+            std::fs::Permissions::from_mode(0o755),
+        )
+        .expect("chmod flood script");
+        let flood_slot = AiCliSlot::new(AiCliConfig {
+            tool: AiCliTool::Custom,
+            binary_override: Some(flood_script.to_string_lossy().into_owned()),
+            model_id: None,
+            extra_args: Vec::new(),
+        })
+        .expect("valid flood slot");
+        let flood_res = flood_slot
+            .generate_structured_async(
+                &StructuredPromptRequest {
+                    system_instruction: "classify".to_owned(),
+                    from_email: "a@b.com".to_owned(),
+                    subject: "flood".to_owned(),
+                    body_preview: "hi".to_owned(),
+                    max_output_tokens: 64,
+                    pre_rendered_user_prompt: None,
+                },
+                None,
+                &CancelToken::new(),
+            )
+            .await;
+        assert!(
+            matches!(flood_res, Err(AiError::InvalidResponse(_))),
+            "expected bounded InvalidResponse error, got {flood_res:?}"
+        );
     }
+}
+
+#[tokio::test]
+async fn router_preserves_bounded_l2_prompt_verbatim_without_rewrapping() {
+    let captured_body = Arc::new(std::sync::Mutex::new(String::new()));
+    let captured_clone = Arc::clone(&captured_body);
+
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind loopback mock server");
+    let addr = listener.local_addr().expect("local_addr");
+    tokio::spawn(async move {
+        if let Ok((mut socket, _)) = listener.accept().await {
+            let mut raw = Vec::new();
+            let mut buf = [0_u8; 4096];
+            let header_end = loop {
+                let Ok(n) = socket.read(&mut buf).await else {
+                    return;
+                };
+                if n == 0 {
+                    return;
+                }
+                raw.extend_from_slice(&buf[..n]);
+                if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n")
+                {
+                    break pos;
+                }
+            };
+            let head = String::from_utf8_lossy(&raw[..header_end]).into_owned();
+            let mut content_len = 0_usize;
+            for line in head.lines() {
+                if let Some((k, v)) = line.split_once(':')
+                    && k.trim().eq_ignore_ascii_case("content-length")
+                {
+                    content_len = v.trim().parse().unwrap_or(0);
+                }
+            }
+            while raw.len() < header_end + 4 + content_len {
+                let Ok(n) = socket.read(&mut buf).await else {
+                    return;
+                };
+                if n == 0 {
+                    break;
+                }
+                raw.extend_from_slice(&buf[..n]);
+            }
+            let req_body = String::from_utf8_lossy(
+                &raw[header_end + 4..header_end + 4 + content_len],
+            )
+            .into_owned();
+            if let Ok(mut guard) = captured_clone.lock() {
+                *guard = req_body;
+            }
+            let resp_body = r#"{"choices":[{"message":{"content":"{\"categoryId\":\"work\",\"urgency\":\"digest\",\"summary\":\"Bounded ok\",\"confidence\":0.92}"}}],"usage":{"prompt_tokens":300,"completion_tokens":20}}"#;
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{resp_body}",
+                resp_body.len()
+            );
+            let _ = socket.write_all(resp.as_bytes()).await;
+        }
+    });
+
+    let huge_subject = "超长主题标题内容".repeat(700);
+    let huge_body = "风铃邮件测试正文内容🎉".repeat(2_000);
+    let built = build_l2_prompt(&L2PromptInput {
+        global_preference_prompt: "工作邮件优先".to_owned(),
+        categories: vec![CategoryPromptSpec {
+            id: "work".to_owned(),
+            name: "Work".to_owned(),
+            description_prompt: "Work tasks".to_owned(),
+            default_urgency: Urgency::Digest,
+        }],
+        correction_memories: Vec::new(),
+        from_email: "partner@example.com".to_owned(),
+        from_domain: "example.com".to_owned(),
+        subject: huge_subject.clone(),
+        body_text: huge_body.clone(),
+        max_few_shot: 5,
+        token_budget: MAX_L2_PROMPT_TOKENS,
+    });
+
+    let openai = DirectApiSlot::new(
+        DirectApiConfig::new(
+            DirectApiProtocol::OpenAi,
+            format!("http://{addr}/v1"),
+            "gpt-4.1-mini",
+            "sk-test-bounded",
+        )
+        .expect("openai cfg"),
+    );
+    let router = AiRouter::with_lightweight_fallback(Arc::new(openai));
+    let decision_input = DecisionInput {
+        from_email: "partner@example.com".to_owned(),
+        subject: huge_subject,
+        body_preview: huge_body,
+        needs_deep_summary: false,
+    };
+    let built_clone = built.clone();
+    let routed = tokio::task::spawn_blocking(move || {
+        router.route_triage_with_prompt(&decision_input, Some(&built_clone))
+    })
+    .await
+    .expect("join router")
+    .expect("route ok");
+    assert_eq!(routed.category_id, "work");
+
+    let raw_json = captured_body.lock().expect("lock captured").clone();
+    let payload: serde_json::Value =
+        serde_json::from_str(&raw_json).expect("valid json payload");
+    let sys = payload["messages"][0]["content"]
+        .as_str()
+        .expect("system content");
+    let user = payload["messages"][1]["content"]
+        .as_str()
+        .expect("user content");
+    assert_eq!(user, built.user_message);
+    assert_eq!(user.matches("From:").count(), 1);
+    assert_eq!(user.matches("Subject:").count(), 1);
+    assert_eq!(user.matches("Body:").count(), 1);
+    assert!(
+        estimate_tokens(sys) + estimate_tokens(user) <= MAX_L2_PROMPT_TOKENS,
+        "wire prompt must remain strictly <= 4000 tokens"
+    );
+}
+
+#[tokio::test]
+async fn http1_transport_finishes_on_content_length_and_chunked_without_eof() {
+    // 1. Server sends Content-Length response and holds socket open for 10s.
+    let cl_listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind cl listener");
+    let cl_addr = cl_listener.local_addr().expect("cl addr");
+    tokio::spawn(async move {
+        if let Ok((mut socket, _)) = cl_listener.accept().await {
+            let mut buf = [0_u8; 2048];
+            let _ = socket.read(&mut buf).await;
+            let body = r#"{"data":[{"id":"gpt-4.1-mini"}]}"#;
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: keep-alive\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = socket.write_all(resp.as_bytes()).await;
+            let _ = socket.flush().await;
+            tokio::time::sleep(Duration::from_secs(10)).await;
+        }
+    });
+
+    let cl_slot = DirectApiSlot::new(
+        DirectApiConfig::new(
+            DirectApiProtocol::OpenAi,
+            format!("http://{cl_addr}/v1"),
+            "gpt-4.1-mini",
+            "sk-test-cl",
+        )
+        .expect("cl cfg"),
+    );
+    let cl_started = std::time::Instant::now();
+    let cl_models = cl_slot
+        .list_models_async(&CancelToken::new())
+        .await
+        .expect("content-length keep-alive should not wait for EOF");
+    assert_eq!(cl_models.len(), 1);
+    assert!(
+        cl_started.elapsed() < Duration::from_secs(2),
+        "Content-Length response waited for EOF: {:?}",
+        cl_started.elapsed()
+    );
+
+    // 2. Server sends Transfer-Encoding: chunked response and holds socket open.
+    let chunk_listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind chunk listener");
+    let chunk_addr = chunk_listener.local_addr().expect("chunk addr");
+    tokio::spawn(async move {
+        if let Ok((mut socket, _)) = chunk_listener.accept().await {
+            let mut buf = [0_u8; 2048];
+            let _ = socket.read(&mut buf).await;
+            let part1 = r#"{"data":[{"id":"#;
+            let part2 = r#""gpt-chunked"}]}"#;
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\nConnection: keep-alive\r\n\r\n{:x}\r\n{part1}\r\n{:x}\r\n{part2}\r\n0\r\n\r\n",
+                part1.len(),
+                part2.len()
+            );
+            let _ = socket.write_all(resp.as_bytes()).await;
+            let _ = socket.flush().await;
+            tokio::time::sleep(Duration::from_secs(10)).await;
+        }
+    });
+
+    let chunk_slot = DirectApiSlot::new(
+        DirectApiConfig::new(
+            DirectApiProtocol::OpenAi,
+            format!("http://{chunk_addr}/v1"),
+            "gpt-chunked",
+            "sk-test-chunk",
+        )
+        .expect("chunk cfg"),
+    );
+    let chunk_started = std::time::Instant::now();
+    let chunk_models = chunk_slot
+        .list_models_async(&CancelToken::new())
+        .await
+        .expect("chunked keep-alive should not wait for EOF");
+    assert_eq!(chunk_models[0].id, "gpt-chunked");
+    assert!(
+        chunk_started.elapsed() < Duration::from_secs(2),
+        "chunked response waited for EOF: {:?}",
+        chunk_started.elapsed()
+    );
+}
+
+#[tokio::test]
+async fn router_degrades_gracefully_when_decision_slot_init_fails() {
+    let base = spawn_mock_http_server(|method, path, _| {
+        if method == "POST" && path == "/v1/chat/completions" {
+            (
+                200,
+                r#"{"choices":[{"message":{"content":"{\"categoryId\":\"work\",\"urgency\":\"digest\",\"summary\":\"Fallback ok\",\"confidence\":0.91}"}}]}"#.to_owned(),
+                Vec::new(),
+            )
+        } else {
+            (404, "{}".to_owned(), Vec::new())
+        }
+    })
+    .await;
+
+    let dir = TempDir::new().expect("tempdir");
+    let store = LazyCredentialStore::new(
+        dir.path().join("creds.enc"),
+        "tuulik:test-user",
+        Arc::new(StaticKeyStore([9_u8; 32])),
+    );
+    store
+        .set(
+            AI_CREDENTIAL_SERVICE,
+            "openai-ok",
+            &SecretString::new("sk-valid-key"),
+        )
+        .expect("set key");
+
+    let cfg = AiEngineConfigDto {
+        decision_slot: DecisionSlotConfigDto {
+            enabled: true,
+            provider: DecisionSlotProvider::LayaLocal,
+            // Invalid non-loopback endpoint fails LayaSidecarSlot::new,
+            // but router must degrade to decision = None instead of aborting!
+            endpoint: "http://example.com:8080".to_owned(),
+            model: "laya-local".to_owned(),
+            credential_id: None,
+            confidence_threshold: 0.85,
+        },
+        generative_slot: GenerativeSlotConfigDto {
+            provider: GenerativeSlotProvider::OpenAi,
+            endpoint: format!("{base}/v1"),
+            model: "gpt-4.1-mini".to_owned(),
+            credential_id: Some("openai-ok".to_owned()),
+            cli_preset: None,
+            cli_command: None,
+            cli_extra_args: Vec::new(),
+        },
+        global_preference_prompt: String::new(),
+        otp_bypass_silent: true,
+    };
+
+    let router = AiRouter::from_engine_config(&cfg, Some(&store))
+        .expect("router should degrade decision slot instead of failing");
+    let routed = tokio::task::spawn_blocking(move || {
+        router.route_triage(&sample_input())
+    })
+    .await
+    .expect("join router")
+    .expect("route via generative slot");
+    assert_eq!(routed.source, TriageSource::L2Llm);
+    assert_eq!(routed.path, RoutePath::FallbackNoDecisionSlot);
+    assert_eq!(routed.category_id, "work");
+}
+
+#[tokio::test]
+async fn probe_ai_slot_enforces_shared_deadline_across_models_and_benchmark() {
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind slow probe listener");
+    let addr = listener.local_addr().expect("addr");
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                break;
+            };
+            tokio::spawn(async move {
+                let mut buf = [0_u8; 4096];
+                let Ok(n) = socket.read(&mut buf).await else {
+                    return;
+                };
+                let req = String::from_utf8_lossy(&buf[..n]);
+                if req.starts_with("GET /v1/models") {
+                    tokio::time::sleep(Duration::from_millis(120)).await;
+                    let body = r#"{"data":[{"id":"gpt-4.1-mini"}]}"#;
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = socket.write_all(resp.as_bytes()).await;
+                } else {
+                    tokio::time::sleep(Duration::from_millis(500)).await;
+                }
+            });
+        }
+    });
+
+    let cfg = AiEngineConfigDto {
+        decision_slot: DecisionSlotConfigDto::default(),
+        generative_slot: GenerativeSlotConfigDto {
+            provider: GenerativeSlotProvider::Ollama,
+            endpoint: format!("http://{addr}/v1"),
+            model: "gpt-4.1-mini".to_owned(),
+            credential_id: None,
+            cli_preset: None,
+            cli_command: None,
+            cli_extra_args: Vec::new(),
+        },
+        global_preference_prompt: String::new(),
+        otp_bypass_silent: true,
+    };
+    let mut openai_cfg = cfg;
+    openai_cfg.generative_slot.provider =
+        GenerativeSlotProvider::OpenAiCompatible;
+
+    let started = std::time::Instant::now();
+    let probe = probe_ai_slot_async(
+        &openai_cfg,
+        None,
+        &ProbeAiSlotRequest {
+            slot: AiSlotKind::Generative,
+            model_override: None,
+        },
+        &CancelToken::new(),
+        Duration::from_millis(220),
+    )
+    .await;
+    assert!(
+        !probe.ok,
+        "shared deadline should expire during benchmark step"
+    );
+    assert!(
+        started.elapsed() < Duration::from_millis(450),
+        "probe exceeded single shared deadline: {:?}",
+        started.elapsed()
+    );
 }

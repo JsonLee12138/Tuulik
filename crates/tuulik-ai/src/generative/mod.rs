@@ -106,11 +106,22 @@ pub struct StructuredPromptRequest {
     pub subject: String,
     pub body_preview: String,
     pub max_output_tokens: u32,
+    /// Optional pre-rendered, token-budgeted user prompt (produced by
+    /// [`crate::prompt_builder::build_l2_prompt`]). When `Some`,
+    /// [`Self::render_user_prompt`] returns it verbatim without re-wrapping
+    /// `From:`/`Subject:`/`Body:` headers a second time.
+    #[serde(default)]
+    pub pre_rendered_user_prompt: Option<String>,
 }
 
 impl StructuredPromptRequest {
-    /// Format a compact user prompt combining sender, subject, and body.
+    /// Format a compact user prompt combining sender, subject, and body, or
+    /// return [`Self::pre_rendered_user_prompt`] verbatim when already rendered
+    /// within the `<= 4,000` token L2 budget.
     pub fn render_user_prompt(&self) -> String {
+        if let Some(pre) = &self.pre_rendered_user_prompt {
+            return pre.clone();
+        }
         format!(
             "From: {}\nSubject: {}\nBody:\n{}",
             self.from_email, self.subject, self.body_preview

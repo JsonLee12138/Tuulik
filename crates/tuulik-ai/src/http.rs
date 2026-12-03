@@ -14,8 +14,8 @@
 use std::fmt;
 use std::future::Future;
 use std::net::SocketAddr;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use rustls::pki_types::ServerName;
@@ -343,6 +343,7 @@ async fn send_http_inner(
             })?;
         exchange_http1(
             provider,
+            method,
             &mut tls,
             &request_bytes,
             policy.max_response_bytes,
@@ -351,6 +352,7 @@ async fn send_http_inner(
     } else {
         exchange_http1(
             provider,
+            method,
             &mut tcp,
             &request_bytes,
             policy.max_response_bytes,
@@ -410,6 +412,7 @@ fn build_http1_request(
          Host: {host_header}\r\n\
          User-Agent: Tuulik/{}\r\n\
          Accept: application/json\r\n\
+         Accept-Encoding: identity\r\n\
          Connection: close\r\n",
         env!("CARGO_PKG_VERSION")
     ));
@@ -440,8 +443,132 @@ fn build_http1_request(
     Ok(out)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BodyFraming {
+    Empty,
+    ContentLength(usize),
+    Chunked,
+    UntilEof,
+}
+
+fn inspect_response_framing(
+    header_bytes: &[u8],
+    method: &str,
+    max_response_bytes: usize,
+) -> Result<BodyFraming, AiError> {
+    let header_str = std::str::from_utf8(header_bytes).map_err(|_| {
+        AiError::InvalidResponse("non-UTF-8 HTTP response headers".to_owned())
+    })?;
+    let mut lines = header_str.lines();
+    let status_line = lines.next().ok_or_else(|| {
+        AiError::InvalidResponse("empty HTTP status line".to_owned())
+    })?;
+    let status: u16 = status_line
+        .split_whitespace()
+        .nth(1)
+        .and_then(|code| code.parse::<u16>().ok())
+        .ok_or_else(|| {
+            AiError::InvalidResponse(format!(
+                "invalid HTTP status line `{status_line}`"
+            ))
+        })?;
+
+    if method.eq_ignore_ascii_case("HEAD")
+        || (100..=199).contains(&status)
+        || status == 204
+        || status == 304
+    {
+        return Ok(BodyFraming::Empty);
+    }
+
+    let mut is_chunked = false;
+    let mut content_length: Option<usize> = None;
+    for line in lines {
+        let Some((name, value)) = line.split_once(':') else {
+            continue;
+        };
+        let key = name.trim();
+        let val = value.trim();
+        if key.eq_ignore_ascii_case("transfer-encoding")
+            && val.to_ascii_lowercase().contains("chunked")
+        {
+            is_chunked = true;
+        } else if key.eq_ignore_ascii_case("content-length") {
+            let parsed = val.parse::<usize>().map_err(|_| {
+                AiError::InvalidResponse(format!(
+                    "invalid HTTP Content-Length `{val}`"
+                ))
+            })?;
+            if parsed > max_response_bytes {
+                return Err(AiError::InvalidResponse(format!(
+                    "HTTP Content-Length {parsed} exceeded {max_response_bytes} byte ceiling"
+                )));
+            }
+            content_length = Some(parsed);
+        }
+    }
+
+    if is_chunked {
+        Ok(BodyFraming::Chunked)
+    } else if let Some(len) = content_length {
+        Ok(BodyFraming::ContentLength(len))
+    } else {
+        Ok(BodyFraming::UntilEof)
+    }
+}
+
+fn is_chunked_body_complete(mut body: &[u8]) -> Result<bool, AiError> {
+    loop {
+        let Some(crlf) = body.windows(2).position(|w| w == b"\r\n") else {
+            return Ok(false);
+        };
+        let size_line = std::str::from_utf8(&body[..crlf]).map_err(|_| {
+            AiError::InvalidResponse("invalid chunk size line".to_owned())
+        })?;
+        let size_hex = size_line.split(';').next().unwrap_or("").trim();
+        let size = usize::from_str_radix(size_hex, 16).map_err(|_| {
+            AiError::InvalidResponse(format!(
+                "invalid HTTP chunk hex size `{size_hex}`"
+            ))
+        })?;
+        body = &body[crlf + 2..];
+        if size == 0 {
+            return Ok(body.starts_with(b"\r\n")
+                || body.windows(4).any(|w| w == b"\r\n\r\n"));
+        }
+        let needed = size.checked_add(2).ok_or_else(|| {
+            AiError::InvalidResponse("HTTP chunk size overflow".to_owned())
+        })?;
+        if body.len() < needed {
+            return Ok(false);
+        }
+        if &body[size..needed] != b"\r\n" {
+            return Err(AiError::InvalidResponse(
+                "missing CRLF after HTTP chunk".to_owned(),
+            ));
+        }
+        body = &body[needed..];
+    }
+}
+
+fn framing_satisfied_on_eof(
+    raw: &[u8],
+    header_end: Option<(usize, BodyFraming)>,
+) -> bool {
+    let Some((body_start, framing)) = header_end else {
+        return false;
+    };
+    let body = &raw[body_start..];
+    match framing {
+        BodyFraming::Empty | BodyFraming::UntilEof => true,
+        BodyFraming::ContentLength(expected) => body.len() >= expected,
+        BodyFraming::Chunked => is_chunked_body_complete(body).unwrap_or(false),
+    }
+}
+
 async fn exchange_http1<S>(
     provider: &str,
+    method: &str,
     stream: &mut S,
     request_bytes: &[u8],
     max_response_bytes: usize,
@@ -462,40 +589,104 @@ where
 
     let mut raw = Vec::new();
     let mut buf = [0_u8; 4096];
+    let mut header_end: Option<(usize, BodyFraming)> = None;
     loop {
-        let n = stream.read(&mut buf).await.map_err(|err| {
-            AiError::Unavailable {
-                provider: provider.to_owned(),
-                reason: format!("HTTP response read failed: {err}"),
+        let n = match stream.read(&mut buf).await {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(err)
+                if err.kind() == std::io::ErrorKind::UnexpectedEof
+                    && framing_satisfied_on_eof(&raw, header_end) =>
+            {
+                break;
             }
-        })?;
-        if n == 0 {
-            break;
-        }
+            Err(err) => {
+                return Err(AiError::Unavailable {
+                    provider: provider.to_owned(),
+                    reason: format!("HTTP response read failed: {err}"),
+                });
+            }
+        };
         if raw.len().saturating_add(n) > max_response_bytes {
             return Err(AiError::InvalidResponse(format!(
                 "HTTP response exceeded {max_response_bytes} byte ceiling"
             )));
         }
         raw.extend_from_slice(&buf[..n]);
+
+        if header_end.is_none()
+            && let Some(split) = raw.windows(4).position(|w| w == b"\r\n\r\n")
+        {
+            let framing = inspect_response_framing(
+                &raw[..split],
+                method,
+                max_response_bytes,
+            )?;
+            header_end = Some((split + 4, framing));
+        }
+
+        if let Some((body_start, framing)) = header_end {
+            match framing {
+                BodyFraming::Empty => {
+                    raw.truncate(body_start);
+                    break;
+                }
+                BodyFraming::ContentLength(expected)
+                    if raw.len().saturating_sub(body_start) >= expected =>
+                {
+                    raw.truncate(body_start + expected);
+                    break;
+                }
+                BodyFraming::Chunked
+                    if is_chunked_body_complete(&raw[body_start..])? =>
+                {
+                    break;
+                }
+                BodyFraming::ContentLength(_)
+                | BodyFraming::Chunked
+                | BodyFraming::UntilEof => {}
+            }
+        }
     }
+
+    if let Some((body_start, BodyFraming::ContentLength(expected))) = header_end
+        && raw.len().saturating_sub(body_start) < expected
+    {
+        return Err(AiError::InvalidResponse(
+            "truncated HTTP response body".to_owned(),
+        ));
+    }
+
     Ok(raw)
 }
 
+static RUSTLS_CLIENT_CONFIG: OnceLock<Result<Arc<ClientConfig>, String>> =
+    OnceLock::new();
+
 fn build_rustls_connector(provider: &str) -> Result<TlsConnector, AiError> {
-    let mut root_store = RootCertStore::empty();
-    root_store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-    let config = ClientConfig::builder_with_provider(Arc::new(
-        rustls::crypto::ring::default_provider(),
-    ))
-    .with_safe_default_protocol_versions()
-    .map_err(|err| AiError::Unavailable {
-        provider: provider.to_owned(),
-        reason: format!("rustls configuration error: {err}"),
-    })?
-    .with_root_certificates(root_store)
-    .with_no_client_auth();
-    Ok(TlsConnector::from(Arc::new(config)))
+    let cached = RUSTLS_CLIENT_CONFIG.get_or_init(|| {
+        let mut root_store = RootCertStore::empty();
+        root_store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+        ClientConfig::builder_with_provider(Arc::new(
+            rustls::crypto::ring::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .map(|builder| {
+            Arc::new(
+                builder
+                    .with_root_certificates(root_store)
+                    .with_no_client_auth(),
+            )
+        })
+        .map_err(|err| format!("rustls configuration error: {err}"))
+    });
+    match cached {
+        Ok(config) => Ok(TlsConnector::from(Arc::clone(config))),
+        Err(reason) => Err(AiError::Unavailable {
+            provider: provider.to_owned(),
+            reason: reason.clone(),
+        }),
+    }
 }
 
 fn parse_http1_response(raw: &[u8]) -> Result<HttpResponse, AiError> {

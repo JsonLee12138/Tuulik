@@ -346,6 +346,7 @@ fn ai_cli_feature_builds_isolated_command_without_spawning() {
             subject: "Alert".to_owned(),
             body_preview: "CPU 99%".to_owned(),
             max_output_tokens: 128,
+            pre_rendered_user_prompt: None,
         })
         .expect("build cmd");
     assert_eq!(cmd.get_program(), "codex");

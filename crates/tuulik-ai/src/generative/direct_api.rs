@@ -268,6 +268,7 @@ impl DirectApiSlot {
             subject: "Connectivity probe".to_owned(),
             body_preview: "ping".to_owned(),
             max_output_tokens: 64,
+            pre_rendered_user_prompt: None,
         };
         let started = Instant::now();
         let _ = self

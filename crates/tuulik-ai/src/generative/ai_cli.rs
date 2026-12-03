@@ -25,7 +25,10 @@ use super::{
     extract_structured_triage_json,
 };
 use crate::error::AiError;
-use crate::http::{CancelToken, DEFAULT_AI_HTTP_TIMEOUT, run_async_blocking};
+use crate::http::{
+    CancelToken, DEFAULT_AI_HTTP_TIMEOUT, MAX_HTTP_RESPONSE_BYTES,
+    run_async_blocking,
+};
 
 enum ChildOutcome {
     Exited(std::io::Result<std::process::ExitStatus>, Vec<u8>, Vec<u8>),
@@ -208,8 +211,8 @@ impl AiCliSlot {
         if let Some(model) = &self.config.model_id {
             cmd.args(["--model", model]);
         }
-        cmd.env("TUULIK_AI_FROM", &request.from_email);
-        cmd.env("TUULIK_AI_SUBJECT", &request.subject);
+        cmd.env("TUULIK_AI_FROM", sanitize_env_value(&request.from_email));
+        cmd.env("TUULIK_AI_SUBJECT", sanitize_env_value(&request.subject));
         Ok(cmd)
     }
 
@@ -265,6 +268,7 @@ impl AiCliSlot {
             subject: "CLI connectivity probe".to_owned(),
             body_preview: "ping".to_owned(),
             max_output_tokens: 64,
+            pre_rendered_user_prompt: None,
         };
         let started = Instant::now();
         let _ = self
@@ -290,8 +294,8 @@ impl AiCliSlot {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true)
-            .env("TUULIK_AI_FROM", &request.from_email)
-            .env("TUULIK_AI_SUBJECT", &request.subject);
+            .env("TUULIK_AI_FROM", sanitize_env_value(&request.from_email))
+            .env("TUULIK_AI_SUBJECT", sanitize_env_value(&request.subject));
 
         #[cfg(windows)]
         {
@@ -305,36 +309,50 @@ impl AiCliSlot {
             reason: format!("failed to spawn `{}`: {err}", plan.program),
         })?;
 
-        if let Some(mut stdin) = child.stdin.take()
-            && let Some(payload) = &plan.stdin_payload
-        {
-            let _ = stdin.write_all(payload.as_bytes()).await;
-            let _ = stdin.shutdown().await;
-        }
-
+        let mut stdin_pipe = child.stdin.take();
         let mut stdout_pipe = child.stdout.take();
         let mut stderr_pipe = child.stderr.take();
+        let stdin_payload = plan.stdin_payload.as_deref();
+        let max_pipe_bytes = (MAX_HTTP_RESPONSE_BYTES as u64).saturating_add(1);
         let timeout_ms =
             u64::try_from(self.timeout.as_millis()).unwrap_or(u64::MAX);
 
         let outcome = {
             let wait_fut = async {
+                let write_stdin = async {
+                    if let Some(mut stdin) = stdin_pipe.take() {
+                        if let Some(payload) = stdin_payload {
+                            let _ = stdin.write_all(payload.as_bytes()).await;
+                        }
+                        let _ = stdin.shutdown().await;
+                    }
+                };
                 let read_stdout = async {
                     let mut buf = Vec::new();
-                    if let Some(mut out) = stdout_pipe.take() {
-                        let _ = out.read_to_end(&mut buf).await;
+                    if let Some(out) = stdout_pipe.take() {
+                        let _ = out
+                            .take(max_pipe_bytes)
+                            .read_to_end(&mut buf)
+                            .await;
                     }
                     buf
                 };
                 let read_stderr = async {
                     let mut buf = Vec::new();
-                    if let Some(mut err) = stderr_pipe.take() {
-                        let _ = err.read_to_end(&mut buf).await;
+                    if let Some(err) = stderr_pipe.take() {
+                        let _ = err
+                            .take(max_pipe_bytes)
+                            .read_to_end(&mut buf)
+                            .await;
                     }
                     buf
                 };
-                let (status_res, out, err) =
-                    tokio::join!(child.wait(), read_stdout, read_stderr);
+                let (status_res, (), out, err) = tokio::join!(
+                    child.wait(),
+                    write_stdin,
+                    read_stdout,
+                    read_stderr
+                );
                 (status_res, out, err)
             };
 
@@ -364,6 +382,13 @@ impl AiCliSlot {
                 Err(AiError::Timeout { timeout_ms })
             }
             ChildOutcome::Exited(status_res, stdout_bytes, stderr_bytes) => {
+                if stdout_bytes.len() > MAX_HTTP_RESPONSE_BYTES
+                    || stderr_bytes.len() > MAX_HTTP_RESPONSE_BYTES
+                {
+                    return Err(AiError::InvalidResponse(format!(
+                        "CLI output exceeded {MAX_HTTP_RESPONSE_BYTES} byte ceiling"
+                    )));
+                }
                 let status =
                     status_res.map_err(|err| AiError::Unavailable {
                         provider: self.label.clone(),
@@ -445,6 +470,10 @@ pub fn validate_cli_arg(field: &str, value: &str) -> Result<(), AiError> {
         )));
     }
     Ok(())
+}
+
+fn sanitize_env_value(raw: &str) -> String {
+    raw.replace('\0', "")
 }
 
 fn compress_whitespace_for_stdin(prompt: &str) -> String {

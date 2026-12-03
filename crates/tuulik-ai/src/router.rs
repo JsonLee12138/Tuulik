@@ -6,9 +6,11 @@ use std::fmt;
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
+use tracing::warn;
 use tuulik_core::{
     AiEngineConfigDto, AiRoutingStatusDto, DecisionSlotProvider,
-    GenerativeSlotProvider, LazyCredentialStore, TriageSource, Urgency,
+    GenerativeSlotProvider, LazyCredentialStore, SecretString, TriageSource,
+    Urgency,
 };
 
 use crate::benchmark::resolve_ai_api_key;
@@ -94,9 +96,64 @@ impl AiRouter {
 
     /// Build a live [`AiRouter`] from persisted [`AiEngineConfigDto`] and
     /// [`LazyCredentialStore`].
+    ///
+    /// If the optional System 1 `DecisionSlot` fails to initialize (for
+    /// example, due to an invalid endpoint or missing credential), it degrades
+    /// smoothly to `None` with a warning so System 2 (`GenerativeSlot`) still
+    /// triages incoming mail.
     pub fn from_engine_config(
         config: &AiEngineConfigDto,
         credential_store: Option<&LazyCredentialStore>,
+    ) -> Result<Self, AiError> {
+        let decision_secret = if config.decision_slot.enabled
+            && config.decision_slot.provider == DecisionSlotProvider::JevApi
+        {
+            match resolve_ai_api_key(
+                credential_store,
+                config.decision_slot.credential_id.as_deref(),
+            ) {
+                Ok(secret) => secret,
+                Err(err) => {
+                    warn!(
+                        provider = config.decision_slot.provider.as_str(),
+                        error = %err,
+                        "decision slot credential resolution failed; degrading to generative slot"
+                    );
+                    None
+                }
+            }
+        } else {
+            None
+        };
+
+        let generative_secret = match config.generative_slot.provider {
+            GenerativeSlotProvider::OpenAi
+            | GenerativeSlotProvider::Anthropic
+            | GenerativeSlotProvider::OpenAiCompatible
+            | GenerativeSlotProvider::Ollama => resolve_ai_api_key(
+                credential_store,
+                config.generative_slot.credential_id.as_deref(),
+            )?,
+            GenerativeSlotProvider::AiCli => None,
+        };
+
+        Self::from_engine_config_with_secrets(
+            config,
+            decision_secret.as_ref(),
+            generative_secret.as_ref(),
+        )
+    }
+
+    /// Build a live [`AiRouter`] using pre-resolved slot secrets (for callers
+    /// that resolve credentials via `TuulikService::get_ai_credential_secret`,
+    /// honoring `credential_metadata.service_namespace`).
+    ///
+    /// If initializing the optional `DecisionSlot` fails, logs a warning and
+    /// degrades to `decision = None` so `GenerativeSlot` still runs.
+    pub fn from_engine_config_with_secrets(
+        config: &AiEngineConfigDto,
+        decision_secret: Option<&SecretString>,
+        generative_secret: Option<&SecretString>,
     ) -> Result<Self, AiError> {
         let decision: Option<Arc<dyn DecisionSlot>> = if !config
             .decision_slot
@@ -105,29 +162,16 @@ impl AiRouter {
         {
             None
         } else {
-            match config.decision_slot.provider {
-                DecisionSlotProvider::LayaLocal => {
-                    let slot = LayaSidecarSlot::new(LayaSidecarConfig {
-                        endpoint_url: config.decision_slot.endpoint.clone(),
-                        model_name: config.decision_slot.model.clone(),
-                        ..LayaSidecarConfig::default()
-                    })?;
-                    Some(Arc::new(slot))
+            match build_decision_slot(config, decision_secret) {
+                Ok(slot) => slot,
+                Err(err) => {
+                    warn!(
+                        provider = config.decision_slot.provider.as_str(),
+                        error = %err,
+                        "decision slot initialization failed; degrading to generative slot"
+                    );
+                    None
                 }
-                DecisionSlotProvider::JevApi => {
-                    let key = resolve_ai_api_key(
-                        credential_store,
-                        config.decision_slot.credential_id.as_deref(),
-                    )?
-                    .map_or_else(String::new, |s| s.expose().to_owned());
-                    let cfg = JevApiConfig::new(
-                        config.decision_slot.endpoint.clone(),
-                        config.decision_slot.model.clone(),
-                        key,
-                    )?;
-                    Some(Arc::new(JevApiSlot::new(cfg)))
-                }
-                DecisionSlotProvider::Disabled => None,
             }
         };
 
@@ -154,11 +198,8 @@ impl AiRouter {
                         ));
                     }
                 };
-                let key = resolve_ai_api_key(
-                    credential_store,
-                    config.generative_slot.credential_id.as_deref(),
-                )?
-                .map_or_else(String::new, |s| s.expose().to_owned());
+                let key = generative_secret
+                    .map_or_else(String::new, |s| s.expose().to_owned());
                 let cfg = DirectApiConfig::new(
                     proto,
                     config.generative_slot.endpoint.clone(),
@@ -306,8 +347,9 @@ impl AiRouter {
                 system_instruction: built.system_instruction.clone(),
                 from_email: input.from_email.clone(),
                 subject: input.subject.clone(),
-                body_preview: built.user_message.clone(),
+                body_preview: String::new(),
                 max_output_tokens: 256,
+                pre_rendered_user_prompt: Some(built.user_message.clone()),
             },
             None => StructuredPromptRequest {
                 system_instruction:
@@ -317,6 +359,7 @@ impl AiRouter {
                 subject: input.subject.clone(),
                 body_preview: input.body_preview.clone(),
                 max_output_tokens: 256,
+                pre_rendered_user_prompt: None,
             },
         };
         let resp = self.generative.generate_structured(&req)?;
@@ -332,6 +375,33 @@ impl AiRouter {
             prompt_tokens: resp.prompt_tokens,
             completion_tokens: resp.completion_tokens,
         })
+    }
+}
+
+fn build_decision_slot(
+    config: &AiEngineConfigDto,
+    decision_secret: Option<&SecretString>,
+) -> Result<Option<Arc<dyn DecisionSlot>>, AiError> {
+    match config.decision_slot.provider {
+        DecisionSlotProvider::LayaLocal => {
+            let slot = LayaSidecarSlot::new(LayaSidecarConfig {
+                endpoint_url: config.decision_slot.endpoint.clone(),
+                model_name: config.decision_slot.model.clone(),
+                ..LayaSidecarConfig::default()
+            })?;
+            Ok(Some(Arc::new(slot)))
+        }
+        DecisionSlotProvider::JevApi => {
+            let key = decision_secret
+                .map_or_else(String::new, |s| s.expose().to_owned());
+            let cfg = JevApiConfig::new(
+                config.decision_slot.endpoint.clone(),
+                config.decision_slot.model.clone(),
+                key,
+            )?;
+            Ok(Some(Arc::new(JevApiSlot::new(cfg))))
+        }
+        DecisionSlotProvider::Disabled => Ok(None),
     }
 }
 
