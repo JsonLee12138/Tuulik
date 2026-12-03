@@ -22,9 +22,14 @@ tauri-build.workspace = true
 [dependencies]
 serde.workspace = true
 serde_json.workspace = true
-tauri.workspace = true
+tauri = { workspace = true, features = ["tray-icon", "image-png"] }
+thiserror.workspace = true
+tracing.workspace = true
 tuulik-core.workspace = true
 tuulik-daemon.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
 
 [lints]
 workspace = true

@@ -4,8 +4,10 @@
 //! IPC dispatch.
 
 pub mod ipc;
+pub mod lock;
 pub mod platform;
 pub mod scheduler;
+pub mod server;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -16,9 +18,17 @@ use tuulik_core::{
 };
 use tuulik_mail::ProviderRegistry;
 
-use crate::ipc::{IpcDispatcher, IpcEndpoint};
+pub use crate::ipc::{
+    DAEMON_SOCKET_FILE_NAME, IPC_PROTOCOL_VERSION, IPC_TOKEN_FILE_NAME,
+    IpcAuthAck, IpcAuthHello, IpcClient, IpcDispatcher, IpcEndpoint, IpcError,
+    IpcRequest, IpcResponse, MAX_IPC_FRAME_BYTES, MAX_SOCKET_PATH_BYTES,
+    generate_and_write_ipc_token, read_bounded_line, read_ipc_token,
+    write_bounded_line,
+};
+pub use crate::lock::{DAEMON_LOCK_FILE_NAME, InstanceLock};
 use crate::platform::{DesktopEnv, DesktopPlatformFactory};
 use crate::scheduler::{DaemonScheduler, DistillationScheduleConfig};
+pub use crate::server::{DaemonConfig, DaemonServer, DaemonServerHandle};
 
 /// Top-level headless daemon runtime container.
 #[derive(Debug)]

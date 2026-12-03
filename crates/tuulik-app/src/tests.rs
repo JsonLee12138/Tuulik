@@ -1,15 +1,87 @@
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
 use serde_json::Value;
-use tuulik_daemon::DaemonRuntime;
+use tempfile::TempDir;
+use tuulik_core::{CredentialKind, SaveCredentialRequest};
+use tuulik_daemon::platform::{DesktopOs, WINDOWS_CREATE_NO_WINDOW};
+use tuulik_daemon::{
+    DaemonConfig, DaemonServer, DaemonServerHandle, IpcEndpoint,
+};
 
 use crate::commands::AppState;
+use crate::daemon_launcher::{
+    DaemonLaunchConfig, DaemonLaunchPlan, DaemonLauncher, DaemonSpawner,
+    daemon_binary_name,
+};
+use crate::ipc_client::LiveDaemonBridge;
+use crate::lifecycle::{
+    CloseDecision, ExitDecision, MAIN_WINDOW_LABEL, OpenWindowAction,
+    WindowLifecycleController,
+};
 use crate::tauri_context;
 
+type SpawnCallback =
+    Box<dyn Fn(&DaemonLaunchPlan) -> Result<(), String> + Send + Sync>;
+
+struct CallbackSpawner {
+    calls: AtomicUsize,
+    last_plan: Mutex<Option<DaemonLaunchPlan>>,
+    on_spawn: SpawnCallback,
+}
+
+impl std::fmt::Debug for CallbackSpawner {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CallbackSpawner")
+            .field("calls", &self.calls.load(Ordering::SeqCst))
+            .finish_non_exhaustive()
+    }
+}
+
+impl CallbackSpawner {
+    fn new(
+        on_spawn: impl Fn(&DaemonLaunchPlan) -> Result<(), String>
+        + Send
+        + Sync
+        + 'static,
+    ) -> Self {
+        Self {
+            calls: AtomicUsize::new(0),
+            last_plan: Mutex::new(None),
+            on_spawn: Box::new(on_spawn),
+        }
+    }
+
+    fn call_count(&self) -> usize {
+        self.calls.load(Ordering::SeqCst)
+    }
+}
+
+impl DaemonSpawner for CallbackSpawner {
+    fn spawn_detached(&self, plan: &DaemonLaunchPlan) -> Result<(), String> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        *self.last_plan.lock().expect("lock plan") = Some(plan.clone());
+        (self.on_spawn)(plan)
+    }
+}
+
 #[test]
-fn tauri_conf_preserves_day1_dev_url_and_frontend_dist_contract() {
+fn tauri_conf_preserves_day1_dev_url_frontend_dist_and_strict_csp() {
     let raw = include_str!("../tauri.conf.json");
     let parsed: Value = serde_json::from_str(raw).expect("valid json");
     assert_eq!(parsed["build"]["devUrl"], "http://localhost:1420");
     assert_eq!(parsed["build"]["frontendDist"], "../../apps/web/dist");
+
+    let csp = parsed["app"]["security"]["csp"]
+        .as_str()
+        .expect("csp configured");
+    assert!(csp.contains("script-src 'self'"));
+    assert!(
+        !csp.contains("script-src 'self' 'unsafe-inline'"),
+        "script-src must not allow unsafe-inline: {csp}"
+    );
 
     // Verify `tauri::generate_context!()` succeeds without `apps/web/dist`.
     let ctx = tauri_context();
@@ -17,11 +89,182 @@ fn tauri_conf_preserves_day1_dev_url_and_frontend_dist_contract() {
 }
 
 #[test]
-fn app_state_forwards_all_five_day1_commands_to_tuulik_service() {
-    let runtime = DaemonRuntime::boot_in_memory("app-test-token")
-        .expect("boot daemon runtime");
-    let state = AppState::new(runtime.service);
+fn launch_plan_sets_windows_create_no_window_and_binary_names() {
+    let win_cfg = DaemonLaunchConfig {
+        os: DesktopOs::Windows,
+        data_dir: PathBuf::from(r"C:\Users\alex\AppData\Roaming\tuulik"),
+        endpoint: IpcEndpoint::WindowsNamedPipe(
+            r"\\.\pipe\tuulik-daemon-alex".to_owned(),
+        ),
+        daemon_bin: PathBuf::from(daemon_binary_name(DesktopOs::Windows)),
+        connect_timeout: Duration::from_secs(5),
+        initial_backoff: Duration::from_millis(25),
+        max_backoff: Duration::from_millis(400),
+    };
+    let win_plan = win_cfg.build_launch_plan();
+    assert_eq!(win_plan.creation_flags, Some(WINDOWS_CREATE_NO_WINDOW));
+    assert_eq!(win_plan.program, PathBuf::from("tuulik-daemon.exe"));
+    assert_eq!(win_plan.args[0], "--data-dir");
 
+    let mac_cfg = DaemonLaunchConfig {
+        os: DesktopOs::MacOs,
+        data_dir: PathBuf::from("/tmp/tuulik-mac"),
+        endpoint: IpcEndpoint::UnixSocket(PathBuf::from(
+            "/tmp/tuulik-mac/daemon.sock",
+        )),
+        daemon_bin: PathBuf::from(daemon_binary_name(DesktopOs::MacOs)),
+        connect_timeout: Duration::from_secs(5),
+        initial_backoff: Duration::from_millis(25),
+        max_backoff: Duration::from_millis(400),
+    };
+    let mac_plan = mac_cfg.build_launch_plan();
+    assert_eq!(mac_plan.creation_flags, None);
+    assert_eq!(mac_plan.program, PathBuf::from("tuulik-daemon"));
+}
+
+#[test]
+fn daemon_launcher_connects_cold_started_daemon_and_times_out_structured() {
+    // 1. Timeout when spawned daemon never comes online returns structured error.
+    let missing_dir = TempDir::new().expect("tempdir");
+    let missing_endpoint = IpcEndpoint::resolve_for_data_dir(
+        DesktopOs::current(),
+        missing_dir.path(),
+        Some("tester"),
+    );
+    let noop_spawner = Arc::new(CallbackSpawner::new(|_| Ok(())));
+    let timeout_launcher = DaemonLauncher::with_spawner(
+        DaemonLaunchConfig {
+            os: DesktopOs::current(),
+            data_dir: missing_dir.path().to_path_buf(),
+            endpoint: missing_endpoint,
+            daemon_bin: PathBuf::from("tuulik-daemon"),
+            connect_timeout: Duration::from_millis(120),
+            initial_backoff: Duration::from_millis(20),
+            max_backoff: Duration::from_millis(40),
+        },
+        noop_spawner.clone(),
+    );
+
+    let err = timeout_launcher
+        .connect_or_launch()
+        .expect_err("must time out");
+    assert_eq!(noop_spawner.call_count(), 1);
+    assert_eq!(err.code, "DAEMON_CONNECT_TIMEOUT");
+    assert!(err.retryable);
+    assert!(err.attempts >= 2);
+    assert!(err.to_string().contains("DAEMON_CONNECT_TIMEOUT"));
+
+    // 2. Spawn failure returns structured DAEMON_SPAWN_FAILED error.
+    let failing_spawner = Arc::new(CallbackSpawner::new(|_| {
+        Err("binary not found on disk".to_owned())
+    }));
+    let fail_launcher = DaemonLauncher::with_spawner(
+        DaemonLaunchConfig {
+            os: DesktopOs::current(),
+            data_dir: missing_dir.path().to_path_buf(),
+            endpoint: IpcEndpoint::resolve_for_data_dir(
+                DesktopOs::current(),
+                missing_dir.path(),
+                Some("tester"),
+            ),
+            daemon_bin: PathBuf::from("/nonexistent/tuulik-daemon"),
+            connect_timeout: Duration::from_millis(120),
+            initial_backoff: Duration::from_millis(20),
+            max_backoff: Duration::from_millis(40),
+        },
+        failing_spawner,
+    );
+    let spawn_err = fail_launcher
+        .connect_or_launch()
+        .expect_err("must fail spawn");
+    assert_eq!(spawn_err.code, "DAEMON_SPAWN_FAILED");
+    assert!(spawn_err.retryable);
+    assert!(spawn_err.last_error.contains("binary not found"));
+
+    // 3. Cold-start spawn starts a real in-process DaemonServer asynchronously
+    //    and succeeds within the backoff retry loop.
+    let live_dir = TempDir::new().expect("tempdir");
+    let data_dir = live_dir.path().to_path_buf();
+    let endpoint =
+        DaemonConfig::for_data_dir(data_dir.clone()).resolved_endpoint();
+    let server_slot: Arc<Mutex<Option<DaemonServerHandle>>> =
+        Arc::new(Mutex::new(None));
+    let slot_for_spawn = server_slot.clone();
+    let dir_for_spawn = data_dir.clone();
+
+    let cold_spawner = Arc::new(CallbackSpawner::new(move |_plan| {
+        let slot = slot_for_spawn.clone();
+        let dir = dir_for_spawn.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(40));
+            let handle = DaemonServer::start(DaemonConfig::for_data_dir(dir))
+                .expect("start delayed daemon");
+            *slot.lock().expect("lock slot") = Some(handle);
+        });
+        Ok(())
+    }));
+
+    let cold_launcher = DaemonLauncher::with_spawner(
+        DaemonLaunchConfig {
+            os: DesktopOs::current(),
+            data_dir,
+            endpoint,
+            daemon_bin: PathBuf::from("tuulik-daemon"),
+            connect_timeout: Duration::from_secs(3),
+            initial_backoff: Duration::from_millis(20),
+            max_backoff: Duration::from_millis(100),
+        },
+        cold_spawner.clone(),
+    );
+
+    let mut client = cold_launcher
+        .connect_or_launch()
+        .expect("cold-start handshake succeeds");
+    assert_eq!(cold_spawner.call_count(), 1);
+    client.ping().expect("ping after cold launch");
+
+    // Connecting again while already running must NOT spawn a second time.
+    let mut second_client = cold_launcher
+        .connect_or_launch()
+        .expect("fast-path connect");
+    assert_eq!(cold_spawner.call_count(), 1);
+    second_client.ping().expect("ping fast-path");
+
+    drop(client);
+    drop(second_client);
+    let handle = server_slot.lock().expect("lock slot").take();
+    if let Some(srv) = handle {
+        srv.shutdown();
+    }
+}
+
+#[test]
+fn app_state_forwards_all_day1_and_day2_commands_over_real_daemon_ipc() {
+    let dir = TempDir::new().expect("tempdir");
+    let server = DaemonServer::start(DaemonConfig::for_data_dir(
+        dir.path().to_path_buf(),
+    ))
+    .expect("start daemon server");
+
+    let spawner = Arc::new(CallbackSpawner::new(|_| {
+        Err("should not spawn when daemon is already running".to_owned())
+    }));
+    let launcher = DaemonLauncher::with_spawner(
+        DaemonLaunchConfig {
+            os: DesktopOs::current(),
+            data_dir: server.data_dir().to_path_buf(),
+            endpoint: server.endpoint().clone(),
+            daemon_bin: PathBuf::from("tuulik-daemon"),
+            connect_timeout: Duration::from_secs(2),
+            initial_backoff: Duration::from_millis(20),
+            max_backoff: Duration::from_millis(100),
+        },
+        spawner.clone(),
+    );
+    let bridge = Arc::new(LiveDaemonBridge::new(launcher));
+    let state = AppState::new(bridge);
+
+    // Day-1 5 commands forwarded over Local IPC.
     let status = state.daemon_status().expect("get_daemon_status");
     assert!(status.connected);
     assert_eq!(status.active_accounts, 0);
@@ -40,4 +283,76 @@ fn app_state_forwards_all_five_day1_commands_to_tuulik_service() {
     let routing = state.ai_routing_status().expect("get_ai_routing_status");
     assert_eq!(routing.decision_provider, "laya-sidecar");
     assert_eq!(routing.generative_provider, "direct-api");
+
+    // Day-2 3 credential commands forwarded over Local IPC.
+    assert!(state.credentials().expect("initial credentials").is_empty());
+
+    let saved = state
+        .save_credential(&SaveCredentialRequest {
+            id: "claude-key".to_owned(),
+            label: "Anthropic Primary".to_owned(),
+            kind: CredentialKind::AiApiKey,
+            account_or_provider: "anthropic".to_owned(),
+            secret: "sk-ant-ipc-forward-test-secret".to_owned(),
+        })
+        .expect("save_credential");
+    assert_eq!(saved.id, "claude-key");
+    assert_eq!(saved.kind, CredentialKind::AiApiKey);
+    assert!(saved.configured);
+
+    let listed = state.credentials().expect("list_credentials");
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].id, "claude-key");
+
+    let deleted = state
+        .delete_credential("claude-key")
+        .expect("delete_credential");
+    assert!(deleted.deleted);
+    assert!(state.credentials().expect("empty after delete").is_empty());
+
+    assert_eq!(spawner.call_count(), 0);
+    server.shutdown();
+}
+
+#[test]
+fn window_lifecycle_destroys_webview_on_close_recreates_from_tray_and_exits_on_quit()
+ {
+    let controller = WindowLifecycleController::default();
+
+    // Closing the main window destroys the WebView and stays in tray.
+    assert_eq!(
+        controller.on_close_requested(MAIN_WINDOW_LABEL),
+        CloseDecision::DestroyWebViewAndStayResident
+    );
+    assert!(!controller.snapshot().main_window_open);
+
+    // Tauri's automatic ExitRequested (code = None) after last window closes
+    // is intercepted to keep the tray resident with zero WebView footprint.
+    assert_eq!(
+        controller.on_exit_requested(None),
+        ExitDecision::PreventExitStayInTray
+    );
+
+    // Clicking tray / "打开主窗口" when window does not exist recreates it.
+    assert_eq!(
+        controller.on_open_main_window(false),
+        OpenWindowAction::RecreateWebView
+    );
+    assert!(controller.snapshot().main_window_open);
+
+    // Clicking tray again while window exists focuses the existing window.
+    assert_eq!(
+        controller.on_open_main_window(true),
+        OpenWindowAction::FocusExisting
+    );
+
+    // Explicit tray "退出" allows ExitRequested and requests daemon shutdown.
+    let quit = controller.on_tray_quit();
+    assert!(quit.shutdown_daemon);
+    assert_eq!(quit.exit_code, 0);
+    assert_eq!(
+        controller.on_close_requested(MAIN_WINDOW_LABEL),
+        CloseDecision::AllowClose
+    );
+    assert_eq!(controller.on_exit_requested(None), ExitDecision::AllowExit);
 }

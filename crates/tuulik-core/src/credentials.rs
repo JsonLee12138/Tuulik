@@ -9,7 +9,7 @@
 //! [`LazyCredentialStore::delete`] short-circuit with zero `KeyStore` calls
 //! whenever the ciphertext file does not exist yet.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
@@ -36,6 +36,9 @@ pub const MAIL_CREDENTIAL_SERVICE: &str = "tuulik.mail";
 
 /// Service namespace for AI provider API keys.
 pub const AI_CREDENTIAL_SERVICE: &str = "tuulik.ai";
+
+/// Service namespace for user-defined custom credentials.
+pub const CUSTOM_CREDENTIAL_SERVICE: &str = "tuulik.custom";
 
 const MAGIC: &[u8; 4] = b"TLDC";
 const FORMAT_VERSION: u8 = 1;
@@ -176,6 +179,50 @@ impl LazyCredentialStore {
             self.save_bundle_with_key(&bundle, &subkey)?;
         }
         Ok(removed)
+    }
+
+    /// Return whether `(service, account)` exists without returning plaintext.
+    ///
+    /// Short-circuits with zero `KeyStore` calls when the encrypted file does
+    /// not exist yet.
+    pub fn contains(
+        &self,
+        service: &str,
+        account: &str,
+    ) -> Result<bool, CoreError> {
+        let key = composite_key(service, account)?;
+        let _guard =
+            self.io_lock.lock().map_err(|_| CoreError::LockPoisoned)?;
+        if !self.file_path.exists() {
+            return Ok(false);
+        }
+        let subkey = self.derive_subkey()?;
+        let bundle = self.load_bundle_with_key(&subkey)?;
+        Ok(bundle.entries.contains_key(&key))
+    }
+
+    /// Return the set of configured `(service, account)` pairs without exposing
+    /// any plaintext secret values.
+    ///
+    /// Short-circuits with zero `KeyStore` calls when the encrypted file does
+    /// not exist yet.
+    pub fn list_configured_keys(
+        &self,
+    ) -> Result<BTreeSet<(String, String)>, CoreError> {
+        let _guard =
+            self.io_lock.lock().map_err(|_| CoreError::LockPoisoned)?;
+        if !self.file_path.exists() {
+            return Ok(BTreeSet::new());
+        }
+        let subkey = self.derive_subkey()?;
+        let bundle = self.load_bundle_with_key(&subkey)?;
+        let mut keys = BTreeSet::new();
+        for composite in bundle.entries.keys() {
+            if let Some((service, account)) = composite.split_once('\0') {
+                keys.insert((service.to_owned(), account.to_owned()));
+            }
+        }
+        Ok(keys)
     }
 
     fn derive_subkey(&self) -> Result<Zeroizing<[u8; 32]>, CoreError> {

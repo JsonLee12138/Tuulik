@@ -8,13 +8,20 @@ repository.workspace = true
 description = "Headless desktop background daemon, tri-platform Factory+Adapter implementations, scheduler, and local IPC boundary for Tuulik"
 
 [dependencies]
+interprocess.workspace = true
+rand_core.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
 tuulik-ai = { workspace = true, features = ["ai-cli"] }
 tuulik-core.workspace = true
 tuulik-mail.workspace = true
 zeroize.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
 
 [lints]
 workspace = true

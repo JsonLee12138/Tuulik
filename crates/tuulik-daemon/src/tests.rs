@@ -240,8 +240,9 @@ fn ipc_sanitizes_malicious_user_redacts_hello_debug_and_rejects_empty_token() {
                 "socket path too long: {s}"
             );
             assert!(s.starts_with("/tmp/tuulik-"));
+            assert!(s.ends_with("/d.sock"));
             assert!(!s.contains(".."));
-            assert_eq!(s.matches('/').count(), 2, "unexpected path sep in {s}");
+            assert_eq!(s.matches('/').count(), 3, "unexpected path sep in {s}");
         }
         IpcEndpoint::WindowsNamedPipe(_) => panic!("expected unix socket"),
     }

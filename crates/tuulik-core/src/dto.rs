@@ -4,12 +4,15 @@
 //! All externally serialized payloads enforce `camelCase` field names in
 //! strict alignment with `docs/ARCHITECTURE_DECISIONS.md` (Day-1 Contract).
 
+use std::fmt;
+
 use serde::{Deserialize, Serialize};
+use zeroize::{Zeroize, ZeroizeOnDrop};
 
 use crate::domain::{
-    ApprovalKind, ApprovalSource, ApprovalStatus, AuthMode, DistillationStatus,
-    DistillationTier, RuleMatchType, RuleSource, SyncStatus, TriageSource,
-    Urgency,
+    ApprovalKind, ApprovalSource, ApprovalStatus, AuthMode, CredentialKind,
+    DistillationStatus, DistillationTier, RuleMatchType, RuleSource,
+    SyncStatus, TriageSource, Urgency,
 };
 
 /// Monotonic schema version for cross-platform DTO compatibility checks.
@@ -75,6 +78,67 @@ pub struct AiRoutingStatusDto {
     pub generative_provider: String,
     pub l0_hit_rate_30d: f64,
     pub ai_calls_30d: u64,
+}
+
+/// Day-2 Credentials Contract: sanitized credential summary returned by
+/// `list_credentials` and `save_credential`.
+///
+/// Never contains plaintext passwords, tokens, or API keys.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CredentialSummaryDto {
+    pub id: String,
+    pub label: String,
+    pub kind: CredentialKind,
+    pub account_or_provider: String,
+    pub updated_at: String,
+    pub configured: bool,
+}
+
+/// Day-2 Credentials Contract: request payload for `save_credential`.
+///
+/// Plaintext `secret` is zeroized on drop and strictly redacted in
+/// [`fmt::Debug`].
+#[derive(
+    Clone, PartialEq, Eq, Serialize, Deserialize, Zeroize, ZeroizeOnDrop,
+)]
+#[serde(rename_all = "camelCase")]
+pub struct SaveCredentialRequest {
+    #[zeroize(skip)]
+    pub id: String,
+    #[zeroize(skip)]
+    pub label: String,
+    #[zeroize(skip)]
+    pub kind: CredentialKind,
+    #[zeroize(skip)]
+    pub account_or_provider: String,
+    pub secret: String,
+}
+
+impl fmt::Debug for SaveCredentialRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SaveCredentialRequest")
+            .field("id", &self.id)
+            .field("label", &self.label)
+            .field("kind", &self.kind)
+            .field("account_or_provider", &self.account_or_provider)
+            .field("secret", &"[REDACTED]")
+            .finish()
+    }
+}
+
+/// Day-2 Credentials Contract: request payload for `delete_credential`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeleteCredentialRequest {
+    pub id: String,
+}
+
+/// Day-2 Credentials Contract: response payload for `delete_credential`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeleteCredentialResponse {
+    pub deleted: bool,
 }
 
 /// Lightweight message summary returned from FTS5 search queries.

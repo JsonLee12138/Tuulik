@@ -1,20 +1,40 @@
-//! Local IPC server boundary between `tuulik-daemon` and `tuulik-app` / CLI /
-//! MCP clients.
+//! Local IPC protocol, authentication, bounded NDJSON framing, dispatcher, and
+//! cross-platform client between `tuulik-daemon` and `tuulik-app` / CLI / MCP.
 //!
-//! Enforces POSIX `sun_path` length safety (`<= 96` bytes with `/tmp` fallback),
-//! `1 MiB` frame ceiling, and `ipc.token` authentication before dispatching
-//! Day-1 contract calls to [`TuulikService`].
+//! Enforces:
+//! - POSIX `sun_path` length safety (`<= 96` bytes with `/tmp/tuulik-<tag>`
+//!   `0700` directory fallback),
+//! - `1 MiB` hard frame ceiling enforced **during reading** (anti-OOM),
+//! - `0600` 32-byte random `ipc.token` generation & constant-time `AuthHello`
+//!   handshake,
+//! - Redacted `Debug` and `zeroize` cleanup for all token/secret material.
 
 use std::fmt;
-use std::path::PathBuf;
+use std::fs::{self, OpenOptions};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
+use interprocess::local_socket::traits::Stream as _;
+use interprocess::local_socket::{
+    GenericFilePath, GenericNamespaced, Name, Stream as LocalSocketStream,
+    ToFsName, ToNsName,
+};
+use rand_core::{OsRng, RngCore};
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use thiserror::Error;
-use tuulik_core::{CoreError, TuulikService};
-use zeroize::Zeroizing;
+use tuulik_core::{
+    AccountSummaryDto, AiRoutingStatusDto, ApprovalProposalSummaryDto,
+    CategorySummaryDto, CoreError, CredentialSummaryDto, DaemonStatusDto,
+    DeleteCredentialRequest, DeleteCredentialResponse, SaveCredentialRequest,
+    TuulikService,
+};
+use zeroize::{Zeroize, Zeroizing};
 
+use crate::lock::ensure_private_dir;
 use crate::platform::{DesktopEnv, DesktopOs};
 
 /// Safe Unix domain socket path byte cap below POSIX `sun_path` 104/108 limit.
@@ -26,7 +46,15 @@ pub const MAX_IPC_FRAME_BYTES: usize = 1 << 20;
 /// Current local IPC protocol version.
 pub const IPC_PROTOCOL_VERSION: u32 = 1;
 
-/// Errors emitted by local IPC endpoint validation or request dispatch.
+/// Filename for the `0600` 32-byte random IPC bearer token inside `data_dir`.
+pub const IPC_TOKEN_FILE_NAME: &str = "ipc.token";
+
+/// Filename for the preferred Unix domain socket inside `data_dir`.
+pub const DAEMON_SOCKET_FILE_NAME: &str = "daemon.sock";
+
+static TMP_TOKEN_SEQ: AtomicU64 = AtomicU64::new(0);
+
+/// Errors emitted by local IPC transport, locking, auth, framing, or dispatch.
 #[derive(Debug, Error)]
 pub enum IpcError {
     #[error("IPC frame exceeds {MAX_IPC_FRAME_BYTES} bytes")]
@@ -35,8 +63,26 @@ pub enum IpcError {
     #[error("IPC authentication failed")]
     Unauthorized,
 
+    #[error("another tuulik-daemon instance is already running (lock: {})", lock_path.display())]
+    AlreadyRunning { lock_path: PathBuf },
+
     #[error("unknown IPC method `{0}`")]
     UnknownMethod(String),
+
+    #[error("invalid IPC parameters: {0}")]
+    InvalidParams(String),
+
+    #[error("IPC frame contains invalid UTF-8")]
+    InvalidUtf8,
+
+    #[error("IPC protocol error: {0}")]
+    Protocol(String),
+
+    #[error("daemon returned error: {0}")]
+    Remote(String),
+
+    #[error("io error: {0}")]
+    Io(#[from] std::io::Error),
 
     #[error("serialization error: {0}")]
     Serialization(#[from] serde_json::Error),
@@ -57,44 +103,100 @@ impl IpcEndpoint {
     /// [`MAX_SOCKET_PATH_BYTES`] on Unix systems and sanitizing untrusted
     /// username values against path traversal.
     pub fn resolve(env: &DesktopEnv) -> Self {
-        let user_tag = sanitize_user_tag(env.username.as_deref());
+        if let Some(dir) = env.app_data_dir() {
+            return Self::resolve_for_data_dir(
+                env.os,
+                &dir,
+                env.username.as_deref(),
+            );
+        }
+        let user_tag = sanitize_scoped_tag(env.username.as_deref(), None);
         match env.os {
             DesktopOs::Windows => Self::WindowsNamedPipe(format!(
                 r"\\.\pipe\tuulik-daemon-{user_tag}"
             )),
+            DesktopOs::MacOs | DesktopOs::Linux => Self::UnixSocket(
+                PathBuf::from(format!("/tmp/tuulik-{user_tag}/d.sock")),
+            ),
+        }
+    }
+
+    /// Resolve the local IPC endpoint bound to a specific `data_dir`.
+    ///
+    /// On Unix, prefers `<data_dir>/daemon.sock` whenever its byte length is
+    /// `<= MAX_SOCKET_PATH_BYTES`; otherwise falls back to a sanitized
+    /// `/tmp/tuulik-<tag>/d.sock` whose parent directory is owned/chmod `0700`.
+    pub fn resolve_for_data_dir(
+        os: DesktopOs,
+        data_dir: &Path,
+        username: Option<&str>,
+    ) -> Self {
+        let scoped_tag = sanitize_scoped_tag(username, Some(data_dir));
+        match os {
+            DesktopOs::Windows => Self::WindowsNamedPipe(format!(
+                r"\\.\pipe\tuulik-daemon-{scoped_tag}"
+            )),
             DesktopOs::MacOs | DesktopOs::Linux => {
-                let preferred = env.app_data_dir().map_or_else(
-                    || PathBuf::from(format!("/tmp/tuulik-{user_tag}.sock")),
-                    |dir| dir.join("daemon.sock"),
-                );
+                let preferred = data_dir.join(DAEMON_SOCKET_FILE_NAME);
                 if preferred.as_os_str().len() <= MAX_SOCKET_PATH_BYTES {
                     Self::UnixSocket(preferred)
                 } else {
                     Self::UnixSocket(PathBuf::from(format!(
-                        "/tmp/tuulik-{user_tag}.sock"
+                        "/tmp/tuulik-{scoped_tag}/d.sock"
                     )))
                 }
             }
         }
     }
+
+    /// Convert this endpoint into an `interprocess` socket [`Name`].
+    pub(crate) fn to_socket_name(&self) -> Result<Name<'_>, IpcError> {
+        match self {
+            Self::UnixSocket(path) => {
+                if path.as_os_str().len() > MAX_SOCKET_PATH_BYTES {
+                    return Err(IpcError::Protocol(format!(
+                        "unix socket path exceeds {MAX_SOCKET_PATH_BYTES} bytes: {}",
+                        path.display()
+                    )));
+                }
+                path.as_path()
+                    .to_fs_name::<GenericFilePath>()
+                    .map_err(IpcError::from)
+            }
+            Self::WindowsNamedPipe(pipe) => {
+                let bare = pipe.strip_prefix(r"\\.\pipe\").unwrap_or(pipe);
+                bare.to_ns_name::<GenericNamespaced>()
+                    .map_err(IpcError::from)
+            }
+        }
+    }
 }
 
-/// Sanitize an OS username into a short, path-safe ASCII token.
-///
-/// Keeps only `[a-zA-Z0-9_-]` and appends an FNV-1a hash so fallback
-/// `/tmp/tuulik-<tag>.sock` paths never contain `/` or `..` and fit under
-/// `MAX_SOCKET_PATH_BYTES`.
-fn sanitize_user_tag(username: Option<&str>) -> String {
+/// Sanitize an OS username and optional `data_dir` into a short, path-safe
+/// ASCII token (`[a-zA-Z0-9_-]`) plus an FNV-1a hash so fallback paths never
+/// contain `/`, `..`, or exceed [`MAX_SOCKET_PATH_BYTES`].
+fn sanitize_scoped_tag(
+    username: Option<&str>,
+    data_dir: Option<&Path>,
+) -> String {
     let raw = username.unwrap_or("user");
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     for byte in raw.as_bytes() {
         hash ^= u64::from(*byte);
         hash = hash.wrapping_mul(0x0100_0000_01b3);
     }
+    if let Some(dir) = data_dir {
+        hash ^= u64::from(b'|');
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+        for byte in dir.as_os_str().as_encoded_bytes() {
+            hash ^= u64::from(*byte);
+            hash = hash.wrapping_mul(0x0100_0000_01b3);
+        }
+    }
     let prefix: String = raw
         .chars()
         .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
-        .take(16)
+        .take(12)
         .collect();
     if prefix.is_empty() {
         format!("u-{hash:012x}")
@@ -103,15 +205,123 @@ fn sanitize_user_tag(username: Option<&str>) -> String {
     }
 }
 
+/// Generate a fresh 32-byte cryptographically random IPC token and atomically
+/// write it to `<data_dir>/ipc.token` with strict `0600` Unix permissions.
+pub fn generate_and_write_ipc_token(
+    data_dir: &Path,
+) -> Result<Zeroizing<String>, IpcError> {
+    ensure_private_dir(data_dir)?;
+    let mut raw = Zeroizing::new([0_u8; 32]);
+    OsRng.fill_bytes(raw.as_mut());
+
+    let mut hex = Zeroizing::new(String::with_capacity(64));
+    for byte in raw.as_ref() {
+        use std::fmt::Write as _;
+        let _ = write!(&mut *hex, "{byte:02x}");
+    }
+
+    let token_path = data_dir.join(IPC_TOKEN_FILE_NAME);
+    write_atomic_private(&token_path, hex.as_bytes())?;
+    Ok(hex)
+}
+
+/// Read the IPC bearer token from `<data_dir>/ipc.token`.
+pub fn read_ipc_token(data_dir: &Path) -> Result<Zeroizing<String>, IpcError> {
+    let token_path = data_dir.join(IPC_TOKEN_FILE_NAME);
+    let raw = Zeroizing::new(fs::read_to_string(&token_path)?);
+    let trimmed = Zeroizing::new(raw.trim().to_owned());
+    if trimmed.is_empty() {
+        return Err(IpcError::Unauthorized);
+    }
+    Ok(trimmed)
+}
+
+fn write_atomic_private(
+    path: &Path,
+    bytes: &[u8],
+) -> Result<(), std::io::Error> {
+    let seq = TMP_TOKEN_SEQ.fetch_add(1, Ordering::Relaxed);
+    let base_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("ipc.token");
+    let pid = std::process::id();
+    let tmp_path = path.with_file_name(format!(".{base_name}.tmp.{pid}.{seq}"));
+
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+
+    let write_res = (|| -> Result<(), std::io::Error> {
+        let mut file = options.open(&tmp_path)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        Ok(())
+    })();
+
+    if let Err(err) = write_res {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(err);
+    }
+
+    if let Err(err) = replace_file(&tmp_path, path) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(err);
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn replace_file(src: &Path, dst: &Path) -> Result<(), std::io::Error> {
+    fs::rename(src, dst)
+}
+
+#[cfg(not(unix))]
+fn replace_file(src: &Path, dst: &Path) -> Result<(), std::io::Error> {
+    if !dst.exists() {
+        return fs::rename(src, dst);
+    }
+    let seq = TMP_TOKEN_SEQ.fetch_add(1, Ordering::Relaxed);
+    let base_name = dst
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("ipc.token");
+    let backup = dst.with_file_name(format!(
+        ".{base_name}.bak.{}.{seq}",
+        std::process::id()
+    ));
+    fs::rename(dst, &backup)?;
+    match fs::rename(src, dst) {
+        Ok(()) => {
+            let _ = fs::remove_file(&backup);
+            Ok(())
+        }
+        Err(err) => {
+            let _ = fs::rename(&backup, dst);
+            Err(err)
+        }
+    }
+}
+
 /// First-frame authentication handshake payload.
 ///
-/// Manual [`fmt::Debug`] redacts `token` so secrets never leak to logs.
+/// Manual [`fmt::Debug`] redacts `token` and [`Drop`] zeroizes it in memory.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct IpcAuthHello {
     pub token: String,
     pub client_kind: String,
     pub protocol_version: u32,
+}
+
+impl Drop for IpcAuthHello {
+    fn drop(&mut self) {
+        self.token.zeroize();
+    }
 }
 
 impl fmt::Debug for IpcAuthHello {
@@ -122,6 +332,15 @@ impl fmt::Debug for IpcAuthHello {
             .field("protocol_version", &self.protocol_version)
             .finish()
     }
+}
+
+/// Server acknowledgement frame for [`IpcAuthHello`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IpcAuthAck {
+    pub ok: bool,
+    pub protocol_version: u32,
+    pub error: Option<String>,
 }
 
 /// Client-to-daemon NDJSON request frame.
@@ -144,14 +363,65 @@ pub struct IpcResponse {
     pub error: Option<String>,
 }
 
+/// Read a single NDJSON line with a strict upper bound enforced **during
+/// reading** so oversized frames are rejected before allocating > `max_bytes`.
+pub fn read_bounded_line<R: BufRead>(
+    reader: &mut R,
+    max_bytes: usize,
+) -> Result<Option<Zeroizing<String>>, IpcError> {
+    let mut raw = Zeroizing::new(Vec::new());
+    let limit = (max_bytes.saturating_add(1)) as u64;
+    let bytes_read = reader.by_ref().take(limit).read_until(b'\n', &mut raw)?;
+    if bytes_read == 0 {
+        return Ok(None);
+    }
+
+    let had_newline = raw.last() == Some(&b'\n');
+    if had_newline {
+        raw.pop();
+        if raw.last() == Some(&b'\r') {
+            raw.pop();
+        }
+    }
+
+    if raw.len() > max_bytes || (!had_newline && bytes_read > max_bytes) {
+        return Err(IpcError::FrameTooLarge);
+    }
+
+    let mut owned = Vec::new();
+    std::mem::swap(&mut *raw, &mut owned);
+    String::from_utf8(owned)
+        .map(|s| Some(Zeroizing::new(s)))
+        .map_err(|err| {
+            drop(Zeroizing::new(err.into_bytes()));
+            IpcError::InvalidUtf8
+        })
+}
+
+/// Serialize `payload` to a single bounded NDJSON line and flush `writer`.
+pub fn write_bounded_line<W: Write, T: Serialize>(
+    writer: &mut W,
+    payload: &T,
+) -> Result<(), IpcError> {
+    let bytes = Zeroizing::new(serde_json::to_vec(payload)?);
+    if bytes.len() > MAX_IPC_FRAME_BYTES {
+        return Err(IpcError::FrameTooLarge);
+    }
+    writer.write_all(&bytes)?;
+    writer.write_all(b"\n")?;
+    writer.flush()?;
+    Ok(())
+}
+
 /// Authenticated RPC dispatcher fronting [`TuulikService`].
 pub struct IpcDispatcher {
     service: Arc<TuulikService>,
     expected_token: Zeroizing<String>,
+    shutdown_flag: Option<Arc<AtomicBool>>,
 }
 
-impl std::fmt::Debug for IpcDispatcher {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Debug for IpcDispatcher {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("IpcDispatcher")
             .field("expected_token", &"<redacted>")
             .finish_non_exhaustive()
@@ -166,14 +436,31 @@ impl IpcDispatcher {
         Self {
             service,
             expected_token: Zeroizing::new(expected_token.into()),
+            shutdown_flag: None,
+        }
+    }
+
+    /// Construct a dispatcher wired with a daemon shutdown signal for
+    /// `system.shutdown`.
+    pub fn with_shutdown_signal(
+        service: Arc<TuulikService>,
+        expected_token: impl Into<String>,
+        shutdown_flag: Arc<AtomicBool>,
+    ) -> Self {
+        Self {
+            service,
+            expected_token: Zeroizing::new(expected_token.into()),
+            shutdown_flag: Some(shutdown_flag),
         }
     }
 
     /// Validate a client handshake frame using constant-time byte comparison.
     ///
-    /// Fails closed whenever the server's configured `expected_token` is empty.
+    /// Fails closed whenever the server's configured `expected_token` is empty
+    /// or the client supplies an empty/mismatched token or protocol version.
     pub fn authenticate(&self, hello: &IpcAuthHello) -> Result<(), IpcError> {
         if self.expected_token.is_empty()
+            || hello.token.is_empty()
             || hello.protocol_version != IPC_PROTOCOL_VERSION
         {
             return Err(IpcError::Unauthorized);
@@ -199,6 +486,16 @@ impl IpcDispatcher {
     /// Dispatch a parsed [`IpcRequest`] to [`TuulikService`].
     pub fn dispatch(&self, req: &IpcRequest) -> Result<IpcResponse, IpcError> {
         let value = match req.method.as_str() {
+            "system.ping" => serde_json::json!({
+                "ok": true,
+                "protocolVersion": IPC_PROTOCOL_VERSION,
+            }),
+            "system.shutdown" => {
+                if let Some(flag) = &self.shutdown_flag {
+                    flag.store(true, Ordering::Release);
+                }
+                serde_json::json!({ "shuttingDown": true })
+            }
             "get_daemon_status" | "system.status" => {
                 serde_json::to_value(self.service.get_daemon_status()?)?
             }
@@ -214,6 +511,34 @@ impl IpcDispatcher {
             "get_ai_routing_status" | "ai.routing_status" => {
                 serde_json::to_value(self.service.get_ai_routing_status()?)?
             }
+            "list_credentials" | "credential.list" | "credential.list_refs" => {
+                serde_json::to_value(self.service.list_credentials()?)?
+            }
+            "save_credential" | "credential.set" => {
+                let payload: SaveCredentialRequest = serde_json::from_value(
+                    req.params.clone(),
+                )
+                .map_err(|err| IpcError::InvalidParams(err.to_string()))?;
+                serde_json::to_value(self.service.save_credential(&payload)?)?
+            }
+            "delete_credential" | "credential.delete" => {
+                let payload: DeleteCredentialRequest = serde_json::from_value(
+                    req.params.clone(),
+                )
+                .map_err(|err| IpcError::InvalidParams(err.to_string()))?;
+                serde_json::to_value(
+                    self.service.delete_credential(&payload.id)?,
+                )?
+            }
+            "credential.exists" => {
+                let payload: DeleteCredentialRequest = serde_json::from_value(
+                    req.params.clone(),
+                )
+                .map_err(|err| IpcError::InvalidParams(err.to_string()))?;
+                serde_json::json!({
+                    "exists": self.service.credential_exists(&payload.id)?,
+                })
+            }
             other => return Err(IpcError::UnknownMethod(other.to_owned())),
         };
 
@@ -223,6 +548,179 @@ impl IpcDispatcher {
             result: Some(value),
             error: None,
         })
+    }
+}
+
+/// Authenticated blocking client for communicating with `tuulik-daemon` over
+/// Local IPC (Unix domain socket or Windows Named Pipe).
+pub struct IpcClient {
+    reader: BufReader<LocalSocketStream>,
+    next_req_id: u64,
+}
+
+impl fmt::Debug for IpcClient {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("IpcClient")
+            .field("next_req_id", &self.next_req_id)
+            .finish_non_exhaustive()
+    }
+}
+
+impl IpcClient {
+    /// Connect to `endpoint` and authenticate using the token stored in
+    /// `<data_dir>/ipc.token`.
+    pub fn connect_from_data_dir(
+        endpoint: &IpcEndpoint,
+        data_dir: &Path,
+        client_kind: &str,
+    ) -> Result<Self, IpcError> {
+        let token = read_ipc_token(data_dir)?;
+        Self::connect_with_token(endpoint, token.as_str(), client_kind)
+    }
+
+    /// Connect to `endpoint` and complete the `AuthHello` handshake using
+    /// `token`.
+    pub fn connect_with_token(
+        endpoint: &IpcEndpoint,
+        token: &str,
+        client_kind: &str,
+    ) -> Result<Self, IpcError> {
+        let name = endpoint.to_socket_name()?;
+        let stream = LocalSocketStream::connect(name)?;
+        let mut reader = BufReader::new(stream);
+
+        let hello = IpcAuthHello {
+            token: token.to_owned(),
+            client_kind: client_kind.to_owned(),
+            protocol_version: IPC_PROTOCOL_VERSION,
+        };
+        write_bounded_line(reader.get_mut(), &hello)?;
+
+        let Some(ack_line) =
+            read_bounded_line(&mut reader, MAX_IPC_FRAME_BYTES)?
+        else {
+            return Err(IpcError::Unauthorized);
+        };
+        let ack: IpcAuthAck = serde_json::from_str(&ack_line)?;
+        if !ack.ok {
+            return Err(IpcError::Unauthorized);
+        }
+
+        Ok(Self {
+            reader,
+            next_req_id: 1,
+        })
+    }
+
+    /// Send a raw authenticated RPC request and return the parsed [`IpcResponse`].
+    pub fn call_raw(
+        &mut self,
+        method: &str,
+        params: Value,
+    ) -> Result<IpcResponse, IpcError> {
+        let req_id = self.next_req_id;
+        self.next_req_id = self.next_req_id.saturating_add(1);
+        let req = IpcRequest {
+            req_id,
+            method: method.to_owned(),
+            params,
+        };
+        write_bounded_line(self.reader.get_mut(), &req)?;
+
+        let Some(line) =
+            read_bounded_line(&mut self.reader, MAX_IPC_FRAME_BYTES)?
+        else {
+            return Err(IpcError::Protocol(
+                "daemon closed IPC connection before responding".to_owned(),
+            ));
+        };
+        let resp: IpcResponse = serde_json::from_str(&line)?;
+        if resp.req_id != req_id {
+            return Err(IpcError::Protocol(format!(
+                "mismatched req_id: expected {req_id}, got {}",
+                resp.req_id
+            )));
+        }
+        Ok(resp)
+    }
+
+    /// Invoke an RPC method and deserialize its `result` payload.
+    pub fn call<T: DeserializeOwned>(
+        &mut self,
+        method: &str,
+        params: Value,
+    ) -> Result<T, IpcError> {
+        let resp = self.call_raw(method, params)?;
+        if !resp.ok {
+            return Err(IpcError::Remote(
+                resp.error
+                    .unwrap_or_else(|| "unknown daemon error".to_owned()),
+            ));
+        }
+        let value = resp.result.unwrap_or(Value::Null);
+        serde_json::from_value(value).map_err(IpcError::from)
+    }
+
+    pub fn ping(&mut self) -> Result<(), IpcError> {
+        let _: Value = self.call("system.ping", Value::Null)?;
+        Ok(())
+    }
+
+    pub fn shutdown(&mut self) -> Result<(), IpcError> {
+        let _: Value = self.call("system.shutdown", Value::Null)?;
+        Ok(())
+    }
+
+    pub fn get_daemon_status(&mut self) -> Result<DaemonStatusDto, IpcError> {
+        self.call("system.status", Value::Null)
+    }
+
+    pub fn list_accounts(
+        &mut self,
+    ) -> Result<Vec<AccountSummaryDto>, IpcError> {
+        self.call("account.list", Value::Null)
+    }
+
+    pub fn list_categories(
+        &mut self,
+    ) -> Result<Vec<CategorySummaryDto>, IpcError> {
+        self.call("triage.list_categories", Value::Null)
+    }
+
+    pub fn list_pending_approvals(
+        &mut self,
+    ) -> Result<Vec<ApprovalProposalSummaryDto>, IpcError> {
+        self.call("approval.list_pending", Value::Null)
+    }
+
+    pub fn get_ai_routing_status(
+        &mut self,
+    ) -> Result<AiRoutingStatusDto, IpcError> {
+        self.call("ai.routing_status", Value::Null)
+    }
+
+    pub fn list_credentials(
+        &mut self,
+    ) -> Result<Vec<CredentialSummaryDto>, IpcError> {
+        self.call("list_credentials", Value::Null)
+    }
+
+    pub fn save_credential(
+        &mut self,
+        req: &SaveCredentialRequest,
+    ) -> Result<CredentialSummaryDto, IpcError> {
+        let params = serde_json::to_value(req)?;
+        self.call("save_credential", params)
+    }
+
+    pub fn delete_credential(
+        &mut self,
+        id: &str,
+    ) -> Result<DeleteCredentialResponse, IpcError> {
+        let params = serde_json::to_value(DeleteCredentialRequest {
+            id: id.to_owned(),
+        })?;
+        self.call("delete_credential", params)
     }
 }
 

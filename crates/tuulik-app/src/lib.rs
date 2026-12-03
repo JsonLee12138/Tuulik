@@ -1,25 +1,68 @@
-//! `tuulik-app`: thin Tauri v2 desktop shell exposing Day-1 commands forwarded
-//! directly to [`tuulik_core::TuulikService`].
+//! `tuulik-app`: thin Tauri v2 desktop shell forwarding Day-1 and Day-2
+//! commands to headless `tuulik-daemon` over authenticated Local IPC, with
+//! zero-`WebView` close-to-tray lifecycle management.
 
 pub mod commands;
+pub mod daemon_launcher;
+pub mod ipc_client;
+pub mod lifecycle;
 
-use commands::{
-    AppState, get_ai_routing_status, get_daemon_status, list_accounts,
-    list_categories, list_pending_approvals,
+use std::sync::Arc;
+
+use tauri::menu::{MenuBuilder, MenuItemBuilder};
+use tauri::tray::{
+    MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent,
 };
-use tuulik_daemon::DaemonRuntime;
+use tauri::{Manager, RunEvent, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 
-/// Build a configured Tauri application builder with Day-1 commands registered.
+use crate::commands::{
+    AppState, delete_credential, get_ai_routing_status, get_daemon_status,
+    list_accounts, list_categories, list_credentials, list_pending_approvals,
+    save_credential,
+};
+use crate::daemon_launcher::{DaemonLaunchConfig, DaemonLauncher};
+use crate::ipc_client::LiveDaemonBridge;
+use crate::lifecycle::{
+    CloseDecision, ExitDecision, MAIN_WINDOW_LABEL, OpenWindowAction, TRAY_ID,
+    TRAY_MENU_OPEN_MAIN, TRAY_MENU_QUIT,
+};
+
+/// Build a configured Tauri application builder with Day-1 + Day-2 commands,
+/// system tray menu ("打开主窗口" / "退出"), and close-destroys-`WebView`
+/// interception.
 pub fn build_tauri_app(state: AppState) -> tauri::Builder<tauri::Wry> {
-    tauri::Builder::default().manage(state).invoke_handler(
-        tauri::generate_handler![
+    tauri::Builder::default()
+        .manage(state)
+        .setup(|app| {
+            setup_system_tray(app)?;
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                let state = window.state::<AppState>();
+                if state.lifecycle.on_close_requested(window.label())
+                    == CloseDecision::DestroyWebViewAndStayResident
+                {
+                    api.prevent_close();
+                    if let Err(err) = window.destroy() {
+                        tracing::warn!(
+                            error = %err,
+                            "failed to destroy main WebView window"
+                        );
+                    }
+                }
+            }
+        })
+        .invoke_handler(tauri::generate_handler![
             get_daemon_status,
             list_accounts,
             list_categories,
             list_pending_approvals,
             get_ai_routing_status,
-        ],
-    )
+            list_credentials,
+            save_credential,
+            delete_credential,
+        ])
 }
 
 /// Generate the compile-time Tauri context from `tauri.conf.json`.
@@ -31,12 +74,143 @@ pub fn tauri_context() -> tauri::Context<tauri::Wry> {
     tauri::generate_context!()
 }
 
-/// Launch the Tuulik Tauri v2 desktop shell.
+/// Launch the Tuulik Tauri v2 desktop shell backed by real `tuulik-daemon`
+/// Local IPC.
 pub fn run() -> Result<(), Box<dyn std::error::Error>> {
-    let runtime = DaemonRuntime::boot_in_memory("tauri-local-bootstrap")?;
-    let state = AppState::new(runtime.service);
-    build_tauri_app(state).run(tauri_context())?;
+    let config = DaemonLaunchConfig::default_for_host()?;
+    let launcher = DaemonLauncher::new(config);
+    let bridge = Arc::new(LiveDaemonBridge::new(launcher));
+
+    // Best-effort cold-start check/launch before opening the main WebView. If
+    // the daemon cannot be reached within the 5s window, the shell still opens
+    // so the frontend can display the structured error and "重试连接".
+    if let Err(err) = bridge.ensure_connected() {
+        tracing::warn!(error = %err, "initial tuulik-daemon handshake failed");
+    }
+
+    let state = AppState::new(bridge);
+    run_with_state(state)
+}
+
+/// Build and run the Tauri event loop using `state`, keeping the process alive
+/// in the system tray when the main `WebView` is destroyed.
+pub fn run_with_state(
+    state: AppState,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let app = build_tauri_app(state).build(tauri_context())?;
+    app.run(|app_handle, event| {
+        if let RunEvent::ExitRequested { api, code, .. } = event {
+            let state = app_handle.state::<AppState>();
+            if state.lifecycle.on_exit_requested(code)
+                == ExitDecision::PreventExitStayInTray
+            {
+                api.prevent_exit();
+            }
+        }
+    });
     Ok(())
+}
+
+fn setup_system_tray(app: &tauri::App) -> tauri::Result<()> {
+    let open_item = MenuItemBuilder::with_id(TRAY_MENU_OPEN_MAIN, "打开主窗口")
+        .build(app)?;
+    let quit_item =
+        MenuItemBuilder::with_id(TRAY_MENU_QUIT, "退出").build(app)?;
+    let menu = MenuBuilder::new(app)
+        .items(&[&open_item, &quit_item])
+        .build()?;
+
+    let mut tray_builder = TrayIconBuilder::with_id(TRAY_ID)
+        .menu(&menu)
+        .show_menu_on_left_click(false)
+        .tooltip("Tuulik")
+        .on_menu_event(|app, event| match event.id().as_ref() {
+            TRAY_MENU_OPEN_MAIN => open_or_recreate_main_window(app),
+            TRAY_MENU_QUIT => handle_tray_quit(app),
+            _ => {}
+        })
+        .on_tray_icon_event(|tray, event| {
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = event
+            {
+                open_or_recreate_main_window(tray.app_handle());
+            }
+        });
+
+    if let Some(icon) = app.default_window_icon().cloned() {
+        tray_builder = tray_builder.icon(icon);
+    }
+
+    tray_builder.build(app)?;
+    Ok(())
+}
+
+fn open_or_recreate_main_window(app: &tauri::AppHandle) {
+    let state = app.state::<AppState>();
+    let existing = app.get_webview_window(MAIN_WINDOW_LABEL);
+    match state.lifecycle.on_open_main_window(existing.is_some()) {
+        OpenWindowAction::FocusExisting => {
+            if let Some(window) = existing {
+                let _ = window.unminimize();
+                let _ = window.show();
+                let _ = window.set_focus();
+            }
+        }
+        OpenWindowAction::RecreateWebView => {
+            let created = app
+                .config()
+                .app
+                .windows
+                .iter()
+                .find(|cfg| cfg.label == MAIN_WINDOW_LABEL)
+                .map_or_else(
+                    || {
+                        WebviewWindowBuilder::new(
+                            app,
+                            MAIN_WINDOW_LABEL,
+                            WebviewUrl::default(),
+                        )
+                        .title("Tuulik")
+                        .inner_size(1280.0, 820.0)
+                        .min_inner_size(960.0, 640.0)
+                        .build()
+                    },
+                    |cfg| {
+                        WebviewWindowBuilder::from_config(app, cfg)
+                            .and_then(WebviewWindowBuilder::build)
+                    },
+                );
+            match created {
+                Ok(window) => {
+                    let _ = window.show();
+                    let _ = window.set_focus();
+                }
+                Err(err) => {
+                    tracing::error!(
+                        error = %err,
+                        "failed to recreate main WebView window"
+                    );
+                }
+            }
+        }
+    }
+}
+
+fn handle_tray_quit(app: &tauri::AppHandle) {
+    let state = app.state::<AppState>();
+    let action = state.lifecycle.on_tray_quit();
+    if action.shutdown_daemon
+        && let Err(err) = state.shutdown_daemon()
+    {
+        tracing::warn!(
+            error = %err,
+            "best-effort tuulik-daemon shutdown failed during tray quit"
+        );
+    }
+    app.exit(action.exit_code);
 }
 
 #[cfg(test)]

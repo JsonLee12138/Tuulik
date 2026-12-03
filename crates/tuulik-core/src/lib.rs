@@ -24,25 +24,28 @@ pub use approval::{
     evaluate_mcp_tool_call, lookup_mcp_tool,
 };
 pub use credentials::{
-    AI_CREDENTIAL_SERVICE, CREDENTIALS_FILE_NAME, LazyCredentialStore,
-    MAIL_CREDENTIAL_SERVICE, SecretString,
+    AI_CREDENTIAL_SERVICE, CREDENTIALS_FILE_NAME, CUSTOM_CREDENTIAL_SERVICE,
+    LazyCredentialStore, MAIL_CREDENTIAL_SERVICE, SecretString,
 };
 pub use domain::{
-    ApprovalKind, ApprovalSource, ApprovalStatus, AuthMode, DistillationStatus,
-    DistillationTier, McpAccessMode, McpToolTier, RuleMatchType, RuleSource,
-    SyncStatus, TriageSource, Urgency,
+    ApprovalKind, ApprovalSource, ApprovalStatus, AuthMode, CredentialKind,
+    DistillationStatus, DistillationTier, McpAccessMode, McpToolTier,
+    RuleMatchType, RuleSource, SyncStatus, TriageSource, Urgency,
 };
 pub use dto::{
     AccountSummaryDto, AiRoutingStatusDto, ApprovalDecisionDto,
     ApprovalProposalSummaryDto, ApprovalResolutionDto, CategorySummaryDto,
-    DTO_SCHEMA_VERSION, DaemonStatusDto, MessageSearchHitDto, NewAccount,
-    NewAnalysisRecord, NewApprovalProposal, NewAuditLog, NewCategory,
-    NewCorrectionMemory, NewDistillationRun, NewMessage, NewRule,
-    NewUserProfilePrompt,
+    CredentialSummaryDto, DTO_SCHEMA_VERSION, DaemonStatusDto,
+    DeleteCredentialRequest, DeleteCredentialResponse, MessageSearchHitDto,
+    NewAccount, NewAnalysisRecord, NewApprovalProposal, NewAuditLog,
+    NewCategory, NewCorrectionMemory, NewDistillationRun, NewMessage, NewRule,
+    NewUserProfilePrompt, SaveCredentialRequest,
 };
 pub use error::CoreError;
 pub use service::{ServiceRuntimeInfo, TuulikService};
-pub use storage::{AiWindowStats, ApprovalRecord, Storage};
+pub use storage::{
+    AiWindowStats, ApprovalRecord, CredentialMetadataRecord, Storage,
+};
 
 #[cfg(test)]
 mod tests;

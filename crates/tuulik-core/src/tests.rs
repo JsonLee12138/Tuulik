@@ -14,14 +14,15 @@ use crate::credentials::{
     MAIL_CREDENTIAL_SERVICE, SecretString,
 };
 use crate::domain::{
-    ApprovalKind, ApprovalSource, ApprovalStatus, AuthMode, DistillationStatus,
-    DistillationTier, McpAccessMode, RuleMatchType, RuleSource, SyncStatus,
-    TriageSource, Urgency,
+    ApprovalKind, ApprovalSource, ApprovalStatus, AuthMode, CredentialKind,
+    DistillationStatus, DistillationTier, McpAccessMode, RuleMatchType,
+    RuleSource, SyncStatus, TriageSource, Urgency,
 };
 use crate::dto::{
     ApprovalDecisionDto, ApprovalProposalSummaryDto, NewAccount,
     NewAnalysisRecord, NewApprovalProposal, NewCorrectionMemory,
     NewDistillationRun, NewMessage, NewRule, NewUserProfilePrompt,
+    SaveCredentialRequest,
 };
 use crate::error::CoreError;
 use crate::service::{ServiceRuntimeInfo, TuulikService};
@@ -88,7 +89,7 @@ fn sqlite_migration_creates_all_ten_tables_and_fts5() {
     let db_path = dir.path().join("tuulik.db");
 
     let storage = Storage::open(&db_path).expect("open db");
-    assert_eq!(storage.schema_version().expect("version"), 1);
+    assert_eq!(storage.schema_version().expect("version"), 2);
 
     let tables = storage.list_table_names().expect("tables");
     for required in [
@@ -103,6 +104,7 @@ fn sqlite_migration_creates_all_ten_tables_and_fts5() {
         "distillation_runs",
         "approval_queue",
         "audit_logs",
+        "credential_metadata",
     ] {
         assert!(
             tables.iter().any(|t| t == required),
@@ -113,7 +115,7 @@ fn sqlite_migration_creates_all_ten_tables_and_fts5() {
     // Re-opening runs migration idempotently.
     drop(storage);
     let reopened = Storage::open(&db_path).expect("reopen db");
-    assert_eq!(reopened.schema_version().expect("version"), 1);
+    assert_eq!(reopened.schema_version().expect("version"), 2);
 
     // Verify auxiliary tables accept writes cleanly.
     reopened
@@ -847,4 +849,171 @@ fn batched_approval_policy_orders_hhmm_numerically() {
     assert_eq!(policy.next_window_label("19:00").as_deref(), Some("9:30"));
     assert!(policy.should_trigger_batch_review(1, "09:30"));
     assert!(policy.should_trigger_batch_review(1, "9:30"));
+}
+
+#[test]
+fn day2_credentials_contract_roundtrip_validation_and_zero_plaintext() {
+    let dir = TempDir::new().expect("tempdir");
+    let db_path = dir.path().join("tuulik.db");
+    let enc_path = dir.path().join(CREDENTIALS_FILE_NAME);
+    let key_store = Arc::new(CountingKeyStore::new(0x5A));
+    let cred_store = Arc::new(LazyCredentialStore::new(
+        enc_path.clone(),
+        "uid:501:alex",
+        key_store.clone(),
+    ));
+
+    let service = TuulikService::new(
+        Storage::open(&db_path).expect("storage"),
+        PlatformAdapters::headless_default(),
+        BatchedApprovalPolicy::default(),
+        ServiceRuntimeInfo::default(),
+    )
+    .with_credential_store(cred_store.clone());
+
+    // Empty listing does not touch KeyStore at all.
+    assert!(service.list_credentials().expect("list empty").is_empty());
+    assert_eq!(key_store.call_count(), 0);
+
+    // Invalid inputs are rejected with structured InvalidInput errors.
+    for bad in [
+        SaveCredentialRequest {
+            id: String::new(),
+            label: "OpenAI".to_owned(),
+            kind: CredentialKind::AiApiKey,
+            account_or_provider: "openai".to_owned(),
+            secret: "sk-valid".to_owned(),
+        },
+        SaveCredentialRequest {
+            id: "../escape".to_owned(),
+            label: "OpenAI".to_owned(),
+            kind: CredentialKind::AiApiKey,
+            account_or_provider: "openai".to_owned(),
+            secret: "sk-valid".to_owned(),
+        },
+        SaveCredentialRequest {
+            id: "cred-1".to_owned(),
+            label: "   ".to_owned(),
+            kind: CredentialKind::AiApiKey,
+            account_or_provider: "openai".to_owned(),
+            secret: "sk-valid".to_owned(),
+        },
+        SaveCredentialRequest {
+            id: "cred-1".to_owned(),
+            label: "OpenAI".to_owned(),
+            kind: CredentialKind::AiApiKey,
+            account_or_provider: String::new(),
+            secret: "sk-valid".to_owned(),
+        },
+        SaveCredentialRequest {
+            id: "cred-1".to_owned(),
+            label: "OpenAI".to_owned(),
+            kind: CredentialKind::AiApiKey,
+            account_or_provider: "openai".to_owned(),
+            secret: "   ".to_owned(),
+        },
+    ] {
+        assert!(matches!(
+            service.save_credential(&bad),
+            Err(CoreError::InvalidInput(_))
+        ));
+    }
+    assert_eq!(key_store.call_count(), 0);
+
+    let secret_plaintext = "sk-tuulik-day2-top-secret-99887766";
+    let save_req = SaveCredentialRequest {
+        id: "openai-main".to_owned(),
+        label: "OpenAI Primary".to_owned(),
+        kind: CredentialKind::AiApiKey,
+        account_or_provider: "openai".to_owned(),
+        secret: secret_plaintext.to_owned(),
+    };
+    // Debug must redact plaintext secret.
+    let debug_out = format!("{save_req:?}");
+    assert!(!debug_out.contains(secret_plaintext));
+    assert!(debug_out.contains("[REDACTED]"));
+
+    let summary = service.save_credential(&save_req).expect("save credential");
+    let summary_json = serde_json::to_value(&summary).expect("json");
+    assert_eq!(summary_json["id"], "openai-main");
+    assert_eq!(summary_json["label"], "OpenAI Primary");
+    assert_eq!(summary_json["kind"], "aiApiKey");
+    assert_eq!(summary_json["accountOrProvider"], "openai");
+    assert_eq!(summary_json["configured"], true);
+    assert!(
+        summary_json["updatedAt"]
+            .as_str()
+            .is_some_and(|s| s.ends_with('Z'))
+    );
+    assert!(!summary_json.to_string().contains(secret_plaintext));
+
+    // All 4 CredentialKind variants serialize to exact camelCase strings.
+    assert_eq!(
+        serde_json::to_value(CredentialKind::MailPassword).expect("json"),
+        "mailPassword"
+    );
+    assert_eq!(
+        serde_json::to_value(CredentialKind::MailOauthToken).expect("json"),
+        "mailOauthToken"
+    );
+    assert_eq!(
+        serde_json::to_value(CredentialKind::AiApiKey).expect("json"),
+        "aiApiKey"
+    );
+    assert_eq!(
+        serde_json::to_value(CredentialKind::Custom).expect("json"),
+        "custom"
+    );
+
+    // Listing returns metadata with configured=true and zero plaintext.
+    let listed = service.list_credentials().expect("list credentials");
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].id, "openai-main");
+    assert!(listed[0].configured);
+    assert!(service.credential_exists("openai-main").expect("exists"));
+
+    // Plaintext must never appear in SQLite file or encrypted bundle.
+    let db_bytes = std::fs::read(&db_path).expect("read db file");
+    assert!(
+        !db_bytes
+            .windows(secret_plaintext.len())
+            .any(|w| w == secret_plaintext.as_bytes())
+    );
+    let enc_bytes = std::fs::read(&enc_path).expect("read enc file");
+    assert!(
+        !enc_bytes
+            .windows(secret_plaintext.len())
+            .any(|w| w == secret_plaintext.as_bytes())
+    );
+
+    // Underlying LazyCredentialStore decrypts the stored secret.
+    let decrypted = cred_store
+        .get(AI_CREDENTIAL_SERVICE, "openai-main")
+        .expect("decrypt")
+        .expect("present");
+    assert_eq!(decrypted.expose(), secret_plaintext);
+
+    // Audit log recorded save.
+    assert_eq!(service.count_audit_logs().expect("audit count"), 1);
+
+    // Delete removes both metadata and encrypted secret; second delete is
+    // idempotent `{ deleted: false }`.
+    let del1 = service.delete_credential("openai-main").expect("delete 1");
+    assert!(del1.deleted);
+    assert!(service.list_credentials().expect("list empty").is_empty());
+    assert!(
+        !service
+            .credential_exists("openai-main")
+            .expect("not exists")
+    );
+    assert_eq!(
+        cred_store
+            .get(AI_CREDENTIAL_SERVICE, "openai-main")
+            .expect("get after delete"),
+        None
+    );
+
+    let del2 = service.delete_credential("openai-main").expect("delete 2");
+    assert!(!del2.deleted);
+    assert_eq!(service.count_audit_logs().expect("audit count"), 3);
 }

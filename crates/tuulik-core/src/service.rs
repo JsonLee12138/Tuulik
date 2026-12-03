@@ -12,15 +12,17 @@ use crate::adapters::{OsAuthChallenge, PlatformAdapters};
 use crate::approval::{
     BatchedApprovalPolicy, McpCallDecision, evaluate_mcp_tool_call,
 };
+use crate::credentials::{LazyCredentialStore, SecretString};
 use crate::domain::{ApprovalStatus, McpAccessMode};
 use crate::dto::{
     AccountSummaryDto, AiRoutingStatusDto, ApprovalDecisionDto,
     ApprovalProposalSummaryDto, ApprovalResolutionDto, CategorySummaryDto,
-    DaemonStatusDto, MessageSearchHitDto, NewAccount, NewAnalysisRecord,
-    NewApprovalProposal, NewAuditLog, NewCategory, NewMessage, NewRule,
+    CredentialSummaryDto, DaemonStatusDto, DeleteCredentialResponse,
+    MessageSearchHitDto, NewAccount, NewAnalysisRecord, NewApprovalProposal,
+    NewAuditLog, NewCategory, NewMessage, NewRule, SaveCredentialRequest,
 };
 use crate::error::CoreError;
-use crate::storage::Storage;
+use crate::storage::{CredentialMetadataRecord, Storage};
 
 const THIRTY_DAYS_SECS: i64 = 30 * 24 * 60 * 60;
 
@@ -56,6 +58,7 @@ pub struct TuulikService {
     adapters: PlatformAdapters,
     approval_policy: BatchedApprovalPolicy,
     runtime_info: Mutex<ServiceRuntimeInfo>,
+    credential_store: Option<Arc<LazyCredentialStore>>,
 }
 
 impl TuulikService {
@@ -71,7 +74,23 @@ impl TuulikService {
             adapters,
             approval_policy,
             runtime_info: Mutex::new(runtime_info),
+            credential_store: None,
         }
+    }
+
+    /// Attach a [`LazyCredentialStore`] for Day-2 credential operations.
+    #[must_use]
+    pub fn with_credential_store(
+        mut self,
+        credential_store: Arc<LazyCredentialStore>,
+    ) -> Self {
+        self.credential_store = Some(credential_store);
+        self
+    }
+
+    /// Return the attached encrypted credential store, if configured.
+    pub const fn credential_store(&self) -> Option<&Arc<LazyCredentialStore>> {
+        self.credential_store.as_ref()
     }
 
     /// Construct an in-memory service with fail-closed default adapters.
@@ -388,11 +407,296 @@ impl TuulikService {
         self.lock_storage()?.count_audit_logs()
     }
 
+    /// Day-2 Credentials Contract: `list_credentials`.
+    ///
+    /// Returns only sanitized credential metadata — never plaintext secrets.
+    /// When no credential metadata rows exist, avoids touching the encrypted
+    /// store entirely (preserving lazy `KeyStore` short-circuiting).
+    pub fn list_credentials(
+        &self,
+    ) -> Result<Vec<CredentialSummaryDto>, CoreError> {
+        let records = self.lock_storage()?.list_credential_metadata()?;
+        if records.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let configured_keys = match &self.credential_store {
+            Some(store) => store.list_configured_keys()?,
+            None => std::collections::BTreeSet::new(),
+        };
+
+        Ok(records
+            .into_iter()
+            .map(|rec| {
+                let configured = configured_keys
+                    .contains(&(rec.service_namespace.clone(), rec.id.clone()));
+                CredentialSummaryDto {
+                    id: rec.id,
+                    label: rec.label,
+                    kind: rec.kind,
+                    account_or_provider: rec.account_or_provider,
+                    updated_at: rec.updated_at,
+                    configured,
+                }
+            })
+            .collect())
+    }
+
+    /// Day-2 Credentials Contract: `save_credential`.
+    ///
+    /// Validates inputs, encrypts the secret via [`LazyCredentialStore`],
+    /// persists sanitized metadata + audit log in `SQLite`, and returns the
+    /// sanitized [`CredentialSummaryDto`] without any plaintext material.
+    pub fn save_credential(
+        &self,
+        req: &SaveCredentialRequest,
+    ) -> Result<CredentialSummaryDto, CoreError> {
+        let id = validate_credential_id(&req.id)?;
+        let label = validate_credential_text("label", &req.label)?;
+        let account_or_provider = validate_credential_text(
+            "accountOrProvider",
+            &req.account_or_provider,
+        )?;
+        validate_credential_secret(&req.secret)?;
+
+        let store = self.credential_store.as_ref().ok_or_else(|| {
+            CoreError::Credential(
+                "credential store is not configured".to_owned(),
+            )
+        })?;
+
+        let existing = self.lock_storage()?.get_credential_metadata(id)?;
+        let service_namespace = req.kind.service_namespace();
+        let credential_ref = format!("{service_namespace}:{id}");
+        let secret = SecretString::new(req.secret.as_str());
+
+        store.set(service_namespace, id, &secret)?;
+
+        let now_secs = unix_now_secs();
+        let updated_at = format_unix_rfc3339(now_secs);
+        let created_at = existing
+            .as_ref()
+            .map_or_else(|| updated_at.clone(), |r| r.created_at.clone());
+        let record = CredentialMetadataRecord {
+            id: id.to_owned(),
+            label: label.clone(),
+            kind: req.kind,
+            account_or_provider: account_or_provider.clone(),
+            service_namespace: service_namespace.to_owned(),
+            credential_ref: credential_ref.clone(),
+            updated_at: updated_at.clone(),
+            created_at,
+        };
+        let audit = NewAuditLog {
+            id: Uuid::new_v4().to_string(),
+            actor: "ipc_client".to_owned(),
+            action: "credential.save".to_owned(),
+            affected_count: 1,
+            os_auth_verified: false,
+            detail_json: serde_json::json!({
+                "credentialId": id,
+                "kind": req.kind,
+                "accountOrProvider": account_or_provider,
+                "credentialRef": credential_ref,
+            })
+            .to_string(),
+            created_at: now_secs,
+        };
+
+        let db_result = self
+            .lock_storage()?
+            .upsert_credential_metadata_with_audit(&record, &audit);
+        if let Err(err) = db_result {
+            if existing.is_none() {
+                let _ = store.delete(service_namespace, id);
+            }
+            return Err(err);
+        }
+
+        if let Some(prev) = existing
+            && prev.service_namespace != service_namespace
+        {
+            let _ = store.delete(&prev.service_namespace, id);
+        }
+
+        tracing::info!(
+            credential_id = %id,
+            kind = req.kind.as_str(),
+            "saved encrypted credential metadata"
+        );
+
+        Ok(CredentialSummaryDto {
+            id: id.to_owned(),
+            label,
+            kind: req.kind,
+            account_or_provider,
+            updated_at,
+            configured: true,
+        })
+    }
+
+    /// Day-2 Credentials Contract: `delete_credential`.
+    ///
+    /// Atomically removes the encrypted secret and `SQLite` metadata (idempotent
+    /// `{ deleted: false }` when absent) and writes a sanitized audit log.
+    pub fn delete_credential(
+        &self,
+        id: &str,
+    ) -> Result<DeleteCredentialResponse, CoreError> {
+        let id = validate_credential_id(id)?;
+        let store = self.credential_store.as_ref().ok_or_else(|| {
+            CoreError::Credential(
+                "credential store is not configured".to_owned(),
+            )
+        })?;
+
+        let existing = self.lock_storage()?.get_credential_metadata(id)?;
+        let removed_secret = if let Some(prev) = &existing {
+            store.delete(&prev.service_namespace, id)?
+        } else {
+            false
+        };
+
+        let now_secs = unix_now_secs();
+        let existed = existing.is_some();
+        let audit = NewAuditLog {
+            id: Uuid::new_v4().to_string(),
+            actor: "ipc_client".to_owned(),
+            action: "credential.delete".to_owned(),
+            affected_count: u32::from(existed || removed_secret),
+            os_auth_verified: false,
+            detail_json: serde_json::json!({
+                "credentialId": id,
+                "deleted": existed || removed_secret,
+            })
+            .to_string(),
+            created_at: now_secs,
+        };
+
+        let removed_meta = self
+            .lock_storage()?
+            .delete_credential_metadata_with_audit(id, &audit)?;
+        let deleted = removed_meta || removed_secret;
+
+        tracing::info!(
+            credential_id = %id,
+            deleted,
+            "processed credential deletion"
+        );
+
+        Ok(DeleteCredentialResponse { deleted })
+    }
+
+    /// Check whether a credential exists in both metadata and encrypted store
+    /// without exposing plaintext.
+    pub fn credential_exists(&self, id: &str) -> Result<bool, CoreError> {
+        let id = validate_credential_id(id)?;
+        let Some(record) = self.lock_storage()?.get_credential_metadata(id)?
+        else {
+            return Ok(false);
+        };
+        let Some(store) = &self.credential_store else {
+            return Ok(false);
+        };
+        store.contains(&record.service_namespace, id)
+    }
+
     fn lock_storage(
         &self,
     ) -> Result<std::sync::MutexGuard<'_, Storage>, CoreError> {
         self.storage.lock().map_err(|_| CoreError::LockPoisoned)
     }
+}
+
+fn validate_credential_id(raw: &str) -> Result<&str, CoreError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed != raw {
+        return Err(CoreError::InvalidInput(
+            "credential `id` must be non-empty without surrounding whitespace"
+                .to_owned(),
+        ));
+    }
+    if trimmed.len() > 128 {
+        return Err(CoreError::InvalidInput(
+            "credential `id` exceeds 128 characters".to_owned(),
+        ));
+    }
+    if trimmed.contains("..") {
+        return Err(CoreError::InvalidInput(
+            "credential `id` must not contain `..`".to_owned(),
+        ));
+    }
+    if !trimmed.chars().all(|c| {
+        c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | ':' | '@' | '-')
+    }) {
+        return Err(CoreError::InvalidInput(
+            "credential `id` contains illegal characters (allowed: ASCII alphanumeric, `.`, `_`, `:`, `@`, `-`)"
+                .to_owned(),
+        ));
+    }
+    Ok(trimmed)
+}
+
+fn validate_credential_text(
+    field: &str,
+    raw: &str,
+) -> Result<String, CoreError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(CoreError::InvalidInput(format!(
+            "credential `{field}` must not be empty"
+        )));
+    }
+    if trimmed.chars().count() > 200 {
+        return Err(CoreError::InvalidInput(format!(
+            "credential `{field}` exceeds 200 characters"
+        )));
+    }
+    if trimmed.chars().any(char::is_control) {
+        return Err(CoreError::InvalidInput(format!(
+            "credential `{field}` must not contain control characters"
+        )));
+    }
+    Ok(trimmed.to_owned())
+}
+
+fn validate_credential_secret(secret: &str) -> Result<(), CoreError> {
+    if secret.trim().is_empty() {
+        return Err(CoreError::InvalidInput(
+            "credential `secret` must not be empty".to_owned(),
+        ));
+    }
+    if secret.contains('\0') {
+        return Err(CoreError::InvalidInput(
+            "credential `secret` must not contain NUL bytes".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+/// Format a Unix epoch timestamp (seconds) into UTC RFC-3339
+/// (`YYYY-MM-DDTHH:MM:SSZ`) using pure integer civil-date arithmetic.
+fn format_unix_rfc3339(epoch_secs: i64) -> String {
+    let secs = epoch_secs.max(0);
+    let days = secs / 86_400;
+    let rem = secs % 86_400;
+    let hour = rem / 3_600;
+    let minute = (rem % 3_600) / 60;
+    let second = rem % 60;
+
+    // Howard Hinnant's civil-from-days algorithm (UTC proleptic Gregorian).
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = if month <= 2 { y + 1 } else { y };
+
+    format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}Z")
 }
 
 fn unix_now_secs() -> i64 {

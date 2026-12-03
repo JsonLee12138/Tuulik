@@ -306,3 +306,46 @@ pub enum McpToolTier {
     /// review and Fail-Closed OS authentication.
     L3HighRiskApproval,
 }
+
+/// Category of an encrypted credential managed via the Day-2 Credentials
+/// Contract.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CredentialKind {
+    MailPassword,
+    MailOauthToken,
+    AiApiKey,
+    Custom,
+}
+
+impl CredentialKind {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::MailPassword => "mail_password",
+            Self::MailOauthToken => "mail_oauth_token",
+            Self::AiApiKey => "ai_api_key",
+            Self::Custom => "custom",
+        }
+    }
+
+    pub fn from_db(value: &str) -> Option<Self> {
+        match value {
+            "mail_password" => Some(Self::MailPassword),
+            "mail_oauth_token" => Some(Self::MailOauthToken),
+            "ai_api_key" => Some(Self::AiApiKey),
+            "custom" => Some(Self::Custom),
+            _ => None,
+        }
+    }
+
+    /// Logical namespace inside [`crate::credentials::LazyCredentialStore`].
+    pub const fn service_namespace(self) -> &'static str {
+        match self {
+            Self::MailPassword | Self::MailOauthToken => {
+                crate::credentials::MAIL_CREDENTIAL_SERVICE
+            }
+            Self::AiApiKey => crate::credentials::AI_CREDENTIAL_SERVICE,
+            Self::Custom => crate::credentials::CUSTOM_CREDENTIAL_SERVICE,
+        }
+    }
+}
