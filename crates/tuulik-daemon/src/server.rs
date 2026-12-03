@@ -400,8 +400,7 @@ impl DaemonServer {
             ServiceRuntimeInfo {
                 connected: true,
                 daemon_version: env!("CARGO_PKG_VERSION").to_owned(),
-                rss_bytes: crate::ipc::sample_current_process_rss_bytes()
-                    .unwrap_or(0),
+                rss_bytes: 0,
                 next_distillation_at: Some("03:00".to_owned()),
                 decision_provider: "laya-sidecar".to_owned(),
                 generative_provider: "direct-api".to_owned(),

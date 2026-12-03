@@ -17,8 +17,17 @@ pub const DAEMON_LOCK_FILE_NAME: &str = "daemon.lock";
 /// Active exclusive single-instance lock held for the lifetime of the daemon.
 #[derive(Debug)]
 pub struct InstanceLock {
-    _file: File,
+    file: File,
     path: PathBuf,
+}
+
+impl Drop for InstanceLock {
+    fn drop(&mut self) {
+        // Explicitly release the OS flock before closing the descriptor so
+        // concurrent subprocess spawns in sibling threads cannot transiently
+        // keep the lock alive between `fork()` and `O_CLOEXEC` `exec()`.
+        let _ = self.file.unlock();
+    }
 }
 
 impl InstanceLock {
@@ -46,7 +55,7 @@ impl InstanceLock {
                 let _ = file.seek(SeekFrom::Start(0));
                 let _ = writeln!(file, "{}", std::process::id());
                 let _ = file.sync_all();
-                Ok(Self { _file: file, path })
+                Ok(Self { file, path })
             }
             Err(TryLockError::WouldBlock) => {
                 Err(IpcError::AlreadyRunning { lock_path: path })
