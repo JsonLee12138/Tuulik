@@ -436,4 +436,158 @@ mod tests {
             1
         );
     }
+
+    #[test]
+    fn remarking_same_sender_supersedes_old_rule_and_preserves_original_predicted_urgency()
+     {
+        use crate::domain::{AuthMode, SyncStatus, TriageSource};
+        use crate::dto::{NewAccount, NewMessage};
+        use crate::dto_phase3::{
+            AiEngineConfigDto, DecisionSlotConfigDto, GenerativeSlotConfigDto,
+            GenerativeSlotProvider, MarkMessageTriageRequest, TriageMarkScope,
+        };
+        use crate::service::TuulikService;
+
+        let service = TuulikService::new_in_memory().expect("svc");
+        service
+            .add_account(&NewAccount {
+                id: "acc-remark".to_owned(),
+                email: "user@example.com".to_owned(),
+                display_name: "User".to_owned(),
+                provider_id: "gmail".to_owned(),
+                auth_mode: AuthMode::AppPassword,
+                credential_ref: "tuulik.mail:acc-remark".to_owned(),
+                imap_host: "imap.gmail.com".to_owned(),
+                imap_port: 993,
+                smtp_host: "smtp.gmail.com".to_owned(),
+                smtp_port: 465,
+                sync_status: SyncStatus::Idle,
+                last_sync_at: None,
+                created_at: 1_700_000_000,
+            })
+            .expect("acc");
+        service
+            .add_message(&NewMessage {
+                id: "m-remark".to_owned(),
+                account_id: "acc-remark".to_owned(),
+                remote_uid: 1,
+                thread_id: "thr-1".to_owned(),
+                from_name: None,
+                from_email: "alerts@vendor.io".to_owned(),
+                from_domain: "vendor.io".to_owned(),
+                subject: "Monthly invoice".to_owned(),
+                snippet: "Body".to_owned(),
+                body_text: "Body".to_owned(),
+                category_id: "newsletter".to_owned(),
+                urgency: Urgency::Silent,
+                triage_source: TriageSource::L2Llm,
+                is_read: false,
+                is_starred: false,
+                received_at: 1_700_000_100,
+            })
+            .expect("seed");
+
+        // Mark #1: sender -> work (Instant)
+        let first = service
+            .mark_message_triage(&MarkMessageTriageRequest {
+                message_id: "m-remark".to_owned(),
+                category_id: "work".to_owned(),
+                urgency: Some(Urgency::Instant),
+                scope: TriageMarkScope::SenderRule,
+                user_note: None,
+            })
+            .expect("first mark");
+        let first_rule_id = first.created_rule_id.expect("first rule");
+
+        // Backfilled analysis_records row must preserve the original urgency
+        // (`silent`), not overwrite it with corrected urgency (`instant`).
+        let (pred_urg, corr_urg): (String, Option<String>) = service
+            .query_analysis_urgencies_for_test("m-remark")
+            .expect("query analysis");
+        assert_eq!(pred_urg, "silent");
+        assert_eq!(corr_urg.as_deref(), Some("instant"));
+
+        // Mark #2: re-mark same sender -> finance (Digest)
+        let second = service
+            .mark_message_triage(&MarkMessageTriageRequest {
+                message_id: "m-remark".to_owned(),
+                category_id: "finance".to_owned(),
+                urgency: Some(Urgency::Digest),
+                scope: TriageMarkScope::SenderRule,
+                user_note: None,
+            })
+            .expect("second mark");
+        let second_rule_id = second.created_rule_id.expect("second rule");
+        assert_ne!(first_rule_id, second_rule_id);
+
+        // L0 evaluation must now match the newer rule (`finance`).
+        let hit = service
+            .evaluate_and_record_l0_rule(&L0EvalInput {
+                account_id: "acc-remark",
+                from_email: "alerts@vendor.io",
+                from_domain: "vendor.io",
+                list_id: None,
+                subject: "Next invoice",
+            })
+            .expect("eval")
+            .expect("l0 hit");
+        assert_eq!(hit.rule_id, second_rule_id);
+        assert_eq!(hit.target_category_id, "finance");
+        assert_eq!(hit.urgency, Urgency::Digest);
+
+        // list_rules exposes only 1 active rule for that sender.
+        let rules = service.list_rules().expect("list_rules");
+        let matching: Vec<_> = rules
+            .hard_rules
+            .iter()
+            .filter(|r| r.match_value == "alerts@vendor.io")
+            .collect();
+        assert_eq!(matching.len(), 1);
+        assert_eq!(matching[0].id, second_rule_id);
+
+        // Optional #3 validation hardening checks:
+        for bad_http in [
+            "http://user@localhost:11434",
+            "http:///v1",
+            "http://host?x=1",
+        ] {
+            let cfg = AiEngineConfigDto {
+                decision_slot: DecisionSlotConfigDto::default(),
+                generative_slot: GenerativeSlotConfigDto {
+                    provider: GenerativeSlotProvider::Ollama,
+                    endpoint: bad_http.to_owned(),
+                    model: "qwen2.5:7b".to_owned(),
+                    credential_id: None,
+                    cli_preset: None,
+                    cli_command: None,
+                    cli_extra_args: Vec::new(),
+                },
+                global_preference_prompt: String::new(),
+                otp_bypass_silent: true,
+            };
+            assert!(
+                service.save_ai_config(&cfg).is_err(),
+                "expected invalid http endpoint `{bad_http}` to fail validation"
+            );
+        }
+
+        let bad_cli = AiEngineConfigDto {
+            decision_slot: DecisionSlotConfigDto::default(),
+            generative_slot: GenerativeSlotConfigDto {
+                provider: GenerativeSlotProvider::AiCli,
+                endpoint: String::new(),
+                model: String::new(),
+                credential_id: None,
+                cli_preset: None,
+                cli_command: None,
+                cli_extra_args: Vec::new(),
+            },
+            global_preference_prompt: String::new(),
+            otp_bypass_silent: true,
+        };
+        assert!(
+            service.save_ai_config(&bad_cli).is_err(),
+            "aiCli with neither cliPreset nor cliCommand must be rejected"
+        );
+    }
 }

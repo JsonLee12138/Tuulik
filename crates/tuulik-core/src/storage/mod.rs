@@ -77,6 +77,23 @@ impl Storage {
         self.conn.execute_batch(sql)?;
         Ok(())
     }
+
+    #[cfg(test)]
+    pub(crate) fn query_analysis_urgencies(
+        &self,
+        message_id: &str,
+    ) -> Result<(String, Option<String>), CoreError> {
+        let row = self.conn.query_row(
+            "SELECT predicted_urgency, corrected_urgency
+             FROM analysis_records
+             WHERE message_id = ?1
+             ORDER BY created_at DESC
+             LIMIT 1",
+            rusqlite::params![message_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        Ok(row)
+    }
 }
 
 pub(super) fn parse_db_enum<T>(

@@ -127,17 +127,50 @@ pub fn build_instant_payload(event: &BellMailEvent) -> NotificationPayload {
     }
 }
 
-/// Route a triaged [`BellMailEvent`] through the 3-tier Wind Chime policy
-/// (`Instant` / `Digest` / `Silent`), honoring quiet hours and the OTP
-/// anti-mute safety valve.
-pub fn dispatch_bell_event(
+/// Two-phase dispatch plan produced under the `Storage` lock so callers can
+/// invoke [`NotificationSink::send`] outside any database lock.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PreparedBellAction {
+    SendInstant {
+        payload: NotificationPayload,
+        bypassed_silent: bool,
+        bypassed_quiet_hours: bool,
+    },
+    QueuedDigest {
+        buffer_id: String,
+        deferred_by_quiet_hours: bool,
+    },
+    SuppressedSilent,
+}
+
+/// Two-phase digest flush plan produced under the `Storage` lock so callers
+/// can invoke [`NotificationSink::send`] outside any database lock and mark
+/// flushed IDs in a brief follow-up transaction.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PreparedDigestFlush {
+    Empty,
+    DeferredQuietHours {
+        pending_count: usize,
+    },
+    NotDueYet {
+        pending_count: usize,
+    },
+    Due {
+        ids: Vec<String>,
+        payload: NotificationPayload,
+    },
+}
+
+/// Phase 1 of bell routing: evaluate policy & quiet hours, persist any
+/// `digest_buffer` entry in `SQLite`, and return the action to execute outside
+/// the `Storage` lock.
+pub fn prepare_bell_dispatch(
     storage: &Storage,
-    sink: &dyn NotificationSink,
     policy: &NotificationPolicyDto,
     event: &BellMailEvent,
     current_hhmm: &str,
     now_secs: i64,
-) -> Result<BellRouteOutcome, CoreError> {
+) -> Result<PreparedBellAction, CoreError> {
     let is_high_conf_otp = event.extracted_otp.is_some()
         && event.otp_confidence >= HIGH_CONFIDENCE_OTP_THRESHOLD;
     let in_quiet = is_in_quiet_hours(policy, current_hhmm);
@@ -150,7 +183,7 @@ pub fn dispatch_bell_event(
             {
                 (Urgency::Instant, true)
             } else {
-                return Ok(BellRouteOutcome::SuppressedSilent);
+                return Ok(PreparedBellAction::SuppressedSilent);
             }
         }
         other => (other, false),
@@ -163,14 +196,13 @@ pub fn dispatch_bell_event(
             if in_quiet && !bypassed_quiet_hours {
                 let buffer_id =
                     enqueue_event_into_digest(storage, event, now_secs)?;
-                return Ok(BellRouteOutcome::QueuedDigest {
+                return Ok(PreparedBellAction::QueuedDigest {
                     buffer_id,
                     deferred_by_quiet_hours: true,
                 });
             }
             let payload = build_instant_payload(event);
-            sink.send(&payload)?;
-            Ok(BellRouteOutcome::SentInstant {
+            Ok(PreparedBellAction::SendInstant {
                 payload,
                 bypassed_silent,
                 bypassed_quiet_hours,
@@ -179,13 +211,101 @@ pub fn dispatch_bell_event(
         Urgency::Digest => {
             let buffer_id =
                 enqueue_event_into_digest(storage, event, now_secs)?;
-            Ok(BellRouteOutcome::QueuedDigest {
+            Ok(PreparedBellAction::QueuedDigest {
                 buffer_id,
                 deferred_by_quiet_hours: in_quiet,
             })
         }
-        Urgency::Silent => Ok(BellRouteOutcome::SuppressedSilent),
+        Urgency::Silent => Ok(PreparedBellAction::SuppressedSilent),
     }
+}
+
+/// Route a triaged [`BellMailEvent`] through the 3-tier Wind Chime policy
+/// (`Instant` / `Digest` / `Silent`), honoring quiet hours and the OTP
+/// anti-mute safety valve.
+pub fn dispatch_bell_event(
+    storage: &Storage,
+    sink: &dyn NotificationSink,
+    policy: &NotificationPolicyDto,
+    event: &BellMailEvent,
+    current_hhmm: &str,
+    now_secs: i64,
+) -> Result<BellRouteOutcome, CoreError> {
+    match prepare_bell_dispatch(storage, policy, event, current_hhmm, now_secs)?
+    {
+        PreparedBellAction::SendInstant {
+            payload,
+            bypassed_silent,
+            bypassed_quiet_hours,
+        } => {
+            sink.send(&payload)?;
+            Ok(BellRouteOutcome::SentInstant {
+                payload,
+                bypassed_silent,
+                bypassed_quiet_hours,
+            })
+        }
+        PreparedBellAction::QueuedDigest {
+            buffer_id,
+            deferred_by_quiet_hours,
+        } => Ok(BellRouteOutcome::QueuedDigest {
+            buffer_id,
+            deferred_by_quiet_hours,
+        }),
+        PreparedBellAction::SuppressedSilent => {
+            Ok(BellRouteOutcome::SuppressedSilent)
+        }
+    }
+}
+
+/// Phase 1 of digest flushing: inspect pending `digest_buffer` rows and
+/// compute the aggregated payload (if due) without performing any I/O.
+pub fn prepare_due_digest_flush(
+    storage: &Storage,
+    policy: &NotificationPolicyDto,
+    current_hhmm: &str,
+    current_slot_key: &str,
+    now_secs: i64,
+    last_fixed_flush_key: Option<&str>,
+    force: bool,
+) -> Result<PreparedDigestFlush, CoreError> {
+    let pending = storage.list_pending_digest_items()?;
+    if pending.is_empty() {
+        return Ok(PreparedDigestFlush::Empty);
+    }
+
+    if !force && is_in_quiet_hours(policy, current_hhmm) {
+        return Ok(PreparedDigestFlush::DeferredQuietHours {
+            pending_count: pending.len(),
+        });
+    }
+
+    let oldest_enqueued = pending
+        .iter()
+        .map(|i| i.enqueued_at)
+        .min()
+        .unwrap_or(now_secs);
+    let interval_secs = i64::from(policy.digest_interval_minutes.max(1)) * 60;
+    let interval_due =
+        now_secs.saturating_sub(oldest_enqueued) >= interval_secs;
+
+    let fixed_time_due = last_fixed_flush_key != Some(current_slot_key)
+        && policy
+            .digest_fixed_times
+            .iter()
+            .any(|slot| slot.trim() == current_hhmm.trim());
+
+    if !force && !interval_due && !fixed_time_due {
+        return Ok(PreparedDigestFlush::NotDueYet {
+            pending_count: pending.len(),
+        });
+    }
+
+    let Some(payload) = build_digest_summary_payload(&pending) else {
+        return Ok(PreparedDigestFlush::Empty);
+    };
+    let ids: Vec<String> = pending.iter().map(|i| i.id.clone()).collect();
+    Ok(PreparedDigestFlush::Due { ids, payload })
 }
 
 /// Evaluate whether pending items in `digest_buffer` are due for flush at
@@ -200,48 +320,32 @@ pub fn flush_digest_buffer_if_due(
     last_fixed_flush_hhmm: Option<&str>,
     force: bool,
 ) -> Result<DigestFlushOutcome, CoreError> {
-    let pending = storage.list_pending_digest_items()?;
-    if pending.is_empty() {
-        return Ok(DigestFlushOutcome::Empty);
+    match prepare_due_digest_flush(
+        storage,
+        policy,
+        current_hhmm,
+        current_hhmm,
+        now_secs,
+        last_fixed_flush_hhmm,
+        force,
+    )? {
+        PreparedDigestFlush::Empty => Ok(DigestFlushOutcome::Empty),
+        PreparedDigestFlush::DeferredQuietHours { pending_count } => {
+            Ok(DigestFlushOutcome::DeferredQuietHours { pending_count })
+        }
+        PreparedDigestFlush::NotDueYet { pending_count } => {
+            Ok(DigestFlushOutcome::NotDueYet { pending_count })
+        }
+        PreparedDigestFlush::Due { ids, payload } => {
+            sink.send(&payload)?;
+            let item_count =
+                storage.mark_digest_items_flushed(&ids, now_secs)?;
+            Ok(DigestFlushOutcome::Flushed {
+                item_count,
+                payload,
+            })
+        }
     }
-
-    if !force && is_in_quiet_hours(policy, current_hhmm) {
-        return Ok(DigestFlushOutcome::DeferredQuietHours {
-            pending_count: pending.len(),
-        });
-    }
-
-    let oldest_enqueued = pending
-        .iter()
-        .map(|i| i.enqueued_at)
-        .min()
-        .unwrap_or(now_secs);
-    let interval_secs = i64::from(policy.digest_interval_minutes.max(1)) * 60;
-    let interval_due =
-        now_secs.saturating_sub(oldest_enqueued) >= interval_secs;
-
-    let fixed_time_due = last_fixed_flush_hhmm != Some(current_hhmm)
-        && policy
-            .digest_fixed_times
-            .iter()
-            .any(|slot| slot.trim() == current_hhmm.trim());
-
-    if !force && !interval_due && !fixed_time_due {
-        return Ok(DigestFlushOutcome::NotDueYet {
-            pending_count: pending.len(),
-        });
-    }
-
-    let Some(payload) = build_digest_summary_payload(&pending) else {
-        return Ok(DigestFlushOutcome::Empty);
-    };
-    sink.send(&payload)?;
-    let ids: Vec<String> = pending.iter().map(|i| i.id.clone()).collect();
-    let item_count = storage.mark_digest_items_flushed(&ids, now_secs)?;
-    Ok(DigestFlushOutcome::Flushed {
-        item_count,
-        payload,
-    })
 }
 
 fn enqueue_event_into_digest(

@@ -30,8 +30,9 @@ pub use approval::{
 };
 pub use bell::{
     BellMailEvent, BellRouteOutcome, DigestBufferItem, DigestFlushOutcome,
-    build_digest_summary_payload, build_instant_payload, dispatch_bell_event,
-    flush_digest_buffer_if_due, is_in_quiet_hours,
+    PreparedBellAction, PreparedDigestFlush, build_digest_summary_payload,
+    build_instant_payload, dispatch_bell_event, flush_digest_buffer_if_due,
+    is_in_quiet_hours, prepare_bell_dispatch, prepare_due_digest_flush,
 };
 pub use credentials::{
     AI_CREDENTIAL_SERVICE, CREDENTIALS_FILE_NAME, CUSTOM_CREDENTIAL_SERVICE,

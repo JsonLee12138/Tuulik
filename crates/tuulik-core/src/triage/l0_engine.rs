@@ -5,7 +5,7 @@
 //! 1. Match specificity (`sender` > `listId` > `domain` > `subjectKeyword`)
 //! 2. Explicit `priority DESC`
 //! 3. `pinned DESC`
-//! 4. `created_at ASC`, `id ASC`
+//! 4. `created_at DESC`, `id ASC`
 
 use serde::{Deserialize, Serialize};
 
@@ -121,7 +121,7 @@ pub fn evaluate_l0_rules(
             .cmp(&a.specificity_rank())
             .then_with(|| b.priority.cmp(&a.priority))
             .then_with(|| b.pinned.cmp(&a.pinned))
-            .then_with(|| a.created_at.cmp(&b.created_at))
+            .then_with(|| b.created_at.cmp(&a.created_at))
             .then_with(|| a.id.cmp(&b.id))
     });
 
@@ -161,13 +161,15 @@ pub fn compute_subject_fingerprint(subject: &str) -> String {
         }
     }
 
-    let mut out = String::with_capacity(trimmed.len());
+    let mut out = String::with_capacity(trimmed.len().min(120 * 4));
+    let mut char_count = 0_usize;
     let mut in_digits = false;
     let mut prev_space = false;
     for ch in trimmed.chars() {
         if ch.is_ascii_digit() {
             if !in_digits {
                 out.push('#');
+                char_count += 1;
                 in_digits = true;
                 prev_space = false;
             }
@@ -175,6 +177,7 @@ pub fn compute_subject_fingerprint(subject: &str) -> String {
             in_digits = false;
             if !prev_space && !out.is_empty() {
                 out.push(' ');
+                char_count += 1;
                 prev_space = true;
             }
         } else {
@@ -182,9 +185,13 @@ pub fn compute_subject_fingerprint(subject: &str) -> String {
             prev_space = false;
             for lc in ch.to_lowercase() {
                 out.push(lc);
+                char_count += 1;
+                if char_count >= 120 {
+                    break;
+                }
             }
         }
-        if out.chars().count() >= 120 {
+        if char_count >= 120 {
             break;
         }
     }

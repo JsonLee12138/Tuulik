@@ -13,8 +13,8 @@ use crate::approval::{
     BatchedApprovalPolicy, McpCallDecision, evaluate_mcp_tool_call,
 };
 use crate::bell::{
-    BellMailEvent, BellRouteOutcome, DigestFlushOutcome, dispatch_bell_event,
-    flush_digest_buffer_if_due,
+    BellMailEvent, BellRouteOutcome, DigestFlushOutcome, PreparedBellAction,
+    PreparedDigestFlush, prepare_bell_dispatch, prepare_due_digest_flush,
 };
 use crate::credentials::{
     AI_CREDENTIAL_SERVICE, LazyCredentialStore, MAIL_CREDENTIAL_SERVICE,
@@ -1091,23 +1091,50 @@ impl TuulikService {
 
     /// Route a triaged mail event through the Wind Chime 3-tier notification
     /// scheduler using the persisted policy and injected [`NotificationSink`].
+    ///
+    /// Never holds the `Storage` mutex across [`NotificationSink::send`].
     pub fn route_bell_notification(
         &self,
         event: &BellMailEvent,
         current_hhmm: &str,
     ) -> Result<BellRouteOutcome, CoreError> {
-        let storage = self.lock_storage()?;
-        let policy = storage.get_notification_policy()?;
-        let outcome = dispatch_bell_event(
-            &storage,
-            self.adapters.notification_sink.as_ref(),
-            &policy,
-            event,
-            current_hhmm,
-            unix_now_secs(),
-        )?;
-        drop(storage);
-        Ok(outcome)
+        let action = {
+            let storage = self.lock_storage()?;
+            let policy = storage.get_notification_policy()?;
+            let res = prepare_bell_dispatch(
+                &storage,
+                &policy,
+                event,
+                current_hhmm,
+                unix_now_secs(),
+            );
+            drop(storage);
+            res?
+        };
+        match action {
+            PreparedBellAction::SendInstant {
+                payload,
+                bypassed_silent,
+                bypassed_quiet_hours,
+            } => {
+                self.adapters.notification_sink.send(&payload)?;
+                Ok(BellRouteOutcome::SentInstant {
+                    payload,
+                    bypassed_silent,
+                    bypassed_quiet_hours,
+                })
+            }
+            PreparedBellAction::QueuedDigest {
+                buffer_id,
+                deferred_by_quiet_hours,
+            } => Ok(BellRouteOutcome::QueuedDigest {
+                buffer_id,
+                deferred_by_quiet_hours,
+            }),
+            PreparedBellAction::SuppressedSilent => {
+                Ok(BellRouteOutcome::SuppressedSilent)
+            }
+        }
     }
 
     /// Flush due persistent `digest_buffer` notifications through the injected
@@ -1118,19 +1145,61 @@ impl TuulikService {
         last_fixed_flush_hhmm: Option<&str>,
         force: bool,
     ) -> Result<DigestFlushOutcome, CoreError> {
-        let mut storage = self.lock_storage()?;
-        let policy = storage.get_notification_policy()?;
-        let outcome = flush_digest_buffer_if_due(
-            &mut storage,
-            self.adapters.notification_sink.as_ref(),
-            &policy,
+        self.flush_digest_notifications_with_key(
             current_hhmm,
-            unix_now_secs(),
+            current_hhmm,
             last_fixed_flush_hhmm,
             force,
-        )?;
-        drop(storage);
-        Ok(outcome)
+        )
+    }
+
+    /// Flush due persistent `digest_buffer` notifications using a caller-
+    /// provided dedupe slot key (for example `"YYYY-MM-DD HH:MM"` so identical
+    /// wall-clock slots flush on consecutive calendar days).
+    ///
+    /// Never holds the `Storage` mutex across [`NotificationSink::send`].
+    pub fn flush_digest_notifications_with_key(
+        &self,
+        current_hhmm: &str,
+        current_slot_key: &str,
+        last_fixed_flush_key: Option<&str>,
+        force: bool,
+    ) -> Result<DigestFlushOutcome, CoreError> {
+        let now_secs = unix_now_secs();
+        let prepared = {
+            let storage = self.lock_storage()?;
+            let policy = storage.get_notification_policy()?;
+            let res = prepare_due_digest_flush(
+                &storage,
+                &policy,
+                current_hhmm,
+                current_slot_key,
+                now_secs,
+                last_fixed_flush_key,
+                force,
+            );
+            drop(storage);
+            res?
+        };
+        match prepared {
+            PreparedDigestFlush::Empty => Ok(DigestFlushOutcome::Empty),
+            PreparedDigestFlush::DeferredQuietHours { pending_count } => {
+                Ok(DigestFlushOutcome::DeferredQuietHours { pending_count })
+            }
+            PreparedDigestFlush::NotDueYet { pending_count } => {
+                Ok(DigestFlushOutcome::NotDueYet { pending_count })
+            }
+            PreparedDigestFlush::Due { ids, payload } => {
+                self.adapters.notification_sink.send(&payload)?;
+                let item_count = self
+                    .lock_storage()?
+                    .mark_digest_items_flushed(&ids, now_secs)?;
+                Ok(DigestFlushOutcome::Flushed {
+                    item_count,
+                    payload,
+                })
+            }
+        }
     }
 
     /// Count pending unflushed entries in `digest_buffer`.
@@ -1266,6 +1335,14 @@ impl TuulikService {
         &self,
     ) -> Result<Vec<(String, u32, String)>, CoreError> {
         self.lock_storage()?.list_audit_log_details()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn query_analysis_urgencies_for_test(
+        &self,
+        message_id: &str,
+    ) -> Result<(String, Option<String>), CoreError> {
+        self.lock_storage()?.query_analysis_urgencies(message_id)
     }
 }
 

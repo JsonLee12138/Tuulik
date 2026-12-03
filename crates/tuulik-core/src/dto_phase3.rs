@@ -584,13 +584,26 @@ pub fn validate_http_or_https_endpoint(
         }
         return Ok(());
     }
-    if trimmed.starts_with("http://") {
+    if let Some(after_http) = trimmed.strip_prefix("http://") {
         if require_https_for_remote {
             validate_loopback_http_endpoint(trimmed).map_err(|_| {
                 CoreError::InvalidInput(format!(
                     "`{field}` must use https:// for remote hosts (http:// is allowed only for loopback)"
                 ))
             })?;
+        } else {
+            let authority = after_http
+                .split_once('/')
+                .map_or(after_http, |(auth, _)| auth);
+            if authority.is_empty()
+                || authority.contains('@')
+                || authority.contains('?')
+                || authority.contains('#')
+            {
+                return Err(CoreError::InvalidInput(format!(
+                    "`{field}` has invalid authority"
+                )));
+            }
         }
         return Ok(());
     }
@@ -650,16 +663,18 @@ pub fn validate_ai_engine_config(
             if let Some(cmd) = &config.generative_slot.cli_command {
                 validate_cli_token("generativeSlot.cliCommand", cmd)?;
             }
-            if config.generative_slot.cli_preset == Some(CliPreset::Custom)
-                && config
-                    .generative_slot
-                    .cli_command
-                    .as_deref()
-                    .map(str::trim)
-                    .is_none_or(str::is_empty)
+            if matches!(
+                config.generative_slot.cli_preset,
+                None | Some(CliPreset::Custom)
+            ) && config
+                .generative_slot
+                .cli_command
+                .as_deref()
+                .map(str::trim)
+                .is_none_or(str::is_empty)
             {
                 return Err(CoreError::InvalidInput(
-                    "generativeSlot.cliCommand is required when cliPreset is `custom`"
+                    "generativeSlot.cliCommand is required when cliPreset is missing or `custom`"
                         .to_owned(),
                 ));
             }

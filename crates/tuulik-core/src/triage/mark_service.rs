@@ -30,6 +30,7 @@ impl Storage {
                 id, match_type, match_value, target_category_id,
                 urgency_override, source, hit_count, enabled, created_at
              FROM rules
+             WHERE enabled = 1
              ORDER BY created_at DESC, id ASC",
         )?;
         let rule_rows = rule_stmt.query_map([], |row| {
@@ -155,19 +156,37 @@ impl Storage {
         let effective_urgency = req.urgency.unwrap_or(category_default_urgency);
 
         // 2. Load target message metadata.
-        let msg_row: Option<(String, String, String, String, String)> = tx
-            .query_row(
-                "SELECT account_id, from_email, from_domain, subject, category_id
+        let msg_row: Option<(String, String, String, String, String, String)> =
+            tx.query_row(
+                "SELECT account_id, from_email, from_domain, subject,
+                        category_id, urgency
                  FROM messages
                  WHERE id = ?1 AND is_deleted_local = 0",
                 params![message_id],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+                |r| {
+                    Ok((
+                        r.get(0)?,
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get(3)?,
+                        r.get(4)?,
+                        r.get(5)?,
+                    ))
+                },
             )
             .optional()?;
-        let (account_id, from_email, from_domain, subject, prev_category_id) =
-            msg_row.ok_or_else(|| {
-                CoreError::NotFound(format!("message `{message_id}`"))
-            })?;
+        let (
+            account_id,
+            from_email,
+            from_domain,
+            subject,
+            prev_category_id,
+            prev_urgency_raw,
+        ) = msg_row.ok_or_else(|| {
+            CoreError::NotFound(format!("message `{message_id}`"))
+        })?;
+        let prev_urgency =
+            Urgency::from_db(&prev_urgency_raw).unwrap_or(Urgency::Digest);
 
         let sender_lc = from_email.trim().to_ascii_lowercase();
         let domain_lc = from_domain.trim().to_ascii_lowercase();
@@ -244,7 +263,7 @@ impl Storage {
                     subject_fp,
                     TriageSource::UserMark.as_str(),
                     prev_category_id,
-                    effective_urgency.as_str(),
+                    prev_urgency.as_str(),
                     category_id,
                     effective_urgency.as_str(),
                     now_secs,
@@ -259,6 +278,17 @@ impl Storage {
         match req.scope {
             TriageMarkScope::SingleMessage => {}
             TriageMarkScope::SenderRule => {
+                // Supersede any existing active global sender rule for the
+                // same sender so re-marking replaces the prior rule cleanly.
+                tx.execute(
+                    "UPDATE rules
+                     SET enabled = 0, updated_at = ?2
+                     WHERE match_type = 'sender'
+                       AND LOWER(match_value) = ?1
+                       AND account_scope IS NULL
+                       AND enabled = 1",
+                    params![sender_lc, now_secs],
+                )?;
                 let rule_id = format!("rule-{}", Uuid::new_v4());
                 let pinned = req.urgency == Some(Urgency::Silent);
                 tx.execute(
@@ -283,6 +313,17 @@ impl Storage {
                 created_rule_id = Some(rule_id);
             }
             TriageMarkScope::DomainRule => {
+                // Supersede any existing active global domain rule for the
+                // same domain so re-marking replaces the prior rule cleanly.
+                tx.execute(
+                    "UPDATE rules
+                     SET enabled = 0, updated_at = ?2
+                     WHERE match_type = 'domain'
+                       AND LOWER(match_value) = ?1
+                       AND account_scope IS NULL
+                       AND enabled = 1",
+                    params![domain_lc, now_secs],
+                )?;
                 let rule_id = format!("rule-{}", Uuid::new_v4());
                 let pinned = req.urgency == Some(Urgency::Silent);
                 tx.execute(

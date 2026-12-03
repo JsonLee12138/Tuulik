@@ -7,8 +7,10 @@ pub mod scheduler;
 
 pub use self::digest_buffer::{DigestBufferItem, build_digest_summary_payload};
 pub use self::scheduler::{
-    BellMailEvent, BellRouteOutcome, DigestFlushOutcome, build_instant_payload,
-    dispatch_bell_event, flush_digest_buffer_if_due, is_in_quiet_hours,
+    BellMailEvent, BellRouteOutcome, DigestFlushOutcome, PreparedBellAction,
+    PreparedDigestFlush, build_instant_payload, dispatch_bell_event,
+    flush_digest_buffer_if_due, is_in_quiet_hours, prepare_bell_dispatch,
+    prepare_due_digest_flush,
 };
 
 #[cfg(test)]
@@ -309,5 +311,172 @@ mod tests {
         assert_eq!(sink.items().len(), 1);
         assert!(sink.items()[0].title.contains("工作通知：新增 2 封"));
         assert_eq!(reopened.count_pending_digest_items().expect("flushed"), 0);
+    }
+
+    #[test]
+    fn service_bell_and_digest_flush_never_hold_storage_lock_across_sink_send()
+    {
+        use std::sync::{Arc, Barrier};
+
+        use crate::adapters::PlatformAdapters;
+        use crate::approval::BatchedApprovalPolicy;
+        use crate::service::{ServiceRuntimeInfo, TuulikService};
+
+        #[derive(Debug)]
+        struct BarrierSink {
+            entered: Arc<Barrier>,
+            release: Arc<Barrier>,
+            sent: Mutex<Vec<NotificationPayload>>,
+        }
+
+        impl NotificationSink for BarrierSink {
+            fn send(
+                &self,
+                payload: &NotificationPayload,
+            ) -> Result<(), CoreError> {
+                self.entered.wait();
+                self.release.wait();
+                self.sent.lock().expect("lock").push(payload.clone());
+                Ok(())
+            }
+        }
+
+        let entered = Arc::new(Barrier::new(2));
+        let release = Arc::new(Barrier::new(2));
+        let sink = Arc::new(BarrierSink {
+            entered: Arc::clone(&entered),
+            release: Arc::clone(&release),
+            sent: Mutex::new(Vec::new()),
+        });
+        let adapters = PlatformAdapters {
+            notification_sink: sink.clone(),
+            ..PlatformAdapters::headless_default()
+        };
+        let service = Arc::new(TuulikService::new(
+            Storage::open_in_memory().expect("db"),
+            adapters,
+            BatchedApprovalPolicy::default(),
+            ServiceRuntimeInfo::default(),
+        ));
+
+        service
+            .add_account(&NewAccount {
+                id: "acc-lock".to_owned(),
+                email: "lock@example.com".to_owned(),
+                display_name: "Lock".to_owned(),
+                provider_id: "gmail".to_owned(),
+                auth_mode: AuthMode::AppPassword,
+                credential_ref: "tuulik.mail:acc-lock".to_owned(),
+                imap_host: "imap.gmail.com".to_owned(),
+                imap_port: 993,
+                smtp_host: "smtp.gmail.com".to_owned(),
+                smtp_port: 465,
+                sync_status: SyncStatus::Idle,
+                last_sync_at: None,
+                created_at: 1_700_000_000,
+            })
+            .expect("acc");
+        service
+            .add_message(&NewMessage {
+                id: "m-lock-1".to_owned(),
+                account_id: "acc-lock".to_owned(),
+                remote_uid: 1,
+                thread_id: "thr-1".to_owned(),
+                from_name: None,
+                from_email: "vip@example.com".to_owned(),
+                from_domain: "example.com".to_owned(),
+                subject: "Urgent".to_owned(),
+                snippet: "Body".to_owned(),
+                body_text: "Body".to_owned(),
+                category_id: "work".to_owned(),
+                urgency: Urgency::Instant,
+                triage_source: TriageSource::L0Rule,
+                is_read: false,
+                is_starred: false,
+                received_at: 1_700_000_000,
+            })
+            .expect("msg");
+
+        // 1. Verify route_bell_notification drops Storage lock before sink.send().
+        let svc_t1 = Arc::clone(&service);
+        let t1 = std::thread::spawn(move || {
+            let evt = BellMailEvent {
+                message_id: "m-lock-1".to_owned(),
+                account_id: "acc-lock".to_owned(),
+                from_email: "vip@example.com".to_owned(),
+                subject: "Urgent".to_owned(),
+                category_id: "work".to_owned(),
+                category_name: "重要工作".to_owned(),
+                urgency: Urgency::Instant,
+                ai_summary: None,
+                extracted_otp: None,
+                otp_confidence: 0.0,
+                otp_action_hint: None,
+                matched_pinned_silent_rule: false,
+                received_at: 1_700_000_000,
+            };
+            svc_t1
+                .route_bell_notification(&evt, "10:00")
+                .expect("route instant")
+        });
+
+        // Wait until t1 is paused INSIDE sink.send(), then verify Storage is free!
+        entered.wait();
+        let _ = service
+            .list_categories()
+            .expect("storage must not deadlock");
+        let _ = service
+            .get_notification_policy()
+            .expect("policy read must not deadlock");
+        release.wait();
+        assert!(matches!(
+            t1.join().expect("join t1"),
+            BellRouteOutcome::SentInstant { .. }
+        ));
+
+        // 2. Verify flush_digest_notifications_with_key also drops Storage lock
+        //    before sink.send().
+        let digest_evt = BellMailEvent {
+            message_id: "m-lock-1".to_owned(),
+            account_id: "acc-lock".to_owned(),
+            from_email: "vip@example.com".to_owned(),
+            subject: "Digest item".to_owned(),
+            category_id: "collab".to_owned(),
+            category_name: "工作通知".to_owned(),
+            urgency: Urgency::Digest,
+            ai_summary: None,
+            extracted_otp: None,
+            otp_confidence: 0.0,
+            otp_action_hint: None,
+            matched_pinned_silent_rule: false,
+            received_at: 1_700_000_000,
+        };
+        service
+            .route_bell_notification(&digest_evt, "10:00")
+            .expect("enqueue digest");
+
+        let svc_t2 = Arc::clone(&service);
+        let t2 = std::thread::spawn(move || {
+            svc_t2
+                .flush_digest_notifications_with_key(
+                    "09:00",
+                    "2026-12-04 09:00",
+                    None,
+                    true,
+                )
+                .expect("flush digest")
+        });
+
+        entered.wait();
+        let _ = service
+            .list_categories()
+            .expect("storage must remain unlocked");
+        release.wait();
+        assert!(matches!(
+            t2.join().expect("join t2"),
+            DigestFlushOutcome::Flushed { item_count: 1, .. }
+        ));
+        assert_eq!(service.count_pending_digest_items().expect("cnt"), 0);
+        assert_eq!(sink.sent.lock().expect("lock").len(), 2);
     }
 }
