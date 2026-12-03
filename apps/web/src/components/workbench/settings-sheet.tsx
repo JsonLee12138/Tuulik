@@ -1,5 +1,6 @@
 import { useState } from "react";
 import {
+  BarChart3Icon,
   BellRingIcon,
   CpuIcon,
   KeyRoundIcon,
@@ -11,6 +12,7 @@ import {
   SunIcon,
 } from "lucide-react";
 import { AiEnginePanel } from "@/components/settings/ai-engine-panel";
+import { AnalyticsDistillationPanel } from "@/components/settings/analytics-distillation-panel";
 import { CredentialsPanel } from "@/components/settings/credentials-panel";
 import { NotificationPolicyPanel } from "@/components/settings/notification-policy-panel";
 import { RulesMemoryPanel } from "@/components/settings/rules-memory-panel";
@@ -38,6 +40,7 @@ export type SettingsTab =
   | "ai"
   | "notifications"
   | "rules"
+  | "analytics"
   | "credentials"
   | "appearance";
 
@@ -45,6 +48,7 @@ const VALID_SETTINGS_TABS = new Set<SettingsTab>([
   "ai",
   "notifications",
   "rules",
+  "analytics",
   "credentials",
   "appearance",
 ]);
@@ -153,6 +157,13 @@ export function SettingsSheet({
                     规则与 AI 记忆
                   </TabsTrigger>
                   <TabsTrigger
+                    value="analytics"
+                    className="gap-1.5 px-2.5 py-1.5 text-xs"
+                  >
+                    <BarChart3Icon className="size-3.5" aria-hidden="true" />
+                    分析与蒸馏
+                  </TabsTrigger>
+                  <TabsTrigger
                     value="credentials"
                     className="gap-1.5 px-2.5 py-1.5 text-xs"
                   >
@@ -182,6 +193,10 @@ export function SettingsSheet({
 
               <TabsContent value="rules" className="min-w-0">
                 <RulesMemoryPanel daemonStatus={daemonStatus} />
+              </TabsContent>
+
+              <TabsContent value="analytics" className="min-w-0">
+                <AnalyticsDistillationPanel />
               </TabsContent>
 
               <TabsContent value="credentials" className="min-w-0">

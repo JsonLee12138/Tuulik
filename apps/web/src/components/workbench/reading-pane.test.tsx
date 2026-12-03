@@ -52,6 +52,15 @@ function createTauriMockTransport(): TuulikTransport {
     deleteRule: (input) => mock.deleteRule(input),
     getNotificationPolicy: () => mock.getNotificationPolicy(),
     saveNotificationPolicy: (input) => mock.saveNotificationPolicy(input),
+    recordMessageBehavior: (input) => mock.recordMessageBehavior(input),
+    getAnalysisStats: (input) => mock.getAnalysisStats(input),
+    listDistillationRuns: (input) => mock.listDistillationRuns(input),
+    runDistillation: (input) => mock.runDistillation(input),
+    rollbackDistillationRun: (input) => mock.rollbackDistillationRun(input),
+    planCleanup: (input) => mock.planCleanup(input),
+    executeCleanup: (input) => mock.executeCleanup(input),
+    resolveApprovalBatch: (input) => mock.resolveApprovalBatch(input),
+    unsubscribeSender: (input) => mock.unsubscribeSender(input),
   };
 }
 

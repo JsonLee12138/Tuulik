@@ -371,6 +371,15 @@ describe("TuulikWorkbench Phase 2 Unified Inbox & Sandbox", () => {
       deleteRule: () => neverResolving,
       getNotificationPolicy: () => neverResolving,
       saveNotificationPolicy: () => neverResolving,
+      recordMessageBehavior: () => neverResolving,
+      getAnalysisStats: () => neverResolving,
+      listDistillationRuns: () => neverResolving,
+      runDistillation: () => neverResolving,
+      rollbackDistillationRun: () => neverResolving,
+      planCleanup: () => neverResolving,
+      executeCleanup: () => neverResolving,
+      resolveApprovalBatch: () => neverResolving,
+      unsubscribeSender: () => neverResolving,
     };
 
     renderWorkbench(pendingTransport);
@@ -412,6 +421,15 @@ describe("TuulikWorkbench Phase 2 Unified Inbox & Sandbox", () => {
       deleteRule: vi.fn().mockRejectedValue(new Error("IPC socket timeout")),
       getNotificationPolicy: vi.fn().mockRejectedValue(new Error("IPC socket timeout")),
       saveNotificationPolicy: vi.fn().mockRejectedValue(new Error("IPC socket timeout")),
+      recordMessageBehavior: vi.fn().mockRejectedValue(new Error("IPC socket timeout")),
+      getAnalysisStats: vi.fn().mockRejectedValue(new Error("IPC socket timeout")),
+      listDistillationRuns: vi.fn().mockRejectedValue(new Error("IPC socket timeout")),
+      runDistillation: vi.fn().mockRejectedValue(new Error("IPC socket timeout")),
+      rollbackDistillationRun: vi.fn().mockRejectedValue(new Error("IPC socket timeout")),
+      planCleanup: vi.fn().mockRejectedValue(new Error("IPC socket timeout")),
+      executeCleanup: vi.fn().mockRejectedValue(new Error("IPC socket timeout")),
+      resolveApprovalBatch: vi.fn().mockRejectedValue(new Error("IPC socket timeout")),
+      unsubscribeSender: vi.fn().mockRejectedValue(new Error("IPC socket timeout")),
     };
 
     renderWorkbench(failingTransport);
@@ -466,6 +484,15 @@ describe("TuulikWorkbench Phase 2 Unified Inbox & Sandbox", () => {
       deleteRule: vi.fn(),
       getNotificationPolicy: vi.fn(),
       saveNotificationPolicy: vi.fn(),
+      recordMessageBehavior: vi.fn().mockResolvedValue({ recorded: true }),
+      getAnalysisStats: vi.fn(),
+      listDistillationRuns: vi.fn(),
+      runDistillation: vi.fn(),
+      rollbackDistillationRun: vi.fn(),
+      planCleanup: vi.fn(),
+      executeCleanup: vi.fn(),
+      resolveApprovalBatch: vi.fn(),
+      unsubscribeSender: vi.fn(),
     };
 
     renderWorkbench(tauriTransport);
@@ -584,5 +611,11 @@ describe("TuulikWorkbench Phase 2 Unified Inbox & Sandbox", () => {
     // Switch to 规则与 AI 记忆 tab
     await user.click(screen.getByRole("tab", { name: "规则与 AI 记忆" }));
     expect(await screen.findByText("billing@cloudflare.com")).toBeInTheDocument();
+
+    // Switch to 分析与蒸馏 tab
+    await user.click(screen.getByRole("tab", { name: "分析与蒸馏" }));
+    expect(
+      await screen.findByText("L0 本地硬规则拦截率（近 30 天）"),
+    ).toBeInTheDocument();
   });
 });

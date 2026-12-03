@@ -5,8 +5,11 @@ import {
   type AiEngineConfig,
   type AiProbeResult,
   type AiRoutingStatus,
+  type AnalysisStats,
   type ApprovalProposalSummary,
   type CategorySummary,
+  type CleanupExecutionResult,
+  type CleanupPlan,
   type CreateAccountInput,
   type CredentialSummary,
   type DaemonStatus,
@@ -15,7 +18,12 @@ import {
   type DeleteRuleInput,
   type DeleteRuleResult,
   type DetectMailProviderInput,
+  type DistillationRunSummary,
+  type ExecuteCleanupInput,
+  type GetAnalysisStatsInput,
   type GetMessageDetailInput,
+  type ListDistillationRunsInput,
+  type ListDistillationRunsResult,
   type ListMessagesInput,
   type ListMessagesResult,
   type MarkMessageReadInput,
@@ -24,9 +32,17 @@ import {
   type MessageDetail,
   type MessageSearchHit,
   type NotificationPolicy,
+  type PlanCleanupInput,
   type ProbeAiSlotInput,
   type ProviderDetection,
+  type RecordMessageBehaviorInput,
+  type RecordMessageBehaviorResult,
+  type ResolveApprovalBatchInput,
+  type ResolveApprovalBatchResult,
+  type RollbackDistillationRunInput,
+  type RollbackDistillationRunResult,
   type RuleListResponse,
+  type RunDistillationInput,
   type SaveAiConfigInput,
   type SaveCredentialInput,
   type SaveNotificationPolicyInput,
@@ -35,6 +51,8 @@ import {
   type TriggerAccountSyncInput,
   type TriggerAccountSyncResult,
   type TuulikTransport,
+  type UnsubscribeSenderInput,
+  type UnsubscribeSenderResult,
 } from "./types";
 
 export type TauriInvoker = <T>(
@@ -234,5 +252,111 @@ export class TauriTransport implements TuulikTransport {
       otpBypassQuietHours: input.otpBypassQuietHours,
       otpBypassSilent: input.otpBypassSilent,
     });
+  }
+
+  recordMessageBehavior(
+    input: RecordMessageBehaviorInput,
+  ): Promise<RecordMessageBehaviorResult> {
+    return this.invoker<RecordMessageBehaviorResult>(
+      TUULIK_COMMANDS.recordMessageBehavior,
+      {
+        messageId: input.messageId,
+        action: input.action,
+      },
+    );
+  }
+
+  getAnalysisStats(input: GetAnalysisStatsInput = {}): Promise<AnalysisStats> {
+    return this.invoker<AnalysisStats>(
+      TUULIK_COMMANDS.getAnalysisStats,
+      compactArgs({
+        windowDays: input.windowDays,
+      }),
+    );
+  }
+
+  listDistillationRuns(
+    input: ListDistillationRunsInput = {},
+  ): Promise<ListDistillationRunsResult> {
+    return this.invoker<ListDistillationRunsResult>(
+      TUULIK_COMMANDS.listDistillationRuns,
+      compactArgs({
+        limit: input.limit,
+      }),
+    );
+  }
+
+  runDistillation(input: RunDistillationInput): Promise<DistillationRunSummary> {
+    return this.invoker<DistillationRunSummary>(TUULIK_COMMANDS.runDistillation, {
+      tier: input.tier,
+    });
+  }
+
+  rollbackDistillationRun(
+    input: RollbackDistillationRunInput,
+  ): Promise<RollbackDistillationRunResult> {
+    return this.invoker<RollbackDistillationRunResult>(
+      TUULIK_COMMANDS.rollbackDistillationRun,
+      {
+        runId: input.runId,
+      },
+    );
+  }
+
+  planCleanup(input: PlanCleanupInput): Promise<CleanupPlan> {
+    return this.invoker<CleanupPlan>(
+      TUULIK_COMMANDS.planCleanup,
+      compactArgs({
+        scope: input.scope,
+        accountId: input.accountId,
+        categoryId: input.categoryId,
+        messageIds: input.messageIds,
+        olderThanDays: input.olderThanDays,
+        senderEmail: input.senderEmail,
+        unreadOnly: input.unreadOnly,
+        readOnly: input.readOnly,
+        action: input.action,
+      }),
+    );
+  }
+
+  executeCleanup(input: ExecuteCleanupInput): Promise<CleanupExecutionResult> {
+    return this.invoker<CleanupExecutionResult>(
+      TUULIK_COMMANDS.executeCleanup,
+      compactArgs({
+        action: input.action,
+        messageIds: input.messageIds,
+        reason: input.reason,
+        urgentInteractive: input.urgentInteractive,
+      }),
+    );
+  }
+
+  resolveApprovalBatch(
+    input: ResolveApprovalBatchInput,
+  ): Promise<ResolveApprovalBatchResult> {
+    return this.invoker<ResolveApprovalBatchResult>(
+      TUULIK_COMMANDS.resolveApprovalBatch,
+      {
+        decisions: input.decisions.map((decision) =>
+          compactArgs({
+            proposalId: decision.proposalId,
+            approved: decision.approved,
+            reviewerNote: decision.reviewerNote,
+          }),
+        ),
+      },
+    );
+  }
+
+  unsubscribeSender(
+    input: UnsubscribeSenderInput,
+  ): Promise<UnsubscribeSenderResult> {
+    return this.invoker<UnsubscribeSenderResult>(
+      TUULIK_COMMANDS.unsubscribeSender,
+      {
+        messageId: input.messageId,
+      },
+    );
   }
 }

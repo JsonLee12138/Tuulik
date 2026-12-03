@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import {
+  BarChart3Icon,
   BellRingIcon,
   CheckSquareIcon,
   CpuIcon,
@@ -15,6 +16,7 @@ import {
   ShieldAlertIcon,
   SunIcon,
   TagIcon,
+  Trash2Icon,
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -54,7 +56,9 @@ export interface CommandPaletteProps {
   onOpenAddAccount: () => void;
   onTriggerSync: () => void;
   onOpenApprovals: () => void;
+  onOpenTrashCleanup?: () => void;
   onOpenAiRouting: () => void;
+  onOpenAnalytics?: () => void;
   onOpenNotifications?: () => void;
   onOpenRules?: () => void;
   onOpenSettings: () => void;
@@ -82,7 +86,9 @@ export function CommandPalette({
   onOpenAddAccount,
   onTriggerSync,
   onOpenApprovals,
+  onOpenTrashCleanup,
   onOpenAiRouting,
+  onOpenAnalytics,
   onOpenNotifications,
   onOpenRules,
   onOpenSettings,
@@ -175,6 +181,18 @@ export function CommandPalette({
           icon: ShieldAlertIcon,
           onSelect: onOpenApprovals,
         },
+        ...(onOpenTrashCleanup
+          ? [
+              {
+                id: "trash-cleanup",
+                label: "清理垃圾箱（Mark-and-Review）",
+                keywords: "清理 垃圾箱 批量删除 trash cleanup expunge",
+                shortcut: "Cleanup",
+                icon: Trash2Icon,
+                onSelect: onOpenTrashCleanup,
+              },
+            ]
+          : []),
         {
           id: "ai-routing",
           label: "打开 AI 引擎与规则蒸馏设置",
@@ -183,6 +201,18 @@ export function CommandPalette({
           icon: CpuIcon,
           onSelect: onOpenAiRouting,
         },
+        ...(onOpenAnalytics
+          ? [
+              {
+                id: "analytics-distillation",
+                label: "查看分析台账与蒸馏面板",
+                keywords: "分析 台账 成本 节省 token 蒸馏 回滚 画像 analytics distillation",
+                shortcut: "Analytics",
+                icon: BarChart3Icon,
+                onSelect: onOpenAnalytics,
+              },
+            ]
+          : []),
         ...(onOpenNotifications
           ? [
               {
@@ -222,10 +252,12 @@ export function CommandPalette({
       normalizedKeyword,
       onOpenAddAccount,
       onOpenAiRouting,
+      onOpenAnalytics,
       onOpenApprovals,
       onOpenNotifications,
       onOpenRules,
       onOpenSettings,
+      onOpenTrashCleanup,
       onSelectUnifiedInbox,
       onTriggerSync,
       pendingApprovalCount,

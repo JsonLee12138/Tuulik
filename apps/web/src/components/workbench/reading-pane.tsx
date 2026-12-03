@@ -1,11 +1,13 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ArchiveIcon,
   ArrowLeftIcon,
+  BellOffIcon,
   Code2Icon,
   FileTextIcon,
   ImageIcon,
   ImageOffIcon,
+  Loader2Icon,
   LockIcon,
   MailIcon,
   MailOpenIcon,
@@ -42,16 +44,27 @@ import {
 } from "@/lib/sandbox-preview-doc";
 import { useTheme } from "@/lib/theme";
 import { cn } from "@/lib/utils";
+import { useUnsubscribeSender } from "@/services/queries/cleanup";
 import { sanitizeCredentialError } from "@/services/queries/credentials";
 import { useMessageDetail } from "@/services/queries/messages";
-import type { CategorySummary } from "@/services/transport";
+import type {
+  CategorySummary,
+  TuulikTransport,
+  UnsubscribeSenderResult,
+} from "@/services/transport";
 import { useTuulikTransport } from "@/services/transport/context";
+import type { CleanupPlanRequest } from "./cleanup-review-dialog";
 import { MarkTriagePopover } from "./mark-triage-popover";
+import { UnsubscribeResultBanner } from "./unsubscribe-result-banner";
+
+// Session-level deduplication per transport instance so re-renders or mobile pane toggles never double-report `opened`.
+const reportedOpenedByTransport = new WeakMap<TuulikTransport, Set<string>>();
 
 export interface ReadingPaneProps {
   messageId: string | null;
   categoriesById: Map<string, CategorySummary>;
   onToggleRead: (messageId: string, nextIsRead: boolean) => void;
+  onRequestCleanup?: (request: CleanupPlanRequest) => void;
   showBackButton?: boolean;
   onBackToList?: () => void;
 }
@@ -62,19 +75,60 @@ export function ReadingPane({
   messageId,
   categoriesById,
   onToggleRead,
+  onRequestCleanup,
   showBackButton = false,
   onBackToList,
 }: ReadingPaneProps) {
   const transport = useTuulikTransport();
   const { resolvedTheme } = useTheme();
   const detailQuery = useMessageDetail(messageId);
+  const unsubscribeMutation = useUnsubscribeSender();
   const [viewMode, setViewMode] = useState<ReadingViewMode>("html");
   // Per-message consent map: allowing remote images on one message never leaks to other messages.
   const [allowedRemoteImageIds, setAllowedRemoteImageIds] = useState<Set<string>>(
     () => new Set(),
   );
+  const [trackedMessageId, setTrackedMessageId] = useState<string | null>(messageId);
+  const [unsubResult, setUnsubResult] = useState<UnsubscribeSenderResult | null>(
+    null,
+  );
+  const [unsubError, setUnsubError] = useState<string | null>(null);
+  const activeMessageIdRef = useRef<string | null>(messageId);
+  const unsubSeqRef = useRef(0);
+
+  if (trackedMessageId !== messageId) {
+    setTrackedMessageId(messageId);
+    setUnsubResult(null);
+    setUnsubError(null);
+  }
+
+  useEffect(() => {
+    activeMessageIdRef.current = messageId;
+    unsubSeqRef.current += 1;
+  }, [messageId]);
 
   const detail = detailQuery.data ?? null;
+
+  // Silent behavior telemetry on opening a message, deduplicated per session & transport.
+  useEffect(() => {
+    if (!detail?.id) {
+      return;
+    }
+    let reportedSet = reportedOpenedByTransport.get(transport);
+    if (!reportedSet) {
+      reportedSet = new Set<string>();
+      reportedOpenedByTransport.set(transport, reportedSet);
+    }
+    if (reportedSet.has(detail.id)) {
+      return;
+    }
+    reportedSet.add(detail.id);
+    void transport
+      .recordMessageBehavior({ messageId: detail.id, action: "opened" })
+      .catch(() => {
+        // Silent best-effort telemetry: never interrupt reading on transient failure.
+      });
+  }, [detail?.id, transport]);
   const allowRemoteImages = detail ? allowedRemoteImageIds.has(detail.id) : false;
   const categoryList = useMemo(
     () => Array.from(categoriesById.values()),
@@ -222,6 +276,37 @@ export function ReadingPane({
     });
   };
 
+  const handleUnsubscribeSender = async () => {
+    if (unsubscribeMutation.isPending) {
+      return;
+    }
+    const targetId = detail.id;
+    const seq = unsubSeqRef.current + 1;
+    unsubSeqRef.current = seq;
+    setUnsubResult(null);
+    setUnsubError(null);
+    try {
+      const result = await unsubscribeMutation.mutateAsync({ messageId: targetId });
+      if (
+        activeMessageIdRef.current !== targetId ||
+        unsubSeqRef.current !== seq
+      ) {
+        return;
+      }
+      setUnsubResult(result);
+    } catch (error) {
+      if (
+        activeMessageIdRef.current !== targetId ||
+        unsubSeqRef.current !== seq
+      ) {
+        return;
+      }
+      setUnsubError(
+        sanitizeCredentialError(error, undefined, "一键退订请求失败，请稍后重试"),
+      );
+    }
+  };
+
   return (
     <section
       aria-label="安全沙盒邮件阅读区"
@@ -330,6 +415,23 @@ export function ReadingPane({
             }
           />
 
+          <Button
+            type="button"
+            variant="outline"
+            size="xs"
+            disabled={unsubscribeMutation.isPending}
+            onClick={() => void handleUnsubscribeSender()}
+            aria-label="退订发件人"
+            className="h-7 gap-1 px-2 text-[11px]"
+          >
+            {unsubscribeMutation.isPending ? (
+              <Loader2Icon className="size-3 animate-spin" aria-hidden="true" />
+            ) : (
+              <BellOffIcon className="size-3" aria-hidden="true" />
+            )}
+            <span className="hidden sm:inline">退订发件人</span>
+          </Button>
+
           <Tooltip>
             <TooltipTrigger
               render={
@@ -337,13 +439,24 @@ export function ReadingPane({
                   type="button"
                   variant="ghost"
                   size="icon-sm"
-                  aria-label="归档（占位）"
-                  onClick={() =>
-                    notifyUpcomingAction(
-                      "归档队列（后续阶段接入）",
-                      "写操作将经持久化幂等 mutation_queue 由 tuulik-daemon 异步回写远端邮局。",
-                    )
-                  }
+                  aria-label="归档此邮件"
+                  onClick={() => {
+                    if (onRequestCleanup) {
+                      onRequestCleanup({
+                        scope: "selectedMessages",
+                        accountId: detail.accountId,
+                        categoryId: detail.categoryId,
+                        messageIds: [detail.id],
+                        action: "archive",
+                        scopeLabel: `单封归档：${detail.fromName}`,
+                      });
+                    } else {
+                      notifyUpcomingAction(
+                        "归档预览",
+                        "请在工作台上下文中发起 Mark-and-Review 归档确认。",
+                      );
+                    }
+                  }}
                 />
               }
             >
@@ -359,13 +472,24 @@ export function ReadingPane({
                   type="button"
                   variant="ghost"
                   size="icon-sm"
-                  aria-label="移至垃圾箱（占位）"
-                  onClick={() =>
-                    notifyUpcomingAction(
-                      "可逆移至垃圾箱（Phase 4A 接入）",
-                      "批量或永久删除均须通过 CleanupGuard 白名单/星标护栏与 Mark-and-Review 确认。",
-                    )
-                  }
+                  aria-label="移至垃圾箱"
+                  onClick={() => {
+                    if (onRequestCleanup) {
+                      onRequestCleanup({
+                        scope: "selectedMessages",
+                        accountId: detail.accountId,
+                        categoryId: detail.categoryId,
+                        messageIds: [detail.id],
+                        action: "trash",
+                        scopeLabel: `移至垃圾箱：${detail.fromName}`,
+                      });
+                    } else {
+                      notifyUpcomingAction(
+                        "可逆移至垃圾箱",
+                        "请在工作台上下文中发起 Mark-and-Review 清理确认。",
+                      );
+                    }
+                  }}
                 />
               }
             >
@@ -442,6 +566,21 @@ export function ReadingPane({
                 </span>
               </span>
             ))}
+          </div>
+        )}
+
+        {(unsubResult || unsubError) && (
+          <div className="pt-1">
+            <UnsubscribeResultBanner
+              result={unsubResult}
+              error={unsubError}
+              isRetrying={unsubscribeMutation.isPending}
+              onRetry={() => void handleUnsubscribeSender()}
+              onDismiss={() => {
+                setUnsubResult(null);
+                setUnsubError(null);
+              }}
+            />
           </div>
         )}
       </header>

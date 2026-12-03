@@ -26,6 +26,13 @@ export const tuulikQueryKeys = {
     [...tuulikQueryKeys.messages(), "search", params] as const,
   providerDetection: (email: string) =>
     [...tuulikQueryKeys.all, "provider-detection", email.trim().toLowerCase()] as const,
+  analysisStatsAll: () => [...tuulikQueryKeys.all, "analysis-stats"] as const,
+  analysisStats: (windowDays: number) =>
+    [...tuulikQueryKeys.all, "analysis-stats", windowDays] as const,
+  distillationRunsAll: () => [...tuulikQueryKeys.all, "distillation-runs"] as const,
+  distillationRuns: (limit: number | null) =>
+    [...tuulikQueryKeys.all, "distillation-runs", limit ?? "default"] as const,
+  cleanupPlan: () => [...tuulikQueryKeys.all, "cleanup-plan"] as const,
 };
 
 export function daemonStatusQueryOptions(transport: TuulikTransport) {

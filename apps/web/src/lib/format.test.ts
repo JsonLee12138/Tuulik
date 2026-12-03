@@ -6,9 +6,14 @@ import {
   formatHitRate,
   formatRelativeTime,
   formatScheduleLabel,
+  formatTokenCount,
   getApprovalKindLabel,
+  getApprovalResolutionMeta,
   getApprovalSourceLabel,
+  getCleanupActionMeta,
   getCredentialKindLabel,
+  getDistillationStatusMeta,
+  getDistillationTierMeta,
   getProviderLabel,
   getSyncStatusMeta,
   getUrgencyMeta,
@@ -102,5 +107,20 @@ describe("Presentation format helpers", () => {
     expect(formatRelativeTime(futureIso, now)).toBe(formatDateTimeLabel(futureIso));
     expect(formatRelativeTime("2026-12-03T11:59:30Z", now)).toBe("刚刚");
     expect(formatRelativeTime("2026-12-03T11:55:00Z", now)).toBe("5 分钟前");
+  });
+
+  it("formats token counts and Phase 3B/4A enum metadata cleanly", () => {
+    expect(formatTokenCount(0)).toBe("0");
+    expect(formatTokenCount(-10)).toBe("0");
+    expect(formatTokenCount(Number.NaN)).toBe("0");
+    expect(formatTokenCount(1_086_400)).toBe("1,086,400");
+
+    expect(getCleanupActionMeta("expunge").isDestructive).toBe(true);
+    expect(getCleanupActionMeta("archive").isDestructive).toBe(false);
+    expect(getDistillationTierMeta("daily").label).toBe("日蒸馏");
+    expect(getDistillationTierMeta("weekly").label).toBe("周蒸馏");
+    expect(getDistillationTierMeta("monthly").label).toBe("月蒸馏");
+    expect(getDistillationStatusMeta("completed").label).toBe("已完成");
+    expect(getApprovalResolutionMeta("executed").label).toBe("已执行");
   });
 });
