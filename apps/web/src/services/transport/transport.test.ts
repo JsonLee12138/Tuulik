@@ -785,5 +785,19 @@ describe("Tuulik Transport Layer", () => {
           mem.id === memNoNoteResult.createdMemoryId && mem.userNote === null,
       ),
     ).toBe(true);
+
+    // deleteRule also removes correctionMemories by ID (matching Rust delete_rule)
+    expect(
+      await transport.deleteRule({ ruleId: memResult.createdMemoryId! }),
+    ).toEqual({ deleted: true });
+    expect(
+      await transport.deleteRule({ ruleId: memResult.createdMemoryId! }),
+    ).toEqual({ deleted: false });
+    const rulesAfterDeleteMem = await transport.listRules();
+    expect(
+      rulesAfterDeleteMem.correctionMemories.some(
+        (mem) => mem.id === memResult.createdMemoryId,
+      ),
+    ).toBe(false);
   });
 });

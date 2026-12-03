@@ -76,6 +76,10 @@ export function ReadingPane({
 
   const detail = detailQuery.data ?? null;
   const allowRemoteImages = detail ? allowedRemoteImageIds.has(detail.id) : false;
+  const categoryList = useMemo(
+    () => Array.from(categoriesById.values()),
+    [categoriesById],
+  );
 
   const resolvedHtmlUrl = useMemo(() => {
     if (!detail) {
@@ -208,7 +212,6 @@ export function ReadingPane({
 
   const urgency = getUrgencyMeta(detail.urgency);
   const categoryMeta = categoriesById.get(detail.categoryId);
-  const categoryList = Array.from(categoriesById.values());
   const senderInitial = (detail.fromName || detail.fromEmail).slice(0, 1).toUpperCase();
 
   const notifyUpcomingAction = (label: string, description: string) => {

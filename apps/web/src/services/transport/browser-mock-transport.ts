@@ -1628,9 +1628,17 @@ export class BrowserMockTransport implements TuulikTransport {
     await wait(this.delayMs);
     this.maybeThrow("deleteRule");
     const targetId = input.ruleId.trim();
-    const prevLength = this.hardRules.length;
+    const prevRuleCount = this.hardRules.length;
     this.hardRules = this.hardRules.filter((rule) => rule.id !== targetId);
-    return { deleted: this.hardRules.length < prevLength };
+    const prevMemoryCount = this.correctionMemories.length;
+    this.correctionMemories = this.correctionMemories.filter(
+      (memory) => memory.id !== targetId,
+    );
+    return {
+      deleted:
+        this.hardRules.length < prevRuleCount ||
+        this.correctionMemories.length < prevMemoryCount,
+    };
   }
 
   async getNotificationPolicy(): Promise<NotificationPolicy> {
@@ -1646,13 +1654,16 @@ export class BrowserMockTransport implements TuulikTransport {
     this.maybeThrow("saveNotificationPolicy");
 
     const interval = Math.round(input.digestIntervalMinutes);
-    if (!Number.isFinite(interval) || interval < 5 || interval > 1440) {
-      throw new Error("合并摘要间隔需介于 5 至 1440 分钟之间");
+    if (!Number.isFinite(interval) || interval < 1 || interval > 1440) {
+      throw new Error("合并摘要间隔需介于 1 至 1440 分钟之间");
     }
 
     const uniqueSortedTimes = Array.from(
       new Set(input.digestFixedTimes.map((t) => t.trim()).filter(Boolean)),
     ).sort();
+    if (uniqueSortedTimes.length > 24) {
+      throw new Error("固定推送时间点最多支持 24 个");
+    }
 
     const nextPolicy: NotificationPolicy = {
       digestIntervalMinutes: interval,

@@ -75,6 +75,13 @@ describe("Phase 3A Settings Panels", () => {
       // Zero plaintext secret / password inputs in AI config form
       expect(document.querySelectorAll('input[type="password"]')).toHaveLength(0);
 
+      // Global preference prompt enforces 4000-char limit & live counter
+      const promptArea = screen.getByLabelText("全局分类与提醒偏好说明");
+      expect(promptArea).toHaveAttribute("maxlength", "4000");
+      expect(screen.getByLabelText("全局偏好提示词字数")).toHaveTextContent(
+        /\/ 4000/,
+      );
+
       // Credential dropdown lists configured credentials by ID reference
       const genCredSelect = screen.getByLabelText(
         "System 2 关联凭据",
@@ -202,6 +209,74 @@ describe("Phase 3A Settings Panels", () => {
       });
       expect(await screen.findByText("AI 引擎配置已保存")).toBeInTheDocument();
     });
+
+    it("Required #2: guards unsaved slot config probes, invalidates probes on credential/cliExtraArgs edits, and forces null modelOverride on aiCli", async () => {
+      const user = userEvent.setup();
+      const transport = new BrowserMockTransport();
+      const probeSpy = vi.spyOn(transport, "probeAiSlot");
+
+      renderWithProviders(<AiEnginePanel />, transport);
+      await screen.findByLabelText("System 1 决策提供方");
+
+      // 1. Editing ONLY model keeps probe enabled and passes modelOverride
+      const decisionModelInput = screen.getByLabelText("System 1 模型标识");
+      await user.clear(decisionModelInput);
+      await user.type(decisionModelInput, "laya-triage-3b-mlx");
+      const decisionProbeBtn = screen.getByRole("button", {
+        name: "测试 System 1 连接与测速",
+      });
+      expect(decisionProbeBtn).toBeEnabled();
+      await user.click(decisionProbeBtn);
+      expect(await screen.findByText("18 ms")).toBeInTheDocument();
+      expect(probeSpy).toHaveBeenCalledWith({
+        slot: "decision",
+        modelOverride: "laya-triage-3b-mlx",
+      });
+
+      // 2. Changing System 1 credentialId invalidates previous probe result and disables probing until saved
+      await user.selectOptions(
+        screen.getByLabelText("System 1 关联凭据"),
+        "ai.openai.generative",
+      );
+      expect(screen.queryByText("18 ms")).not.toBeInTheDocument();
+      expect(decisionProbeBtn).toBeDisabled();
+      expect(
+        screen.getByText("检测到未保存的槽位配置变更，请先保存 AI 配置后再测速。"),
+      ).toBeInTheDocument();
+
+      // 3. Probe System 2 before changing credential -> shows 142 ms; changing credentialId invalidates & disables
+      const genProbeBtn = screen.getByRole("button", {
+        name: "测试 System 2 连接与测速",
+      });
+      await user.click(genProbeBtn);
+      expect(await screen.findByText("142 ms")).toBeInTheDocument();
+
+      await user.selectOptions(screen.getByLabelText("System 2 关联凭据"), "");
+      expect(screen.queryByText("142 ms")).not.toBeInTheDocument();
+      expect(genProbeBtn).toBeDisabled();
+
+      // 4. Switch System 2 to aiCli, save config, then probe -> must pass modelOverride: null and render read-only target badge
+      await user.selectOptions(screen.getByLabelText("System 2 生成式提供方"), "aiCli");
+      await user.click(screen.getByRole("button", { name: "保存 AI 配置" }));
+      expect(await screen.findByText("AI 引擎配置已保存")).toBeInTheDocument();
+
+      expect(genProbeBtn).toBeEnabled();
+      probeSpy.mockClear();
+      await user.click(genProbeBtn);
+      expect(await screen.findByText("92 ms")).toBeInTheDocument();
+      expect(probeSpy).toHaveBeenCalledWith({
+        slot: "generative",
+        modelOverride: null,
+      });
+      expect(screen.getByText("探测到可用 CLI 目标：")).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "agy" })).not.toBeInTheDocument();
+
+      // 5. Adding cliExtraArgs invalidates probe result and disables probe until saved
+      await user.type(screen.getByLabelText("新增 CLI 附加参数"), "--strict");
+      await user.click(screen.getByRole("button", { name: "添加参数" }));
+      expect(screen.queryByText("92 ms")).not.toBeInTheDocument();
+      expect(genProbeBtn).toBeDisabled();
+    });
   });
 
   describe("NotificationPolicyPanel", () => {
@@ -258,6 +333,56 @@ describe("Phase 3A Settings Panels", () => {
       });
       expect(await screen.findByText("风铃通知策略已保存")).toBeInTheDocument();
     });
+
+    it("aligns validation with Rust (1..=1440 interval, <=24 fixed times, quiet hours aria-invalid even when disabled, non-zero empty draft)", async () => {
+      const user = userEvent.setup();
+      const twentyFourTimes = Array.from({ length: 24 }, (_, idx) =>
+        `${String(idx).padStart(2, "0")}:00`,
+      );
+      const transport = new BrowserMockTransport({
+        notificationPolicy: {
+          digestIntervalMinutes: 30,
+          digestFixedTimes: twentyFourTimes,
+          quietHoursEnabled: false,
+          quietHoursStart: "invalid",
+          quietHoursEnd: "08:00",
+          otpBypassQuietHours: true,
+          otpBypassSilent: true,
+        },
+      });
+      const saveSpy = vi.spyOn(transport, "saveNotificationPolicy");
+
+      renderWithProviders(<NotificationPolicyPanel />, transport);
+      const intervalInput = await screen.findByLabelText("自定义合并摘要间隔（分钟）");
+
+      // Clearing interval input keeps empty string (does not snap to 0) and shows validation error
+      await user.clear(intervalInput);
+      expect(intervalInput).toHaveValue(null);
+      expect(
+        screen.getByText("合并摘要间隔需为 1 至 1440 之间的整数分钟"),
+      ).toBeInTheDocument();
+
+      // 1 minute is valid
+      await user.type(intervalInput, "1");
+      expect(
+        screen.queryByText("合并摘要间隔需为 1 至 1440 之间的整数分钟"),
+      ).not.toBeInTheDocument();
+
+      // Adding a 25th fixed time is blocked with clear message
+      await user.type(screen.getByLabelText("新增固定推送时间点"), "23:30");
+      await user.click(screen.getByRole("button", { name: "添加时间点" }));
+      expect(screen.getByText("固定推送时间点最多支持 24 个")).toBeInTheDocument();
+
+      // Submitting with invalid quietHoursStart fails even when quietHoursEnabled is false and wires aria-invalid + aria-describedby
+      await user.click(screen.getByRole("button", { name: "保存通知策略" }));
+      const quietStart = screen.getByLabelText("免打扰开始时间");
+      expect(quietStart).toHaveAttribute("aria-invalid", "true");
+      expect(quietStart).toHaveAttribute("aria-describedby");
+      expect(
+        screen.getByText("请填写有效的免打扰起止时间（24 小时制 HH:mm）"),
+      ).toBeInTheDocument();
+      expect(saveSpy).not.toHaveBeenCalled();
+    });
   });
 
   describe("RulesMemoryPanel", () => {
@@ -303,7 +428,8 @@ describe("Phase 3A Settings Panels", () => {
       expect(await screen.findByText("已撤销 L0 本地硬规则")).toBeInTheDocument();
     });
 
-    it("renders empty states when no hard rules or semantic memories exist and tolerates null userNote", async () => {
+    it("Required #1 & Optional #4: renders empty states, handles null originalCategoryId/userNote, and revokes semantic memory via delete_rule", async () => {
+      const user = userEvent.setup();
       const emptyTransport = new BrowserMockTransport({
         hardRules: [],
         correctionMemories: [],
@@ -315,14 +441,14 @@ describe("Phase 3A Settings Panels", () => {
       expect(screen.getByText("暂无 AI 语义纠错记忆")).toBeInTheDocument();
       unmount();
 
-      const nullNoteTransport = new BrowserMockTransport({
+      const nullFieldsTransport = new BrowserMockTransport({
         hardRules: [],
         correctionMemories: [
           {
-            id: "mem-null-note",
+            id: "mem-null-fields",
             senderDomain: "example.com",
             subjectPattern: "Weekly summary",
-            originalCategoryId: "promo",
+            originalCategoryId: null,
             correctedCategoryId: "newsletter",
             correctedUrgency: null,
             userNote: null,
@@ -330,10 +456,21 @@ describe("Phase 3A Settings Panels", () => {
           },
         ],
       });
+      const deleteSpy = vi.spyOn(nullFieldsTransport, "deleteRule");
 
-      renderWithProviders(<RulesMemoryPanel />, nullNoteTransport);
+      renderWithProviders(<RulesMemoryPanel />, nullFieldsTransport);
       expect(await screen.findByText("example.com")).toBeInTheDocument();
       expect(screen.getByText("Weekly summary")).toBeInTheDocument();
+      expect(screen.getByText("未分类")).toBeInTheDocument();
+
+      await user.click(
+        screen.getByRole("button", { name: "撤销语义记忆：Weekly summary" }),
+      );
+      await waitFor(() => {
+        expect(deleteSpy).toHaveBeenCalledWith({ ruleId: "mem-null-fields" });
+      });
+      expect(await screen.findByText("已撤销 AI 语义纠错记忆")).toBeInTheDocument();
+      expect(await screen.findByText("暂无 AI 语义纠错记忆")).toBeInTheDocument();
     });
   });
 });

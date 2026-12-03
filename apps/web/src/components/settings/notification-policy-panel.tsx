@@ -34,6 +34,9 @@ import { sanitizeCredentialError } from "@/services/queries/credentials";
 import type { NotificationPolicy } from "@/services/transport";
 
 const INTERVAL_PRESETS = [15, 30, 60, 120] as const;
+const MIN_DIGEST_INTERVAL_MINUTES = 1;
+const MAX_DIGEST_INTERVAL_MINUTES = 1440;
+const MAX_FIXED_TIMES_COUNT = 24;
 const TIME_24H_REGEX = /^([01]\d|2[0-3]):([0-5]\d)$/;
 
 function clonePolicy(policy: NotificationPolicy): NotificationPolicy {
@@ -51,12 +54,29 @@ function isValidTime24h(value: string): boolean {
   return TIME_24H_REGEX.test(value.trim());
 }
 
+function parseIntervalInput(raw: string): number | null {
+  const trimmed = raw.trim();
+  if (!/^\d+$/.test(trimmed)) {
+    return null;
+  }
+  const parsed = Number(trimmed);
+  if (
+    !Number.isInteger(parsed) ||
+    parsed < MIN_DIGEST_INTERVAL_MINUTES ||
+    parsed > MAX_DIGEST_INTERVAL_MINUTES
+  ) {
+    return null;
+  }
+  return parsed;
+}
+
 export function NotificationPolicyPanel() {
   const baseId = useId();
   const policyQuery = useNotificationPolicy();
   const savePolicyMutation = useSaveNotificationPolicy();
 
   const [draft, setDraft] = useState<NotificationPolicy | null>(null);
+  const [intervalInput, setIntervalInput] = useState<string | null>(null);
   const [newFixedTime, setNewFixedTime] = useState("");
   const [fixedTimeError, setFixedTimeError] = useState<string | null>(null);
   const [intervalError, setIntervalError] = useState<string | null>(null);
@@ -65,8 +85,13 @@ export function NotificationPolicyPanel() {
 
   const serverPolicy = policyQuery.data;
   const activePolicy = draft ?? serverPolicy ?? null;
+  const displayedInterval =
+    intervalInput ?? (activePolicy ? String(activePolicy.digestIntervalMinutes) : "");
   const isDirty = Boolean(
-    draft && serverPolicy && !arePoliciesEqual(draft, serverPolicy),
+    serverPolicy &&
+      ((draft && !arePoliciesEqual(draft, serverPolicy)) ||
+        (intervalInput !== null &&
+          intervalInput.trim() !== String(serverPolicy.digestIntervalMinutes))),
   );
 
   const updateDraft = (updater: (prev: NotificationPolicy) => NotificationPolicy) => {
@@ -79,6 +104,7 @@ export function NotificationPolicyPanel() {
 
   const handleReset = () => {
     setDraft(null);
+    setIntervalInput(null);
     setNewFixedTime("");
     setFixedTimeError(null);
     setIntervalError(null);
@@ -86,27 +112,48 @@ export function NotificationPolicyPanel() {
     setSaveError(null);
   };
 
-  const handleIntervalChange = (nextMinutes: number) => {
-    if (!Number.isFinite(nextMinutes)) {
-      setIntervalError("请输入有效的分钟数（5 ~ 1440）");
-      return;
-    }
-    const rounded = Math.round(nextMinutes);
-    if (rounded < 5 || rounded > 1440) {
-      setIntervalError("合并摘要间隔需介于 5 至 1440 分钟之间");
-    } else {
-      setIntervalError(null);
-    }
+  const handleIntervalPreset = (minutes: number) => {
+    setIntervalInput(String(minutes));
+    setIntervalError(null);
     updateDraft((prev) => ({
       ...prev,
-      digestIntervalMinutes: rounded,
+      digestIntervalMinutes: minutes,
+    }));
+  };
+
+  const handleIntervalTextChange = (raw: string) => {
+    setIntervalInput(raw);
+    setSaveError(null);
+    if (raw.trim().length === 0) {
+      setIntervalError("合并摘要间隔需为 1 至 1440 之间的整数分钟");
+      return;
+    }
+    const parsed = parseIntervalInput(raw);
+    if (parsed === null) {
+      setIntervalError("合并摘要间隔需为 1 至 1440 之间的整数分钟");
+      return;
+    }
+    setIntervalError(null);
+    updateDraft((prev) => ({
+      ...prev,
+      digestIntervalMinutes: parsed,
     }));
   };
 
   const handleAddFixedTime = () => {
+    if (!activePolicy) {
+      return;
+    }
     const trimmed = newFixedTime.trim();
     if (!isValidTime24h(trimmed)) {
       setFixedTimeError("请使用 24 小时制 HH:mm 格式（例如 09:00 或 18:30）");
+      return;
+    }
+    if (
+      !activePolicy.digestFixedTimes.includes(trimmed) &&
+      activePolicy.digestFixedTimes.length >= MAX_FIXED_TIMES_COUNT
+    ) {
+      setFixedTimeError(`固定推送时间点最多支持 ${MAX_FIXED_TIMES_COUNT} 个`);
       return;
     }
     setFixedTimeError(null);
@@ -128,6 +175,7 @@ export function NotificationPolicyPanel() {
   };
 
   const handleRemoveFixedTime = (timeToRemove: string) => {
+    setFixedTimeError(null);
     updateDraft((prev) => ({
       ...prev,
       digestFixedTimes: prev.digestFixedTimes.filter((item) => item !== timeToRemove),
@@ -141,39 +189,42 @@ export function NotificationPolicyPanel() {
     }
 
     let hasError = false;
-    if (
-      !Number.isInteger(activePolicy.digestIntervalMinutes) ||
-      activePolicy.digestIntervalMinutes < 5 ||
-      activePolicy.digestIntervalMinutes > 1440
-    ) {
-      setIntervalError("合并摘要间隔需为 5 至 1440 之间的整数分钟");
+    const parsedInterval = parseIntervalInput(displayedInterval);
+    if (parsedInterval === null) {
+      setIntervalError("合并摘要间隔需为 1 至 1440 之间的整数分钟");
       hasError = true;
     } else {
       setIntervalError(null);
     }
 
+    const normalizedTimes = Array.from(
+      new Set(activePolicy.digestFixedTimes.map((t) => t.trim()).filter(Boolean)),
+    ).sort();
+    if (normalizedTimes.length > MAX_FIXED_TIMES_COUNT) {
+      setFixedTimeError(`固定推送时间点最多支持 ${MAX_FIXED_TIMES_COUNT} 个`);
+      hasError = true;
+    }
+
+    // Always validate quiet hours time format even when quiet hours are toggled off (aligns with Rust dto_phase3.rs).
     if (
-      activePolicy.quietHoursEnabled &&
-      (!isValidTime24h(activePolicy.quietHoursStart) ||
-        !isValidTime24h(activePolicy.quietHoursEnd))
+      !isValidTime24h(activePolicy.quietHoursStart) ||
+      !isValidTime24h(activePolicy.quietHoursEnd)
     ) {
-      setQuietHoursError("请填写有效的免打扰起止时间（HH:mm）");
+      setQuietHoursError("请填写有效的免打扰起止时间（24 小时制 HH:mm）");
       hasError = true;
     } else {
       setQuietHoursError(null);
     }
 
-    if (hasError) {
+    if (hasError || parsedInterval === null) {
       return;
     }
 
     setSaveError(null);
     try {
       await savePolicyMutation.mutateAsync({
-        digestIntervalMinutes: activePolicy.digestIntervalMinutes,
-        digestFixedTimes: Array.from(
-          new Set(activePolicy.digestFixedTimes.map((t) => t.trim()).filter(Boolean)),
-        ).sort(),
+        digestIntervalMinutes: parsedInterval,
+        digestFixedTimes: normalizedTimes,
         quietHoursEnabled: activePolicy.quietHoursEnabled,
         quietHoursStart: activePolicy.quietHoursStart.trim(),
         quietHoursEnd: activePolicy.quietHoursEnd.trim(),
@@ -181,6 +232,7 @@ export function NotificationPolicyPanel() {
         otpBypassSilent: activePolicy.otpBypassSilent,
       });
       setDraft(null);
+      setIntervalInput(null);
       toast.add({
         type: "success",
         title: "风铃通知策略已保存",
@@ -241,6 +293,7 @@ export function NotificationPolicyPanel() {
     quietEnabled: `${baseId}-quiet-enabled`,
     quietStart: `${baseId}-quiet-start`,
     quietEnd: `${baseId}-quiet-end`,
+    quietHoursErr: `${baseId}-quiet-hours-error`,
     otpQuiet: `${baseId}-otp-quiet`,
     otpSilent: `${baseId}-otp-silent`,
   };
@@ -277,7 +330,7 @@ export function NotificationPolicyPanel() {
             <div className="flex flex-wrap items-center gap-2">
               <div className="flex flex-wrap items-center gap-1.5">
                 {INTERVAL_PRESETS.map((minutes) => {
-                  const isActive = activePolicy.digestIntervalMinutes === minutes;
+                  const isActive = displayedInterval.trim() === String(minutes);
                   return (
                     <Button
                       key={minutes}
@@ -285,7 +338,7 @@ export function NotificationPolicyPanel() {
                       variant={isActive ? "secondary" : "outline"}
                       size="xs"
                       aria-pressed={isActive}
-                      onClick={() => handleIntervalChange(minutes)}
+                      onClick={() => handleIntervalPreset(minutes)}
                       className={cn(
                         "h-7 px-2.5 text-xs tabular-nums",
                         isActive && "border-foreground/50 font-semibold",
@@ -301,19 +354,14 @@ export function NotificationPolicyPanel() {
                 <Input
                   id={ids.interval}
                   type="number"
-                  min={5}
-                  max={1440}
-                  step={5}
+                  min={MIN_DIGEST_INTERVAL_MINUTES}
+                  max={MAX_DIGEST_INTERVAL_MINUTES}
+                  step={1}
                   aria-label="自定义合并摘要间隔（分钟）"
                   aria-invalid={Boolean(intervalError)}
                   aria-describedby={intervalError ? ids.intervalErr : undefined}
-                  value={activePolicy.digestIntervalMinutes}
-                  onChange={(event) => {
-                    const parsed = Number(event.target.value);
-                    if (!Number.isNaN(parsed)) {
-                      handleIntervalChange(parsed);
-                    }
-                  }}
+                  value={displayedInterval}
+                  onChange={(event) => handleIntervalTextChange(event.target.value)}
                   className="h-7.5 w-24 text-right text-xs tabular-nums"
                 />
                 <span className="text-xs text-muted-foreground">分钟</span>
@@ -330,13 +378,18 @@ export function NotificationPolicyPanel() {
 
           {/* Fixed Push Time Slots */}
           <div className="space-y-2">
-            <label
-              htmlFor={ids.fixedTime}
-              className="flex items-center gap-1.5 text-xs font-medium text-foreground"
-            >
-              <ClockIcon className="size-3.5 text-muted-foreground" aria-hidden="true" />
-              固定摘要推送时间点（24 小时制 HH:mm）
-            </label>
+            <div className="flex items-center justify-between gap-2">
+              <label
+                htmlFor={ids.fixedTime}
+                className="flex items-center gap-1.5 text-xs font-medium text-foreground"
+              >
+                <ClockIcon className="size-3.5 text-muted-foreground" aria-hidden="true" />
+                固定摘要推送时间点（24 小时制 HH:mm）
+              </label>
+              <span className="text-[11px] tabular-nums text-muted-foreground">
+                {activePolicy.digestFixedTimes.length} / {MAX_FIXED_TIMES_COUNT}
+              </span>
+            </div>
             <div className="flex items-center gap-2">
               <Input
                 id={ids.fixedTime}
@@ -448,6 +501,8 @@ export function NotificationPolicyPanel() {
                 id={ids.quietStart}
                 type="time"
                 aria-label="免打扰开始时间"
+                aria-invalid={Boolean(quietHoursError)}
+                aria-describedby={quietHoursError ? ids.quietHoursErr : undefined}
                 disabled={!activePolicy.quietHoursEnabled}
                 value={activePolicy.quietHoursStart}
                 onChange={(event) => {
@@ -473,6 +528,8 @@ export function NotificationPolicyPanel() {
                 id={ids.quietEnd}
                 type="time"
                 aria-label="免打扰结束时间"
+                aria-invalid={Boolean(quietHoursError)}
+                aria-describedby={quietHoursError ? ids.quietHoursErr : undefined}
                 disabled={!activePolicy.quietHoursEnabled}
                 value={activePolicy.quietHoursEnd}
                 onChange={(event) => {
@@ -489,7 +546,7 @@ export function NotificationPolicyPanel() {
           </div>
 
           {quietHoursError && (
-            <p role="alert" className="text-xs text-destructive">
+            <p id={ids.quietHoursErr} role="alert" className="text-xs text-destructive">
               {quietHoursError}
             </p>
           )}

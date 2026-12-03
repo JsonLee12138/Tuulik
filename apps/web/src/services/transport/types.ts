@@ -318,7 +318,7 @@ export interface CorrectionMemorySummary {
   id: string;
   senderDomain: string;
   subjectPattern: string;
-  originalCategoryId: string;
+  originalCategoryId: string | null;
   correctedCategoryId: string;
   correctedUrgency: UrgencyLevel | null;
   userNote: string | null;

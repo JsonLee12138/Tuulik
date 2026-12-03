@@ -1,5 +1,5 @@
 import { QueryClient } from "@tanstack/react-query";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { AppProviders } from "@/components/providers";
@@ -8,6 +8,7 @@ import {
   BrowserMockTransport,
   DEFAULT_MOCK_CATEGORIES,
   createDefaultMockMessages,
+  type TriageMarkResult,
 } from "@/services/transport";
 import { MarkTriagePopover } from "./mark-triage-popover";
 import { MessageListPane } from "./message-list-pane";
@@ -284,5 +285,235 @@ describe("MarkTriagePopover & Entry Points (Phase 3A)", () => {
     // Popover opens without triggering onSelectMessage
     expect(await screen.findByText("调整分类与提醒方式")).toBeInTheDocument();
     expect(onSelectMessage).not.toHaveBeenCalled();
+  });
+
+  it("Required #3a & #3b: Undo deletes createdMemoryId and rolls back to pre-session baseline after multi-purpose warning switch", async () => {
+    const user = userEvent.setup();
+    const transport = new BrowserMockTransport();
+    const markSpy = vi.spyOn(transport, "markMessageTriage");
+    const deleteRuleSpy = vi.spyOn(transport, "deleteRule");
+    const queryClient = createTestQueryClient();
+
+    render(
+      <AppProviders
+        queryClient={queryClient}
+        transport={transport}
+        defaultThemePreference="light"
+      >
+        <ReadingPane
+          messageId="msg-collab-github-02"
+          categoriesById={CATEGORIES_BY_ID}
+          onToggleRead={vi.fn()}
+        />
+      </AppProviders>,
+    );
+
+    // Original baseline of msg-collab-github-02 is categoryId="collab", urgency="digest"
+    const triggerBtn = await screen.findByRole("button", {
+      name: "调整分类 / 提醒方式",
+    });
+    await user.click(triggerBtn);
+
+    // Step 1: Submit senderRule (work + instant) -> triggers warning and mutates cache
+    await user.click(
+      within(
+        await screen.findByRole("radiogroup", { name: "选择目标分类" }),
+      ).getByRole("radio", { name: /核心工作往来/ }),
+    );
+    await user.click(
+      within(screen.getByRole("radiogroup", { name: "选择通知实时性" })).getByRole(
+        "radio",
+        { name: /Instant/ },
+      ),
+    );
+    await user.click(
+      within(screen.getByRole("radiogroup", { name: "选择生效范围" })).getByRole(
+        "radio",
+        { name: /按发件人固定 L0 规则/ },
+      ),
+    );
+    await user.click(screen.getByRole("button", { name: "确认调整" }));
+
+    expect(await screen.findByText("多用途发件人保护提醒")).toBeInTheDocument();
+
+    // Step 2: Switch to semanticMemory within the same popover session & submit again
+    await user.click(
+      screen.getByRole("button", { name: "改用「教给 AI 记住此类语义」" }),
+    );
+    await waitFor(() => {
+      expect(deleteRuleSpy).toHaveBeenCalledWith({ ruleId: "rule-user-1" });
+    });
+
+    await user.type(
+      screen.getByLabelText("语义纠错备注（可选）"),
+      "PR 审核通知保持核心工作",
+    );
+    await user.click(screen.getByRole("button", { name: "确认调整" }));
+
+    // Step 3: Click Undo in the Toast -> must delete createdMemoryId AND restore ORIGINAL pre-session baseline (collab + digest)
+    const undoBtn = await screen.findByRole("button", { name: "撤销" });
+    await user.click(undoBtn);
+
+    await waitFor(() => {
+      expect(deleteRuleSpy).toHaveBeenCalledWith({ ruleId: "mem-user-1" });
+      expect(markSpy).toHaveBeenLastCalledWith({
+        messageId: "msg-collab-github-02",
+        categoryId: "collab",
+        urgency: "digest",
+        scope: "singleMessage",
+        userNote: null,
+      });
+    });
+    expect(
+      await screen.findByText("已删除刚创建的 AI 语义纠错记忆并恢复原邮件状态。"),
+    ).toBeInTheDocument();
+  });
+
+  it("Required #3c: ignores stale async triage response after switching to another message", async () => {
+    const user = userEvent.setup();
+    const transport = new BrowserMockTransport();
+    const messages = createDefaultMockMessages();
+    const msgA = messages.find((m) => m.id === "msg-collab-github-02")!;
+    const msgB = messages.find((m) => m.id === "msg-work-contract-03")!;
+    const queryClient = createTestQueryClient();
+
+    let resolvePending!: (result: TriageMarkResult) => void;
+    vi.spyOn(transport, "markMessageTriage").mockImplementationOnce(
+      () =>
+        new Promise<TriageMarkResult>((resolve) => {
+          resolvePending = resolve;
+        }),
+    );
+
+    const { rerender } = render(
+      <AppProviders
+        queryClient={queryClient}
+        transport={transport}
+        defaultThemePreference="light"
+      >
+        <MarkTriagePopover
+          message={msgA}
+          categories={DEFAULT_MOCK_CATEGORIES}
+          trigger={<button type="button">调整分类 / 提醒方式</button>}
+        />
+      </AppProviders>,
+    );
+
+    await user.click(screen.getByRole("button", { name: "调整分类 / 提醒方式" }));
+    await user.click(
+      within(
+        await screen.findByRole("radiogroup", { name: "选择生效范围" }),
+      ).getByRole("radio", { name: /按发件人固定 L0 规则/ }),
+    );
+    await user.click(screen.getByRole("button", { name: "确认调整" }));
+
+    // Switch to message B before message A's request resolves, and open B's popover
+    rerender(
+      <AppProviders
+        queryClient={queryClient}
+        transport={transport}
+        defaultThemePreference="light"
+      >
+        <MarkTriagePopover
+          message={msgB}
+          categories={DEFAULT_MOCK_CATEGORIES}
+          trigger={<button type="button">调整分类 / 提醒方式</button>}
+        />
+      </AppProviders>,
+    );
+    await user.click(screen.getByRole("button", { name: "调整分类 / 提醒方式" }));
+    expect(await screen.findByText(/zhiyuan\.lin@tuulik\.dev/)).toBeInTheDocument();
+
+    // Now resolve message A with a multiPurposeSenderWarning -> must NOT pollute message B's popover
+    await act(async () => {
+      resolvePending({
+        messageId: msgA.id,
+        categoryId: "work",
+        urgency: "instant",
+        scope: "senderRule",
+        createdRuleId: "rule-stale-1",
+        createdMemoryId: null,
+        multiPurposeSenderWarning: "STALE_WARNING_FROM_MSG_A",
+      });
+      await Promise.resolve();
+    });
+
+    expect(screen.queryByText("STALE_WARNING_FROM_MSG_A")).not.toBeInTheDocument();
+  });
+
+  it("Required #4: supports WAI-ARIA APG arrow-key navigation and roving tabIndex across all 3 radiogroups", async () => {
+    const user = userEvent.setup();
+    const transport = new BrowserMockTransport();
+    const cloudflareMsg = createDefaultMockMessages().find(
+      (m) => m.id === "msg-finance-cloudflare-04",
+    )!;
+
+    render(
+      <AppProviders
+        queryClient={createTestQueryClient()}
+        transport={transport}
+        defaultThemePreference="light"
+      >
+        <MarkTriagePopover
+          message={cloudflareMsg}
+          categories={DEFAULT_MOCK_CATEGORIES}
+          trigger={<button type="button">调整分类 / 提醒方式</button>}
+        />
+      </AppProviders>,
+    );
+
+    await user.click(screen.getByRole("button", { name: "调整分类 / 提醒方式" }));
+
+    // 1. Category radiogroup: roving tabIndex (only finance is 0), ArrowRight advances & moves focus
+    const categoryGroup = await screen.findByRole("radiogroup", {
+      name: "选择目标分类",
+    });
+    const categoryRadios = within(categoryGroup).getAllByRole("radio");
+    expect(
+      categoryRadios.filter((el) => el.getAttribute("tabindex") === "0"),
+    ).toHaveLength(1);
+    const financeIdx = DEFAULT_MOCK_CATEGORIES.findIndex((c) => c.id === "finance");
+    expect(categoryRadios[financeIdx]).toHaveAttribute("tabindex", "0");
+
+    act(() => {
+      categoryRadios[financeIdx]!.focus();
+    });
+    fireEvent.keyDown(categoryRadios[financeIdx]!, { key: "ArrowRight" });
+    const nextCatIdx = (financeIdx + 1) % DEFAULT_MOCK_CATEGORIES.length;
+    expect(categoryRadios[nextCatIdx]).toHaveAttribute("aria-checked", "true");
+    expect(categoryRadios[nextCatIdx]).toHaveAttribute("tabindex", "0");
+    expect(categoryRadios[financeIdx]).toHaveAttribute("tabindex", "-1");
+    expect(document.activeElement).toBe(categoryRadios[nextCatIdx]);
+
+    // 2. Urgency radiogroup: ArrowLeft wraps around & moves focus
+    const urgencyGroup = screen.getByRole("radiogroup", {
+      name: "选择通知实时性",
+    });
+    const urgencyRadios = within(urgencyGroup).getAllByRole("radio");
+    expect(
+      urgencyRadios.filter((el) => el.getAttribute("tabindex") === "0"),
+    ).toHaveLength(1);
+    const digestRadio = urgencyRadios[1]!;
+    act(() => {
+      digestRadio.focus();
+    });
+    fireEvent.keyDown(digestRadio, { key: "ArrowLeft" });
+    expect(urgencyRadios[0]).toHaveAttribute("aria-checked", "true");
+    expect(urgencyRadios[0]).toHaveAttribute("tabindex", "0");
+    expect(document.activeElement).toBe(urgencyRadios[0]);
+
+    // 3. Scope radiogroup: ArrowUp from first wraps to last ("semanticMemory") & reveals userNote textarea
+    const scopeGroup = screen.getByRole("radiogroup", { name: "选择生效范围" });
+    const scopeRadios = within(scopeGroup).getAllByRole("radio");
+    expect(scopeRadios[0]).toHaveAttribute("tabindex", "0");
+    act(() => {
+      scopeRadios[0]!.focus();
+    });
+    fireEvent.keyDown(scopeRadios[0]!, { key: "ArrowUp" });
+    const lastScopeRadio = scopeRadios[scopeRadios.length - 1]!;
+    expect(lastScopeRadio).toHaveAttribute("aria-checked", "true");
+    expect(lastScopeRadio).toHaveAttribute("tabindex", "0");
+    expect(document.activeElement).toBe(lastScopeRadio);
+    expect(screen.getByLabelText("语义纠错备注（可选）")).toBeInTheDocument();
   });
 });

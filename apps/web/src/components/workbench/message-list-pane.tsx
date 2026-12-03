@@ -1,4 +1,4 @@
-import { useCallback, type KeyboardEvent } from "react";
+import { useCallback, useMemo, type KeyboardEvent } from "react";
 import {
   ArchiveIcon,
   CheckSquareIcon,
@@ -177,7 +177,10 @@ export function MessageListPane({
     });
   };
 
-  const categoryList = Array.from(categoriesById.values());
+  const categoryList = useMemo(
+    () => Array.from(categoriesById.values()),
+    [categoriesById],
+  );
 
   return (
     <section
