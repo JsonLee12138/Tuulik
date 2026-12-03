@@ -13,6 +13,7 @@ pub mod server;
 pub mod sync_runner;
 pub mod sync_supervisor;
 pub mod tray;
+pub mod triage_pipeline;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -68,6 +69,10 @@ pub use crate::tray::{
     TRAY_ITEM_SYNC_ALL, TrayAction, TrayActionDispatcher, TrayActionResult,
     TrayMenuItemModel, TrayMenuModel, build_tray_menu_model,
     summarize_persisted_accounts, summarize_supervisor_snapshot,
+};
+pub use crate::triage_pipeline::{
+    BellDispatchSink, NoopBellDispatchSink, TriageOutcome, TriagePipeline,
+    TriagedBellDispatch, spawn_triage_event_consumer,
 };
 
 /// Top-level headless daemon runtime container.

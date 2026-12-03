@@ -16,6 +16,7 @@ pub mod error;
 pub mod sanitizer;
 pub mod service;
 pub mod storage;
+pub mod triage;
 
 pub use adapters::{
     ApprovalPrompter, AutostartManager, BackgroundScheduler, KeyStore,
@@ -77,6 +78,12 @@ pub use storage::{
     AccountSyncRecord, AiWindowStats, ApprovalRecord, CredentialMetadataRecord,
     MailEventRecord, Storage, StoredMessageHtml, SyncCheckpointRecord,
     build_sanitized_html_url,
+};
+pub use triage::{
+    CategoryPromptRecord, CorrectionMemoryRecord, EnabledHardRule,
+    HIGH_CONFIDENCE_OTP_THRESHOLD, L0EvalInput, L0RuleMatch, OtpActionKind,
+    OtpExtraction, TriageMessageSnapshot, TriagePersistenceUpdate,
+    compute_subject_fingerprint, evaluate_l0_rules, extract_otp_heuristic,
 };
 
 #[cfg(test)]

@@ -42,6 +42,10 @@ use crate::storage::{
     AccountSyncRecord, CredentialMetadataRecord, MailEventRecord, Storage,
     SyncCheckpointRecord,
 };
+use crate::triage::{
+    CategoryPromptRecord, CorrectionMemoryRecord, L0EvalInput, L0RuleMatch,
+    TriageMessageSnapshot, TriagePersistenceUpdate,
+};
 
 const THIRTY_DAYS_SECS: i64 = 30 * 24 * 60 * 60;
 
@@ -1077,6 +1081,84 @@ impl TuulikService {
         validate_notification_policy(policy)?;
         self.lock_storage()?
             .save_notification_policy(policy, unix_now_secs())
+    }
+
+    /// Evaluate enabled L0 hard rules against `input` and increment `hit_count`
+    /// atomically on match (`< 5ms`, `0` tokens).
+    pub fn evaluate_and_record_l0_rule(
+        &self,
+        input: &L0EvalInput<'_>,
+    ) -> Result<Option<L0RuleMatch>, CoreError> {
+        self.lock_storage()?
+            .evaluate_and_record_l0_rule(input, unix_now_secs())
+    }
+
+    /// List category natural-language prompt specifications for L2 prompt
+    /// assembly.
+    pub fn list_categories_for_prompt(
+        &self,
+    ) -> Result<Vec<CategoryPromptRecord>, CoreError> {
+        self.lock_storage()?.list_categories_for_prompt()
+    }
+
+    /// Fetch `(category_name, default_urgency)` for a category ID.
+    pub fn get_category_meta(
+        &self,
+        category_id: &str,
+    ) -> Result<Option<(String, crate::domain::Urgency)>, CoreError> {
+        self.lock_storage()?.get_category_meta(category_id)
+    }
+
+    /// List active `correction_memory` records for L2 Top-K few-shot recall.
+    pub fn list_active_correction_memories(
+        &self,
+    ) -> Result<Vec<CorrectionMemoryRecord>, CoreError> {
+        self.lock_storage()?.list_active_correction_memories()
+    }
+
+    /// Load a message snapshot for 3-layer triage evaluation.
+    pub fn get_message_for_triage(
+        &self,
+        message_id: &str,
+    ) -> Result<Option<TriageMessageSnapshot>, CoreError> {
+        self.lock_storage()?.get_message_for_triage(message_id)
+    }
+
+    /// Load message snapshots for `(account_id, remote_uids)` arrived in a sync
+    /// batch.
+    pub fn list_messages_for_triage_by_uids(
+        &self,
+        account_id: &str,
+        remote_uids: &[u32],
+    ) -> Result<Vec<TriageMessageSnapshot>, CoreError> {
+        self.lock_storage()?
+            .list_messages_for_triage_by_uids(account_id, remote_uids)
+    }
+
+    /// Atomically persist a 3-layer triage outcome to `messages` and
+    /// `analysis_records`, returning the newly created `analysis_records.id`.
+    pub fn apply_triage_result(
+        &self,
+        update: &TriagePersistenceUpdate,
+    ) -> Result<String, CoreError> {
+        self.lock_storage()?.apply_triage_result(update)
+    }
+
+    /// Count analysis records persisted for a message.
+    pub fn count_analysis_records_for_message(
+        &self,
+        message_id: &str,
+    ) -> Result<u64, CoreError> {
+        self.lock_storage()?
+            .count_analysis_records_for_message(message_id)
+    }
+
+    /// Insert a semantic correction memory record for triage few-shot recall.
+    pub fn add_correction_memory_for_triage(
+        &self,
+        memory: &crate::dto::NewCorrectionMemory,
+    ) -> Result<(), CoreError> {
+        self.lock_storage()?.insert_correction_memory(memory)
     }
 
     fn lock_storage(

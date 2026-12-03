@@ -12,6 +12,7 @@ mod credentials;
 mod messages;
 mod schema;
 pub mod search;
+mod triage;
 
 use std::path::Path;
 
