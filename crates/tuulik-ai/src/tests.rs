@@ -260,6 +260,7 @@ fn laya_sidecar_rejects_ssrf_bypasses_and_config_redacts_secrets() {
         "http://127.0.0.1:18421",
         "http://127.0.0.1:18421/v1/classify",
         "http://localhost",
+        "http://LOCALHOST:18421",
         "http://localhost:8080/health",
         "http://[::1]:18421/classify",
         "http://[::1]",
@@ -289,6 +290,8 @@ fn laya_sidecar_rejects_ssrf_bypasses_and_config_redacts_secrets() {
         "http://127.0.0.1:abc",
         "http://localhost:",
         "http://localhost?evil=1",
+        "http://a你好世界",
+        "http://你好世界:18421",
     ] {
         assert!(
             LayaSidecarSlot::new(LayaSidecarConfig {

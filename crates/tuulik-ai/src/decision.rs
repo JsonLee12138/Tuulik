@@ -146,8 +146,10 @@ pub fn validate_loopback_http_url(url: &str) -> Result<(), AiError> {
         rest
     } else if let Some(rest) = authority.strip_prefix("127.0.0.1") {
         rest
-    } else if authority.len() >= 9
-        && authority[..9].eq_ignore_ascii_case("localhost")
+    } else if authority
+        .as_bytes()
+        .get(..9)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"localhost"))
     {
         &authority[9..]
     } else {
