@@ -1,12 +1,19 @@
-export type AccountSyncStatus = "idle" | "syncing" | "error" | "auth_expired";
+export type AccountSyncStatus = "idle" | "syncing" | "error" | "authExpired";
 
 export type UrgencyLevel = "instant" | "digest" | "silent";
 
 export type ApprovalProposalKind =
-  | "expunge_messages"
-  | "batch_cleanup"
-  | "rule_distillation"
-  | "unsubscribe_sender";
+  | "expungeMessages"
+  | "bulkCrossCategoryDelete"
+  | "highRiskUnsubscribe"
+  | "highRiskRuleChange";
+
+export type ApprovalProposalSource =
+  | "mcpClient"
+  | "daemonDistill"
+  | "bulkCleanup"
+  | "userWorkflow"
+  | (string & {});
 
 export interface DaemonStatus {
   connected: boolean;
@@ -42,9 +49,9 @@ export interface ApprovalProposalSummary {
   kind: ApprovalProposalKind | (string & {});
   title: string;
   affectedCount: number;
-  source: string;
+  source: ApprovalProposalSource;
   createdAt: string;
-  scheduledWindow: string;
+  scheduledWindow: string | null;
 }
 
 export interface AiRoutingStatus {
@@ -58,12 +65,46 @@ export interface AiRoutingStatus {
   aiCalls30d: number;
 }
 
+export type CredentialKind =
+  | "mailPassword"
+  | "mailOauthToken"
+  | "aiApiKey"
+  | "custom";
+
+export interface CredentialSummary {
+  id: string;
+  label: string;
+  kind: CredentialKind;
+  accountOrProvider: string;
+  updatedAt: string;
+  configured: boolean;
+}
+
+export interface SaveCredentialInput {
+  id: string;
+  label: string;
+  kind: CredentialKind;
+  accountOrProvider: string;
+  secret: string;
+}
+
+export interface DeleteCredentialInput {
+  id: string;
+}
+
+export interface DeleteCredentialResult {
+  deleted: boolean;
+}
+
 export const TUULIK_COMMANDS = {
   getDaemonStatus: "get_daemon_status",
   listAccounts: "list_accounts",
   listCategories: "list_categories",
   listPendingApprovals: "list_pending_approvals",
   getAiRoutingStatus: "get_ai_routing_status",
+  listCredentials: "list_credentials",
+  saveCredential: "save_credential",
+  deleteCredential: "delete_credential",
 } as const;
 
 export type TuulikCommandName = (typeof TUULIK_COMMANDS)[keyof typeof TUULIK_COMMANDS];
@@ -77,4 +118,7 @@ export interface TuulikTransport {
   listCategories(): Promise<CategorySummary[]>;
   listPendingApprovals(): Promise<ApprovalProposalSummary[]>;
   getAiRoutingStatus(): Promise<AiRoutingStatus>;
+  listCredentials(): Promise<CredentialSummary[]>;
+  saveCredential(input: SaveCredentialInput): Promise<CredentialSummary>;
+  deleteCredential(input: DeleteCredentialInput): Promise<DeleteCredentialResult>;
 }

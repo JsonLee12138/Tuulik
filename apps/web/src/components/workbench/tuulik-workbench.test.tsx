@@ -10,6 +10,7 @@ import {
   DEFAULT_MOCK_AI_ROUTING,
   DEFAULT_MOCK_APPROVALS,
   DEFAULT_MOCK_CATEGORIES,
+  DEFAULT_MOCK_CREDENTIALS,
   DEFAULT_MOCK_DAEMON_STATUS,
   type TuulikTransport,
 } from "@/services/transport";
@@ -167,13 +168,14 @@ describe("TuulikWorkbench Phase 1B Shell", () => {
 
     await screen.findByText("待审批提案队列");
 
-    // Open Batched Approval Review Center
+    // Open Batched Approval Review Center (verifies camelCase enums and nullable scheduledWindow)
     await user.click(screen.getByRole("button", { name: /待审批提案队列/ }));
     expect(
       await screen.findByText(/永久清理 90 天前已读营销邮件/),
     ).toBeInTheDocument();
     expect(screen.getByText("影响 148 项")).toBeInTheDocument();
-    expect(screen.getByText("mcp:orca-agent")).toBeInTheDocument();
+    expect(screen.getByText("MCP 客户端")).toBeInTheDocument();
+    expect(screen.getByText("计划窗：待分配审阅窗口")).toBeInTheDocument();
 
     // Close via Escape, then open AI Engine panel
     await user.keyboard("{Escape}");
@@ -185,6 +187,21 @@ describe("TuulikWorkbench Phase 1B Shell", () => {
       screen.getByText("L2 GenerativeSlot · System 2 生成式模型"),
     ).toBeInTheDocument();
     expect(screen.getByText("近 30 天 L0 本地规则拦截率")).toBeInTheDocument();
+
+    // Close via Escape, then open Settings > Credentials sheet from sidebar
+    await user.keyboard("{Escape}");
+    await user.click(screen.getByRole("button", { name: /设置/ }));
+    expect(await screen.findByRole("tab", { name: "凭据管理" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { level: 3, name: "已配置凭据" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { level: 3, name: "新增加密凭据" })).toBeInTheDocument();
+    expect(await screen.findByText("个人主邮箱 OAuth 令牌")).toBeInTheDocument();
+
+    // Switch to Appearance tab, close sheet, reopen -> controlled Tabs resets cleanly to default "凭据管理"
+    await user.click(screen.getByRole("tab", { name: "外观与偏好" }));
+    expect(await screen.findByText("界面主题")).toBeInTheDocument();
+    await user.keyboard("{Escape}");
+    await user.click(screen.getByRole("button", { name: /设置/ }));
+    expect(await screen.findByRole("heading", { level: 3, name: "已配置凭据" })).toBeInTheDocument();
   });
 
   it("handles Cmd/Ctrl+K with IME/modifier/repeat guards and toggles light/dark theme", async () => {
@@ -231,6 +248,31 @@ describe("TuulikWorkbench Phase 1B Shell", () => {
     await waitFor(() => {
       expect(document.documentElement.classList.contains("dark")).toBe(false);
     });
+
+    // Open Settings > Credentials from command palette
+    fireEvent.keyDown(window, { key: "k", ctrlKey: true });
+    await user.click(await screen.findByText("打开设置与凭据管理"));
+    expect(await screen.findByRole("tab", { name: "凭据管理" })).toBeInTheDocument();
+  });
+
+  it("renders camelCase authExpired sync status cleanly in sidebar", async () => {
+    const baseAccount = DEFAULT_MOCK_ACCOUNTS[0];
+    expect(baseAccount).toBeDefined();
+    if (!baseAccount) {
+      throw new Error("Expected DEFAULT_MOCK_ACCOUNTS[0]");
+    }
+    const transport = new BrowserMockTransport({
+      accounts: [
+        {
+          ...baseAccount,
+          syncStatus: "authExpired",
+        },
+      ],
+    });
+
+    renderWorkbench(transport);
+    const nav = screen.getByRole("navigation", { name: "Tuulik 导航栏" });
+    expect(await within(nav).findByText("需重新授权")).toBeInTheDocument();
   });
 
   it("shows Phase 2 placeholder instead of hardcoded fake emails when running on Tauri transport", async () => {
@@ -241,6 +283,9 @@ describe("TuulikWorkbench Phase 1B Shell", () => {
       listCategories: vi.fn().mockResolvedValue(DEFAULT_MOCK_CATEGORIES),
       listPendingApprovals: vi.fn().mockResolvedValue(DEFAULT_MOCK_APPROVALS),
       getAiRoutingStatus: vi.fn().mockResolvedValue(DEFAULT_MOCK_AI_ROUTING),
+      listCredentials: vi.fn().mockResolvedValue(DEFAULT_MOCK_CREDENTIALS),
+      saveCredential: vi.fn().mockResolvedValue(DEFAULT_MOCK_CREDENTIALS[0]),
+      deleteCredential: vi.fn().mockResolvedValue({ deleted: true }),
     };
 
     renderWorkbench(tauriTransport);
@@ -281,6 +326,9 @@ describe("TuulikWorkbench Phase 1B Shell", () => {
       listCategories: () => neverResolving,
       listPendingApprovals: () => neverResolving,
       getAiRoutingStatus: () => neverResolving,
+      listCredentials: () => neverResolving,
+      saveCredential: () => neverResolving,
+      deleteCredential: () => neverResolving,
     };
 
     renderWorkbench(pendingTransport);
@@ -304,6 +352,9 @@ describe("TuulikWorkbench Phase 1B Shell", () => {
       listCategories: vi.fn().mockRejectedValue(new Error("IPC socket timeout")),
       listPendingApprovals: vi.fn().mockRejectedValue(new Error("IPC socket timeout")),
       getAiRoutingStatus: vi.fn().mockRejectedValue(new Error("IPC socket timeout")),
+      listCredentials: vi.fn().mockRejectedValue(new Error("IPC socket timeout")),
+      saveCredential: vi.fn().mockRejectedValue(new Error("IPC socket timeout")),
+      deleteCredential: vi.fn().mockRejectedValue(new Error("IPC socket timeout")),
     };
 
     renderWorkbench(failingTransport);

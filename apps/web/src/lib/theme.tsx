@@ -11,16 +11,11 @@ import {
 export type ThemePreference = "system" | "light" | "dark";
 export type ResolvedTheme = "light" | "dark";
 
-export const THEME_STORAGE_KEY = "tuulik.theme.preference";
-
 /**
- * Synchronous first-paint theme boot script injected into `<head>` to prevent dark-mode FOUC.
- * NOTE (Phase 1A Tauri CSP): When locking down `app.security.csp` in `tauri.conf.json`,
- * allow this inline boot script via its SHA-256 hash or matching `script-src` policy.
+ * Must stay in sync with `apps/web/public/theme-init.js` (loaded synchronously
+ * in `<head>` under strict `script-src 'self'` CSP to prevent first-paint FOUC).
  */
-export const THEME_INIT_SCRIPT = `(function(){try{var p=localStorage.getItem(${JSON.stringify(
-  THEME_STORAGE_KEY,
-)});var m=window.matchMedia&&window.matchMedia("(prefers-color-scheme: dark)").matches;var d=p==="dark"||(p!=="light"&&m);var r=document.documentElement;r.classList.toggle("dark",d);r.style.colorScheme=d?"dark":"light";}catch(_e){}})();`;
+export const THEME_STORAGE_KEY = "tuulik.theme.preference";
 
 interface ThemeContextValue {
   preference: ThemePreference;

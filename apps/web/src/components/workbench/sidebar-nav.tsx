@@ -6,6 +6,7 @@ import {
   MailIcon,
   MoonIcon,
   RefreshCwIcon,
+  SettingsIcon,
   ShieldAlertIcon,
   SunIcon,
 } from "lucide-react";
@@ -62,6 +63,7 @@ export interface SidebarNavProps {
   onOpenCommandPalette: () => void;
   onOpenApprovals: () => void;
   onOpenAiRouting: () => void;
+  onOpenSettings: () => void;
   onRetryLoad: () => void;
 }
 
@@ -103,6 +105,7 @@ export function SidebarNav({
   onOpenCommandPalette,
   onOpenApprovals,
   onOpenAiRouting,
+  onOpenSettings,
   onRetryLoad,
 }: SidebarNavProps) {
   const { resolvedTheme, toggleTheme } = useTheme();
@@ -384,6 +387,19 @@ export function SidebarNav({
                   L0 {formatHitRate(aiRoutingStatus.l0HitRate30d)}
                 </span>
               )}
+            </SidebarMenuButton>
+          </SidebarMenuItem>
+
+          <SidebarMenuItem>
+            <SidebarMenuButton
+              onClick={onOpenSettings}
+              className="h-8.5 justify-between px-2.5"
+            >
+              <span className="flex min-w-0 items-center gap-2">
+                <SettingsIcon className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+                <span className="truncate text-xs font-medium">设置</span>
+              </span>
+              <span className="text-[11px] text-muted-foreground">凭据管理</span>
             </SidebarMenuButton>
           </SidebarMenuItem>
         </SidebarMenu>

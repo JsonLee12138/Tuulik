@@ -1,6 +1,9 @@
 import "@testing-library/jest-dom/vitest";
 import { cleanup } from "@testing-library/react";
+import { MotionGlobalConfig } from "motion/react";
 import { afterEach, vi } from "vitest";
+
+MotionGlobalConfig.skipAnimations = true;
 
 afterEach(() => {
   cleanup();
@@ -10,7 +13,7 @@ if (typeof window !== "undefined" && !window.matchMedia) {
   Object.defineProperty(window, "matchMedia", {
     writable: true,
     value: vi.fn().mockImplementation((query: string) => ({
-      matches: false,
+      matches: query === "(prefers-reduced-motion: reduce)",
       media: query,
       onchange: null,
       addListener: vi.fn(),
@@ -35,8 +38,27 @@ if (typeof HTMLElement !== "undefined" && !HTMLElement.prototype.scrollIntoView)
   HTMLElement.prototype.scrollIntoView = vi.fn();
 }
 
+if (typeof window !== "undefined") {
+  window.scrollTo = vi.fn();
+}
+
 if (typeof Element !== "undefined" && !Element.prototype.getAnimations) {
   Element.prototype.getAnimations = () => [];
+}
+
+if (typeof Element !== "undefined" && !Element.prototype.animate) {
+  Element.prototype.animate = () =>
+    ({
+      playState: "running",
+      pause() {},
+      play() {},
+      cancel() {},
+      finish() {},
+      reverse() {},
+      addEventListener() {},
+      removeEventListener() {},
+      finished: Promise.resolve(),
+    }) as unknown as Animation;
 }
 
 if (typeof globalThis.SVGGeometryElement === "undefined" && typeof SVGElement !== "undefined") {
