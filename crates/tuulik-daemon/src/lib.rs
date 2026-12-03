@@ -35,7 +35,9 @@ pub use crate::server::{
     HANDSHAKE_IO_TIMEOUT, MAX_ACTIVE_CONNECTIONS,
 };
 pub use crate::sync_runner::{
-    AccountSyncExecutor, LiveImapSyncExecutor, run_account_sync,
+    AccountSyncExecutor, AsyncImapStream, BoxImapStreamFuture,
+    ImapStreamConnector, LiveImapSyncExecutor, ServiceAuthStateSink,
+    TlsImapStreamConnector, run_account_sync,
 };
 
 /// Top-level headless daemon runtime container.

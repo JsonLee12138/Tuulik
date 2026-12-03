@@ -326,6 +326,99 @@ impl OAuthTokenSet {
     }
 }
 
+/// Persisted `OAuth2` payload stored in [`LazyCredentialStore`].
+///
+/// Fully backwards-compatible with plain [`OAuthTokenSet`] JSON while allowing
+/// optional client metadata (`clientId`, `tokenUrl`, `redirectUri`,
+/// `providerId`) to ride alongside tokens for headless single-flight refresh.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StoredOAuthBundle {
+    #[serde(flatten)]
+    pub tokens: OAuthTokenSet,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub redirect_uri: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_id: Option<String>,
+}
+
+impl fmt::Debug for StoredOAuthBundle {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("StoredOAuthBundle")
+            .field("tokens", &self.tokens)
+            .field("client_id", &self.client_id)
+            .field("token_url", &self.token_url)
+            .field("redirect_uri", &self.redirect_uri)
+            .field("provider_id", &self.provider_id)
+            .finish()
+    }
+}
+
+impl StoredOAuthBundle {
+    /// Resolve an [`OAuthProviderConfig`] when client metadata (`client_id`
+    /// plus either a known provider or explicit `token_url`) is present.
+    pub fn resolve_provider_config(
+        &self,
+        fallback_provider_id: &str,
+    ) -> Option<OAuthProviderConfig> {
+        let client_id = self
+            .client_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())?;
+        let provider_id = self
+            .provider_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(fallback_provider_id);
+        let redirect_uri = self
+            .redirect_uri
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("http://127.0.0.1/callback");
+
+        if let Some(token_url) = self
+            .token_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            let mut base = match provider_id {
+                "gmail" => OAuthProviderConfig::gmail(client_id, redirect_uri),
+                "outlook" => {
+                    OAuthProviderConfig::outlook(client_id, redirect_uri)
+                }
+                other => OAuthProviderConfig {
+                    provider_id: other.to_owned(),
+                    client_id: client_id.to_owned(),
+                    auth_url: token_url.to_owned(),
+                    token_url: token_url.to_owned(),
+                    redirect_uri: redirect_uri.to_owned(),
+                    scopes: Vec::new(),
+                },
+            };
+            token_url.clone_into(&mut base.token_url);
+            return Some(base);
+        }
+
+        match provider_id {
+            "gmail" => {
+                Some(OAuthProviderConfig::gmail(client_id, redirect_uri))
+            }
+            "outlook" => {
+                Some(OAuthProviderConfig::outlook(client_id, redirect_uri))
+            }
+            _ => None,
+        }
+    }
+}
+
 /// Raw HTTP response returned by an [`OAuthHttpClient`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OAuthHttpResponse {
@@ -707,13 +800,13 @@ impl OAuthCredentialBackend for LazyStoreOAuthBackend {
         else {
             return Ok(None);
         };
-        let parsed: OAuthTokenSet = serde_json::from_str(secret.expose())
+        let parsed: StoredOAuthBundle = serde_json::from_str(secret.expose())
             .map_err(|err| {
-                MailError::OAuth(format!(
-                    "corrupted stored OAuth token bundle: {err}"
-                ))
-            })?;
-        Ok(Some(parsed))
+            MailError::OAuth(format!(
+                "corrupted stored OAuth token bundle: {err}"
+            ))
+        })?;
+        Ok(Some(parsed.tokens))
     }
 
     fn save_token_set(
@@ -721,8 +814,25 @@ impl OAuthCredentialBackend for LazyStoreOAuthBackend {
         account_id: &str,
         tokens: &OAuthTokenSet,
     ) -> Result<(), MailError> {
+        let existing_meta = self
+            .store
+            .get(MAIL_CREDENTIAL_SERVICE, account_id)?
+            .and_then(|s| {
+                serde_json::from_str::<StoredOAuthBundle>(s.expose()).ok()
+            });
+        let bundle = StoredOAuthBundle {
+            tokens: tokens.clone(),
+            client_id: existing_meta.as_ref().and_then(|m| m.client_id.clone()),
+            token_url: existing_meta.as_ref().and_then(|m| m.token_url.clone()),
+            redirect_uri: existing_meta
+                .as_ref()
+                .and_then(|m| m.redirect_uri.clone()),
+            provider_id: existing_meta
+                .as_ref()
+                .and_then(|m| m.provider_id.clone()),
+        };
         let serialized =
-            Zeroizing::new(serde_json::to_string(tokens).map_err(|err| {
+            Zeroizing::new(serde_json::to_string(&bundle).map_err(|err| {
                 MailError::OAuth(format!(
                     "failed to serialize OAuth tokens: {err}"
                 ))
@@ -859,6 +969,40 @@ impl SingleFlightTokenRefresher {
         config: &OAuthProviderConfig,
         now_epoch: Option<i64>,
     ) -> Result<OAuthTokenSet, MailError> {
+        self.refresh_inner(account_id, config, None, now_epoch)
+            .await
+    }
+
+    /// Force a single-flight token refresh after the upstream IMAP/SMTP server
+    /// rejects `failed_access_token` (e.g. server-side token invalidation
+    /// before local `expires_at_epoch`).
+    ///
+    /// If a concurrent sibling already rotated the stored token away from
+    /// `failed_access_token`, returns the fresh stored token without issuing a
+    /// duplicate HTTP refresh request.
+    pub async fn force_refresh(
+        &self,
+        account_id: &str,
+        config: &OAuthProviderConfig,
+        failed_access_token: Option<&str>,
+        now_epoch: Option<i64>,
+    ) -> Result<OAuthTokenSet, MailError> {
+        self.refresh_inner(
+            account_id,
+            config,
+            Some(failed_access_token.unwrap_or("")),
+            now_epoch,
+        )
+        .await
+    }
+
+    async fn refresh_inner(
+        &self,
+        account_id: &str,
+        config: &OAuthProviderConfig,
+        force_failed_token: Option<&str>,
+        now_epoch: Option<i64>,
+    ) -> Result<OAuthTokenSet, MailError> {
         let now = now_epoch.unwrap_or_else(unix_now_secs);
 
         // Fail fast without hitting the network if already known AuthExpired.
@@ -866,9 +1010,16 @@ impl SingleFlightTokenRefresher {
             return Err(MailError::AuthExpired(account_id.to_owned()));
         }
 
-        // Fast path: stored token is still fresh.
+        // Fast path: stored token is still fresh (and not the rejected token).
         if let Some(existing) = self.credentials.load_token_set(account_id)?
             && !existing.is_expiring_soon(now, self.refresh_margin_secs)
+            && match force_failed_token {
+                None => true,
+                Some(failed) if !failed.is_empty() => {
+                    existing.access_token != failed
+                }
+                Some(_) => false,
+            }
         {
             return Ok(existing);
         }
@@ -919,8 +1070,9 @@ impl SingleFlightTokenRefresher {
             }
         }
 
-        let outcome =
-            self.execute_single_refresh(account_id, config, now).await;
+        let outcome = self
+            .execute_single_refresh(account_id, config, force_failed_token, now)
+            .await;
 
         if let Some(guard) = leader_guard {
             guard.complete(&outcome);
@@ -933,6 +1085,7 @@ impl SingleFlightTokenRefresher {
         &self,
         account_id: &str,
         config: &OAuthProviderConfig,
+        force_failed_token: Option<&str>,
         now: i64,
     ) -> RefreshOutcome {
         // Re-check terminal expired state and credential freshness after
@@ -956,7 +1109,16 @@ impl SingleFlightTokenRefresher {
             }
         };
 
-        if !stored.is_expiring_soon(now, self.refresh_margin_secs) {
+        let already_fresh = !stored
+            .is_expiring_soon(now, self.refresh_margin_secs)
+            && match force_failed_token {
+                None => true,
+                Some(failed) if !failed.is_empty() => {
+                    stored.access_token != failed
+                }
+                Some(_) => false,
+            };
+        if already_fresh {
             return RefreshOutcome::Refreshed(stored);
         }
 

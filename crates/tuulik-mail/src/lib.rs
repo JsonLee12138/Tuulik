@@ -38,7 +38,7 @@ pub use oauth::{
     LazyStoreOAuthBackend, NoopAuthStateSink, OAuthCredentialBackend,
     OAuthHttpClient, OAuthHttpResponse, OAuthProviderConfig, OAuthTokenSet,
     PkceSession, RustlsOAuthHttpClient, SingleFlightTokenRefresher,
-    build_authorization_url, build_xoauth2_sasl_response,
+    StoredOAuthBundle, build_authorization_url, build_xoauth2_sasl_response,
     compute_s256_challenge, exchange_authorization_code, verify_oauth_state,
 };
 pub use provider::{

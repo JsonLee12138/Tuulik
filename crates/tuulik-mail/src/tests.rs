@@ -1062,6 +1062,26 @@ async fn imap_session_handles_status_braces_trailing_label_literals_windows_and_
                             .as_bytes(),
                         )
                         .await;
+                } else if upper.starts_with("UID SEARCH ") {
+                    let start_uid: u32 = upper
+                        .split("UID ")
+                        .last()
+                        .and_then(|s| s.split(':').next())
+                        .and_then(|n| n.parse().ok())
+                        .unwrap_or(1);
+                    let list: String = (start_uid..=7)
+                        .map(|u| u.to_string())
+                        .collect::<Vec<_>>()
+                        .join(" ");
+                    let _ = reader
+                        .get_mut()
+                        .write_all(
+                            format!(
+                                "* SEARCH {list}\r\n{tag} OK UID SEARCH completed\r\n"
+                            )
+                            .as_bytes(),
+                        )
+                        .await;
                 } else if upper.starts_with("UID FETCH ") {
                     let range_tok = cmd
                         .strip_prefix("UID FETCH ")
@@ -1069,12 +1089,18 @@ async fn imap_session_handles_status_braces_trailing_label_literals_windows_and_
                         .unwrap_or("")
                         .to_owned();
                     ranges_server.lock().expect("lock").push(range_tok.clone());
-                    let (start, end): (u32, u32) =
-                        range_tok.split_once(':').map_or((1, 7), |(a, b)| {
-                            (a.parse().unwrap_or(1), b.parse().unwrap_or(7))
-                        });
+                    let mut uids_to_send = Vec::new();
+                    for part in range_tok.split(',') {
+                        if let Some((a, b)) = part.split_once(':') {
+                            let s = a.parse::<u32>().unwrap_or(1);
+                            let e = b.parse::<u32>().unwrap_or(s);
+                            uids_to_send.extend(s..=e);
+                        } else if let Ok(single) = part.parse::<u32>() {
+                            uids_to_send.push(single);
+                        }
+                    }
                     let label_bytes = "重要标签".as_bytes();
-                    for uid in start..=end {
+                    for uid in uids_to_send {
                         let raw_mail = format!(
                             "From: sender{uid}@example.com\r\n\
                              Subject: Msg #{uid}\r\n\
@@ -1153,10 +1179,7 @@ async fn imap_session_handles_status_braces_trailing_label_literals_windows_and_
         )
         .await
         .expect("windowed sync");
-    assert_eq!(
-        *fetch_ranges.lock().expect("lock"),
-        vec!["1:3", "4:6", "7:7"]
-    );
+    assert_eq!(*fetch_ranges.lock().expect("lock"), vec!["1:3", "4:6", "7"]);
     assert_eq!(batch.messages.len(), 7);
     assert_eq!(batch.messages[0].subject, "Msg #1");
     assert!(batch.messages[0].body_text.contains("Body for UID 1"));
@@ -1253,4 +1276,179 @@ async fn imap_auth_distinguishes_transient_and_rate_limit_from_auth_expired() {
             _ => unreachable!(),
         }
     }
+}
+
+#[tokio::test]
+async fn sparse_large_uidnext_mailbox_uses_uid_search_to_avoid_empty_windows() {
+    let search_cmds = Arc::new(Mutex::new(Vec::<String>::new()));
+    let fetch_sets = Arc::new(Mutex::new(Vec::<String>::new()));
+    let search_srv = search_cmds.clone();
+    let fetch_srv = fetch_sets.clone();
+
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind sparse mock");
+    let addr = listener.local_addr().expect("addr");
+
+    tokio::spawn(async move {
+        if let Ok((stream, _)) = listener.accept().await {
+            let mut reader = BufReader::new(stream);
+            let _ = reader.get_mut().write_all(b"* OK Sparse IMAP\r\n").await;
+            let mut line = String::new();
+            while reader.read_line(&mut line).await.unwrap_or(0) > 0 {
+                let trimmed = line.trim().to_owned();
+                line.clear();
+                let mut parts = trimmed.splitn(2, ' ');
+                let tag = parts.next().unwrap_or("T0").to_owned();
+                let cmd = parts.next().unwrap_or("").to_owned();
+                let upper = cmd.to_ascii_uppercase();
+
+                if upper == "CAPABILITY" {
+                    let _ = reader
+                        .get_mut()
+                        .write_all(
+                            format!(
+                                "* CAPABILITY IMAP4rev1 IDLE\r\n\
+                                 {tag} OK CAPABILITY completed\r\n"
+                            )
+                            .as_bytes(),
+                        )
+                        .await;
+                } else if upper.starts_with("LOGIN ") {
+                    let _ = reader
+                        .get_mut()
+                        .write_all(format!("{tag} OK LOGIN ok\r\n").as_bytes())
+                        .await;
+                } else if upper.starts_with("SELECT ") {
+                    // Sparse mailbox: UIDNEXT is 1,000,000 but only 4 messages
+                    // actually exist!
+                    let _ = reader
+                        .get_mut()
+                        .write_all(
+                            format!(
+                                "* 4 EXISTS\r\n\
+                                 * OK [UIDVALIDITY 8888] Valid\r\n\
+                                 * OK [UIDNEXT 1000000] Next\r\n\
+                                 {tag} OK SELECT completed\r\n"
+                            )
+                            .as_bytes(),
+                        )
+                        .await;
+                } else if upper.starts_with("UID SEARCH ") {
+                    search_srv.lock().expect("lock").push(cmd.clone());
+                    let _ = reader
+                        .get_mut()
+                        .write_all(
+                            format!(
+                                "* SEARCH 42 500000 500001 999999\r\n\
+                                 {tag} OK UID SEARCH completed\r\n"
+                            )
+                            .as_bytes(),
+                        )
+                        .await;
+                } else if upper.starts_with("UID FETCH ") {
+                    let seq_set = cmd
+                        .strip_prefix("UID FETCH ")
+                        .and_then(|s| s.split_whitespace().next())
+                        .unwrap_or("")
+                        .to_owned();
+                    fetch_srv.lock().expect("lock").push(seq_set.clone());
+                    let mut uids = Vec::new();
+                    for part in seq_set.split(',') {
+                        if let Some((a, b)) = part.split_once(':') {
+                            let s = a.parse::<u32>().unwrap_or(0);
+                            let e = b.parse::<u32>().unwrap_or(s);
+                            uids.extend(s..=e);
+                        } else if let Ok(single) = part.parse::<u32>() {
+                            uids.push(single);
+                        }
+                    }
+                    for (idx, uid) in uids.into_iter().enumerate() {
+                        let raw = format!(
+                            "From: sparse{uid}@example.com\r\n\
+                             Subject: Sparse UID {uid}\r\n\
+                             Content-Type: text/plain; charset=utf-8\r\n\r\n\
+                             Body {uid}"
+                        );
+                        let head = format!(
+                            "* {} FETCH (UID {uid} FLAGS () BODY[] {{{}}}\r\n",
+                            idx + 1,
+                            raw.len()
+                        );
+                        let _ =
+                            reader.get_mut().write_all(head.as_bytes()).await;
+                        let _ =
+                            reader.get_mut().write_all(raw.as_bytes()).await;
+                        let _ = reader.get_mut().write_all(b")\r\n").await;
+                    }
+                    let _ = reader
+                        .get_mut()
+                        .write_all(
+                            format!("{tag} OK UID FETCH completed\r\n")
+                                .as_bytes(),
+                        )
+                        .await;
+                } else if upper == "LOGOUT" {
+                    let _ = reader
+                        .get_mut()
+                        .write_all(
+                            format!("* BYE\r\n{tag} OK LOGOUT\r\n").as_bytes(),
+                        )
+                        .await;
+                    break;
+                }
+            }
+        }
+    });
+
+    let gmail = ProviderRegistry::by_id("gmail").expect("gmail");
+    let stream = tokio::net::TcpStream::connect(addr).await.expect("connect");
+    let mut session =
+        ImapSession::from_stream_with_timeout(stream, Duration::from_secs(2))
+            .await
+            .expect("greeting");
+    session.set_fetch_window_size(3);
+    session.capability().await.expect("cap");
+    session
+        .authenticate(&ImapCredentials::Password {
+            username: "sparse@gmail.com".to_owned(),
+            password: SecretString::new("pass"),
+        })
+        .await
+        .expect("login");
+
+    let batch = session
+        .sync_folder(
+            gmail,
+            &SyncCheckpoint {
+                folder: "INBOX".to_owned(),
+                uid_validity: None,
+                highest_modseq: None,
+                last_seen_uid: 0,
+            },
+            None,
+        )
+        .await
+        .expect("sparse sync");
+
+    assert_eq!(
+        *search_cmds.lock().expect("lock"),
+        vec!["UID SEARCH UID 1:*"]
+    );
+    // Window size 3 splits 4 sparse UIDs into 2 compressed sequence sets,
+    // instead of ~333,333 empty arithmetic windows!
+    assert_eq!(
+        *fetch_sets.lock().expect("lock"),
+        vec!["42,500000:500001", "999999"]
+    );
+    assert_eq!(batch.messages.len(), 4);
+    assert_eq!(
+        batch
+            .messages
+            .iter()
+            .map(|m| m.remote_uid)
+            .collect::<Vec<_>>(),
+        vec![42, 500_000, 500_001, 999_999]
+    );
+    assert_eq!(batch.next_checkpoint.last_seen_uid, 999_999);
 }

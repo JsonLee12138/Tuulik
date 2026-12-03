@@ -155,6 +155,79 @@ pub(crate) fn build_uid_fetch_windows(
     windows
 }
 
+/// Parse all `* SEARCH <uid1> <uid2> ...` untagged responses into a sorted,
+/// deduplicated list of positive UIDs.
+pub(crate) fn parse_search_uids(untagged: &[ImapResponseItem]) -> Vec<u32> {
+    let mut uids = Vec::new();
+    for item in untagged {
+        let Some(rest) =
+            strip_prefix_ignore_ascii_case(&item.header, "* SEARCH")
+        else {
+            continue;
+        };
+        for tok in rest.split_whitespace() {
+            if let Ok(uid) = tok.parse::<u32>()
+                && uid > 0
+            {
+                uids.push(uid);
+            }
+        }
+    }
+    uids.sort_unstable();
+    uids.dedup();
+    uids
+}
+
+/// Partition a sorted list of existing UIDs into windows of at most
+/// `window_size` messages and compress each window into a compact RFC 3501
+/// IMAP sequence-set string (e.g. `"1:3,42,500000:500002"`).
+pub(crate) fn build_uid_sequence_windows(
+    uids: &[u32],
+    window_size: u32,
+) -> Vec<String> {
+    let step = usize::try_from(window_size.max(1)).unwrap_or(1);
+    uids.chunks(step)
+        .filter(|chunk| !chunk.is_empty())
+        .map(compress_uid_sequence_set)
+        .collect()
+}
+
+/// Compress a sorted slice of UIDs into a minimal RFC 3501 sequence set.
+pub(crate) fn compress_uid_sequence_set(uids: &[u32]) -> String {
+    use std::fmt::Write as _;
+
+    let mut out = String::new();
+    let mut iter = uids.iter().copied();
+    let Some(mut run_start) = iter.next() else {
+        return out;
+    };
+    let mut run_end = run_start;
+
+    let flush_run = |buf: &mut String, start: u32, end: u32| {
+        if !buf.is_empty() {
+            buf.push(',');
+        }
+        if start == end {
+            let _ = write!(buf, "{start}");
+        } else {
+            let _ = write!(buf, "{start}:{end}");
+        }
+    };
+
+    for uid in iter {
+        if uid == run_end {
+            continue;
+        }
+        if uid != run_end.saturating_add(1) {
+            flush_run(&mut out, run_start, run_end);
+            run_start = uid;
+        }
+        run_end = uid;
+    }
+    flush_run(&mut out, run_start, run_end);
+    out
+}
+
 pub(crate) fn parse_select_untagged(line: &str, info: &mut SelectedMailbox) {
     // `* 42 EXISTS`
     if let Some(rest) = line.strip_prefix("* ") {

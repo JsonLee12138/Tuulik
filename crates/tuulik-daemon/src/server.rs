@@ -42,7 +42,7 @@ use crate::platform::keystore::{
 };
 use crate::platform::{DesktopEnv, DesktopPlatformFactory};
 use crate::scheduler::{DaemonScheduler, DistillationScheduleConfig};
-use crate::sync_runner::AccountSyncExecutor;
+use crate::sync_runner::{AccountSyncExecutor, LiveImapSyncExecutor};
 
 /// Hard ceiling on simultaneous active client handler threads.
 pub const MAX_ACTIVE_CONNECTIONS: usize = 64;
@@ -352,7 +352,7 @@ impl DaemonServer {
                 generative_provider: "direct-api".to_owned(),
             },
         )
-        .with_credential_store(credential_store)
+        .with_credential_store(credential_store.clone())
         .into_shared();
 
         // 3. Generate and atomically write 0600 32-byte random ipc.token.
@@ -365,11 +365,20 @@ impl DaemonServer {
 
         let shutdown_signal = Arc::new(ShutdownSignal::new(endpoint.clone()));
         let hook_signal = shutdown_signal.clone();
+        let shared_limiter =
+            Arc::new(tuulik_mail::AccountConcurrencyLimiter::new());
+        let default_executor: Arc<dyn AccountSyncExecutor> =
+            Arc::new(LiveImapSyncExecutor::with_service_oauth(
+                shared_limiter,
+                credential_store,
+                service.clone(),
+            ));
         let mut raw_dispatcher = IpcDispatcher::with_shutdown_hook(
             service.clone(),
             token.as_str(),
             Arc::new(move || hook_signal.signal_and_wake()),
-        );
+        )
+        .with_sync_executor(default_executor);
         if let Some(executor) = config.sync_executor_override {
             raw_dispatcher = raw_dispatcher.with_sync_executor(executor);
         }

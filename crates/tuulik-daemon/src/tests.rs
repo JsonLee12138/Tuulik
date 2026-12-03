@@ -355,3 +355,335 @@ fn file_root_keystore_persists_atomically_and_rejects_symlinks_or_weak_mode() {
         assert!(link_ks.get_or_create_root_secret().is_err());
     }
 }
+
+#[tokio::test]
+async fn live_imap_sync_executor_single_flight_oauth_refresh_and_revocation() {
+    use std::collections::HashMap;
+    use std::net::SocketAddr;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    use tokio::net::{TcpListener, TcpStream};
+    use tuulik_core::{AccountSyncRecord, AuthMode, SecretString, SyncStatus};
+    use tuulik_mail::{
+        AccountAuthStateSink, BoxOAuthFuture, MailError,
+        OAuthCredentialBackend, OAuthHttpClient, OAuthHttpResponse,
+        OAuthProviderConfig, OAuthTokenSet, SingleFlightTokenRefresher,
+        StoredOAuthBundle, SyncCheckpoint,
+    };
+
+    use crate::{
+        AsyncImapStream, BoxImapStreamFuture, ImapStreamConnector,
+        LiveImapSyncExecutor,
+    };
+
+    #[derive(Debug)]
+    struct LoopbackConnector {
+        addr: SocketAddr,
+    }
+
+    impl ImapStreamConnector for LoopbackConnector {
+        fn connect<'a>(
+            &'a self,
+            _host: &'a str,
+            _port: u16,
+        ) -> BoxImapStreamFuture<'a> {
+            let addr = self.addr;
+            Box::pin(async move {
+                let tcp = TcpStream::connect(addr).await?;
+                let boxed: Box<dyn AsyncImapStream> = Box::new(tcp);
+                Ok(boxed)
+            })
+        }
+    }
+
+    #[derive(Default)]
+    struct MemOAuthStore {
+        tokens: Mutex<HashMap<String, OAuthTokenSet>>,
+        save_calls: AtomicUsize,
+    }
+
+    impl OAuthCredentialBackend for MemOAuthStore {
+        fn load_token_set(
+            &self,
+            account_id: &str,
+        ) -> Result<Option<OAuthTokenSet>, MailError> {
+            Ok(self.tokens.lock().expect("lock").get(account_id).cloned())
+        }
+
+        fn save_token_set(
+            &self,
+            account_id: &str,
+            tokens: &OAuthTokenSet,
+        ) -> Result<(), MailError> {
+            self.save_calls.fetch_add(1, Ordering::SeqCst);
+            self.tokens
+                .lock()
+                .expect("lock")
+                .insert(account_id.to_owned(), tokens.clone());
+            Ok(())
+        }
+    }
+
+    #[derive(Default)]
+    struct RecordingSink {
+        events: Mutex<Vec<(String, SyncStatus)>>,
+    }
+
+    impl AccountAuthStateSink for RecordingSink {
+        fn mark_auth_status(
+            &self,
+            account_id: &str,
+            status: SyncStatus,
+            _reason: Option<&str>,
+        ) -> Result<(), MailError> {
+            self.events
+                .lock()
+                .expect("lock")
+                .push((account_id.to_owned(), status));
+            Ok(())
+        }
+    }
+
+    struct MockOAuthHttp {
+        calls: AtomicUsize,
+        revoke: std::sync::atomic::AtomicBool,
+    }
+
+    impl OAuthHttpClient for MockOAuthHttp {
+        fn post_form<'a>(
+            &'a self,
+            _url: &'a str,
+            _form_fields: &'a [(String, String)],
+        ) -> BoxOAuthFuture<'a, OAuthHttpResponse> {
+            Box::pin(async move {
+                self.calls.fetch_add(1, Ordering::SeqCst);
+                tokio::time::sleep(Duration::from_millis(25)).await;
+                if self.revoke.load(Ordering::SeqCst) {
+                    return Ok(OAuthHttpResponse {
+                        status: 400,
+                        body: r#"{"error":"invalid_grant","error_description":"Token has been revoked"}"#
+                            .to_owned(),
+                    });
+                }
+                Ok(OAuthHttpResponse {
+                    status: 200,
+                    body: r#"{"access_token":"ya29.fresh-token","expires_in":3600,"token_type":"Bearer"}"#
+                        .to_owned(),
+                })
+            })
+        }
+    }
+
+    // Spawn mock IMAP server that ONLY accepts `ya29.fresh-token`.
+    let expected_sasl = tuulik_mail::build_xoauth2_sasl_response(
+        "alice@gmail.com",
+        "ya29.fresh-token",
+    )
+    .expect("sasl");
+    let expected_sasl_srv = expected_sasl.as_str().to_owned();
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+
+    tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            let expected = expected_sasl_srv.clone();
+            tokio::spawn(async move {
+                let mut reader = BufReader::new(stream);
+                let _ = reader.get_mut().write_all(b"* OK Ready\r\n").await;
+                let mut line = String::new();
+                while reader.read_line(&mut line).await.unwrap_or(0) > 0 {
+                    let trimmed = line.trim().to_owned();
+                    line.clear();
+                    let mut parts = trimmed.splitn(2, ' ');
+                    let tag = parts.next().unwrap_or("T0").to_owned();
+                    let cmd = parts.next().unwrap_or("").to_owned();
+                    let upper = cmd.to_ascii_uppercase();
+                    if upper == "CAPABILITY" {
+                        let _ = reader
+                            .get_mut()
+                            .write_all(
+                                format!(
+                                    "* CAPABILITY IMAP4rev1 AUTH=XOAUTH2\r\n\
+                                     {tag} OK CAPABILITY\r\n"
+                                )
+                                .as_bytes(),
+                            )
+                            .await;
+                    } else if upper.starts_with("AUTHENTICATE XOAUTH2 ") {
+                        let token_part =
+                            cmd.split_whitespace().nth(2).unwrap_or("");
+                        if token_part == expected {
+                            let _ = reader
+                                .get_mut()
+                                .write_all(
+                                    format!("{tag} OK AUTHENTICATE ok\r\n")
+                                        .as_bytes(),
+                                )
+                                .await;
+                        } else {
+                            let _ = reader
+                                .get_mut()
+                                .write_all(
+                                    format!(
+                                        "{tag} NO [AUTHENTICATIONFAILED] Expired token\r\n"
+                                    )
+                                    .as_bytes(),
+                                )
+                                .await;
+                        }
+                    } else if upper.starts_with("SELECT ") {
+                        let _ = reader
+                            .get_mut()
+                            .write_all(
+                                format!(
+                                    "* 0 EXISTS\r\n\
+                                     * OK [UIDVALIDITY 42] Valid\r\n\
+                                     * OK [UIDNEXT 1] Next\r\n\
+                                     {tag} OK SELECT ok\r\n"
+                                )
+                                .as_bytes(),
+                            )
+                            .await;
+                    } else if upper == "LOGOUT" {
+                        let _ = reader
+                            .get_mut()
+                            .write_all(
+                                format!("* BYE\r\n{tag} OK LOGOUT\r\n")
+                                    .as_bytes(),
+                            )
+                            .await;
+                        break;
+                    }
+                }
+            });
+        }
+    });
+
+    let http = Arc::new(MockOAuthHttp {
+        calls: AtomicUsize::new(0),
+        revoke: std::sync::atomic::AtomicBool::new(false),
+    });
+    let cred_store = Arc::new(MemOAuthStore::default());
+    let sink = Arc::new(RecordingSink::default());
+    let stale_tokens = OAuthTokenSet {
+        access_token: "ya29.stale-expired".to_owned(),
+        refresh_token: Some("1//refresh-token-valid".to_owned()),
+        expires_at_epoch: 100, // already expired
+        token_type: "Bearer".to_owned(),
+        scope: None,
+    };
+    cred_store
+        .save_token_set("acc-oauth-1", &stale_tokens)
+        .expect("seed");
+    let initial_saves = cred_store.save_calls.load(Ordering::SeqCst);
+
+    let refresher = Arc::new(SingleFlightTokenRefresher::new(
+        http.clone(),
+        cred_store.clone(),
+        sink.clone(),
+    ));
+    let executor = Arc::new(
+        LiveImapSyncExecutor::new()
+            .with_connector(Arc::new(LoopbackConnector { addr }))
+            .with_token_refresher(refresher.clone()),
+    );
+    executor.register_oauth_config(
+        "gmail",
+        OAuthProviderConfig::gmail("client-id", "http://127.0.0.1/cb"),
+    );
+
+    let account = AccountSyncRecord {
+        id: "acc-oauth-1".to_owned(),
+        email: "alice@gmail.com".to_owned(),
+        display_name: "Alice".to_owned(),
+        provider_id: "gmail".to_owned(),
+        auth_mode: AuthMode::Oauth2Pkce,
+        credential_ref: "tuulik.mail:acc-oauth-1".to_owned(),
+        imap_host: "127.0.0.1".to_owned(),
+        imap_port: addr.port(),
+        smtp_host: "127.0.0.1".to_owned(),
+        smtp_port: 465,
+        max_concurrency: 4,
+        sync_status: SyncStatus::Idle,
+        last_sync_at: None,
+    };
+    let secret_json = serde_json::to_string(&StoredOAuthBundle {
+        tokens: stale_tokens.clone(),
+        client_id: Some("client-id".to_owned()),
+        token_url: None,
+        redirect_uri: None,
+        provider_id: Some("gmail".to_owned()),
+    })
+    .expect("json");
+    let secret = SecretString::new(secret_json);
+    let checkpoint = SyncCheckpoint {
+        folder: "INBOX".to_owned(),
+        uid_validity: None,
+        highest_modseq: None,
+        last_seen_uid: 0,
+    };
+
+    // 1. Five concurrent syncs coalesce into ONE single-flight refresh, write
+    //    back the fresh token, and authenticate cleanly against Mock IMAP.
+    let mut handles = Vec::new();
+    for _ in 0..5 {
+        let ex = executor.clone();
+        let acc = account.clone();
+        let sec = secret.clone();
+        let cp = checkpoint.clone();
+        handles.push(tokio::spawn(async move {
+            ex.sync_account_async(&acc, &sec, &cp).await
+        }));
+    }
+    for h in handles {
+        h.await
+            .expect("join")
+            .expect("sync succeeds with refreshed token");
+    }
+    assert_eq!(
+        http.calls.load(Ordering::SeqCst),
+        1,
+        "5 concurrent syncs must trigger exactly 1 single-flight refresh"
+    );
+    assert_eq!(
+        cred_store.save_calls.load(Ordering::SeqCst),
+        initial_saves + 1,
+        "refreshed token must be written back via credential backend"
+    );
+    assert_eq!(
+        cred_store
+            .load_token_set("acc-oauth-1")
+            .expect("load")
+            .expect("some")
+            .access_token,
+        "ya29.fresh-token"
+    );
+
+    // 2. Permanent revocation (`invalid_grant`) maps to `MailError::AuthExpired`
+    //    and records `SyncStatus::AuthExpired` via the auth sink.
+    http.revoke.store(true, Ordering::SeqCst);
+    cred_store
+        .save_token_set("acc-oauth-revoked", &stale_tokens)
+        .expect("seed revoked");
+    let mut revoked_account = account;
+    revoked_account.id = "acc-oauth-revoked".to_owned();
+
+    let err = executor
+        .sync_account_async(&revoked_account, &secret, &checkpoint)
+        .await
+        .expect_err("revoked refresh must fail");
+    assert!(
+        matches!(err, MailError::AuthExpired(ref id) if id == "acc-oauth-revoked")
+    );
+    assert!(
+        sink.events
+            .lock()
+            .expect("lock")
+            .iter()
+            .any(|(id, st)| id == "acc-oauth-revoked"
+                && *st == SyncStatus::AuthExpired)
+    );
+}

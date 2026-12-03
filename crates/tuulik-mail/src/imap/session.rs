@@ -13,8 +13,8 @@ use zeroize::Zeroizing;
 
 use crate::error::MailError;
 use crate::imap::parser::{
-    build_uid_fetch_windows, parse_fetch_item, parse_list_line,
-    parse_select_untagged,
+    build_uid_fetch_windows, build_uid_sequence_windows, parse_fetch_item,
+    parse_list_line, parse_search_uids, parse_select_untagged,
 };
 use crate::imap::wire::{
     ImapLiteral, ImapResponseItem, MAX_IMAP_BATCH_BYTES, MAX_IMAP_HEADER_BYTES,
@@ -329,22 +329,56 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> ImapSession<S> {
         } else {
             effective_last_uid.saturating_add(1)
         };
-        let window_ranges = build_uid_fetch_windows(
-            range_start,
-            selected.uid_next,
-            self.fetch_window_size,
-        );
+
+        // Sparse-mailbox optimization: query existing UIDs via
+        // `UID SEARCH UID <start>:*` before windowing `UID FETCH` so mailboxes
+        // with large gaps before `UIDNEXT` never waste round-trips on empty
+        // windows. Falls back cleanly to arithmetic UIDNEXT windowing if a
+        // server rejects `UID SEARCH`.
+        let fetch_expressions: Vec<String> =
+            match self.uid_search_from(range_start).await? {
+                Some(mut uids) => {
+                    if !use_condstore {
+                        uids.retain(|&uid| uid > effective_last_uid);
+                    }
+                    if uids.is_empty() {
+                        return Ok(SyncBatch {
+                            next_checkpoint: SyncCheckpoint {
+                                folder: checkpoint.folder.clone(),
+                                uid_validity: selected
+                                    .uid_validity
+                                    .or(checkpoint.uid_validity),
+                                highest_modseq: selected
+                                    .highest_modseq
+                                    .or(effective_modseq),
+                                last_seen_uid: effective_last_uid,
+                            },
+                            messages: Vec::new(),
+                            expunged_uids: Vec::new(),
+                            uid_validity_reset,
+                        });
+                    }
+                    build_uid_sequence_windows(&uids, self.fetch_window_size)
+                }
+                None => build_uid_fetch_windows(
+                    range_start,
+                    selected.uid_next,
+                    self.fetch_window_size,
+                )
+                .into_iter()
+                .map(|(win_start, win_end_opt)| match win_end_opt {
+                    Some(win_end) => format!("{win_start}:{win_end}"),
+                    None => format!("{win_start}:*"),
+                })
+                .collect(),
+            };
 
         let mut messages = Vec::new();
         let mut max_uid = effective_last_uid;
         let mut max_modseq = selected.highest_modseq.or(effective_modseq);
         let mut total_batch_bytes = 0_usize;
 
-        for (win_start, win_end_opt) in window_ranges {
-            let range_expr = match win_end_opt {
-                Some(win_end) => format!("{win_start}:{win_end}"),
-                None => format!("{win_start}:*"),
-            };
+        for range_expr in fetch_expressions {
             let cmd = if let (true, Some(modseq)) =
                 (use_condstore, effective_modseq)
             {
@@ -407,6 +441,42 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> ImapSession<S> {
             expunged_uids: Vec::new(),
             uid_validity_reset,
         })
+    }
+
+    /// Query existing UIDs at or above `start_uid` via
+    /// `UID SEARCH UID <start_uid>:*`.
+    ///
+    /// Returns `Ok(None)` when the server rejects `UID SEARCH` with `NO`/`BAD`
+    /// so callers can gracefully fall back to `UIDNEXT`-bounded windows.
+    pub async fn uid_search_from(
+        &mut self,
+        start_uid: u32,
+    ) -> Result<Option<Vec<u32>>, MailError> {
+        let start = start_uid.max(1);
+        let outcome = self
+            .run_command(&format!("UID SEARCH UID {start}:*"))
+            .await?;
+        if !outcome.status.eq_ignore_ascii_case("OK") {
+            return Ok(None);
+        }
+        Ok(Some(parse_search_uids(&outcome.untagged)))
+    }
+
+    /// Send `NOOP` as a keepalive probe and return any untagged server lines
+    /// received alongside the `OK` completion (such as `EXISTS`/`EXPUNGE`).
+    pub async fn noop(&mut self) -> Result<Vec<String>, MailError> {
+        let outcome = self.run_command("NOOP").await?;
+        if !outcome.status.eq_ignore_ascii_case("OK") {
+            return Err(MailError::Protocol(format!(
+                "NOOP failed: {} {}",
+                outcome.status, outcome.text
+            )));
+        }
+        Ok(outcome
+            .untagged
+            .into_iter()
+            .map(|item| item.header)
+            .collect())
     }
 
     /// Gracefully end the IMAP session with `LOGOUT`.
