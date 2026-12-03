@@ -5,6 +5,7 @@
 //! TLS connections and deterministic in-memory/loopback Mock IMAP servers run
 //! through the exact same protocol parser and sync state machine.
 
+pub mod idle;
 pub mod parser;
 pub mod session;
 pub mod wire;
@@ -27,6 +28,12 @@ use crate::oauth::build_rustls_connector;
 use crate::provider::ProviderProfile;
 use crate::transport::{FetchedEnvelope, SyncBatch, SyncCheckpoint};
 
+pub use idle::{
+    CN_MAX_HEARTBEAT_SECS, CN_MIN_HEARTBEAT_SECS, IdleEngineConfig,
+    IdleInterrupt, IdleWaitOutcome, MailboxChangeKind,
+    OVERSEAS_DEFAULT_MIN_HEARTBEAT_SECS, RFC2177_SAFE_MAX_HEARTBEAT_SECS,
+    parse_mailbox_change, parse_server_bye, recommended_idle_heartbeat_secs,
+};
 pub use parser::{make_snippet, parse_rfc5322_message};
 pub use session::ImapSession;
 
@@ -96,16 +103,39 @@ pub struct SelectedMailbox {
     pub read_only: bool,
 }
 
+#[derive(Debug)]
+struct AccountSemaphoreSlot {
+    semaphore: Arc<Semaphore>,
+    max_permits: usize,
+}
+
 /// Per-`account_id` semaphore pool enforcing provider concurrency ceilings
 /// (e.g. `<= 2` concurrent IMAP connections for QQ Mail & Tencent Exmail).
 #[derive(Debug, Default)]
 pub struct AccountConcurrencyLimiter {
-    semaphores: Mutex<HashMap<String, Arc<Semaphore>>>,
+    semaphores: Mutex<HashMap<String, AccountSemaphoreSlot>>,
 }
 
 impl AccountConcurrencyLimiter {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    async fn slot_for(
+        &self,
+        account_id: &str,
+        max_concurrent_conns: u8,
+    ) -> Arc<Semaphore> {
+        let mut guard = self.semaphores.lock().await;
+        let max_permits = usize::from(max_concurrent_conns.max(1));
+        guard
+            .entry(account_id.to_owned())
+            .or_insert_with(|| AccountSemaphoreSlot {
+                semaphore: Arc::new(Semaphore::new(max_permits)),
+                max_permits,
+            })
+            .semaphore
+            .clone()
     }
 
     /// Acquire a concurrency permit for `account_id`, creating the per-account
@@ -115,22 +145,22 @@ impl AccountConcurrencyLimiter {
         account_id: &str,
         max_concurrent_conns: u8,
     ) -> Result<OwnedSemaphorePermit, MailError> {
-        let sem = {
-            let mut guard = self.semaphores.lock().await;
-            guard
-                .entry(account_id.to_owned())
-                .or_insert_with(|| {
-                    Arc::new(Semaphore::new(usize::from(
-                        max_concurrent_conns.max(1),
-                    )))
-                })
-                .clone()
-        };
+        let sem = self.slot_for(account_id, max_concurrent_conns).await;
         sem.acquire_owned().await.map_err(|_| {
             MailError::Transport(
                 "account concurrency semaphore closed".to_owned(),
             )
         })
+    }
+
+    /// Non-blocking attempt to acquire a concurrency permit for `account_id`.
+    pub async fn try_acquire(
+        &self,
+        account_id: &str,
+        max_concurrent_conns: u8,
+    ) -> Option<OwnedSemaphorePermit> {
+        let sem = self.slot_for(account_id, max_concurrent_conns).await;
+        sem.try_acquire_owned().ok()
     }
 
     /// Non-blocking check returning currently available permits for `account_id`.
@@ -139,7 +169,29 @@ impl AccountConcurrencyLimiter {
             .lock()
             .await
             .get(account_id)
-            .map(|sem| sem.available_permits())
+            .map(|slot| slot.semaphore.available_permits())
+    }
+
+    /// Non-blocking check returning currently active (in-use) permits for
+    /// `account_id`.
+    pub async fn active_permits(&self, account_id: &str) -> usize {
+        self.semaphores
+            .lock()
+            .await
+            .get(account_id)
+            .map_or(0, |slot| {
+                slot.max_permits
+                    .saturating_sub(slot.semaphore.available_permits())
+            })
+    }
+
+    /// Return the configured concurrency ceiling for `account_id`, if created.
+    pub async fn max_permits(&self, account_id: &str) -> Option<usize> {
+        self.semaphores
+            .lock()
+            .await
+            .get(account_id)
+            .map(|slot| slot.max_permits)
     }
 }
 
@@ -171,9 +223,9 @@ pub async fn connect_imap_tls(
     Ok(tls)
 }
 
-/// High-level helper that acquires a per-account concurrency permit, connects,
-/// runs `CAPABILITY` + `authenticate` + optional RFC 2971 `ID` + `sync_folder`
-/// + `LOGOUT` on any injected stream.
+/// High-level helper that acquires a per-account concurrency permit, runs
+/// `CAPABILITY` + `authenticate` + optional RFC 2971 `ID` + `sync_folder` +
+/// `LOGOUT` on any injected stream.
 pub async fn sync_imap_stream<S: AsyncRead + AsyncWrite + Unpin + Send>(
     stream: S,
     account_id: &str,
@@ -186,6 +238,24 @@ pub async fn sync_imap_stream<S: AsyncRead + AsyncWrite + Unpin + Send>(
     let _permit = limiter
         .acquire(account_id, profile.max_concurrent_conns)
         .await?;
+    sync_imap_stream_permitted(stream, profile, creds, checkpoint, raw_decoder)
+        .await
+}
+
+/// Sync a single folder on an already-permitted IMAP stream.
+///
+/// Runs `CAPABILITY`, `authenticate`, optional RFC 2971 `ID`, `sync_folder`,
+/// and `LOGOUT` after the caller acquired the [`AccountConcurrencyLimiter`]
+/// permit prior to dialing TCP/TLS.
+pub async fn sync_imap_stream_permitted<
+    S: AsyncRead + AsyncWrite + Unpin + Send,
+>(
+    stream: S,
+    profile: &ProviderProfile,
+    creds: &ImapCredentials,
+    checkpoint: &SyncCheckpoint,
+    raw_decoder: Option<RawMessageDecoder>,
+) -> Result<SyncBatch, MailError> {
     let mut session = ImapSession::from_stream(stream).await?;
     let _ = session.capability().await?;
     session.authenticate(creds).await?;

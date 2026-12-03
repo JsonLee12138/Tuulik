@@ -20,10 +20,14 @@ pub use cn_providers::{
 };
 pub use error::MailError;
 pub use imap::{
-    AccountConcurrencyLimiter, DEFAULT_IMAP_IO_TIMEOUT,
-    DEFAULT_UID_FETCH_WINDOW, ImapCredentials, ImapSession, RawMessageDecoder,
-    SelectedMailbox, connect_imap_tls, make_snippet, parse_rfc5322_message,
-    sync_imap_stream,
+    AccountConcurrencyLimiter, CN_MAX_HEARTBEAT_SECS, CN_MIN_HEARTBEAT_SECS,
+    DEFAULT_IMAP_IO_TIMEOUT, DEFAULT_UID_FETCH_WINDOW, IdleEngineConfig,
+    IdleInterrupt, IdleWaitOutcome, ImapCredentials, ImapSession,
+    MailboxChangeKind, OVERSEAS_DEFAULT_MIN_HEARTBEAT_SECS,
+    RFC2177_SAFE_MAX_HEARTBEAT_SECS, RawMessageDecoder, SelectedMailbox,
+    connect_imap_tls, make_snippet, parse_mailbox_change,
+    parse_rfc5322_message, parse_server_bye, recommended_idle_heartbeat_secs,
+    sync_imap_stream, sync_imap_stream_permitted,
 };
 pub use mime_decode::{
     decode_bytes_with_charset, decode_bytes_with_fallback,
@@ -49,8 +53,9 @@ pub use provider::{
 pub use transport::{
     AsyncMailTransport, BasicSyncEngine, BoxMailFuture, DiscoveredFolder,
     FetchedAttachmentMeta, FetchedEnvelope, IdleKeepalivePolicy, MailTransport,
-    MockMailTransport, OutboundMessage, ProtocolKind, RemoteMutation,
-    SessionState, SyncBatch, SyncCheckpoint, SyncEngine, WatchEvent,
+    MockMailTransport, NewMailEvent, NewMailSummary, OutboundMessage,
+    ProtocolKind, RemoteMutation, SessionState, SyncBatch, SyncCheckpoint,
+    SyncEngine, WatchEvent,
 };
 
 #[cfg(test)]

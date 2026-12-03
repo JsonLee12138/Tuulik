@@ -23,7 +23,7 @@ use tuulik_mail::{
     LazyStoreOAuthBackend, MailError, OAuthProviderConfig, OAuthTokenSet,
     ProviderProfile, ProviderRegistry, RustlsOAuthHttpClient,
     SingleFlightTokenRefresher, StoredOAuthBundle, SyncBatch, SyncCheckpoint,
-    connect_imap_tls, parse_cn_tolerant_message, sync_imap_stream,
+    connect_imap_tls, parse_cn_tolerant_message, sync_imap_stream_permitted,
 };
 use uuid::Uuid;
 
@@ -354,17 +354,23 @@ impl LiveImapSyncExecutor {
         creds: &ImapCredentials,
         checkpoint: &SyncCheckpoint,
     ) -> Result<SyncBatch, MailError> {
+        let cap = account
+            .max_concurrency
+            .min(profile.max_concurrent_conns)
+            .max(1);
+        // Acquire the per-account concurrency permit BEFORE dialing TCP/TLS so
+        // strict servers (e.g. QQ Mail <= 2) never see excess simultaneous
+        // sockets.
+        let _permit = self.limiter.acquire(&account.id, cap).await?;
         let stream = self
             .connector
             .connect(&account.imap_host, account.imap_port)
             .await?;
-        sync_imap_stream(
+        sync_imap_stream_permitted(
             stream,
-            &account.id,
             profile,
             creds,
             checkpoint,
-            &self.limiter,
             Some(parse_cn_tolerant_message),
         )
         .await

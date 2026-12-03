@@ -145,6 +145,64 @@ pub enum WatchEvent {
     ConnectionLost { reason: String },
 }
 
+/// Compact summary of one newly arrived message included in [`NewMailEvent`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NewMailSummary {
+    pub remote_uid: u32,
+    pub from_email: String,
+    pub from_name: Option<String>,
+    pub subject: String,
+    pub snippet: String,
+    pub received_at: i64,
+}
+
+/// Structured mailbox arrival / change event produced after incremental sync,
+/// ready for `tuulik-daemon` event-bus broadcast and Phase 3 notification
+/// engine subscriptions.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NewMailEvent {
+    pub account_id: String,
+    pub folder: String,
+    pub new_count: u32,
+    pub expunged_count: u32,
+    pub uid_validity_reset: bool,
+    pub messages: Vec<NewMailSummary>,
+    pub synced_at_epoch: i64,
+}
+
+impl NewMailEvent {
+    /// Build a structured [`NewMailEvent`] from a completed [`SyncBatch`].
+    pub fn from_sync_batch(
+        account_id: impl Into<String>,
+        batch: &SyncBatch,
+        synced_at_epoch: i64,
+    ) -> Self {
+        let messages: Vec<NewMailSummary> = batch
+            .messages
+            .iter()
+            .map(|msg| NewMailSummary {
+                remote_uid: msg.remote_uid,
+                from_email: msg.from_email.clone(),
+                from_name: msg.from_name.clone(),
+                subject: msg.subject.clone(),
+                snippet: msg.snippet.clone(),
+                received_at: msg.received_at,
+            })
+            .collect();
+        Self {
+            account_id: account_id.into(),
+            folder: batch.next_checkpoint.folder.clone(),
+            new_count: messages.len() as u32,
+            expunged_count: batch.expunged_uids.len() as u32,
+            uid_validity_reset: batch.uid_validity_reset,
+            messages,
+            synced_at_epoch,
+        }
+    }
+}
+
 /// Provider-tuned keepalive parameters derived from [`ProviderProfile`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct IdleKeepalivePolicy {
