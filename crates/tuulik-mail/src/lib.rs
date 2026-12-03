@@ -1,18 +1,34 @@
 //! `tuulik-mail`: 100% cross-platform email provider registry, `OAuth2` PKCE /
-//! `XOAUTH2` single-flight token refresher, and async IMAP over `rustls` sync
-//! engine (with JMAP / Graph reserved for v2).
+//! `XOAUTH2` single-flight token refresher, China provider compatibility
+//! strategies (RFC 2971 ID, QQ concurrency cap, Modified UTF-7, legacy charset
+//! & RFC 2231 recovery), and async IMAP over `rustls` sync engine (with JMAP /
+//! Graph reserved for v2).
 
+pub mod cn_providers;
 pub mod error;
 pub mod imap_sync;
+pub mod mime_decode;
+pub mod mutf7;
 pub mod oauth;
 pub mod provider;
 pub mod transport;
 
+pub use cn_providers::{
+    CnProviderFamily, CnProviderPolicy, resolve_cn_policy,
+    resolve_cn_policy_by_email, sync_cn_imap_stream,
+};
 pub use error::MailError;
 pub use imap_sync::{
     AccountConcurrencyLimiter, ImapCredentials, ImapSession, RawMessageDecoder,
     SelectedMailbox, connect_imap_tls, make_snippet, parse_rfc5322_message,
     sync_imap_stream,
+};
+pub use mime_decode::{
+    decode_bytes_with_charset, decode_header_value_tolerant, decode_hz_gb2312,
+    decode_rfc2231_filename, parse_cn_tolerant_message,
+};
+pub use mutf7::{
+    decode_mutf7, decode_mutf7_lossy, encode_mutf7, normalize_cn_folder_role,
 };
 pub use oauth::{
     AccountAuthStateSink, BoxOAuthFuture, DEFAULT_REFRESH_MARGIN_SECS,
