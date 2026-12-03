@@ -1393,3 +1393,175 @@ fn phase2_message_dao_and_account_creation_enforce_camel_case_and_zero_plaintext
             .is_read
     );
 }
+
+#[test]
+fn create_account_and_sync_batch_are_atomic_and_preserve_local_triage() {
+    use crate::domain::ProviderRegion;
+    use crate::dto::{
+        CreateAccountRequest, NewMessageRecord, ProviderDetectionDto,
+    };
+    use crate::storage::SyncCheckpointRecord;
+
+    let dir = TempDir::new().expect("tempdir");
+    let db_path = dir.path().join("tuulik.db");
+    let enc_path = dir.path().join(CREDENTIALS_FILE_NAME);
+    let key_store = Arc::new(CountingKeyStore::new(0xA4));
+    let cred_store = Arc::new(LazyCredentialStore::new(
+        enc_path,
+        "uid:501:alex",
+        key_store,
+    ));
+
+    let service = TuulikService::new(
+        Storage::open(&db_path).expect("storage"),
+        PlatformAdapters::headless_default(),
+        BatchedApprovalPolicy::default(),
+        ServiceRuntimeInfo::default(),
+    )
+    .with_credential_store(cred_store.clone());
+
+    let detected = ProviderDetectionDto {
+        provider_id: "qq".to_owned(),
+        display_name: "QQ Mail".to_owned(),
+        region: ProviderRegion::China,
+        imap_host: "imap.qq.com".to_owned(),
+        imap_port: 993,
+        smtp_host: "smtp.qq.com".to_owned(),
+        smtp_port: 465,
+        recommended_auth: AuthMode::AppPassword,
+        requires_rfc2971_id: false,
+        max_concurrent_connections: 2,
+        setup_hint: "QQ auth code".to_owned(),
+    };
+
+    // Inject a failure during `credential_metadata` insert to prove the single
+    // SQLite transaction rolls back the `accounts` insert AND cleans up the
+    // encrypted secret (zero orphan account rows or secrets).
+    service
+        .execute_raw_sql_for_test(
+            "CREATE TRIGGER fail_cred_meta_insert
+             BEFORE INSERT ON credential_metadata
+             BEGIN
+                 SELECT RAISE(ABORT, 'simulated credential_metadata failure');
+             END;",
+        )
+        .expect("install trigger");
+
+    let failed = service.create_account_with_secret(
+        &CreateAccountRequest {
+            email: "atomic@qq.com".to_owned(),
+            display_name: "Atomic QQ".to_owned(),
+            provider_id: None,
+            auth_mode: AuthMode::AppPassword,
+            imap_host: None,
+            imap_port: None,
+            smtp_host: None,
+            smtp_port: None,
+            secret: "secret-should-be-rolled-back".to_owned(),
+        },
+        &detected,
+    );
+    assert!(matches!(failed, Err(CoreError::Storage(_))));
+    assert!(
+        service.list_accounts().expect("list accounts").is_empty(),
+        "orphan account row must not remain after rolled-back transaction"
+    );
+    assert!(
+        cred_store.list_configured_keys().expect("keys").is_empty(),
+        "encrypted secret must be cleaned up on transaction rollback"
+    );
+
+    // Drop the trigger, create the account cleanly, and verify synced batch
+    // conflict updates preserve local `category_id` and `urgency`.
+    service
+        .execute_raw_sql_for_test("DROP TRIGGER fail_cred_meta_insert;")
+        .expect("drop trigger");
+
+    let acc = service
+        .create_account_with_secret(
+            &CreateAccountRequest {
+                email: "atomic@qq.com".to_owned(),
+                display_name: "Atomic QQ".to_owned(),
+                provider_id: None,
+                auth_mode: AuthMode::AppPassword,
+                imap_host: None,
+                imap_port: None,
+                smtp_host: None,
+                smtp_port: None,
+                secret: "qq-secret-ok".to_owned(),
+            },
+            &detected,
+        )
+        .expect("create account");
+
+    let initial_msg = NewMessageRecord {
+        id: "msg-preserve-1".to_owned(),
+        account_id: acc.id.clone(),
+        remote_uid: 77,
+        thread_id: "thr-77".to_owned(),
+        from_name: Some("Bank".to_owned()),
+        from_email: "alerts@bank.example".to_owned(),
+        from_domain: "bank.example".to_owned(),
+        to_emails: vec!["atomic@qq.com".to_owned()],
+        cc_emails: Vec::new(),
+        subject: "Statement".to_owned(),
+        snippet: "Monthly statement".to_owned(),
+        body_text: "Monthly statement".to_owned(),
+        body_html: None,
+        attachments: Vec::new(),
+        category_id: "finance".to_owned(),
+        urgency: Urgency::Instant,
+        triage_source: TriageSource::UserMark,
+        is_read: false,
+        is_starred: false,
+        received_at: 1_700_000_100,
+    };
+    service
+        .apply_synced_folder_batch(
+            &acc.id,
+            false,
+            std::slice::from_ref(&initial_msg),
+            &SyncCheckpointRecord {
+                account_id: acc.id.clone(),
+                folder: "INBOX".to_owned(),
+                uid_validity: Some(10),
+                highest_modseq: Some(1),
+                last_seen_uid: 77,
+                updated_at: 1_700_000_101,
+            },
+        )
+        .expect("initial batch");
+
+    // Re-sync same `(account_id, remote_uid = 77)` with default fallback
+    // `work`/`Digest` and `is_read = true`: flag updates apply, while local
+    // `finance`/`Instant` triage classification is preserved.
+    let resynced = NewMessageRecord {
+        id: "msg-new-uuid-ignored".to_owned(),
+        category_id: "work".to_owned(),
+        urgency: Urgency::Digest,
+        is_read: true,
+        ..initial_msg
+    };
+    service
+        .apply_synced_folder_batch(
+            &acc.id,
+            false,
+            &[resynced],
+            &SyncCheckpointRecord {
+                account_id: acc.id.clone(),
+                folder: "INBOX".to_owned(),
+                uid_validity: Some(10),
+                highest_modseq: Some(2),
+                last_seen_uid: 77,
+                updated_at: 1_700_000_200,
+            },
+        )
+        .expect("resync batch");
+
+    let detail = service
+        .get_message_detail("msg-preserve-1")
+        .expect("preserved id");
+    assert_eq!(detail.category_id, "finance");
+    assert_eq!(detail.urgency, Urgency::Instant);
+    assert!(detail.is_read);
+}

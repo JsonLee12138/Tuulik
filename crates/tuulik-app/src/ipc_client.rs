@@ -5,7 +5,9 @@
 //! `tuulik-daemon` (reconnecting once transparently if the daemon restarted).
 
 use std::fmt;
+use std::io::ErrorKind;
 use std::sync::Mutex;
+use std::time::Duration;
 
 use tuulik_core::{
     AccountSummaryDto, AiRoutingStatusDto, ApprovalProposalSummaryDto,
@@ -18,6 +20,10 @@ use tuulik_core::{
 use tuulik_daemon::{DEFAULT_SHUTDOWN_IO_TIMEOUT, IpcClient, IpcError};
 
 use crate::daemon_launcher::{DaemonConnectError, DaemonLauncher};
+
+/// Dedicated socket timeout for long-running `trigger_account_sync` IPC calls
+/// executed on an isolated short-lived connection.
+pub const DEFAULT_SYNC_IPC_TIMEOUT: Duration = Duration::from_secs(90);
 
 /// Thin transport trait forwarding Tauri commands to `tuulik-daemon`.
 pub trait DaemonBridge: Send + Sync + fmt::Debug {
@@ -143,7 +149,15 @@ impl LiveDaemonBridge {
                 *guard = Some(fresh);
                 Ok(retried)
             }
-            Some(Err(err)) => Err(err.to_string()),
+            Some(Err(err)) => {
+                if is_timeout_error(&err) {
+                    // Drop the timed-out stream so a delayed server response
+                    // cannot desynchronize subsequent requests, without
+                    // automatically retrying the timed-out operation.
+                    *guard = None;
+                }
+                Err(err.to_string())
+            }
             None => Err("daemon IPC client unavailable".to_owned()),
         };
         drop(guard);
@@ -151,10 +165,25 @@ impl LiveDaemonBridge {
     }
 }
 
-const fn is_reconnectable(err: &IpcError) -> bool {
+pub(crate) fn is_reconnectable(err: &IpcError) -> bool {
+    match err {
+        IpcError::Io(io_err) => !matches!(
+            io_err.kind(),
+            ErrorKind::TimedOut | ErrorKind::WouldBlock
+        ),
+        IpcError::Protocol(_) | IpcError::Unauthorized => true,
+        _ => false,
+    }
+}
+
+fn is_timeout_error(err: &IpcError) -> bool {
     matches!(
         err,
-        IpcError::Io(_) | IpcError::Protocol(_) | IpcError::Unauthorized
+        IpcError::Io(io_err)
+            if matches!(
+                io_err.kind(),
+                ErrorKind::TimedOut | ErrorKind::WouldBlock
+            )
     )
 }
 
@@ -217,7 +246,20 @@ impl DaemonBridge for LiveDaemonBridge {
         &self,
         account_id: Option<&str>,
     ) -> Result<TriggerSyncResponseDto, String> {
-        self.execute(|client| client.trigger_account_sync(account_id))
+        // Isolate long-running mail synchronization onto a dedicated
+        // short-lived IPC connection with a longer timeout so `self.client`'s
+        // Mutex is never held across network IMAP I/O and concurrent UI reads
+        // or `tuulik-mail://` renders remain responsive.
+        let mut client = self
+            .launcher
+            .connect_or_launch()
+            .map_err(|err| err.to_string())?;
+        client
+            .set_io_timeout(Some(DEFAULT_SYNC_IPC_TIMEOUT))
+            .map_err(|err| err.to_string())?;
+        client
+            .trigger_account_sync(account_id)
+            .map_err(|err| err.to_string())
     }
 
     fn list_messages(

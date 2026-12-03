@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use encoding_rs::{BIG5, Encoding, GB18030, UTF_8};
+use encoding_rs::{BIG5, Encoding, GB18030};
 
 use crate::imap_sync::{make_snippet, parse_rfc5322_message};
 use crate::transport::FetchedEnvelope;
@@ -160,6 +160,25 @@ fn flush_hz_gb_buffer(gb_buf: &mut Vec<u8>, out: &mut String) {
     gb_buf.clear();
 }
 
+/// Decode raw bytes when no explicit charset was declared, trying strict UTF-8
+/// first before falling back to an optional provider legacy charset hint (such
+/// as `GB18030` for Chinese mail providers).
+pub fn decode_bytes_with_fallback(
+    bytes: &[u8],
+    fallback_charset: Option<&str>,
+) -> String {
+    if bytes.is_empty() {
+        return String::new();
+    }
+    if let Ok(utf8) = std::str::from_utf8(bytes) {
+        if utf8.is_ascii() && utf8.contains("~{") && utf8.contains("~}") {
+            return decode_hz_gb2312(bytes);
+        }
+        return utf8.to_owned();
+    }
+    decode_bytes_with_charset(bytes, fallback_charset)
+}
+
 /// Decode a raw header value containing RFC 2047 encoded-words (`=?...?=`),
 /// bare legacy Chinese bytes (no RFC 2047 encoding), or mixed ASCII/UTF-8.
 pub fn decode_header_value_tolerant(
@@ -170,16 +189,9 @@ pub fn decode_header_value_tolerant(
     if contains_rfc2047_word(&unfolded) {
         return decode_rfc2047_bytes(&unfolded, fallback_charset);
     }
-    if unfolded.iter().any(|&b| b >= 0x80) {
-        return decode_bytes_with_charset(&unfolded, fallback_charset)
-            .trim()
-            .to_owned();
-    }
-    let ascii = String::from_utf8_lossy(&unfolded);
-    if ascii.contains("~{") && ascii.contains("~}") {
-        return decode_hz_gb2312(&unfolded).trim().to_owned();
-    }
-    ascii.trim().to_owned()
+    decode_bytes_with_fallback(&unfolded, fallback_charset)
+        .trim()
+        .to_owned()
 }
 
 /// Decode RFC 2231 `filename` / `name` attachment parameters into UTF-8.
@@ -257,11 +269,15 @@ pub fn decode_rfc2231_filename(
             }
         }
 
-        let hint = charset.as_deref().or(fallback_charset);
-        let decoded = sanitize_filename(&decode_bytes_with_charset(
-            &combined_bytes,
-            hint,
-        ));
+        let decoded_raw = match charset.as_deref() {
+            Some(explicit) => {
+                decode_bytes_with_charset(&combined_bytes, Some(explicit))
+            }
+            None => {
+                decode_bytes_with_fallback(&combined_bytes, fallback_charset)
+            }
+        };
+        let decoded = sanitize_filename(&decoded_raw);
         if !decoded.is_empty() {
             return Some(decoded);
         }
@@ -273,9 +289,13 @@ pub fn decode_rfc2231_filename(
                 (if cs.is_empty() { None } else { Some(cs) }, p)
             });
         let pct_decoded = percent_decode_bytes(payload);
-        let hint = charset.as_deref().or(fallback_charset);
-        let decoded =
-            sanitize_filename(&decode_bytes_with_charset(&pct_decoded, hint));
+        let decoded_raw = match charset.as_deref() {
+            Some(explicit) => {
+                decode_bytes_with_charset(&pct_decoded, Some(explicit))
+            }
+            None => decode_bytes_with_fallback(&pct_decoded, fallback_charset),
+        };
+        let decoded = sanitize_filename(&decoded_raw);
         if !decoded.is_empty() {
             return Some(decoded);
         }
@@ -364,8 +384,15 @@ pub fn parse_cn_tolerant_message(
                 Some("quoted-printable") => decode_quoted_printable(body_block),
                 _ => body_block.to_vec(),
             };
-            let hint = declared_charset.as_deref().or(fallback_charset);
-            let recovered = decode_bytes_with_charset(&decoded_transfer, hint);
+            let recovered = match declared_charset.as_deref() {
+                Some(explicit) => {
+                    decode_bytes_with_charset(&decoded_transfer, Some(explicit))
+                }
+                None => decode_bytes_with_fallback(
+                    &decoded_transfer,
+                    fallback_charset,
+                ),
+            };
             if !recovered.trim().is_empty() {
                 env.snippet = make_snippet(&recovered);
                 env.body_text = recovered;
@@ -390,11 +417,15 @@ pub fn parse_cn_tolerant_message(
 }
 
 fn needs_header_recovery(raw: &[u8], current: &str) -> bool {
-    raw.iter().any(|&b| b >= 0x80)
-        || raw.windows(2).any(|w| w == b"~{")
+    if raw.windows(2).any(|w| w == b"~{")
         || current.is_empty()
         || current.contains('\u{FFFD}')
         || current.contains("=?")
+    {
+        return true;
+    }
+    // Only recover bare non-ASCII header bytes when they are NOT valid UTF-8.
+    raw.iter().any(|&b| b >= 0x80) && std::str::from_utf8(raw).is_err()
 }
 
 fn parse_decoded_from_header(
@@ -588,7 +619,7 @@ fn decode_rfc2047_bytes(
     while cursor < input.len() {
         let Some(rel_start) = find_subslice(&input[cursor..], b"=?") else {
             let tail = &input[cursor..];
-            out.push_str(&decode_bytes_with_charset(tail, fallback_charset));
+            out.push_str(&decode_bytes_with_fallback(tail, fallback_charset));
             break;
         };
         let start = cursor + rel_start;
@@ -596,7 +627,10 @@ fn decode_rfc2047_bytes(
         let skip_inter_word_ws =
             last_was_encoded && between.iter().all(u8::is_ascii_whitespace);
         if !between.is_empty() && !skip_inter_word_ws {
-            out.push_str(&decode_bytes_with_charset(between, fallback_charset));
+            out.push_str(&decode_bytes_with_fallback(
+                between,
+                fallback_charset,
+            ));
         }
 
         if let Some((decoded_word, next_pos)) =
@@ -799,11 +833,10 @@ fn unquote_param_bytes(s: &[u8]) -> &[u8] {
 fn sanitize_filename(name: &str) -> String {
     let mut out = String::with_capacity(name.len());
     for ch in name.chars() {
-        if !ch.is_control() && ch != '\0' {
+        if !ch.is_control() && !matches!(ch, '\0' | '/' | '\\') {
             out.push(ch);
         }
     }
-    let _ = UTF_8; // ensure explicit UTF-8 output contract
     out.trim().to_owned()
 }
 

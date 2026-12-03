@@ -920,3 +920,337 @@ async fn imap_sync_handles_initial_incremental_uidvalidity_reset_and_gmail_exten
     assert_eq!(batch3.next_checkpoint.uid_validity, Some(2002));
     assert_eq!(batch3.next_checkpoint.last_seen_uid, 1);
 }
+
+#[tokio::test]
+async fn oauth2_single_flight_recovers_after_leader_cancellation() {
+    struct CancelOnceHttp {
+        calls: AtomicUsize,
+        started: Arc<Mutex<Option<tokio::sync::oneshot::Sender<()>>>>,
+    }
+
+    impl OAuthHttpClient for CancelOnceHttp {
+        fn post_form<'a>(
+            &'a self,
+            _url: &'a str,
+            _form_fields: &'a [(String, String)],
+        ) -> BoxOAuthFuture<'a, OAuthHttpResponse> {
+            Box::pin(async move {
+                let n = self.calls.fetch_add(1, Ordering::SeqCst);
+                if n == 0 {
+                    let tx = self.started.lock().expect("lock").take();
+                    if let Some(tx) = tx {
+                        let _ = tx.send(());
+                    }
+                    // Simulate a stalled leader HTTP request that gets aborted.
+                    tokio::time::sleep(Duration::from_secs(30)).await;
+                }
+                Ok(OAuthHttpResponse {
+                    status: 200,
+                    body: r#"{"access_token":"ya29.recovered","expires_in":3600,"token_type":"Bearer"}"#.to_owned(),
+                })
+            })
+        }
+    }
+
+    let cfg = OAuthProviderConfig::gmail(
+        "byo-client",
+        "http://127.0.0.1:42100/callback",
+    );
+    let store = Arc::new(MemoryOAuthStore::default());
+    store
+        .save_token_set(
+            "acc-cancel",
+            &OAuthTokenSet {
+                access_token: "ya29.stale".to_owned(),
+                refresh_token: Some("1//ref-cancel".to_owned()),
+                expires_at_epoch: 1_700_000_010,
+                token_type: "Bearer".to_owned(),
+                scope: None,
+            },
+        )
+        .expect("seed");
+
+    let (started_tx, started_rx) = tokio::sync::oneshot::channel::<()>();
+    let started_slot = Arc::new(Mutex::new(Some(started_tx)));
+
+    let http = Arc::new(CancelOnceHttp {
+        calls: AtomicUsize::new(0),
+        started: started_slot,
+    });
+    let sink = Arc::new(RecordingAuthSink::default());
+    let refresher =
+        Arc::new(SingleFlightTokenRefresher::new(http.clone(), store, sink));
+
+    let r1 = refresher.clone();
+    let c1 = cfg.clone();
+    let leader_handle = tokio::spawn(async move {
+        r1.get_valid_token("acc-cancel", &c1, Some(1_700_000_000))
+            .await
+    });
+
+    started_rx.await.expect("leader entered HTTP call");
+    // Cancel/abort leader mid-flight; Drop guard must clear `in_flight`.
+    leader_handle.abort();
+    let _ = leader_handle.await;
+
+    // Next caller must elect a fresh leader and complete successfully (never
+    // poisoned or hanging).
+    let recovered = tokio::time::timeout(
+        Duration::from_secs(1),
+        refresher.get_valid_token("acc-cancel", &cfg, Some(1_700_000_000)),
+    )
+    .await
+    .expect("must not hang after cancelled leader")
+    .expect("recovery refresh succeeds");
+    assert_eq!(recovered.access_token, "ya29.recovered");
+    assert_eq!(http.calls.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn imap_session_handles_status_braces_trailing_label_literals_windows_and_timeouts()
+ {
+    // 1. Status line ending in `{123}`, trailing non-ASCII X-GM-LABELS literal
+    //    AFTER BODY[] literal, and multi-window UID FETCH (7 msgs, window=3).
+    let fetch_ranges = Arc::new(Mutex::new(Vec::<String>::new()));
+    let ranges_server = fetch_ranges.clone();
+
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind loopback");
+    let addr = listener.local_addr().expect("local addr");
+
+    tokio::spawn(async move {
+        if let Ok((stream, _)) = listener.accept().await {
+            let mut reader = BufReader::new(stream);
+            let _ = reader.get_mut().write_all(b"* OK Welcome {123}\r\n").await;
+            let mut line = String::new();
+            while reader.read_line(&mut line).await.unwrap_or(0) > 0 {
+                let trimmed = line.trim().to_owned();
+                line.clear();
+                let mut parts = trimmed.splitn(2, ' ');
+                let tag = parts.next().unwrap_or("T0").to_owned();
+                let cmd = parts.next().unwrap_or("").to_owned();
+                let upper = cmd.to_ascii_uppercase();
+
+                if upper == "CAPABILITY" {
+                    let _ = reader
+                        .get_mut()
+                        .write_all(
+                            format!(
+                                "* OK Status with braces {{999}}\r\n\
+                                 * CAPABILITY IMAP4rev1 X-GM-EXT-1\r\n\
+                                 {tag} OK CAPABILITY completed\r\n"
+                            )
+                            .as_bytes(),
+                        )
+                        .await;
+                } else if upper.starts_with("LOGIN ") {
+                    let _ = reader
+                        .get_mut()
+                        .write_all(format!("{tag} OK LOGIN ok\r\n").as_bytes())
+                        .await;
+                } else if upper.starts_with("SELECT ") {
+                    let _ = reader
+                        .get_mut()
+                        .write_all(
+                            format!(
+                                "* 7 EXISTS\r\n\
+                                 * OK [UIDVALIDITY 777] Valid {{42}}\r\n\
+                                 * OK [UIDNEXT 8] Next\r\n\
+                                 {tag} OK SELECT completed\r\n"
+                            )
+                            .as_bytes(),
+                        )
+                        .await;
+                } else if upper.starts_with("UID FETCH ") {
+                    let range_tok = cmd
+                        .strip_prefix("UID FETCH ")
+                        .and_then(|s| s.split_whitespace().next())
+                        .unwrap_or("")
+                        .to_owned();
+                    ranges_server.lock().expect("lock").push(range_tok.clone());
+                    let (start, end): (u32, u32) =
+                        range_tok.split_once(':').map_or((1, 7), |(a, b)| {
+                            (a.parse().unwrap_or(1), b.parse().unwrap_or(7))
+                        });
+                    let label_bytes = "重要标签".as_bytes();
+                    for uid in start..=end {
+                        let raw_mail = format!(
+                            "From: sender{uid}@example.com\r\n\
+                             Subject: Msg #{uid}\r\n\
+                             Content-Type: text/plain; charset=utf-8\r\n\r\n\
+                             Body for UID {uid}"
+                        );
+                        // Send BODY[] literal FIRST, then non-ASCII X-GM-LABELS
+                        // literal AFTER it to prove attribute-associated
+                        // literal extraction!
+                        let head = format!(
+                            "* {uid} FETCH (UID {uid} FLAGS () BODY[] {{{}}}\r\n",
+                            raw_mail.len()
+                        );
+                        let _ =
+                            reader.get_mut().write_all(head.as_bytes()).await;
+                        let _ = reader
+                            .get_mut()
+                            .write_all(raw_mail.as_bytes())
+                            .await;
+                        let tail = format!(
+                            " X-GM-THRID {} X-GM-LABELS (\\Inbox {{{}}}\r\n",
+                            9000 + u64::from(uid),
+                            label_bytes.len()
+                        );
+                        let _ =
+                            reader.get_mut().write_all(tail.as_bytes()).await;
+                        let _ = reader.get_mut().write_all(label_bytes).await;
+                        let _ = reader.get_mut().write_all(b"))\r\n").await;
+                    }
+                    let _ = reader
+                        .get_mut()
+                        .write_all(
+                            format!("{tag} OK UID FETCH completed\r\n")
+                                .as_bytes(),
+                        )
+                        .await;
+                } else if upper == "LOGOUT" {
+                    let _ = reader
+                        .get_mut()
+                        .write_all(
+                            format!("* BYE\r\n{tag} OK LOGOUT\r\n").as_bytes(),
+                        )
+                        .await;
+                    break;
+                }
+            }
+        }
+    });
+
+    let gmail = ProviderRegistry::by_id("gmail").expect("gmail");
+    let stream = tokio::net::TcpStream::connect(addr).await.expect("connect");
+    let mut session =
+        ImapSession::from_stream_with_timeout(stream, Duration::from_secs(2))
+            .await
+            .expect("greeting with braces");
+    session.set_fetch_window_size(3);
+    session.capability().await.expect("cap with braces");
+    session
+        .authenticate(&ImapCredentials::Password {
+            username: "u@gmail.com".to_owned(),
+            password: SecretString::new("pass"),
+        })
+        .await
+        .expect("login");
+
+    let batch = session
+        .sync_folder(
+            gmail,
+            &SyncCheckpoint {
+                folder: "INBOX".to_owned(),
+                uid_validity: None,
+                highest_modseq: None,
+                last_seen_uid: 0,
+            },
+            None,
+        )
+        .await
+        .expect("windowed sync");
+    assert_eq!(
+        *fetch_ranges.lock().expect("lock"),
+        vec!["1:3", "4:6", "7:7"]
+    );
+    assert_eq!(batch.messages.len(), 7);
+    assert_eq!(batch.messages[0].subject, "Msg #1");
+    assert!(batch.messages[0].body_text.contains("Body for UID 1"));
+    assert_eq!(batch.messages[0].gmail_labels, vec!["\\Inbox", "重要标签"]);
+    assert_eq!(batch.next_checkpoint.last_seen_uid, 7);
+
+    // 2. Hung IMAP server triggers bounded I/O timeout and releases permit.
+    let hang_listener =
+        TcpListener::bind("127.0.0.1:0").await.expect("bind hang");
+    let hang_addr = hang_listener.local_addr().expect("hang addr");
+    tokio::spawn(async move {
+        if let Ok((_stream, _)) = hang_listener.accept().await {
+            // Never send greeting; hold connection open.
+            tokio::time::sleep(Duration::from_secs(5)).await;
+        }
+    });
+
+    let limiter = AccountConcurrencyLimiter::new();
+    let permit = limiter.acquire("acc-hang", 2).await.expect("permit");
+    let hang_stream = tokio::net::TcpStream::connect(hang_addr)
+        .await
+        .expect("connect hang");
+    let timeout_res = ImapSession::from_stream_with_timeout(
+        hang_stream,
+        Duration::from_millis(60),
+    )
+    .await;
+    drop(permit);
+    assert!(matches!(timeout_res, Err(MailError::Transport(_))));
+    assert_eq!(limiter.available_permits("acc-hang").await, Some(2));
+}
+
+#[tokio::test]
+async fn imap_auth_distinguishes_transient_and_rate_limit_from_auth_expired() {
+    for (server_reply, expect_kind) in [
+        ("NO [UNAVAILABLE] Temporary backend outage", "transport"),
+        ("NO Too many simultaneous connections", "transport"),
+        ("BAD Unrecognized command syntax", "protocol"),
+        (
+            "NO [AUTHENTICATIONFAILED] Invalid credentials",
+            "auth_expired",
+        ),
+    ] {
+        let reply = server_reply.to_owned();
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind auth mock");
+        let addr = listener.local_addr().expect("addr");
+
+        tokio::spawn(async move {
+            if let Ok((stream, _)) = listener.accept().await {
+                let mut reader = BufReader::new(stream);
+                let _ = reader.get_mut().write_all(b"* OK Ready\r\n").await;
+                let mut line = String::new();
+                if reader.read_line(&mut line).await.unwrap_or(0) > 0 {
+                    let tag = line.split_whitespace().next().unwrap_or("T0001");
+                    let _ = reader
+                        .get_mut()
+                        .write_all(format!("{tag} {reply}\r\n").as_bytes())
+                        .await;
+                }
+            }
+        });
+
+        let stream =
+            tokio::net::TcpStream::connect(addr).await.expect("connect");
+        let mut session = ImapSession::from_stream_with_timeout(
+            stream,
+            Duration::from_secs(2),
+        )
+        .await
+        .expect("greeting");
+        let err = session
+            .authenticate(&ImapCredentials::Password {
+                username: "user@example.com".to_owned(),
+                password: SecretString::new("secret"),
+            })
+            .await
+            .expect_err("auth must fail");
+
+        match expect_kind {
+            "transport" => assert!(
+                matches!(err, MailError::Transport(_)),
+                "expected Transport for `{server_reply}`, got {err:?}"
+            ),
+            "protocol" => assert!(
+                matches!(err, MailError::Protocol(_)),
+                "expected Protocol for `{server_reply}`, got {err:?}"
+            ),
+            "auth_expired" => assert!(
+                matches!(err, MailError::AuthExpired(_)),
+                "expected AuthExpired for `{server_reply}`, got {err:?}"
+            ),
+            _ => unreachable!(),
+        }
+    }
+}

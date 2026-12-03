@@ -344,18 +344,13 @@ impl TuulikService {
 
         let db_outcome = {
             let mut storage = self.lock_storage()?;
-            let res = storage
-                .insert_account_with_audit(
-                    &new_account,
-                    resolved.max_concurrent_connections,
-                    &account_audit,
-                )
-                .and_then(|()| {
-                    storage.upsert_credential_metadata_with_audit(
-                        &cred_meta,
-                        &cred_audit,
-                    )
-                });
+            let res = storage.create_account_with_credential_and_audits(
+                &new_account,
+                resolved.max_concurrent_connections,
+                &account_audit,
+                &cred_meta,
+                &cred_audit,
+            );
             drop(storage);
             res
         };
@@ -443,6 +438,24 @@ impl TuulikService {
         msg: &NewMessageRecord,
     ) -> Result<(), CoreError> {
         self.lock_storage()?.upsert_message_record(msg)
+    }
+
+    /// Atomically apply a synced folder batch (optional `UIDVALIDITY` reset,
+    /// message upserts preserving local triage `category_id`/`urgency`, and
+    /// sync checkpoint update) inside one `SQLite` transaction.
+    pub fn apply_synced_folder_batch(
+        &self,
+        account_id: &str,
+        uid_validity_reset: bool,
+        messages: &[NewMessageRecord],
+        checkpoint: &SyncCheckpointRecord,
+    ) -> Result<u32, CoreError> {
+        self.lock_storage()?.apply_synced_folder_batch(
+            account_id,
+            uid_validity_reset,
+            messages,
+            checkpoint,
+        )
     }
 
     /// Delete all locally cached messages for `account_id` (used on

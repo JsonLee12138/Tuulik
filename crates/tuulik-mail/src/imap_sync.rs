@@ -37,11 +37,28 @@ use crate::transport::{
 /// Maximum single IMAP response line length (`1 MiB`).
 const MAX_IMAP_LINE_BYTES: usize = 1 << 20;
 
+/// Maximum cumulative header length across literal continuations (`1 MiB`).
+const MAX_IMAP_HEADER_BYTES: usize = 1 << 20;
+
 /// Maximum single IMAP literal payload (`32 MiB`).
 const MAX_IMAP_LITERAL_BYTES: usize = 32 << 20;
 
+/// Maximum number of literals allowed inside a single untagged IMAP response.
+const MAX_IMAP_LITERALS_PER_ITEM: usize = 32;
+
+/// Maximum cumulative literal bytes buffered across one `sync_folder` batch
+/// (`64 MiB`).
+const MAX_IMAP_BATCH_BYTES: usize = 64 << 20;
+
 /// Default network timeout for IMAP connect/TLS handshake.
 const IMAP_CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// Default per-operation I/O timeout for authenticated IMAP reads and writes.
+pub const DEFAULT_IMAP_IO_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Default maximum UIDs requested per `UID FETCH` window to bound memory use
+/// on large mailboxes.
+pub const DEFAULT_UID_FETCH_WINDOW: u32 = 100;
 
 /// Credentials used to authenticate an [`ImapSession`].
 ///
@@ -170,12 +187,20 @@ pub async fn connect_imap_tls(
     Ok(tls)
 }
 
+/// Single IMAP literal paired with the attribute context that preceded `{N}`
+/// (e.g. `BODY[]`, `RFC822`, `X-GM-LABELS`).
+#[derive(Debug, Clone)]
+struct ImapLiteral {
+    attr_context: String,
+    bytes: Vec<u8>,
+}
+
 /// One logical IMAP response item: either an untagged line/fetch with optional
 /// embedded literals or a tagged completion line.
 #[derive(Debug, Clone)]
 struct ImapResponseItem {
     header: String,
-    literals: Vec<Vec<u8>>,
+    literals: Vec<ImapLiteral>,
 }
 
 #[derive(Debug)]
@@ -196,6 +221,8 @@ pub struct ImapSession<S> {
     tag_counter: u64,
     capabilities: BTreeSet<String>,
     greeting: String,
+    io_timeout: Duration,
+    fetch_window_size: u32,
 }
 
 impl<S> fmt::Debug for ImapSession<S> {
@@ -203,19 +230,32 @@ impl<S> fmt::Debug for ImapSession<S> {
         f.debug_struct("ImapSession")
             .field("tag_counter", &self.tag_counter)
             .field("capabilities", &self.capabilities)
+            .field("io_timeout", &self.io_timeout)
+            .field("fetch_window_size", &self.fetch_window_size)
             .finish_non_exhaustive()
     }
 }
 
 impl<S: AsyncRead + AsyncWrite + Unpin + Send> ImapSession<S> {
-    /// Wrap a connected stream and consume the server's initial `* OK`
-    /// greeting.
+    /// Wrap a connected stream with [`DEFAULT_IMAP_IO_TIMEOUT`] and consume
+    /// the server's initial `* OK` greeting.
     pub async fn from_stream(stream: S) -> Result<Self, MailError> {
+        Self::from_stream_with_timeout(stream, DEFAULT_IMAP_IO_TIMEOUT).await
+    }
+
+    /// Wrap a connected stream with an explicit per-operation I/O timeout and
+    /// consume the server's initial `* OK` greeting.
+    pub async fn from_stream_with_timeout(
+        stream: S,
+        io_timeout: Duration,
+    ) -> Result<Self, MailError> {
         let mut session = Self {
             reader: BufReader::new(stream),
             tag_counter: 0,
             capabilities: BTreeSet::new(),
             greeting: String::new(),
+            io_timeout,
+            fetch_window_size: DEFAULT_UID_FETCH_WINDOW,
         };
         let greeting = session.read_line_bounded().await?;
         if !greeting.starts_with("* OK") && !greeting.starts_with("* PREAUTH") {
@@ -226,6 +266,17 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> ImapSession<S> {
         session.absorb_inline_capabilities(&greeting);
         session.greeting = greeting;
         Ok(session)
+    }
+
+    /// Configure the per-operation I/O timeout for subsequent IMAP commands.
+    pub const fn set_io_timeout(&mut self, io_timeout: Duration) {
+        self.io_timeout = io_timeout;
+    }
+
+    /// Configure the maximum UID window size per `UID FETCH` command (minimum
+    /// `1`).
+    pub fn set_fetch_window_size(&mut self, window_size: u32) {
+        self.fetch_window_size = window_size.max(1);
     }
 
     pub fn greeting(&self) -> &str {
@@ -302,7 +353,11 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> ImapSession<S> {
             }
             Ok(())
         } else {
-            Err(MailError::AuthExpired(creds.account_label().to_owned()))
+            Err(classify_auth_failure(
+                &outcome.status,
+                &outcome.text,
+                creds.account_label(),
+            ))
         }
     }
 
@@ -452,43 +507,75 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> ImapSession<S> {
             items.push_str(" X-GM-THRID X-GM-LABELS");
         }
 
-        let cmd =
-            if let (true, Some(modseq)) = (use_condstore, effective_modseq) {
-                format!("UID FETCH 1:* ({items}) (CHANGEDSINCE {modseq})")
-            } else {
-                let start_uid = effective_last_uid.saturating_add(1);
-                format!("UID FETCH {start_uid}:* ({items})")
-            };
-
-        let outcome = self.run_command(&cmd).await?;
-        if !outcome.status.eq_ignore_ascii_case("OK") {
-            return Err(MailError::Protocol(format!(
-                "UID FETCH failed: {} {}",
-                outcome.status, outcome.text
-            )));
-        }
+        let range_start = if use_condstore {
+            1
+        } else {
+            effective_last_uid.saturating_add(1)
+        };
+        let window_ranges = build_uid_fetch_windows(
+            range_start,
+            selected.uid_next,
+            self.fetch_window_size,
+        );
 
         let mut messages = Vec::new();
         let mut max_uid = effective_last_uid;
         let mut max_modseq = selected.highest_modseq.or(effective_modseq);
+        let mut total_batch_bytes = 0_usize;
 
-        for item in &outcome.untagged {
-            if let Some(fetched) = parse_fetch_item(
-                item,
-                profile.fallback_charset,
-                raw_decoder,
-                &mut max_modseq,
-            ) {
-                // RFC 3501 §6.4.8: `UID FETCH N:*` always returns the highest
-                // UID even if it is <= last_seen_uid; filter duplicates unless
-                // CONDSTORE explicitly requested changed items.
-                if !use_condstore && fetched.remote_uid <= effective_last_uid {
-                    continue;
+        for (win_start, win_end_opt) in window_ranges {
+            let range_expr = match win_end_opt {
+                Some(win_end) => format!("{win_start}:{win_end}"),
+                None => format!("{win_start}:*"),
+            };
+            let cmd = if let (true, Some(modseq)) =
+                (use_condstore, effective_modseq)
+            {
+                format!(
+                    "UID FETCH {range_expr} ({items}) (CHANGEDSINCE {modseq})"
+                )
+            } else {
+                format!("UID FETCH {range_expr} ({items})")
+            };
+
+            let outcome = self.run_command(&cmd).await?;
+            if !outcome.status.eq_ignore_ascii_case("OK") {
+                return Err(MailError::Protocol(format!(
+                    "UID FETCH failed: {} {}",
+                    outcome.status, outcome.text
+                )));
+            }
+
+            for item in &outcome.untagged {
+                let item_bytes: usize =
+                    item.literals.iter().map(|lit| lit.bytes.len()).sum();
+                total_batch_bytes =
+                    total_batch_bytes.saturating_add(item_bytes);
+                if total_batch_bytes > MAX_IMAP_BATCH_BYTES {
+                    return Err(MailError::Protocol(format!(
+                        "IMAP sync batch exceeded {MAX_IMAP_BATCH_BYTES} byte ceiling"
+                    )));
                 }
-                if fetched.remote_uid > max_uid {
-                    max_uid = fetched.remote_uid;
+                if let Some(fetched) = parse_fetch_item(
+                    item,
+                    profile.fallback_charset,
+                    raw_decoder,
+                    &mut max_modseq,
+                ) {
+                    // RFC 3501 §6.4.8: `UID FETCH N:*` always returns the
+                    // highest UID even if it is <= last_seen_uid; filter
+                    // duplicates unless CONDSTORE explicitly requested changed
+                    // items.
+                    if !use_condstore
+                        && fetched.remote_uid <= effective_last_uid
+                    {
+                        continue;
+                    }
+                    if fetched.remote_uid > max_uid {
+                        max_uid = fetched.remote_uid;
+                    }
+                    messages.push(fetched);
                 }
-                messages.push(fetched);
             }
         }
 
@@ -511,6 +598,35 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> ImapSession<S> {
         Ok(())
     }
 
+    async fn write_all_bounded(
+        &mut self,
+        bytes: &[u8],
+    ) -> Result<(), MailError> {
+        timeout(self.io_timeout, self.reader.get_mut().write_all(bytes))
+            .await
+            .map_err(|_| {
+                MailError::Transport("IMAP command write timed out".to_owned())
+            })??;
+        timeout(self.io_timeout, self.reader.get_mut().flush())
+            .await
+            .map_err(|_| {
+                MailError::Transport("IMAP command flush timed out".to_owned())
+            })??;
+        Ok(())
+    }
+
+    async fn read_exact_bounded(
+        &mut self,
+        buf: &mut [u8],
+    ) -> Result<(), MailError> {
+        timeout(self.io_timeout, self.reader.read_exact(buf))
+            .await
+            .map_err(|_| {
+                MailError::Transport("IMAP literal read timed out".to_owned())
+            })??;
+        Ok(())
+    }
+
     async fn run_command(
         &mut self,
         command: &str,
@@ -518,8 +634,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> ImapSession<S> {
         self.tag_counter = self.tag_counter.saturating_add(1);
         let tag = format!("T{:04}", self.tag_counter);
         let wire = Zeroizing::new(format!("{tag} {command}\r\n"));
-        self.reader.get_mut().write_all(wire.as_bytes()).await?;
-        self.reader.get_mut().flush().await?;
+        self.write_all_bounded(wire.as_bytes()).await?;
         self.read_until_tag(&tag).await
     }
 
@@ -530,8 +645,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> ImapSession<S> {
         self.tag_counter = self.tag_counter.saturating_add(1);
         let tag = format!("T{:04}", self.tag_counter);
         let wire = Zeroizing::new(format!("{tag} {command}\r\n"));
-        self.reader.get_mut().write_all(wire.as_bytes()).await?;
-        self.reader.get_mut().flush().await?;
+        self.write_all_bounded(wire.as_bytes()).await?;
 
         let mut untagged = Vec::new();
         loop {
@@ -539,8 +653,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> ImapSession<S> {
             if line.starts_with('+') {
                 // XOAUTH2 error challenge: respond with empty CRLF to receive
                 // the final tagged NO/BAD per Google/Microsoft XOAUTH2 spec.
-                self.reader.get_mut().write_all(b"\r\n").await?;
-                self.reader.get_mut().flush().await?;
+                self.write_all_bounded(b"\r\n").await?;
                 continue;
             }
             if let Some(rest) = line.strip_prefix(&tag)
@@ -574,20 +687,61 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> ImapSession<S> {
         &mut self,
         first_line: String,
     ) -> Result<ImapResponseItem, MailError> {
+        // Human-readable status lines (`* OK`, `* NO`, `* BAD`, `* BYE`,
+        // `* CAPABILITY`, `* FLAGS`, etc.) cannot carry IMAP literals; never
+        // interpret a trailing `{123}` in status text as a literal byte count.
+        if is_human_status_line(&first_line) {
+            return Ok(ImapResponseItem {
+                header: first_line,
+                literals: Vec::new(),
+            });
+        }
+
         let mut header = first_line;
         let mut literals = Vec::new();
 
-        while let Some(lit_len) = trailing_literal_length(&header) {
+        while let Some((lit_len, prefix_len)) = split_trailing_literal(&header)
+        {
+            if literals.len() >= MAX_IMAP_LITERALS_PER_ITEM {
+                return Err(MailError::Protocol(format!(
+                    "IMAP response exceeded {MAX_IMAP_LITERALS_PER_ITEM} literals ceiling"
+                )));
+            }
             if lit_len > MAX_IMAP_LITERAL_BYTES {
                 return Err(MailError::Protocol(format!(
                     "IMAP literal size {lit_len} exceeds ceiling"
                 )));
             }
-            let mut buf = vec![0_u8; lit_len];
-            self.reader.read_exact(&mut buf).await?;
-            literals.push(buf);
 
+            let attr_context = extract_preceding_attr_context(
+                header.get(..prefix_len).unwrap_or(""),
+            );
+            let mut buf = vec![0_u8; lit_len];
+            self.read_exact_bounded(&mut buf).await?;
+
+            let lit_idx = literals.len();
+            literals.push(ImapLiteral {
+                attr_context,
+                bytes: buf,
+            });
+
+            // Replace `{N}` with a deterministic placeholder so downstream
+            // attribute parsers (e.g. `X-GM-LABELS`) can resolve non-body
+            // literals without colliding with `BODY[]`.
+            header.truncate(prefix_len);
+            let placeholder = format!("__TUULIK_LIT_{lit_idx}__");
             let continuation = self.read_line_bounded().await?;
+            let next_len = header
+                .len()
+                .saturating_add(placeholder.len())
+                .saturating_add(continuation.len())
+                .saturating_add(1);
+            if next_len > MAX_IMAP_HEADER_BYTES {
+                return Err(MailError::Protocol(format!(
+                    "IMAP response header exceeded {MAX_IMAP_HEADER_BYTES} byte ceiling"
+                )));
+            }
+            header.push_str(&placeholder);
             header.push(' ');
             header.push_str(&continuation);
         }
@@ -598,10 +752,14 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> ImapSession<S> {
     async fn read_line_bounded(&mut self) -> Result<String, MailError> {
         let mut raw = Vec::new();
         let limit = (MAX_IMAP_LINE_BYTES.saturating_add(1)) as u64;
-        let n = (&mut self.reader)
-            .take(limit)
-            .read_until(b'\n', &mut raw)
-            .await?;
+        let n = timeout(
+            self.io_timeout,
+            (&mut self.reader).take(limit).read_until(b'\n', &mut raw),
+        )
+        .await
+        .map_err(|_| {
+            MailError::Transport("IMAP line read timed out".to_owned())
+        })??;
         if n == 0 {
             return Err(MailError::Transport(
                 "IMAP server closed connection unexpectedly".to_owned(),
@@ -828,18 +986,133 @@ fn parse_tagged_line(
     }
 }
 
-fn trailing_literal_length(line: &str) -> Option<usize> {
+fn classify_auth_failure(
+    status: &str,
+    text: &str,
+    account_label: &str,
+) -> MailError {
+    if status.eq_ignore_ascii_case("BAD") {
+        return MailError::Protocol(format!("IMAP authentication BAD: {text}"));
+    }
+
+    let lower = text.to_ascii_lowercase();
+    let is_transient_or_rate_limit = lower.contains("[unavailable]")
+        || lower.contains("[serverbug]")
+        || lower.contains("[overquota]")
+        || lower.contains("[trycreate]")
+        || lower.contains("[inuse]")
+        || lower.contains("[limit]")
+        || lower.contains("too many simultaneous connections")
+        || lower.contains("too many connections")
+        || lower.contains("rate limit")
+        || lower.contains("temporarily unavailable")
+        || lower.contains("try again")
+        || lower.contains("system error")
+        || lower.contains("server busy");
+
+    if is_transient_or_rate_limit {
+        return MailError::Transport(format!(
+            "transient IMAP login rejection: {status} {text}"
+        ));
+    }
+
+    // Explicit `[AUTHENTICATIONFAILED]`, `[AUTHORIZATIONFAILED]`, `[EXPIRED]`,
+    // `[PRIVACYREQUIRED]`, or any remaining `NO` credential rejection maps to
+    // `AuthExpired`.
+    MailError::AuthExpired(account_label.to_owned())
+}
+
+fn build_uid_fetch_windows(
+    start_uid: u32,
+    uid_next: Option<u32>,
+    window_size: u32,
+) -> Vec<(u32, Option<u32>)> {
+    let step = window_size.max(1);
+    let Some(next_uid) = uid_next else {
+        return vec![(start_uid, None)];
+    };
+    if next_uid <= start_uid {
+        return Vec::new();
+    }
+    let end_uid = next_uid - 1;
+    let mut windows = Vec::new();
+    let mut cursor = start_uid;
+    while cursor <= end_uid {
+        let win_end = cursor.saturating_add(step - 1).min(end_uid);
+        windows.push((cursor, Some(win_end)));
+        if win_end == u32::MAX || win_end == end_uid {
+            break;
+        }
+        cursor = win_end + 1;
+    }
+    windows
+}
+
+fn is_human_status_line(line: &str) -> bool {
+    let Some(rest) = line.strip_prefix("* ") else {
+        return false;
+    };
+    let mut tokens = rest.split_whitespace();
+    let Some(first) = tokens.next() else {
+        return true;
+    };
+    if first.eq_ignore_ascii_case("OK")
+        || first.eq_ignore_ascii_case("NO")
+        || first.eq_ignore_ascii_case("BAD")
+        || first.eq_ignore_ascii_case("BYE")
+        || first.eq_ignore_ascii_case("PREAUTH")
+        || first.eq_ignore_ascii_case("CAPABILITY")
+        || first.eq_ignore_ascii_case("SEARCH")
+        || first.eq_ignore_ascii_case("FLAGS")
+    {
+        return true;
+    }
+    if first.bytes().all(|b| b.is_ascii_digit())
+        && let Some(second) = tokens.next()
+    {
+        return second.eq_ignore_ascii_case("EXISTS")
+            || second.eq_ignore_ascii_case("RECENT")
+            || second.eq_ignore_ascii_case("EXPUNGE");
+    }
+    false
+}
+
+fn split_trailing_literal(line: &str) -> Option<(usize, usize)> {
     let trimmed = line.trim_end();
     if !trimmed.ends_with('}') {
         return None;
     }
     let open = trimmed.rfind('{')?;
-    let inside = &trimmed[open + 1..trimmed.len() - 1];
+    let inside = trimmed.get(open + 1..trimmed.len() - 1)?;
     let digits = inside.strip_suffix('+').unwrap_or(inside);
     if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
-    digits.parse::<usize>().ok()
+    let len = digits.parse::<usize>().ok()?;
+    Some((len, open))
+}
+
+fn extract_preceding_attr_context(prefix: &str) -> String {
+    let trimmed = prefix.trim_end();
+    if let Some(last_tok) = trimmed
+        .rsplit(|c: char| c.is_whitespace() || c == '(')
+        .find(|tok| !tok.is_empty())
+    {
+        let upper = last_tok.to_ascii_uppercase();
+        if upper.starts_with("BODY[") || upper == "RFC822" {
+            return upper;
+        }
+    }
+    // Check if we are inside an enclosing `X-GM-LABELS (...)` list.
+    let upper_all = trimmed.to_ascii_uppercase();
+    if let Some(pos) = upper_all.rfind("X-GM-LABELS")
+        && let Some(after) = upper_all.get(pos..)
+        && after.contains('(')
+        && !after.contains(')')
+    {
+        return "X-GM-LABELS".to_owned();
+    }
+    String::new()
 }
 
 fn extract_bracketed_section(line: &str) -> Option<&str> {
@@ -919,7 +1192,7 @@ fn parse_list_line(
         };
 
     let remote_name_raw = if let Some(lit) = item.literals.first() {
-        String::from_utf8_lossy(lit).into_owned()
+        String::from_utf8_lossy(&lit.bytes).into_owned()
     } else if let Some(quoted) = after_delim.strip_prefix('"') {
         let (name, _) = parse_quoted_string_tail(quoted)?;
         name
@@ -1006,10 +1279,22 @@ fn parse_fetch_item(
 
     let gm_thrid = extract_u64_field(&item.header, "X-GM-THRID");
     let gm_labels = extract_parenthesized_after(&item.header, "X-GM-LABELS")
-        .map(parse_imap_list_tokens)
+        .map(|raw| {
+            parse_imap_list_tokens(raw)
+                .into_iter()
+                .map(|tok| resolve_literal_token(&tok, &item.literals))
+                .collect::<Vec<_>>()
+        })
         .unwrap_or_default();
 
-    let raw_body = item.literals.last().map_or(&b""[..], Vec::as_slice);
+    let raw_body = item
+        .literals
+        .iter()
+        .find(|lit| {
+            lit.attr_context.starts_with("BODY[")
+                || lit.attr_context == "RFC822"
+        })
+        .map_or(&b""[..], |lit| lit.bytes.as_slice());
     let mut env = match raw_decoder {
         Some(decoder) => decoder(raw_body, fallback_charset),
         None => parse_rfc5322_message(raw_body, fallback_charset),
@@ -1029,6 +1314,17 @@ fn parse_fetch_item(
     Some(env)
 }
 
+fn resolve_literal_token(token: &str, literals: &[ImapLiteral]) -> String {
+    if let Some(rest) = token.strip_prefix("__TUULIK_LIT_")
+        && let Some(idx_str) = rest.strip_suffix("__")
+        && let Ok(idx) = idx_str.parse::<usize>()
+        && let Some(lit) = literals.get(idx)
+    {
+        return String::from_utf8_lossy(&lit.bytes).into_owned();
+    }
+    token.to_owned()
+}
+
 fn extract_u32_field(line: &str, key: &str) -> Option<u32> {
     extract_u64_field(line, key).and_then(|v| u32::try_from(v).ok())
 }
@@ -1043,7 +1339,9 @@ fn extract_u64_field(line: &str, key: &str) -> Option<u64> {
             || matches!(upper.as_bytes().get(abs - 1), Some(b' ' | b'('));
         if boundary_ok {
             let val_start = abs + needle.len();
-            let digits: String = line[val_start..]
+            let digits: String = line
+                .get(val_start..)
+                .unwrap_or("")
                 .chars()
                 .take_while(char::is_ascii_digit)
                 .collect();

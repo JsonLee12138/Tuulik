@@ -12,6 +12,7 @@ use crate::error::CoreError;
 
 const DEFAULT_SEARCH_LIMIT: u32 = 50;
 const MAX_SEARCH_LIMIT: u32 = 200;
+const MAX_LIKE_TOKENS: usize = 16;
 
 impl Storage {
     /// Legacy convenience wrapper for unfiltered FTS5 search.
@@ -107,9 +108,10 @@ impl Storage {
                     primary_term,
                 );
                 let score = if bm25_rank.is_finite() {
-                    1.0 / (1.0 + bm25_rank.abs())
+                    let rel = (-bm25_rank).max(0.0);
+                    rel / (1.0 + rel)
                 } else {
-                    1.0
+                    0.0
                 };
 
                 Ok(MessageSearchHitDto {
@@ -159,7 +161,7 @@ impl Storage {
             bound.push(Box::new(category_id.clone()));
         }
 
-        for tok in tokens {
+        for tok in tokens.iter().take(MAX_LIKE_TOKENS) {
             let pattern = format!("%{}%", escape_sql_like(tok));
             sql.push_str(
                 " AND (
@@ -553,5 +555,87 @@ mod tests {
                 "hostile query `{hostile}` unexpectedly matched {hits:?}"
             );
         }
+
+        // Many whitespace-separated short tokens must be bounded cleanly
+        // without hitting SQLite bind parameter limits.
+        let many_tokens = "a ".repeat(40);
+        let bounded = storage
+            .search_messages_filtered(&SearchMessagesRequest {
+                query: many_tokens,
+                ..SearchMessagesRequest::default()
+            })
+            .expect("many short tokens must not fail");
+        let _ = bounded;
+    }
+
+    #[test]
+    fn bm25_relevance_score_is_monotonic_for_stronger_matches() {
+        let storage = seed_search_db();
+        storage
+            .upsert_message_record(&NewMessageRecord {
+                id: "m-strong".to_owned(),
+                account_id: "acc-1".to_owned(),
+                remote_uid: 10,
+                thread_id: "t-10".to_owned(),
+                from_name: Some("Rustacean".to_owned()),
+                from_email: "rust@example.com".to_owned(),
+                from_domain: "example.com".to_owned(),
+                to_emails: vec!["alice@163.com".to_owned()],
+                cc_emails: Vec::new(),
+                subject: "quantum quantum quantum".to_owned(),
+                snippet: "quantum".to_owned(),
+                body_text: "quantum quantum quantum quantum".to_owned(),
+                body_html: None,
+                attachments: Vec::new(),
+                category_id: "work".to_owned(),
+                urgency: Urgency::Digest,
+                triage_source: TriageSource::L0Rule,
+                is_read: false,
+                is_starred: false,
+                received_at: 1_700_000_050,
+            })
+            .expect("insert strong");
+
+        storage
+            .upsert_message_record(&NewMessageRecord {
+                id: "m-weak".to_owned(),
+                account_id: "acc-1".to_owned(),
+                remote_uid: 11,
+                thread_id: "t-11".to_owned(),
+                from_name: Some("General".to_owned()),
+                from_email: "info@example.com".to_owned(),
+                from_domain: "example.com".to_owned(),
+                to_emails: vec!["alice@163.com".to_owned()],
+                cc_emails: Vec::new(),
+                subject: "Weekly digest".to_owned(),
+                snippet: "Long article".to_owned(),
+                body_text: "This is a long newsletter covering many unrelated engineering topics including databases, networking, design systems, and one brief mention of quantum at the end."
+                    .to_owned(),
+                body_html: None,
+                attachments: Vec::new(),
+                category_id: "newsletter".to_owned(),
+                urgency: Urgency::Silent,
+                triage_source: TriageSource::L0Rule,
+                is_read: false,
+                is_starred: false,
+                received_at: 1_700_000_900,
+            })
+            .expect("insert weak");
+
+        let hits = storage
+            .search_messages_filtered(&SearchMessagesRequest {
+                query: "quantum".to_owned(),
+                ..SearchMessagesRequest::default()
+            })
+            .expect("search quantum");
+        assert_eq!(hits.len(), 2);
+        assert_eq!(hits[0].id, "m-strong");
+        assert_eq!(hits[1].id, "m-weak");
+        assert!(
+            hits[0].score > hits[1].score,
+            "expected stronger match score ({}) > weaker match score ({})",
+            hits[0].score,
+            hits[1].score
+        );
     }
 }

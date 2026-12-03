@@ -19,13 +19,15 @@ pub use cn_providers::{
 };
 pub use error::MailError;
 pub use imap_sync::{
-    AccountConcurrencyLimiter, ImapCredentials, ImapSession, RawMessageDecoder,
+    AccountConcurrencyLimiter, DEFAULT_IMAP_IO_TIMEOUT,
+    DEFAULT_UID_FETCH_WINDOW, ImapCredentials, ImapSession, RawMessageDecoder,
     SelectedMailbox, connect_imap_tls, make_snippet, parse_rfc5322_message,
     sync_imap_stream,
 };
 pub use mime_decode::{
-    decode_bytes_with_charset, decode_header_value_tolerant, decode_hz_gb2312,
-    decode_rfc2231_filename, parse_cn_tolerant_message,
+    decode_bytes_with_charset, decode_bytes_with_fallback,
+    decode_header_value_tolerant, decode_hz_gb2312, decode_rfc2231_filename,
+    parse_cn_tolerant_message,
 };
 pub use mutf7::{
     decode_mutf7, decode_mutf7_lossy, encode_mutf7, normalize_cn_folder_role,

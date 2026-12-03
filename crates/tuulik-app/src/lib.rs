@@ -46,13 +46,16 @@ pub fn build_tauri_app(state: AppState) -> tauri::Builder<tauri::Wry> {
     let protocol_bridge = state.bridge.clone();
     tauri::Builder::default()
         .manage(state)
-        .register_uri_scheme_protocol(
+        .register_asynchronous_uri_scheme_protocol(
             MAIL_PROTOCOL_SCHEME,
-            move |_ctx, request| {
-                handle_mail_protocol_request(
-                    &request.uri().to_string(),
-                    protocol_bridge.as_ref(),
-                )
+            move |_ctx, request, responder| {
+                let bridge = protocol_bridge.clone();
+                let uri = request.uri().to_string();
+                tauri::async_runtime::spawn_blocking(move || {
+                    let response =
+                        handle_mail_protocol_request(&uri, bridge.as_ref());
+                    responder.respond(response);
+                });
             },
         )
         .setup(|app| {

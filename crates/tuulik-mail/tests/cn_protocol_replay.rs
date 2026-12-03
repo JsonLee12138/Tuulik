@@ -588,4 +588,27 @@ fn replay_5_sina_sohu_139_gb18030_gbk_big5_hz_bare_headers_and_rfc2231() {
         decode_rfc2231_filename(raw_cd, None).as_deref(),
         Some("项目进度报告.pdf")
     );
+
+    // 5. Path separators in RFC 2231 filenames are stripped safely.
+    let traversal_cd =
+        b"attachment; filename*=utf-8''..%2F..%2Fetc%5Creport.pdf";
+    let clean_name =
+        decode_rfc2231_filename(traversal_cd, None).expect("sanitized");
+    assert!(!clean_name.contains('/'));
+    assert!(!clean_name.contains('\\'));
+    assert!(clean_name.ends_with("report.pdf"));
+
+    // 6. Bare UTF-8 Chinese headers under China provider `GB18030` fallback
+    //    MUST preserve UTF-8 without misdecoding as GB18030 mojibake.
+    let raw_bare_utf8 = "From: 风铃测试 <utf8@163.com>\r\n\
+                         To: dev@163.com\r\n\
+                         Subject: 测试\r\n\
+                         Content-Type: text/plain; charset=utf-8\r\n\r\n\
+                         正文内容测试"
+        .as_bytes();
+    let parsed_utf8 = parse_cn_tolerant_message(raw_bare_utf8, Some("GB18030"));
+    assert_eq!(parsed_utf8.subject, "测试");
+    assert_eq!(parsed_utf8.from_name.as_deref(), Some("风铃测试"));
+    assert_eq!(parsed_utf8.from_email, "utf8@163.com");
+    assert!(parsed_utf8.body_text.contains("正文内容测试"));
 }

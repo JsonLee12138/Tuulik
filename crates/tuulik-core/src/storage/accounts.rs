@@ -2,6 +2,7 @@
 
 use rusqlite::{OptionalExtension, params};
 
+use super::credentials::CredentialMetadataRecord;
 use super::{Storage, parse_db_enum};
 use crate::domain::{AuthMode, SyncStatus};
 use crate::dto::{AccountSummaryDto, NewAccount, NewAuditLog};
@@ -67,6 +68,102 @@ impl Storage {
                 account.created_at,
             ],
         )?;
+        Ok(())
+    }
+
+    /// Atomically insert a mail account, upsert its sanitized credential
+    /// metadata, and record both audit log entries inside one `SQLite`
+    /// transaction.
+    pub fn create_account_with_credential_and_audits(
+        &mut self,
+        account: &NewAccount,
+        max_concurrency: u8,
+        account_audit: &NewAuditLog,
+        cred_meta: &CredentialMetadataRecord,
+        cred_audit: &NewAuditLog,
+    ) -> Result<(), CoreError> {
+        let tx = self.conn.transaction()?;
+        tx.execute(
+            "INSERT INTO accounts (
+                id, email, display_name, provider_id, auth_mode,
+                credential_ref, imap_host, imap_port, smtp_host, smtp_port,
+                max_concurrency, sync_status, last_sync_at, created_at,
+                updated_at
+            ) VALUES (
+                ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14,
+                ?14
+            )",
+            params![
+                account.id,
+                account.email,
+                account.display_name,
+                account.provider_id,
+                account.auth_mode.as_str(),
+                account.credential_ref,
+                account.imap_host,
+                i64::from(account.imap_port),
+                account.smtp_host,
+                i64::from(account.smtp_port),
+                i64::from(max_concurrency.max(1)),
+                account.sync_status.as_str(),
+                account.last_sync_at,
+                account.created_at,
+            ],
+        )?;
+        tx.execute(
+            "INSERT INTO audit_logs (
+                id, actor, action, affected_count, os_auth_verified,
+                detail_json, created_at
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![
+                account_audit.id,
+                account_audit.actor,
+                account_audit.action,
+                i64::from(account_audit.affected_count),
+                i32::from(account_audit.os_auth_verified),
+                account_audit.detail_json,
+                account_audit.created_at,
+            ],
+        )?;
+        tx.execute(
+            "INSERT INTO credential_metadata (
+                id, label, kind, account_or_provider, service_namespace,
+                credential_ref, updated_at, created_at
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+            ON CONFLICT(id) DO UPDATE SET
+                label = excluded.label,
+                kind = excluded.kind,
+                account_or_provider = excluded.account_or_provider,
+                service_namespace = excluded.service_namespace,
+                credential_ref = excluded.credential_ref,
+                updated_at = excluded.updated_at",
+            params![
+                cred_meta.id,
+                cred_meta.label,
+                cred_meta.kind.as_str(),
+                cred_meta.account_or_provider,
+                cred_meta.service_namespace,
+                cred_meta.credential_ref,
+                cred_meta.updated_at,
+                cred_meta.created_at,
+            ],
+        )?;
+        tx.execute(
+            "INSERT INTO audit_logs (
+                id, actor, action, affected_count, os_auth_verified,
+                detail_json, created_at
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![
+                cred_audit.id,
+                cred_audit.actor,
+                cred_audit.action,
+                i64::from(cred_audit.affected_count),
+                i32::from(cred_audit.os_auth_verified),
+                cred_audit.detail_json,
+                cred_audit.created_at,
+            ],
+        )?;
+        tx.commit()?;
         Ok(())
     }
 

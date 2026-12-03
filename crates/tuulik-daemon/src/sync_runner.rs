@@ -181,71 +181,74 @@ pub fn run_account_sync(
 
         match executor.sync_account(acc, &secret, &checkpoint) {
             Ok(batch) => {
-                if batch.uid_validity_reset {
-                    service.delete_messages_for_account(&acc.id)?;
-                }
-
-                let mut ingested = 0_u32;
-                for env in &batch.messages {
-                    let from_domain = env
-                        .from_email
-                        .split_once('@')
-                        .map_or("unknown", |(_, d)| d)
-                        .to_ascii_lowercase();
-                    let record = NewMessageRecord {
-                        id: format!("msg-{}", Uuid::new_v4()),
-                        account_id: acc.id.clone(),
-                        remote_uid: i64::from(env.remote_uid),
-                        thread_id: env
-                            .thread_id
-                            .clone()
-                            .or_else(|| env.message_id.clone())
-                            .unwrap_or_else(|| {
-                                format!("uid-{}", env.remote_uid)
-                            }),
-                        from_name: env.from_name.clone(),
-                        from_email: env.from_email.clone(),
-                        from_domain,
-                        to_emails: env.to_emails.clone(),
-                        cc_emails: env.cc_emails.clone(),
-                        subject: env.subject.clone(),
-                        snippet: env.snippet.clone(),
-                        body_text: env.body_text.clone(),
-                        body_html: env.body_html.clone(),
-                        attachments: env
-                            .attachments
-                            .iter()
-                            .map(|a| MessageAttachmentDto {
-                                id: a.id.clone(),
-                                filename: a.filename.clone(),
-                                mime_type: a.mime_type.clone(),
-                                size_bytes: a.size_bytes,
-                            })
-                            .collect(),
-                        category_id: "work".to_owned(),
-                        urgency: Urgency::Digest,
-                        triage_source: TriageSource::Fallback,
-                        is_read: env.is_read,
-                        is_starred: env.is_starred,
-                        received_at: if env.received_at > 0 {
-                            env.received_at
-                        } else {
-                            unix_now_secs()
-                        },
-                    };
-                    service.upsert_message_record(&record)?;
-                    ingested = ingested.saturating_add(1);
-                }
-
                 let now_secs = unix_now_secs();
-                service.upsert_sync_checkpoint(&SyncCheckpointRecord {
+                let records: Vec<NewMessageRecord> = batch
+                    .messages
+                    .iter()
+                    .map(|env| {
+                        let from_domain = env
+                            .from_email
+                            .split_once('@')
+                            .map_or("unknown", |(_, d)| d)
+                            .to_ascii_lowercase();
+                        NewMessageRecord {
+                            id: format!("msg-{}", Uuid::new_v4()),
+                            account_id: acc.id.clone(),
+                            remote_uid: i64::from(env.remote_uid),
+                            thread_id: env
+                                .thread_id
+                                .clone()
+                                .or_else(|| env.message_id.clone())
+                                .unwrap_or_else(|| {
+                                    format!("uid-{}", env.remote_uid)
+                                }),
+                            from_name: env.from_name.clone(),
+                            from_email: env.from_email.clone(),
+                            from_domain,
+                            to_emails: env.to_emails.clone(),
+                            cc_emails: env.cc_emails.clone(),
+                            subject: env.subject.clone(),
+                            snippet: env.snippet.clone(),
+                            body_text: env.body_text.clone(),
+                            body_html: env.body_html.clone(),
+                            attachments: env
+                                .attachments
+                                .iter()
+                                .map(|a| MessageAttachmentDto {
+                                    id: a.id.clone(),
+                                    filename: a.filename.clone(),
+                                    mime_type: a.mime_type.clone(),
+                                    size_bytes: a.size_bytes,
+                                })
+                                .collect(),
+                            category_id: "work".to_owned(),
+                            urgency: Urgency::Digest,
+                            triage_source: TriageSource::Fallback,
+                            is_read: env.is_read,
+                            is_starred: env.is_starred,
+                            received_at: if env.received_at > 0 {
+                                env.received_at
+                            } else {
+                                now_secs
+                            },
+                        }
+                    })
+                    .collect();
+
+                let checkpoint_record = SyncCheckpointRecord {
                     account_id: acc.id.clone(),
                     folder: batch.next_checkpoint.folder,
                     uid_validity: batch.next_checkpoint.uid_validity,
                     highest_modseq: batch.next_checkpoint.highest_modseq,
                     last_seen_uid: batch.next_checkpoint.last_seen_uid,
                     updated_at: now_secs,
-                })?;
+                };
+                let ingested = service.apply_synced_folder_batch(
+                    &acc.id,
+                    batch.uid_validity_reset,
+                    &records,
+                    &checkpoint_record,
+                )?;
 
                 let sync_ts = format_unix_rfc3339(now_secs);
                 let _ = service.update_account_sync_status(

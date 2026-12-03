@@ -26,7 +26,7 @@ use crate::daemon_launcher::{
     DaemonLaunchConfig, DaemonLaunchPlan, DaemonLauncher, DaemonSpawner,
     daemon_binary_name,
 };
-use crate::ipc_client::{DaemonBridge, LiveDaemonBridge};
+use crate::ipc_client::{DaemonBridge, LiveDaemonBridge, is_reconnectable};
 use crate::lifecycle::{
     CloseDecision, ExitDecision, MAIN_WINDOW_LABEL, OpenWindowAction,
     WindowLifecycleController,
@@ -91,6 +91,10 @@ fn tauri_conf_preserves_day1_dev_url_frontend_dist_and_strict_csp() {
     assert!(
         !csp.contains("script-src 'self' 'unsafe-inline'"),
         "script-src must not allow unsafe-inline: {csp}"
+    );
+    assert!(
+        csp.contains("frame-src 'self' tuulik-mail: http://tuulik-mail.localhost https://tuulik-mail.localhost"),
+        "outer shell CSP must allow tuulik-mail iframe origins across platforms: {csp}"
     );
 
     // Verify `tauri::generate_context!()` succeeds without `apps/web/dist`.
@@ -712,4 +716,124 @@ fn tray_quit_shutdown_bound_returns_promptly_when_daemon_hangs() {
         started.elapsed() < Duration::from_millis(500),
         "bounded tray quit shutdown must not hang"
     );
+}
+
+#[test]
+fn ipc_reconnect_excludes_timeouts_and_slow_sync_does_not_block_ui_reads() {
+    use std::io::{Error as IoError, ErrorKind};
+
+    use tuulik_daemon::IpcError;
+
+    #[derive(Debug)]
+    struct SlowSyncExecutor {
+        entered: Arc<std::sync::Barrier>,
+        release: Arc<std::sync::Barrier>,
+    }
+
+    impl AccountSyncExecutor for SlowSyncExecutor {
+        fn sync_account(
+            &self,
+            _account: &tuulik_core::AccountSyncRecord,
+            _secret: &tuulik_core::SecretString,
+            checkpoint: &tuulik_mail::SyncCheckpoint,
+        ) -> Result<tuulik_mail::SyncBatch, tuulik_mail::MailError> {
+            self.entered.wait();
+            self.release.wait();
+            Ok(tuulik_mail::SyncBatch {
+                next_checkpoint: checkpoint.clone(),
+                messages: Vec::new(),
+                expunged_uids: Vec::new(),
+                uid_validity_reset: false,
+            })
+        }
+    }
+
+    // 1. TimedOut / WouldBlock must never be treated as reconnectable.
+    assert!(!is_reconnectable(&IpcError::Io(IoError::new(
+        ErrorKind::TimedOut,
+        "read timed out",
+    ))));
+    assert!(!is_reconnectable(&IpcError::Io(IoError::new(
+        ErrorKind::WouldBlock,
+        "would block",
+    ))));
+    assert!(is_reconnectable(&IpcError::Io(IoError::new(
+        ErrorKind::BrokenPipe,
+        "daemon restarted",
+    ))));
+    assert!(is_reconnectable(&IpcError::Unauthorized));
+
+    // 2. Slow `trigger_account_sync` runs on an isolated connection and must
+    //    NOT block concurrent UI reads or `tuulik-mail://` protocol renders.
+    let entered = Arc::new(std::sync::Barrier::new(2));
+    let release = Arc::new(std::sync::Barrier::new(2));
+    let dir = TempDir::new().expect("tempdir");
+    let server = DaemonServer::start(
+        DaemonConfig::for_data_dir(dir.path().to_path_buf())
+            .with_file_root_key()
+            .with_sync_executor(Arc::new(SlowSyncExecutor {
+                entered: entered.clone(),
+                release: release.clone(),
+            })),
+    )
+    .expect("start daemon server");
+
+    let spawner =
+        Arc::new(CallbackSpawner::new(|_| Err("should not spawn".to_owned())));
+    let launcher = DaemonLauncher::with_spawner(
+        DaemonLaunchConfig {
+            os: DesktopOs::current(),
+            data_dir: server.data_dir().to_path_buf(),
+            endpoint: server.endpoint().clone(),
+            daemon_bin: PathBuf::from("tuulik-daemon"),
+            connect_timeout: Duration::from_secs(2),
+            initial_backoff: Duration::from_millis(20),
+            max_backoff: Duration::from_millis(100),
+        },
+        spawner,
+    );
+    let bridge = Arc::new(LiveDaemonBridge::new(launcher));
+    let acc = bridge
+        .create_account(&CreateAccountRequest {
+            email: "slow@163.com".to_owned(),
+            display_name: "Slow Sync".to_owned(),
+            provider_id: None,
+            auth_mode: AuthMode::AppPassword,
+            imap_host: None,
+            imap_port: None,
+            smtp_host: None,
+            smtp_port: None,
+            secret: "app-pass".to_owned(),
+        })
+        .expect("create account");
+
+    let sync_bridge = bridge.clone();
+    let acc_id = acc.id;
+    let sync_handle = std::thread::spawn(move || {
+        sync_bridge.trigger_account_sync(Some(&acc_id))
+    });
+
+    // Wait until daemon is actively blocked inside `SlowSyncExecutor`.
+    entered.wait();
+
+    // Concurrent UI read on `bridge` must complete immediately without waiting
+    // for `trigger_account_sync` to release.
+    let started = Instant::now();
+    let status = bridge
+        .get_daemon_status()
+        .expect("UI read succeeds while sync is in flight");
+    assert!(status.connected);
+    assert!(
+        started.elapsed() < Duration::from_secs(1),
+        "UI read must not be blocked by in-flight sync"
+    );
+
+    release.wait();
+    let sync_res = sync_handle
+        .join()
+        .expect("sync thread")
+        .expect("sync succeeds");
+    assert_eq!(sync_res.synced_accounts, 1);
+
+    server.shutdown();
 }

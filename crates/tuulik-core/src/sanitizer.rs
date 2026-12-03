@@ -409,6 +409,85 @@ fn sanitize_non_img_attrs(
     out
 }
 
+const SAFE_INLINE_CSS_PROPERTIES: &[&str] = &[
+    "color",
+    "background-color",
+    "font-family",
+    "font-size",
+    "font-weight",
+    "font-style",
+    "font-variant",
+    "line-height",
+    "letter-spacing",
+    "word-spacing",
+    "text-align",
+    "text-decoration",
+    "text-indent",
+    "text-transform",
+    "vertical-align",
+    "white-space",
+    "word-break",
+    "word-wrap",
+    "overflow-wrap",
+    "direction",
+    "margin",
+    "margin-top",
+    "margin-right",
+    "margin-bottom",
+    "margin-left",
+    "padding",
+    "padding-top",
+    "padding-right",
+    "padding-bottom",
+    "padding-left",
+    "border",
+    "border-top",
+    "border-right",
+    "border-bottom",
+    "border-left",
+    "border-width",
+    "border-style",
+    "border-color",
+    "border-radius",
+    "border-collapse",
+    "border-spacing",
+    "width",
+    "min-width",
+    "max-width",
+    "height",
+    "min-height",
+    "max-height",
+    "display",
+    "visibility",
+    "opacity",
+    "table-layout",
+    "box-sizing",
+    "float",
+    "clear",
+    "list-style-type",
+];
+
+fn normalize_css_value(raw: &str) -> String {
+    let lower = raw.trim().to_ascii_lowercase();
+    let mut stripped = lower.as_str();
+    loop {
+        let next = stripped
+            .trim_end()
+            .trim_end_matches("!important")
+            .trim_end();
+        if next.len() == stripped.len() {
+            break;
+        }
+        stripped = next;
+    }
+    stripped.trim().to_owned()
+}
+
+fn is_zero_opacity(val: &str) -> bool {
+    val.parse::<f64>()
+        .is_ok_and(|num| num.is_finite() && num <= 0.0)
+}
+
 fn is_tracking_pixel(
     width_attr: Option<&str>,
     height_attr: Option<&str>,
@@ -433,15 +512,11 @@ fn is_tracking_pixel(
                 continue;
             };
             let prop = prop.trim().to_ascii_lowercase();
-            let val = val
-                .trim()
-                .trim_end_matches("!important")
-                .trim()
-                .to_ascii_lowercase();
+            let val = normalize_css_value(val);
             match prop.as_str() {
                 "display" if val == "none" => return true,
                 "visibility" if val == "hidden" => return true,
-                "opacity" if val == "0" || val == "0.0" => return true,
+                "opacity" if is_zero_opacity(&val) => return true,
                 "width" | "max-width" => {
                     style_w = parse_css_dimension_px(&val);
                 }
@@ -466,26 +541,31 @@ fn is_tracking_pixel(
 }
 
 fn parse_css_dimension_px(raw: &str) -> Option<u32> {
-    let trimmed = raw
-        .trim()
-        .trim_end_matches("!important")
-        .trim()
-        .to_ascii_lowercase();
-    let numeric = trimmed
-        .strip_suffix("px")
-        .or_else(|| trimmed.strip_suffix("pt"))
-        .unwrap_or(&trimmed)
-        .trim();
+    let normalized = normalize_css_value(raw);
+    if normalized.is_empty() {
+        return None;
+    }
+
+    let num_end = normalized
+        .char_indices()
+        .find(|&(_, ch)| !matches!(ch, '0'..='9' | '.' | '+' | '-'))
+        .map_or(normalized.len(), |(idx, _)| idx);
+    let numeric = normalized.get(..num_end)?.trim();
+    let unit = normalized.get(num_end..)?.trim();
     if numeric.is_empty() {
         return None;
     }
-    if let Ok(int_val) = numeric.parse::<u32>() {
-        return Some(int_val);
+
+    let float_val = numeric.parse::<f64>().ok()?;
+    if !float_val.is_finite() || float_val < 0.0 {
+        return None;
     }
-    if let Ok(float_val) = numeric.parse::<f64>()
-        && float_val.is_finite()
-        && float_val >= 0.0
-    {
+    // Any CSS length/percentage unit with magnitude 0 (e.g. `0em`, `0rem`,
+    // `0%`, `0pt`, `0px`) represents a zero-sized hidden image.
+    if float_val == 0.0 {
+        return Some(0);
+    }
+    if matches!(unit, "" | "px" | "pt") {
         return Some(float_val.ceil() as u32);
     }
     None
@@ -498,10 +578,23 @@ fn sanitize_inline_style(style: &str) -> String {
         if trimmed.is_empty() {
             continue;
         }
-        let lower = trimmed.to_ascii_lowercase();
+        let Some((raw_prop, raw_val)) = trimmed.split_once(':') else {
+            continue;
+        };
+        let prop = raw_prop.trim().to_ascii_lowercase();
+        if !SAFE_INLINE_CSS_PROPERTIES.contains(&prop.as_str()) {
+            continue;
+        }
+        let lower_val = raw_val.trim().to_ascii_lowercase();
         let compact: String =
-            lower.chars().filter(|c| !c.is_whitespace()).collect();
-        if compact.contains("url(")
+            lower_val.chars().filter(|c| !c.is_whitespace()).collect();
+        if compact.is_empty()
+            || compact.contains('\\')
+            || compact.contains("/*")
+            || compact.contains("url(")
+            || compact.contains("image-set(")
+            || compact.contains("cross-fade(")
+            || compact.contains("src(")
             || compact.contains("expression(")
             || compact.contains("javascript:")
             || compact.contains("vbscript:")
@@ -511,17 +604,21 @@ fn sanitize_inline_style(style: &str) -> String {
         {
             continue;
         }
-        kept.push(trimmed);
+        kept.push(format!("{prop}:{}", raw_val.trim()));
     }
     kept.join("; ")
 }
 
 fn is_https_url(url: &str) -> bool {
-    url.len() >= 8 && url[..8].eq_ignore_ascii_case("https://")
+    url.as_bytes()
+        .get(..8)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"https://"))
 }
 
 fn is_http_url(url: &str) -> bool {
-    url.len() >= 7 && url[..7].eq_ignore_ascii_case("http://")
+    url.as_bytes()
+        .get(..7)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"http://"))
 }
 
 fn is_http_or_https_url(url: &str) -> bool {
@@ -844,5 +941,45 @@ mod tests {
             render_plaintext_as_email_document("<script>alert(1)</script>");
         assert!(!plain.has_remote_images);
         assert!(plain.html.contains("&lt;script&gt;alert(1)&lt;/script&gt;"));
+    }
+
+    #[test]
+    fn handles_multibyte_utf8_img_src_and_blocks_css_escape_and_tracking_bypasses()
+     {
+        // Regression #1: multibyte UTF-8 in `data-tuulik-src` / `src` must
+        // never panic when checking http/https prefixes.
+        let utf8_res = sanitize_email_html(
+            r#"<img data-tuulik-src="中文图片地址">"#,
+            false,
+        );
+        assert!(!utf8_res.has_remote_images);
+        assert_eq!(utf8_res.remote_image_count, 0);
+
+        // Regression #2: CSS escape bypasses, image-set, non-whitelisted
+        // properties, uppercase `!IMPORTANT`, zero-em, and decimal opacity.
+        let bypass_html = r#"
+            <div style="color: #111; background-image: \75 rl('https://tracker.evil/p.png'); background: image-set('https://tracker.evil/p2.png' 1x); list-style-image: url('https://tracker.evil/li.png'); color: red /* comment */">Body</div>
+            <img src="https://tracker.evil/1.gif" style="display: none !IMPORTANT">
+            <img src="https://tracker.evil/2.gif" style="width: 1px !IMPORTANT; height: 1px !IMPORTANT">
+            <img src="https://tracker.evil/3.gif" style="width: 0em; height: 20px">
+            <img src="https://tracker.evil/4.gif" style="opacity: 0.00">
+            <img src="https://tracker.evil/5.gif" style="opacity: .0">
+            <img src="https://cdn.example.com/ok.png" style="width: 120px; height: 80px">
+        "#;
+
+        let res = sanitize_email_html(bypass_html, false);
+        assert_eq!(res.stripped_tracking_pixels, 5);
+        assert_eq!(res.remote_image_count, 1);
+        assert!(res.has_remote_images);
+        assert!(!res.html.contains("tracker.evil"));
+        assert!(!res.html.contains("background-image"));
+        assert!(!res.html.contains("image-set"));
+        assert!(!res.html.contains("list-style-image"));
+        assert!(!res.html.contains("/*"));
+        assert!(res.html.contains("color:#111"));
+        assert!(
+            res.html
+                .contains("data-tuulik-src=\"https://cdn.example.com/ok.png\"")
+        );
     }
 }

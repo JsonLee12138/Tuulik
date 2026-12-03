@@ -15,7 +15,7 @@ use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use base64::Engine as _;
@@ -527,6 +527,7 @@ fn parse_http1_response(raw: &[u8]) -> Result<OAuthHttpResponse, MailError> {
 
 fn decode_chunked_body(mut input: &[u8]) -> Result<Vec<u8>, MailError> {
     let mut out = Vec::new();
+    let mut saw_terminator = false;
     while let Some(crlf) = input.windows(2).position(|w| w == b"\r\n") {
         let size_line = std::str::from_utf8(&input[..crlf]).map_err(|_| {
             MailError::Protocol("invalid chunk size line".to_owned())
@@ -537,6 +538,7 @@ fn decode_chunked_body(mut input: &[u8]) -> Result<Vec<u8>, MailError> {
         })?;
         input = &input[crlf + 2..];
         if size == 0 {
+            saw_terminator = true;
             break;
         }
         if input.len() < size {
@@ -546,7 +548,16 @@ fn decode_chunked_body(mut input: &[u8]) -> Result<Vec<u8>, MailError> {
         input = &input[size..];
         if input.starts_with(b"\r\n") {
             input = &input[2..];
+        } else {
+            return Err(MailError::Protocol(
+                "missing CRLF after HTTP chunk payload".to_owned(),
+            ));
         }
+    }
+    if !saw_terminator {
+        return Err(MailError::Protocol(
+            "truncated chunked HTTP response (missing 0 terminator)".to_owned(),
+        ));
     }
     Ok(out)
 }
@@ -756,18 +767,57 @@ enum RefreshOutcome {
     TransientError(String),
 }
 
+type InFlightMap = HashMap<String, watch::Receiver<Option<RefreshOutcome>>>;
+
+/// Synchronous cancellation-safe guard that removes an account's entry from
+/// `in_flight` even if the leader future is dropped or aborted mid-`.await`.
+struct InFlightLeaderGuard<'a> {
+    in_flight: &'a StdMutex<InFlightMap>,
+    account_id: String,
+    tx: Option<watch::Sender<Option<RefreshOutcome>>>,
+    completed: bool,
+}
+
+impl InFlightLeaderGuard<'_> {
+    fn complete(mut self, outcome: &RefreshOutcome) {
+        self.remove_entry();
+        if let Some(tx) = self.tx.take() {
+            let _ = tx.send(Some(outcome.clone()));
+        }
+        self.completed = true;
+    }
+
+    fn remove_entry(&self) {
+        if let Ok(mut map) = self.in_flight.lock() {
+            map.remove(&self.account_id);
+        }
+    }
+}
+
+impl Drop for InFlightLeaderGuard<'_> {
+    fn drop(&mut self) {
+        if !self.completed {
+            self.remove_entry();
+            // Dropping `self.tx` notifies any waiting followers via channel
+            // closure so they never hang indefinitely.
+            drop(self.tx.take());
+        }
+    }
+}
+
 /// Per-`account_id` single-flight `OAuth2` token refresher.
 ///
 /// Guarantees that N concurrent callers requesting a fresh token for the same
 /// `account_id` execute **at most one** external refresh request, persist the
-/// refreshed token set atomically, and transition to terminal `AuthExpired`
-/// without looping when the refresh token is revoked.
+/// refreshed token set atomically, recover cleanly if the leader future is
+/// cancelled mid-flight, and transition to terminal `AuthExpired` without
+/// looping when the refresh token is revoked.
 pub struct SingleFlightTokenRefresher {
     http: Arc<dyn OAuthHttpClient>,
     credentials: Arc<dyn OAuthCredentialBackend>,
     auth_sink: Arc<dyn AccountAuthStateSink>,
     refresh_margin_secs: i64,
-    in_flight: Mutex<HashMap<String, watch::Receiver<Option<RefreshOutcome>>>>,
+    in_flight: StdMutex<InFlightMap>,
     expired_accounts: Mutex<HashSet<String>>,
 }
 
@@ -790,7 +840,7 @@ impl SingleFlightTokenRefresher {
             credentials,
             auth_sink,
             refresh_margin_secs: DEFAULT_REFRESH_MARGIN_SECS,
-            in_flight: Mutex::new(HashMap::new()),
+            in_flight: StdMutex::new(HashMap::new()),
             expired_accounts: Mutex::new(HashSet::new()),
         }
     }
@@ -823,15 +873,33 @@ impl SingleFlightTokenRefresher {
             return Ok(existing);
         }
 
-        // Single-flight barrier keyed by `account_id`.
-        let (leader_tx, mut follower_rx) = {
-            let mut map = self.in_flight.lock().await;
-            let pair = if let Some(existing_rx) = map.get(account_id) {
-                (None, Some(existing_rx.clone()))
+        // Cancellation-safe single-flight barrier keyed by `account_id`.
+        // The `std::sync::Mutex` is NEVER held across `.await`.
+        let (leader_guard, mut follower_rx) = {
+            let mut map = self.in_flight.lock().map_err(|_| {
+                MailError::OAuth(
+                    "single-flight refresh lock poisoned".to_owned(),
+                )
+            })?;
+            let existing_alive = map.get(account_id).and_then(|rx| {
+                if rx.has_changed().is_err() && rx.borrow().is_none() {
+                    None
+                } else {
+                    Some(rx.clone())
+                }
+            });
+            let pair = if let Some(rx) = existing_alive {
+                (None, Some(rx))
             } else {
                 let (tx, rx) = watch::channel(None);
                 map.insert(account_id.to_owned(), rx);
-                (Some(tx), None)
+                let guard = InFlightLeaderGuard {
+                    in_flight: &self.in_flight,
+                    account_id: account_id.to_owned(),
+                    tx: Some(tx),
+                    completed: false,
+                };
+                (Some(guard), None)
             };
             drop(map);
             pair
@@ -845,8 +913,7 @@ impl SingleFlightTokenRefresher {
                 }
                 if rx.changed().await.is_err() {
                     return Err(MailError::OAuth(
-                        "single-flight refresh sender dropped unexpectedly"
-                            .to_owned(),
+                        "single-flight refresh leader was cancelled".to_owned(),
                     ));
                 }
             }
@@ -855,9 +922,8 @@ impl SingleFlightTokenRefresher {
         let outcome =
             self.execute_single_refresh(account_id, config, now).await;
 
-        self.in_flight.lock().await.remove(account_id);
-        if let Some(tx) = leader_tx {
-            let _ = tx.send(Some(outcome.clone()));
+        if let Some(guard) = leader_guard {
+            guard.complete(&outcome);
         }
 
         outcome_to_result(outcome)
@@ -997,4 +1063,22 @@ fn unix_now_secs() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs().cast_signed())
+}
+
+#[cfg(test)]
+mod chunked_tests {
+    use super::decode_chunked_body;
+
+    #[test]
+    fn chunked_decoder_requires_zero_terminator_and_accepts_valid_stream() {
+        let valid = b"5\r\nhello\r\n6\r\n world\r\n0\r\n\r\n";
+        let decoded = decode_chunked_body(valid).expect("valid chunked");
+        assert_eq!(decoded, b"hello world");
+
+        let truncated = b"5\r\nhello\r\n";
+        assert!(
+            decode_chunked_body(truncated).is_err(),
+            "truncated chunked response without 0 terminator must fail"
+        );
+    }
 }

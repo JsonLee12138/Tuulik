@@ -19,12 +19,14 @@ use crate::ipc_client::DaemonBridge;
 /// Registered Tauri v2 custom protocol scheme name.
 pub const MAIL_PROTOCOL_SCHEME: &str = "tuulik-mail";
 
-/// Default strict CSP blocking all remote images, scripts, and network calls.
-pub const CSP_REMOTE_IMAGES_BLOCKED: &str = "default-src 'none'; script-src 'none'; connect-src 'none'; style-src 'unsafe-inline'; img-src data: cid:;";
+/// Default strict CSP blocking all remote images, scripts, base hijacking,
+/// form submissions, and network calls.
+pub const CSP_REMOTE_IMAGES_BLOCKED: &str = "default-src 'none'; base-uri 'none'; form-action 'none'; script-src 'none'; connect-src 'none'; style-src 'unsafe-inline'; img-src data: cid:;";
 
 /// Relaxed-image CSP permitting only `https:` remote images while keeping
-/// scripts and network connections strictly disabled.
-pub const CSP_REMOTE_IMAGES_ALLOWED: &str = "default-src 'none'; script-src 'none'; connect-src 'none'; style-src 'unsafe-inline'; img-src https: data: cid:;";
+/// scripts, base hijacking, form submissions, and network connections strictly
+/// disabled.
+pub const CSP_REMOTE_IMAGES_ALLOWED: &str = "default-src 'none'; base-uri 'none'; form-action 'none'; script-src 'none'; connect-src 'none'; style-src 'unsafe-inline'; img-src https: data: cid:;";
 
 /// Parsed and validated target extracted from a `tuulik-mail://` URI.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -391,6 +393,10 @@ mod tests {
                 .expect("csp"),
             CSP_REMOTE_IMAGES_BLOCKED
         );
+        assert!(CSP_REMOTE_IMAGES_BLOCKED.contains("base-uri 'none'"));
+        assert!(CSP_REMOTE_IMAGES_BLOCKED.contains("form-action 'none'"));
+        assert!(CSP_REMOTE_IMAGES_ALLOWED.contains("base-uri 'none'"));
+        assert!(CSP_REMOTE_IMAGES_ALLOWED.contains("form-action 'none'"));
         let blocked_body =
             String::from_utf8(blocked.into_body()).expect("utf8");
         assert!(!blocked_body.contains("<script"));

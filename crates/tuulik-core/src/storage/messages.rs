@@ -3,6 +3,7 @@
 
 use rusqlite::{OptionalExtension, params};
 
+use super::accounts::SyncCheckpointRecord;
 use super::{Storage, parse_db_enum};
 use crate::domain::Urgency;
 use crate::dto::{
@@ -143,82 +144,63 @@ impl Storage {
     /// Upsert a rich message record, sanitizing any HTML body with
     /// `allow_remote_images = false` so untrusted XSS/tracking pixels are
     /// stripped prior to persistence.
+    ///
+    /// On conflict for `(account_id, remote_uid)`, preserves existing local
+    /// `category_id` and `urgency` so CONDSTORE re-syncs never clobber user or
+    /// AI triage classifications.
     pub fn upsert_message_record(
         &self,
         msg: &NewMessageRecord,
     ) -> Result<(), CoreError> {
-        let (sanitized_html, has_remote_images, remote_image_count) =
-            if let Some(raw_html) = &msg.body_html {
-                let res = sanitize_email_html(raw_html, false);
-                (
-                    Some(res.html),
-                    res.has_remote_images,
-                    res.remote_image_count,
-                )
-            } else {
-                (None, false, 0)
-            };
+        upsert_message_on_conn(&self.conn, msg)
+    }
 
-        let to_json = serde_json::to_string(&msg.to_emails)?;
-        let cc_json = serde_json::to_string(&msg.cc_emails)?;
-        let attachments_json = serde_json::to_string(&msg.attachments)?;
-
-        self.conn.execute(
-            "INSERT INTO messages (
-                id, account_id, remote_uid, thread_id, from_name, from_email,
-                from_domain, to_json, cc_json, subject, snippet, body_text,
-                body_html_sanitized, has_remote_images, remote_image_count,
-                attachments_json, is_read, is_starred, category_id, urgency,
-                triage_source, received_at, created_at
-            ) VALUES (
-                ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12,
-                ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?22
-            )
-            ON CONFLICT(account_id, remote_uid) DO UPDATE SET
-                thread_id = excluded.thread_id,
-                from_name = excluded.from_name,
-                from_email = excluded.from_email,
-                from_domain = excluded.from_domain,
-                to_json = excluded.to_json,
-                cc_json = excluded.cc_json,
-                subject = excluded.subject,
-                snippet = excluded.snippet,
-                body_text = excluded.body_text,
-                body_html_sanitized = excluded.body_html_sanitized,
-                has_remote_images = excluded.has_remote_images,
-                remote_image_count = excluded.remote_image_count,
-                attachments_json = excluded.attachments_json,
-                is_read = excluded.is_read,
-                is_starred = excluded.is_starred,
-                category_id = excluded.category_id,
-                urgency = excluded.urgency,
-                received_at = excluded.received_at",
+    /// Atomically apply a synced folder batch inside a single `SQLite`
+    /// transaction: optional `UIDVALIDITY` account message reset, bulk message
+    /// upserts (preserving existing local `category_id`/`urgency`), and
+    /// sync-checkpoint update.
+    pub fn apply_synced_folder_batch(
+        &mut self,
+        account_id: &str,
+        uid_validity_reset: bool,
+        messages: &[NewMessageRecord],
+        checkpoint: &SyncCheckpointRecord,
+    ) -> Result<u32, CoreError> {
+        let tx = self.conn.transaction()?;
+        if uid_validity_reset {
+            tx.execute(
+                "DELETE FROM messages WHERE account_id = ?1",
+                params![account_id],
+            )?;
+        }
+        let mut ingested = 0_u32;
+        for msg in messages {
+            upsert_message_on_conn(&tx, msg)?;
+            ingested = ingested.saturating_add(1);
+        }
+        tx.execute(
+            "INSERT INTO sync_checkpoints (
+                account_id, folder, uid_validity, highest_modseq,
+                last_seen_uid, updated_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT(account_id, folder) DO UPDATE SET
+                uid_validity = excluded.uid_validity,
+                highest_modseq = excluded.highest_modseq,
+                last_seen_uid = excluded.last_seen_uid,
+                updated_at = excluded.updated_at",
             params![
-                msg.id,
-                msg.account_id,
-                msg.remote_uid,
-                msg.thread_id,
-                msg.from_name,
-                msg.from_email,
-                msg.from_domain,
-                to_json,
-                cc_json,
-                msg.subject,
-                msg.snippet,
-                msg.body_text,
-                sanitized_html,
-                i32::from(has_remote_images),
-                i64::try_from(remote_image_count).unwrap_or(i64::MAX),
-                attachments_json,
-                i32::from(msg.is_read),
-                i32::from(msg.is_starred),
-                msg.category_id,
-                msg.urgency.as_str(),
-                msg.triage_source.as_str(),
-                msg.received_at,
+                checkpoint.account_id,
+                checkpoint.folder,
+                checkpoint.uid_validity.map(i64::from),
+                checkpoint
+                    .highest_modseq
+                    .map(|v| i64::try_from(v).unwrap_or(i64::MAX)),
+                i64::from(checkpoint.last_seen_uid),
+                checkpoint.updated_at,
             ],
         )?;
-        Ok(())
+        tx.commit()?;
+        Ok(ingested)
     }
 
     /// Paginated inbox message query supporting optional `account_id`,
@@ -422,4 +404,80 @@ impl Storage {
 pub(super) fn parse_attachments_non_empty(att_json: &str) -> bool {
     serde_json::from_str::<Vec<MessageAttachmentDto>>(att_json)
         .is_ok_and(|list| !list.is_empty())
+}
+
+fn upsert_message_on_conn(
+    conn: &rusqlite::Connection,
+    msg: &NewMessageRecord,
+) -> Result<(), CoreError> {
+    let (sanitized_html, has_remote_images, remote_image_count) =
+        if let Some(raw_html) = &msg.body_html {
+            let res = sanitize_email_html(raw_html, false);
+            (
+                Some(res.html),
+                res.has_remote_images,
+                res.remote_image_count,
+            )
+        } else {
+            (None, false, 0)
+        };
+
+    let to_json = serde_json::to_string(&msg.to_emails)?;
+    let cc_json = serde_json::to_string(&msg.cc_emails)?;
+    let attachments_json = serde_json::to_string(&msg.attachments)?;
+
+    conn.execute(
+        "INSERT INTO messages (
+            id, account_id, remote_uid, thread_id, from_name, from_email,
+            from_domain, to_json, cc_json, subject, snippet, body_text,
+            body_html_sanitized, has_remote_images, remote_image_count,
+            attachments_json, is_read, is_starred, category_id, urgency,
+            triage_source, received_at, created_at
+        ) VALUES (
+            ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12,
+            ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?22
+        )
+        ON CONFLICT(account_id, remote_uid) DO UPDATE SET
+            thread_id = excluded.thread_id,
+            from_name = excluded.from_name,
+            from_email = excluded.from_email,
+            from_domain = excluded.from_domain,
+            to_json = excluded.to_json,
+            cc_json = excluded.cc_json,
+            subject = excluded.subject,
+            snippet = excluded.snippet,
+            body_text = excluded.body_text,
+            body_html_sanitized = excluded.body_html_sanitized,
+            has_remote_images = excluded.has_remote_images,
+            remote_image_count = excluded.remote_image_count,
+            attachments_json = excluded.attachments_json,
+            is_read = excluded.is_read,
+            is_starred = excluded.is_starred,
+            received_at = excluded.received_at",
+        params![
+            msg.id,
+            msg.account_id,
+            msg.remote_uid,
+            msg.thread_id,
+            msg.from_name,
+            msg.from_email,
+            msg.from_domain,
+            to_json,
+            cc_json,
+            msg.subject,
+            msg.snippet,
+            msg.body_text,
+            sanitized_html,
+            i32::from(has_remote_images),
+            i64::try_from(remote_image_count).unwrap_or(i64::MAX),
+            attachments_json,
+            i32::from(msg.is_read),
+            i32::from(msg.is_starred),
+            msg.category_id,
+            msg.urgency.as_str(),
+            msg.triage_source.as_str(),
+            msg.received_at,
+        ],
+    )?;
+    Ok(())
 }
