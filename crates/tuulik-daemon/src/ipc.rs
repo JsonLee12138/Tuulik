@@ -5,6 +5,7 @@
 //! `1 MiB` frame ceiling, and `ipc.token` authentication before dispatching
 //! Day-1 contract calls to [`TuulikService`].
 
+use std::fmt;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -53,34 +54,24 @@ pub enum IpcEndpoint {
 
 impl IpcEndpoint {
     /// Resolve the local IPC endpoint for `env`, enforcing
-    /// [`MAX_SOCKET_PATH_BYTES`] on Unix systems.
+    /// [`MAX_SOCKET_PATH_BYTES`] on Unix systems and sanitizing untrusted
+    /// username values against path traversal.
     pub fn resolve(env: &DesktopEnv) -> Self {
+        let user_tag = sanitize_user_tag(env.username.as_deref());
         match env.os {
-            DesktopOs::Windows => {
-                let user = env
-                    .username
-                    .as_deref()
-                    .filter(|u| !u.trim().is_empty())
-                    .unwrap_or("default");
-                Self::WindowsNamedPipe(format!(
-                    r"\\.\pipe\tuulik-daemon-{user}"
-                ))
-            }
+            DesktopOs::Windows => Self::WindowsNamedPipe(format!(
+                r"\\.\pipe\tuulik-daemon-{user_tag}"
+            )),
             DesktopOs::MacOs | DesktopOs::Linux => {
                 let preferred = env.app_data_dir().map_or_else(
-                    || PathBuf::from("/tmp/tuulik-daemon.sock"),
+                    || PathBuf::from(format!("/tmp/tuulik-{user_tag}.sock")),
                     |dir| dir.join("daemon.sock"),
                 );
                 if preferred.as_os_str().len() <= MAX_SOCKET_PATH_BYTES {
                     Self::UnixSocket(preferred)
                 } else {
-                    let user = env
-                        .username
-                        .as_deref()
-                        .filter(|u| !u.trim().is_empty())
-                        .unwrap_or("user");
                     Self::UnixSocket(PathBuf::from(format!(
-                        "/tmp/tuulik-{user}.sock"
+                        "/tmp/tuulik-{user_tag}.sock"
                     )))
                 }
             }
@@ -88,13 +79,49 @@ impl IpcEndpoint {
     }
 }
 
+/// Sanitize an OS username into a short, path-safe ASCII token.
+///
+/// Keeps only `[a-zA-Z0-9_-]` and appends an FNV-1a hash so fallback
+/// `/tmp/tuulik-<tag>.sock` paths never contain `/` or `..` and fit under
+/// `MAX_SOCKET_PATH_BYTES`.
+fn sanitize_user_tag(username: Option<&str>) -> String {
+    let raw = username.unwrap_or("user");
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in raw.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    let prefix: String = raw
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+        .take(16)
+        .collect();
+    if prefix.is_empty() {
+        format!("u-{hash:012x}")
+    } else {
+        format!("{prefix}-{hash:012x}")
+    }
+}
+
 /// First-frame authentication handshake payload.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+///
+/// Manual [`fmt::Debug`] redacts `token` so secrets never leak to logs.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct IpcAuthHello {
     pub token: String,
     pub client_kind: String,
     pub protocol_version: u32,
+}
+
+impl fmt::Debug for IpcAuthHello {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("IpcAuthHello")
+            .field("token", &"[REDACTED]")
+            .field("client_kind", &self.client_kind)
+            .field("protocol_version", &self.protocol_version)
+            .finish()
+    }
 }
 
 /// Client-to-daemon NDJSON request frame.
@@ -143,8 +170,12 @@ impl IpcDispatcher {
     }
 
     /// Validate a client handshake frame using constant-time byte comparison.
+    ///
+    /// Fails closed whenever the server's configured `expected_token` is empty.
     pub fn authenticate(&self, hello: &IpcAuthHello) -> Result<(), IpcError> {
-        if hello.protocol_version != IPC_PROTOCOL_VERSION {
+        if self.expected_token.is_empty()
+            || hello.protocol_version != IPC_PROTOCOL_VERSION
+        {
             return Err(IpcError::Unauthorized);
         }
         if !constant_time_eq(

@@ -9,10 +9,11 @@ description = "Thin Tauri v2 desktop shell forwarding Day-1 commands to TuulikSe
 
 [features]
 default = []
-# Enabled by `tauri build` once `apps/web/dist` has been built. Left off in
-# default workspace builds so `cargo check/clippy/test` succeed with `devUrl`
-# while `apps/web/dist` does not exist yet (tauri.conf.json keeps the exact
-# `frontendDist = "../../apps/web/dist"` contract).
+# Enabled by `tauri build` once `apps/web/dist` has been built (`tauri` 2.x
+# default features omit `custom-protocol`). Enabling `--all-features` or
+# `custom-protocol` requires `apps/web/dist` to exist first, so `cargo xtask ci`
+# verifies `tuulik-ai --features ai-cli` separately while keeping the exact
+# `frontendDist = "../../apps/web/dist"` contract in `tauri.conf.json`.
 custom-protocol = ["tauri/custom-protocol"]
 
 [build-dependencies]

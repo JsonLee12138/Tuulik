@@ -40,17 +40,29 @@ fn detects_overseas_and_domestic_providers_with_quirk_flags() {
     assert_eq!(fastmail.id, "fastmail");
     assert!(fastmail.supports_jmap);
 
-    // NetEase 163 / 126 / Qiye (RFC 2971 required)
-    for (email, expected_id) in [
-        ("dev@163.com", "netease_163"),
-        ("dev@126.com", "netease_126"),
-        ("dev@yeah.net", "netease_126"),
-        ("ops@qiye.163.com", "netease_qiye"),
+    // NetEase 163 / 126 / Yeah / Qiye (RFC 2971 required)
+    for (email, expected_id, expected_imap, expected_smtp) in [
+        ("dev@163.com", "netease_163", "imap.163.com", "smtp.163.com"),
+        ("dev@126.com", "netease_126", "imap.126.com", "smtp.126.com"),
+        (
+            "user@yeah.net",
+            "netease_yeah",
+            "imap.yeah.net",
+            "smtp.yeah.net",
+        ),
+        (
+            "ops@qiye.163.com",
+            "netease_qiye",
+            "imaphz.qiye.163.com",
+            "smtphz.qiye.163.com",
+        ),
     ] {
         let profile = ProviderRegistry::detect_by_email(email)
             .expect("valid email")
             .expect("netease profile");
         assert_eq!(profile.id, expected_id);
+        assert_eq!(profile.imap_host, expected_imap);
+        assert_eq!(profile.smtp_host, expected_smtp);
         assert!(
             profile.requires_rfc2971_id,
             "{expected_id} must send RFC 2971 IMAP ID"
@@ -71,25 +83,34 @@ fn detects_overseas_and_domestic_providers_with_quirk_flags() {
         assert!(profile.uses_modified_utf7_folders);
     }
 
-    // Alibaba / DingTalk / Feishu
-    assert_eq!(
-        ProviderRegistry::detect_by_domain("dingtalk.com")
-            .expect("dingtalk")
-            .id,
-        "alimail"
-    );
-    assert_eq!(
-        ProviderRegistry::detect_by_domain("aliyun.com")
-            .expect("aliyun")
-            .id,
-        "alimail"
-    );
-    assert_eq!(
-        ProviderRegistry::detect_by_domain("feishu.cn")
-            .expect("feishu")
-            .id,
-        "feishu"
-    );
+    // Aliyun personal vs Alibaba Enterprise / DingTalk vs Feishu vs Lark
+    let aliyun = ProviderRegistry::detect_by_email("user@aliyun.com")
+        .expect("valid")
+        .expect("aliyun personal");
+    assert_eq!(aliyun.id, "aliyun_personal");
+    assert_eq!(aliyun.imap_host, "imap.aliyun.com");
+    assert_eq!(aliyun.smtp_host, "smtp.aliyun.com");
+
+    let dingtalk = ProviderRegistry::detect_by_email("ops@dingtalk.com")
+        .expect("valid")
+        .expect("dingtalk");
+    assert_eq!(dingtalk.id, "alimail_qiye");
+    assert_eq!(dingtalk.imap_host, "imap.qiye.aliyun.com");
+    assert_eq!(dingtalk.smtp_host, "smtp.qiye.aliyun.com");
+
+    let feishu = ProviderRegistry::detect_by_email("user@feishu.cn")
+        .expect("valid")
+        .expect("feishu");
+    assert_eq!(feishu.id, "feishu");
+    assert_eq!(feishu.imap_host, "imap.feishu.cn");
+    assert_eq!(feishu.smtp_host, "smtp.feishu.cn");
+
+    let lark = ProviderRegistry::detect_by_email("user@larksuite.com")
+        .expect("valid")
+        .expect("lark");
+    assert_eq!(lark.id, "lark");
+    assert_eq!(lark.imap_host, "imap.larksuite.com");
+    assert_eq!(lark.smtp_host, "smtp.larksuite.com");
 
     // Sina & 139 (GB18030 fallback)
     for (email, expected_id) in [
@@ -122,7 +143,7 @@ fn detects_enterprise_domains_by_mx_and_rejects_invalid_emails() {
         ProviderRegistry::detect_by_mx_host("mxn.mxhichina.com")
             .expect("alimail mx")
             .id,
-        "alimail"
+        "alimail_qiye"
     );
 
     assert!(matches!(
@@ -138,9 +159,17 @@ fn detects_enterprise_domains_by_mx_and_rejects_invalid_emails() {
 
 #[test]
 fn rfc2971_command_folder_mapping_and_mock_sync_engine() {
-    let cmd = build_rfc2971_id_command("0.1.0");
+    let cmd = build_rfc2971_id_command("0.1.0").expect("valid rfc2971 id");
     assert!(cmd.starts_with("ID (\"name\" \"Tuulik\""));
     assert!(cmd.contains("\"version\" \"0.1.0\""));
+
+    // Reject IMAP injection payloads in version string.
+    for bad in ["", "0.1.0\" INJECT", "0.1.0\\bad", "0.1.0\r\nA2 LOGOUT"] {
+        assert!(
+            build_rfc2971_id_command(bad).is_err(),
+            "expected forbidden version `{bad:?}` to fail"
+        );
+    }
 
     let qq = ProviderRegistry::by_id("qq").expect("qq");
     assert_eq!(

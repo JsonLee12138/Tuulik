@@ -54,9 +54,11 @@ impl AutostartAdapter for MacOsAutostartAdapter {
             .join("Library")
             .join("LaunchAgents")
             .join(format!("{MACOS_LAUNCH_AGENT_LABEL}.plist"));
-        let bin = daemon_bin.display();
+        let bin = escape_xml(&daemon_bin.display().to_string());
         let content = format!(
             "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
+             <!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \
+             \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n\
              <plist version=\"1.0\"><dict>\n\
                <key>Label</key><string>{MACOS_LAUNCH_AGENT_LABEL}</string>\n\
                <key>ProgramArguments</key><array><string>{bin}</string></array>\n\
@@ -100,13 +102,13 @@ impl AutostartAdapter for LinuxAutostartAdapter {
             .join("systemd")
             .join("user")
             .join(LINUX_SYSTEMD_UNIT_NAME);
-        let bin = daemon_bin.display();
+        let exec_start = escape_systemd_exec(&daemon_bin.display().to_string());
         let content = format!(
             "[Unit]\n\
              Description=Tuulik Headless Mail Daemon\n\
              After=network-online.target\n\n\
              [Service]\n\
-             ExecStart={bin}\n\
+             ExecStart={exec_start}\n\
              Restart=on-failure\n\n\
              [Install]\n\
              WantedBy=default.target\n"
@@ -193,4 +195,34 @@ impl AutostartManager for DesktopAutostartManager {
         let _spec = self.preview_spec()?;
         Ok(())
     }
+}
+
+fn escape_xml(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for ch in input.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&apos;"),
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+fn escape_systemd_exec(path: &str) -> String {
+    let mut escaped = String::with_capacity(path.len() + 2);
+    escaped.push('"');
+    for ch in path.chars() {
+        match ch {
+            '\\' => escaped.push_str("\\\\"),
+            '"' => escaped.push_str("\\\""),
+            '%' => escaped.push_str("%%"),
+            other => escaped.push(other),
+        }
+    }
+    escaped.push('"');
+    escaped
 }

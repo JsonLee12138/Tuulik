@@ -46,6 +46,10 @@ pub struct DecisionOutput {
     pub confidence: f32,
     pub latency_ms: u32,
     pub provider_name: String,
+    #[serde(default)]
+    pub prompt_tokens: u32,
+    #[serde(default)]
+    pub completion_tokens: u32,
 }
 
 /// Health probe metrics for an AI slot.
@@ -97,21 +101,79 @@ pub struct LayaSidecarSlot {
 
 impl LayaSidecarSlot {
     pub fn new(config: LayaSidecarConfig) -> Result<Self, AiError> {
-        let trimmed = config.endpoint_url.trim();
-        if !trimmed.starts_with("http://127.0.0.1")
-            && !trimmed.starts_with("http://localhost")
-            && !trimmed.starts_with("http://[::1]")
-        {
-            return Err(AiError::InvalidConfig(
-                "Laya sidecar endpoint must target loopback".to_owned(),
-            ));
-        }
+        validate_loopback_http_url(&config.endpoint_url)?;
         Ok(Self { config })
     }
 
     pub const fn config(&self) -> &LayaSidecarConfig {
         &self.config
     }
+}
+
+/// Validate that a Laya sidecar endpoint targets loopback over `http://`.
+///
+/// Allows only `localhost`, `127.0.0.1`, or `[::1]` with no userinfo (`@`) and
+/// an optional valid `u16` port, preventing SSRF prefix bypasses.
+pub fn validate_loopback_http_url(url: &str) -> Result<(), AiError> {
+    let trimmed = url.trim();
+    let Some(after_scheme) = trimmed.strip_prefix("http://") else {
+        return Err(AiError::InvalidConfig(
+            "Laya sidecar endpoint must use http:// loopback URL".to_owned(),
+        ));
+    };
+
+    // Split authority from path. Reject query/fragment directly after host
+    // without a `/` separator or any whitespace/control characters.
+    if after_scheme.chars().any(char::is_whitespace) {
+        return Err(AiError::InvalidConfig(
+            "Laya sidecar endpoint must not contain whitespace".to_owned(),
+        ));
+    }
+    let authority = after_scheme
+        .split_once('/')
+        .map_or(after_scheme, |(auth, _)| auth);
+    if authority.is_empty()
+        || authority.contains('@')
+        || authority.contains('?')
+        || authority.contains('#')
+    {
+        return Err(AiError::InvalidConfig(
+            "Laya sidecar endpoint has invalid authority".to_owned(),
+        ));
+    }
+
+    let port_rest = if let Some(rest) = authority.strip_prefix("[::1]") {
+        rest
+    } else if let Some(rest) = authority.strip_prefix("127.0.0.1") {
+        rest
+    } else if authority.len() >= 9
+        && authority[..9].eq_ignore_ascii_case("localhost")
+    {
+        &authority[9..]
+    } else {
+        return Err(AiError::InvalidConfig(
+            "Laya sidecar endpoint must target loopback host".to_owned(),
+        ));
+    };
+
+    if port_rest.is_empty() {
+        return Ok(());
+    }
+    let Some(port_str) = port_rest.strip_prefix(':') else {
+        return Err(AiError::InvalidConfig(
+            "Laya sidecar endpoint host has unexpected trailing characters"
+                .to_owned(),
+        ));
+    };
+    if port_str.is_empty()
+        || !port_str.bytes().all(|b| b.is_ascii_digit())
+        || port_str.parse::<u16>().map_or(true, |p| p == 0)
+    {
+        return Err(AiError::InvalidConfig(format!(
+            "Laya sidecar endpoint has invalid port `{port_str}`"
+        )));
+    }
+    Ok(())
 }
 
 impl DecisionSlot for LayaSidecarSlot {
@@ -305,6 +367,8 @@ impl DecisionSlot for LightweightLlmDecisionSlot {
             confidence: response.confidence,
             latency_ms: response.latency_ms,
             provider_name: self.provider_label.clone(),
+            prompt_tokens: response.prompt_tokens,
+            completion_tokens: response.completion_tokens,
         })
     }
 

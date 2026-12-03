@@ -224,3 +224,92 @@ fn daemon_scheduler_triggers_distillation_tiers_and_batch_approval_windows() {
     });
     assert!(threshold_tick.trigger_batch_approval_review);
 }
+
+#[test]
+fn ipc_sanitizes_malicious_user_redacts_hello_debug_and_rejects_empty_token() {
+    // 1. Overlong / traversal username in /tmp fallback is sanitized and <= 96B.
+    let mut hostile_env = env_for(DesktopOs::Linux);
+    hostile_env.xdg_config_home = Some(PathBuf::from("/very/long/".repeat(12)));
+    hostile_env.username =
+        Some(format!("../../etc/passwd/{}", "a".repeat(120)));
+    match IpcEndpoint::resolve(&hostile_env) {
+        IpcEndpoint::UnixSocket(path) => {
+            let s = path.to_string_lossy();
+            assert!(
+                path.as_os_str().len() <= MAX_SOCKET_PATH_BYTES,
+                "socket path too long: {s}"
+            );
+            assert!(s.starts_with("/tmp/tuulik-"));
+            assert!(!s.contains(".."));
+            assert_eq!(s.matches('/').count(), 2, "unexpected path sep in {s}");
+        }
+        IpcEndpoint::WindowsNamedPipe(_) => panic!("expected unix socket"),
+    }
+
+    // 2. Empty server token fails closed even when client sends empty token.
+    let empty_token_runtime =
+        DaemonRuntime::boot_in_memory("").expect("boot empty token runtime");
+    let empty_hello = IpcAuthHello {
+        token: String::new(),
+        client_kind: "tauri".to_owned(),
+        protocol_version: IPC_PROTOCOL_VERSION,
+    };
+    assert!(matches!(
+        empty_token_runtime.ipc.authenticate(&empty_hello),
+        Err(IpcError::Unauthorized)
+    ));
+
+    // 3. IpcAuthHello Debug output must redact plaintext token.
+    let secret_hello = IpcAuthHello {
+        token: "super-secret-ipc-token-xyz".to_owned(),
+        client_kind: "tauri".to_owned(),
+        protocol_version: IPC_PROTOCOL_VERSION,
+    };
+    let debug_str = format!("{secret_hello:?}");
+    assert!(!debug_str.contains("super-secret-ipc-token-xyz"));
+    assert!(debug_str.contains("[REDACTED]"));
+}
+
+#[test]
+fn linux_notification_inserts_option_terminator_before_untrusted_title() {
+    let adapter = NotificationFactory::adapter_for(DesktopOs::Linux);
+    for tricky_title in ["--expire-time=0", "-u", "--icon=evil"] {
+        let plan = adapter.build_dispatch_plan(&NotificationPayload {
+            title: tricky_title.to_owned(),
+            body: "body".to_owned(),
+            urgency: Urgency::Instant,
+            otp_code: None,
+        });
+        let sep_idx = plan
+            .args
+            .iter()
+            .position(|arg| arg == "--")
+            .expect("missing `--` terminator");
+        assert_eq!(plan.args[sep_idx + 1], tricky_title);
+    }
+}
+
+#[test]
+fn autostart_adapters_escape_xml_and_systemd_special_chars() {
+    let mac = AutostartFactory::adapter_for(DesktopOs::MacOs)
+        .render_spec(
+            &env_for(DesktopOs::MacOs),
+            &PathBuf::from("/Applications/Tuulik & Co <Test>/tuulik-daemon"),
+        )
+        .expect("macos spec");
+    assert!(mac.content.contains("<!DOCTYPE plist"));
+    assert!(mac.content.contains("&amp;"));
+    assert!(mac.content.contains("&lt;Test&gt;"));
+
+    let linux = AutostartFactory::adapter_for(DesktopOs::Linux)
+        .render_spec(
+            &env_for(DesktopOs::Linux),
+            &PathBuf::from("/opt/my app 100%/tuulik-daemon"),
+        )
+        .expect("linux spec");
+    assert!(
+        linux
+            .content
+            .contains("ExecStart=\"/opt/my app 100%%/tuulik-daemon\"")
+    );
+}

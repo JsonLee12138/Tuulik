@@ -200,15 +200,31 @@ const BUILTIN_PROVIDERS: &[ProviderProfile] = &[
     },
     ProviderProfile {
         id: "netease_126",
-        display_name: "NetEase 126 / Yeah Mail",
-        domains: &["126.com", "yeah.net"],
-        mx_suffixes: &[
-            "126mx01.mxmail.netease.com",
-            "yeahmx01.mxmail.netease.com",
-        ],
+        display_name: "NetEase 126 Mail",
+        domains: &["126.com"],
+        mx_suffixes: &["126mx01.mxmail.netease.com"],
         imap_host: "imap.126.com",
         imap_port: 993,
         smtp_host: "smtp.126.com",
+        smtp_port: 465,
+        auth_modes: &[AuthMode::AppPassword],
+        requires_rfc2971_id: true,
+        use_gmail_extensions: false,
+        uses_modified_utf7_folders: true,
+        supports_jmap: false,
+        max_concurrent_conns: 3,
+        idle_renew_secs: 360,
+        fallback_charset: Some("GB18030"),
+        folder_aliases: DEFAULT_CN_ALIASES,
+    },
+    ProviderProfile {
+        id: "netease_yeah",
+        display_name: "NetEase Yeah Mail",
+        domains: &["yeah.net"],
+        mx_suffixes: &["yeahmx01.mxmail.netease.com"],
+        imap_host: "imap.yeah.net",
+        imap_port: 993,
+        smtp_host: "smtp.yeah.net",
         smtp_port: 465,
         auth_modes: &[AuthMode::AppPassword],
         requires_rfc2971_id: true,
@@ -278,9 +294,28 @@ const BUILTIN_PROVIDERS: &[ProviderProfile] = &[
         folder_aliases: DEFAULT_CN_ALIASES,
     },
     ProviderProfile {
-        id: "alimail",
-        display_name: "Alibaba / DingTalk Mail",
-        domains: &["aliyun.com", "alibaba-inc.com", "dingtalk.com"],
+        id: "aliyun_personal",
+        display_name: "Aliyun Personal Mail",
+        domains: &["aliyun.com"],
+        mx_suffixes: &["mx2.mail.aliyun.com"],
+        imap_host: "imap.aliyun.com",
+        imap_port: 993,
+        smtp_host: "smtp.aliyun.com",
+        smtp_port: 465,
+        auth_modes: &[AuthMode::AppPassword, AuthMode::BasicTls],
+        requires_rfc2971_id: false,
+        use_gmail_extensions: false,
+        uses_modified_utf7_folders: true,
+        supports_jmap: false,
+        max_concurrent_conns: 3,
+        idle_renew_secs: 360,
+        fallback_charset: Some("GB18030"),
+        folder_aliases: DEFAULT_CN_ALIASES,
+    },
+    ProviderProfile {
+        id: "alimail_qiye",
+        display_name: "Alibaba Enterprise / DingTalk Mail",
+        domains: &["alibaba-inc.com", "dingtalk.com", "qiye.aliyun.com"],
         mx_suffixes: &[
             "mxn.mxhichina.com",
             "mxw.mxhichina.com",
@@ -302,12 +337,35 @@ const BUILTIN_PROVIDERS: &[ProviderProfile] = &[
     },
     ProviderProfile {
         id: "feishu",
-        display_name: "Feishu / Lark Mail",
-        domains: &["feishu.cn", "larksuite.com"],
-        mx_suffixes: &["mx1.feishu.cn", "mx2.feishu.cn", "larksuite.com"],
+        display_name: "Feishu Mail",
+        domains: &["feishu.cn"],
+        mx_suffixes: &["mx1.feishu.cn", "mx2.feishu.cn"],
         imap_host: "imap.feishu.cn",
         imap_port: 993,
         smtp_host: "smtp.feishu.cn",
+        smtp_port: 465,
+        auth_modes: &[AuthMode::AppPassword, AuthMode::Oauth2Pkce],
+        requires_rfc2971_id: false,
+        use_gmail_extensions: false,
+        uses_modified_utf7_folders: false,
+        supports_jmap: false,
+        max_concurrent_conns: 3,
+        idle_renew_secs: 360,
+        fallback_charset: None,
+        folder_aliases: DEFAULT_CN_ALIASES,
+    },
+    ProviderProfile {
+        id: "lark",
+        display_name: "Lark Mail",
+        domains: &["larksuite.com"],
+        mx_suffixes: &[
+            "mx1.larksuite.com",
+            "mx2.larksuite.com",
+            "larksuite.com",
+        ],
+        imap_host: "imap.larksuite.com",
+        imap_port: 993,
+        smtp_host: "smtp.larksuite.com",
         smtp_port: 465,
         auth_modes: &[AuthMode::AppPassword, AuthMode::Oauth2Pkce],
         requires_rfc2971_id: false,
@@ -433,9 +491,23 @@ impl ProviderRegistry {
     }
 }
 
-/// Format an RFC 2971 IMAP `ID` command string compliant with `NetEase` servers.
-pub fn build_rfc2971_id_command(version: &str) -> String {
-    format!(
-        "ID (\"name\" \"Tuulik\" \"version\" \"{version}\" \"vendor\" \"Tuulik\" \"contact\" \"https://github.com/JsonLee12138/Tuulik\")"
-    )
+/// Format an RFC 2971 IMAP `ID` command string compliant with `NetEase`
+/// servers.
+///
+/// Rejects `"`, `\`, `\r`, `\n`, and control characters in `version` to
+/// prevent IMAP command injection.
+pub fn build_rfc2971_id_command(version: &str) -> Result<String, MailError> {
+    let trimmed = version.trim();
+    if trimmed.is_empty()
+        || trimmed
+            .bytes()
+            .any(|b| b == b'"' || b == b'\\' || b < 0x20 || b == 0x7f)
+    {
+        return Err(MailError::Transport(
+            "RFC 2971 version contains forbidden IMAP characters".to_owned(),
+        ));
+    }
+    Ok(format!(
+        "ID (\"name\" \"Tuulik\" \"version\" \"{trimmed}\" \"vendor\" \"Tuulik\" \"contact\" \"https://github.com/JsonLee12138/Tuulik\")"
+    ))
 }

@@ -488,8 +488,7 @@ impl Storage {
                 email: row.get(1)?,
                 display_name: row.get(2)?,
                 provider_id: row.get(3)?,
-                sync_status: SyncStatus::from_db(&sync_raw)
-                    .unwrap_or(SyncStatus::Idle),
+                sync_status: parse_db_enum(4, &sync_raw, SyncStatus::from_db)?,
                 unread_count: unread_i64.max(0) as u32,
                 last_sync_at: row.get(6)?,
             })
@@ -566,8 +565,11 @@ impl Storage {
             Ok(CategorySummaryDto {
                 id: row.get(0)?,
                 name: row.get(1)?,
-                default_urgency: Urgency::from_db(&urgency_raw)
-                    .unwrap_or(Urgency::Digest),
+                default_urgency: parse_db_enum(
+                    2,
+                    &urgency_raw,
+                    Urgency::from_db,
+                )?,
                 unread_count: unread_i64.max(0) as u32,
                 total_count: total_i64.max(0) as u32,
                 color_token: row.get(5)?,
@@ -642,8 +644,7 @@ impl Storage {
                     subject: row.get(3)?,
                     snippet: row.get(4)?,
                     category_id: row.get(5)?,
-                    urgency: Urgency::from_db(&urgency_raw)
-                        .unwrap_or(Urgency::Digest),
+                    urgency: parse_db_enum(6, &urgency_raw, Urgency::from_db)?,
                     is_read: is_read_int != 0,
                     received_at: row.get(8)?,
                 })
@@ -863,12 +864,14 @@ impl Storage {
                 let source_raw: String = row.get(4)?;
                 Ok(ApprovalProposalSummaryDto {
                     id: row.get(0)?,
-                    kind: ApprovalKind::from_db(&kind_raw)
-                        .unwrap_or(ApprovalKind::ExpungeMessages),
+                    kind: parse_db_enum(1, &kind_raw, ApprovalKind::from_db)?,
                     title: row.get(2)?,
                     affected_count: affected_i64.max(0) as u32,
-                    source: ApprovalSource::from_db(&source_raw)
-                        .unwrap_or(ApprovalSource::McpClient),
+                    source: parse_db_enum(
+                        4,
+                        &source_raw,
+                        ApprovalSource::from_db,
+                    )?,
                     created_at: row.get(5)?,
                     scheduled_window: row.get(6)?,
                 })
@@ -908,18 +911,27 @@ impl Storage {
                     Ok(ApprovalRecord {
                         summary: ApprovalProposalSummaryDto {
                             id: row.get(0)?,
-                            kind: ApprovalKind::from_db(&kind_raw)
-                                .unwrap_or(ApprovalKind::ExpungeMessages),
+                            kind: parse_db_enum(
+                                1,
+                                &kind_raw,
+                                ApprovalKind::from_db,
+                            )?,
                             title: row.get(2)?,
                             affected_count: affected_i64.max(0) as u32,
-                            source: ApprovalSource::from_db(&source_raw)
-                                .unwrap_or(ApprovalSource::McpClient),
+                            source: parse_db_enum(
+                                4,
+                                &source_raw,
+                                ApprovalSource::from_db,
+                            )?,
                             created_at: row.get(8)?,
                             scheduled_window: row.get(9)?,
                         },
                         payload_json: row.get(5)?,
-                        status: ApprovalStatus::from_db(&status_raw)
-                            .unwrap_or(ApprovalStatus::PendingBatchReview),
+                        status: parse_db_enum(
+                            6,
+                            &status_raw,
+                            ApprovalStatus::from_db,
+                        )?,
                         urgent_interactive: urgent_int != 0,
                     })
                 },
@@ -928,25 +940,68 @@ impl Storage {
             .map_err(CoreError::from)
     }
 
-    /// Transition an approval queue entry to a terminal status.
-    pub fn update_approval_status(
-        &self,
+    /// Atomically transition a `pending_batch_review` approval proposal and
+    /// append its corresponding audit log inside a single `SQLite` transaction.
+    ///
+    /// Rejects duplicate or concurrent resolutions via a guarded `WHERE status
+    /// = 'pending_batch_review'` clause so TOCTOU double-approval is
+    /// impossible.
+    pub fn resolve_approval_atomic(
+        &mut self,
         proposal_id: &str,
         status: ApprovalStatus,
         resolved_at: &str,
         reviewer_note: Option<&str>,
+        audit: &NewAuditLog,
     ) -> Result<(), CoreError> {
-        let affected = self.conn.execute(
+        let tx = self.conn.transaction()?;
+        let affected = tx.execute(
             "UPDATE approval_queue
              SET status = ?2, resolved_at = ?3, reviewer_note = ?4
-             WHERE id = ?1",
-            params![proposal_id, status.as_str(), resolved_at, reviewer_note],
+             WHERE id = ?1 AND status = ?5",
+            params![
+                proposal_id,
+                status.as_str(),
+                resolved_at,
+                reviewer_note,
+                ApprovalStatus::PendingBatchReview.as_str(),
+            ],
         )?;
         if affected == 0 {
-            return Err(CoreError::NotFound(format!(
-                "approval proposal `{proposal_id}`"
-            )));
+            let exists: Option<i64> = tx
+                .query_row(
+                    "SELECT 1 FROM approval_queue WHERE id = ?1",
+                    params![proposal_id],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            return if exists.is_some() {
+                Err(CoreError::InvalidInput(format!(
+                    "approval proposal `{proposal_id}` is already resolved"
+                )))
+            } else {
+                Err(CoreError::NotFound(format!(
+                    "approval proposal `{proposal_id}`"
+                )))
+            };
         }
+
+        tx.execute(
+            "INSERT INTO audit_logs (
+                id, actor, action, affected_count, os_auth_verified,
+                detail_json, created_at
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![
+                audit.id,
+                audit.actor,
+                audit.action,
+                i64::from(audit.affected_count),
+                i32::from(audit.os_auth_verified),
+                audit.detail_json,
+                audit.created_at,
+            ],
+        )?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -979,4 +1034,24 @@ impl Storage {
         )?;
         Ok(count.max(0) as u64)
     }
+
+    #[cfg(test)]
+    pub(crate) fn execute_raw_sql(&self, sql: &str) -> Result<(), CoreError> {
+        self.conn.execute_batch(sql)?;
+        Ok(())
+    }
+}
+
+fn parse_db_enum<T>(
+    col_idx: usize,
+    raw: &str,
+    parser: fn(&str) -> Option<T>,
+) -> rusqlite::Result<T> {
+    parser(raw).ok_or_else(|| {
+        rusqlite::Error::FromSqlConversionFailure(
+            col_idx,
+            rusqlite::types::Type::Text,
+            format!("unrecognized database enum value `{raw}`").into(),
+        )
+    })
 }

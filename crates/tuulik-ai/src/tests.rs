@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use tuulik_core::{TriageSource, Urgency};
 
@@ -13,9 +14,14 @@ use crate::generative::{
 };
 use crate::router::{AiRouter, DEFAULT_CONFIDENCE_THRESHOLD, RoutePath};
 
+enum FakeDecisionBehavior {
+    ReturnConfidence(f32),
+    Offline,
+    Cancelled,
+}
+
 struct FakeDecisionSlot {
-    confidence: f32,
-    fail: bool,
+    behavior: FakeDecisionBehavior,
 }
 
 impl DecisionSlot for FakeDecisionSlot {
@@ -31,37 +37,61 @@ impl DecisionSlot for FakeDecisionSlot {
         &self,
         _input: &DecisionInput,
     ) -> Result<DecisionOutput, AiError> {
-        if self.fail {
-            return Err(AiError::Unavailable {
+        match self.behavior {
+            FakeDecisionBehavior::Offline => Err(AiError::Unavailable {
                 provider: "laya-test".to_owned(),
                 reason: "sidecar offline".to_owned(),
-            });
+            }),
+            FakeDecisionBehavior::Cancelled => Err(AiError::Cancelled),
+            FakeDecisionBehavior::ReturnConfidence(confidence) => {
+                Ok(DecisionOutput {
+                    category_id: "collab".to_owned(),
+                    urgency: Urgency::Digest,
+                    merge_eligible: true,
+                    is_spam: false,
+                    is_verification: false,
+                    confidence,
+                    latency_ms: 8,
+                    provider_name: "laya-test".to_owned(),
+                    prompt_tokens: 0,
+                    completion_tokens: 0,
+                })
+            }
         }
-        Ok(DecisionOutput {
-            category_id: "collab".to_owned(),
-            urgency: Urgency::Digest,
-            merge_eligible: true,
-            is_spam: false,
-            is_verification: false,
-            confidence: self.confidence,
-            latency_ms: 8,
-            provider_name: "laya-test".to_owned(),
-        })
     }
 
     fn health_check(&self) -> Result<SlotHealth, AiError> {
         Ok(SlotHealth {
             provider_name: "laya-test".to_owned(),
-            healthy: !self.fail,
+            healthy: matches!(
+                self.behavior,
+                FakeDecisionBehavior::ReturnConfidence(_)
+            ),
             latency_ms: 2,
             detail: "ok".to_owned(),
         })
     }
 }
 
-struct FakeGenerativeSlot;
+struct CountingGenerativeSlot {
+    calls: AtomicUsize,
+    confidence: f32,
+}
 
-impl GenerativeSlot for FakeGenerativeSlot {
+impl CountingGenerativeSlot {
+    const fn new(confidence: f32) -> Self {
+        Self {
+            calls: AtomicUsize::new(0),
+            confidence,
+        }
+    }
+
+    fn call_count(&self) -> usize {
+        self.calls.load(Ordering::SeqCst)
+    }
+}
+
+impl GenerativeSlot for CountingGenerativeSlot {
     fn provider_name(&self) -> &'static str {
         "openai-test"
     }
@@ -70,11 +100,12 @@ impl GenerativeSlot for FakeGenerativeSlot {
         &self,
         _request: &StructuredPromptRequest,
     ) -> Result<StructuredPromptResponse, AiError> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
         Ok(StructuredPromptResponse {
             category_id: "work".to_owned(),
             urgency: Urgency::Instant,
             summary: Some("Urgent partner proposal".to_owned()),
-            confidence: 0.94,
+            confidence: self.confidence,
             prompt_tokens: 320,
             completion_tokens: 48,
             latency_ms: 420,
@@ -110,13 +141,13 @@ fn sample_input(needs_deep_summary: bool) -> DecisionInput {
 
 #[test]
 fn router_uses_l1_when_confident_and_escalates_on_low_confidence_or_summary() {
-    let gen_slot: Arc<dyn GenerativeSlot> = Arc::new(FakeGenerativeSlot);
+    let gen_slot: Arc<dyn GenerativeSlot> =
+        Arc::new(CountingGenerativeSlot::new(0.94));
 
     // High confidence stays on L1 (0 tokens).
     let router_hi = AiRouter::new(
         Some(Arc::new(FakeDecisionSlot {
-            confidence: 0.93,
-            fail: false,
+            behavior: FakeDecisionBehavior::ReturnConfidence(0.93),
         })),
         gen_slot.clone(),
         DEFAULT_CONFIDENCE_THRESHOLD,
@@ -139,8 +170,7 @@ fn router_uses_l1_when_confident_and_escalates_on_low_confidence_or_summary() {
     // Low confidence escalates to L2.
     let router_lo = AiRouter::new(
         Some(Arc::new(FakeDecisionSlot {
-            confidence: 0.61,
-            fail: false,
+            behavior: FakeDecisionBehavior::ReturnConfidence(0.61),
         })),
         gen_slot.clone(),
         DEFAULT_CONFIDENCE_THRESHOLD,
@@ -154,8 +184,7 @@ fn router_uses_l1_when_confident_and_escalates_on_low_confidence_or_summary() {
     // Offline L1 seamlessly falls back to L2.
     let router_err = AiRouter::new(
         Some(Arc::new(FakeDecisionSlot {
-            confidence: 0.99,
-            fail: true,
+            behavior: FakeDecisionBehavior::Offline,
         })),
         gen_slot,
         DEFAULT_CONFIDENCE_THRESHOLD,
@@ -168,40 +197,108 @@ fn router_uses_l1_when_confident_and_escalates_on_low_confidence_or_summary() {
 }
 
 #[test]
-fn router_supports_absent_decision_slot_and_lightweight_fallback() {
-    let gen_slot: Arc<dyn GenerativeSlot> = Arc::new(FakeGenerativeSlot);
+fn router_propagates_cancelled_normalizes_nan_and_avoids_double_llm_calls() {
+    // 1. AiError::Cancelled from DecisionSlot must propagate without calling L2.
+    let gen_cancel = Arc::new(CountingGenerativeSlot::new(0.9));
+    let router_cancel = AiRouter::new(
+        Some(Arc::new(FakeDecisionSlot {
+            behavior: FakeDecisionBehavior::Cancelled,
+        })),
+        gen_cancel.clone(),
+        DEFAULT_CONFIDENCE_THRESHOLD,
+    );
+    assert!(matches!(
+        router_cancel.route_triage(&sample_input(false)),
+        Err(AiError::Cancelled)
+    ));
+    assert_eq!(gen_cancel.call_count(), 0);
 
-    let router_none =
-        AiRouter::new(None, gen_slot.clone(), DEFAULT_CONFIDENCE_THRESHOLD);
-    let res_none = router_none
-        .route_triage(&sample_input(false))
-        .expect("no l1 route");
-    assert_eq!(res_none.path, RoutePath::FallbackNoDecisionSlot);
-    assert_eq!(res_none.source, TriageSource::L2Llm);
-
-    let router_fallback = AiRouter::with_lightweight_fallback(gen_slot);
-    let res_fb = router_fallback
+    // 2. with_lightweight_fallback invokes underlying LLM once even on low
+    // confidence and attributes TriageSource::L2Llm with real token counts.
+    let gen_fb = Arc::new(CountingGenerativeSlot::new(0.42));
+    let router_fb = AiRouter::with_lightweight_fallback(gen_fb.clone());
+    let res_fb = router_fb
         .route_triage(&sample_input(false))
         .expect("lightweight fallback");
-    assert_eq!(res_fb.path, RoutePath::DecisionDirect);
-    assert!(res_fb.provider_name.starts_with("llm-fallback:"));
+    assert_eq!(gen_fb.call_count(), 1);
+    assert_eq!(res_fb.source, TriageSource::L2Llm);
+    assert_eq!(res_fb.path, RoutePath::FallbackNoDecisionSlot);
+    assert_eq!(res_fb.prompt_tokens, 320);
+    assert_eq!(res_fb.completion_tokens, 48);
 
-    let status = router_fallback.routing_status(0.72, 128);
+    let status = router_fb.routing_status(0.72, 128);
     assert_eq!(status.generative_provider, "openai-test");
-    assert!(status.decision_provider.starts_with("llm-fallback:"));
+    assert_eq!(status.decision_provider, "llm-fallback:openai-test");
     assert_eq!(status.ai_calls_30d, 128);
+
+    // 3. NaN and non-finite thresholds normalize to DEFAULT_CONFIDENCE_THRESHOLD.
+    for bad_threshold in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        let router_nan = AiRouter::new(
+            Some(Arc::new(FakeDecisionSlot {
+                behavior: FakeDecisionBehavior::ReturnConfidence(0.60),
+            })),
+            Arc::new(CountingGenerativeSlot::new(0.95)),
+            bad_threshold,
+        );
+        assert!(
+            (router_nan.confidence_threshold() - DEFAULT_CONFIDENCE_THRESHOLD)
+                .abs()
+                < 1e-6
+        );
+        let res = router_nan
+            .route_triage(&sample_input(false))
+            .expect("nan normalized");
+        assert_eq!(res.path, RoutePath::EscalatedLowConfidence);
+    }
 }
 
 #[test]
-fn config_validation_and_secret_redaction() {
-    assert!(
-        LayaSidecarSlot::new(LayaSidecarConfig {
-            endpoint_url: "https://remote.example.com".to_owned(),
-            ..LayaSidecarConfig::default()
-        })
-        .is_err()
-    );
-    assert!(LayaSidecarSlot::new(LayaSidecarConfig::default()).is_ok());
+fn laya_sidecar_rejects_ssrf_bypasses_and_config_redacts_secrets() {
+    // Valid loopback endpoints succeed.
+    for valid in [
+        "http://127.0.0.1",
+        "http://127.0.0.1:18421",
+        "http://127.0.0.1:18421/v1/classify",
+        "http://localhost",
+        "http://localhost:8080/health",
+        "http://[::1]:18421/classify",
+        "http://[::1]",
+    ] {
+        assert!(
+            LayaSidecarSlot::new(LayaSidecarConfig {
+                endpoint_url: valid.to_owned(),
+                ..LayaSidecarConfig::default()
+            })
+            .is_ok(),
+            "expected valid loopback endpoint `{valid}` to pass"
+        );
+    }
+
+    // SSRF bypass attempts and invalid ports must be rejected.
+    for invalid in [
+        "https://127.0.0.1:18421",
+        "https://remote.example.com",
+        "http://localhost.evil.com",
+        "http://localhost.evil.com:18421/v1",
+        "http://127.0.0.1.evil.com",
+        "http://127.0.0.1@evil.com",
+        "http://localhost@evil.com:8080",
+        "http://[::1]@evil.com",
+        "http://127.0.0.1:0",
+        "http://127.0.0.1:99999",
+        "http://127.0.0.1:abc",
+        "http://localhost:",
+        "http://localhost?evil=1",
+    ] {
+        assert!(
+            LayaSidecarSlot::new(LayaSidecarConfig {
+                endpoint_url: invalid.to_owned(),
+                ..LayaSidecarConfig::default()
+            })
+            .is_err(),
+            "expected invalid/SSRF endpoint `{invalid}` to fail"
+        );
+    }
 
     let jev = JevApiConfig::new(
         "https://api.jev.example",

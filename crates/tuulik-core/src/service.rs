@@ -289,8 +289,28 @@ impl TuulikService {
                 let verified =
                     self.adapters.os_auth_verifier.verify(&challenge)?;
                 if !verified {
-                    // Fail-closed: proposal remains rejected/unexecuted if OS
-                    // authentication is cancelled or unavailable.
+                    // Fail-closed: proposal remains in `pending_batch_review`
+                    // when OS authentication is cancelled or unavailable, and
+                    // the failed verification attempt is audited.
+                    let storage = self.lock_storage()?;
+                    storage.insert_audit_log(&NewAuditLog {
+                        id: Uuid::new_v4().to_string(),
+                        actor: "gui_user".to_owned(),
+                        action: format!(
+                            "{}:os_auth_denied",
+                            record.summary.kind.as_str()
+                        ),
+                        affected_count: record.summary.affected_count,
+                        os_auth_verified: false,
+                        detail_json: serde_json::json!({
+                            "proposalId": decision.proposal_id,
+                            "status": ApprovalStatus::PendingBatchReview,
+                            "reason": "os_auth_denied",
+                        })
+                        .to_string(),
+                        created_at: unix_now_secs(),
+                    })?;
+                    drop(storage);
                     return Err(CoreError::PermissionDenied(
                         "OS authentication required and denied (fail-closed)"
                             .to_owned(),
@@ -304,14 +324,7 @@ impl TuulikService {
             (ApprovalStatus::Rejected, false)
         };
 
-        let storage = self.lock_storage()?;
-        storage.update_approval_status(
-            &decision.proposal_id,
-            final_status,
-            resolved_at,
-            decision.reviewer_note.as_deref(),
-        )?;
-        storage.insert_audit_log(&NewAuditLog {
+        let audit = NewAuditLog {
             id: Uuid::new_v4().to_string(),
             actor: "gui_user".to_owned(),
             action: record.summary.kind.as_str().to_owned(),
@@ -324,7 +337,16 @@ impl TuulikService {
             })
             .to_string(),
             created_at: unix_now_secs(),
-        })?;
+        };
+
+        let mut storage = self.lock_storage()?;
+        storage.resolve_approval_atomic(
+            &decision.proposal_id,
+            final_status,
+            resolved_at,
+            decision.reviewer_note.as_deref(),
+            &audit,
+        )?;
         drop(storage);
 
         Ok(ApprovalResolutionDto {
@@ -359,6 +381,11 @@ impl TuulikService {
             results.push(self.resolve_approval(decision, resolved_at)?);
         }
         Ok(results)
+    }
+
+    /// Count persisted audit log entries.
+    pub fn count_audit_logs(&self) -> Result<u64, CoreError> {
+        self.lock_storage()?.count_audit_logs()
     }
 
     fn lock_storage(

@@ -81,6 +81,7 @@ impl NotificationAdapter for LinuxNotificationAdapter {
             args: vec![
                 "--app-name=Tuulik".to_owned(),
                 format!("--urgency={urgency}"),
+                "--".to_owned(),
                 payload.title.clone(),
                 payload.body.clone(),
             ],

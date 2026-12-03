@@ -117,9 +117,9 @@ fn check_core() -> Result<(), String> {
 }
 
 fn run(args: &[&str]) -> Result<(), String> {
-    let cargo = option_env!("CARGO").unwrap_or("cargo");
+    let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_owned());
     let display = format!("{cargo} {}", args.join(" "));
-    let status = Command::new(cargo)
+    let status = Command::new(&cargo)
         .args(args)
         .stdin(Stdio::null())
         .status()

@@ -8,9 +8,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 use tuulik_core::{AiRoutingStatusDto, TriageSource, Urgency};
 
-use crate::decision::{
-    DecisionInput, DecisionSlot, LightweightLlmDecisionSlot,
-};
+use crate::decision::{DecisionBackendKind, DecisionInput, DecisionSlot};
 use crate::error::AiError;
 use crate::generative::{GenerativeSlot, StructuredPromptRequest};
 
@@ -64,27 +62,36 @@ impl fmt::Debug for AiRouter {
 
 impl AiRouter {
     /// Create a router with an optional dedicated `DecisionSlot` and a required
-    /// `GenerativeSlot`.
+    /// `GenerativeSlot`. Non-finite thresholds (`NaN`, `±inf`) normalize to
+    /// [`DEFAULT_CONFIDENCE_THRESHOLD`] before clamping to `[0.0, 1.0]`.
     pub fn new(
         decision: Option<Arc<dyn DecisionSlot>>,
         generative: Arc<dyn GenerativeSlot>,
         confidence_threshold: f32,
     ) -> Self {
+        let normalized = if confidence_threshold.is_finite() {
+            confidence_threshold.clamp(0.0, 1.0)
+        } else {
+            DEFAULT_CONFIDENCE_THRESHOLD
+        };
         Self {
             decision,
             generative,
-            confidence_threshold: confidence_threshold.clamp(0.0, 1.0),
+            confidence_threshold: normalized,
         }
     }
 
-    /// Create a router with no dedicated System 1 model, using a lightweight
-    /// LLM fallback wrapper as its decision provider.
+    /// Create a router with no dedicated System 1 model, routing directly
+    /// through the generative slot once per request (`TriageSource::L2Llm`)
+    /// without double-calling the LLM on low confidence or errors.
     pub fn with_lightweight_fallback(
         generative: Arc<dyn GenerativeSlot>,
     ) -> Self {
-        let fallback: Arc<dyn DecisionSlot> =
-            Arc::new(LightweightLlmDecisionSlot::new(generative.clone()));
-        Self::new(Some(fallback), generative, DEFAULT_CONFIDENCE_THRESHOLD)
+        Self::new(None, generative, DEFAULT_CONFIDENCE_THRESHOLD)
+    }
+
+    pub const fn confidence_threshold(&self) -> f32 {
+        self.confidence_threshold
     }
 
     pub fn decision_provider_name(&self) -> String {
@@ -114,6 +121,8 @@ impl AiRouter {
 
     /// Route an email triage request through System 1 (`DecisionSlot`) and
     /// escalate or fall back to System 2 (`GenerativeSlot`) when needed.
+    ///
+    /// [`AiError::Cancelled`] is always propagated immediately.
     pub fn route_triage(
         &self,
         input: &DecisionInput,
@@ -128,24 +137,40 @@ impl AiRouter {
                 .call_generative(input, RoutePath::EscalatedNeedsSummary);
         }
 
+        let is_llm_fallback =
+            decision_slot.kind() == DecisionBackendKind::LightweightLlmFallback;
+
         match decision_slot.classify(input) {
-            Ok(out) if out.confidence >= self.confidence_threshold => {
+            Ok(out)
+                if is_llm_fallback
+                    || out.confidence >= self.confidence_threshold =>
+            {
                 Ok(RoutedTriageResult {
                     category_id: out.category_id,
                     urgency: out.urgency,
                     summary: None,
                     confidence: out.confidence,
-                    source: TriageSource::L1Decision,
-                    path: RoutePath::DecisionDirect,
+                    source: if is_llm_fallback {
+                        TriageSource::L2Llm
+                    } else {
+                        TriageSource::L1Decision
+                    },
+                    path: if is_llm_fallback {
+                        RoutePath::FallbackNoDecisionSlot
+                    } else {
+                        RoutePath::DecisionDirect
+                    },
                     provider_name: out.provider_name,
                     latency_ms: out.latency_ms,
-                    prompt_tokens: 0,
-                    completion_tokens: 0,
+                    prompt_tokens: out.prompt_tokens,
+                    completion_tokens: out.completion_tokens,
                 })
             }
             Ok(_) => {
                 self.call_generative(input, RoutePath::EscalatedLowConfidence)
             }
+            Err(AiError::Cancelled) => Err(AiError::Cancelled),
+            Err(err) if is_llm_fallback => Err(err),
             Err(_) => {
                 self.call_generative(input, RoutePath::FallbackDecisionFailed)
             }

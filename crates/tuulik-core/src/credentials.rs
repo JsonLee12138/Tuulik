@@ -14,8 +14,8 @@ use std::fmt;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 
 use aes_gcm::aead::{Aead, KeyInit, Payload};
 use aes_gcm::{Aes256Gcm, Nonce};
@@ -23,7 +23,7 @@ use hmac::{Hmac, Mac};
 use rand_core::{OsRng, RngCore};
 use serde::{Deserialize, Serialize};
 use sha2::Sha256;
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::adapters::KeyStore;
 use crate::error::CoreError;
@@ -71,12 +71,21 @@ struct CredentialBundle {
     entries: BTreeMap<String, String>,
 }
 
+impl Drop for CredentialBundle {
+    fn drop(&mut self) {
+        for value in self.entries.values_mut() {
+            value.zeroize();
+        }
+    }
+}
+
 /// Platform-agnostic encrypted credential store backed by an injected
 /// [`KeyStore`] holding only a single 32-byte root secret.
 pub struct LazyCredentialStore {
     file_path: PathBuf,
     aad_binding: String,
     key_store: Arc<dyn KeyStore>,
+    io_lock: Mutex<()>,
 }
 
 impl fmt::Debug for LazyCredentialStore {
@@ -98,6 +107,7 @@ impl LazyCredentialStore {
             file_path,
             aad_binding: aad_binding.into(),
             key_store,
+            io_lock: Mutex::new(()),
         }
     }
 
@@ -112,31 +122,38 @@ impl LazyCredentialStore {
         service: &str,
         account: &str,
     ) -> Result<Option<SecretString>, CoreError> {
+        let key = composite_key(service, account)?;
+        let _guard =
+            self.io_lock.lock().map_err(|_| CoreError::LockPoisoned)?;
         if !self.file_path.exists() {
             return Ok(None);
         }
-        let bundle = self.load_bundle()?;
-        let key = composite_key(service, account);
+        let subkey = self.derive_subkey()?;
+        let bundle = self.load_bundle_with_key(&subkey)?;
         Ok(bundle.entries.get(&key).cloned().map(SecretString::new))
     }
 
     /// Encrypt and persist a secret under `(service, account)`.
+    ///
+    /// Serialized by an internal mutex and derives the subkey once per
+    /// read-modify-write cycle.
     pub fn set(
         &self,
         service: &str,
         account: &str,
         secret: &SecretString,
     ) -> Result<(), CoreError> {
+        let key = composite_key(service, account)?;
+        let _guard =
+            self.io_lock.lock().map_err(|_| CoreError::LockPoisoned)?;
+        let subkey = self.derive_subkey()?;
         let mut bundle = if self.file_path.exists() {
-            self.load_bundle()?
+            self.load_bundle_with_key(&subkey)?
         } else {
             CredentialBundle::default()
         };
-        bundle.entries.insert(
-            composite_key(service, account),
-            secret.expose().to_owned(),
-        );
-        self.save_bundle(&bundle)
+        bundle.entries.insert(key, secret.expose().to_owned());
+        self.save_bundle_with_key(&bundle, &subkey)
     }
 
     /// Remove a secret. Short-circuits with zero `KeyStore` calls when the
@@ -146,16 +163,17 @@ impl LazyCredentialStore {
         service: &str,
         account: &str,
     ) -> Result<bool, CoreError> {
+        let key = composite_key(service, account)?;
+        let _guard =
+            self.io_lock.lock().map_err(|_| CoreError::LockPoisoned)?;
         if !self.file_path.exists() {
             return Ok(false);
         }
-        let mut bundle = self.load_bundle()?;
-        let removed = bundle
-            .entries
-            .remove(&composite_key(service, account))
-            .is_some();
+        let subkey = self.derive_subkey()?;
+        let mut bundle = self.load_bundle_with_key(&subkey)?;
+        let removed = bundle.entries.remove(&key).is_some();
         if removed {
-            self.save_bundle(&bundle)?;
+            self.save_bundle_with_key(&bundle, &subkey)?;
         }
         Ok(removed)
     }
@@ -171,7 +189,10 @@ impl LazyCredentialStore {
         Ok(subkey)
     }
 
-    fn load_bundle(&self) -> Result<CredentialBundle, CoreError> {
+    fn load_bundle_with_key(
+        &self,
+        subkey: &[u8; 32],
+    ) -> Result<CredentialBundle, CoreError> {
         let raw = fs::read(&self.file_path)?;
         if raw.len() <= HEADER_LEN || &raw[..4] != MAGIC {
             return Err(CoreError::Credential(
@@ -185,11 +206,9 @@ impl LazyCredentialStore {
             )));
         }
 
-        let subkey = self.derive_subkey()?;
-        let cipher =
-            Aes256Gcm::new_from_slice(subkey.as_ref()).map_err(|e| {
-                CoreError::Credential(format!("cipher init failed: {e}"))
-            })?;
+        let cipher = Aes256Gcm::new_from_slice(subkey).map_err(|e| {
+            CoreError::Credential(format!("cipher init failed: {e}"))
+        })?;
         let nonce = Nonce::from_slice(&raw[5..HEADER_LEN]);
         let plaintext = Zeroizing::new(
             cipher
@@ -211,18 +230,20 @@ impl LazyCredentialStore {
         serde_json::from_slice(&plaintext).map_err(CoreError::from)
     }
 
-    fn save_bundle(&self, bundle: &CredentialBundle) -> Result<(), CoreError> {
+    fn save_bundle_with_key(
+        &self,
+        bundle: &CredentialBundle,
+        subkey: &[u8; 32],
+    ) -> Result<(), CoreError> {
         if let Some(parent) = self.file_path.parent()
             && !parent.as_os_str().is_empty()
         {
             fs::create_dir_all(parent)?;
         }
 
-        let subkey = self.derive_subkey()?;
-        let cipher =
-            Aes256Gcm::new_from_slice(subkey.as_ref()).map_err(|e| {
-                CoreError::Credential(format!("cipher init failed: {e}"))
-            })?;
+        let cipher = Aes256Gcm::new_from_slice(subkey).map_err(|e| {
+            CoreError::Credential(format!("cipher init failed: {e}"))
+        })?;
         let mut nonce_bytes = [0_u8; NONCE_LEN];
         OsRng.fill_bytes(&mut nonce_bytes);
         let nonce = Nonce::from_slice(&nonce_bytes);
@@ -250,20 +271,24 @@ impl LazyCredentialStore {
     }
 }
 
-fn composite_key(service: &str, account: &str) -> String {
-    format!("{service}\0{account}")
+fn composite_key(service: &str, account: &str) -> Result<String, CoreError> {
+    if service.contains('\0') || account.contains('\0') {
+        return Err(CoreError::InvalidInput(
+            "credential service and account must not contain NUL bytes"
+                .to_owned(),
+        ));
+    }
+    Ok(format!("{service}\0{account}"))
 }
 
 fn write_atomic_private(path: &Path, bytes: &[u8]) -> Result<(), CoreError> {
     let seq = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let tmp_name = format!(
-        ".{}.tmp.{}.{seq}",
-        path.file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("credentials"),
-        std::process::id(),
-    );
-    let tmp_path = path.with_file_name(tmp_name);
+    let base_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("credentials");
+    let pid = std::process::id();
+    let tmp_path = path.with_file_name(format!(".{base_name}.tmp.{pid}.{seq}"));
 
     let mut options = OpenOptions::new();
     options.write(true).create_new(true);
@@ -273,11 +298,57 @@ fn write_atomic_private(path: &Path, bytes: &[u8]) -> Result<(), CoreError> {
         options.mode(0o600);
     }
 
-    let mut file = options.open(&tmp_path)?;
-    file.write_all(bytes)?;
-    file.sync_all()?;
-    drop(file);
+    let write_res = (|| -> Result<(), CoreError> {
+        let mut file = options.open(&tmp_path)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        Ok(())
+    })();
 
-    fs::rename(&tmp_path, path)?;
+    if let Err(err) = write_res {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(err);
+    }
+
+    if let Err(err) = replace_file(&tmp_path, path) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(err);
+    }
     Ok(())
+}
+
+#[cfg(unix)]
+fn replace_file(src: &Path, dst: &Path) -> Result<(), CoreError> {
+    fs::rename(src, dst)?;
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn replace_file(src: &Path, dst: &Path) -> Result<(), CoreError> {
+    // On Windows `fs::rename` fails when `dst` already exists. Swap through a
+    // sibling backup path so a failed rename restores the previous ciphertext.
+    if !dst.exists() {
+        fs::rename(src, dst)?;
+        return Ok(());
+    }
+    let seq = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let base_name = dst
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("credentials");
+    let backup = dst.with_file_name(format!(
+        ".{base_name}.bak.{}.{seq}",
+        std::process::id()
+    ));
+    fs::rename(dst, &backup)?;
+    match fs::rename(src, dst) {
+        Ok(()) => {
+            let _ = fs::remove_file(&backup);
+            Ok(())
+        }
+        Err(err) => {
+            let _ = fs::rename(&backup, dst);
+            Err(CoreError::Io(err))
+        }
+    }
 }

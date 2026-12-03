@@ -639,3 +639,212 @@ fn lazy_credential_store_short_circuits_and_encrypts_with_aad() {
         Err(CoreError::Credential(_))
     ));
 }
+
+#[test]
+fn lazy_credential_store_overwrite_delete_roundtrip_and_nul_rejection() {
+    let dir = TempDir::new().expect("tempdir");
+    let enc_path = dir.path().join(CREDENTIALS_FILE_NAME);
+    let key_store = Arc::new(CountingKeyStore::new(0x77));
+    let store =
+        LazyCredentialStore::new(enc_path, "uid:501:alex", key_store.clone());
+
+    // NUL bytes in service or account must be rejected before touching KeyStore.
+    assert!(matches!(
+        store.set("tuulik\0mail", "acc-1", &SecretString::new("secret")),
+        Err(CoreError::InvalidInput(_))
+    ));
+    assert!(matches!(
+        store.get(MAIL_CREDENTIAL_SERVICE, "acc\x00a"),
+        Err(CoreError::InvalidInput(_))
+    ));
+    assert!(matches!(
+        store.delete(MAIL_CREDENTIAL_SERVICE, "acc\x00a"),
+        Err(CoreError::InvalidInput(_))
+    ));
+    assert_eq!(key_store.call_count(), 0);
+
+    // Initial set derives subkey once.
+    store
+        .set(
+            MAIL_CREDENTIAL_SERVICE,
+            "acc-1",
+            &SecretString::new("v1-token"),
+        )
+        .expect("initial set");
+    assert_eq!(key_store.call_count(), 1);
+
+    // Overwriting existing key reuses one derived subkey across load+save.
+    store
+        .set(
+            MAIL_CREDENTIAL_SERVICE,
+            "acc-1",
+            &SecretString::new("v2-token"),
+        )
+        .expect("overwrite set");
+    assert_eq!(key_store.call_count(), 2);
+
+    let updated = store
+        .get(MAIL_CREDENTIAL_SERVICE, "acc-1")
+        .expect("get after overwrite")
+        .expect("present");
+    assert_eq!(updated.expose(), "v2-token");
+    assert_eq!(key_store.call_count(), 3);
+
+    // Delete removes the key and reuses one derived subkey across load+save.
+    assert!(
+        store
+            .delete(MAIL_CREDENTIAL_SERVICE, "acc-1")
+            .expect("delete")
+    );
+    assert_eq!(key_store.call_count(), 4);
+    assert_eq!(
+        store
+            .get(MAIL_CREDENTIAL_SERVICE, "acc-1")
+            .expect("get after delete"),
+        None
+    );
+}
+
+#[test]
+fn resolve_approval_prevents_double_approval_and_audits_os_auth_denial() {
+    // 1. OS auth denial leaves proposal pending AND writes an audit entry.
+    let deny_service = TuulikService::new(
+        Storage::open_in_memory().expect("storage"),
+        PlatformAdapters::headless_default(),
+        BatchedApprovalPolicy::default(),
+        ServiceRuntimeInfo::default(),
+    );
+    deny_service
+        .submit_approval_proposal(
+            NewApprovalProposal {
+                id: "deny-prop".to_owned(),
+                kind: ApprovalKind::ExpungeMessages,
+                title: "Expunge 3 messages".to_owned(),
+                affected_count: 3,
+                source: ApprovalSource::McpClient,
+                payload_json: "{}".to_owned(),
+                urgent_interactive: false,
+                created_at: "2026-12-03T10:00:00Z".to_owned(),
+                scheduled_window: None,
+            },
+            "10:00",
+        )
+        .expect("enqueue");
+
+    let denied = deny_service.resolve_approval(
+        &ApprovalDecisionDto {
+            proposal_id: "deny-prop".to_owned(),
+            approved: true,
+            reviewer_note: None,
+        },
+        "2026-12-03T12:30:00Z",
+    );
+    assert!(matches!(denied, Err(CoreError::PermissionDenied(_))));
+    assert_eq!(
+        deny_service
+            .list_pending_approvals()
+            .expect("pending")
+            .len(),
+        1
+    );
+    assert_eq!(deny_service.count_audit_logs().expect("audit count"), 1);
+
+    // 2. Duplicate resolution on the same proposal must fail atomically.
+    let mut adapters = PlatformAdapters::headless_default();
+    adapters.os_auth_verifier = Arc::new(StubOsAuth { allow: true });
+    let service = TuulikService::new(
+        Storage::open_in_memory().expect("storage"),
+        adapters,
+        BatchedApprovalPolicy::default(),
+        ServiceRuntimeInfo::default(),
+    );
+    service
+        .submit_approval_proposal(
+            NewApprovalProposal {
+                id: "dup-prop".to_owned(),
+                kind: ApprovalKind::ExpungeMessages,
+                title: "Expunge 5 messages".to_owned(),
+                affected_count: 5,
+                source: ApprovalSource::McpClient,
+                payload_json: "{}".to_owned(),
+                urgent_interactive: false,
+                created_at: "2026-12-03T10:00:00Z".to_owned(),
+                scheduled_window: None,
+            },
+            "10:00",
+        )
+        .expect("enqueue");
+
+    let first = service
+        .resolve_approval(
+            &ApprovalDecisionDto {
+                proposal_id: "dup-prop".to_owned(),
+                approved: true,
+                reviewer_note: Some("first".to_owned()),
+            },
+            "2026-12-03T12:30:00Z",
+        )
+        .expect("first approval succeeds");
+    assert_eq!(first.status, ApprovalStatus::Approved);
+    assert!(first.os_auth_verified);
+    assert_eq!(service.count_audit_logs().expect("audit count"), 1);
+
+    let second = service.resolve_approval(
+        &ApprovalDecisionDto {
+            proposal_id: "dup-prop".to_owned(),
+            approved: true,
+            reviewer_note: Some("second".to_owned()),
+        },
+        "2026-12-03T12:31:00Z",
+    );
+    assert!(matches!(second, Err(CoreError::InvalidInput(_))));
+    assert_eq!(
+        service.count_audit_logs().expect("audit count unchanged"),
+        1
+    );
+}
+
+#[test]
+fn corrupted_enum_in_sqlite_fails_closed_instead_of_defaulting() {
+    let storage = Storage::open_in_memory().expect("storage");
+    storage
+        .enqueue_approval(&NewApprovalProposal {
+            id: "corrupt-prop".to_owned(),
+            kind: ApprovalKind::ExpungeMessages,
+            title: "Test".to_owned(),
+            affected_count: 1,
+            source: ApprovalSource::McpClient,
+            payload_json: "{}".to_owned(),
+            urgent_interactive: false,
+            created_at: "2026-12-03T10:00:00Z".to_owned(),
+            scheduled_window: Some("12:30".to_owned()),
+        })
+        .expect("enqueue");
+
+    storage
+        .execute_raw_sql(
+            "UPDATE approval_queue SET status = 'corrupted_value' WHERE id = 'corrupt-prop';",
+        )
+        .expect("corrupt row");
+
+    assert!(matches!(
+        storage.get_approval("corrupt-prop"),
+        Err(CoreError::Storage(_))
+    ));
+}
+
+#[test]
+fn batched_approval_policy_orders_hhmm_numerically() {
+    let policy = BatchedApprovalPolicy {
+        review_windows: vec!["18:30".to_owned(), "9:30".to_owned()],
+        batch_threshold: 5,
+        allow_urgent_interactive: false,
+        urgent_cooldown_secs: 300,
+    };
+
+    assert_eq!(policy.next_window_label("08:00").as_deref(), Some("9:30"));
+    assert_eq!(policy.next_window_label("9:30").as_deref(), Some("18:30"));
+    assert_eq!(policy.next_window_label("19:00").as_deref(), Some("9:30"));
+    assert!(policy.should_trigger_batch_review(1, "09:30"));
+    assert!(policy.should_trigger_batch_review(1, "9:30"));
+}

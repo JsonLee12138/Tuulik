@@ -140,17 +140,29 @@ impl Default for BatchedApprovalPolicy {
 impl BatchedApprovalPolicy {
     /// Pick the next scheduled window label for a newly queued proposal given
     /// the current `HH:MM` clock string.
+    ///
+    /// Parses numeric `(hour, minute)` pairs so `"9:30"` sorts before
+    /// `"18:30"` instead of falling prey to lexicographical comparison.
     pub fn next_window_label(&self, current_hhmm: &str) -> Option<String> {
-        if self.review_windows.is_empty() {
+        let mut parsed: Vec<((u8, u8), &str)> = self
+            .review_windows
+            .iter()
+            .filter_map(|w| parse_hhmm(w).map(|hm| (hm, w.as_str())))
+            .collect();
+        if parsed.is_empty() {
             return None;
         }
-        let mut sorted = self.review_windows.clone();
-        sorted.sort();
-        sorted
-            .iter()
-            .find(|window| window.as_str() > current_hhmm)
-            .cloned()
-            .or_else(|| sorted.first().cloned())
+        parsed.sort_by_key(|(hm, _)| *hm);
+
+        if let Some(now_hm) = parse_hhmm(current_hhmm) {
+            parsed
+                .iter()
+                .find(|(hm, _)| *hm > now_hm)
+                .or_else(|| parsed.first())
+                .map(|(_, label)| (*label).to_owned())
+        } else {
+            parsed.first().map(|(_, label)| (*label).to_owned())
+        }
     }
 
     /// Decide whether `tuulik-daemon` should open the consolidated review
@@ -166,9 +178,13 @@ impl BatchedApprovalPolicy {
         if self.batch_threshold > 0 && pending_count >= self.batch_threshold {
             return true;
         }
-        self.review_windows
-            .iter()
-            .any(|window| window == current_hhmm)
+        let now_hm = parse_hhmm(current_hhmm);
+        self.review_windows.iter().any(|window| {
+            match (now_hm, parse_hhmm(window)) {
+                (Some(a), Some(b)) => a == b,
+                _ => window == current_hhmm,
+            }
+        })
     }
 
     /// Check whether an urgent interactive prompt is allowed without violating
@@ -187,6 +203,22 @@ impl BatchedApprovalPolicy {
                 now_epoch.saturating_sub(last) >= self.urgent_cooldown_secs
             }
         }
+    }
+}
+
+/// Parse an `H:MM` or `HH:MM` 24-hour clock string into `(hour, minute)`.
+pub fn parse_hhmm(value: &str) -> Option<(u8, u8)> {
+    let trimmed = value.trim();
+    let (hour_str, min_str) = trimmed.split_once(':')?;
+    if hour_str.is_empty() || hour_str.len() > 2 || min_str.len() != 2 {
+        return None;
+    }
+    let hour: u8 = hour_str.parse().ok()?;
+    let minute: u8 = min_str.parse().ok()?;
+    if hour < 24 && minute < 60 {
+        Some((hour, minute))
+    } else {
+        None
     }
 }
 

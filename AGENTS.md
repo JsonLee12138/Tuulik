@@ -21,6 +21,9 @@ make ci                 # shortcut for cargo xtask ci
 ```
 
 `cargo xtask ci` is the required local and CI gate. `lint` never modifies files.
+Enabling `--all-features` or `tuulik-app`'s `custom-protocol` feature requires
+building `apps/web/dist` first; `cargo xtask ci` therefore verifies desktop
+`tuulik-ai --features ai-cli` separately from default workspace checks.
 
 ## 6-Crate Workspace & Cross-Platform Reuse Boundary (ADR-001 ~ ADR-003)
 

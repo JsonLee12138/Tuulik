@@ -95,7 +95,7 @@ flowchart TB
 5. **高危操作定时合并审批 + Fail-Closed（ADR-002）**：L3 高危操作（`expunge_messages` 等）默认落库 `approval_queue` 并在用户配置的审阅时段（如 `12:30` / `18:30`）或达到队列阈值时合并弹窗审阅，永久删除叠加 `OsAuthVerifier` OS 原生验证；无桌面会话、取消或超时一律 Fail-Closed 拒绝并保持零变更。
 6. **远端写操作持久化幂等队列**：所有 IMAP 变更（已读、星标、归档、移垃圾箱、Expunge、RFC 8058 退订）一律先落 `mutation_queue`（含 `idempotency_key`），由守护进程异步幂等回写，杜绝离线丢单或 UI 阻塞。
 7. **HTML 邮件零信任渲染**：邮件 HTML 必须在 Rust 侧完成白名单清洗后再通过 `tuulik-mail://` 自定义协议注入 `<iframe sandbox>`，配合 `script-src 'none'` CSP 与默认阻断远程图片，严禁在主 SPA DOM 直接 `dangerouslySetInnerHTML`。
-8. **全量分析台账与可回滚蒸馏**：每一次人工标记与 L0/L1/L2 判定都必须记录至 `analysis_records`；所有周期蒸馏对 `l0_rules` / `user_profile_prompts` 的修改均保留版本与回滚快照，且验证码高置信度预检默认可穿透非显式锁定的 `Silent` 规则以防误静音。
+8. **全量分析台账与可回滚蒸馏**：每一次人工标记与 L0/L1/L2 判定都必须记录至 `analysis_records`；所有周期蒸馏对 `rules` / `user_profile_prompts` 的修改均保留版本与回滚快照，且验证码高置信度预检默认可穿透非显式锁定的 `Silent` 规则以防误静音。
 9. **三端无条件编译 `Factory + Adapter`**：macOS、Linux、Windows 所有 OS 适配层封装为 `<Domain>Os` + `<Domain>Env` + `<Domain>Adapter` trait + 无状态三端 Adapter + `<Domain>Factory`，三端代码在任意平台均无条件编译并接受跨 OS 单元测试（参考 `Ruum/AGENTS.md#L62-L71`）。
 10. **零 `unsafe` 与严格 Clippy 门禁**：工作区强制 `unsafe_code = "deny"`、`clippy::all = "deny"`、`clippy::pedantic = "deny"`、`clippy::nursery = "warn"`，且 `cargo xtask lint` 附加 `-D warnings`。
 
@@ -299,12 +299,13 @@ CREATE TABLE categories (
     description_prompt  TEXT NOT NULL,                 -- 注入 L2 的自然语言分类定义
     default_urgency     TEXT NOT NULL,                 -- instant | digest | silent
     default_merge       INTEGER NOT NULL DEFAULT 1,
+    color_token         TEXT NOT NULL,                 -- 前端语义色令牌
     is_builtin          INTEGER NOT NULL DEFAULT 0,
     sort_order          INTEGER NOT NULL DEFAULT 100
 );
 
 -- 5. L0 本地确定性硬规则表
-CREATE TABLE l0_rules (
+CREATE TABLE rules (
     id                  TEXT PRIMARY KEY,
     match_type          TEXT NOT NULL,                 -- sender | domain | list_id | header | subject_pattern
     match_value         TEXT NOT NULL,
@@ -348,7 +349,7 @@ CREATE TABLE analysis_records (
     list_id             TEXT,
     subject_fingerprint TEXT NOT NULL,
     source              TEXT NOT NULL,                 -- user_mark | l0_rule | l1_decision | l2_llm | fallback
-    rule_id             TEXT,                          -- 若由 L0 命中，记录对应 l0_rules.id
+    rule_id             TEXT,                          -- 若由 L0 命中，记录对应 rules.id
     model_id            TEXT,                          -- L1/L2 使用的模型名
     predicted_category  TEXT NOT NULL,
     predicted_urgency   TEXT NOT NULL,
@@ -398,26 +399,20 @@ CREATE TABLE user_profile_prompts (
     created_at          INTEGER NOT NULL
 );
 
--- 10. 离线幂等回写队列、白名单与审计日志
-CREATE TABLE mutation_queue (
+-- 10. 高危合并审批队列 (ADR-002)、审计日志及后续离线回写扩展表
+CREATE TABLE approval_queue (
     id                  TEXT PRIMARY KEY,
-    idempotency_key     TEXT NOT NULL UNIQUE,
-    account_id          TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
-    op_type             TEXT NOT NULL,                 -- set_read | set_star | archive | move_trash | expunge | unsubscribe_rfc8058
+    kind                TEXT NOT NULL,                 -- expunge_messages | bulk_cross_category_delete | high_risk_unsubscribe | high_risk_rule_change
+    title               TEXT NOT NULL,
+    affected_count      INTEGER NOT NULL DEFAULT 0,
+    source              TEXT NOT NULL,                 -- mcp_client | daemon_distill | bulk_cleanup | user_workflow
     payload_json        TEXT NOT NULL,
-    status              TEXT NOT NULL DEFAULT 'pending', -- pending | in_flight | done | dead_letter
-    attempts            INTEGER NOT NULL DEFAULT 0,
-    next_retry_at       INTEGER NOT NULL,
-    last_error          TEXT,
-    created_at          INTEGER NOT NULL
-);
-
-CREATE TABLE whitelist_entries (
-    id                  TEXT PRIMARY KEY,
-    match_type          TEXT NOT NULL,                 -- sender | domain
-    match_value         TEXT NOT NULL UNIQUE,
-    note                TEXT,
-    created_at          INTEGER NOT NULL
+    status              TEXT NOT NULL DEFAULT 'pending_batch_review', -- pending_batch_review | approved | rejected | expired
+    urgent_interactive  INTEGER NOT NULL DEFAULT 0,
+    created_at          TEXT NOT NULL,
+    scheduled_window    TEXT,
+    resolved_at         TEXT,
+    reviewer_note       TEXT
 );
 
 CREATE TABLE audit_logs (
@@ -435,9 +430,10 @@ CREATE TABLE audit_logs (
 - `idx_messages_unified (received_at DESC, is_deleted_local)` — 合并收件箱分页主索引
 - `idx_messages_cat_time (category_id, received_at DESC, is_read, is_starred)` — 分类视图与批量清理筛选索引
 - `idx_messages_thread (thread_id, received_at ASC)` — 会话折叠索引
-- `idx_l0_rules_lookup (enabled, match_type, match_value, priority DESC)` — `< 5ms` L0 规则精确查找
+- `idx_rules_lookup (enabled, match_type, match_value, priority DESC)` — `< 5ms` L0 规则精确查找
 - `idx_analysis_distill (created_at, from_domain, from_email, source)` — 日/周/月蒸馏聚合查询
-- `idx_mutation_queue_due (status, next_retry_at)` — Outbox 轮询索引
+- `idx_approval_queue_status (status, created_at ASC)` — 待合并审批队列查询索引
+- `idx_audit_logs_created (created_at DESC)` — 审计日志时间倒序索引
 
 ### 4.3 `LazyCredentialStore` 加密凭据存储（对齐 Ruum）
 复用 Ruum `crates/ruum-core/src/credentials.rs` 验证过的设计：
@@ -567,9 +563,9 @@ sequenceDiagram
 1. **每日战术蒸馏（Daily Distillation，0 Token 纯统计）**：
    - **扫描范围**：近 3 天内 `analysis_records` 中 `source IN ('l1_decision', 'l2_llm', 'user_mark')` 且尚未被 L0 覆盖的 `(from_email / list_id)` 桶。
    - **固化准入条件**：① 桶内样本 `>= 3` 封；② 分类与实时性一致性 `100%`；③ `was_corrected == 0` 且平均 `confidence >= 0.90`；④ **多用途发件人保护**：历史 30 天内该发件人不得出现过 `>= 2` 种不同分类（防止把同时发告警和促销的 `noreply@cloud.com` 粗暴固化）。
-   - **生效策略**：归类到非敏感分类且不改变实时性或保持 `Digest` 的规则可按用户设置自动写入 `l0_rules`（`source = 'daily_distill'`，记录 `rollback_json` 支持一键撤销）；任何升级为 `Instant` 或降级为 `Silent` 的规则强制落入 `pending` 提案等待用户确认。
+   - **生效策略**：归类到非敏感分类且不改变实时性或保持 `Digest` 的规则可按用户设置自动写入 `rules`（`source = 'daily_distill'`，记录 `rollback_json` 支持一键撤销）；任何升级为 `Instant` 或降级为 `Silent` 的规则强制落入 `pending` 提案等待用户确认。
 2. **每周策略蒸馏（Weekly Distillation，统计 + 轻量 L2 辅助）**：
-   - **失效规则淘汰检测**：统计近 7 天每条非 `pinned` 的 `l0_rules` 的纠错率 `correction_count / hit_count`；当 `correction_count >= 2` 且纠错率 `> 20%` 时，生成 `demote_l0` 提案（附误判邮件样例）。
+   - **失效规则淘汰检测**：统计近 7 天每条非 `pinned` 的 `rules` 的纠错率 `correction_count / hit_count`；当 `correction_count >= 2` 且纠错率 `> 20%` 时，生成 `demote_l0` 提案（附误判邮件样例）。
    - **跨发件人模板抽象**：聚合同一 `from_domain` 或相同 `subject_fingerprint` 下的多条高一致记录，提炼 `domain` 或 `subject_pattern` 规则提案。
    - **Few-Shot 记忆压缩**：对超过 50 条的活跃 `correction_memory` 按域名/分类聚类，调用 L2（或规则合并）去重精炼为高信息密度代表样例，保留原记录 ID 供追溯。
 3. **每月画像蒸馏（Monthly Distillation，深度 L2 综合）**：
