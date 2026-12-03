@@ -46,6 +46,7 @@ import { sanitizeCredentialError } from "@/services/queries/credentials";
 import { useMessageDetail } from "@/services/queries/messages";
 import type { CategorySummary } from "@/services/transport";
 import { useTuulikTransport } from "@/services/transport/context";
+import { MarkTriagePopover } from "./mark-triage-popover";
 
 export interface ReadingPaneProps {
   messageId: string | null;
@@ -75,6 +76,10 @@ export function ReadingPane({
 
   const detail = detailQuery.data ?? null;
   const allowRemoteImages = detail ? allowedRemoteImageIds.has(detail.id) : false;
+  const categoryList = useMemo(
+    () => Array.from(categoriesById.values()),
+    [categoriesById],
+  );
 
   const resolvedHtmlUrl = useMemo(() => {
     if (!detail) {
@@ -299,27 +304,31 @@ export function ReadingPane({
             )}
           </Button>
 
-          <Tooltip>
-            <TooltipTrigger
-              render={
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon-sm"
-                  aria-label="调整分类与提醒方式（占位）"
-                  onClick={() =>
-                    notifyUpcomingAction(
-                      "分类与实时性标记（Phase 3A 接入）",
-                      "将支持独立指定下次归类与 Instant / Digest / Silent，并选择固化 L0 规则或写入纠错记忆。",
-                    )
-                  }
-                />
-              }
-            >
-              <TagIcon className="size-3.5" aria-hidden="true" />
-            </TooltipTrigger>
-            <TooltipContent>调整分类与提醒方式</TooltipContent>
-          </Tooltip>
+          <MarkTriagePopover
+            message={{
+              id: detail.id,
+              subject: detail.subject,
+              fromName: detail.fromName,
+              fromEmail: detail.fromEmail,
+              categoryId: detail.categoryId,
+              urgency: detail.urgency,
+            }}
+            categories={categoryList}
+            align="end"
+            trigger={
+              <Button
+                type="button"
+                variant="outline"
+                size="xs"
+                aria-label="调整分类 / 提醒方式"
+                title="调整分类 / 提醒方式"
+                className="h-7 gap-1 px-2 text-[11px]"
+              >
+                <TagIcon className="size-3" aria-hidden="true" />
+                <span className="hidden sm:inline">调整分类 / 提醒方式</span>
+              </Button>
+            }
+          />
 
           <Tooltip>
             <TooltipTrigger

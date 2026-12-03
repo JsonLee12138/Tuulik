@@ -2,6 +2,8 @@ import { invoke } from "@tauri-apps/api/core";
 import {
   TUULIK_COMMANDS,
   type AccountSummary,
+  type AiEngineConfig,
+  type AiProbeResult,
   type AiRoutingStatus,
   type ApprovalProposalSummary,
   type CategorySummary,
@@ -10,17 +12,26 @@ import {
   type DaemonStatus,
   type DeleteCredentialInput,
   type DeleteCredentialResult,
+  type DeleteRuleInput,
+  type DeleteRuleResult,
   type DetectMailProviderInput,
   type GetMessageDetailInput,
   type ListMessagesInput,
   type ListMessagesResult,
   type MarkMessageReadInput,
   type MarkMessageReadResult,
+  type MarkMessageTriageInput,
   type MessageDetail,
   type MessageSearchHit,
+  type NotificationPolicy,
+  type ProbeAiSlotInput,
   type ProviderDetection,
+  type RuleListResponse,
+  type SaveAiConfigInput,
   type SaveCredentialInput,
+  type SaveNotificationPolicyInput,
   type SearchMessagesInput,
+  type TriageMarkResult,
   type TriggerAccountSyncInput,
   type TriggerAccountSyncResult,
   type TuulikTransport,
@@ -158,6 +169,70 @@ export class TauriTransport implements TuulikTransport {
     return this.invoker<MarkMessageReadResult>(TUULIK_COMMANDS.markMessageRead, {
       messageId: input.messageId,
       isRead: input.isRead,
+    });
+  }
+
+  getAiConfig(): Promise<AiEngineConfig> {
+    return this.invoker<AiEngineConfig>(TUULIK_COMMANDS.getAiConfig);
+  }
+
+  saveAiConfig(input: SaveAiConfigInput): Promise<AiEngineConfig> {
+    return this.invoker<AiEngineConfig>(TUULIK_COMMANDS.saveAiConfig, {
+      decisionSlot: input.decisionSlot,
+      generativeSlot: input.generativeSlot,
+      globalPreferencePrompt: input.globalPreferencePrompt,
+      otpBypassSilent: input.otpBypassSilent,
+    });
+  }
+
+  probeAiSlot(input: ProbeAiSlotInput): Promise<AiProbeResult> {
+    return this.invoker<AiProbeResult>(
+      TUULIK_COMMANDS.probeAiSlot,
+      compactArgs({
+        slot: input.slot,
+        modelOverride: input.modelOverride,
+      }),
+    );
+  }
+
+  listRules(): Promise<RuleListResponse> {
+    return this.invoker<RuleListResponse>(TUULIK_COMMANDS.listRules);
+  }
+
+  markMessageTriage(input: MarkMessageTriageInput): Promise<TriageMarkResult> {
+    return this.invoker<TriageMarkResult>(
+      TUULIK_COMMANDS.markMessageTriage,
+      compactArgs({
+        messageId: input.messageId,
+        categoryId: input.categoryId,
+        urgency: input.urgency,
+        scope: input.scope,
+        userNote: input.userNote,
+      }),
+    );
+  }
+
+  deleteRule(input: DeleteRuleInput): Promise<DeleteRuleResult> {
+    return this.invoker<DeleteRuleResult>(TUULIK_COMMANDS.deleteRule, {
+      ruleId: input.ruleId,
+    });
+  }
+
+  getNotificationPolicy(): Promise<NotificationPolicy> {
+    return this.invoker<NotificationPolicy>(TUULIK_COMMANDS.getNotificationPolicy);
+  }
+
+  saveNotificationPolicy(
+    input: SaveNotificationPolicyInput,
+  ): Promise<NotificationPolicy> {
+    return this.invoker<NotificationPolicy>(TUULIK_COMMANDS.saveNotificationPolicy, {
+      digestIntervalMinutes: input.digestIntervalMinutes,
+      digestFixedTimes: input.digestFixedTimes,
+      quietHoursEnabled: input.quietHoursEnabled,
+      quietHoursStart: input.quietHoursStart,
+      quietHoursEnd: input.quietHoursEnd,
+      otpBypassQuietHours: input.otpBypassQuietHours,
+      otpBypassSilent: input.otpBypassSilent,
     });
   }
 }

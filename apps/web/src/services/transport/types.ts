@@ -237,6 +237,143 @@ export interface MarkMessageReadResult {
   updated: boolean;
 }
 
+export type DecisionProvider = "layaLocal" | "jevApi" | "disabled";
+
+export type GenerativeProvider =
+  | "openai"
+  | "anthropic"
+  | "openaiCompatible"
+  | "ollama"
+  | "aiCli";
+
+export type AiCliPreset = "agy" | "pi" | "codex" | "custom";
+
+export type AiSlotKind = "decision" | "generative";
+
+export interface DecisionSlotConfig {
+  enabled: boolean;
+  provider: DecisionProvider;
+  endpoint: string;
+  model: string;
+  credentialId: string | null;
+  confidenceThreshold: number;
+}
+
+export interface GenerativeSlotConfig {
+  provider: GenerativeProvider;
+  endpoint: string;
+  model: string;
+  credentialId: string | null;
+  cliPreset: AiCliPreset | null;
+  cliCommand: string | null;
+  cliExtraArgs: string[];
+}
+
+export interface AiEngineConfig {
+  decisionSlot: DecisionSlotConfig;
+  generativeSlot: GenerativeSlotConfig;
+  globalPreferencePrompt: string;
+  otpBypassSilent: boolean;
+}
+
+export type SaveAiConfigInput = AiEngineConfig;
+
+export interface ProbeAiSlotInput {
+  slot: AiSlotKind;
+  modelOverride?: string | null;
+}
+
+export interface AiProbeResult {
+  ok: boolean;
+  slot: AiSlotKind;
+  provider: string;
+  model: string;
+  latencyMs: number;
+  message: string;
+  availableModels: string[];
+}
+
+export type HardRuleMatchType = "sender" | "domain" | "listId" | "subjectKeyword";
+
+export type HardRuleSource =
+  | "userMark"
+  | "dailyDistill"
+  | "weeklyDistill"
+  | "monthlyDistill"
+  | "mcpClient";
+
+export interface HardRuleSummary {
+  id: string;
+  matchType: HardRuleMatchType;
+  matchValue: string;
+  targetCategoryId: string;
+  targetUrgency: UrgencyLevel | null;
+  source: HardRuleSource;
+  hitCount: number;
+  enabled: boolean;
+  createdAt: string;
+}
+
+export interface CorrectionMemorySummary {
+  id: string;
+  senderDomain: string;
+  subjectPattern: string;
+  originalCategoryId: string | null;
+  correctedCategoryId: string;
+  correctedUrgency: UrgencyLevel | null;
+  userNote: string | null;
+  createdAt: string;
+}
+
+export interface RuleListResponse {
+  hardRules: HardRuleSummary[];
+  correctionMemories: CorrectionMemorySummary[];
+}
+
+export type TriageMarkScope =
+  | "singleMessage"
+  | "senderRule"
+  | "domainRule"
+  | "semanticMemory";
+
+export interface MarkMessageTriageInput {
+  messageId: string;
+  categoryId: string;
+  urgency?: UrgencyLevel | null;
+  scope: TriageMarkScope;
+  userNote?: string | null;
+}
+
+export interface TriageMarkResult {
+  messageId: string;
+  categoryId: string;
+  urgency: UrgencyLevel | null;
+  scope: TriageMarkScope;
+  createdRuleId: string | null;
+  createdMemoryId: string | null;
+  multiPurposeSenderWarning: string | null;
+}
+
+export interface DeleteRuleInput {
+  ruleId: string;
+}
+
+export interface DeleteRuleResult {
+  deleted: boolean;
+}
+
+export interface NotificationPolicy {
+  digestIntervalMinutes: number;
+  digestFixedTimes: string[];
+  quietHoursEnabled: boolean;
+  quietHoursStart: string;
+  quietHoursEnd: string;
+  otpBypassQuietHours: boolean;
+  otpBypassSilent: boolean;
+}
+
+export type SaveNotificationPolicyInput = NotificationPolicy;
+
 export const TUULIK_COMMANDS = {
   getDaemonStatus: "get_daemon_status",
   listAccounts: "list_accounts",
@@ -253,6 +390,14 @@ export const TUULIK_COMMANDS = {
   searchMessages: "search_messages",
   getMessageDetail: "get_message_detail",
   markMessageRead: "mark_message_read",
+  getAiConfig: "get_ai_config",
+  saveAiConfig: "save_ai_config",
+  probeAiSlot: "probe_ai_slot",
+  listRules: "list_rules",
+  markMessageTriage: "mark_message_triage",
+  deleteRule: "delete_rule",
+  getNotificationPolicy: "get_notification_policy",
+  saveNotificationPolicy: "save_notification_policy",
 } as const;
 
 export type TuulikCommandName = (typeof TUULIK_COMMANDS)[keyof typeof TUULIK_COMMANDS];
@@ -276,4 +421,12 @@ export interface TuulikTransport {
   searchMessages(input: SearchMessagesInput): Promise<MessageSearchHit[]>;
   getMessageDetail(input: GetMessageDetailInput): Promise<MessageDetail>;
   markMessageRead(input: MarkMessageReadInput): Promise<MarkMessageReadResult>;
+  getAiConfig(): Promise<AiEngineConfig>;
+  saveAiConfig(input: SaveAiConfigInput): Promise<AiEngineConfig>;
+  probeAiSlot(input: ProbeAiSlotInput): Promise<AiProbeResult>;
+  listRules(): Promise<RuleListResponse>;
+  markMessageTriage(input: MarkMessageTriageInput): Promise<TriageMarkResult>;
+  deleteRule(input: DeleteRuleInput): Promise<DeleteRuleResult>;
+  getNotificationPolicy(): Promise<NotificationPolicy>;
+  saveNotificationPolicy(input: SaveNotificationPolicyInput): Promise<NotificationPolicy>;
 }

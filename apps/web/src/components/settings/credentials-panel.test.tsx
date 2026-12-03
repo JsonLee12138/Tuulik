@@ -47,6 +47,14 @@ function createTransportStub(overrides: Partial<TuulikTransport> = {}): TuulikTr
     searchMessages: vi.fn((input) => mock.searchMessages(input)),
     getMessageDetail: vi.fn((input) => mock.getMessageDetail(input)),
     markMessageRead: vi.fn((input) => mock.markMessageRead(input)),
+    getAiConfig: vi.fn(() => mock.getAiConfig()),
+    saveAiConfig: vi.fn((input) => mock.saveAiConfig(input)),
+    probeAiSlot: vi.fn((input) => mock.probeAiSlot(input)),
+    listRules: vi.fn(() => mock.listRules()),
+    markMessageTriage: vi.fn((input) => mock.markMessageTriage(input)),
+    deleteRule: vi.fn((input) => mock.deleteRule(input)),
+    getNotificationPolicy: vi.fn(() => mock.getNotificationPolicy()),
+    saveNotificationPolicy: vi.fn((input) => mock.saveNotificationPolicy(input)),
     ...overrides,
   };
 }
@@ -240,6 +248,14 @@ describe("CredentialsPanel (JSO-377)", () => {
       searchMessages: (input) => baseTransport.searchMessages(input),
       getMessageDetail: (input) => baseTransport.getMessageDetail(input),
       markMessageRead: (input) => baseTransport.markMessageRead(input),
+      getAiConfig: () => baseTransport.getAiConfig(),
+      saveAiConfig: (input) => baseTransport.saveAiConfig(input),
+      probeAiSlot: (input) => baseTransport.probeAiSlot(input),
+      listRules: () => baseTransport.listRules(),
+      markMessageTriage: (input) => baseTransport.markMessageTriage(input),
+      deleteRule: (input) => baseTransport.deleteRule(input),
+      getNotificationPolicy: () => baseTransport.getNotificationPolicy(),
+      saveNotificationPolicy: (input) => baseTransport.saveNotificationPolicy(input),
     };
 
     const { queryClient } = renderCredentialsPanel(transport);

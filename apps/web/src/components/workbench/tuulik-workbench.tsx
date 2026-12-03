@@ -28,12 +28,11 @@ import {
 import type { MessageSearchHit, MessageSummary } from "@/services/transport";
 import { useTuulikTransport } from "@/services/transport/context";
 import { AddAccountDialog } from "./add-account-dialog";
-import { AiRoutingSheet } from "./ai-routing-sheet";
 import { ApprovalsSheet } from "./approvals-sheet";
 import { CommandPalette } from "./command-palette";
 import { MessageListPane } from "./message-list-pane";
 import { ReadingPane } from "./reading-pane";
-import { SettingsSheet } from "./settings-sheet";
+import { SettingsSheet, type SettingsTab } from "./settings-sheet";
 import { SidebarNav } from "./sidebar-nav";
 import { StatusBar } from "./status-bar";
 
@@ -61,8 +60,13 @@ export function TuulikWorkbench() {
   const [commandOpen, setCommandOpen] = useState(false);
   const [addAccountOpen, setAddAccountOpen] = useState(false);
   const [approvalsOpen, setApprovalsOpen] = useState(false);
-  const [aiRoutingOpen, setAiRoutingOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsTab, setSettingsTab] = useState<SettingsTab>("credentials");
+
+  const openSettingsAt = useCallback((tab: SettingsTab) => {
+    setSettingsTab(tab);
+    setSettingsOpen(true);
+  }, []);
 
   const debouncedSearchQuery = useDebouncedValue(searchQuery, 200);
   const trimmedSearch = searchQuery.trim();
@@ -476,8 +480,9 @@ export function TuulikWorkbench() {
           onOpenCommandPalette={() => setCommandOpen(true)}
           onOpenAddAccount={() => setAddAccountOpen(true)}
           onOpenApprovals={() => setApprovalsOpen(true)}
-          onOpenAiRouting={() => setAiRoutingOpen(true)}
-          onOpenSettings={() => setSettingsOpen(true)}
+          onOpenAiRouting={() => openSettingsAt("ai")}
+          onOpenNotifications={() => openSettingsAt("notifications")}
+          onOpenSettings={() => openSettingsAt("credentials")}
           onRetryLoad={handleRetryAll}
         />
 
@@ -528,7 +533,7 @@ export function TuulikWorkbench() {
         aiLoading={aiRoutingQuery.isLoading}
         aiError={aiRoutingQuery.error}
         onOpenApprovals={() => setApprovalsOpen(true)}
-        onOpenAiRouting={() => setAiRoutingOpen(true)}
+        onOpenAiRouting={() => openSettingsAt("ai")}
       />
 
       <ApprovalsSheet
@@ -542,21 +547,12 @@ export function TuulikWorkbench() {
         }}
       />
 
-      <AiRoutingSheet
-        open={aiRoutingOpen}
-        onOpenChange={setAiRoutingOpen}
-        aiRoutingStatus={aiRoutingQuery.data}
-        daemonStatus={daemonQuery.data}
-        isLoading={aiRoutingQuery.isLoading}
-        error={aiRoutingQuery.error}
-        onRetry={() => {
-          void aiRoutingQuery.refetch();
-        }}
-      />
-
       <SettingsSheet
         open={settingsOpen}
         onOpenChange={setSettingsOpen}
+        defaultTab={settingsTab}
+        aiRoutingStatus={aiRoutingQuery.data}
+        daemonStatus={daemonQuery.data}
       />
 
       <AddAccountDialog
@@ -578,8 +574,10 @@ export function TuulikWorkbench() {
         onOpenAddAccount={() => setAddAccountOpen(true)}
         onTriggerSync={handleTriggerSync}
         onOpenApprovals={() => setApprovalsOpen(true)}
-        onOpenAiRouting={() => setAiRoutingOpen(true)}
-        onOpenSettings={() => setSettingsOpen(true)}
+        onOpenAiRouting={() => openSettingsAt("ai")}
+        onOpenNotifications={() => openSettingsAt("notifications")}
+        onOpenRules={() => openSettingsAt("rules")}
+        onOpenSettings={() => openSettingsAt("credentials")}
         onToggleBatchMode={handleToggleBatchMode}
       />
     </div>

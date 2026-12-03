@@ -44,6 +44,14 @@ function createTauriMockTransport(): TuulikTransport {
     searchMessages: (input) => mock.searchMessages(input),
     getMessageDetail: (input) => mock.getMessageDetail(input),
     markMessageRead: (input) => mock.markMessageRead(input),
+    getAiConfig: () => mock.getAiConfig(),
+    saveAiConfig: (input) => mock.saveAiConfig(input),
+    probeAiSlot: (input) => mock.probeAiSlot(input),
+    listRules: () => mock.listRules(),
+    markMessageTriage: (input) => mock.markMessageTriage(input),
+    deleteRule: (input) => mock.deleteRule(input),
+    getNotificationPolicy: () => mock.getNotificationPolicy(),
+    saveNotificationPolicy: (input) => mock.saveNotificationPolicy(input),
   };
 }
 

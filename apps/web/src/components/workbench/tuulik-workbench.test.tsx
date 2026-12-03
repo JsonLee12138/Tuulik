@@ -363,6 +363,14 @@ describe("TuulikWorkbench Phase 2 Unified Inbox & Sandbox", () => {
       searchMessages: () => neverResolving,
       getMessageDetail: () => neverResolving,
       markMessageRead: () => neverResolving,
+      getAiConfig: () => neverResolving,
+      saveAiConfig: () => neverResolving,
+      probeAiSlot: () => neverResolving,
+      listRules: () => neverResolving,
+      markMessageTriage: () => neverResolving,
+      deleteRule: () => neverResolving,
+      getNotificationPolicy: () => neverResolving,
+      saveNotificationPolicy: () => neverResolving,
     };
 
     renderWorkbench(pendingTransport);
@@ -396,6 +404,14 @@ describe("TuulikWorkbench Phase 2 Unified Inbox & Sandbox", () => {
       searchMessages: vi.fn().mockRejectedValue(new Error("IPC socket timeout")),
       getMessageDetail: vi.fn().mockRejectedValue(new Error("IPC socket timeout")),
       markMessageRead: vi.fn().mockRejectedValue(new Error("IPC socket timeout")),
+      getAiConfig: vi.fn().mockRejectedValue(new Error("IPC socket timeout")),
+      saveAiConfig: vi.fn().mockRejectedValue(new Error("IPC socket timeout")),
+      probeAiSlot: vi.fn().mockRejectedValue(new Error("IPC socket timeout")),
+      listRules: vi.fn().mockRejectedValue(new Error("IPC socket timeout")),
+      markMessageTriage: vi.fn().mockRejectedValue(new Error("IPC socket timeout")),
+      deleteRule: vi.fn().mockRejectedValue(new Error("IPC socket timeout")),
+      getNotificationPolicy: vi.fn().mockRejectedValue(new Error("IPC socket timeout")),
+      saveNotificationPolicy: vi.fn().mockRejectedValue(new Error("IPC socket timeout")),
     };
 
     renderWorkbench(failingTransport);
@@ -442,6 +458,14 @@ describe("TuulikWorkbench Phase 2 Unified Inbox & Sandbox", () => {
       searchMessages: vi.fn().mockResolvedValue([]),
       getMessageDetail: vi.fn(),
       markMessageRead: vi.fn().mockResolvedValue({ updated: true }),
+      getAiConfig: vi.fn(),
+      saveAiConfig: vi.fn(),
+      probeAiSlot: vi.fn(),
+      listRules: vi.fn(),
+      markMessageTriage: vi.fn(),
+      deleteRule: vi.fn(),
+      getNotificationPolicy: vi.fn(),
+      saveNotificationPolicy: vi.fn(),
     };
 
     renderWorkbench(tauriTransport);
@@ -535,5 +559,30 @@ describe("TuulikWorkbench Phase 2 Unified Inbox & Sandbox", () => {
     });
     fireEvent.keyDown(secondToggleBtn, { key: "ArrowUp" });
     expect(document.activeElement).toBe(secondToggleBtn);
+  });
+
+  it("Phase 3A: switches between AI Engine, Notification Policy, and Rules tabs inside SettingsSheet", async () => {
+    const user = userEvent.setup();
+    renderWorkbench();
+
+    await screen.findByText("AI 引擎与规则蒸馏");
+    await user.click(screen.getByRole("button", { name: /AI 引擎与规则蒸馏/ }));
+
+    // AI Engine tab loads live dual slots & probes System 2
+    expect(
+      await screen.findByText("L1 DecisionSlot · System 1 快速决策"),
+    ).toBeInTheDocument();
+    await user.click(
+      screen.getByRole("button", { name: "测试 System 2 连接与测速" }),
+    );
+    expect(await screen.findByText("142 ms")).toBeInTheDocument();
+
+    // Switch to 风铃通知策略 tab
+    await user.click(screen.getByRole("tab", { name: "风铃通知策略" }));
+    expect(await screen.findByText("Digest 合并摘要节奏")).toBeInTheDocument();
+
+    // Switch to 规则与 AI 记忆 tab
+    await user.click(screen.getByRole("tab", { name: "规则与 AI 记忆" }));
+    expect(await screen.findByText("billing@cloudflare.com")).toBeInTheDocument();
   });
 });

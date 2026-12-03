@@ -65,6 +65,7 @@ export interface SidebarNavProps {
   onOpenAddAccount: () => void;
   onOpenApprovals: () => void;
   onOpenAiRouting: () => void;
+  onOpenNotifications?: () => void;
   onOpenSettings: () => void;
   onRetryLoad: () => void;
 }
@@ -108,6 +109,7 @@ export function SidebarNav({
   onOpenAddAccount,
   onOpenApprovals,
   onOpenAiRouting,
+  onOpenNotifications,
   onOpenSettings,
   onRetryLoad,
 }: SidebarNavProps) {
@@ -289,7 +291,21 @@ export function SidebarNav({
             <SidebarGroup className="py-1">
               <SidebarGroupLabel className="flex items-center justify-between px-2.5 text-[11px] font-medium text-muted-foreground">
                 <span>AI 分类与风铃策略</span>
-                <BellRingIcon className="size-3 opacity-60" aria-hidden="true" />
+                {onOpenNotifications ? (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="xs"
+                    onClick={onOpenNotifications}
+                    aria-label="配置风铃通知策略"
+                    className="h-5 gap-1 px-1.5 text-[11px] text-muted-foreground hover:text-foreground"
+                  >
+                    <BellRingIcon className="size-3" aria-hidden="true" />
+                    <span>策略</span>
+                  </Button>
+                ) : (
+                  <BellRingIcon className="size-3 opacity-60" aria-hidden="true" />
+                )}
               </SidebarGroupLabel>
               <SidebarGroupContent>
                 <SidebarMenu>
@@ -412,7 +428,7 @@ export function SidebarNav({
                 <SettingsIcon className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
                 <span className="truncate text-xs font-medium">设置</span>
               </span>
-              <span className="text-[11px] text-muted-foreground">凭据管理</span>
+              <span className="text-[11px] text-muted-foreground">凭据 · 策略</span>
             </SidebarMenuButton>
           </SidebarMenuItem>
         </SidebarMenu>

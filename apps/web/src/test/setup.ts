@@ -64,3 +64,17 @@ if (typeof Element !== "undefined" && !Element.prototype.animate) {
 if (typeof globalThis.SVGGeometryElement === "undefined" && typeof SVGElement !== "undefined") {
   globalThis.SVGGeometryElement = SVGElement as unknown as typeof SVGGeometryElement;
 }
+
+if (typeof globalThis.DOMMatrix === "undefined") {
+  class DOMMatrixStub {
+    a = 1;
+    b = 0;
+    c = 0;
+    d = 1;
+    e = 0;
+    f = 0;
+    m41 = 0;
+    m42 = 0;
+  }
+  globalThis.DOMMatrix = DOMMatrixStub as unknown as typeof DOMMatrix;
+}
