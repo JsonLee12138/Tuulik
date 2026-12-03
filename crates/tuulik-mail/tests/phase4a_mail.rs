@@ -8,10 +8,13 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 use tuulik_core::{UnsubscribeMethod, UnsubscribeStatus};
 use tuulik_mail::{
-    BoxUnsubscribeFuture, DnsResolver, ImapSession, MailError, RemoteMutation,
-    UnsubscribeHttpResponse, UnsubscribeHttpTransport, ValidatedUnsubscribeUrl,
-    execute_rfc8058_unsubscribe, is_public_unicast_ip,
-    parse_unsubscribe_headers, validate_unsubscribe_url,
+    BoxUnsubscribeFuture, DnsResolver, ImapMoveOutcome, ImapSession,
+    MAX_UNSUBSCRIBE_RESPONSE_BYTES, MailError, RemoteMutation,
+    RustlsUnsubscribeTransport, UnsubscribeHttpResponse,
+    UnsubscribeHttpTransport, ValidatedUnsubscribeUrl,
+    execute_rfc8058_unsubscribe, execute_rfc8058_unsubscribe_with_timeout,
+    is_public_unicast_ip, parse_unsubscribe_headers,
+    send_one_click_over_stream, validate_unsubscribe_url,
 };
 
 async fn spawn_mock_imap_server(
@@ -457,4 +460,383 @@ async fn rfc8058_ssrf_matrix_dns_rebinding_and_redirect_rejection() {
     )
     .await;
     assert_eq!(err_res.status, UnsubscribeStatus::Failed);
+
+    // RFC 6666 IPv6 Discard-Only `100::/64` must be rejected by SSRF guard.
+    assert!(!is_public_unicast_ip(IpAddr::V6(
+        "100::".parse().expect("v6")
+    )));
+    assert!(!is_public_unicast_ip(IpAddr::V6(
+        "100::1".parse().expect("v6")
+    )));
+    assert!(
+        validate_unsubscribe_url("https://[100::1]/unsub").is_err(),
+        "RFC 6666 discard-only IPv6 must fail static SSRF check"
+    );
+}
+
+#[tokio::test]
+async fn imap_uid_move_and_copy_parse_rfc4315_copyuid_and_handle_omission() {
+    // Server 1: MOVE + untagged `* OK [COPYUID 999 1:3 101:103] Moved`.
+    let listener1 = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr1 = listener1.local_addr().expect("addr");
+    tokio::spawn(async move {
+        let Ok((stream, _)) = listener1.accept().await else {
+            return;
+        };
+        let mut reader = BufReader::new(stream);
+        let _ = reader
+            .get_mut()
+            .write_all(b"* OK [CAPABILITY IMAP4rev1 MOVE UIDPLUS] ready\r\n")
+            .await;
+        let mut line = String::new();
+        loop {
+            line.clear();
+            let Ok(n) = reader.read_line(&mut line).await else {
+                break;
+            };
+            if n == 0 {
+                break;
+            }
+            let Some((tag, rest)) = line.trim().split_once(' ') else {
+                continue;
+            };
+            let upper = rest.to_ascii_uppercase();
+            if upper == "CAPABILITY" {
+                let _ = reader
+                    .get_mut()
+                    .write_all(
+                        format!(
+                            "* CAPABILITY IMAP4rev1 MOVE UIDPLUS\r\n{tag} OK\r\n"
+                        )
+                        .as_bytes(),
+                    )
+                    .await;
+            } else if upper.starts_with("UID MOVE ") {
+                let _ = reader
+                    .get_mut()
+                    .write_all(
+                        format!(
+                            "* OK [COPYUID 999 1:3 101:103] Moved\r\n{tag} OK Done\r\n"
+                        )
+                        .as_bytes(),
+                    )
+                    .await;
+            } else if upper == "LOGOUT" {
+                let _ = reader
+                    .get_mut()
+                    .write_all(format!("* BYE\r\n{tag} OK\r\n").as_bytes())
+                    .await;
+                break;
+            } else {
+                let _ = reader
+                    .get_mut()
+                    .write_all(format!("{tag} OK\r\n").as_bytes())
+                    .await;
+            }
+        }
+    });
+
+    let mut session1 = ImapSession::from_stream_with_timeout(
+        TcpStream::connect(addr1).await.expect("connect"),
+        Duration::from_secs(5),
+    )
+    .await
+    .expect("session");
+    session1.capability().await.expect("cap");
+    let outcome1: ImapMoveOutcome = session1
+        .uid_move(&[3, 1, 2], "Archive")
+        .await
+        .expect("uid_move");
+    assert_eq!(outcome1.dest_folder, "Archive");
+    assert_eq!(outcome1.dest_uid_validity, Some(999));
+    assert_eq!(
+        outcome1.copied_uids,
+        BTreeMap::from([(1, 101), (2, 102), (3, 103)])
+    );
+    session1.logout().await.expect("logout");
+
+    // Server 2: Legacy UID COPY returning tagged `OK [COPYUID 777 7,8 500:501]`.
+    let listener2 = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr2 = listener2.local_addr().expect("addr");
+    tokio::spawn(async move {
+        let Ok((stream, _)) = listener2.accept().await else {
+            return;
+        };
+        let mut reader = BufReader::new(stream);
+        let _ = reader
+            .get_mut()
+            .write_all(b"* OK [CAPABILITY IMAP4rev1 UIDPLUS] ready\r\n")
+            .await;
+        let mut line = String::new();
+        loop {
+            line.clear();
+            let Ok(n) = reader.read_line(&mut line).await else {
+                break;
+            };
+            if n == 0 {
+                break;
+            }
+            let Some((tag, rest)) = line.trim().split_once(' ') else {
+                continue;
+            };
+            let upper = rest.to_ascii_uppercase();
+            if upper == "CAPABILITY" {
+                let _ = reader
+                    .get_mut()
+                    .write_all(
+                        format!(
+                            "* CAPABILITY IMAP4rev1 UIDPLUS\r\n{tag} OK\r\n"
+                        )
+                        .as_bytes(),
+                    )
+                    .await;
+            } else if upper.starts_with("UID COPY ") {
+                let _ = reader
+                    .get_mut()
+                    .write_all(
+                        format!(
+                            "{tag} OK [COPYUID 777 7,8 500:501] Copied\r\n"
+                        )
+                        .as_bytes(),
+                    )
+                    .await;
+            } else if upper == "LOGOUT" {
+                let _ = reader
+                    .get_mut()
+                    .write_all(format!("* BYE\r\n{tag} OK\r\n").as_bytes())
+                    .await;
+                break;
+            } else {
+                let _ = reader
+                    .get_mut()
+                    .write_all(format!("{tag} OK\r\n").as_bytes())
+                    .await;
+            }
+        }
+    });
+
+    let mut session2 = ImapSession::from_stream_with_timeout(
+        TcpStream::connect(addr2).await.expect("connect"),
+        Duration::from_secs(5),
+    )
+    .await
+    .expect("session");
+    session2.capability().await.expect("cap");
+    let outcome2 = session2
+        .apply_remote_mutation(
+            &RemoteMutation::MoveToTrash { remote_uid: 7 },
+            "Archive",
+            "Trash",
+        )
+        .await
+        .expect("move")
+        .expect("move outcome");
+    assert_eq!(outcome2.dest_folder, "Trash");
+    assert_eq!(outcome2.dest_uid_validity, Some(777));
+    assert_eq!(outcome2.copied_uids, BTreeMap::from([(7, 500), (8, 501)]));
+    session2.logout().await.expect("logout");
+
+    // Server 3: Omits COPYUID -> copied_uids stays empty so callers fail closed.
+    let (addr3, _) = spawn_mock_imap_server("IMAP4rev1 MOVE").await;
+    let mut session3 = ImapSession::from_stream_with_timeout(
+        TcpStream::connect(addr3).await.expect("connect"),
+        Duration::from_secs(5),
+    )
+    .await
+    .expect("session");
+    session3.capability().await.expect("cap");
+    let outcome3 = session3.uid_move(&[12], "Trash").await.expect("uid_move");
+    assert!(outcome3.copied_uids.is_empty());
+    assert_eq!(outcome3.dest_uid_validity, None);
+    session3.logout().await.expect("logout");
+}
+
+#[tokio::test]
+async fn rfc8058_http_keep_alive_large_body_oversized_headers_and_single_deadline()
+ {
+    struct SlowDns(SocketAddr);
+    impl DnsResolver for SlowDns {
+        fn resolve<'a>(
+            &'a self,
+            _host: &'a str,
+            _port: u16,
+        ) -> BoxUnsubscribeFuture<'a, Vec<SocketAddr>> {
+            let addr = self.0;
+            Box::pin(async move {
+                tokio::time::sleep(Duration::from_millis(75)).await;
+                Ok(vec![addr])
+            })
+        }
+    }
+    struct SlowTransport;
+    impl UnsubscribeHttpTransport for SlowTransport {
+        fn post_one_click<'a>(
+            &'a self,
+            _target: &'a ValidatedUnsubscribeUrl,
+            _pinned_addr: SocketAddr,
+        ) -> BoxUnsubscribeFuture<'a, UnsubscribeHttpResponse> {
+            Box::pin(async move {
+                tokio::time::sleep(Duration::from_millis(90)).await;
+                Ok(UnsubscribeHttpResponse { status: 200 })
+            })
+        }
+    }
+
+    let target =
+        validate_unsubscribe_url("https://unsub.public.example/optout")
+            .expect("valid target");
+
+    // 1. Keep-alive server returns `200 OK\r\n\r\n` and keeps socket open
+    // without closing: client must return immediately without waiting for EOF.
+    let keepalive_listener =
+        TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let keepalive_addr = keepalive_listener.local_addr().expect("addr");
+    tokio::spawn(async move {
+        let Ok((mut sock, _)) = keepalive_listener.accept().await else {
+            return;
+        };
+        let mut req_buf = [0_u8; 512];
+        let _ = tokio::io::AsyncReadExt::read(&mut sock, &mut req_buf).await;
+        let _ = sock
+            .write_all(
+                b"HTTP/1.1 200 OK\r\nConnection: keep-alive\r\nContent-Length: 0\r\n\r\n",
+            )
+            .await;
+        let _ = sock.flush().await;
+        // Intentionally hold connection open past deadline to prove no EOF wait!
+        tokio::time::sleep(Duration::from_secs(5)).await;
+    });
+    let mut keepalive_stream =
+        TcpStream::connect(keepalive_addr).await.expect("connect");
+    let res = send_one_click_over_stream(
+        &mut keepalive_stream,
+        &target,
+        tokio::time::Instant::now() + Duration::from_secs(2),
+    )
+    .await
+    .expect("keep-alive 200 must succeed without EOF");
+    assert_eq!(res.status, 200);
+
+    // 2. Response body > 64 KiB (128 KiB) must succeed once headers finish.
+    let big_body_listener =
+        TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let big_body_addr = big_body_listener.local_addr().expect("addr");
+    tokio::spawn(async move {
+        let Ok((mut sock, _)) = big_body_listener.accept().await else {
+            return;
+        };
+        let mut req_buf = [0_u8; 512];
+        let _ = tokio::io::AsyncReadExt::read(&mut sock, &mut req_buf).await;
+        let body = vec![b'x'; 128 * 1024];
+        let hdr = format!(
+            "HTTP/1.1 204 No Content\r\nContent-Length: {}\r\n\r\n",
+            body.len()
+        );
+        let _ = sock.write_all(hdr.as_bytes()).await;
+        let _ = sock.write_all(&body).await;
+        let _ = sock.flush().await;
+    });
+    let mut big_body_stream =
+        TcpStream::connect(big_body_addr).await.expect("connect");
+    let big_res = send_one_click_over_stream(
+        &mut big_body_stream,
+        &target,
+        tokio::time::Instant::now() + Duration::from_secs(2),
+    )
+    .await
+    .expect("> 64 KiB response body must still succeed");
+    assert_eq!(big_res.status, 204);
+
+    // 3. Response HEADERS > 64 KiB without `\r\n\r\n` must fail closed.
+    let big_hdr_listener =
+        TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let big_hdr_addr = big_hdr_listener.local_addr().expect("addr");
+    tokio::spawn(async move {
+        let Ok((mut sock, _)) = big_hdr_listener.accept().await else {
+            return;
+        };
+        let mut req_buf = [0_u8; 512];
+        let _ = tokio::io::AsyncReadExt::read(&mut sock, &mut req_buf).await;
+        let _ = sock.write_all(b"HTTP/1.1 200 OK\r\nX-Pad: ").await;
+        let pad = vec![b'a'; MAX_UNSUBSCRIBE_RESPONSE_BYTES + 256];
+        let _ = sock.write_all(&pad).await;
+        let _ = sock.flush().await;
+    });
+    let mut big_hdr_stream =
+        TcpStream::connect(big_hdr_addr).await.expect("connect");
+    let hdr_err = send_one_click_over_stream(
+        &mut big_hdr_stream,
+        &target,
+        tokio::time::Instant::now() + Duration::from_secs(2),
+    )
+    .await
+    .expect_err("oversized headers must fail");
+    assert!(matches!(hdr_err, MailError::Protocol(_)));
+
+    // 4. Slowloris trickling 1 header byte every 25ms must hit the SINGLE
+    // deadline (`120ms`) instead of refreshing per-read timers indefinitely.
+    let slowloris_listener =
+        TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let slowloris_addr = slowloris_listener.local_addr().expect("addr");
+    tokio::spawn(async move {
+        let Ok((mut sock, _)) = slowloris_listener.accept().await else {
+            return;
+        };
+        let mut req_buf = [0_u8; 512];
+        let _ = tokio::io::AsyncReadExt::read(&mut sock, &mut req_buf).await;
+        let _ = sock.write_all(b"HTTP/1.1 200 OK\r\n").await;
+        for _ in 0..30 {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+            if sock.write_all(b"X").await.is_err() {
+                break;
+            }
+        }
+    });
+    let mut slowloris_stream =
+        TcpStream::connect(slowloris_addr).await.expect("connect");
+    let start = tokio::time::Instant::now();
+    let slow_err = send_one_click_over_stream(
+        &mut slowloris_stream,
+        &target,
+        start + Duration::from_millis(120),
+    )
+    .await
+    .expect_err("slowloris must hit single deadline");
+    assert!(matches!(slow_err, MailError::Transport(_)));
+    assert!(start.elapsed() < Duration::from_millis(600));
+
+    // 5. RustlsUnsubscribeTransport enforces single total deadline including TLS
+    // handshake stall.
+    let stalled_tls_listener =
+        TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let stalled_tls_addr = stalled_tls_listener.local_addr().expect("addr");
+    tokio::spawn(async move {
+        let Ok((_sock, _)) = stalled_tls_listener.accept().await else {
+            return;
+        };
+        tokio::time::sleep(Duration::from_secs(2)).await;
+    });
+    let tls_err = RustlsUnsubscribeTransport
+        .post_one_click_with_deadline(
+            &target,
+            stalled_tls_addr,
+            tokio::time::Instant::now() + Duration::from_millis(100),
+        )
+        .await
+        .expect_err("stalled TLS handshake must hit total deadline");
+    assert!(matches!(tls_err, MailError::Transport(_)));
+
+    // 6. Full `execute_rfc8058_unsubscribe_with_timeout` spans DNS + transport
+    // under ONE total budget.
+    let public_addr =
+        SocketAddr::new(IpAddr::V4(Ipv4Addr::new(93, 184, 216, 34)), 443);
+    let combined_res = execute_rfc8058_unsubscribe_with_timeout(
+        Some("<https://unsub.public.example/optout>"),
+        Some("List-Unsubscribe=One-Click"),
+        &SlowDns(public_addr),
+        &SlowTransport,
+        Duration::from_millis(120),
+    )
+    .await;
+    assert_eq!(combined_res.status, UnsubscribeStatus::Failed);
 }

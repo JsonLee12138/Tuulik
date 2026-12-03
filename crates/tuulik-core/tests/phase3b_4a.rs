@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -915,7 +916,10 @@ fn jso389_weekly_pinned_protection_compaction_monthly_profile_and_rollback() {
         .run_distillation(DistillationTier::Weekly, &policy, "02:30", now)
         .expect("weekly distill");
     assert_eq!(weekly.rules_created, 1);
-    assert_eq!(weekly.rules_disabled, 1); // ONLY `rule-auto-bad`, NEVER `rule-pinned-bad`
+    assert_eq!(
+        weekly.rules_disabled, 0,
+        "demote_l0 proposal must await approval before disabling rule"
+    );
     assert_eq!(weekly.proposals_queued, 1);
     assert_eq!(
         storage.list_active_correction_memories().expect("cm").len(),
@@ -928,8 +932,8 @@ fn jso389_weekly_pinned_protection_compaction_monthly_profile_and_rollback() {
         "pinned rule MUST remain enabled and protected"
     );
     assert!(
-        !rules_after_weekly.iter().any(|r| r.id == "rule-auto-bad"),
-        "failing auto-distilled rule should be suspended"
+        rules_after_weekly.iter().any(|r| r.id == "rule-auto-bad"),
+        "failing L0 rule MUST remain enabled until `demote_l0` is approved"
     );
 
     // Monthly cold-start guard: we only have 11 distinct messages (< 30) so
@@ -1575,17 +1579,11 @@ fn jso390_cleanup_guard_outbox_idempotency_and_os_auth_fail_closed() {
         1
     );
 
-    // Star `m-trash-will-star` BEFORE approval succeeds to prove re-check!
+    // Verify `m-trash-will-star` is still unstarred before approval flows.
     let msg_before_star = service_deny
         .get_message_detail("m-trash-will-star")
         .expect("msg");
     assert!(!msg_before_star.is_starred);
-    // Test error verifier too, then extract storage to star & test allow verifier.
-    let err_auth = MockOsAuthVerifier::error();
-    let db_path = tempfile::tempdir().expect("dir").keep().join("auth.db");
-    let disk_storage = Storage::open(&db_path).expect("open");
-    let _ = disk_storage;
-    assert_eq!(err_auth.call_count(), 0);
 }
 
 #[test]
@@ -1709,6 +1707,7 @@ fn jso390_resolve_approval_batch_os_auth_allowed_error_and_outbox_lifecycle() {
         .enqueue_mutation_idempotent(
             &m.idempotency_key,
             &m.account_id,
+            &m.source_folder,
             m.action,
             &m.message_ids,
             &m.remote_uids,
@@ -1830,5 +1829,680 @@ fn jso390_resolve_approval_batch_applies_approved_distillation_rule() {
             .hard_rules
             .iter()
             .any(|r| r.match_value == "alerts@pager.example")
+    );
+}
+
+#[test]
+fn jso389_weekly_demote_l0_requires_approval_reject_keeps_enabled_approve_disables()
+ {
+    let storage = Storage::open_in_memory().expect("db");
+    let now = 1_780_000_000_i64;
+    seed_account(&storage, "acc-1", "me@163.com", now - DAY_SECS);
+    storage
+        .insert_rule(&NewRule {
+            id: "rule-failing".to_owned(),
+            match_type: RuleMatchType::Sender,
+            match_value: "noisy@beta.example".to_owned(),
+            account_scope: None,
+            target_category_id: "promo".to_owned(),
+            urgency_override: Some(Urgency::Silent),
+            source: RuleSource::DailyDistill,
+            pinned: false,
+            priority: 100,
+            created_at: now - 5 * DAY_SECS,
+        })
+        .expect("seed rule");
+    for i in 0..4 {
+        let mid = format!("demote-{i}");
+        seed_message(
+            &storage,
+            &mid,
+            "acc-1",
+            300 + i,
+            "noisy@beta.example",
+            &format!("Digest #{i}"),
+            "promo",
+            Urgency::Silent,
+            false,
+            false,
+            None,
+            now - (i + 1) * 3_600,
+        );
+        record_ledger(
+            &storage,
+            &format!("ar-demote-{i}"),
+            &mid,
+            "acc-1",
+            "noisy@beta.example",
+            &format!("Digest #{i}"),
+            None,
+            TriageSource::L0Rule,
+            Some("rule-failing"),
+            "promo",
+            Urgency::Silent,
+            1.0,
+            i < 3,
+            2,
+            0,
+            0,
+            now - (i + 1) * 3_600,
+        );
+    }
+
+    let svc = new_service_with_auth(storage, MockOsAuthVerifier::allow());
+    let run1 = svc
+        .run_distillation_at(DistillationTier::Weekly, "02:30", now)
+        .expect("weekly 1");
+    assert_eq!(run1.rules_disabled, 0);
+    assert_eq!(run1.proposals_queued, 1);
+    assert!(
+        svc.list_rules()
+            .expect("rules")
+            .hard_rules
+            .iter()
+            .any(|r| r.id == "rule-failing" && r.enabled),
+        "rule must stay enabled while awaiting demote_l0 approval"
+    );
+
+    let pending1 = svc.list_pending_approvals().expect("pending 1");
+    assert_eq!(pending1.len(), 1);
+    let rej = svc
+        .resolve_approval_batch(&ResolveApprovalBatchRequest {
+            decisions: vec![ApprovalDecisionDto {
+                proposal_id: pending1[0].id.clone(),
+                approved: false,
+                reviewer_note: Some("keep rule active".to_owned()),
+            }],
+        })
+        .expect("reject demote_l0");
+    assert_eq!(rej.results[0].status, BatchApprovalResultStatus::Rejected);
+    assert!(
+        svc.list_rules()
+            .expect("rules")
+            .hard_rules
+            .iter()
+            .any(|r| r.id == "rule-failing" && r.enabled),
+        "rejecting demote_l0 must keep rule enabled"
+    );
+
+    let run2 = svc
+        .run_distillation_at(DistillationTier::Weekly, "02:30", now + 60)
+        .expect("weekly 2");
+    assert_eq!(run2.rules_disabled, 0);
+    assert_eq!(run2.proposals_queued, 1);
+    let pending2 = svc.list_pending_approvals().expect("pending 2");
+    let app = svc
+        .resolve_approval_batch(&ResolveApprovalBatchRequest {
+            decisions: vec![ApprovalDecisionDto {
+                proposal_id: pending2[0].id.clone(),
+                approved: true,
+                reviewer_note: Some("disable rule".to_owned()),
+            }],
+        })
+        .expect("approve demote_l0");
+    assert_eq!(app.results[0].status, BatchApprovalResultStatus::Executed);
+    assert!(
+        !svc.list_rules()
+            .expect("rules")
+            .hard_rules
+            .iter()
+            .any(|r| r.id == "rule-failing"),
+        "approving demote_l0 must disable rule (omitted from active list_rules)"
+    );
+}
+
+#[test]
+fn jso389_monthly_rollback_non_latest_profile_keeps_only_latest_active() {
+    let mut storage = Storage::open_in_memory().expect("db");
+    let policy = BatchedApprovalPolicy::default();
+    let now = 1_780_000_000_i64;
+    seed_account(&storage, "acc-1", "me@163.com", now - 20 * DAY_SECS);
+    for i in 0..32 {
+        let mid = format!("prof-{i}");
+        seed_message(
+            &storage,
+            &mid,
+            "acc-1",
+            100 + i,
+            &format!("peer{}@team.org", i % 5),
+            &format!("Project Update #{i}"),
+            "work",
+            Urgency::Digest,
+            false,
+            false,
+            None,
+            now - (i + 1) * 3_600,
+        );
+        record_ledger(
+            &storage,
+            &format!("ar-prof-{i}"),
+            &mid,
+            "acc-1",
+            &format!("peer{}@team.org", i % 5),
+            &format!("Project Update #{i}"),
+            None,
+            TriageSource::L2Llm,
+            None,
+            "work",
+            Urgency::Digest,
+            0.94,
+            false,
+            150,
+            500,
+            60,
+            now - (i + 1) * 3_600,
+        );
+    }
+
+    let _m1 = storage
+        .run_distillation(DistillationTier::Monthly, &policy, "02:30", now)
+        .expect("v1");
+    let m2 = storage
+        .run_distillation(DistillationTier::Monthly, &policy, "02:30", now + 60)
+        .expect("v2");
+    let _m3 = storage
+        .run_distillation(
+            DistillationTier::Monthly,
+            &policy,
+            "02:30",
+            now + 120,
+        )
+        .expect("v3");
+    assert_eq!(storage.count_active_user_profiles().expect("active v3"), 1);
+
+    // Rolling back v2 while v3 is active must keep v3 active (no dual-active!).
+    let rb2 = storage
+        .rollback_distillation_run(&m2.id, now + 180)
+        .expect("rollback v2");
+    assert!(rb2.rolled_back);
+    assert_eq!(rb2.restored_profile_version, None);
+    assert_eq!(
+        storage
+            .count_active_user_profiles()
+            .expect("still 1 active"),
+        1
+    );
+    let runs = storage.list_distillation_runs(10).expect("runs");
+    assert_eq!(runs.active_profile.expect("active v3").version, 3);
+}
+
+#[test]
+fn jso390_cleanup_excludes_already_in_target_and_deterministic_replay_is_noop()
+{
+    let mut storage = Storage::open_in_memory().expect("db");
+    let policy = BatchedApprovalPolicy::default();
+    let now = 1_780_000_000_i64;
+    seed_account(&storage, "acc-1", "me@163.com", now - DAY_SECS);
+    seed_message(
+        &storage,
+        "m-arch-1",
+        "acc-1",
+        101,
+        "ads@promo.example",
+        "Promo 1",
+        "promo",
+        Urgency::Silent,
+        true,
+        false,
+        None,
+        now - DAY_SECS,
+    );
+    seed_message(
+        &storage,
+        "m-arch-2",
+        "acc-1",
+        102,
+        "ads@promo.example",
+        "Promo 2",
+        "promo",
+        Urgency::Silent,
+        true,
+        false,
+        None,
+        now - DAY_SECS,
+    );
+
+    // Execute Archive on `m-arch-1`.
+    let exec1 = storage
+        .execute_cleanup(
+            &ExecuteCleanupRequest {
+                action: CleanupAction::Archive,
+                message_ids: vec!["m-arch-1".to_owned()],
+                reason: Some("archive promo".to_owned()),
+                urgent_interactive: None,
+            },
+            &policy,
+            "10:00",
+            now,
+        )
+        .expect("archive m-arch-1");
+    assert_eq!(exec1.affected_count, 1);
+
+    // `plan_cleanup(Category, Archive)` must exclude already-archived `m-arch-1`.
+    let plan = storage
+        .plan_cleanup(
+            &PlanCleanupRequest {
+                scope: CleanupScope::Category,
+                account_id: None,
+                category_id: Some("promo".to_owned()),
+                message_ids: None,
+                older_than_days: None,
+                sender_email: None,
+                unread_only: None,
+                read_only: None,
+                action: CleanupAction::Archive,
+            },
+            now + 10,
+        )
+        .expect("plan promo archive");
+    assert_eq!(plan.eligible_message_ids, vec!["m-arch-2".to_owned()]);
+
+    // Simulate outbox completion for `m-arch-1`'s mutation.
+    let muts_before = storage.list_mutations(None).expect("muts");
+    assert_eq!(muts_before.len(), 1);
+    let claimed = storage
+        .claim_next_due_mutation_for_account("acc-1", now + 20)
+        .expect("claim")
+        .expect("claimed");
+    assert!(
+        storage
+            .mark_mutation_completed(&claimed.id, now + 30)
+            .expect("complete")
+    );
+    let audits_before = storage.count_audit_logs().expect("audits");
+    let beh_before = storage
+        .list_message_behaviors("m-arch-1")
+        .expect("behaviors")
+        .len();
+
+    // Replay `execute_cleanup(Archive, ["m-arch-1"])` after outbox completion:
+    // must be a complete no-op with 0 duplicate mutations, behaviors, or audits.
+    let replay = storage
+        .execute_cleanup(
+            &ExecuteCleanupRequest {
+                action: CleanupAction::Archive,
+                message_ids: vec!["m-arch-1".to_owned()],
+                reason: Some("replay".to_owned()),
+                urgent_interactive: None,
+            },
+            &policy,
+            "10:00",
+            now + 40,
+        )
+        .expect("replay after completion");
+    assert_eq!(replay.status, CleanupExecutionStatus::Completed);
+    assert_eq!(replay.affected_count, 0);
+    assert!(replay.errors.is_empty());
+    assert_eq!(storage.list_mutations(None).expect("still 1").len(), 1);
+    assert_eq!(
+        storage
+            .list_message_behaviors("m-arch-1")
+            .expect("no dup beh")
+            .len(),
+        beh_before
+    );
+    assert_eq!(
+        storage.count_audit_logs().expect("no dup audit"),
+        audits_before
+    );
+
+    // Even if `folder_role` is forced back to `inbox` with valid UID, the
+    // deterministic `(cleanup, acc-1, INBOX, archive, [m-arch-1])` idempotency
+    // key still hits `UNIQUE(idempotency_key)` and produces zero duplicates.
+    storage
+        .set_message_folder_role("m-arch-1", "inbox")
+        .expect("reset role");
+    storage
+        .set_message_remote_location("m-arch-1", "INBOX", Some(101), true)
+        .expect("reset loc");
+    let key_replay = storage
+        .execute_cleanup(
+            &ExecuteCleanupRequest {
+                action: CleanupAction::Archive,
+                message_ids: vec!["m-arch-1".to_owned()],
+                reason: Some("idempotency key hit".to_owned()),
+                urgent_interactive: None,
+            },
+            &policy,
+            "10:00",
+            now + 50,
+        )
+        .expect("idempotency key replay");
+    assert_eq!(key_replay.affected_count, 0);
+    assert_eq!(storage.list_mutations(None).expect("still 1").len(), 1);
+    assert_eq!(
+        storage
+            .list_message_behaviors("m-arch-1")
+            .expect("no dup beh 2")
+            .len(),
+        beh_before
+    );
+}
+
+#[test]
+fn jso390_cleanup_splits_by_account_and_source_folder_and_expunge_fail_closed_without_valid_uid()
+ {
+    let storage = Storage::open_in_memory().expect("db");
+    let now = 1_780_000_000_i64;
+    seed_account(&storage, "acc-1", "me@163.com", now - DAY_SECS);
+    seed_message(
+        &storage,
+        "m-inbox-10",
+        "acc-1",
+        10,
+        "spam@ads.example",
+        "Inbox Spam",
+        "promo",
+        Urgency::Silent,
+        true,
+        false,
+        None,
+        now - DAY_SECS,
+    );
+    seed_message(
+        &storage,
+        "m-archive-10",
+        "acc-1",
+        20,
+        "spam@ads.example",
+        "Archive Spam",
+        "promo",
+        Urgency::Silent,
+        true,
+        false,
+        None,
+        now - DAY_SECS,
+    );
+    storage
+        .set_message_remote_location("m-archive-10", "Archive", Some(20), true)
+        .expect("archive remote loc");
+
+    let svc = new_service_with_auth(storage, MockOsAuthVerifier::allow());
+
+    // Moving messages from two distinct IMAP folders under one account must
+    // split `mutation_queue` by `(account_id, source_folder)` and invalidate
+    // `remote_uid_valid` until COPYUID or target sync resolves new Trash UIDs.
+    let trash_res = svc
+        .execute_cleanup(&ExecuteCleanupRequest {
+            action: CleanupAction::Trash,
+            message_ids: vec![
+                "m-inbox-10".to_owned(),
+                "m-archive-10".to_owned(),
+            ],
+            reason: None,
+            urgent_interactive: None,
+        })
+        .expect("execute trash");
+    assert_eq!(trash_res.affected_count, 2);
+
+    let muts = svc.list_mutations(None).expect("mutations");
+    assert_eq!(muts.len(), 2, "must split by (account_id, source_folder)");
+    let inbox_mut = muts
+        .iter()
+        .find(|m| m.source_folder == "INBOX")
+        .expect("INBOX batch");
+    let archive_mut = muts
+        .iter()
+        .find(|m| m.source_folder == "Archive")
+        .expect("Archive batch");
+    assert_eq!(inbox_mut.remote_uids, vec![10]);
+    assert_eq!(archive_mut.remote_uids, vec![20]);
+    assert_eq!(
+        svc.get_message_remote_location("m-inbox-10")
+            .expect("loc")
+            .expect("some"),
+        ("INBOX".to_owned(), 10, false)
+    );
+
+    // Queue `expunge` BEFORE destination Trash UID is verified -> approval MUST
+    // fail closed without expunging or guessing INBOX UID inside Trash.
+    let exp_q = svc
+        .execute_cleanup(&ExecuteCleanupRequest {
+            action: CleanupAction::Expunge,
+            message_ids: vec!["m-inbox-10".to_owned()],
+            reason: Some("premature expunge".to_owned()),
+            urgent_interactive: None,
+        })
+        .expect("queue expunge");
+    let proposal_id = exp_q.queued_proposal_id.expect("proposal id");
+    let early_res = svc
+        .resolve_approval_batch(&ResolveApprovalBatchRequest {
+            decisions: vec![ApprovalDecisionDto {
+                proposal_id: proposal_id.clone(),
+                approved: true,
+                reviewer_note: None,
+            }],
+        })
+        .expect("resolve before COPYUID");
+    assert_eq!(
+        early_res.results[0].status,
+        BatchApprovalResultStatus::Failed
+    );
+    assert!(early_res.results[0].message.contains("fail-closed"));
+    assert_eq!(
+        svc.list_pending_approvals().expect("still pending").len(),
+        1
+    );
+
+    // Now record RFC 4315 COPYUID `10 -> 500` in `Trash`.
+    svc.record_remote_folder_move(
+        "acc-1",
+        &["m-inbox-10".to_owned()],
+        &[10],
+        "Trash",
+        &BTreeMap::from([(10_u32, 500_u32)]),
+    )
+    .expect("record move copyuid");
+    assert_eq!(
+        svc.get_message_remote_location("m-inbox-10")
+            .expect("loc")
+            .expect("some"),
+        ("Trash".to_owned(), 500, true)
+    );
+
+    // Approval now succeeds and enqueues `Expunge` with `source_folder = Trash`
+    // and destination Trash UID `[500]`.
+    let ok_res = svc
+        .resolve_approval_batch(&ResolveApprovalBatchRequest {
+            decisions: vec![ApprovalDecisionDto {
+                proposal_id,
+                approved: true,
+                reviewer_note: Some("verified Trash UID".to_owned()),
+            }],
+        })
+        .expect("resolve after COPYUID");
+    assert_eq!(
+        ok_res.results[0].status,
+        BatchApprovalResultStatus::Executed
+    );
+    let all_muts = svc.list_mutations(None).expect("all muts");
+    let exp_mut = all_muts
+        .iter()
+        .find(|m| m.action == tuulik_core::MutationAction::Expunge)
+        .expect("expunge mutation");
+    assert_eq!(exp_mut.source_folder, "Trash");
+    assert_eq!(exp_mut.remote_uids, vec![500]);
+}
+
+#[test]
+fn jso389_stats_u128_precision_and_approval_rule_scoping_and_unsub_dedup() {
+    let storage = Storage::open_in_memory().expect("db");
+    let now = 1_780_000_000_i64;
+    seed_account(&storage, "acc-1", "one@163.com", now - DAY_SECS);
+    seed_account(&storage, "acc-2", "two@qq.com", now - DAY_SECS);
+
+    // 3 L2 records totaling 10 tokens + 3 L0 hits: integer average truncation
+    // would produce `3 * (10 / 3) = 9`, whereas multiply-before-divide yields `10`.
+    for i in 0..3 {
+        let mid = format!("l2-{i}");
+        let tokens = if i == 2 { 4 } else { 3 };
+        seed_message(
+            &storage,
+            &mid,
+            "acc-1",
+            10 + i,
+            "peer@team.org",
+            &format!("Msg {i}"),
+            "work",
+            Urgency::Digest,
+            false,
+            false,
+            None,
+            now - i * 60,
+        );
+        record_ledger(
+            &storage,
+            &format!("ar-l2-{i}"),
+            &mid,
+            "acc-1",
+            "peer@team.org",
+            &format!("Msg {i}"),
+            None,
+            TriageSource::L2Llm,
+            None,
+            "work",
+            Urgency::Digest,
+            0.9,
+            false,
+            100,
+            tokens,
+            0,
+            now - i * 60,
+        );
+    }
+    for i in 0..3 {
+        let mid = format!("l0-{i}");
+        seed_message(
+            &storage,
+            &mid,
+            "acc-1",
+            20 + i,
+            "fast@team.org",
+            &format!("Fast {i}"),
+            "work",
+            Urgency::Digest,
+            false,
+            false,
+            None,
+            now - i * 60,
+        );
+        record_ledger(
+            &storage,
+            &format!("ar-l0-{i}"),
+            &mid,
+            "acc-1",
+            "fast@team.org",
+            &format!("Fast {i}"),
+            None,
+            TriageSource::L0Rule,
+            Some("r-x"),
+            "work",
+            Urgency::Digest,
+            1.0,
+            false,
+            1,
+            0,
+            0,
+            now - i * 60,
+        );
+    }
+    let stats = storage.get_analysis_stats(7, now + 60).expect("stats");
+    assert_eq!(stats.estimated_tokens_saved, 10);
+
+    // Verify `account_scope IS ?` isolation and `suggest_unsub` rule dedup.
+    storage
+        .insert_rule(&NewRule {
+            id: "rule-acc2-keep".to_owned(),
+            match_type: RuleMatchType::Sender,
+            match_value: "shared@news.example".to_owned(),
+            account_scope: Some("acc-2".to_owned()),
+            target_category_id: "newsletter".to_owned(),
+            urgency_override: Some(Urgency::Digest),
+            source: RuleSource::DailyDistill,
+            pinned: false,
+            priority: 100,
+            created_at: now - 200,
+        })
+        .expect("rule acc-2");
+    storage
+        .insert_rule(&NewRule {
+            id: "rule-acc1-replace".to_owned(),
+            match_type: RuleMatchType::Sender,
+            match_value: "shared@news.example".to_owned(),
+            account_scope: Some("acc-1".to_owned()),
+            target_category_id: "newsletter".to_owned(),
+            urgency_override: Some(Urgency::Digest),
+            source: RuleSource::DailyDistill,
+            pinned: false,
+            priority: 100,
+            created_at: now - 200,
+        })
+        .expect("rule acc-1");
+    storage
+        .insert_distillation_run(&tuulik_core::NewDistillationRun {
+            id: "run-unsub-test".to_owned(),
+            tier: DistillationTier::Monthly,
+            window_start: now - 30 * DAY_SECS,
+            window_end: now,
+            status: tuulik_core::DistillationStatus::Completed,
+            stats_json: "{}".to_owned(),
+            started_at: now,
+            finished_at: Some(now),
+        })
+        .expect("insert run");
+    let unsub_payload = serde_json::json!({
+        "proposalType": "suggest_unsub",
+        "distillationProposalId": "dp-1",
+        "runId": "run-unsub-test",
+        "accountScope": "acc-1",
+        "targetCategoryId": "newsletter",
+        "senderEmail": "shared@news.example"
+    })
+    .to_string();
+    storage
+        .enqueue_approval(&tuulik_core::NewApprovalProposal {
+            id: "prop-unsub-dedup".to_owned(),
+            kind: ApprovalKind::HighRiskUnsubscribe,
+            title: "Unsub shared@news.example".to_owned(),
+            affected_count: 5,
+            source: tuulik_core::ApprovalSource::DaemonDistill,
+            payload_json: unsub_payload,
+            urgent_interactive: false,
+            created_at: "2026-06-01T00:00:00Z".to_owned(),
+            scheduled_window: Some("02:30".to_owned()),
+        })
+        .expect("insert approval");
+
+    let svc = new_service_with_auth(storage, MockOsAuthVerifier::allow());
+    let resolved = svc
+        .resolve_approval_batch(&ResolveApprovalBatchRequest {
+            decisions: vec![ApprovalDecisionDto {
+                proposal_id: "prop-unsub-dedup".to_owned(),
+                approved: true,
+                reviewer_note: None,
+            }],
+        })
+        .expect("resolve unsub");
+    assert_eq!(
+        resolved.results[0].status,
+        BatchApprovalResultStatus::Approved
+    );
+
+    let rules = svc.list_rules().expect("rules").hard_rules;
+    assert!(
+        rules.iter().any(|r| r.id == "rule-acc2-keep" && r.enabled),
+        "other account_scope rule must stay untouched"
+    );
+    assert!(
+        !rules.iter().any(|r| r.id == "rule-acc1-replace"),
+        "same account_scope old rule must be superseded and disabled by suggest_unsub"
+    );
+    assert_eq!(
+        rules
+            .iter()
+            .filter(|r| r.enabled && r.match_value == "shared@news.example")
+            .count(),
+        2,
+        "suggest_unsub must keep only `rule-acc2-keep` plus 1 new acc-1 Silent rule"
     );
 }

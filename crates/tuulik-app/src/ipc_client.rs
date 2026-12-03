@@ -27,7 +27,9 @@ use tuulik_core::{
     SearchMessagesRequest, TraySyncSummaryDto, TriggerSyncResponseDto,
     UnsubscribeSenderResponseDto,
 };
-use tuulik_daemon::{DEFAULT_SHUTDOWN_IO_TIMEOUT, IpcClient, IpcError};
+use tuulik_daemon::{
+    DEFAULT_OS_AUTH_TIMEOUT, DEFAULT_SHUTDOWN_IO_TIMEOUT, IpcClient, IpcError,
+};
 
 use crate::daemon_launcher::{DaemonConnectError, DaemonLauncher};
 
@@ -36,8 +38,17 @@ use crate::daemon_launcher::{DaemonConnectError, DaemonLauncher};
 pub const DEFAULT_SYNC_IPC_TIMEOUT: Duration = Duration::from_secs(90);
 
 /// Dedicated socket timeout for potentially slow Phase 3B/4A operations
-/// (distillation, interactive OS-auth batched approvals, RFC 8058 HTTP POST).
+/// (distillation runs, RFC 8058 HTTP POST).
 pub const DEFAULT_ISOLATED_OP_IPC_TIMEOUT: Duration = Duration::from_mins(1);
+
+/// Dedicated socket timeout for `resolve_approval_batch` (150s).
+///
+/// Strictly exceeds `tuulik_daemon::DEFAULT_OS_AUTH_TIMEOUT` (120s) by 30s so
+/// interactive OS authentication prompts (`Touch ID` / `Polkit` / `CredUI`)
+/// cannot trigger a premature client timeout while the daemon executes an
+/// approved `expunge`.
+pub const DEFAULT_APPROVAL_IPC_TIMEOUT: Duration =
+    Duration::from_secs(DEFAULT_OS_AUTH_TIMEOUT.as_secs() + 30);
 
 /// Thin transport trait forwarding Tauri commands to `tuulik-daemon`.
 pub trait DaemonBridge: Send + Sync + fmt::Debug {
@@ -510,7 +521,7 @@ impl DaemonBridge for LiveDaemonBridge {
         &self,
         req: &ResolveApprovalBatchRequest,
     ) -> Result<ResolveApprovalBatchResponseDto, String> {
-        self.execute_isolated(DEFAULT_ISOLATED_OP_IPC_TIMEOUT, |client| {
+        self.execute_isolated(DEFAULT_APPROVAL_IPC_TIMEOUT, |client| {
             client.resolve_approval_batch(req)
         })
     }
@@ -551,5 +562,16 @@ impl DaemonBridge for LiveDaemonBridge {
                 .map_err(|err| err.to_string()),
             Err(_) => Ok(()),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolve_approval_batch_timeout_strictly_exceeds_os_auth_timeout() {
+        assert!(DEFAULT_APPROVAL_IPC_TIMEOUT > DEFAULT_OS_AUTH_TIMEOUT);
+        assert!(DEFAULT_APPROVAL_IPC_TIMEOUT >= Duration::from_secs(150));
     }
 }

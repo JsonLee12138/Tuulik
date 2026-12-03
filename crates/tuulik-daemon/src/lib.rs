@@ -61,6 +61,7 @@ pub use crate::notification::{
     sanitize_notification_text, spawn_digest_flush_loop,
     spawn_digest_flush_loop_with_clock,
 };
+pub use crate::platform::auth::DEFAULT_OS_AUTH_TIMEOUT;
 use crate::platform::{DesktopEnv, DesktopPlatformFactory};
 use crate::scheduler::{DaemonScheduler, DistillationScheduleConfig};
 pub use crate::server::{

@@ -89,7 +89,7 @@ fn sqlite_migration_creates_all_ten_tables_and_fts5() {
     let db_path = dir.path().join("tuulik.db");
 
     let storage = Storage::open(&db_path).expect("open db");
-    assert_eq!(storage.schema_version().expect("version"), 6);
+    assert_eq!(storage.schema_version().expect("version"), 7);
 
     let tables = storage.list_table_names().expect("tables");
     for required in [
@@ -122,7 +122,7 @@ fn sqlite_migration_creates_all_ten_tables_and_fts5() {
     // Re-opening runs migration idempotently.
     drop(storage);
     let reopened = Storage::open(&db_path).expect("reopen db");
-    assert_eq!(reopened.schema_version().expect("version"), 6);
+    assert_eq!(reopened.schema_version().expect("version"), 7);
 
     // Verify auxiliary tables accept writes cleanly.
     reopened
@@ -1687,4 +1687,45 @@ fn phase3b_4a_sql_backfill_and_audit_columns() {
     assert!(!subj_fp.is_empty());
     assert_eq!(opened_at, Some(now - 100));
     assert_eq!(cleaned_at, Some(now - 50));
+}
+
+#[test]
+fn distillation_approval_propagates_os_auth_verified_to_dto_and_audit() {
+    let mut storage = Storage::open_in_memory().expect("db");
+    let now = 1_780_000_000_i64;
+    storage
+        .enqueue_approval(&crate::NewApprovalProposal {
+            id: "prop-os-auth-prop".to_owned(),
+            kind: crate::ApprovalKind::HighRiskUnsubscribe,
+            title: "Verify osAuthVerified propagation".to_owned(),
+            affected_count: 1,
+            source: crate::ApprovalSource::DaemonDistill,
+            payload_json: serde_json::json!({
+                "proposalType": "suggest_unsub",
+                "distillationProposalId": "dp-auth-1",
+                "runId": "run-auth-1"
+            })
+            .to_string(),
+            urgent_interactive: false,
+            created_at: "2026-06-01T00:00:00Z".to_owned(),
+            scheduled_window: Some("02:30".to_owned()),
+        })
+        .expect("enqueue");
+    let record = storage
+        .get_approval("prop-os-auth-prop")
+        .expect("get")
+        .expect("record");
+    let dto = storage
+        .apply_approved_proposal_atomic(&record, Some("ok"), true, now)
+        .expect("apply");
+    assert!(dto.os_auth_verified);
+    let verified_flag: i64 = storage
+        .conn
+        .query_row(
+            "SELECT os_auth_verified FROM audit_logs ORDER BY rowid DESC LIMIT 1",
+            [],
+            |r| r.get(0),
+        )
+        .expect("audit row");
+    assert_eq!(verified_flag, 1);
 }

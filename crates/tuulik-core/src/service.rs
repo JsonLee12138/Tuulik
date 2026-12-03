@@ -3,6 +3,7 @@
 //! Both desktop Tauri IPC commands and future Flutter FFI/RPC bindings call
 //! into this single service facade and consume its versioned `camelCase` DTOs.
 
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -20,7 +21,7 @@ use crate::bell::{
     BellMailEvent, BellRouteOutcome, DigestFlushOutcome, PreparedBellAction,
     PreparedDigestFlush, prepare_bell_dispatch, prepare_due_digest_flush,
 };
-use crate::cleanup::outbox::PreparedApprovalContext;
+use crate::cleanup::approval_exec::PreparedApprovalContext;
 use crate::credentials::{
     AI_CREDENTIAL_SERVICE, LazyCredentialStore, MAIL_CREDENTIAL_SERVICE,
     SecretString,
@@ -1710,11 +1711,57 @@ impl TuulikService {
         self.lock_storage()?.list_mutations(account_id)
     }
 
+    /// Explicitly set a message's IMAP `remote_folder`, optional `remote_uid`,
+    /// and folder-scoped `remote_uid_valid` flag.
+    pub fn set_message_remote_location(
+        &self,
+        message_id: &str,
+        remote_folder: &str,
+        remote_uid: Option<u32>,
+        remote_uid_valid: bool,
+    ) -> Result<bool, CoreError> {
+        self.lock_storage()?.set_message_remote_location(
+            message_id,
+            remote_folder,
+            remote_uid,
+            remote_uid_valid,
+        )
+    }
+
+    /// Inspect a message's persisted `(remote_folder, remote_uid, remote_uid_valid)`.
+    pub fn get_message_remote_location(
+        &self,
+        message_id: &str,
+    ) -> Result<Option<(String, u32, bool)>, CoreError> {
+        self.lock_storage()?.get_message_remote_location(message_id)
+    }
+
+    /// Record remote folder/UID updates after an IMAP `UID MOVE` / `UID COPY`
+    /// finishes (applying RFC 4315 `COPYUID` remapping or fail-closed invalidation).
+    pub fn record_remote_folder_move(
+        &self,
+        account_id: &str,
+        message_ids: &[String],
+        old_uids: &[u32],
+        dest_folder: &str,
+        copied_uids: &BTreeMap<u32, u32>,
+    ) -> Result<usize, CoreError> {
+        self.lock_storage()?.record_remote_folder_move(
+            account_id,
+            message_ids,
+            old_uids,
+            dest_folder,
+            copied_uids,
+        )
+    }
+
     /// Directly enqueue an idempotent mutation batch into `mutation_queue`.
+    #[allow(clippy::too_many_arguments)]
     pub fn enqueue_mutation_idempotent(
         &self,
         idempotency_key: &str,
         account_id: &str,
+        source_folder: &str,
         action: MutationAction,
         message_ids: &[String],
         remote_uids: &[u32],
@@ -1724,6 +1771,7 @@ impl TuulikService {
             &crate::cleanup::NewMutationBatch {
                 idempotency_key,
                 account_id,
+                source_folder,
                 action,
                 message_ids,
                 remote_uids,

@@ -4,6 +4,7 @@
 //! and [`ProtocolKind::GraphReserved`] so Fastmail/Stalwart JMAP and Microsoft
 //! Graph transports can plug in cleanly in v2.
 
+use std::collections::BTreeMap;
 use std::future::Future;
 use std::pin::Pin;
 
@@ -140,6 +141,17 @@ pub enum RemoteMutation {
     Archive { remote_uid: u32 },
     MoveToTrash { remote_uid: u32 },
     Expunge { remote_uids: Vec<u32> },
+}
+
+/// Server-reported destination mailbox state from RFC 4315 `COPYUID` after a
+/// remote `UID MOVE` or `UID COPY` command.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ImapMoveOutcome {
+    pub dest_folder: String,
+    pub dest_uid_validity: Option<u32>,
+    /// Mapping of source-folder UID -> destination-folder UID returned by
+    /// `COPYUID` (empty if the server omitted `COPYUID`).
+    pub copied_uids: BTreeMap<u32, u32>,
 }
 
 /// Event emitted by an active `IMAP IDLE` (or JMAP push) watch.

@@ -26,9 +26,15 @@ pub enum MessageProtectionCheck {
     Eligible {
         message_id: String,
         account_id: String,
+        remote_folder: String,
         remote_uid: u32,
+        remote_uid_valid: bool,
         from_email: String,
         from_domain: String,
+        folder_role: String,
+    },
+    AlreadyInTargetRole {
+        message_id: String,
         folder_role: String,
     },
     ProtectedStarred {
@@ -226,6 +232,16 @@ impl Storage {
             }
         }
 
+        match req.action {
+            CleanupAction::Archive => {
+                sql.push_str(" AND folder_role != 'archive'");
+            }
+            CleanupAction::Trash => {
+                sql.push_str(" AND folder_role != 'trash'");
+            }
+            CleanupAction::Expunge => {}
+        }
+
         if let Some(account_id) = req
             .account_id
             .as_deref()
@@ -345,47 +361,64 @@ impl Storage {
     }
 }
 
+struct ProtectionRow {
+    msg_id: String,
+    account_id: String,
+    remote_folder: String,
+    remote_uid_i64: i64,
+    remote_uid_valid: bool,
+    from_email: String,
+    from_domain: String,
+    is_starred: bool,
+    folder_role: String,
+}
+
 /// Defense-in-depth per-message `CleanupGuard` protection verification executed
 /// inside transactions prior to local cleanup mutation or `approval_queue`
 /// enqueueing/execution.
 pub(crate) fn evaluate_message_protections_tx(
     tx: &rusqlite::Transaction<'_>,
     message_ids: &[String],
+    action: CleanupAction,
 ) -> Result<Vec<MessageProtectionCheck>, CoreError> {
     let whitelist = Storage::load_whitelist_entries_on_conn(tx)?;
     let mut results = Vec::with_capacity(message_ids.len());
 
     let mut stmt = tx.prepare(
-        "SELECT id, account_id, remote_uid, from_email, from_domain,
-                is_starred, folder_role
+        "SELECT id, account_id, remote_folder, remote_uid, remote_uid_valid,
+                from_email, from_domain, is_starred, folder_role
          FROM messages
          WHERE id = ?1",
     )?;
 
     for id in message_ids {
-        let row: Option<(String, String, i64, String, String, bool, String)> =
-            stmt.query_row(params![id], |r| {
-                Ok((
-                    r.get(0)?,
-                    r.get(1)?,
-                    r.get(2)?,
-                    r.get(3)?,
-                    r.get(4)?,
-                    r.get::<_, i64>(5)? != 0,
-                    r.get(6)?,
-                ))
+        let row: Option<ProtectionRow> = stmt
+            .query_row(params![id], |r| {
+                Ok(ProtectionRow {
+                    msg_id: r.get(0)?,
+                    account_id: r.get(1)?,
+                    remote_folder: r.get(2)?,
+                    remote_uid_i64: r.get(3)?,
+                    remote_uid_valid: r.get::<_, i64>(4)? != 0,
+                    from_email: r.get(5)?,
+                    from_domain: r.get(6)?,
+                    is_starred: r.get::<_, i64>(7)? != 0,
+                    folder_role: r.get(8)?,
+                })
             })
             .optional()?;
 
-        let Some((
+        let Some(ProtectionRow {
             msg_id,
             account_id,
+            remote_folder,
             remote_uid_i64,
+            remote_uid_valid,
             from_email,
             from_domain,
             is_starred,
             folder_role,
-        )) = row
+        }) = row
         else {
             results.push(MessageProtectionCheck::NotFoundOrExpunged {
                 message_id: id.clone(),
@@ -396,6 +429,15 @@ pub(crate) fn evaluate_message_protections_tx(
         if folder_role == "expunged" {
             results.push(MessageProtectionCheck::NotFoundOrExpunged {
                 message_id: msg_id,
+            });
+            continue;
+        }
+        if (action == CleanupAction::Archive && folder_role == "archive")
+            || (action == CleanupAction::Trash && folder_role == "trash")
+        {
+            results.push(MessageProtectionCheck::AlreadyInTargetRole {
+                message_id: msg_id,
+                folder_role,
             });
             continue;
         }
@@ -416,7 +458,9 @@ pub(crate) fn evaluate_message_protections_tx(
         results.push(MessageProtectionCheck::Eligible {
             message_id: msg_id,
             account_id,
+            remote_folder,
             remote_uid,
+            remote_uid_valid,
             from_email,
             from_domain,
             folder_role,

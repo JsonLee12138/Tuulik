@@ -1,0 +1,702 @@
+//! ADR-002 batched approval preparation, rejection, fail-closed `Expunge`
+//! verification, and distillation proposal application.
+
+use std::collections::BTreeMap;
+
+use rusqlite::{OptionalExtension, params};
+use uuid::Uuid;
+
+use super::guard::{MessageProtectionCheck, evaluate_message_protections_tx};
+use super::outbox::{
+    ExpungeCleanupApprovalPayload, compute_mutation_idempotency_key,
+    enqueue_mutation_on_tx,
+};
+use crate::distillation::DistillationApprovalPayload;
+use crate::domain::{
+    ApprovalKind, ApprovalStatus, RuleMatchType, RuleSource, Urgency,
+};
+use crate::dto::ApprovalDecisionDto;
+use crate::dto_phase3b_4a::{
+    BatchApprovalItemResultDto, BatchApprovalResultStatus, CleanupAction,
+    MessageBehaviorAction, MutationAction,
+};
+use crate::error::CoreError;
+use crate::service::format_unix_rfc3339;
+use crate::storage::{ApprovalRecord, Storage};
+
+/// Prepared result returned by [`Storage::prepare_approval_decision`] inside
+/// `TuulikService::resolve_approval_batch`.
+#[derive(Clone, Debug)]
+pub(crate) enum PreparedApprovalContext {
+    ImmediateOutcome(BatchApprovalItemResultDto),
+    NeedsExecution {
+        record: ApprovalRecord,
+        decision: ApprovalDecisionDto,
+    },
+}
+
+impl Storage {
+    /// Prepare a single decision inside `resolve_approval_batch` without
+    /// calling `OsAuthVerifier` while holding the `Storage` lock.
+    pub(crate) fn prepare_approval_decision(
+        &mut self,
+        decision: &ApprovalDecisionDto,
+        now_secs: i64,
+    ) -> Result<PreparedApprovalContext, CoreError> {
+        let Some(record) = self.get_approval(&decision.proposal_id)? else {
+            return Ok(PreparedApprovalContext::ImmediateOutcome(
+                BatchApprovalItemResultDto {
+                    proposal_id: decision.proposal_id.clone(),
+                    status: BatchApprovalResultStatus::Failed,
+                    os_auth_verified: false,
+                    message: format!(
+                        "approval proposal `{}` not found",
+                        decision.proposal_id
+                    ),
+                },
+            ));
+        };
+
+        if record.status != ApprovalStatus::PendingBatchReview {
+            return Ok(PreparedApprovalContext::ImmediateOutcome(
+                BatchApprovalItemResultDto {
+                    proposal_id: decision.proposal_id.clone(),
+                    status: BatchApprovalResultStatus::Failed,
+                    os_auth_verified: false,
+                    message: format!(
+                        "approval proposal `{}` is already resolved ({})",
+                        decision.proposal_id,
+                        record.status.as_str()
+                    ),
+                },
+            ));
+        }
+
+        if !decision.approved {
+            let outcome = self.reject_approval_item_atomic(
+                &record,
+                decision.reviewer_note.as_deref(),
+                now_secs,
+            )?;
+            return Ok(PreparedApprovalContext::ImmediateOutcome(outcome));
+        }
+
+        Ok(PreparedApprovalContext::NeedsExecution {
+            record,
+            decision: decision.clone(),
+        })
+    }
+
+    pub(crate) fn record_os_auth_denial_audit(
+        &self,
+        record: &ApprovalRecord,
+        reason: &str,
+        now_secs: i64,
+    ) -> Result<(), CoreError> {
+        let audit_id = Uuid::new_v4().to_string();
+        self.conn.execute(
+            "INSERT INTO audit_logs (
+                id, actor, action, affected_count, os_auth_verified,
+                detail_json, created_at
+             ) VALUES (?1, 'gui_user', ?2, ?3, 0, ?4, ?5)",
+            params![
+                audit_id,
+                format!("{}:os_auth_denied", record.summary.kind.as_str()),
+                i64::from(record.summary.affected_count),
+                serde_json::json!({
+                    "proposalId": record.summary.id,
+                    "status": ApprovalStatus::PendingBatchReview,
+                    "reason": reason,
+                })
+                .to_string(),
+                now_secs,
+            ],
+        )?;
+        Ok(())
+    }
+
+    fn reject_approval_item_atomic(
+        &mut self,
+        record: &ApprovalRecord,
+        reviewer_note: Option<&str>,
+        now_secs: i64,
+    ) -> Result<BatchApprovalItemResultDto, CoreError> {
+        let resolved_at = format_unix_rfc3339(now_secs);
+        let tx = self.conn.transaction()?;
+        let affected = tx.execute(
+            "UPDATE approval_queue
+             SET status = ?2, resolved_at = ?3, reviewer_note = ?4
+             WHERE id = ?1 AND status = ?5",
+            params![
+                record.summary.id,
+                ApprovalStatus::Rejected.as_str(),
+                resolved_at,
+                reviewer_note,
+                ApprovalStatus::PendingBatchReview.as_str(),
+            ],
+        )?;
+        if affected == 0 {
+            return Ok(BatchApprovalItemResultDto {
+                proposal_id: record.summary.id.clone(),
+                status: BatchApprovalResultStatus::Failed,
+                os_auth_verified: false,
+                message: format!(
+                    "approval proposal `{}` is already resolved",
+                    record.summary.id
+                ),
+            });
+        }
+        tx.execute(
+            "UPDATE distillation_proposals
+             SET status = 'rejected', resolved_at = ?2
+             WHERE approval_id = ?1 AND status = 'pending'",
+            params![record.summary.id, now_secs],
+        )?;
+        tx.execute(
+            "INSERT INTO audit_logs (
+                id, actor, action, affected_count, os_auth_verified,
+                detail_json, created_at
+             ) VALUES (?1, 'gui_user', ?2, ?3, 0, ?4, ?5)",
+            params![
+                Uuid::new_v4().to_string(),
+                format!("{}.rejected", record.summary.kind.as_str()),
+                i64::from(record.summary.affected_count),
+                serde_json::json!({
+                    "proposalId": record.summary.id,
+                    "status": "rejected",
+                    "reviewerNote": reviewer_note,
+                })
+                .to_string(),
+                now_secs,
+            ],
+        )?;
+        tx.commit()?;
+
+        Ok(BatchApprovalItemResultDto {
+            proposal_id: record.summary.id.clone(),
+            status: BatchApprovalResultStatus::Rejected,
+            os_auth_verified: false,
+            message: "proposal rejected".to_owned(),
+        })
+    }
+
+    pub(crate) fn apply_approved_proposal_atomic(
+        &mut self,
+        record: &ApprovalRecord,
+        reviewer_note: Option<&str>,
+        os_auth_verified: bool,
+        now_secs: i64,
+    ) -> Result<BatchApprovalItemResultDto, CoreError> {
+        if record.summary.kind.requires_os_auth() && !os_auth_verified {
+            return Ok(BatchApprovalItemResultDto {
+                proposal_id: record.summary.id.clone(),
+                status: BatchApprovalResultStatus::Failed,
+                os_auth_verified: false,
+                message: "OS authentication required (fail-closed)".to_owned(),
+            });
+        }
+
+        let resolved_at = format_unix_rfc3339(now_secs);
+        let audit_id = Uuid::new_v4().to_string();
+        let tx = self.conn.transaction()?;
+
+        // Guarded status lock check prevents TOCTOU double execution.
+        let still_pending: Option<i64> = tx
+            .query_row(
+                "SELECT 1
+                 FROM approval_queue
+                 WHERE id = ?1 AND status = ?2",
+                params![
+                    record.summary.id,
+                    ApprovalStatus::PendingBatchReview.as_str(),
+                ],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if still_pending.is_none() {
+            return Ok(BatchApprovalItemResultDto {
+                proposal_id: record.summary.id.clone(),
+                status: BatchApprovalResultStatus::Failed,
+                os_auth_verified: false,
+                message: format!(
+                    "approval proposal `{}` is already resolved",
+                    record.summary.id
+                ),
+            });
+        }
+
+        match record.summary.kind {
+            ApprovalKind::ExpungeMessages
+            | ApprovalKind::BulkCrossCategoryDelete => {
+                execute_expunge_approval_tx(
+                    tx,
+                    record,
+                    reviewer_note,
+                    os_auth_verified,
+                    now_secs,
+                    &resolved_at,
+                    &audit_id,
+                )
+            }
+            ApprovalKind::HighRiskRuleChange
+            | ApprovalKind::HighRiskUnsubscribe => execute_distill_approval_tx(
+                tx,
+                record,
+                reviewer_note,
+                os_auth_verified,
+                now_secs,
+                &resolved_at,
+                &audit_id,
+            ),
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn execute_distill_approval_tx(
+    tx: rusqlite::Transaction<'_>,
+    record: &ApprovalRecord,
+    reviewer_note: Option<&str>,
+    os_auth_verified: bool,
+    now_secs: i64,
+    resolved_at: &str,
+    audit_id: &str,
+) -> Result<BatchApprovalItemResultDto, CoreError> {
+    let parsed = serde_json::from_str::<DistillationApprovalPayload>(
+        &record.payload_json,
+    )
+    .ok();
+    let (result_status, approval_db_status, detail_msg) =
+        if let Some(payload) = parsed {
+            apply_distillation_approval_payload_tx(&tx, &payload, now_secs)?
+        } else {
+            (
+                BatchApprovalResultStatus::Approved,
+                ApprovalStatus::Approved,
+                "proposal approved".to_owned(),
+            )
+        };
+
+    if result_status == BatchApprovalResultStatus::Failed {
+        return Ok(BatchApprovalItemResultDto {
+            proposal_id: record.summary.id.clone(),
+            status: BatchApprovalResultStatus::Failed,
+            os_auth_verified,
+            message: detail_msg,
+        });
+    }
+
+    tx.execute(
+        "UPDATE approval_queue
+         SET status = ?2, resolved_at = ?3, reviewer_note = ?4
+         WHERE id = ?1",
+        params![
+            record.summary.id,
+            approval_db_status.as_str(),
+            resolved_at,
+            reviewer_note,
+        ],
+    )?;
+    tx.execute(
+        "UPDATE distillation_proposals
+         SET status = 'applied', resolved_at = ?2
+         WHERE approval_id = ?1 AND status = 'pending'",
+        params![record.summary.id, now_secs],
+    )?;
+    tx.execute(
+        "INSERT INTO audit_logs (
+            id, actor, action, affected_count, os_auth_verified,
+            detail_json, created_at
+         ) VALUES (?1, 'gui_user', ?2, ?3, ?4, ?5, ?6)",
+        params![
+            audit_id,
+            record.summary.kind.as_str(),
+            i64::from(record.summary.affected_count),
+            i32::from(os_auth_verified),
+            serde_json::json!({
+                "proposalId": record.summary.id,
+                "status": approval_db_status.as_str(),
+                "message": detail_msg,
+                "reviewerNote": reviewer_note,
+            })
+            .to_string(),
+            now_secs,
+        ],
+    )?;
+    tx.commit()?;
+
+    Ok(BatchApprovalItemResultDto {
+        proposal_id: record.summary.id.clone(),
+        status: result_status,
+        os_auth_verified,
+        message: detail_msg,
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn execute_expunge_approval_tx(
+    tx: rusqlite::Transaction<'_>,
+    record: &ApprovalRecord,
+    reviewer_note: Option<&str>,
+    os_auth_verified: bool,
+    now_secs: i64,
+    resolved_at: &str,
+    audit_id: &str,
+) -> Result<BatchApprovalItemResultDto, CoreError> {
+    let payload = serde_json::from_str::<ExpungeCleanupApprovalPayload>(
+        &record.payload_json,
+    )
+    .map_err(|err| {
+        CoreError::InvalidInput(format!(
+            "invalid expunge proposal payload: {err}"
+        ))
+    })?;
+
+    let checks = evaluate_message_protections_tx(
+        &tx,
+        &payload.message_ids,
+        CleanupAction::Expunge,
+    )?;
+    let mut by_account_folder: BTreeMap<(String, String), Vec<(String, u32)>> =
+        BTreeMap::new();
+    let mut skipped_count = 0_u32;
+    let mut unverified_uid_count = 0_u32;
+
+    for check in checks {
+        match check {
+            MessageProtectionCheck::Eligible {
+                message_id,
+                account_id,
+                remote_folder,
+                remote_uid,
+                remote_uid_valid,
+                ..
+            } => {
+                let folder = remote_folder.trim().to_owned();
+                if !remote_uid_valid || remote_uid == 0 || folder.is_empty() {
+                    unverified_uid_count =
+                        unverified_uid_count.saturating_add(1);
+                } else {
+                    by_account_folder
+                        .entry((account_id, folder))
+                        .or_default()
+                        .push((message_id, remote_uid));
+                }
+            }
+            MessageProtectionCheck::ProtectedStarred { .. }
+            | MessageProtectionCheck::ProtectedWhitelist { .. }
+            | MessageProtectionCheck::NotFoundOrExpunged { .. }
+            | MessageProtectionCheck::AlreadyInTargetRole { .. } => {
+                skipped_count = skipped_count.saturating_add(1);
+            }
+        }
+    }
+
+    // Fail-closed: NEVER expunge or guess a Trash UID when any candidate lacks a
+    // verified folder-scoped `remote_uid` for its `remote_folder`.
+    if unverified_uid_count > 0 {
+        tx.execute(
+            "INSERT INTO audit_logs (
+                id, actor, action, affected_count, os_auth_verified,
+                detail_json, created_at
+             ) VALUES (?1, 'gui_user', 'cleanup.expunge_deferred', 0, ?2, ?3, ?4)",
+            params![
+                audit_id,
+                i32::from(os_auth_verified),
+                serde_json::json!({
+                    "proposalId": record.summary.id,
+                    "status": "deferred_unverified_uid",
+                    "unverifiedUidCount": unverified_uid_count,
+                    "skippedProtectedCount": skipped_count,
+                    "reviewerNote": reviewer_note,
+                })
+                .to_string(),
+                now_secs,
+            ],
+        )?;
+        tx.commit()?;
+        return Ok(BatchApprovalItemResultDto {
+            proposal_id: record.summary.id.clone(),
+            status: BatchApprovalResultStatus::Failed,
+            os_auth_verified,
+            message: format!(
+                "fail-closed: {unverified_uid_count} message(s) lack a verified folder-scoped remote UID; sync target folder before expunging"
+            ),
+        });
+    }
+
+    let mut executed_count = 0_u32;
+    let mut mutation_ids = Vec::new();
+    for ((account_id, source_folder), mut pairs) in by_account_folder {
+        pairs.sort_by(|a, b| a.0.cmp(&b.0));
+        let sorted_ids: Vec<String> =
+            pairs.iter().map(|(id, _)| id.clone()).collect();
+        let sorted_uids: Vec<u32> = pairs.iter().map(|(_, uid)| *uid).collect();
+        let idempotency_key = compute_mutation_idempotency_key(
+            &format!("approval:{}", record.summary.id),
+            &account_id,
+            &source_folder,
+            MutationAction::Expunge,
+            &sorted_ids,
+        );
+        let (mut_id, _existing_audit, was_inserted) = enqueue_mutation_on_tx(
+            &tx,
+            &idempotency_key,
+            &account_id,
+            &source_folder,
+            MutationAction::Expunge,
+            &serde_json::to_string(&sorted_ids)?,
+            &serde_json::to_string(&sorted_uids)?,
+            Some(audit_id),
+            now_secs,
+        )?;
+        mutation_ids.push(mut_id);
+
+        if was_inserted {
+            for message_id in &sorted_ids {
+                tx.execute(
+                    "UPDATE messages
+                     SET folder_role = 'expunged',
+                         is_deleted_local = 1,
+                         cleaned_at = COALESCE(cleaned_at, ?2)
+                     WHERE id = ?1",
+                    params![message_id, now_secs],
+                )?;
+                tx.execute(
+                    "UPDATE analysis_records
+                     SET cleaned_at = COALESCE(cleaned_at, ?2)
+                     WHERE message_id = ?1",
+                    params![message_id, now_secs],
+                )?;
+                tx.execute(
+                    "INSERT INTO message_behaviors (
+                        id, message_id, action, created_at
+                     ) VALUES (?1, ?2, ?3, ?4)",
+                    params![
+                        format!("beh-{}", Uuid::new_v4()),
+                        message_id,
+                        MessageBehaviorAction::Deleted.as_str(),
+                        now_secs,
+                    ],
+                )?;
+                executed_count = executed_count.saturating_add(1);
+            }
+        }
+    }
+
+    tx.execute(
+        "UPDATE approval_queue
+         SET status = ?2, resolved_at = ?3, reviewer_note = ?4
+         WHERE id = ?1",
+        params![
+            record.summary.id,
+            ApprovalStatus::Executed.as_str(),
+            resolved_at,
+            reviewer_note,
+        ],
+    )?;
+
+    tx.execute(
+        "INSERT INTO audit_logs (
+            id, actor, action, affected_count, os_auth_verified,
+            detail_json, created_at
+         ) VALUES (?1, 'gui_user', ?2, ?3, ?4, ?5, ?6)",
+        params![
+            audit_id,
+            record.summary.kind.as_str(),
+            i64::from(executed_count),
+            i32::from(os_auth_verified),
+            serde_json::json!({
+                "proposalId": record.summary.id,
+                "status": "executed",
+                "executedCount": executed_count,
+                "skippedProtectedCount": skipped_count,
+                "mutationIds": mutation_ids,
+                "reviewerNote": reviewer_note,
+            })
+            .to_string(),
+            now_secs,
+        ],
+    )?;
+    tx.commit()?;
+
+    Ok(BatchApprovalItemResultDto {
+        proposal_id: record.summary.id.clone(),
+        status: BatchApprovalResultStatus::Executed,
+        os_auth_verified,
+        message: format!(
+            "executed expunge for {executed_count} message(s) (skipped {skipped_count} protected)"
+        ),
+    })
+}
+
+fn deactivate_superseded_rules_tx(
+    tx: &rusqlite::Transaction<'_>,
+    match_type: RuleMatchType,
+    match_value_lc: &str,
+    account_scope: Option<&str>,
+    now_secs: i64,
+) -> Result<(), CoreError> {
+    tx.execute(
+        "UPDATE rules
+         SET enabled = 0, updated_at = ?4
+         WHERE match_type = ?1
+           AND LOWER(match_value) = ?2
+           AND account_scope IS ?3
+           AND pinned = 0
+           AND enabled = 1",
+        params![match_type.as_str(), match_value_lc, account_scope, now_secs],
+    )?;
+    Ok(())
+}
+
+fn apply_distillation_approval_payload_tx(
+    tx: &rusqlite::Transaction<'_>,
+    payload: &DistillationApprovalPayload,
+    now_secs: i64,
+) -> Result<(BatchApprovalResultStatus, ApprovalStatus, String), CoreError> {
+    match payload.proposal_type.as_str() {
+        "add_l0" | "suggest_silent" => {
+            let Some(match_type) = payload.match_type else {
+                return Ok((
+                    BatchApprovalResultStatus::Failed,
+                    ApprovalStatus::PendingBatchReview,
+                    "missing matchType in rule proposal".to_owned(),
+                ));
+            };
+            let Some(match_value) = payload.match_value.as_deref() else {
+                return Ok((
+                    BatchApprovalResultStatus::Failed,
+                    ApprovalStatus::PendingBatchReview,
+                    "missing matchValue in rule proposal".to_owned(),
+                ));
+            };
+            let normalized = match_value.trim().to_ascii_lowercase();
+            let target_cat = payload
+                .target_category_id
+                .as_deref()
+                .unwrap_or("newsletter");
+            let urgency = payload.target_urgency.unwrap_or(Urgency::Silent);
+            let rule_id = format!("rule-{}", Uuid::new_v4());
+            let source = if payload.proposal_type == "suggest_silent" {
+                RuleSource::MonthlyDistill
+            } else {
+                RuleSource::DailyDistill
+            };
+
+            deactivate_superseded_rules_tx(
+                tx,
+                match_type,
+                &normalized,
+                payload.account_scope.as_deref(),
+                now_secs,
+            )?;
+
+            tx.execute(
+                "INSERT INTO rules (
+                    id, match_type, match_value, account_scope,
+                    target_category_id, urgency_override, source, pinned,
+                    priority, hit_count, correction_count, enabled,
+                    distill_run_id, created_at, updated_at
+                 ) VALUES (
+                    ?1, ?2, ?3, ?4, ?5, ?6, ?7, 0, 120, 0, 0, 1, ?8, ?9, ?9
+                 )",
+                params![
+                    rule_id,
+                    match_type.as_str(),
+                    normalized,
+                    payload.account_scope,
+                    target_cat,
+                    urgency.as_str(),
+                    source.as_str(),
+                    payload.run_id,
+                    now_secs,
+                ],
+            )?;
+            Ok((
+                BatchApprovalResultStatus::Executed,
+                ApprovalStatus::Executed,
+                format!("applied L0 rule `{rule_id}` for `{match_value}`"),
+            ))
+        }
+        "demote_l0" => {
+            let Some(rule_id) = payload.rule_id.as_deref() else {
+                return Ok((
+                    BatchApprovalResultStatus::Failed,
+                    ApprovalStatus::PendingBatchReview,
+                    "missing ruleId in demote_l0 proposal".to_owned(),
+                ));
+            };
+            let pinned: Option<i64> = tx
+                .query_row(
+                    "SELECT pinned FROM rules WHERE id = ?1",
+                    params![rule_id],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if pinned == Some(1) {
+                return Ok((
+                    BatchApprovalResultStatus::Failed,
+                    ApprovalStatus::PendingBatchReview,
+                    format!("rule `{rule_id}` is pinned and cannot be demoted"),
+                ));
+            }
+            tx.execute(
+                "UPDATE rules SET enabled = 0, updated_at = ?2 WHERE id = ?1",
+                params![rule_id, now_secs],
+            )?;
+            Ok((
+                BatchApprovalResultStatus::Executed,
+                ApprovalStatus::Executed,
+                format!("disabled failing L0 rule `{rule_id}`"),
+            ))
+        }
+        "suggest_unsub" => {
+            if let Some(sender) = payload.sender_email.as_deref() {
+                let sender_lc = sender.trim().to_ascii_lowercase();
+                let target_cat = payload
+                    .target_category_id
+                    .as_deref()
+                    .unwrap_or("newsletter");
+                deactivate_superseded_rules_tx(
+                    tx,
+                    RuleMatchType::Sender,
+                    &sender_lc,
+                    payload.account_scope.as_deref(),
+                    now_secs,
+                )?;
+                let rule_id = format!("rule-{}", Uuid::new_v4());
+                tx.execute(
+                    "INSERT INTO rules (
+                        id, match_type, match_value, account_scope,
+                        target_category_id, urgency_override, source, pinned,
+                        priority, hit_count, correction_count, enabled,
+                        distill_run_id, created_at, updated_at
+                     ) VALUES (
+                        ?1, ?2, ?3, ?4, ?5, 'silent', 'monthly_distill', 0,
+                        110, 0, 0, 1, ?6, ?7, ?7
+                     )",
+                    params![
+                        rule_id,
+                        RuleMatchType::Sender.as_str(),
+                        sender_lc,
+                        payload.account_scope,
+                        target_cat,
+                        payload.run_id,
+                        now_secs,
+                    ],
+                )?;
+            }
+            Ok((
+                BatchApprovalResultStatus::Approved,
+                ApprovalStatus::Approved,
+                "approved unsubscribe / silence recommendation".to_owned(),
+            ))
+        }
+        _ => Ok((
+            BatchApprovalResultStatus::Approved,
+            ApprovalStatus::Approved,
+            "proposal approved".to_owned(),
+        )),
+    }
+}

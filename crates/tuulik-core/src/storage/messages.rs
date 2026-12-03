@@ -1,6 +1,8 @@
 //! Category and message DAO operations (`list_messages`, `get_message_detail`,
 //! `mark_message_read`, rich upsert with HTML sanitization).
 
+use std::collections::BTreeMap;
+
 use rusqlite::{OptionalExtension, params};
 
 use super::accounts::SyncCheckpointRecord;
@@ -157,11 +159,11 @@ impl Storage {
         &self,
         msg: &NewMessageRecord,
     ) -> Result<(), CoreError> {
-        upsert_message_on_conn(&self.conn, msg)
+        upsert_message_on_conn(&self.conn, msg, "INBOX")
     }
 
     /// Atomically apply a synced folder batch inside a single `SQLite`
-    /// transaction: optional `UIDVALIDITY` account message reset, bulk message
+    /// transaction: optional `UIDVALIDITY` folder message reset, bulk message
     /// upserts (preserving existing local `category_id`/`urgency`), and
     /// sync-checkpoint update.
     pub fn apply_synced_folder_batch(
@@ -171,16 +173,22 @@ impl Storage {
         messages: &[NewMessageRecord],
         checkpoint: &SyncCheckpointRecord,
     ) -> Result<u32, CoreError> {
+        let remote_folder = if checkpoint.folder.trim().is_empty() {
+            "INBOX"
+        } else {
+            checkpoint.folder.trim()
+        };
         let tx = self.conn.transaction()?;
         if uid_validity_reset {
             tx.execute(
-                "DELETE FROM messages WHERE account_id = ?1",
-                params![account_id],
+                "DELETE FROM messages
+                 WHERE account_id = ?1 AND remote_folder = ?2",
+                params![account_id, remote_folder],
             )?;
         }
         let mut ingested = 0_u32;
         for msg in messages {
-            upsert_message_on_conn(&tx, msg)?;
+            upsert_message_on_conn(&tx, msg, remote_folder)?;
             ingested = ingested.saturating_add(1);
         }
         tx.execute(
@@ -441,6 +449,134 @@ impl Storage {
         Ok(affected > 0)
     }
 
+    /// Explicitly update a message's IMAP `remote_folder`, optional `remote_uid`,
+    /// and folder-scoped `remote_uid_valid` flag.
+    pub fn set_message_remote_location(
+        &self,
+        message_id: &str,
+        remote_folder: &str,
+        remote_uid: Option<u32>,
+        remote_uid_valid: bool,
+    ) -> Result<bool, CoreError> {
+        let affected = if let Some(uid) = remote_uid {
+            self.conn.execute(
+                "UPDATE messages
+                 SET remote_folder = ?2,
+                     remote_uid = ?3,
+                     remote_uid_valid = ?4
+                 WHERE id = ?1",
+                params![
+                    message_id,
+                    remote_folder.trim(),
+                    i64::from(uid),
+                    i32::from(remote_uid_valid),
+                ],
+            )?
+        } else {
+            self.conn.execute(
+                "UPDATE messages
+                 SET remote_folder = ?2,
+                     remote_uid_valid = ?3
+                 WHERE id = ?1",
+                params![
+                    message_id,
+                    remote_folder.trim(),
+                    i32::from(remote_uid_valid),
+                ],
+            )?
+        };
+        Ok(affected > 0)
+    }
+
+    /// Inspect a message's persisted `(remote_folder, remote_uid, remote_uid_valid)`.
+    pub fn get_message_remote_location(
+        &self,
+        message_id: &str,
+    ) -> Result<Option<(String, u32, bool)>, CoreError> {
+        self.conn
+            .query_row(
+                "SELECT remote_folder, remote_uid, remote_uid_valid
+                 FROM messages
+                 WHERE id = ?1",
+                params![message_id],
+                |row| {
+                    let uid_i64: i64 = row.get(1)?;
+                    let valid_i64: i64 = row.get(2)?;
+                    Ok((
+                        row.get(0)?,
+                        u32::try_from(uid_i64).unwrap_or(0),
+                        valid_i64 != 0,
+                    ))
+                },
+            )
+            .optional()
+            .map_err(CoreError::from)
+    }
+
+    /// Update local `remote_folder` and destination UID after an IMAP `UID MOVE`
+    /// / `UID COPY` completes.
+    ///
+    /// When RFC 4315 `COPYUID` yields a valid positive destination UID (with no
+    /// `(account_id, remote_uid)` collision against another local row), updates
+    /// `(remote_folder, remote_uid, remote_uid_valid = 1)`; otherwise keeps
+    /// `remote_uid_valid = 0` so subsequent operations never issue stale source
+    /// UIDs inside `dest_folder`.
+    pub fn record_remote_folder_move(
+        &mut self,
+        account_id: &str,
+        message_ids: &[String],
+        old_uids: &[u32],
+        dest_folder: &str,
+        copied_uids: &BTreeMap<u32, u32>,
+    ) -> Result<usize, CoreError> {
+        let dest = dest_folder.trim();
+        if dest.is_empty() {
+            return Err(CoreError::InvalidInput(
+                "destFolder must be non-empty".to_owned(),
+            ));
+        }
+        let tx = self.conn.transaction()?;
+        let mut updated = 0_usize;
+        for (msg_id, &old_uid) in message_ids.iter().zip(old_uids.iter()) {
+            let new_uid_opt =
+                copied_uids.get(&old_uid).copied().filter(|&u| u > 0);
+            if let Some(new_uid) = new_uid_opt {
+                let collision: Option<i64> = tx
+                    .query_row(
+                        "SELECT 1
+                         FROM messages
+                         WHERE account_id = ?1 AND remote_uid = ?2 AND id != ?3
+                         LIMIT 1",
+                        params![account_id, i64::from(new_uid), msg_id],
+                        |r| r.get(0),
+                    )
+                    .optional()?;
+                if collision.is_none() {
+                    let affected = tx.execute(
+                        "UPDATE messages
+                         SET remote_folder = ?2,
+                             remote_uid = ?3,
+                             remote_uid_valid = 1
+                         WHERE id = ?1 AND account_id = ?4",
+                        params![msg_id, dest, i64::from(new_uid), account_id],
+                    )?;
+                    updated = updated.saturating_add(affected);
+                    continue;
+                }
+            }
+            let affected = tx.execute(
+                "UPDATE messages
+                 SET remote_folder = ?2,
+                     remote_uid_valid = 0
+                 WHERE id = ?1 AND account_id = ?3",
+                params![msg_id, dest, account_id],
+            )?;
+            updated = updated.saturating_add(affected);
+        }
+        tx.commit()?;
+        Ok(updated)
+    }
+
     /// Fetch stored unsubscribe headers for a message.
     pub fn get_message_unsubscribe_info(
         &self,
@@ -476,6 +612,7 @@ pub(super) fn parse_attachments_non_empty(att_json: &str) -> bool {
 fn upsert_message_on_conn(
     conn: &rusqlite::Connection,
     msg: &NewMessageRecord,
+    remote_folder: &str,
 ) -> Result<(), CoreError> {
     let (sanitized_html, has_remote_images, remote_image_count) =
         if let Some(raw_html) = &msg.body_html {
@@ -496,18 +633,21 @@ fn upsert_message_on_conn(
 
     conn.execute(
         "INSERT INTO messages (
-            id, account_id, remote_uid, thread_id, from_name, from_email,
-            from_domain, to_json, cc_json, subject, subject_fingerprint,
-            snippet, body_text, body_html_sanitized, has_remote_images,
-            remote_image_count, attachments_json, list_id, list_unsubscribe,
-            list_unsub_post, is_read, is_starred, category_id, urgency,
-            triage_source, received_at, created_at
+            id, account_id, remote_folder, remote_uid, remote_uid_valid,
+            thread_id, from_name, from_email, from_domain, to_json, cc_json,
+            subject, subject_fingerprint, snippet, body_text,
+            body_html_sanitized, has_remote_images, remote_image_count,
+            attachments_json, list_id, list_unsubscribe, list_unsub_post,
+            is_read, is_starred, category_id, urgency, triage_source,
+            received_at, created_at
         ) VALUES (
-            ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12,
-            ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25,
-            ?26, ?26
+            ?1, ?2, ?3, ?4, 1, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13,
+            ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26,
+            ?27, ?27
         )
         ON CONFLICT(account_id, remote_uid) DO UPDATE SET
+            remote_folder = excluded.remote_folder,
+            remote_uid_valid = 1,
             thread_id = excluded.thread_id,
             from_name = excluded.from_name,
             from_email = excluded.from_email,
@@ -531,6 +671,7 @@ fn upsert_message_on_conn(
         params![
             msg.id,
             msg.account_id,
+            remote_folder,
             msg.remote_uid,
             msg.thread_id,
             msg.from_name,

@@ -12,6 +12,13 @@ const SCHEMA_VERSION_3: i64 = 3;
 const SCHEMA_VERSION_4: i64 = 4;
 const SCHEMA_VERSION_5: i64 = 5;
 const SCHEMA_VERSION_6: i64 = 6;
+const SCHEMA_VERSION_7: i64 = 7;
+
+const MIGRATION_V7_SQL: &str = r"
+ALTER TABLE messages ADD COLUMN remote_folder TEXT NOT NULL DEFAULT 'INBOX';
+ALTER TABLE messages ADD COLUMN remote_uid_valid INTEGER NOT NULL DEFAULT 1;
+ALTER TABLE mutation_queue ADD COLUMN source_folder TEXT NOT NULL DEFAULT 'INBOX';
+";
 
 const MIGRATION_V6_SQL: &str = r"
 ALTER TABLE messages ADD COLUMN list_unsubscribe TEXT;
@@ -611,6 +618,17 @@ impl Storage {
                 "INSERT INTO schema_migrations (version, applied_at)
                  VALUES (?1, strftime('%s', 'now'))",
                 params![SCHEMA_VERSION_6],
+            )?;
+            tx.commit()?;
+        }
+
+        if current_version < SCHEMA_VERSION_7 {
+            let tx = self.conn.transaction()?;
+            tx.execute_batch(MIGRATION_V7_SQL)?;
+            tx.execute(
+                "INSERT INTO schema_migrations (version, applied_at)
+                 VALUES (?1, strftime('%s', 'now'))",
+                params![SCHEMA_VERSION_7],
             )?;
             tx.commit()?;
         }

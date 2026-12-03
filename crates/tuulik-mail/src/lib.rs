@@ -53,18 +53,19 @@ pub use provider::{
 };
 pub use transport::{
     AsyncMailTransport, BasicSyncEngine, BoxMailFuture, DiscoveredFolder,
-    FetchedAttachmentMeta, FetchedEnvelope, IdleKeepalivePolicy, MailTransport,
-    MockMailTransport, NewMailEvent, NewMailSummary, OutboundMessage,
-    ProtocolKind, RemoteMutation, SessionState, SyncBatch, SyncCheckpoint,
-    SyncEngine, WatchEvent,
+    FetchedAttachmentMeta, FetchedEnvelope, IdleKeepalivePolicy,
+    ImapMoveOutcome, MailTransport, MockMailTransport, NewMailEvent,
+    NewMailSummary, OutboundMessage, ProtocolKind, RemoteMutation,
+    SessionState, SyncBatch, SyncCheckpoint, SyncEngine, WatchEvent,
 };
 pub use unsubscribe::{
     BoxUnsubscribeFuture, DnsResolver, MAX_UNSUBSCRIBE_RESPONSE_BYTES,
     ParsedUnsubscribeHeaders, RFC8058_ONE_CLICK_BODY,
     RustlsUnsubscribeTransport, TokioDnsResolver, UNSUBSCRIBE_IO_TIMEOUT,
     UnsubscribeHttpResponse, UnsubscribeHttpTransport, ValidatedUnsubscribeUrl,
-    execute_rfc8058_unsubscribe, is_public_unicast_ip,
-    parse_unsubscribe_headers, resolve_and_pin_public_addr,
+    execute_rfc8058_unsubscribe, execute_rfc8058_unsubscribe_with_timeout,
+    is_public_unicast_ip, parse_unsubscribe_headers,
+    resolve_and_pin_public_addr, send_one_click_over_stream,
     validate_unsubscribe_url,
 };
 

@@ -15,21 +15,26 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
-use tokio::sync::watch;
+use tokio::sync::{Semaphore, watch};
+use tokio::task::JoinSet;
 use tracing::{debug, warn};
 use tuulik_core::{
     AccountSyncRecord, AuthMode, CoreError, MutationAction, MutationQueueItem,
     MutationStatus, TuulikService,
 };
 use tuulik_mail::{
-    CanonicalFolderRole, DiscoveredFolder, ImapCredentials, ImapSession,
-    MailError, ProviderProfile, RemoteMutation, decode_mutf7_lossy,
+    CanonicalFolderRole, DiscoveredFolder, ImapCredentials, ImapMoveOutcome,
+    ImapSession, MailError, ProviderProfile, RemoteMutation,
+    decode_mutf7_lossy,
 };
 
 use crate::sync_runner::{LiveImapSyncExecutor, resolve_provider_profile};
 
 /// Default outbox polling interval when draining queued remote mutations.
 pub const DEFAULT_OUTBOX_POLL_INTERVAL: Duration = Duration::from_secs(2);
+
+/// Maximum number of accounts whose due outbox mutations execute in parallel.
+pub const DEFAULT_OUTBOX_MAX_CONCURRENCY: usize = 8;
 
 /// Boxed future alias returned by [`RemoteMutationExecutor`].
 pub type BoxMutationFuture<'a> =
@@ -63,42 +68,61 @@ impl LiveImapMutationExecutor {
         service: &Arc<TuulikService>,
         item: &MutationQueueItem,
     ) -> Result<(), MailError> {
-        let remote_uids: Vec<u32> = item
-            .remote_uids
-            .iter()
-            .copied()
-            .filter(|&u| u > 0)
-            .collect();
-        if remote_uids.is_empty() {
-            return Ok(());
+        let source_folder = item.source_folder.trim().to_owned();
+        if source_folder.is_empty() {
+            return Err(MailError::Protocol(format!(
+                "fail-closed: outbox mutation `{}` missing source_folder",
+                item.id
+            )));
         }
+        if item.remote_uids.is_empty() || item.remote_uids.contains(&0) {
+            return Err(MailError::Protocol(format!(
+                "fail-closed: outbox mutation `{}` lacks valid folder-scoped remote UID",
+                item.id
+            )));
+        }
+        let remote_uids = item.remote_uids.clone();
 
-        let accounts = service
-            .list_account_sync_records(Some(&item.account_id))
-            .map_err(|err| {
-                MailError::Transport(format!("failed loading accounts: {err}"))
-            })?;
-        let account = accounts.into_iter().next().ok_or_else(|| {
-            MailError::Transport(format!(
-                "account `{}` not found for outbox mutation `{}`",
-                item.account_id, item.id
-            ))
-        })?;
-
-        let secret = service
-            .get_account_secret(&account.id)
-            .map_err(|err| {
+        let svc = Arc::clone(service);
+        let account_id = item.account_id.clone();
+        let mutation_id = item.id.clone();
+        let (account, secret) = tokio::task::spawn_blocking(move || {
+            let accounts = svc
+                .list_account_sync_records(Some(&account_id))
+                .map_err(|err| {
+                    MailError::Transport(format!(
+                        "failed loading accounts: {err}"
+                    ))
+                })?;
+            let account = accounts.into_iter().next().ok_or_else(|| {
                 MailError::Transport(format!(
-                    "failed loading secret for `{}`: {err}",
-                    account.id
-                ))
-            })?
-            .ok_or_else(|| {
-                MailError::AuthExpired(format!(
-                    "credentials missing for account `{}`",
-                    account.id
+                    "account `{account_id}` not found for outbox mutation `{mutation_id}`"
                 ))
             })?;
+
+            let secret = svc
+                .get_account_secret(&account.id)
+                .map_err(|err| {
+                    MailError::Transport(format!(
+                        "failed loading secret for `{}`: {err}",
+                        account.id
+                    ))
+                })?
+                .ok_or_else(|| {
+                    MailError::AuthExpired(format!(
+                        "credentials missing for account `{}`",
+                        account.id
+                    ))
+                })?;
+
+            Ok::<_, MailError>((account, secret))
+        })
+        .await
+        .map_err(|err| {
+            MailError::Transport(format!(
+                "blocking outbox DB/keystore read panicked: {err}"
+            ))
+        })??;
 
         let profile = resolve_provider_profile(&account.provider_id);
         let (creds, oauth_cfg) = self
@@ -107,11 +131,18 @@ impl LiveImapMutationExecutor {
             .await?;
 
         let first = self
-            .run_once(&account, profile, &creds, item.action, &remote_uids)
+            .run_once(
+                &account,
+                profile,
+                &creds,
+                &source_folder,
+                item.action,
+                &remote_uids,
+            )
             .await;
 
-        match first {
-            Ok(()) => Ok(()),
+        let move_outcome = match first {
+            Ok(outcome) => outcome,
             Err(MailError::AuthExpired(_))
                 if account.auth_mode == AuthMode::Oauth2Pkce =>
             {
@@ -131,13 +162,50 @@ impl LiveImapMutationExecutor {
                     &account,
                     profile,
                     &refreshed,
+                    &source_folder,
                     item.action,
                     &remote_uids,
                 )
-                .await
+                .await?
             }
-            Err(err) => Err(err),
+            Err(err) => return Err(err),
+        };
+
+        if let Some(outcome) = move_outcome {
+            let svc = Arc::clone(service);
+            let acct_id = item.account_id.clone();
+            let message_ids = item.message_ids.clone();
+            let old_uids = remote_uids;
+            match tokio::task::spawn_blocking(move || {
+                svc.record_remote_folder_move(
+                    &acct_id,
+                    &message_ids,
+                    &old_uids,
+                    &outcome.dest_folder,
+                    &outcome.copied_uids,
+                )
+            })
+            .await
+            {
+                Ok(Ok(_)) => {}
+                Ok(Err(err)) => {
+                    warn!(
+                        mutation_id = %item.id,
+                        account_id = %item.account_id,
+                        "outbox worker failed recording COPYUID move location: {err}"
+                    );
+                }
+                Err(err) => {
+                    warn!(
+                        mutation_id = %item.id,
+                        account_id = %item.account_id,
+                        "blocking COPYUID move location task panicked: {err}"
+                    );
+                }
+            }
         }
+
+        Ok(())
     }
 
     async fn run_once(
@@ -145,9 +213,10 @@ impl LiveImapMutationExecutor {
         account: &AccountSyncRecord,
         profile: &'static ProviderProfile,
         creds: &ImapCredentials,
+        source_folder: &str,
         action: MutationAction,
         remote_uids: &[u32],
-    ) -> Result<(), MailError> {
+    ) -> Result<Option<ImapMoveOutcome>, MailError> {
         let cap = account
             .max_concurrency
             .min(profile.max_concurrent_conns)
@@ -177,52 +246,45 @@ impl LiveImapMutationExecutor {
         let (archive_folder, trash_folder) =
             resolve_archive_and_trash_folders(&folders, profile);
 
-        if action == MutationAction::Expunge {
-            if session.select_folder(&trash_folder, false).await.is_err() {
-                let _ = session.select_folder("INBOX", false).await?;
-            }
-            let mutation = RemoteMutation::Expunge {
-                remote_uids: remote_uids.to_vec(),
-            };
-            session
-                .apply_remote_mutation(
-                    &mutation,
-                    &archive_folder,
-                    &trash_folder,
-                )
-                .await?;
-        } else {
-            let _ = session.select_folder("INBOX", false).await?;
-            for &remote_uid in remote_uids {
-                let mutation = match action {
-                    MutationAction::Archive => {
-                        RemoteMutation::Archive { remote_uid }
-                    }
-                    MutationAction::Trash => {
-                        RemoteMutation::MoveToTrash { remote_uid }
-                    }
-                    MutationAction::MarkRead => RemoteMutation::SetRead {
-                        remote_uid,
-                        read: true,
-                    },
-                    MutationAction::MarkUnread => RemoteMutation::SetRead {
-                        remote_uid,
-                        read: false,
-                    },
-                    MutationAction::Expunge => unreachable!(),
-                };
+        // Strictly select the mutation's verified `source_folder` before
+        // issuing ANY UID-scoped command (`UID MOVE`, `UID STORE`, `UID EXPUNGE`).
+        let _ = session.select_folder(source_folder, false).await?;
+
+        let move_outcome = match action {
+            MutationAction::Expunge => {
                 session
                     .apply_remote_mutation(
-                        &mutation,
+                        &RemoteMutation::Expunge {
+                            remote_uids: remote_uids.to_vec(),
+                        },
                         &archive_folder,
                         &trash_folder,
                     )
                     .await?;
+                None
             }
-        }
+            MutationAction::Archive => {
+                Some(session.uid_move(remote_uids, &archive_folder).await?)
+            }
+            MutationAction::Trash => {
+                Some(session.uid_move(remote_uids, &trash_folder).await?)
+            }
+            MutationAction::MarkRead => {
+                session
+                    .uid_store_flags(remote_uids, "+FLAGS.SILENT", "\\Seen")
+                    .await?;
+                None
+            }
+            MutationAction::MarkUnread => {
+                session
+                    .uid_store_flags(remote_uids, "-FLAGS.SILENT", "\\Seen")
+                    .await?;
+                None
+            }
+        };
 
         let _ = session.logout().await;
-        Ok(())
+        Ok(move_outcome)
     }
 }
 
@@ -246,6 +308,7 @@ impl RemoteMutationExecutor for LiveImapMutationExecutor {
 pub struct OutboxWorker {
     service: Arc<TuulikService>,
     executor: Arc<dyn RemoteMutationExecutor>,
+    max_concurrency: usize,
 }
 
 impl OutboxWorker {
@@ -254,7 +317,25 @@ impl OutboxWorker {
         service: Arc<TuulikService>,
         executor: Arc<dyn RemoteMutationExecutor>,
     ) -> Self {
-        Self { service, executor }
+        Self::with_max_concurrency(
+            service,
+            executor,
+            DEFAULT_OUTBOX_MAX_CONCURRENCY,
+        )
+    }
+
+    /// Construct an outbox worker with an explicit bounded concurrency cap across
+    /// distinct accounts.
+    pub fn with_max_concurrency(
+        service: Arc<TuulikService>,
+        executor: Arc<dyn RemoteMutationExecutor>,
+        max_concurrency: usize,
+    ) -> Self {
+        Self {
+            service,
+            executor,
+            max_concurrency: max_concurrency.max(1),
+        }
     }
 
     /// Reset any stale `in_flight` mutations from an interrupted daemon run
@@ -263,82 +344,156 @@ impl OutboxWorker {
         self.service.recover_in_flight_mutations()
     }
 
-    /// Claim and execute at most one due `pending` mutation per account,
-    /// isolating errors so failures on Account A never starve Account B.
+    /// Claim and execute at most one due `pending` mutation per account with
+    /// bounded cross-account concurrency, isolating errors and avoiding
+    /// head-of-line blocking when one account stalls.
     ///
     /// Returns the number of mutations claimed and processed (succeeded or
     /// failed/backed off).
     pub async fn process_due_once(&self) -> usize {
-        let accounts = match self.service.list_accounts_with_due_mutations() {
-            Ok(list) => list,
-            Err(err) => {
+        let list_svc = Arc::clone(&self.service);
+        let accounts = match tokio::task::spawn_blocking(move || {
+            list_svc.list_accounts_with_due_mutations()
+        })
+        .await
+        {
+            Ok(Ok(list)) => list,
+            Ok(Err(err)) => {
                 warn!("outbox worker failed listing due accounts: {err}");
+                return 0;
+            }
+            Err(err) => {
+                warn!("outbox worker failed joining due accounts task: {err}");
                 return 0;
             }
         };
 
-        let mut processed = 0_usize;
-        for account_id in accounts {
-            let claimed = match self
-                .service
-                .claim_next_due_mutation_for_account(&account_id)
-            {
-                Ok(Some(item)) => item,
-                Ok(None) => continue,
-                Err(err) => {
-                    warn!(
-                        account_id = %account_id,
-                        "outbox worker failed claiming mutation: {err}"
-                    );
-                    continue;
-                }
-            };
+        if accounts.is_empty() {
+            return 0;
+        }
 
-            processed = processed.saturating_add(1);
-            match self.executor.execute(&self.service, &claimed).await {
-                Ok(()) => {
-                    if let Err(err) =
-                        self.service.mark_mutation_completed(&claimed.id)
-                    {
-                        warn!(
-                            mutation_id = %claimed.id,
-                            "outbox worker failed marking completed: {err}"
-                        );
-                    }
-                }
-                Err(err_msg) => {
-                    match self
-                        .service
-                        .mark_mutation_failed(&claimed.id, &err_msg)
-                    {
-                        Ok(MutationStatus::DeadLetter) => {
-                            warn!(
-                                mutation_id = %claimed.id,
-                                account_id = %claimed.account_id,
-                                "remote mutation moved to dead_letter: {err_msg}"
-                            );
-                        }
-                        Ok(status) => {
-                            debug!(
-                                mutation_id = %claimed.id,
-                                account_id = %claimed.account_id,
-                                ?status,
-                                "remote mutation failed and scheduled for backoff: {err_msg}"
-                            );
-                        }
-                        Err(db_err) => {
-                            warn!(
-                                mutation_id = %claimed.id,
-                                "outbox worker failed recording retry state: {db_err}"
-                            );
-                        }
-                    }
+        let sem = Arc::new(Semaphore::new(self.max_concurrency.max(1)));
+        let mut join_set = JoinSet::new();
+        for account_id in accounts {
+            let Ok(permit) = Arc::clone(&sem).acquire_owned().await else {
+                break;
+            };
+            let svc = Arc::clone(&self.service);
+            let executor = Arc::clone(&self.executor);
+            join_set.spawn(async move {
+                let _permit = permit;
+                process_account_due_mutation(svc, executor, account_id).await
+            });
+        }
+
+        let mut processed = 0_usize;
+        while let Some(joined) = join_set.join_next().await {
+            match joined {
+                Ok(count) => processed = processed.saturating_add(count),
+                Err(err) => {
+                    warn!("outbox worker per-account task panicked: {err}");
                 }
             }
         }
-
         processed
     }
+}
+
+async fn process_account_due_mutation(
+    service: Arc<TuulikService>,
+    executor: Arc<dyn RemoteMutationExecutor>,
+    account_id: String,
+) -> usize {
+    let claim_svc = Arc::clone(&service);
+    let acct_for_claim = account_id.clone();
+    let claimed = match tokio::task::spawn_blocking(move || {
+        claim_svc.claim_next_due_mutation_for_account(&acct_for_claim)
+    })
+    .await
+    {
+        Ok(Ok(Some(item))) => item,
+        Ok(Ok(None)) => return 0,
+        Ok(Err(err)) => {
+            warn!(
+                account_id = %account_id,
+                "outbox worker failed claiming mutation: {err}"
+            );
+            return 0;
+        }
+        Err(err) => {
+            warn!(
+                account_id = %account_id,
+                "outbox worker claim task panicked: {err}"
+            );
+            return 0;
+        }
+    };
+
+    match executor.execute(&service, &claimed).await {
+        Ok(()) => {
+            let complete_svc = Arc::clone(&service);
+            let id = claimed.id.clone();
+            match tokio::task::spawn_blocking(move || {
+                complete_svc.mark_mutation_completed(&id)
+            })
+            .await
+            {
+                Ok(Ok(_)) => {}
+                Ok(Err(err)) => {
+                    warn!(
+                        mutation_id = %claimed.id,
+                        "outbox worker failed marking completed: {err}"
+                    );
+                }
+                Err(err) => {
+                    warn!(
+                        mutation_id = %claimed.id,
+                        "outbox worker completion task panicked: {err}"
+                    );
+                }
+            }
+        }
+        Err(err_msg) => {
+            let fail_svc = Arc::clone(&service);
+            let id = claimed.id.clone();
+            let err_copy = err_msg.clone();
+            match tokio::task::spawn_blocking(move || {
+                fail_svc.mark_mutation_failed(&id, &err_copy)
+            })
+            .await
+            {
+                Ok(Ok(MutationStatus::DeadLetter)) => {
+                    warn!(
+                        mutation_id = %claimed.id,
+                        account_id = %claimed.account_id,
+                        "remote mutation moved to dead_letter: {err_msg}"
+                    );
+                }
+                Ok(Ok(status)) => {
+                    debug!(
+                        mutation_id = %claimed.id,
+                        account_id = %claimed.account_id,
+                        ?status,
+                        "remote mutation failed and scheduled for backoff: {err_msg}"
+                    );
+                }
+                Ok(Err(db_err)) => {
+                    warn!(
+                        mutation_id = %claimed.id,
+                        "outbox worker failed recording retry state: {db_err}"
+                    );
+                }
+                Err(err) => {
+                    warn!(
+                        mutation_id = %claimed.id,
+                        "outbox worker retry task panicked: {err}"
+                    );
+                }
+            }
+        }
+    }
+
+    1
 }
 
 /// Spawn the background outbox worker loop with startup `in_flight` recovery

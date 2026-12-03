@@ -110,17 +110,20 @@ impl Storage {
             )?;
         }
 
-        // 4. Restore previous active `user_profile_prompts` version if this
-        //    run created a new profile version.
+        // 4. Restore previous active `user_profile_prompts` version only when
+        //    this run's version is currently active (never disturb newer
+        //    versions or leave multiple rows active).
         let mut restored_profile_version = None;
         if let Some(created_ver) = snapshot.created_profile_version {
-            tx.execute(
+            let deactivated = tx.execute(
                 "UPDATE user_profile_prompts
                  SET is_active = 0
-                 WHERE version = ?1",
+                 WHERE version = ?1 AND is_active = 1",
                 params![i64::from(created_ver)],
             )?;
-            if let Some(prev_ver) = snapshot.previous_active_profile_version {
+            if deactivated > 0
+                && let Some(prev_ver) = snapshot.previous_active_profile_version
+            {
                 let reactivated = tx.execute(
                     "UPDATE user_profile_prompts
                      SET is_active = 1
@@ -195,5 +198,15 @@ impl Storage {
             restored_rules_count,
             restored_profile_version,
         })
+    }
+
+    /// Count rows in `user_profile_prompts` currently marked `is_active = 1`.
+    pub fn count_active_user_profiles(&self) -> Result<u32, CoreError> {
+        let count_i64: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM user_profile_prompts WHERE is_active = 1",
+            [],
+            |r| r.get(0),
+        )?;
+        Ok(u32::try_from(count_i64.max(0)).unwrap_or(u32::MAX))
     }
 }

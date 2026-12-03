@@ -469,6 +469,10 @@ impl MutationStatus {
     }
 }
 
+fn default_source_folder() -> String {
+    "INBOX".to_owned()
+}
+
 /// Persistent outbox job loaded from `mutation_queue`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -476,6 +480,8 @@ pub struct MutationQueueItem {
     pub id: String,
     pub idempotency_key: String,
     pub account_id: String,
+    #[serde(default = "default_source_folder")]
+    pub source_folder: String,
     pub action: MutationAction,
     pub message_ids: Vec<String>,
     pub remote_uids: Vec<u32>,

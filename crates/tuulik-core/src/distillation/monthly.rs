@@ -218,37 +218,18 @@ impl Storage {
             let mut cleaned_or_ignored = 0_usize;
             let mut latest_msg_id: Option<String> = None;
             let mut latest_ts = i64::MIN;
+            let mut has_unsub = false;
 
             for row in &bucket {
                 if row.created_at >= latest_ts {
                     latest_ts = row.created_at;
                     latest_msg_id = Some(row.message_id.clone());
+                    has_unsub = row.has_list_unsubscribe;
                 }
-                let msg_signals: Option<(Option<i64>, Option<i64>, bool)> = tx
-                    .query_row(
-                        "SELECT
-                            opened_at,
-                            cleaned_at,
-                            EXISTS (
-                                SELECT 1 FROM message_behaviors mb
-                                WHERE mb.message_id = messages.id
-                                  AND mb.action IN ('archived', 'trashed', 'deleted', 'ignored')
-                            )
-                         FROM messages
-                         WHERE id = ?1",
-                        params![row.message_id],
-                        |r| Ok((r.get(0)?, r.get(1)?, r.get::<_, i64>(2)? != 0)),
-                    )
-                    .optional()?;
-                let (msg_opened, msg_cleaned, has_clean_beh) =
-                    msg_signals.unwrap_or((None, None, false));
-                if row.opened_at.is_none() && msg_opened.is_none() {
+                if row.opened_at.is_none() {
                     unopened += 1;
                 }
-                if row.cleaned_at.is_some()
-                    || msg_cleaned.is_some()
-                    || has_clean_beh
-                {
+                if row.cleaned_at.is_some() || row.has_clean_behavior {
                     cleaned_or_ignored += 1;
                 }
             }
@@ -260,19 +241,6 @@ impl Storage {
             {
                 continue;
             }
-
-            let has_unsub = if let Some(mid) = &latest_msg_id {
-                tx.query_row(
-                    "SELECT list_unsubscribe FROM messages WHERE id = ?1",
-                    params![mid],
-                    |r| r.get::<_, Option<String>>(0),
-                )
-                .optional()?
-                .flatten()
-                .is_some_and(|s| !s.trim().is_empty())
-            } else {
-                false
-            };
 
             let (kind, action_type, title, summary) = if has_unsub {
                 (

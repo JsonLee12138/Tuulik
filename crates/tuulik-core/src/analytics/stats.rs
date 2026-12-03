@@ -194,8 +194,8 @@ impl Storage {
     }
 }
 
-/// Overflow-safe computation of `l0_rule_hits * (total_l2_tokens / l2_count)`.
-fn scale_tokens_saved(
+/// Overflow-safe computation of `(l0_rule_hits * total_l2_tokens) / l2_count`.
+const fn scale_tokens_saved(
     l0_rule_hits: u64,
     total_l2_tokens: u64,
     l2_count: u64,
@@ -203,7 +203,12 @@ fn scale_tokens_saved(
     if l2_count == 0 {
         return 0;
     }
-    let avg_l2 = total_l2_tokens / l2_count;
-    let scaled = u128::from(l0_rule_hits).saturating_mul(u128::from(avg_l2));
-    u64::try_from(scaled).unwrap_or(u64::MAX)
+    let numerator =
+        (l0_rule_hits as u128).saturating_mul(total_l2_tokens as u128);
+    let scaled = numerator / (l2_count as u128);
+    if scaled > u64::MAX as u128 {
+        u64::MAX
+    } else {
+        scaled as u64
+    }
 }

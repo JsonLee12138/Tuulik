@@ -25,9 +25,7 @@ use super::{
 use crate::approval::BatchedApprovalPolicy;
 use crate::domain::{
     ApprovalKind, DistillationTier, RuleMatchType, RuleSource, TriageSource,
-    Urgency,
 };
-use crate::dto_phase3::HardRuleSource;
 use crate::dto_phase3b_4a::DistillationRunSummaryDto;
 use crate::error::CoreError;
 use crate::storage::Storage;
@@ -70,7 +68,7 @@ impl Storage {
 
         let mut rollback = DistillationRollbackSnapshot::default();
         let mut rules_created = 0_u32;
-        let mut rules_disabled = 0_u32;
+        let rules_disabled = 0_u32;
         let mut proposals_queued = 0_u32;
 
         // 1. Cross-sender subject-fingerprint patterns.
@@ -468,27 +466,6 @@ impl Storage {
             if !app_id.is_empty() {
                 rollback.queued_approval_ids.push(app_id);
                 proposals_queued = proposals_queued.saturating_add(1);
-            }
-
-            // Auto-distilled non-pinned, non-Instant failing rules can also be
-            // safely suspended immediately with full snapshot rollback.
-            let is_auto_distilled = matches!(
-                rule.source,
-                HardRuleSource::DailyDistill
-                    | HardRuleSource::WeeklyDistill
-                    | HardRuleSource::MonthlyDistill
-            );
-            if is_auto_distilled && rule.resolved_urgency() != Urgency::Instant
-            {
-                let prev = load_rule_snapshot_tx(&tx, &rule.id)?;
-                if let Some(snap) = prev {
-                    tx.execute(
-                        "UPDATE rules SET enabled = 0, updated_at = ?2 WHERE id = ?1",
-                        params![rule.id, now_secs],
-                    )?;
-                    rollback.modified_rules.push(snap);
-                    rules_disabled = rules_disabled.saturating_add(1);
-                }
             }
         }
 

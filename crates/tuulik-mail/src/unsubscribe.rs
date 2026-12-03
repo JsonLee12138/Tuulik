@@ -7,9 +7,9 @@ use std::pin::Pin;
 use std::time::Duration;
 
 use rustls::pki_types::ServerName;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpStream;
-use tokio::time::timeout;
+use tokio::time::{Instant, timeout, timeout_at};
 use tuulik_core::{
     UnsubscribeMethod, UnsubscribeSenderResponseDto, UnsubscribeStatus,
 };
@@ -119,13 +119,17 @@ pub trait UnsubscribeHttpTransport: Send + Sync {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct RustlsUnsubscribeTransport;
 
-impl UnsubscribeHttpTransport for RustlsUnsubscribeTransport {
-    fn post_one_click<'a>(
-        &'a self,
-        target: &'a ValidatedUnsubscribeUrl,
+impl RustlsUnsubscribeTransport {
+    /// Execute an RFC 8058 `POST` over TLS against `pinned_addr`, enforcing
+    /// a single overall `deadline` across TCP connect, TLS handshake, request
+    /// write, and bounded HTTP response-header read.
+    pub async fn post_one_click_with_deadline(
+        &self,
+        target: &ValidatedUnsubscribeUrl,
         pinned_addr: SocketAddr,
-    ) -> BoxUnsubscribeFuture<'a, UnsubscribeHttpResponse> {
-        Box::pin(async move {
+        deadline: Instant,
+    ) -> Result<UnsubscribeHttpResponse, MailError> {
+        timeout_at(deadline, async {
             let connector = build_rustls_connector()?;
             let server_name = ServerName::try_from(target.host.clone())
                 .map_err(|err| {
@@ -135,101 +139,120 @@ impl UnsubscribeHttpTransport for RustlsUnsubscribeTransport {
                     ))
                 })?;
 
-            let tcp = timeout(
-                UNSUBSCRIBE_IO_TIMEOUT,
-                TcpStream::connect(pinned_addr),
-            )
-            .await
-            .map_err(|_| {
-                MailError::Transport(
-                    "unsubscribe TCP connect timed out".to_owned(),
-                )
-            })?
-            .map_err(|err| {
+            let tcp = TcpStream::connect(pinned_addr).await.map_err(|err| {
                 MailError::Transport(format!(
                     "unsubscribe TCP connect failed: {err}"
                 ))
             })?;
 
-            let mut tls = timeout(
-                UNSUBSCRIBE_IO_TIMEOUT,
-                connector.connect(server_name, tcp),
+            let mut tls = connector.connect(server_name, tcp).await?;
+            send_one_click_over_stream(&mut tls, target, deadline).await
+        })
+        .await
+        .map_err(|_| {
+            MailError::Transport(
+                "unsubscribe HTTP/TLS request timed out".to_owned(),
             )
-            .await
-            .map_err(|_| {
-                MailError::Transport(
-                    "unsubscribe TLS handshake timed out".to_owned(),
-                )
-            })??;
+        })?
+    }
+}
 
-            let host_header = format_host_header(target);
-            let request = format!(
-                "POST {} HTTP/1.1\r\n\
-                 Host: {host_header}\r\n\
-                 User-Agent: Tuulik/{}\r\n\
-                 Content-Type: application/x-www-form-urlencoded\r\n\
-                 Connection: close\r\n\
-                 Content-Length: {}\r\n\r\n{}",
-                target.path_and_query,
-                env!("CARGO_PKG_VERSION"),
-                RFC8058_ONE_CLICK_BODY.len(),
-                RFC8058_ONE_CLICK_BODY,
-            );
-            timeout(UNSUBSCRIBE_IO_TIMEOUT, tls.write_all(request.as_bytes()))
-                .await
-                .map_err(|_| {
-                    MailError::Transport(
-                        "unsubscribe request write timed out".to_owned(),
-                    )
-                })??;
-            timeout(UNSUBSCRIBE_IO_TIMEOUT, tls.flush())
-                .await
-                .map_err(|_| {
-                    MailError::Transport(
-                        "unsubscribe request flush timed out".to_owned(),
-                    )
-                })??;
+/// Write an RFC 8058 One-Click `POST` over any already-connected `stream` and
+/// read only up to the HTTP response-header terminator `\r\n\r\n` under a
+/// single `deadline`.
+///
+/// Never waits for EOF and never rejects response bodies exceeding 64 KiB (only
+/// header blocks before `\r\n\r\n` are bounded by
+/// [`MAX_UNSUBSCRIBE_RESPONSE_BYTES`]).
+pub async fn send_one_click_over_stream<S>(
+    stream: &mut S,
+    target: &ValidatedUnsubscribeUrl,
+    deadline: Instant,
+) -> Result<UnsubscribeHttpResponse, MailError>
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send,
+{
+    timeout_at(deadline, async {
+        let host_header = format_host_header(target);
+        let request = format!(
+            "POST {} HTTP/1.1\r\n\
+             Host: {host_header}\r\n\
+             User-Agent: Tuulik/{}\r\n\
+             Content-Type: application/x-www-form-urlencoded\r\n\
+             Connection: close\r\n\
+             Content-Length: {}\r\n\r\n{}",
+            target.path_and_query,
+            env!("CARGO_PKG_VERSION"),
+            RFC8058_ONE_CLICK_BODY.len(),
+            RFC8058_ONE_CLICK_BODY,
+        );
+        stream.write_all(request.as_bytes()).await?;
+        stream.flush().await?;
 
-            let mut raw = Vec::new();
-            let mut buf = [0_u8; 4096];
-            loop {
-                let n = timeout(UNSUBSCRIBE_IO_TIMEOUT, tls.read(&mut buf))
-                    .await
-                    .map_err(|_| {
-                        MailError::Transport(
-                            "unsubscribe response read timed out".to_owned(),
-                        )
-                    })??;
-                if n == 0 {
-                    break;
-                }
-                if raw.len().saturating_add(n) > MAX_UNSUBSCRIBE_RESPONSE_BYTES
-                {
+        let mut raw = Vec::new();
+        let mut buf = [0_u8; 4096];
+        let header_end = loop {
+            let n = stream.read(&mut buf).await?;
+            if n == 0 {
+                return Err(MailError::Protocol(
+                    "malformed HTTP response from unsubscribe server"
+                        .to_owned(),
+                ));
+            }
+            let prev_len = raw.len();
+            let max_append = MAX_UNSUBSCRIBE_RESPONSE_BYTES
+                .saturating_add(4)
+                .saturating_sub(prev_len);
+            raw.extend_from_slice(&buf[..n.min(max_append)]);
+
+            let scan_start = prev_len.saturating_sub(3);
+            if let Some(rel) =
+                raw[scan_start..].windows(4).position(|w| w == b"\r\n\r\n")
+            {
+                let split = scan_start + rel;
+                if split > MAX_UNSUBSCRIBE_RESPONSE_BYTES {
                     return Err(MailError::Protocol(
-                        "unsubscribe response exceeded 64 KiB ceiling"
+                        "unsubscribe response headers exceeded 64 KiB ceiling"
                             .to_owned(),
                     ));
                 }
-                raw.extend_from_slice(&buf[..n]);
+                break split;
             }
+            if raw.len() > MAX_UNSUBSCRIBE_RESPONSE_BYTES {
+                return Err(MailError::Protocol(
+                    "unsubscribe response headers exceeded 64 KiB ceiling"
+                        .to_owned(),
+                ));
+            }
+        };
 
-            let status = parse_unsubscribe_http_status(&raw)?;
-            Ok(UnsubscribeHttpResponse { status })
+        let status = parse_status_from_header_bytes(&raw[..header_end])?;
+        Ok(UnsubscribeHttpResponse { status })
+    })
+    .await
+    .map_err(|_| {
+        MailError::Transport("unsubscribe HTTP request timed out".to_owned())
+    })?
+}
+
+impl UnsubscribeHttpTransport for RustlsUnsubscribeTransport {
+    fn post_one_click<'a>(
+        &'a self,
+        target: &'a ValidatedUnsubscribeUrl,
+        pinned_addr: SocketAddr,
+    ) -> BoxUnsubscribeFuture<'a, UnsubscribeHttpResponse> {
+        Box::pin(async move {
+            let deadline = Instant::now() + UNSUBSCRIBE_IO_TIMEOUT;
+            self.post_one_click_with_deadline(target, pinned_addr, deadline)
+                .await
         })
     }
 }
 
-fn parse_unsubscribe_http_status(raw: &[u8]) -> Result<u16, MailError> {
-    let split =
-        raw.windows(4)
-            .position(|w| w == b"\r\n\r\n")
-            .ok_or_else(|| {
-                MailError::Protocol(
-                    "malformed HTTP response from unsubscribe server"
-                        .to_owned(),
-                )
-            })?;
-    let header_str = std::str::from_utf8(&raw[..split]).map_err(|_| {
+fn parse_status_from_header_bytes(
+    header_bytes: &[u8],
+) -> Result<u16, MailError> {
+    let header_str = std::str::from_utf8(header_bytes).map_err(|_| {
         MailError::Protocol(
             "non-UTF-8 HTTP headers from unsubscribe server".to_owned(),
         )
@@ -417,6 +440,28 @@ pub async fn execute_rfc8058_unsubscribe<
     resolver: &R,
     transport: &T,
 ) -> UnsubscribeSenderResponseDto {
+    execute_rfc8058_unsubscribe_with_timeout(
+        list_unsubscribe,
+        list_unsub_post,
+        resolver,
+        transport,
+        UNSUBSCRIBE_IO_TIMEOUT,
+    )
+    .await
+}
+
+/// Variant of [`execute_rfc8058_unsubscribe`] applying an explicit single
+/// total `total_timeout` across DNS resolution and HTTP/TLS `POST`.
+pub async fn execute_rfc8058_unsubscribe_with_timeout<
+    R: DnsResolver + ?Sized,
+    T: UnsubscribeHttpTransport + ?Sized,
+>(
+    list_unsubscribe: Option<&str>,
+    list_unsub_post: Option<&str>,
+    resolver: &R,
+    transport: &T,
+    total_timeout: Duration,
+) -> UnsubscribeSenderResponseDto {
     let parsed = parse_unsubscribe_headers(list_unsubscribe, list_unsub_post);
 
     if parsed.one_click_post
@@ -425,8 +470,13 @@ pub async fn execute_rfc8058_unsubscribe<
             .first()
             .or_else(|| parsed.web_urls.first())
     {
-        return execute_https_one_click(candidate_url, resolver, transport)
-            .await;
+        return execute_https_one_click(
+            candidate_url,
+            resolver,
+            transport,
+            total_timeout,
+        )
+        .await;
     }
 
     if let Some(mailto) = parsed
@@ -475,6 +525,7 @@ async fn execute_https_one_click<
     candidate_url: &str,
     resolver: &R,
     transport: &T,
+    total_timeout: Duration,
 ) -> UnsubscribeSenderResponseDto {
     let target = match validate_unsubscribe_url(candidate_url) {
         Ok(v) => v,
@@ -488,20 +539,23 @@ async fn execute_https_one_click<
         }
     };
 
-    let pinned_addr = match resolve_and_pin_public_addr(&target, resolver).await
-    {
-        Ok(addr) => addr,
-        Err(err) => {
-            return UnsubscribeSenderResponseDto {
-                status: UnsubscribeStatus::Failed,
-                method: UnsubscribeMethod::Rfc8058OneClick,
-                target: Some(candidate_url.to_owned()),
-                message: err.to_string(),
-            };
-        }
+    let deadline = Instant::now() + total_timeout;
+    let Ok(post_res) = timeout_at(deadline, async {
+        let pinned_addr =
+            resolve_and_pin_public_addr(&target, resolver).await?;
+        transport.post_one_click(&target, pinned_addr).await
+    })
+    .await
+    else {
+        return UnsubscribeSenderResponseDto {
+            status: UnsubscribeStatus::Failed,
+            method: UnsubscribeMethod::Rfc8058OneClick,
+            target: Some(candidate_url.to_owned()),
+            message: "RFC 8058 One-Click unsubscribe timed out".to_owned(),
+        };
     };
 
-    match transport.post_one_click(&target, pinned_addr).await {
+    match post_res {
         Ok(resp) if (200..300).contains(&resp.status) => {
             UnsubscribeSenderResponseDto {
                 status: UnsubscribeStatus::Unsubscribed,
@@ -676,6 +730,9 @@ const fn is_public_ipv6(v6: Ipv6Addr) -> bool {
     let is_6to4 = seg[0] == 0x2002;
     let is_nat64 = seg[0] == 0x0064 && seg[1] == 0xff9b;
     let is_benchmarking = seg[0] == 0x2001 && seg[1] == 0x0002 && seg[2] == 0;
+    // RFC 6666 IPv6 Discard-Only prefix `100::/64`.
+    let is_discard_only =
+        seg[0] == 0x0100 && seg[1] == 0 && seg[2] == 0 && seg[3] == 0;
     !(v6.is_unspecified()
         || v6.is_loopback()
         || v6.is_multicast()
@@ -686,5 +743,6 @@ const fn is_public_ipv6(v6: Ipv6Addr) -> bool {
         || is_teredo
         || is_6to4
         || is_nat64
-        || is_benchmarking)
+        || is_benchmarking
+        || is_discard_only)
 }

@@ -119,6 +119,8 @@ pub(crate) struct LedgerAnalysisRow {
     pub was_corrected: bool,
     pub opened_at: Option<i64>,
     pub cleaned_at: Option<i64>,
+    pub has_clean_behavior: bool,
+    pub has_list_unsubscribe: bool,
     pub created_at: i64,
 }
 
@@ -340,13 +342,36 @@ pub(crate) fn load_analysis_rows_in_window(
 ) -> Result<Vec<LedgerAnalysisRow>, CoreError> {
     let mut stmt = tx.prepare(
         "SELECT
-            message_id, from_email, from_domain, list_id,
-            subject_fingerprint, source, rule_id, predicted_category,
-            predicted_urgency, confidence, was_corrected, corrected_category,
-            corrected_urgency, opened_at, cleaned_at, created_at
-         FROM analysis_records
-         WHERE created_at >= ?1 AND created_at <= ?2
-         ORDER BY created_at ASC, id ASC",
+            ar.message_id,
+            ar.from_email,
+            ar.from_domain,
+            ar.list_id,
+            ar.subject_fingerprint,
+            ar.source,
+            ar.rule_id,
+            ar.predicted_category,
+            ar.predicted_urgency,
+            ar.confidence,
+            ar.was_corrected,
+            ar.corrected_category,
+            ar.corrected_urgency,
+            COALESCE(ar.opened_at, m.opened_at),
+            COALESCE(ar.cleaned_at, m.cleaned_at),
+            EXISTS (
+                SELECT 1 FROM message_behaviors mb
+                WHERE mb.message_id = ar.message_id
+                  AND mb.action IN ('archived', 'trashed', 'deleted', 'ignored')
+            ),
+            CASE
+                WHEN m.list_unsubscribe IS NOT NULL
+                     AND TRIM(m.list_unsubscribe) != ''
+                THEN 1 ELSE 0
+            END,
+            ar.created_at
+         FROM analysis_records ar
+         LEFT JOIN messages m ON m.id = ar.message_id
+         WHERE ar.created_at >= ?1 AND ar.created_at <= ?2
+         ORDER BY ar.created_at ASC, ar.id ASC",
     )?;
     let rows = stmt.query_map(params![window_start, window_end], |row| {
         let src_raw: String = row.get(5)?;
@@ -355,6 +380,8 @@ pub(crate) fn load_analysis_rows_in_window(
         let was_corr: i64 = row.get(10)?;
         let corr_cat: Option<String> = row.get(11)?;
         let corr_urg_raw: Option<String> = row.get(12)?;
+        let has_clean_beh: i64 = row.get(15)?;
+        let has_list_unsub: i64 = row.get(16)?;
 
         let predicted_urgency =
             parse_db_enum(8, &pred_urg_raw, Urgency::from_db)?;
@@ -382,7 +409,9 @@ pub(crate) fn load_analysis_rows_in_window(
             was_corrected: was_corr != 0,
             opened_at: row.get(13)?,
             cleaned_at: row.get(14)?,
-            created_at: row.get(15)?,
+            has_clean_behavior: has_clean_beh != 0,
+            has_list_unsubscribe: has_list_unsub != 0,
+            created_at: row.get(17)?,
         })
     })?;
     rows.collect::<Result<Vec<_>, _>>().map_err(CoreError::from)

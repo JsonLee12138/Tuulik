@@ -2,6 +2,7 @@
 //! idempotent remote `mutation_queue` outbox, batched approval execution, and
 //! full `audit_logs` recording (`JSO-390`).
 
+pub mod approval_exec;
 pub mod audit;
 pub mod guard;
 pub mod outbox;

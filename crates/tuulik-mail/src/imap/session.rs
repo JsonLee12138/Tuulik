@@ -1,6 +1,6 @@
 //! Asynchronous `IMAP4rev1` [`ImapSession`] command and sync driver.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::time::Duration;
 
@@ -30,8 +30,11 @@ use crate::imap::{
 use crate::oauth::build_xoauth2_sasl_response;
 use crate::provider::{ProviderProfile, build_rfc2971_id_command};
 use crate::transport::{
-    DiscoveredFolder, RemoteMutation, SyncBatch, SyncCheckpoint,
+    DiscoveredFolder, ImapMoveOutcome, RemoteMutation, SyncBatch,
+    SyncCheckpoint,
 };
+
+const MAX_EXPANDED_COPYUID_ENTRIES: usize = 10_000;
 
 /// Result of reading one bounded IMAP response line.
 enum LineRead {
@@ -643,14 +646,19 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> ImapSession<S> {
     ///
     /// Uses `UID MOVE` (RFC 6851 `MOVE`) when supported by the server, falling
     /// back to `UID COPY` + `UID STORE +FLAGS.SILENT (\Deleted)` + `uid_expunge`.
+    /// Parses RFC 4315 `COPYUID` response codes when provided so callers can
+    /// remap destination UIDs accurately.
     pub async fn uid_move(
         &mut self,
         uids: &[u32],
         dest_folder: &str,
-    ) -> Result<(), MailError> {
+    ) -> Result<ImapMoveOutcome, MailError> {
         let windows = normalize_uid_windows(uids)?;
         if windows.is_empty() {
-            return Ok(());
+            return Ok(ImapMoveOutcome {
+                dest_folder: dest_folder.to_owned(),
+                ..ImapMoveOutcome::default()
+            });
         }
         if dest_folder.trim().is_empty() || dest_folder.contains(['\r', '\n']) {
             return Err(MailError::Protocol(
@@ -659,30 +667,42 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> ImapSession<S> {
             ));
         }
         let quoted_dest = quote_imap_string(dest_folder)?;
+        let mut move_outcome = ImapMoveOutcome {
+            dest_folder: dest_folder.to_owned(),
+            dest_uid_validity: None,
+            copied_uids: BTreeMap::new(),
+        };
         if self.has_capability("MOVE") {
             for window in windows {
                 let cmd = format!("UID MOVE {window} {quoted_dest}");
-                self.run_ok_command(&cmd, "UID MOVE").await?;
+                let outcome = self.run_ok_command(&cmd, "UID MOVE").await?;
+                merge_copyuid_outcome(&mut move_outcome, &outcome);
             }
-            return Ok(());
+            return Ok(move_outcome);
         }
 
         for window in &windows {
             let cmd = format!("UID COPY {window} {quoted_dest}");
-            self.run_ok_command(&cmd, "UID COPY").await?;
+            let outcome = self.run_ok_command(&cmd, "UID COPY").await?;
+            merge_copyuid_outcome(&mut move_outcome, &outcome);
         }
         self.uid_store_flags(uids, "+FLAGS.SILENT", "\\Deleted")
             .await?;
-        self.uid_expunge(uids).await
+        self.uid_expunge(uids).await?;
+        Ok(move_outcome)
     }
 
     /// Apply a typed [`RemoteMutation`] against the currently selected mailbox.
+    ///
+    /// Returns `Some(ImapMoveOutcome)` when messages moved into a destination
+    /// folder (`Archive` or `MoveToTrash`), or `None` for in-place flag updates
+    /// and `Expunge`.
     pub async fn apply_remote_mutation(
         &mut self,
         mutation: &RemoteMutation,
         archive_folder: &str,
         trash_folder: &str,
-    ) -> Result<(), MailError> {
+    ) -> Result<Option<ImapMoveOutcome>, MailError> {
         match mutation {
             RemoteMutation::SetRead { remote_uid, read } => {
                 let op = if *read {
@@ -690,7 +710,8 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> ImapSession<S> {
                 } else {
                     "-FLAGS.SILENT"
                 };
-                self.uid_store_flags(&[*remote_uid], op, "\\Seen").await
+                self.uid_store_flags(&[*remote_uid], op, "\\Seen").await?;
+                Ok(None)
             }
             RemoteMutation::SetStarred {
                 remote_uid,
@@ -701,21 +722,25 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> ImapSession<S> {
                 } else {
                     "-FLAGS.SILENT"
                 };
-                self.uid_store_flags(&[*remote_uid], op, "\\Flagged").await
+                self.uid_store_flags(&[*remote_uid], op, "\\Flagged")
+                    .await?;
+                Ok(None)
             }
-            RemoteMutation::Archive { remote_uid } => {
-                self.uid_move(&[*remote_uid], archive_folder).await
-            }
+            RemoteMutation::Archive { remote_uid } => self
+                .uid_move(&[*remote_uid], archive_folder)
+                .await
+                .map(Some),
             RemoteMutation::MoveToTrash { remote_uid } => {
-                self.uid_move(&[*remote_uid], trash_folder).await
+                self.uid_move(&[*remote_uid], trash_folder).await.map(Some)
             }
             RemoteMutation::Expunge { remote_uids } => {
                 if remote_uids.is_empty() {
-                    return Ok(());
+                    return Ok(None);
                 }
                 self.uid_store_flags(remote_uids, "+FLAGS.SILENT", "\\Deleted")
                     .await?;
-                self.uid_expunge(remote_uids).await
+                self.uid_expunge(remote_uids).await?;
+                Ok(None)
             }
         }
     }
@@ -1064,4 +1089,111 @@ fn normalize_uid_windows(uids: &[u32]) -> Result<Vec<String>, MailError> {
         &sorted,
         DEFAULT_UID_FETCH_WINDOW,
     ))
+}
+
+fn merge_copyuid_outcome(dest: &mut ImapMoveOutcome, outcome: &TaggedOutcome) {
+    if let Some((uid_validity, map)) = parse_copyuid_from_outcome(outcome) {
+        match dest.dest_uid_validity {
+            None => {
+                dest.dest_uid_validity = Some(uid_validity);
+                dest.copied_uids.extend(map);
+            }
+            Some(prev) if prev == uid_validity => {
+                dest.copied_uids.extend(map);
+            }
+            Some(_) => {
+                // Destination UIDVALIDITY shifted mid-move; fail closed rather
+                // than mixing UIDs across epochs.
+                dest.dest_uid_validity = Some(uid_validity);
+                dest.copied_uids.clear();
+            }
+        }
+    }
+}
+
+fn parse_copyuid_from_outcome(
+    outcome: &TaggedOutcome,
+) -> Option<(u32, BTreeMap<u32, u32>)> {
+    let mut merged: Option<(u32, BTreeMap<u32, u32>)> = None;
+    for candidate in outcome
+        .untagged
+        .iter()
+        .map(|item| item.header.as_str())
+        .chain(std::iter::once(outcome.text.as_str()))
+    {
+        let Some((uv, map)) = parse_copyuid_from_line(candidate) else {
+            continue;
+        };
+        match &mut merged {
+            None => merged = Some((uv, map)),
+            Some((prev_uv, prev_map)) if *prev_uv == uv => {
+                prev_map.extend(map);
+            }
+            Some(_) => return None,
+        }
+    }
+    merged
+}
+
+fn parse_copyuid_from_line(line: &str) -> Option<(u32, BTreeMap<u32, u32>)> {
+    let mut rest = line;
+    while let Some(open) = rest.find('[') {
+        let after_open = rest.get(open + 1..)?;
+        let Some(close) = after_open.find(']') else {
+            break;
+        };
+        let inside = after_open.get(..close)?.trim();
+        if let Some(after_kw) =
+            strip_prefix_ignore_ascii_case(inside, "COPYUID")
+            && after_kw.starts_with(char::is_whitespace)
+        {
+            let mut parts = after_kw.split_whitespace();
+            let uid_validity =
+                parts.next()?.parse::<u32>().ok().filter(|&v| v > 0)?;
+            let src_set = parts.next()?;
+            let dst_set = parts.next()?;
+            if parts.next().is_some() {
+                return None;
+            }
+            let src = expand_imap_uid_set(src_set)?;
+            let dst = expand_imap_uid_set(dst_set)?;
+            if src.len() != dst.len() {
+                return None;
+            }
+            let map: BTreeMap<u32, u32> = src.into_iter().zip(dst).collect();
+            return Some((uid_validity, map));
+        }
+        rest = after_open.get(close + 1..)?;
+    }
+    None
+}
+
+fn expand_imap_uid_set(set: &str) -> Option<Vec<u32>> {
+    let trimmed = set.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let mut out = Vec::new();
+    for part in trimmed.split(',') {
+        if let Some((a_str, b_str)) = part.split_once(':') {
+            let a = a_str.trim().parse::<u32>().ok().filter(|&u| u > 0)?;
+            let b = b_str.trim().parse::<u32>().ok().filter(|&u| u > 0)?;
+            let count = (a.abs_diff(b) as usize).saturating_add(1);
+            if out.len().saturating_add(count) > MAX_EXPANDED_COPYUID_ENTRIES {
+                return None;
+            }
+            if a <= b {
+                out.extend(a..=b);
+            } else {
+                out.extend((b..=a).rev());
+            }
+        } else {
+            let u = part.trim().parse::<u32>().ok().filter(|&v| v > 0)?;
+            if out.len().saturating_add(1) > MAX_EXPANDED_COPYUID_ENTRIES {
+                return None;
+            }
+            out.push(u);
+        }
+    }
+    (!out.is_empty()).then_some(out)
 }
