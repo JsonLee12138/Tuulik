@@ -1,31 +1,56 @@
 //! `tuulik-ai`: unified multi-AI engine combining System 1 [`DecisionSlot`],
-//! System 2 [`GenerativeSlot`], [`AiRouter`], and the reserved v2
+//! System 2 [`GenerativeSlot`], [`AiRouter`], bounded L2 prompt assembly,
+//! connectivity/latency benchmarking (`probe_ai_slot`), and the reserved v2
 //! [`AgentBackend`] extension trait (ADR-003).
 //!
 //! Default builds are 100% platform-agnostic (zero subprocess dependencies) so
 //! desktop and future Flutter mobile targets share the exact same crate.
 //! Desktop local AI CLI execution is isolated behind `feature = "ai-cli"`.
 
-#[cfg(feature = "ai-cli")]
-pub mod cli_adapter;
+pub mod benchmark;
 pub mod decision;
 pub mod error;
 pub mod generative;
+pub mod http;
+pub mod prompt_builder;
 pub mod router;
 
 #[cfg(feature = "ai-cli")]
-pub use cli_adapter::{AiCliConfig, AiCliSlot, AiCliTool};
+pub use crate::generative::ai_cli as cli_adapter;
+
+pub use benchmark::{
+    DEFAULT_PROBE_TIMEOUT, probe_ai_slot, probe_ai_slot_async,
+    probe_ai_slot_with_secret, resolve_ai_api_key,
+};
 pub use decision::{
     DecisionBackendKind, DecisionInput, DecisionOutput, DecisionSlot,
-    JevApiConfig, JevApiSlot, LayaSidecarConfig, LayaSidecarSlot,
-    LightweightLlmDecisionSlot, SlotHealth,
+    JevApiConfig, JevApiSlot, JevBackend, LayaHttpSidecar, LayaSidecarConfig,
+    LayaSidecarSlot, LightweightLlmDecisionSlot, SlotHealth,
+    validate_loopback_http_url,
 };
 pub use error::AiError;
 pub use generative::{
     AgentBackend, AgentBackendKind, AgentTurnRequest, AgentTurnResponse,
-    DirectApiConfig, DirectApiProtocol, DirectApiSlot, DiscoveredModel,
-    GenerativeSlot, ModelLatencyResult, StructuredPromptRequest,
-    StructuredPromptResponse,
+    DirectApiBackend, DirectApiConfig, DirectApiProtocol, DirectApiSlot,
+    DiscoveredModel, GenerativeSlot, ModelLatencyResult, ParsedTriageJson,
+    StructuredPromptRequest, StructuredPromptResponse,
+    extract_structured_triage_json,
+};
+#[cfg(feature = "ai-cli")]
+pub use generative::{
+    AiCliBackend, AiCliConfig, AiCliSlot, AiCliTool, CliInvocationPlan,
+    WINDOWS_CLI_STDIN_THRESHOLD, WINDOWS_CREATE_NO_WINDOW,
+};
+pub use http::{
+    CancelToken, DEFAULT_AI_HTTP_TIMEOUT, HttpRequestPolicy, HttpResponse,
+    MAX_HTTP_RESPONSE_BYTES, is_allowed_loopback_hostname, redact_secret,
+};
+pub use prompt_builder::{
+    BuiltL2Prompt, CategoryPromptSpec, CorrectionMemoryExample,
+    DEFAULT_TOP_K_MEMORIES, L2PromptInput, MAX_CATEGORIES_TOKENS,
+    MAX_FEW_SHOT_TOKENS, MAX_GLOBAL_PREFERENCE_TOKENS, MAX_L2_PROMPT_TOKENS,
+    build_l2_prompt, estimate_tokens, recall_top_k_memories,
+    truncate_utf8_to_tokens,
 };
 pub use router::{
     AiRouter, DEFAULT_CONFIDENCE_THRESHOLD, RoutePath, RoutedTriageResult,

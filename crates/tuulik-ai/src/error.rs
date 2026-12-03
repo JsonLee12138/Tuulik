@@ -2,7 +2,7 @@
 
 use thiserror::Error;
 
-/// Errors raised by `DecisionSlot`, `GenerativeSlot`, or `AiRouter`.
+/// Errors raised by `DecisionSlot`, `GenerativeSlot`, `AiRouter`, or slot probes.
 #[derive(Debug, Error)]
 pub enum AiError {
     #[error("provider `{provider}` unavailable: {reason}")]
@@ -13,6 +13,12 @@ pub enum AiError {
 
     #[error("invalid model response: {0}")]
     InvalidResponse(String),
+
+    #[error("request timed out after {timeout_ms}ms")]
+    Timeout { timeout_ms: u64 },
+
+    #[error("security policy rejected request: {0}")]
+    SecurityRejected(String),
 
     #[error("execution cancelled")]
     Cancelled,

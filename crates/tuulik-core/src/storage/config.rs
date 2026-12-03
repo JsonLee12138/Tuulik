@@ -1,0 +1,293 @@
+//! `SQLite` persistence for AI engine configuration (`ai_config`), Wind Chime
+//! notification policy (`notification_policy`), and active preference prompts.
+
+use rusqlite::{OptionalExtension, params};
+
+use super::{Storage, parse_db_enum};
+use crate::dto_phase3::{
+    AiEngineConfigDto, CliPreset, DecisionSlotConfigDto, DecisionSlotProvider,
+    GenerativeSlotConfigDto, GenerativeSlotProvider, NotificationPolicyDto,
+};
+use crate::error::CoreError;
+
+impl Storage {
+    /// Load persisted [`AiEngineConfigDto`] (falls back to defaults if row 1
+    /// is missing).
+    pub fn get_ai_config(&self) -> Result<AiEngineConfigDto, CoreError> {
+        let row = self
+            .conn
+            .query_row(
+                "SELECT
+                    decision_enabled, decision_provider, decision_endpoint,
+                    decision_model, decision_credential_id,
+                    confidence_threshold, generative_provider,
+                    generative_endpoint, generative_model,
+                    generative_credential_id, cli_preset, cli_command,
+                    cli_extra_args_json, global_preference_prompt,
+                    otp_bypass_silent
+                 FROM ai_config
+                 WHERE id = 1",
+                [],
+                |r| {
+                    let dec_enabled: i64 = r.get(0)?;
+                    let dec_prov_raw: String = r.get(1)?;
+                    let gen_prov_raw: String = r.get(6)?;
+                    let cli_preset_raw: Option<String> = r.get(10)?;
+                    let extra_args_json: String = r.get(12)?;
+                    let otp_bypass: i64 = r.get(14)?;
+
+                    let decision_provider = parse_db_enum(
+                        1,
+                        &dec_prov_raw,
+                        DecisionSlotProvider::from_db,
+                    )?;
+                    let generative_provider = parse_db_enum(
+                        6,
+                        &gen_prov_raw,
+                        GenerativeSlotProvider::from_db,
+                    )?;
+                    let cli_preset = match cli_preset_raw {
+                        Some(raw) if !raw.is_empty() => {
+                            Some(parse_db_enum(10, &raw, CliPreset::from_db)?)
+                        }
+                        _ => None,
+                    };
+                    let cli_extra_args: Vec<String> =
+                        serde_json::from_str(&extra_args_json)
+                            .unwrap_or_default();
+
+                    Ok(AiEngineConfigDto {
+                        decision_slot: DecisionSlotConfigDto {
+                            enabled: dec_enabled != 0,
+                            provider: decision_provider,
+                            endpoint: r.get(2)?,
+                            model: r.get(3)?,
+                            credential_id: r.get(4)?,
+                            confidence_threshold: r.get(5)?,
+                        },
+                        generative_slot: GenerativeSlotConfigDto {
+                            provider: generative_provider,
+                            endpoint: r.get(7)?,
+                            model: r.get(8)?,
+                            credential_id: r.get(9)?,
+                            cli_preset,
+                            cli_command: r.get(11)?,
+                            cli_extra_args,
+                        },
+                        global_preference_prompt: r.get(13)?,
+                        otp_bypass_silent: otp_bypass != 0,
+                    })
+                },
+            )
+            .optional()?;
+        Ok(row.unwrap_or_default())
+    }
+
+    /// Atomically persist [`AiEngineConfigDto`], synchronize
+    /// `otp_bypass_silent` with `notification_policy`, and update the active
+    /// `user_profile_prompts` entry when `global_preference_prompt` changes.
+    pub fn save_ai_config(
+        &mut self,
+        config: &AiEngineConfigDto,
+        updated_at: i64,
+    ) -> Result<AiEngineConfigDto, CoreError> {
+        let extra_args_json =
+            serde_json::to_string(&config.generative_slot.cli_extra_args)?;
+        let tx = self.conn.transaction()?;
+        tx.execute(
+            "INSERT INTO ai_config (
+                id, decision_enabled, decision_provider, decision_endpoint,
+                decision_model, decision_credential_id, confidence_threshold,
+                generative_provider, generative_endpoint, generative_model,
+                generative_credential_id, cli_preset, cli_command,
+                cli_extra_args_json, global_preference_prompt,
+                otp_bypass_silent, updated_at
+            ) VALUES (
+                1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13,
+                ?14, ?15, ?16
+            )
+            ON CONFLICT(id) DO UPDATE SET
+                decision_enabled = excluded.decision_enabled,
+                decision_provider = excluded.decision_provider,
+                decision_endpoint = excluded.decision_endpoint,
+                decision_model = excluded.decision_model,
+                decision_credential_id = excluded.decision_credential_id,
+                confidence_threshold = excluded.confidence_threshold,
+                generative_provider = excluded.generative_provider,
+                generative_endpoint = excluded.generative_endpoint,
+                generative_model = excluded.generative_model,
+                generative_credential_id = excluded.generative_credential_id,
+                cli_preset = excluded.cli_preset,
+                cli_command = excluded.cli_command,
+                cli_extra_args_json = excluded.cli_extra_args_json,
+                global_preference_prompt = excluded.global_preference_prompt,
+                otp_bypass_silent = excluded.otp_bypass_silent,
+                updated_at = excluded.updated_at",
+            params![
+                i32::from(config.decision_slot.enabled),
+                config.decision_slot.provider.as_str(),
+                config.decision_slot.endpoint,
+                config.decision_slot.model,
+                config.decision_slot.credential_id,
+                config.decision_slot.confidence_threshold,
+                config.generative_slot.provider.as_str(),
+                config.generative_slot.endpoint,
+                config.generative_slot.model,
+                config.generative_slot.credential_id,
+                config.generative_slot.cli_preset.map(CliPreset::as_str),
+                config.generative_slot.cli_command,
+                extra_args_json,
+                config.global_preference_prompt,
+                i32::from(config.otp_bypass_silent),
+                updated_at,
+            ],
+        )?;
+
+        // Keep `otp_bypass_silent` synchronized in `notification_policy`.
+        tx.execute(
+            "UPDATE notification_policy
+             SET otp_bypass_silent = ?1, updated_at = ?2
+             WHERE id = 1",
+            params![i32::from(config.otp_bypass_silent), updated_at],
+        )?;
+
+        // Sync active `user_profile_prompts` row if the global prompt changed.
+        let current_active: Option<String> = tx
+            .query_row(
+                "SELECT prompt_text
+                 FROM user_profile_prompts
+                 WHERE is_active = 1
+                 ORDER BY version DESC
+                 LIMIT 1",
+                [],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if current_active.as_deref()
+            != Some(config.global_preference_prompt.as_str())
+        {
+            tx.execute(
+                "UPDATE user_profile_prompts SET is_active = 0 WHERE is_active = 1",
+                [],
+            )?;
+            if !config.global_preference_prompt.trim().is_empty() {
+                tx.execute(
+                    "INSERT INTO user_profile_prompts (
+                        prompt_text, distill_run_id, is_active, created_at
+                     ) VALUES (?1, NULL, 1, ?2)",
+                    params![config.global_preference_prompt, updated_at],
+                )?;
+            }
+        }
+
+        tx.commit()?;
+        self.get_ai_config()
+    }
+
+    /// Load the active global preference prompt from `user_profile_prompts`
+    /// with fallback to `ai_config.global_preference_prompt`.
+    pub fn get_active_preference_prompt(&self) -> Result<String, CoreError> {
+        let active: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT prompt_text
+                 FROM user_profile_prompts
+                 WHERE is_active = 1
+                 ORDER BY version DESC
+                 LIMIT 1",
+                [],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if let Some(prompt) = active
+            && !prompt.trim().is_empty()
+        {
+            return Ok(prompt);
+        }
+        Ok(self.get_ai_config()?.global_preference_prompt)
+    }
+
+    /// Load persisted [`NotificationPolicyDto`] (falls back to defaults if
+    /// row 1 is missing).
+    pub fn get_notification_policy(
+        &self,
+    ) -> Result<NotificationPolicyDto, CoreError> {
+        let row = self
+            .conn
+            .query_row(
+                "SELECT
+                    digest_interval_minutes, digest_fixed_times_json,
+                    quiet_hours_enabled, quiet_hours_start, quiet_hours_end,
+                    otp_bypass_quiet_hours, otp_bypass_silent
+                 FROM notification_policy
+                 WHERE id = 1",
+                [],
+                |r| {
+                    let interval: i64 = r.get(0)?;
+                    let times_json: String = r.get(1)?;
+                    let quiet_enabled: i64 = r.get(2)?;
+                    let otp_quiet: i64 = r.get(5)?;
+                    let otp_silent: i64 = r.get(6)?;
+                    let digest_fixed_times: Vec<String> =
+                        serde_json::from_str(&times_json).unwrap_or_default();
+                    Ok(NotificationPolicyDto {
+                        digest_interval_minutes: interval.clamp(1, 1_440)
+                            as u32,
+                        digest_fixed_times,
+                        quiet_hours_enabled: quiet_enabled != 0,
+                        quiet_hours_start: r.get(3)?,
+                        quiet_hours_end: r.get(4)?,
+                        otp_bypass_quiet_hours: otp_quiet != 0,
+                        otp_bypass_silent: otp_silent != 0,
+                    })
+                },
+            )
+            .optional()?;
+        Ok(row.unwrap_or_default())
+    }
+
+    /// Atomically persist [`NotificationPolicyDto`] and synchronize
+    /// `otp_bypass_silent` into `ai_config`.
+    pub fn save_notification_policy(
+        &mut self,
+        policy: &NotificationPolicyDto,
+        updated_at: i64,
+    ) -> Result<NotificationPolicyDto, CoreError> {
+        let times_json = serde_json::to_string(&policy.digest_fixed_times)?;
+        let tx = self.conn.transaction()?;
+        tx.execute(
+            "INSERT INTO notification_policy (
+                id, digest_interval_minutes, digest_fixed_times_json,
+                quiet_hours_enabled, quiet_hours_start, quiet_hours_end,
+                otp_bypass_quiet_hours, otp_bypass_silent, updated_at
+            ) VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+            ON CONFLICT(id) DO UPDATE SET
+                digest_interval_minutes = excluded.digest_interval_minutes,
+                digest_fixed_times_json = excluded.digest_fixed_times_json,
+                quiet_hours_enabled = excluded.quiet_hours_enabled,
+                quiet_hours_start = excluded.quiet_hours_start,
+                quiet_hours_end = excluded.quiet_hours_end,
+                otp_bypass_quiet_hours = excluded.otp_bypass_quiet_hours,
+                otp_bypass_silent = excluded.otp_bypass_silent,
+                updated_at = excluded.updated_at",
+            params![
+                i64::from(policy.digest_interval_minutes),
+                times_json,
+                i32::from(policy.quiet_hours_enabled),
+                policy.quiet_hours_start,
+                policy.quiet_hours_end,
+                i32::from(policy.otp_bypass_quiet_hours),
+                i32::from(policy.otp_bypass_silent),
+                updated_at,
+            ],
+        )?;
+        tx.execute(
+            "UPDATE ai_config
+             SET otp_bypass_silent = ?1, updated_at = ?2
+             WHERE id = 1",
+            params![i32::from(policy.otp_bypass_silent), updated_at],
+        )?;
+        tx.commit()?;
+        self.get_notification_policy()
+    }
+}

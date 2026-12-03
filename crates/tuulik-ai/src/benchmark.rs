@@ -1,0 +1,613 @@
+//! Connectivity verification, model catalog discovery, and true round-trip
+//! latency benchmarking (`probe_ai_slot`).
+//!
+//! Credentials are retrieved exclusively via [`LazyCredentialStore`] using
+//! `credentialId`. Plaintext API keys are never logged, never returned in
+//! response DTOs, and actively scrubbed from error strings.
+
+use std::time::{Duration, Instant};
+
+use tuulik_core::{
+    AI_CREDENTIAL_SERVICE, AiEngineConfigDto, AiSlotKind, DecisionSlotProvider,
+    GenerativeSlotProvider, LazyCredentialStore, ProbeAiSlotRequest,
+    ProbeAiSlotResponseDto, SecretString,
+};
+
+use crate::decision::{
+    JevApiConfig, JevApiSlot, LayaSidecarConfig, LayaSidecarSlot,
+};
+use crate::error::AiError;
+use crate::generative::{DirectApiConfig, DirectApiProtocol, DirectApiSlot};
+use crate::http::{CancelToken, redact_secret, run_async_blocking};
+
+/// Default timeout for `probe_ai_slot` connectivity checks (`10s`).
+pub const DEFAULT_PROBE_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Resolve an AI provider secret strictly via [`LazyCredentialStore`] under
+/// [`AI_CREDENTIAL_SERVICE`].
+pub fn resolve_ai_api_key(
+    credential_store: Option<&LazyCredentialStore>,
+    credential_id: Option<&str>,
+) -> Result<Option<SecretString>, AiError> {
+    let Some(cred_id) = credential_id.map(str::trim).filter(|s| !s.is_empty())
+    else {
+        return Ok(None);
+    };
+    let Some(store) = credential_store else {
+        return Err(AiError::InvalidConfig(format!(
+            "credential store unavailable to resolve credential `{cred_id}`"
+        )));
+    };
+    store.get(AI_CREDENTIAL_SERVICE, cred_id).map_err(|err| {
+        AiError::InvalidConfig(format!(
+            "failed to load credential `{cred_id}`: {err}"
+        ))
+    })
+}
+
+/// Probe either the System 1 (`decision`) or System 2 (`generative`) slot.
+///
+/// Fetches `availableModels`, measures true round-trip `latencyMs`, and honors
+/// cooperative cancellation (`cancel`) and `timeout`.
+pub async fn probe_ai_slot_async(
+    config: &AiEngineConfigDto,
+    credential_store: Option<&LazyCredentialStore>,
+    request: &ProbeAiSlotRequest,
+    cancel: &CancelToken,
+    timeout: Duration,
+) -> ProbeAiSlotResponseDto {
+    if cancel.is_cancelled() {
+        return ProbeAiSlotResponseDto {
+            ok: false,
+            slot: request.slot,
+            provider: slot_provider_label(config, request.slot),
+            model: slot_effective_model(config, request),
+            latency_ms: 0,
+            message: AiError::Cancelled.to_string(),
+            available_models: Vec::new(),
+        };
+    }
+
+    match request.slot {
+        AiSlotKind::Decision => {
+            probe_decision_slot(
+                config,
+                credential_store,
+                request,
+                cancel,
+                timeout,
+            )
+            .await
+        }
+        AiSlotKind::Generative => {
+            probe_generative_slot(
+                config,
+                credential_store,
+                request,
+                cancel,
+                timeout,
+            )
+            .await
+        }
+    }
+}
+
+/// Synchronous wrapper around [`probe_ai_slot_async`] safe to invoke from both
+/// blocking IPC threads and inside an active Tokio runtime.
+pub fn probe_ai_slot(
+    config: &AiEngineConfigDto,
+    credential_store: Option<&LazyCredentialStore>,
+    request: &ProbeAiSlotRequest,
+    cancel: &CancelToken,
+    timeout: Duration,
+) -> ProbeAiSlotResponseDto {
+    let secret = match request.slot {
+        AiSlotKind::Decision => resolve_ai_api_key(
+            credential_store,
+            config.decision_slot.credential_id.as_deref(),
+        ),
+        AiSlotKind::Generative => resolve_ai_api_key(
+            credential_store,
+            config.generative_slot.credential_id.as_deref(),
+        ),
+    };
+    let resolved_secret = match secret {
+        Ok(s) => s,
+        Err(err) => {
+            return ProbeAiSlotResponseDto {
+                ok: false,
+                slot: request.slot,
+                provider: slot_provider_label(config, request.slot),
+                model: slot_effective_model(config, request),
+                latency_ms: 0,
+                message: err.to_string(),
+                available_models: Vec::new(),
+            };
+        }
+    };
+
+    let cfg = config.clone();
+    let req = request.clone();
+    let tok = cancel.clone();
+    match run_async_blocking(async move {
+        Ok(probe_ai_slot_with_secret(
+            &cfg,
+            resolved_secret.as_ref(),
+            &req,
+            &tok,
+            timeout,
+        )
+        .await)
+    }) {
+        Ok(resp) => resp,
+        Err(err) => ProbeAiSlotResponseDto {
+            ok: false,
+            slot: request.slot,
+            provider: slot_provider_label(config, request.slot),
+            model: slot_effective_model(config, request),
+            latency_ms: 0,
+            message: err.to_string(),
+            available_models: Vec::new(),
+        },
+    }
+}
+
+/// Async probe entrypoint when the caller has already resolved the secret via
+/// [`LazyCredentialStore`].
+pub async fn probe_ai_slot_with_secret(
+    config: &AiEngineConfigDto,
+    secret: Option<&SecretString>,
+    request: &ProbeAiSlotRequest,
+    cancel: &CancelToken,
+    timeout: Duration,
+) -> ProbeAiSlotResponseDto {
+    match request.slot {
+        AiSlotKind::Decision => {
+            probe_decision_with_secret(config, secret, request, cancel, timeout)
+                .await
+        }
+        AiSlotKind::Generative => {
+            probe_generative_with_secret(
+                config, secret, request, cancel, timeout,
+            )
+            .await
+        }
+    }
+}
+
+async fn probe_decision_slot(
+    config: &AiEngineConfigDto,
+    credential_store: Option<&LazyCredentialStore>,
+    request: &ProbeAiSlotRequest,
+    cancel: &CancelToken,
+    timeout: Duration,
+) -> ProbeAiSlotResponseDto {
+    let secret = match resolve_ai_api_key(
+        credential_store,
+        config.decision_slot.credential_id.as_deref(),
+    ) {
+        Ok(s) => s,
+        Err(err) => {
+            return ProbeAiSlotResponseDto {
+                ok: false,
+                slot: AiSlotKind::Decision,
+                provider: config.decision_slot.provider.as_str().to_owned(),
+                model: slot_effective_model(config, request),
+                latency_ms: 0,
+                message: err.to_string(),
+                available_models: Vec::new(),
+            };
+        }
+    };
+    probe_decision_with_secret(
+        config,
+        secret.as_ref(),
+        request,
+        cancel,
+        timeout,
+    )
+    .await
+}
+
+async fn probe_decision_with_secret(
+    config: &AiEngineConfigDto,
+    secret: Option<&SecretString>,
+    request: &ProbeAiSlotRequest,
+    cancel: &CancelToken,
+    timeout: Duration,
+) -> ProbeAiSlotResponseDto {
+    let provider = config.decision_slot.provider.as_str().to_owned();
+    let model = slot_effective_model(config, request);
+    let timeout_ms = u64::try_from(timeout.as_millis()).unwrap_or(10_000);
+    let started = Instant::now();
+
+    if !config.decision_slot.enabled
+        || config.decision_slot.provider == DecisionSlotProvider::Disabled
+    {
+        return ProbeAiSlotResponseDto {
+            ok: false,
+            slot: AiSlotKind::Decision,
+            provider,
+            model,
+            latency_ms: 0,
+            message: "decision slot is disabled; triage falls back to generative slot"
+                .to_owned(),
+            available_models: Vec::new(),
+        };
+    }
+
+    match config.decision_slot.provider {
+        DecisionSlotProvider::LayaLocal => {
+            let slot = match LayaSidecarSlot::new(LayaSidecarConfig {
+                endpoint_url: config.decision_slot.endpoint.clone(),
+                model_name: model.clone(),
+                timeout_ms,
+            }) {
+                Ok(s) => s,
+                Err(err) => {
+                    return ProbeAiSlotResponseDto {
+                        ok: false,
+                        slot: AiSlotKind::Decision,
+                        provider,
+                        model,
+                        latency_ms: 0,
+                        message: err.to_string(),
+                        available_models: Vec::new(),
+                    };
+                }
+            };
+            match slot.probe_models_async(cancel).await {
+                Ok((health, models)) => ProbeAiSlotResponseDto {
+                    ok: health.healthy,
+                    slot: AiSlotKind::Decision,
+                    provider,
+                    model,
+                    latency_ms: u64::try_from(started.elapsed().as_millis())
+                        .unwrap_or(u64::MAX),
+                    message: health.detail,
+                    available_models: models,
+                },
+                Err(err) => ProbeAiSlotResponseDto {
+                    ok: false,
+                    slot: AiSlotKind::Decision,
+                    provider,
+                    model,
+                    latency_ms: u64::try_from(started.elapsed().as_millis())
+                        .unwrap_or(u64::MAX),
+                    message: err.to_string(),
+                    available_models: Vec::new(),
+                },
+            }
+        }
+        DecisionSlotProvider::JevApi => {
+            let api_key = secret.map_or("", SecretString::expose);
+            let jev_cfg = match JevApiConfig::new(
+                config.decision_slot.endpoint.clone(),
+                model.clone(),
+                api_key,
+            ) {
+                Ok(cfg) => cfg.with_timeout_ms(timeout_ms),
+                Err(err) => {
+                    return ProbeAiSlotResponseDto {
+                        ok: false,
+                        slot: AiSlotKind::Decision,
+                        provider,
+                        model,
+                        latency_ms: 0,
+                        message: redact_secret(&err.to_string(), Some(api_key)),
+                        available_models: Vec::new(),
+                    };
+                }
+            };
+            let slot = JevApiSlot::new(jev_cfg);
+            match slot.probe_models_async(cancel).await {
+                Ok((health, models)) => ProbeAiSlotResponseDto {
+                    ok: health.healthy,
+                    slot: AiSlotKind::Decision,
+                    provider,
+                    model,
+                    latency_ms: u64::try_from(started.elapsed().as_millis())
+                        .unwrap_or(u64::MAX),
+                    message: redact_secret(&health.detail, Some(api_key)),
+                    available_models: models,
+                },
+                Err(err) => ProbeAiSlotResponseDto {
+                    ok: false,
+                    slot: AiSlotKind::Decision,
+                    provider,
+                    model,
+                    latency_ms: u64::try_from(started.elapsed().as_millis())
+                        .unwrap_or(u64::MAX),
+                    message: redact_secret(&err.to_string(), Some(api_key)),
+                    available_models: Vec::new(),
+                },
+            }
+        }
+        DecisionSlotProvider::Disabled => ProbeAiSlotResponseDto {
+            ok: false,
+            slot: AiSlotKind::Decision,
+            provider,
+            model,
+            latency_ms: 0,
+            message: "decision slot is disabled".to_owned(),
+            available_models: Vec::new(),
+        },
+    }
+}
+
+async fn probe_generative_slot(
+    config: &AiEngineConfigDto,
+    credential_store: Option<&LazyCredentialStore>,
+    request: &ProbeAiSlotRequest,
+    cancel: &CancelToken,
+    timeout: Duration,
+) -> ProbeAiSlotResponseDto {
+    let secret = match resolve_ai_api_key(
+        credential_store,
+        config.generative_slot.credential_id.as_deref(),
+    ) {
+        Ok(s) => s,
+        Err(err) => {
+            return ProbeAiSlotResponseDto {
+                ok: false,
+                slot: AiSlotKind::Generative,
+                provider: config.generative_slot.provider.as_str().to_owned(),
+                model: slot_effective_model(config, request),
+                latency_ms: 0,
+                message: err.to_string(),
+                available_models: Vec::new(),
+            };
+        }
+    };
+    probe_generative_with_secret(
+        config,
+        secret.as_ref(),
+        request,
+        cancel,
+        timeout,
+    )
+    .await
+}
+
+async fn probe_generative_with_secret(
+    config: &AiEngineConfigDto,
+    secret: Option<&SecretString>,
+    request: &ProbeAiSlotRequest,
+    cancel: &CancelToken,
+    timeout: Duration,
+) -> ProbeAiSlotResponseDto {
+    let provider = config.generative_slot.provider.as_str().to_owned();
+    let model = slot_effective_model(config, request);
+    let timeout_ms = u64::try_from(timeout.as_millis()).unwrap_or(10_000);
+    let started = Instant::now();
+
+    let protocol = match config.generative_slot.provider {
+        GenerativeSlotProvider::OpenAi => Some(DirectApiProtocol::OpenAi),
+        GenerativeSlotProvider::Anthropic => Some(DirectApiProtocol::Anthropic),
+        GenerativeSlotProvider::OpenAiCompatible => {
+            Some(DirectApiProtocol::OpenAiCompatible)
+        }
+        GenerativeSlotProvider::Ollama => Some(DirectApiProtocol::Ollama),
+        GenerativeSlotProvider::AiCli => None,
+    };
+
+    if let Some(proto) = protocol {
+        let api_key = secret.map_or("", SecretString::expose);
+        let direct_cfg = match DirectApiConfig::new(
+            proto,
+            config.generative_slot.endpoint.clone(),
+            model.clone(),
+            api_key,
+        ) {
+            Ok(cfg) => cfg.with_timeout_ms(timeout_ms),
+            Err(err) => {
+                return ProbeAiSlotResponseDto {
+                    ok: false,
+                    slot: AiSlotKind::Generative,
+                    provider,
+                    model,
+                    latency_ms: 0,
+                    message: redact_secret(&err.to_string(), Some(api_key)),
+                    available_models: Vec::new(),
+                };
+            }
+        };
+        let slot = DirectApiSlot::new(direct_cfg);
+        let available_models = match slot.list_models_async(cancel).await {
+            Ok(models) => models.into_iter().map(|m| m.id).collect::<Vec<_>>(),
+            Err(AiError::Cancelled) => {
+                return ProbeAiSlotResponseDto {
+                    ok: false,
+                    slot: AiSlotKind::Generative,
+                    provider,
+                    model,
+                    latency_ms: u64::try_from(started.elapsed().as_millis())
+                        .unwrap_or(u64::MAX),
+                    message: AiError::Cancelled.to_string(),
+                    available_models: Vec::new(),
+                };
+            }
+            Err(err) => {
+                return ProbeAiSlotResponseDto {
+                    ok: false,
+                    slot: AiSlotKind::Generative,
+                    provider,
+                    model,
+                    latency_ms: u64::try_from(started.elapsed().as_millis())
+                        .unwrap_or(u64::MAX),
+                    message: redact_secret(&err.to_string(), Some(api_key)),
+                    available_models: Vec::new(),
+                };
+            }
+        };
+
+        let probe_model = if model.is_empty() {
+            available_models.first().cloned().unwrap_or_default()
+        } else {
+            model.clone()
+        };
+        if probe_model.is_empty() {
+            return ProbeAiSlotResponseDto {
+                ok: true,
+                slot: AiSlotKind::Generative,
+                provider,
+                model: probe_model,
+                latency_ms: u64::try_from(started.elapsed().as_millis())
+                    .unwrap_or(u64::MAX),
+                message: format!(
+                    "connected ({} model(s) discovered)",
+                    available_models.len()
+                ),
+                available_models,
+            };
+        }
+
+        match slot.benchmark_latency_async(&probe_model, cancel).await {
+            Ok(bench) => ProbeAiSlotResponseDto {
+                ok: true,
+                slot: AiSlotKind::Generative,
+                provider,
+                model: bench.model_id,
+                latency_ms: u64::from(bench.latency_ms),
+                message: format!(
+                    "verified model `{}` in {}ms ({} model(s) available)",
+                    probe_model,
+                    bench.latency_ms,
+                    available_models.len()
+                ),
+                available_models,
+            },
+            Err(err) => ProbeAiSlotResponseDto {
+                ok: false,
+                slot: AiSlotKind::Generative,
+                provider,
+                model: probe_model,
+                latency_ms: u64::try_from(started.elapsed().as_millis())
+                    .unwrap_or(u64::MAX),
+                message: redact_secret(&err.to_string(), Some(api_key)),
+                available_models,
+            },
+        }
+    } else {
+        probe_ai_cli_slot(config, &provider, &model, cancel, timeout).await
+    }
+}
+
+#[cfg(feature = "ai-cli")]
+async fn probe_ai_cli_slot(
+    config: &AiEngineConfigDto,
+    provider: &str,
+    model: &str,
+    cancel: &CancelToken,
+    timeout: Duration,
+) -> ProbeAiSlotResponseDto {
+    use tuulik_core::CliPreset;
+
+    use crate::generative::{AiCliConfig, AiCliSlot, AiCliTool};
+
+    let started = Instant::now();
+    let tool = match config.generative_slot.cli_preset {
+        Some(CliPreset::Agy) => AiCliTool::Agy,
+        Some(CliPreset::Pi) => AiCliTool::Pi,
+        Some(CliPreset::Codex) => AiCliTool::Codex,
+        Some(CliPreset::Custom) | None => AiCliTool::Custom,
+    };
+    let cli_cfg = AiCliConfig {
+        tool,
+        binary_override: config.generative_slot.cli_command.clone(),
+        model_id: (!model.is_empty()).then(|| model.to_owned()),
+        extra_args: config.generative_slot.cli_extra_args.clone(),
+    };
+    let slot = match AiCliSlot::new(cli_cfg) {
+        Ok(s) => s.with_timeout(timeout),
+        Err(err) => {
+            return ProbeAiSlotResponseDto {
+                ok: false,
+                slot: AiSlotKind::Generative,
+                provider: provider.to_owned(),
+                model: model.to_owned(),
+                latency_ms: 0,
+                message: err.to_string(),
+                available_models: Vec::new(),
+            };
+        }
+    };
+    let available_models = if model.is_empty() {
+        Vec::new()
+    } else {
+        vec![model.to_owned()]
+    };
+    match slot.benchmark_latency_async(model, cancel).await {
+        Ok(bench) => ProbeAiSlotResponseDto {
+            ok: true,
+            slot: AiSlotKind::Generative,
+            provider: provider.to_owned(),
+            model: bench.model_id,
+            latency_ms: u64::from(bench.latency_ms),
+            message: format!("verified AI CLI in {}ms", bench.latency_ms),
+            available_models,
+        },
+        Err(err) => ProbeAiSlotResponseDto {
+            ok: false,
+            slot: AiSlotKind::Generative,
+            provider: provider.to_owned(),
+            model: model.to_owned(),
+            latency_ms: u64::try_from(started.elapsed().as_millis())
+                .unwrap_or(u64::MAX),
+            message: err.to_string(),
+            available_models,
+        },
+    }
+}
+
+#[cfg(not(feature = "ai-cli"))]
+#[allow(
+    clippy::unused_async,
+    reason = "matches async signature of the `ai-cli` feature implementation"
+)]
+async fn probe_ai_cli_slot(
+    _config: &AiEngineConfigDto,
+    provider: &str,
+    model: &str,
+    _cancel: &CancelToken,
+    _timeout: Duration,
+) -> ProbeAiSlotResponseDto {
+    ProbeAiSlotResponseDto {
+        ok: false,
+        slot: AiSlotKind::Generative,
+        provider: provider.to_owned(),
+        model: model.to_owned(),
+        latency_ms: 0,
+        message: "local AI CLI requires desktop `ai-cli` feature".to_owned(),
+        available_models: Vec::new(),
+    }
+}
+
+fn slot_provider_label(config: &AiEngineConfigDto, slot: AiSlotKind) -> String {
+    match slot {
+        AiSlotKind::Decision => {
+            config.decision_slot.provider.as_str().to_owned()
+        }
+        AiSlotKind::Generative => {
+            config.generative_slot.provider.as_str().to_owned()
+        }
+    }
+}
+
+fn slot_effective_model(
+    config: &AiEngineConfigDto,
+    request: &ProbeAiSlotRequest,
+) -> String {
+    request
+        .model_override
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map_or_else(
+            || match request.slot {
+                AiSlotKind::Decision => config.decision_slot.model.clone(),
+                AiSlotKind::Generative => config.generative_slot.model.clone(),
+            },
+            str::to_owned,
+        )
+}

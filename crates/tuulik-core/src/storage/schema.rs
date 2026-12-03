@@ -10,6 +10,72 @@ const SCHEMA_VERSION_1: i64 = 1;
 const SCHEMA_VERSION_2: i64 = 2;
 const SCHEMA_VERSION_3: i64 = 3;
 const SCHEMA_VERSION_4: i64 = 4;
+const SCHEMA_VERSION_5: i64 = 5;
+
+const MIGRATION_V5_SQL: &str = r#"
+ALTER TABLE messages ADD COLUMN list_id TEXT;
+ALTER TABLE messages ADD COLUMN subject_fingerprint TEXT NOT NULL DEFAULT '';
+ALTER TABLE messages ADD COLUMN triage_confidence REAL NOT NULL DEFAULT 0.0;
+ALTER TABLE messages ADD COLUMN merge_eligible INTEGER NOT NULL DEFAULT 1;
+
+CREATE TABLE IF NOT EXISTS ai_config (
+    id                       INTEGER PRIMARY KEY CHECK (id = 1),
+    decision_enabled         INTEGER NOT NULL DEFAULT 0,
+    decision_provider        TEXT NOT NULL DEFAULT 'layaLocal',
+    decision_endpoint        TEXT NOT NULL DEFAULT 'http://127.0.0.1:18421',
+    decision_model           TEXT NOT NULL DEFAULT 'laya-modernbert-email-v1',
+    decision_credential_id   TEXT,
+    confidence_threshold     REAL NOT NULL DEFAULT 0.85,
+    generative_provider      TEXT NOT NULL DEFAULT 'openai',
+    generative_endpoint      TEXT NOT NULL DEFAULT 'https://api.openai.com/v1',
+    generative_model         TEXT NOT NULL DEFAULT 'gpt-4.1-mini',
+    generative_credential_id TEXT,
+    cli_preset               TEXT,
+    cli_command              TEXT,
+    cli_extra_args_json      TEXT NOT NULL DEFAULT '[]',
+    global_preference_prompt TEXT NOT NULL DEFAULT '',
+    otp_bypass_silent        INTEGER NOT NULL DEFAULT 1,
+    updated_at               INTEGER NOT NULL DEFAULT 0
+);
+
+INSERT OR IGNORE INTO ai_config (id) VALUES (1);
+
+CREATE TABLE IF NOT EXISTS notification_policy (
+    id                      INTEGER PRIMARY KEY CHECK (id = 1),
+    digest_interval_minutes INTEGER NOT NULL DEFAULT 30,
+    digest_fixed_times_json TEXT NOT NULL DEFAULT '["09:00","14:00","18:00"]',
+    quiet_hours_enabled     INTEGER NOT NULL DEFAULT 0,
+    quiet_hours_start       TEXT NOT NULL DEFAULT '22:00',
+    quiet_hours_end         TEXT NOT NULL DEFAULT '08:00',
+    otp_bypass_quiet_hours  INTEGER NOT NULL DEFAULT 1,
+    otp_bypass_silent       INTEGER NOT NULL DEFAULT 1,
+    updated_at              INTEGER NOT NULL DEFAULT 0
+);
+
+INSERT OR IGNORE INTO notification_policy (id) VALUES (1);
+
+CREATE TABLE IF NOT EXISTS digest_buffer (
+    id            TEXT PRIMARY KEY,
+    message_id    TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+    account_id    TEXT NOT NULL,
+    category_id   TEXT NOT NULL,
+    category_name TEXT NOT NULL,
+    from_email    TEXT NOT NULL,
+    subject       TEXT NOT NULL,
+    ai_summary    TEXT,
+    enqueued_at   INTEGER NOT NULL,
+    flushed_at    INTEGER
+);
+
+CREATE INDEX IF NOT EXISTS idx_analysis_message_id
+    ON analysis_records (message_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_correction_memory_recall
+    ON correction_memory (active, from_domain, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_digest_buffer_pending
+    ON digest_buffer (flushed_at, enqueued_at ASC);
+CREATE INDEX IF NOT EXISTS idx_messages_sender_cat_time
+    ON messages (from_email, category_id, received_at DESC);
+"#;
 
 const MIGRATION_V4_SQL: &str = r"
 CREATE TABLE IF NOT EXISTS mail_events (
@@ -417,6 +483,17 @@ impl Storage {
                 "INSERT INTO schema_migrations (version, applied_at)
                  VALUES (?1, strftime('%s', 'now'))",
                 params![SCHEMA_VERSION_4],
+            )?;
+            tx.commit()?;
+        }
+
+        if current_version < SCHEMA_VERSION_5 {
+            let tx = self.conn.transaction()?;
+            tx.execute_batch(MIGRATION_V5_SQL)?;
+            tx.execute(
+                "INSERT INTO schema_migrations (version, applied_at)
+                 VALUES (?1, strftime('%s', 'now'))",
+                params![SCHEMA_VERSION_5],
             )?;
             tx.commit()?;
         }

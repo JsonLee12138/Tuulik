@@ -11,6 +11,7 @@ pub mod approval;
 pub mod credentials;
 pub mod domain;
 pub mod dto;
+pub mod dto_phase3;
 pub mod error;
 pub mod sanitizer;
 pub mod service;
@@ -51,6 +52,19 @@ pub use dto::{
     ProviderDetectionDto, RenderMessageHtmlRequest, RenderedMessageHtmlDto,
     SaveCredentialRequest, SearchMessagesRequest, SetAutostartEnabledRequest,
     TraySyncSummaryDto, TriggerAccountSyncRequest, TriggerSyncResponseDto,
+};
+pub use dto_phase3::{
+    AiEngineConfigDto, AiSlotKind, CliPreset, CorrectionMemorySummaryDto,
+    DEFAULT_AI_CONFIDENCE_THRESHOLD, DEFAULT_GENERATIVE_ENDPOINT,
+    DEFAULT_GENERATIVE_MODEL, DEFAULT_LAYA_ENDPOINT, DEFAULT_LAYA_MODEL,
+    DecisionSlotConfigDto, DecisionSlotProvider, DeleteRuleRequest,
+    DeleteRuleResponseDto, GenerativeSlotConfigDto, GenerativeSlotProvider,
+    HardRuleMatchType, HardRuleSource, HardRuleSummaryDto,
+    MarkMessageTriageRequest, MarkMessageTriageResponseDto,
+    NotificationPolicyDto, ProbeAiSlotRequest, ProbeAiSlotResponseDto,
+    RulesListResponseDto, TriageMarkScope, parse_hhmm_minutes,
+    validate_ai_engine_config, validate_http_or_https_endpoint,
+    validate_loopback_http_endpoint, validate_notification_policy,
 };
 pub use error::CoreError;
 pub use sanitizer::{

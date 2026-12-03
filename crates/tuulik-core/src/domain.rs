@@ -120,6 +120,17 @@ impl TriageSource {
             Self::Fallback => "fallback",
         }
     }
+
+    pub fn from_db(value: &str) -> Option<Self> {
+        match value {
+            "user_mark" => Some(Self::UserMark),
+            "l0_rule" => Some(Self::L0Rule),
+            "l1_decision" => Some(Self::L1Decision),
+            "l2_llm" => Some(Self::L2Llm),
+            "fallback" => Some(Self::Fallback),
+            _ => None,
+        }
+    }
 }
 
 /// Matching strategy for an L0 deterministic rule.
@@ -131,6 +142,7 @@ pub enum RuleMatchType {
     ListId,
     Header,
     SubjectPattern,
+    SubjectKeyword,
 }
 
 impl RuleMatchType {
@@ -141,6 +153,19 @@ impl RuleMatchType {
             Self::ListId => "list_id",
             Self::Header => "header",
             Self::SubjectPattern => "subject_pattern",
+            Self::SubjectKeyword => "subject_keyword",
+        }
+    }
+
+    pub fn from_db(value: &str) -> Option<Self> {
+        match value {
+            "sender" => Some(Self::Sender),
+            "domain" => Some(Self::Domain),
+            "list_id" | "listId" => Some(Self::ListId),
+            "header" => Some(Self::Header),
+            "subject_pattern" | "subjectPattern" => Some(Self::SubjectPattern),
+            "subject_keyword" | "subjectKeyword" => Some(Self::SubjectKeyword),
+            _ => None,
         }
     }
 }
@@ -150,18 +175,34 @@ impl RuleMatchType {
 #[serde(rename_all = "camelCase")]
 pub enum RuleSource {
     User,
+    UserMark,
     DailyDistill,
     WeeklyDistill,
     MonthlyDistill,
+    McpClient,
 }
 
 impl RuleSource {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::User => "user",
+            Self::UserMark => "user_mark",
             Self::DailyDistill => "daily_distill",
             Self::WeeklyDistill => "weekly_distill",
             Self::MonthlyDistill => "monthly_distill",
+            Self::McpClient => "mcp_client",
+        }
+    }
+
+    pub fn from_db(value: &str) -> Option<Self> {
+        match value {
+            "user" => Some(Self::User),
+            "user_mark" | "userMark" => Some(Self::UserMark),
+            "daily_distill" | "dailyDistill" => Some(Self::DailyDistill),
+            "weekly_distill" | "weeklyDistill" => Some(Self::WeeklyDistill),
+            "monthly_distill" | "monthlyDistill" => Some(Self::MonthlyDistill),
+            "mcp_client" | "mcpClient" => Some(Self::McpClient),
+            _ => None,
         }
     }
 }

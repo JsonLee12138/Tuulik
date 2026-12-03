@@ -13,7 +13,8 @@ use crate::approval::{
     BatchedApprovalPolicy, McpCallDecision, evaluate_mcp_tool_call,
 };
 use crate::credentials::{
-    LazyCredentialStore, MAIL_CREDENTIAL_SERVICE, SecretString,
+    AI_CREDENTIAL_SERVICE, LazyCredentialStore, MAIL_CREDENTIAL_SERVICE,
+    SecretString,
 };
 use crate::domain::{
     ApprovalStatus, AuthMode, CredentialKind, McpAccessMode, SyncStatus,
@@ -28,6 +29,10 @@ use crate::dto::{
     NewAuditLog, NewCategory, NewMessage, NewMessageRecord, NewRule,
     ProviderDetectionDto, RenderedMessageHtmlDto, SaveCredentialRequest,
     SearchMessagesRequest,
+};
+use crate::dto_phase3::{
+    AiEngineConfigDto, DecisionSlotProvider, NotificationPolicyDto,
+    validate_ai_engine_config, validate_notification_policy,
 };
 use crate::error::CoreError;
 use crate::sanitizer::{
@@ -992,6 +997,86 @@ impl TuulikService {
             return Ok(false);
         };
         store.contains(&record.service_namespace, id)
+    }
+
+    /// Read a decrypted AI provider API key from [`LazyCredentialStore`] by
+    /// `credential_id` without ever exposing it to DTOs or logs.
+    pub fn get_ai_credential_secret(
+        &self,
+        credential_id: &str,
+    ) -> Result<Option<SecretString>, CoreError> {
+        let id = validate_credential_id(credential_id)?;
+        let Some(store) = &self.credential_store else {
+            return Ok(None);
+        };
+        if let Some(secret) = store.get(AI_CREDENTIAL_SERVICE, id)? {
+            return Ok(Some(secret));
+        }
+        let meta = self.lock_storage()?.get_credential_metadata(id)?;
+        if let Some(meta) = meta {
+            return store.get(&meta.service_namespace, id);
+        }
+        Ok(None)
+    }
+
+    /// Phase 3A Contract #1: `get_ai_config`.
+    pub fn get_ai_config(&self) -> Result<AiEngineConfigDto, CoreError> {
+        self.lock_storage()?.get_ai_config()
+    }
+
+    /// Phase 3A Contract #2: `save_ai_config`.
+    ///
+    /// Validates endpoints/thresholds/CLI arguments, persists only
+    /// `credentialId` references (never plaintext secrets), synchronizes
+    /// `otpBypassSilent` with `notification_policy`, and refreshes live
+    /// provider labels in `runtime_info`.
+    pub fn save_ai_config(
+        &self,
+        config: &AiEngineConfigDto,
+    ) -> Result<AiEngineConfigDto, CoreError> {
+        validate_ai_engine_config(config)?;
+        let saved = self
+            .lock_storage()?
+            .save_ai_config(config, unix_now_secs())?;
+        if let Ok(mut info) = self.runtime_info.lock() {
+            info.decision_provider = if !saved.decision_slot.enabled
+                || saved.decision_slot.provider
+                    == DecisionSlotProvider::Disabled
+            {
+                "disabled".to_owned()
+            } else {
+                saved.decision_slot.provider.as_str().to_owned()
+            };
+            saved
+                .generative_slot
+                .provider
+                .as_str()
+                .clone_into(&mut info.generative_provider);
+        }
+        Ok(saved)
+    }
+
+    /// Load active global preference prompt (`user_profile_prompts` with
+    /// fallback to `ai_config.global_preference_prompt`).
+    pub fn get_active_preference_prompt(&self) -> Result<String, CoreError> {
+        self.lock_storage()?.get_active_preference_prompt()
+    }
+
+    /// Phase 3A Contract #7: `get_notification_policy`.
+    pub fn get_notification_policy(
+        &self,
+    ) -> Result<NotificationPolicyDto, CoreError> {
+        self.lock_storage()?.get_notification_policy()
+    }
+
+    /// Phase 3A Contract #8: `save_notification_policy`.
+    pub fn save_notification_policy(
+        &self,
+        policy: &NotificationPolicyDto,
+    ) -> Result<NotificationPolicyDto, CoreError> {
+        validate_notification_policy(policy)?;
+        self.lock_storage()?
+            .save_notification_policy(policy, unix_now_secs())
     }
 
     fn lock_storage(

@@ -7,6 +7,7 @@
 mod accounts;
 mod analytics;
 mod approvals;
+mod config;
 mod credentials;
 mod messages;
 mod schema;
