@@ -3,11 +3,11 @@
 | 字段 | 内容 |
 | --- | --- |
 | **项目名称** | **Tuulik**（风铃） |
-| **文档版本** | `v1.0.0` |
-| **架构路线** | **路线 A**：纯 Rust 独立无头守护进程 + Tauri v2 桌面壳 + TanStack Start 纯 SPA + `@jolio` |
+| **文档版本** | `v1.1.0`（已对齐 ADR-001 ~ ADR-003） |
+| **架构路线** | **路线 A**：100% 跨端复用纯 Rust Core + 独立无头守护进程 (`tuulik-daemon`) + Tauri v2 薄桌面壳 (`tuulik-app`) + TanStack Start 纯 SPA (`apps/web`)，预留未来 Flutter 移动端 FFI/RPC 复用 |
 | **开源协议** | `GPL-3.0-only` |
-| **参考标杆** | `/Users/jsonlee/Projects/Ruum`（Workspace 分层、`ruum-adk` + `ai_cli`、`LazyCredentialStore`、`ruum-watchdog`、Mark-and-Review、`ruum mcp`、三端 `Factory + Adapter` 与 `xtask` 门禁） |
-| **关联文档** | [产品需求文档 (PRD.md)](./PRD.md) · [初稿规格书 (SPEC.md)](../.artifacts/SPEC.md) |
+| **参考标杆** | `/Users/jsonlee/Projects/Ruum`（Workspace 分层、双轨 AI + `ai_cli`、`LazyCredentialStore`、Mark-and-Review、`ruum mcp`、三端 `Factory + Adapter` 与 `xtask` 门禁） |
+| **关联文档** | **[架构决策记录 (ARCHITECTURE_DECISIONS.md · 最高优先级)](./ARCHITECTURE_DECISIONS.md)** · [产品需求文档 (PRD.md)](./PRD.md) |
 
 ---
 
@@ -28,20 +28,20 @@ flowchart TB
         PowerNet["睡眠唤醒 & 网络变化监听"]
     end
 
-    subgraph Daemon["tuulik-daemon (纯 Rust 无头守护进程 · 0 WebView)"]
-        SyncMgr["tuulik-mail\nProvider Registry / IMAP IDLE / SMTP / OAuth2"]
-        Triage["三层分类管道\nL0 硬规则 -> L1 Laya/Jev -> L2 ADK/CLI"]
+    subgraph Daemon["tuulik-daemon (纯 Rust 桌面无头守护进程 · 0 WebView)"]
+        SyncMgr["tuulik-mail\nProvider Registry / IMAP IDLE / SMTP / JMAP 预留"]
+        Triage["tuulik-ai (统一多 AI 引擎)\nL0 硬规则 -> DecisionSlot(Laya/Jev) -> GenerativeSlot(API/ai-cli)"]
         Bell["风铃通知调度器\nInstant / Digest 窗口 / Silent / DND"]
-        Distill["日/周/月规则蒸馏调度器"]
+        Distill["日/周/月规则蒸馏 & 合并审批调度器"]
         Outbox["离线幂等回写与清理执行队列"]
         IpcSrv["Local IPC Server\nUnix Socket / Named Pipe + ipc.token"]
     end
 
-    subgraph Core["tuulik-core (领域层 & 持久化)"]
-        SQLite["SQLite (WAL + FTS5)\n消息/规则/纠错记忆/分析台账/队列/审计"]
+    subgraph Core["tuulik-core (100% 跨端复用核心层 · 零桌面依赖)"]
+        Facade["TuulikService 统一服务门面 & 版本化 camelCase DTO\n+ PlatformAdapters (6 纯 Trait)"]
+        SQLite["SQLite (WAL + FTS5)\n10 张核心表含 rules / approval_queue / analysis_records"]
         Creds["LazyCredentialStore\nAES-256-GCM + HMAC-SHA256 + AAD + zeroize"]
-        Guard["CleanupGuard\n白名单/星标排除/Fail-Closed"]
-        Sanitizer["HTML 清洗器 (ammonia)\n禁 JS / 去追踪像素"]
+        Policy["MCP 三级权限 & BatchedApprovalPolicy\n白名单/星标排除/Fail-Closed"]
     end
 
     subgraph GUI["tuulik-app (Tauri v2 壳) + apps/web (按需启动/关窗销毁)"]
@@ -63,22 +63,23 @@ flowchart TB
     Distill <--> SQLite
     Outbox <--> SQLite
     Outbox <--> SyncMgr
-    Outbox --> Guard
+    Outbox --> Policy
     PowerNet --> SyncMgr
     Daemon --> Autostart
     Daemon --> Tray
     Daemon <--> IpcSrv
     Core --> Keychain
     Creds --> Keychain
+    Facade <--> SQLite
 
     Tauri <--> IpcSrv
-    Tauri --> Sanitizer
+    Tauri --> Facade
     Tauri --> SPA
     SPA --> Sandbox
 
     MCP <--> IpcSrv
-    MCP --> Guard
-    MCP -. "expunge_messages 双重确认" .-> Tauri
+    MCP --> Policy
+    MCP -. "L3 合并审批队列 (approval_queue)" .-> Tauri
     MCP -. "OS 生物/密码验证" .-> OsAuth
     CLI <--> IpcSrv
 ```
@@ -88,10 +89,10 @@ flowchart TB
 继承 Ruum `AGENTS.md` 的「不变量驱动工程」哲学，以下 10 条不变量在全仓库强制执行并须由自动化测试守护：
 
 1. **零 WebView 后台常驻**：关闭主窗口仅保留纯 Rust `tuulik-daemon` 与轻量托盘，WebView 实例必须销毁，后台常驻内存预算 `<= 40 MB RSS`。
-2. **单根密钥懒加载凭据库**：遵循 Ruum `LazyCredentialStore` 模式（参考 `Ruum/crates/ruum-core/src/credentials.rs#L1-L65`），OS Keychain 仅存唯一一条 32 字节根密钥；所有邮箱 OAuth2 Token、授权码、AI API Key 以 `AES-256-GCM` + `HMAC-SHA256` 子密钥 + OS 用户绑定 AAD 存于本地密文文件，内存中经 `zeroize` 析构清零；密文文件不存在时 `get`/`delete` 零钥匙串调用直接短路。
-3. **严格单向依赖图 (DAG)**：`tuulik-core` 绝不依赖 `tuulik-daemon` 或 `tuulik-app`（Tauri）；`tuulik-decision` 与 `tuulik-adk` 彼此解耦，由 `tuulik-daemon` 管道编排。
-4. **标记与破坏性执行物理隔离**：任何批量清理（含垃圾箱一键清理、分类批量清理与 MCP 调用）必须先经 `CleanupGuard` 生成只读 `CleanupPlan`（强制剔除星标与白名单保护项），未经用户 Review 确认不得产生远端写操作。
-5. **高危操作 Fail-Closed**：`expunge_messages`（永久删除）通过 MCP 或自动化触发时，必须依次通过 `CleanupConfirmAdapter` GUI 复选框确认与 `AuthAdapter` OS 原生验证；无桌面会话、取消或超时一律拒绝并保持零变更。
+2. **单根密钥懒加载凭据库**：遵循 Ruum `LazyCredentialStore` 模式，`tuulik-core` 仅依赖纯 Trait `KeyStore`（桌面由 `tuulik-daemon` 注入 OS Keychain 适配器，未来移动端由 Flutter 注入 iOS Keychain / Android Keystore），OS Keychain 仅存唯一一条 32 字节根密钥；所有业务密钥以 `AES-256-GCM` + `HMAC-SHA256` 子密钥 + OS 用户绑定 AAD 存于本地密文文件，内存中经 `zeroize` 析构清零；密文文件不存在时 `get`/`delete` 零钥匙串调用直接短路。
+3. **严格 6-Crate 单向依赖图 (DAG) 与跨端复用边界（ADR-001 / ADR-003）**：`tuulik-core`、`tuulik-mail` 与默认构建的 `tuulik-ai` 严禁引入任何桌面 GUI、Tauri、托盘或桌面本地子进程依赖，确保未来通过 `flutter_rust_bridge` / UniFFI 直接复用到 iOS / Android；桌面专属本地 AI CLI 适配器通过 `tuulik-ai` 的 `ai-cli` Cargo feature 严格隔离。
+4. **标记与破坏性执行物理隔离**：任何批量清理与高危 MCP 调用必须先生成只读计划或进入 `approval_queue`（状态 `pending_batch_review`），未经用户在合并审阅窗口确认不得产生不可逆远端写操作。
+5. **高危操作定时合并审批 + Fail-Closed（ADR-002）**：L3 高危操作（`expunge_messages` 等）默认落库 `approval_queue` 并在用户配置的审阅时段（如 `12:30` / `18:30`）或达到队列阈值时合并弹窗审阅，永久删除叠加 `OsAuthVerifier` OS 原生验证；无桌面会话、取消或超时一律 Fail-Closed 拒绝并保持零变更。
 6. **远端写操作持久化幂等队列**：所有 IMAP 变更（已读、星标、归档、移垃圾箱、Expunge、RFC 8058 退订）一律先落 `mutation_queue`（含 `idempotency_key`），由守护进程异步幂等回写，杜绝离线丢单或 UI 阻塞。
 7. **HTML 邮件零信任渲染**：邮件 HTML 必须在 Rust 侧完成白名单清洗后再通过 `tuulik-mail://` 自定义协议注入 `<iframe sandbox>`，配合 `script-src 'none'` CSP 与默认阻断远程图片，严禁在主 SPA DOM 直接 `dangerouslySetInnerHTML`。
 8. **全量分析台账与可回滚蒸馏**：每一次人工标记与 L0/L1/L2 判定都必须记录至 `analysis_records`；所有周期蒸馏对 `l0_rules` / `user_profile_prompts` 的修改均保留版本与回滚快照，且验证码高置信度预检默认可穿透非显式锁定的 `Silent` 规则以防误静音。
@@ -100,66 +101,69 @@ flowchart TB
 
 ---
 
-## 2. 仓库目录与 Rust 7-Crate Workspace 依赖边界
+## 2. 仓库目录与 Rust 6-Crate Workspace 依赖边界（ADR-001 ~ ADR-003）
 
 ### 2.1 目录布局
 
 ```text
 Tuulik/
-├── Cargo.toml                  # Workspace (edition = "2024", resolver = "3", license = "GPL-3.0-only")
-├── rust-toolchain.toml         # 固定 Rust 版本 (与 Ruum 对齐)
+├── Cargo.toml                  # 6-Crate Workspace (edition = "2024", resolver = "3", license = "GPL-3.0-only")
+├── rust-toolchain.toml         # 固定 Rust 版本 (1.97 + clippy + rustfmt)
 ├── rustfmt.toml                # max_width = 80, stable options only
+├── .cargo/config.toml          # `cargo xtask` alias
 ├── LICENSE                     # GPL-3.0-only
 ├── AGENTS.md                   # 工程契约、命令门禁、模块归属与架构不变量
-├── Makefile                    # build / dev / lint / test / bundle / ci / install
+├── Makefile                    # build / lint / test / check-core / ci / fmt / clean
 ├── docs/
-│   ├── PRD.md                  # 正式产品需求文档
-│   └── ARCHITECTURE.md         # 本架构文档
+│   ├── ARCHITECTURE_DECISIONS.md # ADR-001 ~ ADR-003 与 Day-1 前后端契约（最高优先级）
+│   ├── ARCHITECTURE.md         # 本架构文档
+│   └── PRD.md                  # 正式产品需求文档
 ├── crates/
-│   ├── tuulik-core/            # 领域模型、SQLite+FTS5、LazyCredentialStore、L0 规则与台账、CleanupGuard、HTML 清洗、IPC 协议、三端 Adapter、MCP Server
-│   ├── tuulik-mail/            # Provider Registry、OAuth2 PKCE、IMAP/IDLE/SMTP 客户端、MIME/GB18030 解码、同步引擎与 Outbox 回写
-│   ├── tuulik-decision/        # System 1 决策模型层：DecisionEngine trait、Laya 本地推理(ONNX/MLX-HTTP)、Jev API 客户端、OTP 快速预检器
-│   ├── tuulik-adk/             # System 2 生成式 AI 门面：AgentBackend trait、DirectApiBackend (OpenAI/Anthropic/Ollama)、AiCliBackend (Agy/Pi/Codex/Custom)、延迟测速、[v2 AcpBackend 预留]
-│   ├── tuulik-daemon/          # 独立无头守护进程：同步编排、L0->L1->L2 分类管道、风铃通知调度器、日/周/月规则蒸馏引擎、IPC 服务端、系统托盘与睡眠监听
-│   └── tuulik-app/             # Tauri v2 桌面入口 (src-tauri)：窗口按需生命周期、Tauri Commands (转发 IPC)、tuulik-mail:// 沙盒协议、--confirm-cleanup 确认窗、CLI 分发入口
+│   ├── tuulik-core/            # [100% 跨端复用] 领域模型、PlatformAdapters(6 Traits)、SQLite+FTS5(10表)、TuulikService 门面与 camelCase DTO、MCP 三级权限与 BatchedApprovalPolicy、LazyCredentialStore
+│   ├── tuulik-mail/            # [100% 跨端复用] 国内外 ProviderRegistry、RFC 2971 / Modified UTF-7 / GB18030 标记、MailTransport & SyncEngine trait（IMAP/IDLE + SMTP，预留 JMAP）
+│   ├── tuulik-ai/              # [100% 跨端复用，ai-cli feature 隔离] 统一多 AI 引擎：AiRouter、DecisionSlot(Laya/Jev/轻量LLM降级)、GenerativeSlot(Direct API + feature `ai-cli`)、v2 AgentBackend trait 预留
+│   ├── tuulik-daemon/          # [桌面专属] 无头守护进程二进制 `tuulik-daemon`、三端 Factory+Adapter 实现 PlatformAdapters、周期蒸馏/合并审批调度器、Local IPC 服务端边界
+│   └── tuulik-app/             # [桌面专属] Tauri v2 薄桌面壳：devUrl=http://localhost:1420、frontendDist=../../apps/web/dist、Day-1 5 个 Tauri Commands 直接薄转发给 TuulikService
 ├── apps/
-│   └── web/                    # TanStack Start 纯 SPA (pnpm + Vite + React 19 + Tailwind v4 + @jolio)
-├── xtask/                      # cargo xtask lint / cross-lint / fmt / clippy / test / ci / bundle / package / release-*
-└── packaging/                  # macOS Info.plist & icns / Linux .desktop & AppImage / Windows MSI & NSIS
+│   └── web/                    # [桌面纯展示前端] TanStack Start 纯 SPA (pnpm + Vite + React 19 + Tailwind v4 + @jolio)
+├── xtask/                      # cargo xtask fmt / fmt-fix / clippy / lint / test / check-core / ci
+└── packaging/                  # macOS Info.plist.in / Linux tuulik.desktop.in / Windows 打包骨架
 ```
 
-### 2.2 7-Crate 依赖 DAG 与边界约束
+### 2.2 6-Crate 依赖 DAG 与跨端复用边界
 
 ```mermaid
 flowchart BT
-    core["tuulik-core\n(Domain / SQLite / Creds / Guard / IPC / OS Adapters / MCP)"]
-    mail["tuulik-mail\n(Provider Registry / IMAP IDLE / SMTP / OAuth2 / MIME)"]
-    decision["tuulik-decision\n(System 1: Laya / Jev / OTP Precheck)"]
-    adk["tuulik-adk\n(System 2: DirectApi / AiCli / AgentBackend trait)"]
-    daemon["tuulik-daemon\n(Headless Runtime / Pipeline / Bell / Distillation / IPC Server)"]
-    app["tuulik-app\n(Tauri v2 Shell / Custom Protocol / Confirm Window / CLI)"]
-    xtask["xtask\n(Lint / Test / Bundle / Package)"]
+    subgraph Shared["100% 跨端可复用核心 (Desktop + 未来 Flutter Mobile FFI/RPC)"]
+        core["tuulik-core\n(Domain / PlatformAdapters / SQLite+FTS5 / TuulikService / MCP Policy / Creds)"]
+        mail["tuulik-mail\n(ProviderRegistry / MailTransport / SyncEngine / JMAP Reserved)"]
+        ai["tuulik-ai\n(AiRouter / DecisionSlot / GenerativeSlot / v2 AgentBackend)\n[desktop CLI gated by feature = ai-cli]"]
+    end
+
+    subgraph Desktop["桌面专属层 (实现 Core PlatformAdapters)"]
+        daemon["tuulik-daemon\n(Headless Binary / Tri-Platform Factory+Adapter / Scheduler / Local IPC)"]
+        app["tuulik-app\n(Tauri v2 Thin Shell / Day-1 Commands -> TuulikService)"]
+    end
+
+    xtask["xtask\n(Lint / Test / Feature-Matrix CI)"]
 
     mail --> core
-    decision --> core
-    adk --> core
+    ai --> core
     daemon --> core
     daemon --> mail
-    daemon --> decision
-    daemon --> adk
+    daemon --> ai
     app --> core
     app --> daemon
 ```
 
-| Crate | 核心职责 | 严禁依赖 / 边界红线 |
-| --- | --- | --- |
-| **`tuulik-core`** | 领域结构体、SQLite Schema/Migration/DAO、FTS5 检索、`LazyCredentialStore`、`CleanupGuard`、`ammonia` HTML 清洗、IPC 消息契约、三端 `Factory+Adapter`、`McpServer`（`stdio` JSON-RPC 2.0） | 严禁依赖 Tauri、`tokio` 运行时重耦合（核心校验与数据逻辑保持可同步测试）、具体 IMAP/LLM SDK |
-| **`tuulik-mail`** | Provider Registry、OAuth2 PKCE、`MailTransport` trait、IMAP/IDLE/SMTP 实现、`RFC 2971`、Modified UTF-7、`GB18030`/`GBK` MIME 解析、双向增量同步与 `RFC 8058` 退订执行 | 严禁直接操作 UI 或弹通知；所有状态持久化经 `tuulik-core` trait/store |
-| **`tuulik-decision`** | `DecisionEngine` trait、`LayaBackend`（进程内 ONNX Runtime / 本地 HTTP Sidecar 兼容 MLX）、`JevBackend`（HTTPS API）、确定性验证码/激活特征预检器 | 严禁依赖 `tuulik-adk` 或具体大语言模型 Prompt 模板 |
-| **`tuulik-adk`** | `AgentBackend` trait、`DirectApiBackend`（对齐 `ruum-adk`：`AiProtocol::OpenAi\|Anthropic`、`Zeroizing` Key、`CancelToken`、延迟测速）、`AiCliBackend`（对齐 `ruum-core/ai_cli.rs`：`Agy`/`Pi`/`Codex`/`Custom` + `CommandRunner`）、动态 Prompt 组装器、v2 `AcpBackend` 扩展位 | 严禁在 v1 引入 ACP 协议实现；严禁直接执行清理动作 |
-| **`tuulik-daemon`** | 独立常驻进程入口：账号同步任务监督器、L0→L1→L2 管道执行器、风铃通知调度器（`Instant`/`Digest`/`Silent`/DND）、日/周/月规则蒸馏定时器、Outbox 回写调度、Local IPC Server、单实例锁 | 严禁依赖 Tauri WebView 或前端构建产物 |
-| **`tuulik-app`** | Tauri v2 桌面壳与统一二进制分发入口（`tuulik` GUI / `tuulik daemon` / `tuulik mcp [--read-only]` / `tuulik --confirm-cleanup`）：窗口按需创建与销毁、托盘菜单桥接、`tuulik-mail://` 协议处理器、Tauri Commands | 严禁把业务规则、SQL 拼接或 IMAP 连接逻辑放进 Tauri Command，一律经 Local IPC 委托给 `tuulik-daemon` |
-| **`xtask`** | 跨平台检查与打包工具链：`lint`、`cross-lint`、`fmt`、`clippy`、`test`、`ci`、`bundle`、`package`、`release-*` | 独立工具包，不进入运行时依赖图 |
+| Crate | 复用分层 | 核心职责 | 严禁依赖 / 边界红线 |
+| --- | --- | --- | --- |
+| **`tuulik-core`** | 跨端复用 | 领域模型、6 个 `PlatformAdapters` 纯 Trait、SQLite + FTS5 10 表存储、`TuulikService` 门面与全量 `camelCase` DTO、MCP 三级权限 + `BatchedApprovalPolicy`、`LazyCredentialStore` | 严禁依赖 Tauri、`tray-icon`、`keyring`、桌面弹窗或具体 IMAP/LLM SDK |
+| **`tuulik-mail`** | 跨端复用 | 国内外 `ProviderRegistry`（Gmail/Outlook/iCloud/Fastmail/网易 RFC 2971/QQ 并发与 Modified UTF-7/阿里/钉钉/飞书/新浪/139 GB18030）、MX 探测、`MailTransport` & `SyncEngine` trait（预留 JMAP） | 严禁操作桌面 UI 或原生通知；仅依赖 `tuulik-core` 与纯 Rust crate |
+| **`tuulik-ai`** | 跨端复用（默认零子进程） | 统一多 AI 引擎（ADR-003）：`AiRouter`、`DecisionSlot`（`Laya` 本地 HTTP/Sidecar、`Jev` API、轻量 LLM 降级）、`GenerativeSlot`（Direct API + 桌面 `ai-cli` feature）、v2 `AgentBackend` trait 预留 | 默认关闭 `ai-cli` feature 时严禁引入任何子进程执行代码；v1 严禁实现 ACP |
+| **`tuulik-daemon`** | 桌面专属 | 独立无头守护进程 `tuulik-daemon`、三端 `Factory + Adapter` 实现全部 6 个 `PlatformAdapters`、日/周/月蒸馏与合并审批调度器、Local IPC 服务端边界 | 严禁依赖 Tauri WebView 或前端构建产物 |
+| **`tuulik-app`** | 桌面专属 | Tauri v2 薄桌面壳：`tauri.conf.json` 约定 `devUrl = "http://localhost:1420"` 与 `frontendDist = "../../apps/web/dist"`；默认关闭 `custom-protocol` feature 以支持无 `apps/web/dist` 时 CI 全绿；暴露 Day-1 5 个 Tauri Commands | 严禁在 Tauri Command 中编写业务规则、SQL 或邮件协议逻辑，一律薄转发至 `TuulikService` |
+| **`xtask`** | 工具链 | `fmt` / `fmt-fix` / `clippy` / `lint` / `test` / `check-core` / `ci` | 独立构建门禁工具，不进入运行时依赖图 |
 
 > **分发形态说明**：对外安装统一提供 `tuulik` 与 `tuulik-daemon`（或单二进制子命令 `tuulik daemon` / `tuulik mcp` / `tuulik gui` 并在 `tuulik mcp` 路径零初始化 Tauri/WebView，对齐 `ruum mcp` 架构），确保 `tuulik mcp` 冷启动 `< 50 ms` 且 `stdout` 绝对干净。
 
@@ -503,7 +507,7 @@ stateDiagram-v2
 
 ---
 
-## 6. 双系统 AI 管道、风铃通知引擎与多层次规则蒸馏
+## 6. 统一多 AI 引擎 (`tuulik-ai`)、风铃通知与多层次规则蒸馏（ADR-003）
 
 ### 6.1 三层混合分类与通知时序
 
@@ -512,23 +516,23 @@ sequenceDiagram
     participant Mail as tuulik-mail (IMAP IDLE)
     participant DB as SQLite (WAL)
     participant L0 as L0 本地硬规则 & OTP 预检
-    participant L1 as L1 tuulik-decision (Laya/Jev)
-    participant L2 as L2 tuulik-adk (API/CLI)
+    participant L1 as tuulik-ai::DecisionSlot (Laya/Jev/Fallback)
+    participant L2 as tuulik-ai::GenerativeSlot (Direct API / ai-cli)
     participant Bell as 风铃通知调度器
 
     Mail->>DB: 1. 事务落库原始元数据 + 清洗后正文 + FTS5
     Mail->>L0: 2. 触发分类管道 (message_id)
-    L0->>L0: 匹配 l0_rules + 验证码启发式预检 (<5ms)
+    L0->>L0: 匹配 rules + 验证码启发式预检 (<5ms)
     alt 命中 L0 (含验证码穿透校验)
         L0->>DB: 写 messages 分类/实时性 + analysis_records (source=l0_rule, 0 token)
-    else 未命中 L0 且已启用 L1
-        L0->>L1: 3. 发送标题+发件人+裁剪纯文本 (ms级单次前向推理)
-        L1-->>L0: DecisionResult { category, urgency, merge_eligible, is_verification, confidence }
+    else 未命中 L0 且已启用 DecisionSlot
+        L0->>L1: 3. 经 AiRouter 调用 DecisionSlot (ms级单次前向推理)
+        L1-->>L0: DecisionOutput { category_id, urgency, merge_eligible, is_verification, confidence }
         alt confidence >= threshold 且无需深度摘要
             L0->>DB: 写结果 + analysis_records (source=l1_decision)
-        else 低置信度 / 未启用 L1 / 需生成摘要
+        else 低置信度 / 未启用 DecisionSlot / 需生成摘要
             L0->>DB: 检索分类 Prompt + 当前 UserProfilePrompt + Top-K correction_memory
-            L0->>L2: 4. 组装有界 Prompt 调用 DirectApiBackend 或 AiCliBackend
+            L0->>L2: 4. 经 AiRouter 降级/升级至 GenerativeSlot (DirectApiSlot 或 ai-cli)
             L2-->>L0: 结构化分类 + 实时性 + 一句话摘要 + token 用量
             L0->>DB: 写结果 + analysis_records (source=l2_llm)
         end
@@ -543,63 +547,18 @@ sequenceDiagram
     end
 ```
 
-### 6.2 `tuulik-decision` (L1 System 1) 抽象与运行时
+### 6.2 `tuulik-ai` 统一路由与双能力槽位 (`DecisionSlot` + `GenerativeSlot`)
 
-```rust
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct DecisionOutput {
-    pub category_id: String,
-    pub urgency: Urgency,            // Instant | Digest | Silent
-    pub merge_eligible: bool,
-    pub is_spam: bool,
-    pub is_verification: bool,
-    pub confidence: f32,             // 0.0..=1.0
-    pub latency_ms: u32,
-}
+依据 **ADR-003**，原 `tuulik-decision` 与 `tuulik-adk` 合并为统一的 **`crates/tuulik-ai`**，内部由 `AiRouter` 统一编排路由、置信度升级、降级策略与统计快照（`AiRoutingStatusDto`）：
 
-pub trait DecisionEngine: Send + Sync {
-    fn kind(&self) -> DecisionBackendKind; // LayaOnnx | LayaSidecar | JevApi
-    fn classify(&self, input: &DecisionInput, cancel: &CancelToken)
-        -> Result<DecisionOutput, DecisionError>;
-    fn health_check(&self) -> Result<ProbeStats, DecisionError>;
-}
-```
-
-- **Laya 本地运行双形态**（Apache 2.0，ModernBERT/mmBERT 多语言非自回归编码器）：
-  1. **推荐首选**：`LayaHttpSidecar`（本地回环 HTTP 推理服务，原生支持 Apple Silicon MLX 与跨平台 ONNX Runtime，避免将百 MB 模型与推理运行库强耦合进主二进制，并支持按需引导下载 + SHA-256 校验）；
-  2. **可选进程内**：`LayaOnnxBackend`（Feature-gated `ort` 进程内推理，方便桌面端零外部依赖一键运行）。
-- **Jev 托管 API**：HTTPS 低延迟接口，API Key 存于 `LazyCredentialStore`；不开启 L1 时平滑降级至 L2。
-
-### 6.3 `tuulik-adk` (L2 System 2) 与 ACP 预留边界
-
-v1 完全对齐 Ruum 的双轨 AI 体验（参考 `Ruum/crates/ruum-adk/src/model.rs` 与 `Ruum/crates/ruum-core/src/ai_cli.rs`），并抽象出统一的 `AgentBackend` trait，确保 **v1 不做 ACP、v2 直接接入 Ruum 封装的 ACP 模块时上层零改动**：
-
-```rust
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AgentBackendKind {
-    DirectApi,   // v1: OpenAI / Anthropic / OpenAI-Compatible / Ollama (对齐 ruum-adk)
-    AiCli,       // v1: Agy / Pi / Codex / Custom (对齐 ruum-core ai_cli.rs)
-    // Acp,      // v2 预留: 接入 Ruum 统一封装的 Agent Client Protocol 后端
-}
-
-pub trait AgentBackend: Send + Sync {
-    fn kind(&self) -> AgentBackendKind;
-    fn run_structured(
-        &self,
-        req: &StructuredPromptRequest,
-        cancel: &CancelToken,
-    ) -> Result<StructuredPromptResponse, AdkError>;
-    fn list_models(&self, cancel: &CancelToken) -> Result<Vec<DiscoveredModel>, AdkError>;
-    fn benchmark_model(&self, model_id: &str, cancel: &CancelToken) -> Result<ModelSpeedResult, AdkError>;
-}
-```
-
-- **有界 Prompt 组装器（防 Token 膨胀）**：总输入硬上限 `<= 4,000 tokens`（Windows Batch CLI 自动触发对齐 Ruum `compact_windows_batch_arg` 的 `5,500 chars` 安全裁剪）：
-  1. 固定系统指令 + 严格 JSON Schema（~350 tokens）
-  2. 当前所有启用的 `categories` 名称与自然语言说明（~300 tokens）
-  3. 当前激活版本 `user_profile_prompts`（`<= 500 tokens`）
-  4. 按 `from_domain` + `subject_fingerprint` + 关键词从 `correction_memory` 检索出的 **Top-K（默认 K=5）历史纠错 Few-Shot**（~450 tokens）
-  5. 当前邮件头部与首尾裁剪后的纯文本正文（`<= 2,000 tokens`）
+- **`DecisionSlot`（System 1 快速决策槽位）**：
+  - `LayaSidecarSlot`：本地回环 HTTP/Sidecar（兼容 Apple Silicon MLX 与跨平台 ONNX Runtime）；
+  - `JevApiSlot`：HTTPS 托管决策 API（API Key 使用 `Zeroizing` + 脱敏 `Debug`）；
+  - `LightweightLlmDecisionSlot`：未配置专用决策模型或专用模型离线时，无缝降级至轻量 LLM 结构化输出。
+- **`GenerativeSlot`（System 2 生成式槽位）**：
+  - `DirectApiSlot`：100% 平台无关直连 API 抽象（`OpenAi` / `Anthropic` / `OpenAiCompatible` / `Ollama`）；
+  - `AiCliSlot`（**`#[cfg(feature = "ai-cli")]` 隔离**）：仅桌面端开启，支持 `Agy` / `Pi` / `Codex` / `Custom`；移动端关闭 `ai-cli` feature 时零子进程依赖干净编译。
+- **`AgentBackend` Trait（v2 预留）**：明确在 v1 不实现 ACP，仅保留统一 trait 签名供 v2 直接对接 Ruum 统一封装的 ACP 模块。
 
 ### 6.4 日/周/月多层次规则蒸馏流水线 (`tuulik-daemon::distillation`)
 
@@ -629,10 +588,15 @@ pub trait AgentBackend: Send + Sync {
 
 ## 7. 桌面壳与前端架构 (`tuulik-app` + `apps/web`)
 
-### 7.1 Tauri v2 薄壳设计 (`tuulik-app`)
-- **窗口生命周期**：启动主窗口时加载本地打包的 TanStack Start 纯 SPA 静态产物；当用户点击关闭窗口按钮（且启用托盘常驻）时，**显式销毁主 WebView 窗口**（而非仅 `hide()` 滞留内存），确保后台 WebView 进程归零；点击托盘图标或全局快捷键时瞬间重建窗口并通过 IPC 拉取最新状态。
-- **独立确认窗口模式**：支持 `tuulik --confirm-cleanup <ipc-request-id>` 轻量入口，专供 MCP/后台服务在主窗口未打开时拉起 Mark-and-Review 确认弹窗。
-- **Tauri Commands**：仅作为薄桥接层将前端请求转发至 `tuulik-daemon` Local IPC，并把 IPC 的 Server-Push Event 转译为 Tauri Event 推送给 SPA 状态层。
+### 7.1 Tauri v2 薄壳设计 (`tuulik-app`) 与 Day-1 前后端契约
+- **窗口生命周期**：启动主窗口时加载本地打包的 TanStack Start 纯 SPA 静态产物（开发态 `devUrl = "http://localhost:1420"`，发布态 `frontendDist = "../../apps/web/dist"`）；当用户点击关闭窗口按钮（且启用托盘常驻）时，**显式销毁主 WebView 窗口**（而非仅 `hide()` 滞留内存），确保后台 WebView 进程归零。
+- **Day-1 首批 Tauri Commands（全量 `camelCase` JSON 序列化，薄转发至 `TuulikService`）**：
+  1. `get_daemon_status` → `{ connected, daemonVersion, rssBytes, activeAccounts, nextDistillationAt, pendingApprovalCount }`
+  2. `list_accounts` → `AccountSummaryDto[]`
+  3. `list_categories` → `CategorySummaryDto[]`（含 `id`, `name`, `defaultUrgency`, `unreadCount`, `totalCount`, `colorToken`）
+  4. `list_pending_approvals` → `ApprovalProposalSummaryDto[]`（含 `id`, `kind`, `title`, `affectedCount`, `source`, `createdAt`, `scheduledWindow`）
+  5. `get_ai_routing_status` → `{ decisionProvider, generativeProvider, l0HitRate30d, aiCalls30d }`
+- **无 `apps/web/dist` 时的 CI 编译策略**：`crates/tuulik-app/Cargo.toml` 将 `custom-protocol = ["tauri/custom-protocol"]` 设为可选 feature（默认关闭），配合 `tauri.conf.json` 中的 `devUrl = "http://localhost:1420"`，确保并行研发阶段未构建 `apps/web/dist` 时 `cargo check/clippy/test` 与 `cargo xtask ci` 全部绿灯，同时发布构建启用 `--features custom-protocol` 即可零改动嵌入 `../../apps/web/dist`。
 
 ### 7.2 TanStack Start 纯 SPA + `@jolio` 前端分层 (`apps/web`)
 - **构建配置**：TanStack Start 配置为纯客户端 SPA 模式（无 Node SSR 运行时），React 19 + TypeScript + Vite + Tailwind CSS v4 + `pnpm`，配合 TanStack Router（路由管理）与 TanStack Query（IPC 查询缓存与增量失效）。
@@ -658,39 +622,33 @@ pub trait AgentBackend: Send + Sync {
 
 ---
 
-## 8. `tuulik mcp [--read-only]` 契约与 Fail-Closed 安全护栏
+## 8. `tuulik mcp [--read-only]` 三级权限与定时合并审批 (ADR-002)
 
-完全对齐 Ruum `crates/ruum-core/src/mcp.rs` 的无头 `stdio` JSON-RPC 2.0 实现（`PROTOCOL_VERSION = "2024-11-05"`、`MAX_LINE = 1 MiB`、所有诊断日志严格写往 `stderr` 保持 `stdout` 纯净）：
+完全对齐 Ruum `crates/ruum-core/src/mcp.rs` 的无头 `stdio` JSON-RPC 2.0 规范（`PROTOCOL_VERSION = "2024-11-05"`、`MAX_LINE = 1 MiB`、诊断日志写往 `stderr`），并按 **ADR-002** 落地三级权限分层与 `BatchedApprovalPolicy`：
 
-### 8.1 11 个 MCP Tools 契约与安全级别
+### 8.1 MCP 工具三级权限矩阵
 
-| Tool 名称 | 权限等级 | 核心入参 | 返回摘要与护栏约束 |
+| 权限层级 | 工具集合 | `--read-only` 行为 | 执行与安全护栏 |
 | --- | --- | --- | --- |
-| `list_accounts` | 只读 | 无 | 返回 `id`, `email`, `provider_id`, `sync_status`, `unread_count`（**严禁返回任何 Secret/Token**） |
-| `list_categories` | 只读 | `account_id?` | 返回分类列表、默认 `urgency`、总计与未读数 |
-| `search_messages` | 只读 | `query?`, `account_id?`, `category_id?`, `from?`, `after?`, `before?`, `unread_only?`, `limit?(<=100)` | FTS5 检索并返回结构化邮件摘要列表 |
-| `get_message` | 只读 | `message_id`, `include_html?` | 返回清洗后的纯文本/Markdown 正文、附件元数据、AI 分类/摘要与提取验证码 |
-| `get_digest_summary` | 只读 | `window_hours?`, `account_id?`, `category_id?` | 按分类/账号聚合指定时间窗邮件简报 |
-| `list_rules` | 只读 | `include_proposals?` | 返回启用的 L0 规则、分类 Prompt、Top 纠错记忆与待审阅蒸馏提案 |
-| `get_analysis_stats` | 只读 | `days?(7\|30\|90)` | 返回 L0 拦截率、L1/L2 调用占比、Token 估算节省、近几次蒸馏运行记录 |
-| `plan_cleanup` | 只读 | `scope` (`trash`\|`category`\|`message_ids`), `filters?` | Dry-run 经 `CleanupGuard` 返回命中数、Top 发件人分布与自动排除的星标/白名单清单，**零副作用** |
-| `mark_rule` | 常规读写 | `match_type`, `match_value` / `message_id`, `category_id`, `urgency?`, `scope` (`l0`\|`semantic`), `reason?` | `--read-only` 禁用；写入规则/语义纠错并记审计日志 |
-| `trash_messages` | 常规读写 | `message_ids` (上限 200) 或 `plan_token` | `--read-only` 禁用；强制通过 `CleanupGuard` 过滤星标/白名单后移至垃圾箱（可恢复），超阈值触发 GUI 确认 |
-| `expunge_messages` | **高危读写** | `message_ids` 或 `plan_token`, `reason?` | `--read-only` 禁用；**强制执行双重 Fail-Closed 确认链** |
+| **L1 只读类** | `list_accounts`、`list_categories`、`search_messages`、`get_message`、`get_digest_summary`、`list_rules`、`get_analysis_stats`、`plan_cleanup`、`list_pending_approvals` | **始终可用** | 零写副作用；绝不暴露密码或 OAuth2 Token |
+| **L2 分类与可逆写操作** | `create_category`、`update_category`、`classify_messages`、`mark_rule`、`archive_messages`、`trash_messages` | **Fail-Closed 禁用** | 全量写入 `audit_logs`，支持一键撤销并受星标/白名单护栏约束 |
+| **L3 高危不可逆操作** | `expunge_messages`、`bulk_cross_category_delete`、`high_risk_unsubscribe` | **Fail-Closed 禁用** | 默认落库 `approval_queue`（状态 `pending_batch_review`），不立即打断用户；仅在配置的合并审阅窗口（如 `12:30` / `18:30`）或达到队列阈值时统一弹窗审阅，永久删除叠加 `OsAuthVerifier` OS 原生验证；显式 `urgent_interactive = true` 受策略开关与全局冷却防抖约束，无桌面会话一律 Fail-Closed |
 
-### 8.2 高危操作 Fail-Closed 双重确认链
+### 8.2 L3 定时合并审批与 Fail-Closed 确认链
 
 ```mermaid
 flowchart LR
-    Call["MCP 调用\nexpunge_messages"] --> RO{"--read-only ?"}
+    Call["MCP 调用 L3 工具\n(expunge_messages 等)"] --> RO{"--read-only ?"}
     RO -- "是" --> Reject["Fail-Closed 拒绝\n(零副作用)"]
-    RO -- "否" --> Guard["1. CleanupGuard 校验\n自动剔除星标 & 白名单\n校验 IDs 合法性"]
-    Guard -- "无合法目标" --> Reject
-    Guard -- "有效目标清单" --> GUI["2. CleanupConfirmAdapter\n经 IPC 唤醒活跃 GUI 或\n拉起 --confirm-cleanup 复选框窗"]
-    GUI -- "取消 / 超时 / 无桌面会话" --> Reject
-    GUI -- "人类勾选确认" --> Auth["3. AuthAdapter (OS 原生鉴权)\nmacOS Touch ID(LAContext)\nLinux zenity/kdialog/pkexec\nWindows WinForms/Hello"]
+    RO -- "否" --> Policy{"urgent_interactive &\n策略与冷却允许?"}
+    Policy -- "否 (默认)" --> Queue["写入 approval_queue\nstatus = pending_batch_review\n返回 proposal_id + 预计审阅窗口"]
+    Queue --> Window["tuulik-daemon 调度\n到达 12:30/18:30 或队列阈值 N"]
+    Policy -- "是" --> Review["ApprovalPrompter\n合并/即时 Mark-and-Review 窗口"]
+    Window --> Review
+    Review -- "取消 / 超时 / 无桌面会话" --> Reject
+    Review -- "人类逐条勾选放行" --> Auth["OsAuthVerifier (OS 原生鉴权)\nTouch ID / zenity-pkexec / Windows Hello"]
     Auth -- "失败 / 取消" --> Reject
-    Auth -- "鉴权通过" --> Exec["4. 写入 mutation_queue (expunge)\n& audit_logs (os_auth_verified=1)"]
+    Auth -- "鉴权通过" --> Exec["更新状态 + 写 audit_logs\n(os_auth_verified = 1)"]
 ```
 
 ---
@@ -729,11 +687,13 @@ flowchart LR
 
 ## 10. 关键架构决策记录 (ADRs)
 
+> 最高优先级正式决议见 [docs/ARCHITECTURE_DECISIONS.md](./ARCHITECTURE_DECISIONS.md)（**ADR-001** 跨端复用边界、**ADR-002** MCP 三级权限与定时合并审批、**ADR-003** 统一 `tuulik-ai` 6-Crate 架构及 Day-1 契约）。
+
 | ADR | 决策主题 | 选定方案 | 核心理由与权衡 |
 | --- | --- | --- | --- |
-| **ADR-01** | 后台同步进程形态 | 独立纯 Rust `tuulik-daemon` + 按需拉起/关窗销毁的 Tauri v2 WebView | 彻底解决系统邮箱关窗失联与 Electron/常驻 WebView 内存膨胀问题；牺牲少量 Local IPC 编码复杂度换取 `< 40 MB` 常驻开销与无头 CLI/MCP 原生共享能力。 |
-| **ADR-02** | 凭据存储方案 | 单根密钥入 OS Keychain + 本地 `AES-256-GCM` 密文库（继承 Ruum `LazyCredentialStore`） | 多邮箱用户（3–6 个账号 + OAuth2 Token + AI Key）若逐条存入 Keychain 会频繁触发 macOS/Linux 密码解锁弹窗；单根密钥 + 用户绑定 AAD 兼具安全性与零打扰体验。 |
-| **ADR-03** | AI 分类与成本控制 | L0 硬规则 → L1 `Laya`/`Jev` → L2 `tuulik-adk`/`ai_cli` + 日/周/月规则蒸馏 | 纯 LLM 逐封分类延迟高、成本随邮件量线性飙升且不稳定；三层漏斗 + 周期蒸馏将 70%+ 常规邮件下沉至 `< 5ms` / 0 Token 本地 L0 规则，同时通过周淘汰与月画像防止规则漂移。 |
-| **ADR-04** | v1 AI 接入与 ACP 边界 | v1 完全对齐 Ruum（Direct API + `ai_cli`），通过 `AgentBackend` trait 预留 v2 `AcpBackend` | 降低 v1 交付风险、复用主人已在 Ruum 打磨成熟的 AI 配置与测速体验，同时保证 Ruum 完成 ACP 统一封装后可零破坏接入 Tuulik。 |
-| **ADR-05** | HTML 邮件安全阅读 | Rust `ammonia` 清洗 + Tauri 自定义协议严格 CSP + `<iframe sandbox>` | 相比纯文本剥离能 100% 还原现代富排版账单/协作邮件，相比直接渲染可从协议与浏览器内核双层封死 XSS 与 1×1 追踪像素。 |
-| **ADR-06** | SQLite FTS5 中文分词 | 默认采用 SQLite 原生 `trigram` tokenizer | 零外部 C/Rust 分词词典体积开销，对中英文混合主题、发件人片段、订单号和验证码子串检索均具备一致的毫秒级召回能力；后续若 3 字以下短词检索有需求可叠加 `unicode61` 辅助列。 |
+| **ADR-001** | 多邮箱与跨端复用边界 | 100% 纯 Rust 核心（`tuulik-core` + `tuulik-mail` + `tuulik-ai`）+ 6 个 `PlatformAdapters` Trait + 桌面层（`tuulik-daemon` + `tuulik-app`） | 桌面首期零 WebView 后台常驻（`< 40 MB`），同时保证未来 Flutter 移动端通过 `flutter_rust_bridge` / UniFFI 直接复用全部核心业务逻辑与 DTO。 |
+| **ADR-002** | MCP 三级权限与合并审批 | L1 只读 + L2 分类/可逆写（审计）+ L3 `approval_queue` 定时合并窗口 + Fail-Closed OS 鉴权 | 兼顾 Agent 整理邮箱的实用性与防弹窗打扰，永久删除保持零误删防线。 |
+| **ADR-003** | 统一多 AI 引擎与 6-Crate DAG | 合并决策模型与生成式模型为 `crates/tuulik-ai`（`AiRouter` + `DecisionSlot` + `GenerativeSlot` + `ai-cli` feature + v2 `AgentBackend` 预留） | 统一配置、路由降级与成本统计；关闭 `ai-cli` 即可零子进程编译到移动端；v2 无痛接入 Ruum ACP。 |
+| **ADR-02** | 凭据存储方案 | 单根密钥入 `KeyStore` + 本地 `AES-256-GCM` 密文库（继承 Ruum `LazyCredentialStore`） | 单根密钥 + 用户绑定 AAD 兼具安全性与零打扰体验，文件不存在时零钥匙串调用短路。 |
+| **ADR-05** | HTML 邮件安全阅读 | Rust 清洗 + Tauri 自定义协议严格 CSP + `<iframe sandbox>` | 兼顾富排版还原与双层封死 XSS 和追踪像素。 |
+| **ADR-06** | SQLite FTS5 中文分词 | 默认采用 SQLite 原生 `trigram` tokenizer | 零外部词典体积开销，兼顾中英文子串毫秒级检索。 |
