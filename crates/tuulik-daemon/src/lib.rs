@@ -58,9 +58,10 @@ pub use crate::sync_runner::{
 };
 pub use crate::sync_supervisor::{
     AccountRuntimeStatus, AlwaysReachableProbe, DEFAULT_EVENT_BUS_CAPACITY,
-    DEFAULT_POLL_FALLBACK_INTERVAL, DEFAULT_WAKE_CHECK_INTERVAL, DaemonEvent,
-    DaemonEventBus, NetworkProbe, SupervisorConfig, SupervisorSignal,
-    SupervisorSnapshot, SyncSupervisor, SyncSupervisorHandle,
+    DEFAULT_MANUAL_SYNC_TIMEOUT, DEFAULT_POLL_FALLBACK_INTERVAL,
+    DEFAULT_WAKE_CHECK_INTERVAL, DaemonEvent, DaemonEventBus, NetworkProbe,
+    SupervisorConfig, SupervisorSignal, SupervisorSnapshot, SyncSupervisor,
+    SyncSupervisorHandle,
 };
 pub use crate::tray::{
     TRAY_ITEM_AUTOSTART, TRAY_ITEM_OPEN_MAIN, TRAY_ITEM_QUIT, TRAY_ITEM_STATUS,

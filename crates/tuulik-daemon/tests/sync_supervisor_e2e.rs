@@ -632,8 +632,894 @@ async fn supervisor_handles_idle_push_heartbeat_bye_backoff_sleep_wake_and_auth_
         "AuthExpired account must never retry automatically"
     );
 
-    // Unused helper reference sanity check.
-    let _ = AlwaysReachableProbe;
+    supervisor.shutdown_and_wait(Duration::from_secs(2)).await;
+}
+
+#[tokio::test]
+async fn supervised_manual_sync_and_tray_sync_all_do_not_deadlock_at_max_concurrency_1_and_emit_events()
+ {
+    use tuulik_core::TriggerSyncResponseDto;
+    use tuulik_daemon::{
+        IpcDispatcher, IpcRequest, TrayAction, TrayActionDispatcher,
+        TrayActionResult,
+    };
+
+    let dir = TempDir::new().expect("tempdir");
+    let db_path = dir.path().join("tuulik.db");
+    let storage = Storage::open(&db_path).expect("open db");
+    let ks =
+        Arc::new(FileRootKeyStore::new(dir.path().join(ROOT_KEY_FILE_NAME)));
+    let cred_store = Arc::new(LazyCredentialStore::new(
+        dir.path().join(CREDENTIALS_FILE_NAME),
+        "tuulik:test:max-conc-1".to_owned(),
+        ks,
+    ));
+    let service = TuulikService::new(
+        storage,
+        PlatformAdapters::headless_default(),
+        BatchedApprovalPolicy::default(),
+        ServiceRuntimeInfo::default(),
+    )
+    .with_credential_store(cred_store)
+    .into_shared();
+
+    let active_conns = Arc::new(AtomicUsize::new(0));
+    let peak_conns = Arc::new(AtomicUsize::new(0));
+    let messages = Arc::new(Mutex::new(vec![MockMail {
+        uid: 1,
+        subject: "Initial".to_owned(),
+        body: "First".to_owned(),
+    }]));
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+
+    let srv_active = active_conns.clone();
+    let srv_peak = peak_conns.clone();
+    let srv_msgs = messages.clone();
+    tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            let cur = srv_active.fetch_add(1, Ordering::SeqCst) + 1;
+            srv_peak.fetch_max(cur, Ordering::SeqCst);
+            let active = srv_active.clone();
+            let msgs = srv_msgs.clone();
+            tokio::spawn(async move {
+                let mut reader = BufReader::new(stream);
+                let _ = reader.get_mut().write_all(b"* OK Ready\r\n").await;
+                let mut line = String::new();
+                while reader.read_line(&mut line).await.unwrap_or(0) > 0 {
+                    let trimmed = line.trim().to_owned();
+                    line.clear();
+                    let mut parts = trimmed.splitn(2, ' ');
+                    let tag = parts.next().unwrap_or("T0").to_owned();
+                    let cmd = parts.next().unwrap_or("").to_owned();
+                    let upper = cmd.to_ascii_uppercase();
+                    if upper == "CAPABILITY" {
+                        let _ = reader
+                            .get_mut()
+                            .write_all(
+                                format!(
+                                    "* CAPABILITY IMAP4rev1 IDLE\r\n{tag} OK\r\n"
+                                )
+                                .as_bytes(),
+                            )
+                            .await;
+                    } else if upper.starts_with("SELECT ") {
+                        let snapshot = msgs.lock().expect("lock").clone();
+                        let max_uid =
+                            snapshot.iter().map(|m| m.uid).max().unwrap_or(0);
+                        let resp = format!(
+                            "* {} EXISTS\r\n* OK [UIDVALIDITY 1]\r\n* OK [UIDNEXT {}]\r\n{tag} OK\r\n",
+                            snapshot.len(),
+                            max_uid + 1
+                        );
+                        let _ =
+                            reader.get_mut().write_all(resp.as_bytes()).await;
+                    } else if upper.starts_with("UID SEARCH ") {
+                        let uids: Vec<String> = msgs
+                            .lock()
+                            .expect("lock")
+                            .iter()
+                            .map(|m| m.uid.to_string())
+                            .collect();
+                        let resp = format!(
+                            "* SEARCH {}\r\n{tag} OK\r\n",
+                            uids.join(" ")
+                        );
+                        let _ =
+                            reader.get_mut().write_all(resp.as_bytes()).await;
+                    } else if upper.starts_with("UID FETCH ") {
+                        let snapshot = msgs.lock().expect("lock").clone();
+                        for (idx, m) in snapshot.iter().enumerate() {
+                            let raw = format!(
+                                "From: sender@example.com\r\nSubject: {}\r\n\r\n{}",
+                                m.subject, m.body
+                            );
+                            let resp = format!(
+                                "* {} FETCH (UID {} FLAGS () BODY[] {{{}}}\r\n{raw})\r\n",
+                                idx + 1,
+                                m.uid,
+                                raw.len()
+                            );
+                            let _ = reader
+                                .get_mut()
+                                .write_all(resp.as_bytes())
+                                .await;
+                        }
+                        let _ = reader
+                            .get_mut()
+                            .write_all(format!("{tag} OK\r\n").as_bytes())
+                            .await;
+                    } else if upper == "IDLE" {
+                        let _ =
+                            reader.get_mut().write_all(b"+ idling\r\n").await;
+                        let mut done = String::new();
+                        if reader.read_line(&mut done).await.unwrap_or(0) == 0 {
+                            break;
+                        }
+                        let _ = reader
+                            .get_mut()
+                            .write_all(format!("{tag} OK IDLE\r\n").as_bytes())
+                            .await;
+                    } else if upper == "LOGOUT" {
+                        let _ = reader
+                            .get_mut()
+                            .write_all(
+                                format!("* BYE\r\n{tag} OK\r\n").as_bytes(),
+                            )
+                            .await;
+                        break;
+                    } else {
+                        let _ = reader
+                            .get_mut()
+                            .write_all(format!("{tag} OK\r\n").as_bytes())
+                            .await;
+                    }
+                }
+                active.fetch_sub(1, Ordering::SeqCst);
+            });
+        }
+    });
+
+    // Provision an account with strict `max_concurrency == 1`.
+    let mut detected =
+        ProviderRegistry::detect_provider_dto("strict1@gmail.com")
+            .expect("detect");
+    detected.max_concurrent_connections = 1;
+    let acc = service
+        .create_account_with_secret(
+            &CreateAccountRequest {
+                email: "strict1@gmail.com".to_owned(),
+                display_name: "Strict 1".to_owned(),
+                provider_id: Some("gmail".to_owned()),
+                auth_mode: AuthMode::AppPassword,
+                imap_host: Some("127.0.0.1".to_owned()),
+                imap_port: Some(addr.port()),
+                smtp_host: None,
+                smtp_port: None,
+                secret: "pass".to_owned(),
+            },
+            &detected,
+        )
+        .expect("create account");
+
+    let executor = Arc::new(
+        LiveImapSyncExecutor::new()
+            .with_connector(Arc::new(LoopbackConnector { addr })),
+    );
+    let supervisor = SyncSupervisor::start(
+        service.clone(),
+        executor.clone(),
+        SupervisorConfig {
+            heartbeat_override: Some(Duration::from_secs(30)),
+            io_timeout: Duration::from_secs(2),
+            ..SupervisorConfig::default()
+        },
+        Arc::new(AlwaysReachableProbe),
+    );
+    let handle = supervisor.handle().clone();
+    let mut events = handle.subscribe_events();
+
+    // Wait until worker finishes initial sync and enters `Idling` (holding the
+    // sole concurrency permit!).
+    timeout(Duration::from_secs(2), async {
+        loop {
+            let snap = handle.snapshot();
+            if snap.accounts.iter().any(|a| {
+                a.account_id == acc.id && a.state == IdleFsmState::Idling
+            }) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("worker must enter Idling");
+
+    // 1. Add UID 2 on server without sending EXISTS, then call IPC
+    //    `trigger_account_sync` while supervisor holds the only permit!
+    messages.lock().expect("lock").push(MockMail {
+        uid: 2,
+        subject: "Manual IPC Sync".to_owned(),
+        body: "No deadlock at max_concurrency=1".to_owned(),
+    });
+
+    let dispatcher = IpcDispatcher::new(service.clone(), "tok".to_owned())
+        .with_supervisor(handle.clone())
+        .with_sync_executor(executor.clone());
+    let acc_id_ipc = acc.id.clone();
+    let ipc_resp = timeout(
+        Duration::from_secs(3),
+        tokio::task::spawn_blocking(move || {
+            dispatcher.dispatch(IpcRequest {
+                req_id: 1,
+                method: "trigger_account_sync".to_owned(),
+                params: serde_json::json!({ "accountId": acc_id_ipc }),
+            })
+        }),
+    )
+    .await
+    .expect("IPC trigger_account_sync must not deadlock at max_concurrency=1")
+    .expect("join")
+    .expect("ipc ok");
+    let sync_dto: TriggerSyncResponseDto =
+        serde_json::from_value(ipc_resp.result.expect("result")).expect("dto");
+    assert_eq!(sync_dto.synced_accounts, 1);
+    assert_eq!(sync_dto.fetched_messages, 1);
+    assert!(sync_dto.errors.is_empty());
+
+    let arrived_ipc = timeout(Duration::from_secs(2), async {
+        loop {
+            if let Ok(DaemonEvent::MailArrived(evt)) = events.recv().await
+                && evt.messages.iter().any(|m| m.remote_uid == 2)
+            {
+                return evt;
+            }
+        }
+    })
+    .await
+    .expect("IPC manual sync must emit DaemonEvent::MailArrived");
+    assert_eq!(arrived_ipc.new_count, 1);
+
+    // 2. Add UID 3 on server and trigger `TrayAction::SyncAllNow` via
+    //    `TrayActionDispatcher` while supervisor holds the only permit!
+    messages.lock().expect("lock").push(MockMail {
+        uid: 3,
+        subject: "Tray Sync All".to_owned(),
+        body: "Single path through supervisor".to_owned(),
+    });
+
+    let tray_dispatcher = TrayActionDispatcher::new(
+        service.clone(),
+        Some(handle.clone()),
+        Some(executor),
+    );
+    let tray_res = timeout(
+        Duration::from_secs(3),
+        tokio::task::spawn_blocking(move || {
+            tray_dispatcher.handle(TrayAction::SyncAllNow)
+        }),
+    )
+    .await
+    .expect("TrayAction::SyncAllNow must not deadlock at max_concurrency=1")
+    .expect("join")
+    .expect("tray ok");
+    match tray_res {
+        TrayActionResult::SyncTriggered {
+            supervisor_notified,
+            sync_response: Some(resp),
+        } => {
+            assert!(supervisor_notified);
+            assert_eq!(resp.synced_accounts, 1);
+            assert_eq!(resp.fetched_messages, 1);
+            assert!(resp.errors.is_empty());
+        }
+        other => panic!("unexpected tray result: {other:?}"),
+    }
+
+    let arrived_tray = timeout(Duration::from_secs(2), async {
+        loop {
+            if let Ok(DaemonEvent::MailArrived(evt)) = events.recv().await
+                && evt.messages.iter().any(|m| m.remote_uid == 3)
+            {
+                return evt;
+            }
+        }
+    })
+    .await
+    .expect("Tray SyncAllNow must emit DaemonEvent::MailArrived");
+    assert_eq!(arrived_tray.new_count, 1);
+
+    // Verify strictly single connection (never concurrent dual sync!) and
+    // mail_events persisted for UID 2 and UID 3.
+    assert_eq!(
+        peak_conns.load(Ordering::SeqCst),
+        1,
+        "peak concurrent IMAP connections must stay strictly 1"
+    );
+    let persisted = service
+        .list_unconsumed_mail_events(20)
+        .expect("mail_events");
+    assert!(
+        persisted.len() >= 3,
+        "expected persisted mail_events for UID 1, 2, 3; got {}",
+        persisted.len()
+    );
 
     supervisor.shutdown_and_wait(Duration::from_secs(2)).await;
+}
+
+#[tokio::test]
+async fn auth_expired_recovers_via_ipc_save_credential_reauthorization() {
+    use tuulik_daemon::{IpcDispatcher, IpcRequest};
+
+    let dir = TempDir::new().expect("tempdir");
+    let storage = Storage::open(&dir.path().join("tuulik.db")).expect("db");
+    let ks =
+        Arc::new(FileRootKeyStore::new(dir.path().join(ROOT_KEY_FILE_NAME)));
+    let cred_store = Arc::new(LazyCredentialStore::new(
+        dir.path().join(CREDENTIALS_FILE_NAME),
+        "tuulik:test:reauth".to_owned(),
+        ks,
+    ));
+    let service = TuulikService::new(
+        storage,
+        PlatformAdapters::headless_default(),
+        BatchedApprovalPolicy::default(),
+        ServiceRuntimeInfo::default(),
+    )
+    .with_credential_store(cred_store)
+    .into_shared();
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            tokio::spawn(async move {
+                let mut reader = BufReader::new(stream);
+                let _ = reader.get_mut().write_all(b"* OK Ready\r\n").await;
+                let mut line = String::new();
+                while reader.read_line(&mut line).await.unwrap_or(0) > 0 {
+                    let trimmed = line.trim().to_owned();
+                    line.clear();
+                    let mut parts = trimmed.splitn(2, ' ');
+                    let tag = parts.next().unwrap_or("T0").to_owned();
+                    let cmd = parts.next().unwrap_or("").to_owned();
+                    let upper = cmd.to_ascii_uppercase();
+                    if upper == "CAPABILITY" {
+                        let _ = reader
+                            .get_mut()
+                            .write_all(
+                                format!(
+                                    "* CAPABILITY IMAP4rev1 IDLE\r\n{tag} OK\r\n"
+                                )
+                                .as_bytes(),
+                            )
+                            .await;
+                    } else if upper.starts_with("LOGIN ") {
+                        if cmd.contains("good-pass") {
+                            let _ = reader
+                                .get_mut()
+                                .write_all(format!("{tag} OK\r\n").as_bytes())
+                                .await;
+                        } else {
+                            let _ = reader
+                                .get_mut()
+                                .write_all(
+                                    format!(
+                                        "{tag} NO [AUTHENTICATIONFAILED] bad password\r\n"
+                                    )
+                                    .as_bytes(),
+                                )
+                                .await;
+                        }
+                    } else if upper.starts_with("SELECT ") {
+                        let _ = reader
+                            .get_mut()
+                            .write_all(
+                                format!(
+                                    "* 1 EXISTS\r\n* OK [UIDVALIDITY 1]\r\n* OK [UIDNEXT 2]\r\n{tag} OK\r\n"
+                                )
+                                .as_bytes(),
+                            )
+                            .await;
+                    } else if upper.starts_with("UID SEARCH ") {
+                        let _ = reader
+                            .get_mut()
+                            .write_all(
+                                format!("* SEARCH 1\r\n{tag} OK\r\n")
+                                    .as_bytes(),
+                            )
+                            .await;
+                    } else if upper.starts_with("UID FETCH ") {
+                        let raw = "From: ok@example.com\r\nSubject: Recovered\r\n\r\nBack online";
+                        let resp = format!(
+                            "* 1 FETCH (UID 1 FLAGS () BODY[] {{{}}}\r\n{raw})\r\n{tag} OK\r\n",
+                            raw.len()
+                        );
+                        let _ =
+                            reader.get_mut().write_all(resp.as_bytes()).await;
+                    } else if upper == "IDLE" {
+                        let _ =
+                            reader.get_mut().write_all(b"+ idling\r\n").await;
+                        let mut done = String::new();
+                        let _ = reader.read_line(&mut done).await;
+                        let _ = reader
+                            .get_mut()
+                            .write_all(format!("{tag} OK\r\n").as_bytes())
+                            .await;
+                    } else {
+                        let _ = reader
+                            .get_mut()
+                            .write_all(format!("{tag} OK\r\n").as_bytes())
+                            .await;
+                    }
+                }
+            });
+        }
+    });
+
+    let detected = ProviderRegistry::detect_provider_dto("reauth@gmail.com")
+        .expect("detect");
+    let acc = service
+        .create_account_with_secret(
+            &CreateAccountRequest {
+                email: "reauth@gmail.com".to_owned(),
+                display_name: "Reauth".to_owned(),
+                provider_id: Some("gmail".to_owned()),
+                auth_mode: AuthMode::AppPassword,
+                imap_host: Some("127.0.0.1".to_owned()),
+                imap_port: Some(addr.port()),
+                smtp_host: None,
+                smtp_port: None,
+                secret: "expired-pass".to_owned(),
+            },
+            &detected,
+        )
+        .expect("create");
+
+    let executor = Arc::new(
+        LiveImapSyncExecutor::new()
+            .with_connector(Arc::new(LoopbackConnector { addr })),
+    );
+    let supervisor = SyncSupervisor::start(
+        service.clone(),
+        executor,
+        SupervisorConfig {
+            heartbeat_override: Some(Duration::from_secs(30)),
+            io_timeout: Duration::from_secs(2),
+            ..SupervisorConfig::default()
+        },
+        Arc::new(AlwaysReachableProbe),
+    );
+    let handle = supervisor.handle().clone();
+    let mut events = handle.subscribe_events();
+
+    // Wait for AuthExpired circuit breaker to trip.
+    timeout(Duration::from_secs(2), async {
+        loop {
+            let snap = handle.snapshot();
+            if snap.accounts.iter().any(|a| {
+                a.account_id == acc.id && a.state == IdleFsmState::AuthExpired
+            }) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("must trip AuthExpired");
+
+    // Re-authorize via IPC `save_credential` -> dispatcher notifies supervisor.
+    let dispatcher = IpcDispatcher::new(service.clone(), "tok".to_owned())
+        .with_supervisor(handle.clone());
+    let acc_id = acc.id.clone();
+    tokio::task::spawn_blocking(move || {
+        dispatcher.dispatch(IpcRequest {
+            req_id: 2,
+            method: "save_credential".to_owned(),
+            params: serde_json::json!({
+                "id": acc_id,
+                "label": "Reauth",
+                "kind": "mailPassword",
+                "accountOrProvider": "reauth@gmail.com",
+                "secret": "good-pass",
+            }),
+        })
+    })
+    .await
+    .expect("join")
+    .expect("save_credential ok");
+
+    // Worker must automatically recover, sync UID 1, and emit MailArrived!
+    let arrived = timeout(Duration::from_secs(2), async {
+        loop {
+            if let Ok(DaemonEvent::MailArrived(evt)) = events.recv().await
+                && evt.account_id == acc.id
+                && evt.messages.iter().any(|m| m.remote_uid == 1)
+            {
+                return evt;
+            }
+        }
+    })
+    .await
+    .expect("save_credential must recover AuthExpired account and sync mail");
+    assert_eq!(arrived.messages[0].subject, "Recovered");
+
+    supervisor.shutdown_and_wait(Duration::from_secs(2)).await;
+}
+
+#[tokio::test]
+async fn idle_unsupported_polls_and_condstore_flag_update_emits_only_new_uids()
+{
+    // Part A: Server without IDLE capability triggers polling fallback and
+    // catches up newly arrived mail automatically.
+    let dir = TempDir::new().expect("tempdir");
+    let storage = Storage::open(&dir.path().join("tuulik.db")).expect("db");
+    let ks =
+        Arc::new(FileRootKeyStore::new(dir.path().join(ROOT_KEY_FILE_NAME)));
+    let cred_store = Arc::new(LazyCredentialStore::new(
+        dir.path().join(CREDENTIALS_FILE_NAME),
+        "tuulik:test:poll-condstore".to_owned(),
+        ks,
+    ));
+    let service = TuulikService::new(
+        storage,
+        PlatformAdapters::headless_default(),
+        BatchedApprovalPolicy::default(),
+        ServiceRuntimeInfo::default(),
+    )
+    .with_credential_store(cred_store)
+    .into_shared();
+
+    let poll_msgs = Arc::new(Mutex::new(Vec::<MockMail>::new()));
+    let poll_msgs_srv = poll_msgs.clone();
+    let listener1 = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr1 = listener1.local_addr().expect("addr");
+    tokio::spawn(async move {
+        while let Ok((stream, _)) = listener1.accept().await {
+            let msgs = poll_msgs_srv.clone();
+            tokio::spawn(async move {
+                let mut reader = BufReader::new(stream);
+                let _ = reader.get_mut().write_all(b"* OK Ready\r\n").await;
+                let mut line = String::new();
+                while reader.read_line(&mut line).await.unwrap_or(0) > 0 {
+                    let trimmed = line.trim().to_owned();
+                    line.clear();
+                    let mut parts = trimmed.splitn(2, ' ');
+                    let tag = parts.next().unwrap_or("T0").to_owned();
+                    let cmd = parts.next().unwrap_or("").to_owned();
+                    let upper = cmd.to_ascii_uppercase();
+                    if upper == "CAPABILITY" {
+                        // Deliberately omit `IDLE`!
+                        let _ = reader
+                            .get_mut()
+                            .write_all(
+                                format!(
+                                    "* CAPABILITY IMAP4rev1\r\n{tag} OK\r\n"
+                                )
+                                .as_bytes(),
+                            )
+                            .await;
+                    } else if upper.starts_with("SELECT ") {
+                        let snap = msgs.lock().expect("lock").clone();
+                        let max_uid =
+                            snap.iter().map(|m| m.uid).max().unwrap_or(0);
+                        let resp = format!(
+                            "* {} EXISTS\r\n* OK [UIDVALIDITY 1]\r\n* OK [UIDNEXT {}]\r\n{tag} OK\r\n",
+                            snap.len(),
+                            max_uid + 1
+                        );
+                        let _ =
+                            reader.get_mut().write_all(resp.as_bytes()).await;
+                    } else if upper.starts_with("UID SEARCH ") {
+                        let uids: Vec<String> = msgs
+                            .lock()
+                            .expect("lock")
+                            .iter()
+                            .map(|m| m.uid.to_string())
+                            .collect();
+                        let _ = reader
+                            .get_mut()
+                            .write_all(
+                                format!(
+                                    "* SEARCH {}\r\n{tag} OK\r\n",
+                                    uids.join(" ")
+                                )
+                                .as_bytes(),
+                            )
+                            .await;
+                    } else if upper.starts_with("UID FETCH ") {
+                        let snap = msgs.lock().expect("lock").clone();
+                        for (idx, m) in snap.iter().enumerate() {
+                            let raw = format!(
+                                "From: poll@example.com\r\nSubject: {}\r\n\r\n{}",
+                                m.subject, m.body
+                            );
+                            let resp = format!(
+                                "* {} FETCH (UID {} FLAGS () BODY[] {{{}}}\r\n{raw})\r\n",
+                                idx + 1,
+                                m.uid,
+                                raw.len()
+                            );
+                            let _ = reader
+                                .get_mut()
+                                .write_all(resp.as_bytes())
+                                .await;
+                        }
+                        let _ = reader
+                            .get_mut()
+                            .write_all(format!("{tag} OK\r\n").as_bytes())
+                            .await;
+                    } else if upper == "LOGOUT" {
+                        let _ = reader
+                            .get_mut()
+                            .write_all(
+                                format!("* BYE\r\n{tag} OK\r\n").as_bytes(),
+                            )
+                            .await;
+                        break;
+                    } else {
+                        let _ = reader
+                            .get_mut()
+                            .write_all(format!("{tag} OK\r\n").as_bytes())
+                            .await;
+                    }
+                }
+            });
+        }
+    });
+
+    let detected1 =
+        ProviderRegistry::detect_provider_dto("poll@gmail.com").expect("det");
+    let acc1 = service
+        .create_account_with_secret(
+            &CreateAccountRequest {
+                email: "poll@gmail.com".to_owned(),
+                display_name: "Poll Fallback".to_owned(),
+                provider_id: Some("gmail".to_owned()),
+                auth_mode: AuthMode::AppPassword,
+                imap_host: Some("127.0.0.1".to_owned()),
+                imap_port: Some(addr1.port()),
+                smtp_host: None,
+                smtp_port: None,
+                secret: "pass".to_owned(),
+            },
+            &detected1,
+        )
+        .expect("create");
+
+    let exec1 = Arc::new(
+        LiveImapSyncExecutor::new()
+            .with_connector(Arc::new(LoopbackConnector { addr: addr1 })),
+    );
+    let sup1 = SyncSupervisor::start(
+        service.clone(),
+        exec1,
+        SupervisorConfig {
+            poll_fallback_interval: Duration::from_millis(40),
+            io_timeout: Duration::from_secs(2),
+            ..SupervisorConfig::default()
+        },
+        Arc::new(AlwaysReachableProbe),
+    );
+    let mut events1 = sup1.handle().subscribe_events();
+
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    poll_msgs.lock().expect("lock").push(MockMail {
+        uid: 7,
+        subject: "Polled Arrival".to_owned(),
+        body: "Caught via poll fallback".to_owned(),
+    });
+    let polled_evt = timeout(Duration::from_secs(2), async {
+        loop {
+            if let Ok(DaemonEvent::MailArrived(evt)) = events1.recv().await
+                && evt.account_id == acc1.id
+                && evt.messages.iter().any(|m| m.remote_uid == 7)
+            {
+                return evt;
+            }
+        }
+    })
+    .await
+    .expect("IdleUnsupported polling fallback must catch up UID 7");
+    assert_eq!(polled_evt.new_count, 1);
+    sup1.shutdown_and_wait(Duration::from_secs(2)).await;
+
+    // Part B: CONDSTORE sync returning both an existing-UID flag update (UID 10)
+    // and one genuinely new UID (UID 11) must emit `NewMailEvent` with
+    // `new_count == 1` containing ONLY UID 11.
+    let phase = Arc::new(AtomicUsize::new(0));
+    let phase_srv = phase.clone();
+    let listener2 = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr2 = listener2.local_addr().expect("addr");
+    tokio::spawn(async move {
+        while let Ok((stream, _)) = listener2.accept().await {
+            let ph = phase_srv.clone();
+            tokio::spawn(async move {
+                let mut reader = BufReader::new(stream);
+                let _ = reader.get_mut().write_all(b"* OK Ready\r\n").await;
+                let mut line = String::new();
+                while reader.read_line(&mut line).await.unwrap_or(0) > 0 {
+                    let trimmed = line.trim().to_owned();
+                    line.clear();
+                    let mut parts = trimmed.splitn(2, ' ');
+                    let tag = parts.next().unwrap_or("T0").to_owned();
+                    let cmd = parts.next().unwrap_or("").to_owned();
+                    let upper = cmd.to_ascii_uppercase();
+                    let cur_phase = ph.load(Ordering::SeqCst);
+                    if upper == "CAPABILITY" {
+                        let _ = reader
+                            .get_mut()
+                            .write_all(
+                                format!(
+                                    "* CAPABILITY IMAP4rev1 IDLE CONDSTORE\r\n{tag} OK\r\n"
+                                )
+                                .as_bytes(),
+                            )
+                            .await;
+                    } else if upper.starts_with("SELECT ") {
+                        let resp = if cur_phase == 0 {
+                            format!(
+                                "* 1 EXISTS\r\n* OK [UIDVALIDITY 1]\r\n* OK [UIDNEXT 11]\r\n* OK [HIGHESTMODSEQ 100]\r\n{tag} OK\r\n"
+                            )
+                        } else {
+                            format!(
+                                "* 2 EXISTS\r\n* OK [UIDVALIDITY 1]\r\n* OK [UIDNEXT 12]\r\n* OK [HIGHESTMODSEQ 106]\r\n{tag} OK\r\n"
+                            )
+                        };
+                        let _ =
+                            reader.get_mut().write_all(resp.as_bytes()).await;
+                    } else if upper.starts_with("UID SEARCH ") {
+                        let uids = if cur_phase == 0 { "10" } else { "10 11" };
+                        let _ = reader
+                            .get_mut()
+                            .write_all(
+                                format!("* SEARCH {uids}\r\n{tag} OK\r\n")
+                                    .as_bytes(),
+                            )
+                            .await;
+                    } else if upper.starts_with("UID FETCH ") {
+                        if cur_phase == 0 {
+                            let raw = "From: old@example.com\r\nSubject: Existing\r\n\r\nOld";
+                            let resp = format!(
+                                "* 1 FETCH (UID 10 MODSEQ (100) FLAGS () BODY[] {{{}}}\r\n{raw})\r\n{tag} OK\r\n",
+                                raw.len()
+                            );
+                            let _ = reader
+                                .get_mut()
+                                .write_all(resp.as_bytes())
+                                .await;
+                        } else {
+                            let raw10 = "From: old@example.com\r\nSubject: Existing\r\n\r\nOld";
+                            let raw11 = "From: new@example.com\r\nSubject: Brand New\r\n\r\nNew";
+                            let resp = format!(
+                                "* 1 FETCH (UID 10 MODSEQ (105) FLAGS (\\Seen) BODY[] {{{}}}\r\n{raw10})\r\n\
+                                 * 2 FETCH (UID 11 MODSEQ (106) FLAGS () BODY[] {{{}}}\r\n{raw11})\r\n\
+                                 {tag} OK\r\n",
+                                raw10.len(),
+                                raw11.len()
+                            );
+                            let _ = reader
+                                .get_mut()
+                                .write_all(resp.as_bytes())
+                                .await;
+                        }
+                    } else if upper == "IDLE" {
+                        let _ =
+                            reader.get_mut().write_all(b"+ idling\r\n").await;
+                        let mut done = String::new();
+                        if reader.read_line(&mut done).await.unwrap_or(0) == 0 {
+                            break;
+                        }
+                        let _ = reader
+                            .get_mut()
+                            .write_all(format!("{tag} OK\r\n").as_bytes())
+                            .await;
+                    } else {
+                        let _ = reader
+                            .get_mut()
+                            .write_all(format!("{tag} OK\r\n").as_bytes())
+                            .await;
+                    }
+                }
+            });
+        }
+    });
+
+    let dir2 = TempDir::new().expect("tempdir");
+    let storage2 = Storage::open(&dir2.path().join("tuulik.db")).expect("db");
+    let ks2 =
+        Arc::new(FileRootKeyStore::new(dir2.path().join(ROOT_KEY_FILE_NAME)));
+    let cred_store2 = Arc::new(LazyCredentialStore::new(
+        dir2.path().join(CREDENTIALS_FILE_NAME),
+        "tuulik:test:condstore".to_owned(),
+        ks2,
+    ));
+    let service2 = TuulikService::new(
+        storage2,
+        PlatformAdapters::headless_default(),
+        BatchedApprovalPolicy::default(),
+        ServiceRuntimeInfo::default(),
+    )
+    .with_credential_store(cred_store2)
+    .into_shared();
+    let detected2 =
+        ProviderRegistry::detect_provider_dto("condstore@gmail.com")
+            .expect("det");
+    let acc2 = service2
+        .create_account_with_secret(
+            &CreateAccountRequest {
+                email: "condstore@gmail.com".to_owned(),
+                display_name: "Condstore".to_owned(),
+                provider_id: Some("gmail".to_owned()),
+                auth_mode: AuthMode::AppPassword,
+                imap_host: Some("127.0.0.1".to_owned()),
+                imap_port: Some(addr2.port()),
+                smtp_host: None,
+                smtp_port: None,
+                secret: "pass".to_owned(),
+            },
+            &detected2,
+        )
+        .expect("create");
+
+    let exec2 = Arc::new(
+        LiveImapSyncExecutor::new()
+            .with_connector(Arc::new(LoopbackConnector { addr: addr2 })),
+    );
+    let sup2 = SyncSupervisor::start(
+        service2,
+        exec2,
+        SupervisorConfig {
+            heartbeat_override: Some(Duration::from_secs(30)),
+            io_timeout: Duration::from_secs(2),
+            ..SupervisorConfig::default()
+        },
+        Arc::new(AlwaysReachableProbe),
+    );
+    let h2 = sup2.handle().clone();
+    let mut events2 = h2.subscribe_events();
+
+    timeout(Duration::from_secs(2), async {
+        loop {
+            let snap = h2.snapshot();
+            if snap.accounts.iter().any(|a| {
+                a.account_id == acc2.id && a.state == IdleFsmState::Idling
+            }) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("enter idling");
+
+    // Advance to phase 1 (UID 10 flag change + UID 11 new mail) and request sync.
+    phase.store(1, Ordering::SeqCst);
+    let sync_res = h2
+        .request_sync(Some(&acc2.id), Duration::from_secs(2))
+        .await
+        .expect("condstore manual sync");
+    assert_eq!(sync_res.synced_accounts, 1);
+
+    let arrived2 = timeout(Duration::from_secs(2), async {
+        loop {
+            if let Ok(DaemonEvent::MailArrived(evt)) = events2.recv().await
+                && evt.messages.iter().any(|m| m.remote_uid == 11)
+            {
+                return evt;
+            }
+        }
+    })
+    .await
+    .expect("must emit MailArrived for UID 11");
+    assert_eq!(
+        arrived2.new_count, 1,
+        "CONDSTORE flag-only update on existing UID 10 must not inflate new_count"
+    );
+    assert_eq!(arrived2.messages.len(), 1);
+    assert_eq!(arrived2.messages[0].remote_uid, 11);
+
+    sup2.shutdown_and_wait(Duration::from_secs(2)).await;
 }

@@ -262,7 +262,7 @@ impl LiveImapSyncExecutor {
         if let (Some(refresher), Some(cfg)) =
             (&self.token_refresher, oauth_cfg.as_ref())
         {
-            let has_refresh_token = parsed_bundle.as_ref().is_none_or(|b| {
+            let has_refresh_token = parsed_bundle.as_ref().is_some_and(|b| {
                 b.tokens
                     .refresh_token
                     .as_deref()

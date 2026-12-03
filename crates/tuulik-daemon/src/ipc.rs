@@ -31,14 +31,15 @@ use thiserror::Error;
 use tuulik_core::{
     AccountSummaryDto, AiRoutingStatusDto, ApprovalProposalSummaryDto,
     AutostartStatusDto, CategorySummaryDto, CoreError, CreateAccountRequest,
-    CredentialSummaryDto, DaemonStatusDto, DeleteCredentialRequest,
-    DeleteCredentialResponse, DetectMailProviderRequest,
-    GetMessageDetailRequest, ListMessagesRequest, MarkMessageReadRequest,
-    MarkMessageReadResponseDto, MessageDetailDto, MessageListResponseDto,
-    MessageSearchHitDto, ProviderDetectionDto, RenderMessageHtmlRequest,
-    RenderedMessageHtmlDto, SaveCredentialRequest, SearchMessagesRequest,
-    SetAutostartEnabledRequest, TraySyncSummaryDto, TriggerAccountSyncRequest,
-    TriggerSyncResponseDto, TuulikService, write_atomic_private,
+    CredentialKind, CredentialSummaryDto, DaemonStatusDto,
+    DeleteCredentialRequest, DeleteCredentialResponse,
+    DetectMailProviderRequest, GetMessageDetailRequest, ListMessagesRequest,
+    MarkMessageReadRequest, MarkMessageReadResponseDto, MessageDetailDto,
+    MessageListResponseDto, MessageSearchHitDto, ProviderDetectionDto,
+    RenderMessageHtmlRequest, RenderedMessageHtmlDto, SaveCredentialRequest,
+    SearchMessagesRequest, SetAutostartEnabledRequest, TraySyncSummaryDto,
+    TriggerAccountSyncRequest, TriggerSyncResponseDto, TuulikService,
+    write_atomic_private,
 };
 use tuulik_mail::{ProviderRegistry, ServerOverrides};
 use zeroize::{Zeroize, Zeroizing};
@@ -48,7 +49,9 @@ use crate::platform::{DesktopEnv, DesktopOs};
 use crate::sync_runner::{
     AccountSyncExecutor, LiveImapSyncExecutor, run_account_sync,
 };
-use crate::sync_supervisor::SyncSupervisorHandle;
+use crate::sync_supervisor::{
+    DEFAULT_MANUAL_SYNC_TIMEOUT, SyncSupervisorHandle,
+};
 use crate::tray::{
     summarize_persisted_accounts, summarize_supervisor_snapshot,
 };
@@ -563,7 +566,16 @@ impl IpcDispatcher {
                     serde_json::from_value(params).map_err(|err| {
                         IpcError::InvalidParams(err.to_string())
                     })?;
-                serde_json::to_value(self.service.save_credential(&payload)?)?
+                let summary = self.service.save_credential(&payload)?;
+                if matches!(
+                    summary.kind,
+                    CredentialKind::MailOauthToken
+                        | CredentialKind::MailPassword
+                ) && let Some(sup) = &self.supervisor
+                {
+                    sup.notify_reauthorized(&summary.id);
+                }
+                serde_json::to_value(summary)?
             }
             "delete_credential" | "credential.delete" => {
                 let payload: DeleteCredentialRequest =
@@ -638,17 +650,18 @@ impl IpcDispatcher {
                         IpcError::InvalidParams(err.to_string())
                     })?
                 };
-                if let Some(sup) = &self.supervisor {
-                    match payload.account_id.as_deref() {
-                        Some(id) => sup.trigger_sync_account(id),
-                        None => sup.trigger_sync_all(),
-                    }
-                }
-                let outcome = run_account_sync(
-                    &self.service,
-                    self.sync_executor.as_ref(),
-                    payload.account_id.as_deref(),
-                )?;
+                let outcome = if let Some(sup) = &self.supervisor {
+                    sup.request_sync_blocking(
+                        payload.account_id.as_deref(),
+                        DEFAULT_MANUAL_SYNC_TIMEOUT,
+                    )?
+                } else {
+                    run_account_sync(
+                        &self.service,
+                        self.sync_executor.as_ref(),
+                        payload.account_id.as_deref(),
+                    )?
+                };
                 serde_json::to_value(outcome)?
             }
             "list_messages" | "mail.list_unified" => {
@@ -1063,7 +1076,7 @@ pub(crate) fn sample_current_process_rss_bytes() -> Option<u64> {
 #[cfg(target_os = "macos")]
 pub(crate) fn sample_current_process_rss_bytes() -> Option<u64> {
     let pid = std::process::id().to_string();
-    let out = std::process::Command::new("ps")
+    let out = std::process::Command::new("/bin/ps")
         .args(["-o", "rss=", "-p", &pid])
         .stdin(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())

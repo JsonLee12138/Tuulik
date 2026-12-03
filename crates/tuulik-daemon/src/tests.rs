@@ -722,3 +722,113 @@ async fn live_imap_sync_executor_single_flight_oauth_refresh_and_revocation() {
                 && *st == SyncStatus::AuthExpired)
     );
 }
+
+#[tokio::test]
+async fn live_imap_sync_executor_plain_oauth_access_token_falls_back_cleanly() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use tuulik_core::{AccountSyncRecord, AuthMode, SecretString, SyncStatus};
+    use tuulik_mail::{
+        AccountAuthStateSink, BoxOAuthFuture, ImapCredentials, MailError,
+        OAuthCredentialBackend, OAuthHttpClient, OAuthHttpResponse,
+        OAuthProviderConfig, OAuthTokenSet, SingleFlightTokenRefresher,
+    };
+
+    use crate::LiveImapSyncExecutor;
+
+    struct PanicIfCalledHttp(AtomicUsize);
+    impl OAuthHttpClient for PanicIfCalledHttp {
+        fn post_form<'a>(
+            &'a self,
+            _url: &'a str,
+            _form: &'a [(String, String)],
+        ) -> BoxOAuthFuture<'a, OAuthHttpResponse> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async {
+                Err(MailError::OAuth(
+                    "HTTP refresh must not be called for plain access token"
+                        .to_owned(),
+                ))
+            })
+        }
+    }
+
+    struct EmptyStore;
+    impl OAuthCredentialBackend for EmptyStore {
+        fn load_token_set(
+            &self,
+            _account_id: &str,
+        ) -> Result<Option<OAuthTokenSet>, MailError> {
+            Ok(None)
+        }
+
+        fn save_token_set(
+            &self,
+            _account_id: &str,
+            _tokens: &OAuthTokenSet,
+        ) -> Result<(), MailError> {
+            Ok(())
+        }
+    }
+
+    struct NoopSink;
+    impl AccountAuthStateSink for NoopSink {
+        fn mark_auth_status(
+            &self,
+            _account_id: &str,
+            _status: SyncStatus,
+            _reason: Option<&str>,
+        ) -> Result<(), MailError> {
+            Ok(())
+        }
+    }
+
+    let http = Arc::new(PanicIfCalledHttp(AtomicUsize::new(0)));
+    let refresher = Arc::new(SingleFlightTokenRefresher::new(
+        http.clone(),
+        Arc::new(EmptyStore),
+        Arc::new(NoopSink),
+    ));
+    let executor = LiveImapSyncExecutor::new().with_token_refresher(refresher);
+    executor.register_oauth_config(
+        "gmail",
+        OAuthProviderConfig::gmail("cid", "http://127.0.0.1:42100/cb"),
+    );
+
+    let account = AccountSyncRecord {
+        id: "acc-plain-oauth".to_owned(),
+        email: "plain@gmail.com".to_owned(),
+        display_name: "Plain OAuth".to_owned(),
+        provider_id: "gmail".to_owned(),
+        auth_mode: AuthMode::Oauth2Pkce,
+        credential_ref: "tuulik.mail:acc-plain-oauth".to_owned(),
+        imap_host: "imap.gmail.com".to_owned(),
+        imap_port: 993,
+        smtp_host: "smtp.gmail.com".to_owned(),
+        smtp_port: 465,
+        max_concurrency: 2,
+        sync_status: SyncStatus::Idle,
+        last_sync_at: None,
+    };
+    let secret = SecretString::new("ya29.raw-plain-access-token");
+
+    let (creds, cfg) = executor
+        .resolve_credentials(&account, &secret)
+        .await
+        .expect("plain non-JSON access token must fall back without error");
+    assert!(cfg.is_some());
+    assert_eq!(http.0.load(Ordering::SeqCst), 0);
+    match creds {
+        ImapCredentials::XOAuth2 {
+            email,
+            access_token,
+        } => {
+            assert_eq!(email, "plain@gmail.com");
+            assert_eq!(access_token.expose(), "ya29.raw-plain-access-token");
+        }
+        ImapCredentials::Password { .. } => {
+            panic!("expected XOAuth2 credentials");
+        }
+    }
+}
