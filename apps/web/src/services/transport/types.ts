@@ -96,6 +96,147 @@ export interface DeleteCredentialResult {
   deleted: boolean;
 }
 
+export type ProviderRegion = "overseas" | "china" | "custom";
+
+export type AccountAuthMode = "oauth2Pkce" | "appPassword" | "basicTls";
+
+export interface DetectMailProviderInput {
+  email: string;
+}
+
+export interface ProviderDetection {
+  providerId: string;
+  displayName: string;
+  region: ProviderRegion;
+  imapHost: string;
+  imapPort: number;
+  smtpHost: string;
+  smtpPort: number;
+  recommendedAuth: AccountAuthMode;
+  requiresRfc2971Id: boolean;
+  maxConcurrentConnections: number;
+  setupHint: string;
+}
+
+export interface CreateAccountInput {
+  email: string;
+  displayName: string;
+  providerId?: string;
+  authMode: AccountAuthMode;
+  imapHost?: string;
+  imapPort?: number;
+  smtpHost?: string;
+  smtpPort?: number;
+  secret: string;
+}
+
+export interface TriggerAccountSyncInput {
+  accountId?: string;
+}
+
+export interface AccountSyncError {
+  accountId: string;
+  message: string;
+}
+
+export interface TriggerAccountSyncResult {
+  syncedAccounts: number;
+  fetchedMessages: number;
+  errors: AccountSyncError[];
+}
+
+export interface ListMessagesInput {
+  accountId?: string;
+  categoryId?: string;
+  unreadOnly?: boolean;
+  limit?: number;
+  offset?: number;
+}
+
+export interface MessageSummary {
+  id: string;
+  accountId: string;
+  threadId: string;
+  fromName: string;
+  fromEmail: string;
+  subject: string;
+  snippet: string;
+  categoryId: string;
+  urgency: string;
+  isRead: boolean;
+  isStarred: boolean;
+  hasAttachments: boolean;
+  receivedAt: string;
+}
+
+export interface ListMessagesResult {
+  items: MessageSummary[];
+  total: number;
+  hasMore: boolean;
+}
+
+export interface SearchMessagesInput {
+  query: string;
+  accountId?: string;
+  categoryId?: string;
+  limit?: number;
+}
+
+export interface MessageSearchHit {
+  id: string;
+  accountId: string;
+  threadId: string;
+  fromName: string;
+  fromEmail: string;
+  subject: string;
+  snippet: string;
+  categoryId: string;
+  urgency: string;
+  isRead: boolean;
+  receivedAt: string;
+}
+
+export interface GetMessageDetailInput {
+  messageId: string;
+}
+
+export interface MessageAttachment {
+  id: string;
+  filename: string;
+  mimeType: string;
+  sizeBytes: number;
+}
+
+export interface MessageDetail {
+  id: string;
+  accountId: string;
+  threadId: string;
+  fromName: string;
+  fromEmail: string;
+  toEmails: string[];
+  ccEmails: string[];
+  subject: string;
+  categoryId: string;
+  urgency: string;
+  isRead: boolean;
+  isStarred: boolean;
+  receivedAt: string;
+  bodyText: string;
+  sanitizedHtmlUrl: string;
+  hasRemoteImages: boolean;
+  remoteImageCount: number;
+  attachments: MessageAttachment[];
+}
+
+export interface MarkMessageReadInput {
+  messageId: string;
+  isRead: boolean;
+}
+
+export interface MarkMessageReadResult {
+  updated: boolean;
+}
+
 export const TUULIK_COMMANDS = {
   getDaemonStatus: "get_daemon_status",
   listAccounts: "list_accounts",
@@ -105,6 +246,13 @@ export const TUULIK_COMMANDS = {
   listCredentials: "list_credentials",
   saveCredential: "save_credential",
   deleteCredential: "delete_credential",
+  detectMailProvider: "detect_mail_provider",
+  createAccount: "create_account",
+  triggerAccountSync: "trigger_account_sync",
+  listMessages: "list_messages",
+  searchMessages: "search_messages",
+  getMessageDetail: "get_message_detail",
+  markMessageRead: "mark_message_read",
 } as const;
 
 export type TuulikCommandName = (typeof TUULIK_COMMANDS)[keyof typeof TUULIK_COMMANDS];
@@ -121,4 +269,11 @@ export interface TuulikTransport {
   listCredentials(): Promise<CredentialSummary[]>;
   saveCredential(input: SaveCredentialInput): Promise<CredentialSummary>;
   deleteCredential(input: DeleteCredentialInput): Promise<DeleteCredentialResult>;
+  detectMailProvider(input: DetectMailProviderInput): Promise<ProviderDetection>;
+  createAccount(input: CreateAccountInput): Promise<AccountSummary>;
+  triggerAccountSync(input?: TriggerAccountSyncInput): Promise<TriggerAccountSyncResult>;
+  listMessages(input?: ListMessagesInput): Promise<ListMessagesResult>;
+  searchMessages(input: SearchMessagesInput): Promise<MessageSearchHit[]>;
+  getMessageDetail(input: GetMessageDetailInput): Promise<MessageDetail>;
+  markMessageRead(input: MarkMessageReadInput): Promise<MarkMessageReadResult>;
 }

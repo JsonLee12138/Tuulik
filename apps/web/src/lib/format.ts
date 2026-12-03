@@ -1,7 +1,9 @@
 import type {
+  AccountAuthMode,
   AccountSyncStatus,
   ApprovalProposalKind,
   CredentialKind,
+  ProviderRegion,
   UrgencyLevel,
 } from "@/services/transport";
 
@@ -62,6 +64,91 @@ export function formatApprovalWindow(value: string | null): string {
   return formatScheduleLabel(value.trim());
 }
 
+export function formatRelativeTime(isoValue: string, nowMs: number = Date.now()): string {
+  const parsed = new Date(isoValue);
+  const targetMs = parsed.getTime();
+  if (Number.isNaN(targetMs)) {
+    return isoValue;
+  }
+
+  const diffMs = nowMs - targetMs;
+  if (diffMs < 60_000) {
+    return "刚刚";
+  }
+  const diffMinutes = Math.floor(diffMs / 60_000);
+  if (diffMinutes < 60) {
+    return `${diffMinutes} 分钟前`;
+  }
+  const diffHours = Math.floor(diffMinutes / 60);
+  const nowDate = new Date(nowMs);
+  const isSameDay =
+    parsed.getFullYear() === nowDate.getFullYear() &&
+    parsed.getMonth() === nowDate.getMonth() &&
+    parsed.getDate() === nowDate.getDate();
+  if (isSameDay && diffHours < 24) {
+    return `${diffHours} 小时前`;
+  }
+
+  const yesterday = new Date(nowDate);
+  yesterday.setDate(nowDate.getDate() - 1);
+  const isYesterday =
+    parsed.getFullYear() === yesterday.getFullYear() &&
+    parsed.getMonth() === yesterday.getMonth() &&
+    parsed.getDate() === yesterday.getDate();
+  if (isYesterday) {
+    return "昨天";
+  }
+
+  const month = String(parsed.getMonth() + 1).padStart(2, "0");
+  const day = String(parsed.getDate()).padStart(2, "0");
+  if (parsed.getFullYear() === nowDate.getFullYear()) {
+    return `${month}-${day}`;
+  }
+  return `${parsed.getFullYear()}-${month}-${day}`;
+}
+
+export function formatDateTimeLabel(isoValue: string): string {
+  const parsed = new Date(isoValue);
+  if (Number.isNaN(parsed.getTime())) {
+    return isoValue;
+  }
+  const year = parsed.getFullYear();
+  const month = String(parsed.getMonth() + 1).padStart(2, "0");
+  const day = String(parsed.getDate()).padStart(2, "0");
+  const hours = String(parsed.getHours()).padStart(2, "0");
+  const minutes = String(parsed.getMinutes()).padStart(2, "0");
+  return `${year}-${month}-${day} ${hours}:${minutes}`;
+}
+
+const PROVIDER_REGION_LABELS: Record<ProviderRegion, string> = {
+  china: "国内邮局",
+  overseas: "海外邮局",
+  custom: "自定义邮局",
+};
+
+export function getProviderRegionLabel(region: string): string {
+  return (PROVIDER_REGION_LABELS as Record<string, string | undefined>)[region] ?? region;
+}
+
+export const ACCOUNT_AUTH_MODE_LABELS: Record<AccountAuthMode, string> = {
+  oauth2Pkce: "OAuth2 (PKCE) / 应用密码",
+  appPassword: "客户端授权码",
+  basicTls: "基础 TLS 密码",
+};
+
+export const ACCOUNT_AUTH_MODE_OPTIONS: ReadonlyArray<{
+  value: AccountAuthMode;
+  label: string;
+}> = [
+  { value: "appPassword", label: ACCOUNT_AUTH_MODE_LABELS.appPassword },
+  { value: "oauth2Pkce", label: ACCOUNT_AUTH_MODE_LABELS.oauth2Pkce },
+  { value: "basicTls", label: ACCOUNT_AUTH_MODE_LABELS.basicTls },
+];
+
+export function getAuthModeLabel(mode: string): string {
+  return (ACCOUNT_AUTH_MODE_LABELS as Record<string, string | undefined>)[mode] ?? mode;
+}
+
 const PROVIDER_LABELS: Record<string, string> = {
   gmail: "Gmail",
   outlook: "Outlook",
@@ -69,6 +156,7 @@ const PROVIDER_LABELS: Record<string, string> = {
   fastmail: "Fastmail",
   netease_163: "网易 163",
   netease_126: "网易 126",
+  netease_yeah: "网易 Yeah",
   qq: "QQ 邮箱",
   exmail: "腾讯企业邮",
   alimail: "阿里邮箱",

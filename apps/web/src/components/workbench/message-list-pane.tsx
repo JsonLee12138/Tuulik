@@ -1,7 +1,13 @@
+import { useCallback, type KeyboardEvent } from "react";
 import {
   ArchiveIcon,
   CheckSquareIcon,
   InboxIcon,
+  Loader2Icon,
+  MailIcon,
+  MailOpenIcon,
+  PaperclipIcon,
+  PlusIcon,
   RefreshCwIcon,
   SearchIcon,
   ShieldCheckIcon,
@@ -26,53 +32,82 @@ import { ScrollArea } from "@/components/ui/scroll-area";
 import { SidebarTrigger } from "@/components/ui/sidebar";
 import { Skeleton } from "@/components/ui/skeleton";
 import { toast } from "@/components/ui/toast";
-import { getCategoryDotClass, getUrgencyMeta } from "@/lib/format";
+import {
+  formatRelativeTime,
+  getCategoryDotClass,
+  getUrgencyMeta,
+} from "@/lib/format";
 import { cn } from "@/lib/utils";
-import type { AccountSummary, CategorySummary } from "@/services/transport";
-import type { PreviewMessage } from "./preview-messages";
+import type {
+  AccountSummary,
+  CategorySummary,
+  MessageSummary,
+} from "@/services/transport";
 
 export interface MessageListPaneProps {
-  messages: PreviewMessage[];
+  messages: MessageSummary[];
+  totalCount: number;
+  hasMore: boolean;
+  isFetchingNextPage: boolean;
   selectedMessageId: string | null;
   activeAccount: AccountSummary | null;
   activeCategory: CategorySummary | null;
+  unreadOnly: boolean;
   categoriesById: Map<string, CategorySummary>;
   searchQuery: string;
+  isSearching?: boolean;
   batchMode: boolean;
   selectedIds: Set<string>;
   isLoading: boolean;
+  isSyncing: boolean;
   error: Error | null;
-  isTauriPendingPhase2?: boolean;
+  syncError: string | null;
   onSearchChange: (value: string) => void;
-  onSelectMessage: (messageId: string) => void;
+  onToggleUnreadOnly: (next: boolean) => void;
+  onSelectMessage: (message: MessageSummary) => void;
+  onToggleMessageRead: (messageId: string, nextIsRead: boolean) => void;
+  onLoadMore: () => void;
+  onSync: () => void;
   onToggleBatchMode: () => void;
   onToggleMessageSelection: (messageId: string, checked: boolean) => void;
   onToggleSelectAllVisible: (checked: boolean) => void;
   onClearFilters: () => void;
   onRetry: () => void;
   onOpenApprovals: () => void;
+  onOpenAddAccount: () => void;
 }
 
 export function MessageListPane({
   messages,
+  totalCount,
+  hasMore,
+  isFetchingNextPage,
   selectedMessageId,
   activeAccount,
   activeCategory,
+  unreadOnly,
   categoriesById,
   searchQuery,
+  isSearching = false,
   batchMode,
   selectedIds,
   isLoading,
+  isSyncing,
   error,
-  isTauriPendingPhase2 = false,
+  syncError,
   onSearchChange,
+  onToggleUnreadOnly,
   onSelectMessage,
+  onToggleMessageRead,
+  onLoadMore,
+  onSync,
   onToggleBatchMode,
   onToggleMessageSelection,
   onToggleSelectAllVisible,
   onClearFilters,
   onRetry,
   onOpenApprovals,
+  onOpenAddAccount,
 }: MessageListPaneProps) {
   const scopeTitle = activeCategory
     ? activeCategory.name
@@ -87,18 +122,41 @@ export function MessageListPane({
     ? `${activeCategoryUrgency.shortLabel} · ${activeCategoryUrgency.zhLabel}`
     : activeAccount
       ? activeAccount.email
-      : isTauriPendingPhase2
-        ? "Tauri IPC 已连接 · Phase 2 接入真实邮件流"
-        : "全账号聚合视图 · Phase 1B 骨架预览";
+      : "全账号合并收件箱 · 本地 SQLite FTS5 实时驱动";
 
+  const hasActiveFilters = Boolean(
+    activeAccount || activeCategory || unreadOnly || searchQuery.trim().length > 0,
+  );
   const allVisibleSelected =
     messages.length > 0 && messages.every((msg) => selectedIds.has(msg.id));
+
+  const handleListKeyDown = useCallback(
+    (event: KeyboardEvent<HTMLUListElement>) => {
+      if (messages.length === 0) {
+        return;
+      }
+      if (event.key !== "ArrowDown" && event.key !== "ArrowUp") {
+        return;
+      }
+      event.preventDefault();
+      const currentIndex = messages.findIndex((msg) => msg.id === selectedMessageId);
+      const nextIndex =
+        event.key === "ArrowDown"
+          ? Math.min(messages.length - 1, currentIndex < 0 ? 0 : currentIndex + 1)
+          : Math.max(0, currentIndex < 0 ? 0 : currentIndex - 1);
+      const nextMessage = messages[nextIndex];
+      if (nextMessage) {
+        onSelectMessage(nextMessage);
+      }
+    },
+    [messages, selectedMessageId, onSelectMessage],
+  );
 
   const notifyPlaceholderBatchAction = (actionLabel: string) => {
     toast.add({
       type: "info",
       title: `已预览批量动作：${actionLabel}`,
-      description: `已圈选 ${selectedIds.size} 封邮件。Phase 2/4 接入后端后将写入幂等 mutation_queue 并经 CleanupGuard 校验。`,
+      description: `已圈选 ${selectedIds.size} 封邮件。后续批量变更将写入幂等 mutation_queue 并经 CleanupGuard 校验。`,
     });
   };
 
@@ -117,8 +175,11 @@ export function MessageListPane({
                 <h1 className="truncate text-sm font-semibold tracking-tight text-foreground">
                   {scopeTitle}
                 </h1>
-                <span className="text-xs tabular-nums text-muted-foreground">
-                  {messages.length}
+                <span
+                  aria-label={`共 ${totalCount} 封邮件`}
+                  className="text-xs tabular-nums text-muted-foreground"
+                >
+                  {totalCount}
                 </span>
               </div>
               <p className="truncate text-[11px] text-muted-foreground">{scopeSubtitle}</p>
@@ -128,6 +189,22 @@ export function MessageListPane({
           <div className="flex shrink-0 items-center gap-1">
             <Button
               type="button"
+              variant="ghost"
+              size="sm"
+              disabled={isSyncing}
+              onClick={onSync}
+              aria-label={isSyncing ? "正在同步邮件" : "同步邮件"}
+              className="h-7 gap-1.5 px-2 text-xs"
+            >
+              <RefreshCwIcon
+                className={cn("size-3.5", isSyncing && "animate-spin")}
+                aria-hidden="true"
+              />
+              <span>{isSyncing ? "同步中" : "同步"}</span>
+            </Button>
+
+            <Button
+              type="button"
               variant={batchMode ? "secondary" : "ghost"}
               size="sm"
               aria-pressed={batchMode}
@@ -135,50 +212,70 @@ export function MessageListPane({
               className="h-7 gap-1.5 px-2 text-xs"
             >
               <CheckSquareIcon className="size-3.5" aria-hidden="true" />
-              <span>{batchMode ? "退出批量" : "批量选择"}</span>
-            </Button>
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon-sm"
-              aria-label="刷新列表状态"
-              onClick={onRetry}
-            >
-              <RefreshCwIcon className="size-3.5" aria-hidden="true" />
+              <span className="hidden sm:inline">
+                {batchMode ? "退出批量" : "批量选择"}
+              </span>
             </Button>
           </div>
         </div>
 
-        {/* Search input placeholder */}
-        <div className="relative">
-          <SearchIcon
-            aria-hidden="true"
-            className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground"
-          />
-          <Input
-            type="search"
-            value={searchQuery}
-            onChange={(event) => onSearchChange(event.currentTarget.value)}
-            placeholder="搜索发件人、主题或正文（Phase 2 接入本地 FTS5）"
-            aria-label="搜索邮件列表"
-            className="h-8 bg-muted/40 pl-8 pr-8 text-xs shadow-none [&::-webkit-search-cancel-button]:hidden [&::-webkit-search-decoration]:hidden"
-          />
-          {searchQuery && (
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon-xs"
-              aria-label="清空搜索"
-              onClick={() => onSearchChange("")}
-              className="absolute top-1/2 right-1 -translate-y-1/2"
-            >
-              <XIcon className="size-3" aria-hidden="true" />
-            </Button>
-          )}
+        {/* Search input & Unread-only toggle */}
+        <div className="flex items-center gap-1.5">
+          <div className="relative min-w-0 flex-1">
+            <SearchIcon
+              aria-hidden="true"
+              className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground"
+            />
+            <Input
+              type="search"
+              value={searchQuery}
+              onChange={(event) => onSearchChange(event.currentTarget.value)}
+              placeholder="搜索发件人、主题或正文（本地 FTS5）"
+              aria-label="搜索邮件列表"
+              className="h-8 bg-muted/40 pl-8 pr-8 text-xs shadow-none [&::-webkit-search-cancel-button]:hidden [&::-webkit-search-decoration]:hidden"
+            />
+            {isSearching ? (
+              <Loader2Icon
+                aria-hidden="true"
+                className="pointer-events-none absolute top-1/2 right-2.5 size-3.5 -translate-y-1/2 animate-spin text-muted-foreground"
+              />
+            ) : (
+              searchQuery && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-xs"
+                  aria-label="清空搜索"
+                  onClick={() => onSearchChange("")}
+                  className="absolute top-1/2 right-1 -translate-y-1/2"
+                >
+                  <XIcon className="size-3" aria-hidden="true" />
+                </Button>
+              )
+            )}
+          </div>
+
+          <Button
+            type="button"
+            variant={unreadOnly ? "secondary" : "outline"}
+            size="sm"
+            aria-pressed={unreadOnly}
+            onClick={() => onToggleUnreadOnly(!unreadOnly)}
+            className="h-8 shrink-0 gap-1.5 px-2.5 text-xs"
+          >
+            <span
+              aria-hidden="true"
+              className={cn(
+                "size-1.5 rounded-full",
+                unreadOnly ? "bg-primary" : "bg-muted-foreground/50",
+              )}
+            />
+            <span>仅未读</span>
+          </Button>
         </div>
 
         {/* Active filter indicators */}
-        {(activeAccount || activeCategory) && (
+        {(activeAccount || activeCategory || unreadOnly) && (
           <div className="flex flex-wrap items-center gap-1.5">
             {activeAccount && (
               <Badge variant="secondary" className="h-5 gap-1 rounded-md px-1.5 text-[11px]">
@@ -188,6 +285,11 @@ export function MessageListPane({
             {activeCategory && (
               <Badge variant="secondary" className="h-5 gap-1 rounded-md px-1.5 text-[11px]">
                 分类：{activeCategory.name}
+              </Badge>
+            )}
+            {unreadOnly && (
+              <Badge variant="secondary" className="h-5 gap-1 rounded-md px-1.5 text-[11px]">
+                状态：仅未读
               </Badge>
             )}
             <Button
@@ -201,9 +303,16 @@ export function MessageListPane({
             </Button>
           </div>
         )}
+
+        {syncError && (
+          <Alert variant="destructive" className="py-2">
+            <AlertTitle className="text-xs">同步存在异常</AlertTitle>
+            <AlertDescription className="text-xs">{syncError}</AlertDescription>
+          </Alert>
+        )}
       </header>
 
-      {/* Batch selection action bar placeholder */}
+      {/* Batch selection action bar */}
       {batchMode && (
         <div
           role="region"
@@ -294,134 +403,208 @@ export function MessageListPane({
                 <InboxIcon className="size-5" aria-hidden="true" />
               </EmptyMedia>
               <EmptyTitle className="text-sm">
-                {isTauriPendingPhase2
-                  ? "等待 Phase 2 邮件引擎接入"
-                  : "当前筛选下没有匹配的预览邮件"}
+                {hasActiveFilters ? "当前筛选下没有匹配的邮件" : "收件箱暂时为空"}
               </EmptyTitle>
               <EmptyDescription className="text-xs">
-                {isTauriPendingPhase2
-                  ? "桌面 Tauri IPC 通道已就绪，左侧账号、AI 分类与状态条均实时读取本地守护进程；邮件列表与沙盒正文流将于 Phase 2 接通。"
-                  : "尝试清除搜索关键词或切换回合并收件箱。"}
+                {hasActiveFilters
+                  ? "尝试清除搜索关键词、取消「仅未读」筛选，或切换回合并收件箱。"
+                  : "连接您的首个邮箱账号或点击同步以拉取最新邮件。"}
               </EmptyDescription>
             </EmptyHeader>
-            {!isTauriPendingPhase2 && (
-              <EmptyContent>
-                <Button type="button" variant="outline" size="sm" onClick={onClearFilters}>
-                  返回合并收件箱
+            <EmptyContent>
+              <div className="flex flex-wrap items-center justify-center gap-2">
+                {hasActiveFilters && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={onClearFilters}
+                  >
+                    返回合并收件箱
+                  </Button>
+                )}
+                <Button
+                  type="button"
+                  variant={hasActiveFilters ? "ghost" : "default"}
+                  size="sm"
+                  onClick={onOpenAddAccount}
+                >
+                  <PlusIcon className="size-3.5" aria-hidden="true" />
+                  添加邮箱账号
                 </Button>
-              </EmptyContent>
-            )}
+              </div>
+            </EmptyContent>
           </Empty>
         ) : (
-          <ul aria-label="邮件会话列表" className="divide-y divide-border/70">
-            {messages.map((message) => {
-              const isSelected = message.id === selectedMessageId;
-              const isChecked = selectedIds.has(message.id);
-              const urgency = getUrgencyMeta(message.urgency);
-              const categoryMeta = categoriesById.get(message.categoryId);
+          <>
+            <ul
+              aria-label="邮件会话列表"
+              onKeyDown={handleListKeyDown}
+              className="divide-y divide-border/70"
+            >
+              {messages.map((message) => {
+                const isSelected = message.id === selectedMessageId;
+                const isChecked = selectedIds.has(message.id);
+                const isUnread = !message.isRead;
+                const urgency = getUrgencyMeta(message.urgency);
+                const categoryMeta = categoriesById.get(message.categoryId);
 
-              return (
-                <li
-                  key={message.id}
-                  className={cn(
-                    "group relative flex items-start gap-2.5 px-3 py-2.5 transition-colors",
-                    isSelected
-                      ? "bg-accent text-accent-foreground"
-                      : "hover:bg-muted/50",
-                  )}
-                >
-                  {batchMode && (
-                    <div className="pt-0.5">
-                      <Checkbox
-                        checked={isChecked}
-                        onCheckedChange={(checked) =>
-                          onToggleMessageSelection(message.id, Boolean(checked))
-                        }
-                        aria-label={`选择邮件：${message.subject}`}
-                      />
-                    </div>
-                  )}
-
-                  <button
-                    type="button"
-                    aria-current={isSelected ? "true" : undefined}
-                    onClick={() => onSelectMessage(message.id)}
-                    className="flex min-w-0 flex-1 flex-col gap-1 rounded-sm text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                return (
+                  <li
+                    key={message.id}
+                    className={cn(
+                      "group relative flex items-start gap-2 px-3 py-2.5 transition-colors",
+                      isSelected
+                        ? "bg-accent text-accent-foreground"
+                        : "hover:bg-muted/50",
+                    )}
                   >
-                    <div className="flex w-full items-center justify-between gap-2">
-                      <span className="flex min-w-0 items-center gap-1.5">
-                        {message.unread && (
-                          <span
-                            aria-label="未读"
-                            className="size-1.5 shrink-0 rounded-full bg-foreground"
-                          />
-                        )}
-                        <span
-                          className={cn(
-                            "truncate text-xs",
-                            message.unread
-                              ? "font-semibold text-foreground"
-                              : "font-medium text-foreground/85",
-                          )}
-                        >
-                          {message.fromName}
-                        </span>
-                        {message.starred && (
-                          <StarIcon
-                            aria-label="已加星标"
-                            className="size-3 shrink-0 fill-amber-400 text-amber-500"
-                          />
-                        )}
-                      </span>
-                      <time className="shrink-0 text-[11px] tabular-nums text-muted-foreground">
-                        {message.receivedLabel}
-                      </time>
-                    </div>
-
-                    <p
-                      className={cn(
-                        "truncate text-[13px] leading-snug",
-                        message.unread
-                          ? "font-medium text-foreground"
-                          : "font-normal text-foreground/80",
-                      )}
-                    >
-                      {message.subject}
-                    </p>
-
-                    <p className="line-clamp-1 text-xs text-muted-foreground">
-                      {message.snippet}
-                    </p>
-
-                    <div className="mt-0.5 flex flex-wrap items-center gap-1.5">
-                      <span className="inline-flex items-center gap-1 text-[11px] text-muted-foreground">
-                        <span
-                          aria-hidden="true"
-                          className={cn(
-                            "size-1.5 rounded-full",
-                            getCategoryDotClass(categoryMeta?.colorToken ?? "slate"),
-                          )}
+                    {batchMode && (
+                      <div className="pt-0.5">
+                        <Checkbox
+                          checked={isChecked}
+                          onCheckedChange={(checked) =>
+                            onToggleMessageSelection(message.id, Boolean(checked))
+                          }
+                          aria-label={`选择邮件：${message.subject}`}
                         />
-                        {message.categoryName}
-                      </span>
-                      <Badge
-                        variant="outline"
+                      </div>
+                    )}
+
+                    <button
+                      type="button"
+                      aria-current={isSelected ? "true" : undefined}
+                      onClick={() => onSelectMessage(message)}
+                      className="flex min-w-0 flex-1 flex-col gap-1 rounded-sm text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    >
+                      <div className="flex w-full items-center justify-between gap-2">
+                        <span className="flex min-w-0 items-center gap-1.5">
+                          {isUnread && (
+                            <span
+                              aria-label="未读"
+                              className="size-1.5 shrink-0 rounded-full bg-foreground"
+                            />
+                          )}
+                          <span
+                            className={cn(
+                              "truncate text-xs",
+                              isUnread
+                                ? "font-semibold text-foreground"
+                                : "font-medium text-foreground/80",
+                            )}
+                          >
+                            {message.fromName}
+                          </span>
+                          {message.isStarred && (
+                            <StarIcon
+                              aria-label="已加星标"
+                              className="size-3 shrink-0 fill-amber-400 text-amber-500"
+                            />
+                          )}
+                          {message.hasAttachments && (
+                            <PaperclipIcon
+                              aria-label="含附件"
+                              className="size-3 shrink-0 text-muted-foreground"
+                            />
+                          )}
+                        </span>
+                        <time
+                          dateTime={message.receivedAt}
+                          className="shrink-0 text-[11px] tabular-nums text-muted-foreground"
+                        >
+                          {formatRelativeTime(message.receivedAt)}
+                        </time>
+                      </div>
+
+                      <p
                         className={cn(
-                          "h-4 rounded-sm px-1 text-[10px] font-medium leading-none",
-                          urgency.badgeClass,
+                          "truncate text-[13px] leading-snug",
+                          isUnread
+                            ? "font-medium text-foreground"
+                            : "font-normal text-foreground/80",
                         )}
                       >
-                        {urgency.shortLabel}
-                      </Badge>
-                      <span className="ml-auto truncate text-[10px] text-muted-foreground">
-                        {message.triageSourceLabel}
-                      </span>
+                        {message.subject}
+                      </p>
+
+                      <p className="line-clamp-1 text-xs text-muted-foreground">
+                        {message.snippet}
+                      </p>
+
+                      <div className="mt-0.5 flex flex-wrap items-center gap-1.5">
+                        <span className="inline-flex items-center gap-1 text-[11px] text-muted-foreground">
+                          <span
+                            aria-hidden="true"
+                            className={cn(
+                              "size-1.5 rounded-full",
+                              getCategoryDotClass(categoryMeta?.colorToken ?? "slate"),
+                            )}
+                          />
+                          {categoryMeta?.name ?? message.categoryId}
+                        </span>
+                        <Badge
+                          variant="outline"
+                          className={cn(
+                            "h-4 rounded-sm px-1 text-[10px] font-medium leading-none",
+                            urgency.badgeClass,
+                          )}
+                        >
+                          {urgency.shortLabel}
+                        </Badge>
+                      </div>
+                    </button>
+
+                    <div className="shrink-0 pt-0.5">
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon-xs"
+                        aria-label={
+                          message.isRead
+                            ? `标为未读：${message.subject}`
+                            : `标为已读：${message.subject}`
+                        }
+                        title={message.isRead ? "标为未读" : "标为已读"}
+                        onClick={() => onToggleMessageRead(message.id, !message.isRead)}
+                        className="text-muted-foreground opacity-70 transition-opacity hover:text-foreground focus-visible:opacity-100 group-hover:opacity-100"
+                      >
+                        {message.isRead ? (
+                          <MailIcon className="size-3.5" aria-hidden="true" />
+                        ) : (
+                          <MailOpenIcon className="size-3.5" aria-hidden="true" />
+                        )}
+                      </Button>
                     </div>
-                  </button>
-                </li>
-              );
-            })}
-          </ul>
+                  </li>
+                );
+              })}
+            </ul>
+
+            {hasMore && searchQuery.trim().length === 0 && (
+              <div className="flex flex-col items-center gap-1.5 border-t border-border/60 px-3 py-3">
+                <span className="text-[11px] tabular-nums text-muted-foreground">
+                  已加载 {messages.length} / {totalCount} 封邮件
+                </span>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={isFetchingNextPage}
+                  onClick={onLoadMore}
+                  className="h-7 gap-1.5 px-3 text-xs"
+                >
+                  {isFetchingNextPage ? (
+                    <>
+                      <Loader2Icon className="size-3.5 animate-spin" aria-hidden="true" />
+                      正在加载更多...
+                    </>
+                  ) : (
+                    "加载更多邮件"
+                  )}
+                </Button>
+              </div>
+            )}
+          </>
         )}
       </ScrollArea>
     </section>

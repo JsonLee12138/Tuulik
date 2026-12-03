@@ -1,0 +1,174 @@
+import fs from "node:fs";
+import path from "node:path";
+import { QueryClient } from "@tanstack/react-query";
+import { render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { describe, expect, it, vi } from "vitest";
+import { AppProviders } from "@/components/providers";
+import {
+  BrowserMockTransport,
+  DEFAULT_MOCK_CATEGORIES,
+  createDefaultMockMessages,
+  type TuulikTransport,
+} from "@/services/transport";
+import { ReadingPane } from "./reading-pane";
+
+const CATEGORIES_BY_ID = new Map(
+  DEFAULT_MOCK_CATEGORIES.map((category) => [category.id, category]),
+);
+
+function createTestQueryClient() {
+  return new QueryClient({
+    defaultOptions: {
+      queries: { retry: false, gcTime: 0 },
+    },
+  });
+}
+
+function createTauriMockTransport(): TuulikTransport {
+  const mock = new BrowserMockTransport();
+  return {
+    mode: "tauri",
+    getDaemonStatus: () => mock.getDaemonStatus(),
+    listAccounts: () => mock.listAccounts(),
+    listCategories: () => mock.listCategories(),
+    listPendingApprovals: () => mock.listPendingApprovals(),
+    getAiRoutingStatus: () => mock.getAiRoutingStatus(),
+    listCredentials: () => mock.listCredentials(),
+    saveCredential: (input) => mock.saveCredential(input),
+    deleteCredential: (input) => mock.deleteCredential(input),
+    detectMailProvider: (input) => mock.detectMailProvider(input),
+    createAccount: (input) => mock.createAccount(input),
+    triggerAccountSync: (input) => mock.triggerAccountSync(input),
+    listMessages: (input) => mock.listMessages(input),
+    searchMessages: (input) => mock.searchMessages(input),
+    getMessageDetail: (input) => mock.getMessageDetail(input),
+    markMessageRead: (input) => mock.markMessageRead(input),
+  };
+}
+
+describe("ReadingPane (Phase 2 Sandboxed Reader)", () => {
+  it("never uses dangerouslySetInnerHTML in ReadingPane source", () => {
+    const sourcePath = path.resolve(import.meta.dirname, "reading-pane.tsx");
+    const source = fs.readFileSync(sourcePath, "utf8");
+    expect(source).not.toContain("dangerouslySetInnerHTML");
+  });
+
+  it("renders strict sandbox iframe with src and toggles remoteImages=1 per message in Tauri mode", async () => {
+    const user = userEvent.setup();
+    const transport = createTauriMockTransport();
+    const queryClient = createTestQueryClient();
+    const onToggleRead = vi.fn();
+
+    const { rerender } = render(
+      <AppProviders
+        queryClient={queryClient}
+        transport={transport}
+        defaultThemePreference="light"
+      >
+        <ReadingPane
+          messageId="msg-otp-aliyun-01"
+          categoriesById={CATEGORIES_BY_ID}
+          onToggleRead={onToggleRead}
+        />
+      </AppProviders>,
+    );
+
+    const banner = await screen.findByLabelText("远程图片防追踪提示");
+    expect(banner).toHaveTextContent("已阻断 2 张远程图片（防追踪）");
+
+    const iframe = screen.getByTitle(/安全沙盒邮件正文：登录校验验证码 849216/);
+    expect(iframe.tagName).toBe("IFRAME");
+    expect(iframe.getAttribute("sandbox")).toBe("");
+    expect(iframe.getAttribute("referrerpolicy")).toBe("no-referrer");
+    expect(iframe.getAttribute("src")).toBe(
+      "tuulik-mail://localhost/messages/msg-otp-aliyun-01?theme=auto",
+    );
+
+    // Click "加载远程图片" -> appends remoteImages=1 while preserving theme=auto
+    await user.click(within(banner).getByRole("button", { name: "加载远程图片" }));
+    expect(iframe.getAttribute("src")).toBe(
+      "tuulik-mail://localhost/messages/msg-otp-aliyun-01?theme=auto&remoteImages=1",
+    );
+    expect(screen.getByLabelText("远程图片防追踪提示")).toHaveTextContent(
+      "已仅对当前邮件临时允许加载 2 张远程图片",
+    );
+
+    // Switching to another message must isolate consent (remains blocked by default)
+    rerender(
+      <AppProviders
+        queryClient={queryClient}
+        transport={transport}
+        defaultThemePreference="light"
+      >
+        <ReadingPane
+          messageId="msg-finance-cloudflare-04"
+          categoriesById={CATEGORIES_BY_ID}
+          onToggleRead={onToggleRead}
+        />
+      </AppProviders>,
+    );
+
+    const secondBanner = await screen.findByLabelText("远程图片防追踪提示");
+    expect(secondBanner).toHaveTextContent("已阻断 3 张远程图片（防追踪）");
+    const secondIframe = screen.getByTitle(/Monthly invoice #CF-2026-1203/);
+    expect(secondIframe.getAttribute("src")).toBe(
+      "tuulik-mail://localhost/messages/msg-finance-cloudflare-04?locale=en",
+    );
+    expect(secondIframe.getAttribute("src")).not.toContain("remoteImages=1");
+  });
+
+  it("renders attachments, recipients, plain-text toggle, and safe srcDoc fallback in browser-mock mode", async () => {
+    const user = userEvent.setup();
+    const transport = new BrowserMockTransport({
+      messages: createDefaultMockMessages(),
+    });
+    const queryClient = createTestQueryClient();
+    const onToggleRead = vi.fn();
+
+    render(
+      <AppProviders
+        queryClient={queryClient}
+        transport={transport}
+        defaultThemePreference="light"
+      >
+        <ReadingPane
+          messageId="msg-collab-github-02"
+          categoriesById={CATEGORIES_BY_ID}
+          onToggleRead={onToggleRead}
+        />
+      </AppProviders>,
+    );
+
+    expect(
+      await screen.findByRole("heading", {
+        level: 2,
+        name: /PR #48: Implement IMAP sync engine/,
+      }),
+    ).toBeInTheDocument();
+    expect(screen.getByText(/收件人：alex@tuulik\.dev/)).toBeInTheDocument();
+    expect(screen.getByText(/抄送：reviewers@tuulik\.dev/)).toBeInTheDocument();
+
+    const attachments = screen.getByLabelText("邮件附件列表");
+    expect(within(attachments).getByText("fts5-benchmark-report.pdf")).toBeInTheDocument();
+    expect(within(attachments).getByText(/application\/pdf/)).toBeInTheDocument();
+
+    // Browser-mock sandboxed iframe uses srcDoc with strict sandbox="" & no-referrer
+    const iframe = screen.getByTitle(/安全沙盒邮件正文：/);
+    expect(iframe.getAttribute("sandbox")).toBe("");
+    expect(iframe.getAttribute("referrerpolicy")).toBe("no-referrer");
+    expect(iframe.getAttribute("src")).toBeNull();
+    expect(iframe.getAttribute("srcdoc")).toContain("script-src 'none'");
+
+    // Switch to plain-text mode
+    await user.click(screen.getByRole("button", { name: "纯文本" }));
+    expect(screen.queryByTitle(/安全沙盒邮件正文：/)).not.toBeInTheDocument();
+    expect(
+      screen.getByText(/Implemented SQLite FTS5 trigram full-text indexing/),
+    ).toBeInTheDocument();
+
+    // Toggle read button calls callback
+    await user.click(screen.getByRole("button", { name: "标为已读" }));
+    expect(onToggleRead).toHaveBeenCalledWith("msg-collab-github-02", true);
+  });
+});

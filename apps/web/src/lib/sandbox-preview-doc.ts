@@ -1,4 +1,5 @@
 import type { ResolvedTheme } from "@/lib/theme";
+import type { MessageDetail } from "@/services/transport";
 
 export interface SandboxedPreviewContent {
   subject: string;
@@ -7,6 +8,8 @@ export interface SandboxedPreviewContent {
   bodyMetadataNote?: string;
 }
 
+const ALLOWED_SANDBOX_PROTOCOLS = new Set(["tuulik-mail:", "http:", "https:"]);
+
 function escapeHtml(text: string): string {
   return text
     .replaceAll("&", "&amp;")
@@ -14,6 +17,49 @@ function escapeHtml(text: string): string {
     .replaceAll(">", "&gt;")
     .replaceAll('"', "&quot;")
     .replaceAll("'", "&#39;");
+}
+
+/**
+ * Safely toggles `remoteImages=1` on a sanitized backend message URL while
+ * preserving existing query parameters and rejecting disallowed schemes
+ * (e.g. `javascript:`, `data:`).
+ */
+export function buildSanitizedMessageUrl(
+  rawUrl: string,
+  allowRemoteImages: boolean,
+): string | null {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) {
+    return null;
+  }
+
+  try {
+    const parsed = new URL(trimmed);
+    if (!ALLOWED_SANDBOX_PROTOCOLS.has(parsed.protocol.toLowerCase())) {
+      return null;
+    }
+    if (allowRemoteImages) {
+      parsed.searchParams.set("remoteImages", "1");
+    } else {
+      parsed.searchParams.delete("remoteImages");
+    }
+    return parsed.toString();
+  } catch {
+    if (!trimmed.startsWith("/")) {
+      return null;
+    }
+    const [withoutHash, hashPart] = trimmed.split("#", 2);
+    const [pathname, queryPart] = (withoutHash ?? "").split("?", 2);
+    const params = new URLSearchParams(queryPart ?? "");
+    if (allowRemoteImages) {
+      params.set("remoteImages", "1");
+    } else {
+      params.delete("remoteImages");
+    }
+    const qs = params.toString();
+    const rebuilt = `${pathname ?? ""}${qs ? `?${qs}` : ""}`;
+    return hashPart !== undefined ? `${rebuilt}#${hashPart}` : rebuilt;
+  }
 }
 
 /**
@@ -78,4 +124,40 @@ export function buildSandboxedPreviewSrcDoc(
   </article>
 </body>
 </html>`;
+}
+
+/**
+ * Browser-mock fallback renderer for `MessageDetail` inside strict `<iframe sandbox="" srcDoc={...} />`.
+ * Escapes all untrusted fields, strips scripts/handlers completely, and surfaces per-message remote
+ * image consent state without triggering external network fetches.
+ */
+export function buildSandboxedMessageSrcDoc(
+  detail: MessageDetail,
+  theme: ResolvedTheme,
+  allowRemoteImages: boolean,
+): string {
+  const paragraphs = detail.bodyText
+    .split(/\r?\n\s*\r?\n/)
+    .map((block) => block.trim())
+    .filter((block) => block.length > 0);
+
+  const otpMatch = detail.subject.match(/\b(\d{6})\b/);
+  const otpHint =
+    detail.categoryId === "verification" && otpMatch ? otpMatch[1] : undefined;
+
+  const remoteImageNote = detail.hasRemoteImages
+    ? allowRemoteImages
+      ? `远程图片状态：已仅对本封邮件开启按需加载（${detail.remoteImageCount} 张外部图片已放行，脚本仍严格禁用）`
+      : `远程图片状态：已阻断 ${detail.remoteImageCount} 张远程图片与潜在追踪像素`
+    : "本封邮件不含远程外部图片资源";
+
+  return buildSandboxedPreviewSrcDoc(
+    {
+      subject: detail.subject,
+      otpHint,
+      bodyParagraphs: paragraphs.length > 0 ? paragraphs : [detail.bodyText || "（空正文）"],
+      bodyMetadataNote: remoteImageNote,
+    },
+    theme,
+  );
 }
