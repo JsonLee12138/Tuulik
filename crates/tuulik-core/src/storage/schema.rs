@@ -1,0 +1,386 @@
+//! Schema DDL, built-in category seeds, and idempotent `SQLite` migrations.
+
+use rusqlite::params;
+
+use super::Storage;
+use crate::domain::Urgency;
+use crate::error::CoreError;
+
+const SCHEMA_VERSION_1: i64 = 1;
+const SCHEMA_VERSION_2: i64 = 2;
+
+const MIGRATION_V2_SQL: &str = r"
+CREATE TABLE IF NOT EXISTS credential_metadata (
+    id                  TEXT PRIMARY KEY,
+    label               TEXT NOT NULL,
+    kind                TEXT NOT NULL,
+    account_or_provider TEXT NOT NULL,
+    service_namespace   TEXT NOT NULL,
+    credential_ref      TEXT NOT NULL UNIQUE,
+    updated_at          TEXT NOT NULL,
+    created_at          TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_credential_metadata_updated
+    ON credential_metadata (updated_at DESC, id ASC);
+";
+
+const MIGRATION_V1_SQL: &str = r"
+CREATE TABLE IF NOT EXISTS accounts (
+    id              TEXT PRIMARY KEY,
+    email           TEXT NOT NULL UNIQUE,
+    display_name    TEXT NOT NULL,
+    provider_id     TEXT NOT NULL,
+    auth_mode       TEXT NOT NULL,
+    credential_ref  TEXT NOT NULL,
+    imap_host       TEXT NOT NULL,
+    imap_port       INTEGER NOT NULL,
+    smtp_host       TEXT NOT NULL,
+    smtp_port       INTEGER NOT NULL,
+    max_concurrency INTEGER NOT NULL DEFAULT 2,
+    idle_renew_secs INTEGER NOT NULL DEFAULT 360,
+    sync_status     TEXT NOT NULL DEFAULT 'idle',
+    last_sync_at    TEXT,
+    last_error      TEXT,
+    created_at      INTEGER NOT NULL,
+    updated_at      INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS categories (
+    id                 TEXT PRIMARY KEY,
+    name               TEXT NOT NULL,
+    description_prompt TEXT NOT NULL,
+    default_urgency    TEXT NOT NULL,
+    default_merge      INTEGER NOT NULL DEFAULT 1,
+    color_token        TEXT NOT NULL,
+    is_builtin         INTEGER NOT NULL DEFAULT 0,
+    sort_order         INTEGER NOT NULL DEFAULT 100
+);
+
+CREATE TABLE IF NOT EXISTS messages (
+    id                  TEXT PRIMARY KEY,
+    account_id          TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    remote_uid          INTEGER NOT NULL,
+    thread_id           TEXT NOT NULL,
+    from_name           TEXT,
+    from_email          TEXT NOT NULL,
+    from_domain         TEXT NOT NULL,
+    subject             TEXT NOT NULL DEFAULT '',
+    snippet             TEXT NOT NULL DEFAULT '',
+    body_text           TEXT NOT NULL DEFAULT '',
+    body_html_sanitized TEXT,
+    extracted_otp       TEXT,
+    is_read             INTEGER NOT NULL DEFAULT 0,
+    is_starred          INTEGER NOT NULL DEFAULT 0,
+    is_deleted_local    INTEGER NOT NULL DEFAULT 0,
+    category_id         TEXT NOT NULL REFERENCES categories(id),
+    urgency             TEXT NOT NULL,
+    triage_source       TEXT NOT NULL,
+    ai_summary          TEXT,
+    received_at         INTEGER NOT NULL,
+    opened_at           INTEGER,
+    cleaned_at          INTEGER,
+    created_at          INTEGER NOT NULL,
+    UNIQUE(account_id, remote_uid)
+);
+
+CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
+    message_id UNINDEXED,
+    subject,
+    from_name,
+    from_email,
+    body_text,
+    ai_summary,
+    tokenize = 'trigram'
+);
+
+CREATE TRIGGER IF NOT EXISTS messages_fts_ai
+AFTER INSERT ON messages BEGIN
+    INSERT INTO messages_fts (
+        message_id, subject, from_name, from_email, body_text, ai_summary
+    ) VALUES (
+        new.id, new.subject, COALESCE(new.from_name, ''),
+        new.from_email, new.body_text, COALESCE(new.ai_summary, '')
+    );
+END;
+
+CREATE TRIGGER IF NOT EXISTS messages_fts_ad
+AFTER DELETE ON messages BEGIN
+    DELETE FROM messages_fts WHERE message_id = old.id;
+END;
+
+CREATE TRIGGER IF NOT EXISTS messages_fts_au
+AFTER UPDATE OF subject, from_name, from_email, body_text, ai_summary ON messages BEGIN
+    DELETE FROM messages_fts WHERE message_id = old.id;
+    INSERT INTO messages_fts (
+        message_id, subject, from_name, from_email, body_text, ai_summary
+    ) VALUES (
+        new.id, new.subject, COALESCE(new.from_name, ''),
+        new.from_email, new.body_text, COALESCE(new.ai_summary, '')
+    );
+END;
+
+CREATE TABLE IF NOT EXISTS rules (
+    id                 TEXT PRIMARY KEY,
+    match_type         TEXT NOT NULL,
+    match_value        TEXT NOT NULL,
+    account_scope      TEXT,
+    target_category_id TEXT NOT NULL REFERENCES categories(id),
+    urgency_override   TEXT,
+    source             TEXT NOT NULL,
+    pinned             INTEGER NOT NULL DEFAULT 0,
+    priority           INTEGER NOT NULL DEFAULT 100,
+    hit_count          INTEGER NOT NULL DEFAULT 0,
+    correction_count   INTEGER NOT NULL DEFAULT 0,
+    enabled            INTEGER NOT NULL DEFAULT 1,
+    distill_run_id     TEXT,
+    created_at         INTEGER NOT NULL,
+    updated_at         INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS analysis_records (
+    id                  TEXT PRIMARY KEY,
+    message_id          TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+    account_id          TEXT NOT NULL,
+    from_email          TEXT NOT NULL,
+    from_domain         TEXT NOT NULL,
+    subject_fingerprint TEXT NOT NULL,
+    source              TEXT NOT NULL,
+    rule_id             TEXT,
+    model_id            TEXT,
+    predicted_category  TEXT NOT NULL,
+    predicted_urgency   TEXT NOT NULL,
+    confidence          REAL NOT NULL,
+    was_corrected       INTEGER NOT NULL DEFAULT 0,
+    corrected_category  TEXT,
+    corrected_urgency   TEXT,
+    latency_ms          INTEGER NOT NULL DEFAULT 0,
+    prompt_tokens       INTEGER NOT NULL DEFAULT 0,
+    completion_tokens   INTEGER NOT NULL DEFAULT 0,
+    created_at          INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS correction_memory (
+    id                  TEXT PRIMARY KEY,
+    from_email          TEXT,
+    from_domain         TEXT NOT NULL,
+    subject_fingerprint TEXT NOT NULL,
+    user_reason         TEXT NOT NULL,
+    prev_category_id    TEXT,
+    target_category_id  TEXT NOT NULL REFERENCES categories(id),
+    target_urgency      TEXT,
+    weight              REAL NOT NULL DEFAULT 1.0,
+    compacted_into_id   TEXT,
+    active              INTEGER NOT NULL DEFAULT 1,
+    created_at          INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS distillation_runs (
+    id           TEXT PRIMARY KEY,
+    tier         TEXT NOT NULL,
+    window_start INTEGER NOT NULL,
+    window_end   INTEGER NOT NULL,
+    status       TEXT NOT NULL,
+    stats_json   TEXT NOT NULL,
+    started_at   INTEGER NOT NULL,
+    finished_at  INTEGER
+);
+
+CREATE TABLE IF NOT EXISTS user_profile_prompts (
+    version        INTEGER PRIMARY KEY AUTOINCREMENT,
+    prompt_text    TEXT NOT NULL,
+    distill_run_id TEXT REFERENCES distillation_runs(id),
+    is_active      INTEGER NOT NULL DEFAULT 0,
+    created_at     INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS approval_queue (
+    id                 TEXT PRIMARY KEY,
+    kind               TEXT NOT NULL,
+    title              TEXT NOT NULL,
+    affected_count     INTEGER NOT NULL DEFAULT 0,
+    source             TEXT NOT NULL,
+    payload_json       TEXT NOT NULL,
+    status             TEXT NOT NULL DEFAULT 'pending_batch_review',
+    urgent_interactive INTEGER NOT NULL DEFAULT 0,
+    created_at         TEXT NOT NULL,
+    scheduled_window   TEXT,
+    resolved_at        TEXT,
+    reviewer_note      TEXT
+);
+
+CREATE TABLE IF NOT EXISTS audit_logs (
+    id               TEXT PRIMARY KEY,
+    actor            TEXT NOT NULL,
+    action           TEXT NOT NULL,
+    affected_count   INTEGER NOT NULL DEFAULT 0,
+    os_auth_verified INTEGER NOT NULL DEFAULT 0,
+    detail_json      TEXT NOT NULL,
+    created_at       INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_messages_unified
+    ON messages (received_at DESC, is_deleted_local);
+CREATE INDEX IF NOT EXISTS idx_messages_cat_time
+    ON messages (category_id, received_at DESC, is_read, is_starred);
+CREATE INDEX IF NOT EXISTS idx_messages_thread
+    ON messages (thread_id, received_at ASC);
+CREATE INDEX IF NOT EXISTS idx_rules_lookup
+    ON rules (enabled, match_type, match_value, priority DESC);
+CREATE INDEX IF NOT EXISTS idx_analysis_distill
+    ON analysis_records (created_at, from_domain, from_email, source);
+CREATE INDEX IF NOT EXISTS idx_approval_queue_status
+    ON approval_queue (status, created_at ASC);
+CREATE INDEX IF NOT EXISTS idx_audit_logs_created
+    ON audit_logs (created_at DESC);
+";
+
+const DEFAULT_CATEGORIES: &[(&str, &str, &str, Urgency, &str, i32)] = &[
+    (
+        "verification",
+        "Verification & Security",
+        "One-time passwords, login codes, account activation, security alerts",
+        Urgency::Instant,
+        "amber",
+        10,
+    ),
+    (
+        "work",
+        "Work & Priority",
+        "Direct human work correspondence and urgent operational updates",
+        Urgency::Instant,
+        "blue",
+        20,
+    ),
+    (
+        "finance",
+        "Finance & Billing",
+        "Invoices, bank statements, payment receipts, billing notices",
+        Urgency::Digest,
+        "emerald",
+        30,
+    ),
+    (
+        "collab",
+        "Collaboration",
+        "GitHub, Linear, Jira, issue and pull request notifications",
+        Urgency::Digest,
+        "violet",
+        40,
+    ),
+    (
+        "order",
+        "Orders & Shipping",
+        "E-commerce order confirmations and parcel tracking updates",
+        Urgency::Digest,
+        "cyan",
+        50,
+    ),
+    (
+        "newsletter",
+        "Newsletters",
+        "Subscribed digests, essays, and periodic editorial updates",
+        Urgency::Silent,
+        "slate",
+        60,
+    ),
+    (
+        "promo",
+        "Promotions",
+        "Marketing campaigns, discounts, and promotional announcements",
+        Urgency::Silent,
+        "rose",
+        70,
+    ),
+    (
+        "spam",
+        "Spam & Junk",
+        "Unsolicited junk mail and low-value automated noise",
+        Urgency::Silent,
+        "zinc",
+        80,
+    ),
+];
+
+impl Storage {
+    pub(super) fn migrate(&mut self) -> Result<(), CoreError> {
+        self.conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS schema_migrations (
+                version    INTEGER PRIMARY KEY,
+                applied_at INTEGER NOT NULL
+            );",
+        )?;
+
+        let current_version: i64 = self.conn.query_row(
+            "SELECT COALESCE(MAX(version), 0) FROM schema_migrations",
+            [],
+            |row| row.get(0),
+        )?;
+
+        if current_version < SCHEMA_VERSION_1 {
+            let tx = self.conn.transaction()?;
+            tx.execute_batch(MIGRATION_V1_SQL)?;
+
+            for &(id, name, prompt, urgency, color_token, sort_order) in
+                DEFAULT_CATEGORIES
+            {
+                tx.execute(
+                    "INSERT OR IGNORE INTO categories (
+                        id, name, description_prompt, default_urgency,
+                        default_merge, color_token, is_builtin, sort_order
+                    ) VALUES (?1, ?2, ?3, ?4, 1, ?5, 1, ?6)",
+                    params![
+                        id,
+                        name,
+                        prompt,
+                        urgency.as_str(),
+                        color_token,
+                        sort_order
+                    ],
+                )?;
+            }
+
+            tx.execute(
+                "INSERT INTO schema_migrations (version, applied_at)
+                 VALUES (?1, strftime('%s', 'now'))",
+                params![SCHEMA_VERSION_1],
+            )?;
+            tx.commit()?;
+        }
+
+        if current_version < SCHEMA_VERSION_2 {
+            let tx = self.conn.transaction()?;
+            tx.execute_batch(MIGRATION_V2_SQL)?;
+            tx.execute(
+                "INSERT INTO schema_migrations (version, applied_at)
+                 VALUES (?1, strftime('%s', 'now'))",
+                params![SCHEMA_VERSION_2],
+            )?;
+            tx.commit()?;
+        }
+
+        Ok(())
+    }
+
+    /// Return current applied schema migration version.
+    pub fn schema_version(&self) -> Result<i64, CoreError> {
+        self.conn
+            .query_row(
+                "SELECT COALESCE(MAX(version), 0) FROM schema_migrations",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(CoreError::from)
+    }
+
+    /// List all user table names present in the `SQLite` database.
+    pub fn list_table_names(&self) -> Result<Vec<String>, CoreError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT name FROM sqlite_master
+             WHERE type = 'table' AND name NOT LIKE 'sqlite_%'
+             ORDER BY name ASC",
+        )?;
+        let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(CoreError::from)
+    }
+}
