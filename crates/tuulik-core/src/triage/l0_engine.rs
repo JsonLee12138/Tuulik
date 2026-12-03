@@ -81,6 +81,7 @@ pub fn evaluate_l0_rules(
     let from_domain = input.from_domain.trim().to_ascii_lowercase();
     let list_id = input.list_id.map(|s| s.trim().to_ascii_lowercase());
     let subject_lower = input.subject.to_lowercase();
+    let subject_fingerprint = compute_subject_fingerprint(input.subject);
 
     let mut matched: Vec<&EnabledHardRule> = rules
         .iter()
@@ -110,7 +111,9 @@ pub fn evaluate_l0_rules(
                     })
                 }
                 HardRuleMatchType::SubjectKeyword => {
-                    subject_lower.contains(&needle.to_lowercase())
+                    let needle_lc = needle.to_lowercase();
+                    subject_lower.contains(&needle_lc)
+                        || subject_fingerprint.contains(&needle_lc)
                 }
             }
         })

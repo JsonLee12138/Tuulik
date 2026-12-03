@@ -11,8 +11,10 @@ use crate::dto::{
     MessageDetailDto, MessageListResponseDto, MessageSummaryDto, NewCategory,
     NewMessage, NewMessageRecord,
 };
+use crate::dto_phase3b_4a::MessageUnsubscribeInfo;
 use crate::error::CoreError;
 use crate::sanitizer::sanitize_email_html;
+use crate::triage::compute_subject_fingerprint;
 
 const DEFAULT_LIST_LIMIT: u32 = 50;
 const MAX_LIST_LIMIT: u32 = 200;
@@ -110,14 +112,16 @@ impl Storage {
 
     /// Insert a message (FTS5 index is updated automatically via trigger).
     pub fn insert_message(&self, msg: &NewMessage) -> Result<(), CoreError> {
+        let subject_fingerprint = compute_subject_fingerprint(&msg.subject);
         self.conn.execute(
             "INSERT INTO messages (
                 id, account_id, remote_uid, thread_id, from_name, from_email,
-                from_domain, subject, snippet, body_text, is_read, is_starred,
-                category_id, urgency, triage_source, received_at, created_at
+                from_domain, subject, subject_fingerprint, snippet, body_text,
+                is_read, is_starred, category_id, urgency, triage_source,
+                received_at, created_at
             ) VALUES (
                 ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14,
-                ?15, ?16, ?16
+                ?15, ?16, ?17, ?17
             )",
             params![
                 msg.id,
@@ -128,6 +132,7 @@ impl Storage {
                 msg.from_email,
                 msg.from_domain,
                 msg.subject,
+                subject_fingerprint,
                 msg.snippet,
                 msg.body_text,
                 i32::from(msg.is_read),
@@ -399,6 +404,68 @@ impl Storage {
         )?;
         Ok(deleted)
     }
+
+    /// Update `list_id`, `list_unsubscribe`, and `list_unsub_post` headers on an
+    /// existing message row.
+    pub fn set_message_list_headers(
+        &self,
+        message_id: &str,
+        list_id: Option<&str>,
+        list_unsubscribe: Option<&str>,
+        list_unsub_post: Option<&str>,
+    ) -> Result<bool, CoreError> {
+        let affected = self.conn.execute(
+            "UPDATE messages
+             SET list_id = ?2,
+                 list_unsubscribe = ?3,
+                 list_unsub_post = ?4
+             WHERE id = ?1",
+            params![message_id, list_id, list_unsubscribe, list_unsub_post],
+        )?;
+        Ok(affected > 0)
+    }
+
+    /// Update `folder_role` (e.g. `"inbox"`, `"archive"`, `"trash"`,
+    /// `"expunged"`) on an existing message row.
+    pub fn set_message_folder_role(
+        &self,
+        message_id: &str,
+        role: &str,
+    ) -> Result<bool, CoreError> {
+        let affected = self.conn.execute(
+            "UPDATE messages
+             SET folder_role = ?2
+             WHERE id = ?1",
+            params![message_id, role],
+        )?;
+        Ok(affected > 0)
+    }
+
+    /// Fetch stored unsubscribe headers for a message.
+    pub fn get_message_unsubscribe_info(
+        &self,
+        message_id: &str,
+    ) -> Result<Option<MessageUnsubscribeInfo>, CoreError> {
+        self.conn
+            .query_row(
+                "SELECT id, account_id, from_email, list_unsubscribe,
+                        list_unsub_post
+                 FROM messages
+                 WHERE id = ?1 AND folder_role != 'expunged'",
+                params![message_id],
+                |row| {
+                    Ok(MessageUnsubscribeInfo {
+                        message_id: row.get(0)?,
+                        account_id: row.get(1)?,
+                        from_email: row.get(2)?,
+                        list_unsubscribe: row.get(3)?,
+                        list_unsub_post: row.get(4)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(CoreError::from)
+    }
 }
 
 pub(super) fn parse_attachments_non_empty(att_json: &str) -> bool {
@@ -425,17 +492,20 @@ fn upsert_message_on_conn(
     let to_json = serde_json::to_string(&msg.to_emails)?;
     let cc_json = serde_json::to_string(&msg.cc_emails)?;
     let attachments_json = serde_json::to_string(&msg.attachments)?;
+    let subject_fingerprint = compute_subject_fingerprint(&msg.subject);
 
     conn.execute(
         "INSERT INTO messages (
             id, account_id, remote_uid, thread_id, from_name, from_email,
-            from_domain, to_json, cc_json, subject, snippet, body_text,
-            body_html_sanitized, has_remote_images, remote_image_count,
-            attachments_json, is_read, is_starred, category_id, urgency,
+            from_domain, to_json, cc_json, subject, subject_fingerprint,
+            snippet, body_text, body_html_sanitized, has_remote_images,
+            remote_image_count, attachments_json, list_id, list_unsubscribe,
+            list_unsub_post, is_read, is_starred, category_id, urgency,
             triage_source, received_at, created_at
         ) VALUES (
             ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12,
-            ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?22
+            ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25,
+            ?26, ?26
         )
         ON CONFLICT(account_id, remote_uid) DO UPDATE SET
             thread_id = excluded.thread_id,
@@ -445,12 +515,16 @@ fn upsert_message_on_conn(
             to_json = excluded.to_json,
             cc_json = excluded.cc_json,
             subject = excluded.subject,
+            subject_fingerprint = excluded.subject_fingerprint,
             snippet = excluded.snippet,
             body_text = excluded.body_text,
             body_html_sanitized = excluded.body_html_sanitized,
             has_remote_images = excluded.has_remote_images,
             remote_image_count = excluded.remote_image_count,
             attachments_json = excluded.attachments_json,
+            list_id = COALESCE(excluded.list_id, messages.list_id),
+            list_unsubscribe = COALESCE(excluded.list_unsubscribe, messages.list_unsubscribe),
+            list_unsub_post = COALESCE(excluded.list_unsub_post, messages.list_unsub_post),
             is_read = excluded.is_read,
             is_starred = excluded.is_starred,
             received_at = excluded.received_at",
@@ -465,12 +539,16 @@ fn upsert_message_on_conn(
             to_json,
             cc_json,
             msg.subject,
+            subject_fingerprint,
             msg.snippet,
             msg.body_text,
             sanitized_html,
             i32::from(has_remote_images),
             i64::try_from(remote_image_count).unwrap_or(i64::MAX),
             attachments_json,
+            msg.list_id,
+            msg.list_unsubscribe,
+            msg.list_unsub_post,
             i32::from(msg.is_read),
             i32::from(msg.is_starred),
             msg.category_id,

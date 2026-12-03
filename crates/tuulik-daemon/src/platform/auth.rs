@@ -2,9 +2,17 @@
 //! zenity-kdialog-pkexec / Windows Hello-WinForms) aligned with Ruum's
 //! fail-closed `auth.rs`.
 
+use std::process::{Command, Stdio};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
 use tuulik_core::{CoreError, OsAuthChallenge, OsAuthVerifier};
 
 use crate::platform::{DesktopEnv, DesktopOs, WINDOWS_CREATE_NO_WINDOW};
+
+/// Maximum time an interactive OS authentication dialog is allowed to block
+/// before failing closed.
+pub const DEFAULT_OS_AUTH_TIMEOUT: Duration = Duration::from_mins(2);
 
 const MACOS_LACONTEXT_SCRIPT: &str = "\
 ObjC.import('Foundation');\
@@ -156,16 +164,111 @@ impl OsAuthFactory {
     }
 }
 
+/// Abstraction executing a prepared [`OsAuthCommandPlan`] so production uses
+/// real OS dialogs and unit tests inject deterministic outcomes without triggering
+/// Touch ID or system popups.
+pub trait OsAuthCommandRunner: Send + Sync + std::fmt::Debug {
+    fn execute(&self, plan: &OsAuthCommandPlan) -> Result<bool, CoreError>;
+}
+
+/// Fail-closed subprocess runner for [`OsAuthCommandPlan`].
+#[derive(Clone, Copy, Debug)]
+pub struct SubprocessOsAuthRunner {
+    timeout: Duration,
+}
+
+impl Default for SubprocessOsAuthRunner {
+    fn default() -> Self {
+        Self::new(DEFAULT_OS_AUTH_TIMEOUT)
+    }
+}
+
+impl SubprocessOsAuthRunner {
+    /// Construct a subprocess runner bounded by `timeout`.
+    pub const fn new(timeout: Duration) -> Self {
+        Self { timeout }
+    }
+}
+
+impl OsAuthCommandRunner for SubprocessOsAuthRunner {
+    fn execute(&self, plan: &OsAuthCommandPlan) -> Result<bool, CoreError> {
+        if plan.os != DesktopOs::current() {
+            return Ok(false);
+        }
+
+        let mut cmd = Command::new(&plan.program);
+        cmd.args(&plan.args);
+        for (key, value) in &plan.env_vars {
+            cmd.env(key, value);
+        }
+        cmd.stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        apply_windows_creation_flags(&mut cmd, plan.creation_flags);
+
+        let Ok(mut child) = cmd.spawn() else {
+            return Ok(false);
+        };
+        let deadline = Instant::now() + self.timeout;
+        loop {
+            match child.try_wait() {
+                Ok(Some(status)) => return Ok(status.success()),
+                Ok(None) => {
+                    let now = Instant::now();
+                    if now >= deadline {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        return Ok(false);
+                    }
+                    let wait_step = Duration::from_millis(25)
+                        .min(deadline.saturating_duration_since(now));
+                    std::thread::sleep(wait_step);
+                }
+                Err(_) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Ok(false);
+                }
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+fn apply_windows_creation_flags(cmd: &mut Command, flags: Option<u32>) {
+    use std::os::windows::process::CommandExt as _;
+    if let Some(raw_flags) = flags {
+        cmd.creation_flags(raw_flags);
+    }
+}
+
+#[cfg(not(windows))]
+const fn apply_windows_creation_flags(_cmd: &mut Command, _flags: Option<u32>) {
+}
+
 /// Core [`OsAuthVerifier`] implementation enforcing Fail-Closed behavior when
 /// no interactive desktop session is present.
 #[derive(Clone, Debug)]
 pub struct DesktopOsAuthVerifier {
     env: DesktopEnv,
+    runner: Arc<dyn OsAuthCommandRunner>,
 }
 
 impl DesktopOsAuthVerifier {
-    pub const fn new(env: DesktopEnv) -> Self {
-        Self { env }
+    /// Construct a verifier using [`SubprocessOsAuthRunner`].
+    pub fn new(env: DesktopEnv) -> Self {
+        Self {
+            env,
+            runner: Arc::new(SubprocessOsAuthRunner::default()),
+        }
+    }
+
+    /// Construct a verifier with a custom [`OsAuthCommandRunner`].
+    pub fn with_runner(
+        env: DesktopEnv,
+        runner: Arc<dyn OsAuthCommandRunner>,
+    ) -> Self {
+        Self { env, runner }
     }
 
     pub fn command_plan(
@@ -181,9 +284,7 @@ impl OsAuthVerifier for DesktopOsAuthVerifier {
         if !self.env.has_gui_session() {
             return Ok(false);
         }
-        let _plan = self.command_plan(challenge);
-        // Phase 1A skeleton stays fail-closed until interactive desktop auth
-        // subprocess runner is enabled in Phase 4A.
-        Ok(false)
+        let plan = self.command_plan(challenge);
+        self.runner.execute(&plan)
     }
 }

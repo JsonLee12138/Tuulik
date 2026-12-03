@@ -4,10 +4,12 @@
 //! IPC dispatch.
 
 pub mod autostart;
+pub mod distill_scheduler;
 pub mod idle_fsm;
 pub mod ipc;
 pub mod lock;
 pub mod notification;
+pub mod outbox_worker;
 pub mod platform;
 pub mod scheduler;
 pub mod server;

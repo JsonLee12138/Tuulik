@@ -30,7 +30,7 @@ use crate::error::CoreError;
 
 /// Cross-platform `SQLite` + FTS5 repository for Tuulik.
 pub struct Storage {
-    pub(super) conn: Connection,
+    pub(crate) conn: Connection,
 }
 
 impl std::fmt::Debug for Storage {

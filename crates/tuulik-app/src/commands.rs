@@ -11,16 +11,23 @@ use std::sync::Arc;
 use tauri::State;
 use tuulik_core::{
     AccountSummaryDto, AiEngineConfigDto, AiRoutingStatusDto, AiSlotKind,
-    ApprovalProposalSummaryDto, AuthMode, AutostartStatusDto,
-    CategorySummaryDto, CreateAccountRequest, CredentialKind,
+    AnalysisStatsDto, ApprovalDecisionDto, ApprovalProposalSummaryDto,
+    AuthMode, AutostartStatusDto, CategorySummaryDto, CleanupAction,
+    CleanupPlanDto, CleanupScope, CreateAccountRequest, CredentialKind,
     CredentialSummaryDto, DaemonStatusDto, DecisionSlotConfigDto,
-    DeleteCredentialResponse, DeleteRuleResponseDto, GenerativeSlotConfigDto,
+    DeleteCredentialResponse, DeleteRuleResponseDto, DistillationRunSummaryDto,
+    DistillationTier, ExecuteCleanupRequest, ExecuteCleanupResponseDto,
+    GenerativeSlotConfigDto, ListDistillationRunsResponseDto,
     ListMessagesRequest, MarkMessageReadResponseDto, MarkMessageTriageRequest,
-    MarkMessageTriageResponseDto, MessageDetailDto, MessageListResponseDto,
-    MessageSearchHitDto, NotificationPolicyDto, ProbeAiSlotRequest,
-    ProbeAiSlotResponseDto, ProviderDetectionDto, RulesListResponseDto,
-    SaveCredentialRequest, SearchMessagesRequest, TraySyncSummaryDto,
-    TriageMarkScope, TriggerSyncResponseDto, Urgency,
+    MarkMessageTriageResponseDto, MessageBehaviorAction, MessageDetailDto,
+    MessageListResponseDto, MessageSearchHitDto, NotificationPolicyDto,
+    PlanCleanupRequest, ProbeAiSlotRequest, ProbeAiSlotResponseDto,
+    ProviderDetectionDto, RecordMessageBehaviorRequest,
+    RecordMessageBehaviorResponseDto, ResolveApprovalBatchRequest,
+    ResolveApprovalBatchResponseDto, RollbackDistillationRunResponseDto,
+    RulesListResponseDto, RunDistillationRequest, SaveCredentialRequest,
+    SearchMessagesRequest, TraySyncSummaryDto, TriageMarkScope,
+    TriggerSyncResponseDto, UnsubscribeSenderResponseDto, Urgency,
 };
 
 use crate::ipc_client::DaemonBridge;
@@ -198,6 +205,71 @@ impl AppState {
         policy: &NotificationPolicyDto,
     ) -> Result<NotificationPolicyDto, String> {
         self.bridge.save_notification_policy(policy)
+    }
+
+    pub fn record_message_behavior(
+        &self,
+        req: &RecordMessageBehaviorRequest,
+    ) -> Result<RecordMessageBehaviorResponseDto, String> {
+        self.bridge.record_message_behavior(req)
+    }
+
+    pub fn get_analysis_stats(
+        &self,
+        window_days: Option<u32>,
+    ) -> Result<AnalysisStatsDto, String> {
+        self.bridge.get_analysis_stats(window_days)
+    }
+
+    pub fn list_distillation_runs(
+        &self,
+        limit: Option<u32>,
+    ) -> Result<ListDistillationRunsResponseDto, String> {
+        self.bridge.list_distillation_runs(limit)
+    }
+
+    pub fn run_distillation(
+        &self,
+        tier: DistillationTier,
+    ) -> Result<DistillationRunSummaryDto, String> {
+        self.bridge
+            .run_distillation(&RunDistillationRequest { tier })
+    }
+
+    pub fn rollback_distillation_run(
+        &self,
+        run_id: &str,
+    ) -> Result<RollbackDistillationRunResponseDto, String> {
+        self.bridge.rollback_distillation_run(run_id)
+    }
+
+    pub fn plan_cleanup(
+        &self,
+        req: &PlanCleanupRequest,
+    ) -> Result<CleanupPlanDto, String> {
+        self.bridge.plan_cleanup(req)
+    }
+
+    pub fn execute_cleanup(
+        &self,
+        req: &ExecuteCleanupRequest,
+    ) -> Result<ExecuteCleanupResponseDto, String> {
+        self.bridge.execute_cleanup(req)
+    }
+
+    pub fn resolve_approval_batch(
+        &self,
+        decisions: Vec<ApprovalDecisionDto>,
+    ) -> Result<ResolveApprovalBatchResponseDto, String> {
+        self.bridge
+            .resolve_approval_batch(&ResolveApprovalBatchRequest { decisions })
+    }
+
+    pub fn unsubscribe_sender(
+        &self,
+        message_id: &str,
+    ) -> Result<UnsubscribeSenderResponseDto, String> {
+        self.bridge.unsubscribe_sender(message_id)
     }
 
     pub fn shutdown_daemon(&self) -> Result<(), String> {
@@ -699,4 +771,185 @@ pub async fn save_notification_policy(
     };
     let bridge = state.bridge.clone();
     run_blocking_ipc(bridge, move |b| b.save_notification_policy(&policy)).await
+}
+
+/// Phase 3B Contract #1: `record_message_behavior`.
+///
+/// Matches frontend `invoke('record_message_behavior', { messageId, action })`.
+#[tauri::command]
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "Tauri command macro injects tauri::State<'_, AppState> by value"
+)]
+pub async fn record_message_behavior(
+    state: State<'_, AppState>,
+    message_id: String,
+    action: MessageBehaviorAction,
+) -> Result<RecordMessageBehaviorResponseDto, String> {
+    let req = RecordMessageBehaviorRequest { message_id, action };
+    let bridge = state.bridge.clone();
+    run_blocking_ipc(bridge, move |b| b.record_message_behavior(&req)).await
+}
+
+/// Phase 3B Contract #2: `get_analysis_stats`.
+///
+/// Matches frontend `invoke('get_analysis_stats', { windowDays? })`.
+#[tauri::command]
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "Tauri command macro injects tauri::State<'_, AppState> by value"
+)]
+pub async fn get_analysis_stats(
+    state: State<'_, AppState>,
+    window_days: Option<u32>,
+) -> Result<AnalysisStatsDto, String> {
+    let bridge = state.bridge.clone();
+    run_blocking_ipc(bridge, move |b| b.get_analysis_stats(window_days)).await
+}
+
+/// Phase 3B Contract #3: `list_distillation_runs`.
+///
+/// Matches frontend `invoke('list_distillation_runs', { limit? })`.
+#[tauri::command]
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "Tauri command macro injects tauri::State<'_, AppState> by value"
+)]
+pub async fn list_distillation_runs(
+    state: State<'_, AppState>,
+    limit: Option<u32>,
+) -> Result<ListDistillationRunsResponseDto, String> {
+    let bridge = state.bridge.clone();
+    run_blocking_ipc(bridge, move |b| b.list_distillation_runs(limit)).await
+}
+
+/// Phase 3B Contract #4: `run_distillation`.
+///
+/// Matches frontend `invoke('run_distillation', { tier })`.
+#[tauri::command]
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "Tauri command macro injects tauri::State<'_, AppState> by value"
+)]
+pub async fn run_distillation(
+    state: State<'_, AppState>,
+    tier: DistillationTier,
+) -> Result<DistillationRunSummaryDto, String> {
+    let req = RunDistillationRequest { tier };
+    let bridge = state.bridge.clone();
+    run_blocking_ipc(bridge, move |b| b.run_distillation(&req)).await
+}
+
+/// Phase 3B Contract #5: `rollback_distillation_run`.
+///
+/// Matches frontend `invoke('rollback_distillation_run', { runId })`.
+#[tauri::command]
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "Tauri command macro injects tauri::State<'_, AppState> by value"
+)]
+pub async fn rollback_distillation_run(
+    state: State<'_, AppState>,
+    run_id: String,
+) -> Result<RollbackDistillationRunResponseDto, String> {
+    let bridge = state.bridge.clone();
+    run_blocking_ipc(bridge, move |b| b.rollback_distillation_run(&run_id))
+        .await
+}
+
+/// Phase 4A Contract #6: `plan_cleanup`.
+///
+/// Matches frontend `invoke('plan_cleanup', { scope, accountId?, categoryId?,
+/// messageIds?, olderThanDays?, senderEmail?, unreadOnly?, readOnly?, action
+/// })`.
+#[tauri::command]
+#[allow(
+    clippy::needless_pass_by_value,
+    clippy::too_many_arguments,
+    reason = "Tauri v2 flat camelCase command signature matches frontend contract"
+)]
+pub async fn plan_cleanup(
+    state: State<'_, AppState>,
+    scope: CleanupScope,
+    account_id: Option<String>,
+    category_id: Option<String>,
+    message_ids: Option<Vec<String>>,
+    older_than_days: Option<u32>,
+    sender_email: Option<String>,
+    unread_only: Option<bool>,
+    read_only: Option<bool>,
+    action: CleanupAction,
+) -> Result<CleanupPlanDto, String> {
+    let req = PlanCleanupRequest {
+        scope,
+        account_id,
+        category_id,
+        message_ids,
+        older_than_days,
+        sender_email,
+        unread_only,
+        read_only,
+        action,
+    };
+    let bridge = state.bridge.clone();
+    run_blocking_ipc(bridge, move |b| b.plan_cleanup(&req)).await
+}
+
+/// Phase 4A Contract #7: `execute_cleanup`.
+///
+/// Matches frontend `invoke('execute_cleanup', { action, messageIds, reason?,
+/// urgentInteractive? })`.
+#[tauri::command]
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "Tauri command macro injects tauri::State<'_, AppState> by value"
+)]
+pub async fn execute_cleanup(
+    state: State<'_, AppState>,
+    action: CleanupAction,
+    message_ids: Vec<String>,
+    reason: Option<String>,
+    urgent_interactive: Option<bool>,
+) -> Result<ExecuteCleanupResponseDto, String> {
+    let req = ExecuteCleanupRequest {
+        action,
+        message_ids,
+        reason,
+        urgent_interactive,
+    };
+    let bridge = state.bridge.clone();
+    run_blocking_ipc(bridge, move |b| b.execute_cleanup(&req)).await
+}
+
+/// Phase 4A Contract #8: `resolve_approval_batch`.
+///
+/// Matches frontend `invoke('resolve_approval_batch', { decisions })`.
+#[tauri::command]
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "Tauri command macro injects tauri::State<'_, AppState> by value"
+)]
+pub async fn resolve_approval_batch(
+    state: State<'_, AppState>,
+    decisions: Vec<ApprovalDecisionDto>,
+) -> Result<ResolveApprovalBatchResponseDto, String> {
+    let req = ResolveApprovalBatchRequest { decisions };
+    let bridge = state.bridge.clone();
+    run_blocking_ipc(bridge, move |b| b.resolve_approval_batch(&req)).await
+}
+
+/// Phase 4A Contract #9: `unsubscribe_sender`.
+///
+/// Matches frontend `invoke('unsubscribe_sender', { messageId })`.
+#[tauri::command]
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "Tauri command macro injects tauri::State<'_, AppState> by value"
+)]
+pub async fn unsubscribe_sender(
+    state: State<'_, AppState>,
+    message_id: String,
+) -> Result<UnsubscribeSenderResponseDto, String> {
+    let bridge = state.bridge.clone();
+    run_blocking_ipc(bridge, move |b| b.unsubscribe_sender(&message_id)).await
 }

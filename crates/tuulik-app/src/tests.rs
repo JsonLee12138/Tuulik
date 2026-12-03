@@ -584,6 +584,60 @@ impl DaemonBridge for HangingShutdownBridge {
     ) -> Result<NotificationPolicyDto, String> {
         Err("unused".to_owned())
     }
+    fn record_message_behavior(
+        &self,
+        _req: &tuulik_core::RecordMessageBehaviorRequest,
+    ) -> Result<tuulik_core::RecordMessageBehaviorResponseDto, String> {
+        Err("unused".to_owned())
+    }
+    fn get_analysis_stats(
+        &self,
+        _window_days: Option<u32>,
+    ) -> Result<tuulik_core::AnalysisStatsDto, String> {
+        Err("unused".to_owned())
+    }
+    fn list_distillation_runs(
+        &self,
+        _limit: Option<u32>,
+    ) -> Result<tuulik_core::ListDistillationRunsResponseDto, String> {
+        Err("unused".to_owned())
+    }
+    fn run_distillation(
+        &self,
+        _req: &tuulik_core::RunDistillationRequest,
+    ) -> Result<tuulik_core::DistillationRunSummaryDto, String> {
+        Err("unused".to_owned())
+    }
+    fn rollback_distillation_run(
+        &self,
+        _run_id: &str,
+    ) -> Result<tuulik_core::RollbackDistillationRunResponseDto, String> {
+        Err("unused".to_owned())
+    }
+    fn plan_cleanup(
+        &self,
+        _req: &tuulik_core::PlanCleanupRequest,
+    ) -> Result<tuulik_core::CleanupPlanDto, String> {
+        Err("unused".to_owned())
+    }
+    fn execute_cleanup(
+        &self,
+        _req: &tuulik_core::ExecuteCleanupRequest,
+    ) -> Result<tuulik_core::ExecuteCleanupResponseDto, String> {
+        Err("unused".to_owned())
+    }
+    fn resolve_approval_batch(
+        &self,
+        _req: &tuulik_core::ResolveApprovalBatchRequest,
+    ) -> Result<tuulik_core::ResolveApprovalBatchResponseDto, String> {
+        Err("unused".to_owned())
+    }
+    fn unsubscribe_sender(
+        &self,
+        _message_id: &str,
+    ) -> Result<tuulik_core::UnsubscribeSenderResponseDto, String> {
+        Err("unused".to_owned())
+    }
     fn shutdown_daemon(&self) -> Result<(), String> {
         std::thread::sleep(Duration::from_secs(5));
         Ok(())
@@ -624,6 +678,9 @@ impl AccountSyncExecutor for StaticSyncExecutor {
                         .to_owned(),
                 ),
                 attachments: Vec::new(),
+                list_id: None,
+                list_unsubscribe: None,
+                list_unsub_post: None,
                 is_read: false,
                 is_starred: false,
                 received_at: 1_700_000_999,
@@ -1096,6 +1153,206 @@ fn app_state_forwards_all_eight_phase3a_commands_over_live_ipc() {
             .hard_rules
             .is_empty()
     );
+
+    server.shutdown();
+}
+
+#[test]
+fn app_state_forwards_all_nine_phase3b_4a_commands_over_live_ipc() {
+    use tuulik_core::{
+        ApprovalDecisionDto, BatchApprovalResultStatus, CleanupAction,
+        CleanupExecutionStatus, CleanupScope, CoreError, DistillationTier,
+        ExecuteCleanupRequest, MessageBehaviorAction, MessageUnsubscribeInfo,
+        OsAuthChallenge, OsAuthVerifier, PlanCleanupRequest,
+        RecordMessageBehaviorRequest, UnsubscribeMethod,
+        UnsubscribeSenderResponseDto, UnsubscribeStatus, Urgency,
+    };
+    use tuulik_daemon::ipc::UnsubscribeExecutor;
+
+    #[derive(Debug)]
+    struct AllowOsAuth;
+    impl OsAuthVerifier for AllowOsAuth {
+        fn verify(
+            &self,
+            _challenge: &OsAuthChallenge,
+        ) -> Result<bool, CoreError> {
+            Ok(true)
+        }
+    }
+
+    #[derive(Debug)]
+    struct StubUnsubExecutor;
+    impl UnsubscribeExecutor for StubUnsubExecutor {
+        fn unsubscribe(
+            &self,
+            _info: &MessageUnsubscribeInfo,
+        ) -> UnsubscribeSenderResponseDto {
+            UnsubscribeSenderResponseDto {
+                status: UnsubscribeStatus::Unsubscribed,
+                method: UnsubscribeMethod::Rfc8058OneClick,
+                target: Some("https://unsub.public.example/click".to_owned()),
+                message: "unsubscribed via stub".to_owned(),
+            }
+        }
+    }
+
+    let dir = TempDir::new().expect("tempdir");
+    let server = DaemonServer::start(
+        DaemonConfig::for_data_dir(dir.path().to_path_buf())
+            .with_file_root_key()
+            .with_sync_executor(Arc::new(StaticSyncExecutor))
+            .with_os_auth_verifier(Arc::new(AllowOsAuth))
+            .with_unsubscribe_executor(Arc::new(StubUnsubExecutor)),
+    )
+    .expect("start daemon server");
+
+    let spawner =
+        Arc::new(CallbackSpawner::new(|_| Err("should not spawn".to_owned())));
+    let launcher = DaemonLauncher::with_spawner(
+        DaemonLaunchConfig {
+            os: DesktopOs::current(),
+            data_dir: server.data_dir().to_path_buf(),
+            endpoint: server.endpoint().clone(),
+            daemon_bin: PathBuf::from("tuulik-daemon"),
+            connect_timeout: Duration::from_secs(2),
+            initial_backoff: Duration::from_millis(20),
+            max_backoff: Duration::from_millis(100),
+        },
+        spawner,
+    );
+    let state = AppState::new(Arc::new(LiveDaemonBridge::new(launcher)));
+
+    let acc = state
+        .create_account(&CreateAccountRequest {
+            email: "p4a@163.com".to_owned(),
+            display_name: "P4A".to_owned(),
+            provider_id: None,
+            auth_mode: AuthMode::AppPassword,
+            imap_host: None,
+            imap_port: None,
+            smtp_host: None,
+            smtp_port: None,
+            secret: "app-password-p4a".to_owned(),
+        })
+        .expect("create account");
+    let _ = state.trigger_account_sync(Some(&acc.id)).expect("sync");
+    let msgs = state
+        .list_messages(&ListMessagesRequest::default())
+        .expect("list_messages")
+        .items;
+    let msg_id = msgs[0].id.clone();
+
+    // Seed one triage mark so `analysis_records` + `list_headers` exist.
+    let marked = state
+        .mark_message_triage(&MarkMessageTriageRequest {
+            message_id: msg_id.clone(),
+            category_id: "newsletter".to_owned(),
+            urgency: Some(Urgency::Silent),
+            scope: tuulik_core::TriageMarkScope::SingleMessage,
+            user_note: None,
+        })
+        .expect("mark");
+    assert_eq!(marked.category_id, "newsletter");
+    server
+        .service()
+        .set_message_list_headers(
+            &msg_id,
+            None,
+            Some("<https://unsub.public.example/click>"),
+            Some("List-Unsubscribe=One-Click"),
+        )
+        .expect("set list headers");
+    server
+        .service()
+        .set_message_folder_role(&msg_id, "trash")
+        .expect("trash role");
+
+    // 1. record_message_behavior
+    let beh = state
+        .record_message_behavior(&RecordMessageBehaviorRequest {
+            message_id: msg_id.clone(),
+            action: MessageBehaviorAction::Opened,
+        })
+        .expect("record_message_behavior");
+    assert!(beh.recorded);
+
+    // 2. get_analysis_stats
+    let stats = state
+        .get_analysis_stats(Some(30))
+        .expect("get_analysis_stats");
+    assert_eq!(stats.window_days, 30);
+    assert!(stats.total_analyzed >= 1);
+
+    // 3. list_distillation_runs & 4. run_distillation & 5. rollback
+    assert!(
+        state
+            .list_distillation_runs(None)
+            .expect("list runs initial")
+            .runs
+            .is_empty()
+    );
+    let run = state
+        .run_distillation(DistillationTier::Daily)
+        .expect("run_distillation");
+    assert_eq!(run.tier, DistillationTier::Daily);
+    let runs = state
+        .list_distillation_runs(Some(10))
+        .expect("list runs after");
+    assert_eq!(runs.runs.len(), 1);
+    let rb = state
+        .rollback_distillation_run(&run.id)
+        .expect("rollback_distillation_run");
+    assert!(rb.rolled_back);
+
+    // 6. plan_cleanup
+    let plan = state
+        .plan_cleanup(&PlanCleanupRequest {
+            scope: CleanupScope::Trash,
+            account_id: None,
+            category_id: None,
+            message_ids: None,
+            older_than_days: None,
+            sender_email: None,
+            unread_only: None,
+            read_only: None,
+            action: CleanupAction::Expunge,
+        })
+        .expect("plan_cleanup");
+    assert_eq!(plan.eligible_count, 1);
+    assert!(plan.requires_approval_queue);
+
+    // 7. execute_cleanup (expunge -> queuedForReview)
+    let exec = state
+        .execute_cleanup(&ExecuteCleanupRequest {
+            action: CleanupAction::Expunge,
+            message_ids: vec![msg_id.clone()],
+            reason: Some("test expunge".to_owned()),
+            urgent_interactive: Some(true),
+        })
+        .expect("execute_cleanup");
+    assert_eq!(exec.status, CleanupExecutionStatus::QueuedForReview);
+    assert_eq!(exec.affected_count, 0);
+    let proposal_id = exec.queued_proposal_id.expect("proposal_id");
+
+    // 9. unsubscribe_sender (while message still exists before expunge)
+    let unsub = state
+        .unsubscribe_sender(&msg_id)
+        .expect("unsubscribe_sender");
+    assert_eq!(unsub.status, UnsubscribeStatus::Unsubscribed);
+
+    // 8. resolve_approval_batch
+    let resolved = state
+        .resolve_approval_batch(vec![ApprovalDecisionDto {
+            proposal_id,
+            approved: true,
+            reviewer_note: Some("approve in app bridge test".to_owned()),
+        }])
+        .expect("resolve_approval_batch");
+    assert_eq!(
+        resolved.results[0].status,
+        BatchApprovalResultStatus::Executed
+    );
+    assert!(resolved.results[0].os_auth_verified);
 
     server.shutdown();
 }

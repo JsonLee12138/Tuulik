@@ -375,6 +375,64 @@ mod tests {
         ) -> Result<tuulik_core::NotificationPolicyDto, String> {
             Err("unused".to_owned())
         }
+        fn record_message_behavior(
+            &self,
+            _req: &tuulik_core::RecordMessageBehaviorRequest,
+        ) -> Result<tuulik_core::RecordMessageBehaviorResponseDto, String>
+        {
+            Err("unused".to_owned())
+        }
+        fn get_analysis_stats(
+            &self,
+            _window_days: Option<u32>,
+        ) -> Result<tuulik_core::AnalysisStatsDto, String> {
+            Err("unused".to_owned())
+        }
+        fn list_distillation_runs(
+            &self,
+            _limit: Option<u32>,
+        ) -> Result<tuulik_core::ListDistillationRunsResponseDto, String>
+        {
+            Err("unused".to_owned())
+        }
+        fn run_distillation(
+            &self,
+            _req: &tuulik_core::RunDistillationRequest,
+        ) -> Result<tuulik_core::DistillationRunSummaryDto, String> {
+            Err("unused".to_owned())
+        }
+        fn rollback_distillation_run(
+            &self,
+            _run_id: &str,
+        ) -> Result<tuulik_core::RollbackDistillationRunResponseDto, String>
+        {
+            Err("unused".to_owned())
+        }
+        fn plan_cleanup(
+            &self,
+            _req: &tuulik_core::PlanCleanupRequest,
+        ) -> Result<tuulik_core::CleanupPlanDto, String> {
+            Err("unused".to_owned())
+        }
+        fn execute_cleanup(
+            &self,
+            _req: &tuulik_core::ExecuteCleanupRequest,
+        ) -> Result<tuulik_core::ExecuteCleanupResponseDto, String> {
+            Err("unused".to_owned())
+        }
+        fn resolve_approval_batch(
+            &self,
+            _req: &tuulik_core::ResolveApprovalBatchRequest,
+        ) -> Result<tuulik_core::ResolveApprovalBatchResponseDto, String>
+        {
+            Err("unused".to_owned())
+        }
+        fn unsubscribe_sender(
+            &self,
+            _message_id: &str,
+        ) -> Result<tuulik_core::UnsubscribeSenderResponseDto, String> {
+            Err("unused".to_owned())
+        }
         fn shutdown_daemon(&self) -> Result<(), String> {
             Ok(())
         }

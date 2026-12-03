@@ -89,7 +89,7 @@ fn sqlite_migration_creates_all_ten_tables_and_fts5() {
     let db_path = dir.path().join("tuulik.db");
 
     let storage = Storage::open(&db_path).expect("open db");
-    assert_eq!(storage.schema_version().expect("version"), 5);
+    assert_eq!(storage.schema_version().expect("version"), 6);
 
     let tables = storage.list_table_names().expect("tables");
     for required in [
@@ -99,14 +99,19 @@ fn sqlite_migration_creates_all_ten_tables_and_fts5() {
         "categories",
         "rules",
         "analysis_records",
+        "analysis_records_archive",
         "correction_memory",
         "user_profile_prompts",
         "distillation_runs",
+        "distillation_proposals",
         "approval_queue",
         "audit_logs",
         "credential_metadata",
         "sync_checkpoints",
         "mail_events",
+        "message_behaviors",
+        "whitelist_entries",
+        "mutation_queue",
     ] {
         assert!(
             tables.iter().any(|t| t == required),
@@ -117,7 +122,7 @@ fn sqlite_migration_creates_all_ten_tables_and_fts5() {
     // Re-opening runs migration idempotently.
     drop(storage);
     let reopened = Storage::open(&db_path).expect("reopen db");
-    assert_eq!(reopened.schema_version().expect("version"), 5);
+    assert_eq!(reopened.schema_version().expect("version"), 6);
 
     // Verify auxiliary tables accept writes cleanly.
     reopened
@@ -1314,6 +1319,9 @@ fn phase2_message_dao_and_account_creation_enforce_camel_case_and_zero_plaintext
                 mime_type: "application/pdf".to_owned(),
                 size_bytes: 2048,
             }],
+            list_id: None,
+            list_unsubscribe: None,
+            list_unsub_post: None,
             category_id: "finance".to_owned(),
             urgency: Urgency::Digest,
             triage_source: TriageSource::L1Decision,
@@ -1510,6 +1518,9 @@ fn create_account_and_sync_batch_are_atomic_and_preserve_local_triage() {
         body_text: "Monthly statement".to_owned(),
         body_html: None,
         attachments: Vec::new(),
+        list_id: None,
+        list_unsubscribe: None,
+        list_unsub_post: None,
         category_id: "finance".to_owned(),
         urgency: Urgency::Instant,
         triage_source: TriageSource::UserMark,
@@ -1565,4 +1576,115 @@ fn create_account_and_sync_batch_are_atomic_and_preserve_local_triage() {
     assert_eq!(detail.category_id, "finance");
     assert_eq!(detail.urgency, Urgency::Instant);
     assert!(detail.is_read);
+}
+
+#[test]
+fn phase3b_4a_sql_backfill_and_audit_columns() {
+    use crate::analytics::RichAnalysisRecord;
+    let mut storage = Storage::open_in_memory().expect("db");
+    let now = 1_780_000_000_i64;
+    let acc = NewAccount {
+        id: "acc-sql".to_owned(),
+        email: "sql@163.com".to_owned(),
+        display_name: "SQL".to_owned(),
+        provider_id: "netease_163".to_owned(),
+        auth_mode: AuthMode::AppPassword,
+        credential_ref: "cred-sql".to_owned(),
+        imap_host: "imap.163.com".to_owned(),
+        imap_port: 993,
+        smtp_host: "smtp.163.com".to_owned(),
+        smtp_port: 465,
+        sync_status: SyncStatus::Idle,
+        last_sync_at: None,
+        created_at: now,
+    };
+    storage.insert_account(&acc).expect("insert acc");
+    storage
+        .upsert_message_record(&crate::NewMessageRecord {
+            id: "msg-sql-1".to_owned(),
+            account_id: "acc-sql".to_owned(),
+            remote_uid: 101,
+            thread_id: "thr-sql".to_owned(),
+            from_name: None,
+            from_email: "news@sql.example".to_owned(),
+            from_domain: "sql.example".to_owned(),
+            to_emails: vec!["sql@163.com".to_owned()],
+            cc_emails: Vec::new(),
+            subject: "Invoice 1".to_owned(),
+            snippet: "Invoice 1".to_owned(),
+            body_text: "Invoice body".to_owned(),
+            body_html: None,
+            attachments: Vec::new(),
+            list_id: Some("list.sql.example".to_owned()),
+            list_unsubscribe: None,
+            list_unsub_post: None,
+            category_id: "finance".to_owned(),
+            urgency: Urgency::Digest,
+            triage_source: TriageSource::L2Llm,
+            is_read: false,
+            is_starred: false,
+            received_at: now - 1_000,
+        })
+        .expect("insert msg");
+    storage
+        .record_analysis_entry(&RichAnalysisRecord {
+            id: "ar-sql-1".to_owned(),
+            message_id: "msg-sql-1".to_owned(),
+            account_id: "acc-sql".to_owned(),
+            from_email: "news@sql.example".to_owned(),
+            from_domain: "sql.example".to_owned(),
+            list_id: None,
+            subject_fingerprint: String::new(),
+            source: TriageSource::L2Llm,
+            rule_id: None,
+            model_id: Some("gpt-4o-mini".to_owned()),
+            predicted_category: "finance".to_owned(),
+            predicted_urgency: Urgency::Digest,
+            confidence: 0.95,
+            was_corrected: false,
+            corrected_category: None,
+            corrected_urgency: None,
+            latency_ms: 150,
+            prompt_tokens: 400,
+            completion_tokens: 80,
+            opened_at: None,
+            cleaned_at: None,
+            created_at: now - 500,
+        })
+        .expect("record analysis");
+
+    storage
+        .record_message_behavior(
+            "msg-sql-1",
+            crate::dto_phase3b_4a::MessageBehaviorAction::Opened,
+            now - 100,
+        )
+        .expect("opened");
+    storage
+        .record_message_behavior(
+            "msg-sql-1",
+            crate::dto_phase3b_4a::MessageBehaviorAction::Archived,
+            now - 50,
+        )
+        .expect("archived");
+
+    let (list_id, subj_fp, opened_at, cleaned_at): (
+        Option<String>,
+        String,
+        Option<i64>,
+        Option<i64>,
+    ) = storage
+        .conn
+        .query_row(
+            "SELECT list_id, subject_fingerprint, opened_at, cleaned_at
+             FROM analysis_records
+             WHERE id = 'ar-sql-1'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .expect("query analysis_records");
+    assert_eq!(list_id.as_deref(), Some("list.sql.example"));
+    assert!(!subj_fp.is_empty());
+    assert_eq!(opened_at, Some(now - 100));
+    assert_eq!(cleaned_at, Some(now - 50));
 }

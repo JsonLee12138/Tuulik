@@ -19,6 +19,8 @@ pub fn parse_rfc5322_message(
     _fallback_charset: Option<&str>,
 ) -> FetchedEnvelope {
     let parsed = MessageParser::default().parse(raw);
+    let (list_id, list_unsubscribe, list_unsub_post) =
+        extract_unfolded_list_headers(raw);
     let Some(msg) = parsed else {
         let fallback = String::from_utf8_lossy(raw).into_owned();
         let snippet = make_snippet(&fallback);
@@ -36,6 +38,9 @@ pub fn parse_rfc5322_message(
             body_text: fallback,
             body_html: None,
             attachments: Vec::new(),
+            list_id,
+            list_unsubscribe,
+            list_unsub_post,
             is_read: false,
             is_starred: false,
             received_at: 0,
@@ -99,10 +104,99 @@ pub fn parse_rfc5322_message(
         body_text,
         body_html,
         attachments,
+        list_id,
+        list_unsubscribe,
+        list_unsub_post,
         is_read: false,
         is_starred: false,
         received_at,
     }
+}
+
+fn extract_unfolded_list_headers(
+    raw: &[u8],
+) -> (Option<String>, Option<String>, Option<String>) {
+    let header_end = raw
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .or_else(|| raw.windows(2).position(|w| w == b"\n\n"))
+        .unwrap_or(raw.len());
+    let header_block = &raw[..header_end];
+
+    let mut list_id = None;
+    let mut list_unsubscribe = None;
+    let mut list_unsub_post = None;
+    let mut current_key: Option<String> = None;
+    let mut current_val = String::new();
+
+    let flush_header = |key: Option<String>,
+                        val: &mut String,
+                        list_id: &mut Option<String>,
+                        list_unsub: &mut Option<String>,
+                        list_post: &mut Option<String>| {
+        if let Some(name) = key {
+            let trimmed = val.trim();
+            if !trimmed.is_empty() {
+                match name.as_str() {
+                    "list-id" if list_id.is_none() => {
+                        *list_id = Some(trimmed.to_owned());
+                    }
+                    "list-unsubscribe" if list_unsub.is_none() => {
+                        *list_unsub = Some(trimmed.to_owned());
+                    }
+                    "list-unsubscribe-post" if list_post.is_none() => {
+                        *list_post = Some(trimmed.to_owned());
+                    }
+                    _ => {}
+                }
+            }
+        }
+        val.clear();
+    };
+
+    for line_bytes in header_block.split(|&b| b == b'\n') {
+        let line_bytes = line_bytes.strip_suffix(b"\r").unwrap_or(line_bytes);
+        if line_bytes.is_empty() {
+            break;
+        }
+        if matches!(line_bytes.first(), Some(b' ' | b'\t')) {
+            if current_key.is_some() {
+                let cont = String::from_utf8_lossy(line_bytes);
+                let trimmed = cont.trim();
+                if !trimmed.is_empty() {
+                    if !current_val.is_empty() {
+                        current_val.push(' ');
+                    }
+                    current_val.push_str(trimmed);
+                }
+            }
+            continue;
+        }
+        flush_header(
+            current_key.take(),
+            &mut current_val,
+            &mut list_id,
+            &mut list_unsubscribe,
+            &mut list_unsub_post,
+        );
+        if let Some(colon) = line_bytes.iter().position(|&b| b == b':') {
+            let name = String::from_utf8_lossy(&line_bytes[..colon])
+                .trim()
+                .to_ascii_lowercase();
+            let val = String::from_utf8_lossy(&line_bytes[colon + 1..]);
+            current_key = Some(name);
+            current_val.push_str(val.trim());
+        }
+    }
+    flush_header(
+        current_key,
+        &mut current_val,
+        &mut list_id,
+        &mut list_unsubscribe,
+        &mut list_unsub_post,
+    );
+
+    (list_id, list_unsubscribe, list_unsub_post)
 }
 
 /// Create a UTF-8 safe single-line snippet (max 160 Unicode scalar values).

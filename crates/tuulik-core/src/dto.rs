@@ -431,6 +431,12 @@ pub struct NewMessageRecord {
     pub body_text: String,
     pub body_html: Option<String>,
     pub attachments: Vec<MessageAttachmentDto>,
+    #[serde(default)]
+    pub list_id: Option<String>,
+    #[serde(default)]
+    pub list_unsubscribe: Option<String>,
+    #[serde(default)]
+    pub list_unsub_post: Option<String>,
     pub category_id: String,
     pub urgency: Urgency,
     pub triage_source: TriageSource,
@@ -445,6 +451,7 @@ pub struct NewMessageRecord {
 pub struct ApprovalDecisionDto {
     pub proposal_id: String,
     pub approved: bool,
+    #[serde(default)]
     pub reviewer_note: Option<String>,
 }
 

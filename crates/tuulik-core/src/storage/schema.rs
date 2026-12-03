@@ -11,6 +11,112 @@ const SCHEMA_VERSION_2: i64 = 2;
 const SCHEMA_VERSION_3: i64 = 3;
 const SCHEMA_VERSION_4: i64 = 4;
 const SCHEMA_VERSION_5: i64 = 5;
+const SCHEMA_VERSION_6: i64 = 6;
+
+const MIGRATION_V6_SQL: &str = r"
+ALTER TABLE messages ADD COLUMN list_unsubscribe TEXT;
+ALTER TABLE messages ADD COLUMN list_unsub_post TEXT;
+ALTER TABLE messages ADD COLUMN folder_role TEXT NOT NULL DEFAULT 'inbox';
+
+ALTER TABLE analysis_records ADD COLUMN list_id TEXT;
+ALTER TABLE analysis_records ADD COLUMN opened_at INTEGER;
+ALTER TABLE analysis_records ADD COLUMN cleaned_at INTEGER;
+
+ALTER TABLE distillation_runs ADD COLUMN records_analyzed INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE distillation_runs ADD COLUMN rules_created INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE distillation_runs ADD COLUMN rules_disabled INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE distillation_runs ADD COLUMN proposals_queued INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE distillation_runs ADD COLUMN summary TEXT NOT NULL DEFAULT '';
+ALTER TABLE distillation_runs ADD COLUMN rollback_json TEXT;
+ALTER TABLE distillation_runs ADD COLUMN rolled_back_at TEXT;
+
+ALTER TABLE user_profile_prompts ADD COLUMN token_count INTEGER NOT NULL DEFAULT 0;
+
+CREATE TABLE IF NOT EXISTS message_behaviors (
+    id         TEXT PRIMARY KEY,
+    message_id TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+    action     TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS analysis_records_archive (
+    id                  TEXT PRIMARY KEY,
+    message_id          TEXT NOT NULL,
+    account_id          TEXT NOT NULL,
+    from_email          TEXT NOT NULL,
+    from_domain         TEXT NOT NULL,
+    list_id             TEXT,
+    subject_fingerprint TEXT NOT NULL,
+    source              TEXT NOT NULL,
+    rule_id             TEXT,
+    model_id            TEXT,
+    predicted_category  TEXT NOT NULL,
+    predicted_urgency   TEXT NOT NULL,
+    confidence          REAL NOT NULL,
+    was_corrected       INTEGER NOT NULL DEFAULT 0,
+    corrected_category  TEXT,
+    corrected_urgency   TEXT,
+    latency_ms          INTEGER NOT NULL DEFAULT 0,
+    prompt_tokens       INTEGER NOT NULL DEFAULT 0,
+    completion_tokens   INTEGER NOT NULL DEFAULT 0,
+    opened_at           INTEGER,
+    cleaned_at          INTEGER,
+    created_at          INTEGER NOT NULL,
+    archived_at         INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS distillation_proposals (
+    id            TEXT PRIMARY KEY,
+    run_id        TEXT NOT NULL REFERENCES distillation_runs(id) ON DELETE CASCADE,
+    tier          TEXT NOT NULL,
+    action_type   TEXT NOT NULL,
+    summary       TEXT NOT NULL,
+    payload_json  TEXT NOT NULL,
+    rollback_json TEXT,
+    status        TEXT NOT NULL DEFAULT 'pending',
+    approval_id   TEXT REFERENCES approval_queue(id),
+    created_at    INTEGER NOT NULL,
+    resolved_at   INTEGER
+);
+
+CREATE TABLE IF NOT EXISTS whitelist_entries (
+    id          TEXT PRIMARY KEY,
+    match_type  TEXT NOT NULL,
+    match_value TEXT NOT NULL,
+    note        TEXT NOT NULL DEFAULT '',
+    created_at  INTEGER NOT NULL,
+    UNIQUE(match_type, match_value)
+);
+
+CREATE TABLE IF NOT EXISTS mutation_queue (
+    id               TEXT PRIMARY KEY,
+    idempotency_key  TEXT NOT NULL UNIQUE,
+    account_id       TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    action           TEXT NOT NULL,
+    message_ids_json TEXT NOT NULL,
+    remote_uids_json TEXT NOT NULL,
+    status           TEXT NOT NULL DEFAULT 'pending',
+    retry_count      INTEGER NOT NULL DEFAULT 0,
+    max_retries      INTEGER NOT NULL DEFAULT 5,
+    next_attempt_at  INTEGER NOT NULL,
+    last_error       TEXT,
+    audit_id         TEXT,
+    created_at       INTEGER NOT NULL,
+    updated_at       INTEGER NOT NULL,
+    completed_at     INTEGER
+);
+
+CREATE INDEX IF NOT EXISTS idx_message_behaviors_msg
+    ON message_behaviors (message_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_distillation_proposals_run
+    ON distillation_proposals (run_id, status);
+CREATE INDEX IF NOT EXISTS idx_whitelist_lookup
+    ON whitelist_entries (match_type, match_value);
+CREATE INDEX IF NOT EXISTS idx_mutation_queue_account_status
+    ON mutation_queue (account_id, status, next_attempt_at ASC, created_at ASC);
+CREATE INDEX IF NOT EXISTS idx_messages_cleanup
+    ON messages (folder_role, is_deleted_local, is_starred, received_at ASC);
+";
 
 const MIGRATION_V5_SQL: &str = r#"
 ALTER TABLE messages ADD COLUMN list_id TEXT;
@@ -494,6 +600,17 @@ impl Storage {
                 "INSERT INTO schema_migrations (version, applied_at)
                  VALUES (?1, strftime('%s', 'now'))",
                 params![SCHEMA_VERSION_5],
+            )?;
+            tx.commit()?;
+        }
+
+        if current_version < SCHEMA_VERSION_6 {
+            let tx = self.conn.transaction()?;
+            tx.execute_batch(MIGRATION_V6_SQL)?;
+            tx.execute(
+                "INSERT INTO schema_migrations (version, applied_at)
+                 VALUES (?1, strftime('%s', 'now'))",
+                params![SCHEMA_VERSION_6],
             )?;
             tx.commit()?;
         }

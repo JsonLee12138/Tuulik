@@ -250,6 +250,15 @@ impl Storage {
             .optional()?
             .unwrap_or_else(|| "work".to_owned());
 
+        let msg_list_id: Option<String> = tx
+            .query_row(
+                "SELECT list_id FROM messages WHERE id = ?1",
+                params![update.message_id],
+                |r| r.get(0),
+            )
+            .optional()?
+            .flatten();
+
         tx.execute(
             "UPDATE messages
              SET category_id = ?2,
@@ -277,13 +286,13 @@ impl Storage {
         let analysis_id = format!("anl-{}", Uuid::new_v4());
         tx.execute(
             "INSERT INTO analysis_records (
-                id, message_id, account_id, from_email, from_domain,
+                id, message_id, account_id, from_email, from_domain, list_id,
                 subject_fingerprint, source, rule_id, model_id,
                 predicted_category, predicted_urgency, confidence,
                 latency_ms, prompt_tokens, completion_tokens, created_at
              ) VALUES (
                 ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14,
-                ?15, ?16
+                ?15, ?16, ?17
              )",
             params![
                 analysis_id,
@@ -291,6 +300,7 @@ impl Storage {
                 update.account_id,
                 update.from_email,
                 update.from_domain,
+                msg_list_id,
                 update.subject_fingerprint,
                 update.source.as_str(),
                 update.rule_id,

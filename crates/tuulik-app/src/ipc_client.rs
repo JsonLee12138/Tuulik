@@ -10,16 +10,22 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use tuulik_core::{
-    AccountSummaryDto, AiEngineConfigDto, AiRoutingStatusDto,
+    AccountSummaryDto, AiEngineConfigDto, AiRoutingStatusDto, AnalysisStatsDto,
     ApprovalProposalSummaryDto, AutostartStatusDto, CategorySummaryDto,
-    CreateAccountRequest, CredentialSummaryDto, DaemonStatusDto,
-    DeleteCredentialResponse, DeleteRuleResponseDto, ListMessagesRequest,
-    MarkMessageReadResponseDto, MarkMessageTriageRequest,
+    CleanupPlanDto, CreateAccountRequest, CredentialSummaryDto,
+    DaemonStatusDto, DeleteCredentialResponse, DeleteRuleResponseDto,
+    DistillationRunSummaryDto, ExecuteCleanupRequest,
+    ExecuteCleanupResponseDto, ListDistillationRunsResponseDto,
+    ListMessagesRequest, MarkMessageReadResponseDto, MarkMessageTriageRequest,
     MarkMessageTriageResponseDto, MessageDetailDto, MessageListResponseDto,
-    MessageSearchHitDto, NotificationPolicyDto, ProbeAiSlotRequest,
-    ProbeAiSlotResponseDto, ProviderDetectionDto, RenderedMessageHtmlDto,
-    RulesListResponseDto, SaveCredentialRequest, SearchMessagesRequest,
-    TraySyncSummaryDto, TriggerSyncResponseDto,
+    MessageSearchHitDto, NotificationPolicyDto, PlanCleanupRequest,
+    ProbeAiSlotRequest, ProbeAiSlotResponseDto, ProviderDetectionDto,
+    RecordMessageBehaviorRequest, RecordMessageBehaviorResponseDto,
+    RenderedMessageHtmlDto, ResolveApprovalBatchRequest,
+    ResolveApprovalBatchResponseDto, RollbackDistillationRunResponseDto,
+    RulesListResponseDto, RunDistillationRequest, SaveCredentialRequest,
+    SearchMessagesRequest, TraySyncSummaryDto, TriggerSyncResponseDto,
+    UnsubscribeSenderResponseDto,
 };
 use tuulik_daemon::{DEFAULT_SHUTDOWN_IO_TIMEOUT, IpcClient, IpcError};
 
@@ -28,6 +34,10 @@ use crate::daemon_launcher::{DaemonConnectError, DaemonLauncher};
 /// Dedicated socket timeout for long-running `trigger_account_sync` IPC calls
 /// executed on an isolated short-lived connection.
 pub const DEFAULT_SYNC_IPC_TIMEOUT: Duration = Duration::from_secs(90);
+
+/// Dedicated socket timeout for potentially slow Phase 3B/4A operations
+/// (distillation, interactive OS-auth batched approvals, RFC 8058 HTTP POST).
+pub const DEFAULT_ISOLATED_OP_IPC_TIMEOUT: Duration = Duration::from_mins(1);
 
 /// Thin transport trait forwarding Tauri commands to `tuulik-daemon`.
 pub trait DaemonBridge: Send + Sync + fmt::Debug {
@@ -110,6 +120,42 @@ pub trait DaemonBridge: Send + Sync + fmt::Debug {
         &self,
         policy: &NotificationPolicyDto,
     ) -> Result<NotificationPolicyDto, String>;
+    fn record_message_behavior(
+        &self,
+        req: &RecordMessageBehaviorRequest,
+    ) -> Result<RecordMessageBehaviorResponseDto, String>;
+    fn get_analysis_stats(
+        &self,
+        window_days: Option<u32>,
+    ) -> Result<AnalysisStatsDto, String>;
+    fn list_distillation_runs(
+        &self,
+        limit: Option<u32>,
+    ) -> Result<ListDistillationRunsResponseDto, String>;
+    fn run_distillation(
+        &self,
+        req: &RunDistillationRequest,
+    ) -> Result<DistillationRunSummaryDto, String>;
+    fn rollback_distillation_run(
+        &self,
+        run_id: &str,
+    ) -> Result<RollbackDistillationRunResponseDto, String>;
+    fn plan_cleanup(
+        &self,
+        req: &PlanCleanupRequest,
+    ) -> Result<CleanupPlanDto, String>;
+    fn execute_cleanup(
+        &self,
+        req: &ExecuteCleanupRequest,
+    ) -> Result<ExecuteCleanupResponseDto, String>;
+    fn resolve_approval_batch(
+        &self,
+        req: &ResolveApprovalBatchRequest,
+    ) -> Result<ResolveApprovalBatchResponseDto, String>;
+    fn unsubscribe_sender(
+        &self,
+        message_id: &str,
+    ) -> Result<UnsubscribeSenderResponseDto, String>;
     fn shutdown_daemon(&self) -> Result<(), String>;
 }
 
@@ -196,6 +242,21 @@ impl LiveDaemonBridge {
         drop(guard);
         outcome
     }
+
+    fn execute_isolated<T>(
+        &self,
+        io_timeout: Duration,
+        op: impl FnOnce(&mut IpcClient) -> Result<T, IpcError>,
+    ) -> Result<T, String> {
+        let mut client = self
+            .launcher
+            .connect_or_launch()
+            .map_err(|err| err.to_string())?;
+        client
+            .set_io_timeout(Some(io_timeout))
+            .map_err(|err| err.to_string())?;
+        op(&mut client).map_err(|err| err.to_string())
+    }
 }
 
 pub(crate) fn is_reconnectable(err: &IpcError) -> bool {
@@ -279,20 +340,9 @@ impl DaemonBridge for LiveDaemonBridge {
         &self,
         account_id: Option<&str>,
     ) -> Result<TriggerSyncResponseDto, String> {
-        // Isolate long-running mail synchronization onto a dedicated
-        // short-lived IPC connection with a longer timeout so `self.client`'s
-        // Mutex is never held across network IMAP I/O and concurrent UI reads
-        // or `tuulik-mail://` renders remain responsive.
-        let mut client = self
-            .launcher
-            .connect_or_launch()
-            .map_err(|err| err.to_string())?;
-        client
-            .set_io_timeout(Some(DEFAULT_SYNC_IPC_TIMEOUT))
-            .map_err(|err| err.to_string())?;
-        client
-            .trigger_account_sync(account_id)
-            .map_err(|err| err.to_string())
+        self.execute_isolated(DEFAULT_SYNC_IPC_TIMEOUT, |client| {
+            client.trigger_account_sync(account_id)
+        })
     }
 
     fn list_messages(
@@ -403,6 +453,75 @@ impl DaemonBridge for LiveDaemonBridge {
         policy: &NotificationPolicyDto,
     ) -> Result<NotificationPolicyDto, String> {
         self.execute(|client| client.save_notification_policy(policy))
+    }
+
+    fn record_message_behavior(
+        &self,
+        req: &RecordMessageBehaviorRequest,
+    ) -> Result<RecordMessageBehaviorResponseDto, String> {
+        self.execute(|client| client.record_message_behavior(req))
+    }
+
+    fn get_analysis_stats(
+        &self,
+        window_days: Option<u32>,
+    ) -> Result<AnalysisStatsDto, String> {
+        self.execute(|client| client.get_analysis_stats(window_days))
+    }
+
+    fn list_distillation_runs(
+        &self,
+        limit: Option<u32>,
+    ) -> Result<ListDistillationRunsResponseDto, String> {
+        self.execute(|client| client.list_distillation_runs(limit))
+    }
+
+    fn run_distillation(
+        &self,
+        req: &RunDistillationRequest,
+    ) -> Result<DistillationRunSummaryDto, String> {
+        self.execute_isolated(DEFAULT_ISOLATED_OP_IPC_TIMEOUT, |client| {
+            client.run_distillation(req)
+        })
+    }
+
+    fn rollback_distillation_run(
+        &self,
+        run_id: &str,
+    ) -> Result<RollbackDistillationRunResponseDto, String> {
+        self.execute(|client| client.rollback_distillation_run(run_id))
+    }
+
+    fn plan_cleanup(
+        &self,
+        req: &PlanCleanupRequest,
+    ) -> Result<CleanupPlanDto, String> {
+        self.execute(|client| client.plan_cleanup(req))
+    }
+
+    fn execute_cleanup(
+        &self,
+        req: &ExecuteCleanupRequest,
+    ) -> Result<ExecuteCleanupResponseDto, String> {
+        self.execute(|client| client.execute_cleanup(req))
+    }
+
+    fn resolve_approval_batch(
+        &self,
+        req: &ResolveApprovalBatchRequest,
+    ) -> Result<ResolveApprovalBatchResponseDto, String> {
+        self.execute_isolated(DEFAULT_ISOLATED_OP_IPC_TIMEOUT, |client| {
+            client.resolve_approval_batch(req)
+        })
+    }
+
+    fn unsubscribe_sender(
+        &self,
+        message_id: &str,
+    ) -> Result<UnsubscribeSenderResponseDto, String> {
+        self.execute_isolated(DEFAULT_ISOLATED_OP_IPC_TIMEOUT, |client| {
+            client.unsubscribe_sender(message_id)
+        })
     }
 
     fn shutdown_daemon(&self) -> Result<(), String> {

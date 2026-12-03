@@ -27,18 +27,27 @@ use interprocess::local_socket::{
 };
 use tuulik_core::{
     AutostartManager, BatchedApprovalPolicy, CREDENTIALS_FILE_NAME, KeyStore,
-    LazyCredentialStore, ServiceRuntimeInfo, Storage, TuulikService,
+    LazyCredentialStore, OsAuthVerifier, ServiceRuntimeInfo, Storage,
+    TuulikService,
 };
 
+use crate::distill_scheduler::{
+    DEFAULT_DISTILL_POLL_INTERVAL, DistillSchedulerHandle,
+    spawn_distill_scheduler_loop,
+};
 use crate::ipc::{
     IPC_PROTOCOL_VERSION, IPC_TOKEN_FILE_NAME, IpcAuthAck, IpcAuthHello,
     IpcDispatcher, IpcEndpoint, IpcError, IpcRequest, IpcResponse,
-    MAX_IPC_FRAME_BYTES, apply_stream_timeouts, generate_and_write_ipc_token,
-    read_bounded_line, write_bounded_line,
+    MAX_IPC_FRAME_BYTES, UnsubscribeExecutor, apply_stream_timeouts,
+    generate_and_write_ipc_token, read_bounded_line, write_bounded_line,
 };
 use crate::lock::{InstanceLock, ensure_private_dir};
 use crate::notification::{
     BellRuntimeSink, DEFAULT_DIGEST_POLL_INTERVAL, spawn_digest_flush_loop,
+};
+use crate::outbox_worker::{
+    DEFAULT_OUTBOX_POLL_INTERVAL, LiveImapMutationExecutor, OutboxWorker,
+    RemoteMutationExecutor, spawn_outbox_worker_loop,
 };
 use crate::platform::keystore::{
     DesktopKeyStore, FileRootKeyStore, ROOT_KEY_FILE_NAME,
@@ -162,7 +171,10 @@ pub struct DaemonConfig {
     pub endpoint_override: Option<IpcEndpoint>,
     pub key_store_override: Option<Arc<dyn KeyStore>>,
     pub autostart_manager_override: Option<Arc<dyn AutostartManager>>,
+    pub os_auth_verifier_override: Option<Arc<dyn OsAuthVerifier>>,
     pub sync_executor_override: Option<Arc<dyn AccountSyncExecutor>>,
+    pub unsubscribe_executor_override: Option<Arc<dyn UnsubscribeExecutor>>,
+    pub mutation_executor_override: Option<Arc<dyn RemoteMutationExecutor>>,
     pub enable_supervisor: Option<bool>,
     pub max_connections: usize,
 }
@@ -194,7 +206,10 @@ impl DaemonConfig {
             endpoint_override: None,
             key_store_override: None,
             autostart_manager_override: None,
+            os_auth_verifier_override: None,
             sync_executor_override: None,
+            unsubscribe_executor_override: None,
+            mutation_executor_override: None,
             enable_supervisor: None,
             max_connections: MAX_ACTIVE_CONNECTIONS,
         }
@@ -235,6 +250,39 @@ impl DaemonConfig {
         executor: Arc<dyn AccountSyncExecutor>,
     ) -> Self {
         self.sync_executor_override = Some(executor);
+        self
+    }
+
+    /// Inject a custom [`OsAuthVerifier`] (for deterministic approval batch
+    /// tests without OS Touch ID / password prompts).
+    #[must_use]
+    pub fn with_os_auth_verifier(
+        mut self,
+        verifier: Arc<dyn OsAuthVerifier>,
+    ) -> Self {
+        self.os_auth_verifier_override = Some(verifier);
+        self
+    }
+
+    /// Inject a custom [`UnsubscribeExecutor`] (for offline/loopback
+    /// `unsubscribe_sender` IPC tests).
+    #[must_use]
+    pub fn with_unsubscribe_executor(
+        mut self,
+        executor: Arc<dyn UnsubscribeExecutor>,
+    ) -> Self {
+        self.unsubscribe_executor_override = Some(executor);
+        self
+    }
+
+    /// Inject a custom [`RemoteMutationExecutor`] for the background outbox
+    /// worker.
+    #[must_use]
+    pub fn with_mutation_executor(
+        mut self,
+        executor: Arc<dyn RemoteMutationExecutor>,
+    ) -> Self {
+        self.mutation_executor_override = Some(executor);
         self
     }
 
@@ -381,6 +429,9 @@ impl DaemonServer {
         if let Some(autostart_mgr) = config.autostart_manager_override.clone() {
             adapters.autostart_manager = autostart_mgr;
         }
+        if let Some(os_auth) = config.os_auth_verifier_override.clone() {
+            adapters.os_auth_verifier = os_auth;
+        }
 
         let aad_binding = format!(
             "tuulik:user:{}",
@@ -432,6 +483,9 @@ impl DaemonServer {
         ));
         let default_executor: Arc<dyn AccountSyncExecutor> =
             live_executor.clone();
+        let distill_scheduler = DistillSchedulerHandle::new(service.clone());
+        let mutation_executor_override =
+            config.mutation_executor_override.clone();
 
         let should_start_supervisor = config
             .enable_supervisor
@@ -443,6 +497,8 @@ impl DaemonServer {
             >();
             let sup_service = service.clone();
             let sup_executor = live_executor;
+            let sup_distill = distill_scheduler.clone();
+            let sup_mutation_override = mutation_executor_override;
             let sup_shutdown = shutdown_signal.clone();
             let sup_thread = thread::Builder::new()
                 .name("tuulik-sync-supervisor".to_owned())
@@ -460,7 +516,7 @@ impl DaemonServer {
                     rt.block_on(async move {
                         let supervisor = SyncSupervisor::start(
                             sup_service.clone(),
-                            sup_executor,
+                            sup_executor.clone(),
                             SupervisorConfig::default(),
                             Arc::new(AlwaysReachableProbe),
                         );
@@ -479,8 +535,28 @@ impl DaemonServer {
                             bg_shutdown_rx.clone(),
                         );
                         let digest_task = spawn_digest_flush_loop(
-                            sup_service,
+                            sup_service.clone(),
                             DEFAULT_DIGEST_POLL_INTERVAL,
+                            bg_shutdown_rx.clone(),
+                        );
+                        let distill_task = spawn_distill_scheduler_loop(
+                            sup_distill,
+                            DEFAULT_DISTILL_POLL_INTERVAL,
+                            bg_shutdown_rx.clone(),
+                        );
+                        let mutation_exec: Arc<dyn RemoteMutationExecutor> =
+                            sup_mutation_override.unwrap_or_else(|| {
+                                Arc::new(LiveImapMutationExecutor::new(
+                                    sup_executor,
+                                ))
+                            });
+                        let outbox_worker = Arc::new(OutboxWorker::new(
+                            sup_service,
+                            mutation_exec,
+                        ));
+                        let outbox_task = spawn_outbox_worker_loop(
+                            outbox_worker,
+                            DEFAULT_OUTBOX_POLL_INTERVAL,
                             bg_shutdown_rx,
                         );
                         let _ = handle_tx.send(Ok(handle));
@@ -490,7 +566,12 @@ impl DaemonServer {
                         let _ = tokio::time::timeout(
                             Duration::from_millis(800),
                             async {
-                                let _ = tokio::join!(triage_task, digest_task);
+                                let _ = tokio::join!(
+                                    triage_task,
+                                    digest_task,
+                                    distill_task,
+                                    outbox_task
+                                );
                             },
                         )
                         .await;
@@ -523,12 +604,17 @@ impl DaemonServer {
             token.as_str(),
             Arc::new(move || hook_signal.signal_and_wake()),
         )
-        .with_sync_executor(default_executor);
+        .with_sync_executor(default_executor)
+        .with_distill_scheduler(distill_scheduler);
         if let Some(sup) = supervisor_handle.clone() {
             raw_dispatcher = raw_dispatcher.with_supervisor(sup);
         }
         if let Some(executor) = config.sync_executor_override {
             raw_dispatcher = raw_dispatcher.with_sync_executor(executor);
+        }
+        if let Some(unsub_exec) = config.unsubscribe_executor_override {
+            raw_dispatcher =
+                raw_dispatcher.with_unsubscribe_executor(unsub_exec);
         }
         let dispatcher = Arc::new(raw_dispatcher);
 

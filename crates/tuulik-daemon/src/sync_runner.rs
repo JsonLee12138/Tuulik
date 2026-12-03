@@ -599,6 +599,9 @@ pub(crate) fn persist_sync_batch(
                         size_bytes: a.size_bytes,
                     })
                     .collect(),
+                list_id: env.list_id.clone(),
+                list_unsubscribe: env.list_unsubscribe.clone(),
+                list_unsub_post: env.list_unsub_post.clone(),
                 category_id: "work".to_owned(),
                 urgency: Urgency::Digest,
                 triage_source: TriageSource::Fallback,

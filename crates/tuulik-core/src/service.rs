@@ -9,6 +9,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
 
 use crate::adapters::{OsAuthChallenge, PlatformAdapters};
+use crate::analytics::{
+    DEFAULT_LEDGER_RETENTION_DAYS, DEFAULT_STATS_WINDOW_DAYS,
+    LedgerArchiveOutcome, RichAnalysisRecord,
+};
 use crate::approval::{
     BatchedApprovalPolicy, McpCallDecision, evaluate_mcp_tool_call,
 };
@@ -16,12 +20,14 @@ use crate::bell::{
     BellMailEvent, BellRouteOutcome, DigestFlushOutcome, PreparedBellAction,
     PreparedDigestFlush, prepare_bell_dispatch, prepare_due_digest_flush,
 };
+use crate::cleanup::outbox::PreparedApprovalContext;
 use crate::credentials::{
     AI_CREDENTIAL_SERVICE, LazyCredentialStore, MAIL_CREDENTIAL_SERVICE,
     SecretString,
 };
 use crate::domain::{
-    ApprovalStatus, AuthMode, CredentialKind, McpAccessMode, SyncStatus,
+    ApprovalStatus, AuthMode, CredentialKind, DistillationTier, McpAccessMode,
+    SyncStatus,
 };
 use crate::dto::{
     AccountSummaryDto, AiRoutingStatusDto, ApprovalDecisionDto,
@@ -39,6 +45,16 @@ use crate::dto_phase3::{
     MarkMessageTriageRequest, MarkMessageTriageResponseDto,
     NotificationPolicyDto, RulesListResponseDto, validate_ai_engine_config,
     validate_notification_policy,
+};
+use crate::dto_phase3b_4a::{
+    AnalysisStatsDto, BatchApprovalItemResultDto, BatchApprovalResultStatus,
+    CleanupPlanDto, DistillationRunSummaryDto, ExecuteCleanupRequest,
+    ExecuteCleanupResponseDto, ListDistillationRunsResponseDto,
+    MessageUnsubscribeInfo, MutationAction, MutationQueueItem, MutationStatus,
+    NewWhitelistEntry, PlanCleanupRequest, RecordMessageBehaviorRequest,
+    RecordMessageBehaviorResponseDto, ResolveApprovalBatchRequest,
+    ResolveApprovalBatchResponseDto, RollbackDistillationRunResponseDto,
+    UnsubscribeSenderResponseDto, UserProfilePromptDto, WhitelistEntryDto,
 };
 use crate::error::CoreError;
 use crate::sanitizer::{
@@ -1308,6 +1324,415 @@ impl TuulikService {
         self.lock_storage()?.insert_correction_memory(memory)
     }
 
+    // -------------------------------------------------------------------------
+    // Phase 3B (JSO-388): Analytics ledger, behavior signals & cost statistics
+    // -------------------------------------------------------------------------
+
+    /// Append a rich triage ledger record (`list_id`, `rule_id`, `model_id`,
+    /// behavior timestamps) to `analysis_records`.
+    pub fn record_analysis_entry(
+        &self,
+        record: &RichAnalysisRecord,
+    ) -> Result<(), CoreError> {
+        self.lock_storage()?.record_analysis_entry(record)
+    }
+
+    /// Phase 3B Contract #1: `record_message_behavior`.
+    pub fn record_message_behavior(
+        &self,
+        req: &RecordMessageBehaviorRequest,
+    ) -> Result<RecordMessageBehaviorResponseDto, CoreError> {
+        self.lock_storage()?.record_message_behavior(
+            &req.message_id,
+            req.action,
+            unix_now_secs(),
+        )
+    }
+
+    /// Phase 3B Contract #2: `get_analysis_stats`.
+    pub fn get_analysis_stats(
+        &self,
+        window_days: Option<u32>,
+    ) -> Result<AnalysisStatsDto, CoreError> {
+        let days = window_days.unwrap_or(DEFAULT_STATS_WINDOW_DAYS);
+        self.lock_storage()?
+            .get_analysis_stats(days, unix_now_secs())
+    }
+
+    /// Archive and prune `analysis_records` older than `retention_days` (365 by
+    /// default).
+    pub fn archive_old_analysis_records(
+        &self,
+        retention_days: Option<u32>,
+    ) -> Result<LedgerArchiveOutcome, CoreError> {
+        let days = retention_days.unwrap_or(DEFAULT_LEDGER_RETENTION_DAYS);
+        self.lock_storage()?
+            .archive_and_prune_analysis_ledger(days, unix_now_secs())
+    }
+
+    // -------------------------------------------------------------------------
+    // Phase 3B (JSO-389): 3-tier rule distillation & atomic snapshot rollback
+    // -------------------------------------------------------------------------
+
+    /// Phase 3B Contract #3: `list_distillation_runs`.
+    pub fn list_distillation_runs(
+        &self,
+        limit: Option<u32>,
+    ) -> Result<ListDistillationRunsResponseDto, CoreError> {
+        self.lock_storage()?
+            .list_distillation_runs(limit.unwrap_or(50))
+    }
+
+    /// Phase 3B Contract #4: `run_distillation`.
+    pub fn run_distillation(
+        &self,
+        tier: DistillationTier,
+    ) -> Result<DistillationRunSummaryDto, CoreError> {
+        let now_secs = unix_now_secs();
+        let hhmm = format_unix_hhmm(now_secs);
+        self.run_distillation_at(tier, &hhmm, now_secs)
+    }
+
+    /// Execute a distillation run at an explicit wall-clock timestamp and
+    /// `HH:MM` window label (used by the background scheduler and deterministic
+    /// tests).
+    pub fn run_distillation_at(
+        &self,
+        tier: DistillationTier,
+        current_hhmm: &str,
+        now_secs: i64,
+    ) -> Result<DistillationRunSummaryDto, CoreError> {
+        self.lock_storage()?.run_distillation(
+            tier,
+            &self.approval_policy,
+            current_hhmm,
+            now_secs,
+        )
+    }
+
+    /// Phase 3B Contract #5: `rollback_distillation_run`.
+    pub fn rollback_distillation_run(
+        &self,
+        run_id: &str,
+    ) -> Result<RollbackDistillationRunResponseDto, CoreError> {
+        self.lock_storage()?
+            .rollback_distillation_run(run_id, unix_now_secs())
+    }
+
+    /// Return the currently active monthly preference profile prompt, if any.
+    pub fn get_active_user_profile(
+        &self,
+    ) -> Result<Option<UserProfilePromptDto>, CoreError> {
+        self.lock_storage()?.get_active_user_profile()
+    }
+
+    // -------------------------------------------------------------------------
+    // Phase 4A (JSO-390): CleanupGuard, idempotent outbox, batch approval &
+    // unsubscribe persistence helpers
+    // -------------------------------------------------------------------------
+
+    /// Add or update a cleanup protection whitelist entry.
+    pub fn upsert_whitelist_entry(
+        &self,
+        entry: &NewWhitelistEntry,
+    ) -> Result<(), CoreError> {
+        self.lock_storage()?.upsert_whitelist_entry(entry)
+    }
+
+    /// List all cleanup protection whitelist entries.
+    pub fn list_whitelist_entries(
+        &self,
+    ) -> Result<Vec<WhitelistEntryDto>, CoreError> {
+        self.lock_storage()?.list_whitelist_entries()
+    }
+
+    /// Delete a cleanup protection whitelist entry by ID.
+    pub fn delete_whitelist_entry(&self, id: &str) -> Result<bool, CoreError> {
+        self.lock_storage()?.delete_whitelist_entry(id)
+    }
+
+    /// Update `list_id`, `list_unsubscribe`, and `list_unsub_post` headers on a
+    /// stored message.
+    pub fn set_message_list_headers(
+        &self,
+        message_id: &str,
+        list_id: Option<&str>,
+        list_unsubscribe: Option<&str>,
+        list_unsub_post: Option<&str>,
+    ) -> Result<bool, CoreError> {
+        self.lock_storage()?.set_message_list_headers(
+            message_id,
+            list_id,
+            list_unsubscribe,
+            list_unsub_post,
+        )
+    }
+
+    /// Update `folder_role` (`inbox` / `archive` / `trash` / `expunged`) on a
+    /// stored message.
+    pub fn set_message_folder_role(
+        &self,
+        message_id: &str,
+        role: &str,
+    ) -> Result<bool, CoreError> {
+        self.lock_storage()?
+            .set_message_folder_role(message_id, role)
+    }
+
+    /// Load unsubscribe headers for `message_id`.
+    pub fn get_message_unsubscribe_info(
+        &self,
+        message_id: &str,
+    ) -> Result<Option<MessageUnsubscribeInfo>, CoreError> {
+        let id = validate_message_id(message_id)?;
+        self.lock_storage()?.get_message_unsubscribe_info(id)
+    }
+
+    /// Persist an `audit_logs` record for an unsubscribe outcome.
+    pub fn record_unsubscribe_audit(
+        &self,
+        message_id: &str,
+        result: &UnsubscribeSenderResponseDto,
+        actor: &str,
+    ) -> Result<String, CoreError> {
+        self.lock_storage()?.record_unsubscribe_audit(
+            message_id,
+            result,
+            actor,
+            unix_now_secs(),
+        )
+    }
+
+    /// Phase 4A Contract #6: `plan_cleanup` (strictly read-only dry run).
+    pub fn plan_cleanup(
+        &self,
+        req: &PlanCleanupRequest,
+    ) -> Result<CleanupPlanDto, CoreError> {
+        self.lock_storage()?.plan_cleanup(req, unix_now_secs())
+    }
+
+    /// Phase 4A Contract #7: `execute_cleanup`.
+    pub fn execute_cleanup(
+        &self,
+        req: &ExecuteCleanupRequest,
+    ) -> Result<ExecuteCleanupResponseDto, CoreError> {
+        let now_secs = unix_now_secs();
+        let hhmm = format_unix_hhmm(now_secs);
+        self.lock_storage()?.execute_cleanup(
+            req,
+            &self.approval_policy,
+            &hhmm,
+            now_secs,
+        )
+    }
+
+    /// Phase 4A Contract #8: `resolve_approval_batch`.
+    ///
+    /// Processes each decision atomically without holding the `Storage` mutex
+    /// across [`OsAuthVerifier::verify`]. Any OS auth failure, cancellation, or
+    /// adapter error fails closed (`status: failed`, `osAuthVerified: false`)
+    /// without blocking other items in the batch.
+    pub fn resolve_approval_batch(
+        &self,
+        req: &ResolveApprovalBatchRequest,
+    ) -> Result<ResolveApprovalBatchResponseDto, CoreError> {
+        let mut results = Vec::with_capacity(req.decisions.len());
+        let now_secs = unix_now_secs();
+
+        for decision in &req.decisions {
+            let prepared = {
+                let mut storage = self.lock_storage()?;
+                let res = storage.prepare_approval_decision(decision, now_secs);
+                drop(storage);
+                res
+            };
+
+            let ctx = match prepared {
+                Ok(ctx) => ctx,
+                Err(err) => {
+                    results.push(BatchApprovalItemResultDto {
+                        proposal_id: decision.proposal_id.clone(),
+                        status: BatchApprovalResultStatus::Failed,
+                        os_auth_verified: false,
+                        message: err.to_string(),
+                    });
+                    continue;
+                }
+            };
+
+            match ctx {
+                PreparedApprovalContext::ImmediateOutcome(outcome) => {
+                    results.push(outcome);
+                }
+                PreparedApprovalContext::NeedsExecution {
+                    record,
+                    decision,
+                } => {
+                    let os_auth_verified = if record
+                        .summary
+                        .kind
+                        .requires_os_auth()
+                    {
+                        let challenge = OsAuthChallenge {
+                            title: format!("Tuulik — {}", record.summary.title),
+                            reason: format!(
+                                "Approve irreversible action affecting {} items",
+                                record.summary.affected_count
+                            ),
+                            affected_count: record.summary.affected_count,
+                        };
+                        match self.adapters.os_auth_verifier.verify(&challenge)
+                        {
+                            Ok(true) => true,
+                            Ok(false) => {
+                                let _ = self.lock_storage().and_then(|s| {
+                                    s.record_os_auth_denial_audit(
+                                        &record,
+                                        "os_auth_denied",
+                                        now_secs,
+                                    )
+                                });
+                                results.push(BatchApprovalItemResultDto {
+                                        proposal_id: record.summary.id,
+                                        status:
+                                            BatchApprovalResultStatus::Failed,
+                                        os_auth_verified: false,
+                                        message: "OS authentication required and denied (fail-closed)"
+                                            .to_owned(),
+                                    });
+                                continue;
+                            }
+                            Err(err) => {
+                                let reason = format!("os_auth_error: {err}");
+                                let _ = self.lock_storage().and_then(|s| {
+                                    s.record_os_auth_denial_audit(
+                                        &record, &reason, now_secs,
+                                    )
+                                });
+                                results.push(BatchApprovalItemResultDto {
+                                        proposal_id: record.summary.id,
+                                        status:
+                                            BatchApprovalResultStatus::Failed,
+                                        os_auth_verified: false,
+                                        message: format!(
+                                            "OS authentication failed (fail-closed): {err}"
+                                        ),
+                                    });
+                                continue;
+                            }
+                        }
+                    } else {
+                        false
+                    };
+
+                    let outcome = {
+                        let mut storage = self.lock_storage()?;
+                        let res = storage.apply_approved_proposal_atomic(
+                            &record,
+                            decision.reviewer_note.as_deref(),
+                            os_auth_verified,
+                            now_secs,
+                        );
+                        drop(storage);
+                        res
+                    };
+
+                    match outcome {
+                        Ok(item) => results.push(item),
+                        Err(err) => {
+                            results.push(BatchApprovalItemResultDto {
+                                proposal_id: decision.proposal_id,
+                                status: BatchApprovalResultStatus::Failed,
+                                os_auth_verified: false,
+                                message: err.to_string(),
+                            });
+                        }
+                    }
+                }
+            }
+        }
+
+        Ok(ResolveApprovalBatchResponseDto { results })
+    }
+
+    /// Recover any stale `in_flight` outbox rows back to `pending` on startup.
+    pub fn recover_in_flight_mutations(&self) -> Result<u64, CoreError> {
+        self.lock_storage()?
+            .recover_in_flight_mutations(unix_now_secs())
+    }
+
+    /// List accounts with at least one due `pending` mutation in `mutation_queue`.
+    pub fn list_accounts_with_due_mutations(
+        &self,
+    ) -> Result<Vec<String>, CoreError> {
+        self.lock_storage()?
+            .list_accounts_with_due_mutations(unix_now_secs())
+    }
+
+    /// Atomically claim the next due mutation for `account_id` while enforcing
+    /// strict per-account FIFO isolation.
+    pub fn claim_next_due_mutation_for_account(
+        &self,
+        account_id: &str,
+    ) -> Result<Option<MutationQueueItem>, CoreError> {
+        self.lock_storage()?
+            .claim_next_due_mutation_for_account(account_id, unix_now_secs())
+    }
+
+    /// Mark an `in_flight` mutation completed.
+    pub fn mark_mutation_completed(
+        &self,
+        mutation_id: &str,
+    ) -> Result<bool, CoreError> {
+        self.lock_storage()?
+            .mark_mutation_completed(mutation_id, unix_now_secs())
+    }
+
+    /// Record a failed remote mutation attempt with exponential backoff or
+    /// `dead_letter` promotion.
+    pub fn mark_mutation_failed(
+        &self,
+        mutation_id: &str,
+        error_msg: &str,
+    ) -> Result<MutationStatus, CoreError> {
+        self.lock_storage()?.mark_mutation_failed(
+            mutation_id,
+            error_msg,
+            unix_now_secs(),
+        )
+    }
+
+    /// List `mutation_queue` rows optionally filtered by `account_id`.
+    pub fn list_mutations(
+        &self,
+        account_id: Option<&str>,
+    ) -> Result<Vec<MutationQueueItem>, CoreError> {
+        self.lock_storage()?.list_mutations(account_id)
+    }
+
+    /// Directly enqueue an idempotent mutation batch into `mutation_queue`.
+    pub fn enqueue_mutation_idempotent(
+        &self,
+        idempotency_key: &str,
+        account_id: &str,
+        action: MutationAction,
+        message_ids: &[String],
+        remote_uids: &[u32],
+        audit_id: Option<&str>,
+    ) -> Result<Option<String>, CoreError> {
+        self.lock_storage()?.enqueue_mutation_idempotent(
+            &crate::cleanup::NewMutationBatch {
+                idempotency_key,
+                account_id,
+                action,
+                message_ids,
+                remote_uids,
+                audit_id,
+                now_secs: unix_now_secs(),
+            },
+        )
+    }
+
     fn lock_storage(
         &self,
     ) -> Result<std::sync::MutexGuard<'_, Storage>, CoreError> {
@@ -1466,6 +1891,13 @@ pub(crate) fn format_unix_rfc3339(epoch_secs: i64) -> String {
     let year = if month <= 2 { y + 1 } else { y };
 
     format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}Z")
+}
+
+fn format_unix_hhmm(epoch_secs: i64) -> String {
+    let rem = epoch_secs.max(0) % 86_400;
+    let hour = rem / 3_600;
+    let minute = (rem % 3_600) / 60;
+    format!("{hour:02}:{minute:02}")
 }
 
 fn unix_now_secs() -> i64 {

@@ -832,3 +832,49 @@ async fn live_imap_sync_executor_plain_oauth_access_token_falls_back_cleanly() {
         }
     }
 }
+
+#[test]
+fn distill_overlap_guard_and_subprocess_auth_cross_os_fail_closed() {
+    use crate::distill_scheduler::DistillSchedulerHandle;
+    use crate::platform::auth::{OsAuthCommandRunner, SubprocessOsAuthRunner};
+
+    let svc = tuulik_core::TuulikService::new_in_memory()
+        .expect("service")
+        .into_shared();
+    let sched = DistillSchedulerHandle::new(svc);
+    let guard = sched.try_acquire_overlap_guard().expect("acquire guard");
+    assert!(sched.is_running());
+    let concurrent = sched.run_now_blocking(DistillationTier::Daily);
+    assert!(
+        concurrent.is_err(),
+        "overlapping distillation run must be rejected while guard is held"
+    );
+    drop(guard);
+    assert!(!sched.is_running());
+
+    // After releasing the overlap guard, a subsequent manual run succeeds.
+    let ok = sched
+        .run_now_blocking(DistillationTier::Daily)
+        .expect("run succeeds once lock is released");
+    assert_eq!(ok.tier, DistillationTier::Daily);
+
+    // Cross-OS runner safety: executing another OS's command plan fails closed
+    // immediately without spawning any subprocess.
+    let other_os = match DesktopOs::current() {
+        DesktopOs::MacOs => DesktopOs::Windows,
+        DesktopOs::Linux | DesktopOs::Windows => DesktopOs::MacOs,
+    };
+    let foreign_plan = OsAuthFactory::adapter_for(other_os).build_command_plan(
+        &OsAuthChallenge {
+            title: "Test".to_owned(),
+            reason: "Check".to_owned(),
+            affected_count: 1,
+        },
+    );
+    let runner = SubprocessOsAuthRunner::new(std::time::Duration::from_secs(1));
+    assert!(
+        !runner
+            .execute(&foreign_plan)
+            .expect("foreign OS plan must fail closed")
+    );
+}

@@ -1,6 +1,6 @@
 //! L0 rules, triage telemetry, correction memory, and distillation records.
 
-use rusqlite::params;
+use rusqlite::{OptionalExtension, params};
 
 use super::Storage;
 use crate::domain::Urgency;
@@ -9,6 +9,7 @@ use crate::dto::{
     NewUserProfilePrompt,
 };
 use crate::error::CoreError;
+use crate::triage::compute_subject_fingerprint;
 
 /// 30-day AI routing telemetry aggregated from `analysis_records`.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -49,14 +50,33 @@ impl Storage {
         &self,
         record: &NewAnalysisRecord,
     ) -> Result<(), CoreError> {
+        let msg_meta: Option<(Option<String>, String)> = self
+            .conn
+            .query_row(
+                "SELECT list_id, subject FROM messages WHERE id = ?1",
+                params![record.message_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        let list_id = msg_meta.as_ref().and_then(|(lid, _)| lid.clone());
+        let subject_fp = if record.subject_fingerprint.trim().is_empty() {
+            msg_meta
+                .as_ref()
+                .map(|(_, subj)| compute_subject_fingerprint(subj))
+                .unwrap_or_default()
+        } else {
+            record.subject_fingerprint.clone()
+        };
+
         self.conn.execute(
             "INSERT INTO analysis_records (
-                id, message_id, account_id, from_email, from_domain,
+                id, message_id, account_id, from_email, from_domain, list_id,
                 subject_fingerprint, source, predicted_category,
                 predicted_urgency, confidence, latency_ms, prompt_tokens,
                 completion_tokens, created_at
             ) VALUES (
-                ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14
+                ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14,
+                ?15
             )",
             params![
                 record.id,
@@ -64,7 +84,8 @@ impl Storage {
                 record.account_id,
                 record.from_email,
                 record.from_domain,
-                record.subject_fingerprint,
+                list_id,
+                subject_fp,
                 record.source.as_str(),
                 record.predicted_category,
                 record.predicted_urgency.as_str(),

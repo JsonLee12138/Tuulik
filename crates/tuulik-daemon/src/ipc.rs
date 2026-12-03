@@ -32,23 +32,37 @@ use tuulik_ai::{
     CancelToken, DEFAULT_PROBE_TIMEOUT, probe_ai_slot_sync_with_secret,
 };
 use tuulik_core::{
-    AccountSummaryDto, AiEngineConfigDto, AiRoutingStatusDto,
+    AccountSummaryDto, AiEngineConfigDto, AiRoutingStatusDto, AnalysisStatsDto,
     ApprovalProposalSummaryDto, AutostartStatusDto, CategorySummaryDto,
-    CoreError, CreateAccountRequest, CredentialKind, CredentialSummaryDto,
-    DaemonStatusDto, DeleteCredentialRequest, DeleteCredentialResponse,
-    DeleteRuleRequest, DeleteRuleResponseDto, DetectMailProviderRequest,
-    GetMessageDetailRequest, ListMessagesRequest, MarkMessageReadRequest,
-    MarkMessageReadResponseDto, MarkMessageTriageRequest,
-    MarkMessageTriageResponseDto, MessageDetailDto, MessageListResponseDto,
-    MessageSearchHitDto, NotificationPolicyDto, ProbeAiSlotRequest,
-    ProbeAiSlotResponseDto, ProviderDetectionDto, RenderMessageHtmlRequest,
-    RenderedMessageHtmlDto, RulesListResponseDto, SaveCredentialRequest,
-    SearchMessagesRequest, SetAutostartEnabledRequest, TraySyncSummaryDto,
-    TriggerAccountSyncRequest, TriggerSyncResponseDto, TuulikService,
+    CleanupPlanDto, CoreError, CreateAccountRequest, CredentialKind,
+    CredentialSummaryDto, DaemonStatusDto, DeleteCredentialRequest,
+    DeleteCredentialResponse, DeleteRuleRequest, DeleteRuleResponseDto,
+    DetectMailProviderRequest, DistillationRunSummaryDto,
+    ExecuteCleanupRequest, ExecuteCleanupResponseDto, GetAnalysisStatsRequest,
+    GetMessageDetailRequest, ListDistillationRunsRequest,
+    ListDistillationRunsResponseDto, ListMessagesRequest,
+    MarkMessageReadRequest, MarkMessageReadResponseDto,
+    MarkMessageTriageRequest, MarkMessageTriageResponseDto, MessageDetailDto,
+    MessageListResponseDto, MessageSearchHitDto, MessageUnsubscribeInfo,
+    NotificationPolicyDto, PlanCleanupRequest, ProbeAiSlotRequest,
+    ProbeAiSlotResponseDto, ProviderDetectionDto, RecordMessageBehaviorRequest,
+    RecordMessageBehaviorResponseDto, RenderMessageHtmlRequest,
+    RenderedMessageHtmlDto, ResolveApprovalBatchRequest,
+    ResolveApprovalBatchResponseDto, RollbackDistillationRunRequest,
+    RollbackDistillationRunResponseDto, RulesListResponseDto,
+    RunDistillationRequest, SaveCredentialRequest, SearchMessagesRequest,
+    SetAutostartEnabledRequest, TraySyncSummaryDto, TriggerAccountSyncRequest,
+    TriggerSyncResponseDto, TuulikService, UnsubscribeMethod,
+    UnsubscribeSenderRequest, UnsubscribeSenderResponseDto, UnsubscribeStatus,
     write_atomic_private,
 };
-use tuulik_mail::{ProviderRegistry, ServerOverrides};
+use tuulik_mail::{
+    ProviderRegistry, RustlsUnsubscribeTransport, ServerOverrides,
+    TokioDnsResolver, execute_rfc8058_unsubscribe,
+};
 use zeroize::{Zeroize, Zeroizing};
+
+use crate::distill_scheduler::DistillSchedulerHandle;
 
 use crate::lock::ensure_private_dir;
 use crate::platform::{DesktopEnv, DesktopOs};
@@ -407,12 +421,55 @@ pub(crate) fn apply_stream_timeouts(
 type ShutdownHook = Arc<dyn Fn() + Send + Sync>;
 
 /// Authenticated RPC dispatcher fronting [`TuulikService`].
+/// Pluggable executor running RFC 8058 One-Click HTTP POST requests or
+/// `mailto:` / `unsupported` classification.
+pub trait UnsubscribeExecutor: Send + Sync + fmt::Debug {
+    fn unsubscribe(
+        &self,
+        info: &MessageUnsubscribeInfo,
+    ) -> UnsubscribeSenderResponseDto;
+}
+
+/// Production RFC 8058 unsubscribe executor backed by [`TokioDnsResolver`] and
+/// [`RustlsUnsubscribeTransport`].
+#[derive(Clone, Copy, Debug, Default)]
+pub struct LiveRfc8058UnsubscribeExecutor;
+
+impl UnsubscribeExecutor for LiveRfc8058UnsubscribeExecutor {
+    fn unsubscribe(
+        &self,
+        info: &MessageUnsubscribeInfo,
+    ) -> UnsubscribeSenderResponseDto {
+        let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+        else {
+            return UnsubscribeSenderResponseDto {
+                status: UnsubscribeStatus::Failed,
+                method: UnsubscribeMethod::Rfc8058OneClick,
+                target: None,
+                message: "failed initializing async HTTP runtime".to_owned(),
+            };
+        };
+        let resolver = TokioDnsResolver;
+        let transport = RustlsUnsubscribeTransport;
+        rt.block_on(execute_rfc8058_unsubscribe(
+            info.list_unsubscribe.as_deref(),
+            info.list_unsub_post.as_deref(),
+            &resolver,
+            &transport,
+        ))
+    }
+}
+
 pub struct IpcDispatcher {
     service: Arc<TuulikService>,
     expected_token: Zeroizing<String>,
     shutdown_hook: Option<ShutdownHook>,
     sync_executor: Arc<dyn AccountSyncExecutor>,
     supervisor: Option<SyncSupervisorHandle>,
+    distill_scheduler: Option<DistillSchedulerHandle>,
+    unsubscribe_executor: Arc<dyn UnsubscribeExecutor>,
 }
 
 impl fmt::Debug for IpcDispatcher {
@@ -434,6 +491,8 @@ impl IpcDispatcher {
             shutdown_hook: None,
             sync_executor: Arc::new(LiveImapSyncExecutor::new()),
             supervisor: None,
+            distill_scheduler: None,
+            unsubscribe_executor: Arc::new(LiveRfc8058UnsubscribeExecutor),
         }
     }
 
@@ -450,6 +509,8 @@ impl IpcDispatcher {
             shutdown_hook: Some(shutdown_hook),
             sync_executor: Arc::new(LiveImapSyncExecutor::new()),
             supervisor: None,
+            distill_scheduler: None,
+            unsubscribe_executor: Arc::new(LiveRfc8058UnsubscribeExecutor),
         }
     }
 
@@ -470,6 +531,28 @@ impl IpcDispatcher {
     #[must_use]
     pub fn with_supervisor(mut self, supervisor: SyncSupervisorHandle) -> Self {
         self.supervisor = Some(supervisor);
+        self
+    }
+
+    /// Attach a [`DistillSchedulerHandle`] to serialize manual
+    /// `run_distillation` calls with periodic background passes.
+    #[must_use]
+    pub fn with_distill_scheduler(
+        mut self,
+        scheduler: DistillSchedulerHandle,
+    ) -> Self {
+        self.distill_scheduler = Some(scheduler);
+        self
+    }
+
+    /// Override the [`UnsubscribeExecutor`] used by `unsubscribe_sender` (for
+    /// loopback/unit IPC tests).
+    #[must_use]
+    pub fn with_unsubscribe_executor(
+        mut self,
+        executor: Arc<dyn UnsubscribeExecutor>,
+    ) -> Self {
+        self.unsubscribe_executor = executor;
         self
     }
 
@@ -827,6 +910,77 @@ impl IpcDispatcher {
                 serde_json::to_value(
                     self.service.save_notification_policy(&payload)?,
                 )?
+            }
+            "record_message_behavior" | "analytics.record_behavior" => {
+                let req: RecordMessageBehaviorRequest =
+                    parse_ipc_params(params)?;
+                serde_json::to_value(
+                    self.service.record_message_behavior(&req)?,
+                )?
+            }
+            "get_analysis_stats" | "analytics.get_stats" => {
+                let req: GetAnalysisStatsRequest =
+                    parse_ipc_optional_params(params)?;
+                serde_json::to_value(
+                    self.service.get_analysis_stats(req.window_days)?,
+                )?
+            }
+            "list_distillation_runs" | "distillation.list_runs" => {
+                let req: ListDistillationRunsRequest =
+                    parse_ipc_optional_params(params)?;
+                serde_json::to_value(
+                    self.service.list_distillation_runs(req.limit)?,
+                )?
+            }
+            "run_distillation" | "distillation.run" => {
+                let req: RunDistillationRequest = parse_ipc_params(params)?;
+                let summary = if let Some(sched) = &self.distill_scheduler {
+                    sched.run_now_blocking(req.tier)?
+                } else {
+                    self.service.run_distillation(req.tier)?
+                };
+                serde_json::to_value(summary)?
+            }
+            "rollback_distillation_run" | "distillation.rollback" => {
+                let req: RollbackDistillationRunRequest =
+                    parse_ipc_params(params)?;
+                serde_json::to_value(
+                    self.service.rollback_distillation_run(&req.run_id)?,
+                )?
+            }
+            "plan_cleanup" | "cleanup.plan" => {
+                let req: PlanCleanupRequest = parse_ipc_params(params)?;
+                serde_json::to_value(self.service.plan_cleanup(&req)?)?
+            }
+            "execute_cleanup" | "cleanup.execute" => {
+                let req: ExecuteCleanupRequest = parse_ipc_params(params)?;
+                serde_json::to_value(self.service.execute_cleanup(&req)?)?
+            }
+            "resolve_approval_batch" | "approval.resolve_batch" => {
+                let req: ResolveApprovalBatchRequest =
+                    parse_ipc_params(params)?;
+                serde_json::to_value(
+                    self.service.resolve_approval_batch(&req)?,
+                )?
+            }
+            "unsubscribe_sender" | "cleanup.unsubscribe" => {
+                let req: UnsubscribeSenderRequest = parse_ipc_params(params)?;
+                let info = self
+                    .service
+                    .get_message_unsubscribe_info(&req.message_id)?
+                    .ok_or_else(|| {
+                        CoreError::NotFound(format!(
+                            "message `{}`",
+                            req.message_id
+                        ))
+                    })?;
+                let resp = self.unsubscribe_executor.unsubscribe(&info);
+                let _ = self.service.record_unsubscribe_audit(
+                    &info.message_id,
+                    &resp,
+                    "gui_user",
+                )?;
+                serde_json::to_value(resp)?
             }
             other => return Err(IpcError::UnknownMethod(other.to_owned())),
         };
@@ -1219,6 +1373,98 @@ impl IpcClient {
         let params = serde_json::to_value(policy)?;
         self.call("save_notification_policy", params)
     }
+
+    pub fn record_message_behavior(
+        &mut self,
+        req: &RecordMessageBehaviorRequest,
+    ) -> Result<RecordMessageBehaviorResponseDto, IpcError> {
+        let params = serde_json::to_value(req)?;
+        self.call("record_message_behavior", params)
+    }
+
+    pub fn get_analysis_stats(
+        &mut self,
+        window_days: Option<u32>,
+    ) -> Result<AnalysisStatsDto, IpcError> {
+        let params =
+            serde_json::to_value(GetAnalysisStatsRequest { window_days })?;
+        self.call("get_analysis_stats", params)
+    }
+
+    pub fn list_distillation_runs(
+        &mut self,
+        limit: Option<u32>,
+    ) -> Result<ListDistillationRunsResponseDto, IpcError> {
+        let params =
+            serde_json::to_value(ListDistillationRunsRequest { limit })?;
+        self.call("list_distillation_runs", params)
+    }
+
+    pub fn run_distillation(
+        &mut self,
+        req: &RunDistillationRequest,
+    ) -> Result<DistillationRunSummaryDto, IpcError> {
+        let params = serde_json::to_value(req)?;
+        self.call("run_distillation", params)
+    }
+
+    pub fn rollback_distillation_run(
+        &mut self,
+        run_id: &str,
+    ) -> Result<RollbackDistillationRunResponseDto, IpcError> {
+        let params = serde_json::to_value(RollbackDistillationRunRequest {
+            run_id: run_id.to_owned(),
+        })?;
+        self.call("rollback_distillation_run", params)
+    }
+
+    pub fn plan_cleanup(
+        &mut self,
+        req: &PlanCleanupRequest,
+    ) -> Result<CleanupPlanDto, IpcError> {
+        let params = serde_json::to_value(req)?;
+        self.call("plan_cleanup", params)
+    }
+
+    pub fn execute_cleanup(
+        &mut self,
+        req: &ExecuteCleanupRequest,
+    ) -> Result<ExecuteCleanupResponseDto, IpcError> {
+        let params = serde_json::to_value(req)?;
+        self.call("execute_cleanup", params)
+    }
+
+    pub fn resolve_approval_batch(
+        &mut self,
+        req: &ResolveApprovalBatchRequest,
+    ) -> Result<ResolveApprovalBatchResponseDto, IpcError> {
+        let params = serde_json::to_value(req)?;
+        self.call("resolve_approval_batch", params)
+    }
+
+    pub fn unsubscribe_sender(
+        &mut self,
+        message_id: &str,
+    ) -> Result<UnsubscribeSenderResponseDto, IpcError> {
+        let params = serde_json::to_value(UnsubscribeSenderRequest {
+            message_id: message_id.to_owned(),
+        })?;
+        self.call("unsubscribe_sender", params)
+    }
+}
+
+fn parse_ipc_params<T: DeserializeOwned>(params: Value) -> Result<T, IpcError> {
+    serde_json::from_value(params)
+        .map_err(|err| IpcError::InvalidParams(err.to_string()))
+}
+
+fn parse_ipc_optional_params<T: DeserializeOwned + Default>(
+    params: Value,
+) -> Result<T, IpcError> {
+    if params.is_null() {
+        return Ok(T::default());
+    }
+    parse_ipc_params(params)
 }
 
 fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {

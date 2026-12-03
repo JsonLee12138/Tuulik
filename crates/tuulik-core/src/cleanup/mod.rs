@@ -1,0 +1,13 @@
+//! Safe cleanup guard (dry-run planning + starred/whitelist protection),
+//! idempotent remote `mutation_queue` outbox, batched approval execution, and
+//! full `audit_logs` recording (`JSO-390`).
+
+pub mod audit;
+pub mod guard;
+pub mod outbox;
+
+pub use self::guard::{MessageProtectionCheck, is_sender_whitelisted};
+pub use self::outbox::{
+    DEFAULT_MUTATION_MAX_RETRIES, NewMutationBatch,
+    compute_mutation_backoff_secs, compute_mutation_idempotency_key,
+};

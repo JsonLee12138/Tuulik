@@ -224,6 +224,15 @@ impl DistillationTier {
             Self::Monthly => "monthly",
         }
     }
+
+    pub fn from_db(value: &str) -> Option<Self> {
+        match value {
+            "daily" => Some(Self::Daily),
+            "weekly" => Some(Self::Weekly),
+            "monthly" => Some(Self::Monthly),
+            _ => None,
+        }
+    }
 }
 
 /// Lifecycle state of a distillation run.
@@ -241,6 +250,15 @@ impl DistillationStatus {
             Self::Running => "running",
             Self::Completed => "completed",
             Self::Failed => "failed",
+        }
+    }
+
+    pub fn from_db(value: &str) -> Option<Self> {
+        match value {
+            "running" => Some(Self::Running),
+            "completed" => Some(Self::Completed),
+            "failed" => Some(Self::Failed),
+            _ => None,
         }
     }
 }
@@ -319,6 +337,7 @@ impl ApprovalSource {
 pub enum ApprovalStatus {
     PendingBatchReview,
     Approved,
+    Executed,
     Rejected,
     Expired,
 }
@@ -328,6 +347,7 @@ impl ApprovalStatus {
         match self {
             Self::PendingBatchReview => "pending_batch_review",
             Self::Approved => "approved",
+            Self::Executed => "executed",
             Self::Rejected => "rejected",
             Self::Expired => "expired",
         }
@@ -337,6 +357,7 @@ impl ApprovalStatus {
         match value {
             "pending_batch_review" => Some(Self::PendingBatchReview),
             "approved" => Some(Self::Approved),
+            "executed" => Some(Self::Executed),
             "rejected" => Some(Self::Rejected),
             "expired" => Some(Self::Expired),
             _ => None,

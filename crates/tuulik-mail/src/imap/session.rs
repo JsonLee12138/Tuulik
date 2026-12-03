@@ -29,7 +29,9 @@ use crate::imap::{
 };
 use crate::oauth::build_xoauth2_sasl_response;
 use crate::provider::{ProviderProfile, build_rfc2971_id_command};
-use crate::transport::{DiscoveredFolder, SyncBatch, SyncCheckpoint};
+use crate::transport::{
+    DiscoveredFolder, RemoteMutation, SyncBatch, SyncCheckpoint,
+};
 
 /// Result of reading one bounded IMAP response line.
 enum LineRead {
@@ -572,6 +574,170 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> ImapSession<S> {
             .collect())
     }
 
+    /// Update IMAP flags on `uids` via `UID STORE <set> <op> (<flags>)`.
+    pub async fn uid_store_flags(
+        &mut self,
+        uids: &[u32],
+        op: &str,
+        flags: &str,
+    ) -> Result<(), MailError> {
+        let windows = normalize_uid_windows(uids)?;
+        if windows.is_empty() {
+            return Ok(());
+        }
+        let op_upper = op.trim().to_ascii_uppercase();
+        if !matches!(
+            op_upper.as_str(),
+            "+FLAGS"
+                | "-FLAGS"
+                | "FLAGS"
+                | "+FLAGS.SILENT"
+                | "-FLAGS.SILENT"
+                | "FLAGS.SILENT"
+        ) {
+            return Err(MailError::Protocol(format!(
+                "unsupported UID STORE flag operation: {op}"
+            )));
+        }
+        let trimmed_flags = flags
+            .trim()
+            .trim_start_matches('(')
+            .trim_end_matches(')')
+            .trim();
+        if trimmed_flags.is_empty() || trimmed_flags.contains(['\r', '\n']) {
+            return Err(MailError::Protocol(
+                "UID STORE flags cannot be empty or contain newlines"
+                    .to_owned(),
+            ));
+        }
+
+        for window in windows {
+            let cmd =
+                format!("UID STORE {window} {op_upper} ({trimmed_flags})");
+            self.run_ok_command(&cmd, "UID STORE").await?;
+        }
+        Ok(())
+    }
+
+    /// Permanently remove `\Deleted` messages for `uids`.
+    ///
+    /// Uses `UID EXPUNGE <set>` (RFC 4315 `UIDPLUS`) when advertised by the
+    /// server, falling back to `EXPUNGE` otherwise.
+    pub async fn uid_expunge(&mut self, uids: &[u32]) -> Result<(), MailError> {
+        let windows = normalize_uid_windows(uids)?;
+        if windows.is_empty() {
+            return Ok(());
+        }
+        if self.has_capability("UIDPLUS") {
+            for window in windows {
+                let cmd = format!("UID EXPUNGE {window}");
+                self.run_ok_command(&cmd, "UID EXPUNGE").await?;
+            }
+        } else {
+            self.run_ok_command("EXPUNGE", "EXPUNGE").await?;
+        }
+        Ok(())
+    }
+
+    /// Move `uids` from the currently selected mailbox into `dest_folder`.
+    ///
+    /// Uses `UID MOVE` (RFC 6851 `MOVE`) when supported by the server, falling
+    /// back to `UID COPY` + `UID STORE +FLAGS.SILENT (\Deleted)` + `uid_expunge`.
+    pub async fn uid_move(
+        &mut self,
+        uids: &[u32],
+        dest_folder: &str,
+    ) -> Result<(), MailError> {
+        let windows = normalize_uid_windows(uids)?;
+        if windows.is_empty() {
+            return Ok(());
+        }
+        if dest_folder.trim().is_empty() || dest_folder.contains(['\r', '\n']) {
+            return Err(MailError::Protocol(
+                "IMAP destination folder cannot be empty or contain newlines"
+                    .to_owned(),
+            ));
+        }
+        let quoted_dest = quote_imap_string(dest_folder)?;
+        if self.has_capability("MOVE") {
+            for window in windows {
+                let cmd = format!("UID MOVE {window} {quoted_dest}");
+                self.run_ok_command(&cmd, "UID MOVE").await?;
+            }
+            return Ok(());
+        }
+
+        for window in &windows {
+            let cmd = format!("UID COPY {window} {quoted_dest}");
+            self.run_ok_command(&cmd, "UID COPY").await?;
+        }
+        self.uid_store_flags(uids, "+FLAGS.SILENT", "\\Deleted")
+            .await?;
+        self.uid_expunge(uids).await
+    }
+
+    /// Apply a typed [`RemoteMutation`] against the currently selected mailbox.
+    pub async fn apply_remote_mutation(
+        &mut self,
+        mutation: &RemoteMutation,
+        archive_folder: &str,
+        trash_folder: &str,
+    ) -> Result<(), MailError> {
+        match mutation {
+            RemoteMutation::SetRead { remote_uid, read } => {
+                let op = if *read {
+                    "+FLAGS.SILENT"
+                } else {
+                    "-FLAGS.SILENT"
+                };
+                self.uid_store_flags(&[*remote_uid], op, "\\Seen").await
+            }
+            RemoteMutation::SetStarred {
+                remote_uid,
+                starred,
+            } => {
+                let op = if *starred {
+                    "+FLAGS.SILENT"
+                } else {
+                    "-FLAGS.SILENT"
+                };
+                self.uid_store_flags(&[*remote_uid], op, "\\Flagged").await
+            }
+            RemoteMutation::Archive { remote_uid } => {
+                self.uid_move(&[*remote_uid], archive_folder).await
+            }
+            RemoteMutation::MoveToTrash { remote_uid } => {
+                self.uid_move(&[*remote_uid], trash_folder).await
+            }
+            RemoteMutation::Expunge { remote_uids } => {
+                if remote_uids.is_empty() {
+                    return Ok(());
+                }
+                self.uid_store_flags(remote_uids, "+FLAGS.SILENT", "\\Deleted")
+                    .await?;
+                self.uid_expunge(remote_uids).await
+            }
+        }
+    }
+
+    async fn run_ok_command(
+        &mut self,
+        command: &str,
+        label: &str,
+    ) -> Result<TaggedOutcome, MailError> {
+        let mut budget = ReadBudget::batch_default();
+        let outcome = self
+            .run_command_with_budget(command, self.io_timeout, &mut budget)
+            .await?;
+        if !outcome.status.eq_ignore_ascii_case("OK") {
+            return Err(MailError::Protocol(format!(
+                "{label} failed: {} {}",
+                outcome.status, outcome.text
+            )));
+        }
+        Ok(outcome)
+    }
+
     /// Gracefully end the IMAP session with `LOGOUT`.
     pub async fn logout(&mut self) -> Result<(), MailError> {
         self.logout_with_timeout(self.io_timeout).await
@@ -880,4 +1046,22 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> ImapSession<S> {
             }
         }
     }
+}
+
+fn normalize_uid_windows(uids: &[u32]) -> Result<Vec<String>, MailError> {
+    if uids.is_empty() {
+        return Ok(Vec::new());
+    }
+    if uids.contains(&0) {
+        return Err(MailError::Protocol(
+            "IMAP UID values must be strictly positive (>= 1)".to_owned(),
+        ));
+    }
+    let mut sorted = uids.to_vec();
+    sorted.sort_unstable();
+    sorted.dedup();
+    Ok(build_uid_sequence_windows(
+        &sorted,
+        DEFAULT_UID_FETCH_WINDOW,
+    ))
 }

@@ -7,12 +7,16 @@
 //! the exact same business logic and DTO contract (ADR-001).
 
 pub mod adapters;
+pub mod analytics;
 pub mod approval;
 pub mod bell;
+pub mod cleanup;
 pub mod credentials;
+pub mod distillation;
 pub mod domain;
 pub mod dto;
 pub mod dto_phase3;
+pub mod dto_phase3b_4a;
 pub mod error;
 pub mod sanitizer;
 pub mod service;
@@ -24,6 +28,11 @@ pub use adapters::{
     NoopPlatformAdapter, NotificationPayload, NotificationSink,
     OsAuthChallenge, OsAuthVerifier, PlatformAdapters, ScheduledTask,
 };
+pub use analytics::{
+    DEFAULT_FALLBACK_L2_TOKENS_PER_MESSAGE, DEFAULT_LEDGER_RETENTION_DAYS,
+    DEFAULT_STATS_WINDOW_DAYS, LedgerArchiveOutcome, MAX_STATS_WINDOW_DAYS,
+    MIN_STATS_WINDOW_DAYS, MessageBehaviorRecord, RichAnalysisRecord,
+};
 pub use approval::{
     BatchedApprovalPolicy, MCP_TOOL_CATALOG, McpCallDecision, McpToolSpec,
     evaluate_mcp_tool_call, lookup_mcp_tool,
@@ -34,10 +43,24 @@ pub use bell::{
     build_instant_payload, dispatch_bell_event, flush_digest_buffer_if_due,
     is_in_quiet_hours, prepare_bell_dispatch, prepare_due_digest_flush,
 };
+pub use cleanup::{
+    DEFAULT_MUTATION_MAX_RETRIES, MessageProtectionCheck,
+    compute_mutation_backoff_secs, compute_mutation_idempotency_key,
+    is_sender_whitelisted,
+};
 pub use credentials::{
     AI_CREDENTIAL_SERVICE, CREDENTIALS_FILE_NAME, CUSTOM_CREDENTIAL_SERVICE,
     LazyCredentialStore, MAIL_CREDENTIAL_SERVICE, SecretString,
     write_atomic_private,
+};
+pub use distillation::{
+    DAILY_MIN_CONFIDENCE, DAILY_MIN_SAMPLES, DORMANT_MIN_CLEAN_OR_IGNORE_RATIO,
+    DORMANT_MIN_MESSAGES, DORMANT_MIN_UNOPENED_RATIO,
+    DistillationApprovalPayload, DistillationRollbackSnapshot,
+    MAX_ACTIVE_CORRECTION_MEMORIES, MAX_USER_PROFILE_TOKENS,
+    MONTHLY_MIN_MESSAGES_GUARD, RuleStateSnapshot, WEEKLY_FAILING_ERROR_RATE,
+    WEEKLY_FAILING_MIN_CORRECTIONS, estimate_text_tokens,
+    is_high_risk_rule_change, truncate_text_to_tokens,
 };
 pub use domain::{
     ApprovalKind, ApprovalSource, ApprovalStatus, AuthMode, CredentialKind,
@@ -73,6 +96,22 @@ pub use dto_phase3::{
     RulesListResponseDto, TriageMarkScope, parse_hhmm_minutes,
     validate_ai_engine_config, validate_http_or_https_endpoint,
     validate_loopback_http_endpoint, validate_notification_policy,
+};
+pub use dto_phase3b_4a::{
+    AnalysisStatsDto, BatchApprovalItemResultDto, BatchApprovalResultStatus,
+    CleanupAction, CleanupExecutionStatus, CleanupMessageErrorDto,
+    CleanupPlanDto, CleanupScope, CleanupSenderCountDto,
+    DistillationRunSummaryDto, ExecuteCleanupRequest,
+    ExecuteCleanupResponseDto, GetAnalysisStatsRequest,
+    ListDistillationRunsRequest, ListDistillationRunsResponseDto,
+    MessageBehaviorAction, MessageUnsubscribeInfo, MutationAction,
+    MutationQueueItem, MutationStatus, NewWhitelistEntry, PlanCleanupRequest,
+    RecordMessageBehaviorRequest, RecordMessageBehaviorResponseDto,
+    ResolveApprovalBatchRequest, ResolveApprovalBatchResponseDto,
+    RollbackDistillationRunRequest, RollbackDistillationRunResponseDto,
+    RunDistillationRequest, UnsubscribeMethod, UnsubscribeSenderRequest,
+    UnsubscribeSenderResponseDto, UnsubscribeStatus, UserProfilePromptDto,
+    WhitelistEntryDto, WhitelistMatchType,
 };
 pub use error::CoreError;
 pub use sanitizer::{

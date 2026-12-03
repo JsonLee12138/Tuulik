@@ -20,13 +20,15 @@ use tauri::{Manager, RunEvent, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 
 use crate::commands::{
     AppState, create_account, delete_credential, delete_rule,
-    detect_mail_provider, get_ai_config, get_ai_routing_status,
-    get_autostart_status, get_daemon_status, get_message_detail,
-    get_notification_policy, list_accounts, list_categories, list_credentials,
+    detect_mail_provider, execute_cleanup, get_ai_config,
+    get_ai_routing_status, get_analysis_stats, get_autostart_status,
+    get_daemon_status, get_message_detail, get_notification_policy,
+    list_accounts, list_categories, list_credentials, list_distillation_runs,
     list_messages, list_pending_approvals, list_rules, mark_message_read,
-    mark_message_triage, probe_ai_slot, save_ai_config, save_credential,
-    save_notification_policy, search_messages, set_autostart_enabled,
-    trigger_account_sync,
+    mark_message_triage, plan_cleanup, probe_ai_slot, record_message_behavior,
+    resolve_approval_batch, rollback_distillation_run, run_distillation,
+    save_ai_config, save_credential, save_notification_policy, search_messages,
+    set_autostart_enabled, trigger_account_sync, unsubscribe_sender,
 };
 use crate::daemon_launcher::{DaemonLaunchConfig, DaemonLauncher};
 use crate::ipc_client::{DaemonBridge, LiveDaemonBridge};
@@ -107,6 +109,15 @@ pub fn build_tauri_app(state: AppState) -> tauri::Builder<tauri::Wry> {
             delete_rule,
             get_notification_policy,
             save_notification_policy,
+            record_message_behavior,
+            get_analysis_stats,
+            list_distillation_runs,
+            run_distillation,
+            rollback_distillation_run,
+            plan_cleanup,
+            execute_cleanup,
+            resolve_approval_batch,
+            unsubscribe_sender,
         ])
 }
 

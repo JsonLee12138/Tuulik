@@ -19,6 +19,16 @@ use crate::storage::Storage;
 
 const THIRTY_DAYS_SECS: i64 = 30 * 24 * 60 * 60;
 
+struct MarkTargetMessage {
+    account_id: String,
+    from_email: String,
+    from_domain: String,
+    list_id: Option<String>,
+    subject: String,
+    prev_category_id: String,
+    prev_urgency_raw: String,
+}
+
 impl Storage {
     /// Phase 3A Contract #4: `list_rules` returning all persisted L0 hard rules
     /// and active semantic correction memories.
@@ -156,33 +166,35 @@ impl Storage {
         let effective_urgency = req.urgency.unwrap_or(category_default_urgency);
 
         // 2. Load target message metadata.
-        let msg_row: Option<(String, String, String, String, String, String)> =
-            tx.query_row(
-                "SELECT account_id, from_email, from_domain, subject,
+        let msg_row: Option<MarkTargetMessage> = tx
+            .query_row(
+                "SELECT account_id, from_email, from_domain, list_id, subject,
                         category_id, urgency
                  FROM messages
                  WHERE id = ?1 AND is_deleted_local = 0",
                 params![message_id],
                 |r| {
-                    Ok((
-                        r.get(0)?,
-                        r.get(1)?,
-                        r.get(2)?,
-                        r.get(3)?,
-                        r.get(4)?,
-                        r.get(5)?,
-                    ))
+                    Ok(MarkTargetMessage {
+                        account_id: r.get(0)?,
+                        from_email: r.get(1)?,
+                        from_domain: r.get(2)?,
+                        list_id: r.get(3)?,
+                        subject: r.get(4)?,
+                        prev_category_id: r.get(5)?,
+                        prev_urgency_raw: r.get(6)?,
+                    })
                 },
             )
             .optional()?;
-        let (
+        let MarkTargetMessage {
             account_id,
             from_email,
             from_domain,
+            list_id: msg_list_id,
             subject,
             prev_category_id,
             prev_urgency_raw,
-        ) = msg_row.ok_or_else(|| {
+        } = msg_row.ok_or_else(|| {
             CoreError::NotFound(format!("message `{message_id}`"))
         })?;
         let prev_urgency =
@@ -234,7 +246,30 @@ impl Storage {
         )?;
 
         // 5. Mark existing analysis_records rows as corrected (or insert one
-        //    if this message had no prior analysis record).
+        //    if this message had no prior analysis record) and increment
+        //    `rules.correction_count` for any uncorrected rule hits.
+        let uncorrected_rule_ids: Vec<String> = {
+            let mut stmt = tx.prepare(
+                "SELECT DISTINCT rule_id
+                 FROM analysis_records
+                 WHERE message_id = ?1
+                   AND was_corrected = 0
+                   AND rule_id IS NOT NULL",
+            )?;
+            let rows =
+                stmt.query_map(params![message_id], |r| r.get::<_, String>(0))?;
+            rows.collect::<Result<Vec<_>, _>>()?
+        };
+        for rid in &uncorrected_rule_ids {
+            tx.execute(
+                "UPDATE rules
+                 SET correction_count = correction_count + 1,
+                     updated_at = ?2
+                 WHERE id = ?1",
+                params![rid, now_secs],
+            )?;
+        }
+
         let updated_records = tx.execute(
             "UPDATE analysis_records
              SET was_corrected = 1,
@@ -248,11 +283,12 @@ impl Storage {
             tx.execute(
                 "INSERT INTO analysis_records (
                     id, message_id, account_id, from_email, from_domain,
-                    subject_fingerprint, source, predicted_category,
+                    list_id, subject_fingerprint, source, predicted_category,
                     predicted_urgency, confidence, was_corrected,
                     corrected_category, corrected_urgency, created_at
                  ) VALUES (
-                    ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 1.0, 1, ?10, ?11, ?12
+                    ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 1.0, 1, ?11, ?12,
+                    ?13
                  )",
                 params![
                     anl_id,
@@ -260,6 +296,7 @@ impl Storage {
                     account_id,
                     from_email,
                     from_domain,
+                    msg_list_id,
                     subject_fp,
                     TriageSource::UserMark.as_str(),
                     prev_category_id,

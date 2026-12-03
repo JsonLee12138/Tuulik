@@ -13,6 +13,7 @@ pub mod mutf7;
 pub mod oauth;
 pub mod provider;
 pub mod transport;
+pub mod unsubscribe;
 
 pub use cn_providers::{
     CnProviderFamily, CnProviderPolicy, resolve_cn_policy,
@@ -56,6 +57,15 @@ pub use transport::{
     MockMailTransport, NewMailEvent, NewMailSummary, OutboundMessage,
     ProtocolKind, RemoteMutation, SessionState, SyncBatch, SyncCheckpoint,
     SyncEngine, WatchEvent,
+};
+pub use unsubscribe::{
+    BoxUnsubscribeFuture, DnsResolver, MAX_UNSUBSCRIBE_RESPONSE_BYTES,
+    ParsedUnsubscribeHeaders, RFC8058_ONE_CLICK_BODY,
+    RustlsUnsubscribeTransport, TokioDnsResolver, UNSUBSCRIBE_IO_TIMEOUT,
+    UnsubscribeHttpResponse, UnsubscribeHttpTransport, ValidatedUnsubscribeUrl,
+    execute_rfc8058_unsubscribe, is_public_unicast_ip,
+    parse_unsubscribe_headers, resolve_and_pin_public_addr,
+    validate_unsubscribe_url,
 };
 
 #[cfg(test)]

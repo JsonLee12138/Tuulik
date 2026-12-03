@@ -95,6 +95,12 @@ pub struct FetchedEnvelope {
     #[serde(default)]
     pub attachments: Vec<FetchedAttachmentMeta>,
     #[serde(default)]
+    pub list_id: Option<String>,
+    #[serde(default)]
+    pub list_unsubscribe: Option<String>,
+    #[serde(default)]
+    pub list_unsub_post: Option<String>,
+    #[serde(default)]
     pub is_read: bool,
     #[serde(default)]
     pub is_starred: bool,
