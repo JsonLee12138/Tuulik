@@ -330,6 +330,51 @@ mod tests {
         ) -> Result<tuulik_core::TraySyncSummaryDto, String> {
             Err("unused".to_owned())
         }
+        fn get_ai_config(
+            &self,
+        ) -> Result<tuulik_core::AiEngineConfigDto, String> {
+            Err("unused".to_owned())
+        }
+        fn save_ai_config(
+            &self,
+            _config: &tuulik_core::AiEngineConfigDto,
+        ) -> Result<tuulik_core::AiEngineConfigDto, String> {
+            Err("unused".to_owned())
+        }
+        fn probe_ai_slot(
+            &self,
+            _req: &tuulik_core::ProbeAiSlotRequest,
+        ) -> Result<tuulik_core::ProbeAiSlotResponseDto, String> {
+            Err("unused".to_owned())
+        }
+        fn list_rules(
+            &self,
+        ) -> Result<tuulik_core::RulesListResponseDto, String> {
+            Err("unused".to_owned())
+        }
+        fn mark_message_triage(
+            &self,
+            _req: &tuulik_core::MarkMessageTriageRequest,
+        ) -> Result<tuulik_core::MarkMessageTriageResponseDto, String> {
+            Err("unused".to_owned())
+        }
+        fn delete_rule(
+            &self,
+            _rule_id: &str,
+        ) -> Result<tuulik_core::DeleteRuleResponseDto, String> {
+            Err("unused".to_owned())
+        }
+        fn get_notification_policy(
+            &self,
+        ) -> Result<tuulik_core::NotificationPolicyDto, String> {
+            Err("unused".to_owned())
+        }
+        fn save_notification_policy(
+            &self,
+            _policy: &tuulik_core::NotificationPolicyDto,
+        ) -> Result<tuulik_core::NotificationPolicyDto, String> {
+            Err("unused".to_owned())
+        }
         fn shutdown_daemon(&self) -> Result<(), String> {
             Ok(())
         }

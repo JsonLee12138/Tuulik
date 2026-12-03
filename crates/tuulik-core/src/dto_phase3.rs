@@ -334,7 +334,7 @@ pub struct CorrectionMemorySummaryDto {
     pub original_category_id: Option<String>,
     pub corrected_category_id: String,
     pub corrected_urgency: Option<Urgency>,
-    pub user_note: String,
+    pub user_note: Option<String>,
     pub created_at: String,
 }
 
@@ -375,11 +375,11 @@ pub struct MarkMessageTriageRequest {
 pub struct MarkMessageTriageResponseDto {
     pub message_id: String,
     pub category_id: String,
-    pub urgency: Urgency,
+    pub urgency: Option<Urgency>,
     pub scope: TriageMarkScope,
     pub created_rule_id: Option<String>,
     pub created_memory_id: Option<String>,
-    pub multi_purpose_sender_warning: bool,
+    pub multi_purpose_sender_warning: Option<String>,
 }
 
 /// Phase 3A Contract #6 request payload: `delete_rule`.

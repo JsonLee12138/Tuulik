@@ -7,12 +7,15 @@ use std::time::{Duration, Instant};
 use serde_json::Value;
 use tempfile::TempDir;
 use tuulik_core::{
-    AccountSummaryDto, AiRoutingStatusDto, ApprovalProposalSummaryDto,
-    AuthMode, AutostartStatusDto, CategorySummaryDto, CreateAccountRequest,
-    CredentialKind, CredentialSummaryDto, DaemonStatusDto,
-    DeleteCredentialResponse, ListMessagesRequest, MarkMessageReadResponseDto,
-    MessageDetailDto, MessageListResponseDto, MessageSearchHitDto,
-    ProviderDetectionDto, RenderedMessageHtmlDto, SaveCredentialRequest,
+    AccountSummaryDto, AiEngineConfigDto, AiRoutingStatusDto,
+    ApprovalProposalSummaryDto, AuthMode, AutostartStatusDto,
+    CategorySummaryDto, CreateAccountRequest, CredentialKind,
+    CredentialSummaryDto, DaemonStatusDto, DeleteCredentialResponse,
+    DeleteRuleResponseDto, ListMessagesRequest, MarkMessageReadResponseDto,
+    MarkMessageTriageRequest, MarkMessageTriageResponseDto, MessageDetailDto,
+    MessageListResponseDto, MessageSearchHitDto, NotificationPolicyDto,
+    ProbeAiSlotRequest, ProbeAiSlotResponseDto, ProviderDetectionDto,
+    RenderedMessageHtmlDto, RulesListResponseDto, SaveCredentialRequest,
     SearchMessagesRequest, TraySyncSummaryDto, TriggerSyncResponseDto,
 };
 use tuulik_daemon::platform::{DesktopOs, WINDOWS_CREATE_NO_WINDOW};
@@ -542,6 +545,45 @@ impl DaemonBridge for HangingShutdownBridge {
     fn get_tray_summary(&self) -> Result<TraySyncSummaryDto, String> {
         Err("unused".to_owned())
     }
+    fn get_ai_config(&self) -> Result<AiEngineConfigDto, String> {
+        Err("unused".to_owned())
+    }
+    fn save_ai_config(
+        &self,
+        _config: &AiEngineConfigDto,
+    ) -> Result<AiEngineConfigDto, String> {
+        Err("unused".to_owned())
+    }
+    fn probe_ai_slot(
+        &self,
+        _req: &ProbeAiSlotRequest,
+    ) -> Result<ProbeAiSlotResponseDto, String> {
+        Err("unused".to_owned())
+    }
+    fn list_rules(&self) -> Result<RulesListResponseDto, String> {
+        Err("unused".to_owned())
+    }
+    fn mark_message_triage(
+        &self,
+        _req: &MarkMessageTriageRequest,
+    ) -> Result<MarkMessageTriageResponseDto, String> {
+        Err("unused".to_owned())
+    }
+    fn delete_rule(
+        &self,
+        _rule_id: &str,
+    ) -> Result<DeleteRuleResponseDto, String> {
+        Err("unused".to_owned())
+    }
+    fn get_notification_policy(&self) -> Result<NotificationPolicyDto, String> {
+        Err("unused".to_owned())
+    }
+    fn save_notification_policy(
+        &self,
+        _policy: &NotificationPolicyDto,
+    ) -> Result<NotificationPolicyDto, String> {
+        Err("unused".to_owned())
+    }
     fn shutdown_daemon(&self) -> Result<(), String> {
         std::thread::sleep(Duration::from_secs(5));
         Ok(())
@@ -939,6 +981,121 @@ fn app_state_forwards_autostart_and_tray_summary_while_webview_closed() {
     );
     state.lifecycle.mark_main_window_opened();
     assert!(state.lifecycle.snapshot().main_window_open);
+
+    server.shutdown();
+}
+
+#[test]
+fn app_state_forwards_all_eight_phase3a_commands_over_live_ipc() {
+    use tuulik_core::{AiSlotKind, TriageMarkScope, Urgency};
+
+    let dir = TempDir::new().expect("tempdir");
+    let server = DaemonServer::start(
+        DaemonConfig::for_data_dir(dir.path().to_path_buf())
+            .with_file_root_key()
+            .with_sync_executor(Arc::new(StaticSyncExecutor)),
+    )
+    .expect("start daemon server");
+
+    let spawner =
+        Arc::new(CallbackSpawner::new(|_| Err("should not spawn".to_owned())));
+    let launcher = DaemonLauncher::with_spawner(
+        DaemonLaunchConfig {
+            os: DesktopOs::current(),
+            data_dir: server.data_dir().to_path_buf(),
+            endpoint: server.endpoint().clone(),
+            daemon_bin: PathBuf::from("tuulik-daemon"),
+            connect_timeout: Duration::from_secs(2),
+            initial_backoff: Duration::from_millis(20),
+            max_backoff: Duration::from_millis(100),
+        },
+        spawner,
+    );
+    let state = AppState::new(Arc::new(LiveDaemonBridge::new(launcher)));
+
+    // 1 & 2. get_ai_config / save_ai_config
+    let mut cfg = state.ai_config().expect("get_ai_config");
+    cfg.global_preference_prompt = "Keep VIP emails instant".to_owned();
+    let saved_cfg = state.save_ai_config(&cfg).expect("save_ai_config");
+    assert_eq!(
+        saved_cfg.global_preference_prompt,
+        "Keep VIP emails instant"
+    );
+
+    // 3. probe_ai_slot (decision disabled returns structured ok=false cleanly)
+    let probe = state
+        .probe_ai_slot(&ProbeAiSlotRequest {
+            slot: AiSlotKind::Decision,
+            model_override: None,
+        })
+        .expect("probe_ai_slot");
+    assert!(!probe.ok);
+    assert_eq!(probe.slot, AiSlotKind::Decision);
+
+    // 7 & 8. get_notification_policy / save_notification_policy
+    let mut policy = state
+        .notification_policy()
+        .expect("get_notification_policy");
+    policy.digest_interval_minutes = 15;
+    policy.quiet_hours_enabled = true;
+    let saved_policy = state
+        .save_notification_policy(&policy)
+        .expect("save_notification_policy");
+    assert_eq!(saved_policy.digest_interval_minutes, 15);
+    assert!(saved_policy.quiet_hours_enabled);
+
+    // Seed a synced message so mark_message_triage -> list_rules -> delete_rule run end-to-end.
+    let acc = state
+        .create_account(&CreateAccountRequest {
+            email: "p3@163.com".to_owned(),
+            display_name: "P3".to_owned(),
+            provider_id: None,
+            auth_mode: AuthMode::AppPassword,
+            imap_host: None,
+            imap_port: None,
+            smtp_host: None,
+            smtp_port: None,
+            secret: "app-password-p3".to_owned(),
+        })
+        .expect("create_account");
+    let _ = state.trigger_account_sync(Some(&acc.id)).expect("sync");
+    let msg_id = state
+        .list_messages(&ListMessagesRequest::default())
+        .expect("list_messages")
+        .items[0]
+        .id
+        .clone();
+
+    // 5. mark_message_triage
+    let marked = state
+        .mark_message_triage(&MarkMessageTriageRequest {
+            message_id: msg_id,
+            category_id: "finance".to_owned(),
+            urgency: Some(Urgency::Digest),
+            scope: TriageMarkScope::DomainRule,
+            user_note: None,
+        })
+        .expect("mark_message_triage");
+    assert_eq!(marked.category_id, "finance");
+    assert_eq!(marked.urgency, Some(Urgency::Digest));
+    assert!(marked.multi_purpose_sender_warning.is_none());
+    let rule_id = marked.created_rule_id.expect("rule_id");
+
+    // 4. list_rules
+    let rules = state.list_rules().expect("list_rules");
+    assert_eq!(rules.hard_rules.len(), 1);
+    assert_eq!(rules.hard_rules[0].id, rule_id);
+
+    // 6. delete_rule
+    let deleted = state.delete_rule(&rule_id).expect("delete_rule");
+    assert!(deleted.deleted);
+    assert!(
+        state
+            .list_rules()
+            .expect("after delete")
+            .hard_rules
+            .is_empty()
+    );
 
     server.shutdown();
 }

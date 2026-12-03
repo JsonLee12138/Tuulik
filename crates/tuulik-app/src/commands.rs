@@ -10,13 +10,17 @@ use std::sync::Arc;
 
 use tauri::State;
 use tuulik_core::{
-    AccountSummaryDto, AiRoutingStatusDto, ApprovalProposalSummaryDto,
-    AuthMode, AutostartStatusDto, CategorySummaryDto, CreateAccountRequest,
-    CredentialKind, CredentialSummaryDto, DaemonStatusDto,
-    DeleteCredentialResponse, ListMessagesRequest, MarkMessageReadResponseDto,
-    MessageDetailDto, MessageListResponseDto, MessageSearchHitDto,
-    ProviderDetectionDto, SaveCredentialRequest, SearchMessagesRequest,
-    TraySyncSummaryDto, TriggerSyncResponseDto,
+    AccountSummaryDto, AiEngineConfigDto, AiRoutingStatusDto, AiSlotKind,
+    ApprovalProposalSummaryDto, AuthMode, AutostartStatusDto,
+    CategorySummaryDto, CreateAccountRequest, CredentialKind,
+    CredentialSummaryDto, DaemonStatusDto, DecisionSlotConfigDto,
+    DeleteCredentialResponse, DeleteRuleResponseDto, GenerativeSlotConfigDto,
+    ListMessagesRequest, MarkMessageReadResponseDto, MarkMessageTriageRequest,
+    MarkMessageTriageResponseDto, MessageDetailDto, MessageListResponseDto,
+    MessageSearchHitDto, NotificationPolicyDto, ProbeAiSlotRequest,
+    ProbeAiSlotResponseDto, ProviderDetectionDto, RulesListResponseDto,
+    SaveCredentialRequest, SearchMessagesRequest, TraySyncSummaryDto,
+    TriageMarkScope, TriggerSyncResponseDto, Urgency,
 };
 
 use crate::ipc_client::DaemonBridge;
@@ -147,6 +151,53 @@ impl AppState {
 
     pub fn tray_summary(&self) -> Result<TraySyncSummaryDto, String> {
         self.bridge.get_tray_summary()
+    }
+
+    pub fn ai_config(&self) -> Result<AiEngineConfigDto, String> {
+        self.bridge.get_ai_config()
+    }
+
+    pub fn save_ai_config(
+        &self,
+        config: &AiEngineConfigDto,
+    ) -> Result<AiEngineConfigDto, String> {
+        self.bridge.save_ai_config(config)
+    }
+
+    pub fn probe_ai_slot(
+        &self,
+        request: &ProbeAiSlotRequest,
+    ) -> Result<ProbeAiSlotResponseDto, String> {
+        self.bridge.probe_ai_slot(request)
+    }
+
+    pub fn list_rules(&self) -> Result<RulesListResponseDto, String> {
+        self.bridge.list_rules()
+    }
+
+    pub fn mark_message_triage(
+        &self,
+        request: &MarkMessageTriageRequest,
+    ) -> Result<MarkMessageTriageResponseDto, String> {
+        self.bridge.mark_message_triage(request)
+    }
+
+    pub fn delete_rule(
+        &self,
+        rule_id: &str,
+    ) -> Result<DeleteRuleResponseDto, String> {
+        self.bridge.delete_rule(rule_id)
+    }
+
+    pub fn notification_policy(&self) -> Result<NotificationPolicyDto, String> {
+        self.bridge.get_notification_policy()
+    }
+
+    pub fn save_notification_policy(
+        &self,
+        policy: &NotificationPolicyDto,
+    ) -> Result<NotificationPolicyDto, String> {
+        self.bridge.save_notification_policy(policy)
     }
 
     pub fn shutdown_daemon(&self) -> Result<(), String> {
@@ -484,4 +535,168 @@ pub async fn set_autostart_enabled(
 ) -> Result<AutostartStatusDto, String> {
     let bridge = state.bridge.clone();
     run_blocking_ipc(bridge, move |b| b.set_autostart_enabled(enabled)).await
+}
+
+/// Phase 3A Contract #1: `get_ai_config`.
+#[tauri::command]
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "Tauri command macro injects tauri::State<'_, AppState> by value"
+)]
+pub async fn get_ai_config(
+    state: State<'_, AppState>,
+) -> Result<AiEngineConfigDto, String> {
+    let bridge = state.bridge.clone();
+    run_blocking_ipc(bridge, DaemonBridge::get_ai_config).await
+}
+
+/// Phase 3A Contract #2: `save_ai_config`.
+///
+/// Matches frontend `invoke('save_ai_config', { decisionSlot, generativeSlot,
+/// globalPreferencePrompt, otpBypassSilent })`.
+#[tauri::command]
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "Tauri command macro injects arguments and tauri::State by value"
+)]
+pub async fn save_ai_config(
+    state: State<'_, AppState>,
+    decision_slot: DecisionSlotConfigDto,
+    generative_slot: GenerativeSlotConfigDto,
+    global_preference_prompt: String,
+    otp_bypass_silent: bool,
+) -> Result<AiEngineConfigDto, String> {
+    let config = AiEngineConfigDto {
+        decision_slot,
+        generative_slot,
+        global_preference_prompt,
+        otp_bypass_silent,
+    };
+    let bridge = state.bridge.clone();
+    run_blocking_ipc(bridge, move |b| b.save_ai_config(&config)).await
+}
+
+/// Phase 3A Contract #3: `probe_ai_slot`.
+///
+/// Matches frontend `invoke('probe_ai_slot', { slot, modelOverride? })`.
+#[tauri::command]
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "Tauri command macro injects arguments and tauri::State by value"
+)]
+pub async fn probe_ai_slot(
+    state: State<'_, AppState>,
+    slot: AiSlotKind,
+    model_override: Option<String>,
+) -> Result<ProbeAiSlotResponseDto, String> {
+    let request = ProbeAiSlotRequest {
+        slot,
+        model_override,
+    };
+    let bridge = state.bridge.clone();
+    run_blocking_ipc(bridge, move |b| b.probe_ai_slot(&request)).await
+}
+
+/// Phase 3A Contract #4: `list_rules`.
+#[tauri::command]
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "Tauri command macro injects tauri::State<'_, AppState> by value"
+)]
+pub async fn list_rules(
+    state: State<'_, AppState>,
+) -> Result<RulesListResponseDto, String> {
+    let bridge = state.bridge.clone();
+    run_blocking_ipc(bridge, DaemonBridge::list_rules).await
+}
+
+/// Phase 3A Contract #5: `mark_message_triage`.
+///
+/// Matches frontend `invoke('mark_message_triage', { messageId, categoryId,
+/// urgency?, scope, userNote? })`.
+#[tauri::command]
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "Tauri command macro injects arguments and tauri::State by value"
+)]
+pub async fn mark_message_triage(
+    state: State<'_, AppState>,
+    message_id: String,
+    category_id: String,
+    urgency: Option<Urgency>,
+    scope: TriageMarkScope,
+    user_note: Option<String>,
+) -> Result<MarkMessageTriageResponseDto, String> {
+    let request = MarkMessageTriageRequest {
+        message_id,
+        category_id,
+        urgency,
+        scope,
+        user_note,
+    };
+    let bridge = state.bridge.clone();
+    run_blocking_ipc(bridge, move |b| b.mark_message_triage(&request)).await
+}
+
+/// Phase 3A Contract #6: `delete_rule`.
+///
+/// Matches frontend `invoke('delete_rule', { ruleId })`.
+#[tauri::command]
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "Tauri command macro injects arguments and tauri::State by value"
+)]
+pub async fn delete_rule(
+    state: State<'_, AppState>,
+    rule_id: String,
+) -> Result<DeleteRuleResponseDto, String> {
+    let bridge = state.bridge.clone();
+    run_blocking_ipc(bridge, move |b| b.delete_rule(&rule_id)).await
+}
+
+/// Phase 3A Contract #7: `get_notification_policy`.
+#[tauri::command]
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "Tauri command macro injects tauri::State<'_, AppState> by value"
+)]
+pub async fn get_notification_policy(
+    state: State<'_, AppState>,
+) -> Result<NotificationPolicyDto, String> {
+    let bridge = state.bridge.clone();
+    run_blocking_ipc(bridge, DaemonBridge::get_notification_policy).await
+}
+
+/// Phase 3A Contract #8: `save_notification_policy`.
+///
+/// Matches frontend `invoke('save_notification_policy', {
+/// digestIntervalMinutes, digestFixedTimes, quietHoursEnabled,
+/// quietHoursStart, quietHoursEnd, otpBypassQuietHours, otpBypassSilent })`.
+#[tauri::command]
+#[allow(
+    clippy::needless_pass_by_value,
+    clippy::too_many_arguments,
+    reason = "Tauri v2 flat camelCase command signature matches frontend contract"
+)]
+pub async fn save_notification_policy(
+    state: State<'_, AppState>,
+    digest_interval_minutes: u32,
+    digest_fixed_times: Vec<String>,
+    quiet_hours_enabled: bool,
+    quiet_hours_start: String,
+    quiet_hours_end: String,
+    otp_bypass_quiet_hours: bool,
+    otp_bypass_silent: bool,
+) -> Result<NotificationPolicyDto, String> {
+    let policy = NotificationPolicyDto {
+        digest_interval_minutes,
+        digest_fixed_times,
+        quiet_hours_enabled,
+        quiet_hours_start,
+        quiet_hours_end,
+        otp_bypass_quiet_hours,
+        otp_bypass_silent,
+    };
+    let bridge = state.bridge.clone();
+    run_blocking_ipc(bridge, move |b| b.save_notification_policy(&policy)).await
 }

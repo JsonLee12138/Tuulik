@@ -5,6 +5,7 @@
 //!   subject fingerprinting.
 
 pub mod l0_engine;
+pub mod mark_service;
 pub mod otp;
 
 pub use self::l0_engine::{
@@ -260,6 +261,179 @@ mod tests {
         assert_eq!(
             compute_subject_fingerprint("Fwd: Invoice #99812 for Q4"),
             "invoice ## for q#"
+        );
+    }
+
+    #[test]
+    fn mark_service_handles_all_four_scopes_multi_purpose_warning_and_delete_rule()
+     {
+        use crate::domain::{AuthMode, SyncStatus, TriageSource};
+        use crate::dto::{NewAccount, NewMessage};
+        use crate::dto_phase3::{MarkMessageTriageRequest, TriageMarkScope};
+        use crate::service::TuulikService;
+
+        let service = TuulikService::new_in_memory().expect("svc");
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("time")
+            .as_secs()
+            .cast_signed();
+
+        service
+            .add_account(&NewAccount {
+                id: "acc-mark".to_owned(),
+                email: "user@example.com".to_owned(),
+                display_name: "User".to_owned(),
+                provider_id: "gmail".to_owned(),
+                auth_mode: AuthMode::AppPassword,
+                credential_ref: "tuulik.mail:acc-mark".to_owned(),
+                imap_host: "imap.gmail.com".to_owned(),
+                imap_port: 993,
+                smtp_host: "smtp.gmail.com".to_owned(),
+                smtp_port: 465,
+                sync_status: SyncStatus::Idle,
+                last_sync_at: None,
+                created_at: now - 100,
+            })
+            .expect("acc");
+
+        // Multi-purpose sender `noreply@cloud.com`: one verification email + one promo email.
+        for (id, uid, from, domain, cat, subj) in [
+            (
+                "m-1",
+                1,
+                "noreply@cloud.com",
+                "cloud.com",
+                "verification",
+                "Your OTP 482910",
+            ),
+            (
+                "m-2",
+                2,
+                "noreply@cloud.com",
+                "cloud.com",
+                "work",
+                "Cloud Summer Sale",
+            ),
+            (
+                "m-3",
+                3,
+                "vip@partner.io",
+                "partner.io",
+                "newsletter",
+                "Contract draft",
+            ),
+            (
+                "m-4",
+                4,
+                "news@blog.dev",
+                "blog.dev",
+                "work",
+                "Weekly roundup",
+            ),
+        ] {
+            service
+                .add_message(&NewMessage {
+                    id: id.to_owned(),
+                    account_id: "acc-mark".to_owned(),
+                    remote_uid: uid,
+                    thread_id: format!("thr-{uid}"),
+                    from_name: None,
+                    from_email: from.to_owned(),
+                    from_domain: domain.to_owned(),
+                    subject: subj.to_owned(),
+                    snippet: "Body".to_owned(),
+                    body_text: "Body".to_owned(),
+                    category_id: cat.to_owned(),
+                    urgency: Urgency::Digest,
+                    triage_source: TriageSource::L2Llm,
+                    is_read: false,
+                    is_starred: false,
+                    received_at: now - 60,
+                })
+                .expect("seed msg");
+        }
+
+        // 1. SingleMessage scope (urgency = None follows category default).
+        let single = service
+            .mark_message_triage(&MarkMessageTriageRequest {
+                message_id: "m-3".to_owned(),
+                category_id: "work".to_owned(),
+                urgency: None,
+                scope: TriageMarkScope::SingleMessage,
+                user_note: None,
+            })
+            .expect("single mark");
+        assert_eq!(single.category_id, "work");
+        assert_eq!(single.urgency, None);
+        assert!(single.created_rule_id.is_none());
+        assert!(single.created_memory_id.is_none());
+        assert!(single.multi_purpose_sender_warning.is_none());
+
+        // 2. SenderRule on multi-purpose sender (`noreply@cloud.com`) returns Some(warning)
+        //    and creates a pinned Silent rule when urgency == Some(Silent).
+        let sender_res = service
+            .mark_message_triage(&MarkMessageTriageRequest {
+                message_id: "m-2".to_owned(),
+                category_id: "promo".to_owned(),
+                urgency: Some(Urgency::Silent),
+                scope: TriageMarkScope::SenderRule,
+                user_note: None,
+            })
+            .expect("sender mark");
+        assert!(sender_res.multi_purpose_sender_warning.is_some());
+        assert_eq!(sender_res.urgency, Some(Urgency::Silent));
+        let sender_rule_id =
+            sender_res.created_rule_id.expect("created sender rule");
+
+        // 3. DomainRule on single-purpose sender (`blog.dev`) -> no warning.
+        let domain_res = service
+            .mark_message_triage(&MarkMessageTriageRequest {
+                message_id: "m-4".to_owned(),
+                category_id: "newsletter".to_owned(),
+                urgency: Some(Urgency::Silent),
+                scope: TriageMarkScope::DomainRule,
+                user_note: None,
+            })
+            .expect("domain mark");
+        assert!(domain_res.multi_purpose_sender_warning.is_none());
+        assert!(domain_res.created_rule_id.is_some());
+
+        // 4. SemanticMemory scope inserts into correction_memory with Option<String> userNote.
+        let mem_res = service
+            .mark_message_triage(&MarkMessageTriageRequest {
+                message_id: "m-2".to_owned(),
+                category_id: "promo".to_owned(),
+                urgency: Some(Urgency::Silent),
+                scope: TriageMarkScope::SemanticMemory,
+                user_note: Some("Cloud sales are promotional".to_owned()),
+            })
+            .expect("semantic memory mark");
+        assert!(mem_res.multi_purpose_sender_warning.is_none());
+        let mem_id = mem_res.created_memory_id.expect("created memory");
+
+        // 5. list_rules returns both hard rules and correction memories.
+        let listed = service.list_rules().expect("list_rules");
+        assert_eq!(listed.hard_rules.len(), 2);
+        assert_eq!(listed.correction_memories.len(), 1);
+        assert_eq!(listed.correction_memories[0].id, mem_id);
+        assert_eq!(
+            listed.correction_memories[0].user_note.as_deref(),
+            Some("Cloud sales are promotional")
+        );
+
+        // 6. delete_rule removes the rule and writes an audit log.
+        let before_audit = service.count_audit_logs().expect("audits");
+        let del = service.delete_rule(&sender_rule_id).expect("delete rule");
+        assert!(del.deleted);
+        let del_again = service
+            .delete_rule(&sender_rule_id)
+            .expect("idempotent delete");
+        assert!(!del_again.deleted);
+        assert!(service.count_audit_logs().expect("audits") > before_audit);
+        assert_eq!(
+            service.list_rules().expect("after delete").hard_rules.len(),
+            1
         );
     }
 }

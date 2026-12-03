@@ -10,12 +10,15 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use tuulik_core::{
-    AccountSummaryDto, AiRoutingStatusDto, ApprovalProposalSummaryDto,
-    AutostartStatusDto, CategorySummaryDto, CreateAccountRequest,
-    CredentialSummaryDto, DaemonStatusDto, DeleteCredentialResponse,
-    ListMessagesRequest, MarkMessageReadResponseDto, MessageDetailDto,
-    MessageListResponseDto, MessageSearchHitDto, ProviderDetectionDto,
-    RenderedMessageHtmlDto, SaveCredentialRequest, SearchMessagesRequest,
+    AccountSummaryDto, AiEngineConfigDto, AiRoutingStatusDto,
+    ApprovalProposalSummaryDto, AutostartStatusDto, CategorySummaryDto,
+    CreateAccountRequest, CredentialSummaryDto, DaemonStatusDto,
+    DeleteCredentialResponse, DeleteRuleResponseDto, ListMessagesRequest,
+    MarkMessageReadResponseDto, MarkMessageTriageRequest,
+    MarkMessageTriageResponseDto, MessageDetailDto, MessageListResponseDto,
+    MessageSearchHitDto, NotificationPolicyDto, ProbeAiSlotRequest,
+    ProbeAiSlotResponseDto, ProviderDetectionDto, RenderedMessageHtmlDto,
+    RulesListResponseDto, SaveCredentialRequest, SearchMessagesRequest,
     TraySyncSummaryDto, TriggerSyncResponseDto,
 };
 use tuulik_daemon::{DEFAULT_SHUTDOWN_IO_TIMEOUT, IpcClient, IpcError};
@@ -84,6 +87,29 @@ pub trait DaemonBridge: Send + Sync + fmt::Debug {
         enabled: bool,
     ) -> Result<AutostartStatusDto, String>;
     fn get_tray_summary(&self) -> Result<TraySyncSummaryDto, String>;
+    fn get_ai_config(&self) -> Result<AiEngineConfigDto, String>;
+    fn save_ai_config(
+        &self,
+        config: &AiEngineConfigDto,
+    ) -> Result<AiEngineConfigDto, String>;
+    fn probe_ai_slot(
+        &self,
+        req: &ProbeAiSlotRequest,
+    ) -> Result<ProbeAiSlotResponseDto, String>;
+    fn list_rules(&self) -> Result<RulesListResponseDto, String>;
+    fn mark_message_triage(
+        &self,
+        req: &MarkMessageTriageRequest,
+    ) -> Result<MarkMessageTriageResponseDto, String>;
+    fn delete_rule(
+        &self,
+        rule_id: &str,
+    ) -> Result<DeleteRuleResponseDto, String>;
+    fn get_notification_policy(&self) -> Result<NotificationPolicyDto, String>;
+    fn save_notification_policy(
+        &self,
+        policy: &NotificationPolicyDto,
+    ) -> Result<NotificationPolicyDto, String>;
     fn shutdown_daemon(&self) -> Result<(), String>;
 }
 
@@ -321,6 +347,62 @@ impl DaemonBridge for LiveDaemonBridge {
 
     fn get_tray_summary(&self) -> Result<TraySyncSummaryDto, String> {
         self.execute(IpcClient::get_tray_summary)
+    }
+
+    fn get_ai_config(&self) -> Result<AiEngineConfigDto, String> {
+        self.execute(IpcClient::get_ai_config)
+    }
+
+    fn save_ai_config(
+        &self,
+        config: &AiEngineConfigDto,
+    ) -> Result<AiEngineConfigDto, String> {
+        self.execute(|client| client.save_ai_config(config))
+    }
+
+    fn probe_ai_slot(
+        &self,
+        req: &ProbeAiSlotRequest,
+    ) -> Result<ProbeAiSlotResponseDto, String> {
+        // Isolate AI network/CLI probe onto a dedicated short-lived IPC
+        // connection so slow endpoints never block concurrent UI reads.
+        let mut client = self
+            .launcher
+            .connect_or_launch()
+            .map_err(|err| err.to_string())?;
+        client
+            .set_io_timeout(Some(Duration::from_secs(20)))
+            .map_err(|err| err.to_string())?;
+        client.probe_ai_slot(req).map_err(|err| err.to_string())
+    }
+
+    fn list_rules(&self) -> Result<RulesListResponseDto, String> {
+        self.execute(IpcClient::list_rules)
+    }
+
+    fn mark_message_triage(
+        &self,
+        req: &MarkMessageTriageRequest,
+    ) -> Result<MarkMessageTriageResponseDto, String> {
+        self.execute(|client| client.mark_message_triage(req))
+    }
+
+    fn delete_rule(
+        &self,
+        rule_id: &str,
+    ) -> Result<DeleteRuleResponseDto, String> {
+        self.execute(|client| client.delete_rule(rule_id))
+    }
+
+    fn get_notification_policy(&self) -> Result<NotificationPolicyDto, String> {
+        self.execute(IpcClient::get_notification_policy)
+    }
+
+    fn save_notification_policy(
+        &self,
+        policy: &NotificationPolicyDto,
+    ) -> Result<NotificationPolicyDto, String> {
+        self.execute(|client| client.save_notification_policy(policy))
     }
 
     fn shutdown_daemon(&self) -> Result<(), String> {

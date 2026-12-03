@@ -35,8 +35,10 @@ use crate::dto::{
     SearchMessagesRequest,
 };
 use crate::dto_phase3::{
-    AiEngineConfigDto, DecisionSlotProvider, NotificationPolicyDto,
-    validate_ai_engine_config, validate_notification_policy,
+    AiEngineConfigDto, DecisionSlotProvider, DeleteRuleResponseDto,
+    MarkMessageTriageRequest, MarkMessageTriageResponseDto,
+    NotificationPolicyDto, RulesListResponseDto, validate_ai_engine_config,
+    validate_notification_policy,
 };
 use crate::error::CoreError;
 use crate::sanitizer::{
@@ -1136,6 +1138,29 @@ impl TuulikService {
         self.lock_storage()?.count_pending_digest_items()
     }
 
+    /// Phase 3A Contract #4: `list_rules`.
+    pub fn list_rules(&self) -> Result<RulesListResponseDto, CoreError> {
+        self.lock_storage()?.list_rules_and_memories()
+    }
+
+    /// Phase 3A Contract #5: `mark_message_triage`.
+    pub fn mark_message_triage(
+        &self,
+        req: &MarkMessageTriageRequest,
+    ) -> Result<MarkMessageTriageResponseDto, CoreError> {
+        self.lock_storage()?
+            .mark_message_triage(req, unix_now_secs())
+    }
+
+    /// Phase 3A Contract #6: `delete_rule`.
+    pub fn delete_rule(
+        &self,
+        rule_id: &str,
+    ) -> Result<DeleteRuleResponseDto, CoreError> {
+        self.lock_storage()?
+            .delete_rule_with_audit(rule_id, unix_now_secs())
+    }
+
     /// Evaluate enabled L0 hard rules against `input` and increment `hit_count`
     /// atomically on match (`< 5ms`, `0` tokens).
     pub fn evaluate_and_record_l0_rule(
@@ -1343,7 +1368,7 @@ fn validate_credential_secret(secret: &str) -> Result<(), CoreError> {
 
 /// Format a Unix epoch timestamp (seconds) into UTC RFC-3339
 /// (`YYYY-MM-DDTHH:MM:SSZ`) using pure integer civil-date arithmetic.
-fn format_unix_rfc3339(epoch_secs: i64) -> String {
+pub(crate) fn format_unix_rfc3339(epoch_secs: i64) -> String {
     let secs = epoch_secs.max(0);
     let days = secs / 86_400;
     let rem = secs % 86_400;

@@ -28,15 +28,19 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use thiserror::Error;
+use tuulik_ai::{CancelToken, DEFAULT_PROBE_TIMEOUT, probe_ai_slot};
 use tuulik_core::{
-    AccountSummaryDto, AiRoutingStatusDto, ApprovalProposalSummaryDto,
-    AutostartStatusDto, CategorySummaryDto, CoreError, CreateAccountRequest,
-    CredentialKind, CredentialSummaryDto, DaemonStatusDto,
-    DeleteCredentialRequest, DeleteCredentialResponse,
-    DetectMailProviderRequest, GetMessageDetailRequest, ListMessagesRequest,
-    MarkMessageReadRequest, MarkMessageReadResponseDto, MessageDetailDto,
-    MessageListResponseDto, MessageSearchHitDto, ProviderDetectionDto,
-    RenderMessageHtmlRequest, RenderedMessageHtmlDto, SaveCredentialRequest,
+    AccountSummaryDto, AiEngineConfigDto, AiRoutingStatusDto,
+    ApprovalProposalSummaryDto, AutostartStatusDto, CategorySummaryDto,
+    CoreError, CreateAccountRequest, CredentialKind, CredentialSummaryDto,
+    DaemonStatusDto, DeleteCredentialRequest, DeleteCredentialResponse,
+    DeleteRuleRequest, DeleteRuleResponseDto, DetectMailProviderRequest,
+    GetMessageDetailRequest, ListMessagesRequest, MarkMessageReadRequest,
+    MarkMessageReadResponseDto, MarkMessageTriageRequest,
+    MarkMessageTriageResponseDto, MessageDetailDto, MessageListResponseDto,
+    MessageSearchHitDto, NotificationPolicyDto, ProbeAiSlotRequest,
+    ProbeAiSlotResponseDto, ProviderDetectionDto, RenderMessageHtmlRequest,
+    RenderedMessageHtmlDto, RulesListResponseDto, SaveCredentialRequest,
     SearchMessagesRequest, SetAutostartEnabledRequest, TraySyncSummaryDto,
     TriggerAccountSyncRequest, TriggerSyncResponseDto, TuulikService,
     write_atomic_private,
@@ -714,6 +718,61 @@ impl IpcDispatcher {
                     payload.allow_remote_images,
                 )?)?
             }
+            "get_ai_config" | "ai.get_config" => {
+                serde_json::to_value(self.service.get_ai_config()?)?
+            }
+            "save_ai_config" | "ai.save_config" => {
+                let payload: AiEngineConfigDto = serde_json::from_value(params)
+                    .map_err(|err| IpcError::InvalidParams(err.to_string()))?;
+                serde_json::to_value(self.service.save_ai_config(&payload)?)?
+            }
+            "probe_ai_slot" | "ai.probe_slot" | "ai.probe_and_benchmark" => {
+                let payload: ProbeAiSlotRequest =
+                    serde_json::from_value(params).map_err(|err| {
+                        IpcError::InvalidParams(err.to_string())
+                    })?;
+                let config = self.service.get_ai_config()?;
+                let store = self.service.credential_store().map(Arc::as_ref);
+                let result = probe_ai_slot(
+                    &config,
+                    store,
+                    &payload,
+                    &CancelToken::new(),
+                    DEFAULT_PROBE_TIMEOUT,
+                );
+                serde_json::to_value(result)?
+            }
+            "list_rules" | "triage.list_rules" => {
+                serde_json::to_value(self.service.list_rules()?)?
+            }
+            "mark_message_triage" | "triage.mark_message" => {
+                let payload: MarkMessageTriageRequest =
+                    serde_json::from_value(params).map_err(|err| {
+                        IpcError::InvalidParams(err.to_string())
+                    })?;
+                serde_json::to_value(
+                    self.service.mark_message_triage(&payload)?,
+                )?
+            }
+            "delete_rule" | "triage.delete_rule" => {
+                let payload: DeleteRuleRequest = serde_json::from_value(params)
+                    .map_err(|err| IpcError::InvalidParams(err.to_string()))?;
+                serde_json::to_value(
+                    self.service.delete_rule(&payload.rule_id)?,
+                )?
+            }
+            "get_notification_policy" | "bell.get_policy" => {
+                serde_json::to_value(self.service.get_notification_policy()?)?
+            }
+            "save_notification_policy" | "bell.save_policy" => {
+                let payload: NotificationPolicyDto =
+                    serde_json::from_value(params).map_err(|err| {
+                        IpcError::InvalidParams(err.to_string())
+                    })?;
+                serde_json::to_value(
+                    self.service.save_notification_policy(&payload)?,
+                )?
+            }
             other => return Err(IpcError::UnknownMethod(other.to_owned())),
         };
 
@@ -1048,6 +1107,62 @@ impl IpcClient {
             allow_remote_images,
         })?;
         self.call("render_message_html", params)
+    }
+
+    pub fn get_ai_config(&mut self) -> Result<AiEngineConfigDto, IpcError> {
+        self.call("get_ai_config", Value::Null)
+    }
+
+    pub fn save_ai_config(
+        &mut self,
+        config: &AiEngineConfigDto,
+    ) -> Result<AiEngineConfigDto, IpcError> {
+        let params = serde_json::to_value(config)?;
+        self.call("save_ai_config", params)
+    }
+
+    pub fn probe_ai_slot(
+        &mut self,
+        req: &ProbeAiSlotRequest,
+    ) -> Result<ProbeAiSlotResponseDto, IpcError> {
+        let params = serde_json::to_value(req)?;
+        self.call("probe_ai_slot", params)
+    }
+
+    pub fn list_rules(&mut self) -> Result<RulesListResponseDto, IpcError> {
+        self.call("list_rules", Value::Null)
+    }
+
+    pub fn mark_message_triage(
+        &mut self,
+        req: &MarkMessageTriageRequest,
+    ) -> Result<MarkMessageTriageResponseDto, IpcError> {
+        let params = serde_json::to_value(req)?;
+        self.call("mark_message_triage", params)
+    }
+
+    pub fn delete_rule(
+        &mut self,
+        rule_id: &str,
+    ) -> Result<DeleteRuleResponseDto, IpcError> {
+        let params = serde_json::to_value(DeleteRuleRequest {
+            rule_id: rule_id.to_owned(),
+        })?;
+        self.call("delete_rule", params)
+    }
+
+    pub fn get_notification_policy(
+        &mut self,
+    ) -> Result<NotificationPolicyDto, IpcError> {
+        self.call("get_notification_policy", Value::Null)
+    }
+
+    pub fn save_notification_policy(
+        &mut self,
+        policy: &NotificationPolicyDto,
+    ) -> Result<NotificationPolicyDto, IpcError> {
+        let params = serde_json::to_value(policy)?;
+        self.call("save_notification_policy", params)
     }
 }
 
