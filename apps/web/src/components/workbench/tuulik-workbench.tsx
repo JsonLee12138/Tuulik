@@ -22,6 +22,7 @@ import { CommandPalette } from "./command-palette";
 import { MessageListPane } from "./message-list-pane";
 import { PHASE_1B_PREVIEW_MESSAGES } from "./preview-messages";
 import { ReadingPane } from "./reading-pane";
+import { SettingsSheet } from "./settings-sheet";
 import { SidebarNav } from "./sidebar-nav";
 import { StatusBar } from "./status-bar";
 
@@ -50,6 +51,7 @@ export function TuulikWorkbench() {
   const [commandOpen, setCommandOpen] = useState(false);
   const [approvalsOpen, setApprovalsOpen] = useState(false);
   const [aiRoutingOpen, setAiRoutingOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
 
   const accounts = useMemo(() => accountsQuery.data ?? [], [accountsQuery.data]);
   const categories = useMemo(() => categoriesQuery.data ?? [], [categoriesQuery.data]);
@@ -297,6 +299,7 @@ export function TuulikWorkbench() {
           onOpenCommandPalette={() => setCommandOpen(true)}
           onOpenApprovals={() => setApprovalsOpen(true)}
           onOpenAiRouting={() => setAiRoutingOpen(true)}
+          onOpenSettings={() => setSettingsOpen(true)}
           onRetryLoad={handleRetryAll}
         />
 
@@ -367,6 +370,11 @@ export function TuulikWorkbench() {
         }}
       />
 
+      <SettingsSheet
+        open={settingsOpen}
+        onOpenChange={setSettingsOpen}
+      />
+
       <CommandPalette
         open={commandOpen}
         onOpenChange={setCommandOpen}
@@ -379,6 +387,7 @@ export function TuulikWorkbench() {
         onSelectCategory={handleSelectCategory}
         onOpenApprovals={() => setApprovalsOpen(true)}
         onOpenAiRouting={() => setAiRoutingOpen(true)}
+        onOpenSettings={() => setSettingsOpen(true)}
         onToggleBatchMode={handleToggleBatchMode}
       />
     </div>

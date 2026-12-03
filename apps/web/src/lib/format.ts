@@ -1,4 +1,9 @@
-import type { AccountSyncStatus, UrgencyLevel } from "@/services/transport";
+import type {
+  AccountSyncStatus,
+  ApprovalProposalKind,
+  CredentialKind,
+  UrgencyLevel,
+} from "@/services/transport";
 
 export function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) {
@@ -35,15 +40,26 @@ export function formatScheduleLabel(value: string | null): string {
   if (!value) {
     return "未计划";
   }
-  const parsed = new Date(value);
+  const trimmed = value.trim();
+  if (!trimmed) {
+    return "未计划";
+  }
+  const parsed = new Date(trimmed);
   if (Number.isNaN(parsed.getTime())) {
-    return value;
+    return trimmed;
   }
   const month = String(parsed.getMonth() + 1).padStart(2, "0");
   const day = String(parsed.getDate()).padStart(2, "0");
   const hours = String(parsed.getHours()).padStart(2, "0");
   const minutes = String(parsed.getMinutes()).padStart(2, "0");
   return `${month}-${day} ${hours}:${minutes}`;
+}
+
+export function formatApprovalWindow(value: string | null): string {
+  if (!value || value.trim().length === 0) {
+    return "待分配审阅窗口";
+  }
+  return formatScheduleLabel(value.trim());
 }
 
 const PROVIDER_LABELS: Record<string, string> = {
@@ -74,7 +90,7 @@ export const SYNC_STATUS_META: Record<AccountSyncStatus, SyncStatusMeta> = {
   idle: { label: "IDLE 保活", dotClass: "bg-emerald-500" },
   syncing: { label: "同步中", dotClass: "bg-sky-500" },
   error: { label: "连接异常", dotClass: "bg-destructive" },
-  auth_expired: { label: "需重新授权", dotClass: "bg-amber-500" },
+  authExpired: { label: "需重新授权", dotClass: "bg-amber-500" },
 };
 
 const FALLBACK_SYNC_STATUS_META: SyncStatusMeta = {
@@ -139,13 +155,49 @@ export function getCategoryDotClass(colorToken: string): string {
   return CATEGORY_DOT_CLASSES[colorToken] ?? "bg-neutral-400";
 }
 
-const APPROVAL_KIND_LABELS: Record<string, string> = {
-  expunge_messages: "高危永久删除 · 需 OS 鉴权",
-  batch_cleanup: "批量清理提案",
-  rule_distillation: "规则蒸馏优化",
-  unsubscribe_sender: "静默 / RFC 8058 退订",
+export const APPROVAL_KIND_LABELS: Record<ApprovalProposalKind, string> = {
+  expungeMessages: "高危永久删除 · 需 OS 鉴权",
+  bulkCrossCategoryDelete: "跨分类批量删除 · 需 OS 鉴权",
+  highRiskUnsubscribe: "高风险退订 / 静默",
+  highRiskRuleChange: "高影响规则变更",
 };
 
 export function getApprovalKindLabel(kind: string): string {
-  return APPROVAL_KIND_LABELS[kind] ?? kind;
+  return (APPROVAL_KIND_LABELS as Record<string, string | undefined>)[kind] ?? kind;
+}
+
+export function isDestructiveApprovalKind(kind: string): boolean {
+  return kind === "expungeMessages" || kind === "bulkCrossCategoryDelete";
+}
+
+const APPROVAL_SOURCE_LABELS: Record<string, string> = {
+  mcpClient: "MCP 客户端",
+  daemonDistill: "守护进程蒸馏",
+  bulkCleanup: "批量清理护栏",
+  userWorkflow: "用户工作流",
+};
+
+export function getApprovalSourceLabel(source: string): string {
+  return APPROVAL_SOURCE_LABELS[source] ?? source;
+}
+
+export const CREDENTIAL_KIND_LABELS: Record<CredentialKind, string> = {
+  mailPassword: "邮箱密码",
+  mailOauthToken: "邮箱 OAuth 令牌",
+  aiApiKey: "AI API Key",
+  custom: "自定义",
+};
+
+export const CREDENTIAL_KIND_OPTIONS: ReadonlyArray<{
+  value: CredentialKind;
+  label: string;
+}> = [
+  { value: "mailPassword", label: CREDENTIAL_KIND_LABELS.mailPassword },
+  { value: "mailOauthToken", label: CREDENTIAL_KIND_LABELS.mailOauthToken },
+  { value: "aiApiKey", label: CREDENTIAL_KIND_LABELS.aiApiKey },
+  { value: "custom", label: CREDENTIAL_KIND_LABELS.custom },
+];
+
+export function getCredentialKindLabel(kind: string): string {
+  return (CREDENTIAL_KIND_LABELS as Record<string, string | undefined>)[kind] ?? kind;
 }

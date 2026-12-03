@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -6,6 +7,44 @@ const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
 const distDir = path.join(rootDir, "dist");
 const clientDir = path.join(distDir, "client");
 const serverDir = path.join(distDir, "server");
+
+/**
+ * Extracts any framework-emitted inline `<script>` blocks (such as TanStack
+ * Router hydration/scroll-restoration bootstrap scripts) into external
+ * same-origin files under `dist/assets/` so the final SPA shell strictly
+ * satisfies Tauri's `script-src 'self'` CSP with zero inline script execution.
+ */
+function externalizeInlineScripts(indexHtmlPath) {
+  const html = fs.readFileSync(indexHtmlPath, "utf8");
+  const assetsDir = path.join(distDir, "assets");
+  fs.mkdirSync(assetsDir, { recursive: true });
+
+  let extractedCount = 0;
+  const rewritten = html.replace(
+    /<script\b([^>]*)>([\s\S]*?)<\/script>/gi,
+    (fullMatch, rawAttrs, rawBody) => {
+      const attrs = String(rawAttrs ?? "");
+      const body = String(rawBody ?? "");
+      if (/\bsrc\s*=/i.test(attrs) || body.trim().length === 0) {
+        return fullMatch;
+      }
+
+      const digest = crypto.createHash("sha256").update(body).digest("hex").slice(0, 12);
+      const fileName = `spa-boot-${digest}.js`;
+      const outputPath = path.join(assetsDir, fileName);
+      fs.writeFileSync(outputPath, body, "utf8");
+      extractedCount += 1;
+
+      const normalizedAttrs = attrs.trim().length > 0 ? ` ${attrs.trim()}` : "";
+      return `<script${normalizedAttrs} src="/assets/${fileName}"></script>`;
+    },
+  );
+
+  if (extractedCount > 0) {
+    fs.writeFileSync(indexHtmlPath, rewritten, "utf8");
+  }
+  return extractedCount;
+}
 
 function promoteClientSpaBundle() {
   if (!fs.existsSync(distDir)) {
@@ -46,9 +85,23 @@ function promoteClientSpaBundle() {
       );
     }
 
-    console.log(`[tuulik-web] Pure SPA bundle ready at ${indexHtmlPath}`);
+    const themeInitPath = path.join(distDir, "theme-init.js");
+    if (!fs.existsSync(themeInitPath)) {
+      throw new Error(`Expected external theme boot script at ${themeInitPath}`);
+    }
+
+    const extractedCount = externalizeInlineScripts(indexHtmlPath);
+
+    console.log(
+      `[tuulik-web] Pure SPA bundle ready at ${indexHtmlPath} (externalized ${extractedCount} framework bootstrap script(s))`,
+    );
   } catch (error) {
-    if (movedDistToBackup && backupDistDir && fs.existsSync(backupDistDir) && !fs.existsSync(distDir)) {
+    if (
+      movedDistToBackup &&
+      backupDistDir &&
+      fs.existsSync(backupDistDir) &&
+      !fs.existsSync(distDir)
+    ) {
       try {
         fs.renameSync(backupDistDir, distDir);
       } catch (rollbackError) {

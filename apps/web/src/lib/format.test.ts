@@ -1,12 +1,17 @@
 import { describe, expect, it } from "vitest";
 import {
+  formatApprovalWindow,
   formatBytes,
   formatHitRate,
   formatScheduleLabel,
+  getApprovalKindLabel,
+  getApprovalSourceLabel,
+  getCredentialKindLabel,
   getProviderLabel,
   getSyncStatusMeta,
   getUrgencyMeta,
   hitRateToPercent,
+  isDestructiveApprovalKind,
 } from "./format";
 
 describe("Presentation format helpers", () => {
@@ -37,20 +42,53 @@ describe("Presentation format helpers", () => {
     expect(formatHitRate(Number.POSITIVE_INFINITY)).toBe("0.0%");
   });
 
-  it("formats ISO timestamps and falls back gracefully", () => {
+  it("formats ISO timestamps and nullable approval windows gracefully", () => {
     expect(formatScheduleLabel(null)).toBe("未计划");
+    expect(formatScheduleLabel("   ")).toBe("未计划");
     expect(formatScheduleLabel("今日 18:30")).toBe("今日 18:30");
     expect(formatScheduleLabel("2026-12-04T03:00:00+08:00")).toMatch(/\d{2}-\d{2} \d{2}:\d{2}/);
+
+    expect(formatApprovalWindow(null)).toBe("待分配审阅窗口");
+    expect(formatApprovalWindow("")).toBe("待分配审阅窗口");
+    expect(formatApprovalWindow("   ")).toBe("待分配审阅窗口");
+    expect(formatApprovalWindow("今日 18:30 合并审阅窗")).toBe("今日 18:30 合并审阅窗");
+    expect(formatApprovalWindow("2026-12-04T18:30:00+08:00")).toMatch(/\d{2}-\d{2} \d{2}:\d{2}/);
   });
 
-  it("maps provider identifiers, sync statuses, and urgency levels with safe fallbacks", () => {
+  it("maps camelCase domain enums and credential kinds with safe fallbacks", () => {
     expect(getProviderLabel("netease_163")).toBe("网易 163");
     expect(getProviderLabel("qq")).toBe("QQ 邮箱");
     expect(getProviderLabel("gmail")).toBe("Gmail");
     expect(getProviderLabel("unknown_provider")).toBe("unknown_provider");
 
     expect(getSyncStatusMeta("idle").label).toBe("IDLE 保活");
+    expect(getSyncStatusMeta("syncing").label).toBe("同步中");
+    expect(getSyncStatusMeta("error").label).toBe("连接异常");
+    expect(getSyncStatusMeta("authExpired").label).toBe("需重新授权");
     expect(getSyncStatusMeta("future_state").label).toBe("状态未知");
+
+    expect(getApprovalKindLabel("expungeMessages")).toContain("永久删除");
+    expect(getApprovalKindLabel("bulkCrossCategoryDelete")).toContain("跨分类批量删除");
+    expect(getApprovalKindLabel("highRiskUnsubscribe")).toContain("退订");
+    expect(getApprovalKindLabel("highRiskRuleChange")).toContain("规则变更");
+    expect(getApprovalKindLabel("futureKind")).toBe("futureKind");
+
+    expect(isDestructiveApprovalKind("expungeMessages")).toBe(true);
+    expect(isDestructiveApprovalKind("bulkCrossCategoryDelete")).toBe(true);
+    expect(isDestructiveApprovalKind("highRiskUnsubscribe")).toBe(false);
+    expect(isDestructiveApprovalKind("highRiskRuleChange")).toBe(false);
+
+    expect(getApprovalSourceLabel("mcpClient")).toBe("MCP 客户端");
+    expect(getApprovalSourceLabel("daemonDistill")).toBe("守护进程蒸馏");
+    expect(getApprovalSourceLabel("bulkCleanup")).toBe("批量清理护栏");
+    expect(getApprovalSourceLabel("userWorkflow")).toBe("用户工作流");
+    expect(getApprovalSourceLabel("customSource")).toBe("customSource");
+
+    expect(getCredentialKindLabel("mailPassword")).toBe("邮箱密码");
+    expect(getCredentialKindLabel("mailOauthToken")).toBe("邮箱 OAuth 令牌");
+    expect(getCredentialKindLabel("aiApiKey")).toBe("AI API Key");
+    expect(getCredentialKindLabel("custom")).toBe("自定义");
+    expect(getCredentialKindLabel("futureKind")).toBe("futureKind");
 
     expect(getUrgencyMeta("instant").shortLabel).toBe("Instant");
     expect(getUrgencyMeta("future_urgency").shortLabel).toBe("Digest");

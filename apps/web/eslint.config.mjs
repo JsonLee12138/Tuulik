@@ -61,6 +61,15 @@ export default tseslint.config(
     },
   },
   {
+    files: ["public/**/*.js"],
+    languageOptions: {
+      ecmaVersion: 2022,
+      globals: {
+        ...globals.browser,
+      },
+    },
+  },
+  {
     files: ["scripts/**/*.mjs", "vite.config.ts", "vitest.config.ts", "eslint.config.mjs"],
     languageOptions: {
       ecmaVersion: 2022,

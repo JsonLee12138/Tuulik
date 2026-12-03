@@ -5,7 +5,11 @@ import {
   type AiRoutingStatus,
   type ApprovalProposalSummary,
   type CategorySummary,
+  type CredentialSummary,
   type DaemonStatus,
+  type DeleteCredentialInput,
+  type DeleteCredentialResult,
+  type SaveCredentialInput,
   type TuulikTransport,
 } from "./types";
 
@@ -40,5 +44,25 @@ export class TauriTransport implements TuulikTransport {
 
   getAiRoutingStatus(): Promise<AiRoutingStatus> {
     return this.invoker<AiRoutingStatus>(TUULIK_COMMANDS.getAiRoutingStatus);
+  }
+
+  listCredentials(): Promise<CredentialSummary[]> {
+    return this.invoker<CredentialSummary[]>(TUULIK_COMMANDS.listCredentials);
+  }
+
+  saveCredential(input: SaveCredentialInput): Promise<CredentialSummary> {
+    return this.invoker<CredentialSummary>(TUULIK_COMMANDS.saveCredential, {
+      id: input.id,
+      label: input.label,
+      kind: input.kind,
+      accountOrProvider: input.accountOrProvider,
+      secret: input.secret,
+    });
+  }
+
+  deleteCredential(input: DeleteCredentialInput): Promise<DeleteCredentialResult> {
+    return this.invoker<DeleteCredentialResult>(TUULIK_COMMANDS.deleteCredential, {
+      id: input.id,
+    });
   }
 }

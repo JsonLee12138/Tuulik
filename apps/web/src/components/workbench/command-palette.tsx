@@ -3,6 +3,7 @@ import {
   CheckSquareIcon,
   CpuIcon,
   InboxIcon,
+  KeyRoundIcon,
   MailIcon,
   MoonIcon,
   ShieldAlertIcon,
@@ -36,6 +37,7 @@ export interface CommandPaletteProps {
   onSelectCategory: (categoryId: string) => void;
   onOpenApprovals: () => void;
   onOpenAiRouting: () => void;
+  onOpenSettings: () => void;
   onToggleBatchMode: () => void;
 }
 
@@ -51,6 +53,7 @@ export function CommandPalette({
   onSelectCategory,
   onOpenApprovals,
   onOpenAiRouting,
+  onOpenSettings,
   onToggleBatchMode,
 }: CommandPaletteProps) {
   const { resolvedTheme, toggleTheme } = useTheme();
@@ -107,6 +110,14 @@ export function CommandPalette({
               <CpuIcon aria-hidden="true" />
               <span>打开 AI 引擎与规则蒸馏设置</span>
               <CommandShortcut>L0/L1/L2</CommandShortcut>
+            </CommandItem>
+            <CommandItem
+              value="设置 凭据管理 密钥 settings credentials"
+              onSelect={() => runAndClose(onOpenSettings)}
+            >
+              <KeyRoundIcon aria-hidden="true" />
+              <span>打开设置与凭据管理</span>
+              <CommandShortcut>Settings</CommandShortcut>
             </CommandItem>
           </CommandGroup>
 

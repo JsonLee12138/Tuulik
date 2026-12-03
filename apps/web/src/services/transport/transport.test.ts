@@ -5,6 +5,7 @@ import {
   DEFAULT_MOCK_AI_ROUTING,
   DEFAULT_MOCK_APPROVALS,
   DEFAULT_MOCK_CATEGORIES,
+  DEFAULT_MOCK_CREDENTIALS,
   DEFAULT_MOCK_DAEMON_STATUS,
   TUULIK_COMMANDS,
   TauriTransport,
@@ -39,7 +40,16 @@ describe("Tuulik Transport Layer", () => {
     expect(browserTransport.mode).toBe("browser-mock");
   });
 
-  it("invokes all 5 Day-1 Tauri command names with exact contract signatures", async () => {
+  it("invokes all Day-1 and Day-2 Tauri command names with exact camelCase contract payloads", async () => {
+    const savedCredential = {
+      id: "ai.anthropic.primary",
+      label: "Anthropic API Key",
+      kind: "aiApiKey" as const,
+      accountOrProvider: "Anthropic",
+      updatedAt: "2026-12-03T16:00:00+08:00",
+      configured: true,
+    };
+
     const invoker = vi.fn(async (command: string) => {
       switch (command) {
         case TUULIK_COMMANDS.getDaemonStatus:
@@ -52,27 +62,64 @@ describe("Tuulik Transport Layer", () => {
           return DEFAULT_MOCK_APPROVALS;
         case TUULIK_COMMANDS.getAiRoutingStatus:
           return DEFAULT_MOCK_AI_ROUTING;
+        case TUULIK_COMMANDS.listCredentials:
+          return DEFAULT_MOCK_CREDENTIALS;
+        case TUULIK_COMMANDS.saveCredential:
+          return savedCredential;
+        case TUULIK_COMMANDS.deleteCredential:
+          return { deleted: true };
         default:
           throw new Error(`Unexpected command: ${command}`);
       }
     });
 
-    const transport = new TauriTransport(invoker as <T>(cmd: string) => Promise<T>);
+    const transport = new TauriTransport(
+      invoker as <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>,
+    );
 
-    const [daemon, accounts, categories, approvals, aiRouting] = await Promise.all([
+    const [
+      daemon,
+      accounts,
+      categories,
+      approvals,
+      aiRouting,
+      credentials,
+      saved,
+      deleted,
+    ] = await Promise.all([
       transport.getDaemonStatus(),
       transport.listAccounts(),
       transport.listCategories(),
       transport.listPendingApprovals(),
       transport.getAiRoutingStatus(),
+      transport.listCredentials(),
+      transport.saveCredential({
+        id: "ai.anthropic.primary",
+        label: "Anthropic API Key",
+        kind: "aiApiKey",
+        accountOrProvider: "Anthropic",
+        secret: "sk-ant-test-value",
+      }),
+      transport.deleteCredential({ id: "ai.anthropic.primary" }),
     ]);
 
-    expect(invoker).toHaveBeenCalledTimes(5);
+    expect(invoker).toHaveBeenCalledTimes(8);
     expect(invoker).toHaveBeenNthCalledWith(1, "get_daemon_status");
     expect(invoker).toHaveBeenNthCalledWith(2, "list_accounts");
     expect(invoker).toHaveBeenNthCalledWith(3, "list_categories");
     expect(invoker).toHaveBeenNthCalledWith(4, "list_pending_approvals");
     expect(invoker).toHaveBeenNthCalledWith(5, "get_ai_routing_status");
+    expect(invoker).toHaveBeenNthCalledWith(6, "list_credentials");
+    expect(invoker).toHaveBeenNthCalledWith(7, "save_credential", {
+      id: "ai.anthropic.primary",
+      label: "Anthropic API Key",
+      kind: "aiApiKey",
+      accountOrProvider: "Anthropic",
+      secret: "sk-ant-test-value",
+    });
+    expect(invoker).toHaveBeenNthCalledWith(8, "delete_credential", {
+      id: "ai.anthropic.primary",
+    });
 
     expect(daemon).toMatchObject({
       connected: true,
@@ -92,31 +139,50 @@ describe("Tuulik Transport Layer", () => {
     });
     expect(approvals[0]).toMatchObject({
       id: expect.any(String),
-      kind: expect.any(String),
+      kind: "expungeMessages",
       title: expect.any(String),
       affectedCount: expect.any(Number),
-      source: expect.any(String),
+      source: "mcpClient",
       createdAt: expect.any(String),
       scheduledWindow: expect.any(String),
     });
+    expect(approvals.some((item) => item.scheduledWindow === null)).toBe(true);
     expect(aiRouting).toMatchObject({
       decisionProvider: expect.any(String),
       generativeProvider: expect.any(String),
       l0HitRate30d: expect.any(Number),
       aiCalls30d: expect.any(Number),
     });
+    expect(credentials.length).toBeGreaterThan(0);
+    expect(saved).toEqual(savedCredential);
+    expect(deleted).toEqual({ deleted: true });
   });
 
   it("propagates Tauri invoke errors without swallowing them", async () => {
     const ipcError = new Error("daemon socket disconnected");
     const invoker = vi.fn().mockRejectedValue(ipcError);
-    const transport = new TauriTransport(invoker as <T>(cmd: string) => Promise<T>);
+    const transport = new TauriTransport(
+      invoker as <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>,
+    );
 
     await expect(transport.getDaemonStatus()).rejects.toThrow("daemon socket disconnected");
     await expect(transport.listAccounts()).rejects.toThrow("daemon socket disconnected");
     await expect(transport.listCategories()).rejects.toThrow("daemon socket disconnected");
     await expect(transport.listPendingApprovals()).rejects.toThrow("daemon socket disconnected");
     await expect(transport.getAiRoutingStatus()).rejects.toThrow("daemon socket disconnected");
+    await expect(transport.listCredentials()).rejects.toThrow("daemon socket disconnected");
+    await expect(
+      transport.saveCredential({
+        id: "mail.test",
+        label: "Test",
+        kind: "mailPassword",
+        accountOrProvider: "test@example.com",
+        secret: "top-secret",
+      }),
+    ).rejects.toThrow("daemon socket disconnected");
+    await expect(transport.deleteCredential({ id: "mail.test" })).rejects.toThrow(
+      "daemon socket disconnected",
+    );
   });
 
   it("uses @tauri-apps/api/core invoke by default in TauriTransport", async () => {
@@ -131,7 +197,7 @@ describe("Tuulik Transport Layer", () => {
     expect(status.connected).toBe(true);
   });
 
-  it("returns defensive clones from BrowserMockTransport", async () => {
+  it("returns defensive clones and never retains plaintext secrets in BrowserMockTransport", async () => {
     const transport = new BrowserMockTransport();
     const firstAccounts = await transport.listAccounts();
     const secondAccounts = await transport.listAccounts();
@@ -139,5 +205,42 @@ describe("Tuulik Transport Layer", () => {
     expect(firstAccounts).toEqual(secondAccounts);
     expect(firstAccounts).not.toBe(secondAccounts);
     expect(firstAccounts[0]).not.toBe(secondAccounts[0]);
+
+    const secretToken = "sk-live-never-persist-9981";
+    const saved = await transport.saveCredential({
+      id: "ai.custom.local",
+      label: "本地推理密钥",
+      kind: "aiApiKey",
+      accountOrProvider: "Ollama Gateway",
+      secret: secretToken,
+    });
+
+    expect(saved.configured).toBe(true);
+    expect(JSON.stringify(saved)).not.toContain(secretToken);
+
+    const list = await transport.listCredentials();
+    expect(list.some((item) => item.id === "ai.custom.local")).toBe(true);
+    expect(JSON.stringify(list)).not.toContain(secretToken);
+
+    // Updating existing ID overwrites metadata in place without creating duplicates
+    await transport.saveCredential({
+      id: "ai.custom.local",
+      label: "本地推理密钥（已轮换）",
+      kind: "aiApiKey",
+      accountOrProvider: "Ollama Gateway v2",
+      secret: "sk-live-rotated-4432",
+    });
+    const afterUpdate = await transport.listCredentials();
+    const matched = afterUpdate.filter((item) => item.id === "ai.custom.local");
+    expect(matched).toHaveLength(1);
+    expect(matched[0]?.label).toBe("本地推理密钥（已轮换）");
+
+    // Deletion removes the entry and returns accurate deleted boolean
+    expect(await transport.deleteCredential({ id: "ai.custom.local" })).toEqual({
+      deleted: true,
+    });
+    expect(await transport.deleteCredential({ id: "ai.custom.local" })).toEqual({
+      deleted: false,
+    });
   });
 });

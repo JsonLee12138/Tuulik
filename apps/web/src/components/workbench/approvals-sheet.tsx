@@ -24,7 +24,13 @@ import {
   SheetTitle,
 } from "@/components/ui/sheet";
 import { Skeleton } from "@/components/ui/skeleton";
-import { formatScheduleLabel, getApprovalKindLabel } from "@/lib/format";
+import {
+  formatApprovalWindow,
+  formatScheduleLabel,
+  getApprovalKindLabel,
+  getApprovalSourceLabel,
+  isDestructiveApprovalKind,
+} from "@/lib/format";
 import type { ApprovalProposalSummary } from "@/services/transport";
 
 export interface ApprovalsSheetProps {
@@ -98,7 +104,7 @@ export function ApprovalsSheet({
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <Badge
                         variant={
-                          proposal.kind === "expunge_messages"
+                          isDestructiveApprovalKind(proposal.kind)
                             ? "destructive"
                             : "secondary"
                         }
@@ -120,12 +126,12 @@ export function ApprovalsSheet({
                       <div>
                         <span className="text-foreground/70">提案来源：</span>
                         <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-[11px] text-foreground">
-                          {proposal.source}
+                          {getApprovalSourceLabel(proposal.source)}
                         </code>
                       </div>
                       <div className="flex items-center gap-1">
                         <ClockIcon className="size-3 shrink-0" aria-hidden="true" />
-                        <span>计划窗：{proposal.scheduledWindow}</span>
+                        <span>计划窗：{formatApprovalWindow(proposal.scheduledWindow)}</span>
                       </div>
                     </div>
 

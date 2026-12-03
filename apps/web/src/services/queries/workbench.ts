@@ -9,6 +9,7 @@ export const tuulikQueryKeys = {
   categories: () => [...tuulikQueryKeys.all, "categories"] as const,
   pendingApprovals: () => [...tuulikQueryKeys.all, "pending-approvals"] as const,
   aiRoutingStatus: () => [...tuulikQueryKeys.all, "ai-routing-status"] as const,
+  credentials: () => [...tuulikQueryKeys.all, "credentials"] as const,
 };
 
 export function daemonStatusQueryOptions(transport: TuulikTransport) {
