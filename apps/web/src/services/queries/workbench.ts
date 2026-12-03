@@ -1,0 +1,77 @@
+import { queryOptions, useQuery } from "@tanstack/react-query";
+import { useTuulikTransport } from "@/services/transport/context";
+import type { TuulikTransport } from "@/services/transport";
+
+export const tuulikQueryKeys = {
+  all: ["tuulik"] as const,
+  daemonStatus: () => [...tuulikQueryKeys.all, "daemon-status"] as const,
+  accounts: () => [...tuulikQueryKeys.all, "accounts"] as const,
+  categories: () => [...tuulikQueryKeys.all, "categories"] as const,
+  pendingApprovals: () => [...tuulikQueryKeys.all, "pending-approvals"] as const,
+  aiRoutingStatus: () => [...tuulikQueryKeys.all, "ai-routing-status"] as const,
+};
+
+export function daemonStatusQueryOptions(transport: TuulikTransport) {
+  return queryOptions({
+    queryKey: tuulikQueryKeys.daemonStatus(),
+    queryFn: () => transport.getDaemonStatus(),
+    staleTime: 15_000,
+  });
+}
+
+export function accountsQueryOptions(transport: TuulikTransport) {
+  return queryOptions({
+    queryKey: tuulikQueryKeys.accounts(),
+    queryFn: () => transport.listAccounts(),
+    staleTime: 30_000,
+  });
+}
+
+export function categoriesQueryOptions(transport: TuulikTransport) {
+  return queryOptions({
+    queryKey: tuulikQueryKeys.categories(),
+    queryFn: () => transport.listCategories(),
+    staleTime: 30_000,
+  });
+}
+
+export function pendingApprovalsQueryOptions(transport: TuulikTransport) {
+  return queryOptions({
+    queryKey: tuulikQueryKeys.pendingApprovals(),
+    queryFn: () => transport.listPendingApprovals(),
+    staleTime: 15_000,
+  });
+}
+
+export function aiRoutingStatusQueryOptions(transport: TuulikTransport) {
+  return queryOptions({
+    queryKey: tuulikQueryKeys.aiRoutingStatus(),
+    queryFn: () => transport.getAiRoutingStatus(),
+    staleTime: 30_000,
+  });
+}
+
+export function useDaemonStatus() {
+  const transport = useTuulikTransport();
+  return useQuery(daemonStatusQueryOptions(transport));
+}
+
+export function useAccounts() {
+  const transport = useTuulikTransport();
+  return useQuery(accountsQueryOptions(transport));
+}
+
+export function useCategories() {
+  const transport = useTuulikTransport();
+  return useQuery(categoriesQueryOptions(transport));
+}
+
+export function usePendingApprovals() {
+  const transport = useTuulikTransport();
+  return useQuery(pendingApprovalsQueryOptions(transport));
+}
+
+export function useAiRoutingStatus() {
+  const transport = useTuulikTransport();
+  return useQuery(aiRoutingStatusQueryOptions(transport));
+}
