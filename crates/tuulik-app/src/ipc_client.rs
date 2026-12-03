@@ -12,7 +12,7 @@ use tuulik_core::{
     CategorySummaryDto, CredentialSummaryDto, DaemonStatusDto,
     DeleteCredentialResponse, SaveCredentialRequest,
 };
-use tuulik_daemon::{IpcClient, IpcError};
+use tuulik_daemon::{DEFAULT_SHUTDOWN_IO_TIMEOUT, IpcClient, IpcError};
 
 use crate::daemon_launcher::{DaemonConnectError, DaemonLauncher};
 
@@ -163,24 +163,36 @@ impl DaemonBridge for LiveDaemonBridge {
     }
 
     fn shutdown_daemon(&self) -> Result<(), String> {
-        let mut guard = self
+        let cached = self
             .client
             .lock()
-            .map_err(|_| "internal IPC client lock poisoned".to_owned())?;
-        if let Some(mut client) = guard.take() {
-            return client.shutdown().map_err(|err| err.to_string());
-        }
-        drop(guard);
+            .map_err(|_| "internal IPC client lock poisoned".to_owned())?
+            .take();
 
-        // If no cached client exists, connect only if daemon is already online
-        // (never launch a daemon just to shut it down).
+        if let Some(mut client) = cached {
+            match client.shutdown_with_timeout(DEFAULT_SHUTDOWN_IO_TIMEOUT) {
+                Ok(()) => return Ok(()),
+                Err(err) if is_reconnectable(&err) => {
+                    // Cached connection went stale (e.g., daemon restarted
+                    // with a new ipc.token); fall through to a one-shot fresh
+                    // connect with short timeout without spawning a new daemon.
+                }
+                Err(err) => return Err(err.to_string()),
+            }
+        }
+
+        // One-shot short-timeout connect only if daemon is already online
+        // (never launch a daemon during quit).
         let cfg = self.launcher.config();
-        match IpcClient::connect_from_data_dir(
+        match IpcClient::connect_from_data_dir_timeout(
             &cfg.endpoint,
             &cfg.data_dir,
             "tauri-app-shutdown",
+            Some(DEFAULT_SHUTDOWN_IO_TIMEOUT),
         ) {
-            Ok(mut client) => client.shutdown().map_err(|err| err.to_string()),
+            Ok(mut client) => client
+                .shutdown_with_timeout(DEFAULT_SHUTDOWN_IO_TIMEOUT)
+                .map_err(|err| err.to_string()),
             Err(_) => Ok(()),
         }
     }

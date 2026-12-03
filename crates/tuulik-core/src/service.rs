@@ -59,6 +59,7 @@ pub struct TuulikService {
     approval_policy: BatchedApprovalPolicy,
     runtime_info: Mutex<ServiceRuntimeInfo>,
     credential_store: Option<Arc<LazyCredentialStore>>,
+    credential_op_lock: Mutex<()>,
 }
 
 impl TuulikService {
@@ -75,6 +76,7 @@ impl TuulikService {
             approval_policy,
             runtime_info: Mutex::new(runtime_info),
             credential_store: None,
+            credential_op_lock: Mutex::new(()),
         }
     }
 
@@ -415,6 +417,7 @@ impl TuulikService {
     pub fn list_credentials(
         &self,
     ) -> Result<Vec<CredentialSummaryDto>, CoreError> {
+        let _cred_guard = self.lock_credential_ops()?;
         let records = self.lock_storage()?.list_credential_metadata()?;
         if records.is_empty() {
             return Ok(Vec::new());
@@ -444,9 +447,11 @@ impl TuulikService {
 
     /// Day-2 Credentials Contract: `save_credential`.
     ///
-    /// Validates inputs, encrypts the secret via [`LazyCredentialStore`],
-    /// persists sanitized metadata + audit log in `SQLite`, and returns the
-    /// sanitized [`CredentialSummaryDto`] without any plaintext material.
+    /// Serialized via `credential_op_lock`, validates inputs, encrypts the
+    /// secret via [`LazyCredentialStore`], persists sanitized metadata + audit
+    /// log in `SQLite` (with full rollback on failure, including namespace
+    /// changes), and returns the sanitized [`CredentialSummaryDto`] without
+    /// any plaintext material.
     pub fn save_credential(
         &self,
         req: &SaveCredentialRequest,
@@ -465,10 +470,21 @@ impl TuulikService {
             )
         })?;
 
+        let _cred_guard = self.lock_credential_ops()?;
         let existing = self.lock_storage()?.get_credential_metadata(id)?;
         let service_namespace = req.kind.service_namespace();
         let credential_ref = format!("{service_namespace}:{id}");
         let secret = SecretString::new(req.secret.as_str());
+
+        let namespace_changed = existing
+            .as_ref()
+            .is_some_and(|prev| prev.service_namespace != service_namespace);
+        let previous_same_ns_secret =
+            if existing.is_some() && !namespace_changed {
+                store.get(service_namespace, id)?
+            } else {
+                None
+            };
 
         store.set(service_namespace, id, &secret)?;
 
@@ -507,8 +523,12 @@ impl TuulikService {
             .lock_storage()?
             .upsert_credential_metadata_with_audit(&record, &audit);
         if let Err(err) = db_result {
-            if existing.is_none() {
+            if existing.is_none() || namespace_changed {
+                // Roll back the newly written entry in the new namespace while
+                // leaving any prior namespace untouched.
                 let _ = store.delete(service_namespace, id);
+            } else if let Some(prev_secret) = previous_same_ns_secret {
+                let _ = store.set(service_namespace, id, &prev_secret);
             }
             return Err(err);
         }
@@ -537,8 +557,9 @@ impl TuulikService {
 
     /// Day-2 Credentials Contract: `delete_credential`.
     ///
-    /// Atomically removes the encrypted secret and `SQLite` metadata (idempotent
-    /// `{ deleted: false }` when absent) and writes a sanitized audit log.
+    /// Serialized via `credential_op_lock`, removes the encrypted secret and
+    /// `SQLite` metadata (idempotent `{ deleted: false }` when absent), and
+    /// writes an audit log reflecting the exact deletion outcome.
     pub fn delete_credential(
         &self,
         id: &str,
@@ -550,6 +571,7 @@ impl TuulikService {
             )
         })?;
 
+        let _cred_guard = self.lock_credential_ops()?;
         let existing = self.lock_storage()?.get_credential_metadata(id)?;
         let removed_secret = if let Some(prev) = &existing {
             store.delete(&prev.service_namespace, id)?
@@ -558,25 +580,15 @@ impl TuulikService {
         };
 
         let now_secs = unix_now_secs();
-        let existed = existing.is_some();
-        let audit = NewAuditLog {
-            id: Uuid::new_v4().to_string(),
-            actor: "ipc_client".to_owned(),
-            action: "credential.delete".to_owned(),
-            affected_count: u32::from(existed || removed_secret),
-            os_auth_verified: false,
-            detail_json: serde_json::json!({
-                "credentialId": id,
-                "deleted": existed || removed_secret,
-            })
-            .to_string(),
-            created_at: now_secs,
-        };
-
-        let removed_meta = self
-            .lock_storage()?
-            .delete_credential_metadata_with_audit(id, &audit)?;
-        let deleted = removed_meta || removed_secret;
+        let audit_id = Uuid::new_v4().to_string();
+        let deleted =
+            self.lock_storage()?.delete_credential_metadata_with_audit(
+                id,
+                removed_secret,
+                &audit_id,
+                "ipc_client",
+                now_secs,
+            )?;
 
         tracing::info!(
             credential_id = %id,
@@ -591,6 +603,7 @@ impl TuulikService {
     /// without exposing plaintext.
     pub fn credential_exists(&self, id: &str) -> Result<bool, CoreError> {
         let id = validate_credential_id(id)?;
+        let _cred_guard = self.lock_credential_ops()?;
         let Some(record) = self.lock_storage()?.get_credential_metadata(id)?
         else {
             return Ok(false);
@@ -605,6 +618,29 @@ impl TuulikService {
         &self,
     ) -> Result<std::sync::MutexGuard<'_, Storage>, CoreError> {
         self.storage.lock().map_err(|_| CoreError::LockPoisoned)
+    }
+
+    fn lock_credential_ops(
+        &self,
+    ) -> Result<std::sync::MutexGuard<'_, ()>, CoreError> {
+        self.credential_op_lock
+            .lock()
+            .map_err(|_| CoreError::LockPoisoned)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn execute_raw_sql_for_test(
+        &self,
+        sql: &str,
+    ) -> Result<(), CoreError> {
+        self.lock_storage()?.execute_raw_sql(sql)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn list_audit_log_details_for_test(
+        &self,
+    ) -> Result<Vec<(String, u32, String)>, CoreError> {
+        self.lock_storage()?.list_audit_log_details()
     }
 }
 

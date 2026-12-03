@@ -73,10 +73,12 @@ fn credentials_ipc_roundtrip_restart_persistence_and_zero_plaintext() {
     let ai_secret = "sk-live-tuulik-zero-leak-ai-948271635";
     let mail_secret = "app-pass-tuulik-zero-leak-mail-11223344";
 
-    // Phase 1: Start daemon #1 and execute authenticated save + list + aliases.
-    let server1 =
-        DaemonServer::start(DaemonConfig::for_data_dir(data_dir.clone()))
-            .expect("start daemon #1");
+    // Phase 1: Start daemon #1 with opt-in file root keystore and execute
+    // authenticated save + list + aliases.
+    let server1 = DaemonServer::start(
+        DaemonConfig::for_data_dir(data_dir.clone()).with_file_root_key(),
+    )
+    .expect("start daemon #1");
 
     let mut client1 = IpcClient::connect_from_data_dir(
         server1.endpoint(),
@@ -176,9 +178,10 @@ fn credentials_ipc_roundtrip_restart_persistence_and_zero_plaintext() {
 
     // Phase 2: Restart daemon #2 against the SAME data_dir and verify
     // persistence + LazyCredentialStore decryption.
-    let server2 =
-        DaemonServer::start(DaemonConfig::for_data_dir(data_dir.clone()))
-            .expect("start daemon #2");
+    let server2 = DaemonServer::start(
+        DaemonConfig::for_data_dir(data_dir.clone()).with_file_root_key(),
+    )
+    .expect("start daemon #2");
 
     let mut client2 = IpcClient::connect_from_data_dir(
         server2.endpoint(),

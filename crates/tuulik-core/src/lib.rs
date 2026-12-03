@@ -26,6 +26,7 @@ pub use approval::{
 pub use credentials::{
     AI_CREDENTIAL_SERVICE, CREDENTIALS_FILE_NAME, CUSTOM_CREDENTIAL_SERVICE,
     LazyCredentialStore, MAIL_CREDENTIAL_SERVICE, SecretString,
+    write_atomic_private,
 };
 pub use domain::{
     ApprovalKind, ApprovalSource, ApprovalStatus, AuthMode, CredentialKind,

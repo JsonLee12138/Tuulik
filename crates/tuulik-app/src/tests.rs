@@ -1,11 +1,16 @@
+use std::ffi::OsString;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::Value;
 use tempfile::TempDir;
-use tuulik_core::{CredentialKind, SaveCredentialRequest};
+use tuulik_core::{
+    AccountSummaryDto, AiRoutingStatusDto, ApprovalProposalSummaryDto,
+    CategorySummaryDto, CredentialKind, CredentialSummaryDto, DaemonStatusDto,
+    DeleteCredentialResponse, SaveCredentialRequest,
+};
 use tuulik_daemon::platform::{DesktopOs, WINDOWS_CREATE_NO_WINDOW};
 use tuulik_daemon::{
     DaemonConfig, DaemonServer, DaemonServerHandle, IpcEndpoint,
@@ -16,12 +21,12 @@ use crate::daemon_launcher::{
     DaemonLaunchConfig, DaemonLaunchPlan, DaemonLauncher, DaemonSpawner,
     daemon_binary_name,
 };
-use crate::ipc_client::LiveDaemonBridge;
+use crate::ipc_client::{DaemonBridge, LiveDaemonBridge};
 use crate::lifecycle::{
     CloseDecision, ExitDecision, MAIN_WINDOW_LABEL, OpenWindowAction,
     WindowLifecycleController,
 };
-use crate::tauri_context;
+use crate::{shutdown_daemon_with_bound, tauri_context};
 
 type SpawnCallback =
     Box<dyn Fn(&DaemonLaunchPlan) -> Result<(), String> + Send + Sync>;
@@ -104,7 +109,7 @@ fn launch_plan_sets_windows_create_no_window_and_binary_names() {
     let win_plan = win_cfg.build_launch_plan();
     assert_eq!(win_plan.creation_flags, Some(WINDOWS_CREATE_NO_WINDOW));
     assert_eq!(win_plan.program, PathBuf::from("tuulik-daemon.exe"));
-    assert_eq!(win_plan.args[0], "--data-dir");
+    assert_eq!(win_plan.args[0], OsString::from("--data-dir"));
 
     let mac_cfg = DaemonLaunchConfig {
         os: DesktopOs::MacOs,
@@ -241,9 +246,10 @@ fn daemon_launcher_connects_cold_started_daemon_and_times_out_structured() {
 #[test]
 fn app_state_forwards_all_day1_and_day2_commands_over_real_daemon_ipc() {
     let dir = TempDir::new().expect("tempdir");
-    let server = DaemonServer::start(DaemonConfig::for_data_dir(
-        dir.path().to_path_buf(),
-    ))
+    let server = DaemonServer::start(
+        DaemonConfig::for_data_dir(dir.path().to_path_buf())
+            .with_file_root_key(),
+    )
     .expect("start daemon server");
 
     let spawner = Arc::new(CallbackSpawner::new(|_| {
@@ -333,11 +339,16 @@ fn window_lifecycle_destroys_webview_on_close_recreates_from_tray_and_exits_on_q
         ExitDecision::PreventExitStayInTray
     );
 
-    // Clicking tray / "打开主窗口" when window does not exist recreates it.
+    // Clicking tray / "打开主窗口" when window does not exist requests
+    // recreation without prematurely marking `main_window_open = true`.
     assert_eq!(
         controller.on_open_main_window(false),
         OpenWindowAction::RecreateWebView
     );
+    assert!(!controller.snapshot().main_window_open);
+
+    // Only once `WebviewWindowBuilder::build()` succeeds does state flip true.
+    controller.mark_main_window_opened();
     assert!(controller.snapshot().main_window_open);
 
     // Clicking tray again while window exists focuses the existing window.
@@ -355,4 +366,127 @@ fn window_lifecycle_destroys_webview_on_close_recreates_from_tray_and_exits_on_q
         CloseDecision::AllowClose
     );
     assert_eq!(controller.on_exit_requested(None), ExitDecision::AllowExit);
+}
+
+#[test]
+fn live_daemon_bridge_reconnects_after_daemon_restart_and_recovers_stale_shutdown()
+ {
+    let dir = TempDir::new().expect("tempdir");
+    let data_dir = dir.path().to_path_buf();
+
+    // 1. Start daemon #1 and warm up a cached IPC connection inside bridge.
+    let server1 = DaemonServer::start(
+        DaemonConfig::for_data_dir(data_dir.clone()).with_file_root_key(),
+    )
+    .expect("start daemon #1");
+
+    let spawner = Arc::new(CallbackSpawner::new(|_| {
+        Err("should not spawn while daemon is restarted externally".to_owned())
+    }));
+    let launcher = DaemonLauncher::with_spawner(
+        DaemonLaunchConfig {
+            os: DesktopOs::current(),
+            data_dir: data_dir.clone(),
+            endpoint: server1.endpoint().clone(),
+            daemon_bin: PathBuf::from("tuulik-daemon"),
+            connect_timeout: Duration::from_secs(2),
+            initial_backoff: Duration::from_millis(20),
+            max_backoff: Duration::from_millis(100),
+        },
+        spawner.clone(),
+    );
+    let bridge = LiveDaemonBridge::new(launcher);
+
+    let status1 = bridge.get_daemon_status().expect("status from daemon #1");
+    assert!(status1.connected);
+
+    // 2. Restart daemon (#1 stopped -> #2 started on same data_dir with fresh
+    //    `ipc.token`) while `bridge` still holds the stale cached connection.
+    server1.shutdown();
+    let server2 = DaemonServer::start(
+        DaemonConfig::for_data_dir(data_dir.clone()).with_file_root_key(),
+    )
+    .expect("start daemon #2");
+
+    // Next command transparently reconnects with daemon #2's new token.
+    let status2 = bridge
+        .get_daemon_status()
+        .expect("transparent reconnect to daemon #2");
+    assert!(status2.connected);
+    assert_eq!(spawner.call_count(), 0);
+
+    // 3. Restart again (#2 stopped -> #3 started) so `bridge`'s cached client
+    //    is stale again, then call `shutdown_daemon()` and verify it falls back
+    //    to a one-shot fresh connection and cleanly shuts down daemon #3.
+    server2.shutdown();
+    let server3 = DaemonServer::start(
+        DaemonConfig::for_data_dir(data_dir).with_file_root_key(),
+    )
+    .expect("start daemon #3");
+
+    bridge
+        .shutdown_daemon()
+        .expect("stale shutdown falls back to fresh short-timeout connect");
+    assert!(
+        server3.is_shutdown_requested(),
+        "daemon #3 must receive graceful shutdown signal"
+    );
+    assert_eq!(spawner.call_count(), 0);
+    server3.shutdown();
+}
+
+#[derive(Debug)]
+struct HangingShutdownBridge;
+
+impl DaemonBridge for HangingShutdownBridge {
+    fn get_daemon_status(&self) -> Result<DaemonStatusDto, String> {
+        Err("unused".to_owned())
+    }
+    fn list_accounts(&self) -> Result<Vec<AccountSummaryDto>, String> {
+        Err("unused".to_owned())
+    }
+    fn list_categories(&self) -> Result<Vec<CategorySummaryDto>, String> {
+        Err("unused".to_owned())
+    }
+    fn list_pending_approvals(
+        &self,
+    ) -> Result<Vec<ApprovalProposalSummaryDto>, String> {
+        Err("unused".to_owned())
+    }
+    fn get_ai_routing_status(&self) -> Result<AiRoutingStatusDto, String> {
+        Err("unused".to_owned())
+    }
+    fn list_credentials(&self) -> Result<Vec<CredentialSummaryDto>, String> {
+        Err("unused".to_owned())
+    }
+    fn save_credential(
+        &self,
+        _req: &SaveCredentialRequest,
+    ) -> Result<CredentialSummaryDto, String> {
+        Err("unused".to_owned())
+    }
+    fn delete_credential(
+        &self,
+        _id: &str,
+    ) -> Result<DeleteCredentialResponse, String> {
+        Err("unused".to_owned())
+    }
+    fn shutdown_daemon(&self) -> Result<(), String> {
+        std::thread::sleep(Duration::from_secs(5));
+        Ok(())
+    }
+}
+
+#[test]
+fn tray_quit_shutdown_bound_returns_promptly_when_daemon_hangs() {
+    let started = Instant::now();
+    let res = shutdown_daemon_with_bound(
+        Arc::new(HangingShutdownBridge),
+        Duration::from_millis(80),
+    );
+    assert!(res.is_err());
+    assert!(
+        started.elapsed() < Duration::from_millis(500),
+        "bounded tray quit shutdown must not hang"
+    );
 }

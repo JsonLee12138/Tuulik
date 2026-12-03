@@ -7,7 +7,9 @@ pub mod daemon_launcher;
 pub mod ipc_client;
 pub mod lifecycle;
 
-use std::sync::Arc;
+use std::sync::{Arc, mpsc};
+use std::thread;
+use std::time::Duration;
 
 use tauri::menu::{MenuBuilder, MenuItemBuilder};
 use tauri::tray::{
@@ -21,15 +23,19 @@ use crate::commands::{
     save_credential,
 };
 use crate::daemon_launcher::{DaemonLaunchConfig, DaemonLauncher};
-use crate::ipc_client::LiveDaemonBridge;
+use crate::ipc_client::{DaemonBridge, LiveDaemonBridge};
 use crate::lifecycle::{
     CloseDecision, ExitDecision, MAIN_WINDOW_LABEL, OpenWindowAction, TRAY_ID,
     TRAY_MENU_OPEN_MAIN, TRAY_MENU_QUIT,
 };
 
-/// Build a configured Tauri application builder with Day-1 + Day-2 commands,
-/// system tray menu ("打开主窗口" / "退出"), and close-destroys-`WebView`
-/// interception.
+/// Upper bound waited on tray "退出" for best-effort graceful daemon shutdown
+/// so a hung daemon can never freeze GUI exit.
+pub const TRAY_QUIT_SHUTDOWN_TIMEOUT: Duration = Duration::from_millis(1500);
+
+/// Build a configured Tauri application builder with async Day-1 + Day-2
+/// commands, system tray menu ("打开主窗口" / "退出"), and
+/// close-destroys-`WebView` interception.
 pub fn build_tauri_app(state: AppState) -> tauri::Builder<tauri::Wry> {
     tauri::Builder::default()
         .manage(state)
@@ -81,25 +87,33 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     let launcher = DaemonLauncher::new(config);
     let bridge = Arc::new(LiveDaemonBridge::new(launcher));
 
-    // Best-effort cold-start check/launch before opening the main WebView. If
-    // the daemon cannot be reached within the 5s window, the shell still opens
-    // so the frontend can display the structured error and "重试连接".
-    if let Err(err) = bridge.ensure_connected() {
-        tracing::warn!(error = %err, "initial tuulik-daemon handshake failed");
-    }
+    // Warm up daemon handshake in a background thread so GUI cold start never
+    // blocks the main event loop; commands also lazily reconnect on demand.
+    let warmup_bridge = bridge.clone();
+    let _ = thread::Builder::new()
+        .name("tuulik-daemon-warmup".to_owned())
+        .spawn(move || {
+            if let Err(err) = warmup_bridge.ensure_connected() {
+                tracing::warn!(
+                    error = %err,
+                    "initial tuulik-daemon handshake failed"
+                );
+            }
+        });
 
     let state = AppState::new(bridge);
     run_with_state(state)
 }
 
 /// Build and run the Tauri event loop using `state`, keeping the process alive
-/// in the system tray when the main `WebView` is destroyed.
+/// in the system tray when the main `WebView` is destroyed and reopening the
+/// main window on macOS Dock clicks.
 pub fn run_with_state(
     state: AppState,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let app = build_tauri_app(state).build(tauri_context())?;
-    app.run(|app_handle, event| {
-        if let RunEvent::ExitRequested { api, code, .. } = event {
+    app.run(|app_handle, event| match event {
+        RunEvent::ExitRequested { api, code, .. } => {
             let state = app_handle.state::<AppState>();
             if state.lifecycle.on_exit_requested(code)
                 == ExitDecision::PreventExitStayInTray
@@ -107,8 +121,41 @@ pub fn run_with_state(
                 api.prevent_exit();
             }
         }
+        #[cfg(target_os = "macos")]
+        RunEvent::Reopen {
+            has_visible_windows: false,
+            ..
+        } => {
+            open_or_recreate_main_window(app_handle);
+        }
+        _ => {}
     });
     Ok(())
+}
+
+/// Request graceful daemon shutdown on a background thread with a hard timeout
+/// bound so a hung daemon cannot freeze desktop app exit.
+pub fn shutdown_daemon_with_bound(
+    bridge: Arc<dyn DaemonBridge>,
+    timeout: Duration,
+) -> Result<(), String> {
+    let (tx, rx) = mpsc::channel();
+    let _ = thread::Builder::new()
+        .name("tuulik-daemon-shutdown".to_owned())
+        .spawn(move || {
+            let _ = tx.send(bridge.shutdown_daemon());
+        });
+
+    match rx.recv_timeout(timeout) {
+        Ok(result) => result,
+        Err(mpsc::RecvTimeoutError::Timeout) => Err(format!(
+            "timed out waiting {}ms for tuulik-daemon shutdown",
+            timeout.as_millis()
+        )),
+        Err(mpsc::RecvTimeoutError::Disconnected) => {
+            Err("daemon shutdown helper exited unexpectedly".to_owned())
+        }
+    }
 }
 
 fn setup_system_tray(app: &tauri::App) -> tauri::Result<()> {
@@ -185,6 +232,7 @@ fn open_or_recreate_main_window(app: &tauri::AppHandle) {
                 );
             match created {
                 Ok(window) => {
+                    state.lifecycle.mark_main_window_opened();
                     let _ = window.show();
                     let _ = window.set_focus();
                 }
@@ -203,7 +251,10 @@ fn handle_tray_quit(app: &tauri::AppHandle) {
     let state = app.state::<AppState>();
     let action = state.lifecycle.on_tray_quit();
     if action.shutdown_daemon
-        && let Err(err) = state.shutdown_daemon()
+        && let Err(err) = shutdown_daemon_with_bound(
+            state.bridge.clone(),
+            TRAY_QUIT_SHUTDOWN_TIMEOUT,
+        )
     {
         tracing::warn!(
             error = %err,

@@ -143,17 +143,28 @@ impl WindowLifecycleController {
     }
 
     /// Evaluate a user request to open or focus the main window from the tray.
+    ///
+    /// When recreating a destroyed window, leaves `main_window_open` as `false`
+    /// until [`Self::mark_main_window_opened`] is called after
+    /// `WebviewWindowBuilder::build()` succeeds.
     pub fn on_open_main_window(
         &self,
         window_currently_exists: bool,
     ) -> OpenWindowAction {
-        if let Ok(mut state) = self.state.lock() {
-            state.main_window_open = true;
-        }
         if window_currently_exists {
+            if let Ok(mut state) = self.state.lock() {
+                state.main_window_open = true;
+            }
             OpenWindowAction::FocusExisting
         } else {
             OpenWindowAction::RecreateWebView
+        }
+    }
+
+    /// Record that the main `WebView` window was successfully created.
+    pub fn mark_main_window_opened(&self) {
+        if let Ok(mut state) = self.state.lock() {
+            state.main_window_open = true;
         }
     }
 

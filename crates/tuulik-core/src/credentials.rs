@@ -155,7 +155,11 @@ impl LazyCredentialStore {
         } else {
             CredentialBundle::default()
         };
-        bundle.entries.insert(key, secret.expose().to_owned());
+        if let Some(mut previous) =
+            bundle.entries.insert(key, secret.expose().to_owned())
+        {
+            previous.zeroize();
+        }
         self.save_bundle_with_key(&bundle, &subkey)
     }
 
@@ -174,7 +178,12 @@ impl LazyCredentialStore {
         }
         let subkey = self.derive_subkey()?;
         let mut bundle = self.load_bundle_with_key(&subkey)?;
-        let removed = bundle.entries.remove(&key).is_some();
+        let removed = if let Some(mut previous) = bundle.entries.remove(&key) {
+            previous.zeroize();
+            true
+        } else {
+            false
+        };
         if removed {
             self.save_bundle_with_key(&bundle, &subkey)?;
         }
@@ -314,7 +323,8 @@ impl LazyCredentialStore {
         output.extend_from_slice(&nonce_bytes);
         output.extend_from_slice(&ciphertext);
 
-        write_atomic_private(&self.file_path, &output)
+        write_atomic_private(&self.file_path, &output)?;
+        Ok(())
     }
 }
 
@@ -328,12 +338,17 @@ fn composite_key(service: &str, account: &str) -> Result<String, CoreError> {
     Ok(format!("{service}\0{account}"))
 }
 
-fn write_atomic_private(path: &Path, bytes: &[u8]) -> Result<(), CoreError> {
+/// Atomically write `bytes` to `path` via a sibling `0600` (on Unix) temporary
+/// file, `fsync`, and atomic rename/swap.
+pub fn write_atomic_private(
+    path: &Path,
+    bytes: &[u8],
+) -> Result<(), std::io::Error> {
     let seq = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
     let base_name = path
         .file_name()
         .and_then(|n| n.to_str())
-        .unwrap_or("credentials");
+        .unwrap_or("private");
     let pid = std::process::id();
     let tmp_path = path.with_file_name(format!(".{base_name}.tmp.{pid}.{seq}"));
 
@@ -345,7 +360,7 @@ fn write_atomic_private(path: &Path, bytes: &[u8]) -> Result<(), CoreError> {
         options.mode(0o600);
     }
 
-    let write_res = (|| -> Result<(), CoreError> {
+    let write_res = (|| -> Result<(), std::io::Error> {
         let mut file = options.open(&tmp_path)?;
         file.write_all(bytes)?;
         file.sync_all()?;
@@ -365,24 +380,22 @@ fn write_atomic_private(path: &Path, bytes: &[u8]) -> Result<(), CoreError> {
 }
 
 #[cfg(unix)]
-fn replace_file(src: &Path, dst: &Path) -> Result<(), CoreError> {
-    fs::rename(src, dst)?;
-    Ok(())
+fn replace_file(src: &Path, dst: &Path) -> Result<(), std::io::Error> {
+    fs::rename(src, dst)
 }
 
 #[cfg(not(unix))]
-fn replace_file(src: &Path, dst: &Path) -> Result<(), CoreError> {
+fn replace_file(src: &Path, dst: &Path) -> Result<(), std::io::Error> {
     // On Windows `fs::rename` fails when `dst` already exists. Swap through a
-    // sibling backup path so a failed rename restores the previous ciphertext.
+    // sibling backup path so a failed rename restores the previous file.
     if !dst.exists() {
-        fs::rename(src, dst)?;
-        return Ok(());
+        return fs::rename(src, dst);
     }
     let seq = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
     let base_name = dst
         .file_name()
         .and_then(|n| n.to_str())
-        .unwrap_or("credentials");
+        .unwrap_or("private");
     let backup = dst.with_file_name(format!(
         ".{base_name}.bak.{}.{seq}",
         std::process::id()
@@ -395,7 +408,7 @@ fn replace_file(src: &Path, dst: &Path) -> Result<(), CoreError> {
         }
         Err(err) => {
             let _ = fs::rename(&backup, dst);
-            Err(CoreError::Io(err))
+            Err(err)
         }
     }
 }

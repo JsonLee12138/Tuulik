@@ -1,30 +1,30 @@
 //! Tri-platform OS root-secret `KeyStore` `Factory + Adapter`.
 //!
-//! Holds only a single 32-byte root secret used by
-//! [`tuulik_core::LazyCredentialStore`]. Each platform adapter exposes its
-//! backend metadata across all hosts, while [`DesktopKeyStore`] persists a
-//! scoped `0600` root key file under the daemon data directory so isolated
-//! workspaces and headless environments operate deterministically without
-//! interactive keychain prompts.
+//! Production desktop builds use the native OS Keychain via `keyring`
+//! (`tuulik.desktop` / `root-secret-v1`) to hold only the single 32-byte root
+//! secret for [`tuulik_core::LazyCredentialStore`]. An explicit opt-in
+//! [`FileRootKeyStore`] is also provided for deterministic headless/integration
+//! tests without interactive keychain prompts.
 
-use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 use rand_core::{OsRng, RngCore};
-use tuulik_core::{CoreError, KeyStore};
+use tuulik_core::{CoreError, KeyStore, write_atomic_private};
 use zeroize::Zeroizing;
 
+use crate::lock::ensure_private_dir;
 use crate::platform::{DesktopEnv, DesktopOs};
-
-/// Filename for the scoped 32-byte root key inside the daemon data directory.
-pub const ROOT_KEY_FILE_NAME: &str = ".root.key";
 
 /// OS keychain service name for Tuulik's single 32-byte root secret.
 pub const ROOT_KEYRING_SERVICE: &str = "tuulik.desktop";
 
 /// OS keychain account identifier for Tuulik's root secret.
 pub const ROOT_KEYRING_ACCOUNT: &str = "root-secret-v1";
+
+/// Filename used by opt-in [`FileRootKeyStore`] for headless/test workspaces.
+pub const ROOT_KEY_FILE_NAME: &str = ".root.key";
 
 /// Static description of the platform keychain backend.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -55,7 +55,7 @@ impl KeyStoreAdapter for MacOsKeyStoreAdapter {
     }
 }
 
-/// Linux Secret Service adapter (`async-secret-service`).
+/// Linux Secret Service adapter (`sync-secret-service`).
 #[derive(Clone, Copy, Debug, Default)]
 pub struct LinuxKeyStoreAdapter;
 
@@ -99,51 +99,26 @@ impl KeyStoreFactory {
     }
 }
 
-/// Desktop implementation of `tuulik-core::KeyStore`.
+/// Production desktop implementation of `tuulik-core::KeyStore` backed by the
+/// native OS Keychain (`keyring`).
 #[derive(Clone, Debug)]
 pub struct DesktopKeyStore {
     env: DesktopEnv,
-    root_key_path: Option<PathBuf>,
 }
 
 impl DesktopKeyStore {
     pub const fn new(env: DesktopEnv) -> Self {
-        Self {
-            env,
-            root_key_path: None,
-        }
+        Self { env }
     }
 
-    /// Construct a desktop keystore pinned to a specific root-key path (e.g.,
-    /// `<data_dir>/.root.key`).
-    pub const fn with_root_key_path(
-        env: DesktopEnv,
-        root_key_path: PathBuf,
-    ) -> Self {
-        Self {
-            env,
-            root_key_path: Some(root_key_path),
-        }
+    /// Construct an explicit opt-in file-backed root keystore (intended for
+    /// isolated headless tests or explicit non-keychain deployments).
+    pub const fn file_backed(root_key_path: PathBuf) -> FileRootKeyStore {
+        FileRootKeyStore::new(root_key_path)
     }
 
     pub fn backend_info(&self) -> KeyStoreBackendInfo {
         KeyStoreFactory::adapter_for(self.env.os).info()
-    }
-
-    fn resolve_root_key_path(&self) -> Result<PathBuf, CoreError> {
-        if let Some(path) = &self.root_key_path {
-            return Ok(path.clone());
-        }
-        self.env
-            .app_data_dir()
-            .map(|dir| dir.join(ROOT_KEY_FILE_NAME))
-            .ok_or_else(|| {
-                let info = self.backend_info();
-                CoreError::Adapter(format!(
-                    "cannot resolve data dir for `{}` ({}/{})",
-                    info.backend_name, info.service, info.account
-                ))
-            })
     }
 }
 
@@ -151,43 +126,121 @@ impl KeyStore for DesktopKeyStore {
     fn get_or_create_root_secret(
         &self,
     ) -> Result<Zeroizing<[u8; 32]>, CoreError> {
-        let path = self.resolve_root_key_path()?;
-        if path.exists() {
-            return read_root_key(&path);
-        }
+        let info = self.backend_info();
+        let entry =
+            keyring::Entry::new(info.service, info.account).map_err(|err| {
+                CoreError::Credential(format!(
+                    "OS keychain `{}` ({}/{}) init failed: {err}",
+                    info.backend_name, info.service, info.account
+                ))
+            })?;
 
-        if let Some(parent) = path.parent()
-            && !parent.as_os_str().is_empty()
-        {
-            ensure_private_dir(parent)?;
-        }
-
-        let mut secret = Zeroizing::new([0_u8; 32]);
-        OsRng.fill_bytes(secret.as_mut());
-
-        let mut options = OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-        }
-
-        match options.open(&path) {
-            Ok(mut file) => {
-                file.write_all(secret.as_ref())?;
-                file.sync_all()?;
+        match entry.get_secret() {
+            Ok(raw) => {
+                let raw = Zeroizing::new(raw);
+                if raw.len() != 32 {
+                    return Err(CoreError::Credential(format!(
+                        "corrupted OS keychain root secret length: expected 32 bytes, got {}",
+                        raw.len()
+                    )));
+                }
+                let mut secret = Zeroizing::new([0_u8; 32]);
+                secret.copy_from_slice(&raw);
                 Ok(secret)
             }
-            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
-                read_root_key(&path)
+            Err(keyring::Error::NoEntry) => {
+                let mut secret = Zeroizing::new([0_u8; 32]);
+                OsRng.fill_bytes(secret.as_mut());
+                entry.set_secret(secret.as_ref()).map_err(|err| {
+                    CoreError::Credential(format!(
+                        "OS keychain `{}` ({}/{}) store failed: {err}",
+                        info.backend_name, info.service, info.account
+                    ))
+                })?;
+                Ok(secret)
             }
-            Err(err) => Err(CoreError::Io(err)),
+            Err(err) => Err(CoreError::Credential(format!(
+                "OS keychain `{}` ({}/{}) read failed: {err}",
+                info.backend_name, info.service, info.account
+            ))),
         }
     }
 }
 
-fn read_root_key(path: &Path) -> Result<Zeroizing<[u8; 32]>, CoreError> {
+/// Explicit opt-in file-backed 32-byte root [`KeyStore`] for headless
+/// integration tests and isolated data directories.
+///
+/// Uses atomic `0600` temp-file + `sync_all` + rename writes via
+/// [`write_atomic_private`] and validates non-symlink + strict `0600` mode on
+/// every read.
+#[derive(Debug)]
+pub struct FileRootKeyStore {
+    root_key_path: PathBuf,
+    io_lock: Mutex<()>,
+}
+
+impl FileRootKeyStore {
+    pub const fn new(root_key_path: PathBuf) -> Self {
+        Self {
+            root_key_path,
+            io_lock: Mutex::new(()),
+        }
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.root_key_path
+    }
+}
+
+impl KeyStore for FileRootKeyStore {
+    fn get_or_create_root_secret(
+        &self,
+    ) -> Result<Zeroizing<[u8; 32]>, CoreError> {
+        let _guard =
+            self.io_lock.lock().map_err(|_| CoreError::LockPoisoned)?;
+
+        if self.root_key_path.exists()
+            || fs::symlink_metadata(&self.root_key_path).is_ok()
+        {
+            return read_verified_root_key(&self.root_key_path);
+        }
+
+        if let Some(parent) = self.root_key_path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            ensure_private_dir(parent, None)
+                .map_err(|err| CoreError::Credential(err.to_string()))?;
+        }
+
+        let mut secret = Zeroizing::new([0_u8; 32]);
+        OsRng.fill_bytes(secret.as_mut());
+        write_atomic_private(&self.root_key_path, secret.as_ref())?;
+        Ok(secret)
+    }
+}
+
+fn read_verified_root_key(
+    path: &Path,
+) -> Result<Zeroizing<[u8; 32]>, CoreError> {
+    let meta = fs::symlink_metadata(path)?;
+    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+        return Err(CoreError::Credential(format!(
+            "refusing non-regular or symlink root key file `{}`",
+            path.display()
+        )));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = meta.permissions().mode() & 0o777;
+        if mode != 0o600 {
+            return Err(CoreError::Credential(format!(
+                "root key file `{}` must have 0600 permissions (found {mode:o})",
+                path.display()
+            )));
+        }
+    }
+
     let raw = Zeroizing::new(fs::read(path)?);
     if raw.len() != 32 {
         return Err(CoreError::Credential(format!(
@@ -198,14 +251,4 @@ fn read_root_key(path: &Path) -> Result<Zeroizing<[u8; 32]>, CoreError> {
     let mut secret = Zeroizing::new([0_u8; 32]);
     secret.copy_from_slice(&raw);
     Ok(secret)
-}
-
-fn ensure_private_dir(dir: &Path) -> Result<(), CoreError> {
-    fs::create_dir_all(dir)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
-    }
-    Ok(())
 }

@@ -1193,34 +1193,59 @@ impl Storage {
     }
 
     /// Atomically delete credential metadata (if present) and append an audit
-    /// log entry inside a single `SQLite` transaction.
+    /// log entry whose `affected_count` and `deleted` fields reflect the exact
+    /// outcome of both `LazyCredentialStore` (`removed_secret`) and `SQLite`.
     pub fn delete_credential_metadata_with_audit(
         &mut self,
         id: &str,
-        audit: &NewAuditLog,
+        removed_secret: bool,
+        audit_id: &str,
+        actor: &str,
+        created_at: i64,
     ) -> Result<bool, CoreError> {
         let tx = self.conn.transaction()?;
         let affected = tx.execute(
             "DELETE FROM credential_metadata WHERE id = ?1",
             params![id],
         )?;
+        let deleted = affected > 0 || removed_secret;
+        let detail_json = serde_json::json!({
+            "credentialId": id,
+            "deleted": deleted,
+        })
+        .to_string();
         tx.execute(
             "INSERT INTO audit_logs (
                 id, actor, action, affected_count, os_auth_verified,
                 detail_json, created_at
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            ) VALUES (?1, ?2, ?3, ?4, 0, ?5, ?6)",
             params![
-                audit.id,
-                audit.actor,
-                audit.action,
-                i64::from(audit.affected_count),
-                i32::from(audit.os_auth_verified),
-                audit.detail_json,
-                audit.created_at,
+                audit_id,
+                actor,
+                "credential.delete",
+                i64::from(u32::from(deleted)),
+                detail_json,
+                created_at,
             ],
         )?;
         tx.commit()?;
-        Ok(affected > 0)
+        Ok(deleted)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn list_audit_log_details(
+        &self,
+    ) -> Result<Vec<(String, u32, String)>, CoreError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT action, affected_count, detail_json
+             FROM audit_logs
+             ORDER BY rowid ASC",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            let affected: i64 = row.get(1)?;
+            Ok((row.get(0)?, affected.max(0) as u32, row.get(2)?))
+        })?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(CoreError::from)
     }
 
     #[cfg(test)]

@@ -3,10 +3,12 @@
 //!
 //! If `tuulik-daemon` is not yet reachable over Local IPC, [`DaemonLauncher`]
 //! spawns it detached without a visible console window (applying
-//! `CREATE_NO_WINDOW = 0x0800_0000` on Windows) and polls with exponential
-//! backoff within a 5-second budget, returning a structured
-//! [`DaemonConnectError`] on timeout so the frontend can offer "Retry".
+//! `CREATE_NO_WINDOW = 0x0800_0000` on Windows and `process_group(0)` + zombie
+//! reaping on Unix) and polls with exponential backoff within a 5-second
+//! budget, returning a structured [`DaemonConnectError`] on timeout so the
+//! frontend can offer "Retry".
 
+use std::ffi::OsString;
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -48,10 +50,12 @@ pub struct DaemonConnectError {
 }
 
 /// Prepared detached launch specification (testable across all three OSes).
+///
+/// Uses `OsString` arguments so non-UTF-8 Unix paths are preserved losslessly.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DaemonLaunchPlan {
     pub program: PathBuf,
-    pub args: Vec<String>,
+    pub args: Vec<OsString>,
     pub creation_flags: Option<u32>,
 }
 
@@ -105,8 +109,8 @@ impl DaemonLaunchConfig {
         DaemonLaunchPlan {
             program: self.daemon_bin.clone(),
             args: vec![
-                "--data-dir".to_owned(),
-                self.data_dir.display().to_string(),
+                OsString::from("--data-dir"),
+                self.data_dir.as_os_str().to_os_string(),
             ],
             creation_flags: match self.os {
                 DesktopOs::Windows => Some(WINDOWS_CREATE_NO_WINDOW),
@@ -123,7 +127,10 @@ pub trait DaemonSpawner: Send + Sync + fmt::Debug {
 }
 
 /// Real OS subprocess spawner launching `tuulik-daemon` detached and
-/// windowless (applying `CREATE_NO_WINDOW` on Windows).
+/// windowless.
+///
+/// Applies `CREATE_NO_WINDOW` on Windows, `process_group(0)` on Unix, and
+/// reaps early-exiting child processes on a background thread.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct OsDaemonSpawner;
 
@@ -135,6 +142,14 @@ impl DaemonSpawner for OsDaemonSpawner {
             .stdout(Stdio::null())
             .stderr(Stdio::null());
 
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            // Isolate into its own process group so parent terminal signals do
+            // not terminate the background daemon (zero `unsafe`).
+            cmd.process_group(0);
+        }
+
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
@@ -142,9 +157,20 @@ impl DaemonSpawner for OsDaemonSpawner {
             cmd.creation_flags(flags);
         }
 
-        cmd.spawn().map(|_child| ()).map_err(|err| {
+        let mut child = cmd.spawn().map_err(|err| {
             format!("failed to spawn `{}`: {err}", plan.program.display())
-        })
+        })?;
+
+        // Reap exit status in a lightweight background thread so an
+        // early-exiting daemon (e.g., AlreadyRunning conflict) never becomes a
+        // `<defunct>` zombie process.
+        let _ = thread::Builder::new()
+            .name("tuulik-daemon-reaper".to_owned())
+            .spawn(move || {
+                let _ = child.wait();
+            });
+
+        Ok(())
     }
 }
 

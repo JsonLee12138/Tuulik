@@ -171,7 +171,7 @@ fn ipc_endpoint_respects_posix_socket_limit_and_dispatches_day1_methods() {
     ] {
         let resp = runtime
             .ipc
-            .dispatch(&IpcRequest {
+            .dispatch(IpcRequest {
                 req_id: 1,
                 method: method.to_owned(),
                 params: serde_json::Value::Null,
@@ -182,7 +182,7 @@ fn ipc_endpoint_respects_posix_socket_limit_and_dispatches_day1_methods() {
     }
 
     assert!(matches!(
-        runtime.ipc.dispatch(&IpcRequest {
+        runtime.ipc.dispatch(IpcRequest {
             req_id: 2,
             method: "unknown.method".to_owned(),
             params: serde_json::Value::Null,
@@ -313,4 +313,45 @@ fn autostart_adapters_escape_xml_and_systemd_special_chars() {
             .content
             .contains("ExecStart=\"/opt/my app 100%%/tuulik-daemon\"")
     );
+}
+
+#[test]
+fn file_root_keystore_persists_atomically_and_rejects_symlinks_or_weak_mode() {
+    use tuulik_core::KeyStore;
+
+    use crate::platform::keystore::{FileRootKeyStore, ROOT_KEY_FILE_NAME};
+
+    let dir = tempfile::TempDir::new().expect("tempdir");
+    let key_path = dir.path().join(ROOT_KEY_FILE_NAME);
+    let ks = FileRootKeyStore::new(key_path.clone());
+
+    let first = ks.get_or_create_root_secret().expect("create root key");
+    let second = ks.get_or_create_root_secret().expect("reload root key");
+    assert_eq!(*first, *second);
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+
+        let mode = std::fs::symlink_metadata(&key_path)
+            .expect("meta")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o600);
+
+        // Relaxing permissions to 0644 must fail closed on read.
+        std::fs::set_permissions(
+            &key_path,
+            std::fs::Permissions::from_mode(0o644),
+        )
+        .expect("chmod 0644");
+        assert!(ks.get_or_create_root_secret().is_err());
+
+        // Symlink root key path must fail closed.
+        let link_path = dir.path().join(".symlink.key");
+        symlink(&key_path, &link_path).expect("create symlink");
+        let link_ks = FileRootKeyStore::new(link_path);
+        assert!(link_ks.get_or_create_root_secret().is_err());
+    }
 }

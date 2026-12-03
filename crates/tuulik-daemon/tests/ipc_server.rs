@@ -312,3 +312,165 @@ fn overlong_data_dir_falls_back_to_private_tmp_directory() {
         let _ = std::fs::remove_dir(dir);
     }
 }
+
+#[test]
+fn rejects_oversized_auth_hello_wrong_protocol_version_and_redacts_request_debug()
+ {
+    // Verify IpcRequest Debug redacts `params` so secrets never leak to logs.
+    let secret_req = IpcRequest {
+        req_id: 7,
+        method: "save_credential".to_owned(),
+        params: serde_json::json!({ "secret": "sk-never-appear-in-debug-777" }),
+    };
+    let req_debug = format!("{secret_req:?}");
+    assert!(!req_debug.contains("sk-never-appear-in-debug-777"));
+    assert!(req_debug.contains("[REDACTED]"));
+
+    let dir = TempDir::new().expect("tempdir");
+    let server = DaemonServer::start(DaemonConfig::for_data_dir(
+        dir.path().to_path_buf(),
+    ))
+    .expect("start daemon server");
+    let token = read_ipc_token(server.data_dir()).expect("read token");
+
+    // 1. AuthHello with wrong protocolVersion is rejected and disconnected.
+    let mut bad_ver = BufReader::new(connect_raw_stream(server.endpoint()));
+    let bad_hello = serde_json::json!({
+        "token": token.as_str(),
+        "clientKind": "wrong-version-client",
+        "protocolVersion": IPC_PROTOCOL_VERSION + 99,
+    });
+    writeln!(bad_ver.get_mut(), "{bad_hello}").expect("write bad version");
+    bad_ver.get_mut().flush().expect("flush");
+
+    let mut ack_line = String::new();
+    let n = bad_ver.read_line(&mut ack_line).expect("read ack");
+    assert!(n > 0);
+    let ack: IpcAuthAck =
+        serde_json::from_str(ack_line.trim()).expect("parse ack");
+    assert!(!ack.ok);
+
+    let mut eof_buf = String::new();
+    assert_eq!(
+        bad_ver.read_line(&mut eof_buf).expect("eof"),
+        0,
+        "server must disconnect wrong protocolVersion"
+    );
+
+    // 2. Oversized AuthHello frame (> 1 MiB) is rejected and disconnected.
+    let mut huge_hello = BufReader::new(connect_raw_stream(server.endpoint()));
+    let pad = "X".repeat(MAX_IPC_FRAME_BYTES + 2048);
+    let oversized_hello = format!(
+        "{{\"token\":\"{}\",\"clientKind\":\"{pad}\",\"protocolVersion\":{IPC_PROTOCOL_VERSION}}}\n",
+        token.as_str()
+    );
+    let _ = huge_hello.get_mut().write_all(oversized_hello.as_bytes());
+    let _ = huge_hello.get_mut().flush();
+
+    let mut huge_ack = String::new();
+    match huge_hello.read_line(&mut huge_ack) {
+        Ok(0) | Err(_) => {}
+        Ok(_) => {
+            let ack: IpcAuthAck =
+                serde_json::from_str(huge_ack.trim()).expect("parse ack");
+            assert!(!ack.ok);
+            assert!(
+                ack.error.as_deref().is_some_and(|e| e.contains("exceeds")),
+                "expected frame size error, got: {:?}",
+                ack.error
+            );
+            let mut after = String::new();
+            assert_eq!(huge_hello.read_line(&mut after).unwrap_or(0), 0);
+        }
+    }
+
+    // Server remains healthy for legitimate clients.
+    let mut client = IpcClient::connect_from_data_dir(
+        server.endpoint(),
+        server.data_dir(),
+        "healthy-after-bad-hellos",
+    )
+    .expect("healthy connect");
+    client.ping().expect("healthy ping");
+
+    server.shutdown();
+}
+
+#[test]
+fn enforces_max_active_connections_and_releases_slots_on_disconnect() {
+    let dir = TempDir::new().expect("tempdir");
+    let config = DaemonConfig::for_data_dir(dir.path().to_path_buf())
+        .with_max_connections(2);
+    let server = DaemonServer::start(config).expect("start daemon server");
+
+    let mut c1 = IpcClient::connect_from_data_dir(
+        server.endpoint(),
+        server.data_dir(),
+        "slot-1",
+    )
+    .expect("connect c1");
+    let mut c2 = IpcClient::connect_from_data_dir(
+        server.endpoint(),
+        server.data_dir(),
+        "slot-2",
+    )
+    .expect("connect c2");
+    c1.ping().expect("c1 ping");
+    c2.ping().expect("c2 ping");
+
+    // 3rd simultaneous connection exceeds max_connections = 2 and fails.
+    let c3 = IpcClient::connect_from_data_dir(
+        server.endpoint(),
+        server.data_dir(),
+        "slot-3",
+    );
+    assert!(c3.is_err(), "3rd concurrent client must be rejected");
+
+    // Closing c1 frees a slot so a new client can connect cleanly.
+    drop(c1);
+    let mut c4 = None;
+    for _ in 0..20 {
+        if let Ok(client) = IpcClient::connect_from_data_dir(
+            server.endpoint(),
+            server.data_dir(),
+            "slot-4",
+        ) {
+            c4 = Some(client);
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(15));
+    }
+    let mut c4 = c4.expect("slot released after c1 disconnect");
+    c4.ping().expect("c4 ping");
+
+    drop(c2);
+    drop(c4);
+    server.shutdown();
+}
+
+#[cfg(unix)]
+#[test]
+fn refuses_stale_non_socket_file_and_symlink_at_socket_path() {
+    use std::os::unix::fs::symlink;
+
+    // 1. Regular file at daemon.sock must fail closed (never blindly unlinked).
+    let dir1 = TempDir::new().expect("tempdir");
+    let bogus_sock = dir1.path().join("daemon.sock");
+    std::fs::write(&bogus_sock, b"do-not-delete").expect("write bogus file");
+    let err1 = DaemonServer::start(DaemonConfig::for_data_dir(
+        dir1.path().to_path_buf(),
+    ));
+    assert!(matches!(err1, Err(IpcError::Protocol(_))));
+    assert!(bogus_sock.exists(), "regular file must not be removed");
+
+    // 2. Dangling symlink at daemon.sock must fail closed.
+    let dir2 = TempDir::new().expect("tempdir");
+    let link_sock = dir2.path().join("daemon.sock");
+    symlink(dir2.path().join("nonexistent-target"), &link_sock)
+        .expect("create dangling symlink");
+    let err2 = DaemonServer::start(DaemonConfig::for_data_dir(
+        dir2.path().to_path_buf(),
+    ));
+    assert!(matches!(err2, Err(IpcError::Protocol(_))));
+    assert!(std::fs::symlink_metadata(&link_sock).is_ok());
+}

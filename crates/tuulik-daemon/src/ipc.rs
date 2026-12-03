@@ -7,14 +7,16 @@
 //! - `1 MiB` hard frame ceiling enforced **during reading** (anti-OOM),
 //! - `0600` 32-byte random `ipc.token` generation & constant-time `AuthHello`
 //!   handshake,
-//! - Redacted `Debug` and `zeroize` cleanup for all token/secret material.
+//! - Bounded socket read/write timeouts on client & server,
+//! - Redacted `Debug` (including `IpcRequest::params`) and `zeroize` cleanup
+//!   for all token/secret material.
 
 use std::fmt;
-use std::fs::{self, OpenOptions};
-use std::io::{BufRead, BufReader, Read, Write};
+use std::fs;
+use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::Duration;
 
 use interprocess::local_socket::traits::Stream as _;
 use interprocess::local_socket::{
@@ -30,7 +32,7 @@ use tuulik_core::{
     AccountSummaryDto, AiRoutingStatusDto, ApprovalProposalSummaryDto,
     CategorySummaryDto, CoreError, CredentialSummaryDto, DaemonStatusDto,
     DeleteCredentialRequest, DeleteCredentialResponse, SaveCredentialRequest,
-    TuulikService,
+    TuulikService, write_atomic_private,
 };
 use zeroize::{Zeroize, Zeroizing};
 
@@ -52,7 +54,12 @@ pub const IPC_TOKEN_FILE_NAME: &str = "ipc.token";
 /// Filename for the preferred Unix domain socket inside `data_dir`.
 pub const DAEMON_SOCKET_FILE_NAME: &str = "daemon.sock";
 
-static TMP_TOKEN_SEQ: AtomicU64 = AtomicU64::new(0);
+/// Default bounded client read/write timeout for normal RPC calls.
+pub const DEFAULT_IPC_IO_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Short bounded timeout used when signaling graceful daemon shutdown during
+/// desktop tray quit so a hung daemon can never freeze GUI exit.
+pub const DEFAULT_SHUTDOWN_IO_TIMEOUT: Duration = Duration::from_millis(1200);
 
 /// Errors emitted by local IPC transport, locking, auth, framing, or dispatch.
 #[derive(Debug, Error)]
@@ -210,7 +217,7 @@ fn sanitize_scoped_tag(
 pub fn generate_and_write_ipc_token(
     data_dir: &Path,
 ) -> Result<Zeroizing<String>, IpcError> {
-    ensure_private_dir(data_dir)?;
+    ensure_private_dir(data_dir, None)?;
     let mut raw = Zeroizing::new([0_u8; 32]);
     OsRng.fill_bytes(raw.as_mut());
 
@@ -234,77 +241,6 @@ pub fn read_ipc_token(data_dir: &Path) -> Result<Zeroizing<String>, IpcError> {
         return Err(IpcError::Unauthorized);
     }
     Ok(trimmed)
-}
-
-fn write_atomic_private(
-    path: &Path,
-    bytes: &[u8],
-) -> Result<(), std::io::Error> {
-    let seq = TMP_TOKEN_SEQ.fetch_add(1, Ordering::Relaxed);
-    let base_name = path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("ipc.token");
-    let pid = std::process::id();
-    let tmp_path = path.with_file_name(format!(".{base_name}.tmp.{pid}.{seq}"));
-
-    let mut options = OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-
-    let write_res = (|| -> Result<(), std::io::Error> {
-        let mut file = options.open(&tmp_path)?;
-        file.write_all(bytes)?;
-        file.sync_all()?;
-        Ok(())
-    })();
-
-    if let Err(err) = write_res {
-        let _ = fs::remove_file(&tmp_path);
-        return Err(err);
-    }
-
-    if let Err(err) = replace_file(&tmp_path, path) {
-        let _ = fs::remove_file(&tmp_path);
-        return Err(err);
-    }
-    Ok(())
-}
-
-#[cfg(unix)]
-fn replace_file(src: &Path, dst: &Path) -> Result<(), std::io::Error> {
-    fs::rename(src, dst)
-}
-
-#[cfg(not(unix))]
-fn replace_file(src: &Path, dst: &Path) -> Result<(), std::io::Error> {
-    if !dst.exists() {
-        return fs::rename(src, dst);
-    }
-    let seq = TMP_TOKEN_SEQ.fetch_add(1, Ordering::Relaxed);
-    let base_name = dst
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("ipc.token");
-    let backup = dst.with_file_name(format!(
-        ".{base_name}.bak.{}.{seq}",
-        std::process::id()
-    ));
-    fs::rename(dst, &backup)?;
-    match fs::rename(src, dst) {
-        Ok(()) => {
-            let _ = fs::remove_file(&backup);
-            Ok(())
-        }
-        Err(err) => {
-            let _ = fs::rename(&backup, dst);
-            Err(err)
-        }
-    }
 }
 
 /// First-frame authentication handshake payload.
@@ -344,13 +280,26 @@ pub struct IpcAuthAck {
 }
 
 /// Client-to-daemon NDJSON request frame.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+///
+/// Manual [`fmt::Debug`] redacts `params` so sensitive payloads such as
+/// `save_credential` secrets can never leak via debug formatting or logs.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct IpcRequest {
     pub req_id: u64,
     pub method: String,
     #[serde(default)]
     pub params: Value,
+}
+
+impl fmt::Debug for IpcRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("IpcRequest")
+            .field("req_id", &self.req_id)
+            .field("method", &self.method)
+            .field("params", &"[REDACTED]")
+            .finish()
+    }
 }
 
 /// Daemon-to-client NDJSON response frame.
@@ -413,11 +362,32 @@ pub fn write_bounded_line<W: Write, T: Serialize>(
     Ok(())
 }
 
+/// Apply read and write timeouts to a local socket stream, ignoring
+/// `ErrorKind::Unsupported` on platforms/backends that do not support them.
+pub(crate) fn apply_stream_timeouts(
+    stream: &LocalSocketStream,
+    timeout: Option<Duration>,
+) -> Result<(), IpcError> {
+    match stream.set_recv_timeout(timeout) {
+        Ok(()) => {}
+        Err(err) if err.kind() == ErrorKind::Unsupported => {}
+        Err(err) => return Err(IpcError::Io(err)),
+    }
+    match stream.set_send_timeout(timeout) {
+        Ok(()) => {}
+        Err(err) if err.kind() == ErrorKind::Unsupported => {}
+        Err(err) => return Err(IpcError::Io(err)),
+    }
+    Ok(())
+}
+
+type ShutdownHook = Arc<dyn Fn() + Send + Sync>;
+
 /// Authenticated RPC dispatcher fronting [`TuulikService`].
 pub struct IpcDispatcher {
     service: Arc<TuulikService>,
     expected_token: Zeroizing<String>,
-    shutdown_flag: Option<Arc<AtomicBool>>,
+    shutdown_hook: Option<ShutdownHook>,
 }
 
 impl fmt::Debug for IpcDispatcher {
@@ -436,21 +406,21 @@ impl IpcDispatcher {
         Self {
             service,
             expected_token: Zeroizing::new(expected_token.into()),
-            shutdown_flag: None,
+            shutdown_hook: None,
         }
     }
 
-    /// Construct a dispatcher wired with a daemon shutdown signal for
+    /// Construct a dispatcher wired with a daemon shutdown callback for
     /// `system.shutdown`.
-    pub fn with_shutdown_signal(
+    pub fn with_shutdown_hook(
         service: Arc<TuulikService>,
         expected_token: impl Into<String>,
-        shutdown_flag: Arc<AtomicBool>,
+        shutdown_hook: ShutdownHook,
     ) -> Self {
         Self {
             service,
             expected_token: Zeroizing::new(expected_token.into()),
-            shutdown_flag: Some(shutdown_flag),
+            shutdown_hook: Some(shutdown_hook),
         }
     }
 
@@ -480,19 +450,22 @@ impl IpcDispatcher {
             return Err(IpcError::FrameTooLarge);
         }
         let req: IpcRequest = serde_json::from_str(line)?;
-        self.dispatch(&req)
+        self.dispatch(req)
     }
 
-    /// Dispatch a parsed [`IpcRequest`] to [`TuulikService`].
-    pub fn dispatch(&self, req: &IpcRequest) -> Result<IpcResponse, IpcError> {
+    /// Dispatch a parsed [`IpcRequest`] by value so `req.params` is consumed
+    /// directly without cloning plaintext credential fields.
+    pub fn dispatch(&self, req: IpcRequest) -> Result<IpcResponse, IpcError> {
+        let req_id = req.req_id;
+        let params = req.params;
         let value = match req.method.as_str() {
             "system.ping" => serde_json::json!({
                 "ok": true,
                 "protocolVersion": IPC_PROTOCOL_VERSION,
             }),
             "system.shutdown" => {
-                if let Some(flag) = &self.shutdown_flag {
-                    flag.store(true, Ordering::Release);
+                if let Some(hook) = &self.shutdown_hook {
+                    hook();
                 }
                 serde_json::json!({ "shuttingDown": true })
             }
@@ -515,26 +488,26 @@ impl IpcDispatcher {
                 serde_json::to_value(self.service.list_credentials()?)?
             }
             "save_credential" | "credential.set" => {
-                let payload: SaveCredentialRequest = serde_json::from_value(
-                    req.params.clone(),
-                )
-                .map_err(|err| IpcError::InvalidParams(err.to_string()))?;
+                let payload: SaveCredentialRequest =
+                    serde_json::from_value(params).map_err(|err| {
+                        IpcError::InvalidParams(err.to_string())
+                    })?;
                 serde_json::to_value(self.service.save_credential(&payload)?)?
             }
             "delete_credential" | "credential.delete" => {
-                let payload: DeleteCredentialRequest = serde_json::from_value(
-                    req.params.clone(),
-                )
-                .map_err(|err| IpcError::InvalidParams(err.to_string()))?;
+                let payload: DeleteCredentialRequest =
+                    serde_json::from_value(params).map_err(|err| {
+                        IpcError::InvalidParams(err.to_string())
+                    })?;
                 serde_json::to_value(
                     self.service.delete_credential(&payload.id)?,
                 )?
             }
             "credential.exists" => {
-                let payload: DeleteCredentialRequest = serde_json::from_value(
-                    req.params.clone(),
-                )
-                .map_err(|err| IpcError::InvalidParams(err.to_string()))?;
+                let payload: DeleteCredentialRequest =
+                    serde_json::from_value(params).map_err(|err| {
+                        IpcError::InvalidParams(err.to_string())
+                    })?;
                 serde_json::json!({
                     "exists": self.service.credential_exists(&payload.id)?,
                 })
@@ -543,7 +516,7 @@ impl IpcDispatcher {
         };
 
         Ok(IpcResponse {
-            req_id: req.req_id,
+            req_id,
             ok: true,
             result: Some(value),
             error: None,
@@ -567,26 +540,64 @@ impl fmt::Debug for IpcClient {
 }
 
 impl IpcClient {
-    /// Connect to `endpoint` and authenticate using the token stored in
-    /// `<data_dir>/ipc.token`.
+    /// Connect to `endpoint` with [`DEFAULT_IPC_IO_TIMEOUT`] and authenticate
+    /// using the token stored in `<data_dir>/ipc.token`.
     pub fn connect_from_data_dir(
         endpoint: &IpcEndpoint,
         data_dir: &Path,
         client_kind: &str,
     ) -> Result<Self, IpcError> {
-        let token = read_ipc_token(data_dir)?;
-        Self::connect_with_token(endpoint, token.as_str(), client_kind)
+        Self::connect_from_data_dir_timeout(
+            endpoint,
+            data_dir,
+            client_kind,
+            Some(DEFAULT_IPC_IO_TIMEOUT),
+        )
     }
 
-    /// Connect to `endpoint` and complete the `AuthHello` handshake using
-    /// `token`.
+    /// Connect to `endpoint` with a custom I/O timeout and authenticate using
+    /// `<data_dir>/ipc.token`.
+    pub fn connect_from_data_dir_timeout(
+        endpoint: &IpcEndpoint,
+        data_dir: &Path,
+        client_kind: &str,
+        io_timeout: Option<Duration>,
+    ) -> Result<Self, IpcError> {
+        let token = read_ipc_token(data_dir)?;
+        Self::connect_with_token_timeout(
+            endpoint,
+            token.as_str(),
+            client_kind,
+            io_timeout,
+        )
+    }
+
+    /// Connect to `endpoint` with [`DEFAULT_IPC_IO_TIMEOUT`] and complete the
+    /// `AuthHello` handshake using `token`.
     pub fn connect_with_token(
         endpoint: &IpcEndpoint,
         token: &str,
         client_kind: &str,
     ) -> Result<Self, IpcError> {
+        Self::connect_with_token_timeout(
+            endpoint,
+            token,
+            client_kind,
+            Some(DEFAULT_IPC_IO_TIMEOUT),
+        )
+    }
+
+    /// Connect to `endpoint` with a custom I/O timeout and complete the
+    /// `AuthHello` handshake using `token`.
+    pub fn connect_with_token_timeout(
+        endpoint: &IpcEndpoint,
+        token: &str,
+        client_kind: &str,
+        io_timeout: Option<Duration>,
+    ) -> Result<Self, IpcError> {
         let name = endpoint.to_socket_name()?;
         let stream = LocalSocketStream::connect(name)?;
+        apply_stream_timeouts(&stream, io_timeout)?;
         let mut reader = BufReader::new(stream);
 
         let hello = IpcAuthHello {
@@ -610,6 +621,14 @@ impl IpcClient {
             reader,
             next_req_id: 1,
         })
+    }
+
+    /// Adjust the read and write timeouts on this connected IPC client.
+    pub fn set_io_timeout(
+        &self,
+        timeout: Option<Duration>,
+    ) -> Result<(), IpcError> {
+        apply_stream_timeouts(self.reader.get_ref(), timeout)
     }
 
     /// Send a raw authenticated RPC request and return the parsed [`IpcResponse`].
@@ -667,6 +686,15 @@ impl IpcClient {
     }
 
     pub fn shutdown(&mut self) -> Result<(), IpcError> {
+        self.shutdown_with_timeout(DEFAULT_SHUTDOWN_IO_TIMEOUT)
+    }
+
+    /// Request graceful daemon shutdown using a short bounded I/O timeout.
+    pub fn shutdown_with_timeout(
+        &mut self,
+        timeout: Duration,
+    ) -> Result<(), IpcError> {
+        self.set_io_timeout(Some(timeout))?;
         let _: Value = self.call("system.shutdown", Value::Null)?;
         Ok(())
     }

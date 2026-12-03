@@ -10,8 +10,8 @@ use crate::adapters::{
 };
 use crate::approval::{BatchedApprovalPolicy, McpCallDecision};
 use crate::credentials::{
-    AI_CREDENTIAL_SERVICE, CREDENTIALS_FILE_NAME, LazyCredentialStore,
-    MAIL_CREDENTIAL_SERVICE, SecretString,
+    AI_CREDENTIAL_SERVICE, CREDENTIALS_FILE_NAME, CUSTOM_CREDENTIAL_SERVICE,
+    LazyCredentialStore, MAIL_CREDENTIAL_SERVICE, SecretString,
 };
 use crate::domain::{
     ApprovalKind, ApprovalSource, ApprovalStatus, AuthMode, CredentialKind,
@@ -1016,4 +1016,202 @@ fn day2_credentials_contract_roundtrip_validation_and_zero_plaintext() {
     let del2 = service.delete_credential("openai-main").expect("delete 2");
     assert!(!del2.deleted);
     assert_eq!(service.count_audit_logs().expect("audit count"), 3);
+}
+
+#[test]
+fn save_credential_kind_change_cleans_old_namespace_and_rolls_back_on_db_error()
+{
+    let dir = TempDir::new().expect("tempdir");
+    let db_path = dir.path().join("tuulik.db");
+    let enc_path = dir.path().join(CREDENTIALS_FILE_NAME);
+    let key_store = Arc::new(CountingKeyStore::new(0x6B));
+    let cred_store = Arc::new(LazyCredentialStore::new(
+        enc_path,
+        "uid:501:alex",
+        key_store,
+    ));
+    let service = TuulikService::new(
+        Storage::open(&db_path).expect("storage"),
+        PlatformAdapters::headless_default(),
+        BatchedApprovalPolicy::default(),
+        ServiceRuntimeInfo::default(),
+    )
+    .with_credential_store(cred_store.clone());
+
+    // 1. Initial save under MailPassword (`tuulik.mail`).
+    service
+        .save_credential(&SaveCredentialRequest {
+            id: "shared-id".to_owned(),
+            label: "Mail Secret".to_owned(),
+            kind: CredentialKind::MailPassword,
+            account_or_provider: "alex@163.com".to_owned(),
+            secret: "mail-secret-v1".to_owned(),
+        })
+        .expect("initial mail save");
+    assert_eq!(
+        cred_store
+            .get(MAIL_CREDENTIAL_SERVICE, "shared-id")
+            .expect("get mail")
+            .expect("present")
+            .expose(),
+        "mail-secret-v1"
+    );
+
+    // 2. Update same `id` with kind changed to AiApiKey (`tuulik.ai`).
+    let updated = service
+        .save_credential(&SaveCredentialRequest {
+            id: "shared-id".to_owned(),
+            label: "OpenAI Key".to_owned(),
+            kind: CredentialKind::AiApiKey,
+            account_or_provider: "openai".to_owned(),
+            secret: "ai-secret-v2".to_owned(),
+        })
+        .expect("update kind to ai");
+    assert_eq!(updated.kind, CredentialKind::AiApiKey);
+    assert!(updated.configured);
+    assert_eq!(
+        cred_store
+            .get(AI_CREDENTIAL_SERVICE, "shared-id")
+            .expect("get ai")
+            .expect("present")
+            .expose(),
+        "ai-secret-v2"
+    );
+    // Old namespace entry must be removed.
+    assert_eq!(
+        cred_store
+            .get(MAIL_CREDENTIAL_SERVICE, "shared-id")
+            .expect("old mail removed"),
+        None
+    );
+
+    // 3. Inject a SQLite failure during a subsequent kind change
+    //    (AiApiKey -> Custom) and verify the new namespace is rolled back
+    //    while the old namespace stays intact.
+    service
+        .execute_raw_sql_for_test(
+            "CREATE TRIGGER fail_cred_update
+             BEFORE UPDATE ON credential_metadata
+             BEGIN
+                 SELECT RAISE(ABORT, 'simulated sqlite failure');
+             END;",
+        )
+        .expect("install failing trigger");
+
+    let failed = service.save_credential(&SaveCredentialRequest {
+        id: "shared-id".to_owned(),
+        label: "Custom Broken".to_owned(),
+        kind: CredentialKind::Custom,
+        account_or_provider: "custom-svc".to_owned(),
+        secret: "custom-secret-v3".to_owned(),
+    });
+    assert!(matches!(failed, Err(CoreError::Storage(_))));
+
+    // New namespace secret must have been rolled back; old AI secret remains.
+    assert_eq!(
+        cred_store
+            .get(CUSTOM_CREDENTIAL_SERVICE, "shared-id")
+            .expect("custom rolled back"),
+        None
+    );
+    assert_eq!(
+        cred_store
+            .get(AI_CREDENTIAL_SERVICE, "shared-id")
+            .expect("ai still intact")
+            .expect("present")
+            .expose(),
+        "ai-secret-v2"
+    );
+    let listed = service.list_credentials().expect("list after rollback");
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].kind, CredentialKind::AiApiKey);
+    assert!(listed[0].configured);
+}
+
+#[test]
+fn concurrent_save_and_delete_credential_preserves_consistency_and_accurate_audits()
+ {
+    let dir = TempDir::new().expect("tempdir");
+    let db_path = dir.path().join("tuulik.db");
+    let enc_path = dir.path().join(CREDENTIALS_FILE_NAME);
+    let key_store = Arc::new(CountingKeyStore::new(0x3C));
+    let cred_store = Arc::new(LazyCredentialStore::new(
+        enc_path,
+        "uid:501:alex",
+        key_store,
+    ));
+    let service = TuulikService::new(
+        Storage::open(&db_path).expect("storage"),
+        PlatformAdapters::headless_default(),
+        BatchedApprovalPolicy::default(),
+        ServiceRuntimeInfo::default(),
+    )
+    .with_credential_store(cred_store.clone())
+    .into_shared();
+
+    let mut handles = Vec::new();
+    for worker in 0..6 {
+        let svc = service.clone();
+        handles.push(std::thread::spawn(move || {
+            for iter in 0..15 {
+                if (worker + iter) % 2 == 0 {
+                    let kind = if iter % 3 == 0 {
+                        CredentialKind::MailPassword
+                    } else {
+                        CredentialKind::AiApiKey
+                    };
+                    let _ = svc
+                        .save_credential(&SaveCredentialRequest {
+                            id: "race-cred".to_owned(),
+                            label: format!("Worker {worker} #{iter}"),
+                            kind,
+                            account_or_provider: "provider".to_owned(),
+                            secret: format!("secret-{worker}-{iter}"),
+                        })
+                        .expect("save must succeed");
+                } else {
+                    let _ = svc
+                        .delete_credential("race-cred")
+                        .expect("delete must succeed");
+                }
+            }
+        }));
+    }
+    for handle in handles {
+        handle.join().expect("worker thread joined");
+    }
+
+    // Metadata and encrypted store must agree with zero orphan entries.
+    let listed = service.list_credentials().expect("final list");
+    let configured_keys = cred_store
+        .list_configured_keys()
+        .expect("final configured keys");
+    if listed.is_empty() {
+        assert!(
+            configured_keys.is_empty(),
+            "orphan encrypted secret remained: {configured_keys:?}"
+        );
+    } else {
+        assert_eq!(listed.len(), 1);
+        assert!(listed[0].configured);
+        assert_eq!(configured_keys.len(), 1);
+    }
+
+    // Every credential.delete audit entry must match its `deleted` boolean.
+    let audits = service
+        .list_audit_log_details_for_test()
+        .expect("list audits");
+    assert!(!audits.is_empty());
+    for (action, affected_count, detail_json) in audits {
+        if action == "credential.delete" {
+            let parsed: serde_json::Value =
+                serde_json::from_str(&detail_json).expect("valid audit json");
+            let deleted = parsed["deleted"].as_bool().expect("deleted bool");
+            assert_eq!(
+                affected_count,
+                u32::from(deleted),
+                "inconsistent delete audit row: {detail_json}"
+            );
+        }
+    }
 }

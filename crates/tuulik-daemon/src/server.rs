@@ -2,25 +2,28 @@
 //!
 //! Coordinates:
 //! 1. OS-level `daemon.lock` single-instance exclusivity,
-//! 2. `SQLite` WAL database initialization + `LazyCredentialStore`,
+//! 2. `SQLite` WAL database initialization + `LazyCredentialStore` (backed by
+//!    native OS Keychain by default, with explicit opt-in override for tests),
 //! 3. `0600` 32-byte random `ipc.token` atomic creation,
-//! 4. Cross-platform Local IPC listener (`0700` dir + `0600` Unix socket, or
-//!    Windows Named Pipe via `interprocess`),
-//! 5. Per-connection authenticated bounded NDJSON request loop.
+//! 4. Hardened cross-platform Local IPC listener (`0700` dir + symlink/UID
+//!    validation + `is_socket()` stale cleanup + `0600` Unix socket, or Windows
+//!    Named Pipe via `interprocess`),
+//! 5. Bounded concurrent connections (`MAX_ACTIVE_CONNECTIONS`), handshake &
+//!    read/write timeouts, and zero-polling `Condvar` + blocking `accept()`
+//!    self-connect shutdown wake.
 
 use std::fmt;
 use std::fs;
 use std::io::{BufReader, ErrorKind};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use interprocess::local_socket::traits::{Listener as _, Stream as _};
 use interprocess::local_socket::{
-    Listener, ListenerNonblockingMode, ListenerOptions,
-    Stream as LocalSocketStream,
+    Listener, ListenerOptions, Stream as LocalSocketStream,
 };
 use tuulik_core::{
     BatchedApprovalPolicy, CREDENTIALS_FILE_NAME, KeyStore,
@@ -30,15 +33,107 @@ use tuulik_core::{
 use crate::ipc::{
     IPC_PROTOCOL_VERSION, IPC_TOKEN_FILE_NAME, IpcAuthAck, IpcAuthHello,
     IpcDispatcher, IpcEndpoint, IpcError, IpcRequest, IpcResponse,
-    MAX_IPC_FRAME_BYTES, generate_and_write_ipc_token, read_bounded_line,
-    write_bounded_line,
+    MAX_IPC_FRAME_BYTES, apply_stream_timeouts, generate_and_write_ipc_token,
+    read_bounded_line, write_bounded_line,
 };
 use crate::lock::{InstanceLock, ensure_private_dir};
-use crate::platform::keystore::{DesktopKeyStore, ROOT_KEY_FILE_NAME};
+use crate::platform::keystore::{
+    DesktopKeyStore, FileRootKeyStore, ROOT_KEY_FILE_NAME,
+};
 use crate::platform::{DesktopEnv, DesktopPlatformFactory};
 use crate::scheduler::{DaemonScheduler, DistillationScheduleConfig};
 
-const ACCEPT_POLL_INTERVAL: Duration = Duration::from_millis(15);
+/// Hard ceiling on simultaneous active client handler threads.
+pub const MAX_ACTIVE_CONNECTIONS: usize = 64;
+
+/// Bounded I/O timeout enforced while waiting for the first `AuthHello` frame.
+pub const HANDSHAKE_IO_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Bounded I/O timeout enforced on authenticated client connections.
+pub const CONNECTION_IO_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Event-driven shutdown coordinator avoiding idle sleep-polling loops.
+#[derive(Debug)]
+struct ShutdownSignal {
+    requested: AtomicBool,
+    lock: Mutex<bool>,
+    cvar: Condvar,
+    endpoint: IpcEndpoint,
+}
+
+impl ShutdownSignal {
+    const fn new(endpoint: IpcEndpoint) -> Self {
+        Self {
+            requested: AtomicBool::new(false),
+            lock: Mutex::new(false),
+            cvar: Condvar::new(),
+            endpoint,
+        }
+    }
+
+    fn is_requested(&self) -> bool {
+        self.requested.load(Ordering::Acquire)
+    }
+
+    fn signal_and_wake(&self) {
+        let was_already_requested = self.requested.swap(true, Ordering::AcqRel);
+        if let Ok(mut guard) = self.lock.lock() {
+            *guard = true;
+            self.cvar.notify_all();
+        }
+        if !was_already_requested {
+            // Wake the blocking `listener.accept()` call cleanly.
+            if let Ok(name) = self.endpoint.to_socket_name() {
+                let _ = LocalSocketStream::connect(name);
+            }
+        }
+    }
+
+    fn wait(&self) {
+        let Ok(mut guard) = self.lock.lock() else {
+            return;
+        };
+        while !*guard && !self.requested.load(Ordering::Acquire) {
+            match self.cvar.wait(guard) {
+                Ok(next) => guard = next,
+                Err(_) => break,
+            }
+        }
+    }
+}
+
+struct ConnectionGuard {
+    counter: Arc<AtomicUsize>,
+}
+
+impl Drop for ConnectionGuard {
+    fn drop(&mut self) {
+        self.counter.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+fn try_acquire_connection_slot(
+    counter: &Arc<AtomicUsize>,
+    max_connections: usize,
+) -> Option<ConnectionGuard> {
+    let mut current = counter.load(Ordering::Acquire);
+    while current < max_connections {
+        match counter.compare_exchange_weak(
+            current,
+            current + 1,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        ) {
+            Ok(_) => {
+                return Some(ConnectionGuard {
+                    counter: counter.clone(),
+                });
+            }
+            Err(observed) => current = observed,
+        }
+    }
+    None
+}
 
 /// Configuration for booting a live persistent [`DaemonServer`].
 #[derive(Clone)]
@@ -48,6 +143,7 @@ pub struct DaemonConfig {
     pub daemon_executable: PathBuf,
     pub endpoint_override: Option<IpcEndpoint>,
     pub key_store_override: Option<Arc<dyn KeyStore>>,
+    pub max_connections: usize,
 }
 
 impl fmt::Debug for DaemonConfig {
@@ -57,13 +153,14 @@ impl fmt::Debug for DaemonConfig {
             .field("data_dir", &self.data_dir)
             .field("daemon_executable", &self.daemon_executable)
             .field("endpoint_override", &self.endpoint_override)
+            .field("max_connections", &self.max_connections)
             .finish_non_exhaustive()
     }
 }
 
 impl DaemonConfig {
-    /// Construct a default daemon config for `data_dir` using the current host
-    /// desktop environment.
+    /// Construct a production daemon config for `data_dir` using the current
+    /// host desktop environment and native OS Keychain (`DesktopKeyStore`).
     pub fn for_data_dir(data_dir: PathBuf) -> Self {
         let env = DesktopEnv::current();
         let daemon_executable = std::env::current_exe()
@@ -74,7 +171,31 @@ impl DaemonConfig {
             daemon_executable,
             endpoint_override: None,
             key_store_override: None,
+            max_connections: MAX_ACTIVE_CONNECTIONS,
         }
+    }
+
+    /// Explicitly opt in to a scoped `0600` file-backed root keystore inside
+    /// `data_dir` (for headless integration tests without OS Keychain prompts).
+    #[must_use]
+    pub fn with_file_root_key(mut self) -> Self {
+        let path = self.data_dir.join(ROOT_KEY_FILE_NAME);
+        self.key_store_override = Some(Arc::new(FileRootKeyStore::new(path)));
+        self
+    }
+
+    /// Inject a custom [`KeyStore`] implementation.
+    #[must_use]
+    pub fn with_key_store(mut self, key_store: Arc<dyn KeyStore>) -> Self {
+        self.key_store_override = Some(key_store);
+        self
+    }
+
+    /// Override the maximum concurrent active IPC connections.
+    #[must_use]
+    pub fn with_max_connections(mut self, max_connections: usize) -> Self {
+        self.max_connections = max_connections.max(1);
+        self
     }
 
     /// Resolve the effective [`IpcEndpoint`] for this configuration.
@@ -98,7 +219,7 @@ pub struct DaemonServerHandle {
     endpoint: IpcEndpoint,
     service: Arc<TuulikService>,
     scheduler: DaemonScheduler,
-    shutdown_flag: Arc<AtomicBool>,
+    shutdown_signal: Arc<ShutdownSignal>,
     accept_thread: Option<JoinHandle<()>>,
     _lock: InstanceLock,
 }
@@ -134,15 +255,13 @@ impl DaemonServerHandle {
     }
 
     pub fn is_shutdown_requested(&self) -> bool {
-        self.shutdown_flag.load(Ordering::Acquire)
+        self.shutdown_signal.is_requested()
     }
 
-    /// Block the current thread until shutdown is signaled (e.g. via
-    /// `system.shutdown` IPC call).
+    /// Block the current thread on a [`Condvar`] until shutdown is signaled
+    /// (zero idle CPU polling).
     pub fn wait_until_shutdown(&self) {
-        while !self.shutdown_flag.load(Ordering::Acquire) {
-            thread::sleep(Duration::from_millis(25));
-        }
+        self.shutdown_signal.wait();
     }
 
     /// Gracefully stop the accept loop and clean up the socket endpoint.
@@ -151,7 +270,7 @@ impl DaemonServerHandle {
     }
 
     fn stop_inner(&mut self) {
-        self.shutdown_flag.store(true, Ordering::Release);
+        self.shutdown_signal.signal_and_wake();
         if let Some(handle) = self.accept_thread.take() {
             let _ = handle.join();
         }
@@ -171,8 +290,8 @@ pub struct DaemonServer;
 
 impl DaemonServer {
     /// Acquire `daemon.lock`, initialize `SQLite` WAL + `LazyCredentialStore`,
-    /// write `0600` `ipc.token`, bind Local IPC listener, and spawn the accept
-    /// loop.
+    /// write `0600` `ipc.token`, bind Local IPC listener, and spawn the
+    /// blocking accept loop.
     pub fn start(config: DaemonConfig) -> Result<DaemonServerHandle, IpcError> {
         // 1. Acquire single-instance exclusive lock first.
         let lock = InstanceLock::acquire(&config.data_dir)?;
@@ -187,10 +306,7 @@ impl DaemonServer {
         );
         let key_store: Arc<dyn KeyStore> =
             config.key_store_override.clone().unwrap_or_else(|| {
-                Arc::new(DesktopKeyStore::with_root_key_path(
-                    config.env.clone(),
-                    config.data_dir.join(ROOT_KEY_FILE_NAME),
-                ))
+                Arc::new(DesktopKeyStore::new(config.env.clone()))
             });
         adapters.key_store = key_store.clone();
 
@@ -228,23 +344,30 @@ impl DaemonServer {
         // 3. Generate and atomically write 0600 32-byte random ipc.token.
         let token = generate_and_write_ipc_token(&config.data_dir)?;
 
-        // 4. Bind Local IPC listener with 0700 dir + 0600 socket permissions.
+        // 4. Hardened endpoint validation & bind (`0700` dir + `0600` socket).
         let endpoint = config.resolved_endpoint();
-        prepare_endpoint_for_bind(&endpoint)?;
+        prepare_endpoint_for_bind(&endpoint, &config.data_dir)?;
         let listener = bind_listener(&endpoint)?;
 
-        let shutdown_flag = Arc::new(AtomicBool::new(false));
-        let dispatcher = Arc::new(IpcDispatcher::with_shutdown_signal(
+        let shutdown_signal = Arc::new(ShutdownSignal::new(endpoint.clone()));
+        let hook_signal = shutdown_signal.clone();
+        let dispatcher = Arc::new(IpcDispatcher::with_shutdown_hook(
             service.clone(),
             token.as_str(),
-            shutdown_flag.clone(),
+            Arc::new(move || hook_signal.signal_and_wake()),
         ));
 
-        let accept_shutdown = shutdown_flag.clone();
+        let max_connections = config.max_connections.max(1);
+        let accept_shutdown = shutdown_signal.clone();
         let accept_thread = thread::Builder::new()
             .name("tuulik-ipc-accept".to_owned())
             .spawn(move || {
-                run_accept_loop(&listener, &dispatcher, &accept_shutdown);
+                run_accept_loop(
+                    &listener,
+                    &dispatcher,
+                    &accept_shutdown,
+                    max_connections,
+                );
             })?;
 
         tracing::info!(
@@ -258,24 +381,56 @@ impl DaemonServer {
             endpoint,
             service,
             scheduler,
-            shutdown_flag,
+            shutdown_signal,
             accept_thread: Some(accept_thread),
             _lock: lock,
         })
     }
 }
 
-fn prepare_endpoint_for_bind(endpoint: &IpcEndpoint) -> Result<(), IpcError> {
+fn prepare_endpoint_for_bind(
+    endpoint: &IpcEndpoint,
+    data_dir: &Path,
+) -> Result<(), IpcError> {
     if let IpcEndpoint::UnixSocket(sock_path) = endpoint {
-        if let Some(parent) = sock_path.parent()
-            && !parent.as_os_str().is_empty()
-            && parent != Path::new("/tmp")
+        #[cfg(unix)]
         {
-            ensure_private_dir(parent)?;
+            use std::os::unix::fs::FileTypeExt;
+
+            let expected_uid = crate::lock::dir_owner_uid(data_dir)?;
+            if let Some(parent) = sock_path.parent()
+                && !parent.as_os_str().is_empty()
+            {
+                if parent == Path::new("/tmp") {
+                    return Err(IpcError::Protocol(format!(
+                        "unix socket must live inside a private 0700 directory, not `/tmp`: {}",
+                        sock_path.display()
+                    )));
+                }
+                ensure_private_dir(parent, Some(expected_uid))?;
+            }
+
+            // Fail-closed stale socket cleanup: only unlink an actual Unix
+            // socket (`FileTypeExt::is_socket()`). Never follow or remove
+            // symlinks (including dangling ones), regular files, or dirs.
+            match fs::symlink_metadata(sock_path) {
+                Ok(meta) => {
+                    if meta.file_type().is_socket() {
+                        fs::remove_file(sock_path)?;
+                    } else {
+                        return Err(IpcError::Protocol(format!(
+                            "refusing to remove non-socket path `{}`",
+                            sock_path.display()
+                        )));
+                    }
+                }
+                Err(err) if err.kind() == ErrorKind::NotFound => {}
+                Err(err) => return Err(IpcError::Io(err)),
+            }
         }
-        // Safe to remove stale socket because we already hold `daemon.lock`.
-        if sock_path.exists() {
-            let _ = fs::remove_file(sock_path);
+        #[cfg(not(unix))]
+        {
+            let _ = (sock_path, data_dir);
         }
     }
     Ok(())
@@ -283,10 +438,7 @@ fn prepare_endpoint_for_bind(endpoint: &IpcEndpoint) -> Result<(), IpcError> {
 
 fn bind_listener(endpoint: &IpcEndpoint) -> Result<Listener, IpcError> {
     let name = endpoint.to_socket_name()?;
-    let listener = ListenerOptions::new()
-        .name(name)
-        .nonblocking(ListenerNonblockingMode::Accept)
-        .create_sync()?;
+    let listener = ListenerOptions::new().name(name).create_sync()?;
 
     #[cfg(unix)]
     if let IpcEndpoint::UnixSocket(sock_path) = endpoint {
@@ -298,39 +450,75 @@ fn bind_listener(endpoint: &IpcEndpoint) -> Result<Listener, IpcError> {
 }
 
 fn cleanup_unix_socket(endpoint: &IpcEndpoint) {
+    #[cfg(unix)]
     if let IpcEndpoint::UnixSocket(sock_path) = endpoint {
-        let _ = fs::remove_file(sock_path);
+        use std::os::unix::fs::FileTypeExt;
+        if let Ok(meta) = fs::symlink_metadata(sock_path)
+            && meta.file_type().is_socket()
+        {
+            let _ = fs::remove_file(sock_path);
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = endpoint;
     }
 }
 
 fn run_accept_loop(
     listener: &Listener,
     dispatcher: &Arc<IpcDispatcher>,
-    shutdown_flag: &Arc<AtomicBool>,
+    shutdown_signal: &Arc<ShutdownSignal>,
+    max_connections: usize,
 ) {
-    while !shutdown_flag.load(Ordering::Acquire) {
+    let active_connections = Arc::new(AtomicUsize::new(0));
+
+    while !shutdown_signal.is_requested() {
         match listener.accept() {
             Ok(stream) => {
+                if shutdown_signal.is_requested() {
+                    // Self-connect wake stream during shutdown; drop cleanly.
+                    drop(stream);
+                    break;
+                }
+
+                let Some(conn_guard) = try_acquire_connection_slot(
+                    &active_connections,
+                    max_connections,
+                ) else {
+                    tracing::warn!(
+                        max_connections,
+                        "rejected IPC connection: max active connections reached"
+                    );
+                    drop(stream);
+                    continue;
+                };
+
                 let conn_dispatcher = dispatcher.clone();
-                let conn_shutdown = shutdown_flag.clone();
-                let _ = thread::Builder::new()
+                let conn_shutdown = shutdown_signal.clone();
+                let spawn_res = thread::Builder::new()
                     .name("tuulik-ipc-conn".to_owned())
                     .spawn(move || {
+                        let _guard = conn_guard;
                         handle_connection(
                             stream,
                             &conn_dispatcher,
                             &conn_shutdown,
                         );
                     });
-            }
-            Err(err) if err.kind() == ErrorKind::WouldBlock => {
-                thread::sleep(ACCEPT_POLL_INTERVAL);
+                if let Err(err) = spawn_res {
+                    tracing::warn!(
+                        error = %err,
+                        "failed to spawn IPC connection handler thread"
+                    );
+                }
             }
             Err(err) => {
-                if !shutdown_flag.load(Ordering::Acquire) {
-                    tracing::warn!(error = %err, "IPC accept error");
-                    thread::sleep(ACCEPT_POLL_INTERVAL);
+                if shutdown_signal.is_requested() {
+                    break;
                 }
+                tracing::warn!(error = %err, "IPC accept error");
+                thread::sleep(Duration::from_millis(25));
             }
         }
     }
@@ -339,14 +527,21 @@ fn run_accept_loop(
 fn handle_connection(
     stream: LocalSocketStream,
     dispatcher: &IpcDispatcher,
-    shutdown_flag: &AtomicBool,
+    shutdown_signal: &ShutdownSignal,
 ) {
-    // On BSD/macOS accepted sockets can inherit O_NONBLOCK from a non-blocking
-    // listener; explicitly switch the accepted stream to blocking mode.
     if let Err(err) = stream.set_nonblocking(false) {
         tracing::warn!(error = %err, "failed to switch IPC stream to blocking");
         return;
     }
+    if let Err(err) = apply_stream_timeouts(&stream, Some(HANDSHAKE_IO_TIMEOUT))
+    {
+        tracing::warn!(
+            error = %err,
+            "failed to apply IPC handshake timeouts"
+        );
+        return;
+    }
+
     let mut reader = BufReader::new(stream);
 
     // First frame MUST be a bounded `IpcAuthHello`.
@@ -408,13 +603,23 @@ fn handle_connection(
         return;
     }
 
+    if let Err(err) =
+        apply_stream_timeouts(reader.get_ref(), Some(CONNECTION_IO_TIMEOUT))
+    {
+        tracing::warn!(
+            error = %err,
+            "failed to apply authenticated IPC stream timeouts"
+        );
+        return;
+    }
+
     tracing::debug!(
         client_kind = %hello.client_kind,
         "authenticated IPC client connection"
     );
 
     // Authenticated request loop.
-    while !shutdown_flag.load(Ordering::Acquire) {
+    while !shutdown_signal.is_requested() {
         let line = match read_bounded_line(&mut reader, MAX_IPC_FRAME_BYTES) {
             Ok(Some(line)) => line,
             Err(IpcError::FrameTooLarge) => {
@@ -451,16 +656,17 @@ fn handle_connection(
             }
         };
 
+        let req_id = req.req_id;
         tracing::debug!(
-            req_id = req.req_id,
+            req_id,
             method = %req.method,
             "dispatching authenticated IPC request"
         );
 
-        let response = match dispatcher.dispatch(&req) {
+        let response = match dispatcher.dispatch(req) {
             Ok(resp) => resp,
             Err(err) => IpcResponse {
-                req_id: req.req_id,
+                req_id,
                 ok: false,
                 result: None,
                 error: Some(err.to_string()),
