@@ -1,0 +1,611 @@
+import { useId, useState, type FormEvent, type KeyboardEvent } from "react";
+import {
+  BellRingIcon,
+  ClockIcon,
+  Loader2Icon,
+  MoonIcon,
+  PlusIcon,
+  RefreshCwIcon,
+  RotateCcwIcon,
+  ShieldCheckIcon,
+  XIcon,
+} from "lucide-react";
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
+import { Separator } from "@/components/ui/separator";
+import { Skeleton } from "@/components/ui/skeleton";
+import { Switch } from "@/components/ui/switch";
+import { toast } from "@/components/ui/toast";
+import { cn } from "@/lib/utils";
+import {
+  useNotificationPolicy,
+  useSaveNotificationPolicy,
+} from "@/services/queries/ai-settings";
+import { sanitizeCredentialError } from "@/services/queries/credentials";
+import type { NotificationPolicy } from "@/services/transport";
+
+const INTERVAL_PRESETS = [15, 30, 60, 120] as const;
+const TIME_24H_REGEX = /^([01]\d|2[0-3]):([0-5]\d)$/;
+
+function clonePolicy(policy: NotificationPolicy): NotificationPolicy {
+  return {
+    ...policy,
+    digestFixedTimes: [...policy.digestFixedTimes],
+  };
+}
+
+function arePoliciesEqual(a: NotificationPolicy, b: NotificationPolicy): boolean {
+  return JSON.stringify(a) === JSON.stringify(b);
+}
+
+function isValidTime24h(value: string): boolean {
+  return TIME_24H_REGEX.test(value.trim());
+}
+
+export function NotificationPolicyPanel() {
+  const baseId = useId();
+  const policyQuery = useNotificationPolicy();
+  const savePolicyMutation = useSaveNotificationPolicy();
+
+  const [draft, setDraft] = useState<NotificationPolicy | null>(null);
+  const [newFixedTime, setNewFixedTime] = useState("");
+  const [fixedTimeError, setFixedTimeError] = useState<string | null>(null);
+  const [intervalError, setIntervalError] = useState<string | null>(null);
+  const [quietHoursError, setQuietHoursError] = useState<string | null>(null);
+  const [saveError, setSaveError] = useState<string | null>(null);
+
+  const serverPolicy = policyQuery.data;
+  const activePolicy = draft ?? serverPolicy ?? null;
+  const isDirty = Boolean(
+    draft && serverPolicy && !arePoliciesEqual(draft, serverPolicy),
+  );
+
+  const updateDraft = (updater: (prev: NotificationPolicy) => NotificationPolicy) => {
+    if (!activePolicy) {
+      return;
+    }
+    setSaveError(null);
+    setDraft(updater(clonePolicy(activePolicy)));
+  };
+
+  const handleReset = () => {
+    setDraft(null);
+    setNewFixedTime("");
+    setFixedTimeError(null);
+    setIntervalError(null);
+    setQuietHoursError(null);
+    setSaveError(null);
+  };
+
+  const handleIntervalChange = (nextMinutes: number) => {
+    if (!Number.isFinite(nextMinutes)) {
+      setIntervalError("请输入有效的分钟数（5 ~ 1440）");
+      return;
+    }
+    const rounded = Math.round(nextMinutes);
+    if (rounded < 5 || rounded > 1440) {
+      setIntervalError("合并摘要间隔需介于 5 至 1440 分钟之间");
+    } else {
+      setIntervalError(null);
+    }
+    updateDraft((prev) => ({
+      ...prev,
+      digestIntervalMinutes: rounded,
+    }));
+  };
+
+  const handleAddFixedTime = () => {
+    const trimmed = newFixedTime.trim();
+    if (!isValidTime24h(trimmed)) {
+      setFixedTimeError("请使用 24 小时制 HH:mm 格式（例如 09:00 或 18:30）");
+      return;
+    }
+    setFixedTimeError(null);
+    updateDraft((prev) => {
+      const uniqueSorted = Array.from(new Set([...prev.digestFixedTimes, trimmed])).sort();
+      return {
+        ...prev,
+        digestFixedTimes: uniqueSorted,
+      };
+    });
+    setNewFixedTime("");
+  };
+
+  const handleFixedTimeKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      handleAddFixedTime();
+    }
+  };
+
+  const handleRemoveFixedTime = (timeToRemove: string) => {
+    updateDraft((prev) => ({
+      ...prev,
+      digestFixedTimes: prev.digestFixedTimes.filter((item) => item !== timeToRemove),
+    }));
+  };
+
+  const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!activePolicy || savePolicyMutation.isPending) {
+      return;
+    }
+
+    let hasError = false;
+    if (
+      !Number.isInteger(activePolicy.digestIntervalMinutes) ||
+      activePolicy.digestIntervalMinutes < 5 ||
+      activePolicy.digestIntervalMinutes > 1440
+    ) {
+      setIntervalError("合并摘要间隔需为 5 至 1440 之间的整数分钟");
+      hasError = true;
+    } else {
+      setIntervalError(null);
+    }
+
+    if (
+      activePolicy.quietHoursEnabled &&
+      (!isValidTime24h(activePolicy.quietHoursStart) ||
+        !isValidTime24h(activePolicy.quietHoursEnd))
+    ) {
+      setQuietHoursError("请填写有效的免打扰起止时间（HH:mm）");
+      hasError = true;
+    } else {
+      setQuietHoursError(null);
+    }
+
+    if (hasError) {
+      return;
+    }
+
+    setSaveError(null);
+    try {
+      await savePolicyMutation.mutateAsync({
+        digestIntervalMinutes: activePolicy.digestIntervalMinutes,
+        digestFixedTimes: Array.from(
+          new Set(activePolicy.digestFixedTimes.map((t) => t.trim()).filter(Boolean)),
+        ).sort(),
+        quietHoursEnabled: activePolicy.quietHoursEnabled,
+        quietHoursStart: activePolicy.quietHoursStart.trim(),
+        quietHoursEnd: activePolicy.quietHoursEnd.trim(),
+        otpBypassQuietHours: activePolicy.otpBypassQuietHours,
+        otpBypassSilent: activePolicy.otpBypassSilent,
+      });
+      setDraft(null);
+      toast.add({
+        type: "success",
+        title: "风铃通知策略已保存",
+        description: "合并摘要周期、免打扰时段与验证码穿透规则已生效。",
+      });
+    } catch (error) {
+      setSaveError(
+        sanitizeCredentialError(
+          error,
+          undefined,
+          "保存风铃通知策略失败，请稍后重试",
+        ),
+      );
+    }
+  };
+
+  if (policyQuery.isLoading) {
+    return (
+      <div className="space-y-4" role="status" aria-label="风铃通知策略加载中">
+        <Skeleton className="h-44 w-full rounded-xl" />
+        <Skeleton className="h-36 w-full rounded-xl" />
+        <Skeleton className="h-32 w-full rounded-xl" />
+      </div>
+    );
+  }
+
+  if (policyQuery.error || !activePolicy) {
+    return (
+      <Alert variant="destructive">
+        <AlertTitle>风铃通知策略读取失败</AlertTitle>
+        <AlertDescription className="mt-1 space-y-2">
+          <p>
+            {sanitizeCredentialError(
+              policyQuery.error,
+              undefined,
+              "无法读取本地通知策略，请检查守护进程连接。",
+            )}
+          </p>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => void policyQuery.refetch()}
+          >
+            <RefreshCwIcon className="size-3.5" aria-hidden="true" />
+            重新加载
+          </Button>
+        </AlertDescription>
+      </Alert>
+    );
+  }
+
+  const ids = {
+    interval: `${baseId}-digest-interval`,
+    intervalErr: `${baseId}-digest-interval-error`,
+    fixedTime: `${baseId}-fixed-time`,
+    fixedTimeErr: `${baseId}-fixed-time-error`,
+    quietEnabled: `${baseId}-quiet-enabled`,
+    quietStart: `${baseId}-quiet-start`,
+    quietEnd: `${baseId}-quiet-end`,
+    otpQuiet: `${baseId}-otp-quiet`,
+    otpSilent: `${baseId}-otp-silent`,
+  };
+
+  return (
+    <form onSubmit={handleSubmit} noValidate className="space-y-4">
+      {saveError && (
+        <Alert variant="destructive">
+          <AlertTitle>保存通知策略失败</AlertTitle>
+          <AlertDescription>{saveError}</AlertDescription>
+        </Alert>
+      )}
+
+      {/* Digest Interval & Fixed Times */}
+      <Card className="gap-3.5 py-4 shadow-none">
+        <CardHeader className="px-4 py-0">
+          <CardTitle className="flex items-center gap-2 text-sm font-semibold">
+            <BellRingIcon className="size-4 text-muted-foreground" aria-hidden="true" />
+            Digest 合并摘要节奏
+          </CardTitle>
+          <CardDescription className="text-xs">
+            非秒达邮件将按间隔或固定时间点汇总为一条克制的摘要提醒，减少打断。
+          </CardDescription>
+        </CardHeader>
+
+        <CardContent className="space-y-4 px-4 py-0">
+          <div className="space-y-2">
+            <label
+              htmlFor={ids.interval}
+              className="block text-xs font-medium text-foreground"
+            >
+              合并摘要间隔（分钟）
+            </label>
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="flex flex-wrap items-center gap-1.5">
+                {INTERVAL_PRESETS.map((minutes) => {
+                  const isActive = activePolicy.digestIntervalMinutes === minutes;
+                  return (
+                    <Button
+                      key={minutes}
+                      type="button"
+                      variant={isActive ? "secondary" : "outline"}
+                      size="xs"
+                      aria-pressed={isActive}
+                      onClick={() => handleIntervalChange(minutes)}
+                      className={cn(
+                        "h-7 px-2.5 text-xs tabular-nums",
+                        isActive && "border-foreground/50 font-semibold",
+                      )}
+                    >
+                      {minutes} 分钟
+                    </Button>
+                  );
+                })}
+              </div>
+
+              <div className="flex items-center gap-1.5">
+                <Input
+                  id={ids.interval}
+                  type="number"
+                  min={5}
+                  max={1440}
+                  step={5}
+                  aria-label="自定义合并摘要间隔（分钟）"
+                  aria-invalid={Boolean(intervalError)}
+                  aria-describedby={intervalError ? ids.intervalErr : undefined}
+                  value={activePolicy.digestIntervalMinutes}
+                  onChange={(event) => {
+                    const parsed = Number(event.target.value);
+                    if (!Number.isNaN(parsed)) {
+                      handleIntervalChange(parsed);
+                    }
+                  }}
+                  className="h-7.5 w-24 text-right text-xs tabular-nums"
+                />
+                <span className="text-xs text-muted-foreground">分钟</span>
+              </div>
+            </div>
+            {intervalError && (
+              <p id={ids.intervalErr} role="alert" className="text-xs text-destructive">
+                {intervalError}
+              </p>
+            )}
+          </div>
+
+          <Separator />
+
+          {/* Fixed Push Time Slots */}
+          <div className="space-y-2">
+            <label
+              htmlFor={ids.fixedTime}
+              className="flex items-center gap-1.5 text-xs font-medium text-foreground"
+            >
+              <ClockIcon className="size-3.5 text-muted-foreground" aria-hidden="true" />
+              固定摘要推送时间点（24 小时制 HH:mm）
+            </label>
+            <div className="flex items-center gap-2">
+              <Input
+                id={ids.fixedTime}
+                type="text"
+                inputMode="numeric"
+                aria-label="新增固定推送时间点"
+                aria-invalid={Boolean(fixedTimeError)}
+                aria-describedby={fixedTimeError ? ids.fixedTimeErr : undefined}
+                value={newFixedTime}
+                onChange={(event) => {
+                  setNewFixedTime(event.target.value);
+                  if (fixedTimeError) {
+                    setFixedTimeError(null);
+                  }
+                }}
+                onKeyDown={handleFixedTimeKeyDown}
+                placeholder="例如 20:30"
+                className="h-8 max-w-44 font-mono text-xs tabular-nums"
+              />
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={handleAddFixedTime}
+                disabled={newFixedTime.trim().length === 0}
+                className="h-8 gap-1 px-2.5 text-xs"
+              >
+                <PlusIcon className="size-3.5" aria-hidden="true" />
+                添加时间点
+              </Button>
+            </div>
+
+            {fixedTimeError && (
+              <p id={ids.fixedTimeErr} role="alert" className="text-xs text-destructive">
+                {fixedTimeError}
+              </p>
+            )}
+
+            {activePolicy.digestFixedTimes.length > 0 ? (
+              <div
+                aria-label="已配置的固定推送时间点"
+                className="flex flex-wrap items-center gap-1.5 pt-1"
+              >
+                {activePolicy.digestFixedTimes.map((timeStr) => (
+                  <Badge
+                    key={timeStr}
+                    variant="secondary"
+                    className="h-6 gap-1.5 rounded-md px-2 font-mono text-xs tabular-nums"
+                  >
+                    <span>{timeStr}</span>
+                    <button
+                      type="button"
+                      aria-label={`移除推送时间 ${timeStr}`}
+                      onClick={() => handleRemoveFixedTime(timeStr)}
+                      className="rounded-xs text-muted-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                    >
+                      <XIcon className="size-3" aria-hidden="true" />
+                    </button>
+                  </Badge>
+                ))}
+              </div>
+            ) : (
+              <p className="rounded-md border border-dashed border-border px-3 py-2 text-xs text-muted-foreground">
+                暂未设置固定时间点，将完全按上方合并间隔周期推送摘要。
+              </p>
+            )}
+          </div>
+        </CardContent>
+      </Card>
+
+      {/* Quiet Hours */}
+      <Card className="gap-3.5 py-4 shadow-none">
+        <CardHeader className="px-4 py-0">
+          <div className="flex items-center justify-between gap-2">
+            <div className="space-y-0.5">
+              <CardTitle className="flex items-center gap-2 text-sm font-semibold">
+                <MoonIcon className="size-4 text-muted-foreground" aria-hidden="true" />
+                免打扰时段
+              </CardTitle>
+              <CardDescription className="text-xs">
+                夜间或专注时段暂缓所有常规桌面通知，结束后自动补发汇总摘要。
+              </CardDescription>
+            </div>
+            <Switch
+              id={ids.quietEnabled}
+              aria-label="启用免打扰时段"
+              checked={activePolicy.quietHoursEnabled}
+              onCheckedChange={(checked) => {
+                setQuietHoursError(null);
+                updateDraft((prev) => ({
+                  ...prev,
+                  quietHoursEnabled: checked,
+                }));
+              }}
+            />
+          </div>
+        </CardHeader>
+
+        <CardContent className="space-y-2.5 px-4 py-0">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div className="space-y-1.5">
+              <label
+                htmlFor={ids.quietStart}
+                className="block text-xs font-medium text-foreground"
+              >
+                开始时间
+              </label>
+              <Input
+                id={ids.quietStart}
+                type="time"
+                aria-label="免打扰开始时间"
+                disabled={!activePolicy.quietHoursEnabled}
+                value={activePolicy.quietHoursStart}
+                onChange={(event) => {
+                  setQuietHoursError(null);
+                  const value = event.target.value;
+                  updateDraft((prev) => ({
+                    ...prev,
+                    quietHoursStart: value,
+                  }));
+                }}
+                className="font-mono text-xs tabular-nums"
+              />
+            </div>
+
+            <div className="space-y-1.5">
+              <label
+                htmlFor={ids.quietEnd}
+                className="block text-xs font-medium text-foreground"
+              >
+                结束时间
+              </label>
+              <Input
+                id={ids.quietEnd}
+                type="time"
+                aria-label="免打扰结束时间"
+                disabled={!activePolicy.quietHoursEnabled}
+                value={activePolicy.quietHoursEnd}
+                onChange={(event) => {
+                  setQuietHoursError(null);
+                  const value = event.target.value;
+                  updateDraft((prev) => ({
+                    ...prev,
+                    quietHoursEnd: value,
+                  }));
+                }}
+                className="font-mono text-xs tabular-nums"
+              />
+            </div>
+          </div>
+
+          {quietHoursError && (
+            <p role="alert" className="text-xs text-destructive">
+              {quietHoursError}
+            </p>
+          )}
+        </CardContent>
+      </Card>
+
+      {/* OTP Bypass Safety Switches */}
+      <Card className="gap-3 py-4 shadow-none">
+        <CardHeader className="px-4 py-0">
+          <CardTitle className="flex items-center gap-2 text-sm font-semibold">
+            <ShieldCheckIcon
+              className="size-4 text-muted-foreground"
+              aria-hidden="true"
+            />
+            验证码穿透保护
+          </CardTitle>
+        </CardHeader>
+
+        <CardContent className="space-y-3.5 px-4 py-0">
+          <div className="flex items-start justify-between gap-3">
+            <div className="min-w-0 space-y-0.5">
+              <label
+                htmlFor={ids.otpQuiet}
+                className="block text-xs font-medium text-foreground"
+              >
+                验证码穿透免打扰时段
+              </label>
+              <p className="text-[11px] leading-relaxed text-muted-foreground">
+                在免打扰时段内，登录校验码与金融风控验证码仍立刻触发系统通知。
+              </p>
+            </div>
+            <Switch
+              id={ids.otpQuiet}
+              aria-label="验证码穿透免打扰时段"
+              checked={activePolicy.otpBypassQuietHours}
+              onCheckedChange={(checked) =>
+                updateDraft((prev) => ({
+                  ...prev,
+                  otpBypassQuietHours: checked,
+                }))
+              }
+            />
+          </div>
+
+          <Separator />
+
+          <div className="flex items-start justify-between gap-3">
+            <div className="min-w-0 space-y-0.5">
+              <label
+                htmlFor={ids.otpSilent}
+                className="block text-xs font-medium text-foreground"
+              >
+                验证码穿透静默策略
+              </label>
+              <p className="text-[11px] leading-relaxed text-muted-foreground">
+                即使发件人或目标分类默认设为静默，一次性验证码仍强制保持 Instant 秒达。
+              </p>
+            </div>
+            <Switch
+              id={ids.otpSilent}
+              aria-label="验证码穿透静默策略"
+              checked={activePolicy.otpBypassSilent}
+              onCheckedChange={(checked) =>
+                updateDraft((prev) => ({
+                  ...prev,
+                  otpBypassSilent: checked,
+                }))
+              }
+            />
+          </div>
+        </CardContent>
+      </Card>
+
+      {/* Save Action Bar */}
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-muted/35 px-4 py-3">
+        <div className="text-xs">
+          {isDirty ? (
+            <Badge
+              variant="outline"
+              className="border-amber-500/40 bg-amber-500/10 text-amber-800 dark:border-amber-400/35 dark:text-amber-200"
+            >
+              有未保存更改
+            </Badge>
+          ) : (
+            <span className="text-muted-foreground">通知策略已同步生效</span>
+          )}
+        </div>
+        <div className="flex items-center gap-2">
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            disabled={!isDirty || savePolicyMutation.isPending}
+            onClick={handleReset}
+            className="h-8 gap-1.5 text-xs"
+          >
+            <RotateCcwIcon className="size-3.5" aria-hidden="true" />
+            重置更改
+          </Button>
+          <Button
+            type="submit"
+            size="sm"
+            disabled={!isDirty || savePolicyMutation.isPending}
+            className="h-8 gap-1.5 text-xs"
+          >
+            {savePolicyMutation.isPending ? (
+              <>
+                <Loader2Icon className="size-3.5 animate-spin" aria-hidden="true" />
+                正在保存...
+              </>
+            ) : (
+              "保存通知策略"
+            )}
+          </Button>
+        </div>
+      </div>
+    </form>
+  );
+}

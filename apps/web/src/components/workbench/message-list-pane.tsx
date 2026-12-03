@@ -12,6 +12,7 @@ import {
   SearchIcon,
   ShieldCheckIcon,
   StarIcon,
+  TagIcon,
   Trash2Icon,
   XIcon,
 } from "lucide-react";
@@ -44,6 +45,7 @@ import type {
   CategorySummary,
   MessageSummary,
 } from "@/services/transport";
+import { MarkTriagePopover } from "./mark-triage-popover";
 
 export interface MessageListPaneProps {
   messages: MessageSummary[];
@@ -143,7 +145,7 @@ export function MessageListPane({
       const targetEl = event.target instanceof HTMLElement ? event.target : null;
       if (
         targetEl?.closest(
-          '[role="checkbox"], input[type="checkbox"], [data-row-action="toggle-read"]',
+          '[role="checkbox"], input[type="checkbox"], [data-row-action]',
         )
       ) {
         return;
@@ -174,6 +176,8 @@ export function MessageListPane({
       description: `已圈选 ${selectedIds.size} 封邮件。后续批量变更将写入幂等 mutation_queue 并经 CleanupGuard 校验。`,
     });
   };
+
+  const categoryList = Array.from(categoriesById.values());
 
   return (
     <section
@@ -576,7 +580,33 @@ export function MessageListPane({
                       </div>
                     </button>
 
-                    <div className="shrink-0 pt-0.5">
+                    <div className="flex shrink-0 items-center gap-0.5 pt-0.5">
+                      <MarkTriagePopover
+                        message={{
+                          id: message.id,
+                          subject: message.subject,
+                          fromName: message.fromName,
+                          fromEmail: message.fromEmail,
+                          categoryId: message.categoryId,
+                          urgency: message.urgency,
+                        }}
+                        categories={categoryList}
+                        align="end"
+                        trigger={
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="icon-xs"
+                            data-row-action="mark-triage"
+                            aria-label={`调整分类 / 提醒方式：${message.subject}`}
+                            title="调整分类 / 提醒方式"
+                            onClick={(event) => event.stopPropagation()}
+                            className="text-muted-foreground opacity-70 transition-opacity hover:text-foreground focus-visible:opacity-100 group-hover:opacity-100 group-focus-within:opacity-100"
+                          >
+                            <TagIcon className="size-3.5" aria-hidden="true" />
+                          </Button>
+                        }
+                      />
                       <Button
                         type="button"
                         variant="ghost"

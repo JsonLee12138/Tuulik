@@ -1,9 +1,15 @@
 import type {
   AccountAuthMode,
   AccountSyncStatus,
+  AiCliPreset,
   ApprovalProposalKind,
   CredentialKind,
+  DecisionProvider,
+  GenerativeProvider,
+  HardRuleMatchType,
+  HardRuleSource,
   ProviderRegion,
+  TriageMarkScope,
   UrgencyLevel,
 } from "@/services/transport";
 
@@ -292,3 +298,122 @@ export const CREDENTIAL_KIND_OPTIONS: ReadonlyArray<{
 export function getCredentialKindLabel(kind: string): string {
   return (CREDENTIAL_KIND_LABELS as Record<string, string | undefined>)[kind] ?? kind;
 }
+
+export function isUrgencyLevel(value: string | null | undefined): value is UrgencyLevel {
+  return value === "instant" || value === "digest" || value === "silent";
+}
+
+export function formatLatencyMs(latencyMs: number): string {
+  if (!Number.isFinite(latencyMs) || latencyMs < 0) {
+    return "0 ms";
+  }
+  return `${Math.round(latencyMs)} ms`;
+}
+
+export const DECISION_PROVIDER_OPTIONS: ReadonlyArray<{
+  value: DecisionProvider;
+  label: string;
+  hint: string;
+}> = [
+  {
+    value: "layaLocal",
+    label: "Laya 本地 Sidecar",
+    hint: "本地小模型推理，邮件正文不出本机",
+  },
+  {
+    value: "jevApi",
+    label: "Jev API",
+    hint: "高速结构化决策接口",
+  },
+  {
+    value: "disabled",
+    label: "关闭",
+    hint: "仅使用 L0 硬规则与 System 2 兜底",
+  },
+];
+
+export const GENERATIVE_PROVIDER_OPTIONS: ReadonlyArray<{
+  value: GenerativeProvider;
+  label: string;
+  hint: string;
+}> = [
+  { value: "openai", label: "OpenAI", hint: "官方 OpenAI Responses / Chat API" },
+  { value: "anthropic", label: "Anthropic", hint: "官方 Claude Messages API" },
+  {
+    value: "openaiCompatible",
+    label: "OpenAI 兼容",
+    hint: "自定义兼容 OpenAI 协议的云端或自托管网关",
+  },
+  { value: "ollama", label: "Ollama 本地", hint: "本机 Ollama 推理服务，免外部密钥" },
+  {
+    value: "aiCli",
+    label: "本地 AI CLI",
+    hint: "通过桌面本地命令行工具调用（仅桌面端）",
+  },
+];
+
+export const AI_CLI_PRESET_OPTIONS: ReadonlyArray<{
+  value: AiCliPreset;
+  label: string;
+  defaultCommand: string;
+}> = [
+  { value: "agy", label: "agy (Antigravity CLI)", defaultCommand: "agy" },
+  { value: "pi", label: "pi", defaultCommand: "pi" },
+  { value: "codex", label: "codex", defaultCommand: "codex" },
+  { value: "custom", label: "自定义命令", defaultCommand: "" },
+];
+
+export const HARD_RULE_MATCH_TYPE_LABELS: Record<HardRuleMatchType, string> = {
+  sender: "发件人",
+  domain: "域名",
+  listId: "邮件列表",
+  subjectKeyword: "主题关键词",
+};
+
+export function getHardRuleMatchTypeLabel(matchType: string): string {
+  return (
+    (HARD_RULE_MATCH_TYPE_LABELS as Record<string, string | undefined>)[matchType] ??
+    matchType
+  );
+}
+
+export const HARD_RULE_SOURCE_LABELS: Record<HardRuleSource, string> = {
+  userMark: "用户标记",
+  dailyDistill: "日蒸馏",
+  weeklyDistill: "周蒸馏",
+  monthlyDistill: "月蒸馏",
+  mcpClient: "MCP 客户端",
+};
+
+export function getHardRuleSourceLabel(source: string): string {
+  return (
+    (HARD_RULE_SOURCE_LABELS as Record<string, string | undefined>)[source] ?? source
+  );
+}
+
+export const TRIAGE_SCOPE_OPTIONS: ReadonlyArray<{
+  value: TriageMarkScope;
+  label: string;
+  description: string;
+}> = [
+  {
+    value: "singleMessage",
+    label: "仅本封",
+    description: "只调整当前这一封邮件的分类与提醒方式",
+  },
+  {
+    value: "senderRule",
+    label: "按发件人固定 L0 规则",
+    description: "后续来自同一发件人地址的邮件自动命中 L0 规则",
+  },
+  {
+    value: "domainRule",
+    label: "按域名固定 L0 规则",
+    description: "后续来自该发件域名的邮件自动命中 L0 规则",
+  },
+  {
+    value: "semanticMemory",
+    label: "教给 AI 记住此类语义",
+    description: "写入语义纠错记忆，适合同一平台区分不同主题场景",
+  },
+];

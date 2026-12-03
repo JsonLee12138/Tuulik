@@ -1,14 +1,26 @@
 import { useState } from "react";
 import {
+  BellRingIcon,
+  CpuIcon,
   KeyRoundIcon,
+  LayersIcon,
   MonitorIcon,
   MoonIcon,
   SettingsIcon,
   SlidersHorizontalIcon,
   SunIcon,
 } from "lucide-react";
+import { AiEnginePanel } from "@/components/settings/ai-engine-panel";
 import { CredentialsPanel } from "@/components/settings/credentials-panel";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { NotificationPolicyPanel } from "@/components/settings/notification-policy-panel";
+import { RulesMemoryPanel } from "@/components/settings/rules-memory-panel";
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from "@/components/ui/card";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import {
   Sheet,
@@ -20,13 +32,33 @@ import {
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useTheme, type ThemePreference } from "@/lib/theme";
 import { cn } from "@/lib/utils";
+import type { AiRoutingStatus, DaemonStatus } from "@/services/transport";
 
-export type SettingsTab = "credentials" | "appearance";
+export type SettingsTab =
+  | "ai"
+  | "notifications"
+  | "rules"
+  | "credentials"
+  | "appearance";
+
+const VALID_SETTINGS_TABS = new Set<SettingsTab>([
+  "ai",
+  "notifications",
+  "rules",
+  "credentials",
+  "appearance",
+]);
+
+function isSettingsTab(value: unknown): value is SettingsTab {
+  return typeof value === "string" && VALID_SETTINGS_TABS.has(value as SettingsTab);
+}
 
 export interface SettingsSheetProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   defaultTab?: SettingsTab;
+  aiRoutingStatus?: AiRoutingStatus;
+  daemonStatus?: DaemonStatus;
 }
 
 const THEME_OPTIONS: ReadonlyArray<{
@@ -59,6 +91,8 @@ export function SettingsSheet({
   open,
   onOpenChange,
   defaultTab = "credentials",
+  aiRoutingStatus,
+  daemonStatus,
 }: SettingsSheetProps) {
   const { preference, setPreference } = useTheme();
   const [activeTab, setActiveTab] = useState<SettingsTab>(defaultTab);
@@ -76,38 +110,79 @@ export function SettingsSheet({
 
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
-      <SheetContent side="right" className="flex w-full flex-col gap-0 p-0 sm:max-w-2xl">
+      <SheetContent
+        side="right"
+        className="flex w-full flex-col gap-0 p-0 data-[side=right]:w-full data-[side=right]:sm:max-w-2xl"
+      >
         <SheetHeader className="border-b border-border px-5 py-4">
           <div className="flex items-center gap-2">
             <SettingsIcon className="size-4.5 text-foreground" aria-hidden="true" />
-            <SheetTitle>设置</SheetTitle>
+            <SheetTitle>Tuulik 设置与 AI 控制台</SheetTitle>
           </div>
           <SheetDescription>
-            管理本地加密凭据与工作台外观偏好；所有凭据加解密与存储均由 Rust 后端执行。
+            配置双槽位 AI 引擎、风铃通知策略、L0 硬规则与 AI 语义记忆，以及本地单根加密凭据。
           </SheetDescription>
         </SheetHeader>
 
         <ScrollArea className="min-h-0 flex-1">
-          <div className="p-5">
+          <div className="p-4 sm:p-5">
             <Tabs
               value={activeTab}
               onValueChange={(nextValue) => {
-                if (nextValue === "credentials" || nextValue === "appearance") {
+                if (isSettingsTab(nextValue)) {
                   setActiveTab(nextValue);
                 }
               }}
               className="gap-4"
             >
-              <TabsList className="w-full">
-                <TabsTrigger value="credentials" className="flex-1 gap-1.5">
-                  <KeyRoundIcon className="size-3.5" aria-hidden="true" />
-                  凭据管理
-                </TabsTrigger>
-                <TabsTrigger value="appearance" className="flex-1 gap-1.5">
-                  <SlidersHorizontalIcon className="size-3.5" aria-hidden="true" />
-                  外观与偏好
-                </TabsTrigger>
-              </TabsList>
+              <div className="overflow-x-auto pb-0.5">
+                <TabsList className="inline-flex h-auto min-h-9 w-full min-w-max flex-nowrap gap-0.5 p-1">
+                  <TabsTrigger value="ai" className="gap-1.5 px-2.5 py-1.5 text-xs">
+                    <CpuIcon className="size-3.5" aria-hidden="true" />
+                    AI 引擎
+                  </TabsTrigger>
+                  <TabsTrigger
+                    value="notifications"
+                    className="gap-1.5 px-2.5 py-1.5 text-xs"
+                  >
+                    <BellRingIcon className="size-3.5" aria-hidden="true" />
+                    风铃通知策略
+                  </TabsTrigger>
+                  <TabsTrigger value="rules" className="gap-1.5 px-2.5 py-1.5 text-xs">
+                    <LayersIcon className="size-3.5" aria-hidden="true" />
+                    规则与 AI 记忆
+                  </TabsTrigger>
+                  <TabsTrigger
+                    value="credentials"
+                    className="gap-1.5 px-2.5 py-1.5 text-xs"
+                  >
+                    <KeyRoundIcon className="size-3.5" aria-hidden="true" />
+                    凭据管理
+                  </TabsTrigger>
+                  <TabsTrigger
+                    value="appearance"
+                    className="gap-1.5 px-2.5 py-1.5 text-xs"
+                  >
+                    <SlidersHorizontalIcon className="size-3.5" aria-hidden="true" />
+                    外观与偏好
+                  </TabsTrigger>
+                </TabsList>
+              </div>
+
+              <TabsContent value="ai" className="min-w-0">
+                <AiEnginePanel
+                  aiRoutingStatus={aiRoutingStatus}
+                  onOpenCredentialsTab={() => setActiveTab("credentials")}
+                />
+              </TabsContent>
+
+              <TabsContent value="notifications" className="min-w-0">
+                <NotificationPolicyPanel />
+              </TabsContent>
+
+              <TabsContent value="rules" className="min-w-0">
+                <RulesMemoryPanel daemonStatus={daemonStatus} />
+              </TabsContent>
 
               <TabsContent value="credentials" className="min-w-0">
                 <CredentialsPanel headingLevel={3} />

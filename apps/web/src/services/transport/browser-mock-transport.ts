@@ -1,26 +1,39 @@
 import type {
   AccountSummary,
   AccountSyncError,
+  AiEngineConfig,
+  AiProbeResult,
   AiRoutingStatus,
   ApprovalProposalSummary,
   CategorySummary,
+  CorrectionMemorySummary,
   CreateAccountInput,
   CredentialSummary,
   DaemonStatus,
   DeleteCredentialInput,
   DeleteCredentialResult,
+  DeleteRuleInput,
+  DeleteRuleResult,
   DetectMailProviderInput,
   GetMessageDetailInput,
+  HardRuleSummary,
   ListMessagesInput,
   ListMessagesResult,
   MarkMessageReadInput,
   MarkMessageReadResult,
+  MarkMessageTriageInput,
   MessageDetail,
   MessageSearchHit,
   MessageSummary,
+  NotificationPolicy,
+  ProbeAiSlotInput,
   ProviderDetection,
+  RuleListResponse,
+  SaveAiConfigInput,
   SaveCredentialInput,
+  SaveNotificationPolicyInput,
   SearchMessagesInput,
+  TriageMarkResult,
   TriggerAccountSyncInput,
   TriggerAccountSyncResult,
   TuulikTransport,
@@ -36,6 +49,10 @@ export interface BrowserMockTransportOptions {
   credentials?: CredentialSummary[];
   messages?: MessageDetail[];
   syncErrors?: AccountSyncError[];
+  aiConfig?: AiEngineConfig;
+  hardRules?: HardRuleSummary[];
+  correctionMemories?: CorrectionMemorySummary[];
+  notificationPolicy?: NotificationPolicy;
   failMethods?: Partial<Record<string, Error | string>>;
 }
 
@@ -203,6 +220,98 @@ export const DEFAULT_MOCK_CREDENTIALS: CredentialSummary[] = [
     accountOrProvider: "OpenAI · gpt-4.1-mini",
     updatedAt: "2026-12-01T08:30:00+08:00",
     configured: true,
+  },
+];
+
+export const DEFAULT_MOCK_AI_CONFIG: AiEngineConfig = {
+  decisionSlot: {
+    enabled: true,
+    provider: "layaLocal",
+    endpoint: "http://127.0.0.1:18420/v1",
+    model: "laya-triage-1.5b-q4",
+    credentialId: null,
+    confidenceThreshold: 0.75,
+  },
+  generativeSlot: {
+    provider: "openai",
+    endpoint: "https://api.openai.com/v1",
+    model: "gpt-4.1-mini",
+    credentialId: "ai.openai.generative",
+    cliPreset: null,
+    cliCommand: null,
+    cliExtraArgs: [],
+  },
+  globalPreferencePrompt:
+    "将银行与云账单归入「账单与云资源」；来自核心研发同事的邮件保持 Digest 合并提醒；推广营销默认静默。",
+  otpBypassSilent: true,
+};
+
+export const DEFAULT_MOCK_NOTIFICATION_POLICY: NotificationPolicy = {
+  digestIntervalMinutes: 30,
+  digestFixedTimes: ["09:00", "13:30", "18:30"],
+  quietHoursEnabled: true,
+  quietHoursStart: "23:00",
+  quietHoursEnd: "08:00",
+  otpBypassQuietHours: true,
+  otpBypassSilent: true,
+};
+
+export const DEFAULT_MOCK_HARD_RULES: HardRuleSummary[] = [
+  {
+    id: "rule-billing-cloudflare",
+    matchType: "sender",
+    matchValue: "billing@cloudflare.com",
+    targetCategoryId: "finance",
+    targetUrgency: "digest",
+    source: "userMark",
+    hitCount: 28,
+    enabled: true,
+    createdAt: "2026-11-18T09:12:00+08:00",
+  },
+  {
+    id: "rule-digest-rust",
+    matchType: "domain",
+    matchValue: "this-week-in-rust.org",
+    targetCategoryId: "newsletter",
+    targetUrgency: "silent",
+    source: "dailyDistill",
+    hitCount: 64,
+    enabled: true,
+    createdAt: "2026-11-24T03:00:00+08:00",
+  },
+  {
+    id: "rule-promo-campaign",
+    matchType: "subjectKeyword",
+    matchValue: "双十二云主机限时",
+    targetCategoryId: "promo",
+    targetUrgency: null,
+    source: "weeklyDistill",
+    hitCount: 19,
+    enabled: true,
+    createdAt: "2026-11-30T04:00:00+08:00",
+  },
+];
+
+export const DEFAULT_MOCK_CORRECTION_MEMORIES: CorrectionMemorySummary[] = [
+  {
+    id: "mem-aliyun-billing-vs-otp",
+    senderDomain: "notice.aliyun.com",
+    subjectPattern: "云资源月度账单已出账",
+    originalCategoryId: "verification",
+    correctedCategoryId: "finance",
+    correctedUrgency: "digest",
+    userNote: "阿里云账单与发票通知归入账单与云资源，登录验证码保留秒达提醒",
+    createdAt: "2026-12-01T14:20:00+08:00",
+  },
+  {
+    id: "mem-github-security-advisory",
+    senderDomain: "github.com",
+    subjectPattern: "Security advisory summary",
+    originalCategoryId: "newsletter",
+    correctedCategoryId: "collab",
+    correctedUrgency: "digest",
+    userNote: "仓库安全与依赖巡检摘要归入代码与协作动态",
+    createdAt: "2026-12-02T11:05:00+08:00",
   },
 ];
 
@@ -742,6 +851,112 @@ function cloneMessageDetail(detail: MessageDetail): MessageDetail {
   };
 }
 
+function cloneAiEngineConfig(config: AiEngineConfig): AiEngineConfig {
+  return {
+    decisionSlot: { ...config.decisionSlot },
+    generativeSlot: {
+      ...config.generativeSlot,
+      cliExtraArgs: [...config.generativeSlot.cliExtraArgs],
+    },
+    globalPreferencePrompt: config.globalPreferencePrompt,
+    otpBypassSilent: config.otpBypassSilent,
+  };
+}
+
+function cloneNotificationPolicy(policy: NotificationPolicy): NotificationPolicy {
+  return {
+    ...policy,
+    digestFixedTimes: [...policy.digestFixedTimes],
+  };
+}
+
+function extractEmailDomain(email: string): string {
+  const normalized = email.trim().toLowerCase();
+  const atIndex = normalized.lastIndexOf("@");
+  return atIndex >= 0 ? normalized.slice(atIndex + 1).trim() : normalized;
+}
+
+const MULTI_PURPOSE_LOCAL_PARTS = new Set([
+  "noreply",
+  "no-reply",
+  "notifications",
+  "notification",
+  "notify",
+  "alerts",
+  "alert",
+  "support",
+  "service",
+]);
+
+const MULTI_PURPOSE_DOMAINS = new Set([
+  "github.com",
+  "notice.aliyun.com",
+  "aliyun.com",
+  "linear.app",
+  "google.com",
+  "apple.com",
+  "amazon.com",
+]);
+
+function getMockMultiPurposeWarning(
+  fromEmail: string,
+  scope: MarkMessageTriageInput["scope"],
+): string | null {
+  if (scope !== "senderRule" && scope !== "domainRule") {
+    return null;
+  }
+  const normalized = fromEmail.trim().toLowerCase();
+  const atIndex = normalized.lastIndexOf("@");
+  const localPart = atIndex > 0 ? normalized.slice(0, atIndex) : "";
+  const domain = extractEmailDomain(normalized);
+
+  if (
+    MULTI_PURPOSE_LOCAL_PARTS.has(localPart) ||
+    MULTI_PURPOSE_DOMAINS.has(domain)
+  ) {
+    const scopeText = scope === "domainRule" ? `域名 ${domain}` : `发件人 ${normalized}`;
+    return `检测到「${scopeText}」属于多用途平台通知源（可能同时发送验证码、安全告警、账单与协作动态），固化 L0 硬规则可能误伤同类其它重要邮件。建议改用「教给 AI 记住此类语义」按主题内容区分。`;
+  }
+  return null;
+}
+
+function buildRoutingSummaryFromConfig(
+  current: AiRoutingStatus,
+  config: AiEngineConfig,
+): AiRoutingStatus {
+  const decisionProvider =
+    !config.decisionSlot.enabled || config.decisionSlot.provider === "disabled"
+      ? "DecisionSlot 已关闭"
+      : config.decisionSlot.provider === "layaLocal"
+        ? `Laya Local · ${config.decisionSlot.model || "local"}`
+        : `Jev API · ${config.decisionSlot.model || "jev"}`;
+
+  let generativeProvider: string;
+  switch (config.generativeSlot.provider) {
+    case "openai":
+      generativeProvider = `OpenAI Direct · ${config.generativeSlot.model || "gpt-4.1-mini"}`;
+      break;
+    case "anthropic":
+      generativeProvider = `Anthropic Direct · ${config.generativeSlot.model || "claude-sonnet-4-5"}`;
+      break;
+    case "openaiCompatible":
+      generativeProvider = `OpenAI 兼容 · ${config.generativeSlot.model || "custom"}`;
+      break;
+    case "ollama":
+      generativeProvider = `Ollama Local · ${config.generativeSlot.model || "qwen2.5:7b"}`;
+      break;
+    case "aiCli":
+      generativeProvider = `AI CLI · ${config.generativeSlot.cliPreset ?? config.generativeSlot.cliCommand ?? "custom"}`;
+      break;
+  }
+
+  return {
+    ...current,
+    decisionProvider,
+    generativeProvider,
+  };
+}
+
 function wait(ms: number): Promise<void> {
   if (ms <= 0) {
     return Promise.resolve();
@@ -758,10 +973,16 @@ export class BrowserMockTransport implements TuulikTransport {
   private accounts: AccountSummary[];
   private categories: CategorySummary[];
   private readonly pendingApprovals: ApprovalProposalSummary[];
-  private readonly aiRoutingStatus: AiRoutingStatus;
+  private aiRoutingStatus: AiRoutingStatus;
   private credentials: CredentialSummary[];
   private messages: MessageDetail[];
   private readonly syncErrors: AccountSyncError[];
+  private aiConfig: AiEngineConfig;
+  private hardRules: HardRuleSummary[];
+  private correctionMemories: CorrectionMemorySummary[];
+  private notificationPolicy: NotificationPolicy;
+  private ruleSeq = 1;
+  private memorySeq = 1;
   private readonly failMethods: Partial<Record<string, Error | string>>;
 
   constructor(options: BrowserMockTransportOptions = {}) {
@@ -780,6 +1001,16 @@ export class BrowserMockTransport implements TuulikTransport {
     }));
     this.messages = (options.messages ?? createDefaultMockMessages()).map(cloneMessageDetail);
     this.syncErrors = (options.syncErrors ?? []).map((item) => ({ ...item }));
+    this.aiConfig = cloneAiEngineConfig(options.aiConfig ?? DEFAULT_MOCK_AI_CONFIG);
+    this.hardRules = (options.hardRules ?? DEFAULT_MOCK_HARD_RULES).map((item) => ({
+      ...item,
+    }));
+    this.correctionMemories = (
+      options.correctionMemories ?? DEFAULT_MOCK_CORRECTION_MEMORIES
+    ).map((item) => ({ ...item }));
+    this.notificationPolicy = cloneNotificationPolicy(
+      options.notificationPolicy ?? DEFAULT_MOCK_NOTIFICATION_POLICY,
+    );
     this.failMethods = { ...(options.failMethods ?? {}) };
   }
 
@@ -1121,5 +1352,324 @@ export class BrowserMockTransport implements TuulikTransport {
     }
 
     return { updated: true };
+  }
+
+  async getAiConfig(): Promise<AiEngineConfig> {
+    await wait(this.delayMs);
+    this.maybeThrow("getAiConfig");
+    return cloneAiEngineConfig(this.aiConfig);
+  }
+
+  async saveAiConfig(input: SaveAiConfigInput): Promise<AiEngineConfig> {
+    await wait(this.delayMs);
+    this.maybeThrow("saveAiConfig");
+
+    const clampedThreshold = Math.min(
+      1,
+      Math.max(0, Number.isFinite(input.decisionSlot.confidenceThreshold) ? input.decisionSlot.confidenceThreshold : 0.75),
+    );
+
+    const nextConfig: AiEngineConfig = {
+      decisionSlot: {
+        enabled: input.decisionSlot.provider !== "disabled" && input.decisionSlot.enabled,
+        provider: input.decisionSlot.provider,
+        endpoint: input.decisionSlot.endpoint.trim(),
+        model: input.decisionSlot.model.trim(),
+        credentialId: input.decisionSlot.credentialId?.trim() || null,
+        confidenceThreshold: Math.round(clampedThreshold * 100) / 100,
+      },
+      generativeSlot: {
+        provider: input.generativeSlot.provider,
+        endpoint: input.generativeSlot.endpoint.trim(),
+        model: input.generativeSlot.model.trim(),
+        credentialId: input.generativeSlot.credentialId?.trim() || null,
+        cliPreset: input.generativeSlot.cliPreset,
+        cliCommand: input.generativeSlot.cliCommand?.trim() || null,
+        cliExtraArgs: input.generativeSlot.cliExtraArgs
+          .map((arg) => arg.trim())
+          .filter((arg) => arg.length > 0),
+      },
+      globalPreferencePrompt: input.globalPreferencePrompt,
+      otpBypassSilent: Boolean(input.otpBypassSilent),
+    };
+
+    this.aiConfig = cloneAiEngineConfig(nextConfig);
+    this.notificationPolicy = {
+      ...this.notificationPolicy,
+      otpBypassSilent: nextConfig.otpBypassSilent,
+    };
+    this.aiRoutingStatus = buildRoutingSummaryFromConfig(
+      this.aiRoutingStatus,
+      nextConfig,
+    );
+
+    return cloneAiEngineConfig(this.aiConfig);
+  }
+
+  async probeAiSlot(input: ProbeAiSlotInput): Promise<AiProbeResult> {
+    await wait(this.delayMs);
+    this.maybeThrow("probeAiSlot");
+
+    const overrideModel = input.modelOverride?.trim() || "";
+
+    if (input.slot === "decision") {
+      const slot = this.aiConfig.decisionSlot;
+      if (!slot.enabled || slot.provider === "disabled") {
+        return {
+          ok: false,
+          slot: "decision",
+          provider: slot.provider,
+          model: overrideModel || slot.model,
+          latencyMs: 0,
+          message: "DecisionSlot 当前处于关闭状态，请先启用 Laya 本地或 Jev API。",
+          availableModels: [],
+        };
+      }
+      if (slot.provider === "layaLocal") {
+        const models = ["laya-triage-1.5b-q4", "laya-triage-3b-mlx", "laya-tiny-0.6b"];
+        const resolvedModel = overrideModel || slot.model || models[0]!;
+        return {
+          ok: true,
+          slot: "decision",
+          provider: "layaLocal",
+          model: resolvedModel,
+          latencyMs: 18,
+          message: "Laya 本地 Sidecar 握手成功，结构化分类推理就绪（正文不出本机）。",
+          availableModels: models,
+        };
+      }
+      const models = ["jev-classify-v2", "jev-fast-mini", "jev-pro-guard"];
+      const resolvedModel = overrideModel || slot.model || models[0]!;
+      return {
+        ok: true,
+        slot: "decision",
+        provider: "jevApi",
+        model: resolvedModel,
+        latencyMs: 64,
+        message: "Jev 快速决策接口响应正常，已完成 JSON Schema 探针校验。",
+        availableModels: models,
+      };
+    }
+
+    const gen = this.aiConfig.generativeSlot;
+    switch (gen.provider) {
+      case "openai": {
+        const models = ["gpt-4.1-mini", "gpt-4.1", "gpt-4o-mini"];
+        const resolvedModel = overrideModel || gen.model || models[0]!;
+        return {
+          ok: true,
+          slot: "generative",
+          provider: "openai",
+          model: resolvedModel,
+          latencyMs: 142,
+          message: "OpenAI API 连通性探针通过，已拉取可用模型列表。",
+          availableModels: models,
+        };
+      }
+      case "anthropic": {
+        const models = ["claude-sonnet-4-5", "claude-haiku-4-5", "claude-opus-4-1"];
+        const resolvedModel = overrideModel || gen.model || models[0]!;
+        return {
+          ok: true,
+          slot: "generative",
+          provider: "anthropic",
+          model: resolvedModel,
+          latencyMs: 168,
+          message: "Anthropic Messages API 探针通过，模型可用。",
+          availableModels: models,
+        };
+      }
+      case "openaiCompatible": {
+        const models = ["deepseek-chat", "qwen-plus", "glm-4-air"];
+        const resolvedModel = overrideModel || gen.model || models[0]!;
+        return {
+          ok: true,
+          slot: "generative",
+          provider: "openaiCompatible",
+          model: resolvedModel,
+          latencyMs: 118,
+          message: "OpenAI 兼容端点探针通过，支持结构化输出。",
+          availableModels: models,
+        };
+      }
+      case "ollama": {
+        const models = ["qwen2.5:7b", "llama3.2:3b", "gemma3:4b"];
+        const resolvedModel = overrideModel || gen.model || models[0]!;
+        return {
+          ok: true,
+          slot: "generative",
+          provider: "ollama",
+          model: resolvedModel,
+          latencyMs: 34,
+          message: "Ollama 本地守护服务响应正常，已发现 3 个本地模型。",
+          availableModels: models,
+        };
+      }
+      case "aiCli": {
+        const presetLabel = gen.cliPreset ?? "custom";
+        const commandLabel = gen.cliCommand || presetLabel;
+        return {
+          ok: true,
+          slot: "generative",
+          provider: "aiCli",
+          model: overrideModel || commandLabel,
+          latencyMs: 92,
+          message: `本地 AI CLI（${commandLabel}）可执行文件检测通过。`,
+          availableModels: [commandLabel],
+        };
+      }
+    }
+  }
+
+  async listRules(): Promise<RuleListResponse> {
+    await wait(this.delayMs);
+    this.maybeThrow("listRules");
+    return {
+      hardRules: this.hardRules.map((rule) => ({ ...rule })),
+      correctionMemories: this.correctionMemories.map((memory) => ({ ...memory })),
+    };
+  }
+
+  async markMessageTriage(input: MarkMessageTriageInput): Promise<TriageMarkResult> {
+    await wait(this.delayMs);
+    this.maybeThrow("markMessageTriage");
+
+    const targetIndex = this.messages.findIndex((msg) => msg.id === input.messageId);
+    if (targetIndex < 0) {
+      throw new Error(`未找到目标邮件（ID: ${input.messageId}）`);
+    }
+    const targetMessage = this.messages[targetIndex]!;
+    const targetCategory = this.categories.find((cat) => cat.id === input.categoryId);
+    if (!targetCategory) {
+      throw new Error(`无效的目标分类（ID: ${input.categoryId}）`);
+    }
+
+    const previousCategoryId = targetMessage.categoryId;
+    const requestedUrgency = input.urgency ?? null;
+    const resolvedUrgency = requestedUrgency ?? targetCategory.defaultUrgency;
+
+    this.messages[targetIndex] = {
+      ...targetMessage,
+      categoryId: input.categoryId,
+      urgency: resolvedUrgency,
+    };
+
+    if (previousCategoryId !== input.categoryId) {
+      this.categories = this.categories.map((cat) => {
+        if (cat.id === previousCategoryId) {
+          return { ...cat, totalCount: Math.max(0, cat.totalCount - 1) };
+        }
+        if (cat.id === input.categoryId) {
+          return { ...cat, totalCount: cat.totalCount + 1 };
+        }
+        return cat;
+      });
+    }
+    this.recalculateUnreadCounts();
+
+    const nowIso = new Date().toISOString();
+    let createdRuleId: string | null = null;
+    let createdMemoryId: string | null = null;
+    const multiPurposeSenderWarning = getMockMultiPurposeWarning(
+      targetMessage.fromEmail,
+      input.scope,
+    );
+
+    if (input.scope === "senderRule" || input.scope === "domainRule") {
+      const matchType = input.scope === "senderRule" ? "sender" : "domain";
+      const matchValue =
+        input.scope === "senderRule"
+          ? targetMessage.fromEmail.toLowerCase()
+          : extractEmailDomain(targetMessage.fromEmail);
+      const id = `rule-user-${this.ruleSeq}`;
+      this.ruleSeq += 1;
+      const newRule: HardRuleSummary = {
+        id,
+        matchType,
+        matchValue,
+        targetCategoryId: input.categoryId,
+        targetUrgency: requestedUrgency,
+        source: "userMark",
+        hitCount: 1,
+        enabled: true,
+        createdAt: nowIso,
+      };
+      this.hardRules = [newRule, ...this.hardRules];
+      createdRuleId = id;
+    } else if (input.scope === "semanticMemory") {
+      const id = `mem-user-${this.memorySeq}`;
+      this.memorySeq += 1;
+      const newMemory: CorrectionMemorySummary = {
+        id,
+        senderDomain: extractEmailDomain(targetMessage.fromEmail),
+        subjectPattern: targetMessage.subject,
+        originalCategoryId: previousCategoryId,
+        correctedCategoryId: input.categoryId,
+        correctedUrgency: requestedUrgency,
+        userNote: input.userNote?.trim() ?? "",
+        createdAt: nowIso,
+      };
+      this.correctionMemories = [newMemory, ...this.correctionMemories];
+      createdMemoryId = id;
+    }
+
+    return {
+      messageId: input.messageId,
+      categoryId: input.categoryId,
+      urgency: requestedUrgency,
+      scope: input.scope,
+      createdRuleId,
+      createdMemoryId,
+      multiPurposeSenderWarning,
+    };
+  }
+
+  async deleteRule(input: DeleteRuleInput): Promise<DeleteRuleResult> {
+    await wait(this.delayMs);
+    this.maybeThrow("deleteRule");
+    const targetId = input.ruleId.trim();
+    const prevLength = this.hardRules.length;
+    this.hardRules = this.hardRules.filter((rule) => rule.id !== targetId);
+    return { deleted: this.hardRules.length < prevLength };
+  }
+
+  async getNotificationPolicy(): Promise<NotificationPolicy> {
+    await wait(this.delayMs);
+    this.maybeThrow("getNotificationPolicy");
+    return cloneNotificationPolicy(this.notificationPolicy);
+  }
+
+  async saveNotificationPolicy(
+    input: SaveNotificationPolicyInput,
+  ): Promise<NotificationPolicy> {
+    await wait(this.delayMs);
+    this.maybeThrow("saveNotificationPolicy");
+
+    const interval = Math.round(input.digestIntervalMinutes);
+    if (!Number.isFinite(interval) || interval < 5 || interval > 1440) {
+      throw new Error("合并摘要间隔需介于 5 至 1440 分钟之间");
+    }
+
+    const uniqueSortedTimes = Array.from(
+      new Set(input.digestFixedTimes.map((t) => t.trim()).filter(Boolean)),
+    ).sort();
+
+    const nextPolicy: NotificationPolicy = {
+      digestIntervalMinutes: interval,
+      digestFixedTimes: uniqueSortedTimes,
+      quietHoursEnabled: Boolean(input.quietHoursEnabled),
+      quietHoursStart: input.quietHoursStart.trim(),
+      quietHoursEnd: input.quietHoursEnd.trim(),
+      otpBypassQuietHours: Boolean(input.otpBypassQuietHours),
+      otpBypassSilent: Boolean(input.otpBypassSilent),
+    };
+
+    this.notificationPolicy = cloneNotificationPolicy(nextPolicy);
+    this.aiConfig = {
+      ...this.aiConfig,
+      otpBypassSilent: nextPolicy.otpBypassSilent,
+    };
+
+    return cloneNotificationPolicy(this.notificationPolicy);
   }
 }

@@ -1,9 +1,11 @@
 import { useEffect, useMemo, useState } from "react";
 import {
+  BellRingIcon,
   CheckSquareIcon,
   CpuIcon,
   InboxIcon,
   KeyRoundIcon,
+  LayersIcon,
   Loader2Icon,
   MailIcon,
   MoonIcon,
@@ -53,6 +55,8 @@ export interface CommandPaletteProps {
   onTriggerSync: () => void;
   onOpenApprovals: () => void;
   onOpenAiRouting: () => void;
+  onOpenNotifications?: () => void;
+  onOpenRules?: () => void;
   onOpenSettings: () => void;
   onToggleBatchMode: () => void;
 }
@@ -79,6 +83,8 @@ export function CommandPalette({
   onTriggerSync,
   onOpenApprovals,
   onOpenAiRouting,
+  onOpenNotifications,
+  onOpenRules,
   onOpenSettings,
   onToggleBatchMode,
 }: CommandPaletteProps) {
@@ -172,11 +178,35 @@ export function CommandPalette({
         {
           id: "ai-routing",
           label: "打开 AI 引擎与规则蒸馏设置",
-          keywords: "ai 引擎 规则蒸馏 laya routing",
+          keywords: "ai 引擎 规则蒸馏 laya routing 测速",
           shortcut: "L0/L1/L2",
           icon: CpuIcon,
           onSelect: onOpenAiRouting,
         },
+        ...(onOpenNotifications
+          ? [
+              {
+                id: "notifications-policy",
+                label: "打开风铃通知策略",
+                keywords: "风铃 通知 摘要 免打扰 digest quiet notifications",
+                shortcut: "Notify",
+                icon: BellRingIcon,
+                onSelect: onOpenNotifications,
+              },
+            ]
+          : []),
+        ...(onOpenRules
+          ? [
+              {
+                id: "rules-memory",
+                label: "管理 L0 规则与 AI 记忆",
+                keywords: "规则 硬规则 纠错 记忆 rules memory",
+                shortcut: "Rules",
+                icon: LayersIcon,
+                onSelect: onOpenRules,
+              },
+            ]
+          : []),
         {
           id: "settings",
           label: "打开设置与凭据管理",
@@ -193,6 +223,8 @@ export function CommandPalette({
       onOpenAddAccount,
       onOpenAiRouting,
       onOpenApprovals,
+      onOpenNotifications,
+      onOpenRules,
       onOpenSettings,
       onSelectUnifiedInbox,
       onTriggerSync,

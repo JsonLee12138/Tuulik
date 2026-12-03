@@ -503,4 +503,273 @@ describe("Tuulik Transport Layer", () => {
     const detailAfter = await transport.getMessageDetail({ messageId: target.id });
     expect(detailAfter.isRead).toBe(true);
   });
+
+  it("invokes all 8 Phase 3A Tauri commands with flat top-level camelCase payloads", async () => {
+    const aiConfig = {
+      decisionSlot: {
+        enabled: true,
+        provider: "layaLocal" as const,
+        endpoint: "http://127.0.0.1:18420/v1",
+        model: "laya-triage-1.5b-q4",
+        credentialId: null,
+        confidenceThreshold: 0.75,
+      },
+      generativeSlot: {
+        provider: "aiCli" as const,
+        endpoint: "",
+        model: "",
+        credentialId: null,
+        cliPreset: "agy" as const,
+        cliCommand: "agy",
+        cliExtraArgs: ["--json"],
+      },
+      globalPreferencePrompt: "优先保留安全告警",
+      otpBypassSilent: true,
+    };
+
+    const probeResult = {
+      ok: true,
+      slot: "generative" as const,
+      provider: "aiCli",
+      model: "agy",
+      latencyMs: 92,
+      message: "CLI ready",
+      availableModels: ["agy"],
+    };
+
+    const rulesResponse = {
+      hardRules: [
+        {
+          id: "rule-1",
+          matchType: "sender" as const,
+          matchValue: "billing@cloudflare.com",
+          targetCategoryId: "finance",
+          targetUrgency: "digest" as const,
+          source: "userMark" as const,
+          hitCount: 12,
+          enabled: true,
+          createdAt: "2026-12-03T10:00:00Z",
+        },
+      ],
+      correctionMemories: [
+        {
+          id: "mem-1",
+          senderDomain: "github.com",
+          subjectPattern: "Security advisory",
+          originalCategoryId: "newsletter",
+          correctedCategoryId: "collab",
+          correctedUrgency: "digest" as const,
+          userNote: "安全巡检归入协作",
+          createdAt: "2026-12-03T10:05:00Z",
+        },
+      ],
+    };
+
+    const triageResult = {
+      messageId: "msg-collab-github-02",
+      categoryId: "work",
+      urgency: "instant" as const,
+      scope: "senderRule" as const,
+      createdRuleId: "rule-user-1",
+      createdMemoryId: null,
+      multiPurposeSenderWarning: "多用途发件人提醒",
+    };
+
+    const notificationPolicy = {
+      digestIntervalMinutes: 45,
+      digestFixedTimes: ["09:00", "18:30"],
+      quietHoursEnabled: true,
+      quietHoursStart: "23:00",
+      quietHoursEnd: "08:00",
+      otpBypassQuietHours: true,
+      otpBypassSilent: true,
+    };
+
+    const invoker = vi.fn(async (command: string) => {
+      switch (command) {
+        case TUULIK_COMMANDS.getAiConfig:
+          return aiConfig;
+        case TUULIK_COMMANDS.saveAiConfig:
+          return aiConfig;
+        case TUULIK_COMMANDS.probeAiSlot:
+          return probeResult;
+        case TUULIK_COMMANDS.listRules:
+          return rulesResponse;
+        case TUULIK_COMMANDS.markMessageTriage:
+          return triageResult;
+        case TUULIK_COMMANDS.deleteRule:
+          return { deleted: true };
+        case TUULIK_COMMANDS.getNotificationPolicy:
+          return notificationPolicy;
+        case TUULIK_COMMANDS.saveNotificationPolicy:
+          return notificationPolicy;
+        default:
+          throw new Error(`Unexpected command: ${command}`);
+      }
+    });
+
+    const transport = new TauriTransport(
+      invoker as <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>,
+    );
+
+    expect(await transport.getAiConfig()).toEqual(aiConfig);
+    expect(await transport.saveAiConfig(aiConfig)).toEqual(aiConfig);
+    expect(
+      await transport.probeAiSlot({ slot: "generative", modelOverride: "agy" }),
+    ).toEqual(probeResult);
+    expect(await transport.probeAiSlot({ slot: "decision" })).toEqual(probeResult);
+    expect(await transport.listRules()).toEqual(rulesResponse);
+    expect(
+      await transport.markMessageTriage({
+        messageId: "msg-collab-github-02",
+        categoryId: "work",
+        urgency: "instant",
+        scope: "senderRule",
+        userNote: undefined,
+      }),
+    ).toEqual(triageResult);
+    expect(await transport.deleteRule({ ruleId: "rule-user-1" })).toEqual({
+      deleted: true,
+    });
+    expect(await transport.getNotificationPolicy()).toEqual(notificationPolicy);
+    expect(await transport.saveNotificationPolicy(notificationPolicy)).toEqual(
+      notificationPolicy,
+    );
+
+    expect(invoker).toHaveBeenNthCalledWith(1, "get_ai_config");
+    expect(invoker).toHaveBeenNthCalledWith(2, "save_ai_config", aiConfig);
+    expect(invoker).toHaveBeenNthCalledWith(3, "probe_ai_slot", {
+      slot: "generative",
+      modelOverride: "agy",
+    });
+    expect(invoker).toHaveBeenNthCalledWith(4, "probe_ai_slot", {
+      slot: "decision",
+    });
+    expect(invoker).toHaveBeenNthCalledWith(5, "list_rules");
+    expect(invoker).toHaveBeenNthCalledWith(6, "mark_message_triage", {
+      messageId: "msg-collab-github-02",
+      categoryId: "work",
+      urgency: "instant",
+      scope: "senderRule",
+    });
+    expect(invoker).toHaveBeenNthCalledWith(7, "delete_rule", {
+      ruleId: "rule-user-1",
+    });
+    expect(invoker).toHaveBeenNthCalledWith(8, "get_notification_policy");
+    expect(invoker).toHaveBeenNthCalledWith(
+      9,
+      "save_notification_policy",
+      notificationPolicy,
+    );
+  });
+
+  it("supports all 8 Phase 3A stateful operations in BrowserMockTransport", async () => {
+    const transport = new BrowserMockTransport();
+
+    // AI config read, probe, and save + routing summary sync
+    const initialAi = await transport.getAiConfig();
+    expect(initialAi.decisionSlot.provider).toBe("layaLocal");
+
+    const decisionProbe = await transport.probeAiSlot({
+      slot: "decision",
+      modelOverride: "laya-triage-3b-mlx",
+    });
+    expect(decisionProbe.ok).toBe(true);
+    expect(decisionProbe.latencyMs).toBeGreaterThan(0);
+    expect(decisionProbe.model).toBe("laya-triage-3b-mlx");
+    expect(decisionProbe.availableModels.length).toBeGreaterThan(0);
+
+    const savedAi = await transport.saveAiConfig({
+      ...initialAi,
+      decisionSlot: {
+        ...initialAi.decisionSlot,
+        enabled: false,
+        provider: "disabled",
+      },
+      generativeSlot: {
+        ...initialAi.generativeSlot,
+        provider: "ollama",
+        endpoint: "http://127.0.0.1:11434/v1",
+        model: "qwen2.5:7b",
+        credentialId: null,
+      },
+      otpBypassSilent: false,
+    });
+    expect(savedAi.decisionSlot.enabled).toBe(false);
+    expect((await transport.probeAiSlot({ slot: "decision" })).ok).toBe(false);
+    expect((await transport.probeAiSlot({ slot: "generative" })).provider).toBe("ollama");
+    expect((await transport.getNotificationPolicy()).otpBypassSilent).toBe(false);
+
+    // Notification policy dedupe + sort + otpBypassSilent sync
+    const savedPolicy = await transport.saveNotificationPolicy({
+      digestIntervalMinutes: 60,
+      digestFixedTimes: ["18:30", "09:00", "09:00"],
+      quietHoursEnabled: true,
+      quietHoursStart: "22:30",
+      quietHoursEnd: "07:30",
+      otpBypassQuietHours: true,
+      otpBypassSilent: true,
+    });
+    expect(savedPolicy.digestFixedTimes).toEqual(["09:00", "18:30"]);
+    expect((await transport.getAiConfig()).otpBypassSilent).toBe(true);
+
+    // Multi-purpose sender warning + rule creation + deletion + category count updates
+    const categoriesBefore = await transport.listCategories();
+    const collabBefore = categoriesBefore.find((cat) => cat.id === "collab")!;
+    const workBefore = categoriesBefore.find((cat) => cat.id === "work")!;
+
+    const markResult = await transport.markMessageTriage({
+      messageId: "msg-collab-github-02",
+      categoryId: "work",
+      urgency: "instant",
+      scope: "senderRule",
+    });
+    expect(markResult.createdRuleId).toBeTruthy();
+    expect(markResult.multiPurposeSenderWarning).toContain("notifications@github.com");
+
+    const updatedDetail = await transport.getMessageDetail({
+      messageId: "msg-collab-github-02",
+    });
+    expect(updatedDetail.categoryId).toBe("work");
+    expect(updatedDetail.urgency).toBe("instant");
+
+    const categoriesAfter = await transport.listCategories();
+    expect(categoriesAfter.find((cat) => cat.id === "collab")!.totalCount).toBe(
+      collabBefore.totalCount - 1,
+    );
+    expect(categoriesAfter.find((cat) => cat.id === "work")!.totalCount).toBe(
+      workBefore.totalCount + 1,
+    );
+
+    const rulesAfterMark = await transport.listRules();
+    expect(
+      rulesAfterMark.hardRules.some((rule) => rule.id === markResult.createdRuleId),
+    ).toBe(true);
+
+    expect(
+      await transport.deleteRule({ ruleId: markResult.createdRuleId! }),
+    ).toEqual({ deleted: true });
+    expect(
+      await transport.deleteRule({ ruleId: markResult.createdRuleId! }),
+    ).toEqual({ deleted: false });
+
+    // Semantic memory creation
+    const memResult = await transport.markMessageTriage({
+      messageId: "msg-finance-cloudflare-04",
+      categoryId: "finance",
+      urgency: null,
+      scope: "semanticMemory",
+      userNote: "云服务月度账单统一归入账单与云资源",
+    });
+    expect(memResult.createdMemoryId).toBeTruthy();
+    expect(memResult.multiPurposeSenderWarning).toBeNull();
+    const rulesAfterMem = await transport.listRules();
+    expect(
+      rulesAfterMem.correctionMemories.some(
+        (mem) =>
+          mem.id === memResult.createdMemoryId &&
+          mem.userNote === "云服务月度账单统一归入账单与云资源",
+      ),
+    ).toBe(true);
+  });
 });
