@@ -12,6 +12,10 @@ use crate::adapters::{OsAuthChallenge, PlatformAdapters};
 use crate::approval::{
     BatchedApprovalPolicy, McpCallDecision, evaluate_mcp_tool_call,
 };
+use crate::bell::{
+    BellMailEvent, BellRouteOutcome, DigestFlushOutcome, dispatch_bell_event,
+    flush_digest_buffer_if_due,
+};
 use crate::credentials::{
     AI_CREDENTIAL_SERVICE, LazyCredentialStore, MAIL_CREDENTIAL_SERVICE,
     SecretString,
@@ -1081,6 +1085,55 @@ impl TuulikService {
         validate_notification_policy(policy)?;
         self.lock_storage()?
             .save_notification_policy(policy, unix_now_secs())
+    }
+
+    /// Route a triaged mail event through the Wind Chime 3-tier notification
+    /// scheduler using the persisted policy and injected [`NotificationSink`].
+    pub fn route_bell_notification(
+        &self,
+        event: &BellMailEvent,
+        current_hhmm: &str,
+    ) -> Result<BellRouteOutcome, CoreError> {
+        let storage = self.lock_storage()?;
+        let policy = storage.get_notification_policy()?;
+        let outcome = dispatch_bell_event(
+            &storage,
+            self.adapters.notification_sink.as_ref(),
+            &policy,
+            event,
+            current_hhmm,
+            unix_now_secs(),
+        )?;
+        drop(storage);
+        Ok(outcome)
+    }
+
+    /// Flush due persistent `digest_buffer` notifications through the injected
+    /// [`NotificationSink`].
+    pub fn flush_digest_notifications(
+        &self,
+        current_hhmm: &str,
+        last_fixed_flush_hhmm: Option<&str>,
+        force: bool,
+    ) -> Result<DigestFlushOutcome, CoreError> {
+        let mut storage = self.lock_storage()?;
+        let policy = storage.get_notification_policy()?;
+        let outcome = flush_digest_buffer_if_due(
+            &mut storage,
+            self.adapters.notification_sink.as_ref(),
+            &policy,
+            current_hhmm,
+            unix_now_secs(),
+            last_fixed_flush_hhmm,
+            force,
+        )?;
+        drop(storage);
+        Ok(outcome)
+    }
+
+    /// Count pending unflushed entries in `digest_buffer`.
+    pub fn count_pending_digest_items(&self) -> Result<u64, CoreError> {
+        self.lock_storage()?.count_pending_digest_items()
     }
 
     /// Evaluate enabled L0 hard rules against `input` and increment `hit_count`

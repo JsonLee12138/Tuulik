@@ -37,6 +37,9 @@ use crate::ipc::{
     read_bounded_line, write_bounded_line,
 };
 use crate::lock::{InstanceLock, ensure_private_dir};
+use crate::notification::{
+    BellRuntimeSink, DEFAULT_DIGEST_POLL_INTERVAL, spawn_digest_flush_loop,
+};
 use crate::platform::keystore::{
     DesktopKeyStore, FileRootKeyStore, ROOT_KEY_FILE_NAME,
 };
@@ -47,6 +50,7 @@ use crate::sync_supervisor::{
     AlwaysReachableProbe, SupervisorConfig, SyncSupervisor,
     SyncSupervisorHandle,
 };
+use crate::triage_pipeline::{TriagePipeline, spawn_triage_event_consumer};
 
 /// Hard ceiling on simultaneous active client handler threads.
 pub const MAX_ACTIVE_CONNECTIONS: usize = 64;
@@ -455,15 +459,43 @@ impl DaemonServer {
                     };
                     rt.block_on(async move {
                         let supervisor = SyncSupervisor::start(
-                            sup_service,
+                            sup_service.clone(),
                             sup_executor,
                             SupervisorConfig::default(),
                             Arc::new(AlwaysReachableProbe),
                         );
                         let handle = supervisor.handle().clone();
+                        let bg_shutdown = Arc::new(tokio::sync::Notify::new());
+                        let bell_sink =
+                            Arc::new(BellRuntimeSink::new(sup_service.clone()));
+                        let triage_pipeline = Arc::new(TriagePipeline::new(
+                            sup_service.clone(),
+                            bell_sink,
+                        ));
+                        let triage_task = spawn_triage_event_consumer(
+                            handle.event_bus(),
+                            triage_pipeline,
+                            bg_shutdown.clone(),
+                        );
+                        let digest_task = spawn_digest_flush_loop(
+                            sup_service,
+                            DEFAULT_DIGEST_POLL_INTERVAL,
+                            bg_shutdown.clone(),
+                        );
                         let _ = handle_tx.send(Ok(handle));
                         // Wait cleanly on Notify with zero idle CPU polling.
                         sup_shutdown.wait_async().await;
+                        bg_shutdown.notify_waiters();
+                        let _ = tokio::time::timeout(
+                            Duration::from_secs(1),
+                            triage_task,
+                        )
+                        .await;
+                        let _ = tokio::time::timeout(
+                            Duration::from_secs(1),
+                            digest_task,
+                        )
+                        .await;
                         supervisor
                             .shutdown_and_wait(Duration::from_secs(2))
                             .await;

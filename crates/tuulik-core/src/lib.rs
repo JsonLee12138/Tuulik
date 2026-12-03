@@ -8,6 +8,7 @@
 
 pub mod adapters;
 pub mod approval;
+pub mod bell;
 pub mod credentials;
 pub mod domain;
 pub mod dto;
@@ -26,6 +27,11 @@ pub use adapters::{
 pub use approval::{
     BatchedApprovalPolicy, MCP_TOOL_CATALOG, McpCallDecision, McpToolSpec,
     evaluate_mcp_tool_call, lookup_mcp_tool,
+};
+pub use bell::{
+    BellMailEvent, BellRouteOutcome, DigestBufferItem, DigestFlushOutcome,
+    build_digest_summary_payload, build_instant_payload, dispatch_bell_event,
+    flush_digest_buffer_if_due, is_in_quiet_hours,
 };
 pub use credentials::{
     AI_CREDENTIAL_SERVICE, CREDENTIALS_FILE_NAME, CUSTOM_CREDENTIAL_SERVICE,

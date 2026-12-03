@@ -7,6 +7,7 @@ pub mod autostart;
 pub mod idle_fsm;
 pub mod ipc;
 pub mod lock;
+pub mod notification;
 pub mod platform;
 pub mod scheduler;
 pub mod server;
@@ -46,6 +47,15 @@ pub use crate::ipc::{
     write_bounded_line,
 };
 pub use crate::lock::{DAEMON_LOCK_FILE_NAME, InstanceLock};
+pub use crate::notification::{
+    BellRuntimeSink, DEFAULT_DIGEST_POLL_INTERVAL, DesktopNotificationSink,
+    LinuxNotificationAdapter, MACOS_OSASCRIPT_ARGV_BODY,
+    MacOsNotificationAdapter, NotificationAdapter, NotificationCommandRunner,
+    NotificationDispatchPlan, NotificationExecutionOutcome,
+    NotificationFactory, OsNotificationCommandRunner, WINDOWS_TOAST_PS_SCRIPT,
+    WindowsNotificationAdapter, current_utc_hhmm, escape_xml_text,
+    sanitize_notification_text, spawn_digest_flush_loop,
+};
 use crate::platform::{DesktopEnv, DesktopPlatformFactory};
 use crate::scheduler::{DaemonScheduler, DistillationScheduleConfig};
 pub use crate::server::{

@@ -1,0 +1,266 @@
+//! Wind Chime (风铃) 3-tier notification scheduler (`Instant` / `Digest` /
+//! `Silent`) with DND quiet hours (overnight + same-day) and OTP anti-mute
+//! safety valve (`JSO-385`).
+
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+use super::digest_buffer::{DigestBufferItem, build_digest_summary_payload};
+use crate::adapters::{NotificationPayload, NotificationSink};
+use crate::domain::Urgency;
+use crate::dto_phase3::{NotificationPolicyDto, parse_hhmm_minutes};
+use crate::error::CoreError;
+use crate::storage::Storage;
+use crate::triage::HIGH_CONFIDENCE_OTP_THRESHOLD;
+
+/// Incoming triaged mail event evaluated by the Wind Chime bell scheduler.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BellMailEvent {
+    pub message_id: String,
+    pub account_id: String,
+    pub from_email: String,
+    pub subject: String,
+    pub category_id: String,
+    pub category_name: String,
+    pub urgency: Urgency,
+    pub ai_summary: Option<String>,
+    pub extracted_otp: Option<String>,
+    pub otp_confidence: f32,
+    pub otp_action_hint: Option<String>,
+    pub matched_pinned_silent_rule: bool,
+    pub received_at: i64,
+}
+
+/// Decision recorded when routing a [`BellMailEvent`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BellRouteOutcome {
+    SentInstant {
+        payload: NotificationPayload,
+        bypassed_silent: bool,
+        bypassed_quiet_hours: bool,
+    },
+    QueuedDigest {
+        buffer_id: String,
+        deferred_by_quiet_hours: bool,
+    },
+    SuppressedSilent,
+}
+
+/// Outcome of a scheduled digest flush evaluation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DigestFlushOutcome {
+    Empty,
+    DeferredQuietHours {
+        pending_count: usize,
+    },
+    NotDueYet {
+        pending_count: usize,
+    },
+    Flushed {
+        item_count: usize,
+        payload: NotificationPayload,
+    },
+}
+
+/// Determine whether `current_hhmm` (`"HH:MM"`) falls inside quiet hours.
+///
+/// Correctly handles both overnight windows (e.g. `22:00`..`08:00`) and
+/// same-day windows (e.g. `12:00`..`14:00`).
+pub fn is_in_quiet_hours(
+    policy: &NotificationPolicyDto,
+    current_hhmm: &str,
+) -> bool {
+    if !policy.quiet_hours_enabled {
+        return false;
+    }
+    let Some(now) = parse_hhmm_minutes(current_hhmm) else {
+        return false;
+    };
+    let Some(start) = parse_hhmm_minutes(&policy.quiet_hours_start) else {
+        return false;
+    };
+    let Some(end) = parse_hhmm_minutes(&policy.quiet_hours_end) else {
+        return false;
+    };
+    if start == end {
+        return false;
+    }
+    if start < end {
+        now >= start && now < end
+    } else {
+        // Overnight window (e.g. 22:00 .. 08:00).
+        now >= start || now < end
+    }
+}
+
+/// Format an `Instant` notification payload, attaching copyable OTP metadata
+/// and `"一键复制验证码"` action hint whenever an OTP code was extracted.
+pub fn build_instant_payload(event: &BellMailEvent) -> NotificationPayload {
+    if let Some(code) = &event.extracted_otp {
+        let hint = event
+            .otp_action_hint
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .map_or_else(|| format!("一键复制验证码：{code}"), str::to_owned);
+        NotificationPayload {
+            title: format!("验证码 {} · {}", code, event.subject),
+            body: format!("{} · {}", hint, event.from_email),
+            urgency: Urgency::Instant,
+            otp_code: Some(code.clone()),
+        }
+    } else {
+        let body = event
+            .ai_summary
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .map_or_else(
+                || format!("{} · {}", event.from_email, event.category_name),
+                |sum| format!("{sum} ({})", event.from_email),
+            );
+        NotificationPayload {
+            title: event.subject.clone(),
+            body,
+            urgency: Urgency::Instant,
+            otp_code: None,
+        }
+    }
+}
+
+/// Route a triaged [`BellMailEvent`] through the 3-tier Wind Chime policy
+/// (`Instant` / `Digest` / `Silent`), honoring quiet hours and the OTP
+/// anti-mute safety valve.
+pub fn dispatch_bell_event(
+    storage: &Storage,
+    sink: &dyn NotificationSink,
+    policy: &NotificationPolicyDto,
+    event: &BellMailEvent,
+    current_hhmm: &str,
+    now_secs: i64,
+) -> Result<BellRouteOutcome, CoreError> {
+    let is_high_conf_otp = event.extracted_otp.is_some()
+        && event.otp_confidence >= HIGH_CONFIDENCE_OTP_THRESHOLD;
+    let in_quiet = is_in_quiet_hours(policy, current_hhmm);
+
+    let (effective_urgency, bypassed_silent) = match event.urgency {
+        Urgency::Silent => {
+            if is_high_conf_otp
+                && policy.otp_bypass_silent
+                && !event.matched_pinned_silent_rule
+            {
+                (Urgency::Instant, true)
+            } else {
+                return Ok(BellRouteOutcome::SuppressedSilent);
+            }
+        }
+        other => (other, false),
+    };
+
+    match effective_urgency {
+        Urgency::Instant => {
+            let bypassed_quiet_hours =
+                in_quiet && is_high_conf_otp && policy.otp_bypass_quiet_hours;
+            if in_quiet && !bypassed_quiet_hours {
+                let buffer_id =
+                    enqueue_event_into_digest(storage, event, now_secs)?;
+                return Ok(BellRouteOutcome::QueuedDigest {
+                    buffer_id,
+                    deferred_by_quiet_hours: true,
+                });
+            }
+            let payload = build_instant_payload(event);
+            sink.send(&payload)?;
+            Ok(BellRouteOutcome::SentInstant {
+                payload,
+                bypassed_silent,
+                bypassed_quiet_hours,
+            })
+        }
+        Urgency::Digest => {
+            let buffer_id =
+                enqueue_event_into_digest(storage, event, now_secs)?;
+            Ok(BellRouteOutcome::QueuedDigest {
+                buffer_id,
+                deferred_by_quiet_hours: in_quiet,
+            })
+        }
+        Urgency::Silent => Ok(BellRouteOutcome::SuppressedSilent),
+    }
+}
+
+/// Evaluate whether pending items in `digest_buffer` are due for flush at
+/// `(current_hhmm, now_secs)` and, if so, send a single aggregated summary via
+/// `sink` and mark all flushed rows in `SQLite`.
+pub fn flush_digest_buffer_if_due(
+    storage: &mut Storage,
+    sink: &dyn NotificationSink,
+    policy: &NotificationPolicyDto,
+    current_hhmm: &str,
+    now_secs: i64,
+    last_fixed_flush_hhmm: Option<&str>,
+    force: bool,
+) -> Result<DigestFlushOutcome, CoreError> {
+    let pending = storage.list_pending_digest_items()?;
+    if pending.is_empty() {
+        return Ok(DigestFlushOutcome::Empty);
+    }
+
+    if !force && is_in_quiet_hours(policy, current_hhmm) {
+        return Ok(DigestFlushOutcome::DeferredQuietHours {
+            pending_count: pending.len(),
+        });
+    }
+
+    let oldest_enqueued = pending
+        .iter()
+        .map(|i| i.enqueued_at)
+        .min()
+        .unwrap_or(now_secs);
+    let interval_secs = i64::from(policy.digest_interval_minutes.max(1)) * 60;
+    let interval_due =
+        now_secs.saturating_sub(oldest_enqueued) >= interval_secs;
+
+    let fixed_time_due = last_fixed_flush_hhmm != Some(current_hhmm)
+        && policy
+            .digest_fixed_times
+            .iter()
+            .any(|slot| slot.trim() == current_hhmm.trim());
+
+    if !force && !interval_due && !fixed_time_due {
+        return Ok(DigestFlushOutcome::NotDueYet {
+            pending_count: pending.len(),
+        });
+    }
+
+    let Some(payload) = build_digest_summary_payload(&pending) else {
+        return Ok(DigestFlushOutcome::Empty);
+    };
+    sink.send(&payload)?;
+    let ids: Vec<String> = pending.iter().map(|i| i.id.clone()).collect();
+    let item_count = storage.mark_digest_items_flushed(&ids, now_secs)?;
+    Ok(DigestFlushOutcome::Flushed {
+        item_count,
+        payload,
+    })
+}
+
+fn enqueue_event_into_digest(
+    storage: &Storage,
+    event: &BellMailEvent,
+    now_secs: i64,
+) -> Result<String, CoreError> {
+    let id = format!("dig-{}", Uuid::new_v4());
+    let item = DigestBufferItem {
+        id: id.clone(),
+        message_id: event.message_id.clone(),
+        account_id: event.account_id.clone(),
+        category_id: event.category_id.clone(),
+        category_name: event.category_name.clone(),
+        from_email: event.from_email.clone(),
+        subject: event.subject.clone(),
+        ai_summary: event.ai_summary.clone(),
+        enqueued_at: now_secs,
+    };
+    storage.enqueue_digest_item(&item)?;
+    Ok(id)
+}
