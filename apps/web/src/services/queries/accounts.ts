@@ -202,52 +202,85 @@ export function useTestAccountConnection() {
   };
 }
 
+export type SanitizedOAuthLoginResult = Omit<
+  StartOAuthLoginResult,
+  "tokenPayloadJson"
+> & {
+  tokenPayloadJson: null;
+};
+
+export interface StartOAuthLoginOptions {
+  onTokenPayload?: (tokenPayloadJson: string | null) => void;
+}
+
 /**
- * Initiates browser OAuth2 PKCE authorization while isolating any optional
- * `clientSecretOverride` outside TanStack Query's MutationCache.
+ * Initiates browser OAuth2 PKCE authorization while isolating both
+ * `clientSecretOverride` and returned `tokenPayloadJson` outside TanStack
+ * Query's MutationCache (the cached mutation result always strips `tokenPayloadJson`).
  */
 export function useStartOAuthLogin() {
   const transport = useTuulikTransport();
   const pendingSecretsRef = useRef<WeakMap<StartOAuthMetadata, string | undefined>>(
     new WeakMap(),
   );
+  const pendingCallbacksRef = useRef<
+    WeakMap<StartOAuthMetadata, ((payload: string | null) => void) | undefined>
+  >(new WeakMap());
 
-  const mutation = useMutation<StartOAuthLoginResult, Error, StartOAuthMetadata>({
-    gcTime: 0,
-    mutationFn: async (metadata) => {
-      const clientSecretOverride = pendingSecretsRef.current.get(metadata);
-      pendingSecretsRef.current.delete(metadata);
-      try {
-        return await transport.startOAuthLogin({
-          ...metadata,
-          clientSecretOverride,
-        });
-      } catch (error) {
-        throw new Error(
-          sanitizeCredentialError(
-            error,
+  const mutation = useMutation<SanitizedOAuthLoginResult, Error, StartOAuthMetadata>(
+    {
+      gcTime: 0,
+      mutationFn: async (metadata) => {
+        const clientSecretOverride = pendingSecretsRef.current.get(metadata);
+        const onTokenPayload = pendingCallbacksRef.current.get(metadata);
+        pendingSecretsRef.current.delete(metadata);
+        pendingCallbacksRef.current.delete(metadata);
+        try {
+          const rawResult = await transport.startOAuthLogin({
+            ...metadata,
             clientSecretOverride,
-            "浏览器 OAuth2 授权失败，请重试或改用应用专用密码",
-          ),
-        );
-      }
+          });
+          onTokenPayload?.(rawResult.tokenPayloadJson ?? null);
+          return {
+            status: rawResult.status,
+            email: rawResult.email,
+            accessTokenExpiresAt: rawResult.accessTokenExpiresAt,
+            tokenPayloadJson: null,
+            message: rawResult.message,
+          };
+        } catch (error) {
+          onTokenPayload?.(null);
+          throw new Error(
+            sanitizeCredentialError(
+              error,
+              clientSecretOverride,
+              "浏览器 OAuth2 授权失败，请重试或改用应用专用密码",
+            ),
+          );
+        }
+      },
     },
-  });
+  );
 
   const { mutateAsync, isPending, reset } = mutation;
 
   const startOAuthLogin = useCallback(
-    async (input: StartOAuthLoginInput): Promise<StartOAuthLoginResult> => {
+    async (
+      input: StartOAuthLoginInput,
+      options?: StartOAuthLoginOptions,
+    ): Promise<SanitizedOAuthLoginResult> => {
       const metadata: StartOAuthMetadata = {
         providerId: input.providerId,
         emailHint: input.emailHint,
         clientIdOverride: input.clientIdOverride,
       };
       pendingSecretsRef.current.set(metadata, input.clientSecretOverride);
+      pendingCallbacksRef.current.set(metadata, options?.onTokenPayload);
       try {
         return await mutateAsync(metadata);
       } finally {
         pendingSecretsRef.current.delete(metadata);
+        pendingCallbacksRef.current.delete(metadata);
       }
     },
     [mutateAsync],

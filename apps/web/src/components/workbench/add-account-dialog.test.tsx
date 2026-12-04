@@ -336,8 +336,12 @@ describe("AddAccountDialog (Phase 2)", () => {
 
     // Click QQ preset -> switches auth mode to appPassword only, shows QQ guidance + safe help link
     await user.click(within(presetGrid).getByRole("button", { name: /QQ 邮箱/ }));
-    const authModesGroup = screen.getByRole("radiogroup", { name: "登录认证方式" });
-    expect(within(authModesGroup).getAllByRole("radio")).toHaveLength(1);
+    const authModesGroup = screen.getByRole("group", { name: "登录认证方式" });
+    expect(within(authModesGroup).getAllByRole("button")).toHaveLength(1);
+    expect(within(authModesGroup).getAllByRole("button")[0]).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
     expect(
       screen.getByText(/请填写 16 位邮箱授权码，而非 QQ 登录密码/),
     ).toBeInTheDocument();
@@ -348,8 +352,9 @@ describe("AddAccountDialog (Phase 2)", () => {
 
     // Click Gmail preset -> dynamically shows oauth2Pkce + appPassword
     await user.click(within(presetGrid).getByRole("button", { name: /Gmail/ }));
-    const gmailAuthRadios = within(authModesGroup).getAllByRole("radio");
-    expect(gmailAuthRadios).toHaveLength(2);
+    const gmailAuthButtons = within(authModesGroup).getAllByRole("button");
+    expect(gmailAuthButtons).toHaveLength(2);
+    expect(gmailAuthButtons[0]).toHaveAttribute("aria-pressed", "true");
     expect(
       screen.getByRole("button", { name: "使用浏览器授权登录" }),
     ).toBeInTheDocument();
@@ -379,6 +384,20 @@ describe("AddAccountDialog (Phase 2)", () => {
     expect(await screen.findByText("浏览器授权已就绪")).toBeInTheDocument();
     expect(screen.getByLabelText("邮箱地址")).toHaveValue("alex.new@gmail.com");
 
+    // Verify Query MutationCache has zero OAuth2 tokens before account creation/unmount
+    const mutationsBeforeCreate = first.queryClient.getMutationCache().getAll();
+    expect(mutationsBeforeCreate.length).toBeGreaterThan(0);
+    const cacheDump = JSON.stringify(mutationsBeforeCreate.map((m) => m.state));
+    expect(cacheDump).not.toContain("pkceVerified");
+    expect(cacheDump).not.toContain("mock-access");
+    expect(cacheDump).not.toContain("mock-refresh");
+    for (const mutation of mutationsBeforeCreate) {
+      const data = mutation.state.data as { tokenPayloadJson?: unknown } | undefined;
+      if (data && "tokenPayloadJson" in data) {
+        expect(data.tokenPayloadJson).toBeNull();
+      }
+    }
+
     await user.click(screen.getByRole("button", { name: "确认添加并同步" }));
     await waitFor(() => {
       expect(createSpy).toHaveBeenCalledWith(
@@ -393,7 +412,7 @@ describe("AddAccountDialog (Phase 2)", () => {
     first.unmount();
 
     // 2. clientIdRequired -> BYO Client ID/Secret retry succeeds & 1-click fallback works
-    renderDialog(transport);
+    const second = renderDialog(transport);
     const grid2 = screen.getByLabelText("主流服务商快捷卡片");
     await user.click(within(grid2).getByRole("button", { name: /Outlook/ }));
     await user.type(screen.getByLabelText("邮箱地址"), "bob@outlook.com");
@@ -425,6 +444,12 @@ describe("AddAccountDialog (Phase 2)", () => {
     expect(await screen.findByText("浏览器授权已就绪")).toBeInTheDocument();
     expect(document.body.textContent).not.toContain(byoSecret);
 
+    const outlookCacheDump = JSON.stringify(
+      second.queryClient.getMutationCache().getAll().map((m) => m.state),
+    );
+    expect(outlookCacheDump).not.toContain(byoSecret);
+    expect(outlookCacheDump).not.toContain("pkceVerified");
+
     // Fallback check when clientIdRequired is shown again
     await user.clear(screen.getByLabelText("邮箱地址"));
     await user.type(screen.getByLabelText("邮箱地址"), "byo-test@outlook.com");
@@ -434,6 +459,118 @@ describe("AddAccountDialog (Phase 2)", () => {
     ).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "改用应用专用密码" }));
     expect(screen.getByLabelText("应用专用密码")).toBeInTheDocument();
+  });
+
+  it("blocks submission with explicit error when OAuth2 reports authorized without valid tokenPayloadJson", async () => {
+    const user = userEvent.setup();
+    const transport = new BrowserMockTransport();
+    const createSpy = vi.spyOn(transport, "createAccount");
+    const oauthSpy = vi.spyOn(transport, "startOAuthLogin");
+    oauthSpy.mockResolvedValueOnce({
+      status: "authorized",
+      email: "bad-token@gmail.com",
+      accessTokenExpiresAt: "2026-12-04T12:00:00+08:00",
+      tokenPayloadJson: null,
+      message: "Missing payload",
+    });
+
+    renderDialog(transport);
+    const presetGrid = screen.getByLabelText("主流服务商快捷卡片");
+    await user.click(within(presetGrid).getByRole("button", { name: /Gmail/ }));
+    await user.type(screen.getByLabelText("邮箱地址"), "bad-token@gmail.com");
+    await user.type(screen.getByLabelText("账号显示名称"), "损坏令牌测试");
+    await user.click(screen.getByRole("button", { name: "使用浏览器授权登录" }));
+
+    expect(
+      await screen.findByText(/浏览器授权未返回有效令牌负载/),
+    ).toBeInTheDocument();
+    expect(screen.queryByText("浏览器授权已就绪")).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "确认添加并同步" }));
+    expect(createSpy).not.toHaveBeenCalled();
+
+    // Whitespace-only tokenPayloadJson is also rejected
+    oauthSpy.mockResolvedValueOnce({
+      status: "authorized",
+      email: "bad-token@gmail.com",
+      accessTokenExpiresAt: "2026-12-04T12:00:00+08:00",
+      tokenPayloadJson: "   \n  ",
+      message: "Blank payload",
+    });
+    await user.click(screen.getByRole("button", { name: "使用浏览器授权登录" }));
+    expect(
+      await screen.findByText(/浏览器授权未返回有效令牌负载/),
+    ).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "确认添加并同步" }));
+    expect(createSpy).not.toHaveBeenCalled();
+  });
+
+  it("keeps clicked preset priority after email detection and clamps authMode after customizing advanced server port", async () => {
+    const user = userEvent.setup();
+    const transport = new BrowserMockTransport();
+    const createSpy = vi.spyOn(transport, "createAccount");
+
+    // Scenario A: Type demo@163.com first, then click "企业邮 & 其他 IMAP" preset card
+    const first = renderDialog(transport);
+    await user.type(screen.getByLabelText("邮箱地址"), "demo@163.com");
+    await screen.findByText("RFC 2971 ID 兼容");
+
+    const presetGrid = screen.getByLabelText("主流服务商快捷卡片");
+    await user.click(
+      within(presetGrid).getByRole("button", { name: /企业邮 & 其他 IMAP/ }),
+    );
+
+    const authModesGroup = screen.getByRole("group", { name: "登录认证方式" });
+    const buttons = within(authModesGroup).getAllByRole("button");
+    expect(buttons).toHaveLength(2);
+    expect(screen.getByRole("button", { name: /邮箱密码 \(TLS\)/ })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+
+    await user.type(screen.getByLabelText("IMAP 主机"), "imap.corp.example.com");
+    await user.type(screen.getByLabelText("SMTP 主机"), "smtp.corp.example.com");
+    await user.type(screen.getByLabelText("邮箱密码"), "CORP-TLS-PASS-123");
+    await user.click(screen.getByRole("button", { name: "确认添加并同步" }));
+
+    await waitFor(() => {
+      expect(createSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          email: "demo@163.com",
+          providerId: "custom",
+          authMode: "basicTls",
+          imapHost: "imap.corp.example.com",
+        }),
+      );
+    });
+    first.unmount();
+
+    // Scenario B: Select Gmail (oauth2Pkce), edit IMAP port in Advanced, then change email to 123456@qq.com
+    renderDialog(transport);
+    const grid2 = screen.getByLabelText("主流服务商快捷卡片");
+    await user.click(within(grid2).getByRole("button", { name: /Gmail/ }));
+    expect(
+      screen.getByRole("button", { name: "使用浏览器授权登录" }),
+    ).toBeInTheDocument();
+
+    await user.click(
+      screen.getByRole("button", { name: /高级配置（认证模式与自定义 IMAP \/ SMTP）/ }),
+    );
+    const imapPortInput = screen.getByLabelText("IMAP 端口");
+    await user.clear(imapPortInput);
+    await user.type(imapPortInput, "1993");
+
+    await user.type(screen.getByLabelText("邮箱地址"), "123456@qq.com");
+    await waitFor(() => {
+      const group2 = screen.getByRole("group", { name: "登录认证方式" });
+      expect(within(group2).getAllByRole("button")).toHaveLength(1);
+    });
+    expect(
+      screen.getByRole("button", { name: /客户端授权码 \/ 应用密码/ }),
+    ).toHaveAttribute("aria-pressed", "true");
+    expect(screen.queryByRole("button", { name: "使用浏览器授权登录" })).not.toBeInTheDocument();
+    expect(screen.getByLabelText("客户端授权码")).toBeInTheDocument();
+    expect(screen.getByLabelText("IMAP 端口")).toHaveValue("1993");
   });
 
   it("runs pre-save connection test showing latency, capabilities, and sanitized errors without echoing secrets", async () => {
