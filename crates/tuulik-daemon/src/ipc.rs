@@ -65,9 +65,9 @@ use tuulik_core::{
     UnsubscribeStatus, write_atomic_private,
 };
 use tuulik_mail::{
-    DEFAULT_OAUTH_CALLBACK_TIMEOUT, ProviderRegistry,
-    RustlsUnsubscribeTransport, ServerOverrides, TokioDnsResolver,
-    execute_rfc8058_unsubscribe,
+    DEFAULT_OAUTH_CALLBACK_TIMEOUT, DEFAULT_SMTP_SEND_TIMEOUT,
+    ProviderRegistry, RustlsUnsubscribeTransport, ServerOverrides,
+    TokioDnsResolver, execute_rfc8058_unsubscribe,
 };
 use zeroize::{Zeroize, Zeroizing};
 
@@ -79,11 +79,12 @@ use crate::distill_scheduler::DistillSchedulerHandle;
 use crate::lock::ensure_private_dir;
 use crate::oauth_login::{LiveOAuthLoginRunner, OAuthLoginRunner};
 use crate::platform::{DesktopEnv, DesktopOs};
+use crate::quick_reply::{QuickReplyExecutor, SmtpQuickReplyTransport};
 use crate::sync_runner::{
     AccountSyncExecutor, LiveImapSyncExecutor, run_account_sync,
 };
 use crate::sync_supervisor::{
-    DEFAULT_MANUAL_SYNC_TIMEOUT, SyncSupervisorHandle,
+    DEFAULT_MANUAL_SYNC_TIMEOUT, DaemonEventBus, SyncSupervisorHandle,
 };
 use crate::tray::{
     summarize_persisted_accounts, summarize_supervisor_snapshot,
@@ -114,6 +115,10 @@ pub const DEFAULT_CONNECTION_PROBE_IPC_TIMEOUT: Duration =
 /// Bounded IPC timeout used for interactive browser `OAuth2` PKCE logins.
 pub const DEFAULT_OAUTH_IPC_TIMEOUT: Duration =
     DEFAULT_OAUTH_CALLBACK_TIMEOUT.saturating_add(Duration::from_secs(30));
+
+/// Bounded IPC timeout used for quick-reply SMTP sends (`25s + 5s` margin).
+pub const DEFAULT_QUICK_REPLY_IPC_TIMEOUT: Duration =
+    DEFAULT_SMTP_SEND_TIMEOUT.saturating_add(Duration::from_secs(5));
 
 /// Short bounded timeout used when signaling graceful daemon shutdown during
 /// desktop tray quit so a hung daemon can never freeze GUI exit.
@@ -508,6 +513,8 @@ pub struct IpcDispatcher {
     expected_token: Zeroizing<String>,
     shutdown_hook: Option<ShutdownHook>,
     sync_executor: Arc<dyn AccountSyncExecutor>,
+    quick_reply_executor: Arc<QuickReplyExecutor>,
+    event_bus: Option<DaemonEventBus>,
     supervisor: Option<SyncSupervisorHandle>,
     distill_scheduler: Option<DistillSchedulerHandle>,
     unsubscribe_executor: Arc<dyn UnsubscribeExecutor>,
@@ -528,11 +535,14 @@ impl IpcDispatcher {
         service: Arc<TuulikService>,
         expected_token: impl Into<String>,
     ) -> Self {
+        let live_sync = Arc::new(LiveImapSyncExecutor::new());
         Self {
             service,
             expected_token: Zeroizing::new(expected_token.into()),
             shutdown_hook: None,
-            sync_executor: Arc::new(LiveImapSyncExecutor::new()),
+            sync_executor: live_sync.clone(),
+            quick_reply_executor: Arc::new(QuickReplyExecutor::new(live_sync)),
+            event_bus: None,
             supervisor: None,
             distill_scheduler: None,
             unsubscribe_executor: Arc::new(LiveRfc8058UnsubscribeExecutor),
@@ -548,11 +558,14 @@ impl IpcDispatcher {
         expected_token: impl Into<String>,
         shutdown_hook: ShutdownHook,
     ) -> Self {
+        let live_sync = Arc::new(LiveImapSyncExecutor::new());
         Self {
             service,
             expected_token: Zeroizing::new(expected_token.into()),
             shutdown_hook: Some(shutdown_hook),
-            sync_executor: Arc::new(LiveImapSyncExecutor::new()),
+            sync_executor: live_sync.clone(),
+            quick_reply_executor: Arc::new(QuickReplyExecutor::new(live_sync)),
+            event_bus: None,
             supervisor: None,
             distill_scheduler: None,
             unsubscribe_executor: Arc::new(LiveRfc8058UnsubscribeExecutor),
@@ -565,6 +578,22 @@ impl IpcDispatcher {
     /// runtime inspection).
     pub const fn service(&self) -> &Arc<TuulikService> {
         &self.service
+    }
+
+    #[cfg(test)]
+    pub(crate) fn event_bus_subscribe_for_test(
+        &self,
+    ) -> tokio::sync::broadcast::Receiver<crate::sync_supervisor::DaemonEvent>
+    {
+        self.event_bus
+            .as_ref()
+            .or_else(|| {
+                self.supervisor
+                    .as_ref()
+                    .map(SyncSupervisorHandle::event_bus)
+            })
+            .expect("event_bus configured")
+            .subscribe()
     }
 
     /// Override the account sync executor (used for deterministic IPC sync
@@ -583,7 +612,43 @@ impl IpcDispatcher {
     /// manual sync triggers cleanly.
     #[must_use]
     pub fn with_supervisor(mut self, supervisor: SyncSupervisorHandle) -> Self {
+        if self.event_bus.is_none() {
+            self.event_bus = Some(supervisor.event_bus().clone());
+        }
         self.supervisor = Some(supervisor);
+        self
+    }
+
+    /// Attach a [`QuickReplyExecutor`] sharing the live `OAuth2` token refresher
+    /// and optional custom SMTP transport.
+    #[must_use]
+    pub fn with_quick_reply_executor(
+        mut self,
+        executor: Arc<QuickReplyExecutor>,
+    ) -> Self {
+        self.quick_reply_executor = executor;
+        self
+    }
+
+    /// Attach a [`DaemonEventBus`] for publishing IPC-triggered runtime events
+    /// (such as [`DaemonEvent::QuickReplyResult`]) even when supervisor is
+    /// disabled.
+    #[must_use]
+    pub fn with_event_bus(mut self, event_bus: DaemonEventBus) -> Self {
+        self.event_bus = Some(event_bus);
+        self
+    }
+
+    /// Override the underlying SMTP transport on the quick-reply executor.
+    #[must_use]
+    pub fn with_smtp_quick_reply_transport(
+        mut self,
+        sync_executor: Arc<LiveImapSyncExecutor>,
+        transport: Arc<dyn SmtpQuickReplyTransport>,
+    ) -> Self {
+        self.quick_reply_executor = Arc::new(
+            QuickReplyExecutor::new(sync_executor).with_transport(transport),
+        );
         self
     }
 
@@ -1045,12 +1110,15 @@ impl IpcDispatcher {
 
     pub fn send_quick_reply(
         &self,
-        _req: &SendQuickReplyRequest,
+        req: &SendQuickReplyRequest,
     ) -> Result<SendQuickReplyResponseDto, CoreError> {
-        Err(CoreError::Adapter(
-            "send_quick_reply is not implemented in PR 0 contract stub"
-                .to_owned(),
-        ))
+        let bus = self.event_bus.as_ref().or_else(|| {
+            self.supervisor
+                .as_ref()
+                .map(SyncSupervisorHandle::event_bus)
+        });
+        self.quick_reply_executor
+            .execute_blocking(&self.service, bus, req)
     }
 
     pub fn list_digest_batch_messages(
@@ -1063,11 +1131,11 @@ impl IpcDispatcher {
         })
     }
 
-    pub const fn get_outbound_reply(
+    pub fn get_outbound_reply(
         &self,
-        _reply_id: &str,
+        reply_id: &str,
     ) -> Result<Option<FailedReplyDraftDto>, CoreError> {
-        Ok(None)
+        self.service.get_outbound_reply(reply_id)
     }
 
     pub fn record_message_behavior(
@@ -1820,7 +1888,10 @@ impl IpcClient {
         req: &SendQuickReplyRequest,
     ) -> Result<SendQuickReplyResponseDto, IpcError> {
         let params = serde_json::to_value(req)?;
-        self.call("send_quick_reply", params)
+        self.set_io_timeout(Some(DEFAULT_QUICK_REPLY_IPC_TIMEOUT))?;
+        let res = self.call("send_quick_reply", params);
+        let _ = self.set_io_timeout(Some(DEFAULT_IPC_IO_TIMEOUT));
+        res
     }
 
     pub fn list_digest_batch_messages(

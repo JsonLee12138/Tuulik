@@ -38,6 +38,9 @@ impl AccountSyncExecutor for DeterministicSyncExecutor {
                 FetchedEnvelope {
                     remote_uid: 1,
                     message_id: Some("<m1@demo.test>".to_owned()),
+                    reply_to_email: None,
+                    in_reply_to: None,
+                    references_header: None,
                     thread_id: Some("thr-1".to_owned()),
                     gmail_labels: Vec::new(),
                     from_name: Some("Stripe Billing".to_owned()),
@@ -67,6 +70,9 @@ impl AccountSyncExecutor for DeterministicSyncExecutor {
                 FetchedEnvelope {
                     remote_uid: 2,
                     message_id: Some("<m2@demo.test>".to_owned()),
+                    reply_to_email: None,
+                    in_reply_to: None,
+                    references_header: None,
                     thread_id: Some("thr-2".to_owned()),
                     gmail_labels: Vec::new(),
                     from_name: Some("GitHub".to_owned()),

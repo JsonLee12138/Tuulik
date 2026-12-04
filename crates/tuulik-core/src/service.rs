@@ -43,9 +43,10 @@ use crate::dto::{
 };
 use crate::dto_phase3::{
     AiEngineConfigDto, DecisionSlotProvider, DeleteRuleResponseDto,
-    MarkMessageTriageRequest, MarkMessageTriageResponseDto,
-    NotificationPolicyDto, RulesListResponseDto, validate_ai_engine_config,
-    validate_notification_policy,
+    FailedReplyDraftDto, MarkMessageTriageRequest,
+    MarkMessageTriageResponseDto, NotificationPolicyDto, RulesListResponseDto,
+    SendQuickReplyRequest, SendQuickReplyResponseDto,
+    validate_ai_engine_config, validate_notification_policy,
 };
 use crate::dto_phase3b_4a::{
     AnalysisStatsDto, BatchApprovalItemResultDto, BatchApprovalResultStatus,
@@ -67,7 +68,8 @@ use crate::sanitizer::{
     render_plaintext_as_html_fragment, sanitize_email_html,
 };
 use crate::storage::{
-    AccountSyncRecord, CredentialMetadataRecord, MailEventRecord, Storage,
+    AccountSyncRecord, CredentialMetadataRecord, FinalizeQuickReplyInput,
+    MailEventRecord, PrepareQuickReplyOutcome, PreparedQuickReply, Storage,
     SyncCheckpointRecord,
 };
 use crate::triage::{
@@ -1906,6 +1908,37 @@ impl TuulikService {
         self.credential_op_lock
             .lock()
             .map_err(|_| CoreError::LockPoisoned)
+    }
+
+    /// Phase 1 (short lock): reserve an `outbound_replies` row with
+    /// `status = 'sending'` after validating single recipient, anti-loop,
+    /// length, and `idempotency_key`.
+    pub fn prepare_quick_reply_send(
+        &self,
+        req: &SendQuickReplyRequest,
+    ) -> Result<PrepareQuickReplyOutcome, CoreError> {
+        let now = unix_now_secs();
+        self.lock_storage()?.prepare_quick_reply_send(req, now)
+    }
+
+    /// Phase 3 (short lock): persist SMTP delivery outcome (`sent` with
+    /// `LOCAL_SENT` isolated message row, `uncertain`, or `failed`) and write
+    /// a sanitized audit entry.
+    pub fn finalize_quick_reply_send(
+        &self,
+        prepared: &PreparedQuickReply,
+        outcome: &FinalizeQuickReplyInput,
+    ) -> Result<SendQuickReplyResponseDto, CoreError> {
+        self.lock_storage()?
+            .finalize_quick_reply_send(prepared, outcome)
+    }
+
+    /// Fetch an outbound quick-reply draft by `reply_id` for retry/inspection.
+    pub fn get_outbound_reply(
+        &self,
+        reply_id: &str,
+    ) -> Result<Option<FailedReplyDraftDto>, CoreError> {
+        self.lock_storage()?.get_outbound_reply(reply_id)
     }
 
     #[cfg(test)]

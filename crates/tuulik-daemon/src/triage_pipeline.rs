@@ -42,7 +42,10 @@ use crate::sync_supervisor::{DaemonEvent, DaemonEventBus};
 pub struct TriagedBellDispatch {
     pub message_id: String,
     pub account_id: String,
+    pub account_email: Option<String>,
     pub from_email: String,
+    pub reply_to_email: Option<String>,
+    pub has_list_headers: bool,
     pub subject: String,
     pub category_id: String,
     pub category_name: String,
@@ -342,7 +345,11 @@ impl TriagePipeline {
         let bell_dispatch = TriagedBellDispatch {
             message_id: msg.id.clone(),
             account_id: msg.account_id.clone(),
+            account_email: msg.account_email.clone(),
             from_email: msg.from_email.clone(),
+            reply_to_email: msg.reply_to_email.clone(),
+            has_list_headers: msg.list_id.is_some()
+                || msg.list_unsubscribe.is_some(),
             subject: msg.subject.clone(),
             category_id: category_id.clone(),
             category_name,

@@ -13,6 +13,7 @@ pub mod notification;
 pub mod oauth_login;
 pub mod outbox_worker;
 pub mod platform;
+pub mod quick_reply;
 pub mod scheduler;
 pub mod server;
 pub mod sync_runner;
@@ -49,11 +50,11 @@ pub use crate::idle_fsm::{
 pub use crate::ipc::{
     DAEMON_SOCKET_FILE_NAME, DEFAULT_CONNECTION_PROBE_IPC_TIMEOUT,
     DEFAULT_IPC_IO_TIMEOUT, DEFAULT_OAUTH_IPC_TIMEOUT,
-    DEFAULT_SHUTDOWN_IO_TIMEOUT, IPC_PROTOCOL_VERSION, IPC_TOKEN_FILE_NAME,
-    IpcAuthAck, IpcAuthHello, IpcClient, IpcDispatcher, IpcEndpoint, IpcError,
-    IpcRequest, IpcResponse, MAX_IPC_FRAME_BYTES, MAX_SOCKET_PATH_BYTES,
-    generate_and_write_ipc_token, read_bounded_line, read_ipc_token,
-    write_bounded_line,
+    DEFAULT_QUICK_REPLY_IPC_TIMEOUT, DEFAULT_SHUTDOWN_IO_TIMEOUT,
+    IPC_PROTOCOL_VERSION, IPC_TOKEN_FILE_NAME, IpcAuthAck, IpcAuthHello,
+    IpcClient, IpcDispatcher, IpcEndpoint, IpcError, IpcRequest, IpcResponse,
+    MAX_IPC_FRAME_BYTES, MAX_SOCKET_PATH_BYTES, generate_and_write_ipc_token,
+    read_bounded_line, read_ipc_token, write_bounded_line,
 };
 pub use crate::lock::{DAEMON_LOCK_FILE_NAME, InstanceLock};
 pub use crate::notification::{
@@ -74,6 +75,11 @@ pub use crate::oauth_login::{
 };
 pub use crate::platform::auth::DEFAULT_OS_AUTH_TIMEOUT;
 use crate::platform::{DesktopEnv, DesktopPlatformFactory};
+pub use crate::quick_reply::{
+    BoxSmtpFuture, LiveSmtpQuickReplyTransport, QuickReplyExecutor,
+    SmtpQuickReplyTransport, build_quick_reply_receipt_payload,
+    map_user_facing_quick_reply_error,
+};
 use crate::scheduler::{DaemonScheduler, DistillationScheduleConfig};
 pub use crate::server::{
     CONNECTION_IO_TIMEOUT, DaemonConfig, DaemonServer, DaemonServerHandle,

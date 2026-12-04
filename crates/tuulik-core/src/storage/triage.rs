@@ -185,11 +185,13 @@ impl Storage {
         self.conn
             .query_row(
                 "SELECT
-                    id, account_id, remote_uid, from_email, from_domain,
-                    list_id, subject, body_text, category_id, urgency,
-                    triage_source, received_at
-                 FROM messages
-                 WHERE id = ?1 AND is_deleted_local = 0",
+                    m.id, m.account_id, m.remote_uid, m.from_email, m.from_domain,
+                    m.list_id, m.subject, m.body_text, m.category_id, m.urgency,
+                    m.triage_source, m.received_at,
+                    a.email, m.reply_to_email, m.list_unsubscribe
+                 FROM messages m
+                 LEFT JOIN accounts a ON a.id = m.account_id
+                 WHERE m.id = ?1 AND m.is_deleted_local = 0",
                 params![message_id],
                 map_triage_snapshot_row,
             )
@@ -210,11 +212,13 @@ impl Storage {
         let mut out = Vec::with_capacity(remote_uids.len());
         let mut stmt = self.conn.prepare(
             "SELECT
-                id, account_id, remote_uid, from_email, from_domain,
-                list_id, subject, body_text, category_id, urgency,
-                triage_source, received_at
-             FROM messages
-             WHERE account_id = ?1 AND remote_uid = ?2 AND is_deleted_local = 0",
+                m.id, m.account_id, m.remote_uid, m.from_email, m.from_domain,
+                m.list_id, m.subject, m.body_text, m.category_id, m.urgency,
+                m.triage_source, m.received_at,
+                a.email, m.reply_to_email, m.list_unsubscribe
+             FROM messages m
+             LEFT JOIN accounts a ON a.id = m.account_id
+             WHERE m.account_id = ?1 AND m.remote_uid = ?2 AND m.is_deleted_local = 0",
         )?;
         for &uid in remote_uids {
             if let Some(msg) = stmt
@@ -351,5 +355,8 @@ fn map_triage_snapshot_row(
         urgency: parse_db_enum(9, &urg_raw, Urgency::from_db)?,
         triage_source: parse_db_enum(10, &src_raw, TriageSource::from_db)?,
         received_at: row.get(11)?,
+        account_email: row.get(12)?,
+        reply_to_email: row.get(13)?,
+        list_unsubscribe: row.get(14)?,
     })
 }

@@ -391,9 +391,9 @@ impl BellDispatchSink for BellRuntimeSink {
             received_at: dispatch.received_at,
             reply_capable: tuulik_core::compute_reply_capable(
                 &dispatch.from_email,
-                None,
-                None,
-                false,
+                dispatch.reply_to_email.as_deref(),
+                dispatch.account_email.as_deref(),
+                dispatch.has_list_headers,
                 dispatch.extracted_otp.is_some(),
             ),
         };

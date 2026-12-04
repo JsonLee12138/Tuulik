@@ -1304,6 +1304,10 @@ fn phase2_message_dao_and_account_creation_enforce_camel_case_and_zero_plaintext
             account_id: account.id.clone(),
             remote_uid: 101,
             thread_id: "thr-p2-1".to_owned(),
+            rfc_message_id: None,
+            reply_to_email: None,
+            in_reply_to: None,
+            references_header: None,
             from_name: Some("Billing".to_owned()),
             from_email: "billing@example.com".to_owned(),
             from_domain: "example.com".to_owned(),
@@ -1516,6 +1520,10 @@ fn create_account_and_sync_batch_are_atomic_and_preserve_local_triage() {
         account_id: acc.id.clone(),
         remote_uid: 77,
         thread_id: "thr-77".to_owned(),
+        rfc_message_id: None,
+        reply_to_email: None,
+        in_reply_to: None,
+        references_header: None,
         from_name: Some("Bank".to_owned()),
         from_email: "alerts@bank.example".to_owned(),
         from_domain: "bank.example".to_owned(),
@@ -1613,6 +1621,10 @@ fn phase3b_4a_sql_backfill_and_audit_columns() {
             account_id: "acc-sql".to_owned(),
             remote_uid: 101,
             thread_id: "thr-sql".to_owned(),
+            rfc_message_id: None,
+            reply_to_email: None,
+            in_reply_to: None,
+            references_header: None,
             from_name: None,
             from_email: "news@sql.example".to_owned(),
             from_domain: "sql.example".to_owned(),
@@ -1833,6 +1845,10 @@ fn polish_folder_filtering_counts_starred_restore_spam_and_delete_account() {
                 account_id: account_id.to_owned(),
                 remote_uid: uid,
                 thread_id: format!("thr-{id}"),
+                rfc_message_id: None,
+                reply_to_email: None,
+                in_reply_to: None,
+                references_header: None,
                 from_name: Some("Sender".to_owned()),
                 from_email: "sender@example.com".to_owned(),
                 from_domain: "example.com".to_owned(),
@@ -2632,6 +2648,10 @@ fn list_messages_keyset_cursor_survives_top_inserts_and_mid_deletes() {
                 account_id: "acc-keyset".to_owned(),
                 remote_uid: uid,
                 thread_id: format!("thr-{id}"),
+                rfc_message_id: None,
+                reply_to_email: None,
+                in_reply_to: None,
+                references_header: None,
                 from_name: Some("Sender".to_owned()),
                 from_email: "sender@example.com".to_owned(),
                 from_domain: "example.com".to_owned(),
@@ -3122,4 +3142,262 @@ fn pr0_notification_and_reply_contract_dtos_serialize_and_default_compatibly() {
     .expect("serialize FailedReplyDraftDto");
     assert_eq!(draft_json["replyId"], "rep-err");
     assert_eq!(draft_json["errorMessage"], "535 auth");
+}
+
+#[test]
+fn quick_reply_idempotency_local_sent_isolation_cleanup_guard_and_reply_capable()
+ {
+    use crate::{
+        CleanupAction, CleanupScope, FinalizeQuickReplyInput,
+        LOCAL_SENT_REMOTE_FOLDER, NewMessageRecord, PlanCleanupRequest,
+        PrepareQuickReplyOutcome, SendQuickReplyRequest, SyncCheckpointRecord,
+        compute_reply_capable,
+    };
+
+    let svc = TuulikService::new_in_memory().expect("svc");
+    let now = 1_796_400_000_i64;
+    svc.add_account(&NewAccount {
+        id: "acc-qr".to_owned(),
+        email: "me@example.com".to_owned(),
+        display_name: "Me".to_owned(),
+        provider_id: "gmail".to_owned(),
+        auth_mode: AuthMode::AppPassword,
+        credential_ref: "tuulik.mail:acc-qr".to_owned(),
+        imap_host: "imap.gmail.com".to_owned(),
+        imap_port: 993,
+        smtp_host: "smtp.gmail.com".to_owned(),
+        smtp_port: 465,
+        sync_status: SyncStatus::Idle,
+        last_sync_at: None,
+        created_at: now,
+    })
+    .expect("acc");
+
+    // 1. Seed parent message with Reply-To + List-Unsubscribe vs normal human mail.
+    svc.upsert_message_record(&NewMessageRecord {
+        id: "msg-human".to_owned(),
+        account_id: "acc-qr".to_owned(),
+        remote_uid: 10,
+        thread_id: "gm-12345".to_owned(),
+        rfc_message_id: Some("<rfc-human@peer.example>".to_owned()),
+        reply_to_email: Some("replyto@peer.example".to_owned()),
+        in_reply_to: None,
+        references_header: Some("<root-0@peer.example>".to_owned()),
+        from_name: Some("Alice".to_owned()),
+        from_email: "alice@peer.example".to_owned(),
+        from_domain: "peer.example".to_owned(),
+        to_emails: vec!["me@example.com".to_owned()],
+        cc_emails: Vec::new(),
+        subject: "Re: Coffee tomorrow?".to_owned(),
+        snippet: "Are you free?".to_owned(),
+        body_text: "Are you free?".to_owned(),
+        body_html: None,
+        attachments: Vec::new(),
+        list_id: None,
+        list_unsubscribe: None,
+        list_unsub_post: None,
+        category_id: "work".to_owned(),
+        urgency: Urgency::Instant,
+        triage_source: TriageSource::Fallback,
+        is_read: false,
+        is_starred: false,
+        received_at: now,
+    })
+    .expect("seed human");
+
+    svc.upsert_message_record(&NewMessageRecord {
+        id: "msg-list".to_owned(),
+        account_id: "acc-qr".to_owned(),
+        remote_uid: 11,
+        thread_id: "thr-list".to_owned(),
+        rfc_message_id: Some("<rfc-list@news.example>".to_owned()),
+        reply_to_email: None,
+        in_reply_to: None,
+        references_header: None,
+        from_name: Some("News".to_owned()),
+        from_email: "editor@news.example".to_owned(),
+        from_domain: "news.example".to_owned(),
+        to_emails: vec!["me@example.com".to_owned()],
+        cc_emails: Vec::new(),
+        subject: "Weekly digest".to_owned(),
+        snippet: "Digest".to_owned(),
+        body_text: "Digest".to_owned(),
+        body_html: None,
+        attachments: Vec::new(),
+        list_id: None,
+        list_unsubscribe: Some("<https://news.example/unsub>".to_owned()),
+        list_unsub_post: None,
+        category_id: "work".to_owned(),
+        urgency: Urgency::Digest,
+        triage_source: TriageSource::Fallback,
+        is_read: false,
+        is_starred: false,
+        received_at: now,
+    })
+    .expect("seed list");
+
+    svc.upsert_message_record(&NewMessageRecord {
+        id: "msg-self".to_owned(),
+        account_id: "acc-qr".to_owned(),
+        remote_uid: 12,
+        thread_id: "thr-self".to_owned(),
+        rfc_message_id: Some("<rfc-self@example.com>".to_owned()),
+        reply_to_email: None,
+        in_reply_to: None,
+        references_header: None,
+        from_name: Some("Me".to_owned()),
+        from_email: "ME@example.com".to_owned(),
+        from_domain: "example.com".to_owned(),
+        to_emails: vec!["me@example.com".to_owned()],
+        cc_emails: Vec::new(),
+        subject: "Note to self".to_owned(),
+        snippet: "Note".to_owned(),
+        body_text: "Note".to_owned(),
+        body_html: None,
+        attachments: Vec::new(),
+        list_id: None,
+        list_unsubscribe: None,
+        list_unsub_post: None,
+        category_id: "work".to_owned(),
+        urgency: Urgency::Digest,
+        triage_source: TriageSource::Fallback,
+        is_read: false,
+        is_starred: false,
+        received_at: now,
+    })
+    .expect("seed self");
+
+    let snap_human = svc
+        .get_message_for_triage("msg-human")
+        .expect("q")
+        .expect("human snap");
+    assert_eq!(snap_human.account_email.as_deref(), Some("me@example.com"));
+    assert_eq!(
+        snap_human.reply_to_email.as_deref(),
+        Some("replyto@peer.example")
+    );
+    assert!(compute_reply_capable(
+        &snap_human.from_email,
+        snap_human.reply_to_email.as_deref(),
+        snap_human.account_email.as_deref(),
+        snap_human.list_id.is_some() || snap_human.list_unsubscribe.is_some(),
+        false,
+    ));
+
+    let snap_list = svc
+        .get_message_for_triage("msg-list")
+        .expect("q")
+        .expect("list snap");
+    assert!(!compute_reply_capable(
+        &snap_list.from_email,
+        snap_list.reply_to_email.as_deref(),
+        snap_list.account_email.as_deref(),
+        snap_list.list_id.is_some() || snap_list.list_unsubscribe.is_some(),
+        false,
+    ));
+
+    // 2. Reject empty, over-4000-char, and self-send loops.
+    assert!(
+        svc.prepare_quick_reply_send(&SendQuickReplyRequest {
+            parent_message_id: "msg-human".to_owned(),
+            body_text: "   \n  ".to_owned(),
+            idempotency_key: None,
+        })
+        .is_err()
+    );
+    assert!(
+        svc.prepare_quick_reply_send(&SendQuickReplyRequest {
+            parent_message_id: "msg-human".to_owned(),
+            body_text: "a".repeat(4_001),
+            idempotency_key: None,
+        })
+        .is_err()
+    );
+    assert!(
+        svc.prepare_quick_reply_send(&SendQuickReplyRequest {
+            parent_message_id: "msg-self".to_owned(),
+            body_text: "loop".to_owned(),
+            idempotency_key: None,
+        })
+        .is_err()
+    );
+
+    // 3. Reserve + idempotency hit while `sending` + finalize `sent` -> `LOCAL_SENT`.
+    let PrepareQuickReplyOutcome::Ready(prepared) = svc
+        .prepare_quick_reply_send(&SendQuickReplyRequest {
+            parent_message_id: "msg-human".to_owned(),
+            body_text: "Yes, 2pm works!".to_owned(),
+            idempotency_key: Some("idem-key-1".to_owned()),
+        })
+        .expect("prepare")
+    else {
+        panic!("expected Ready");
+    };
+    assert_eq!(prepared.recipient_email, "replyto@peer.example");
+    assert_eq!(prepared.subject, "Re: Coffee tomorrow?");
+
+    let dup_while_sending = svc
+        .prepare_quick_reply_send(&SendQuickReplyRequest {
+            parent_message_id: "msg-human".to_owned(),
+            body_text: "Yes, 2pm works!".to_owned(),
+            idempotency_key: Some("idem-key-1".to_owned()),
+        })
+        .expect("dup check");
+    assert!(matches!(
+        dup_while_sending,
+        PrepareQuickReplyOutcome::IdempotentExisting(ref r) if r.status == "sending"
+    ));
+
+    let sent_resp = svc
+        .finalize_quick_reply_send(
+            &prepared,
+            &FinalizeQuickReplyInput::Sent {
+                smtp_response: "250 OK".to_owned(),
+                sent_at: now + 5,
+                snippet: "Yes, 2pm works!".to_owned(),
+                final_references_header: Some(
+                    "<root-0@peer.example> <rfc-human@peer.example>".to_owned(),
+                ),
+            },
+        )
+        .expect("finalize sent");
+    assert_eq!(sent_resp.status, "sent");
+    let sent_msg_id = sent_resp.sent_message_id.expect("sent msg id");
+
+    // 4. Verify `CleanupScope::Category` NEVER selects `sent` or `drafts`.
+    let plan = svc
+        .plan_cleanup(&PlanCleanupRequest {
+            scope: CleanupScope::Category,
+            account_id: None,
+            category_id: Some("work".to_owned()),
+            sender_email: None,
+            message_ids: None,
+            action: CleanupAction::Trash,
+            older_than_days: None,
+            unread_only: None,
+            read_only: None,
+        })
+        .expect("plan cleanup");
+    assert!(!plan.eligible_message_ids.contains(&sent_msg_id));
+
+    // 5. Verify INBOX UIDVALIDITY reset NEVER deletes `LOCAL_SENT` message.
+    svc.apply_synced_folder_batch(
+        "acc-qr",
+        true,
+        &[],
+        &SyncCheckpointRecord {
+            account_id: "acc-qr".to_owned(),
+            folder: "INBOX".to_owned(),
+            uid_validity: Some(999),
+            highest_modseq: None,
+            last_seen_uid: 0,
+            updated_at: now + 10,
+        },
+    )
+    .expect("uidvalidity reset");
+    let sent_detail = svc
+        .get_message_detail(&sent_msg_id)
+        .expect("LOCAL_SENT message must survive INBOX UIDVALIDITY reset");
+    assert_eq!(sent_detail.folder_role, "sent");
+    let _ = LOCAL_SENT_REMOTE_FOLDER;
 }

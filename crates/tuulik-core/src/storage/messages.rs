@@ -201,7 +201,9 @@ impl Storage {
         if uid_validity_reset {
             tx.execute(
                 "DELETE FROM messages
-                 WHERE account_id = ?1 AND remote_folder = ?2",
+                 WHERE account_id = ?1
+                   AND remote_folder = ?2
+                   AND remote_folder != 'LOCAL_SENT'",
                 params![account_id, remote_folder],
             )?;
         }
@@ -1141,21 +1143,26 @@ fn upsert_message_on_conn(
     conn.execute(
         "INSERT INTO messages (
             id, account_id, remote_folder, remote_uid, remote_uid_valid,
-            thread_id, from_name, from_email, from_domain, to_json, cc_json,
-            subject, subject_fingerprint, snippet, body_text,
+            thread_id, rfc_message_id, reply_to_email, in_reply_to,
+            references_header, from_name, from_email, from_domain, to_json,
+            cc_json, subject, subject_fingerprint, snippet, body_text,
             body_html_sanitized, has_remote_images, remote_image_count,
             attachments_json, list_id, list_unsubscribe, list_unsub_post,
             is_read, is_starred, category_id, urgency, triage_source,
             received_at, created_at
         ) VALUES (
-            ?1, ?2, ?3, ?4, 1, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13,
-            ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26,
-            ?27, ?27
+            ?1, ?2, ?3, ?4, 1, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14,
+            ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27,
+            ?28, ?29, ?30, ?31, ?31
         )
         ON CONFLICT(account_id, remote_uid) DO UPDATE SET
             remote_folder = excluded.remote_folder,
             remote_uid_valid = 1,
             thread_id = excluded.thread_id,
+            rfc_message_id = COALESCE(excluded.rfc_message_id, messages.rfc_message_id),
+            reply_to_email = COALESCE(excluded.reply_to_email, messages.reply_to_email),
+            in_reply_to = COALESCE(excluded.in_reply_to, messages.in_reply_to),
+            references_header = COALESCE(excluded.references_header, messages.references_header),
             from_name = excluded.from_name,
             from_email = excluded.from_email,
             from_domain = excluded.from_domain,
@@ -1181,6 +1188,10 @@ fn upsert_message_on_conn(
             remote_folder,
             msg.remote_uid,
             msg.thread_id,
+            msg.rfc_message_id,
+            msg.reply_to_email,
+            msg.in_reply_to,
+            msg.references_header,
             msg.from_name,
             msg.from_email,
             msg.from_domain,

@@ -705,6 +705,10 @@ pub(crate) fn persist_sync_batch(
                     .clone()
                     .or_else(|| env.message_id.clone())
                     .unwrap_or_else(|| format!("uid-{}", env.remote_uid)),
+                rfc_message_id: env.message_id.clone(),
+                reply_to_email: env.reply_to_email.clone(),
+                in_reply_to: env.in_reply_to.clone(),
+                references_header: env.references_header.clone(),
                 from_name: env.from_name.clone(),
                 from_email: env.from_email.clone(),
                 from_domain,
