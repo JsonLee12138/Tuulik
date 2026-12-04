@@ -91,32 +91,43 @@ fn clippy() -> Result<(), String> {
 }
 
 fn test() -> Result<(), String> {
-    run(&["test", "--workspace"])
+    // Isolate workspace tests from any local `.env` so tests asserting missing
+    // client IDs remain deterministic on developer machines.
+    run_with_env(
+        &["test", "--workspace"],
+        &[("TUULIK_OAUTH_DISABLE_DOTENV", "1")],
+    )
 }
 
 fn check_core() -> Result<(), String> {
     // Verify 100% cross-platform core compiles and passes tests without default
     // or desktop features (required for future Flutter mobile FFI targets).
-    run(&[
-        "check",
-        "-p",
-        "tuulik-core",
-        "-p",
-        "tuulik-mail",
-        "-p",
-        "tuulik-ai",
-        "--no-default-features",
-    ])?;
-    run(&[
-        "test",
-        "-p",
-        "tuulik-core",
-        "-p",
-        "tuulik-mail",
-        "-p",
-        "tuulik-ai",
-        "--no-default-features",
-    ])?;
+    run_with_env(
+        &[
+            "check",
+            "-p",
+            "tuulik-core",
+            "-p",
+            "tuulik-mail",
+            "-p",
+            "tuulik-ai",
+            "--no-default-features",
+        ],
+        &[("TUULIK_OAUTH_DISABLE_DOTENV", "1")],
+    )?;
+    run_with_env(
+        &[
+            "test",
+            "-p",
+            "tuulik-core",
+            "-p",
+            "tuulik-mail",
+            "-p",
+            "tuulik-ai",
+            "--no-default-features",
+        ],
+        &[("TUULIK_OAUTH_DISABLE_DOTENV", "1")],
+    )?;
     // Verify desktop local AI CLI adapter compiles and passes tests under
     // the isolated `ai-cli` feature flag.
     run(&[
@@ -130,7 +141,10 @@ fn check_core() -> Result<(), String> {
         "-D",
         "warnings",
     ])?;
-    run(&["test", "-p", "tuulik-ai", "--features", "ai-cli"])
+    run_with_env(
+        &["test", "-p", "tuulik-ai", "--features", "ai-cli"],
+        &[("TUULIK_OAUTH_DISABLE_DOTENV", "1")],
+    )
 }
 
 fn check_secrets(require_web_dist: bool) -> Result<(), String> {
@@ -220,22 +234,33 @@ fn check_web_dist_bundle(
         return Ok(());
     }
 
-    if let Some(hit) =
-        scan_dir_for_forbidden_pattern(&dist_dir, FORBIDDEN_FRONTEND_PATTERN)?
+    match scan_dir_for_forbidden_pattern(&dist_dir, FORBIDDEN_FRONTEND_PATTERN)?
     {
-        return Err(format!(
+        ScanOutcome::Empty => Err(format!(
+            "`{}` exists but contains no files to verify",
+            dist_dir.display()
+        )),
+        ScanOutcome::Clean => Ok(()),
+        ScanOutcome::Hit(hit) => Err(format!(
             "forbidden `TUULIK_OAUTH_` symbol found in frontend dist artifact: {}",
             hit.display()
-        ));
+        )),
     }
-    Ok(())
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum ScanOutcome {
+    Empty,
+    Clean,
+    Hit(PathBuf),
 }
 
 fn scan_dir_for_forbidden_pattern(
     dir: &Path,
     pattern: &[u8],
-) -> Result<Option<PathBuf>, String> {
+) -> Result<ScanOutcome, String> {
     let mut stack = vec![dir.to_path_buf()];
+    let mut scanned_files = 0usize;
     while let Some(current) = stack.pop() {
         let entries = fs::read_dir(&current).map_err(|err| {
             format!("failed reading directory `{}`: {err}", current.display())
@@ -254,16 +279,21 @@ fn scan_dir_for_forbidden_pattern(
             if file_type.is_dir() {
                 stack.push(path);
             } else if file_type.is_file() {
+                scanned_files += 1;
                 let bytes = fs::read(&path).map_err(|err| {
                     format!("failed reading `{}`: {err}", path.display())
                 })?;
                 if contains_subslice(&bytes, pattern) {
-                    return Ok(Some(path));
+                    return Ok(ScanOutcome::Hit(path));
                 }
             }
         }
     }
-    Ok(None)
+    if scanned_files == 0 {
+        Ok(ScanOutcome::Empty)
+    } else {
+        Ok(ScanOutcome::Clean)
+    }
 }
 
 fn contains_subslice(haystack: &[u8], needle: &[u8]) -> bool {
@@ -274,10 +304,18 @@ fn contains_subslice(haystack: &[u8], needle: &[u8]) -> bool {
 }
 
 fn run(args: &[&str]) -> Result<(), String> {
+    run_with_env(args, &[])
+}
+
+fn run_with_env(
+    args: &[&str],
+    extra_env: &[(&str, &str)],
+) -> Result<(), String> {
     let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_owned());
     let display = format!("{cargo} {}", args.join(" "));
     let status = Command::new(&cargo)
         .args(args)
+        .envs(extra_env.iter().copied())
         .stdin(Stdio::null())
         .status()
         .map_err(|err| format!("could not start `{display}`: {err}"))?;
@@ -320,12 +358,18 @@ mod tests {
     }
 
     #[test]
-    fn web_dist_scanner_catches_tuulik_oauth_leak() {
+    fn web_dist_scanner_catches_tuulik_oauth_leak_and_rejects_empty_dir() {
         let tmp = std::env::temp_dir()
             .join(format!("tuulik-xtask-secret-scan-{}", std::process::id()));
         let _ = fs::remove_dir_all(&tmp);
         let assets = tmp.join("assets");
         fs::create_dir_all(&assets).expect("create assets");
+        assert_eq!(
+            scan_dir_for_forbidden_pattern(&tmp, FORBIDDEN_FRONTEND_PATTERN)
+                .expect("empty scan"),
+            ScanOutcome::Empty
+        );
+
         fs::write(tmp.join("index.html"), "<html><body>ok</body></html>")
             .expect("write html");
         fs::write(assets.join("app.js"), "console.log('clean');")
@@ -334,7 +378,7 @@ mod tests {
         assert_eq!(
             scan_dir_for_forbidden_pattern(&tmp, FORBIDDEN_FRONTEND_PATTERN)
                 .expect("clean scan"),
-            None
+            ScanOutcome::Clean
         );
 
         let leaked = assets.join("leaked.js");
@@ -343,7 +387,7 @@ mod tests {
         let hit =
             scan_dir_for_forbidden_pattern(&tmp, FORBIDDEN_FRONTEND_PATTERN)
                 .expect("leak scan");
-        assert_eq!(hit.as_deref(), Some(leaked.as_path()));
+        assert_eq!(hit, ScanOutcome::Hit(leaked));
 
         let _ = fs::remove_dir_all(&tmp);
     }

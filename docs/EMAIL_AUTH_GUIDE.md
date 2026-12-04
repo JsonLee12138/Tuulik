@@ -38,7 +38,7 @@
 
 ## 二、需要 OAuth2 Client ID 的平台详细获取教程
 
-Tuulik 桌面端采用 **OAuth2 Authorization Code + PKCE (`S256`) + 本地临时回环回调**（监听随机空闲端口 `http://127.0.0.1:<port>/oauth/callback`）。因为桌面应用开源分发无法内嵌私有审核凭据，目前支持 **自备 Client ID（BYO Client ID）**。以下为各平台的准确配置步骤：
+Tuulik 桌面端采用 **OAuth2 Authorization Code + PKCE (`S256`) + 本地临时回环回调**（监听随机空闲端口 `http://127.0.0.1:<port>/oauth/callback`）。支持**纯 Rust 编译期内置凭据（`.env` / CI Secrets）**与**自备 Client ID（BYO Client ID）**；按 B1 安全边界，公开版本默认仅在条件就绪时内置 Outlook Public Client，Gmail / Yahoo / 飞书 / Lark 仍支持通过自备凭据、本地 `.env` 或应用专用密码接入。以下为各平台的准确配置步骤：
 
 ### 1. Outlook / Hotmail / Live / Microsoft 365（必看，唯一强制 OAuth2）
 

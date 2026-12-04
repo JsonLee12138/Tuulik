@@ -143,8 +143,11 @@ fn parse_dotenv_value(raw_val: &str) -> String {
 ///   strictly ignored, and Gmail credentials are emitted ONLY when
 ///   `TUULIK_OAUTH_ALLOW_PUBLIC_GMAIL_BUILTIN=1` is explicitly set in the build
 ///   process environment.
-/// - In local non-CI mode, process environment overrides workspace `.env` for
-///   all whitelisted providers.
+/// - In local non-CI mode, process environment overrides workspace `.env`
+///   atomically per provider: if `TUULIK_OAUTH_<P>_CLIENT_ID` is set in the
+///   build process env, its matching secret is read ONLY from the build process
+///   env (never mixed with `.env`); otherwise both ID and secret come from
+///   `.env` (never borrowing an orphan process env secret).
 /// - Client secrets are only emitted when their matching provider client ID is
 ///   present and non-empty.
 pub fn resolve_build_time_oauth_vars<F>(
@@ -163,23 +166,25 @@ where
             .unwrap_or_default()
     };
 
-    let read_effective = |key: &str| -> Option<String> {
-        if let Some(val) = process_env(key) {
+    let read_process = |key: &str| -> Option<String> {
+        process_env(key).and_then(|val| {
             let trimmed = val.trim();
-            if !trimmed.is_empty() {
-                return Some(trimmed.to_owned());
-            }
-        }
-        if !gated_mode && let Some(val) = dotenv_vars.get(key) {
-            let trimmed = val.trim();
-            if !trimmed.is_empty() {
-                return Some(trimmed.to_owned());
-            }
-        }
-        None
+            (!trimmed.is_empty()).then(|| trimmed.to_owned())
+        })
     };
 
-    let allow_public_gmail = read_effective(ALLOW_PUBLIC_GMAIL_BUILTIN_KEY)
+    let read_dotenv = |key: &str| -> Option<String> {
+        if gated_mode {
+            return None;
+        }
+        dotenv_vars.get(key).and_then(|val| {
+            let trimmed = val.trim();
+            (!trimmed.is_empty()).then(|| trimmed.to_owned())
+        })
+    };
+
+    let allow_public_gmail = read_process(ALLOW_PUBLIC_GMAIL_BUILTIN_KEY)
+        .or_else(|| read_dotenv(ALLOW_PUBLIC_GMAIL_BUILTIN_KEY))
         .is_some_and(|v| is_truthy_flag(&v));
     let gmail_allowed = !gated_mode || allow_public_gmail;
 
@@ -189,19 +194,29 @@ where
             continue;
         }
         let cid_env_key = format!("TUULIK_OAUTH_{prefix}_CLIENT_ID");
-        let Some(client_id) = read_effective(&cid_env_key) else {
-            continue;
-        };
+        let sec_env_key = format!("TUULIK_OAUTH_{prefix}_CLIENT_SECRET");
+
+        let (client_id, client_secret) =
+            if let Some(proc_cid) = read_process(&cid_env_key) {
+                // Atomic pair-scoped resolution: process env CLIENT_ID never
+                // mixes with `.env` CLIENT_SECRET.
+                (proc_cid, read_process(&sec_env_key))
+            } else if let Some(dotenv_cid) = read_dotenv(&cid_env_key) {
+                // Likewise, `.env` CLIENT_ID never borrows an orphan process
+                // env CLIENT_SECRET.
+                (dotenv_cid, read_dotenv(&sec_env_key))
+            } else {
+                continue;
+            };
+
         out.insert(
             format!("TUULIK_OAUTH_BUILTIN_{prefix}_CLIENT_ID"),
             client_id,
         );
-
-        let sec_env_key = format!("TUULIK_OAUTH_{prefix}_CLIENT_SECRET");
-        if let Some(client_secret) = read_effective(&sec_env_key) {
+        if let Some(secret) = client_secret {
             out.insert(
                 format!("TUULIK_OAUTH_BUILTIN_{prefix}_CLIENT_SECRET"),
-                client_secret,
+                secret,
             );
         }
     }
@@ -268,43 +283,61 @@ mod tests {
     }
 
     #[test]
-    fn non_ci_process_env_overrides_dotenv_for_all_providers() {
+    fn non_ci_process_env_overrides_dotenv_atomically_per_provider() {
         let dotenv = "\
             TUULIK_OAUTH_GMAIL_CLIENT_ID=dotenv-gmail-cid\n\
             TUULIK_OAUTH_GMAIL_CLIENT_SECRET=dotenv-gmail-sec\n\
             TUULIK_OAUTH_OUTLOOK_CLIENT_ID=dotenv-outlook-cid\n\
             TUULIK_OAUTH_YAHOO_CLIENT_ID=dotenv-yahoo-cid\n\
+            TUULIK_OAUTH_YAHOO_CLIENT_SECRET=dotenv-yahoo-sec\n\
             TUULIK_OAUTH_FEISHU_CLIENT_ID=dotenv-feishu-cid\n\
             TUULIK_OAUTH_LARK_CLIENT_ID=dotenv-lark-cid\n";
         let proc_env = env_from(&[
             ("TUULIK_OAUTH_GMAIL_CLIENT_ID", "proc-gmail-cid"),
-            ("TUULIK_OAUTH_OUTLOOK_CLIENT_ID", "proc-outlook-cid"),
+            (
+                "TUULIK_OAUTH_OUTLOOK_CLIENT_SECRET",
+                "orphan-proc-outlook-sec",
+            ),
+            ("TUULIK_OAUTH_YAHOO_CLIENT_ID", "proc-yahoo-cid"),
+            ("TUULIK_OAUTH_YAHOO_CLIENT_SECRET", "proc-yahoo-sec"),
         ]);
 
         let resolved = resolve_build_time_oauth_vars(&proc_env, Some(dotenv));
+        // Process env CLIENT_ID without secret MUST NOT borrow `.env` secret.
         assert_eq!(
             resolved
                 .get("TUULIK_OAUTH_BUILTIN_GMAIL_CLIENT_ID")
                 .map(String::as_str),
             Some("proc-gmail-cid")
         );
-        assert_eq!(
-            resolved
-                .get("TUULIK_OAUTH_BUILTIN_GMAIL_CLIENT_SECRET")
-                .map(String::as_str),
-            Some("dotenv-gmail-sec")
+        assert!(
+            !resolved.contains_key("TUULIK_OAUTH_BUILTIN_GMAIL_CLIENT_SECRET"),
+            "process env CLIENT_ID must never mix with .env CLIENT_SECRET"
         );
+        // `.env` CLIENT_ID without secret MUST NOT borrow orphan process env secret.
         assert_eq!(
             resolved
                 .get("TUULIK_OAUTH_BUILTIN_OUTLOOK_CLIENT_ID")
                 .map(String::as_str),
-            Some("proc-outlook-cid")
+            Some("dotenv-outlook-cid")
         );
+        assert!(
+            !resolved
+                .contains_key("TUULIK_OAUTH_BUILTIN_OUTLOOK_CLIENT_SECRET"),
+            ".env CLIENT_ID must never mix with orphan process env CLIENT_SECRET"
+        );
+        // Full process env pair overrides full `.env` pair.
         assert_eq!(
             resolved
                 .get("TUULIK_OAUTH_BUILTIN_YAHOO_CLIENT_ID")
                 .map(String::as_str),
-            Some("dotenv-yahoo-cid")
+            Some("proc-yahoo-cid")
+        );
+        assert_eq!(
+            resolved
+                .get("TUULIK_OAUTH_BUILTIN_YAHOO_CLIENT_SECRET")
+                .map(String::as_str),
+            Some("proc-yahoo-sec")
         );
         assert_eq!(
             resolved

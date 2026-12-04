@@ -23,17 +23,6 @@ jobs:
           - os: ubuntu-latest
             target: x86_64-unknown-linux-gnu
     runs-on: ${{ matrix.os }}
-    env:
-      # Option B1 Public Release Policy:
-      # - Outlook Public Client (PKCE, no client_secret) is injected by default.
-      # - Gmail built-in injection is strictly gated behind explicit repository
-      #   variable `TUULIK_OAUTH_ALLOW_PUBLIC_GMAIL_BUILTIN == '1'`.
-      # - Yahoo / Feishu / Lark are intentionally omitted from public release
-      #   CI (App Password + BYO only).
-      TUULIK_OAUTH_OUTLOOK_CLIENT_ID: ${{ secrets.TUULIK_OAUTH_OUTLOOK_CLIENT_ID }}
-      TUULIK_OAUTH_ALLOW_PUBLIC_GMAIL_BUILTIN: ${{ vars.TUULIK_OAUTH_ALLOW_PUBLIC_GMAIL_BUILTIN == '1' && '1' || '0' }}
-      TUULIK_OAUTH_GMAIL_CLIENT_ID: ${{ vars.TUULIK_OAUTH_ALLOW_PUBLIC_GMAIL_BUILTIN == '1' && secrets.TUULIK_OAUTH_GMAIL_CLIENT_ID || '' }}
-      TUULIK_OAUTH_GMAIL_CLIENT_SECRET: ${{ vars.TUULIK_OAUTH_ALLOW_PUBLIC_GMAIL_BUILTIN == '1' && secrets.TUULIK_OAUTH_GMAIL_CLIENT_SECRET || '' }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -69,11 +58,6 @@ jobs:
 
       - name: Build pure-presentation web SPA (must never receive TUULIK_OAUTH_*)
         working-directory: apps/web
-        env:
-          TUULIK_OAUTH_OUTLOOK_CLIENT_ID: ""
-          TUULIK_OAUTH_GMAIL_CLIENT_ID: ""
-          TUULIK_OAUTH_GMAIL_CLIENT_SECRET: ""
-          TUULIK_OAUTH_ALLOW_PUBLIC_GMAIL_BUILTIN: "0"
         run: |
           pnpm install --frozen-lockfile
           pnpm build
@@ -84,6 +68,17 @@ jobs:
           cargo xtask ci
 
       - name: Compile release desktop shell & headless daemon (without leaking secrets to logs)
+        env:
+          # Option B1 Public Release Policy:
+          # - Outlook Public Client (PKCE, no client_secret) is injected by default.
+          # - Gmail built-in injection is strictly gated behind explicit repository
+          #   variable `TUULIK_OAUTH_ALLOW_PUBLIC_GMAIL_BUILTIN == '1'`.
+          # - Yahoo / Feishu / Lark are intentionally omitted from public release
+          #   CI (App Password + BYO only).
+          TUULIK_OAUTH_OUTLOOK_CLIENT_ID: ${{ secrets.TUULIK_OAUTH_OUTLOOK_CLIENT_ID }}
+          TUULIK_OAUTH_ALLOW_PUBLIC_GMAIL_BUILTIN: ${{ vars.TUULIK_OAUTH_ALLOW_PUBLIC_GMAIL_BUILTIN == '1' && '1' || '0' }}
+          TUULIK_OAUTH_GMAIL_CLIENT_ID: ${{ vars.TUULIK_OAUTH_ALLOW_PUBLIC_GMAIL_BUILTIN == '1' && secrets.TUULIK_OAUTH_GMAIL_CLIENT_ID || '' }}
+          TUULIK_OAUTH_GMAIL_CLIENT_SECRET: ${{ vars.TUULIK_OAUTH_ALLOW_PUBLIC_GMAIL_BUILTIN == '1' && secrets.TUULIK_OAUTH_GMAIL_CLIENT_SECRET || '' }}
         run: |
           cargo build --release --target ${{ matrix.target }} -p tuulik-daemon
           cargo build --release --target ${{ matrix.target }} --manifest-path crates/tuulik-app/Cargo.toml --features custom-protocol

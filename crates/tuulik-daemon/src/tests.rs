@@ -1222,7 +1222,8 @@ async fn live_oauth_login_runner_handles_client_id_required_and_unsupported_prov
         Arc::new(UnusedBrowser),
         std::time::Duration::from_secs(2),
         Arc::new(|_| None),
-    );
+    )
+    .with_builtin_reader(Arc::new(|_| None));
 
     let missing_cid = runner
         .start_oauth_login_async(&StartOAuthLoginRequest {
@@ -1336,7 +1337,8 @@ async fn live_oauth_login_runner_never_mixes_env_secret_with_client_id_override(
             }
             _ => None,
         }),
-    );
+    )
+    .with_builtin_reader(Arc::new(|_| None));
 
     // 1. Passing `client_id_override` with no `client_secret_override` MUST NOT
     //    inherit `TUULIK_OAUTH_OUTLOOK_CLIENT_SECRET`.

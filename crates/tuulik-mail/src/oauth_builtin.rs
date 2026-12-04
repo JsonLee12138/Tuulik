@@ -403,4 +403,16 @@ mod tests {
         assert!(r_dbg.contains("[REDACTED]"));
         assert!(!r_dbg.contains("super-secret-value"));
     }
+
+    #[test]
+    #[ignore = "verified in CI with a temporary stray .env under CI=true"]
+    fn ci_ignores_stray_dotenv_in_compiled_builtins() {
+        for provider in ["gmail", "outlook", "yahoo", "feishu", "lark"] {
+            assert_eq!(
+                builtin_oauth_credentials(provider),
+                None,
+                "CI build must not bake `{provider}` credentials from stray .env"
+            );
+        }
+    }
 }

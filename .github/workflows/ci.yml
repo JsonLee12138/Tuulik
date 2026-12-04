@@ -62,11 +62,28 @@ jobs:
       - name: Verify CI ignores stray workspace .env file
         run: |
           python3 -c '
-          import pathlib, subprocess, os
+          import pathlib, subprocess
           env_file = pathlib.Path(".env")
           try:
-              env_file.write_text("TUULIK_OAUTH_GMAIL_CLIENT_ID=leak-check\nTUULIK_OAUTH_OUTLOOK_CLIENT_ID=leak-check\n")
-              subprocess.run(["cargo", "test", "-p", "tuulik-mail", "oauth_buil"], check=True)
+              env_file.write_text(
+                  "TUULIK_OAUTH_ALLOW_PUBLIC_GMAIL_BUILTIN=1\n"
+                  "TUULIK_OAUTH_GMAIL_CLIENT_ID=leak-check\n"
+                  "TUULIK_OAUTH_GMAIL_CLIENT_SECRET=leak-secret\n"
+                  "TUULIK_OAUTH_OUTLOOK_CLIENT_ID=leak-check\n"
+              )
+              subprocess.run(
+                  [
+                      "cargo",
+                      "test",
+                      "-p",
+                      "tuulik-mail",
+                      "oauth_builtin::tests::ci_ignores_stray_dotenv_in_compiled_builtins",
+                      "--",
+                      "--ignored",
+                      "--exact",
+                  ],
+                  check=True,
+              )
           finally:
               env_file.unlink(missing_ok=True)
           '
