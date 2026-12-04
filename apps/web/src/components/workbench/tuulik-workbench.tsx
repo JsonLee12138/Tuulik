@@ -79,10 +79,10 @@ export function TuulikWorkbench({
   const transport = useTuulikTransport();
   const queryClient = useQueryClient();
   const isMobile = useIsMobile();
-  const { consumePendingNavigation, subscribeNavigation } =
+  const { peekPendingNavigation, subscribeNavigation } =
     useNotificationNavigation();
   const [initialNav] = useState<NotificationNavigationEvent | null>(() =>
-    consumePendingNavigation(),
+    peekPendingNavigation(),
   );
   const maybeRouter = useRouter({ warn: false }) as
     | ReturnType<typeof useRouter>
@@ -384,7 +384,7 @@ export function TuulikWorkbench({
     void transport
       .getOsNotificationPermissionStatus()
       .then(async (status) => {
-        if (cancelled) {
+        if (cancelled || status === "unsupported") {
           return;
         }
         try {

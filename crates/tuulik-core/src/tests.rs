@@ -2291,6 +2291,9 @@ fn rfc3339_unix_secs_serializes_utc_and_validates_calendar_strictly() {
         "2026-01-10T00:00:60Z",
         "2026-01-10T00:00:00+25:00",
         "2026-01-10T00:00:00.",
+        "2026-01-01T00:00:€Z",
+        "2026-01-01T00:00:0éZ",
+        "2026-01-01T00:00:00中Z",
         "not-a-timestamp",
     ] {
         assert!(

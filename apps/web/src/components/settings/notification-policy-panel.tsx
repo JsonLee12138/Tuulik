@@ -363,7 +363,7 @@ export function NotificationPolicyPanel() {
               {permissionStatusQuery.data === "granted"
                 ? "收到即时邮件或风铃摘要时将弹出桌面通知，点击通知即可置前主窗口并直达目标邮件。"
                 : permissionStatusQuery.data === "denied"
-                  ? "当前系统已拦截 Tuulik 通知。请前往 macOS「系统设置 → 通知 → Tuulik」允许通知，拒绝后不会重复弹窗打扰。"
+                  ? "当前系统已拦截 Tuulik 通知。请前往「系统设置 → 通知 → Tuulik」允许通知，拒绝后不会重复弹窗打扰。"
                   : "首次使用可点击下方按钮请求系统通知权限；点击系统通知可直达对应邮箱与邮件。"}
             </CardDescription>
           </CardHeader>

@@ -86,6 +86,9 @@ pub mod rfc3339_unix_secs {
     /// out-of-range months/hours/minutes/seconds) and arithmetic overflow.
     pub fn parse_rfc3339_unix_secs(raw: &str) -> Result<i64, &'static str> {
         let s = raw.trim();
+        if !s.is_ascii() {
+            return Err("RFC-3339 timestamp must be ASCII");
+        }
         let bytes = s.as_bytes();
         // Minimum: `YYYY-MM-DDTHH:MM:SSZ` (20 bytes)
         if bytes.len() < 20 {

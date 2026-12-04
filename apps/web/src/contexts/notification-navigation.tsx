@@ -90,23 +90,26 @@ export function NotificationNavigationProvider({
     [recordSeenId],
   );
 
-  const consumePendingNavigation = useCallback(() => {
-    const current = pendingRef.current;
-    pendingRef.current = null;
-    return current;
-  }, []);
+  const peekPendingNavigation = useCallback(() => pendingRef.current, []);
 
   const subscribeNavigation = useCallback(
     (listener: NotificationNavigationListener) => {
       listenersRef.current.add(listener);
-      const pending = pendingRef.current;
-      if (pending) {
-        pendingRef.current = null;
+      let active = true;
+      if (pendingRef.current) {
         queueMicrotask(() => {
-          listener(pending);
+          if (!active) {
+            return;
+          }
+          const pending = pendingRef.current;
+          if (pending) {
+            pendingRef.current = null;
+            listener(pending);
+          }
         });
       }
       return () => {
+        active = false;
         listenersRef.current.delete(listener);
       };
     },
@@ -167,10 +170,10 @@ export function NotificationNavigationProvider({
 
   const value = useMemo<NotificationNavigationContextValue>(
     () => ({
-      consumePendingNavigation,
+      peekPendingNavigation,
       subscribeNavigation,
     }),
-    [consumePendingNavigation, subscribeNavigation],
+    [peekPendingNavigation, subscribeNavigation],
   );
 
   return (

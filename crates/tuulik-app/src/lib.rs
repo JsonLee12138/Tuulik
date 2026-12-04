@@ -53,6 +53,7 @@ use crate::mail_protocol::{
 use crate::notifications::{EVENT_DAEMON_EVENT, GuiNotificationSink};
 
 static TRAY_REFRESH_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
+static TRAY_REFRESH_PENDING: AtomicBool = AtomicBool::new(false);
 
 /// Upper bound waited on tray "退出" for best-effort graceful daemon shutdown
 /// so a hung daemon can never freeze GUI exit.
@@ -360,6 +361,7 @@ fn spawn_daemon_event_forwarder(
 }
 
 fn refresh_tray_tooltip_async(app: &tauri::AppHandle) {
+    TRAY_REFRESH_PENDING.store(true, Ordering::Release);
     if TRAY_REFRESH_IN_FLIGHT
         .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
         .is_err()
@@ -372,14 +374,33 @@ fn refresh_tray_tooltip_async(app: &tauri::AppHandle) {
     let spawn_res = thread::Builder::new()
         .name("tuulik-tray-status".to_owned())
         .spawn(move || {
-            if let Ok(summary) = bridge.get_tray_summary()
-                && let Some(tray) = app_handle.tray_by_id(TRAY_ID)
-            {
-                let _ = tray.set_tooltip(Some(summary.tooltip));
+            loop {
+                TRAY_REFRESH_PENDING.store(false, Ordering::Release);
+                if let Ok(summary) = bridge.get_tray_summary()
+                    && let Some(tray) = app_handle.tray_by_id(TRAY_ID)
+                {
+                    let _ = tray.set_tooltip(Some(summary.tooltip));
+                }
+                if !TRAY_REFRESH_PENDING.load(Ordering::Acquire) {
+                    TRAY_REFRESH_IN_FLIGHT.store(false, Ordering::Release);
+                    if TRAY_REFRESH_PENDING.load(Ordering::Acquire)
+                        && TRAY_REFRESH_IN_FLIGHT
+                            .compare_exchange(
+                                false,
+                                true,
+                                Ordering::AcqRel,
+                                Ordering::Acquire,
+                            )
+                            .is_ok()
+                    {
+                        continue;
+                    }
+                    break;
+                }
             }
-            TRAY_REFRESH_IN_FLIGHT.store(false, Ordering::Release);
         });
     if spawn_res.is_err() {
+        TRAY_REFRESH_PENDING.store(false, Ordering::Release);
         TRAY_REFRESH_IN_FLIGHT.store(false, Ordering::Release);
     }
 }

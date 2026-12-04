@@ -34,7 +34,9 @@ use objc2_user_notifications::{
     UNNotificationSound, UNUserNotificationCenter,
     UNUserNotificationCenterDelegate,
 };
-use tuulik_core::NotificationPayload;
+use tuulik_core::{
+    NotificationPayload, NotificationTarget, NotificationTargetKind,
+};
 use tuulik_daemon::sanitize_notification_text;
 
 use super::{
@@ -91,15 +93,24 @@ define_class!(
             completion_handler: &block2::DynBlock<dyn Fn()>,
         ) {
             let action_id = response.actionIdentifier();
-            if &*action_id == unsafe { UNNotificationDismissActionIdentifier } {
+            // SAFETY: `UNNotificationDismissActionIdentifier` is an immutable
+            // Apple framework static NSString constant valid for the process
+            // lifetime.
+            let is_dismiss =
+                &*action_id == unsafe { UNNotificationDismissActionIdentifier };
+            if is_dismiss {
                 completion_handler.call(());
                 return;
             }
 
             let request = response.notification().request();
             let notification_id = extract_notification_id(&request);
+            let fallback_target = extract_notification_target(&request);
             if let Some(sink) = self.ivars().sink.upgrade() {
-                let _ = sink.handle_notification_activated(&notification_id);
+                let _ = sink.handle_notification_activated_with_target(
+                    &notification_id,
+                    fallback_target,
+                );
             }
             completion_handler.call(());
         }
@@ -116,6 +127,8 @@ unsafe impl Sync for TuulikNotificationDelegate {}
 impl TuulikNotificationDelegate {
     fn new(sink: Weak<GuiNotificationSink>) -> Retained<Self> {
         let this = Self::alloc().set_ivars(DelegateIvars { sink });
+        // SAFETY: `TuulikNotificationDelegate` inherits directly from `NSObject`
+        // and its ivars have been initialized above.
         unsafe { msg_send![super(this), init] }
     }
 }
@@ -278,17 +291,56 @@ pub(super) fn deliver_native_notification(
     Ok(())
 }
 
+fn user_info_str(user_info: &NSDictionary, key: &NSString) -> Option<String> {
+    // SAFETY: `objectForKey_unchecked` is a standard Objective-C lookup with
+    // an `NSString` key on a valid immutable `NSDictionary`.
+    let obj = unsafe { user_info.objectForKey_unchecked(key) }?;
+    obj.downcast_ref::<NSString>().map(ToString::to_string)
+}
+
 fn extract_notification_id(request: &UNNotificationRequest) -> String {
     let user_info = request.content().userInfo();
-    // SAFETY: `objectForKey_unchecked` is a standard Objective-C lookup with
-    // an `NSString` key.
-    if let Some(obj) = unsafe {
-        user_info.objectForKey_unchecked(ns_string!("notificationId"))
-    } && let Some(ns_str) = obj.downcast_ref::<NSString>()
-    {
-        return ns_str.to_string();
+    if let Some(id) = user_info_str(&user_info, ns_string!("notificationId")) {
+        return id;
     }
     request.identifier().to_string()
+}
+
+fn extract_notification_target(
+    request: &UNNotificationRequest,
+) -> Option<NotificationTarget> {
+    let user_info = request.content().userInfo();
+    let kind_str = user_info_str(&user_info, ns_string!("kind"));
+    let account_id = user_info_str(&user_info, ns_string!("accountId"));
+    let folder_role = user_info_str(&user_info, ns_string!("folderRole"));
+    let category_id = user_info_str(&user_info, ns_string!("categoryId"));
+    let message_id = user_info_str(&user_info, ns_string!("messageId"));
+
+    if kind_str.is_none()
+        && account_id.is_none()
+        && folder_role.is_none()
+        && category_id.is_none()
+        && message_id.is_none()
+    {
+        return None;
+    }
+
+    let kind = match kind_str.as_deref() {
+        Some("message") => NotificationTargetKind::Message,
+        Some("digest") => NotificationTargetKind::Digest,
+        Some("account") => NotificationTargetKind::Account,
+        _ if message_id.is_some() => NotificationTargetKind::Message,
+        _ if category_id.is_some() => NotificationTargetKind::Digest,
+        _ => NotificationTargetKind::Account,
+    };
+
+    Some(NotificationTarget {
+        kind,
+        account_id,
+        folder_role,
+        category_id,
+        message_id,
+    })
 }
 
 const fn map_auth_status(

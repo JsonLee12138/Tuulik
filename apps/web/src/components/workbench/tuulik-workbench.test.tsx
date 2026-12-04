@@ -1,3 +1,4 @@
+import { StrictMode } from "react";
 import { QueryClient } from "@tanstack/react-query";
 import {
   RouterProvider,
@@ -968,5 +969,69 @@ describe("TuulikWorkbench Phase 2 Unified Inbox & Sandbox", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("preserves notification deep-link under StrictMode and does not persist unsupported OS guide flag", async () => {
+    window.localStorage.removeItem("tuulik.notificationPermissionGuideSeen");
+    const transport = new BrowserMockTransport();
+    Object.defineProperty(transport, "mode", { value: "tauri" });
+    transport.consumePendingNotificationTarget = vi.fn().mockResolvedValue({
+      notificationId: "notif-strict-1",
+      target: {
+        kind: "message",
+        accountId: "acc-qq-archive",
+        folderRole: "inbox",
+        categoryId: "work",
+        messageId: "msg-promo-cloud-07",
+      },
+    });
+    transport.getOsNotificationPermissionStatus = vi
+      .fn()
+      .mockResolvedValue("unsupported");
+
+    const rootRoute = createRootRoute({
+      component: () => (
+        <NotificationNavigationProvider enableEventListener={false}>
+          <Outlet />
+        </NotificationNavigationProvider>
+      ),
+    });
+    const indexRoute = createRoute({
+      getParentRoute: () => rootRoute,
+      path: "/",
+      component: () => <TuulikWorkbench />,
+    });
+    const settingsRoute = createRoute({
+      getParentRoute: () => rootRoute,
+      path: "/settings",
+      component: () => <div>设置页</div>,
+    });
+    const router = createRouter({
+      routeTree: rootRoute.addChildren([indexRoute, settingsRoute]),
+      history: createMemoryHistory({ initialEntries: ["/settings"] }),
+    });
+
+    render(
+      <StrictMode>
+        <AppProviders
+          queryClient={createTestQueryClient()}
+          transport={transport}
+          defaultThemePreference="light"
+        >
+          <RouterProvider router={router} />
+        </AppProviders>
+      </StrictMode>,
+    );
+
+    expect(
+      await screen.findByRole("heading", {
+        level: 2,
+        name: "双十二云主机限时 1.5 折，新老同享续费礼包",
+      }),
+    ).toBeInTheDocument();
+
+    expect(
+      window.localStorage.getItem("tuulik.notificationPermissionGuideSeen"),
+    ).toBeNull();
   });
 });

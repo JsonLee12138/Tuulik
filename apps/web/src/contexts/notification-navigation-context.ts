@@ -6,13 +6,13 @@ export type NotificationNavigationListener = (
 ) => void;
 
 export interface NotificationNavigationContextValue {
-  consumePendingNavigation: () => NotificationNavigationEvent | null;
+  peekPendingNavigation: () => NotificationNavigationEvent | null;
   subscribeNavigation: (listener: NotificationNavigationListener) => () => void;
 }
 
 export const NotificationNavigationContext =
   createContext<NotificationNavigationContextValue>({
-    consumePendingNavigation: () => null,
+    peekPendingNavigation: () => null,
     subscribeNavigation: () => () => {},
   });
 

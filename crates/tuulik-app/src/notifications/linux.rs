@@ -6,6 +6,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use tuulik_core::{NotificationPayload, Urgency};
 use tuulik_daemon::{escape_xml_text, sanitize_notification_text};
@@ -17,6 +18,7 @@ use super::{GuiNotificationSink, MAX_BOUNDED_ROUTE_ENTRIES};
 const DBUS_DEST: &str = "org.freedesktop.Notifications";
 const DBUS_PATH: &str = "/org/freedesktop/Notifications";
 const DBUS_IFACE: &str = "org.freedesktop.Notifications";
+const DBUS_CALL_TIMEOUT: Duration = Duration::from_secs(3);
 
 #[derive(Debug, Default)]
 struct BoundedDbusIdMap {
@@ -55,15 +57,20 @@ pub(super) struct LinuxNotificationHost {
 pub(super) fn start_dbus_host(
     sink: &Arc<GuiNotificationSink>,
 ) -> Option<LinuxNotificationHost> {
-    let conn = tauri::async_runtime::block_on(Connection::session())
-        .map_err(|err| {
-            tracing::warn!(
-                error = %err,
-                "D-Bus session unavailable; Linux clickable notifications disabled"
-            );
-            err
-        })
-        .ok()?;
+    let conn = tauri::async_runtime::block_on(async {
+        tokio::time::timeout(DBUS_CALL_TIMEOUT, Connection::session())
+            .await
+            .map_err(|_| "D-Bus session connection timed out".to_owned())?
+            .map_err(|err| err.to_string())
+    })
+    .map_err(|err| {
+        tracing::warn!(
+            error = %err,
+            "D-Bus session unavailable; Linux clickable notifications disabled"
+        );
+        err
+    })
+    .ok()?;
 
     let dbus_id_map = Arc::new(Mutex::new(BoundedDbusIdMap::default()));
     let listener_conn = conn.clone();
@@ -151,8 +158,9 @@ pub(super) fn deliver_native_notification(
     let notif_id_owned = notification_id.to_owned();
 
     let reply = tauri::async_runtime::block_on(async move {
-        let msg = conn
-            .call_method(
+        let msg = tokio::time::timeout(
+            DBUS_CALL_TIMEOUT,
+            conn.call_method(
                 Some(DBUS_DEST),
                 DBUS_PATH,
                 Some(DBUS_IFACE),
@@ -161,9 +169,11 @@ pub(super) fn deliver_native_notification(
                     "Tuulik", 0_u32, "tuulik", title, body, actions, hints,
                     5000_i32,
                 ),
-            )
-            .await
-            .map_err(|err| err.to_string())?;
+            ),
+        )
+        .await
+        .map_err(|_| "D-Bus Notify call timed out".to_owned())?
+        .map_err(|err| err.to_string())?;
         msg.body()
             .deserialize::<u32>()
             .map_err(|err| err.to_string())

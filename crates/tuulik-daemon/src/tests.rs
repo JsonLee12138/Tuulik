@@ -1455,6 +1455,32 @@ fn daemon_event_serializes_all_variant_fields_in_camel_case() {
     use crate::idle_fsm::IdleFsmState;
     use crate::sync_supervisor::DaemonEvent;
     use tuulik_core::SyncStatus;
+    use tuulik_mail::{NewMailEvent, NewMailSummary};
+
+    let mail_evt = DaemonEvent::MailArrived(NewMailEvent {
+        account_id: "acc-0".to_owned(),
+        folder: "INBOX".to_owned(),
+        new_count: 1,
+        expunged_count: 0,
+        uid_validity_reset: false,
+        messages: vec![NewMailSummary {
+            remote_uid: 101,
+            from_email: "alerts@example.com".to_owned(),
+            from_name: Some("Alerts".to_owned()),
+            subject: "Invoice".to_owned(),
+            snippet: "Due".to_owned(),
+            received_at: 1_796_363_333,
+        }],
+        synced_at_epoch: 1_796_363_340,
+    });
+    let mail_json = serde_json::to_value(&mail_evt).expect("json");
+    assert_eq!(mail_json["event"], "mailArrived");
+    assert_eq!(mail_json["accountId"], "acc-0");
+    assert_eq!(mail_json["newCount"], 1);
+    assert_eq!(mail_json["syncedAtEpoch"], 1_796_363_340);
+    assert_eq!(mail_json["messages"][0]["remoteUid"], 101);
+    assert!(mail_json.get("account_id").is_none());
+    assert!(mail_json["messages"][0].get("remote_uid").is_none());
 
     let state_evt = DaemonEvent::AccountStateChanged {
         account_id: "acc-1".to_owned(),

@@ -100,7 +100,7 @@ struct PlatformHostSlot {
     #[cfg(target_os = "linux")]
     linux: Option<linux::LinuxNotificationHost>,
     #[cfg(target_os = "windows")]
-    windows_ready: bool,
+    windows: windows::WindowsNotificationHost,
 }
 
 impl fmt::Debug for PlatformHostSlot {
@@ -194,10 +194,10 @@ impl GuiNotificationSink {
 
         #[cfg(target_os = "windows")]
         if let Ok(mut slot) = self.platform_host.lock()
-            && !slot.windows_ready
+            && !slot.windows.ready
         {
             windows::ensure_aumid_registered();
-            slot.windows_ready = true;
+            slot.windows.ready = true;
         }
     }
 
@@ -222,20 +222,21 @@ impl GuiNotificationSink {
         self.pending_target.lock().ok()?.take()
     }
 
-    /// Handle a native OS notification activation for `notification_id`:
-    /// resolves the bounded target (falling back to unified inbox), writes
-    /// `pending_target`, brings the app to foreground / recreates the main
-    /// `WebView` if needed, and emits `tuulik://notification-navigate` if a
-    /// window is already open.
-    pub fn handle_notification_activated(
+    /// Handle a native OS notification activation for `notification_id`,
+    /// preferring the in-memory bounded route map and falling back to any
+    /// platform-supplied `fallback_target` (e.g., macOS `userInfo` after cold
+    /// restart or route eviction) before degrading to the unified inbox.
+    pub fn handle_notification_activated_with_target(
         &self,
         notification_id: &str,
+        fallback_target: Option<NotificationTarget>,
     ) -> NotificationNavigationEvent {
         let target = self
             .routes
             .lock()
             .ok()
             .and_then(|map| map.get(notification_id))
+            .or(fallback_target)
             .unwrap_or_else(default_fallback_target);
 
         let event = NotificationNavigationEvent {
@@ -263,6 +264,19 @@ impl GuiNotificationSink {
         }
 
         event
+    }
+
+    /// Handle a native OS notification activation for `notification_id`.
+    ///
+    /// Resolves the target from the bounded route map (falling back to the
+    /// unified inbox), writes `pending_target`, brings the app to foreground /
+    /// recreates the main `WebView` if needed, and emits
+    /// `tuulik://notification-navigate` if a window is already open.
+    pub fn handle_notification_activated(
+        &self,
+        notification_id: &str,
+    ) -> NotificationNavigationEvent {
+        self.handle_notification_activated_with_target(notification_id, None)
     }
 
     /// Query the current host OS notification permission status.
@@ -353,6 +367,11 @@ impl NotificationSink for GuiNotificationSink {
                     &notification_id,
                     payload,
                 )
+                .map(|toast| {
+                    if let Ok(mut slot) = self.platform_host.lock() {
+                        slot.windows.retain_toast(toast);
+                    }
+                })
             }
             #[cfg(not(any(
                 target_os = "macos",
@@ -513,6 +532,36 @@ mod tests {
         assert_eq!(map.len(), MAX_BOUNDED_ROUTE_ENTRIES);
         assert!(map.get("n-0").is_none());
         assert!(map.get("n-275").is_some());
+    }
+
+    #[test]
+    fn fallback_target_preserves_deep_link_after_cold_restart_or_eviction() {
+        let sink = GuiNotificationSink::with_fallback(Arc::new(
+            CaptureSink::default(),
+        ));
+        let persisted_target = NotificationTarget {
+            kind: NotificationTargetKind::Message,
+            account_id: Some("acc-cold".to_owned()),
+            folder_role: Some("inbox".to_owned()),
+            category_id: Some("finance".to_owned()),
+            message_id: Some("msg-cold-1".to_owned()),
+        };
+
+        // Simulate app restart or route eviction where `routes` no longer holds the ID,
+        // yet native payload metadata (`userInfo`) supplied `persisted_target`.
+        let recovered = sink.handle_notification_activated_with_target(
+            "evicted-or-cold-notif",
+            Some(persisted_target.clone()),
+        );
+        assert_eq!(recovered.target, persisted_target);
+        assert_eq!(sink.consume_pending_target(), Some(recovered));
+
+        // Missing both route map entry and native fallback degrades safely to inbox.
+        let degraded =
+            sink.handle_notification_activated_with_target("unknown-id", None);
+        assert_eq!(degraded.target.kind, NotificationTargetKind::Account);
+        assert_eq!(degraded.target.folder_role.as_deref(), Some("inbox"));
+        assert!(degraded.target.message_id.is_none());
     }
 
     #[test]
