@@ -89,7 +89,7 @@ fn sqlite_migration_creates_all_ten_tables_and_fts5() {
     let db_path = dir.path().join("tuulik.db");
 
     let storage = Storage::open(&db_path).expect("open db");
-    assert_eq!(storage.schema_version().expect("version"), 9);
+    assert_eq!(storage.schema_version().expect("version"), 10);
 
     let tables = storage.list_table_names().expect("tables");
     for required in [
@@ -122,7 +122,7 @@ fn sqlite_migration_creates_all_ten_tables_and_fts5() {
     // Re-opening runs migration idempotently.
     drop(storage);
     let reopened = Storage::open(&db_path).expect("reopen db");
-    assert_eq!(reopened.schema_version().expect("version"), 9);
+    assert_eq!(reopened.schema_version().expect("version"), 10);
 
     // Verify auxiliary tables accept writes cleanly.
     reopened
@@ -2176,7 +2176,7 @@ fn migration_v8_clears_legacy_trash_deleted_local_flag() {
     drop(storage);
 
     let migrated = Storage::open(&db_path).expect("migrate v7 -> v8");
-    assert_eq!(migrated.schema_version().expect("version"), 9);
+    assert_eq!(migrated.schema_version().expect("version"), 10);
     let list = migrated
         .list_messages(&crate::dto::ListMessagesRequest {
             folder_role: Some("trash".to_owned()),
@@ -2414,6 +2414,7 @@ fn bell_payload_builders_attach_deep_link_targets_without_body_or_otp_leak() {
         otp_action_hint: None,
         matched_pinned_silent_rule: false,
         received_at: 1_700_000_000,
+        reply_capable: false,
     });
     let target = instant.target.expect("instant target");
     assert_eq!(target.kind, NotificationTargetKind::Message);
@@ -2521,13 +2522,13 @@ fn sqlite_v9_migration_adds_account_folder_and_starred_keyset_indexes() {
         .execute_raw_sql(
             "DROP INDEX IF EXISTS idx_messages_account_folder_list;
              DROP INDEX IF EXISTS idx_messages_starred_keyset;
-             DELETE FROM schema_migrations WHERE version = 9;",
+             DELETE FROM schema_migrations WHERE version >= 9;",
         )
         .expect("downgrade to v8");
     drop(storage);
 
     let migrated = Storage::open(&db_path).expect("migrate v8 -> v9");
-    assert_eq!(migrated.schema_version().expect("version"), 9);
+    assert_eq!(migrated.schema_version().expect("version"), 10);
     let idx_count: i64 = migrated
         .conn
         .query_row(
@@ -2800,4 +2801,325 @@ fn list_messages_rejects_cursor_with_nonzero_offset_and_malformed_cursors() {
             "expected InvalidInput for cursor `{bad_cursor}`, got {res:?}"
         );
     }
+}
+
+#[test]
+fn sqlite_v10_migration_upgrades_v9_idempotently_and_enforces_constraints() {
+    use rusqlite::Connection;
+
+    use crate::adapters::DigestDeliveryMode;
+
+    let dir = TempDir::new().expect("tempdir");
+    let db_path = dir.path().join("tuulik-v10.db");
+
+    // Simulate a genuine V9 SQLite database without any V10 columns, table, or indexes.
+    {
+        let storage = Storage::open(&db_path).expect("open fresh v10");
+        assert_eq!(storage.schema_version().expect("v10"), 10);
+    }
+    {
+        let conn = Connection::open(&db_path).expect("raw sqlite");
+        conn.execute_batch(
+            "PRAGMA foreign_keys = OFF;
+             DROP INDEX IF EXISTS idx_messages_rfc_message_id;
+             DROP INDEX IF EXISTS idx_digest_buffer_batch;
+             DROP INDEX IF EXISTS idx_outbound_replies_parent_created;
+             DROP TABLE IF EXISTS outbound_replies;
+             ALTER TABLE messages DROP COLUMN rfc_message_id;
+             ALTER TABLE messages DROP COLUMN reply_to_email;
+             ALTER TABLE messages DROP COLUMN in_reply_to;
+             ALTER TABLE messages DROP COLUMN references_header;
+             ALTER TABLE digest_buffer DROP COLUMN flush_batch_id;
+             ALTER TABLE notification_policy DROP COLUMN digest_delivery_mode;
+             DELETE FROM schema_migrations WHERE version = 10;",
+        )
+        .expect("downgrade to v9");
+    }
+
+    // 1. Upgrade V9 -> V10 cleanly.
+    let mut migrated = Storage::open(&db_path).expect("migrate v9 -> v10");
+    assert_eq!(migrated.schema_version().expect("version"), 10);
+
+    let tables = migrated.list_table_names().expect("tables");
+    assert!(
+        tables.iter().any(|t| t == "outbound_replies"),
+        "expected outbound_replies table in {tables:?}"
+    );
+
+    let policy = migrated.get_notification_policy().expect("policy");
+    assert_eq!(
+        policy.digest_delivery_mode,
+        DigestDeliveryMode::NativeThreadStack
+    );
+
+    let raw_mode: String = migrated
+        .conn
+        .query_row(
+            "SELECT digest_delivery_mode FROM notification_policy WHERE id = 1",
+            [],
+            |row| row.get(0),
+        )
+        .expect("raw digest_delivery_mode");
+    assert_eq!(raw_mode, "nativeThreadStack");
+
+    // Verify all 3 V10 indexes exist.
+    let idx_count: i64 = migrated
+        .conn
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master
+             WHERE type = 'index'
+               AND name IN (
+                 'idx_messages_rfc_message_id',
+                 'idx_digest_buffer_batch',
+                 'idx_outbound_replies_parent_created'
+               )",
+            [],
+            |row| row.get(0),
+        )
+        .expect("query v10 indexes");
+    assert_eq!(idx_count, 3);
+
+    // 2. Verify notification_policy digestDeliveryMode round-trip persistence.
+    let saved_policy = migrated
+        .save_notification_policy(
+            &crate::dto_phase3::NotificationPolicyDto {
+                digest_delivery_mode: DigestDeliveryMode::SingleSummaryCard,
+                ..crate::dto_phase3::NotificationPolicyDto::default()
+            },
+            1_700_000_999,
+        )
+        .expect("save policy");
+    assert_eq!(
+        saved_policy.digest_delivery_mode,
+        DigestDeliveryMode::SingleSummaryCard
+    );
+
+    // 3. Verify outbound_replies UNIQUE(idempotency_key) and ON DELETE CASCADE.
+    migrated
+        .insert_account(&NewAccount {
+            id: "acc-reply".to_owned(),
+            email: "reply@tuulik.test".to_owned(),
+            display_name: "Reply".to_owned(),
+            provider_id: "gmail".to_owned(),
+            auth_mode: AuthMode::AppPassword,
+            credential_ref: "tuulik.mail:acc-reply".to_owned(),
+            imap_host: "imap.gmail.com".to_owned(),
+            imap_port: 993,
+            smtp_host: "smtp.gmail.com".to_owned(),
+            smtp_port: 465,
+            sync_status: SyncStatus::Idle,
+            last_sync_at: None,
+            created_at: 1_700_000_000,
+        })
+        .expect("insert account");
+
+    migrated
+        .conn
+        .execute(
+            "INSERT INTO outbound_replies (
+                id, idempotency_key, account_id, parent_message_id,
+                recipient_email, subject, body_text, rfc_message_id,
+                status, created_at
+             ) VALUES (
+                'rep-1', 'idem-1', 'acc-reply', 'msg-parent-1',
+                'peer@example.com', 'Re: Hello', 'Got it', '<rep-1@tuulik.local>',
+                'sent', 1700000100
+             )",
+            [],
+        )
+        .expect("insert outbound reply");
+
+    let dup_idem = migrated.conn.execute(
+        "INSERT INTO outbound_replies (
+            id, idempotency_key, account_id, parent_message_id,
+            recipient_email, subject, body_text, rfc_message_id,
+            status, created_at
+         ) VALUES (
+            'rep-2', 'idem-1', 'acc-reply', 'msg-parent-1',
+            'peer@example.com', 'Re: Hello', 'Dup', '<rep-2@tuulik.local>',
+            'pending', 1700000101
+         )",
+        [],
+    );
+    assert!(dup_idem.is_err(), "idempotency_key must enforce UNIQUE");
+
+    migrated
+        .conn
+        .execute("DELETE FROM accounts WHERE id = 'acc-reply'", [])
+        .expect("delete account");
+    let remaining_replies: i64 = migrated
+        .conn
+        .query_row(
+            "SELECT COUNT(*) FROM outbound_replies WHERE account_id = 'acc-reply'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("count replies");
+    assert_eq!(
+        remaining_replies, 0,
+        "outbound_replies must cascade on account delete"
+    );
+
+    // 4. Re-run migration even if schema_migrations lost row 10 (column guard idempotency).
+    migrated
+        .execute_raw_sql("DELETE FROM schema_migrations WHERE version = 10;")
+        .expect("drop v10 marker");
+    drop(migrated);
+    let reopened = Storage::open(&db_path).expect("idempotent re-migration");
+    assert_eq!(reopened.schema_version().expect("version"), 10);
+}
+
+#[test]
+fn pr0_notification_and_reply_contract_dtos_serialize_and_default_compatibly() {
+    use std::sync::Mutex;
+
+    use crate::adapters::{
+        DigestBatchPayload, DigestDeliveryMode, NotificationActionIntent,
+        NotificationPayload, NotificationSink, NotificationTarget,
+        NotificationTargetKind,
+    };
+    use crate::dto_phase3::{
+        DigestBatchMessageDto, FailedReplyDraftDto, ListDigestBatchResponseDto,
+        NotificationPolicyDto, SendQuickReplyRequest,
+        SendQuickReplyResponseDto,
+    };
+
+    #[derive(Default)]
+    struct SummarySink(Mutex<Vec<NotificationPayload>>);
+    impl NotificationSink for SummarySink {
+        fn send(&self, payload: &NotificationPayload) -> Result<(), CoreError> {
+            self.0.lock().expect("lock").push(payload.clone());
+            Ok(())
+        }
+    }
+
+    // Legacy JSON without PR 0 fields must deserialize cleanly via #[serde(default)].
+    let legacy_payload: NotificationPayload = serde_json::from_str(
+        r#"{
+            "title": "Hello",
+            "body": "World",
+            "urgency": "instant",
+            "otpCode": null,
+            "target": {
+                "kind": "message",
+                "accountId": "acc-1",
+                "messageId": "msg-1"
+            }
+        }"#,
+    )
+    .expect("deserialize legacy NotificationPayload");
+    assert_eq!(legacy_payload.thread_group_id, None);
+    assert!(!legacy_payload.silent_delivery);
+    assert!(!legacy_payload.reply_capable);
+    assert_eq!(legacy_payload.digest_batch_id, None);
+    let target = legacy_payload.target.expect("target");
+    assert_eq!(target.action_intent, None);
+    assert_eq!(target.digest_batch_id, None);
+    assert_eq!(target.failed_reply_id, None);
+
+    let legacy_policy: NotificationPolicyDto = serde_json::from_str(
+        r#"{
+            "digestIntervalMinutes": 30,
+            "digestFixedTimes": ["09:00"],
+            "quietHoursEnabled": false,
+            "quietHoursStart": "22:00",
+            "quietHoursEnd": "08:00",
+            "otpBypassQuietHours": true,
+            "otpBypassSilent": true
+        }"#,
+    )
+    .expect("deserialize legacy NotificationPolicyDto");
+    assert_eq!(
+        legacy_policy.digest_delivery_mode,
+        DigestDeliveryMode::NativeThreadStack
+    );
+
+    // Default NotificationSink::send_digest_batch delegates to send(&batch.summary).
+    let sink = SummarySink::default();
+    let batch = DigestBatchPayload {
+        batch_id: "batch-1".to_owned(),
+        delivery_mode: DigestDeliveryMode::NativeThreadStack,
+        max_native_stack: 5,
+        summary: NotificationPayload {
+            title: "Digest summary".to_owned(),
+            body: "2 mails".to_owned(),
+            urgency: Urgency::Digest,
+            otp_code: None,
+            target: Some(NotificationTarget {
+                kind: NotificationTargetKind::Digest,
+                account_id: Some("acc-1".to_owned()),
+                folder_role: Some("inbox".to_owned()),
+                category_id: None,
+                message_id: None,
+                action_intent: Some(NotificationActionIntent::OpenDigestBatch),
+                digest_batch_id: Some("batch-1".to_owned()),
+                failed_reply_id: None,
+            }),
+            thread_group_id: Some("tuulik-digest:acc-1".to_owned()),
+            silent_delivery: false,
+            reply_capable: false,
+            digest_batch_id: Some("batch-1".to_owned()),
+        },
+        items: Vec::new(),
+    };
+    sink.send_digest_batch(&batch).expect("send_digest_batch");
+    assert_eq!(sink.0.lock().expect("lock").len(), 1);
+    assert_eq!(sink.0.lock().expect("lock")[0].title, "Digest summary");
+
+    // Verify camelCase wire representation for quick reply & batch DTOs.
+    let req_json = serde_json::to_value(&SendQuickReplyRequest {
+        parent_message_id: "msg-1".to_owned(),
+        body_text: "Sounds good".to_owned(),
+        idempotency_key: Some("idem-1".to_owned()),
+    })
+    .expect("serialize SendQuickReplyRequest");
+    assert_eq!(req_json["parentMessageId"], "msg-1");
+    assert_eq!(req_json["bodyText"], "Sounds good");
+    assert_eq!(req_json["idempotencyKey"], "idem-1");
+
+    let resp_json = serde_json::to_value(&SendQuickReplyResponseDto {
+        reply_id: "rep-1".to_owned(),
+        status: "sent".to_owned(),
+        recipient_email: "peer@example.com".to_owned(),
+        sent_message_id: Some("msg-sent-1".to_owned()),
+        rfc_message_id: Some("<rep-1@tuulik.local>".to_owned()),
+        error_message: None,
+    })
+    .expect("serialize SendQuickReplyResponseDto");
+    assert_eq!(resp_json["replyId"], "rep-1");
+    assert_eq!(resp_json["recipientEmail"], "peer@example.com");
+
+    let batch_resp_json = serde_json::to_value(&ListDigestBatchResponseDto {
+        batch_id: "batch-1".to_owned(),
+        items: vec![DigestBatchMessageDto {
+            id: "buf-1".to_owned(),
+            message_id: "msg-1".to_owned(),
+            account_id: "acc-1".to_owned(),
+            category_id: "collab".to_owned(),
+            category_name: "协作".to_owned(),
+            from_email: "alice@example.com".to_owned(),
+            subject: "Review".to_owned(),
+            ai_summary: Some("Please review".to_owned()),
+            enqueued_at: 1_700_000_000,
+            reply_capable: true,
+        }],
+    })
+    .expect("serialize ListDigestBatchResponseDto");
+    assert_eq!(batch_resp_json["batchId"], "batch-1");
+    assert_eq!(batch_resp_json["items"][0]["replyCapable"], true);
+
+    let draft_json = serde_json::to_value(&FailedReplyDraftDto {
+        reply_id: "rep-err".to_owned(),
+        account_id: "acc-1".to_owned(),
+        parent_message_id: "msg-1".to_owned(),
+        recipient_email: "alice@example.com".to_owned(),
+        subject: "Re: Review".to_owned(),
+        body_text: "My reply".to_owned(),
+        status: "failed".to_owned(),
+        error_message: Some("535 auth".to_owned()),
+        created_at: 1_700_000_100,
+    })
+    .expect("serialize FailedReplyDraftDto");
+    assert_eq!(draft_json["replyId"], "rep-err");
+    assert_eq!(draft_json["errorMessage"], "535 auth");
 }

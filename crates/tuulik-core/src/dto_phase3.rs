@@ -8,6 +8,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::adapters::DigestDeliveryMode;
 use crate::domain::Urgency;
 use crate::error::CoreError;
 
@@ -407,6 +408,8 @@ pub struct NotificationPolicyDto {
     pub quiet_hours_end: String,
     pub otp_bypass_quiet_hours: bool,
     pub otp_bypass_silent: bool,
+    #[serde(default)]
+    pub digest_delivery_mode: DigestDeliveryMode,
 }
 
 impl Default for NotificationPolicyDto {
@@ -423,8 +426,85 @@ impl Default for NotificationPolicyDto {
             quiet_hours_end: "08:00".to_owned(),
             otp_bypass_quiet_hours: true,
             otp_bypass_silent: true,
+            digest_delivery_mode: DigestDeliveryMode::default(),
         }
     }
+}
+
+/// Request payload for `send_quick_reply` (`JSO-442` / `JSO-445`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SendQuickReplyRequest {
+    pub parent_message_id: String,
+    pub body_text: String,
+    #[serde(default)]
+    pub idempotency_key: Option<String>,
+}
+
+/// Response payload for `send_quick_reply` (`JSO-442` / `JSO-445`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SendQuickReplyResponseDto {
+    pub reply_id: String,
+    pub status: String,
+    pub recipient_email: String,
+    pub sent_message_id: Option<String>,
+    pub rfc_message_id: Option<String>,
+    pub error_message: Option<String>,
+}
+
+/// Request payload for `list_digest_batch_messages` (`JSO-442` / `JSO-444`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ListDigestBatchRequest {
+    pub batch_id: String,
+}
+
+/// Single queued message item returned by `list_digest_batch_messages`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DigestBatchMessageDto {
+    pub id: String,
+    pub message_id: String,
+    pub account_id: String,
+    pub category_id: String,
+    pub category_name: String,
+    pub from_email: String,
+    pub subject: String,
+    pub ai_summary: Option<String>,
+    pub enqueued_at: i64,
+    pub reply_capable: bool,
+}
+
+/// Response payload for `list_digest_batch_messages` (`JSO-442` / `JSO-444`).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ListDigestBatchResponseDto {
+    pub batch_id: String,
+    pub items: Vec<DigestBatchMessageDto>,
+}
+
+/// Request payload for `get_outbound_reply` (`JSO-442` / `JSO-445`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GetOutboundReplyRequest {
+    pub reply_id: String,
+}
+
+/// Failed outbound reply draft payload returned by `get_outbound_reply` so
+/// activating a failed reply receipt can prefill the compose/quick-reply box.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FailedReplyDraftDto {
+    pub reply_id: String,
+    pub account_id: String,
+    pub parent_message_id: String,
+    pub recipient_email: String,
+    pub subject: String,
+    pub body_text: String,
+    pub status: String,
+    pub error_message: Option<String>,
+    pub created_at: i64,
 }
 
 /// Parse an `"HH:MM"` 24-hour wall-clock time into minutes since midnight

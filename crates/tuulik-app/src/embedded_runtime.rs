@@ -16,7 +16,8 @@ use tuulik_core::{
     CleanupPlanDto, CreateAccountRequest, CredentialSummaryDto,
     DaemonStatusDto, DeleteAccountResponseDto, DeleteCredentialResponse,
     DeleteRuleResponseDto, DistillationRunSummaryDto, ExecuteCleanupRequest,
-    ExecuteCleanupResponseDto, FolderCountsDto,
+    ExecuteCleanupResponseDto, FailedReplyDraftDto, FolderCountsDto,
+    ListDigestBatchRequest, ListDigestBatchResponseDto,
     ListDistillationRunsResponseDto, ListMessagesRequest,
     MarkMessageReadResponseDto, MarkMessageTriageRequest,
     MarkMessageTriageResponseDto, MarkNotSpamRequest, MessageDetailDto,
@@ -29,11 +30,11 @@ use tuulik_core::{
     ResolveApprovalBatchResponseDto, RestoreMessagesRequest,
     RollbackDistillationRunResponseDto, RulesListResponseDto,
     RunDistillationRequest, SaveCredentialRequest, SearchMessagesRequest,
-    SetMessageStarredRequest, SetMessageStarredResponseDto,
-    StartOAuthLoginRequest, StartOAuthLoginResponseDto,
-    TestAccountConnectionRequest, TestAccountConnectionResponseDto,
-    TraySyncSummaryDto, TriggerSyncResponseDto, TuulikService,
-    UnsubscribeSenderResponseDto,
+    SendQuickReplyRequest, SendQuickReplyResponseDto, SetMessageStarredRequest,
+    SetMessageStarredResponseDto, StartOAuthLoginRequest,
+    StartOAuthLoginResponseDto, TestAccountConnectionRequest,
+    TestAccountConnectionResponseDto, TraySyncSummaryDto,
+    TriggerSyncResponseDto, TuulikService, UnsubscribeSenderResponseDto,
 };
 use tuulik_daemon::{
     DaemonConfig, DaemonEvent, DaemonEventBus, DaemonServer,
@@ -522,6 +523,35 @@ impl DaemonBridge for EmbeddedDaemonBridge {
     ) -> Result<DeleteAccountResponseDto, String> {
         self.dispatcher
             .delete_account(account_id)
+            .map_err(|err| err.to_string())
+    }
+
+    fn send_quick_reply(
+        &self,
+        req: &SendQuickReplyRequest,
+    ) -> Result<SendQuickReplyResponseDto, String> {
+        self.dispatcher
+            .send_quick_reply(req)
+            .map_err(|err| err.to_string())
+    }
+
+    fn list_digest_batch_messages(
+        &self,
+        batch_id: &str,
+    ) -> Result<ListDigestBatchResponseDto, String> {
+        self.dispatcher
+            .list_digest_batch_messages(&ListDigestBatchRequest {
+                batch_id: batch_id.to_owned(),
+            })
+            .map_err(|err| err.to_string())
+    }
+
+    fn get_outbound_reply(
+        &self,
+        reply_id: &str,
+    ) -> Result<Option<FailedReplyDraftDto>, String> {
+        self.dispatcher
+            .get_outbound_reply(reply_id)
             .map_err(|err| err.to_string())
     }
 

@@ -389,6 +389,13 @@ impl BellDispatchSink for BellRuntimeSink {
             otp_action_hint: dispatch.otp_action_hint.clone(),
             matched_pinned_silent_rule: dispatch.matched_pinned_silent_rule,
             received_at: dispatch.received_at,
+            reply_capable: tuulik_core::compute_reply_capable(
+                &dispatch.from_email,
+                None,
+                None,
+                false,
+                dispatch.extracted_otp.is_some(),
+            ),
         };
         let (_, hhmm) = self.clock.now_local_date_and_hhmm();
         if let Err(err) = self.service.route_bell_notification(&event, &hhmm) {
@@ -564,6 +571,10 @@ mod tests {
             urgency: Urgency::Instant,
             otp_code: Some("482910".to_owned()),
             target: None,
+            thread_group_id: None,
+            silent_delivery: false,
+            reply_capable: false,
+            digest_batch_id: None,
         };
         let plan = adapter.build_dispatch_plan(&hostile);
         assert_eq!(plan.program, "osascript");
@@ -588,6 +599,10 @@ mod tests {
             urgency: Urgency::Instant,
             otp_code: Some("991122".to_owned()),
             target: None,
+            thread_group_id: None,
+            silent_delivery: false,
+            reply_capable: false,
+            digest_batch_id: None,
         };
         let plan = adapter.build_dispatch_plan(&payload);
         assert_eq!(plan.program, "notify-send");
@@ -636,6 +651,10 @@ mod tests {
             urgency: Urgency::Instant,
             otp_code: Some("482910".to_owned()),
             target: None,
+            thread_group_id: None,
+            silent_delivery: false,
+            reply_capable: false,
+            digest_batch_id: None,
         };
         let plan = adapter.build_dispatch_plan(&hostile);
         assert_eq!(plan.program, "powershell.exe");
@@ -736,6 +755,7 @@ mod tests {
                     otp_action_hint: None,
                     matched_pinned_silent_rule: false,
                     received_at: 1_700_000_001,
+                    reply_capable: false,
                 },
                 "10:00",
             )
@@ -765,6 +785,10 @@ mod tests {
             urgency: Urgency::Instant,
             otp_code: None,
             target: None,
+            thread_group_id: None,
+            silent_delivery: false,
+            reply_capable: false,
+            digest_batch_id: None,
         });
         assert_eq!(plan.program, "notify-send");
         let body_arg = plan.args.last().expect("body arg");
@@ -893,6 +917,7 @@ mod tests {
                     otp_action_hint: None,
                     matched_pinned_silent_rule: false,
                     received_at: 1_700_000_001,
+                    reply_capable: false,
                 },
                 "08:55",
             )
@@ -933,6 +958,7 @@ mod tests {
                     otp_action_hint: None,
                     matched_pinned_silent_rule: false,
                     received_at: 1_700_000_002,
+                    reply_capable: false,
                 },
                 "08:55",
             )

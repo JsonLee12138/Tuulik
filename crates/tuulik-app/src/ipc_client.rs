@@ -15,9 +15,9 @@ use tuulik_core::{
     CleanupPlanDto, CreateAccountRequest, CredentialSummaryDto,
     DaemonStatusDto, DeleteAccountResponseDto, DeleteCredentialResponse,
     DeleteRuleResponseDto, DistillationRunSummaryDto, ExecuteCleanupRequest,
-    ExecuteCleanupResponseDto, FolderCountsDto,
-    ListDistillationRunsResponseDto, ListMessagesRequest,
-    MarkMessageReadResponseDto, MarkMessageTriageRequest,
+    ExecuteCleanupResponseDto, FailedReplyDraftDto, FolderCountsDto,
+    ListDigestBatchResponseDto, ListDistillationRunsResponseDto,
+    ListMessagesRequest, MarkMessageReadResponseDto, MarkMessageTriageRequest,
     MarkMessageTriageResponseDto, MarkNotSpamRequest, MessageDetailDto,
     MessageFolderActionResponseDto, MessageListResponseDto,
     MessageSearchHitDto, NotificationPolicyDto, PlanCleanupRequest,
@@ -27,10 +27,11 @@ use tuulik_core::{
     ResolveApprovalBatchResponseDto, RestoreMessagesRequest,
     RollbackDistillationRunResponseDto, RulesListResponseDto,
     RunDistillationRequest, SaveCredentialRequest, SearchMessagesRequest,
-    SetMessageStarredRequest, SetMessageStarredResponseDto,
-    StartOAuthLoginRequest, StartOAuthLoginResponseDto,
-    TestAccountConnectionRequest, TestAccountConnectionResponseDto,
-    TraySyncSummaryDto, TriggerSyncResponseDto, UnsubscribeSenderResponseDto,
+    SendQuickReplyRequest, SendQuickReplyResponseDto, SetMessageStarredRequest,
+    SetMessageStarredResponseDto, StartOAuthLoginRequest,
+    StartOAuthLoginResponseDto, TestAccountConnectionRequest,
+    TestAccountConnectionResponseDto, TraySyncSummaryDto,
+    TriggerSyncResponseDto, UnsubscribeSenderResponseDto,
 };
 use tuulik_daemon::{
     DEFAULT_CONNECTION_PROBE_IPC_TIMEOUT, DEFAULT_OAUTH_IPC_TIMEOUT,
@@ -206,6 +207,18 @@ pub trait DaemonBridge: Send + Sync + fmt::Debug {
         &self,
         account_id: &str,
     ) -> Result<DeleteAccountResponseDto, String>;
+    fn send_quick_reply(
+        &self,
+        req: &SendQuickReplyRequest,
+    ) -> Result<SendQuickReplyResponseDto, String>;
+    fn list_digest_batch_messages(
+        &self,
+        batch_id: &str,
+    ) -> Result<ListDigestBatchResponseDto, String>;
+    fn get_outbound_reply(
+        &self,
+        reply_id: &str,
+    ) -> Result<Option<FailedReplyDraftDto>, String>;
     fn subscribe_events(
         &self,
     ) -> Option<tokio::sync::broadcast::Receiver<DaemonEvent>> {
@@ -644,6 +657,27 @@ impl DaemonBridge for LiveDaemonBridge {
         account_id: &str,
     ) -> Result<DeleteAccountResponseDto, String> {
         self.execute(|client| client.delete_account(account_id))
+    }
+
+    fn send_quick_reply(
+        &self,
+        req: &SendQuickReplyRequest,
+    ) -> Result<SendQuickReplyResponseDto, String> {
+        self.execute(|client| client.send_quick_reply(req))
+    }
+
+    fn list_digest_batch_messages(
+        &self,
+        batch_id: &str,
+    ) -> Result<ListDigestBatchResponseDto, String> {
+        self.execute(|client| client.list_digest_batch_messages(batch_id))
+    }
+
+    fn get_outbound_reply(
+        &self,
+        reply_id: &str,
+    ) -> Result<Option<FailedReplyDraftDto>, String> {
+        self.execute(|client| client.get_outbound_reply(reply_id))
     }
 
     fn shutdown_daemon(&self) -> Result<(), String> {

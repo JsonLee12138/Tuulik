@@ -24,10 +24,14 @@ import {
   type DetectMailProviderInput,
   type DistillationRunSummary,
   type ExecuteCleanupInput,
+  type FailedReplyDraftDto,
   type FolderCounts,
   type GetAnalysisStatsInput,
   type GetFolderCountsInput,
   type GetMessageDetailInput,
+  type GetOutboundReplyInput,
+  type ListDigestBatchInput,
+  type ListDigestBatchResponseDto,
   type ListDistillationRunsInput,
   type ListDistillationRunsResult,
   type ListMessagesInput,
@@ -58,6 +62,8 @@ import {
   type SaveCredentialInput,
   type SaveNotificationPolicyInput,
   type SearchMessagesInput,
+  type SendQuickReplyInput,
+  type SendQuickReplyResult,
   type SetAutostartEnabledInput,
   type SetMessageStarredInput,
   type SetMessageStarredResult,
@@ -263,15 +269,19 @@ export class TauriTransport implements TuulikTransport {
   saveNotificationPolicy(
     input: SaveNotificationPolicyInput,
   ): Promise<NotificationPolicy> {
-    return this.invoker<NotificationPolicy>(TUULIK_COMMANDS.saveNotificationPolicy, {
-      digestIntervalMinutes: input.digestIntervalMinutes,
-      digestFixedTimes: input.digestFixedTimes,
-      quietHoursEnabled: input.quietHoursEnabled,
-      quietHoursStart: input.quietHoursStart,
-      quietHoursEnd: input.quietHoursEnd,
-      otpBypassQuietHours: input.otpBypassQuietHours,
-      otpBypassSilent: input.otpBypassSilent,
-    });
+    return this.invoker<NotificationPolicy>(
+      TUULIK_COMMANDS.saveNotificationPolicy,
+      compactArgs({
+        digestIntervalMinutes: input.digestIntervalMinutes,
+        digestFixedTimes: input.digestFixedTimes,
+        quietHoursEnabled: input.quietHoursEnabled,
+        quietHoursStart: input.quietHoursStart,
+        quietHoursEnd: input.quietHoursEnd,
+        otpBypassQuietHours: input.otpBypassQuietHours,
+        otpBypassSilent: input.otpBypassSilent,
+        digestDeliveryMode: input.digestDeliveryMode,
+      }),
+    );
   }
 
   recordMessageBehavior(
@@ -494,6 +504,39 @@ export class TauriTransport implements TuulikTransport {
   requestOsNotificationPermission(): Promise<OsNotificationPermissionStatus> {
     return this.invoker<OsNotificationPermissionStatus>(
       TUULIK_COMMANDS.requestOsNotificationPermission,
+    );
+  }
+
+  sendQuickReply(input: SendQuickReplyInput): Promise<SendQuickReplyResult> {
+    return this.invoker<SendQuickReplyResult>(
+      TUULIK_COMMANDS.sendQuickReply,
+      compactArgs({
+        parentMessageId: input.parentMessageId,
+        bodyText: input.bodyText,
+        idempotencyKey: input.idempotencyKey,
+      }),
+    );
+  }
+
+  listDigestBatchMessages(
+    input: ListDigestBatchInput,
+  ): Promise<ListDigestBatchResponseDto> {
+    return this.invoker<ListDigestBatchResponseDto>(
+      TUULIK_COMMANDS.listDigestBatchMessages,
+      {
+        batchId: input.batchId,
+      },
+    );
+  }
+
+  getOutboundReply(
+    input: GetOutboundReplyInput,
+  ): Promise<FailedReplyDraftDto | null> {
+    return this.invoker<FailedReplyDraftDto | null>(
+      TUULIK_COMMANDS.getOutboundReply,
+      {
+        replyId: input.replyId,
+      },
     );
   }
 }

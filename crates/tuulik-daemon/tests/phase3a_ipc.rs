@@ -138,6 +138,7 @@ fn phase3a_all_eight_commands_roundtrip_over_live_daemon_ipc() {
             quiet_hours_end: "07:30".to_owned(),
             otp_bypass_quiet_hours: true,
             otp_bypass_silent: true,
+            ..NotificationPolicyDto::default()
         })
         .expect("save_notification_policy");
     assert_eq!(saved_policy.digest_interval_minutes, 45);

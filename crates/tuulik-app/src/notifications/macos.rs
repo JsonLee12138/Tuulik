@@ -340,6 +340,9 @@ fn extract_notification_target(
         folder_role,
         category_id,
         message_id,
+        action_intent: None,
+        digest_batch_id: None,
+        failed_reply_id: None,
     })
 }
 

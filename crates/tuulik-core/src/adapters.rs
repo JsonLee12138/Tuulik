@@ -17,6 +17,38 @@ use crate::dto::{
 };
 use crate::error::CoreError;
 
+/// Delivery mode for Wind Chime (`风铃`) digest batches (`JSO-442`).
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize,
+)]
+#[serde(rename_all = "camelCase")]
+pub enum DigestDeliveryMode {
+    #[default]
+    NativeThreadStack,
+    SingleSummaryCard,
+}
+
+impl DigestDeliveryMode {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::NativeThreadStack => "nativeThreadStack",
+            Self::SingleSummaryCard => "singleSummaryCard",
+        }
+    }
+
+    pub fn from_db(raw: &str) -> Option<Self> {
+        match raw {
+            "nativeThreadStack" | "native_thread_stack" => {
+                Some(Self::NativeThreadStack)
+            }
+            "singleSummaryCard" | "single_summary_card" => {
+                Some(Self::SingleSummaryCard)
+            }
+            _ => None,
+        }
+    }
+}
+
 /// Deep-link target kind carried by a desktop notification.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -24,6 +56,16 @@ pub enum NotificationTargetKind {
     Message,
     Digest,
     Account,
+}
+
+/// Action intent triggered when activating or interacting with a notification.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum NotificationActionIntent {
+    OpenMessage,
+    OpenQuickReply,
+    OpenDigestBatch,
+    RetryFailedReply,
 }
 
 /// Deep-link navigation target attached to [`NotificationPayload`].
@@ -39,6 +81,12 @@ pub struct NotificationTarget {
     pub category_id: Option<String>,
     #[serde(default)]
     pub message_id: Option<String>,
+    #[serde(default)]
+    pub action_intent: Option<NotificationActionIntent>,
+    #[serde(default)]
+    pub digest_batch_id: Option<String>,
+    #[serde(default)]
+    pub failed_reply_id: Option<String>,
 }
 
 /// Payload sent to [`NotificationSink`].
@@ -51,6 +99,25 @@ pub struct NotificationPayload {
     pub otp_code: Option<String>,
     #[serde(default)]
     pub target: Option<NotificationTarget>,
+    #[serde(default)]
+    pub thread_group_id: Option<String>,
+    #[serde(default)]
+    pub silent_delivery: bool,
+    #[serde(default)]
+    pub reply_capable: bool,
+    #[serde(default)]
+    pub digest_batch_id: Option<String>,
+}
+
+/// Aggregated digest batch payload dispatched through [`NotificationSink::send_digest_batch`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DigestBatchPayload {
+    pub batch_id: String,
+    pub delivery_mode: DigestDeliveryMode,
+    pub max_native_stack: usize,
+    pub summary: NotificationPayload,
+    pub items: Vec<NotificationPayload>,
 }
 
 /// Periodic or delayed background work descriptor for [`BackgroundScheduler`].
@@ -82,6 +149,14 @@ pub trait KeyStore: Send + Sync {
 /// Platform-native notification dispatcher (OS notifications / mobile push).
 pub trait NotificationSink: Send + Sync {
     fn send(&self, payload: &NotificationPayload) -> Result<(), CoreError>;
+
+    /// Dispatch a digest batch according to the configured [`DigestDeliveryMode`].
+    fn send_digest_batch(
+        &self,
+        batch: &DigestBatchPayload,
+    ) -> Result<(), CoreError> {
+        self.send(&batch.summary)
+    }
 }
 
 /// Interactive confirmation UI for batched Mark-and-Review approvals.

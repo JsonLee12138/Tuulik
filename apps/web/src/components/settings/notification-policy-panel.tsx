@@ -252,6 +252,7 @@ export function NotificationPolicyPanel() {
         quietHoursEnd: activePolicy.quietHoursEnd.trim(),
         otpBypassQuietHours: activePolicy.otpBypassQuietHours,
         otpBypassSilent: activePolicy.otpBypassSilent,
+        digestDeliveryMode: activePolicy.digestDeliveryMode,
       });
       setDraft(null);
       setIntervalInput(null);

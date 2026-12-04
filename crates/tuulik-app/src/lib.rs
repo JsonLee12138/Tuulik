@@ -31,15 +31,17 @@ use crate::commands::{
     execute_cleanup, get_ai_config, get_ai_routing_status, get_analysis_stats,
     get_autostart_status, get_daemon_status, get_folder_counts,
     get_message_detail, get_notification_policy,
-    get_os_notification_permission_status, list_accounts, list_categories,
-    list_credentials, list_distillation_runs, list_messages,
-    list_pending_approvals, list_rules, mark_message_read, mark_message_triage,
-    mark_not_spam, plan_cleanup, probe_ai_slot, record_message_behavior,
-    report_spam, request_os_notification_permission, resolve_approval_batch,
+    get_os_notification_permission_status, get_outbound_reply, list_accounts,
+    list_categories, list_credentials, list_digest_batch_messages,
+    list_distillation_runs, list_messages, list_pending_approvals, list_rules,
+    mark_message_read, mark_message_triage, mark_not_spam, plan_cleanup,
+    probe_ai_slot, record_message_behavior, report_spam,
+    request_os_notification_permission, resolve_approval_batch,
     restore_messages, rollback_distillation_run, run_distillation,
     save_ai_config, save_credential, save_notification_policy, search_messages,
-    set_autostart_enabled, set_message_starred, start_oauth_login,
-    test_account_connection, trigger_account_sync, unsubscribe_sender,
+    send_quick_reply, set_autostart_enabled, set_message_starred,
+    start_oauth_login, test_account_connection, trigger_account_sync,
+    unsubscribe_sender,
 };
 use crate::embedded_runtime::EmbeddedDaemonBridge;
 use crate::ipc_client::DaemonBridge;
@@ -87,7 +89,7 @@ pub fn build_tauri_app(state: AppState) -> tauri::Builder<tauri::Wry> {
                 .register_native_delegate_on_main_thread();
             state
                 .notification_sink
-                .attach_app_handle(app.handle().clone());
+                .attach_runtime(app.handle().clone(), state.bridge.clone());
             setup_system_tray(app)?;
             spawn_daemon_event_forwarder(
                 app.handle().clone(),
@@ -157,6 +159,9 @@ pub fn build_tauri_app(state: AppState) -> tauri::Builder<tauri::Wry> {
             consume_pending_notification_target,
             get_os_notification_permission_status,
             request_os_notification_permission,
+            send_quick_reply,
+            list_digest_batch_messages,
+            get_outbound_reply,
         ])
 }
 

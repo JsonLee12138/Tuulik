@@ -21,6 +21,7 @@ use tuulik_core::{
 use tuulik_daemon::DesktopNotificationSink;
 use tuulik_daemon::platform::DesktopEnv;
 
+use crate::ipc_client::DaemonBridge;
 use crate::lifecycle::MAIN_WINDOW_LABEL;
 
 /// Environment variable disabling OS notification delivery when set to `"1"`.
@@ -144,6 +145,7 @@ pub fn os_notifications_disabled() -> bool {
 pub struct GuiNotificationSink {
     self_weak: OnceLock<Weak<Self>>,
     app_handle: OnceLock<tauri::AppHandle>,
+    bridge: OnceLock<Weak<dyn DaemonBridge>>,
     pending_target: Mutex<Option<NotificationNavigationEvent>>,
     routes: Mutex<BoundedRouteMap>,
     fallback: Arc<dyn NotificationSink>,
@@ -152,8 +154,13 @@ pub struct GuiNotificationSink {
 
 impl fmt::Debug for GuiNotificationSink {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let has_bridge = self
+            .bridge
+            .get()
+            .is_some_and(|weak| weak.strong_count() > 0);
         f.debug_struct("GuiNotificationSink")
             .field("has_app_handle", &self.app_handle.get().is_some())
+            .field("has_bridge", &has_bridge)
             .finish_non_exhaustive()
     }
 }
@@ -173,6 +180,7 @@ impl GuiNotificationSink {
         let sink = Arc::new(Self {
             self_weak: OnceLock::new(),
             app_handle: OnceLock::new(),
+            bridge: OnceLock::new(),
             pending_target: Mutex::new(None),
             routes: Mutex::new(BoundedRouteMap::default()),
             fallback,
@@ -201,8 +209,35 @@ impl GuiNotificationSink {
         }
     }
 
-    /// Attach the live Tauri [`tauri::AppHandle`] after `setup` registers
-    /// platform delegates.
+    /// Attach the live Tauri [`tauri::AppHandle`] and [`DaemonBridge`] after
+    /// `setup` registers platform delegates.
+    ///
+    /// Stores only a [`Weak`] reference to `bridge` so `GuiNotificationSink`
+    /// (held by `EmbeddedDaemonBridge` -> `TuulikService`) never forms a strong
+    /// `Arc` cycle preventing `EmbeddedDaemonBridge::drop`.
+    #[allow(
+        clippy::needless_pass_by_value,
+        reason = "PR 0 attach_runtime contract accepts owned Arc<dyn DaemonBridge> before downgrading to Weak"
+    )]
+    pub fn attach_runtime(
+        self: &Arc<Self>,
+        app_handle: tauri::AppHandle,
+        bridge: Arc<dyn DaemonBridge>,
+    ) {
+        self.attach_bridge(&bridge);
+        self.attach_app_handle(app_handle);
+    }
+
+    pub(crate) fn attach_bridge(&self, bridge: &Arc<dyn DaemonBridge>) {
+        let _ = self.bridge.set(Arc::downgrade(bridge));
+    }
+
+    /// Return the attached [`DaemonBridge`] while the runtime bridge is alive.
+    pub fn bridge(&self) -> Option<Arc<dyn DaemonBridge>> {
+        self.bridge.get().and_then(Weak::upgrade)
+    }
+
+    /// Backward-compatible wrapper attaching only [`tauri::AppHandle`].
     pub fn attach_app_handle(self: &Arc<Self>, app_handle: tauri::AppHandle) {
         let _ = self.app_handle.set(app_handle);
 
@@ -410,6 +445,9 @@ fn default_fallback_target() -> NotificationTarget {
         folder_role: Some("inbox".to_owned()),
         category_id: None,
         message_id: None,
+        action_intent: None,
+        digest_batch_id: None,
+        failed_reply_id: None,
     }
 }
 
@@ -460,6 +498,10 @@ mod tests {
             urgency: Urgency::Silent,
             otp_code: None,
             target: None,
+            thread_group_id: None,
+            silent_delivery: false,
+            reply_capable: false,
+            digest_batch_id: None,
         };
         sink.send(&silent).expect("silent ok");
         assert!(fallback.sent.lock().expect("lock").is_empty());
@@ -475,7 +517,14 @@ mod tests {
                 folder_role: Some("inbox".to_owned()),
                 category_id: Some("work".to_owned()),
                 message_id: Some("msg-1".to_owned()),
+                action_intent: None,
+                digest_batch_id: None,
+                failed_reply_id: None,
             }),
+            thread_group_id: None,
+            silent_delivery: false,
+            reply_capable: false,
+            digest_batch_id: None,
         };
         sink.send(&instant).expect("fallback ok");
         assert_eq!(fallback.sent.lock().expect("lock").len(), 1);
@@ -502,6 +551,9 @@ mod tests {
             folder_role: Some("inbox".to_owned()),
             category_id: Some("finance".to_owned()),
             message_id: Some("msg-42".to_owned()),
+            action_intent: None,
+            digest_batch_id: None,
+            failed_reply_id: None,
         };
         sink.record_route("notif-42".to_owned(), Some(target.clone()));
 
@@ -526,6 +578,9 @@ mod tests {
                     folder_role: Some("inbox".to_owned()),
                     category_id: None,
                     message_id: Some(format!("m-{idx}")),
+                    action_intent: None,
+                    digest_batch_id: None,
+                    failed_reply_id: None,
                 },
             );
         }
@@ -545,6 +600,9 @@ mod tests {
             folder_role: Some("inbox".to_owned()),
             category_id: Some("finance".to_owned()),
             message_id: Some("msg-cold-1".to_owned()),
+            action_intent: None,
+            digest_batch_id: None,
+            failed_reply_id: None,
         };
 
         // Simulate app restart or route eviction where `routes` no longer holds the ID,
@@ -584,6 +642,10 @@ mod tests {
             urgency: Urgency::Instant,
             otp_code: None,
             target: None,
+            thread_group_id: None,
+            silent_delivery: false,
+            reply_capable: false,
+            digest_batch_id: None,
         };
         sink.send(&payload).expect("skip ok");
         // SAFETY: serialized under ENV_LOCK for this unit test only.
@@ -592,5 +654,356 @@ mod tests {
         }
 
         assert!(fallback.sent.lock().expect("lock").is_empty());
+    }
+
+    #[test]
+    fn attach_bridge_holds_weak_ref_and_allows_drop() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        #[derive(Debug)]
+        struct DropWatchBridge {
+            dropped: Arc<AtomicBool>,
+        }
+
+        impl Drop for DropWatchBridge {
+            fn drop(&mut self) {
+                self.dropped.store(true, Ordering::SeqCst);
+            }
+        }
+
+        impl crate::ipc_client::DaemonBridge for DropWatchBridge {
+            fn get_daemon_status(
+                &self,
+            ) -> Result<tuulik_core::DaemonStatusDto, String> {
+                Err("unused".to_owned())
+            }
+            fn list_accounts(
+                &self,
+            ) -> Result<Vec<tuulik_core::AccountSummaryDto>, String>
+            {
+                Err("unused".to_owned())
+            }
+            fn list_categories(
+                &self,
+            ) -> Result<Vec<tuulik_core::CategorySummaryDto>, String>
+            {
+                Err("unused".to_owned())
+            }
+            fn list_pending_approvals(
+                &self,
+            ) -> Result<Vec<tuulik_core::ApprovalProposalSummaryDto>, String>
+            {
+                Err("unused".to_owned())
+            }
+            fn get_ai_routing_status(
+                &self,
+            ) -> Result<tuulik_core::AiRoutingStatusDto, String> {
+                Err("unused".to_owned())
+            }
+            fn list_credentials(
+                &self,
+            ) -> Result<Vec<tuulik_core::CredentialSummaryDto>, String>
+            {
+                Err("unused".to_owned())
+            }
+            fn save_credential(
+                &self,
+                _req: &tuulik_core::SaveCredentialRequest,
+            ) -> Result<tuulik_core::CredentialSummaryDto, String> {
+                Err("unused".to_owned())
+            }
+            fn delete_credential(
+                &self,
+                _id: &str,
+            ) -> Result<tuulik_core::DeleteCredentialResponse, String>
+            {
+                Err("unused".to_owned())
+            }
+            fn detect_mail_provider(
+                &self,
+                _email: &str,
+            ) -> Result<tuulik_core::ProviderDetectionDto, String> {
+                Err("unused".to_owned())
+            }
+            fn create_account(
+                &self,
+                _req: &tuulik_core::CreateAccountRequest,
+            ) -> Result<tuulik_core::AccountSummaryDto, String> {
+                Err("unused".to_owned())
+            }
+            fn trigger_account_sync(
+                &self,
+                _account_id: Option<&str>,
+            ) -> Result<tuulik_core::TriggerSyncResponseDto, String>
+            {
+                Err("unused".to_owned())
+            }
+            fn list_messages(
+                &self,
+                _req: &tuulik_core::ListMessagesRequest,
+            ) -> Result<tuulik_core::MessageListResponseDto, String>
+            {
+                Err("unused".to_owned())
+            }
+            fn search_messages(
+                &self,
+                _req: &tuulik_core::SearchMessagesRequest,
+            ) -> Result<Vec<tuulik_core::MessageSearchHitDto>, String>
+            {
+                Err("unused".to_owned())
+            }
+            fn get_message_detail(
+                &self,
+                _message_id: &str,
+            ) -> Result<tuulik_core::MessageDetailDto, String> {
+                Err("unused".to_owned())
+            }
+            fn mark_message_read(
+                &self,
+                _message_id: &str,
+                _is_read: bool,
+            ) -> Result<tuulik_core::MarkMessageReadResponseDto, String>
+            {
+                Err("unused".to_owned())
+            }
+            fn render_message_html(
+                &self,
+                _message_id: &str,
+                _allow_remote_images: bool,
+            ) -> Result<tuulik_core::RenderedMessageHtmlDto, String>
+            {
+                Err("unused".to_owned())
+            }
+            fn get_autostart_status(
+                &self,
+            ) -> Result<tuulik_core::AutostartStatusDto, String> {
+                Err("unused".to_owned())
+            }
+            fn set_autostart_enabled(
+                &self,
+                _enabled: bool,
+            ) -> Result<tuulik_core::AutostartStatusDto, String> {
+                Err("unused".to_owned())
+            }
+            fn get_tray_summary(
+                &self,
+            ) -> Result<tuulik_core::TraySyncSummaryDto, String> {
+                Err("unused".to_owned())
+            }
+            fn get_ai_config(
+                &self,
+            ) -> Result<tuulik_core::AiEngineConfigDto, String> {
+                Err("unused".to_owned())
+            }
+            fn save_ai_config(
+                &self,
+                _config: &tuulik_core::AiEngineConfigDto,
+            ) -> Result<tuulik_core::AiEngineConfigDto, String> {
+                Err("unused".to_owned())
+            }
+            fn probe_ai_slot(
+                &self,
+                _req: &tuulik_core::ProbeAiSlotRequest,
+            ) -> Result<tuulik_core::ProbeAiSlotResponseDto, String>
+            {
+                Err("unused".to_owned())
+            }
+            fn list_rules(
+                &self,
+            ) -> Result<tuulik_core::RulesListResponseDto, String> {
+                Err("unused".to_owned())
+            }
+            fn mark_message_triage(
+                &self,
+                _req: &tuulik_core::MarkMessageTriageRequest,
+            ) -> Result<tuulik_core::MarkMessageTriageResponseDto, String>
+            {
+                Err("unused".to_owned())
+            }
+            fn delete_rule(
+                &self,
+                _rule_id: &str,
+            ) -> Result<tuulik_core::DeleteRuleResponseDto, String>
+            {
+                Err("unused".to_owned())
+            }
+            fn get_notification_policy(
+                &self,
+            ) -> Result<tuulik_core::NotificationPolicyDto, String>
+            {
+                Err("unused".to_owned())
+            }
+            fn save_notification_policy(
+                &self,
+                _policy: &tuulik_core::NotificationPolicyDto,
+            ) -> Result<tuulik_core::NotificationPolicyDto, String>
+            {
+                Err("unused".to_owned())
+            }
+            fn record_message_behavior(
+                &self,
+                _req: &tuulik_core::RecordMessageBehaviorRequest,
+            ) -> Result<tuulik_core::RecordMessageBehaviorResponseDto, String>
+            {
+                Err("unused".to_owned())
+            }
+            fn get_analysis_stats(
+                &self,
+                _window_days: Option<u32>,
+            ) -> Result<tuulik_core::AnalysisStatsDto, String> {
+                Err("unused".to_owned())
+            }
+            fn list_distillation_runs(
+                &self,
+                _limit: Option<u32>,
+            ) -> Result<tuulik_core::ListDistillationRunsResponseDto, String>
+            {
+                Err("unused".to_owned())
+            }
+            fn run_distillation(
+                &self,
+                _req: &tuulik_core::RunDistillationRequest,
+            ) -> Result<tuulik_core::DistillationRunSummaryDto, String>
+            {
+                Err("unused".to_owned())
+            }
+            fn rollback_distillation_run(
+                &self,
+                _run_id: &str,
+            ) -> Result<tuulik_core::RollbackDistillationRunResponseDto, String>
+            {
+                Err("unused".to_owned())
+            }
+            fn plan_cleanup(
+                &self,
+                _req: &tuulik_core::PlanCleanupRequest,
+            ) -> Result<tuulik_core::CleanupPlanDto, String> {
+                Err("unused".to_owned())
+            }
+            fn execute_cleanup(
+                &self,
+                _req: &tuulik_core::ExecuteCleanupRequest,
+            ) -> Result<tuulik_core::ExecuteCleanupResponseDto, String>
+            {
+                Err("unused".to_owned())
+            }
+            fn resolve_approval_batch(
+                &self,
+                _req: &tuulik_core::ResolveApprovalBatchRequest,
+            ) -> Result<tuulik_core::ResolveApprovalBatchResponseDto, String>
+            {
+                Err("unused".to_owned())
+            }
+            fn unsubscribe_sender(
+                &self,
+                _message_id: &str,
+            ) -> Result<tuulik_core::UnsubscribeSenderResponseDto, String>
+            {
+                Err("unused".to_owned())
+            }
+            fn get_folder_counts(
+                &self,
+                _account_id: Option<&str>,
+            ) -> Result<tuulik_core::FolderCountsDto, String> {
+                Err("unused".to_owned())
+            }
+            fn set_message_starred(
+                &self,
+                _req: &tuulik_core::SetMessageStarredRequest,
+            ) -> Result<tuulik_core::SetMessageStarredResponseDto, String>
+            {
+                Err("unused".to_owned())
+            }
+            fn restore_messages(
+                &self,
+                _req: &tuulik_core::RestoreMessagesRequest,
+            ) -> Result<tuulik_core::MessageFolderActionResponseDto, String>
+            {
+                Err("unused".to_owned())
+            }
+            fn report_spam(
+                &self,
+                _req: &tuulik_core::ReportSpamRequest,
+            ) -> Result<tuulik_core::MessageFolderActionResponseDto, String>
+            {
+                Err("unused".to_owned())
+            }
+            fn mark_not_spam(
+                &self,
+                _req: &tuulik_core::MarkNotSpamRequest,
+            ) -> Result<tuulik_core::MessageFolderActionResponseDto, String>
+            {
+                Err("unused".to_owned())
+            }
+            fn test_account_connection(
+                &self,
+                _req: &tuulik_core::TestAccountConnectionRequest,
+            ) -> Result<tuulik_core::TestAccountConnectionResponseDto, String>
+            {
+                Err("unused".to_owned())
+            }
+            fn start_oauth_login(
+                &self,
+                _req: &tuulik_core::StartOAuthLoginRequest,
+            ) -> Result<tuulik_core::StartOAuthLoginResponseDto, String>
+            {
+                Err("unused".to_owned())
+            }
+            fn delete_account(
+                &self,
+                _account_id: &str,
+            ) -> Result<tuulik_core::DeleteAccountResponseDto, String>
+            {
+                Err("unused".to_owned())
+            }
+            fn send_quick_reply(
+                &self,
+                _req: &tuulik_core::SendQuickReplyRequest,
+            ) -> Result<tuulik_core::SendQuickReplyResponseDto, String>
+            {
+                Err("unused".to_owned())
+            }
+            fn list_digest_batch_messages(
+                &self,
+                _batch_id: &str,
+            ) -> Result<tuulik_core::ListDigestBatchResponseDto, String>
+            {
+                Err("unused".to_owned())
+            }
+            fn get_outbound_reply(
+                &self,
+                _reply_id: &str,
+            ) -> Result<Option<tuulik_core::FailedReplyDraftDto>, String>
+            {
+                Err("unused".to_owned())
+            }
+            fn shutdown_daemon(&self) -> Result<(), String> {
+                Ok(())
+            }
+        }
+
+        let sink = GuiNotificationSink::with_fallback(Arc::new(
+            CaptureSink::default(),
+        ));
+        assert!(sink.bridge().is_none());
+
+        let dropped = Arc::new(AtomicBool::new(false));
+        let bridge: Arc<dyn crate::ipc_client::DaemonBridge> =
+            Arc::new(DropWatchBridge {
+                dropped: Arc::clone(&dropped),
+            });
+        sink.attach_bridge(&bridge);
+        assert!(sink.bridge().is_some());
+        assert!(!dropped.load(Ordering::SeqCst));
+
+        drop(bridge);
+        assert!(
+            dropped.load(Ordering::SeqCst),
+            "sink must hold Weak<dyn DaemonBridge> so bridge drops cleanly"
+        );
+        assert!(
+            sink.bridge().is_none(),
+            "sink.bridge() must return None after runtime bridge is dropped"
+        );
     }
 }

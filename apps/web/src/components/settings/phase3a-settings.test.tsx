@@ -329,6 +329,7 @@ describe("Phase 3A Settings Panels", () => {
           quietHoursEnd: "08:00",
           otpBypassQuietHours: false,
           otpBypassSilent: true,
+          digestDeliveryMode: "nativeThreadStack",
         });
       });
       expect(await screen.findByText("风铃通知策略已保存")).toBeInTheDocument();
@@ -348,6 +349,7 @@ describe("Phase 3A Settings Panels", () => {
           quietHoursEnd: "08:00",
           otpBypassQuietHours: true,
           otpBypassSilent: true,
+          digestDeliveryMode: "nativeThreadStack",
         },
       });
       const saveSpy = vi.spyOn(transport, "saveNotificationPolicy");
