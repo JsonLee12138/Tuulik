@@ -96,6 +96,27 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> ImapSession<S> {
         Ok(session)
     }
 
+    /// Wrap a stream whose initial `* OK` greeting was already consumed during
+    /// plaintext `STARTTLS` negotiation (`port == 143`).
+    ///
+    /// Preserves `greeting` strictly for diagnostics and resets
+    /// `capabilities` to an empty [`BTreeSet`] so callers re-query
+    /// `CAPABILITY` over the upgraded TLS channel.
+    pub fn from_upgraded_stream_with_timeout(
+        stream: S,
+        greeting: String,
+        io_timeout: Duration,
+    ) -> Self {
+        Self {
+            reader: BufReader::new(stream),
+            tag_counter: 0,
+            capabilities: BTreeSet::new(),
+            greeting,
+            io_timeout,
+            fetch_window_size: DEFAULT_UID_FETCH_WINDOW,
+        }
+    }
+
     /// Configure the per-operation I/O timeout for subsequent IMAP commands.
     pub const fn set_io_timeout(&mut self, io_timeout: Duration) {
         self.io_timeout = io_timeout;
