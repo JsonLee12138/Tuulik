@@ -27,8 +27,9 @@ pub use imap::{
     MailboxChangeKind, OVERSEAS_DEFAULT_MIN_HEARTBEAT_SECS,
     RFC2177_SAFE_MAX_HEARTBEAT_SECS, RawMessageDecoder, SelectedMailbox,
     connect_imap_tls, make_snippet, parse_mailbox_change,
-    parse_rfc5322_message, parse_server_bye, recommended_idle_heartbeat_secs,
-    sync_imap_stream, sync_imap_stream_permitted,
+    parse_rfc5322_message, parse_server_bye, probe_imap_connection_stream,
+    recommended_idle_heartbeat_secs, sync_imap_stream,
+    sync_imap_stream_permitted,
 };
 pub use mime_decode::{
     decode_bytes_with_charset, decode_bytes_with_fallback,
@@ -39,12 +40,18 @@ pub use mutf7::{
     decode_mutf7, decode_mutf7_lossy, encode_mutf7, normalize_cn_folder_role,
 };
 pub use oauth::{
-    AccountAuthStateSink, BoxOAuthFuture, DEFAULT_REFRESH_MARGIN_SECS,
-    LazyStoreOAuthBackend, NoopAuthStateSink, OAuthCredentialBackend,
-    OAuthHttpClient, OAuthHttpResponse, OAuthProviderConfig, OAuthTokenSet,
-    PkceSession, RustlsOAuthHttpClient, SingleFlightTokenRefresher,
-    StoredOAuthBundle, build_authorization_url, build_xoauth2_sasl_response,
-    compute_s256_challenge, exchange_authorization_code, verify_oauth_state,
+    AccountAuthStateSink, BoxOAuthFuture, BrowserOpener,
+    DEFAULT_OAUTH_CALLBACK_TIMEOUT, DEFAULT_REFRESH_MARGIN_SECS,
+    LazyStoreOAuthBackend, NoopAuthStateSink, OAUTH_CALLBACK_PATH,
+    OAuthCallbackOutcome, OAuthCredentialBackend, OAuthHttpClient,
+    OAuthHttpResponse, OAuthLoopbackFlowOutcome, OAuthProviderConfig,
+    OAuthTokenSet, PkceSession, RustlsOAuthHttpClient,
+    SingleFlightTokenRefresher, StoredOAuthBundle, build_authorization_url,
+    build_xoauth2_sasl_response, compute_s256_challenge,
+    exchange_authorization_code, exchange_authorization_code_with_id_token,
+    extract_email_from_id_token, parse_oauth_callback_request_line,
+    run_oauth_pkce_loopback_flow, run_oauth_pkce_loopback_with_listener,
+    verify_oauth_state,
 };
 pub use provider::{
     CanonicalFolderRole, CustomProviderRule, ProviderProfile, ProviderRegistry,

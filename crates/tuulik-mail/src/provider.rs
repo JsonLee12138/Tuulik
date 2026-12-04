@@ -74,6 +74,8 @@ pub struct ProviderProfile {
     pub fallback_charset: Option<&'static str>,
     /// Concise onboarding hint surfaced to the frontend account wizard.
     pub setup_hint: &'static str,
+    /// Official provider documentation URL for app passwords / IMAP setup.
+    pub auth_help_url: Option<&'static str>,
     pub folder_aliases: &'static [(&'static str, CanonicalFolderRole)],
 }
 
@@ -99,6 +101,9 @@ impl ProviderProfile {
             smtp_host: self.smtp_host.to_owned(),
             smtp_port: self.smtp_port,
             recommended_auth: self.recommended_auth(),
+            supported_auth_modes: self.auth_modes.to_vec(),
+            oauth_supported: self.auth_modes.contains(&AuthMode::Oauth2Pkce),
+            auth_help_url: self.auth_help_url.map(str::to_owned),
             requires_rfc2971_id: self.requires_rfc2971_id,
             max_concurrent_connections: self.max_concurrent_conns,
             setup_hint: self.setup_hint.to_owned(),
@@ -149,6 +154,7 @@ const BUILTIN_PROVIDERS: &[ProviderProfile] = &[
         idle_renew_secs: 1200,
         fallback_charset: None,
         setup_hint: "Sign in with Google OAuth2 (PKCE) or generate an App Password with 2-Step Verification enabled.",
+        auth_help_url: Some("https://support.google.com/mail/answer/185833"),
         folder_aliases: &[
             ("INBOX", CanonicalFolderRole::Inbox),
             ("[Gmail]/Sent Mail", CanonicalFolderRole::Sent),
@@ -183,6 +189,9 @@ const BUILTIN_PROVIDERS: &[ProviderProfile] = &[
         idle_renew_secs: 1200,
         fallback_charset: None,
         setup_hint: "Sign in with Microsoft OAuth2 (PKCE); modern auth is required for Outlook.com and Microsoft 365.",
+        auth_help_url: Some(
+            "https://support.microsoft.com/en-us/office/modern-authentication-methods-now-needed-to-continue-syncing-outlook-email-in-non-microsoft-email-apps-c5d65390-9676-4763-b41f-d7986499a90d",
+        ),
         folder_aliases: &[
             ("INBOX", CanonicalFolderRole::Inbox),
             ("Sent", CanonicalFolderRole::Sent),
@@ -214,6 +223,7 @@ const BUILTIN_PROVIDERS: &[ProviderProfile] = &[
         idle_renew_secs: 900,
         fallback_charset: None,
         setup_hint: "Create an app-specific password at appleid.apple.com under Sign-In and Security.",
+        auth_help_url: Some("https://support.apple.com/en-us/102654"),
         folder_aliases: &[
             ("INBOX", CanonicalFolderRole::Inbox),
             ("Sent Messages", CanonicalFolderRole::Sent),
@@ -242,6 +252,9 @@ const BUILTIN_PROVIDERS: &[ProviderProfile] = &[
         idle_renew_secs: 1200,
         fallback_charset: None,
         setup_hint: "Generate a Fastmail app password with IMAP/SMTP access in Settings -> Privacy & Security.",
+        auth_help_url: Some(
+            "https://www.fastmail.help/hc/en-us/articles/360058752854-App-passwords",
+        ),
         folder_aliases: &[
             ("INBOX", CanonicalFolderRole::Inbox),
             ("Sent", CanonicalFolderRole::Sent),
@@ -270,6 +283,9 @@ const BUILTIN_PROVIDERS: &[ProviderProfile] = &[
         idle_renew_secs: 900,
         fallback_charset: None,
         setup_hint: "Generate a Yahoo third-party app password in Account Security settings.",
+        auth_help_url: Some(
+            "https://help.yahoo.com/kb/generate-manage-third-party-passwords-sln15241.html",
+        ),
         folder_aliases: &[
             ("INBOX", CanonicalFolderRole::Inbox),
             ("Sent", CanonicalFolderRole::Sent),
@@ -304,6 +320,9 @@ const BUILTIN_PROVIDERS: &[ProviderProfile] = &[
         idle_renew_secs: 360,
         fallback_charset: Some("GB18030"),
         setup_hint: "Enable IMAP/SMTP in NetEase Webmail settings and use the client authorization code; Tuulik sends RFC 2971 ID automatically.",
+        auth_help_url: Some(
+            "https://help.mail.163.com/faqDetail.do?code=d7a5dc8471cd0c0e8b4b8f4f8e49998b374173cfe9171305fa1ce630d7f67ac2cda80145a1742516",
+        ),
         folder_aliases: DEFAULT_CN_ALIASES,
     },
     ProviderProfile {
@@ -325,6 +344,9 @@ const BUILTIN_PROVIDERS: &[ProviderProfile] = &[
         idle_renew_secs: 360,
         fallback_charset: Some("GB18030"),
         setup_hint: "Enable IMAP/SMTP in 126 Webmail settings and enter the authorization code; RFC 2971 ID is sent automatically.",
+        auth_help_url: Some(
+            "https://help.mail.163.com/faqDetail.do?code=d7a5dc8471cd0c0e8b4b8f4f8e49998b374173cfe9171305fa1ce630d7f67ac2cda80145a1742516",
+        ),
         folder_aliases: DEFAULT_CN_ALIASES,
     },
     ProviderProfile {
@@ -346,6 +368,9 @@ const BUILTIN_PROVIDERS: &[ProviderProfile] = &[
         idle_renew_secs: 360,
         fallback_charset: Some("GB18030"),
         setup_hint: "Enable IMAP/SMTP in Yeah.net settings and enter the authorization code; RFC 2971 ID is sent automatically.",
+        auth_help_url: Some(
+            "https://help.mail.163.com/faqDetail.do?code=d7a5dc8471cd0c0e8b4b8f4f8e49998b374173cfe9171305fa1ce630d7f67ac2cda80145a1742516",
+        ),
         folder_aliases: DEFAULT_CN_ALIASES,
     },
     ProviderProfile {
@@ -367,6 +392,7 @@ const BUILTIN_PROVIDERS: &[ProviderProfile] = &[
         idle_renew_secs: 360,
         fallback_charset: Some("GB18030"),
         setup_hint: "Use your NetEase Enterprise client dedicated password; RFC 2971 ID is sent automatically.",
+        auth_help_url: Some("https://qiye.163.com/help/client-profile.html"),
         folder_aliases: DEFAULT_CN_ALIASES,
     },
     ProviderProfile {
@@ -388,6 +414,9 @@ const BUILTIN_PROVIDERS: &[ProviderProfile] = &[
         idle_renew_secs: 300,
         fallback_charset: Some("GB18030"),
         setup_hint: "Enable IMAP/SMTP in QQ Mail Settings -> Account and use the 16-char authorization code (max 2 concurrent connections enforced).",
+        auth_help_url: Some(
+            "https://wx.mail.qq.com/list/readtemplate?name=app_intro.html#/agreement/authorizationCode",
+        ),
         folder_aliases: DEFAULT_CN_ALIASES,
     },
     ProviderProfile {
@@ -409,6 +438,7 @@ const BUILTIN_PROVIDERS: &[ProviderProfile] = &[
         idle_renew_secs: 300,
         fallback_charset: Some("GB18030"),
         setup_hint: "Use your Tencent Exmail client dedicated password (max 2 concurrent connections enforced).",
+        auth_help_url: Some("https://open.work.weixin.qq.com/help2/pc/19886"),
         folder_aliases: DEFAULT_CN_ALIASES,
     },
     ProviderProfile {
@@ -430,6 +460,9 @@ const BUILTIN_PROVIDERS: &[ProviderProfile] = &[
         idle_renew_secs: 360,
         fallback_charset: Some("GB18030"),
         setup_hint: "Enable IMAP/SMTP in Aliyun Mail settings and use your TLS 993/465 password or dedicated client password.",
+        auth_help_url: Some(
+            "https://help.aliyun.com/zh/mail/use-cases/enable-imap-and-smtp-service",
+        ),
         folder_aliases: DEFAULT_CN_ALIASES,
     },
     ProviderProfile {
@@ -455,6 +488,9 @@ const BUILTIN_PROVIDERS: &[ProviderProfile] = &[
         idle_renew_secs: 360,
         fallback_charset: Some("GB18030"),
         setup_hint: "Enable third-party client password in Alibaba Enterprise / DingTalk Mail security settings.",
+        auth_help_url: Some(
+            "https://help.aliyun.com/zh/mail/user-guide/third-party-client-security-password",
+        ),
         folder_aliases: DEFAULT_CN_ALIASES,
     },
     ProviderProfile {
@@ -476,6 +512,9 @@ const BUILTIN_PROVIDERS: &[ProviderProfile] = &[
         idle_renew_secs: 360,
         fallback_charset: None,
         setup_hint: "Generate a Feishu Mail third-party client password in Mail Settings -> Third-party Clients (TLS 993/465).",
+        auth_help_url: Some(
+            "https://www.feishu.cn/hc/zh-CN/articles/360049067857",
+        ),
         folder_aliases: DEFAULT_CN_ALIASES,
     },
     ProviderProfile {
@@ -501,6 +540,9 @@ const BUILTIN_PROVIDERS: &[ProviderProfile] = &[
         idle_renew_secs: 360,
         fallback_charset: None,
         setup_hint: "Generate a Lark Mail third-party client password in Mail Settings -> Third-party Clients (TLS 993/465).",
+        auth_help_url: Some(
+            "https://www.larksuite.com/hc/en-US/articles/360049067857",
+        ),
         folder_aliases: DEFAULT_CN_ALIASES,
     },
     ProviderProfile {
@@ -522,6 +564,9 @@ const BUILTIN_PROVIDERS: &[ProviderProfile] = &[
         idle_renew_secs: 360,
         fallback_charset: Some("GB18030"),
         setup_hint: "Enable IMAP/SMTP and generate an authorization code in Sina Mail Settings -> Client POP/IMAP/SMTP.",
+        auth_help_url: Some(
+            "https://help.sina.com.cn/comquestiondetail/view/160/",
+        ),
         folder_aliases: DEFAULT_CN_ALIASES,
     },
     ProviderProfile {
@@ -543,6 +588,7 @@ const BUILTIN_PROVIDERS: &[ProviderProfile] = &[
         idle_renew_secs: 360,
         fallback_charset: Some("GB18030"),
         setup_hint: "Enable IMAP/SMTP in Sohu Mail settings and use your independent client password.",
+        auth_help_url: Some("https://mail.sohu.com/fe/#/help"),
         folder_aliases: DEFAULT_CN_ALIASES,
     },
     ProviderProfile {
@@ -564,6 +610,9 @@ const BUILTIN_PROVIDERS: &[ProviderProfile] = &[
         idle_renew_secs: 360,
         fallback_charset: Some("GB18030"),
         setup_hint: "Enable IMAP/SMTP in 139 Mail settings and enter the client authorization code.",
+        auth_help_url: Some(
+            "https://help.mail.10086.cn/statichtml/0/Content/1013.html",
+        ),
         folder_aliases: DEFAULT_CN_ALIASES,
     },
 ];
@@ -773,6 +822,9 @@ fn custom_provider_dto(domain: &str) -> ProviderDetectionDto {
         smtp_host: format!("smtp.{domain}"),
         smtp_port: 465,
         recommended_auth: AuthMode::BasicTls,
+        supported_auth_modes: vec![AuthMode::AppPassword, AuthMode::BasicTls],
+        oauth_supported: false,
+        auth_help_url: None,
         requires_rfc2971_id: false,
         max_concurrent_connections: 2,
         setup_hint: "Enter your IMAP/SMTP host, port, and password (TLS 993/465 recommended).".to_owned(),

@@ -613,6 +613,7 @@ async fn live_imap_sync_executor_single_flight_oauth_refresh_and_revocation() {
     let secret_json = serde_json::to_string(&StoredOAuthBundle {
         tokens: stale_tokens.clone(),
         client_id: Some("client-id".to_owned()),
+        client_secret: None,
         token_url: None,
         redirect_uri: None,
         provider_id: Some("gmail".to_owned()),
@@ -681,6 +682,7 @@ async fn live_imap_sync_executor_single_flight_oauth_refresh_and_revocation() {
         serde_json::to_string(&StoredOAuthBundle {
             tokens: non_expired_rejected,
             client_id: Some("client-id".to_owned()),
+            client_secret: None,
             token_url: None,
             redirect_uri: None,
             provider_id: Some("gmail".to_owned()),

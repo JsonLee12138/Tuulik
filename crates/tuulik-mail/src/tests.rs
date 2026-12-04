@@ -10,13 +10,17 @@ use tuulik_core::{AuthMode, ProviderRegion, SecretString, SyncStatus};
 
 use crate::error::MailError;
 use crate::imap::{
-    AccountConcurrencyLimiter, ImapCredentials, ImapSession, sync_imap_stream,
+    AccountConcurrencyLimiter, ImapCredentials, ImapSession,
+    probe_imap_connection_stream, sync_imap_stream,
 };
 use crate::oauth::{
-    AccountAuthStateSink, BoxOAuthFuture, OAuthCredentialBackend,
-    OAuthHttpClient, OAuthHttpResponse, OAuthProviderConfig, OAuthTokenSet,
-    PkceSession, SingleFlightTokenRefresher, build_authorization_url,
-    build_xoauth2_sasl_response, exchange_authorization_code,
+    AccountAuthStateSink, BoxOAuthFuture, BrowserOpener, OAuthCallbackOutcome,
+    OAuthCredentialBackend, OAuthHttpClient, OAuthHttpResponse,
+    OAuthLoopbackFlowOutcome, OAuthProviderConfig, OAuthTokenSet, PkceSession,
+    SingleFlightTokenRefresher, StoredOAuthBundle, build_authorization_url,
+    build_xoauth2_sasl_response, compute_s256_challenge,
+    exchange_authorization_code, extract_email_from_id_token,
+    parse_oauth_callback_request_line, run_oauth_pkce_loopback_with_listener,
     verify_oauth_state,
 };
 use crate::provider::{
@@ -1755,4 +1759,593 @@ async fn imap_condstore_uses_uid_search_modseq_and_oversized_search_falls_back()
         .expect("oversized SEARCH must fall back cleanly to UID FETCH");
     assert_eq!(batch2.messages.len(), 1);
     assert_eq!(batch2.messages[0].remote_uid, 2);
+}
+
+#[test]
+fn all_builtin_and_custom_providers_expose_auth_modes_and_help_urls() {
+    let all = ProviderRegistry::all();
+    assert_eq!(
+        all.len(),
+        18,
+        "all 18 built-in providers must be registered"
+    );
+
+    for profile in all {
+        let dto = profile.to_detection_dto();
+        assert!(
+            !dto.supported_auth_modes.is_empty(),
+            "{} must expose supported_auth_modes",
+            profile.id
+        );
+        assert_eq!(dto.supported_auth_modes, profile.auth_modes);
+        assert_eq!(
+            dto.oauth_supported,
+            profile.auth_modes.contains(&AuthMode::Oauth2Pkce),
+            "{} oauth_supported mismatch",
+            profile.id
+        );
+        let help = dto
+            .auth_help_url
+            .as_deref()
+            .expect("built-in provider must include official auth_help_url");
+        assert!(
+            help.starts_with("https://"),
+            "{} auth_help_url must use https: {help}",
+            profile.id
+        );
+    }
+
+    let custom =
+        ProviderRegistry::detect_provider_dto("alice@unknown-corp.example")
+            .expect("custom detection");
+    assert_eq!(custom.provider_id, "custom");
+    assert_eq!(
+        custom.supported_auth_modes,
+        vec![AuthMode::AppPassword, AuthMode::BasicTls]
+    );
+    assert!(!custom.oauth_supported);
+    assert!(custom.auth_help_url.is_none());
+}
+
+#[tokio::test]
+async fn probe_imap_connection_stream_verifies_capabilities_and_redacts_secrets()
+ {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+
+    let seen_id = Arc::new(Mutex::new(false));
+    let seen_id_srv = seen_id.clone();
+
+    tokio::spawn(async move {
+        for attempt in 0..3 {
+            let Ok((sock, _)) = listener.accept().await else {
+                break;
+            };
+            let seen_flag = seen_id_srv.clone();
+            tokio::spawn(async move {
+                let mut reader = BufReader::new(sock);
+                if attempt == 2 {
+                    let _ = reader
+                        .get_mut()
+                        .write_all(b"* BAD server unavailable\r\n")
+                        .await;
+                    return;
+                }
+                let _ = reader
+                    .get_mut()
+                    .write_all(b"* OK [CAPABILITY IMAP4rev1 AUTH=PLAIN] Mock IMAP ready\r\n")
+                    .await;
+                let mut line = String::new();
+                loop {
+                    line.clear();
+                    let n = reader.read_line(&mut line).await.unwrap_or(0);
+                    if n == 0 {
+                        break;
+                    }
+                    let mut parts = line.trim_end().splitn(2, ' ');
+                    let tag = parts.next().unwrap_or("");
+                    let cmd = parts.next().unwrap_or("");
+                    let upper = cmd.to_ascii_uppercase();
+                    if upper == "CAPABILITY" {
+                        let caps = if attempt == 0 {
+                            "* CAPABILITY IMAP4rev1 IDLE CONDSTORE\r\n"
+                        } else {
+                            "* CAPABILITY IMAP4rev1\r\n"
+                        };
+                        let _ =
+                            reader.get_mut().write_all(caps.as_bytes()).await;
+                        let _ = reader
+                            .get_mut()
+                            .write_all(
+                                format!("{tag} OK CAPABILITY completed\r\n")
+                                    .as_bytes(),
+                            )
+                            .await;
+                    } else if upper.starts_with("LOGIN ") {
+                        if attempt == 0 {
+                            let _ = reader
+                                .get_mut()
+                                .write_all(format!("{tag} OK [CAPABILITY IMAP4rev1 IDLE CONDSTORE MOVE] Logged in\r\n").as_bytes())
+                                .await;
+                        } else {
+                            let _ = reader
+                                .get_mut()
+                                .write_all(format!("{tag} NO [AUTHENTICATIONFAILED] Invalid credentials\r\n").as_bytes())
+                                .await;
+                        }
+                    } else if upper.starts_with("ID ") {
+                        *seen_flag.lock().expect("lock") = true;
+                        let _ = reader
+                            .get_mut()
+                            .write_all(
+                                format!("{tag} OK ID completed\r\n").as_bytes(),
+                            )
+                            .await;
+                    } else if upper == "LOGOUT" {
+                        let _ = reader
+                            .get_mut()
+                            .write_all(
+                                format!("* BYE closing\r\n{tag} OK LOGOUT\r\n")
+                                    .as_bytes(),
+                            )
+                            .await;
+                        break;
+                    }
+                }
+            });
+        }
+    });
+
+    let netease = ProviderRegistry::by_id("netease_163").expect("163");
+    let creds = ImapCredentials::Password {
+        username: "alice@163.com".to_owned(),
+        password: SecretString::new("super-secret-auth-code-99"),
+    };
+    let stream1 = tokio::net::TcpStream::connect(addr)
+        .await
+        .expect("connect 1");
+    let caps = probe_imap_connection_stream(
+        stream1,
+        netease,
+        &creds,
+        Duration::from_secs(5),
+    )
+    .await
+    .expect("probe should succeed");
+    assert!(
+        *seen_id.lock().expect("lock"),
+        "RFC 2971 ID must be sent for 163"
+    );
+    assert!(caps.contains(&"IMAP4REV1".to_owned()));
+    assert!(caps.contains(&"CONDSTORE".to_owned()));
+    assert!(caps.contains(&"MOVE".to_owned()));
+
+    let stream2 = tokio::net::TcpStream::connect(addr)
+        .await
+        .expect("connect 2");
+    let err = probe_imap_connection_stream(
+        stream2,
+        netease,
+        &creds,
+        Duration::from_secs(5),
+    )
+    .await
+    .expect_err("bad creds must fail");
+    assert!(
+        !err.to_string().contains("super-secret-auth-code-99"),
+        "IMAP error must never leak secret password"
+    );
+
+    let stream3 = tokio::net::TcpStream::connect(addr)
+        .await
+        .expect("connect 3");
+    let bad_greeting_err = probe_imap_connection_stream(
+        stream3,
+        netease,
+        &creds,
+        Duration::from_secs(5),
+    )
+    .await
+    .expect_err("bad greeting must fail");
+    assert!(
+        bad_greeting_err
+            .to_string()
+            .contains("unexpected IMAP greeting")
+    );
+}
+
+#[test]
+fn oauth_pkce_s256_client_secret_redaction_and_id_token_extraction() {
+    // RFC 7636 Appendix B test vector.
+    let verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
+    let expected_challenge = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM";
+    assert_eq!(compute_s256_challenge(verifier), expected_challenge);
+    let pkce = PkceSession::from_parts(verifier, "state-123").expect("pkce");
+    assert_eq!(pkce.code_challenge(), expected_challenge);
+
+    for provider in ["gmail", "outlook", "yahoo", "feishu", "lark"] {
+        let cfg = OAuthProviderConfig::for_provider(
+            provider,
+            "client-id-abc",
+            Some("top-secret-client-val".to_owned()),
+            "http://127.0.0.1:4100/oauth/callback",
+        )
+        .expect("oauth provider config");
+        let debug_cfg = format!("{cfg:?}");
+        assert!(debug_cfg.contains("[REDACTED]"));
+        assert!(!debug_cfg.contains("top-secret-client-val"));
+
+        let bundle = StoredOAuthBundle {
+            tokens: OAuthTokenSet {
+                access_token: "acc-1".to_owned(),
+                refresh_token: Some("ref-1".to_owned()),
+                expires_at_epoch: 1_800_000_000,
+                token_type: "Bearer".to_owned(),
+                scope: None,
+            },
+            client_id: Some("client-id-abc".to_owned()),
+            client_secret: Some("top-secret-bundle-val".to_owned()),
+            token_url: None,
+            redirect_uri: Some(
+                "http://127.0.0.1:4100/oauth/callback".to_owned(),
+            ),
+            provider_id: Some(provider.to_owned()),
+        };
+        let debug_bundle = format!("{bundle:?}");
+        assert!(!debug_bundle.contains("top-secret-bundle-val"));
+        let resolved = bundle
+            .resolve_provider_config(provider)
+            .expect("resolve config");
+        assert_eq!(
+            resolved.client_secret.as_deref(),
+            Some("top-secret-bundle-val")
+        );
+    }
+
+    let b64_payload = base64::Engine::encode(
+        &base64::engine::general_purpose::URL_SAFE_NO_PAD,
+        br#"{"sub":"123","email":"oauth-user@gmail.com"}"#,
+    );
+    let fake_jwt = format!("eyJhbGciOiJSUzI1NiJ9.{b64_payload}.sig");
+    assert_eq!(
+        extract_email_from_id_token(&fake_jwt).as_deref(),
+        Some("oauth-user@gmail.com")
+    );
+    let b64_upn = base64::Engine::encode(
+        &base64::engine::general_purpose::URL_SAFE_NO_PAD,
+        br#"{"preferred_username":"ms-user@outlook.com"}"#,
+    );
+    let ms_jwt = format!("eyJ.{b64_upn}.sig");
+    assert_eq!(
+        extract_email_from_id_token(&ms_jwt).as_deref(),
+        Some("ms-user@outlook.com")
+    );
+    assert!(extract_email_from_id_token("not-a-jwt").is_none());
+}
+
+#[test]
+fn oauth_callback_parser_handles_favicon_csrf_state_and_denial() {
+    assert_eq!(
+        parse_oauth_callback_request_line("GET /favicon.ico HTTP/1.1")
+            .expect("favicon ignored"),
+        None
+    );
+    assert_eq!(
+        parse_oauth_callback_request_line(
+            "GET /oauth/callback?code=code123&state=st456 HTTP/1.1"
+        )
+        .expect("code"),
+        Some(OAuthCallbackOutcome::Code {
+            code: "code123".to_owned(),
+            state: "st456".to_owned(),
+        })
+    );
+    assert_eq!(
+        parse_oauth_callback_request_line(
+            "GET /oauth/callback?error=access_denied&error_description=User+denied HTTP/1.1"
+        )
+        .expect("denied"),
+        Some(OAuthCallbackOutcome::AccessDenied {
+            description: Some("User denied".to_owned()),
+        })
+    );
+    assert!(verify_oauth_state("expected-csrf", "expected-csrf").is_ok());
+    assert!(verify_oauth_state("expected-csrf", "tampered-csrf").is_err());
+}
+
+struct RecordingBrowserOpener {
+    urls: Mutex<Vec<String>>,
+    notify: tokio::sync::Notify,
+}
+
+impl RecordingBrowserOpener {
+    fn new() -> Self {
+        Self {
+            urls: Mutex::new(Vec::new()),
+            notify: tokio::sync::Notify::new(),
+        }
+    }
+}
+
+impl BrowserOpener for RecordingBrowserOpener {
+    fn open_url(&self, url: &str) -> Result<(), MailError> {
+        self.urls.lock().expect("lock").push(url.to_owned());
+        self.notify.notify_one();
+        Ok(())
+    }
+}
+
+struct LoopbackPlainHttpOAuthClient;
+
+impl OAuthHttpClient for LoopbackPlainHttpOAuthClient {
+    fn post_form<'a>(
+        &'a self,
+        url: &'a str,
+        form_fields: &'a [(String, String)],
+    ) -> BoxOAuthFuture<'a, OAuthHttpResponse> {
+        Box::pin(async move {
+            let parsed = url::Url::parse(url).expect("token url");
+            let addr = format!(
+                "{}:{}",
+                parsed.host_str().expect("host"),
+                parsed.port_or_known_default().expect("port")
+            );
+            let mut stream = tokio::net::TcpStream::connect(&addr)
+                .await
+                .expect("connect mock http");
+            let body = {
+                let mut ser =
+                    url::form_urlencoded::Serializer::new(String::new());
+                for (k, v) in form_fields {
+                    ser.append_pair(k, v);
+                }
+                ser.finish()
+            };
+            let req = format!(
+                "POST {} HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                parsed.path(),
+                body.len()
+            );
+            stream.write_all(req.as_bytes()).await.expect("write req");
+            stream.flush().await.expect("flush req");
+            let mut raw = String::new();
+            tokio::io::AsyncReadExt::read_to_string(&mut stream, &mut raw)
+                .await
+                .expect("read resp");
+            let (head, resp_body) =
+                raw.split_once("\r\n\r\n").expect("http split");
+            let status: u16 = head
+                .lines()
+                .next()
+                .and_then(|l| l.split_whitespace().nth(1))
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(500);
+            Ok(OAuthHttpResponse {
+                status,
+                body: resp_body.to_owned(),
+            })
+        })
+    }
+}
+
+#[tokio::test]
+async fn oauth_loopback_flow_end_to_end_and_security_cases() {
+    // Spin up a real loopback HTTP token server to verify exact POST body
+    // (`code`, `code_verifier`, `client_secret`, `redirect_uri`) and ID token
+    // email decoding.
+    let token_listener =
+        TcpListener::bind(("127.0.0.1", 0)).await.expect("bind");
+    let token_addr = token_listener.local_addr().expect("token addr");
+    let captured_form = Arc::new(Mutex::new(HashMap::<String, String>::new()));
+    let captured_form_srv = captured_form.clone();
+
+    tokio::spawn(async move {
+        if let Ok((mut sock, _)) = token_listener.accept().await {
+            let mut buf = vec![0_u8; 4096];
+            let n = tokio::io::AsyncReadExt::read(&mut sock, &mut buf)
+                .await
+                .unwrap_or(0);
+            let raw = String::from_utf8_lossy(&buf[..n]).into_owned();
+            if let Some((_, body)) = raw.split_once("\r\n\r\n") {
+                let mut map = captured_form_srv.lock().expect("lock");
+                for (k, v) in url::form_urlencoded::parse(body.as_bytes()) {
+                    map.insert(k.into_owned(), v.into_owned());
+                }
+            }
+            let payload_b64 = base64::Engine::encode(
+                &base64::engine::general_purpose::URL_SAFE_NO_PAD,
+                br#"{"email":"verified-oauth@gmail.com"}"#,
+            );
+            let json = format!(
+                r#"{{"access_token":"ya29.loopback","refresh_token":"1//ref-loop","expires_in":3600,"token_type":"Bearer","id_token":"eyJ.{payload_b64}.sig"}}"#
+            );
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{json}",
+                json.len()
+            );
+            let _ = sock.write_all(resp.as_bytes()).await;
+            let _ = sock.flush().await;
+        }
+    });
+
+    // 1. Full success with preconnect EOF + `/favicon.ico` noise before callback.
+    let cb_listener =
+        TcpListener::bind(("127.0.0.1", 0)).await.expect("cb bind");
+    let cb_port = cb_listener.local_addr().expect("cb addr").port();
+    let redirect_uri = format!("http://127.0.0.1:{cb_port}/oauth/callback");
+    let mut cfg = OAuthProviderConfig::gmail("client-e2e", &redirect_uri)
+        .with_client_secret(Some("secret-e2e".to_owned()));
+    cfg.token_url = format!("http://{token_addr}/token");
+    let opener = Arc::new(RecordingBrowserOpener::new());
+    let http = LoopbackPlainHttpOAuthClient;
+
+    let opener_wait = opener.clone();
+    tokio::spawn(async move {
+        opener_wait.notify.notified().await;
+        let auth_url = opener_wait.urls.lock().expect("lock")[0].clone();
+        let parsed = url::Url::parse(&auth_url).expect("auth url");
+        let state = parsed
+            .query_pairs()
+            .find_map(|(k, v)| (k == "state").then(|| v.into_owned()))
+            .expect("state in auth url");
+
+        // Speculative empty preconnect socket dropped immediately.
+        let preconnect = tokio::net::TcpStream::connect(("127.0.0.1", cb_port))
+            .await
+            .expect("preconnect");
+        drop(preconnect);
+
+        // Browser /favicon.ico side request gets 404 without breaking wait.
+        let mut fav = tokio::net::TcpStream::connect(("127.0.0.1", cb_port))
+            .await
+            .expect("favicon");
+        fav.write_all(b"GET /favicon.ico HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+            .await
+            .expect("write fav");
+        let mut fav_resp = String::new();
+        let _ =
+            tokio::io::AsyncReadExt::read_to_string(&mut fav, &mut fav_resp)
+                .await;
+        assert!(fav_resp.starts_with("HTTP/1.1 404"));
+
+        // Actual OAuth callback redirect.
+        let mut cb = tokio::net::TcpStream::connect(("127.0.0.1", cb_port))
+            .await
+            .expect("cb");
+        let req = format!(
+            "GET /oauth/callback?code=auth-code-e2e&state={state} HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"
+        );
+        cb.write_all(req.as_bytes()).await.expect("write cb");
+        let mut cb_resp = String::new();
+        let _ = tokio::io::AsyncReadExt::read_to_string(&mut cb, &mut cb_resp)
+            .await;
+        assert!(cb_resp.starts_with("HTTP/1.1 200 OK"));
+    });
+
+    let outcome = run_oauth_pkce_loopback_with_listener(
+        cb_listener,
+        &cfg,
+        &http,
+        opener.as_ref(),
+        Some("hint@gmail.com"),
+        Duration::from_secs(5),
+    )
+    .await;
+    match outcome {
+        OAuthLoopbackFlowOutcome::Authorized {
+            tokens,
+            email,
+            redirect_uri: ruri,
+        } => {
+            assert_eq!(tokens.access_token, "ya29.loopback");
+            assert_eq!(tokens.refresh_token.as_deref(), Some("1//ref-loop"));
+            assert_eq!(email.as_deref(), Some("verified-oauth@gmail.com"));
+            assert_eq!(ruri, redirect_uri);
+        }
+        other => panic!("expected Authorized, got {other:?}"),
+    }
+    let form = captured_form.lock().expect("lock").clone();
+    assert_eq!(form.get("code").map(String::as_str), Some("auth-code-e2e"));
+    assert_eq!(
+        form.get("client_secret").map(String::as_str),
+        Some("secret-e2e")
+    );
+    assert!(
+        form.get("code_verifier").is_some_and(|v| v.len() >= 43),
+        "code_verifier must be posted in token exchange"
+    );
+
+    // 2. CSRF state mismatch rejects cleanly with Failed + HTTP 400.
+    let cb_csrf = TcpListener::bind(("127.0.0.1", 0)).await.expect("csrf");
+    let csrf_port = cb_csrf.local_addr().expect("addr").port();
+    let cfg_csrf = OAuthProviderConfig::gmail(
+        "client-e2e",
+        format!("http://127.0.0.1:{csrf_port}/oauth/callback"),
+    );
+    let opener_csrf = Arc::new(RecordingBrowserOpener::new());
+    let opener_csrf_wait = opener_csrf.clone();
+    tokio::spawn(async move {
+        opener_csrf_wait.notify.notified().await;
+        let mut cb = tokio::net::TcpStream::connect(("127.0.0.1", csrf_port))
+            .await
+            .expect("cb");
+        cb.write_all(
+            b"GET /oauth/callback?code=c&state=wrong-state HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
+        )
+        .await
+        .expect("write");
+        let mut resp = String::new();
+        let _ =
+            tokio::io::AsyncReadExt::read_to_string(&mut cb, &mut resp).await;
+        assert!(resp.starts_with("HTTP/1.1 400"));
+    });
+    let csrf_outcome = run_oauth_pkce_loopback_with_listener(
+        cb_csrf,
+        &cfg_csrf,
+        &http,
+        opener_csrf.as_ref(),
+        None,
+        Duration::from_secs(5),
+    )
+    .await;
+    assert!(matches!(
+        csrf_outcome,
+        OAuthLoopbackFlowOutcome::Failed { .. }
+    ));
+
+    // 3. access_denied returns Cancelled.
+    let cb_deny = TcpListener::bind(("127.0.0.1", 0)).await.expect("deny");
+    let deny_port = cb_deny.local_addr().expect("addr").port();
+    let cfg_deny = OAuthProviderConfig::gmail(
+        "client-e2e",
+        format!("http://127.0.0.1:{deny_port}/oauth/callback"),
+    );
+    let opener_deny = Arc::new(RecordingBrowserOpener::new());
+    let opener_deny_wait = opener_deny.clone();
+    tokio::spawn(async move {
+        opener_deny_wait.notify.notified().await;
+        let mut cb = tokio::net::TcpStream::connect(("127.0.0.1", deny_port))
+            .await
+            .expect("cb");
+        cb.write_all(
+            b"GET /oauth/callback?error=access_denied HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
+        )
+        .await
+        .expect("write");
+    });
+    let deny_outcome = run_oauth_pkce_loopback_with_listener(
+        cb_deny,
+        &cfg_deny,
+        &http,
+        opener_deny.as_ref(),
+        None,
+        Duration::from_secs(5),
+    )
+    .await;
+    assert!(matches!(
+        deny_outcome,
+        OAuthLoopbackFlowOutcome::Cancelled { .. }
+    ));
+
+    // 4. Callback timeout returns Cancelled.
+    let cb_timeout = TcpListener::bind(("127.0.0.1", 0)).await.expect("to");
+    let to_port = cb_timeout.local_addr().expect("addr").port();
+    let cfg_to = OAuthProviderConfig::gmail(
+        "client-e2e",
+        format!("http://127.0.0.1:{to_port}/oauth/callback"),
+    );
+    let opener_to = RecordingBrowserOpener::new();
+    let to_outcome = run_oauth_pkce_loopback_with_listener(
+        cb_timeout,
+        &cfg_to,
+        &http,
+        &opener_to,
+        None,
+        Duration::from_millis(60),
+    )
+    .await;
+    assert!(matches!(
+        to_outcome,
+        OAuthLoopbackFlowOutcome::Cancelled { .. }
+    ));
 }

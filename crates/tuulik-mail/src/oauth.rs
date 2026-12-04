@@ -26,9 +26,9 @@ use rustls::{ClientConfig, RootCertStore};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpStream;
+use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Mutex, watch};
-use tokio::time::timeout;
+use tokio::time::{Instant, timeout};
 use tokio_rustls::TlsConnector;
 use tuulik_core::{
     LazyCredentialStore, MAIL_CREDENTIAL_SERVICE, SecretString, SyncStatus,
@@ -49,15 +49,44 @@ const MAX_OAUTH_RESPONSE_BYTES: usize = 256 * 1024;
 const OAUTH_HTTP_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// Built-in or BYO `OAuth2` endpoint configuration.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+///
+/// Optional `client_secret` is zeroized on drop and redacted in [`fmt::Debug`].
+#[derive(
+    Clone, PartialEq, Eq, Serialize, Deserialize, Zeroize, ZeroizeOnDrop,
+)]
 #[serde(rename_all = "camelCase")]
 pub struct OAuthProviderConfig {
+    #[zeroize(skip)]
     pub provider_id: String,
+    #[zeroize(skip)]
     pub client_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_secret: Option<String>,
+    #[zeroize(skip)]
     pub auth_url: String,
+    #[zeroize(skip)]
     pub token_url: String,
+    #[zeroize(skip)]
     pub redirect_uri: String,
+    #[zeroize(skip)]
     pub scopes: Vec<String>,
+}
+
+impl fmt::Debug for OAuthProviderConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("OAuthProviderConfig")
+            .field("provider_id", &self.provider_id)
+            .field("client_id", &self.client_id)
+            .field(
+                "client_secret",
+                &self.client_secret.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field("auth_url", &self.auth_url)
+            .field("token_url", &self.token_url)
+            .field("redirect_uri", &self.redirect_uri)
+            .field("scopes", &self.scopes)
+            .finish()
+    }
 }
 
 impl OAuthProviderConfig {
@@ -69,10 +98,15 @@ impl OAuthProviderConfig {
         Self {
             provider_id: "gmail".to_owned(),
             client_id: client_id.into(),
+            client_secret: None,
             auth_url: "https://accounts.google.com/o/oauth2/v2/auth".to_owned(),
             token_url: "https://oauth2.googleapis.com/token".to_owned(),
             redirect_uri: redirect_uri.into(),
-            scopes: vec!["https://mail.google.com/".to_owned()],
+            scopes: vec![
+                "https://mail.google.com/".to_owned(),
+                "openid".to_owned(),
+                "email".to_owned(),
+            ],
         }
     }
 
@@ -84,6 +118,7 @@ impl OAuthProviderConfig {
         Self {
             provider_id: "outlook".to_owned(),
             client_id: client_id.into(),
+            client_secret: None,
             auth_url:
                 "https://login.microsoftonline.com/common/oauth2/v2.0/authorize"
                     .to_owned(),
@@ -95,8 +130,105 @@ impl OAuthProviderConfig {
                 "https://outlook.office.com/IMAP.AccessAsUser.All".to_owned(),
                 "https://outlook.office.com/SMTP.Send".to_owned(),
                 "offline_access".to_owned(),
+                "openid".to_owned(),
+                "email".to_owned(),
             ],
         }
+    }
+
+    /// Yahoo Mail `OAuth2` PKCE configuration (BYO Client ID).
+    pub fn yahoo(
+        client_id: impl Into<String>,
+        redirect_uri: impl Into<String>,
+    ) -> Self {
+        Self {
+            provider_id: "yahoo".to_owned(),
+            client_id: client_id.into(),
+            client_secret: None,
+            auth_url: "https://api.login.yahoo.com/oauth2/request_auth"
+                .to_owned(),
+            token_url: "https://api.login.yahoo.com/oauth2/get_token"
+                .to_owned(),
+            redirect_uri: redirect_uri.into(),
+            scopes: vec![
+                "mail-w".to_owned(),
+                "openid".to_owned(),
+                "email".to_owned(),
+            ],
+        }
+    }
+
+    /// Feishu Mail `OAuth2` PKCE configuration (BYO Client ID).
+    pub fn feishu(
+        client_id: impl Into<String>,
+        redirect_uri: impl Into<String>,
+    ) -> Self {
+        Self {
+            provider_id: "feishu".to_owned(),
+            client_id: client_id.into(),
+            client_secret: None,
+            auth_url:
+                "https://accounts.feishu.cn/open-apis/authen/v1/authorize"
+                    .to_owned(),
+            token_url: "https://open.feishu.cn/open-apis/authen/v2/oauth/token"
+                .to_owned(),
+            redirect_uri: redirect_uri.into(),
+            scopes: vec![
+                "offline_access".to_owned(),
+                "mail:user_mailbox.message:readonly".to_owned(),
+            ],
+        }
+    }
+
+    /// Lark Mail `OAuth2` PKCE configuration (BYO Client ID).
+    pub fn lark(
+        client_id: impl Into<String>,
+        redirect_uri: impl Into<String>,
+    ) -> Self {
+        Self {
+            provider_id: "lark".to_owned(),
+            client_id: client_id.into(),
+            client_secret: None,
+            auth_url:
+                "https://accounts.larksuite.com/open-apis/authen/v1/authorize"
+                    .to_owned(),
+            token_url:
+                "https://open.larksuite.com/open-apis/authen/v2/oauth/token"
+                    .to_owned(),
+            redirect_uri: redirect_uri.into(),
+            scopes: vec![
+                "offline_access".to_owned(),
+                "mail:user_mailbox.message:readonly".to_owned(),
+            ],
+        }
+    }
+
+    /// Attach an optional `client_secret` (trimmed; empty values clear it).
+    #[must_use]
+    pub fn with_client_secret(mut self, secret: Option<String>) -> Self {
+        self.client_secret = secret
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty());
+        self
+    }
+
+    /// Build a provider `OAuth2` config for any built-in `OAuth2`-capable
+    /// provider (`gmail`, `outlook`, `yahoo`, `feishu`, `lark`).
+    pub fn for_provider(
+        provider_id: &str,
+        client_id: impl Into<String>,
+        client_secret: Option<String>,
+        redirect_uri: impl Into<String>,
+    ) -> Option<Self> {
+        let base = match provider_id.trim() {
+            "gmail" => Self::gmail(client_id, redirect_uri),
+            "outlook" => Self::outlook(client_id, redirect_uri),
+            "yahoo" => Self::yahoo(client_id, redirect_uri),
+            "feishu" => Self::feishu(client_id, redirect_uri),
+            "lark" => Self::lark(client_id, redirect_uri),
+            _ => return None,
+        };
+        Some(base.with_client_secret(client_secret))
     }
 }
 
@@ -331,18 +463,26 @@ impl OAuthTokenSet {
 /// Fully backwards-compatible with plain [`OAuthTokenSet`] JSON while allowing
 /// optional client metadata (`clientId`, `tokenUrl`, `redirectUri`,
 /// `providerId`) to ride alongside tokens for headless single-flight refresh.
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(
+    Clone, PartialEq, Eq, Serialize, Deserialize, Zeroize, ZeroizeOnDrop,
+)]
 #[serde(rename_all = "camelCase")]
 pub struct StoredOAuthBundle {
     #[serde(flatten)]
     pub tokens: OAuthTokenSet,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[zeroize(skip)]
     pub client_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_secret: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[zeroize(skip)]
     pub token_url: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[zeroize(skip)]
     pub redirect_uri: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[zeroize(skip)]
     pub provider_id: Option<String>,
 }
 
@@ -351,6 +491,10 @@ impl fmt::Debug for StoredOAuthBundle {
         f.debug_struct("StoredOAuthBundle")
             .field("tokens", &self.tokens)
             .field("client_id", &self.client_id)
+            .field(
+                "client_secret",
+                &self.client_secret.as_ref().map(|_| "[REDACTED]"),
+            )
             .field("token_url", &self.token_url)
             .field("redirect_uri", &self.redirect_uri)
             .field("provider_id", &self.provider_id)
@@ -382,6 +526,12 @@ impl StoredOAuthBundle {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .unwrap_or("http://127.0.0.1/callback");
+        let client_secret = self
+            .client_secret
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
 
         if let Some(token_url) = self
             .token_url
@@ -389,33 +539,31 @@ impl StoredOAuthBundle {
             .map(str::trim)
             .filter(|s| !s.is_empty())
         {
-            let mut base = match provider_id {
-                "gmail" => OAuthProviderConfig::gmail(client_id, redirect_uri),
-                "outlook" => {
-                    OAuthProviderConfig::outlook(client_id, redirect_uri)
-                }
-                other => OAuthProviderConfig {
-                    provider_id: other.to_owned(),
-                    client_id: client_id.to_owned(),
-                    auth_url: token_url.to_owned(),
-                    token_url: token_url.to_owned(),
-                    redirect_uri: redirect_uri.to_owned(),
-                    scopes: Vec::new(),
-                },
-            };
+            let mut base = OAuthProviderConfig::for_provider(
+                provider_id,
+                client_id,
+                client_secret.clone(),
+                redirect_uri,
+            )
+            .unwrap_or_else(|| OAuthProviderConfig {
+                provider_id: provider_id.to_owned(),
+                client_id: client_id.to_owned(),
+                client_secret,
+                auth_url: token_url.to_owned(),
+                token_url: token_url.to_owned(),
+                redirect_uri: redirect_uri.to_owned(),
+                scopes: Vec::new(),
+            });
             token_url.clone_into(&mut base.token_url);
             return Some(base);
         }
 
-        match provider_id {
-            "gmail" => {
-                Some(OAuthProviderConfig::gmail(client_id, redirect_uri))
-            }
-            "outlook" => {
-                Some(OAuthProviderConfig::outlook(client_id, redirect_uri))
-            }
-            _ => None,
-        }
+        OAuthProviderConfig::for_provider(
+            provider_id,
+            client_id,
+            client_secret,
+            redirect_uri,
+        )
     }
 }
 
@@ -666,6 +814,45 @@ struct RawTokenResponse {
     token_type: Option<String>,
     #[serde(default)]
     scope: Option<String>,
+    #[serde(default)]
+    id_token: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct RawIdTokenClaims {
+    #[serde(default)]
+    email: Option<String>,
+    #[serde(default)]
+    preferred_username: Option<String>,
+    #[serde(default)]
+    upn: Option<String>,
+}
+
+/// Extract an account email address from a JWT `id_token` payload when present
+/// (`email`, `preferred_username`, or `upn` claims).
+pub fn extract_email_from_id_token(id_token: &str) -> Option<String> {
+    let mut parts = id_token.split('.');
+    let _header = parts.next()?;
+    let payload_b64 = parts.next()?;
+    let _sig = parts.next()?;
+    let payload_bytes = URL_SAFE_NO_PAD
+        .decode(payload_b64.as_bytes())
+        .or_else(|_| {
+            base64::engine::general_purpose::URL_SAFE.decode(payload_b64)
+        })
+        .ok()?;
+    let claims: RawIdTokenClaims =
+        serde_json::from_slice(&payload_bytes).ok()?;
+    for raw in [claims.email, claims.preferred_username, claims.upn]
+        .into_iter()
+        .flatten()
+    {
+        let trimmed = raw.trim();
+        if !trimmed.is_empty() && trimmed.contains('@') {
+            return Some(trimmed.to_owned());
+        }
+    }
+    None
 }
 
 #[derive(Deserialize)]
@@ -685,20 +872,53 @@ pub async fn exchange_authorization_code(
     authorization_code: &str,
     now_epoch: i64,
 ) -> Result<OAuthTokenSet, MailError> {
+    let (tokens, _) = exchange_authorization_code_with_id_token(
+        client,
+        config,
+        pkce,
+        authorization_code,
+        now_epoch,
+    )
+    .await?;
+    Ok(tokens)
+}
+
+/// Exchange an authorization code + PKCE `code_verifier` for an
+/// [`OAuthTokenSet`] and any optional email claim decoded from `id_token`.
+pub async fn exchange_authorization_code_with_id_token(
+    client: &dyn OAuthHttpClient,
+    config: &OAuthProviderConfig,
+    pkce: &PkceSession,
+    authorization_code: &str,
+    now_epoch: i64,
+) -> Result<(OAuthTokenSet, Option<String>), MailError> {
     if authorization_code.trim().is_empty() {
         return Err(MailError::OAuth(
             "authorization code must not be empty".to_owned(),
         ));
     }
-    let form = vec![
+    let mut form = vec![
         ("grant_type".to_owned(), "authorization_code".to_owned()),
         ("client_id".to_owned(), config.client_id.clone()),
         ("code".to_owned(), authorization_code.trim().to_owned()),
         ("redirect_uri".to_owned(), config.redirect_uri.clone()),
         ("code_verifier".to_owned(), pkce.code_verifier().to_owned()),
     ];
+    if let Some(secret) = config
+        .client_secret
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        form.push(("client_secret".to_owned(), secret.to_owned()));
+    }
     let resp = client.post_form(&config.token_url, &form).await?;
-    parse_token_response(&resp, None, now_epoch, &config.provider_id)
+    parse_token_response_with_id_token(
+        &resp,
+        None,
+        now_epoch,
+        &config.provider_id,
+    )
 }
 
 fn parse_token_response(
@@ -707,6 +927,21 @@ fn parse_token_response(
     now_epoch: i64,
     account_id: &str,
 ) -> Result<OAuthTokenSet, MailError> {
+    let (tokens, _) = parse_token_response_with_id_token(
+        resp,
+        previous_refresh_token,
+        now_epoch,
+        account_id,
+    )?;
+    Ok(tokens)
+}
+
+fn parse_token_response_with_id_token(
+    resp: &OAuthHttpResponse,
+    previous_refresh_token: Option<&str>,
+    now_epoch: i64,
+    account_id: &str,
+) -> Result<(OAuthTokenSet, Option<String>), MailError> {
     if (200..300).contains(&resp.status) {
         let parsed: RawTokenResponse = serde_json::from_str(&resp.body)
             .map_err(|err| {
@@ -722,15 +957,22 @@ fn parse_token_response(
             .refresh_token
             .filter(|s| !s.is_empty())
             .or_else(|| previous_refresh_token.map(str::to_owned));
-        return Ok(OAuthTokenSet {
-            access_token: parsed.access_token,
-            refresh_token,
-            expires_at_epoch: now_epoch.saturating_add(expires_in),
-            token_type: parsed
-                .token_type
-                .unwrap_or_else(|| "Bearer".to_owned()),
-            scope: parsed.scope,
-        });
+        let email = parsed
+            .id_token
+            .as_deref()
+            .and_then(extract_email_from_id_token);
+        return Ok((
+            OAuthTokenSet {
+                access_token: parsed.access_token,
+                refresh_token,
+                expires_at_epoch: now_epoch.saturating_add(expires_in),
+                token_type: parsed
+                    .token_type
+                    .unwrap_or_else(|| "Bearer".to_owned()),
+                scope: parsed.scope,
+            },
+            email,
+        ));
     }
 
     let err_payload =
@@ -806,7 +1048,7 @@ impl OAuthCredentialBackend for LazyStoreOAuthBackend {
                 "corrupted stored OAuth token bundle: {err}"
             ))
         })?;
-        Ok(Some(parsed.tokens))
+        Ok(Some(parsed.tokens.clone()))
     }
 
     fn save_token_set(
@@ -823,6 +1065,9 @@ impl OAuthCredentialBackend for LazyStoreOAuthBackend {
         let bundle = StoredOAuthBundle {
             tokens: tokens.clone(),
             client_id: existing_meta.as_ref().and_then(|m| m.client_id.clone()),
+            client_secret: existing_meta
+                .as_ref()
+                .and_then(|m| m.client_secret.clone()),
             token_url: existing_meta.as_ref().and_then(|m| m.token_url.clone()),
             redirect_uri: existing_meta
                 .as_ref()
@@ -1133,11 +1378,19 @@ impl SingleFlightTokenRefresher {
             return RefreshOutcome::AuthExpired(account_id.to_owned());
         };
 
-        let form = vec![
+        let mut form = vec![
             ("grant_type".to_owned(), "refresh_token".to_owned()),
             ("client_id".to_owned(), config.client_id.clone()),
             ("refresh_token".to_owned(), refresh_token.to_owned()),
         ];
+        if let Some(secret) = config
+            .client_secret
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            form.push(("client_secret".to_owned(), secret.to_owned()));
+        }
 
         let resp = match self.http.post_form(&config.token_url, &form).await {
             Ok(resp) => resp,
@@ -1270,6 +1523,432 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
         diff |= lhs ^ rhs;
     }
     diff == 0
+}
+
+/// Default callback path on the ephemeral `127.0.0.1:0` loopback listener.
+pub const OAUTH_CALLBACK_PATH: &str = "/oauth/callback";
+
+/// Default maximum time waiting for the user to finish browser authorization.
+pub const DEFAULT_OAUTH_CALLBACK_TIMEOUT: Duration = Duration::from_mins(3);
+
+/// Maximum HTTP request header buffer accepted on the loopback callback socket.
+const MAX_CALLBACK_REQUEST_BYTES: usize = 8 * 1024;
+
+/// Per-connection deadline while waiting for HTTP bytes from a browser socket
+/// (handles speculative TCP preconnects cleanly).
+const CALLBACK_SOCKET_READ_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Abstraction for launching the system web browser (implemented by
+/// desktop/platform layers outside `tuulik-mail` to keep core crates 100%
+/// cross-platform).
+pub trait BrowserOpener: Send + Sync {
+    fn open_url(&self, url: &str) -> Result<(), MailError>;
+}
+
+/// Parsed query outcome from a loopback `OAuth2` redirect request line.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum OAuthCallbackOutcome {
+    Code {
+        code: String,
+        state: String,
+    },
+    AccessDenied {
+        description: Option<String>,
+    },
+    ProviderError {
+        error: String,
+        description: Option<String>,
+    },
+}
+
+/// Outcome returned by [`run_oauth_pkce_loopback_flow`].
+///
+/// Embedded [`OAuthTokenSet`] redacts `access_token` and `refresh_token` in
+/// [`fmt::Debug`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum OAuthLoopbackFlowOutcome {
+    Authorized {
+        tokens: OAuthTokenSet,
+        email: Option<String>,
+        redirect_uri: String,
+    },
+    Cancelled {
+        message: String,
+    },
+    Failed {
+        message: String,
+    },
+}
+
+/// Parse an HTTP/1.x request line arriving on the loopback listener.
+///
+/// Returns `Ok(None)` when the path is not [`OAUTH_CALLBACK_PATH`] (for
+/// example `/favicon.ico`) so unrelated browser requests can return `404`
+/// without aborting the flow.
+pub fn parse_oauth_callback_request_line(
+    request_line: &str,
+) -> Result<Option<OAuthCallbackOutcome>, MailError> {
+    let trimmed = request_line.trim();
+    if trimmed.is_empty() {
+        return Err(MailError::OAuth(
+            "empty OAuth2 callback request".to_owned(),
+        ));
+    }
+    let mut parts = trimmed.split_whitespace();
+    let method = parts.next().ok_or_else(|| {
+        MailError::OAuth("malformed OAuth2 callback request line".to_owned())
+    })?;
+    let target = parts.next().ok_or_else(|| {
+        MailError::OAuth("OAuth2 callback request missing path".to_owned())
+    })?;
+    if !method.eq_ignore_ascii_case("GET") {
+        return Ok(None);
+    }
+    let parsed =
+        Url::parse(&format!("http://127.0.0.1{target}")).map_err(|err| {
+            MailError::OAuth(format!("invalid callback URL: {err}"))
+        })?;
+    if parsed.path() != OAUTH_CALLBACK_PATH {
+        return Ok(None);
+    }
+
+    let mut code: Option<String> = None;
+    let mut state: Option<String> = None;
+    let mut error: Option<String> = None;
+    let mut description: Option<String> = None;
+
+    for (k, v) in parsed.query_pairs() {
+        let value = v.into_owned();
+        match k.as_ref() {
+            "code" if !value.is_empty() => code = Some(value),
+            "state" if !value.is_empty() => state = Some(value),
+            "error" if !value.is_empty() => error = Some(value),
+            "error_description" if !value.is_empty() => {
+                description = Some(value);
+            }
+            _ => {}
+        }
+    }
+
+    if let Some(err_code) = error {
+        if err_code.eq_ignore_ascii_case("access_denied") {
+            return Ok(Some(OAuthCallbackOutcome::AccessDenied {
+                description,
+            }));
+        }
+        return Ok(Some(OAuthCallbackOutcome::ProviderError {
+            error: err_code,
+            description,
+        }));
+    }
+
+    let Some(code) = code else {
+        return Err(MailError::OAuth(
+            "OAuth2 callback missing authorization code".to_owned(),
+        ));
+    };
+    let Some(state) = state else {
+        return Err(MailError::OAuth(
+            "OAuth2 callback missing CSRF state parameter".to_owned(),
+        ));
+    };
+
+    Ok(Some(OAuthCallbackOutcome::Code { code, state }))
+}
+
+/// Bind an ephemeral `127.0.0.1:0` HTTP callback server, open the system browser
+/// to `provider_id`'s PKCE authorization URL, validate CSRF `state`, and
+/// exchange the code for [`OAuthTokenSet`].
+pub async fn run_oauth_pkce_loopback_flow(
+    client: &dyn OAuthHttpClient,
+    browser_opener: &dyn BrowserOpener,
+    provider_id: &str,
+    client_id: &str,
+    client_secret: Option<String>,
+    login_hint: Option<&str>,
+    callback_timeout: Duration,
+) -> OAuthLoopbackFlowOutcome {
+    let listener = match TcpListener::bind(("127.0.0.1", 0)).await {
+        Ok(l) => l,
+        Err(err) => {
+            return OAuthLoopbackFlowOutcome::Failed {
+                message: format!(
+                    "failed to bind local OAuth2 callback listener: {err}"
+                ),
+            };
+        }
+    };
+    let port = match listener.local_addr() {
+        Ok(addr) => addr.port(),
+        Err(err) => {
+            return OAuthLoopbackFlowOutcome::Failed {
+                message: format!(
+                    "failed to inspect local OAuth2 callback port: {err}"
+                ),
+            };
+        }
+    };
+    let redirect_uri = format!("http://127.0.0.1:{port}{OAUTH_CALLBACK_PATH}");
+    let Some(config) = OAuthProviderConfig::for_provider(
+        provider_id,
+        client_id.trim(),
+        client_secret,
+        redirect_uri.clone(),
+    ) else {
+        return OAuthLoopbackFlowOutcome::Failed {
+            message: format!(
+                "OAuth2 PKCE is not supported for provider `{provider_id}`"
+            ),
+        };
+    };
+
+    run_oauth_pkce_loopback_with_listener(
+        listener,
+        &config,
+        client,
+        browser_opener,
+        login_hint,
+        callback_timeout,
+    )
+    .await
+}
+
+/// Inner loopback PKCE runner accepting a pre-built [`OAuthProviderConfig`]
+/// and bound [`TcpListener`] (enables deterministic mock endpoint testing).
+pub async fn run_oauth_pkce_loopback_with_listener(
+    listener: TcpListener,
+    config: &OAuthProviderConfig,
+    client: &dyn OAuthHttpClient,
+    browser_opener: &dyn BrowserOpener,
+    login_hint: Option<&str>,
+    callback_timeout: Duration,
+) -> OAuthLoopbackFlowOutcome {
+    let pkce = PkceSession::generate();
+    let auth_url = match build_authorization_url(config, &pkce, login_hint) {
+        Ok(url) => url,
+        Err(err) => {
+            return OAuthLoopbackFlowOutcome::Failed {
+                message: err.to_string(),
+            };
+        }
+    };
+    if let Err(err) = browser_opener.open_url(&auth_url) {
+        return OAuthLoopbackFlowOutcome::Failed {
+            message: format!(
+                "failed to launch system browser for OAuth2: {err}"
+            ),
+        };
+    }
+
+    let deadline = Instant::now() + callback_timeout;
+    loop {
+        let now = Instant::now();
+        if now >= deadline {
+            return OAuthLoopbackFlowOutcome::Cancelled {
+                message: "OAuth2 authorization timed out before receiving browser callback".to_owned(),
+            };
+        }
+        let remaining = deadline.saturating_duration_since(now);
+        let accepted = match timeout(remaining, listener.accept()).await {
+            Ok(Ok((stream, _peer))) => stream,
+            Ok(Err(err)) => {
+                return OAuthLoopbackFlowOutcome::Failed {
+                    message: format!(
+                        "OAuth2 loopback listener accept error: {err}"
+                    ),
+                };
+            }
+            Err(_) => {
+                return OAuthLoopbackFlowOutcome::Cancelled {
+                    message: "OAuth2 authorization timed out before receiving browser callback".to_owned(),
+                };
+            }
+        };
+
+        let read_budget = CALLBACK_SOCKET_READ_TIMEOUT
+            .min(deadline.saturating_duration_since(Instant::now()));
+        let mut stream = accepted;
+        let Some(request_line) =
+            read_http_request_line(&mut stream, read_budget).await
+        else {
+            continue;
+        };
+
+        let outcome = match parse_oauth_callback_request_line(&request_line) {
+            Ok(Some(outcome)) => outcome,
+            Ok(None) => {
+                write_http_response(&mut stream, "404 Not Found", "Not Found")
+                    .await;
+                continue;
+            }
+            Err(err) => {
+                write_http_response(
+                    &mut stream,
+                    "400 Bad Request",
+                    CALLBACK_ERROR_HTML,
+                )
+                .await;
+                return OAuthLoopbackFlowOutcome::Failed {
+                    message: err.to_string(),
+                };
+            }
+        };
+
+        match outcome {
+            OAuthCallbackOutcome::AccessDenied { description } => {
+                write_http_response(
+                    &mut stream,
+                    "400 Bad Request",
+                    CALLBACK_CANCELLED_HTML,
+                )
+                .await;
+                let msg = description
+                    .as_deref()
+                    .filter(|s| !s.trim().is_empty())
+                    .map_or_else(
+                        || {
+                            "OAuth2 authorization was cancelled by user"
+                                .to_owned()
+                        },
+                        |d| format!("OAuth2 authorization cancelled: {d}"),
+                    );
+                return OAuthLoopbackFlowOutcome::Cancelled { message: msg };
+            }
+            OAuthCallbackOutcome::ProviderError { error, description } => {
+                write_http_response(
+                    &mut stream,
+                    "400 Bad Request",
+                    CALLBACK_ERROR_HTML,
+                )
+                .await;
+                let msg = description
+                    .as_deref()
+                    .filter(|s| !s.trim().is_empty())
+                    .map_or_else(
+                        || format!("OAuth2 provider rejected authorization: {error}"),
+                        |d| format!("OAuth2 provider error ({error}): {d}"),
+                    );
+                return OAuthLoopbackFlowOutcome::Failed { message: msg };
+            }
+            OAuthCallbackOutcome::Code { code, state } => {
+                if let Err(err) = verify_oauth_state(pkce.state(), &state) {
+                    write_http_response(
+                        &mut stream,
+                        "400 Bad Request",
+                        CALLBACK_ERROR_HTML,
+                    )
+                    .await;
+                    return OAuthLoopbackFlowOutcome::Failed {
+                        message: err.to_string(),
+                    };
+                }
+
+                match exchange_authorization_code_with_id_token(
+                    client,
+                    config,
+                    &pkce,
+                    &code,
+                    unix_now_secs(),
+                )
+                .await
+                {
+                    Ok((tokens, id_email)) => {
+                        write_http_response(
+                            &mut stream,
+                            "200 OK",
+                            CALLBACK_SUCCESS_HTML,
+                        )
+                        .await;
+                        return OAuthLoopbackFlowOutcome::Authorized {
+                            tokens,
+                            email: id_email.or_else(|| {
+                                login_hint
+                                    .map(str::trim)
+                                    .filter(|s| {
+                                        !s.is_empty() && s.contains('@')
+                                    })
+                                    .map(str::to_owned)
+                            }),
+                            redirect_uri: config.redirect_uri.clone(),
+                        };
+                    }
+                    Err(err) => {
+                        write_http_response(
+                            &mut stream,
+                            "400 Bad Request",
+                            CALLBACK_ERROR_HTML,
+                        )
+                        .await;
+                        return OAuthLoopbackFlowOutcome::Failed {
+                            message: err.to_string(),
+                        };
+                    }
+                }
+            }
+        }
+    }
+}
+
+const CALLBACK_SUCCESS_HTML: &str = "<!doctype html><html><body style=\"font-family:system-ui,sans-serif;padding:2rem\"><h2>Tuulik authorization complete</h2><p>You may now close this browser window and return to Tuulik.</p></body></html>";
+const CALLBACK_CANCELLED_HTML: &str = "<!doctype html><html><body style=\"font-family:system-ui,sans-serif;padding:2rem\"><h2>Authorization cancelled</h2><p>You cancelled sign-in. You may close this browser window.</p></body></html>";
+const CALLBACK_ERROR_HTML: &str = "<!doctype html><html><body style=\"font-family:system-ui,sans-serif;padding:2rem\"><h2>Authorization failed</h2><p>Tuulik could not complete OAuth2 sign-in. Return to the app for details.</p></body></html>";
+
+async fn read_http_request_line(
+    stream: &mut TcpStream,
+    budget: Duration,
+) -> Option<String> {
+    let mut buf = Vec::with_capacity(1024);
+    let mut chunk = [0_u8; 1024];
+    let deadline = Instant::now() + budget;
+    loop {
+        let now = Instant::now();
+        if now >= deadline {
+            return None;
+        }
+        let read_res = timeout(
+            deadline.saturating_duration_since(now),
+            stream.read(&mut chunk),
+        )
+        .await;
+        match read_res {
+            Ok(Ok(0)) => break,
+            Ok(Ok(n)) => {
+                let remaining =
+                    MAX_CALLBACK_REQUEST_BYTES.saturating_sub(buf.len());
+                if remaining == 0 {
+                    break;
+                }
+                let take = n.min(remaining);
+                buf.extend_from_slice(&chunk[..take]);
+                if buf.contains(&b'\n')
+                    || buf.len() >= MAX_CALLBACK_REQUEST_BYTES
+                {
+                    break;
+                }
+            }
+            Ok(Err(_)) | Err(_) => return None,
+        }
+    }
+    if buf.is_empty() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&buf);
+    let line = text.lines().next()?.trim();
+    (!line.is_empty()).then(|| line.to_owned())
+}
+
+async fn write_http_response(stream: &mut TcpStream, status: &str, body: &str) {
+    let resp = format!(
+        "HTTP/1.1 {status}\r\n\
+         Content-Type: text/html; charset=utf-8\r\n\
+         Cache-Control: no-store\r\n\
+         Content-Length: {}\r\n\
+         Connection: close\r\n\r\n{body}",
+        body.len()
+    );
+    let _ = stream.write_all(resp.as_bytes()).await;
+    let _ = stream.flush().await;
+    let _ = stream.shutdown().await;
 }
 
 fn unix_now_secs() -> i64 {
