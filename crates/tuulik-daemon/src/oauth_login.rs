@@ -16,6 +16,7 @@ use tuulik_mail::{
     BrowserOpener, DEFAULT_OAUTH_CALLBACK_TIMEOUT, MailError, OAuthHttpClient,
     OAuthLoopbackFlowOutcome, OAuthProviderConfig, ProviderRegistry,
     RustlsOAuthHttpClient, StoredOAuthBundle, run_oauth_pkce_loopback_flow,
+    sanitize_oauth_diagnostic_text,
 };
 
 use crate::platform::DesktopOs;
@@ -217,29 +218,45 @@ impl LiveOAuthLoginRunner {
             ));
         };
 
-        let Some(client_id) = resolve_non_empty(
-            req.client_id_override.as_deref(),
-            (self.env_reader)(&format!("TUULIK_OAUTH_{env_prefix}_CLIENT_ID"))
-                .as_deref(),
-        ) else {
-            return StartOAuthLoginResponseDto {
-                status: OAuthLoginStatus::ClientIdRequired,
-                email: None,
-                access_token_expires_at: None,
-                token_payload_json: None,
-                message: format!(
-                    "No OAuth2 Client ID is configured for `{provider_id}`. Enter a custom Client ID to sign in via browser."
-                ),
-            };
-        };
+        let custom_client_id =
+            resolve_non_empty(req.client_id_override.as_deref(), None);
 
-        let client_secret = resolve_non_empty(
-            req.client_secret_override.as_deref(),
-            (self.env_reader)(&format!(
-                "TUULIK_OAUTH_{env_prefix}_CLIENT_SECRET"
-            ))
-            .as_deref(),
-        );
+        let (client_id, client_secret) = if let Some(override_id) =
+            custom_client_id
+        {
+            // When a BYO Client ID override is provided, never fall back to
+            // `TUULIK_OAUTH_<ENV>_CLIENT_SECRET` to avoid mixing a user's
+            // custom Client ID with an unrelated environment secret.
+            let override_secret =
+                resolve_non_empty(req.client_secret_override.as_deref(), None);
+            (override_id, override_secret)
+        } else {
+            let Some(env_client_id) = resolve_non_empty(
+                (self.env_reader)(&format!(
+                    "TUULIK_OAUTH_{env_prefix}_CLIENT_ID"
+                ))
+                .as_deref(),
+                None,
+            ) else {
+                return StartOAuthLoginResponseDto {
+                    status: OAuthLoginStatus::ClientIdRequired,
+                    email: None,
+                    access_token_expires_at: None,
+                    token_payload_json: None,
+                    message: format!(
+                        "No OAuth2 Client ID is configured for `{provider_id}`. Enter a custom Client ID to sign in via browser."
+                    ),
+                };
+            };
+            let env_secret = resolve_non_empty(
+                req.client_secret_override.as_deref(),
+                (self.env_reader)(&format!(
+                    "TUULIK_OAUTH_{env_prefix}_CLIENT_SECRET"
+                ))
+                .as_deref(),
+            );
+            (env_client_id, env_secret)
+        };
 
         let outcome = run_oauth_pkce_loopback_flow(
             self.http.as_ref(),
@@ -284,22 +301,67 @@ impl LiveOAuthLoginRunner {
                             "OAuth2 authorization completed for `{provider_id}`"
                         ),
                     },
-                    Err(err) => failed_response(format!(
-                        "failed serializing OAuth2 token payload: {err}"
-                    )),
+                    Err(err) => {
+                        let known_secrets: Vec<&str> = bundle
+                            .client_secret
+                            .as_deref()
+                            .into_iter()
+                            .filter(|s| !s.is_empty())
+                            .collect();
+                        let safe = sanitize_oauth_diagnostic_text(
+                            &format!(
+                                "failed serializing OAuth2 token payload: {err}"
+                            ),
+                            &known_secrets,
+                            400,
+                        );
+                        tracing::warn!(
+                            provider_id = %provider_id,
+                            stage = "serialize_token_bundle",
+                            error = %safe,
+                            "OAuth2 login failed serializing token bundle"
+                        );
+                        failed_response(safe)
+                    }
                 }
             }
             OAuthLoopbackFlowOutcome::Cancelled { message } => {
+                let known_secrets: Vec<&str> = client_secret
+                    .as_deref()
+                    .into_iter()
+                    .filter(|s| !s.is_empty())
+                    .collect();
+                let safe = sanitize_oauth_diagnostic_text(
+                    &message,
+                    &known_secrets,
+                    400,
+                );
                 StartOAuthLoginResponseDto {
                     status: OAuthLoginStatus::Cancelled,
                     email: None,
                     access_token_expires_at: None,
                     token_payload_json: None,
-                    message,
+                    message: safe,
                 }
             }
             OAuthLoopbackFlowOutcome::Failed { message } => {
-                failed_response(message)
+                let known_secrets: Vec<&str> = client_secret
+                    .as_deref()
+                    .into_iter()
+                    .filter(|s| !s.is_empty())
+                    .collect();
+                let safe = sanitize_oauth_diagnostic_text(
+                    &message,
+                    &known_secrets,
+                    400,
+                );
+                tracing::warn!(
+                    provider_id = %provider_id,
+                    stage = "oauth_login",
+                    error = %safe,
+                    "OAuth2 browser login failed"
+                );
+                failed_response(safe)
             }
         }
     }

@@ -110,7 +110,7 @@ pub const DEFAULT_CONNECTION_PROBE_IPC_TIMEOUT: Duration =
 
 /// Bounded IPC timeout used for interactive browser `OAuth2` PKCE logins.
 pub const DEFAULT_OAUTH_IPC_TIMEOUT: Duration =
-    DEFAULT_OAUTH_CALLBACK_TIMEOUT.saturating_add(Duration::from_secs(15));
+    DEFAULT_OAUTH_CALLBACK_TIMEOUT.saturating_add(Duration::from_secs(30));
 
 /// Short bounded timeout used when signaling graceful daemon shutdown during
 /// desktop tray quit so a hung daemon can never freeze GUI exit.

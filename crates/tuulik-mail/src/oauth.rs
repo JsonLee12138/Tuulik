@@ -14,8 +14,9 @@
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::future::Future;
+use std::net::{IpAddr, SocketAddr};
 use std::pin::Pin;
-use std::sync::{Arc, Mutex as StdMutex};
+use std::sync::{Arc, Mutex as StdMutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use base64::Engine as _;
@@ -25,10 +26,12 @@ use rustls::pki_types::ServerName;
 use rustls::{ClientConfig, RootCertStore};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{Mutex, watch};
-use tokio::time::{Instant, timeout};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream, lookup_host};
+use tokio::sync::mpsc::error::TrySendError;
+use tokio::sync::{Mutex, mpsc, watch};
+use tokio::task::JoinSet;
+use tokio::time::{Instant, sleep_until, timeout, timeout_at};
 use tokio_rustls::TlsConnector;
 use tuulik_core::{
     LazyCredentialStore, MAIL_CREDENTIAL_SERVICE, SecretString, SyncStatus,
@@ -44,6 +47,13 @@ pub const DEFAULT_REFRESH_MARGIN_SECS: i64 = 300;
 
 /// Maximum allowed `OAuth2` token response body size (`256 KiB`).
 const MAX_OAUTH_RESPONSE_BYTES: usize = 256 * 1024;
+
+/// Maximum number of `1xx` informational HTTP responses skipped before final
+/// response headers.
+const MAX_INFORMATIONAL_RESPONSES: usize = 4;
+
+/// Maximum HTTP CONNECT proxy response header bytes (`8 KiB`).
+const MAX_PROXY_HEADER_BYTES: usize = 8 * 1024;
 
 /// Default network timeout for `OAuth2` token endpoint requests.
 const OAUTH_HTTP_TIMEOUT: Duration = Duration::from_secs(15);
@@ -600,139 +610,565 @@ impl OAuthHttpClient for RustlsOAuthHttpClient {
         form_fields: &'a [(String, String)],
     ) -> BoxOAuthFuture<'a, OAuthHttpResponse> {
         Box::pin(async move {
-            let parsed = Url::parse(url).map_err(|err| {
-                MailError::OAuth(format!("invalid token_url: {err}"))
-            })?;
-            if parsed.scheme() != "https" {
-                return Err(MailError::OAuth(
-                    "OAuth2 token_url must use https".to_owned(),
-                ));
-            }
-            let host = parsed.host_str().ok_or_else(|| {
-                MailError::OAuth("OAuth2 token_url missing host".to_owned())
-            })?;
-            let port = parsed.port_or_known_default().unwrap_or(443);
-            let mut path_and_query = parsed.path().to_owned();
-            if let Some(q) = parsed.query() {
-                path_and_query.push('?');
-                path_and_query.push_str(q);
-            }
-
-            let encoded_body: Zeroizing<String> = {
-                let mut ser =
-                    url::form_urlencoded::Serializer::new(String::new());
-                for (k, v) in form_fields {
-                    ser.append_pair(k, v);
-                }
-                Zeroizing::new(ser.finish())
-            };
-
-            let connector = build_rustls_connector()?;
-            let server_name =
-                ServerName::try_from(host.to_owned()).map_err(|err| {
-                    MailError::Transport(format!(
-                        "invalid TLS host `{host}`: {err}"
-                    ))
-                })?;
-
-            let tcp =
-                timeout(OAUTH_HTTP_TIMEOUT, TcpStream::connect((host, port)))
-                    .await
-                    .map_err(|_| {
-                        MailError::Transport(
-                            "OAuth2 TCP connect timed out".to_owned(),
-                        )
-                    })??;
-            let mut tls = timeout(
+            post_form_over_rustls_with_env(
+                url,
+                form_fields,
                 OAUTH_HTTP_TIMEOUT,
-                connector.connect(server_name, tcp),
+                &|key| std::env::var(key).ok(),
             )
             .await
-            .map_err(|_| {
-                MailError::Transport(
-                    "OAuth2 TLS handshake timed out".to_owned(),
-                )
-            })??;
-
-            let request = Zeroizing::new(format!(
-                "POST {path_and_query} HTTP/1.1\r\n\
-                 Host: {host}\r\n\
-                 User-Agent: Tuulik/{}\r\n\
-                 Content-Type: application/x-www-form-urlencoded\r\n\
-                 Accept: application/json\r\n\
-                 Connection: close\r\n\
-                 Content-Length: {}\r\n\r\n{}",
-                env!("CARGO_PKG_VERSION"),
-                encoded_body.len(),
-                encoded_body.as_str()
-            ));
-            timeout(OAUTH_HTTP_TIMEOUT, tls.write_all(request.as_bytes()))
-                .await
-                .map_err(|_| {
-                    MailError::Transport(
-                        "OAuth2 request write timed out".to_owned(),
-                    )
-                })??;
-            timeout(OAUTH_HTTP_TIMEOUT, tls.flush()).await.map_err(
-                |_| MailError::Transport("OAuth2 flush timed out".to_owned()),
-            )??;
-
-            let mut raw = Vec::new();
-            let mut buf = [0_u8; 4096];
-            loop {
-                let n = timeout(OAUTH_HTTP_TIMEOUT, tls.read(&mut buf))
-                    .await
-                    .map_err(|_| {
-                        MailError::Transport(
-                            "OAuth2 response read timed out".to_owned(),
-                        )
-                    })??;
-                if n == 0 {
-                    break;
-                }
-                if raw.len().saturating_add(n) > MAX_OAUTH_RESPONSE_BYTES {
-                    return Err(MailError::Protocol(
-                        "OAuth2 token response exceeded 256 KiB ceiling"
-                            .to_owned(),
-                    ));
-                }
-                raw.extend_from_slice(&buf[..n]);
-            }
-
-            parse_http1_response(&raw)
         })
     }
 }
 
-pub(crate) fn build_rustls_connector() -> Result<TlsConnector, MailError> {
-    let mut root_store = RootCertStore::empty();
-    root_store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-    let config = ClientConfig::builder_with_provider(Arc::new(
-        rustls::crypto::ring::default_provider(),
-    ))
-    .with_safe_default_protocol_versions()
-    .map_err(|err| MailError::Transport(format!("rustls config error: {err}")))?
-    .with_root_certificates(root_store)
-    .with_no_client_auth();
-    Ok(TlsConnector::from(Arc::new(config)))
+#[derive(Clone)]
+pub(crate) struct HttpProxyConfig {
+    pub(crate) host: String,
+    pub(crate) port: u16,
+    pub(crate) basic_auth: Option<Zeroizing<String>>,
 }
 
-fn parse_http1_response(raw: &[u8]) -> Result<OAuthHttpResponse, MailError> {
-    let split =
-        raw.windows(4)
-            .position(|w| w == b"\r\n\r\n")
-            .ok_or_else(|| {
+impl fmt::Debug for HttpProxyConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("HttpProxyConfig")
+            .field("host", &self.host)
+            .field("port", &self.port)
+            .field(
+                "basic_auth",
+                &self.basic_auth.as_ref().map(|_| "[REDACTED]"),
+            )
+            .finish()
+    }
+}
+
+fn strip_ipv6_brackets(host: &str) -> &str {
+    host.strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .unwrap_or(host)
+}
+
+fn format_authority_host(host: &str) -> String {
+    let bare = strip_ipv6_brackets(host);
+    if bare.contains(':') {
+        format!("[{bare}]")
+    } else {
+        bare.to_owned()
+    }
+}
+
+pub(crate) fn format_host_port(host: &str, port: u16) -> String {
+    format!("{}:{port}", format_authority_host(host))
+}
+
+pub(crate) fn format_https_host_header(host: &str, port: u16) -> String {
+    let authority_host = format_authority_host(host);
+    if port == 443 {
+        authority_host
+    } else {
+        format!("{authority_host}:{port}")
+    }
+}
+
+fn percent_decode_utf8(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let (Some(hi), Some(lo)) =
+                (hex_nibble(bytes[i + 1]), hex_nibble(bytes[i + 2]))
+        {
+            out.push((hi << 4) | lo);
+            i += 3;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+const fn hex_nibble(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn split_no_proxy_entry(entry: &str) -> (&str, Option<u16>) {
+    let trimmed = entry.trim();
+    if let Some(rest) = trimmed.strip_prefix('[')
+        && let Some(end) = rest.find(']')
+    {
+        let host = &rest[..end];
+        let after = &rest[end + 1..];
+        if let Some(port_str) = after.strip_prefix(':')
+            && let Ok(port) = port_str.parse::<u16>()
+        {
+            return (host, Some(port));
+        }
+        return (host, None);
+    }
+
+    if let Some((host, port_str)) = trimmed.rsplit_once(':')
+        && !host.contains(':')
+        && let Ok(port) = port_str.parse::<u16>()
+    {
+        return (host, Some(port));
+    }
+
+    (trimmed, None)
+}
+
+pub(crate) fn should_bypass_proxy(
+    target_host: &str,
+    target_port: u16,
+    no_proxy: &str,
+) -> bool {
+    let target = strip_ipv6_brackets(target_host.trim()).to_ascii_lowercase();
+    let target = target.trim_end_matches('.');
+    if target.is_empty() {
+        return false;
+    }
+
+    for raw_entry in no_proxy.split(',') {
+        let entry = raw_entry.trim();
+        if entry.is_empty() {
+            continue;
+        }
+        if entry == "*" {
+            return true;
+        }
+        let (rule_host_raw, rule_port) = split_no_proxy_entry(entry);
+        if let Some(port) = rule_port
+            && port != target_port
+        {
+            continue;
+        }
+        let rule_lower =
+            strip_ipv6_brackets(rule_host_raw.trim()).to_ascii_lowercase();
+        let suffix = rule_lower.trim_start_matches('.').trim_end_matches('.');
+        if suffix.is_empty() {
+            continue;
+        }
+        if suffix.parse::<IpAddr>().is_ok() {
+            if target == suffix {
+                return true;
+            }
+        } else if target == suffix
+            || (target.len() > suffix.len()
+                && target.ends_with(suffix)
+                && target.as_bytes()[target.len() - suffix.len() - 1] == b'.')
+        {
+            return true;
+        }
+    }
+    false
+}
+
+pub(crate) fn resolve_https_proxy(
+    target_host: &str,
+    target_port: u16,
+    env_lookup: &(dyn Fn(&str) -> Option<String> + Sync),
+) -> Result<Option<HttpProxyConfig>, MailError> {
+    let no_proxy = env_lookup("NO_PROXY")
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| env_lookup("no_proxy").filter(|s| !s.trim().is_empty()));
+    if let Some(ref np) = no_proxy
+        && should_bypass_proxy(target_host, target_port, np)
+    {
+        return Ok(None);
+    }
+
+    let Some(proxy_raw) = env_lookup("HTTPS_PROXY")
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            env_lookup("https_proxy")
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty())
+        })
+    else {
+        return Ok(None);
+    };
+
+    let parsed = Url::parse(&proxy_raw).map_err(|_| {
+        MailError::Transport("invalid HTTPS_PROXY URL configuration".to_owned())
+    })?;
+    if parsed.scheme() != "http" {
+        return Err(MailError::Transport(format!(
+            "unsupported OAuth2 HTTPS_PROXY scheme `{}` (only http:// CONNECT proxies are supported)",
+            parsed.scheme()
+        )));
+    }
+    let host = parsed
+        .host_str()
+        .ok_or_else(|| {
+            MailError::Transport("HTTPS_PROXY URL missing host".to_owned())
+        })?
+        .to_owned();
+    if host.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return Err(MailError::Transport(
+            "HTTPS_PROXY host contains illegal control characters".to_owned(),
+        ));
+    }
+    let port = parsed
+        .port_or_known_default()
+        .filter(|&p| p != 0)
+        .ok_or_else(|| {
+            MailError::Transport(
+                "HTTPS_PROXY URL missing valid port".to_owned(),
+            )
+        })?;
+
+    let basic_auth = if !parsed.username().is_empty()
+        || parsed.password().is_some()
+    {
+        let user = Zeroizing::new(percent_decode_utf8(parsed.username()));
+        let pass = Zeroizing::new(
+            parsed
+                .password()
+                .map(percent_decode_utf8)
+                .unwrap_or_default(),
+        );
+        let raw_pair =
+            Zeroizing::new(format!("{}:{}", user.as_str(), pass.as_str()));
+        let encoded = Zeroizing::new(format!(
+            "Basic {}",
+            STANDARD.encode(raw_pair.as_bytes())
+        ));
+        if encoded.contains(['\r', '\n']) {
+            return Err(MailError::Transport(
+                "HTTPS_PROXY credentials contain illegal characters".to_owned(),
+            ));
+        }
+        Some(encoded)
+    } else {
+        None
+    };
+
+    Ok(Some(HttpProxyConfig {
+        host,
+        port,
+        basic_auth,
+    }))
+}
+
+async fn connect_tcp_with_fallback(
+    host: &str,
+    port: u16,
+    deadline: Instant,
+    label: &str,
+) -> Result<TcpStream, MailError> {
+    let bare_host = strip_ipv6_brackets(host);
+    let addrs: Vec<SocketAddr> =
+        timeout_at(deadline, lookup_host((bare_host, port)))
+            .await
+            .map_err(|_| {
+                MailError::Transport(format!("{label} DNS lookup timed out"))
+            })?
+            .map_err(|err| {
+                MailError::Transport(format!(
+                    "{label} DNS resolution failed: {err}"
+                ))
+            })?
+            .collect();
+    if addrs.is_empty() {
+        return Err(MailError::Transport(format!(
+            "{label} DNS returned zero addresses"
+        )));
+    }
+
+    let mut last_err: Option<String> = None;
+    let total = addrs.len();
+    for (idx, addr) in addrs.into_iter().enumerate() {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            break;
+        }
+        let left = u32::try_from(total - idx).unwrap_or(1).max(1);
+        let budget = if left == 1 {
+            remaining
+        } else {
+            (remaining / left)
+                .max(Duration::from_millis(500))
+                .min(remaining)
+        };
+        match timeout(budget, TcpStream::connect(addr)).await {
+            Ok(Ok(stream)) => return Ok(stream),
+            Ok(Err(err)) => last_err = Some(err.to_string()),
+            Err(_) => last_err = Some("TCP connect timed out".to_owned()),
+        }
+    }
+
+    let detail = last_err.unwrap_or_else(|| "TCP connect timed out".to_owned());
+    Err(MailError::Transport(format!(
+        "{label} TCP connect failed: {detail}"
+    )))
+}
+
+pub(crate) async fn establish_http_connect_tunnel<S>(
+    stream: &mut S,
+    target_host: &str,
+    target_port: u16,
+    basic_auth: Option<&str>,
+    deadline: Instant,
+) -> Result<(), MailError>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    let authority = format_host_port(target_host, target_port);
+    if authority
+        .chars()
+        .any(|c| c.is_control() || c.is_whitespace())
+    {
+        return Err(MailError::Protocol(
+            "invalid OAuth2 proxy CONNECT target".to_owned(),
+        ));
+    }
+
+    let mut req = Zeroizing::new(format!(
+        "CONNECT {authority} HTTP/1.1\r\n\
+         Host: {authority}\r\n\
+         Proxy-Connection: Keep-Alive\r\n"
+    ));
+    if let Some(auth) = basic_auth {
+        if auth.contains(['\r', '\n']) {
+            return Err(MailError::Transport(
+                "invalid proxy authorization header".to_owned(),
+            ));
+        }
+        req.push_str("Proxy-Authorization: ");
+        req.push_str(auth);
+        req.push_str("\r\n");
+    }
+    req.push_str("\r\n");
+
+    timeout_at(deadline, stream.write_all(req.as_bytes()))
+        .await
+        .map_err(|_| {
+            MailError::Transport(
+                "HTTP proxy CONNECT write timed out".to_owned(),
+            )
+        })??;
+    timeout_at(deadline, stream.flush()).await.map_err(|_| {
+        MailError::Transport("HTTP proxy CONNECT flush timed out".to_owned())
+    })??;
+
+    let mut buf = Vec::with_capacity(512);
+    let mut chunk = [0_u8; 1024];
+    loop {
+        let n = timeout_at(deadline, stream.read(&mut chunk))
+            .await
+            .map_err(|_| {
+                MailError::Transport(
+                    "HTTP proxy CONNECT response timed out".to_owned(),
+                )
+            })??;
+        if n == 0 {
+            return Err(MailError::Transport(
+                "HTTP proxy closed connection during CONNECT handshake"
+                    .to_owned(),
+            ));
+        }
+        if buf.len().saturating_add(n) > MAX_PROXY_HEADER_BYTES {
+            return Err(MailError::Protocol(
+                "HTTP proxy CONNECT response headers exceeded 8 KiB ceiling"
+                    .to_owned(),
+            ));
+        }
+        buf.extend_from_slice(&chunk[..n]);
+        if let Some(split) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+            let header_str =
+                std::str::from_utf8(&buf[..split]).map_err(|_| {
+                    MailError::Protocol(
+                        "non-UTF-8 HTTP proxy CONNECT response headers"
+                            .to_owned(),
+                    )
+                })?;
+            let status_line = header_str.lines().next().ok_or_else(|| {
                 MailError::Protocol(
-                    "malformed HTTP response from OAuth2 server".to_owned(),
+                    "empty HTTP proxy CONNECT status line".to_owned(),
                 )
             })?;
-    let header_str = std::str::from_utf8(&raw[..split]).map_err(|_| {
+            let mut parts = status_line.split_whitespace();
+            let http_ver = parts.next().unwrap_or("");
+            let status = parts
+                .next()
+                .and_then(|s| s.parse::<u16>().ok())
+                .ok_or_else(|| {
+                    MailError::Protocol(
+                        "invalid HTTP proxy CONNECT status line".to_owned(),
+                    )
+                })?;
+            if !http_ver.starts_with("HTTP/1.") {
+                return Err(MailError::Protocol(
+                    "unsupported HTTP proxy response version".to_owned(),
+                ));
+            }
+            if !(200..300).contains(&status) {
+                return Err(MailError::Transport(format!(
+                    "HTTP proxy CONNECT tunnel rejected with HTTP {status}"
+                )));
+            }
+            if split + 4 < buf.len() {
+                return Err(MailError::Protocol(
+                    "HTTP proxy sent unexpected trailing bytes after CONNECT 2xx response"
+                        .to_owned(),
+                ));
+            }
+            return Ok(());
+        }
+    }
+}
+
+async fn post_form_over_rustls_with_env(
+    url: &str,
+    form_fields: &[(String, String)],
+    total_timeout: Duration,
+    env_lookup: &(dyn Fn(&str) -> Option<String> + Sync),
+) -> Result<OAuthHttpResponse, MailError> {
+    let parsed = Url::parse(url)
+        .map_err(|err| MailError::OAuth(format!("invalid token_url: {err}")))?;
+    if parsed.scheme() != "https" {
+        return Err(MailError::OAuth(
+            "OAuth2 token_url must use https".to_owned(),
+        ));
+    }
+    let host = parsed.host_str().ok_or_else(|| {
+        MailError::OAuth("OAuth2 token_url missing host".to_owned())
+    })?;
+    let port = parsed.port_or_known_default().unwrap_or(443);
+    if port == 0 {
+        return Err(MailError::OAuth(
+            "OAuth2 token_url port must be non-zero".to_owned(),
+        ));
+    }
+    let mut path_and_query = parsed.path().to_owned();
+    if path_and_query.is_empty() {
+        path_and_query.push('/');
+    }
+    if let Some(q) = parsed.query() {
+        path_and_query.push('?');
+        path_and_query.push_str(q);
+    }
+    if host.chars().any(|c| c.is_control() || c.is_whitespace())
+        || path_and_query
+            .chars()
+            .any(|c| c.is_control() || c.is_whitespace())
+    {
+        return Err(MailError::OAuth(
+            "OAuth2 token_url contains illegal control characters".to_owned(),
+        ));
+    }
+
+    let encoded_body: Zeroizing<String> = {
+        let mut ser = url::form_urlencoded::Serializer::new(String::new());
+        for (k, v) in form_fields {
+            ser.append_pair(k, v);
+        }
+        Zeroizing::new(ser.finish())
+    };
+
+    let deadline = Instant::now() + total_timeout;
+    let proxy = resolve_https_proxy(host, port, env_lookup)?;
+
+    let tcp = if let Some(proxy_cfg) = proxy {
+        let mut proxy_tcp = connect_tcp_with_fallback(
+            &proxy_cfg.host,
+            proxy_cfg.port,
+            deadline,
+            "OAuth2 HTTPS proxy",
+        )
+        .await?;
+        establish_http_connect_tunnel(
+            &mut proxy_tcp,
+            host,
+            port,
+            proxy_cfg.basic_auth.as_deref().map(String::as_str),
+            deadline,
+        )
+        .await?;
+        proxy_tcp
+    } else {
+        connect_tcp_with_fallback(host, port, deadline, "OAuth2").await?
+    };
+
+    let connector = build_rustls_connector()?;
+    let tls_host = strip_ipv6_brackets(host);
+    let server_name =
+        ServerName::try_from(tls_host.to_owned()).map_err(|err| {
+            MailError::Transport(format!("invalid TLS host `{host}`: {err}"))
+        })?;
+    let mut tls = timeout_at(deadline, connector.connect(server_name, tcp))
+        .await
+        .map_err(|_| {
+            MailError::Transport("OAuth2 TLS handshake timed out".to_owned())
+        })??;
+
+    let host_header = format_https_host_header(host, port);
+    let request = Zeroizing::new(format!(
+        "POST {path_and_query} HTTP/1.1\r\n\
+         Host: {host_header}\r\n\
+         User-Agent: Tuulik/{}\r\n\
+         Content-Type: application/x-www-form-urlencoded\r\n\
+         Accept: application/json\r\n\
+         Accept-Encoding: identity\r\n\
+         Connection: close\r\n\
+         Content-Length: {}\r\n\r\n{}",
+        env!("CARGO_PKG_VERSION"),
+        encoded_body.len(),
+        encoded_body.as_str()
+    ));
+
+    exchange_oauth_http1(&mut tls, request.as_bytes(), deadline).await
+}
+
+static RUSTLS_CLIENT_CONFIG: OnceLock<Result<Arc<ClientConfig>, String>> =
+    OnceLock::new();
+
+pub(crate) fn build_rustls_connector() -> Result<TlsConnector, MailError> {
+    let cached = RUSTLS_CLIENT_CONFIG.get_or_init(|| {
+        let mut root_store = RootCertStore::empty();
+        root_store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+        ClientConfig::builder_with_provider(Arc::new(
+            rustls::crypto::ring::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .map(|builder| {
+            Arc::new(
+                builder
+                    .with_root_certificates(root_store)
+                    .with_no_client_auth(),
+            )
+        })
+        .map_err(|err| format!("rustls config error: {err}"))
+    });
+    match cached {
+        Ok(config) => Ok(TlsConnector::from(Arc::clone(config))),
+        Err(reason) => Err(MailError::Transport(reason.clone())),
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum OAuthBodyFraming {
+    Empty,
+    ContentLength(usize),
+    Chunked,
+    UntilEof,
+}
+
+fn inspect_oauth_response_framing(
+    header_bytes: &[u8],
+) -> Result<(u16, OAuthBodyFraming), MailError> {
+    let header_str = std::str::from_utf8(header_bytes).map_err(|_| {
         MailError::Protocol(
             "non-UTF-8 HTTP headers from OAuth2 server".to_owned(),
         )
     })?;
-    let body_bytes = &raw[split + 4..];
-
     let mut lines = header_str.lines();
     let status_line = lines.next().ok_or_else(|| {
         MailError::Protocol("empty HTTP status line".to_owned())
@@ -747,17 +1183,239 @@ fn parse_http1_response(raw: &[u8]) -> Result<OAuthHttpResponse, MailError> {
             ))
         })?;
 
-    let is_chunked = lines.any(|line| {
-        line.split_once(':').is_some_and(|(k, v)| {
-            k.trim().eq_ignore_ascii_case("transfer-encoding")
-                && v.to_ascii_lowercase().contains("chunked")
-        })
-    });
+    if (100..=199).contains(&status) || status == 204 || status == 304 {
+        return Ok((status, OAuthBodyFraming::Empty));
+    }
 
-    let decoded = if is_chunked {
-        decode_chunked_body(body_bytes)?
+    let mut is_chunked = false;
+    let mut content_length: Option<usize> = None;
+    for line in lines {
+        let Some((name, value)) = line.split_once(':') else {
+            continue;
+        };
+        let key = name.trim();
+        let val = value.trim();
+        if key.eq_ignore_ascii_case("content-encoding") {
+            let lower = val.to_ascii_lowercase();
+            if !lower.is_empty() && lower != "identity" {
+                return Err(MailError::Protocol(format!(
+                    "unsupported OAuth2 Content-Encoding `{val}`"
+                )));
+            }
+        } else if key.eq_ignore_ascii_case("transfer-encoding")
+            && val.to_ascii_lowercase().contains("chunked")
+        {
+            is_chunked = true;
+        } else if key.eq_ignore_ascii_case("content-length") {
+            let parsed = val.parse::<usize>().map_err(|_| {
+                MailError::Protocol(format!(
+                    "invalid HTTP Content-Length `{val}`"
+                ))
+            })?;
+            if parsed > MAX_OAUTH_RESPONSE_BYTES {
+                return Err(MailError::Protocol(format!(
+                    "OAuth2 HTTP Content-Length {parsed} exceeded {MAX_OAUTH_RESPONSE_BYTES} byte ceiling"
+                )));
+            }
+            if let Some(prev) = content_length
+                && prev != parsed
+            {
+                return Err(MailError::Protocol(
+                    "conflicting HTTP Content-Length headers from OAuth2 server"
+                        .to_owned(),
+                ));
+            }
+            content_length = Some(parsed);
+        }
+    }
+
+    let framing = if is_chunked {
+        OAuthBodyFraming::Chunked
+    } else if let Some(len) = content_length {
+        OAuthBodyFraming::ContentLength(len)
     } else {
-        body_bytes.to_vec()
+        OAuthBodyFraming::UntilEof
+    };
+    Ok((status, framing))
+}
+
+fn is_chunked_body_complete(mut body: &[u8]) -> Result<bool, MailError> {
+    loop {
+        let Some(crlf) = body.windows(2).position(|w| w == b"\r\n") else {
+            return Ok(false);
+        };
+        let size_line = std::str::from_utf8(&body[..crlf]).map_err(|_| {
+            MailError::Protocol("invalid chunk size line".to_owned())
+        })?;
+        let size_hex = size_line.split(';').next().unwrap_or("").trim();
+        let size = usize::from_str_radix(size_hex, 16).map_err(|_| {
+            MailError::Protocol(format!("invalid chunk hex size `{size_hex}`"))
+        })?;
+        body = &body[crlf + 2..];
+        if size == 0 {
+            return Ok(body.starts_with(b"\r\n")
+                || body.windows(4).any(|w| w == b"\r\n\r\n"));
+        }
+        let needed = size.checked_add(2).ok_or_else(|| {
+            MailError::Protocol("HTTP chunk size overflow".to_owned())
+        })?;
+        if body.len() < needed {
+            return Ok(false);
+        }
+        if &body[size..needed] != b"\r\n" {
+            return Err(MailError::Protocol(
+                "missing CRLF after HTTP chunk payload".to_owned(),
+            ));
+        }
+        body = &body[needed..];
+    }
+}
+
+fn framing_satisfied_on_eof(
+    raw: &[u8],
+    header_end: Option<(usize, OAuthBodyFraming)>,
+) -> bool {
+    let Some((body_start, framing)) = header_end else {
+        return false;
+    };
+    let body = &raw[body_start..];
+    match framing {
+        OAuthBodyFraming::Empty | OAuthBodyFraming::UntilEof => true,
+        OAuthBodyFraming::ContentLength(expected) => body.len() >= expected,
+        OAuthBodyFraming::Chunked => {
+            is_chunked_body_complete(body).unwrap_or(false)
+        }
+    }
+}
+
+pub(crate) async fn exchange_oauth_http1<S>(
+    stream: &mut S,
+    request_bytes: &[u8],
+    deadline: Instant,
+) -> Result<OAuthHttpResponse, MailError>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    timeout_at(deadline, stream.write_all(request_bytes))
+        .await
+        .map_err(|_| {
+            MailError::Transport("OAuth2 request write timed out".to_owned())
+        })??;
+    timeout_at(deadline, stream.flush()).await.map_err(|_| {
+        MailError::Transport("OAuth2 flush timed out".to_owned())
+    })??;
+
+    let mut raw = Vec::new();
+    let mut buf = [0_u8; 4096];
+    let mut header_end: Option<(usize, OAuthBodyFraming)> = None;
+    let mut informational_count: usize = 0;
+
+    loop {
+        let read_res = timeout_at(deadline, stream.read(&mut buf))
+            .await
+            .map_err(|_| {
+                MailError::Transport(
+                    "OAuth2 response read timed out".to_owned(),
+                )
+            })?;
+        let n = match read_res {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(err)
+                if err.kind() == std::io::ErrorKind::UnexpectedEof
+                    && framing_satisfied_on_eof(&raw, header_end) =>
+            {
+                break;
+            }
+            Err(err) => return Err(MailError::Io(err)),
+        };
+
+        if raw.len().saturating_add(n) > MAX_OAUTH_RESPONSE_BYTES {
+            return Err(MailError::Protocol(
+                "OAuth2 token response exceeded 256 KiB ceiling".to_owned(),
+            ));
+        }
+        raw.extend_from_slice(&buf[..n]);
+
+        while header_end.is_none()
+            && let Some(split) = raw.windows(4).position(|w| w == b"\r\n\r\n")
+        {
+            let (status, framing) =
+                inspect_oauth_response_framing(&raw[..split])?;
+            if (100..=199).contains(&status) {
+                informational_count += 1;
+                if informational_count > MAX_INFORMATIONAL_RESPONSES {
+                    return Err(MailError::Protocol(
+                        "OAuth2 server sent too many 1xx informational responses"
+                            .to_owned(),
+                    ));
+                }
+                raw.drain(..split + 4);
+                continue;
+            }
+            header_end = Some((split + 4, framing));
+        }
+
+        if let Some((body_start, framing)) = header_end {
+            match framing {
+                OAuthBodyFraming::Empty => {
+                    raw.truncate(body_start);
+                    break;
+                }
+                OAuthBodyFraming::ContentLength(expected)
+                    if raw.len().saturating_sub(body_start) >= expected =>
+                {
+                    raw.truncate(body_start + expected);
+                    break;
+                }
+                OAuthBodyFraming::Chunked
+                    if is_chunked_body_complete(&raw[body_start..])? =>
+                {
+                    break;
+                }
+                OAuthBodyFraming::ContentLength(_)
+                | OAuthBodyFraming::Chunked
+                | OAuthBodyFraming::UntilEof => {}
+            }
+        }
+    }
+
+    if let Some((body_start, OAuthBodyFraming::ContentLength(expected))) =
+        header_end
+        && raw.len().saturating_sub(body_start) < expected
+    {
+        return Err(MailError::Protocol(
+            "truncated OAuth2 HTTP response body".to_owned(),
+        ));
+    }
+
+    parse_http1_response(&raw)
+}
+
+fn parse_http1_response(raw: &[u8]) -> Result<OAuthHttpResponse, MailError> {
+    let split =
+        raw.windows(4)
+            .position(|w| w == b"\r\n\r\n")
+            .ok_or_else(|| {
+                MailError::Protocol(
+                    "malformed HTTP response from OAuth2 server".to_owned(),
+                )
+            })?;
+    let (status, framing) = inspect_oauth_response_framing(&raw[..split])?;
+    let body_bytes = &raw[split + 4..];
+
+    let decoded = match framing {
+        OAuthBodyFraming::Empty => Vec::new(),
+        OAuthBodyFraming::Chunked => decode_chunked_body(body_bytes)?,
+        OAuthBodyFraming::ContentLength(expected) => {
+            if body_bytes.len() < expected {
+                return Err(MailError::Protocol(
+                    "truncated OAuth2 HTTP response body".to_owned(),
+                ));
+            }
+            body_bytes[..expected].to_vec()
+        }
+        OAuthBodyFraming::UntilEof => body_bytes.to_vec(),
     };
 
     let body = String::from_utf8(decoded).map_err(|_| {
@@ -915,11 +1573,22 @@ pub async fn exchange_authorization_code_with_id_token(
     let resp = client.post_form(&config.token_url, &form).await;
     zeroize_form_values(&mut form);
     let resp = resp?;
+    let mut known_secrets =
+        vec![authorization_code.trim(), pkce.code_verifier()];
+    if let Some(secret) = config
+        .client_secret
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        known_secrets.push(secret);
+    }
     parse_token_response_with_id_token(
         &resp,
         None,
         now_epoch,
-        &config.provider_id,
+        TokenRequestMode::AuthorizationCodeExchange,
+        &known_secrets,
     )
 }
 
@@ -929,17 +1598,258 @@ fn zeroize_form_values(form: &mut [(String, String)]) {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TokenRequestMode<'a> {
+    AuthorizationCodeExchange,
+    RefreshToken { account_id: &'a str },
+}
+
+const OAUTH_SENSITIVE_KEYS: &[&str] = &[
+    "client_secret",
+    "access_token",
+    "refresh_token",
+    "id_token",
+    "code_verifier",
+    "code",
+];
+
+const fn is_ident_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_' || b == b'-'
+}
+
+const fn is_bearer_token_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric()
+        || matches!(b, b'.' | b'_' | b'~' | b'+' | b'/' | b'-' | b'=')
+}
+
+const fn is_kv_value_delimiter(b: u8) -> bool {
+    b.is_ascii_whitespace()
+        || matches!(b, b'&' | b';' | b',' | b'\'' | b'"' | b'}' | b']' | b')')
+}
+
+fn starts_with_ignore_ascii_case(haystack: &[u8], needle: &[u8]) -> bool {
+    haystack.len() >= needle.len()
+        && haystack[..needle.len()].eq_ignore_ascii_case(needle)
+}
+
+fn redact_bearer_and_oauth_keys(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = String::with_capacity(input.len());
+    let mut i = 0;
+
+    while i < bytes.len() {
+        let prev_is_boundary = i == 0 || !is_ident_byte(bytes[i - 1]);
+
+        // 1. `Bearer <token>` redaction.
+        if prev_is_boundary
+            && starts_with_ignore_ascii_case(&bytes[i..], b"bearer")
+        {
+            let mut j = i + 6;
+            if j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                    j += 1;
+                }
+                let tok_start = j;
+                while j < bytes.len() && is_bearer_token_byte(bytes[j]) {
+                    j += 1;
+                }
+                if j > tok_start {
+                    out.push_str(&input[i..i + 6]);
+                    out.push_str(" [REDACTED]");
+                    i = j;
+                    continue;
+                }
+            }
+        }
+
+        // 2. JSON `"<sensitive_key>": "<value>"` redaction.
+        if bytes[i] == b'"' {
+            let mut matched_json = false;
+            for &key in OAUTH_SENSITIVE_KEYS {
+                let klen = key.len();
+                let key_end = i + 1 + klen;
+                if key_end < bytes.len()
+                    && bytes[key_end] == b'"'
+                    && starts_with_ignore_ascii_case(
+                        &bytes[i + 1..],
+                        key.as_bytes(),
+                    )
+                {
+                    let mut j = key_end + 1;
+                    while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                        j += 1;
+                    }
+                    if j < bytes.len() && bytes[j] == b':' {
+                        j += 1;
+                        while j < bytes.len() && bytes[j].is_ascii_whitespace()
+                        {
+                            j += 1;
+                        }
+                        if j < bytes.len() && bytes[j] == b'"' {
+                            let val_open = j;
+                            j += 1;
+                            while j < bytes.len() {
+                                if bytes[j] == b'\\' && j + 1 < bytes.len() {
+                                    j += 2;
+                                    continue;
+                                }
+                                if bytes[j] == b'"' {
+                                    j += 1;
+                                    break;
+                                }
+                                j += 1;
+                            }
+                            out.push_str(&input[i..=val_open]);
+                            out.push_str("[REDACTED]\"");
+                            i = j;
+                            matched_json = true;
+                            break;
+                        }
+                    }
+                }
+            }
+            if matched_json {
+                continue;
+            }
+        }
+
+        // 3. `key=value` redaction with strict preceding delimiter boundary
+        //    so `error_code=` / `status_code=` are never misclassified as `code=`.
+        if prev_is_boundary {
+            let mut matched_kv = false;
+            for &key in OAUTH_SENSITIVE_KEYS {
+                let klen = key.len();
+                if i + klen < bytes.len()
+                    && bytes[i + klen] == b'='
+                    && starts_with_ignore_ascii_case(
+                        &bytes[i..],
+                        key.as_bytes(),
+                    )
+                {
+                    let eq_idx = i + klen;
+                    let mut j = eq_idx + 1;
+                    if j < bytes.len()
+                        && (bytes[j] == b'"' || bytes[j] == b'\'')
+                    {
+                        let quote = bytes[j];
+                        j += 1;
+                        while j < bytes.len() {
+                            if bytes[j] == b'\\' && j + 1 < bytes.len() {
+                                j += 2;
+                                continue;
+                            }
+                            if bytes[j] == quote {
+                                j += 1;
+                                break;
+                            }
+                            j += 1;
+                        }
+                    } else {
+                        while j < bytes.len()
+                            && !is_kv_value_delimiter(bytes[j])
+                        {
+                            j += 1;
+                        }
+                    }
+                    out.push_str(&input[i..=eq_idx]);
+                    out.push_str("[REDACTED]");
+                    i = j;
+                    matched_kv = true;
+                    break;
+                }
+            }
+            if matched_kv {
+                continue;
+            }
+        }
+
+        // Advance one UTF-8 scalar value.
+        if let Some(ch) = input[i..].chars().next() {
+            out.push(ch);
+            i += ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+
+    out
+}
+
+/// Sanitize untrusted `OAuth2` diagnostic text before display or logging.
+///
+/// Scrubs known secrets, fallback `Bearer`/key-value token patterns, and ASCII
+/// control characters, then truncates cleanly on UTF-8 boundaries.
+pub fn sanitize_oauth_diagnostic_text(
+    raw: &str,
+    known_secrets: &[&str],
+    max_chars: usize,
+) -> String {
+    let mut sanitized = raw.to_owned();
+
+    let mut secret_candidates: Vec<&str> = Vec::new();
+    for &secret in known_secrets {
+        if !secret.is_empty() && !secret_candidates.contains(&secret) {
+            secret_candidates.push(secret);
+        }
+        let trimmed = secret.trim();
+        if !trimmed.is_empty() && !secret_candidates.contains(&trimmed) {
+            secret_candidates.push(trimmed);
+        }
+    }
+    secret_candidates.sort_by_key(|s| std::cmp::Reverse(s.len()));
+    for secret in secret_candidates {
+        if sanitized.contains(secret) {
+            sanitized = sanitized.replace(secret, "[REDACTED]");
+        }
+    }
+
+    sanitized = redact_bearer_and_oauth_keys(&sanitized);
+
+    // Strip ASCII/Unicode control characters and collapse whitespace runs.
+    let mut normalized = String::with_capacity(sanitized.len());
+    let mut prev_space = true;
+    for ch in sanitized.chars() {
+        if ch.is_control() || ch.is_whitespace() {
+            if !prev_space {
+                normalized.push(' ');
+                prev_space = true;
+            }
+        } else {
+            normalized.push(ch);
+            prev_space = false;
+        }
+    }
+    let trimmed = normalized.trim_end();
+
+    if max_chars == 0 {
+        return String::new();
+    }
+    let total_chars = trimmed.chars().count();
+    if total_chars <= max_chars {
+        return trimmed.to_owned();
+    }
+    if max_chars > 3 {
+        let mut out: String = trimmed.chars().take(max_chars - 3).collect();
+        out.push_str("...");
+        out
+    } else {
+        trimmed.chars().take(max_chars).collect()
+    }
+}
+
 fn parse_token_response(
     resp: &OAuthHttpResponse,
     previous_refresh_token: Option<&str>,
     now_epoch: i64,
-    account_id: &str,
+    mode: TokenRequestMode<'_>,
+    known_secrets: &[&str],
 ) -> Result<OAuthTokenSet, MailError> {
     let (tokens, _) = parse_token_response_with_id_token(
         resp,
         previous_refresh_token,
         now_epoch,
-        account_id,
+        mode,
+        known_secrets,
     )?;
     Ok(tokens)
 }
@@ -948,7 +1858,8 @@ fn parse_token_response_with_id_token(
     resp: &OAuthHttpResponse,
     previous_refresh_token: Option<&str>,
     now_epoch: i64,
-    account_id: &str,
+    mode: TokenRequestMode<'_>,
+    known_secrets: &[&str],
 ) -> Result<(OAuthTokenSet, Option<String>), MailError> {
     if (200..300).contains(&resp.status) {
         let parsed: RawTokenResponse = serde_json::from_str(&resp.body)
@@ -985,21 +1896,39 @@ fn parse_token_response_with_id_token(
 
     let err_payload =
         serde_json::from_str::<RawOAuthErrorResponse>(&resp.body).ok();
-    let code = err_payload
+    let raw_code = err_payload
         .as_ref()
         .and_then(|e| e.error.as_deref())
         .unwrap_or("");
-    let desc = err_payload
+    let raw_desc = err_payload
         .as_ref()
         .and_then(|e| e.error_description.as_deref())
         .unwrap_or("");
 
-    if is_terminal_auth_error(resp.status, code) {
+    if let TokenRequestMode::RefreshToken { account_id } = mode
+        && is_terminal_auth_error(resp.status, raw_code.trim())
+    {
         return Err(MailError::AuthExpired(account_id.to_owned()));
     }
 
+    if err_payload.is_none() {
+        return Err(MailError::OAuth(format!(
+            "token endpoint returned HTTP {} (non-JSON response)",
+            resp.status
+        )));
+    }
+
+    let code = sanitize_oauth_diagnostic_text(raw_code, known_secrets, 64);
+    let desc = sanitize_oauth_diagnostic_text(raw_desc, known_secrets, 300);
+    let detail = match (code.is_empty(), desc.is_empty()) {
+        (false, false) => format!("{code}: {desc}"),
+        (false, true) => code,
+        (true, false) => desc,
+        (true, true) => "unspecified error".to_owned(),
+    };
+
     Err(MailError::OAuth(format!(
-        "token endpoint HTTP {} ({code}: {desc})",
+        "token endpoint HTTP {} ({detail})",
         resp.status
     )))
 }
@@ -1417,8 +2346,23 @@ impl SingleFlightTokenRefresher {
             }
         };
 
-        match parse_token_response(&resp, Some(refresh_token), now, account_id)
+        let mut known_secrets = vec![refresh_token];
+        if let Some(secret) = config
+            .client_secret
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
         {
+            known_secrets.push(secret);
+        }
+
+        match parse_token_response(
+            &resp,
+            Some(refresh_token),
+            now,
+            TokenRequestMode::RefreshToken { account_id },
+            &known_secrets,
+        ) {
             Ok(refreshed) => {
                 if let Err(err) = self
                     .save_token_set_async(account_id, refreshed.clone())
@@ -1541,12 +2485,19 @@ pub const OAUTH_CALLBACK_PATH: &str = "/oauth/callback";
 /// Default maximum time waiting for the user to finish browser authorization.
 pub const DEFAULT_OAUTH_CALLBACK_TIMEOUT: Duration = Duration::from_mins(3);
 
-/// Maximum HTTP request header buffer accepted on the loopback callback socket.
-const MAX_CALLBACK_REQUEST_BYTES: usize = 8 * 1024;
+/// Maximum HTTP request header buffer accepted on the loopback callback socket
+/// (`16 KiB`).
+const MAX_CALLBACK_REQUEST_BYTES: usize = 16 * 1024;
+
+/// Maximum concurrent loopback callback sockets processed simultaneously.
+const MAX_CONCURRENT_CALLBACK_CONNS: usize = 8;
+
+/// Maximum total loopback callback connections accepted during a single flow.
+const MAX_TOTAL_CALLBACK_CONNS: usize = 32;
 
 /// Per-connection deadline while waiting for HTTP bytes from a browser socket
 /// (handles speculative TCP preconnects cleanly).
-const CALLBACK_SOCKET_READ_TIMEOUT: Duration = Duration::from_secs(5);
+const CALLBACK_SOCKET_READ_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// Abstraction for launching the system web browser (implemented by
 /// desktop/platform layers outside `tuulik-mail` to keep core crates 100%
@@ -1760,60 +2711,137 @@ pub async fn run_oauth_pkce_loopback_with_listener(
     }
 
     let deadline = Instant::now() + callback_timeout;
-    loop {
-        let now = Instant::now();
-        if now >= deadline {
-            return OAuthLoopbackFlowOutcome::Cancelled {
-                message: "OAuth2 authorization timed out before receiving browser callback".to_owned(),
+    let sleep = sleep_until(deadline);
+    tokio::pin!(sleep);
+
+    let (winner_tx, mut winner_rx) = mpsc::channel::<WinnerCallback>(1);
+    let mut tasks: JoinSet<()> = JoinSet::new();
+    let mut accepted_total: usize = 0;
+
+    let winner = loop {
+        if accepted_total >= MAX_TOTAL_CALLBACK_CONNS && tasks.is_empty() {
+            if let Ok(w) = winner_rx.try_recv() {
+                break w;
+            }
+            drop(listener);
+            tracing::warn!(
+                provider_id = %config.provider_id,
+                stage = "callback_limit",
+                accepted_total,
+                "OAuth2 loopback callback connection limit reached without valid callback"
+            );
+            return OAuthLoopbackFlowOutcome::Failed {
+                message: format!(
+                    "OAuth2 loopback callback exceeded maximum connection limit ({MAX_TOTAL_CALLBACK_CONNS}) without receiving a valid callback"
+                ),
             };
         }
-        let remaining = deadline.saturating_duration_since(now);
-        let accepted = match timeout(remaining, listener.accept()).await {
-            Ok(Ok((stream, _peer))) => stream,
-            Ok(Err(err)) => {
-                return OAuthLoopbackFlowOutcome::Failed {
-                    message: format!(
-                        "OAuth2 loopback listener accept error: {err}"
-                    ),
-                };
+
+        tokio::select! {
+            biased;
+            Some(w) = winner_rx.recv() => {
+                break w;
             }
-            Err(_) => {
+            Some(_) = tasks.join_next(), if !tasks.is_empty() => {}
+            accept_res = listener.accept(), if tasks.len() < MAX_CONCURRENT_CALLBACK_CONNS && accepted_total < MAX_TOTAL_CALLBACK_CONNS => {
+                match accept_res {
+                    Ok((stream, _peer)) => {
+                        accepted_total += 1;
+                        let tx = winner_tx.clone();
+                        let read_budget = CALLBACK_SOCKET_READ_TIMEOUT
+                            .min(deadline.saturating_duration_since(Instant::now()));
+                        tasks.spawn(async move {
+                            handle_callback_connection(stream, tx, read_budget).await;
+                        });
+                    }
+                    Err(err) => {
+                        drop(listener);
+                        tasks.abort_all();
+                        tracing::warn!(
+                            provider_id = %config.provider_id,
+                            stage = "callback_accept",
+                            error = %err,
+                            "OAuth2 loopback listener accept error"
+                        );
+                        return OAuthLoopbackFlowOutcome::Failed {
+                            message: format!(
+                                "OAuth2 loopback listener accept error: {err}"
+                            ),
+                        };
+                    }
+                }
+            }
+            () = &mut sleep => {
+                drop(listener);
+                tasks.abort_all();
                 return OAuthLoopbackFlowOutcome::Cancelled {
                     message: "OAuth2 authorization timed out before receiving browser callback".to_owned(),
                 };
             }
-        };
+        }
+    };
 
-        let read_budget = CALLBACK_SOCKET_READ_TIMEOUT
-            .min(deadline.saturating_duration_since(Instant::now()));
-        let mut stream = accepted;
-        let Some(request_line) =
-            read_http_request_line(&mut stream, read_budget).await
-        else {
-            continue;
-        };
+    // Stop accepting new sockets and reject any concurrent callback contenders
+    // cleanly with 409 Conflict before aborting lingering speculative sockets.
+    winner_rx.close();
+    drop(winner_rx);
+    drop(winner_tx);
+    drop(listener);
+    if !tasks.is_empty() {
+        let _ = timeout(Duration::from_millis(50), async {
+            while tasks.join_next().await.is_some() {}
+        })
+        .await;
+    }
+    tasks.abort_all();
 
-        let outcome = match parse_oauth_callback_request_line(&request_line) {
-            Ok(Some(outcome)) => outcome,
-            Ok(None) => {
-                write_http_response(&mut stream, "404 Not Found", "Not Found")
-                    .await;
-                continue;
+    let mut base_secrets = vec![pkce.state(), pkce.code_verifier()];
+    if let Some(secret) = config
+        .client_secret
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        base_secrets.push(secret);
+    }
+
+    match winner {
+        WinnerCallback::HeaderTooLarge => {
+            tracing::warn!(
+                provider_id = %config.provider_id,
+                stage = "callback_header",
+                "OAuth2 callback request headers exceeded 16 KiB limit"
+            );
+            OAuthLoopbackFlowOutcome::Failed {
+                message:
+                    "OAuth2 callback request headers exceeded 16 KiB limit"
+                        .to_owned(),
             }
-            Err(err) => {
-                write_http_response(
-                    &mut stream,
-                    "400 Bad Request",
-                    CALLBACK_ERROR_HTML,
-                )
-                .await;
-                return OAuthLoopbackFlowOutcome::Failed {
-                    message: err.to_string(),
-                };
-            }
-        };
-
-        match outcome {
+        }
+        WinnerCallback::InvalidRequest {
+            message,
+            mut stream,
+        } => {
+            write_http_response(
+                &mut stream,
+                "400 Bad Request",
+                CallbackErrorReason::InvalidRequest.html(),
+            )
+            .await;
+            let sanitized =
+                sanitize_oauth_diagnostic_text(&message, &base_secrets, 300);
+            tracing::warn!(
+                provider_id = %config.provider_id,
+                stage = "callback_parse",
+                error = %sanitized,
+                "OAuth2 callback request rejected"
+            );
+            OAuthLoopbackFlowOutcome::Failed { message: sanitized }
+        }
+        WinnerCallback::Outcome {
+            outcome,
+            mut stream,
+        } => match outcome {
             OAuthCallbackOutcome::AccessDenied { state, description } => {
                 if let Some(cb_state) = state.as_deref()
                     && let Err(err) = verify_oauth_state(pkce.state(), cb_state)
@@ -1821,11 +2849,22 @@ pub async fn run_oauth_pkce_loopback_with_listener(
                     write_http_response(
                         &mut stream,
                         "400 Bad Request",
-                        CALLBACK_ERROR_HTML,
+                        CallbackErrorReason::StateMismatch.html(),
                     )
                     .await;
+                    let sanitized = sanitize_oauth_diagnostic_text(
+                        &err.to_string(),
+                        &base_secrets,
+                        300,
+                    );
+                    tracing::warn!(
+                        provider_id = %config.provider_id,
+                        stage = "callback_state",
+                        error = %sanitized,
+                        "OAuth2 access_denied callback failed CSRF state check"
+                    );
                     return OAuthLoopbackFlowOutcome::Failed {
-                        message: err.to_string(),
+                        message: sanitized,
                     };
                 }
                 write_http_response(
@@ -1834,17 +2873,17 @@ pub async fn run_oauth_pkce_loopback_with_listener(
                     CALLBACK_CANCELLED_HTML,
                 )
                 .await;
-                let msg = description
+                let sanitized_desc = description
                     .as_deref()
-                    .filter(|s| !s.trim().is_empty())
-                    .map_or_else(
-                        || {
-                            "OAuth2 authorization was cancelled by user"
-                                .to_owned()
-                        },
-                        |d| format!("OAuth2 authorization cancelled: {d}"),
-                    );
-                return OAuthLoopbackFlowOutcome::Cancelled { message: msg };
+                    .map(|d| {
+                        sanitize_oauth_diagnostic_text(d, &base_secrets, 300)
+                    })
+                    .filter(|s| !s.is_empty());
+                let msg = sanitized_desc.map_or_else(
+                    || "OAuth2 authorization was cancelled by user".to_owned(),
+                    |d| format!("OAuth2 authorization cancelled: {d}"),
+                );
+                OAuthLoopbackFlowOutcome::Cancelled { message: msg }
             }
             OAuthCallbackOutcome::ProviderError {
                 error,
@@ -1857,38 +2896,80 @@ pub async fn run_oauth_pkce_loopback_with_listener(
                     write_http_response(
                         &mut stream,
                         "400 Bad Request",
-                        CALLBACK_ERROR_HTML,
+                        CallbackErrorReason::StateMismatch.html(),
                     )
                     .await;
+                    let sanitized = sanitize_oauth_diagnostic_text(
+                        &err.to_string(),
+                        &base_secrets,
+                        300,
+                    );
+                    tracing::warn!(
+                        provider_id = %config.provider_id,
+                        stage = "callback_state",
+                        error = %sanitized,
+                        "OAuth2 provider error callback failed CSRF state check"
+                    );
                     return OAuthLoopbackFlowOutcome::Failed {
-                        message: err.to_string(),
+                        message: sanitized,
                     };
                 }
                 write_http_response(
                     &mut stream,
                     "400 Bad Request",
-                    CALLBACK_ERROR_HTML,
+                    CallbackErrorReason::ProviderRejected.html(),
                 )
                 .await;
-                let msg = description
+                let safe_error =
+                    sanitize_oauth_diagnostic_text(&error, &base_secrets, 64);
+                let safe_error = if safe_error.is_empty() {
+                    "unknown_error".to_owned()
+                } else {
+                    safe_error
+                };
+                let sanitized_desc = description
                     .as_deref()
-                    .filter(|s| !s.trim().is_empty())
-                    .map_or_else(
-                        || format!("OAuth2 provider rejected authorization: {error}"),
-                        |d| format!("OAuth2 provider error ({error}): {d}"),
-                    );
-                return OAuthLoopbackFlowOutcome::Failed { message: msg };
+                    .map(|d| {
+                        sanitize_oauth_diagnostic_text(d, &base_secrets, 300)
+                    })
+                    .filter(|s| !s.is_empty());
+                let msg = sanitized_desc.map_or_else(
+                    || {
+                        format!(
+                            "OAuth2 provider rejected authorization: {safe_error}"
+                        )
+                    },
+                    |d| format!("OAuth2 provider error ({safe_error}): {d}"),
+                );
+                tracing::warn!(
+                    provider_id = %config.provider_id,
+                    stage = "callback_provider_error",
+                    error = %msg,
+                    "OAuth2 provider returned authorization error"
+                );
+                OAuthLoopbackFlowOutcome::Failed { message: msg }
             }
             OAuthCallbackOutcome::Code { code, state } => {
                 if let Err(err) = verify_oauth_state(pkce.state(), &state) {
                     write_http_response(
                         &mut stream,
                         "400 Bad Request",
-                        CALLBACK_ERROR_HTML,
+                        CallbackErrorReason::StateMismatch.html(),
                     )
                     .await;
+                    let sanitized = sanitize_oauth_diagnostic_text(
+                        &err.to_string(),
+                        &base_secrets,
+                        300,
+                    );
+                    tracing::warn!(
+                        provider_id = %config.provider_id,
+                        stage = "callback_state",
+                        error = %sanitized,
+                        "OAuth2 code callback failed CSRF state check"
+                    );
                     return OAuthLoopbackFlowOutcome::Failed {
-                        message: err.to_string(),
+                        message: sanitized,
                     };
                 }
 
@@ -1908,7 +2989,7 @@ pub async fn run_oauth_pkce_loopback_with_listener(
                             CALLBACK_SUCCESS_HTML,
                         )
                         .await;
-                        return OAuthLoopbackFlowOutcome::Authorized {
+                        OAuthLoopbackFlowOutcome::Authorized {
                             tokens,
                             email: id_email.or_else(|| {
                                 login_hint
@@ -1919,20 +3000,142 @@ pub async fn run_oauth_pkce_loopback_with_listener(
                                     .map(str::to_owned)
                             }),
                             redirect_uri: config.redirect_uri.clone(),
-                        };
+                        }
                     }
                     Err(err) => {
                         write_http_response(
                             &mut stream,
                             "400 Bad Request",
-                            CALLBACK_ERROR_HTML,
+                            CallbackErrorReason::TokenExchangeFailed.html(),
                         )
                         .await;
-                        return OAuthLoopbackFlowOutcome::Failed {
-                            message: err.to_string(),
-                        };
+                        base_secrets.push(code.trim());
+                        let sanitized = sanitize_oauth_diagnostic_text(
+                            &err.to_string(),
+                            &base_secrets,
+                            400,
+                        );
+                        tracing::warn!(
+                            provider_id = %config.provider_id,
+                            stage = "token_exchange",
+                            error = %sanitized,
+                            "OAuth2 authorization code exchange failed"
+                        );
+                        OAuthLoopbackFlowOutcome::Failed { message: sanitized }
                     }
                 }
+            }
+        },
+    }
+}
+
+enum WinnerCallback {
+    Outcome {
+        outcome: OAuthCallbackOutcome,
+        stream: TcpStream,
+    },
+    InvalidRequest {
+        message: String,
+        stream: TcpStream,
+    },
+    HeaderTooLarge,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CallbackErrorReason {
+    InvalidRequest,
+    StateMismatch,
+    ProviderRejected,
+    TokenExchangeFailed,
+    HeaderTooLarge,
+    Conflict,
+}
+
+impl CallbackErrorReason {
+    const fn html(self) -> &'static str {
+        match self {
+            Self::InvalidRequest => CALLBACK_INVALID_REQUEST_HTML,
+            Self::StateMismatch => CALLBACK_STATE_MISMATCH_HTML,
+            Self::ProviderRejected => CALLBACK_PROVIDER_REJECTED_HTML,
+            Self::TokenExchangeFailed => CALLBACK_ERROR_HTML,
+            Self::HeaderTooLarge => CALLBACK_HEADER_TOO_LARGE_HTML,
+            Self::Conflict => CALLBACK_CONFLICT_HTML,
+        }
+    }
+}
+
+enum CallbackHeaderRead {
+    EmptyOrClosed,
+    HeaderTooLarge,
+    RequestLine(String),
+}
+
+async fn handle_callback_connection(
+    mut stream: TcpStream,
+    winner_tx: mpsc::Sender<WinnerCallback>,
+    read_budget: Duration,
+) {
+    let request_line =
+        match read_http_callback_headers(&mut stream, read_budget).await {
+            CallbackHeaderRead::EmptyOrClosed => return,
+            CallbackHeaderRead::HeaderTooLarge => {
+                write_http_response_and_drain(
+                    &mut stream,
+                    "431 Request Header Fields Too Large",
+                    CallbackErrorReason::HeaderTooLarge.html(),
+                )
+                .await;
+                let _ = winner_tx.try_send(WinnerCallback::HeaderTooLarge);
+                return;
+            }
+            CallbackHeaderRead::RequestLine(line) => line,
+        };
+
+    match parse_oauth_callback_request_line(&request_line) {
+        Ok(Some(outcome)) => {
+            if let Err(
+                TrySendError::Full(WinnerCallback::Outcome {
+                    mut stream, ..
+                })
+                | TrySendError::Closed(WinnerCallback::Outcome {
+                    mut stream,
+                    ..
+                }),
+            ) =
+                winner_tx.try_send(WinnerCallback::Outcome { outcome, stream })
+            {
+                write_http_response(
+                    &mut stream,
+                    "409 Conflict",
+                    CallbackErrorReason::Conflict.html(),
+                )
+                .await;
+            }
+        }
+        Ok(None) => {
+            write_http_response(&mut stream, "404 Not Found", "Not Found")
+                .await;
+        }
+        Err(err) => {
+            if let Err(
+                TrySendError::Full(WinnerCallback::InvalidRequest {
+                    mut stream,
+                    ..
+                })
+                | TrySendError::Closed(WinnerCallback::InvalidRequest {
+                    mut stream,
+                    ..
+                }),
+            ) = winner_tx.try_send(WinnerCallback::InvalidRequest {
+                message: err.to_string(),
+                stream,
+            }) {
+                write_http_response(
+                    &mut stream,
+                    "409 Conflict",
+                    CallbackErrorReason::Conflict.html(),
+                )
+                .await;
             }
         }
     }
@@ -1940,19 +3143,24 @@ pub async fn run_oauth_pkce_loopback_with_listener(
 
 const CALLBACK_SUCCESS_HTML: &str = "<!doctype html><html><body style=\"font-family:system-ui,sans-serif;padding:2rem\"><h2>Tuulik authorization complete</h2><p>You may now close this browser window and return to Tuulik.</p></body></html>";
 const CALLBACK_CANCELLED_HTML: &str = "<!doctype html><html><body style=\"font-family:system-ui,sans-serif;padding:2rem\"><h2>Authorization cancelled</h2><p>You cancelled sign-in. You may close this browser window.</p></body></html>";
-const CALLBACK_ERROR_HTML: &str = "<!doctype html><html><body style=\"font-family:system-ui,sans-serif;padding:2rem\"><h2>Authorization failed</h2><p>Tuulik could not complete OAuth2 sign-in. Return to the app for details.</p></body></html>";
+const CALLBACK_ERROR_HTML: &str = "<!doctype html><html><body style=\"font-family:system-ui,sans-serif;padding:2rem\"><h2>Authorization failed</h2><p>Tuulik could not complete OAuth2 token exchange. Return to the app for details.</p></body></html>";
+const CALLBACK_INVALID_REQUEST_HTML: &str = "<!doctype html><html><body style=\"font-family:system-ui,sans-serif;padding:2rem\"><h2>Invalid callback request</h2><p>Tuulik received an invalid OAuth2 callback. Return to the app and try again.</p></body></html>";
+const CALLBACK_STATE_MISMATCH_HTML: &str = "<!doctype html><html><body style=\"font-family:system-ui,sans-serif;padding:2rem\"><h2>Authorization verification failed</h2><p>The OAuth2 session state did not match. Return to Tuulik to start a fresh sign-in.</p></body></html>";
+const CALLBACK_PROVIDER_REJECTED_HTML: &str = "<!doctype html><html><body style=\"font-family:system-ui,sans-serif;padding:2rem\"><h2>Authorization rejected</h2><p>The mail provider rejected this OAuth2 request. Return to Tuulik for details.</p></body></html>";
+const CALLBACK_HEADER_TOO_LARGE_HTML: &str = "<!doctype html><html><body style=\"font-family:system-ui,sans-serif;padding:2rem\"><h2>Request headers too large</h2><p>The browser callback exceeded the local header size limit. Return to Tuulik for details.</p></body></html>";
+const CALLBACK_CONFLICT_HTML: &str = "<!doctype html><html><body style=\"font-family:system-ui,sans-serif;padding:2rem\"><h2>Duplicate callback ignored</h2><p>Another OAuth2 callback is already being processed. You may close this window and return to Tuulik.</p></body></html>";
 
-async fn read_http_request_line(
+async fn read_http_callback_headers(
     stream: &mut TcpStream,
     budget: Duration,
-) -> Option<String> {
-    let mut buf = Vec::with_capacity(1024);
-    let mut chunk = [0_u8; 1024];
+) -> CallbackHeaderRead {
+    let mut buf = Vec::with_capacity(2048);
+    let mut chunk = [0_u8; 2048];
     let deadline = Instant::now() + budget;
     loop {
         let now = Instant::now();
         if now >= deadline {
-            return None;
+            return CallbackHeaderRead::EmptyOrClosed;
         }
         let read_res = timeout(
             deadline.saturating_duration_since(now),
@@ -1962,28 +3170,31 @@ async fn read_http_request_line(
         match read_res {
             Ok(Ok(0)) => break,
             Ok(Ok(n)) => {
-                let remaining =
-                    MAX_CALLBACK_REQUEST_BYTES.saturating_sub(buf.len());
-                if remaining == 0 {
-                    break;
+                if buf.len().saturating_add(n) > MAX_CALLBACK_REQUEST_BYTES {
+                    return CallbackHeaderRead::HeaderTooLarge;
                 }
-                let take = n.min(remaining);
-                buf.extend_from_slice(&chunk[..take]);
-                if buf.contains(&b'\n')
-                    || buf.len() >= MAX_CALLBACK_REQUEST_BYTES
+                buf.extend_from_slice(&chunk[..n]);
+                if buf.windows(4).any(|w| w == b"\r\n\r\n")
+                    || buf.windows(2).any(|w| w == b"\n\n")
                 {
                     break;
                 }
             }
-            Ok(Err(_)) | Err(_) => return None,
+            Ok(Err(_)) | Err(_) => return CallbackHeaderRead::EmptyOrClosed,
         }
     }
     if buf.is_empty() {
-        return None;
+        return CallbackHeaderRead::EmptyOrClosed;
     }
     let text = String::from_utf8_lossy(&buf);
-    let line = text.lines().next()?.trim();
-    (!line.is_empty()).then(|| line.to_owned())
+    let Some(line) = text.lines().next().map(str::trim) else {
+        return CallbackHeaderRead::EmptyOrClosed;
+    };
+    if line.is_empty() {
+        CallbackHeaderRead::EmptyOrClosed
+    } else {
+        CallbackHeaderRead::RequestLine(line.to_owned())
+    }
 }
 
 async fn write_http_response(stream: &mut TcpStream, status: &str, body: &str) {
@@ -1998,6 +3209,31 @@ async fn write_http_response(stream: &mut TcpStream, status: &str, body: &str) {
     let _ = stream.write_all(resp.as_bytes()).await;
     let _ = stream.flush().await;
     let _ = stream.shutdown().await;
+}
+
+/// Send an HTTP error response and perform a short bounded drain of unread
+/// peer bytes after half-closing the write side so the OS TCP stack does not
+/// emit a `RST` that discards the response before the browser reads it.
+async fn write_http_response_and_drain(
+    stream: &mut TcpStream,
+    status: &str,
+    body: &str,
+) {
+    write_http_response(stream, status, body).await;
+    let mut discard = [0_u8; 4096];
+    let mut drained: usize = 0;
+    let drain_deadline = Instant::now() + Duration::from_millis(100);
+    while drained < 64 * 1024 {
+        let remaining =
+            drain_deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            break;
+        }
+        match timeout(remaining, stream.read(&mut discard)).await {
+            Ok(Ok(0) | Err(_)) | Err(_) => break,
+            Ok(Ok(n)) => drained = drained.saturating_add(n),
+        }
+    }
 }
 
 fn unix_now_secs() -> i64 {

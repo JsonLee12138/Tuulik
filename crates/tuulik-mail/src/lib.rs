@@ -51,7 +51,7 @@ pub use oauth::{
     exchange_authorization_code, exchange_authorization_code_with_id_token,
     extract_email_from_id_token, parse_oauth_callback_request_line,
     run_oauth_pkce_loopback_flow, run_oauth_pkce_loopback_with_listener,
-    verify_oauth_state,
+    sanitize_oauth_diagnostic_text, verify_oauth_state,
 };
 pub use provider::{
     CanonicalFolderRole, CustomProviderRule, ProviderProfile, ProviderRegistry,
