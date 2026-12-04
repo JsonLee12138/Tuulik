@@ -34,10 +34,30 @@ import {
 import { sanitizeCredentialError } from "@/services/queries/credentials";
 import { tuulikQueryKeys } from "@/services/queries/workbench";
 import type {
+  DigestDeliveryMode,
   NotificationPolicy,
   OsNotificationPermissionStatus,
 } from "@/services/transport";
 import { useTuulikTransport } from "@/services/transport/context";
+
+const DIGEST_DELIVERY_MODE_OPTIONS: ReadonlyArray<{
+  value: DigestDeliveryMode;
+  label: string;
+  description: string;
+}> = [
+  {
+    value: "nativeThreadStack",
+    label: "系统分组展开",
+    description:
+      "按邮箱账号分组叠放最近 5 封邮件，可逐封点击查看或快速回复；超出时附带汇总卡片。",
+  },
+  {
+    value: "singleSummaryCard",
+    label: "单条摘要抽屉",
+    description:
+      "每次仅发送一条合并提醒，点击后在应用内速览抽屉中查看全部邮件。",
+  },
+];
 
 const INTERVAL_PRESETS = [15, 30, 60, 120] as const;
 const MIN_DIGEST_INTERVAL_MINUTES = 1;
@@ -468,6 +488,56 @@ export function NotificationPolicyPanel() {
                 {intervalError}
               </p>
             )}
+          </div>
+
+          <Separator />
+
+          {/* Digest Delivery Mode */}
+          <div className="space-y-2">
+            <div className="space-y-0.5">
+              <span className="block text-xs font-medium text-foreground">
+                合并通知展示方式
+              </span>
+              <p className="text-[11px] leading-relaxed text-muted-foreground">
+                选择收到多封非即时邮件时系统通知的呈现形式。
+              </p>
+            </div>
+            <div
+              role="radiogroup"
+              aria-label="合并通知展示方式"
+              className="grid grid-cols-1 gap-2 sm:grid-cols-2"
+            >
+              {DIGEST_DELIVERY_MODE_OPTIONS.map((option) => {
+                const selected = activePolicy.digestDeliveryMode === option.value;
+                return (
+                  <button
+                    key={option.value}
+                    type="button"
+                    role="radio"
+                    aria-checked={selected}
+                    onClick={() =>
+                      updateDraft((prev) => ({
+                        ...prev,
+                        digestDeliveryMode: option.value,
+                      }))
+                    }
+                    className={cn(
+                      "flex flex-col items-start gap-1 rounded-lg border px-3 py-2.5 text-left transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none",
+                      selected
+                        ? "border-foreground/50 bg-secondary/70"
+                        : "border-border bg-background hover:bg-muted/50",
+                    )}
+                  >
+                    <span className="text-xs font-medium text-foreground">
+                      {option.label}
+                    </span>
+                    <span className="text-[11px] leading-relaxed text-muted-foreground">
+                      {option.description}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
           </div>
 
           <Separator />

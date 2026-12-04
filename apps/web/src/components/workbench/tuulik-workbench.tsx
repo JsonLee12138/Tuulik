@@ -31,15 +31,18 @@ import {
   useAiRoutingStatus,
   useCategories,
   useDaemonStatus,
+  useDigestBatchMessages,
   useFolderCounts,
   usePendingApprovals,
 } from "@/services/queries/workbench";
 import {
   isTauriRuntime,
+  type DigestBatchMessageDto,
   type FolderFilterRole,
   type MessageSearchHit,
   type MessageSummary,
   type NotificationNavigationEvent,
+  type NotificationTarget,
 } from "@/services/transport";
 import { useTuulikTransport } from "@/services/transport/context";
 import { AddAccountDialog } from "./add-account-dialog";
@@ -49,6 +52,7 @@ import {
   type CleanupPlanRequest,
 } from "./cleanup-review-dialog";
 import { CommandPalette } from "./command-palette";
+import { DigestBatchSheet } from "./digest-batch-sheet";
 import { MessageListPane } from "./message-list-pane";
 import { ReadingPane } from "./reading-pane";
 import { SidebarNav } from "./sidebar-nav";
@@ -81,6 +85,22 @@ function resolveNotificationFolder(
     default:
       return "inbox";
   }
+}
+
+function resolveDigestBatchTargetId(
+  target: NotificationTarget,
+): string | null {
+  const batchId = target.digestBatchId?.trim();
+  if (!batchId) {
+    return null;
+  }
+  if (
+    target.actionIntent === "openDigestBatch" ||
+    (target.kind === "digest" && !target.messageId)
+  ) {
+    return batchId;
+  }
+  return null;
 }
 
 export function TuulikWorkbench({
@@ -140,6 +160,12 @@ export function TuulikWorkbench({
   const [commandOpen, setCommandOpen] = useState(false);
   const [addAccountOpen, setAddAccountOpen] = useState(false);
   const [approvalsOpen, setApprovalsOpen] = useState(false);
+  const [digestBatchId, setDigestBatchId] = useState<string | null>(() =>
+    initialNav ? resolveDigestBatchTargetId(initialNav.target) : null,
+  );
+  const [digestBatchOpen, setDigestBatchOpen] = useState<boolean>(() =>
+    Boolean(initialNav && resolveDigestBatchTargetId(initialNav.target)),
+  );
   const [cleanupOpen, setCleanupOpen] = useState(false);
   const [cleanupSessionKey, setCleanupSessionKey] = useState(0);
   const [cleanupRequest, setCleanupRequest] = useState<CleanupPlanRequest | null>(
@@ -208,6 +234,7 @@ export function TuulikWorkbench({
   );
 
   const syncMutation = useTriggerAccountSync();
+  const digestBatchQuery = useDigestBatchMessages(digestBatchId, digestBatchOpen);
 
   const accounts = useMemo(() => accountsQuery.data ?? [], [accountsQuery.data]);
   const categories = useMemo(() => categoriesQuery.data ?? [], [categoriesQuery.data]);
@@ -328,10 +355,11 @@ export function TuulikWorkbench({
   const applyNotificationNavigation = useCallback(
     (event: NotificationNavigationEvent) => {
       const { target } = event;
+      const nextBatchId = resolveDigestBatchTargetId(target);
       setSelectedFolder(resolveNotificationFolder(target.folderRole));
       setSelectedAccountId(target.accountId ?? null);
       setSelectedCategoryId(
-        target.kind === "digest" && !target.messageId
+        target.kind === "digest" && !target.messageId && !nextBatchId
           ? (target.categoryId ?? null)
           : null,
       );
@@ -341,10 +369,35 @@ export function TuulikWorkbench({
       clearSelection();
       setSelectedMessageId(target.messageId ?? null);
       setDeepLinkMessageId(target.messageId ?? null);
+      if (nextBatchId) {
+        setDigestBatchId(nextBatchId);
+        setDigestBatchOpen(true);
+      } else {
+        setDigestBatchOpen(false);
+      }
       if (isMobile && target.messageId) {
         setMobilePane("reader");
       } else if (!target.messageId) {
         setMobilePane("list");
+      }
+    },
+    [clearSelection, isMobile],
+  );
+
+  const openDigestBatchMessage = useCallback(
+    (item: DigestBatchMessageDto) => {
+      setDigestBatchOpen(false);
+      setSelectedFolder("inbox");
+      setSelectedAccountId(item.accountId);
+      setSelectedCategoryId(null);
+      setUnreadOnly(false);
+      setSearchQuery("");
+      setBatchMode(false);
+      clearSelection();
+      setSelectedMessageId(item.messageId);
+      setDeepLinkMessageId(item.messageId);
+      if (isMobile) {
+        setMobilePane("reader");
       }
     },
     [clearSelection, isMobile],
@@ -991,6 +1044,20 @@ export function TuulikWorkbench({
         onRetry={() => {
           void approvalsQuery.refetch();
         }}
+      />
+
+      <DigestBatchSheet
+        open={digestBatchOpen}
+        onOpenChange={setDigestBatchOpen}
+        items={digestBatchQuery.data?.items ?? []}
+        accounts={accounts}
+        isLoading={digestBatchQuery.isLoading}
+        error={digestBatchQuery.error}
+        onRetry={() => {
+          void digestBatchQuery.refetch();
+        }}
+        onOpenMessage={openDigestBatchMessage}
+        onQuickReplyMessage={openDigestBatchMessage}
       />
 
       <AddAccountDialog

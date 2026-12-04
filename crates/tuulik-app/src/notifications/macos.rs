@@ -22,23 +22,30 @@ use objc2::runtime::{AnyObject, Bool, ProtocolObject};
 use objc2::{
     AnyThread, DefinedClass, MainThreadMarker, define_class, msg_send,
 };
-use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy};
+use objc2_app_kit::{
+    NSApplication, NSApplicationActivationPolicy, NSPasteboard,
+    NSPasteboardItem, NSPasteboardTypeString, NSPasteboardWriting,
+};
 use objc2_foundation::{
-    NSBundle, NSDictionary, NSError, NSObject, NSObjectProtocol, NSString,
-    ns_string,
+    NSArray, NSBundle, NSData, NSDictionary, NSError, NSObject,
+    NSObjectProtocol, NSSet, NSString, ns_string,
 };
 use objc2_user_notifications::{
     UNAuthorizationOptions, UNAuthorizationStatus,
-    UNMutableNotificationContent, UNNotification,
-    UNNotificationDismissActionIdentifier, UNNotificationPresentationOptions,
+    UNMutableNotificationContent, UNNotification, UNNotificationAction,
+    UNNotificationActionOptions, UNNotificationCategory,
+    UNNotificationCategoryOptions, UNNotificationDismissActionIdentifier,
+    UNNotificationInterruptionLevel, UNNotificationPresentationOptions,
     UNNotificationRequest, UNNotificationResponse, UNNotificationSettings,
     UNNotificationSound, UNUserNotificationCenter,
     UNUserNotificationCenterDelegate,
 };
 use tuulik_core::{
-    NotificationPayload, NotificationTarget, NotificationTargetKind,
+    NotificationActionIntent, NotificationPayload, NotificationTarget,
+    NotificationTargetKind,
 };
 use tuulik_daemon::sanitize_notification_text;
+use zeroize::Zeroizing;
 
 use super::{
     GuiNotificationSink, OsNotificationPermissionStatus, target_kind_str,
@@ -46,7 +53,15 @@ use super::{
 
 const NOTIFICATION_SETTINGS_TIMEOUT: Duration = Duration::from_secs(2);
 const NOTIFICATION_AUTH_TIMEOUT: Duration = Duration::from_secs(30);
+const CLIPBOARD_WRITE_TIMEOUT: Duration = Duration::from_secs(2);
 pub(super) const MAX_PENDING_AUTH_REQUESTS: usize = 8;
+pub(super) const TUULIK_CAT_OTP: &str = "TUULIK_CAT_OTP";
+pub(super) const TUULIK_ACT_COPY_OTP: &str = "TUULIK_ACT_COPY_OTP";
+#[allow(
+    dead_code,
+    reason = "Reserved category constant for JSO-445 inline reply action"
+)]
+pub(super) const TUULIK_CAT_REPLY: &str = "TUULIK_CAT_REPLY";
 
 #[derive(Debug, Default)]
 pub(super) struct PendingAuthQueue {
@@ -122,14 +137,13 @@ define_class!(
         fn will_present_notification(
             &self,
             _center: &UNUserNotificationCenter,
-            _notification: &UNNotification,
+            notification: &UNNotification,
             completion_handler: &block2::DynBlock<
                 dyn Fn(UNNotificationPresentationOptions),
             >,
         ) {
-            let options = UNNotificationPresentationOptions::Banner
-                | UNNotificationPresentationOptions::List
-                | UNNotificationPresentationOptions::Sound;
+            let level = notification.request().content().interruptionLevel();
+            let options = presentation_options_for_interruption_level(level);
             completion_handler.call((options,));
         }
 
@@ -155,10 +169,14 @@ define_class!(
             let notification_id = extract_notification_id(&request);
             let fallback_target = extract_notification_target(&request);
             if let Some(sink) = self.ivars().sink.upgrade() {
-                let _ = sink.handle_notification_activated_with_target(
-                    &notification_id,
-                    fallback_target,
-                );
+                if &*action_id == ns_string!(TUULIK_ACT_COPY_OTP) {
+                    sink.handle_copy_otp(&notification_id, fallback_target);
+                } else {
+                    let _ = sink.handle_notification_activated_with_target(
+                        &notification_id,
+                        fallback_target,
+                    );
+                }
             }
             completion_handler.call(());
         }
@@ -192,6 +210,39 @@ pub(super) fn has_bundle_identifier() -> bool {
     current_bundle_identifier().is_some()
 }
 
+pub(super) const fn presentation_options_for_interruption_level(
+    level: UNNotificationInterruptionLevel,
+) -> UNNotificationPresentationOptions {
+    if matches!(level, UNNotificationInterruptionLevel::Passive) {
+        UNNotificationPresentationOptions::List
+    } else {
+        UNNotificationPresentationOptions::from_bits_retain(
+            UNNotificationPresentationOptions::Banner.bits()
+                | UNNotificationPresentationOptions::List.bits()
+                | UNNotificationPresentationOptions::Sound.bits(),
+        )
+    }
+}
+
+fn build_notification_categories() -> Retained<NSSet<UNNotificationCategory>> {
+    let copy_otp_action =
+        UNNotificationAction::actionWithIdentifier_title_options(
+            ns_string!(TUULIK_ACT_COPY_OTP),
+            ns_string!("复制验证码"),
+            UNNotificationActionOptions::empty(),
+        );
+    let otp_actions = NSArray::from_slice(&[&*copy_otp_action]);
+    let empty_intents: Retained<NSArray<NSString>> = NSArray::new();
+    let otp_category =
+        UNNotificationCategory::categoryWithIdentifier_actions_intentIdentifiers_options(
+            ns_string!(TUULIK_CAT_OTP),
+            &otp_actions,
+            &empty_intents,
+            UNNotificationCategoryOptions::empty(),
+        );
+    NSSet::from_slice(&[&*otp_category])
+}
+
 pub(super) fn register_delegate(
     sink: &Arc<GuiNotificationSink>,
 ) -> Option<MacOsNotificationHost> {
@@ -208,6 +259,8 @@ pub(super) fn register_delegate(
     let proto: &ProtocolObject<dyn UNUserNotificationCenterDelegate> =
         ProtocolObject::from_ref(&*delegate);
     let center = UNUserNotificationCenter::currentNotificationCenter();
+    let categories = build_notification_categories();
+    center.setNotificationCategories(&categories);
     center.setDelegate(Some(proto));
     tracing::debug!(
         bundle_id = %bundle_id,
@@ -296,6 +349,46 @@ pub(super) fn request_permission_once() -> OsNotificationPermissionStatus {
         .unwrap_or_else(|_| query_permission_status())
 }
 
+fn build_user_info_entries(
+    notification_id: &str,
+    payload: &NotificationPayload,
+) -> Vec<(&'static NSString, String)> {
+    // Carry strictly short identifiers in userInfo; never put message bodies or
+    // plaintext OTP codes inside userInfo.
+    let mut entries =
+        vec![(ns_string!("notificationId"), notification_id.to_owned())];
+    if let Some(target) = &payload.target {
+        entries.push((
+            ns_string!("kind"),
+            target_kind_str(target.kind).to_owned(),
+        ));
+        if let Some(account_id) = &target.account_id {
+            entries.push((ns_string!("accountId"), account_id.clone()));
+        }
+        if let Some(folder_role) = &target.folder_role {
+            entries.push((ns_string!("folderRole"), folder_role.clone()));
+        }
+        if let Some(category_id) = &target.category_id {
+            entries.push((ns_string!("categoryId"), category_id.clone()));
+        }
+        if let Some(message_id) = &target.message_id {
+            entries.push((ns_string!("messageId"), message_id.clone()));
+        }
+        if let Some(intent) = target.action_intent {
+            entries.push((
+                ns_string!("actionIntent"),
+                action_intent_str(intent).to_owned(),
+            ));
+        }
+        if let Some(batch_id) = &target.digest_batch_id {
+            entries.push((ns_string!("digestBatchId"), batch_id.clone()));
+        }
+    } else if let Some(batch_id) = &payload.digest_batch_id {
+        entries.push((ns_string!("digestBatchId"), batch_id.clone()));
+    }
+    entries
+}
+
 fn build_notification_request(
     notification_id: &str,
     payload: &NotificationPayload,
@@ -306,41 +399,30 @@ fn build_notification_request(
     content.setTitle(&NSString::from_str(&title));
     content.setBody(&NSString::from_str(&body));
 
-    if let Some(otp) = &payload.otp_code {
-        let safe_otp = sanitize_notification_text(otp, 32);
-        content.setSubtitle(&NSString::from_str(&format!(
-            "一键复制验证码: {safe_otp}"
-        )));
+    if payload.otp_code.is_some() {
+        content.setSubtitle(ns_string!("点击「复制验证码」可静默复制"));
+        content.setCategoryIdentifier(ns_string!(TUULIK_CAT_OTP));
     }
-    content.setSound(Some(&UNNotificationSound::defaultSound()));
+    if let Some(group_id) = &payload.thread_group_id {
+        content.setThreadIdentifier(&NSString::from_str(group_id));
+    }
+    if payload.silent_delivery {
+        content.setInterruptionLevel(UNNotificationInterruptionLevel::Passive);
+        content.setSound(None);
+    } else {
+        content.setSound(Some(&UNNotificationSound::defaultSound()));
+    }
 
-    // Carry strictly short identifiers in userInfo; never put message bodies or
-    // OTP codes inside userInfo.
+    let raw_entries = build_user_info_entries(notification_id, payload);
+    let mut keys: Vec<&NSString> = Vec::with_capacity(raw_entries.len());
+    let mut values: Vec<Retained<NSString>> =
+        Vec::with_capacity(raw_entries.len());
+    for (k, v) in raw_entries {
+        keys.push(k);
+        values.push(NSString::from_str(&v));
+    }
+
     let notif_id_ns = NSString::from_str(notification_id);
-    let mut keys: Vec<&NSString> = vec![ns_string!("notificationId")];
-    let mut values: Vec<Retained<NSString>> = vec![notif_id_ns.clone()];
-
-    if let Some(target) = &payload.target {
-        keys.push(ns_string!("kind"));
-        values.push(NSString::from_str(target_kind_str(target.kind)));
-        if let Some(account_id) = &target.account_id {
-            keys.push(ns_string!("accountId"));
-            values.push(NSString::from_str(account_id));
-        }
-        if let Some(folder_role) = &target.folder_role {
-            keys.push(ns_string!("folderRole"));
-            values.push(NSString::from_str(folder_role));
-        }
-        if let Some(category_id) = &target.category_id {
-            keys.push(ns_string!("categoryId"));
-            values.push(NSString::from_str(category_id));
-        }
-        if let Some(message_id) = &target.message_id {
-            keys.push(ns_string!("messageId"));
-            values.push(NSString::from_str(message_id));
-        }
-    }
-
     let val_refs: Vec<&AnyObject> =
         values.iter().map(|v| -> &AnyObject { v }).collect();
     let user_info = NSDictionary::from_slices(&keys, &val_refs);
@@ -507,6 +589,78 @@ fn extract_notification_id(request: &UNNotificationRequest) -> String {
     request.identifier().to_string()
 }
 
+const fn action_intent_str(intent: NotificationActionIntent) -> &'static str {
+    match intent {
+        NotificationActionIntent::OpenMessage => "openMessage",
+        NotificationActionIntent::OpenQuickReply => "openQuickReply",
+        NotificationActionIntent::OpenDigestBatch => "openDigestBatch",
+        NotificationActionIntent::RetryFailedReply => "retryFailedReply",
+    }
+}
+
+fn parse_action_intent(raw: &str) -> Option<NotificationActionIntent> {
+    match raw {
+        "openMessage" => Some(NotificationActionIntent::OpenMessage),
+        "openQuickReply" => Some(NotificationActionIntent::OpenQuickReply),
+        "openDigestBatch" => Some(NotificationActionIntent::OpenDigestBatch),
+        "retryFailedReply" => Some(NotificationActionIntent::RetryFailedReply),
+        _ => None,
+    }
+}
+
+pub(super) fn write_concealed_clipboard(
+    app_handle: Option<&tauri::AppHandle>,
+    text: &str,
+) -> Result<(), String> {
+    if MainThreadMarker::new().is_some() {
+        return write_concealed_pasteboard_on_main_thread(text);
+    }
+    let Some(app) = app_handle else {
+        return Err(
+            "AppHandle unavailable for main-thread macOS pasteboard write"
+                .to_owned(),
+        );
+    };
+    let secret = Zeroizing::new(text.to_owned());
+    let (tx, rx) = mpsc::sync_channel(1);
+    app.run_on_main_thread(move || {
+        let res = write_concealed_pasteboard_on_main_thread(secret.as_str());
+        let _ = tx.send(res);
+    })
+    .map_err(|err| err.to_string())?;
+    rx.recv_timeout(CLIPBOARD_WRITE_TIMEOUT).map_err(|_| {
+        "timed out waiting for main-thread pasteboard write".to_owned()
+    })?
+}
+
+fn write_concealed_pasteboard_on_main_thread(text: &str) -> Result<(), String> {
+    let pasteboard = NSPasteboard::generalPasteboard();
+    let item = NSPasteboardItem::new();
+    let ns_text = NSString::from_str(text);
+    // SAFETY: `NSPasteboardTypeString` is an immutable Apple AppKit constant.
+    let string_type = unsafe { NSPasteboardTypeString };
+    if !item.setString_forType(&ns_text, string_type) {
+        return Err("failed setting NSPasteboardTypeString".to_owned());
+    }
+    let empty_data = NSData::new();
+    let _ = item.setData_forType(
+        &empty_data,
+        ns_string!("org.nspasteboard.TransientType"),
+    );
+    let _ = item.setData_forType(
+        &empty_data,
+        ns_string!("org.nspasteboard.ConcealedType"),
+    );
+    pasteboard.clearContents();
+    let writable: &ProtocolObject<dyn NSPasteboardWriting> =
+        ProtocolObject::from_ref(&*item);
+    let objects = NSArray::from_slice(&[writable]);
+    if !pasteboard.writeObjects(&objects) {
+        return Err("NSPasteboard writeObjects returned false".to_owned());
+    }
+    Ok(())
+}
+
 fn extract_notification_target(
     request: &UNNotificationRequest,
 ) -> Option<NotificationTarget> {
@@ -516,12 +670,19 @@ fn extract_notification_target(
     let folder_role = user_info_str(&user_info, ns_string!("folderRole"));
     let category_id = user_info_str(&user_info, ns_string!("categoryId"));
     let message_id = user_info_str(&user_info, ns_string!("messageId"));
+    let action_intent = user_info_str(&user_info, ns_string!("actionIntent"))
+        .as_deref()
+        .and_then(parse_action_intent);
+    let digest_batch_id =
+        user_info_str(&user_info, ns_string!("digestBatchId"));
 
     if kind_str.is_none()
         && account_id.is_none()
         && folder_role.is_none()
         && category_id.is_none()
         && message_id.is_none()
+        && action_intent.is_none()
+        && digest_batch_id.is_none()
     {
         return None;
     }
@@ -531,7 +692,9 @@ fn extract_notification_target(
         Some("digest") => NotificationTargetKind::Digest,
         Some("account") => NotificationTargetKind::Account,
         _ if message_id.is_some() => NotificationTargetKind::Message,
-        _ if category_id.is_some() => NotificationTargetKind::Digest,
+        _ if digest_batch_id.is_some() || category_id.is_some() => {
+            NotificationTargetKind::Digest
+        }
         _ => NotificationTargetKind::Account,
     };
 
@@ -541,8 +704,8 @@ fn extract_notification_target(
         folder_role,
         category_id,
         message_id,
-        action_intent: None,
-        digest_batch_id: None,
+        action_intent,
+        digest_batch_id,
         failed_reply_id: None,
     })
 }
@@ -639,5 +802,65 @@ mod tests {
             Some(OsNotificationPermissionStatus::NotDetermined)
         );
         assert_eq!(guard_sync_wait_off_main_thread(false, true), None);
+    }
+
+    #[test]
+    fn passive_interruption_level_presents_list_only_without_banner_or_sound() {
+        let passive_opts = presentation_options_for_interruption_level(
+            UNNotificationInterruptionLevel::Passive,
+        );
+        assert_eq!(passive_opts, UNNotificationPresentationOptions::List);
+        assert!(
+            !passive_opts.contains(UNNotificationPresentationOptions::Banner)
+        );
+        assert!(
+            !passive_opts.contains(UNNotificationPresentationOptions::Sound)
+        );
+
+        let active_opts = presentation_options_for_interruption_level(
+            UNNotificationInterruptionLevel::Active,
+        );
+        assert!(
+            active_opts.contains(UNNotificationPresentationOptions::Banner)
+        );
+        assert!(active_opts.contains(UNNotificationPresentationOptions::List));
+        assert!(active_opts.contains(UNNotificationPresentationOptions::Sound));
+    }
+
+    #[test]
+    fn user_info_never_contains_plaintext_otp_and_preserves_batch_intent() {
+        let payload = NotificationPayload {
+            title: "验证码 839201 · 登录验证".to_owned(),
+            body: "一键复制验证码：839201 · auth@example.com".to_owned(),
+            urgency: Urgency::Instant,
+            otp_code: Some("839201".to_owned()),
+            target: Some(NotificationTarget {
+                kind: NotificationTargetKind::Digest,
+                account_id: Some("acc-1".to_owned()),
+                folder_role: Some("inbox".to_owned()),
+                category_id: Some("verification".to_owned()),
+                message_id: Some("msg-otp-1".to_owned()),
+                action_intent: Some(NotificationActionIntent::OpenDigestBatch),
+                digest_batch_id: Some("digbatch-77".to_owned()),
+                failed_reply_id: None,
+            }),
+            thread_group_id: Some("tuulik-digest:acc-1".to_owned()),
+            silent_delivery: true,
+            reply_capable: false,
+            digest_batch_id: Some("digbatch-77".to_owned()),
+        };
+
+        let entries = build_user_info_entries("notif-otp-77", &payload);
+        for (key, value) in &entries {
+            assert_ne!(value, "839201");
+            assert!(!value.contains("839201"));
+            assert!(!key.to_string().to_ascii_lowercase().contains("otp"));
+        }
+        assert!(entries.iter().any(|(k, v)| {
+            k.to_string() == "actionIntent" && v == "openDigestBatch"
+        }));
+        assert!(entries.iter().any(|(k, v)| {
+            k.to_string() == "digestBatchId" && v == "digbatch-77"
+        }));
     }
 }

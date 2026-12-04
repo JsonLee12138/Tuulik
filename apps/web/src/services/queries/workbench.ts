@@ -35,8 +35,10 @@ export const tuulikQueryKeys = {
     [...tuulikQueryKeys.all, "analysis-stats", windowDays] as const,
   distillationRunsAll: () => [...tuulikQueryKeys.all, "distillation-runs"] as const,
   distillationRuns: (limit: number | null) =>
-    [...tuulikQueryKeys.all, "distillation-runs", limit ?? "default"] as const,
+    [...tuulikQueryKeys.distillationRunsAll(), limit ?? "default"] as const,
   cleanupPlan: () => [...tuulikQueryKeys.all, "cleanup-plan"] as const,
+  digestBatch: (batchId: string) =>
+    [...tuulikQueryKeys.all, "digest-batch", batchId] as const,
 };
 
 export function daemonStatusQueryOptions(transport: TuulikTransport) {
@@ -125,4 +127,19 @@ export function useAiRoutingStatus(options?: { enabled?: boolean }) {
 export function useFolderCounts(accountId?: string) {
   const transport = useTuulikTransport();
   return useQuery(folderCountsQueryOptions(transport, accountId));
+}
+
+export function useDigestBatchMessages(
+  batchId: string | null,
+  enabled = true,
+) {
+  const transport = useTuulikTransport();
+  const normalizedBatchId = batchId?.trim() ?? "";
+  return useQuery({
+    queryKey: tuulikQueryKeys.digestBatch(normalizedBatchId),
+    queryFn: () =>
+      transport.listDigestBatchMessages({ batchId: normalizedBatchId }),
+    enabled: enabled && normalizedBatchId.length > 0,
+    staleTime: 30_000,
+  });
 }

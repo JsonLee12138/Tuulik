@@ -32,6 +32,7 @@ tuulik-core.workspace = true
 tuulik-daemon.workspace = true
 url.workspace = true
 uuid.workspace = true
+zeroize.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "0.6"

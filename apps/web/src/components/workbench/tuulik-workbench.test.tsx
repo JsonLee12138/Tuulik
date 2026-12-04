@@ -1072,4 +1072,179 @@ describe("TuulikWorkbench Phase 2 Unified Inbox & Sandbox", () => {
       window.localStorage.getItem("tuulik.notificationPermissionGuideSeen"),
     ).toBeNull();
   });
+
+  it("opens 未读邮件速览 drawer on OpenDigestBatch deep-link, jumps to message, and renders NotificationToast without jargon", async () => {
+    const user = userEvent.setup();
+    const transport = new BrowserMockTransport({
+      digestBatches: {
+        "digbatch-101": [
+          {
+            id: "buf-1",
+            messageId: "msg-promo-cloud-07",
+            accountId: "acc-qq-archive",
+            categoryId: "work",
+            categoryName: "国内通知",
+            fromEmail: "pm@company.com",
+            subject: "双十二云主机限时 1.5 折，新老同享续费礼包",
+            aiSummary: "请查收本次合并邮件中的云主机续费通知。",
+            enqueuedAt: 1_796_363_300,
+            replyCapable: true,
+          },
+          {
+            id: "buf-2",
+            messageId: "msg-other-noreply",
+            accountId: "acc-gmail-personal",
+            categoryId: "finance",
+            categoryName: "账单",
+            fromEmail: "noreply@bank.example",
+            subject: "月度电子对账单",
+            aiSummary: "本月账单已生成。",
+            enqueuedAt: 1_796_363_200,
+            replyCapable: false,
+          },
+        ],
+      },
+    });
+    const listBatchSpy = vi.spyOn(transport, "listDigestBatchMessages");
+
+    let emitNotification!: (evt: { payload: NotificationNavigationEvent }) => void;
+    const mockListenNav: NotificationEventListener = vi.fn(
+      async (_name, handler) => {
+        emitNotification = handler;
+        return () => {};
+      },
+    );
+
+    let emitDaemon!: (evt: { payload: DaemonEventPayload }) => void;
+    const mockListenDaemon: DaemonEventListener = vi.fn(
+      async (_name, handler) => {
+        emitDaemon = handler;
+        return () => {};
+      },
+    );
+
+    function WorkbenchWithDaemonToast() {
+      useDaemonEvents({
+        enabled: true,
+        listenFn: mockListenDaemon,
+      });
+      return <TuulikWorkbench />;
+    }
+
+    const rootRoute = createRootRoute({
+      component: () => (
+        <NotificationNavigationProvider
+          enableEventListener
+          listenFn={mockListenNav}
+        >
+          <Outlet />
+        </NotificationNavigationProvider>
+      ),
+    });
+    const indexRoute = createRoute({
+      getParentRoute: () => rootRoute,
+      path: "/",
+      component: () => <WorkbenchWithDaemonToast />,
+    });
+    const router = createRouter({
+      routeTree: rootRoute.addChildren([indexRoute]),
+      history: createMemoryHistory({ initialEntries: ["/"] }),
+    });
+
+    render(
+      <AppProviders
+        queryClient={createTestQueryClient()}
+        transport={transport}
+        defaultThemePreference="light"
+      >
+        <RouterProvider router={router} />
+      </AppProviders>,
+    );
+
+    await waitFor(() => {
+      expect(mockListenNav).toHaveBeenCalledTimes(1);
+      expect(mockListenDaemon).toHaveBeenCalledTimes(1);
+    });
+
+    // 1. NotificationToast event displays friendly Chinese toast
+    act(() => {
+      emitDaemon({
+        payload: {
+          event: "notificationToast",
+          kind: "info",
+          title: "验证码快捷复制已失效",
+          description: "验证码快捷复制已过期，已为你打开原邮件",
+        },
+      });
+    });
+    expect(
+      await screen.findByText("验证码快捷复制已过期，已为你打开原邮件"),
+    ).toBeInTheDocument();
+
+    // 2. OpenDigestBatch deep-link opens the drawer and loads items
+    act(() => {
+      emitNotification({
+        payload: {
+          notificationId: "notif-batch-101",
+          target: {
+            kind: "digest",
+            accountId: null,
+            folderRole: "inbox",
+            categoryId: null,
+            messageId: null,
+            actionIntent: "openDigestBatch",
+            digestBatchId: "digbatch-101",
+          },
+        },
+      });
+    });
+
+    const dialog = await screen.findByRole("dialog", { name: "未读邮件速览" });
+    expect(within(dialog).getByText("未读邮件速览")).toBeInTheDocument();
+    expect(listBatchSpy).toHaveBeenCalledWith({ batchId: "digbatch-101" });
+    expect(
+      await within(dialog).findByText("请查收本次合并邮件中的云主机续费通知。"),
+    ).toBeInTheDocument();
+    expect(within(dialog).getByText("月度电子对账单")).toBeInTheDocument();
+
+    // Verify zero developer jargon in drawer UI
+    const drawerText = dialog.textContent ?? "";
+    for (const jargon of [
+      "G1",
+      "G2",
+      "Digest",
+      "IPC",
+      "OTP",
+      "Cache",
+      "NativeThreadStack",
+      "Bundle ID",
+      "macOS",
+      "WinRT",
+    ]) {
+      expect(drawerText).not.toContain(jargon);
+    }
+
+    // Only replyCapable item has 查看并回复 button
+    const replyButtons = within(dialog).getAllByRole("button", {
+      name: "查看并回复",
+    });
+    expect(replyButtons).toHaveLength(1);
+    const replyButton = replyButtons[0];
+    if (!replyButton) {
+      throw new Error("Expected 查看并回复 button");
+    }
+
+    await user.click(replyButton);
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("dialog", { name: "未读邮件速览" }),
+      ).not.toBeInTheDocument();
+    });
+    expect(
+      await screen.findByRole("heading", {
+        level: 2,
+        name: "双十二云主机限时 1.5 折，新老同享续费礼包",
+      }),
+    ).toBeInTheDocument();
+  });
 });

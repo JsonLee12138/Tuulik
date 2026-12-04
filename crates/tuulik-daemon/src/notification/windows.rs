@@ -63,17 +63,11 @@ impl NotificationAdapter for WindowsNotificationAdapter {
         let body = sanitize_notification_text(&payload.body, 400);
         let toast_xml = Self::render_toast_xml(payload);
 
-        let mut env_vars = vec![
+        let env_vars = vec![
             ("TUULIK_NOTIFY_TITLE".to_owned(), title),
             ("TUULIK_NOTIFY_BODY".to_owned(), body),
             ("TUULIK_TOAST_XML".to_owned(), toast_xml),
         ];
-        if let Some(otp) = &payload.otp_code {
-            env_vars.push((
-                "TUULIK_NOTIFY_OTP".to_owned(),
-                sanitize_notification_text(otp, 32),
-            ));
-        }
 
         NotificationDispatchPlan {
             os: DesktopOs::Windows,

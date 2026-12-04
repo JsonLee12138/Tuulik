@@ -413,6 +413,54 @@ describe("Phase 3A Settings Panels", () => {
         screen.queryByRole("button", { name: "允许系统通知" }),
       ).not.toBeInTheDocument();
     });
+
+    it("toggles digestDeliveryMode between 系统分组展开 and 单条摘要抽屉 without technical jargon", async () => {
+      const user = userEvent.setup();
+      const transport = new BrowserMockTransport();
+      const saveSpy = vi.spyOn(transport, "saveNotificationPolicy");
+
+      renderWithProviders(<NotificationPolicyPanel />, transport);
+
+      const group = await screen.findByRole("radiogroup", {
+        name: "合并通知展示方式",
+      });
+      const nativeStackRadio = within(group).getByRole("radio", {
+        name: /系统分组展开/,
+      });
+      const summaryCardRadio = within(group).getByRole("radio", {
+        name: /单条摘要抽屉/,
+      });
+      expect(nativeStackRadio).toHaveAttribute("aria-checked", "true");
+      expect(summaryCardRadio).toHaveAttribute("aria-checked", "false");
+
+      const sectionText = group.parentElement?.textContent ?? "";
+      for (const jargon of [
+        "G1",
+        "G2",
+        "Digest",
+        "IPC",
+        "OTP",
+        "Cache",
+        "NativeThreadStack",
+        "Bundle ID",
+        "macOS",
+        "WinRT",
+      ]) {
+        expect(sectionText).not.toContain(jargon);
+      }
+
+      await user.click(summaryCardRadio);
+      expect(summaryCardRadio).toHaveAttribute("aria-checked", "true");
+
+      await user.click(screen.getByRole("button", { name: "保存通知策略" }));
+      await waitFor(() => {
+        expect(saveSpy).toHaveBeenCalledWith(
+          expect.objectContaining({
+            digestDeliveryMode: "singleSummaryCard",
+          }),
+        );
+      });
+    });
   });
 
   describe("RulesMemoryPanel", () => {

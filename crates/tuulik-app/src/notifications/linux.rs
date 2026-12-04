@@ -5,6 +5,8 @@
 //! cleanly without panicking when no D-Bus session is available.
 
 use std::collections::{HashMap, VecDeque};
+use std::io::Write as _;
+use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -13,6 +15,9 @@ use tuulik_daemon::{escape_xml_text, sanitize_notification_text};
 use zbus::zvariant::Value;
 use zbus::{Connection, MatchRule, MessageStream};
 
+use super::linux_plan::{
+    build_linux_notify_actions, linux_clipboard_command_candidates,
+};
 use super::{GuiNotificationSink, MAX_BOUNDED_ROUTE_ENTRIES};
 
 const DBUS_DEST: &str = "org.freedesktop.Notifications";
@@ -52,6 +57,7 @@ impl BoundedDbusIdMap {
 pub(super) struct LinuxNotificationHost {
     connection: Connection,
     dbus_id_map: Arc<Mutex<BoundedDbusIdMap>>,
+    supports_actions: bool,
 }
 
 pub(super) fn start_dbus_host(
@@ -72,6 +78,7 @@ pub(super) fn start_dbus_host(
     })
     .ok()?;
 
+    let supports_actions = probe_actions_capability(&conn);
     let dbus_id_map = Arc::new(Mutex::new(BoundedDbusIdMap::default()));
     let listener_conn = conn.clone();
     let listener_map = dbus_id_map.clone();
@@ -100,7 +107,7 @@ pub(super) fn start_dbus_host(
             let header = msg.header();
             let member = header.member().map(zbus::names::MemberName::as_str);
             if member == Some("ActionInvoked")
-                && let Ok((dbus_id, _action_key)) =
+                && let Ok((dbus_id, action_key)) =
                     msg.body().deserialize::<(u32, String)>()
             {
                 let notification_id =
@@ -108,7 +115,12 @@ pub(super) fn start_dbus_host(
                 if let (Some(notif_id), Some(sink_arc)) =
                     (notification_id, listener_sink.upgrade())
                 {
-                    let _ = sink_arc.handle_notification_activated(&notif_id);
+                    if action_key == "copy_otp" {
+                        sink_arc.handle_copy_otp(&notif_id, None);
+                    } else {
+                        let _ =
+                            sink_arc.handle_notification_activated(&notif_id);
+                    }
                 }
             }
         }
@@ -117,7 +129,29 @@ pub(super) fn start_dbus_host(
     Some(LinuxNotificationHost {
         connection: conn,
         dbus_id_map,
+        supports_actions,
     })
+}
+
+fn probe_actions_capability(conn: &Connection) -> bool {
+    let conn_clone = conn.clone();
+    let caps = tauri::async_runtime::block_on(async move {
+        let msg = tokio::time::timeout(
+            DBUS_CALL_TIMEOUT,
+            conn_clone.call_method(
+                Some(DBUS_DEST),
+                DBUS_PATH,
+                Some(DBUS_IFACE),
+                "GetCapabilities",
+                &(),
+            ),
+        )
+        .await
+        .ok()?
+        .ok()?;
+        msg.body().deserialize::<Vec<String>>().ok()
+    });
+    caps.is_some_and(|list| list.iter().any(|cap| cap == "actions"))
 }
 
 pub(super) fn deliver_native_notification(
@@ -152,7 +186,10 @@ pub(super) fn deliver_native_notification(
     hints.insert("urgency", Value::U8(urgency_byte));
     hints.insert("desktop-entry", Value::from("tuulik"));
 
-    let actions = vec!["default", "查看"];
+    let actions = build_linux_notify_actions(
+        host.supports_actions,
+        payload.otp_code.is_some(),
+    );
     let conn = host.connection.clone();
     let dbus_id_map = host.dbus_id_map.clone();
     let notif_id_owned = notification_id.to_owned();
@@ -184,4 +221,49 @@ pub(super) fn deliver_native_notification(
     }
 
     Ok(())
+}
+
+pub(super) fn write_concealed_clipboard(text: &str) -> Result<(), String> {
+    let wayland_display = std::env::var("WAYLAND_DISPLAY").ok();
+    let candidates =
+        linux_clipboard_command_candidates(wayland_display.as_deref());
+    let mut last_err = "no Linux clipboard utility available".to_owned();
+
+    for (program, args) in candidates {
+        match Command::new(program)
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+        {
+            Ok(mut child) => {
+                if let Some(mut stdin) = child.stdin.take() {
+                    if let Err(err) = stdin.write_all(text.as_bytes()) {
+                        last_err =
+                            format!("{program} stdin write failed: {err}");
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        continue;
+                    }
+                    drop(stdin);
+                }
+                match child.wait() {
+                    Ok(status) if status.success() => return Ok(()),
+                    Ok(status) => {
+                        last_err =
+                            format!("{program} exited with status {status}");
+                    }
+                    Err(err) => {
+                        last_err = format!("{program} wait failed: {err}");
+                    }
+                }
+            }
+            Err(err) => {
+                last_err = format!("{program} spawn failed: {err}");
+            }
+        }
+    }
+
+    Err(last_err)
 }
