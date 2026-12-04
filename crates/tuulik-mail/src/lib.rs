@@ -16,6 +16,7 @@ pub mod oauth;
 mod oauth_build_env;
 pub mod oauth_builtin;
 pub mod provider;
+pub mod smtp;
 pub mod transport;
 pub mod unsubscribe;
 
@@ -46,10 +47,11 @@ pub use mutf7::{
     decode_mutf7, decode_mutf7_lossy, encode_mutf7, normalize_cn_folder_role,
 };
 pub use net::{
-    ConnectedImapStream, DEFAULT_HANDSHAKE_ATTEMPT_TIMEOUT,
-    DEFAULT_IMAP_HANDSHAKE_BUDGET, MAX_HANDSHAKE_ATTEMPTS,
-    MIN_AUTH_RESERVE_BUDGET, NetworkStage, ProxyMode,
-    connect_imap_stream_with_deadline,
+    ConnectedImapStream, ConnectedSmtpStream,
+    DEFAULT_HANDSHAKE_ATTEMPT_TIMEOUT, DEFAULT_IMAP_HANDSHAKE_BUDGET,
+    MAX_HANDSHAKE_ATTEMPTS, MIN_AUTH_RESERVE_BUDGET, NetworkStage, ProxyMode,
+    SmtpSecurityMode, connect_imap_stream_with_deadline,
+    connect_smtp_stream_with_deadline,
 };
 pub use oauth::{
     AccountAuthStateSink, BoxOAuthFuture, BrowserOpener,
@@ -75,6 +77,15 @@ pub use provider::{
     CanonicalFolderRole, CustomProviderRule, ProviderProfile, ProviderRegistry,
     ServerOverrides, build_rfc2971_id_command, extract_email_domain,
     map_generic_folder_role,
+};
+pub use smtp::{
+    BuiltQuickReplyMessage, DEFAULT_SMTP_SEND_TIMEOUT, MAX_QUICK_REPLY_CHARS,
+    MAX_REFERENCES_IDS, QuickReplyMimeInput, SmtpCredentials, SmtpSendOutcome,
+    SmtpSendRequest, build_quick_reply_rfc5322, build_references_header,
+    classify_smtp_oauth_rejection, dot_stuff_smtp_data, format_reply_subject,
+    generate_tuulik_message_id, resolve_quick_reply_recipient,
+    sanitize_smtp_error_text, send_smtp_message_with_deadline,
+    send_smtp_on_connected_stream, validate_single_email_address,
 };
 pub use transport::{
     AsyncMailTransport, BasicSyncEngine, BoxMailFuture, DiscoveredFolder,

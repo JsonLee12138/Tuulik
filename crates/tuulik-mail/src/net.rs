@@ -129,6 +129,7 @@ impl fmt::Display for ProxyMode {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ProxyTargetKind {
     Imap,
+    Smtp,
     OAuthHttps,
 }
 
@@ -232,8 +233,8 @@ impl<S> ConnectedImapStream<S> {
 }
 
 #[derive(Debug)]
-struct DialError {
-    mail_error: MailError,
+pub(crate) struct DialError {
+    pub(crate) mail_error: MailError,
     transient: bool,
 }
 
@@ -316,6 +317,11 @@ static OAUTH_HTTPS_RUSTLS_CLIENT_CONFIG: OnceLock<
     Result<Arc<ClientConfig>, String>,
 > = OnceLock::new();
 
+/// Separate `rustls::ClientConfig` for SMTP (`Resumption::disabled()`, strict
+/// SNI + `webpki-roots`).
+static SMTP_RUSTLS_CLIENT_CONFIG: OnceLock<Result<Arc<ClientConfig>, String>> =
+    OnceLock::new();
+
 fn build_client_config_with_roots(
     root_store: RootCertStore,
 ) -> Result<ClientConfig, String> {
@@ -361,6 +367,16 @@ pub(crate) fn oauth_https_rustls_client_config()
     }
 }
 
+pub(crate) fn smtp_rustls_client_config() -> Result<Arc<ClientConfig>, MailError>
+{
+    let cached = SMTP_RUSTLS_CLIENT_CONFIG
+        .get_or_init(build_no_resumption_client_config);
+    match cached {
+        Ok(config) => Ok(Arc::clone(config)),
+        Err(reason) => Err(MailError::Transport(reason.clone())),
+    }
+}
+
 /// Build an IMAP `TlsConnector` backed by `IMAP_RUSTLS_CLIENT_CONFIG`.
 pub(crate) fn imap_tls_connector() -> Result<TlsConnector, MailError> {
     Ok(TlsConnector::from(imap_rustls_client_config()?))
@@ -370,6 +386,11 @@ pub(crate) fn imap_tls_connector() -> Result<TlsConnector, MailError> {
 /// `OAUTH_HTTPS_RUSTLS_CLIENT_CONFIG`.
 pub(crate) fn oauth_https_tls_connector() -> Result<TlsConnector, MailError> {
     Ok(TlsConnector::from(oauth_https_rustls_client_config()?))
+}
+
+/// Build an SMTP `TlsConnector` backed by `SMTP_RUSTLS_CLIENT_CONFIG`.
+pub(crate) fn smtp_tls_connector() -> Result<TlsConnector, MailError> {
+    Ok(TlsConnector::from(smtp_rustls_client_config()?))
 }
 
 pub(crate) fn strip_ipv6_brackets(host: &str) -> &str {
@@ -533,6 +554,16 @@ pub(crate) fn resolve_proxy(
 
     let keys: &[&str] = match kind {
         ProxyTargetKind::Imap => &[
+            "TUULIK_IMAP_PROXY",
+            "tuulik_imap_proxy",
+            "ALL_PROXY",
+            "all_proxy",
+            "HTTPS_PROXY",
+            "https_proxy",
+        ],
+        ProxyTargetKind::Smtp => &[
+            "TUULIK_SMTP_PROXY",
+            "tuulik_smtp_proxy",
             "TUULIK_IMAP_PROXY",
             "tuulik_imap_proxy",
             "ALL_PROXY",
@@ -2004,8 +2035,555 @@ pub(crate) async fn connect_imap_stream_with_connector_and_env_and_deadline(
     .await
 }
 
+/// TLS security mode for SMTP connections.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SmtpSecurityMode {
+    /// Implicit TLS on connection (port 465).
+    ImplicitTls,
+    /// Explicit `STARTTLS` upgrade after plaintext `220` + `EHLO` (ports 587/2525).
+    StartTls,
+}
+
+/// Connected TLS-protected SMTP stream paired with post-TLS `EHLO` capabilities.
+pub struct ConnectedSmtpStream<S> {
+    pub stream: S,
+    pub greeting: String,
+    pub ehlo_capabilities: BTreeSet<String>,
+    pub auth_mechanisms: BTreeSet<String>,
+}
+
+impl<S> fmt::Debug for ConnectedSmtpStream<S> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ConnectedSmtpStream")
+            .field("ehlo_capabilities", &self.ehlo_capabilities)
+            .field("auth_mechanisms", &self.auth_mechanisms)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Parsed single or multi-line SMTP response (`code`, joined lines).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SmtpReply {
+    pub code: u16,
+    pub lines: Vec<String>,
+}
+
+impl SmtpReply {
+    pub fn joined_text(&self) -> String {
+        self.lines.join(" ")
+    }
+}
+
+const MAX_SMTP_REPLY_LINES: usize = 128;
+const MAX_SMTP_LINE_BYTES: usize = 64 * 1024;
+
+pub(crate) async fn read_smtp_reply<S: AsyncRead + Unpin>(
+    reader: &mut BufReader<S>,
+    host: &str,
+    port: u16,
+    proxy_mode: ProxyMode,
+    stage: NetworkStage,
+    deadline: Instant,
+) -> Result<SmtpReply, DialError> {
+    let mut lines = Vec::new();
+    let mut expected_code: Option<u16> = None;
+
+    for _ in 0..MAX_SMTP_REPLY_LINES {
+        let mut raw = Vec::new();
+        let limit = (MAX_SMTP_LINE_BYTES.saturating_add(1)) as u64;
+        let n = timeout_at(
+            deadline,
+            reader.take(limit).read_until(b'\n', &mut raw),
+        )
+        .await
+        .map_err(|_| {
+            DialError::transient(format_net_error(
+                stage,
+                host,
+                port,
+                proxy_mode,
+                Some(ErrorKind::TimedOut),
+                "SMTP reply read timed out",
+            ))
+        })?
+        .map_err(|err| map_net_io_error(stage, host, port, proxy_mode, &err))?;
+
+        if n == 0 {
+            return Err(DialError::transient(format_net_error(
+                stage,
+                host,
+                port,
+                proxy_mode,
+                Some(ErrorKind::UnexpectedEof),
+                "SMTP server closed connection unexpectedly",
+            )));
+        }
+        if raw.len() > MAX_SMTP_LINE_BYTES {
+            return Err(DialError::permanent(MailError::Protocol(
+                "SMTP reply line exceeds safety limit".to_owned(),
+            )));
+        }
+        while raw.last().is_some_and(|b| matches!(b, b'\r' | b'\n')) {
+            raw.pop();
+        }
+        let line = String::from_utf8_lossy(&raw).into_owned();
+        if line.len() < 3
+            || !line.as_bytes()[..3].iter().all(u8::is_ascii_digit)
+        {
+            return Err(DialError::permanent(MailError::Protocol(format!(
+                "malformed SMTP reply line `{line}`"
+            ))));
+        }
+        let code: u16 = line[..3].parse().map_err(|_| {
+            DialError::permanent(MailError::Protocol(format!(
+                "invalid SMTP reply code in `{line}`"
+            )))
+        })?;
+        if let Some(prev) = expected_code {
+            if code != prev {
+                return Err(DialError::permanent(MailError::Protocol(
+                    format!(
+                        "mismatched multiline SMTP reply code {code} (expected {prev})"
+                    ),
+                )));
+            }
+        } else {
+            expected_code = Some(code);
+        }
+
+        let sep = line.as_bytes().get(3).copied();
+        let text = if line.len() > 4 {
+            line[4..].to_owned()
+        } else {
+            String::new()
+        };
+        lines.push(text);
+
+        match sep {
+            Some(b'-') => {}
+            Some(b' ') | None => {
+                return Ok(SmtpReply { code, lines });
+            }
+            Some(other) => {
+                return Err(DialError::permanent(MailError::Protocol(
+                    format!(
+                        "unexpected SMTP reply separator byte 0x{other:02x}"
+                    ),
+                )));
+            }
+        }
+    }
+
+    Err(DialError::permanent(MailError::Protocol(
+        "SMTP multiline reply exceeded maximum line count".to_owned(),
+    )))
+}
+
+async fn write_smtp_command_line<S: AsyncWrite + Unpin>(
+    writer: &mut S,
+    command: &str,
+    host: &str,
+    port: u16,
+    proxy_mode: ProxyMode,
+    stage: NetworkStage,
+    deadline: Instant,
+) -> Result<(), DialError> {
+    let wire = format!("{command}\r\n");
+    timeout_at(deadline, writer.write_all(wire.as_bytes()))
+        .await
+        .map_err(|_| {
+            DialError::transient(format_net_error(
+                stage,
+                host,
+                port,
+                proxy_mode,
+                Some(ErrorKind::TimedOut),
+                "SMTP command write timed out",
+            ))
+        })?
+        .map_err(|err| map_net_io_error(stage, host, port, proxy_mode, &err))?;
+    timeout_at(deadline, writer.flush())
+        .await
+        .map_err(|_| {
+            DialError::transient(format_net_error(
+                stage,
+                host,
+                port,
+                proxy_mode,
+                Some(ErrorKind::TimedOut),
+                "SMTP command flush timed out",
+            ))
+        })?
+        .map_err(|err| map_net_io_error(stage, host, port, proxy_mode, &err))?;
+    Ok(())
+}
+
+fn parse_smtp_ehlo_capabilities(
+    lines: &[String],
+) -> (BTreeSet<String>, BTreeSet<String>) {
+    let mut caps = BTreeSet::new();
+    let mut auth_mechs = BTreeSet::new();
+    for line in lines.iter().skip(1) {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let mut parts = trimmed.split_whitespace();
+        let Some(keyword) = parts.next() else {
+            continue;
+        };
+        let key_upper = keyword.to_ascii_uppercase();
+        if key_upper == "AUTH" {
+            caps.insert("AUTH".to_owned());
+            for mech in parts {
+                auth_mechs.insert(mech.to_ascii_uppercase());
+            }
+        } else if let Some(rest) = key_upper.strip_prefix("AUTH=") {
+            caps.insert("AUTH".to_owned());
+            if !rest.is_empty() {
+                auth_mechs.insert(rest.to_owned());
+            }
+            for mech in parts {
+                auth_mechs.insert(mech.to_ascii_uppercase());
+            }
+        } else {
+            caps.insert(key_upper);
+        }
+    }
+    (caps, auth_mechs)
+}
+
+async fn send_ehlo_and_parse<S: AsyncRead + AsyncWrite + Unpin>(
+    reader: &mut BufReader<S>,
+    ehlo_domain: &str,
+    host: &str,
+    port: u16,
+    proxy_mode: ProxyMode,
+    deadline: Instant,
+) -> Result<(BTreeSet<String>, BTreeSet<String>), DialError> {
+    let safe_domain = sanitize_ehlo_domain(ehlo_domain);
+    write_smtp_command_line(
+        reader.get_mut(),
+        &format!("EHLO {safe_domain}"),
+        host,
+        port,
+        proxy_mode,
+        NetworkStage::StartTlsCapability,
+        deadline,
+    )
+    .await?;
+
+    let reply = read_smtp_reply(
+        reader,
+        host,
+        port,
+        proxy_mode,
+        NetworkStage::StartTlsCapability,
+        deadline,
+    )
+    .await?;
+    if reply.code != 250 {
+        return Err(DialError::permanent(format_net_error(
+            NetworkStage::StartTlsCapability,
+            host,
+            port,
+            proxy_mode,
+            None,
+            &format!(
+                "SMTP EHLO rejected ({}): {}",
+                reply.code,
+                reply.joined_text()
+            ),
+        )));
+    }
+    Ok(parse_smtp_ehlo_capabilities(&reply.lines))
+}
+
+fn sanitize_ehlo_domain(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if !trimmed.is_empty()
+        && trimmed
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-'))
+    {
+        trimmed.to_owned()
+    } else {
+        "tuulik.local".to_owned()
+    }
+}
+
+async fn negotiate_smtp_starttls_plaintext_inner<S>(
+    stream: S,
+    ehlo_domain: &str,
+    host: &str,
+    port: u16,
+    proxy_mode: ProxyMode,
+    deadline: Instant,
+) -> Result<(S, String), DialError>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    let mut reader = BufReader::new(stream);
+    let greeting_reply = read_smtp_reply(
+        &mut reader,
+        host,
+        port,
+        proxy_mode,
+        NetworkStage::StartTlsGreeting,
+        deadline,
+    )
+    .await?;
+    if greeting_reply.code != 220 {
+        return Err(DialError::permanent(format_net_error(
+            NetworkStage::StartTlsGreeting,
+            host,
+            port,
+            proxy_mode,
+            None,
+            &format!(
+                "unexpected SMTP STARTTLS greeting ({}): {}",
+                greeting_reply.code,
+                greeting_reply.joined_text()
+            ),
+        )));
+    }
+    let greeting = greeting_reply.joined_text();
+
+    let (caps, _) = send_ehlo_and_parse(
+        &mut reader,
+        ehlo_domain,
+        host,
+        port,
+        proxy_mode,
+        deadline,
+    )
+    .await?;
+
+    if !caps.contains("STARTTLS") {
+        return Err(DialError::permanent(format_net_error(
+            NetworkStage::StartTlsCapability,
+            host,
+            port,
+            proxy_mode,
+            None,
+            "SMTP server does not advertise STARTTLS capability; refusing plaintext transmission",
+        )));
+    }
+
+    write_smtp_command_line(
+        reader.get_mut(),
+        "STARTTLS",
+        host,
+        port,
+        proxy_mode,
+        NetworkStage::StartTlsUpgrade,
+        deadline,
+    )
+    .await?;
+    let starttls_reply = read_smtp_reply(
+        &mut reader,
+        host,
+        port,
+        proxy_mode,
+        NetworkStage::StartTlsUpgrade,
+        deadline,
+    )
+    .await?;
+    if starttls_reply.code != 220 {
+        return Err(DialError::permanent(format_net_error(
+            NetworkStage::StartTlsUpgrade,
+            host,
+            port,
+            proxy_mode,
+            None,
+            &format!(
+                "SMTP STARTTLS rejected ({}): {}",
+                starttls_reply.code,
+                starttls_reply.joined_text()
+            ),
+        )));
+    }
+
+    // [RISK-NOTE] Guard against plaintext response smuggling before TLS upgrade.
+    if !reader.buffer().is_empty() {
+        return Err(DialError::permanent(MailError::Protocol(format!(
+            "SMTP STARTTLS aborted before TLS upgrade: {} buffered plaintext bytes remain after 220 (target={})",
+            reader.buffer().len(),
+            format_host_port(host, port)
+        ))));
+    }
+
+    Ok((reader.into_inner(), greeting))
+}
+
+/// Resolve the mandatory [`SmtpSecurityMode`] for `port` (465 -> Implicit TLS;
+/// 587/2525 or other non-465 -> Explicit `STARTTLS` fail-closed if unsupported).
+pub fn resolve_smtp_security_mode(
+    port: u16,
+) -> Result<SmtpSecurityMode, MailError> {
+    match port {
+        0 => Err(MailError::Protocol("SMTP port must be non-zero".to_owned())),
+        465 => Ok(SmtpSecurityMode::ImplicitTls),
+        _ => Ok(SmtpSecurityMode::StartTls),
+    }
+}
+
+/// Connect to an SMTP server using `SMTP_RUSTLS_CLIENT_CONFIG` and proxy env.
+///
+/// Precedence: `TUULIK_SMTP_PROXY` > `TUULIK_IMAP_PROXY` > `ALL_PROXY` >
+/// `HTTPS_PROXY`, obeying `NO_PROXY`, with bounded pre-transaction handshake retries.
+///
+/// - `port == 465`: Implicit TLS (`server_speaks_first = false`, TLS -> `220` -> `EHLO`).
+/// - `port == 587 || port == 2525` (or other non-465 ports): Explicit `STARTTLS`
+///   (`server_speaks_first = true` -> `220` -> `EHLO` -> require `STARTTLS`
+///   fail-closed -> `STARTTLS` -> `220` -> `BufReader.buffer().is_empty()` ->
+///   TLS upgrade -> re-`EHLO`).
+pub async fn connect_smtp_stream_with_deadline(
+    host: &str,
+    port: u16,
+    deadline: Instant,
+) -> Result<ConnectedSmtpStream<TlsStream<TcpStream>>, MailError> {
+    let mode = resolve_smtp_security_mode(port)?;
+    let connector = smtp_tls_connector()?;
+    connect_smtp_stream_with_mode_and_connector_and_env_and_deadline(
+        host,
+        port,
+        mode,
+        "tuulik.local",
+        deadline,
+        &connector,
+        &|k| std::env::var(k).ok(),
+    )
+    .await
+}
+
+pub(crate) async fn connect_smtp_stream_with_mode_and_connector_and_env_and_deadline(
+    host: &str,
+    port: u16,
+    mode: SmtpSecurityMode,
+    ehlo_domain: &str,
+    deadline: Instant,
+    connector: &TlsConnector,
+    env_lookup: &(dyn Fn(&str) -> Option<String> + Sync),
+) -> Result<ConnectedSmtpStream<TlsStream<TcpStream>>, MailError> {
+    if port == 0 {
+        return Err(MailError::Protocol(
+            "SMTP port must be non-zero".to_owned(),
+        ));
+    }
+    let proxy = resolve_proxy(ProxyTargetKind::Smtp, host, port, env_lookup)?;
+    let proxy_mode =
+        proxy.as_ref().map_or(ProxyMode::Direct, ProxyConfig::mode);
+    let server_speaks_first = mode == SmtpSecurityMode::StartTls;
+
+    retry_handshake_with_deadline(
+        host,
+        port,
+        proxy_mode,
+        deadline,
+        |attempt_deadline| {
+            let proxy_ref = proxy.as_ref();
+            let conn = connector.clone();
+            async move {
+                let tcp = establish_tunnel_tcp(
+                    host,
+                    port,
+                    proxy_ref,
+                    server_speaks_first,
+                    attempt_deadline,
+                )
+                .await?;
+
+                let (plain_tcp, pre_tls_greeting) = match mode {
+                    SmtpSecurityMode::ImplicitTls => (tcp, None),
+                    SmtpSecurityMode::StartTls => {
+                        let (upgraded_tcp, greeting) =
+                            negotiate_smtp_starttls_plaintext_inner(
+                                tcp,
+                                ehlo_domain,
+                                host,
+                                port,
+                                proxy_mode,
+                                attempt_deadline,
+                            )
+                            .await?;
+                        (upgraded_tcp, Some(greeting))
+                    }
+                };
+
+                let tls = connect_tls_over_tcp(
+                    &conn,
+                    host,
+                    port,
+                    proxy_mode,
+                    plain_tcp,
+                    attempt_deadline,
+                )
+                .await?;
+
+                let mut tls_reader = BufReader::new(tls);
+                let greeting = if let Some(g) = pre_tls_greeting {
+                    g
+                } else {
+                    let greet = read_smtp_reply(
+                        &mut tls_reader,
+                        host,
+                        port,
+                        proxy_mode,
+                        NetworkStage::StartTlsGreeting,
+                        attempt_deadline,
+                    )
+                    .await?;
+                    if greet.code != 220 {
+                        return Err(DialError::permanent(format_net_error(
+                            NetworkStage::StartTlsGreeting,
+                            host,
+                            port,
+                            proxy_mode,
+                            None,
+                            &format!(
+                                "unexpected SMTP greeting ({}): {}",
+                                greet.code,
+                                greet.joined_text()
+                            ),
+                        )));
+                    }
+                    greet.joined_text()
+                };
+
+                let (ehlo_capabilities, auth_mechanisms) = send_ehlo_and_parse(
+                    &mut tls_reader,
+                    ehlo_domain,
+                    host,
+                    port,
+                    proxy_mode,
+                    attempt_deadline,
+                )
+                .await?;
+
+                // Ensure no unconsumed pipelined bytes remain in BufReader before
+                // returning the raw TlsStream.
+                if !tls_reader.buffer().is_empty() {
+                    return Err(DialError::permanent(MailError::Protocol(
+                        "unexpected trailing buffered bytes after SMTP EHLO"
+                            .to_owned(),
+                    )));
+                }
+
+                Ok(ConnectedSmtpStream {
+                    stream: tls_reader.into_inner(),
+                    greeting,
+                    ehlo_capabilities,
+                    auth_mechanisms,
+                })
+            }
+        },
+    )
+    .await
+}
+
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -2109,7 +2687,7 @@ mod tests {
         0x36, 0x33, 0x6e, 0x86, 0xcb, 0xcb,
     ];
 
-    fn test_tls_acceptor_and_connector() -> (TlsAcceptor, TlsConnector) {
+    pub fn test_tls_acceptor_and_connector() -> (TlsAcceptor, TlsConnector) {
         let provider = Arc::new(rustls::crypto::ring::default_provider());
         let ca_cert = CertificateDer::from(TEST_CA_DER.to_vec());
         let leaf_cert = CertificateDer::from(TEST_CERT_DER.to_vec());

@@ -23,6 +23,7 @@ tokio-rustls.workspace = true
 tracing.workspace = true
 tuulik-core.workspace = true
 url.workspace = true
+uuid.workspace = true
 webpki-roots.workspace = true
 zeroize.workspace = true
 

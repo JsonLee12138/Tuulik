@@ -27,6 +27,9 @@ pub fn parse_rfc5322_message(
         return FetchedEnvelope {
             remote_uid: 0,
             message_id: None,
+            reply_to_email: None,
+            in_reply_to: None,
+            references_header: None,
             thread_id: None,
             gmail_labels: Vec::new(),
             from_name: None,
@@ -48,10 +51,13 @@ pub fn parse_rfc5322_message(
     };
 
     let (from_name, from_email) = extract_first_address(msg.from());
+    let reply_to_email = extract_first_valid_reply_to(msg.reply_to());
     let to_emails = extract_all_addresses(msg.to());
     let cc_emails = extract_all_addresses(msg.cc());
     let subject = msg.subject().unwrap_or_default().to_owned();
     let message_id = msg.message_id().map(|id| format!("<{id}>"));
+    let in_reply_to = extract_in_reply_to_header(&msg);
+    let references_header = extract_references_header(&msg);
     let received_at = msg.date().map_or(0, mail_parser::DateTime::to_timestamp);
 
     let body_html = msg.body_html(0).map(std::borrow::Cow::into_owned);
@@ -93,6 +99,9 @@ pub fn parse_rfc5322_message(
     FetchedEnvelope {
         remote_uid: 0,
         message_id,
+        reply_to_email,
+        in_reply_to,
+        references_header,
         thread_id: None,
         gmail_labels: Vec::new(),
         from_name,
@@ -496,6 +505,55 @@ fn extract_first_address(
         return (name, email);
     }
     (None, "unknown@invalid".to_owned())
+}
+
+fn extract_first_valid_reply_to(addr: Option<&Address<'_>>) -> Option<String> {
+    let addr = addr?;
+    for item in addr.iter() {
+        if let Some(raw) = item.address()
+            && let Ok(valid) =
+                crate::smtp::validate_single_email_address("reply_to", raw)
+        {
+            return Some(valid);
+        }
+    }
+    None
+}
+
+fn extract_in_reply_to_header(
+    msg: &mail_parser::Message<'_>,
+) -> Option<String> {
+    match msg.in_reply_to() {
+        mail_parser::HeaderValue::Text(raw) => {
+            crate::smtp::normalize_message_id("In-Reply-To", raw).ok()
+        }
+        mail_parser::HeaderValue::TextList(list) => {
+            list.iter().find_map(|raw| {
+                crate::smtp::normalize_message_id("In-Reply-To", raw).ok()
+            })
+        }
+        _ => None,
+    }
+}
+
+fn extract_references_header(msg: &mail_parser::Message<'_>) -> Option<String> {
+    let raw_joined = match msg.references() {
+        mail_parser::HeaderValue::Text(raw) => raw.to_string(),
+        mail_parser::HeaderValue::TextList(list) => {
+            let mut joined = String::new();
+            for (idx, item) in list.iter().enumerate() {
+                if idx > 0 {
+                    joined.push(' ');
+                }
+                joined.push_str(item);
+            }
+            joined
+        }
+        _ => return None,
+    };
+    crate::smtp::build_references_header(Some(&raw_joined), None)
+        .ok()
+        .flatten()
 }
 
 fn extract_all_addresses(addr: Option<&Address<'_>>) -> Vec<String> {
