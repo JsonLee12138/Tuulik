@@ -13,7 +13,6 @@
 
 use std::collections::VecDeque;
 use std::ptr::NonNull;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, Weak, mpsc};
 use std::time::Duration;
 
@@ -51,27 +50,39 @@ pub(super) const MAX_PENDING_AUTH_REQUESTS: usize = 8;
 
 #[derive(Debug, Default)]
 pub(super) struct PendingAuthQueue {
+    in_flight: bool,
     entries: VecDeque<(String, NotificationPayload)>,
 }
 
 impl PendingAuthQueue {
-    pub(super) fn enqueue(
+    pub(super) fn enqueue_and_claim(
         &mut self,
         notification_id: String,
         payload: NotificationPayload,
-    ) {
+    ) -> bool {
         while self.entries.len() >= MAX_PENDING_AUTH_REQUESTS {
             let _ = self.entries.pop_front();
         }
         self.entries.push_back((notification_id, payload));
+        if self.in_flight {
+            false
+        } else {
+            self.in_flight = true;
+            true
+        }
     }
 
-    pub(super) fn drain_all(&mut self) -> Vec<(String, NotificationPayload)> {
-        self.entries.drain(..).collect()
-    }
-
-    pub(super) fn clear(&mut self) {
-        self.entries.clear();
+    pub(super) fn finish_auth(
+        &mut self,
+        granted: bool,
+    ) -> Vec<(String, NotificationPayload)> {
+        self.in_flight = false;
+        if granted {
+            self.entries.drain(..).collect()
+        } else {
+            self.entries.clear();
+            Vec::new()
+        }
     }
 
     #[cfg(test)]
@@ -82,7 +93,6 @@ impl PendingAuthQueue {
 
 static PENDING_AUTH_REQUESTS: LazyLock<Mutex<PendingAuthQueue>> =
     LazyLock::new(|| Mutex::new(PendingAuthQueue::default()));
-static AUTH_REQUEST_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
 
 pub(super) struct MacOsNotificationHost {
     _delegate: Retained<TuulikNotificationDelegate>,
@@ -286,14 +296,6 @@ pub(super) fn request_permission_once() -> OsNotificationPermissionStatus {
         .unwrap_or_else(|_| query_permission_status())
 }
 
-struct AuthInFlightReset;
-
-impl Drop for AuthInFlightReset {
-    fn drop(&mut self) {
-        AUTH_REQUEST_IN_FLIGHT.store(false, Ordering::Release);
-    }
-}
-
 fn build_notification_request(
     notification_id: &str,
     payload: &NotificationPayload,
@@ -387,18 +389,15 @@ fn enqueue_and_maybe_request_authorization(
     notification_id: String,
     payload: NotificationPayload,
 ) {
-    if let Ok(mut queue) = PENDING_AUTH_REQUESTS.lock() {
-        queue.enqueue(notification_id, payload);
-    }
-    if AUTH_REQUEST_IN_FLIGHT
-        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-        .is_err()
-    {
+    let should_request = PENDING_AUTH_REQUESTS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .enqueue_and_claim(notification_id, payload);
+    if !should_request {
         return;
     }
 
     let auth_handler = RcBlock::new(move |granted: Bool, err: *mut NSError| {
-        let _reset = AuthInFlightReset;
         if !err.is_null() {
             // SAFETY: non-null NSError pointer provided by UserNotifications.
             let desc = unsafe { (&*err).localizedDescription() };
@@ -408,25 +407,21 @@ fn enqueue_and_maybe_request_authorization(
                 "macOS notification authorization request failed"
             );
         }
-        if granted.as_bool() {
-            let pending = PENDING_AUTH_REQUESTS
-                .lock()
-                .map(|mut queue| queue.drain_all())
-                .unwrap_or_default();
-            if !pending.is_empty() {
-                let cb_center =
-                    UNUserNotificationCenter::currentNotificationCenter();
-                for (pending_id, pending_payload) in pending {
-                    dispatch_notification_request(
-                        &cb_center,
-                        &bundle_id,
-                        &pending_id,
-                        &pending_payload,
-                    );
-                }
+        let pending = PENDING_AUTH_REQUESTS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .finish_auth(granted.as_bool());
+        if !pending.is_empty() {
+            let cb_center =
+                UNUserNotificationCenter::currentNotificationCenter();
+            for (pending_id, pending_payload) in pending {
+                dispatch_notification_request(
+                    &cb_center,
+                    &bundle_id,
+                    &pending_id,
+                    &pending_payload,
+                );
             }
-        } else if let Ok(mut queue) = PENDING_AUTH_REQUESTS.lock() {
-            queue.clear();
         }
     });
 
@@ -589,24 +584,48 @@ mod tests {
     }
 
     #[test]
-    fn pending_auth_queue_is_send_sync_and_enforces_fifo_cap_8() {
+    fn pending_auth_queue_is_send_sync_claims_once_and_enforces_fifo_cap_8() {
         assert_send_sync::<(String, NotificationPayload)>();
         assert_send_sync::<PendingAuthQueue>();
 
         let mut queue = PendingAuthQueue::default();
-        for idx in 0..12 {
-            queue.enqueue(
-                format!("notif-{idx}"),
-                sample_payload(&format!("Mail {idx}")),
+        assert!(
+            queue.enqueue_and_claim(
+                "notif-0".to_owned(),
+                sample_payload("Mail 0")
+            )
+        );
+        for idx in 1..12 {
+            assert!(
+                !queue.enqueue_and_claim(
+                    format!("notif-{idx}"),
+                    sample_payload(&format!("Mail {idx}")),
+                ),
+                "concurrent enqueue while in_flight must not trigger duplicate auth prompt"
             );
         }
         assert_eq!(queue.len(), MAX_PENDING_AUTH_REQUESTS);
 
-        let drained = queue.drain_all();
+        let drained = queue.finish_auth(true);
         assert_eq!(drained.len(), MAX_PENDING_AUTH_REQUESTS);
         assert_eq!(drained.first().map(|(id, _)| id.as_str()), Some("notif-4"));
         assert_eq!(drained.last().map(|(id, _)| id.as_str()), Some("notif-11"));
         assert_eq!(queue.len(), 0);
+
+        // After finish_auth(true), a subsequent enqueue atomically re-claims in_flight.
+        assert!(queue.enqueue_and_claim(
+            "notif-next".to_owned(),
+            sample_payload("Mail Next")
+        ));
+        assert_eq!(queue.len(), 1);
+
+        // finish_auth(false) clears pending entries and resets in_flight.
+        assert!(queue.finish_auth(false).is_empty());
+        assert_eq!(queue.len(), 0);
+        assert!(queue.enqueue_and_claim(
+            "notif-after-deny".to_owned(),
+            sample_payload("Mail After Deny")
+        ));
     }
 
     #[test]

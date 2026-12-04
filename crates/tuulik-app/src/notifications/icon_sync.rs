@@ -158,6 +158,13 @@ mod win32_registry {
         }
     }
 
+    fn win32_error_to_io(code: u32) -> io::Error {
+        i32::try_from(code).map_or_else(
+            |_| io::Error::other(format!("Win32 registry error {code}")),
+            io::Error::from_raw_os_error,
+        )
+    }
+
     pub(super) fn write_hkcu_sz_values(
         subkey: &str,
         entries: &[(&str, &str)],
@@ -169,7 +176,7 @@ mod win32_registry {
         let create_err =
             unsafe { RegCreateKeyW(HKEY_CURRENT_USER, &subkey_wide, &mut key) };
         if create_err.0 != 0 {
-            return Err(io::Error::from_raw_os_error(create_err.0 as i32));
+            return Err(win32_error_to_io(create_err.0));
         }
         let _guard = RegKeyGuard(key);
 
@@ -193,7 +200,7 @@ mod win32_registry {
                 )
             };
             if set_err.0 != 0 {
-                return Err(io::Error::from_raw_os_error(set_err.0 as i32));
+                return Err(win32_error_to_io(set_err.0));
             }
         }
         Ok(())
@@ -326,7 +333,6 @@ fn sync_windows_notification_icon(
 
     fs::create_dir_all(app_data_dir)?;
     fs::write(&icon_path, EMBEDDED_TUULIK_ICO)?;
-    cleanup_stale_windows_icons(app_data_dir, &icon_filename)?;
 
     let icon_uri = icon_path.to_string_lossy();
     let entries = [
@@ -335,6 +341,7 @@ fn sync_windows_notification_icon(
         ("IconBackgroundColor", WINDOWS_ICON_BACKGROUND_COLOR),
     ];
     registry.write_hkcu_sz_values(WINDOWS_AUMID_SUBKEY, &entries)?;
+    cleanup_stale_windows_icons(app_data_dir, &icon_filename)?;
 
     write_stamp(app_data_dir, &stamp_name, &stamp)?;
     Ok(true)
