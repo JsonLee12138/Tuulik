@@ -158,7 +158,13 @@ export function getProviderPresetById(
 
 const PRESET_DOMAIN_ALIASES: Record<string, ReadonlySet<string>> = {
   gmail: new Set(["gmail.com", "googlemail.com"]),
-  outlook: new Set(["outlook.com", "hotmail.com", "live.com", "office365.com"]),
+  outlook: new Set([
+    "outlook.com",
+    "hotmail.com",
+    "live.com",
+    "msn.com",
+    "office365.com",
+  ]),
   qq: new Set(["qq.com", "foxmail.com"]),
   netease_163: new Set(["163.com", "126.com", "yeah.net"]),
   icloud: new Set(["icloud.com", "me.com", "mac.com"]),

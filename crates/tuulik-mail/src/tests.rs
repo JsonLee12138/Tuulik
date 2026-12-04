@@ -19,9 +19,12 @@ use crate::oauth::{
     OAuthLoopbackFlowOutcome, OAuthProviderConfig, OAuthTokenSet, PkceSession,
     SingleFlightTokenRefresher, StoredOAuthBundle, build_authorization_url,
     build_xoauth2_sasl_response, compute_s256_challenge,
-    exchange_authorization_code, extract_email_from_id_token,
-    parse_oauth_callback_request_line, run_oauth_pkce_loopback_with_listener,
-    verify_oauth_state,
+    establish_http_connect_tunnel, exchange_authorization_code,
+    exchange_authorization_code_with_id_token, exchange_oauth_http1,
+    extract_email_from_id_token, format_host_port, format_https_host_header,
+    parse_oauth_callback_request_line, resolve_https_proxy,
+    run_oauth_pkce_loopback_with_listener, sanitize_oauth_diagnostic_text,
+    should_bypass_proxy, verify_oauth_state,
 };
 use crate::provider::{
     CanonicalFolderRole, ProviderRegistry, ServerOverrides,
@@ -2413,4 +2416,833 @@ async fn oauth_loopback_flow_end_to_end_and_security_cases() {
         to_outcome,
         OAuthLoopbackFlowOutcome::Cancelled { .. }
     ));
+}
+
+#[tokio::test]
+async fn oauth_code_exchange_preserves_http_errors_while_refresh_still_marks_auth_expired()
+ {
+    struct StaticResponseHttp {
+        response: OAuthHttpResponse,
+    }
+
+    impl OAuthHttpClient for StaticResponseHttp {
+        fn post_form<'a>(
+            &'a self,
+            _url: &'a str,
+            _form_fields: &'a [(String, String)],
+        ) -> BoxOAuthFuture<'a, OAuthHttpResponse> {
+            let resp = self.response.clone();
+            Box::pin(async move { Ok(resp) })
+        }
+    }
+
+    struct InMemCredBackend {
+        tokens: Mutex<Option<OAuthTokenSet>>,
+    }
+
+    impl OAuthCredentialBackend for InMemCredBackend {
+        fn load_token_set(
+            &self,
+            _account_id: &str,
+        ) -> Result<Option<OAuthTokenSet>, MailError> {
+            Ok(self.tokens.lock().expect("lock").clone())
+        }
+
+        fn save_token_set(
+            &self,
+            _account_id: &str,
+            tokens: &OAuthTokenSet,
+        ) -> Result<(), MailError> {
+            *self.tokens.lock().expect("lock") = Some(tokens.clone());
+            Ok(())
+        }
+    }
+
+    struct RecordingAuthSink {
+        marked: Mutex<Vec<(String, SyncStatus)>>,
+    }
+
+    impl AccountAuthStateSink for RecordingAuthSink {
+        fn mark_auth_status(
+            &self,
+            account_id: &str,
+            status: SyncStatus,
+            _reason: Option<&str>,
+        ) -> Result<(), MailError> {
+            self.marked
+                .lock()
+                .expect("lock")
+                .push((account_id.to_owned(), status));
+            Ok(())
+        }
+    }
+
+    let cfg = OAuthProviderConfig::gmail(
+        "client-id-1",
+        "http://127.0.0.1:4100/oauth/callback",
+    )
+    .with_client_secret(Some("super-secret-cs".to_owned()));
+    let pkce = PkceSession::from_parts(
+        "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk",
+        "state-1",
+    )
+    .expect("pkce");
+
+    // 1. Authorization code exchange NEVER maps 401/400/502 to AuthExpired.
+    for (status, body, expected_substrings) in [
+        (
+            401_u16,
+            r#"{"error":"invalid_client","error_description":"The OAuth client was not found."}"#,
+            vec!["401", "invalid_client", "OAuth client was not found"],
+        ),
+        (
+            400_u16,
+            r#"{"error":"invalid_grant","error_description":"AADSTS700025: Client is public"}"#,
+            vec!["400", "invalid_grant", "AADSTS700025"],
+        ),
+        (
+            400_u16,
+            r#"{"error":"unauthorized_client","error_description":"Client not authorized for flow"}"#,
+            vec!["400", "unauthorized_client", "not authorized"],
+        ),
+        (
+            502_u16,
+            "<html><body>502 Bad Gateway</body></html>",
+            vec!["502", "non-JSON response"],
+        ),
+    ] {
+        let http = StaticResponseHttp {
+            response: OAuthHttpResponse {
+                status,
+                body: body.to_owned(),
+            },
+        };
+        let err = exchange_authorization_code_with_id_token(
+            &http,
+            &cfg,
+            &pkce,
+            "raw-auth-code-99",
+            1_700_000_000,
+        )
+        .await
+        .expect_err("non-2xx token response must fail");
+
+        assert!(
+            matches!(err, MailError::OAuth(_)),
+            "code exchange HTTP {status} must return MailError::OAuth, got {err:?}"
+        );
+        let msg = err.to_string();
+        for needle in expected_substrings {
+            assert!(
+                msg.contains(needle),
+                "expected `{needle}` in `{msg}` for HTTP {status}"
+            );
+        }
+    }
+
+    // 2. SingleFlightTokenRefresher STILL returns AuthExpired on terminal errors.
+    for (status, body) in [
+        (
+            401_u16,
+            r#"{"error":"invalid_client","error_description":"bad client"}"#,
+        ),
+        (
+            400_u16,
+            r#"{"error":"invalid_grant","error_description":"token revoked"}"#,
+        ),
+        (
+            400_u16,
+            r#"{"error":"unauthorized_client","error_description":"revoked"}"#,
+        ),
+    ] {
+        let http = Arc::new(StaticResponseHttp {
+            response: OAuthHttpResponse {
+                status,
+                body: body.to_owned(),
+            },
+        });
+        let creds = Arc::new(InMemCredBackend {
+            tokens: Mutex::new(Some(OAuthTokenSet {
+                access_token: "old-access".to_owned(),
+                refresh_token: Some("old-refresh".to_owned()),
+                expires_at_epoch: 100,
+                token_type: "Bearer".to_owned(),
+                scope: None,
+            })),
+        });
+        let sink = Arc::new(RecordingAuthSink {
+            marked: Mutex::new(Vec::new()),
+        });
+        let refresher =
+            SingleFlightTokenRefresher::new(http, creds, sink.clone());
+        let err = refresher
+            .get_valid_token("acc-gmail-1", &cfg, Some(1_000))
+            .await
+            .expect_err("terminal refresh failure must error");
+        assert!(
+            matches!(err, MailError::AuthExpired(ref acc) if acc == "acc-gmail-1"),
+            "refresh HTTP {status} must return AuthExpired, got {err:?}"
+        );
+        assert_eq!(
+            sink.marked.lock().expect("lock").as_slice(),
+            &[("acc-gmail-1".to_owned(), SyncStatus::AuthExpired)]
+        );
+    }
+}
+
+#[tokio::test]
+async fn oauth_diagnostics_sanitize_secrets_without_corrupting_error_code_keys()
+{
+    struct EchoSecretHttp;
+    impl OAuthHttpClient for EchoSecretHttp {
+        fn post_form<'a>(
+            &'a self,
+            _url: &'a str,
+            _form_fields: &'a [(String, String)],
+        ) -> BoxOAuthFuture<'a, OAuthHttpResponse> {
+            Box::pin(async {
+                Ok(OAuthHttpResponse {
+                    status: 400,
+                    body: r#"{"error":"invalid_client","error_description":"rejected client_secret=cs-top-secret-99 verifier=dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk code=auth-secret-77 error_code=E4001 status_code=400"}"#.to_owned(),
+                })
+            })
+        }
+    }
+
+    // Direct unit check on `sanitize_oauth_diagnostic_text`.
+    let cleaned = sanitize_oauth_diagnostic_text(
+        "upstream failed error_code=AADSTS700025 status_code=400 \
+         redirect?code=secret-code-123&client_secret=cs-val \
+         access_token=ya29.tok refresh_token=1//ref id_token=eyJ.a.b \
+         code_verifier=verif-xyz Bearer ya29.bearer_tok\r\nnext",
+        &["known-secret-42"],
+        400,
+    );
+    assert!(
+        cleaned.contains("error_code=AADSTS700025"),
+        "error_code= must not be mangled: {cleaned}"
+    );
+    assert!(
+        cleaned.contains("status_code=400"),
+        "status_code= must not be mangled: {cleaned}"
+    );
+    assert!(cleaned.contains("code=[REDACTED]"));
+    assert!(cleaned.contains("client_secret=[REDACTED]"));
+    assert!(cleaned.contains("access_token=[REDACTED]"));
+    assert!(cleaned.contains("refresh_token=[REDACTED]"));
+    assert!(cleaned.contains("id_token=[REDACTED]"));
+    assert!(cleaned.contains("code_verifier=[REDACTED]"));
+    assert!(cleaned.contains("Bearer [REDACTED]"));
+    for leaked in [
+        "secret-code-123",
+        "cs-val",
+        "ya29.tok",
+        "1//ref",
+        "eyJ.a.b",
+        "verif-xyz",
+        "ya29.bearer_tok",
+    ] {
+        assert!(
+            !cleaned.contains(leaked),
+            "leaked `{leaked}` in `{cleaned}`"
+        );
+    }
+    assert!(!cleaned.contains('\r') && !cleaned.contains('\n'));
+
+    // Token exchange error echoing authorization_code, code_verifier, and client_secret.
+    let cfg = OAuthProviderConfig::gmail(
+        "cid",
+        "http://127.0.0.1:4100/oauth/callback",
+    )
+    .with_client_secret(Some("cs-top-secret-99".to_owned()));
+    let pkce = PkceSession::from_parts(
+        "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk",
+        "state-xyz",
+    )
+    .expect("pkce");
+    let err = exchange_authorization_code_with_id_token(
+        &EchoSecretHttp,
+        &cfg,
+        &pkce,
+        "auth-secret-77",
+        1_700_000_000,
+    )
+    .await
+    .expect_err("must fail")
+    .to_string();
+    assert!(!err.contains("cs-top-secret-99"), "leaked secret: {err}");
+    assert!(
+        !err.contains("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"),
+        "leaked verifier: {err}"
+    );
+    assert!(!err.contains("auth-secret-77"), "leaked code: {err}");
+    assert!(
+        err.contains("error_code=E4001") && err.contains("status_code=400"),
+        "error_code/status_code must stay intact: {err}"
+    );
+
+    // Loopback callback AccessDenied & ProviderError sanitize reflected secrets.
+    let http = LoopbackPlainHttpOAuthClient;
+    for (query_kind, expected_cancelled) in
+        [("access_denied", true), ("unauthorized_client", false)]
+    {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        let cb_cfg = OAuthProviderConfig::gmail(
+            "cid",
+            format!("http://127.0.0.1:{port}/oauth/callback"),
+        )
+        .with_client_secret(Some("cb-secret-555".to_owned()));
+        let opener = Arc::new(RecordingBrowserOpener::new());
+        let opener_wait = opener.clone();
+
+        tokio::spawn(async move {
+            opener_wait.notify.notified().await;
+            let auth_url = opener_wait.urls.lock().expect("lock")[0].clone();
+            let parsed = url::Url::parse(&auth_url).expect("auth url");
+            let state = parsed
+                .query_pairs()
+                .find_map(|(k, v)| (k == "state").then(|| v.into_owned()))
+                .expect("state");
+            let mut sock = tokio::net::TcpStream::connect(("127.0.0.1", port))
+                .await
+                .expect("connect");
+            let req = format!(
+                "GET /oauth/callback?error={query_kind}&state={state}&error_description=leaked+cb-secret-555+state+{state}+error_code%3D9001 HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"
+            );
+            sock.write_all(req.as_bytes()).await.expect("write");
+            let mut resp = String::new();
+            let _ =
+                tokio::io::AsyncReadExt::read_to_string(&mut sock, &mut resp)
+                    .await;
+            assert!(resp.starts_with("HTTP/1.1 400"));
+        });
+
+        let outcome = run_oauth_pkce_loopback_with_listener(
+            listener,
+            &cb_cfg,
+            &http,
+            opener.as_ref(),
+            None,
+            Duration::from_secs(5),
+        )
+        .await;
+        let msg = match outcome {
+            OAuthLoopbackFlowOutcome::Cancelled { message }
+                if expected_cancelled =>
+            {
+                message
+            }
+            OAuthLoopbackFlowOutcome::Failed { message }
+                if !expected_cancelled =>
+            {
+                message
+            }
+            other => panic!("unexpected outcome for {query_kind}: {other:?}"),
+        };
+        assert!(!msg.contains("cb-secret-555"), "leaked secret: {msg}");
+        assert!(msg.contains("[REDACTED]"), "expected redaction in {msg}");
+        assert!(
+            msg.contains("error_code=9001"),
+            "error_code must survive callback sanitization: {msg}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn oauth_http1_framing_unexpected_eof_compression_and_connect_proxy_guards()
+ {
+    use std::pin::Pin;
+    use std::task::{Context, Poll};
+
+    struct ScriptedReadStream {
+        chunks: Vec<std::io::Result<Vec<u8>>>,
+        written: Vec<u8>,
+    }
+
+    impl ScriptedReadStream {
+        fn new(chunks: Vec<std::io::Result<Vec<u8>>>) -> Self {
+            Self {
+                chunks,
+                written: Vec::new(),
+            }
+        }
+    }
+
+    impl tokio::io::AsyncRead for ScriptedReadStream {
+        fn poll_read(
+            mut self: Pin<&mut Self>,
+            _cx: &mut Context<'_>,
+            buf: &mut tokio::io::ReadBuf<'_>,
+        ) -> Poll<std::io::Result<()>> {
+            if self.chunks.is_empty() {
+                return Poll::Ready(Ok(()));
+            }
+            match self.chunks.remove(0) {
+                Ok(data) => {
+                    let take = data.len().min(buf.remaining());
+                    buf.put_slice(&data[..take]);
+                    if take < data.len() {
+                        self.chunks.insert(0, Ok(data[take..].to_vec()));
+                    }
+                    Poll::Ready(Ok(()))
+                }
+                Err(err) => Poll::Ready(Err(err)),
+            }
+        }
+    }
+
+    impl tokio::io::AsyncWrite for ScriptedReadStream {
+        fn poll_write(
+            mut self: Pin<&mut Self>,
+            _cx: &mut Context<'_>,
+            buf: &[u8],
+        ) -> Poll<std::io::Result<usize>> {
+            self.written.extend_from_slice(buf);
+            Poll::Ready(Ok(buf.len()))
+        }
+
+        fn poll_flush(
+            self: Pin<&mut Self>,
+            _cx: &mut Context<'_>,
+        ) -> Poll<std::io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+
+        fn poll_shutdown(
+            self: Pin<&mut Self>,
+            _cx: &mut Context<'_>,
+        ) -> Poll<std::io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+    }
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    let req = b"POST /token HTTP/1.1\r\nHost: example.com\r\n\r\n";
+
+    // 1. Content-Length framing (exact read without waiting for EOF).
+    let mut cl_stream = ScriptedReadStream::new(vec![Ok(
+        b"HTTP/1.1 200 OK\r\nContent-Length: 11\r\n\r\n{\"ok\":true}EXTRA_IGNORED"
+            .to_vec(),
+    )]);
+    let cl_resp = exchange_oauth_http1(&mut cl_stream, req, deadline)
+        .await
+        .expect("content-length ok");
+    assert_eq!(cl_resp.status, 200);
+    assert_eq!(cl_resp.body, r#"{"ok":true}"#);
+
+    // 2. Chunked framing with 1xx Continue skipped.
+    let mut chunked_1xx = ScriptedReadStream::new(vec![
+        Ok(b"HTTP/1.1 100 Continue\r\n\r\n".to_vec()),
+        Ok(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\n{\"a\":\r\n".to_vec()),
+        Ok(b"2\r\n1}\r\n0\r\n\r\n".to_vec()),
+    ]);
+    let ch_resp = exchange_oauth_http1(&mut chunked_1xx, req, deadline)
+        .await
+        .expect("1xx + chunked ok");
+    assert_eq!(ch_resp.status, 200);
+    assert_eq!(ch_resp.body, r#"{"a":1}"#);
+
+    // 3. UnexpectedEof tolerated when framing is satisfied (UntilEof after headers),
+    //    and REJECTED when Content-Length is truncated.
+    let mut eof_ok_stream = ScriptedReadStream::new(vec![
+        Ok(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{\"eof\":true}".to_vec()),
+        Err(std::io::Error::new(
+            std::io::ErrorKind::UnexpectedEof,
+            "peer closed without close_notify",
+        )),
+    ]);
+    let eof_resp = exchange_oauth_http1(&mut eof_ok_stream, req, deadline)
+        .await
+        .expect("legal UnexpectedEof tolerated");
+    assert_eq!(eof_resp.body, r#"{"eof":true}"#);
+
+    let mut truncated_eof_stream = ScriptedReadStream::new(vec![
+        Ok(
+            b"HTTP/1.1 200 OK\r\nContent-Length: 50\r\n\r\n{\"short\":1}"
+                .to_vec(),
+        ),
+        Err(std::io::Error::new(
+            std::io::ErrorKind::UnexpectedEof,
+            "truncated before content-length",
+        )),
+    ]);
+    assert!(
+        exchange_oauth_http1(&mut truncated_eof_stream, req, deadline)
+            .await
+            .is_err(),
+        "UnexpectedEof on truncated Content-Length must fail"
+    );
+
+    // 4. Reject compressed Content-Encoding.
+    let mut gzip_stream = ScriptedReadStream::new(vec![Ok(
+        b"HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: 4\r\n\r\n1234"
+            .to_vec(),
+    )]);
+    let gzip_err = exchange_oauth_http1(&mut gzip_stream, req, deadline)
+        .await
+        .expect_err("compressed response must fail");
+    assert!(gzip_err.to_string().contains("Content-Encoding"));
+
+    // 5. Host / IPv6 authority formatting & NO_PROXY case/trailing-dot normalization.
+    assert_eq!(
+        format_https_host_header("oauth2.googleapis.com", 443),
+        "oauth2.googleapis.com"
+    );
+    assert_eq!(
+        format_https_host_header("oauth2.googleapis.com", 8443),
+        "oauth2.googleapis.com:8443"
+    );
+    assert_eq!(format_https_host_header("[::1]", 443), "[::1]");
+    assert_eq!(format_https_host_header("::1", 8443), "[::1]:8443");
+    assert_eq!(format_host_port("2001:db8::1", 443), "[2001:db8::1]:443");
+
+    assert!(should_bypass_proxy(
+        "OAuth2.GoogleAPIs.com.",
+        443,
+        "EXAMPLE.COM, GOOGLEAPIS.COM."
+    ));
+    assert!(should_bypass_proxy(
+        "login.microsoftonline.com",
+        443,
+        ".microsoftonline.com.:443"
+    ));
+    assert!(!should_bypass_proxy(
+        "login.microsoftonline.com",
+        8443,
+        ".microsoftonline.com.:443"
+    ));
+    assert!(!should_bypass_proxy(
+        "evilgoogleapis.com",
+        443,
+        "googleapis.com"
+    ));
+    assert!(should_bypass_proxy("[::1]", 443, "[::1]:443"));
+
+    // 6. Proxy resolution: default port 80, NO_PROXY bypass, unsupported scheme rejected.
+    let env_http_default = |k: &str| match k {
+        "HTTPS_PROXY" => Some("http://proxy.local".to_owned()),
+        _ => None,
+    };
+    let proxy_cfg =
+        resolve_https_proxy("oauth2.googleapis.com", 443, &env_http_default)
+            .expect("resolve")
+            .expect("http proxy");
+    assert_eq!(proxy_cfg.host, "proxy.local");
+    assert_eq!(proxy_cfg.port, 80);
+
+    let env_bypassed = |k: &str| match k {
+        "HTTPS_PROXY" => Some("http://proxy.local:8080".to_owned()),
+        "NO_PROXY" => Some("GOOGLEAPIS.COM.".to_owned()),
+        _ => None,
+    };
+    assert!(
+        resolve_https_proxy("oauth2.googleapis.com.", 443, &env_bypassed)
+            .expect("resolve")
+            .is_none()
+    );
+
+    let env_socks = |k: &str| match k {
+        "HTTPS_PROXY" => Some("socks5://user:pass@127.0.0.1:1080".to_owned()),
+        _ => None,
+    };
+    let scheme_err =
+        resolve_https_proxy("oauth2.googleapis.com", 443, &env_socks)
+            .expect_err("socks5 must error explicitly")
+            .to_string();
+    assert!(scheme_err.contains("socks5"));
+    assert!(!scheme_err.contains("pass"));
+
+    // 7. HTTP CONNECT tunnel: valid 200 succeeds (with IPv6 authority + Basic auth),
+    //    while smuggled trailing bytes after 2xx headers are strictly rejected.
+    let mut good_proxy = ScriptedReadStream::new(vec![Ok(
+        b"HTTP/1.1 200 Connection Established\r\n\r\n".to_vec(),
+    )]);
+    establish_http_connect_tunnel(
+        &mut good_proxy,
+        "2001:db8::1",
+        443,
+        Some("Basic dXNlcjpwYXNz"),
+        deadline,
+    )
+    .await
+    .expect("valid CONNECT tunnel");
+    let sent = String::from_utf8_lossy(&good_proxy.written);
+    assert!(sent.starts_with("CONNECT [2001:db8::1]:443 HTTP/1.1\r\n"));
+    assert!(sent.contains("Host: [2001:db8::1]:443\r\n"));
+    assert!(sent.contains("Proxy-Authorization: Basic dXNlcjpwYXNz\r\n"));
+
+    let mut smuggle_proxy = ScriptedReadStream::new(vec![Ok(
+        b"HTTP/1.1 200 Connection Established\r\n\r\nSMUGGLED_TLS_BYTES"
+            .to_vec(),
+    )]);
+    let smuggle_err = establish_http_connect_tunnel(
+        &mut smuggle_proxy,
+        "oauth2.googleapis.com",
+        443,
+        None,
+        deadline,
+    )
+    .await
+    .expect_err("trailing bytes after CONNECT 2xx must be rejected");
+    assert!(smuggle_err.to_string().contains("trailing bytes"));
+}
+
+#[tokio::test]
+async fn oauth_loopback_handles_slow_preconnect_concurrent_409_431_and_conn_cap()
+ {
+    struct CountingTokenHttp {
+        calls: Arc<AtomicUsize>,
+    }
+
+    impl OAuthHttpClient for CountingTokenHttp {
+        fn post_form<'a>(
+            &'a self,
+            _url: &'a str,
+            _form_fields: &'a [(String, String)],
+        ) -> BoxOAuthFuture<'a, OAuthHttpResponse> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+                Ok(OAuthHttpResponse {
+                    status: 200,
+                    body: r#"{"access_token":"ya29.once","refresh_token":"1//r","expires_in":3600}"#
+                        .to_owned(),
+                })
+            })
+        }
+    }
+
+    // 1. Slow speculative preconnect does NOT block real callback.
+    let listener1 = TcpListener::bind(("127.0.0.1", 0)).await.expect("bind");
+    let port1 = listener1.local_addr().expect("addr").port();
+    let cfg1 = OAuthProviderConfig::gmail(
+        "cid-slow",
+        format!("http://127.0.0.1:{port1}/oauth/callback"),
+    );
+    let opener1 = Arc::new(RecordingBrowserOpener::new());
+    let opener1_wait = opener1.clone();
+    let calls1 = Arc::new(AtomicUsize::new(0));
+    let http1 = CountingTokenHttp {
+        calls: calls1.clone(),
+    };
+
+    tokio::spawn(async move {
+        opener1_wait.notify.notified().await;
+        let auth_url = opener1_wait.urls.lock().expect("lock")[0].clone();
+        let state = url::Url::parse(&auth_url)
+            .expect("url")
+            .query_pairs()
+            .find_map(|(k, v)| (k == "state").then(|| v.into_owned()))
+            .expect("state");
+
+        // Hold an idle TCP connection open without sending any bytes.
+        let slow_preconnect =
+            tokio::net::TcpStream::connect(("127.0.0.1", port1))
+                .await
+                .expect("slow preconnect");
+
+        // Immediately send the real callback on a second socket.
+        let mut cb = tokio::net::TcpStream::connect(("127.0.0.1", port1))
+            .await
+            .expect("cb");
+        let req = format!(
+            "GET /oauth/callback?code=fast-code&state={state} HTTP/1.1\r\nHost: 127.0.0.1\r\nCookie: {}\r\n\r\n",
+            "x".repeat(2048)
+        );
+        cb.write_all(req.as_bytes()).await.expect("write");
+        let mut resp = String::new();
+        let _ =
+            tokio::io::AsyncReadExt::read_to_string(&mut cb, &mut resp).await;
+        assert!(resp.starts_with("HTTP/1.1 200 OK"));
+        drop(slow_preconnect);
+    });
+
+    let started = tokio::time::Instant::now();
+    let outcome1 = run_oauth_pkce_loopback_with_listener(
+        listener1,
+        &cfg1,
+        &http1,
+        opener1.as_ref(),
+        Some("user@gmail.com"),
+        Duration::from_secs(5),
+    )
+    .await;
+    assert!(
+        matches!(outcome1, OAuthLoopbackFlowOutcome::Authorized { .. }),
+        "slow preconnect must not block real callback: {outcome1:?}"
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(1),
+        "real callback must complete well before 2s socket read timeout, took {:?}",
+        started.elapsed()
+    );
+    assert_eq!(calls1.load(Ordering::SeqCst), 1);
+
+    // 2. Concurrent dual callbacks: first wins 200 OK, second gets 409 Conflict,
+    //    and token exchange runs strictly once.
+    let listener2 = TcpListener::bind(("127.0.0.1", 0)).await.expect("bind");
+    let port2 = listener2.local_addr().expect("addr").port();
+    let cfg2 = OAuthProviderConfig::gmail(
+        "cid-race",
+        format!("http://127.0.0.1:{port2}/oauth/callback"),
+    );
+    let opener2 = Arc::new(RecordingBrowserOpener::new());
+    let opener2_wait = opener2.clone();
+    let calls2 = Arc::new(AtomicUsize::new(0));
+    let http2 = CountingTokenHttp {
+        calls: calls2.clone(),
+    };
+
+    let race_client = tokio::spawn(async move {
+        opener2_wait.notify.notified().await;
+        let auth_url = opener2_wait.urls.lock().expect("lock")[0].clone();
+        let state = url::Url::parse(&auth_url)
+            .expect("url")
+            .query_pairs()
+            .find_map(|(k, v)| (k == "state").then(|| v.into_owned()))
+            .expect("state");
+
+        // Connect both sockets before writing so both are accepted concurrently.
+        let mut s1 = tokio::net::TcpStream::connect(("127.0.0.1", port2))
+            .await
+            .expect("s1");
+        let mut s2 = tokio::net::TcpStream::connect(("127.0.0.1", port2))
+            .await
+            .expect("s2");
+        let req1 = format!(
+            "GET /oauth/callback?code=code-1&state={state} HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"
+        );
+        let req2 = format!(
+            "GET /oauth/callback?code=code-2&state={state} HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"
+        );
+        s1.write_all(req1.as_bytes()).await.expect("write s1");
+        s2.write_all(req2.as_bytes()).await.expect("write s2");
+
+        let mut r1 = String::new();
+        let mut r2 = String::new();
+        let _ = tokio::join!(
+            tokio::io::AsyncReadExt::read_to_string(&mut s1, &mut r1),
+            tokio::io::AsyncReadExt::read_to_string(&mut s2, &mut r2),
+        );
+        (r1, r2)
+    });
+
+    let outcome2 = run_oauth_pkce_loopback_with_listener(
+        listener2,
+        &cfg2,
+        &http2,
+        opener2.as_ref(),
+        Some("race@gmail.com"),
+        Duration::from_secs(5),
+    )
+    .await;
+    assert!(matches!(
+        outcome2,
+        OAuthLoopbackFlowOutcome::Authorized { .. }
+    ));
+    let (r1, r2) = race_client.await.expect("race client");
+    let has_200 =
+        r1.starts_with("HTTP/1.1 200 OK") || r2.starts_with("HTTP/1.1 200 OK");
+    let has_409 = r1.starts_with("HTTP/1.1 409 Conflict")
+        || r2.starts_with("HTTP/1.1 409 Conflict");
+    assert!(
+        has_200 && has_409,
+        "expected one 200 and one 409, got: r1={r1:?}, r2={r2:?}"
+    );
+    assert_eq!(
+        calls2.load(Ordering::SeqCst),
+        1,
+        "token exchange must execute strictly once under concurrent callbacks"
+    );
+
+    // 3. Oversized request headers (> 16 KiB) return 431 and Failed.
+    let listener3 = TcpListener::bind(("127.0.0.1", 0)).await.expect("bind");
+    let port3 = listener3.local_addr().expect("addr").port();
+    let cfg3 = OAuthProviderConfig::gmail(
+        "cid-431",
+        format!("http://127.0.0.1:{port3}/oauth/callback"),
+    );
+    let opener3 = Arc::new(RecordingBrowserOpener::new());
+    let opener3_wait = opener3.clone();
+    let resp_431_task = tokio::spawn(async move {
+        opener3_wait.notify.notified().await;
+        let mut sock = tokio::net::TcpStream::connect(("127.0.0.1", port3))
+            .await
+            .expect("connect 431");
+        let huge = format!(
+            "GET /oauth/callback?code=c&state=s HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Pad: {}\r\n\r\n",
+            "A".repeat(20 * 1024)
+        );
+        let _ = sock.write_all(huge.as_bytes()).await;
+        let mut resp = String::new();
+        let _ =
+            tokio::io::AsyncReadExt::read_to_string(&mut sock, &mut resp).await;
+        resp
+    });
+    let outcome3 = run_oauth_pkce_loopback_with_listener(
+        listener3,
+        &cfg3,
+        &http1,
+        opener3.as_ref(),
+        None,
+        Duration::from_secs(5),
+    )
+    .await;
+    assert!(matches!(outcome3, OAuthLoopbackFlowOutcome::Failed { .. }));
+    let resp_431 = resp_431_task.await.expect("431 task");
+    assert!(
+        resp_431.starts_with("HTTP/1.1 431"),
+        "expected HTTP 431, got {resp_431:?}"
+    );
+
+    // 4. Exhausting the 32 total connection limit fails immediately (does not
+    //    hang until the 3-minute timeout).
+    let listener4 = TcpListener::bind(("127.0.0.1", 0)).await.expect("bind");
+    let port4 = listener4.local_addr().expect("addr").port();
+    let cfg4 = OAuthProviderConfig::gmail(
+        "cid-cap",
+        format!("http://127.0.0.1:{port4}/oauth/callback"),
+    );
+    let opener4 = Arc::new(RecordingBrowserOpener::new());
+    let opener4_wait = opener4.clone();
+    tokio::spawn(async move {
+        opener4_wait.notify.notified().await;
+        for _ in 0..32 {
+            let Ok(mut sock) =
+                tokio::net::TcpStream::connect(("127.0.0.1", port4)).await
+            else {
+                break;
+            };
+            let _ = sock
+                .write_all(
+                    b"GET /favicon.ico HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
+                )
+                .await;
+            let mut resp = String::new();
+            let _ =
+                tokio::io::AsyncReadExt::read_to_string(&mut sock, &mut resp)
+                    .await;
+        }
+    });
+
+    let cap_started = tokio::time::Instant::now();
+    let outcome4 = run_oauth_pkce_loopback_with_listener(
+        listener4,
+        &cfg4,
+        &http1,
+        opener4.as_ref(),
+        None,
+        Duration::from_mins(3),
+    )
+    .await;
+    assert!(
+        matches!(outcome4, OAuthLoopbackFlowOutcome::Failed { ref message } if message.contains("32")),
+        "hitting 32 connection cap must fail immediately, got {outcome4:?}"
+    );
+    assert!(
+        cap_started.elapsed() < Duration::from_secs(5),
+        "must fail immediately without waiting for 180s timeout, took {:?}",
+        cap_started.elapsed()
+    );
 }

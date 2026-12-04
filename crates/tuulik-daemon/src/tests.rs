@@ -1246,6 +1246,142 @@ async fn live_oauth_login_runner_handles_client_id_required_and_unsupported_prov
     assert_eq!(unsupported.status, OAuthLoginStatus::Failed);
 }
 
+#[tokio::test]
+async fn live_oauth_login_runner_never_mixes_env_secret_with_client_id_override()
+ {
+    use std::collections::HashMap;
+    use std::sync::{Arc, Mutex};
+
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tuulik_core::{OAuthLoginStatus, StartOAuthLoginRequest};
+    use tuulik_mail::{
+        BoxOAuthFuture, BrowserOpener, OAuthHttpClient, OAuthHttpResponse,
+    };
+
+    use crate::oauth_login::LiveOAuthLoginRunner;
+
+    #[derive(Debug)]
+    struct CapturingOAuthHttp {
+        captured: Arc<Mutex<Vec<HashMap<String, String>>>>,
+    }
+
+    impl OAuthHttpClient for CapturingOAuthHttp {
+        fn post_form<'a>(
+            &'a self,
+            _url: &'a str,
+            form_fields: &'a [(String, String)],
+        ) -> BoxOAuthFuture<'a, OAuthHttpResponse> {
+            let map: HashMap<String, String> =
+                form_fields.iter().cloned().collect();
+            self.captured.lock().expect("lock").push(map);
+            Box::pin(async {
+                Ok(OAuthHttpResponse {
+                    status: 200,
+                    body: r#"{"access_token":"ya29.ok","refresh_token":"1//ref","expires_in":3600}"#
+                        .to_owned(),
+                })
+            })
+        }
+    }
+
+    struct AutoCallbackBrowser;
+
+    impl BrowserOpener for AutoCallbackBrowser {
+        fn open_url(
+            &self,
+            auth_url: &str,
+        ) -> Result<(), tuulik_mail::MailError> {
+            let parsed = url::Url::parse(auth_url).expect("auth url");
+            let state = parsed
+                .query_pairs()
+                .find_map(|(k, v)| (k == "state").then(|| v.into_owned()))
+                .expect("state");
+            let redirect = parsed
+                .query_pairs()
+                .find_map(|(k, v)| {
+                    (k == "redirect_uri").then(|| v.into_owned())
+                })
+                .expect("redirect_uri");
+            let cb_url = url::Url::parse(&redirect).expect("redirect url");
+            let port = cb_url.port().expect("cb port");
+            tokio::spawn(async move {
+                let mut sock =
+                    tokio::net::TcpStream::connect(("127.0.0.1", port))
+                        .await
+                        .expect("connect cb");
+                let req = format!(
+                    "GET /oauth/callback?code=cb-code-1&state={state} HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"
+                );
+                let _ = sock.write_all(req.as_bytes()).await;
+                let mut resp = String::new();
+                let _ = sock.read_to_string(&mut resp).await;
+            });
+            Ok(())
+        }
+    }
+
+    let captured = Arc::new(Mutex::new(Vec::<HashMap<String, String>>::new()));
+    let runner = LiveOAuthLoginRunner::with_components(
+        Arc::new(CapturingOAuthHttp {
+            captured: captured.clone(),
+        }),
+        Arc::new(AutoCallbackBrowser),
+        std::time::Duration::from_secs(5),
+        Arc::new(|key| match key {
+            "TUULIK_OAUTH_OUTLOOK_CLIENT_ID" => {
+                Some("env-outlook-cid".to_owned())
+            }
+            "TUULIK_OAUTH_OUTLOOK_CLIENT_SECRET" => {
+                Some("env-outlook-secret-MUST-NOT-MIX".to_owned())
+            }
+            _ => None,
+        }),
+    );
+
+    // 1. Passing `client_id_override` with no `client_secret_override` MUST NOT
+    //    inherit `TUULIK_OAUTH_OUTLOOK_CLIENT_SECRET`.
+    let byo_res = runner
+        .start_oauth_login_async(&StartOAuthLoginRequest {
+            provider_id: "outlook".to_owned(),
+            email_hint: Some("alice@outlook.com".to_owned()),
+            client_id_override: Some("byo-outlook-cid".to_owned()),
+            client_secret_override: None,
+        })
+        .await;
+    assert_eq!(byo_res.status, OAuthLoginStatus::Authorized);
+
+    // 2. Omitting `client_id_override` uses env CLIENT_ID + env CLIENT_SECRET.
+    let env_res = runner
+        .start_oauth_login_async(&StartOAuthLoginRequest {
+            provider_id: "outlook".to_owned(),
+            email_hint: Some("bob@outlook.com".to_owned()),
+            client_id_override: None,
+            client_secret_override: None,
+        })
+        .await;
+    assert_eq!(env_res.status, OAuthLoginStatus::Authorized);
+
+    let forms = captured.lock().expect("lock").clone();
+    assert_eq!(forms.len(), 2);
+    assert_eq!(
+        forms[0].get("client_id").map(String::as_str),
+        Some("byo-outlook-cid")
+    );
+    assert!(
+        !forms[0].contains_key("client_secret"),
+        "BYO client_id_override must never mix env client_secret: {:?}",
+        forms[0]
+    );
+    assert_eq!(
+        forms[1].get("client_id").map(String::as_str),
+        Some("env-outlook-cid")
+    );
+    assert_eq!(
+        forms[1].get("client_secret").map(String::as_str),
+        Some("env-outlook-secret-MUST-NOT-MIX")
+    );
+}
+
 #[test]
 fn ipc_client_unconditionally_rejects_mismatched_ack_protocol_version() {
     use std::io::BufReader;

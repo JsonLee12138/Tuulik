@@ -18,6 +18,24 @@ interface CredentialSaveMetadata {
   accountOrProvider: string;
 }
 
+const SENSITIVE_CREDENTIAL_KEYS =
+  "client_secret|access_token|refresh_token|id_token|code_verifier|auth[_-]?code|api[_-]?key|password|passwd|secret|token";
+
+const BEARER_TOKEN_PATTERN = /\bBearer\s+[A-Za-z0-9._~+/-]+=*/gi;
+const JSON_CREDENTIAL_PATTERN = new RegExp(
+  `"(${SENSITIVE_CREDENTIAL_KEYS})"[ \\t]*:[ \\t]*"(?:\\\\.|[^"\\\\])*"`,
+  "gi",
+);
+const KV_EQUALS_CREDENTIAL_PATTERN = new RegExp(
+  `(^|[^A-Za-z0-9_-])(${SENSITIVE_CREDENTIAL_KEYS})=(?:"(?:\\\\.|[^"\\\\])*"|'(?:\\\\.|[^'\\\\])*'|[^\\s&;,'"}\\])]+)`,
+  "gi",
+);
+const KV_COLON_CREDENTIAL_PATTERN = new RegExp(
+  `(^|[,;{\\r\\n][ \\t]*)(${SENSITIVE_CREDENTIAL_KEYS})[ \\t]*:[ \\t]*(?:"(?:\\\\.|[^"\\\\])*"|'(?:\\\\.|[^'\\\\])*'|[^\\s,;}\\]]+)`,
+  "gi",
+);
+const OPENAI_KEY_PATTERN = /\bsk-[A-Za-z0-9_-]{8,}\b/g;
+
 /**
  * Extracts readable error text from both `Error` instances and raw Tauri v2
  * `string` rejections (`Result<T, String>`), then strips any accidental
@@ -51,12 +69,11 @@ export function sanitizeCredentialError(
 
   // Defensive pattern redaction for unexpected raw backend strings leaking tokens or secrets.
   sanitized = sanitized
-    .replace(/\bBearer\s+[A-Za-z0-9._~+/-]+=*/gi, "Bearer [已脱敏]")
-    .replace(
-      /\b(password|passwd|secret|token|auth[_-]?code|api[_-]?key)\s*([:=])\s*\S+/gi,
-      "$1$2[已脱敏]",
-    )
-    .replace(/\bsk-[A-Za-z0-9_-]{8,}\b/g, "[已脱敏]");
+    .replace(BEARER_TOKEN_PATTERN, "Bearer [已脱敏]")
+    .replace(JSON_CREDENTIAL_PATTERN, '"$1":"[已脱敏]"')
+    .replace(KV_EQUALS_CREDENTIAL_PATTERN, "$1$2=[已脱敏]")
+    .replace(KV_COLON_CREDENTIAL_PATTERN, "$1$2: [已脱敏]")
+    .replace(OPENAI_KEY_PATTERN, "[已脱敏]");
 
   return sanitized;
 }

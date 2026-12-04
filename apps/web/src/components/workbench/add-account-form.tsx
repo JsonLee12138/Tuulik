@@ -126,11 +126,14 @@ export function AddAccountForm({
   // Sanitized OAuth2 status (tokenPayloadJson stripped before React state or Query cache).
   const [oauthState, setOauthState] = useState<SanitizedOAuthState | null>(null);
   const [oauthError, setOauthError] = useState<string | null>(null);
+  const [showCustomCredentials, setShowCustomCredentials] = useState(false);
   const [clientIdOverride, setClientIdOverride] = useState("");
   const [clientSecretOverride, setClientSecretOverride] = useState("");
 
   // Raw token payload lives only in this short-lived ref until encrypted submit/clear/unmount.
   const oauthTokenPayloadRef = useRef<string | null>(null);
+  const oauthClientIdInputRef = useRef<HTMLInputElement | null>(null);
+  const oauthClientSecretInputRef = useRef<HTMLInputElement | null>(null);
   const submittingRef = useRef(false);
   const lastAppliedSignatureRef = useRef<string | null>(null);
   const userCustomizedDisplayNameRef = useRef(false);
@@ -272,9 +275,25 @@ export function AddAccountForm({
     oauthTokenPayloadRef.current = null;
     setOauthState(null);
     setOauthError(null);
+    setShowCustomCredentials(false);
     setClientIdOverride("");
     setClientSecretOverride("");
   }, []);
+
+  const handleToggleCustomCredentials = useCallback(() => {
+    setShowCustomCredentials((prev) => {
+      const next = !prev;
+      if (!next) {
+        setClientSecretOverride("");
+        setOauthError(null);
+      }
+      return next;
+    });
+  }, []);
+
+  const handleResetCustomCredentials = useCallback(() => {
+    clearEphemeralOAuth();
+  }, [clearEphemeralOAuth]);
 
   // Derive active authMode strictly inside `supportedAuthModes` with zero cascading effects.
   const effectiveAuthMode: AccountAuthMode = supportedAuthModes.includes(
@@ -423,7 +442,29 @@ export function AddAccountForm({
       return;
     }
     const targetProviderId = effectiveProviderId ?? "gmail";
+    const trimmedClientId = clientIdOverride.trim();
     const enteredClientSecret = clientSecretOverride;
+    const trimmedClientSecret = enteredClientSecret.trim();
+    const isCustomCredentialMode =
+      showCustomCredentials ||
+      oauthState?.status === "clientIdRequired" ||
+      trimmedClientId.length > 0;
+
+    if (isCustomCredentialMode) {
+      if (trimmedClientId.length === 0) {
+        setOauthError("请填写自备 OAuth2 Client ID 后再发起浏览器授权。");
+        oauthClientIdInputRef.current?.focus();
+        return;
+      }
+      if (targetProviderId === "gmail" && trimmedClientSecret.length === 0) {
+        setOauthError(
+          "Google 桌面端自备凭据授权必须填写 OAuth2 Client Secret（每次重试前需重新输入）。",
+        );
+        oauthClientSecretInputRef.current?.focus();
+        return;
+      }
+    }
+
     setOauthError(null);
     setSubmitError(null);
     clearConnectionFeedback();
@@ -434,8 +475,8 @@ export function AddAccountForm({
         {
           providerId: targetProviderId,
           emailHint: formState.email.trim() || undefined,
-          clientIdOverride: clientIdOverride.trim() || undefined,
-          clientSecretOverride: enteredClientSecret.trim() || undefined,
+          clientIdOverride: trimmedClientId || undefined,
+          clientSecretOverride: trimmedClientSecret || undefined,
         },
         {
           onTokenPayload: (payload) => {
@@ -481,12 +522,19 @@ export function AddAccountForm({
             email: prev.email.trim() ? prev.email : authorizedEmail,
             displayName: prev.displayName.trim()
               ? prev.displayName
-              : selectedPreset?.title ??
-                (targetProviderId === "outlook" ? "Outlook" : "Gmail"),
+              : (currentDetection?.displayName ??
+                selectedPreset?.title ??
+                targetProviderId),
           }));
         }
       } else {
         oauthTokenPayloadRef.current = null;
+        if (
+          sanitizedResult.status === "clientIdRequired" ||
+          trimmedClientId.length > 0
+        ) {
+          setShowCustomCredentials(true);
+        }
         setOauthState({
           status: sanitizedResult.status,
           email: sanitizedResult.email,
@@ -497,6 +545,9 @@ export function AddAccountForm({
     } catch (error) {
       setClientSecretOverride("");
       oauthTokenPayloadRef.current = null;
+      if (trimmedClientId.length > 0) {
+        setShowCustomCredentials(true);
+      }
       setOauthState(null);
       setOauthError(
         sanitizeCredentialError(
@@ -857,17 +908,23 @@ export function AddAccountForm({
       {effectiveAuthMode === "oauth2Pkce" ? (
         <OAuthLoginSection
           fieldIds={fieldIds}
+          providerId={effectiveProviderId ?? "gmail"}
           emailFallback={formState.email}
           oauthState={oauthState}
           oauthError={oauthError}
+          showCustomCredentials={showCustomCredentials}
           clientIdOverride={clientIdOverride}
           clientSecretOverride={clientSecretOverride}
+          clientIdInputRef={oauthClientIdInputRef}
+          clientSecretInputRef={oauthClientSecretInputRef}
           secretError={fieldErrors.secret}
           isAuthorizing={isAuthorizingOAuth}
           isSubmitting={isCreating}
           canFallbackToAppPassword={canFallbackToAppPassword}
           onClientIdChange={setClientIdOverride}
           onClientSecretChange={setClientSecretOverride}
+          onToggleCustomCredentials={handleToggleCustomCredentials}
+          onResetCustomCredentials={handleResetCustomCredentials}
           onStartOAuth={() => void handleStartOAuth()}
           onFallbackToAppPassword={() => handleSelectAuthMode("appPassword")}
         />

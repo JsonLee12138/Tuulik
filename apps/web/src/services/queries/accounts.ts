@@ -246,7 +246,11 @@ export function useStartOAuthLogin() {
             email: rawResult.email,
             accessTokenExpiresAt: rawResult.accessTokenExpiresAt,
             tokenPayloadJson: null,
-            message: rawResult.message,
+            message: sanitizeCredentialError(
+              rawResult.message,
+              clientSecretOverride,
+              "浏览器 OAuth2 授权状态异常",
+            ),
           };
         } catch (error) {
           onTokenPayload?.(null);

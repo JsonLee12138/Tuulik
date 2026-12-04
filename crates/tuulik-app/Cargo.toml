@@ -25,6 +25,7 @@ serde_json.workspace = true
 tauri = { workspace = true, features = ["tray-icon", "image-png"] }
 thiserror.workspace = true
 tracing.workspace = true
+tracing-subscriber.workspace = true
 tuulik-core.workspace = true
 tuulik-daemon.workspace = true
 url.workspace = true
