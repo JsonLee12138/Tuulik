@@ -89,7 +89,7 @@ fn sqlite_migration_creates_all_ten_tables_and_fts5() {
     let db_path = dir.path().join("tuulik.db");
 
     let storage = Storage::open(&db_path).expect("open db");
-    assert_eq!(storage.schema_version().expect("version"), 8);
+    assert_eq!(storage.schema_version().expect("version"), 9);
 
     let tables = storage.list_table_names().expect("tables");
     for required in [
@@ -122,7 +122,7 @@ fn sqlite_migration_creates_all_ten_tables_and_fts5() {
     // Re-opening runs migration idempotently.
     drop(storage);
     let reopened = Storage::open(&db_path).expect("reopen db");
-    assert_eq!(reopened.schema_version().expect("version"), 8);
+    assert_eq!(reopened.schema_version().expect("version"), 9);
 
     // Verify auxiliary tables accept writes cleanly.
     reopened
@@ -1342,6 +1342,7 @@ fn phase2_message_dao_and_account_creation_enforce_camel_case_and_zero_plaintext
             unread_only: Some(true),
             limit: Some(10),
             offset: Some(0),
+            cursor: None,
         })
         .expect("list messages");
     assert_eq!(list.total, 1);
@@ -2169,13 +2170,13 @@ fn migration_v8_clears_legacy_trash_deleted_local_flag() {
                 'Legacy Trash', 's', 'b', 'work', 'digest', 'fallback',
                 'trash', 1, 100, 100
              );
-             DELETE FROM schema_migrations WHERE version = 8;",
+             DELETE FROM schema_migrations WHERE version >= 8;",
         )
         .expect("seed legacy v7 trash");
     drop(storage);
 
     let migrated = Storage::open(&db_path).expect("migrate v7 -> v8");
-    assert_eq!(migrated.schema_version().expect("version"), 8);
+    assert_eq!(migrated.schema_version().expect("version"), 9);
     let list = migrated
         .list_messages(&crate::dto::ListMessagesRequest {
             folder_role: Some("trash".to_owned()),
@@ -2508,4 +2509,239 @@ fn account_summary_dto_propagates_and_sanitizes_last_error() {
     let cleared = service.list_accounts().expect("list cleared");
     let cleared_json = serde_json::to_value(&cleared[0]).expect("serialize");
     assert!(cleared_json["lastError"].is_null());
+}
+
+#[test]
+fn sqlite_v9_migration_adds_account_folder_and_starred_keyset_indexes() {
+    let dir = TempDir::new().expect("tempdir");
+    let db_path = dir.path().join("tuulik-v9.db");
+
+    let storage = Storage::open(&db_path).expect("open db");
+    storage
+        .execute_raw_sql(
+            "DROP INDEX IF EXISTS idx_messages_account_folder_list;
+             DROP INDEX IF EXISTS idx_messages_starred_keyset;
+             DELETE FROM schema_migrations WHERE version = 9;",
+        )
+        .expect("downgrade to v8");
+    drop(storage);
+
+    let migrated = Storage::open(&db_path).expect("migrate v8 -> v9");
+    assert_eq!(migrated.schema_version().expect("version"), 9);
+    let idx_count: i64 = migrated
+        .conn
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master
+             WHERE type = 'index'
+               AND name IN (
+                 'idx_messages_account_folder_list',
+                 'idx_messages_starred_keyset'
+               )",
+            [],
+            |row| row.get(0),
+        )
+        .expect("query indexes");
+    assert_eq!(idx_count, 2);
+}
+
+#[test]
+fn list_messages_keyset_cursor_survives_top_inserts_and_mid_deletes() {
+    use crate::dto::{ListMessagesRequest, NewMessageRecord};
+    use crate::dto_phase3b_4a::{CleanupAction, ExecuteCleanupRequest};
+
+    let service = TuulikService::new_in_memory().expect("service");
+    service
+        .add_account(&NewAccount {
+            id: "acc-keyset".to_owned(),
+            email: "keyset@tuulik.test".to_owned(),
+            display_name: "Keyset".to_owned(),
+            provider_id: "gmail".to_owned(),
+            auth_mode: AuthMode::AppPassword,
+            credential_ref: "tuulik.mail:acc-keyset".to_owned(),
+            imap_host: "imap.gmail.com".to_owned(),
+            imap_port: 993,
+            smtp_host: "smtp.gmail.com".to_owned(),
+            smtp_port: 465,
+            sync_status: SyncStatus::Idle,
+            last_sync_at: None,
+            created_at: 1_700_000_000,
+        })
+        .expect("add account");
+
+    let insert_msg = |id: &str, uid: i64, ts: i64, starred: bool| {
+        service
+            .upsert_message_record(&NewMessageRecord {
+                id: id.to_owned(),
+                account_id: "acc-keyset".to_owned(),
+                remote_uid: uid,
+                thread_id: format!("thr-{id}"),
+                from_name: Some("Sender".to_owned()),
+                from_email: "sender@example.com".to_owned(),
+                from_domain: "example.com".to_owned(),
+                to_emails: vec!["keyset@tuulik.test".to_owned()],
+                cc_emails: Vec::new(),
+                subject: format!("Subject {id}"),
+                snippet: format!("Snippet {id}"),
+                body_text: format!("Body {id}"),
+                body_html: None,
+                attachments: Vec::new(),
+                list_id: None,
+                list_unsubscribe: None,
+                list_unsub_post: None,
+                category_id: "work".to_owned(),
+                urgency: Urgency::Digest,
+                triage_source: TriageSource::Fallback,
+                is_read: false,
+                is_starred: starred,
+                received_at: ts,
+            })
+            .expect("upsert");
+    };
+
+    // Seed 8 messages, including tied timestamps on m-05 and m-04.
+    insert_msg("m-08", 8, 1_700_000_800, true);
+    insert_msg("m-07", 7, 1_700_000_700, false);
+    insert_msg("m-06", 6, 1_700_000_600, true);
+    insert_msg("m-05", 5, 1_700_000_500, true);
+    insert_msg("m-04", 4, 1_700_000_500, false);
+    insert_msg("m-03", 3, 1_700_000_300, true);
+    insert_msg("m-02", 2, 1_700_000_200, true);
+    insert_msg("m-01", 1, 1_700_000_100, false);
+
+    let page1 = service
+        .list_messages(&ListMessagesRequest {
+            account_id: Some("acc-keyset".to_owned()),
+            limit: Some(3),
+            ..ListMessagesRequest::default()
+        })
+        .expect("page1");
+    assert_eq!(
+        page1
+            .items
+            .iter()
+            .map(|m| m.id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["m-08", "m-07", "m-06"]
+    );
+    assert!(page1.has_more);
+    let cursor1 = page1.next_cursor.expect("cursor1");
+
+    // Mid-pagination mutations: insert 5 newer messages at top & archive/delete m-06 + m-04.
+    for i in 1..=5_i64 {
+        insert_msg(&format!("m-new-{i}"), 100 + i, 1_700_001_000 + i, false);
+    }
+    service
+        .execute_cleanup(&ExecuteCleanupRequest {
+            action: CleanupAction::Archive,
+            message_ids: vec!["m-06".to_owned(), "m-04".to_owned()],
+            reason: None,
+            urgent_interactive: None,
+        })
+        .expect("archive mid");
+
+    let page2 = service
+        .list_messages(&ListMessagesRequest {
+            account_id: Some("acc-keyset".to_owned()),
+            limit: Some(3),
+            cursor: Some(cursor1),
+            ..ListMessagesRequest::default()
+        })
+        .expect("page2");
+    assert_eq!(
+        page2
+            .items
+            .iter()
+            .map(|m| m.id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["m-05", "m-03", "m-02"]
+    );
+    assert!(page2.has_more);
+    let cursor2 = page2.next_cursor.expect("cursor2");
+
+    let page3 = service
+        .list_messages(&ListMessagesRequest {
+            account_id: Some("acc-keyset".to_owned()),
+            limit: Some(3),
+            cursor: Some(cursor2),
+            ..ListMessagesRequest::default()
+        })
+        .expect("page3");
+    assert_eq!(
+        page3
+            .items
+            .iter()
+            .map(|m| m.id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["m-01"]
+    );
+    assert!(!page3.has_more);
+    assert_eq!(page3.next_cursor, None);
+
+    // Starred keyset pagination uses idx_messages_starred_keyset cleanly.
+    let starred_p1 = service
+        .list_messages(&ListMessagesRequest {
+            folder_role: Some("starred".to_owned()),
+            limit: Some(2),
+            ..ListMessagesRequest::default()
+        })
+        .expect("starred p1");
+    assert_eq!(
+        starred_p1
+            .items
+            .iter()
+            .map(|m| m.id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["m-08", "m-06"]
+    );
+    assert!(starred_p1.has_more);
+    let starred_p2 = service
+        .list_messages(&ListMessagesRequest {
+            folder_role: Some("starred".to_owned()),
+            limit: Some(2),
+            cursor: starred_p1.next_cursor,
+            ..ListMessagesRequest::default()
+        })
+        .expect("starred p2");
+    assert_eq!(
+        starred_p2
+            .items
+            .iter()
+            .map(|m| m.id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["m-05", "m-03"]
+    );
+}
+
+#[test]
+fn list_messages_rejects_cursor_with_nonzero_offset_and_malformed_cursors() {
+    use crate::dto::ListMessagesRequest;
+
+    let service = TuulikService::new_in_memory().expect("service");
+    let conflict = service.list_messages(&ListMessagesRequest {
+        cursor: Some("v1:1700000000:bS0x".to_owned()),
+        offset: Some(10),
+        ..ListMessagesRequest::default()
+    });
+    assert!(matches!(conflict, Err(CoreError::InvalidInput(_))));
+
+    for bad_cursor in [
+        "",
+        "   ",
+        "v2:1700000000:bS0x",
+        "v1:not-an-int:bS0x",
+        "v1:+1700000000:bS0x",
+        "v1:1700000000:",
+        "v1:1700000000:not!base64",
+        "v1:1700000000:bS0x=",
+        "v1:1700000000:bS0x:extra",
+    ] {
+        let res = service.list_messages(&ListMessagesRequest {
+            cursor: Some(bad_cursor.to_owned()),
+            ..ListMessagesRequest::default()
+        });
+        assert!(
+            matches!(res, Err(CoreError::InvalidInput(_))),
+            "expected InvalidInput for cursor `{bad_cursor}`, got {res:?}"
+        );
+    }
 }

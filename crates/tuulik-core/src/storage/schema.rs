@@ -14,6 +14,14 @@ const SCHEMA_VERSION_5: i64 = 5;
 const SCHEMA_VERSION_6: i64 = 6;
 const SCHEMA_VERSION_7: i64 = 7;
 const SCHEMA_VERSION_8: i64 = 8;
+const SCHEMA_VERSION_9: i64 = 9;
+
+const MIGRATION_V9_SQL: &str = r"
+CREATE INDEX IF NOT EXISTS idx_messages_account_folder_list
+    ON messages (is_deleted_local, account_id, folder_role, received_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_messages_starred_keyset
+    ON messages (is_deleted_local, is_starred, folder_role, received_at DESC, id DESC);
+";
 
 const MIGRATION_V8_SQL: &str = r"
 UPDATE messages
@@ -652,6 +660,17 @@ impl Storage {
                 "INSERT INTO schema_migrations (version, applied_at)
                  VALUES (?1, strftime('%s', 'now'))",
                 params![SCHEMA_VERSION_8],
+            )?;
+            tx.commit()?;
+        }
+
+        if current_version < SCHEMA_VERSION_9 {
+            let tx = self.conn.transaction()?;
+            tx.execute_batch(MIGRATION_V9_SQL)?;
+            tx.execute(
+                "INSERT INTO schema_migrations (version, applied_at)
+                 VALUES (?1, strftime('%s', 'now'))",
+                params![SCHEMA_VERSION_9],
             )?;
             tx.commit()?;
         }

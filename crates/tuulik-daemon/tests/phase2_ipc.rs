@@ -186,6 +186,7 @@ fn phase2_seven_commands_camel_case_contract_and_zero_secret_leak() {
                 unread_only: Some(false),
                 limit: Some(1),
                 offset: Some(0),
+                cursor: None,
             })
             .expect("serialize"),
         )
@@ -208,6 +209,7 @@ fn phase2_seven_commands_camel_case_contract_and_zero_secret_leak() {
             unread_only: Some(true),
             limit: Some(10),
             offset: Some(0),
+            cursor: None,
         })
         .expect("unread list");
     assert_eq!(unread.total, 1);

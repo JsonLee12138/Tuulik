@@ -673,6 +673,7 @@ fn polish_sprint_ipc_commands_folder_filtering_probe_oauth_and_delete() {
             unread_only: None,
             limit: Some(20),
             offset: Some(0),
+            cursor: None,
         })
         .expect("list inbox");
     assert_eq!(inbox.total, 1);

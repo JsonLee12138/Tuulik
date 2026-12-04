@@ -590,7 +590,7 @@ pub async fn trigger_account_sync(
 /// Phase 2 Contract #4: `list_messages`.
 ///
 /// Matches frontend `invoke('list_messages', { accountId?, categoryId?,
-/// folderRole?, unreadOnly?, limit?, offset? })`.
+/// folderRole?, unreadOnly?, limit?, offset?, cursor? })`.
 #[tauri::command]
 #[allow(
     clippy::needless_pass_by_value,
@@ -605,6 +605,7 @@ pub async fn list_messages(
     unread_only: Option<bool>,
     limit: Option<u32>,
     offset: Option<u32>,
+    cursor: Option<String>,
 ) -> Result<MessageListResponseDto, String> {
     let request = ListMessagesRequest {
         account_id,
@@ -613,6 +614,7 @@ pub async fn list_messages(
         unread_only,
         limit,
         offset,
+        cursor,
     };
     let bridge = state.bridge.clone();
     run_blocking_ipc(bridge, move |b| b.list_messages(&request)).await

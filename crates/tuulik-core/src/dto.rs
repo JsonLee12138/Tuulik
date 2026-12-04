@@ -427,6 +427,8 @@ pub struct MessageListResponseDto {
     pub items: Vec<MessageSummaryDto>,
     pub total: u64,
     pub has_more: bool,
+    #[serde(default)]
+    pub next_cursor: Option<String>,
 }
 
 /// Phase 2 Contract #4 request payload: `list_messages`.
@@ -440,6 +442,8 @@ pub struct ListMessagesRequest {
     pub unread_only: Option<bool>,
     pub limit: Option<u32>,
     pub offset: Option<u32>,
+    #[serde(default)]
+    pub cursor: Option<String>,
 }
 
 /// Phase 2 Contract #5 request payload: `search_messages`.

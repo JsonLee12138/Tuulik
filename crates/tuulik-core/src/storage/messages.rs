@@ -3,6 +3,8 @@
 
 use std::collections::BTreeMap;
 
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use rusqlite::{OptionalExtension, params};
 
 use super::accounts::SyncCheckpointRecord;
@@ -23,8 +25,9 @@ use crate::sanitizer::sanitize_email_html;
 use crate::service::validate_message_id;
 use crate::triage::compute_subject_fingerprint;
 
-const DEFAULT_LIST_LIMIT: u32 = 50;
+const DEFAULT_LIST_LIMIT: u32 = 40;
 const MAX_LIST_LIMIT: u32 = 200;
+const MESSAGE_CURSOR_PREFIX: &str = "v1";
 
 /// Normalize an optional `account_id` filter so `None`, `""`, whitespace-only,
 /// and case-insensitive `"all"` all map consistently to `None` (unified scope).
@@ -234,16 +237,29 @@ impl Storage {
 
     /// Paginated message query supporting optional `account_id`,
     /// `category_id`, `folder_role` (defaults to `"inbox"`), `unread_only`,
-    /// `limit`, and `offset`.
+    /// `limit`, `cursor` (Keyset `v1:<ts>:<base64url(id)>`), and legacy
+    /// `offset` (mutually exclusive with `cursor`).
     pub fn list_messages(
         &self,
         req: &ListMessagesRequest,
     ) -> Result<MessageListResponseDto, CoreError> {
+        let offset = req.offset.unwrap_or(0);
+        if req.cursor.is_some() && offset > 0 {
+            return Err(CoreError::InvalidInput(
+                "cannot specify both cursor and non-zero offset".to_owned(),
+            ));
+        }
+        let decoded_cursor = req
+            .cursor
+            .as_deref()
+            .map(decode_message_cursor)
+            .transpose()?;
+
         let limit = req
             .limit
             .unwrap_or(DEFAULT_LIST_LIMIT)
             .clamp(1, MAX_LIST_LIMIT);
-        let offset = req.offset.unwrap_or(0);
+        let limit_plus_one = i64::from(limit) + 1;
         let unread_only = i32::from(req.unread_only.unwrap_or(false));
         let folder_clause = folder_role_sql_clause(req.folder_role.as_deref())?;
         let scoped_account =
@@ -266,61 +282,82 @@ impl Storage {
         )?;
         let total = total_i64.max(0) as u64;
 
-        let list_sql = format!(
-            "SELECT
-                m.id, m.account_id, m.thread_id, m.from_name, m.from_email,
-                m.subject, m.snippet, m.category_id, m.urgency, m.is_read,
-                m.is_starred, m.attachments_json, m.received_at, m.folder_role
-             FROM messages m
-             WHERE m.is_deleted_local = 0
-               AND m.folder_role != 'expunged'
-               AND ({folder_clause})
-               AND (?1 IS NULL OR m.account_id = ?1)
-               AND (?2 IS NULL OR m.category_id = ?2)
-               AND (?3 = 0 OR m.is_read = 0)
-             ORDER BY m.received_at DESC, m.id DESC
-             LIMIT ?4 OFFSET ?5"
-        );
-        let mut stmt = self.conn.prepare(&list_sql)?;
-        let rows = stmt.query_map(
-            params![
-                scoped_account,
-                req.category_id,
-                unread_only,
-                i64::from(limit),
-                i64::from(offset),
-            ],
-            |row| {
-                let urgency_raw: String = row.get(8)?;
-                let is_read_int: i64 = row.get(9)?;
-                let is_starred_int: i64 = row.get(10)?;
-                let att_json: String = row.get(11)?;
-                let has_attachments = parse_attachments_non_empty(&att_json);
-                Ok(MessageSummaryDto {
-                    id: row.get(0)?,
-                    account_id: row.get(1)?,
-                    thread_id: row.get(2)?,
-                    from_name: row.get(3)?,
-                    from_email: row.get(4)?,
-                    subject: row.get(5)?,
-                    snippet: row.get(6)?,
-                    category_id: row.get(7)?,
-                    urgency: parse_db_enum(8, &urgency_raw, Urgency::from_db)?,
-                    is_read: is_read_int != 0,
-                    is_starred: is_starred_int != 0,
-                    folder_role: row.get(13)?,
-                    has_attachments,
-                    received_at: row.get(12)?,
-                })
-            },
-        )?;
-        let items = rows.collect::<Result<Vec<_>, _>>()?;
-        let has_more =
-            (u64::from(offset).saturating_add(items.len() as u64)) < total;
+        let mut items = if let Some((cursor_ts, cursor_id)) = decoded_cursor {
+            let list_sql = format!(
+                "SELECT
+                    m.id, m.account_id, m.thread_id, m.from_name, m.from_email,
+                    m.subject, m.snippet, m.category_id, m.urgency, m.is_read,
+                    m.is_starred, m.attachments_json, m.received_at, m.folder_role
+                 FROM messages m
+                 WHERE m.is_deleted_local = 0
+                   AND m.folder_role != 'expunged'
+                   AND ({folder_clause})
+                   AND (?1 IS NULL OR m.account_id = ?1)
+                   AND (?2 IS NULL OR m.category_id = ?2)
+                   AND (?3 = 0 OR m.is_read = 0)
+                   AND (m.received_at < ?4 OR (m.received_at = ?4 AND m.id < ?5))
+                 ORDER BY m.received_at DESC, m.id DESC
+                 LIMIT ?6"
+            );
+            let mut stmt = self.conn.prepare(&list_sql)?;
+            let rows = stmt.query_map(
+                params![
+                    scoped_account,
+                    req.category_id,
+                    unread_only,
+                    cursor_ts,
+                    cursor_id,
+                    limit_plus_one,
+                ],
+                map_message_summary_row,
+            )?;
+            rows.collect::<Result<Vec<_>, _>>()?
+        } else {
+            let list_sql = format!(
+                "SELECT
+                    m.id, m.account_id, m.thread_id, m.from_name, m.from_email,
+                    m.subject, m.snippet, m.category_id, m.urgency, m.is_read,
+                    m.is_starred, m.attachments_json, m.received_at, m.folder_role
+                 FROM messages m
+                 WHERE m.is_deleted_local = 0
+                   AND m.folder_role != 'expunged'
+                   AND ({folder_clause})
+                   AND (?1 IS NULL OR m.account_id = ?1)
+                   AND (?2 IS NULL OR m.category_id = ?2)
+                   AND (?3 = 0 OR m.is_read = 0)
+                 ORDER BY m.received_at DESC, m.id DESC
+                 LIMIT ?4 OFFSET ?5"
+            );
+            let mut stmt = self.conn.prepare(&list_sql)?;
+            let rows = stmt.query_map(
+                params![
+                    scoped_account,
+                    req.category_id,
+                    unread_only,
+                    limit_plus_one,
+                    i64::from(offset),
+                ],
+                map_message_summary_row,
+            )?;
+            rows.collect::<Result<Vec<_>, _>>()?
+        };
+
+        let has_more = items.len() > limit as usize;
+        if has_more {
+            items.truncate(limit as usize);
+        }
+        let next_cursor = if has_more {
+            items
+                .last()
+                .map(|last| encode_message_cursor(last.received_at, &last.id))
+        } else {
+            None
+        };
         Ok(MessageListResponseDto {
             items,
             total,
             has_more,
+            next_cursor,
         })
     }
 
@@ -942,6 +979,85 @@ impl Storage {
 pub(super) fn parse_attachments_non_empty(att_json: &str) -> bool {
     serde_json::from_str::<Vec<MessageAttachmentDto>>(att_json)
         .is_ok_and(|list| !list.is_empty())
+}
+
+fn map_message_summary_row(
+    row: &rusqlite::Row<'_>,
+) -> rusqlite::Result<MessageSummaryDto> {
+    let urgency_raw: String = row.get(8)?;
+    let is_read_int: i64 = row.get(9)?;
+    let is_starred_int: i64 = row.get(10)?;
+    let att_json: String = row.get(11)?;
+    let has_attachments = parse_attachments_non_empty(&att_json);
+    Ok(MessageSummaryDto {
+        id: row.get(0)?,
+        account_id: row.get(1)?,
+        thread_id: row.get(2)?,
+        from_name: row.get(3)?,
+        from_email: row.get(4)?,
+        subject: row.get(5)?,
+        snippet: row.get(6)?,
+        category_id: row.get(7)?,
+        urgency: parse_db_enum(8, &urgency_raw, Urgency::from_db)?,
+        is_read: is_read_int != 0,
+        is_starred: is_starred_int != 0,
+        folder_role: row.get(13)?,
+        has_attachments,
+        received_at: row.get(12)?,
+    })
+}
+
+fn encode_message_cursor(received_at: i64, id: &str) -> String {
+    let id_b64 = URL_SAFE_NO_PAD.encode(id.as_bytes());
+    format!("{MESSAGE_CURSOR_PREFIX}:{received_at}:{id_b64}")
+}
+
+fn decode_message_cursor(raw: &str) -> Result<(i64, String), CoreError> {
+    let mut parts = raw.split(':');
+    let Some(version) = parts.next() else {
+        return Err(CoreError::InvalidInput(
+            "invalid message cursor".to_owned(),
+        ));
+    };
+    let Some(ts_raw) = parts.next() else {
+        return Err(CoreError::InvalidInput(
+            "invalid message cursor".to_owned(),
+        ));
+    };
+    let Some(id_b64) = parts.next() else {
+        return Err(CoreError::InvalidInput(
+            "invalid message cursor".to_owned(),
+        ));
+    };
+    if parts.next().is_some()
+        || version != MESSAGE_CURSOR_PREFIX
+        || ts_raw.is_empty()
+        || id_b64.is_empty()
+    {
+        return Err(CoreError::InvalidInput(
+            "invalid message cursor".to_owned(),
+        ));
+    }
+    let ts: i64 = ts_raw.parse().map_err(|_| {
+        CoreError::InvalidInput("invalid message cursor".to_owned())
+    })?;
+    if ts.to_string() != ts_raw {
+        return Err(CoreError::InvalidInput(
+            "invalid message cursor".to_owned(),
+        ));
+    }
+    let id_bytes = URL_SAFE_NO_PAD.decode(id_b64.as_bytes()).map_err(|_| {
+        CoreError::InvalidInput("invalid message cursor".to_owned())
+    })?;
+    let id = String::from_utf8(id_bytes).map_err(|_| {
+        CoreError::InvalidInput("invalid message cursor".to_owned())
+    })?;
+    if id.is_empty() || id.len() > 512 || id.chars().any(char::is_control) {
+        return Err(CoreError::InvalidInput(
+            "invalid message cursor".to_owned(),
+        ));
+    }
+    Ok((ts, id))
 }
 
 fn folder_role_sql_clause(
