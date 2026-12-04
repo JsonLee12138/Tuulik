@@ -331,7 +331,7 @@ export function NotificationPolicyPanel() {
       )}
 
       {/* OS System Notification Permission Status & Guide */}
-      {permissionStatusQuery.data && permissionStatusQuery.data !== "unsupported" && (
+      {permissionStatusQuery.data && (
         <Card className="gap-2.5 py-3.5 shadow-none">
           <CardHeader className="px-4 py-0">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -348,7 +348,8 @@ export function NotificationPolicyPanel() {
                   "text-[11px]",
                   permissionStatusQuery.data === "granted"
                     ? "border-emerald-500/35 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
-                    : permissionStatusQuery.data === "denied"
+                    : permissionStatusQuery.data === "denied" ||
+                        permissionStatusQuery.data === "unsupported"
                       ? "border-amber-500/40 bg-amber-500/10 text-amber-800 dark:text-amber-200"
                       : "border-border bg-muted text-muted-foreground",
                 )}
@@ -357,7 +358,9 @@ export function NotificationPolicyPanel() {
                   ? "已开启"
                   : permissionStatusQuery.data === "denied"
                     ? "系统设置中未允许"
-                    : "待授权"}
+                    : permissionStatusQuery.data === "unsupported"
+                      ? "未通过应用包运行"
+                      : "待授权"}
               </Badge>
             </div>
             <CardDescription className="text-xs">
@@ -365,9 +368,24 @@ export function NotificationPolicyPanel() {
                 ? "收到即时邮件或风铃摘要时将弹出桌面通知，点击通知即可置前主窗口并直达目标邮件。"
                 : permissionStatusQuery.data === "denied"
                   ? "当前系统已拦截 Tuulik 通知。请前往「系统设置 → 通知 → Tuulik」允许通知，拒绝后不会重复弹窗打扰。"
-                  : "首次使用可点击下方按钮请求系统通知权限；点击系统通知可直达对应邮箱与邮件。"}
+                  : permissionStatusQuery.data === "unsupported"
+                    ? "当前未通过桌面应用包运行，仅提供基础提醒。"
+                    : "首次使用可点击下方按钮请求系统通知权限；点击系统通知可直达对应邮箱与邮件。"}
             </CardDescription>
           </CardHeader>
+          {permissionStatusQuery.data === "unsupported" && (
+            <CardContent className="px-4 py-0">
+              <Alert className="border-amber-500/35 bg-amber-500/10 py-2.5 text-amber-950 dark:text-amber-100">
+                <AlertTitle className="text-xs font-semibold">
+                  系统通知图标与点击打开暂不可用
+                </AlertTitle>
+                <AlertDescription className="text-xs text-amber-900/90 dark:text-amber-100/85">
+                  当前未通过桌面应用包运行，系统通知图标展示与点击通知打开窗口暂不可用。请从桌面已安装的
+                  Tuulik 应用或开发应用包启动。
+                </AlertDescription>
+              </Alert>
+            </CardContent>
+          )}
           {permissionStatusQuery.data === "notDetermined" && (
             <CardContent className="px-4 py-0">
               <Button

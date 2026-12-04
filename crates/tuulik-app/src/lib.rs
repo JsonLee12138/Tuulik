@@ -91,6 +91,21 @@ pub fn build_tauri_app(state: AppState) -> tauri::Builder<tauri::Wry> {
                 .notification_sink
                 .attach_runtime(app.handle().clone(), state.bridge.clone());
             setup_system_tray(app)?;
+            if !cfg!(test) && !crate::notifications::os_notifications_disabled()
+            {
+                let _ = thread::Builder::new()
+                    .name("tuulik-icon-sync".to_owned())
+                    .spawn(|| {
+                        if let Err(err) =
+                            crate::notifications::sync_notification_icon()
+                        {
+                            tracing::warn!(
+                                error = %err,
+                                "background notification icon sync failed"
+                            );
+                        }
+                    });
+            }
             spawn_daemon_event_forwarder(
                 app.handle().clone(),
                 state.bridge.as_ref(),
@@ -219,7 +234,7 @@ pub fn run_with_state(
             has_visible_windows: false,
             ..
         } => {
-            open_or_recreate_main_window(app_handle);
+            let _ = open_or_recreate_main_window(app_handle);
         }
         _ => {}
     });
@@ -274,7 +289,9 @@ fn setup_system_tray(app: &tauri::App) -> tauri::Result<()> {
         .show_menu_on_left_click(false)
         .tooltip("Tuulik")
         .on_menu_event(|app, event| match event.id().as_ref() {
-            TRAY_MENU_OPEN_MAIN => open_or_recreate_main_window(app),
+            TRAY_MENU_OPEN_MAIN => {
+                let _ = open_or_recreate_main_window(app);
+            }
             TRAY_MENU_SYNC_ALL => handle_tray_sync_all(app),
             TRAY_MENU_QUIT => handle_tray_quit(app),
             _ => {}
@@ -286,7 +303,7 @@ fn setup_system_tray(app: &tauri::App) -> tauri::Result<()> {
                 ..
             } = event
             {
-                open_or_recreate_main_window(tray.app_handle());
+                let _ = open_or_recreate_main_window(tray.app_handle());
             }
         });
 
@@ -410,7 +427,9 @@ fn refresh_tray_tooltip_async(app: &tauri::AppHandle) {
     }
 }
 
-pub(crate) fn open_or_recreate_main_window(app: &tauri::AppHandle) {
+pub(crate) fn open_or_recreate_main_window(
+    app: &tauri::AppHandle,
+) -> Option<tauri::WebviewWindow> {
     let state = app.state::<AppState>();
     let existing = app.get_webview_window(MAIN_WINDOW_LABEL);
     match state.lifecycle.on_open_main_window(existing.is_some()) {
@@ -419,6 +438,9 @@ pub(crate) fn open_or_recreate_main_window(app: &tauri::AppHandle) {
                 let _ = window.unminimize();
                 let _ = window.show();
                 let _ = window.set_focus();
+                Some(window)
+            } else {
+                None
             }
         }
         OpenWindowAction::RecreateWebView => {
@@ -450,12 +472,14 @@ pub(crate) fn open_or_recreate_main_window(app: &tauri::AppHandle) {
                     state.lifecycle.mark_main_window_opened();
                     let _ = window.show();
                     let _ = window.set_focus();
+                    Some(window)
                 }
                 Err(err) => {
                     tracing::error!(
                         error = %err,
                         "failed to recreate main WebView window"
                     );
+                    None
                 }
             }
         }

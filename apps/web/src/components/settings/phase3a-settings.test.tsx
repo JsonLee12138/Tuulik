@@ -385,6 +385,34 @@ describe("Phase 3A Settings Panels", () => {
       ).toBeInTheDocument();
       expect(saveSpy).not.toHaveBeenCalled();
     });
+
+    it("renders explicit user-friendly guidance banner without technical jargon when OS notification status is unsupported", async () => {
+      const transport = new BrowserMockTransport({
+        osNotificationPermissionStatus: "unsupported",
+      });
+
+      renderWithProviders(<NotificationPolicyPanel />, transport);
+
+      expect(await screen.findByText("未通过应用包运行")).toBeInTheDocument();
+      const bannerTitle = screen.getByText("系统通知图标与点击打开暂不可用");
+      expect(bannerTitle).toBeInTheDocument();
+
+      const text = document.body.textContent ?? "";
+      expect(text).toContain("桌面已安装的 Tuulik 应用或开发应用包");
+      for (const jargon of [
+        "NSBundle",
+        "Bundle ID",
+        "osascript",
+        "Script Editor",
+        "Target",
+        "lsregister",
+      ]) {
+        expect(text).not.toContain(jargon);
+      }
+      expect(
+        screen.queryByRole("button", { name: "允许系统通知" }),
+      ).not.toBeInTheDocument();
+    });
   });
 
   describe("RulesMemoryPanel", () => {

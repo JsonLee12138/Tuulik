@@ -22,6 +22,7 @@ tauri-build.workspace = true
 [dependencies]
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 tauri = { workspace = true, features = ["tray-icon", "image-png"] }
 thiserror.workspace = true
 tokio.workspace = true

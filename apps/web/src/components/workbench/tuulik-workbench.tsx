@@ -8,7 +8,9 @@ import {
 } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useRouter } from "@tanstack/react-router";
+import { XIcon } from "lucide-react";
 import type { SettingsTab } from "@/components/settings/settings-tabs";
+import { Button } from "@/components/ui/button";
 import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar";
 import { toast } from "@/components/ui/toast";
 import { useNotificationNavigation } from "@/contexts/notification-navigation-context";
@@ -130,6 +132,9 @@ export function TuulikWorkbench({
     initialNav?.target.messageId ? "reader" : "list",
   );
   const [syncError, setSyncError] = useState<string | null>(null);
+  const [osNotificationUnsupported, setOsNotificationUnsupported] = useState(false);
+  const [unsupportedBannerDismissed, setUnsupportedBannerDismissed] =
+    useState(false);
   const notifiedMissingDeepLinkRef = useRef<string | null>(null);
 
   const [commandOpen, setCommandOpen] = useState(false);
@@ -389,19 +394,27 @@ export function TuulikWorkbench({
     if (transport.mode !== "tauri" && !isTauriRuntime()) {
       return;
     }
+    let guideSeen = false;
     try {
-      if (window.localStorage.getItem(NOTIFICATION_PERMISSION_GUIDE_KEY) === "1") {
-        return;
-      }
+      guideSeen =
+        window.localStorage.getItem(NOTIFICATION_PERMISSION_GUIDE_KEY) === "1";
     } catch {
-      return;
+      // Ignore storage read errors.
     }
 
     let cancelled = false;
     void transport
       .getOsNotificationPermissionStatus()
       .then(async (status) => {
-        if (cancelled || status === "unsupported") {
+        if (cancelled) {
+          return;
+        }
+        if (status === "unsupported") {
+          setOsNotificationUnsupported(true);
+          return;
+        }
+        setOsNotificationUnsupported(false);
+        if (guideSeen) {
           return;
         }
         try {
@@ -770,6 +783,41 @@ export function TuulikWorkbench({
 
   return (
     <div className="flex h-svh w-full flex-col overflow-hidden bg-background text-foreground">
+      {osNotificationUnsupported && !unsupportedBannerDismissed && (
+        <div
+          role="status"
+          aria-label="系统通知运行环境提示"
+          className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-amber-500/30 bg-amber-500/10 px-4 py-2 text-xs text-amber-950 dark:text-amber-100"
+        >
+          <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
+            <span className="font-semibold">系统通知图标与点击打开暂不可用</span>
+            <span className="text-amber-900/90 dark:text-amber-100/85">
+              当前未通过桌面应用包运行，请从桌面已安装的 Tuulik 应用或开发应用包启动以启用完整通知体验。
+            </span>
+          </div>
+          <div className="flex shrink-0 items-center gap-1.5">
+            <Button
+              type="button"
+              variant="outline"
+              size="xs"
+              onClick={() => openSettingsAt("notifications")}
+              className="h-6.5 border-amber-500/40 bg-background/80 px-2 text-[11px]"
+            >
+              查看通知设置
+            </Button>
+            <Button
+              type="button"
+              variant="ghost"
+              size="xs"
+              aria-label="关闭系统通知提示"
+              onClick={() => setUnsupportedBannerDismissed(true)}
+              className="h-6.5 px-1.5 text-[11px]"
+            >
+              <XIcon className="size-3.5" aria-hidden="true" />
+            </Button>
+          </div>
+        </div>
+      )}
       <SidebarProvider
         className="min-h-0 flex-1 overflow-hidden"
         style={{ "--sidebar-width": "16.5rem" } as CSSProperties}
