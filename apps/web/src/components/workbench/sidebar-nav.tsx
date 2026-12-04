@@ -33,6 +33,7 @@ import {
   SidebarMenuBadge,
   SidebarMenuButton,
   SidebarMenuItem,
+  useSidebar,
 } from "@/components/ui/sidebar";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
@@ -132,6 +133,8 @@ export function SidebarNav({
   onRetryLoad,
 }: SidebarNavProps) {
   const { resolvedTheme, toggleTheme } = useTheme();
+  const { state, isMobile } = useSidebar();
+  const isCollapsed = state === "collapsed" && !isMobile;
   const isUnifiedActive =
     selectedAccountId === null &&
     selectedCategoryId === null &&
@@ -177,21 +180,23 @@ export function SidebarNav({
 
   return (
     <Sidebar
-      collapsible="offcanvas"
+      collapsible="icon"
       className="border-r border-sidebar-border md:bottom-(--status-bar-height) md:h-[calc(100svh-var(--status-bar-height))]"
     >
-      <SidebarHeader className="gap-2.5 border-b border-sidebar-border px-3 py-2.5">
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex min-w-0 items-center gap-2">
+      <SidebarHeader className="gap-2.5 border-b border-sidebar-border px-3 py-2.5 group-data-[collapsible=icon]:items-center group-data-[collapsible=icon]:px-2">
+        <div className="flex items-center justify-between gap-2 group-data-[collapsible=icon]:flex-col group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:gap-1.5">
+          <div className="flex min-w-0 items-center gap-2 group-data-[collapsible=icon]:gap-0">
             <span className="flex size-7 shrink-0 items-center justify-center rounded-md border border-sidebar-border bg-background">
               <TuulikMark />
             </span>
-            <div className="flex min-w-0 items-baseline gap-1.5">
-              <span className="truncate text-sm font-semibold tracking-tight text-sidebar-foreground">
-                Tuulik
-              </span>
-              <span className="text-xs text-muted-foreground">风铃</span>
-            </div>
+            {!isCollapsed && (
+              <div className="flex min-w-0 items-baseline gap-1.5 group-data-[collapsible=icon]:hidden">
+                <span className="truncate text-sm font-semibold tracking-tight text-sidebar-foreground">
+                  Tuulik
+                </span>
+                <span className="text-xs text-muted-foreground">风铃</span>
+              </div>
+            )}
           </div>
 
           <div className="flex items-center gap-1">
@@ -215,72 +220,99 @@ export function SidebarNav({
                   <MoonIcon className="size-3.5" aria-hidden="true" />
                 )}
               </TooltipTrigger>
-              <TooltipContent side="bottom">
+              <TooltipContent side={isCollapsed ? "right" : "bottom"}>
                 {resolvedTheme === "dark" ? "切换浅色主题" : "切换深色主题"}
               </TooltipContent>
             </Tooltip>
           </div>
         </div>
 
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          onClick={onOpenCommandPalette}
-          className="h-8 w-full justify-between bg-background/80 px-2.5 text-xs font-normal text-muted-foreground hover:text-foreground"
-        >
-          <span className="flex items-center gap-1.5 truncate">
-            <CommandIcon className="size-3.5 shrink-0" aria-hidden="true" />
-            <span className="truncate">命令面板与快捷跳转</span>
-          </span>
-          <Kbd className="h-5 px-1.5 text-[10px]">⌘K</Kbd>
-        </Button>
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={onOpenCommandPalette}
+                className="h-8 w-full justify-between bg-background/80 px-2.5 text-xs font-normal text-muted-foreground hover:text-foreground group-data-[collapsible=icon]:size-8 group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:px-0"
+              />
+            }
+          >
+            <span className="flex items-center gap-1.5 truncate group-data-[collapsible=icon]:gap-0">
+              <CommandIcon className="size-3.5 shrink-0" aria-hidden="true" />
+              <span className="truncate group-data-[collapsible=icon]:sr-only">
+                命令面板与快捷跳转
+              </span>
+            </span>
+            {!isCollapsed && (
+              <Kbd className="h-5 px-1.5 text-[10px] group-data-[collapsible=icon]:hidden">
+                ⌘K
+              </Kbd>
+            )}
+          </TooltipTrigger>
+          <TooltipContent side="right" hidden={!isCollapsed}>
+            命令面板与快捷跳转 (⌘K)
+          </TooltipContent>
+        </Tooltip>
       </SidebarHeader>
 
       <SidebarContent className="min-h-0 overflow-hidden">
-        <ScrollArea className="h-full">
-          <nav aria-label="Tuulik 导航栏" className="flex flex-col gap-1 py-1.5">
+        <ScrollArea className="h-full overflow-x-hidden">
+          <nav
+            aria-label="Tuulik 导航栏"
+            className="flex w-full min-w-0 flex-col gap-1 overflow-x-hidden py-1.5"
+          >
             {/* Unified Inbox & Accounts */}
-            <SidebarGroup className="py-1">
-              <SidebarGroupLabel className="flex items-center justify-between px-2.5 text-[11px] font-medium text-muted-foreground">
+            <SidebarGroup className="py-1 group-data-[collapsible=icon]:items-center">
+              <SidebarGroupLabel className="flex items-center justify-between px-2.5 text-[11px] font-medium text-muted-foreground group-data-[collapsible=icon]:hidden">
                 <span>收件箱与多账号</span>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="xs"
-                  onClick={onOpenAddAccount}
-                  className="h-5 gap-1 px-1.5 text-[11px] text-muted-foreground hover:text-foreground"
-                >
-                  <PlusIcon className="size-3" aria-hidden="true" />
-                  <span>添加账号</span>
-                </Button>
+                {!isCollapsed && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="xs"
+                    onClick={onOpenAddAccount}
+                    className="h-5 gap-1 px-1.5 text-[11px] text-muted-foreground hover:text-foreground"
+                  >
+                    <PlusIcon className="size-3" aria-hidden="true" />
+                    <span>添加账号</span>
+                  </Button>
+                )}
               </SidebarGroupLabel>
               <SidebarGroupContent>
-                <SidebarMenu>
+                <SidebarMenu className="group-data-[collapsible=icon]:items-center">
                   <SidebarMenuItem>
                     <SidebarMenuButton
                       isActive={isUnifiedActive}
+                      tooltip={
+                        totalUnread > 0
+                          ? `合并收件箱 (${totalUnread} 未读)`
+                          : "合并收件箱"
+                      }
                       onClick={onSelectUnifiedInbox}
-                      className="h-8 px-2.5"
+                      className="h-8 px-2.5 group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:gap-0"
                     >
                       <InboxIcon className="size-4 shrink-0" aria-hidden="true" />
-                      <span className="truncate font-medium">合并收件箱</span>
+                      <span className="truncate font-medium group-data-[collapsible=icon]:sr-only">
+                        合并收件箱
+                      </span>
                     </SidebarMenuButton>
-                    {totalUnread > 0 && (
+                    {!isCollapsed && totalUnread > 0 && (
                       <SidebarMenuBadge className="tabular-nums text-[11px]">
                         {totalUnread}
                       </SidebarMenuBadge>
                     )}
                   </SidebarMenuItem>
 
-                  {accountsLoading && (
+                  {accountsLoading && !isCollapsed && (
                     <div className="space-y-1.5 px-2.5 py-1" aria-label="账号列表加载中">
                       <Skeleton className="h-7 w-full rounded-md" />
                       <Skeleton className="h-7 w-5/6 rounded-md" />
                     </div>
                   )}
 
-                  {Boolean(accountsError) && !accountsLoading && (
+                  {Boolean(accountsError) && !accountsLoading && !isCollapsed && (
                     <div className="mx-2 my-1 rounded-md border border-destructive/30 bg-destructive/5 p-2 text-xs text-destructive">
                       <p className="font-medium">账号状态读取失败</p>
                       <Button
@@ -306,8 +338,9 @@ export function SidebarNav({
                         <SidebarMenuItem key={account.id}>
                           <SidebarMenuButton
                             isActive={isActive}
+                            tooltip={`${account.displayName} (${account.email})`}
                             onClick={() => onSelectAccount(account.id)}
-                            className="h-auto min-h-9 items-center px-2.5 py-1.5"
+                            className="h-auto min-h-9 items-center px-2.5 py-1.5 group-data-[collapsible=icon]:min-h-0 group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:gap-0"
                           >
                             <span className="relative flex size-4 shrink-0 items-center justify-center">
                               <MailIcon className="size-3.5 text-muted-foreground" aria-hidden="true" />
@@ -321,16 +354,18 @@ export function SidebarNav({
                               />
                               <span className="sr-only">{syncMeta.label}</span>
                             </span>
-                            <span className="flex min-w-0 flex-1 flex-col text-left leading-tight">
+                            <span className="flex min-w-0 flex-1 flex-col text-left leading-tight group-data-[collapsible=icon]:sr-only">
                               <span className="truncate text-xs font-medium text-sidebar-foreground">
                                 {account.displayName}
                               </span>
-                              <span className="truncate text-[11px] text-muted-foreground">
-                                {getProviderLabel(account.providerId)} · {account.email}
-                              </span>
+                              {!isCollapsed && (
+                                <span className="truncate text-[11px] text-muted-foreground">
+                                  {getProviderLabel(account.providerId)} · {account.email}
+                                </span>
+                              )}
                             </span>
                           </SidebarMenuButton>
-                          {account.unreadCount > 0 && (
+                          {!isCollapsed && account.unreadCount > 0 && (
                             <SidebarMenuBadge className="tabular-nums text-[11px]">
                               {account.unreadCount}
                             </SidebarMenuBadge>
@@ -338,19 +373,32 @@ export function SidebarNav({
                         </SidebarMenuItem>
                       );
                     })}
+
+                  {isCollapsed && (
+                    <SidebarMenuItem>
+                      <SidebarMenuButton
+                        tooltip="添加账号"
+                        onClick={onOpenAddAccount}
+                        className="h-8 px-2.5 group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:gap-0"
+                      >
+                        <PlusIcon className="size-4 shrink-0" aria-hidden="true" />
+                        <span className="sr-only">添加账号</span>
+                      </SidebarMenuButton>
+                    </SidebarMenuItem>
+                  )}
                 </SidebarMenu>
               </SidebarGroupContent>
             </SidebarGroup>
 
-            <Separator className="mx-2.5 w-auto bg-sidebar-border" />
+            <Separator className="mx-2.5 w-auto bg-sidebar-border group-data-[collapsible=icon]:mx-2" />
 
             {/* System Folders */}
-            <SidebarGroup className="py-1">
-              <SidebarGroupLabel className="px-2.5 text-[11px] font-medium text-muted-foreground">
+            <SidebarGroup className="py-1 group-data-[collapsible=icon]:items-center">
+              <SidebarGroupLabel className="px-2.5 text-[11px] font-medium text-muted-foreground group-data-[collapsible=icon]:hidden">
                 <span>系统文件夹</span>
               </SidebarGroupLabel>
               <SidebarGroupContent>
-                <SidebarMenu>
+                <SidebarMenu className="group-data-[collapsible=icon]:items-center">
                   {SYSTEM_FOLDER_LIST.map((folder) => {
                     const isActive =
                       selectedFolder === folder.role &&
@@ -361,15 +409,20 @@ export function SidebarNav({
                         <SidebarMenuButton
                           isActive={isActive}
                           data-folder-role={folder.role}
+                          tooltip={
+                            typeof count === "number" && count > 0
+                              ? `${folder.label} (${count})`
+                              : folder.label
+                          }
                           onClick={() => onSelectFolder?.(folder.role)}
-                          className="h-8 px-2.5"
+                          className="h-8 px-2.5 group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:gap-0"
                         >
                           {renderFolderIcon(folder.role)}
-                          <span className="truncate font-medium">
+                          <span className="truncate font-medium group-data-[collapsible=icon]:sr-only">
                             {folder.label}
                           </span>
                         </SidebarMenuButton>
-                        {typeof count === "number" && count > 0 && (
+                        {!isCollapsed && typeof count === "number" && count > 0 && (
                           <SidebarMenuBadge className="tabular-nums text-[11px]">
                             {count}
                           </SidebarMenuBadge>
@@ -381,13 +434,13 @@ export function SidebarNav({
               </SidebarGroupContent>
             </SidebarGroup>
 
-            <Separator className="mx-2.5 w-auto bg-sidebar-border" />
+            <Separator className="mx-2.5 w-auto bg-sidebar-border group-data-[collapsible=icon]:mx-2" />
 
             {/* AI Categories with Wind-Chime Urgency Badges */}
-            <SidebarGroup className="py-1">
-              <SidebarGroupLabel className="flex items-center justify-between px-2.5 text-[11px] font-medium text-muted-foreground">
+            <SidebarGroup className="py-1 group-data-[collapsible=icon]:items-center">
+              <SidebarGroupLabel className="flex items-center justify-between px-2.5 text-[11px] font-medium text-muted-foreground group-data-[collapsible=icon]:hidden">
                 <span>AI 分类与风铃策略</span>
-                {onOpenNotifications ? (
+                {onOpenNotifications && !isCollapsed ? (
                   <Button
                     type="button"
                     variant="ghost"
@@ -404,8 +457,8 @@ export function SidebarNav({
                 )}
               </SidebarGroupLabel>
               <SidebarGroupContent>
-                <SidebarMenu>
-                  {categoriesLoading && (
+                <SidebarMenu className="group-data-[collapsible=icon]:items-center">
+                  {categoriesLoading && !isCollapsed && (
                     <div className="space-y-1.5 px-2.5 py-1" aria-label="分类列表加载中">
                       <Skeleton className="h-7 w-full rounded-md" />
                       <Skeleton className="h-7 w-11/12 rounded-md" />
@@ -413,7 +466,7 @@ export function SidebarNav({
                     </div>
                   )}
 
-                  {Boolean(categoriesError) && !categoriesLoading && (
+                  {Boolean(categoriesError) && !categoriesLoading && !isCollapsed && (
                     <div className="mx-2 my-1 rounded-md border border-destructive/30 bg-destructive/5 p-2 text-xs text-destructive">
                       <p className="font-medium">AI 分类读取失败</p>
                       <Button
@@ -438,38 +491,60 @@ export function SidebarNav({
                         <SidebarMenuItem key={category.id}>
                           <SidebarMenuButton
                             isActive={isActive}
+                            tooltip={`${category.name} · ${urgency.shortLabel} (${category.unreadCount} 未读)`}
                             onClick={() => onSelectCategory(category.id)}
-                            className="h-8.5 gap-2 px-2.5 pr-2"
+                            className="h-8.5 gap-2 px-2.5 pr-2 group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:gap-0"
                           >
                             <span
                               aria-hidden="true"
-                              className={cn(
-                                "size-2 shrink-0 rounded-full",
-                                getCategoryDotClass(category.colorToken),
-                              )}
-                            />
-                            <span className="min-w-0 flex-1 truncate text-xs font-medium">
+                              className="flex size-4 shrink-0 items-center justify-center"
+                            >
+                              <span
+                                className={cn(
+                                  "size-2.5 rounded-full",
+                                  getCategoryDotClass(category.colorToken),
+                                )}
+                              />
+                            </span>
+                            <span className="min-w-0 flex-1 truncate text-xs font-medium group-data-[collapsible=icon]:sr-only">
                               {category.name}
                             </span>
-                            <Badge
-                              variant="outline"
-                              className={cn(
-                                "h-4.5 rounded-sm px-1.5 text-[10px] font-medium leading-none",
-                                urgency.badgeClass,
-                              )}
-                            >
-                              {urgency.shortLabel}
-                            </Badge>
-                            <span
-                              aria-label={`${category.name} 未读 ${category.unreadCount}`}
-                              className="w-5 text-right text-[11px] tabular-nums text-muted-foreground"
-                            >
-                              {category.unreadCount}
-                            </span>
+                            {!isCollapsed && (
+                              <>
+                                <Badge
+                                  variant="outline"
+                                  className={cn(
+                                    "h-4.5 rounded-sm px-1.5 text-[10px] font-medium leading-none",
+                                    urgency.badgeClass,
+                                  )}
+                                >
+                                  {urgency.shortLabel}
+                                </Badge>
+                                <span
+                                  aria-label={`${category.name} 未读 ${category.unreadCount}`}
+                                  className="w-5 text-right text-[11px] tabular-nums text-muted-foreground"
+                                >
+                                  {category.unreadCount}
+                                </span>
+                              </>
+                            )}
                           </SidebarMenuButton>
                         </SidebarMenuItem>
                       );
                     })}
+
+                  {isCollapsed && onOpenNotifications && (
+                    <SidebarMenuItem>
+                      <SidebarMenuButton
+                        tooltip="配置风铃通知策略"
+                        onClick={onOpenNotifications}
+                        className="h-8 px-2.5 group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:gap-0"
+                      >
+                        <BellRingIcon className="size-4 shrink-0" aria-hidden="true" />
+                        <span className="sr-only">配置风铃通知策略</span>
+                      </SidebarMenuButton>
+                    </SidebarMenuItem>
+                  )}
                 </SidebarMenu>
               </SidebarGroupContent>
             </SidebarGroup>
@@ -478,57 +553,86 @@ export function SidebarNav({
       </SidebarContent>
 
       {/* Governance & AI Engine Entries */}
-      <SidebarFooter className="gap-1 border-t border-sidebar-border p-2">
-        <SidebarMenu>
+      <SidebarFooter className="gap-1 border-t border-sidebar-border p-2 group-data-[collapsible=icon]:items-center">
+        <SidebarMenu className="group-data-[collapsible=icon]:items-center">
           {onOpenTrashCleanup && (
             <SidebarMenuItem>
               <SidebarMenuButton
+                tooltip="清理垃圾箱 (Review)"
                 onClick={onOpenTrashCleanup}
-                className="h-8.5 justify-between px-2.5"
+                className="h-8.5 justify-between px-2.5 group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:gap-0"
               >
-                <span className="flex min-w-0 items-center gap-2">
-                  <Trash2Icon
-                    className="size-4 shrink-0 text-muted-foreground"
-                    aria-hidden="true"
-                  />
-                  <span className="truncate text-xs font-medium">清理垃圾箱</span>
+                <Trash2Icon
+                  className="size-4 shrink-0 text-muted-foreground"
+                  aria-hidden="true"
+                />
+                <span className="min-w-0 flex-1 truncate text-xs font-medium group-data-[collapsible=icon]:sr-only">
+                  清理垃圾箱
                 </span>
-                <span className="text-[11px] text-muted-foreground">
-                  Review
-                </span>
+                {!isCollapsed && (
+                  <span className="shrink-0 text-[11px] text-muted-foreground">
+                    Review
+                  </span>
+                )}
               </SidebarMenuButton>
             </SidebarMenuItem>
           )}
 
           <SidebarMenuItem>
             <SidebarMenuButton
+              tooltip={
+                pendingApprovalCount > 0
+                  ? `待审批提案队列 (${pendingApprovalCount})`
+                  : "待审批提案队列"
+              }
               onClick={onOpenApprovals}
-              className="h-8.5 justify-between px-2.5"
+              className="h-8.5 justify-between px-2.5 group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:gap-0"
             >
-              <span className="flex min-w-0 items-center gap-2">
-                <ShieldAlertIcon className="size-4 shrink-0 text-amber-600 dark:text-amber-400" aria-hidden="true" />
-                <span className="truncate text-xs font-medium">待审批提案队列</span>
+              <span className="relative flex size-4 shrink-0 items-center justify-center">
+                <ShieldAlertIcon
+                  className="size-4 shrink-0 text-amber-600 dark:text-amber-400"
+                  aria-hidden="true"
+                />
+                {isCollapsed && pendingApprovalCount > 0 && (
+                  <span
+                    aria-hidden="true"
+                    className="absolute -top-0.5 -right-0.5 size-1.5 rounded-full bg-amber-500 ring-2 ring-sidebar"
+                  />
+                )}
               </span>
-              <Badge
-                variant={pendingApprovalCount > 0 ? "default" : "secondary"}
-                className="h-5 min-w-5 justify-center rounded-full px-1.5 text-[11px] tabular-nums"
-              >
-                {pendingApprovalCount}
-              </Badge>
+              <span className="min-w-0 flex-1 truncate text-xs font-medium group-data-[collapsible=icon]:sr-only">
+                待审批提案队列
+              </span>
+              {!isCollapsed && (
+                <Badge
+                  variant={pendingApprovalCount > 0 ? "default" : "secondary"}
+                  className="h-5 min-w-5 justify-center rounded-full px-1.5 text-[11px] tabular-nums"
+                >
+                  {pendingApprovalCount}
+                </Badge>
+              )}
             </SidebarMenuButton>
           </SidebarMenuItem>
 
           <SidebarMenuItem>
             <SidebarMenuButton
+              tooltip={
+                aiRoutingStatus
+                  ? `AI 引擎与规则蒸馏 (L0 ${formatHitRate(aiRoutingStatus.l0HitRate30d)})`
+                  : "AI 引擎与规则蒸馏"
+              }
               onClick={onOpenAiRouting}
-              className="h-8.5 justify-between px-2.5"
+              className="h-8.5 justify-between px-2.5 group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:gap-0"
             >
-              <span className="flex min-w-0 items-center gap-2">
-                <CpuIcon className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
-                <span className="truncate text-xs font-medium">AI 引擎与规则蒸馏</span>
+              <CpuIcon
+                className="size-4 shrink-0 text-muted-foreground"
+                aria-hidden="true"
+              />
+              <span className="min-w-0 flex-1 truncate text-xs font-medium group-data-[collapsible=icon]:sr-only">
+                AI 引擎与规则蒸馏
               </span>
-              {aiRoutingStatus && (
-                <span className="text-[11px] tabular-nums text-muted-foreground">
+              {!isCollapsed && aiRoutingStatus && (
+                <span className="shrink-0 text-[11px] tabular-nums text-muted-foreground">
                   L0 {formatHitRate(aiRoutingStatus.l0HitRate30d)}
                 </span>
               )}
@@ -538,15 +642,16 @@ export function SidebarNav({
           {onOpenRules && (
             <SidebarMenuItem>
               <SidebarMenuButton
+                tooltip="规则与 AI 记忆"
                 onClick={onOpenRules}
-                className="h-8.5 justify-between px-2.5"
+                className="h-8.5 justify-between px-2.5 group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:gap-0"
               >
-                <span className="flex min-w-0 items-center gap-2">
-                  <BookOpenCheckIcon
-                    className="size-4 shrink-0 text-muted-foreground"
-                    aria-hidden="true"
-                  />
-                  <span className="truncate text-xs font-medium">规则与 AI 记忆</span>
+                <BookOpenCheckIcon
+                  className="size-4 shrink-0 text-muted-foreground"
+                  aria-hidden="true"
+                />
+                <span className="min-w-0 flex-1 truncate text-xs font-medium group-data-[collapsible=icon]:sr-only">
+                  规则与 AI 记忆
                 </span>
               </SidebarMenuButton>
             </SidebarMenuItem>
@@ -554,14 +659,22 @@ export function SidebarNav({
 
           <SidebarMenuItem>
             <SidebarMenuButton
+              tooltip="设置"
               onClick={onOpenSettings}
-              className="h-8.5 justify-between px-2.5"
+              className="h-8.5 justify-between px-2.5 group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:gap-0"
             >
-              <span className="flex min-w-0 items-center gap-2">
-                <SettingsIcon className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
-                <span className="truncate text-xs font-medium">设置</span>
+              <SettingsIcon
+                className="size-4 shrink-0 text-muted-foreground"
+                aria-hidden="true"
+              />
+              <span className="min-w-0 flex-1 truncate text-xs font-medium group-data-[collapsible=icon]:sr-only">
+                设置
               </span>
-              <span className="text-[11px] text-muted-foreground">凭据 · 策略</span>
+              {!isCollapsed && (
+                <span className="shrink-0 text-[11px] text-muted-foreground">
+                  凭据 · 策略
+                </span>
+              )}
             </SidebarMenuButton>
           </SidebarMenuItem>
         </SidebarMenu>

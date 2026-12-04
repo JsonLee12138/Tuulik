@@ -44,13 +44,13 @@ const TAB_ICONS: Record<SettingsTab, typeof SlidersHorizontalIcon> = {
 };
 
 const OPEN_OVERLAY_SELECTOR = [
-  '[role="dialog"]',
-  '[role="alertdialog"]',
-  '[data-slot="dialog-content"]',
-  '[data-slot="popover-content"]',
-  '[data-slot="sheet-content"]',
-  '[role="menu"]',
-  '[role="listbox"]',
+  '[role="dialog"]:not([data-slot="toast"]):not([hidden]):not([aria-hidden="true"]):not([data-closed])',
+  '[role="alertdialog"]:not([data-slot="toast"]):not([hidden]):not([aria-hidden="true"]):not([data-closed])',
+  '[data-slot="dialog-content"]:not([hidden]):not([aria-hidden="true"]):not([data-closed])',
+  '[data-slot="popover-content"]:not([hidden]):not([aria-hidden="true"]):not([data-closed])',
+  '[data-slot="sheet-content"]:not([hidden]):not([aria-hidden="true"]):not([data-closed])',
+  '[role="menu"]:not([hidden]):not([aria-hidden="true"]):not([data-closed])',
+  '[role="listbox"]:not([hidden]):not([aria-hidden="true"]):not([data-closed])',
 ].join(", ");
 
 const EDITABLE_ELEMENT_SELECTOR = [
@@ -62,8 +62,8 @@ const EDITABLE_ELEMENT_SELECTOR = [
   '[role="textbox"]',
   '[role="searchbox"]',
   '[role="combobox"]',
-  '[role="dialog"]',
-  '[role="alertdialog"]',
+  '[role="dialog"]:not([data-slot="toast"])',
+  '[role="alertdialog"]:not([data-slot="toast"])',
   '[data-slot="popover-content"]',
 ].join(", ");
 

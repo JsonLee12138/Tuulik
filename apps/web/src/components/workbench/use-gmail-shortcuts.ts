@@ -17,8 +17,8 @@ const EDITABLE_SELECTOR =
   'input, textarea, select, [contenteditable], [contenteditable="true"], [role="textbox"], [role="searchbox"], [role="combobox"]';
 
 const OPEN_OVERLAY_SELECTOR = [
-  '[role="dialog"]:not([hidden]):not([aria-hidden="true"]):not([data-closed])',
-  '[role="alertdialog"]:not([hidden]):not([aria-hidden="true"]):not([data-closed])',
+  '[role="dialog"]:not([data-slot="toast"]):not([hidden]):not([aria-hidden="true"]):not([data-closed])',
+  '[role="alertdialog"]:not([data-slot="toast"]):not([hidden]):not([aria-hidden="true"]):not([data-closed])',
   '[data-slot="dialog-content"]:not([hidden]):not([aria-hidden="true"]):not([data-closed])',
   '[data-slot="popover-content"]:not([hidden]):not([aria-hidden="true"]):not([data-closed])',
   '[data-slot="sheet-content"]:not([hidden]):not([aria-hidden="true"]):not([data-closed])',
