@@ -113,6 +113,9 @@ export interface ProviderDetection {
   smtpHost: string;
   smtpPort: number;
   recommendedAuth: AccountAuthMode;
+  supportedAuthModes: AccountAuthMode[];
+  oauthSupported: boolean;
+  authHelpUrl: string | null;
   requiresRfc2971Id: boolean;
   maxConcurrentConnections: number;
   setupHint: string;
@@ -145,9 +148,26 @@ export interface TriggerAccountSyncResult {
   errors: AccountSyncError[];
 }
 
+export type FolderFilterRole =
+  | "inbox"
+  | "starred"
+  | "archive"
+  | "trash"
+  | "spam"
+  | "all";
+
+export type MessageFolderRole =
+  | "inbox"
+  | "archive"
+  | "trash"
+  | "spam"
+  | "sent"
+  | "drafts";
+
 export interface ListMessagesInput {
   accountId?: string;
   categoryId?: string;
+  folderRole?: FolderFilterRole | null;
   unreadOnly?: boolean;
   limit?: number;
   offset?: number;
@@ -163,6 +183,7 @@ export interface MessageSummary {
   snippet: string;
   categoryId: string;
   urgency: string;
+  folderRole: MessageFolderRole;
   isRead: boolean;
   isStarred: boolean;
   hasAttachments: boolean;
@@ -218,6 +239,7 @@ export interface MessageDetail {
   subject: string;
   categoryId: string;
   urgency: string;
+  folderRole: MessageFolderRole;
   isRead: boolean;
   isStarred: boolean;
   receivedAt: string;
@@ -565,6 +587,115 @@ export interface UnsubscribeSenderResult {
   message: string;
 }
 
+export interface GetFolderCountsInput {
+  accountId?: string;
+}
+
+export interface FolderCounts {
+  inboxUnread: number;
+  inboxTotal: number;
+  starredTotal: number;
+  archiveTotal: number;
+  spamTotal: number;
+  trashTotal: number;
+}
+
+export interface SetMessageStarredInput {
+  messageIds: string[];
+  isStarred: boolean;
+}
+
+export interface SetMessageStarredResult {
+  updatedCount: number;
+}
+
+export type BatchMessageMutationStatus = "completed" | "partial";
+
+export interface BatchMessageMutationError {
+  messageId: string;
+  message: string;
+}
+
+export interface BatchMessageMutationResult {
+  status: BatchMessageMutationStatus;
+  affectedCount: number;
+  auditId: string;
+  errors: BatchMessageMutationError[];
+}
+
+export interface RestoreMessagesInput {
+  messageIds: string[];
+  targetFolder?: MessageFolderRole | null;
+}
+
+export interface ReportSpamInput {
+  messageIds: string[];
+}
+
+export interface MarkNotSpamInput {
+  messageIds: string[];
+}
+
+export interface TestAccountConnectionInput {
+  email: string;
+  providerId?: string;
+  authMode: AccountAuthMode;
+  imapHost?: string;
+  imapPort?: number;
+  smtpHost?: string;
+  smtpPort?: number;
+  secret: string;
+}
+
+export interface TestAccountConnectionResult {
+  ok: boolean;
+  imapLatencyMs: number | null;
+  detectedCapabilities: string[];
+  message: string;
+}
+
+export type OAuthLoginStatus =
+  | "authorized"
+  | "clientIdRequired"
+  | "cancelled"
+  | "failed";
+
+export interface StartOAuthLoginInput {
+  providerId: string;
+  emailHint?: string;
+  clientIdOverride?: string;
+  clientSecretOverride?: string;
+}
+
+export interface StartOAuthLoginResult {
+  status: OAuthLoginStatus;
+  email: string | null;
+  accessTokenExpiresAt: string | null;
+  tokenPayloadJson: string | null;
+  message: string;
+}
+
+export interface DeleteAccountInput {
+  accountId: string;
+}
+
+export interface DeleteAccountResult {
+  deleted: boolean;
+}
+
+export interface AutostartStatus {
+  enabled: boolean;
+  supported: boolean;
+  platform: string;
+  method: string;
+  target: string;
+  requiresApproval: boolean;
+}
+
+export interface SetAutostartEnabledInput {
+  enabled: boolean;
+}
+
 export const TUULIK_COMMANDS = {
   getDaemonStatus: "get_daemon_status",
   listAccounts: "list_accounts",
@@ -598,6 +729,16 @@ export const TUULIK_COMMANDS = {
   executeCleanup: "execute_cleanup",
   resolveApprovalBatch: "resolve_approval_batch",
   unsubscribeSender: "unsubscribe_sender",
+  getFolderCounts: "get_folder_counts",
+  setMessageStarred: "set_message_starred",
+  restoreMessages: "restore_messages",
+  reportSpam: "report_spam",
+  markNotSpam: "mark_not_spam",
+  testAccountConnection: "test_account_connection",
+  startOAuthLogin: "start_oauth_login",
+  deleteAccount: "delete_account",
+  getAutostartStatus: "get_autostart_status",
+  setAutostartEnabled: "set_autostart_enabled",
 } as const;
 
 export type TuulikCommandName = (typeof TUULIK_COMMANDS)[keyof typeof TUULIK_COMMANDS];
@@ -646,4 +787,16 @@ export interface TuulikTransport {
     input: ResolveApprovalBatchInput,
   ): Promise<ResolveApprovalBatchResult>;
   unsubscribeSender(input: UnsubscribeSenderInput): Promise<UnsubscribeSenderResult>;
+  getFolderCounts(input?: GetFolderCountsInput): Promise<FolderCounts>;
+  setMessageStarred(input: SetMessageStarredInput): Promise<SetMessageStarredResult>;
+  restoreMessages(input: RestoreMessagesInput): Promise<BatchMessageMutationResult>;
+  reportSpam(input: ReportSpamInput): Promise<BatchMessageMutationResult>;
+  markNotSpam(input: MarkNotSpamInput): Promise<BatchMessageMutationResult>;
+  testAccountConnection(
+    input: TestAccountConnectionInput,
+  ): Promise<TestAccountConnectionResult>;
+  startOAuthLogin(input: StartOAuthLoginInput): Promise<StartOAuthLoginResult>;
+  deleteAccount(input: DeleteAccountInput): Promise<DeleteAccountResult>;
+  getAutostartStatus(): Promise<AutostartStatus>;
+  setAutostartEnabled(input: SetAutostartEnabledInput): Promise<AutostartStatus>;
 }

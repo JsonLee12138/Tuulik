@@ -7,12 +7,16 @@ import {
   type AiRoutingStatus,
   type AnalysisStats,
   type ApprovalProposalSummary,
+  type AutostartStatus,
+  type BatchMessageMutationResult,
   type CategorySummary,
   type CleanupExecutionResult,
   type CleanupPlan,
   type CreateAccountInput,
   type CredentialSummary,
   type DaemonStatus,
+  type DeleteAccountInput,
+  type DeleteAccountResult,
   type DeleteCredentialInput,
   type DeleteCredentialResult,
   type DeleteRuleInput,
@@ -20,7 +24,9 @@ import {
   type DetectMailProviderInput,
   type DistillationRunSummary,
   type ExecuteCleanupInput,
+  type FolderCounts,
   type GetAnalysisStatsInput,
+  type GetFolderCountsInput,
   type GetMessageDetailInput,
   type ListDistillationRunsInput,
   type ListDistillationRunsResult,
@@ -29,6 +35,7 @@ import {
   type MarkMessageReadInput,
   type MarkMessageReadResult,
   type MarkMessageTriageInput,
+  type MarkNotSpamInput,
   type MessageDetail,
   type MessageSearchHit,
   type NotificationPolicy,
@@ -37,8 +44,10 @@ import {
   type ProviderDetection,
   type RecordMessageBehaviorInput,
   type RecordMessageBehaviorResult,
+  type ReportSpamInput,
   type ResolveApprovalBatchInput,
   type ResolveApprovalBatchResult,
+  type RestoreMessagesInput,
   type RollbackDistillationRunInput,
   type RollbackDistillationRunResult,
   type RuleListResponse,
@@ -47,6 +56,13 @@ import {
   type SaveCredentialInput,
   type SaveNotificationPolicyInput,
   type SearchMessagesInput,
+  type SetAutostartEnabledInput,
+  type SetMessageStarredInput,
+  type SetMessageStarredResult,
+  type StartOAuthLoginInput,
+  type StartOAuthLoginResult,
+  type TestAccountConnectionInput,
+  type TestAccountConnectionResult,
   type TriageMarkResult,
   type TriggerAccountSyncInput,
   type TriggerAccountSyncResult,
@@ -158,6 +174,7 @@ export class TauriTransport implements TuulikTransport {
       compactArgs({
         accountId: input.accountId,
         categoryId: input.categoryId,
+        folderRole: input.folderRole,
         unreadOnly: input.unreadOnly,
         limit: input.limit,
         offset: input.offset,
@@ -358,5 +375,104 @@ export class TauriTransport implements TuulikTransport {
         messageId: input.messageId,
       },
     );
+  }
+
+  getFolderCounts(input: GetFolderCountsInput = {}): Promise<FolderCounts> {
+    return this.invoker<FolderCounts>(
+      TUULIK_COMMANDS.getFolderCounts,
+      compactArgs({
+        accountId: input.accountId,
+      }),
+    );
+  }
+
+  setMessageStarred(
+    input: SetMessageStarredInput,
+  ): Promise<SetMessageStarredResult> {
+    return this.invoker<SetMessageStarredResult>(
+      TUULIK_COMMANDS.setMessageStarred,
+      {
+        messageIds: input.messageIds,
+        isStarred: input.isStarred,
+      },
+    );
+  }
+
+  restoreMessages(
+    input: RestoreMessagesInput,
+  ): Promise<BatchMessageMutationResult> {
+    return this.invoker<BatchMessageMutationResult>(
+      TUULIK_COMMANDS.restoreMessages,
+      compactArgs({
+        messageIds: input.messageIds,
+        targetFolder: input.targetFolder,
+      }),
+    );
+  }
+
+  reportSpam(input: ReportSpamInput): Promise<BatchMessageMutationResult> {
+    return this.invoker<BatchMessageMutationResult>(
+      TUULIK_COMMANDS.reportSpam,
+      {
+        messageIds: input.messageIds,
+      },
+    );
+  }
+
+  markNotSpam(input: MarkNotSpamInput): Promise<BatchMessageMutationResult> {
+    return this.invoker<BatchMessageMutationResult>(
+      TUULIK_COMMANDS.markNotSpam,
+      {
+        messageIds: input.messageIds,
+      },
+    );
+  }
+
+  testAccountConnection(
+    input: TestAccountConnectionInput,
+  ): Promise<TestAccountConnectionResult> {
+    return this.invoker<TestAccountConnectionResult>(
+      TUULIK_COMMANDS.testAccountConnection,
+      compactArgs({
+        email: input.email,
+        providerId: input.providerId,
+        authMode: input.authMode,
+        imapHost: input.imapHost,
+        imapPort: input.imapPort,
+        smtpHost: input.smtpHost,
+        smtpPort: input.smtpPort,
+        secret: input.secret,
+      }),
+    );
+  }
+
+  startOAuthLogin(input: StartOAuthLoginInput): Promise<StartOAuthLoginResult> {
+    return this.invoker<StartOAuthLoginResult>(
+      TUULIK_COMMANDS.startOAuthLogin,
+      compactArgs({
+        providerId: input.providerId,
+        emailHint: input.emailHint,
+        clientIdOverride: input.clientIdOverride,
+        clientSecretOverride: input.clientSecretOverride,
+      }),
+    );
+  }
+
+  deleteAccount(input: DeleteAccountInput): Promise<DeleteAccountResult> {
+    return this.invoker<DeleteAccountResult>(TUULIK_COMMANDS.deleteAccount, {
+      accountId: input.accountId,
+    });
+  }
+
+  getAutostartStatus(): Promise<AutostartStatus> {
+    return this.invoker<AutostartStatus>(TUULIK_COMMANDS.getAutostartStatus);
+  }
+
+  setAutostartEnabled(
+    input: SetAutostartEnabledInput,
+  ): Promise<AutostartStatus> {
+    return this.invoker<AutostartStatus>(TUULIK_COMMANDS.setAutostartEnabled, {
+      enabled: input.enabled,
+    });
   }
 }

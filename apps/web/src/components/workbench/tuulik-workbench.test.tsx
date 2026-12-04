@@ -380,6 +380,16 @@ describe("TuulikWorkbench Phase 2 Unified Inbox & Sandbox", () => {
       executeCleanup: () => neverResolving,
       resolveApprovalBatch: () => neverResolving,
       unsubscribeSender: () => neverResolving,
+      getFolderCounts: () => neverResolving,
+      setMessageStarred: () => neverResolving,
+      restoreMessages: () => neverResolving,
+      reportSpam: () => neverResolving,
+      markNotSpam: () => neverResolving,
+      testAccountConnection: () => neverResolving,
+      startOAuthLogin: () => neverResolving,
+      deleteAccount: () => neverResolving,
+      getAutostartStatus: () => neverResolving,
+      setAutostartEnabled: () => neverResolving,
     };
 
     renderWorkbench(pendingTransport);
@@ -430,6 +440,16 @@ describe("TuulikWorkbench Phase 2 Unified Inbox & Sandbox", () => {
       executeCleanup: vi.fn().mockRejectedValue(new Error("IPC socket timeout")),
       resolveApprovalBatch: vi.fn().mockRejectedValue(new Error("IPC socket timeout")),
       unsubscribeSender: vi.fn().mockRejectedValue(new Error("IPC socket timeout")),
+      getFolderCounts: vi.fn().mockRejectedValue(new Error("IPC socket timeout")),
+      setMessageStarred: vi.fn().mockRejectedValue(new Error("IPC socket timeout")),
+      restoreMessages: vi.fn().mockRejectedValue(new Error("IPC socket timeout")),
+      reportSpam: vi.fn().mockRejectedValue(new Error("IPC socket timeout")),
+      markNotSpam: vi.fn().mockRejectedValue(new Error("IPC socket timeout")),
+      testAccountConnection: vi.fn().mockRejectedValue(new Error("IPC socket timeout")),
+      startOAuthLogin: vi.fn().mockRejectedValue(new Error("IPC socket timeout")),
+      deleteAccount: vi.fn().mockRejectedValue(new Error("IPC socket timeout")),
+      getAutostartStatus: vi.fn().mockRejectedValue(new Error("IPC socket timeout")),
+      setAutostartEnabled: vi.fn().mockRejectedValue(new Error("IPC socket timeout")),
     };
 
     renderWorkbench(failingTransport);
@@ -493,6 +513,23 @@ describe("TuulikWorkbench Phase 2 Unified Inbox & Sandbox", () => {
       executeCleanup: vi.fn(),
       resolveApprovalBatch: vi.fn(),
       unsubscribeSender: vi.fn(),
+      getFolderCounts: vi.fn().mockResolvedValue({
+        inboxUnread: 0,
+        inboxTotal: 0,
+        starredTotal: 0,
+        archiveTotal: 0,
+        spamTotal: 0,
+        trashTotal: 0,
+      }),
+      setMessageStarred: vi.fn().mockResolvedValue({ updatedCount: 0 }),
+      restoreMessages: vi.fn(),
+      reportSpam: vi.fn(),
+      markNotSpam: vi.fn(),
+      testAccountConnection: vi.fn(),
+      startOAuthLogin: vi.fn(),
+      deleteAccount: vi.fn(),
+      getAutostartStatus: vi.fn(),
+      setAutostartEnabled: vi.fn(),
     };
 
     renderWorkbench(tauriTransport);

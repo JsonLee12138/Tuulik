@@ -64,6 +64,16 @@ function createTransportStub(overrides: Partial<TuulikTransport> = {}): TuulikTr
     executeCleanup: vi.fn((input) => mock.executeCleanup(input)),
     resolveApprovalBatch: vi.fn((input) => mock.resolveApprovalBatch(input)),
     unsubscribeSender: vi.fn((input) => mock.unsubscribeSender(input)),
+    getFolderCounts: vi.fn((input) => mock.getFolderCounts(input)),
+    setMessageStarred: vi.fn((input) => mock.setMessageStarred(input)),
+    restoreMessages: vi.fn((input) => mock.restoreMessages(input)),
+    reportSpam: vi.fn((input) => mock.reportSpam(input)),
+    markNotSpam: vi.fn((input) => mock.markNotSpam(input)),
+    testAccountConnection: vi.fn((input) => mock.testAccountConnection(input)),
+    startOAuthLogin: vi.fn((input) => mock.startOAuthLogin(input)),
+    deleteAccount: vi.fn((input) => mock.deleteAccount(input)),
+    getAutostartStatus: vi.fn(() => mock.getAutostartStatus()),
+    setAutostartEnabled: vi.fn((input) => mock.setAutostartEnabled(input)),
     ...overrides,
   };
 }
@@ -274,6 +284,16 @@ describe("CredentialsPanel (JSO-377)", () => {
       executeCleanup: (input) => baseTransport.executeCleanup(input),
       resolveApprovalBatch: (input) => baseTransport.resolveApprovalBatch(input),
       unsubscribeSender: (input) => baseTransport.unsubscribeSender(input),
+      getFolderCounts: (input) => baseTransport.getFolderCounts(input),
+      setMessageStarred: (input) => baseTransport.setMessageStarred(input),
+      restoreMessages: (input) => baseTransport.restoreMessages(input),
+      reportSpam: (input) => baseTransport.reportSpam(input),
+      markNotSpam: (input) => baseTransport.markNotSpam(input),
+      testAccountConnection: (input) => baseTransport.testAccountConnection(input),
+      startOAuthLogin: (input) => baseTransport.startOAuthLogin(input),
+      deleteAccount: (input) => baseTransport.deleteAccount(input),
+      getAutostartStatus: () => baseTransport.getAutostartStatus(),
+      setAutostartEnabled: (input) => baseTransport.setAutostartEnabled(input),
     };
 
     const { queryClient } = renderCredentialsPanel(transport);

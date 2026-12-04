@@ -190,6 +190,7 @@ export function TuulikWorkbench() {
         const cached = pagedMessagesById.get(hit.id);
         return {
           ...hit,
+          folderRole: cached?.folderRole ?? "inbox",
           isStarred: cached?.isStarred ?? false,
           hasAttachments: cached?.hasAttachments ?? false,
         };

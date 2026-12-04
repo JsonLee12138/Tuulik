@@ -124,6 +124,7 @@ export function useExecuteCleanup() {
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: listPrefix }),
         queryClient.invalidateQueries({ queryKey: searchPrefix }),
+        queryClient.invalidateQueries({ queryKey: tuulikQueryKeys.folderCountsAll() }),
         queryClient.invalidateQueries({ queryKey: tuulikQueryKeys.accounts() }),
         queryClient.invalidateQueries({ queryKey: tuulikQueryKeys.categories() }),
         queryClient.invalidateQueries({ queryKey: tuulikQueryKeys.pendingApprovals() }),
@@ -153,6 +154,7 @@ export function useResolveApprovalBatch() {
         queryClient.invalidateQueries({ queryKey: tuulikQueryKeys.pendingApprovals() }),
         queryClient.invalidateQueries({ queryKey: tuulikQueryKeys.daemonStatus() }),
         queryClient.invalidateQueries({ queryKey: tuulikQueryKeys.messages() }),
+        queryClient.invalidateQueries({ queryKey: tuulikQueryKeys.folderCountsAll() }),
         queryClient.invalidateQueries({ queryKey: tuulikQueryKeys.accounts() }),
         queryClient.invalidateQueries({ queryKey: tuulikQueryKeys.categories() }),
         queryClient.invalidateQueries({ queryKey: tuulikQueryKeys.rules() }),

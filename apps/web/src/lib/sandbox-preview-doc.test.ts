@@ -104,6 +104,7 @@ describe("buildSandboxedMessageSrcDoc", () => {
       subject: `<script>alert("boom")</script>`,
       categoryId: "work",
       urgency: "digest",
+      folderRole: "inbox" as const,
       isRead: false,
       isStarred: false,
       receivedAt: "2026-12-03T12:00:00Z",
