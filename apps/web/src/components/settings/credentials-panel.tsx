@@ -14,8 +14,7 @@ interface EditSessionState {
 
 export interface CredentialsPanelProps {
   /**
-   * Semantic heading level for panel sections (`2` on standalone `/settings/credentials`
-   * beneath `<h1>`, `3` inside `SettingsSheet` beneath `<h2>`).
+   * Semantic heading level for panel sections (`2` beneath settings page `<h1>`).
    */
   headingLevel?: 2 | 3;
 }

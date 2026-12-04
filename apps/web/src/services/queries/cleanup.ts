@@ -9,6 +9,7 @@ import type {
   CleanupPlan,
   ExecuteCleanupInput,
   ListMessagesResult,
+  MessageDetail,
   MessageSearchHit,
   PlanCleanupInput,
   RecordMessageBehaviorInput,
@@ -73,50 +74,106 @@ export function useExecuteCleanup() {
         const appliedSet = new Set(appliedIds);
 
         if (appliedSet.size > 0) {
-          queryClient.setQueriesData<InfiniteData<ListMessagesResult, number>>(
-            { queryKey: listPrefix },
-            (previous) => {
-              if (!previous) {
-                return previous;
-              }
-              let totalRemoved = 0;
-              const filteredPages = previous.pages.map((page) => {
-                const nextItems = page.items.filter(
-                  (item) => !appliedSet.has(item.id),
-                );
-                totalRemoved += page.items.length - nextItems.length;
-                return { page, nextItems };
+          const isArchive = variables.action === "archive";
+
+          const lists = queryClient.getQueriesData<
+            InfiniteData<ListMessagesResult, number>
+          >({
+            queryKey: listPrefix,
+          });
+          for (const [queryKey, previous] of lists) {
+            if (!previous) {
+              continue;
+            }
+            const filters = queryKey[3] as { folderRole?: string } | undefined;
+            const role = filters?.folderRole ?? "inbox";
+
+            if (isArchive && (role === "starred" || role === "all")) {
+              let changed = false;
+              const nextPages = previous.pages.map((page) => {
+                let pageChanged = false;
+                const nextItems = page.items.map((item) => {
+                  if (appliedSet.has(item.id) && item.folderRole !== "archive") {
+                    pageChanged = true;
+                    return { ...item, folderRole: "archive" as const };
+                  }
+                  return item;
+                });
+                if (pageChanged) {
+                  changed = true;
+                }
+                return pageChanged ? { ...page, items: nextItems } : page;
               });
-              if (totalRemoved === 0) {
-                return previous;
+              if (changed) {
+                queryClient.setQueryData<InfiniteData<ListMessagesResult, number>>(
+                  queryKey,
+                  { ...previous, pages: nextPages },
+                );
               }
-              return {
+              continue;
+            }
+
+            if (isArchive && role === "archive") {
+              continue;
+            }
+
+            let totalRemoved = 0;
+            const filteredPages = previous.pages.map((page) => {
+              const nextItems = page.items.filter(
+                (item) => !appliedSet.has(item.id),
+              );
+              totalRemoved += page.items.length - nextItems.length;
+              return { page, nextItems };
+            });
+            if (totalRemoved === 0) {
+              continue;
+            }
+            queryClient.setQueryData<InfiniteData<ListMessagesResult, number>>(
+              queryKey,
+              {
                 ...previous,
                 pages: filteredPages.map(({ page, nextItems }) => ({
                   ...page,
                   items: nextItems,
                   total: Math.max(0, page.total - totalRemoved),
                 })),
-              };
-            },
-          );
+              },
+            );
+          }
 
-          queryClient.setQueriesData<MessageSearchHit[]>(
-            { queryKey: searchPrefix },
-            (previous) => {
-              if (!previous) {
-                return previous;
+          if (!isArchive) {
+            queryClient.setQueriesData<MessageSearchHit[]>(
+              { queryKey: searchPrefix },
+              (previous) => {
+                if (!previous) {
+                  return previous;
+                }
+                const next = previous.filter((hit) => !appliedSet.has(hit.id));
+                return next.length === previous.length ? previous : next;
+              },
+            );
+
+            for (const appliedId of appliedIds) {
+              queryClient.removeQueries({
+                queryKey: tuulikQueryKeys.messageDetail(appliedId),
+                exact: true,
+              });
+            }
+          } else {
+            for (const appliedId of appliedIds) {
+              const detailKey = tuulikQueryKeys.messageDetail(appliedId);
+              const cachedDetail = queryClient.getQueryData<MessageDetail>(detailKey);
+              if (cachedDetail && cachedDetail.folderRole !== "archive") {
+                queryClient.setQueryData<MessageDetail>(detailKey, {
+                  ...cachedDetail,
+                  folderRole: "archive",
+                });
               }
-              const next = previous.filter((hit) => !appliedSet.has(hit.id));
-              return next.length === previous.length ? previous : next;
-            },
-          );
-
-          for (const appliedId of appliedIds) {
-            queryClient.removeQueries({
-              queryKey: tuulikQueryKeys.messageDetail(appliedId),
-              exact: true,
-            });
+              await queryClient.invalidateQueries({
+                queryKey: detailKey,
+                exact: true,
+              });
+            }
           }
         }
       }
@@ -124,6 +181,7 @@ export function useExecuteCleanup() {
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: listPrefix }),
         queryClient.invalidateQueries({ queryKey: searchPrefix }),
+        queryClient.invalidateQueries({ queryKey: tuulikQueryKeys.folderCountsAll() }),
         queryClient.invalidateQueries({ queryKey: tuulikQueryKeys.accounts() }),
         queryClient.invalidateQueries({ queryKey: tuulikQueryKeys.categories() }),
         queryClient.invalidateQueries({ queryKey: tuulikQueryKeys.pendingApprovals() }),
@@ -153,6 +211,7 @@ export function useResolveApprovalBatch() {
         queryClient.invalidateQueries({ queryKey: tuulikQueryKeys.pendingApprovals() }),
         queryClient.invalidateQueries({ queryKey: tuulikQueryKeys.daemonStatus() }),
         queryClient.invalidateQueries({ queryKey: tuulikQueryKeys.messages() }),
+        queryClient.invalidateQueries({ queryKey: tuulikQueryKeys.folderCountsAll() }),
         queryClient.invalidateQueries({ queryKey: tuulikQueryKeys.accounts() }),
         queryClient.invalidateQueries({ queryKey: tuulikQueryKeys.categories() }),
         queryClient.invalidateQueries({ queryKey: tuulikQueryKeys.rules() }),

@@ -7,6 +7,9 @@ import type {
   AnalysisStats,
   ApprovalProposalSummary,
   ApprovalResolutionItem,
+  AutostartStatus,
+  BatchMessageMutationError,
+  BatchMessageMutationResult,
   CategorySummary,
   CleanupAction,
   CleanupExecutionError,
@@ -17,6 +20,8 @@ import type {
   CreateAccountInput,
   CredentialSummary,
   DaemonStatus,
+  DeleteAccountInput,
+  DeleteAccountResult,
   DeleteCredentialInput,
   DeleteCredentialResult,
   DeleteRuleInput,
@@ -24,7 +29,9 @@ import type {
   DetectMailProviderInput,
   DistillationRunSummary,
   ExecuteCleanupInput,
+  FolderCounts,
   GetAnalysisStatsInput,
+  GetFolderCountsInput,
   GetMessageDetailInput,
   HardRuleSummary,
   ListDistillationRunsInput,
@@ -34,8 +41,10 @@ import type {
   MarkMessageReadInput,
   MarkMessageReadResult,
   MarkMessageTriageInput,
+  MarkNotSpamInput,
   MessageBehaviorAction,
   MessageDetail,
+  MessageFolderRole,
   MessageSearchHit,
   MessageSummary,
   NotificationPolicy,
@@ -44,8 +53,10 @@ import type {
   ProviderDetection,
   RecordMessageBehaviorInput,
   RecordMessageBehaviorResult,
+  ReportSpamInput,
   ResolveApprovalBatchInput,
   ResolveApprovalBatchResult,
+  RestoreMessagesInput,
   RollbackDistillationRunInput,
   RollbackDistillationRunResult,
   RuleListResponse,
@@ -54,6 +65,13 @@ import type {
   SaveCredentialInput,
   SaveNotificationPolicyInput,
   SearchMessagesInput,
+  SetAutostartEnabledInput,
+  SetMessageStarredInput,
+  SetMessageStarredResult,
+  StartOAuthLoginInput,
+  StartOAuthLoginResult,
+  TestAccountConnectionInput,
+  TestAccountConnectionResult,
   TriageMarkResult,
   TriggerAccountSyncInput,
   TriggerAccountSyncResult,
@@ -73,6 +91,8 @@ export interface BrowserMockTransportOptions {
   credentials?: CredentialSummary[];
   messages?: MessageDetail[];
   trashedMessages?: MessageDetail[];
+  archivedMessages?: MessageDetail[];
+  spamMessages?: MessageDetail[];
   whitelistedSenders?: string[];
   syncErrors?: AccountSyncError[];
   aiConfig?: AiEngineConfig;
@@ -84,8 +104,13 @@ export interface BrowserMockTransportOptions {
   activeProfile?: UserProfilePrompt | null;
   unsubscribeResults?: Record<string, UnsubscribeSenderResult>;
   partialCleanupErrorIds?: string[];
+  partialMutationErrorIds?: string[];
   approvalFailProposalIds?: string[];
   approvalOsAuthFailIds?: string[];
+  autostartStatus?: AutostartStatus;
+  oauthClientIdRequiredProviders?: string[];
+  oauthResultByProvider?: Record<string, StartOAuthLoginResult>;
+  testConnectionResultOverride?: TestAccountConnectionResult;
   failMethods?: Partial<Record<string, Error | string>>;
 }
 
@@ -460,6 +485,49 @@ export const DEFAULT_MOCK_DISTILLATION_RUNS: DistillationRunSummary[] = [
   },
 ];
 
+export const MOCK_AUTOSTART_STORAGE_KEY = "tuulik.mock.autostart_enabled";
+
+function readPersistedMockAutostart(): boolean | null {
+  try {
+    if (typeof window === "undefined" || !window.localStorage) {
+      return null;
+    }
+    const raw = window.localStorage.getItem(MOCK_AUTOSTART_STORAGE_KEY);
+    if (raw === "true") {
+      return true;
+    }
+    if (raw === "false") {
+      return false;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function writePersistedMockAutostart(enabled: boolean): void {
+  try {
+    if (typeof window === "undefined" || !window.localStorage) {
+      return;
+    }
+    window.localStorage.setItem(
+      MOCK_AUTOSTART_STORAGE_KEY,
+      enabled ? "true" : "false",
+    );
+  } catch {
+    // Ignore storage quota or private-browsing errors in mock mode.
+  }
+}
+
+export const DEFAULT_MOCK_AUTOSTART_STATUS: AutostartStatus = {
+  enabled: false,
+  supported: true,
+  platform: "macos",
+  method: "launchd (SMAppService / LaunchAgents)",
+  target: "~/Library/LaunchAgents/dev.tuulik.daemon.plist",
+  requiresApproval: false,
+};
+
 export function createDefaultMockTrashedMessages(): MessageDetail[] {
   return [
     {
@@ -473,6 +541,7 @@ export function createDefaultMockTrashedMessages(): MessageDetail[] {
       subject: "【已过期】黑五云存储优惠券即将失效",
       categoryId: "promo",
       urgency: "silent",
+      folderRole: "trash",
       isRead: true,
       isStarred: false,
       receivedAt: minutesAgoIso(144_000),
@@ -493,6 +562,7 @@ export function createDefaultMockTrashedMessages(): MessageDetail[] {
       subject: "双十一会员积分清零提醒",
       categoryId: "promo",
       urgency: "silent",
+      folderRole: "trash",
       isRead: true,
       isStarred: false,
       receivedAt: minutesAgoIso(57_600),
@@ -513,6 +583,7 @@ export function createDefaultMockTrashedMessages(): MessageDetail[] {
       subject: "【星标保护】Tuulik 品牌字体授权凭证备忘",
       categoryId: "work",
       urgency: "digest",
+      folderRole: "trash",
       isRead: true,
       isStarred: true,
       receivedAt: minutesAgoIso(72_000),
@@ -533,11 +604,106 @@ export function createDefaultMockTrashedMessages(): MessageDetail[] {
       subject: "【白名单保护】Invoice #CF-2026-0901 Receipt",
       categoryId: "finance",
       urgency: "digest",
+      folderRole: "trash",
       isRead: true,
       isStarred: false,
       receivedAt: minutesAgoIso(86_400),
       bodyText: "来自白名单发件人的历史账单回执，CleanupGuard 自动跳过。",
       sanitizedHtmlUrl: "tuulik-mail://localhost/messages/msg-trash-whitelist-104",
+      hasRemoteImages: false,
+      remoteImageCount: 0,
+      attachments: [],
+    },
+  ];
+}
+
+export function createDefaultMockArchivedMessages(): MessageDetail[] {
+  return [
+    {
+      id: "msg-archive-q3-201",
+      accountId: "acc-feishu-work",
+      threadId: "thr-archive-201",
+      fromName: "Tuulik Release Bot",
+      fromEmail: "release@tuulik.dev",
+      toEmails: ["alex@tuulik.dev"],
+      ccEmails: [],
+      subject: "v0.1.0 Milestone Signed Off · Q3 架构验收归档",
+      categoryId: "collab",
+      urgency: "digest",
+      folderRole: "archive",
+      isRead: true,
+      isStarred: false,
+      receivedAt: minutesAgoIso(21_600),
+      bodyText: "Q3 架构验收里程碑已完成签收并归档，如需复查可随时取消归档返回收件箱。",
+      sanitizedHtmlUrl: "tuulik-mail://localhost/messages/msg-archive-q3-201",
+      hasRemoteImages: false,
+      remoteImageCount: 0,
+      attachments: [],
+    },
+    {
+      id: "msg-archive-receipt-202",
+      accountId: "acc-gmail-personal",
+      threadId: "thr-archive-202",
+      fromName: "Apple Developer",
+      fromEmail: "developer@apple.com",
+      toEmails: ["alex.chen@gmail.com"],
+      ccEmails: [],
+      subject: "Apple Developer Program Annual Renewal Receipt",
+      categoryId: "finance",
+      urgency: "digest",
+      folderRole: "archive",
+      isRead: true,
+      isStarred: false,
+      receivedAt: minutesAgoIso(28_800),
+      bodyText: "Your Apple Developer Program membership renewal receipt has been archived.",
+      sanitizedHtmlUrl: "tuulik-mail://localhost/messages/msg-archive-receipt-202",
+      hasRemoteImages: false,
+      remoteImageCount: 0,
+      attachments: [],
+    },
+  ];
+}
+
+export function createDefaultMockSpamMessages(): MessageDetail[] {
+  return [
+    {
+      id: "msg-spam-phish-301",
+      accountId: "acc-163-billing",
+      threadId: "thr-spam-301",
+      fromName: "Account Security Verify",
+      fromEmail: "urgent-verify@suspicious-domain.example",
+      toEmails: ["alex_ops@163.com"],
+      ccEmails: [],
+      subject: "【疑似垃圾邮件】Urgent: Verify your mailbox quota immediately",
+      categoryId: "promo",
+      urgency: "silent",
+      folderRole: "spam",
+      isRead: false,
+      isStarred: false,
+      receivedAt: minutesAgoIso(4_800),
+      bodyText: "此邮件已被本地规则与发件信誉校验识别为垃圾邮件，外链图片与脚本均已隔离。",
+      sanitizedHtmlUrl: "tuulik-mail://localhost/messages/msg-spam-phish-301",
+      hasRemoteImages: true,
+      remoteImageCount: 2,
+      attachments: [],
+    },
+    {
+      id: "msg-spam-ads-302",
+      accountId: "acc-qq-archive",
+      threadId: "thr-spam-302",
+      fromName: "Bulk Marketing Blast",
+      fromEmail: "blast@spam-offers.example.cn",
+      toEmails: ["284910382@qq.com"],
+      ccEmails: [],
+      subject: "恭喜获得企业邮箱免费扩容抽奖资格",
+      categoryId: "promo",
+      urgency: "silent",
+      folderRole: "spam",
+      isRead: true,
+      isStarred: false,
+      receivedAt: minutesAgoIso(11_500),
+      bodyText: "批量营销群发邮件，已自动拦截至垃圾邮件文件夹。",
+      sanitizedHtmlUrl: "tuulik-mail://localhost/messages/msg-spam-ads-302",
       hasRemoteImages: false,
       remoteImageCount: 0,
       attachments: [],
@@ -558,6 +724,7 @@ export function createDefaultMockMessages(): MessageDetail[] {
       subject: "登录校验验证码 849216（5 分钟内有效）",
       categoryId: "verification",
       urgency: "instant",
+      folderRole: "inbox",
       isRead: false,
       isStarred: false,
       receivedAt: minutesAgoIso(5),
@@ -584,6 +751,7 @@ export function createDefaultMockMessages(): MessageDetail[] {
       subject: "[Tuulik] PR #48: Implement IMAP sync engine & SQLite FTS5 search",
       categoryId: "collab",
       urgency: "digest",
+      folderRole: "inbox",
       isRead: false,
       isStarred: true,
       receivedAt: minutesAgoIso(28),
@@ -618,6 +786,7 @@ export function createDefaultMockMessages(): MessageDetail[] {
       subject: "Re: Phase 2 前后端契约锁定与网易 163 联调清单",
       categoryId: "work",
       urgency: "digest",
+      folderRole: "inbox",
       isRead: false,
       isStarred: true,
       receivedAt: minutesAgoIso(75),
@@ -657,6 +826,7 @@ export function createDefaultMockMessages(): MessageDetail[] {
       subject: "Monthly invoice #CF-2026-1203 is ready ($24.00)",
       categoryId: "finance",
       urgency: "digest",
+      folderRole: "inbox",
       isRead: false,
       isStarred: false,
       receivedAt: minutesAgoIso(190),
@@ -689,6 +859,7 @@ export function createDefaultMockMessages(): MessageDetail[] {
       subject: "This Week in Rust #681 — Async traits, SQLite FTS5 & Tauri v2",
       categoryId: "newsletter",
       urgency: "silent",
+      folderRole: "inbox",
       isRead: false,
       isStarred: false,
       receivedAt: minutesAgoIso(340),
@@ -713,6 +884,7 @@ export function createDefaultMockMessages(): MessageDetail[] {
       subject: "QQ 邮箱已成功开启 IMAP/SMTP 客户端授权服务",
       categoryId: "verification",
       urgency: "instant",
+      folderRole: "inbox",
       isRead: false,
       isStarred: false,
       receivedAt: minutesAgoIso(460),
@@ -737,6 +909,7 @@ export function createDefaultMockMessages(): MessageDetail[] {
       subject: "双十二云主机限时 1.5 折，新老同享续费礼包",
       categoryId: "promo",
       urgency: "silent",
+      folderRole: "inbox",
       isRead: true,
       isStarred: false,
       receivedAt: minutesAgoIso(1_480),
@@ -761,6 +934,7 @@ export function createDefaultMockMessages(): MessageDetail[] {
       subject: "风铃桌面端深浅色 Token 与无障碍焦环走查意见",
       categoryId: "work",
       urgency: "digest",
+      folderRole: "inbox",
       isRead: false,
       isStarred: false,
       receivedAt: minutesAgoIso(1_620),
@@ -792,6 +966,7 @@ export function createDefaultMockMessages(): MessageDetail[] {
       subject: "JSO-382 assigned to you: Phase 2 Unified Inbox & Sandboxed Reader",
       categoryId: "collab",
       urgency: "digest",
+      folderRole: "inbox",
       isRead: true,
       isStarred: false,
       receivedAt: minutesAgoIso(2_100),
@@ -816,6 +991,7 @@ export function createDefaultMockMessages(): MessageDetail[] {
       subject: "2026 年 11 月云资源月度账单已出账（¥218.50）",
       categoryId: "finance",
       urgency: "digest",
+      folderRole: "inbox",
       isRead: false,
       isStarred: false,
       receivedAt: minutesAgoIso(2_900),
@@ -847,6 +1023,7 @@ export function createDefaultMockMessages(): MessageDetail[] {
       subject: "TanStack Query v5 & Router SPA Performance Patterns",
       categoryId: "newsletter",
       urgency: "silent",
+      folderRole: "inbox",
       isRead: true,
       isStarred: true,
       receivedAt: minutesAgoIso(4_320),
@@ -869,6 +1046,7 @@ export function createDefaultMockMessages(): MessageDetail[] {
       subject: "Year-End Developer Bundle: 40% off productivity tools",
       categoryId: "promo",
       urgency: "silent",
+      folderRole: "inbox",
       isRead: false,
       isStarred: false,
       receivedAt: minutesAgoIso(5_760),
@@ -891,6 +1069,7 @@ export function createDefaultMockMessages(): MessageDetail[] {
       subject: "Phase 1 复盘纪要：Rust 单根凭据库与零内联脚本 CSP 落地",
       categoryId: "work",
       urgency: "digest",
+      folderRole: "inbox",
       isRead: true,
       isStarred: false,
       receivedAt: minutesAgoIso(7_200),
@@ -913,6 +1092,7 @@ export function createDefaultMockMessages(): MessageDetail[] {
       subject: "Security advisory summary: zero critical vulnerabilities in workspace",
       categoryId: "collab",
       urgency: "digest",
+      folderRole: "inbox",
       isRead: true,
       isStarred: false,
       receivedAt: minutesAgoIso(8_640),
@@ -954,6 +1134,10 @@ export function detectMockMailProvider(email: string): ProviderDetection {
       smtpHost: `smtp.${domain}`,
       smtpPort: 465,
       recommendedAuth: "appPassword",
+      supportedAuthModes: ["appPassword"],
+      oauthSupported: false,
+      authHelpUrl:
+        "https://help.mail.163.com/faqDetail.do?code=d7a5dc8471cd0c0e8b4b8f4f8e49998b374173cfe9171305fa1ce630d7f67ac2a5feb28b66796d3b",
       requiresRfc2971Id: true,
       maxConcurrentConnections: 2,
       setupHint:
@@ -971,10 +1155,13 @@ export function detectMockMailProvider(email: string): ProviderDetection {
       smtpHost: "smtp.qq.com",
       smtpPort: 465,
       recommendedAuth: "appPassword",
+      supportedAuthModes: ["appPassword"],
+      oauthSupported: false,
+      authHelpUrl: "https://service.mail.qq.com/detail/0/75",
       requiresRfc2971Id: false,
       maxConcurrentConnections: 2,
       setupHint:
-        "请前往 QQ 邮箱「设置 → 账户 → POP3/IMAP/SMTP」开启 IMAP/SMTP 服务，并填写生成的 16 位客户端授权码。",
+        "请前往 QQ 邮箱「设置 → 账户 → POP3/IMAP/SMTP」开启 IMAP/SMTP 服务，并填写 16 位邮箱授权码，而非 QQ 登录密码。",
     };
   }
 
@@ -988,14 +1175,22 @@ export function detectMockMailProvider(email: string): ProviderDetection {
       smtpHost: "smtp.gmail.com",
       smtpPort: 465,
       recommendedAuth: "oauth2Pkce",
+      supportedAuthModes: ["oauth2Pkce", "appPassword"],
+      oauthSupported: true,
+      authHelpUrl: "https://support.google.com/accounts/answer/185833",
       requiresRfc2971Id: false,
       maxConcurrentConnections: 4,
       setupHint:
-        "支持 Google OAuth2 (PKCE) 现代授权，或在 Google 账号开启两步验证后生成 16 位应用专用密码连接。",
+        "推荐通过 Google OAuth2 (PKCE) 浏览器安全授权登录，或在 Google 账号开启两步验证后生成 16 位应用专用密码连接。",
     };
   }
 
-  if (domain === "outlook.com" || domain === "hotmail.com" || domain === "live.com") {
+  if (
+    domain === "outlook.com" ||
+    domain === "hotmail.com" ||
+    domain === "live.com" ||
+    domain === "office365.com"
+  ) {
     return {
       providerId: "outlook",
       displayName: "Outlook / Microsoft 365",
@@ -1005,10 +1200,34 @@ export function detectMockMailProvider(email: string): ProviderDetection {
       smtpHost: "smtp.office365.com",
       smtpPort: 587,
       recommendedAuth: "oauth2Pkce",
+      supportedAuthModes: ["oauth2Pkce", "appPassword"],
+      oauthSupported: true,
+      authHelpUrl:
+        "https://support.microsoft.com/account-billing/using-app-passwords-with-apps-that-don-t-support-two-step-verification-5896ed9b-4263-e681-128a-a6f2979a7944",
       requiresRfc2971Id: false,
       maxConcurrentConnections: 4,
       setupHint:
-        "支持 Microsoft OAuth2 (PKCE) 安全授权或应用密码连接；已预置 Office365 IMAP/STARTTLS 端口。",
+        "支持 Microsoft OAuth2 (PKCE) 浏览器安全授权或应用专用密码连接；已预置 Office365 IMAP/STARTTLS 端口。",
+    };
+  }
+
+  if (domain === "icloud.com" || domain === "me.com" || domain === "mac.com") {
+    return {
+      providerId: "icloud",
+      displayName: "iCloud 邮件",
+      region: "overseas",
+      imapHost: "imap.mail.me.com",
+      imapPort: 993,
+      smtpHost: "smtp.mail.me.com",
+      smtpPort: 587,
+      recommendedAuth: "appPassword",
+      supportedAuthModes: ["appPassword"],
+      oauthSupported: false,
+      authHelpUrl: "https://support.apple.com/102654",
+      requiresRfc2971Id: false,
+      maxConcurrentConnections: 3,
+      setupHint:
+        "请前往 Apple 账户（account.apple.com）开启双重认证并生成 App 专用密码，请勿直接填写 Apple ID 登录密码。",
     };
   }
 
@@ -1021,6 +1240,9 @@ export function detectMockMailProvider(email: string): ProviderDetection {
     smtpHost: domain ? `smtp.${domain}` : "",
     smtpPort: 465,
     recommendedAuth: "basicTls",
+    supportedAuthModes: ["appPassword", "basicTls"],
+    oauthSupported: false,
+    authHelpUrl: null,
     requiresRfc2971Id: false,
     maxConcurrentConnections: 3,
     setupHint:
@@ -1044,6 +1266,7 @@ function toMessageSummary(detail: MessageDetail): MessageSummary {
     snippet: firstParagraph,
     categoryId: detail.categoryId,
     urgency: detail.urgency,
+    folderRole: detail.folderRole,
     isRead: detail.isRead,
     isStarred: detail.isStarred,
     hasAttachments: detail.attachments.length > 0,
@@ -1250,7 +1473,8 @@ export class BrowserMockTransport implements TuulikTransport {
   private credentials: CredentialSummary[];
   private messages: MessageDetail[];
   private trashedMessages: MessageDetail[];
-  private archivedMessages: MessageDetail[] = [];
+  private archivedMessages: MessageDetail[];
+  private spamMessages: MessageDetail[];
   private readonly whitelistedSenders: Set<string>;
   private readonly syncErrors: AccountSyncError[];
   private aiConfig: AiEngineConfig;
@@ -1272,8 +1496,14 @@ export class BrowserMockTransport implements TuulikTransport {
   }> = [];
   private readonly unsubscribeOverrides: Record<string, UnsubscribeSenderResult>;
   private readonly partialCleanupErrorIds: Set<string>;
+  private readonly partialMutationErrorIds: Set<string>;
   private readonly approvalFailProposalIds: Set<string>;
   private readonly approvalOsAuthFailIds: Set<string>;
+  private autostartStatus: AutostartStatus;
+  private readonly persistAutostartToStorage: boolean;
+  private readonly oauthClientIdRequiredProviders: Set<string>;
+  private readonly oauthResultByProvider: Record<string, StartOAuthLoginResult>;
+  private readonly testConnectionResultOverride: TestAccountConnectionResult | null;
   private ruleSeq = 1;
   private memorySeq = 1;
   private planSeq = 1;
@@ -1299,10 +1529,18 @@ export class BrowserMockTransport implements TuulikTransport {
     this.credentials = (options.credentials ?? DEFAULT_MOCK_CREDENTIALS).map((item) => ({
       ...item,
     }));
-    this.messages = (options.messages ?? createDefaultMockMessages()).map(cloneMessageDetail);
+    this.messages = (options.messages ?? createDefaultMockMessages()).map((item) =>
+      cloneMessageDetail({ ...item, folderRole: item.folderRole ?? "inbox" }),
+    );
     this.trashedMessages = (
       options.trashedMessages ?? createDefaultMockTrashedMessages()
-    ).map(cloneMessageDetail);
+    ).map((item) => cloneMessageDetail({ ...item, folderRole: "trash" }));
+    this.archivedMessages = (
+      options.archivedMessages ?? createDefaultMockArchivedMessages()
+    ).map((item) => cloneMessageDetail({ ...item, folderRole: "archive" }));
+    this.spamMessages = (
+      options.spamMessages ?? createDefaultMockSpamMessages()
+    ).map((item) => cloneMessageDetail({ ...item, folderRole: "spam" }));
     this.whitelistedSenders = new Set(
       (options.whitelistedSenders ?? DEFAULT_MOCK_WHITELISTED_SENDERS).map((s) =>
         s.trim().toLowerCase(),
@@ -1371,8 +1609,29 @@ export class BrowserMockTransport implements TuulikTransport {
 
     this.unsubscribeOverrides = { ...(options.unsubscribeResults ?? {}) };
     this.partialCleanupErrorIds = new Set(options.partialCleanupErrorIds ?? []);
+    this.partialMutationErrorIds = new Set(options.partialMutationErrorIds ?? []);
     this.approvalFailProposalIds = new Set(options.approvalFailProposalIds ?? []);
     this.approvalOsAuthFailIds = new Set(options.approvalOsAuthFailIds ?? []);
+    this.persistAutostartToStorage = options.autostartStatus === undefined;
+    const persistedAutostart = this.persistAutostartToStorage
+      ? readPersistedMockAutostart()
+      : null;
+    this.autostartStatus = {
+      ...(options.autostartStatus ?? DEFAULT_MOCK_AUTOSTART_STATUS),
+      ...(persistedAutostart === null ? {} : { enabled: persistedAutostart }),
+    };
+    this.oauthClientIdRequiredProviders = new Set(
+      options.oauthClientIdRequiredProviders ?? [],
+    );
+    this.oauthResultByProvider = { ...(options.oauthResultByProvider ?? {}) };
+    this.testConnectionResultOverride = options.testConnectionResultOverride
+      ? {
+          ...options.testConnectionResultOverride,
+          detectedCapabilities: [
+            ...options.testConnectionResultOverride.detectedCapabilities,
+          ],
+        }
+      : null;
     this.failMethods = { ...(options.failMethods ?? {}) };
   }
 
@@ -1576,6 +1835,7 @@ export class BrowserMockTransport implements TuulikTransport {
             subject: `欢迎接入 ${account.displayName}（${detected.displayName} 首次同步完成）`,
             categoryId: "work",
             urgency: "digest",
+            folderRole: "inbox",
             isRead: false,
             isStarred: false,
             receivedAt: nowIso,
@@ -1618,11 +1878,43 @@ export class BrowserMockTransport implements TuulikTransport {
     };
   }
 
+  private getFolderMessagePool(folderRole: ListMessagesInput["folderRole"]): MessageDetail[] {
+    const resolvedRole = folderRole ?? "inbox";
+    switch (resolvedRole) {
+      case "inbox":
+        return this.messages;
+      case "archive":
+        return this.archivedMessages;
+      case "trash":
+        return this.trashedMessages;
+      case "spam":
+        return this.spamMessages;
+      case "starred":
+        return [...this.messages, ...this.archivedMessages]
+          .filter((message) => message.isStarred)
+          .sort(
+            (a, b) =>
+              new Date(b.receivedAt).getTime() - new Date(a.receivedAt).getTime(),
+          );
+      case "all":
+        return [
+          ...this.messages,
+          ...this.archivedMessages,
+          ...this.spamMessages,
+          ...this.trashedMessages,
+        ].sort(
+          (a, b) =>
+            new Date(b.receivedAt).getTime() - new Date(a.receivedAt).getTime(),
+        );
+    }
+  }
+
   async listMessages(input: ListMessagesInput = {}): Promise<ListMessagesResult> {
     await wait(this.delayMs);
     this.maybeThrow("listMessages");
 
-    const filtered = this.messages.filter((message) => {
+    const pool = this.getFolderMessagePool(input.folderRole);
+    const filtered = pool.filter((message) => {
       if (input.accountId && message.accountId !== input.accountId) {
         return false;
       }
@@ -1682,7 +1974,11 @@ export class BrowserMockTransport implements TuulikTransport {
     await wait(this.delayMs);
     this.maybeThrow("getMessageDetail");
 
-    const found = this.messages.find((message) => message.id === input.messageId);
+    const found =
+      this.messages.find((message) => message.id === input.messageId) ??
+      this.archivedMessages.find((message) => message.id === input.messageId) ??
+      this.spamMessages.find((message) => message.id === input.messageId) ??
+      this.trashedMessages.find((message) => message.id === input.messageId);
     if (!found) {
       throw new Error(`未找到邮件详情（ID: ${input.messageId}）`);
     }
@@ -1693,26 +1989,34 @@ export class BrowserMockTransport implements TuulikTransport {
     await wait(this.delayMs);
     this.maybeThrow("markMessageRead");
 
-    const targetIndex = this.messages.findIndex(
-      (message) => message.id === input.messageId,
-    );
-    if (targetIndex < 0) {
+    let updated = false;
+    const updatePool = (pool: MessageDetail[]): MessageDetail[] =>
+      pool.map((message) => {
+        if (message.id !== input.messageId) {
+          return message;
+        }
+        updated = true;
+        if (message.isRead === input.isRead) {
+          return message;
+        }
+        return { ...message, isRead: input.isRead };
+      });
+
+    this.messages = updatePool(this.messages);
+    if (!updated) {
+      this.archivedMessages = updatePool(this.archivedMessages);
+    }
+    if (!updated) {
+      this.spamMessages = updatePool(this.spamMessages);
+    }
+    if (!updated) {
+      this.trashedMessages = updatePool(this.trashedMessages);
+    }
+
+    if (!updated) {
       return { updated: false };
     }
-
-    const current = this.messages[targetIndex];
-    if (!current) {
-      return { updated: false };
-    }
-
-    if (current.isRead !== input.isRead) {
-      this.messages[targetIndex] = {
-        ...current,
-        isRead: input.isRead,
-      };
-      this.recalculateUnreadCounts();
-    }
-
+    this.recalculateUnreadCounts();
     return { updated: true };
   }
 
@@ -2053,6 +2357,29 @@ export class BrowserMockTransport implements TuulikTransport {
     };
   }
 
+  private adjustCategoryTotals(deltas: Map<string, number>): void {
+    if (deltas.size === 0) {
+      return;
+    }
+    this.categories = this.categories.map((cat) => {
+      const delta = deltas.get(cat.id) ?? 0;
+      if (delta === 0) {
+        return cat;
+      }
+      return {
+        ...cat,
+        totalCount: Math.max(0, cat.totalCount + delta),
+      };
+    });
+  }
+
+  private sortByReceivedDesc(list: MessageDetail[]): MessageDetail[] {
+    return [...list].sort(
+      (a, b) =>
+        new Date(b.receivedAt).getTime() - new Date(a.receivedAt).getTime(),
+    );
+  }
+
   private removeMessagesFromPools(
     targetIds: Set<string>,
     action: CleanupAction,
@@ -2068,14 +2395,48 @@ export class BrowserMockTransport implements TuulikTransport {
         nextActive.push(msg);
         continue;
       }
-      categoryDeltas.set(msg.categoryId, (categoryDeltas.get(msg.categoryId) ?? 0) + 1);
+      categoryDeltas.set(msg.categoryId, (categoryDeltas.get(msg.categoryId) ?? 0) - 1);
       if (action === "trash") {
-        this.trashedMessages = [cloneMessageDetail(msg), ...this.trashedMessages];
+        this.trashedMessages = [
+          cloneMessageDetail({ ...msg, folderRole: "trash" }),
+          ...this.trashedMessages,
+        ];
       } else if (action === "archive") {
-        this.archivedMessages = [cloneMessageDetail(msg), ...this.archivedMessages];
+        this.archivedMessages = [
+          cloneMessageDetail({ ...msg, folderRole: "archive" }),
+          ...this.archivedMessages,
+        ];
       }
     }
     this.messages = nextActive;
+
+    if (action === "trash") {
+      const nextArchived: MessageDetail[] = [];
+      for (const msg of this.archivedMessages) {
+        if (targetIds.has(msg.id)) {
+          this.trashedMessages = [
+            cloneMessageDetail({ ...msg, folderRole: "trash" }),
+            ...this.trashedMessages,
+          ];
+        } else {
+          nextArchived.push(msg);
+        }
+      }
+      this.archivedMessages = nextArchived;
+
+      const nextSpam: MessageDetail[] = [];
+      for (const msg of this.spamMessages) {
+        if (targetIds.has(msg.id)) {
+          this.trashedMessages = [
+            cloneMessageDetail({ ...msg, folderRole: "trash" }),
+            ...this.trashedMessages,
+          ];
+        } else {
+          nextSpam.push(msg);
+        }
+      }
+      this.spamMessages = nextSpam;
+    }
 
     if (action === "expunge") {
       this.trashedMessages = this.trashedMessages.filter(
@@ -2084,21 +2445,12 @@ export class BrowserMockTransport implements TuulikTransport {
       this.archivedMessages = this.archivedMessages.filter(
         (msg) => !targetIds.has(msg.id),
       );
+      this.spamMessages = this.spamMessages.filter(
+        (msg) => !targetIds.has(msg.id),
+      );
     }
 
-    if (categoryDeltas.size > 0) {
-      this.categories = this.categories.map((cat) => {
-        const delta = categoryDeltas.get(cat.id) ?? 0;
-        if (delta === 0) {
-          return cat;
-        }
-        return {
-          ...cat,
-          totalCount: Math.max(0, cat.totalCount - delta),
-        };
-      });
-    }
-
+    this.adjustCategoryTotals(categoryDeltas);
     this.recalculateUnreadCounts();
   }
 
@@ -2353,9 +2705,12 @@ export class BrowserMockTransport implements TuulikTransport {
       pool = this.trashedMessages;
     } else if (input.scope === "selectedMessages") {
       const requestedIds = new Set(input.messageIds ?? []);
-      pool = [...this.messages, ...this.trashedMessages].filter((msg) =>
-        requestedIds.has(msg.id),
-      );
+      pool = [
+        ...this.messages,
+        ...this.archivedMessages,
+        ...this.spamMessages,
+        ...this.trashedMessages,
+      ].filter((msg) => requestedIds.has(msg.id));
     } else {
       pool = this.messages;
     }
@@ -2627,6 +2982,8 @@ export class BrowserMockTransport implements TuulikTransport {
 
     const msg =
       this.messages.find((item) => item.id === input.messageId) ??
+      this.archivedMessages.find((item) => item.id === input.messageId) ??
+      this.spamMessages.find((item) => item.id === input.messageId) ??
       this.trashedMessages.find((item) => item.id === input.messageId);
     if (!msg) {
       return {
@@ -2666,5 +3023,374 @@ export class BrowserMockTransport implements TuulikTransport {
       target: null,
       message: `邮件「${msg.subject}」未携带 RFC 8058 或 mailto List-Unsubscribe 头部，不支持自动退订。`,
     };
+  }
+
+  async getFolderCounts(input: GetFolderCountsInput = {}): Promise<FolderCounts> {
+    await wait(this.delayMs);
+    this.maybeThrow("getFolderCounts");
+
+    const accountId = input.accountId?.trim() || null;
+    const matchesAccount = (msg: MessageDetail) =>
+      !accountId || msg.accountId === accountId;
+
+    const inboxMessages = this.messages.filter(matchesAccount);
+    const archivedMessages = this.archivedMessages.filter(matchesAccount);
+    const spamMessages = this.spamMessages.filter(matchesAccount);
+    const trashedMessages = this.trashedMessages.filter(matchesAccount);
+
+    const inboxUnread = inboxMessages.filter((msg) => !msg.isRead).length;
+    const starredTotal = [...inboxMessages, ...archivedMessages].filter(
+      (msg) => msg.isStarred,
+    ).length;
+
+    return {
+      inboxUnread,
+      inboxTotal: inboxMessages.length,
+      starredTotal,
+      archiveTotal: archivedMessages.length,
+      spamTotal: spamMessages.length,
+      trashTotal: trashedMessages.length,
+    };
+  }
+
+  async setMessageStarred(
+    input: SetMessageStarredInput,
+  ): Promise<SetMessageStarredResult> {
+    await wait(this.delayMs);
+    this.maybeThrow("setMessageStarred");
+
+    const targetIds = new Set(
+      input.messageIds.map((id) => id.trim()).filter(Boolean),
+    );
+    if (targetIds.size === 0) {
+      return { updatedCount: 0 };
+    }
+
+    let updatedCount = 0;
+    const applyToPool = (pool: MessageDetail[]): MessageDetail[] =>
+      pool.map((msg) => {
+        if (!targetIds.has(msg.id)) {
+          return msg;
+        }
+        updatedCount += 1;
+        return msg.isStarred === input.isStarred
+          ? msg
+          : { ...msg, isStarred: input.isStarred };
+      });
+
+    this.messages = applyToPool(this.messages);
+    this.archivedMessages = applyToPool(this.archivedMessages);
+    this.spamMessages = applyToPool(this.spamMessages);
+    this.trashedMessages = applyToPool(this.trashedMessages);
+
+    return { updatedCount };
+  }
+
+  private moveMessagesAcrossPools(
+    messageIds: string[],
+    targetFolder: MessageFolderRole,
+  ): BatchMessageMutationResult {
+    const uniqueIds = Array.from(
+      new Set(messageIds.map((id) => id.trim()).filter(Boolean)),
+    );
+    const auditId = `audit-msg-${this.auditSeq}`;
+    this.auditSeq += 1;
+
+    if (uniqueIds.length === 0) {
+      return {
+        status: "completed",
+        affectedCount: 0,
+        auditId,
+        errors: [],
+      };
+    }
+
+    const errors: BatchMessageMutationError[] = [];
+    const moveIds = new Set<string>();
+    for (const id of uniqueIds) {
+      if (this.partialMutationErrorIds.has(id)) {
+        errors.push({
+          messageId: id,
+          message: "远端 IMAP 文件夹移动失败，已保留原状态待重试",
+        });
+      } else {
+        moveIds.add(id);
+      }
+    }
+
+    if (moveIds.size > 0) {
+      const categoryDeltas = new Map<string, number>();
+      const extracted: MessageDetail[] = [];
+
+      const drainFrom = (
+        pool: MessageDetail[],
+        sourceRole: MessageFolderRole,
+      ): MessageDetail[] => {
+        const remaining: MessageDetail[] = [];
+        for (const msg of pool) {
+          if (!moveIds.has(msg.id) || sourceRole === targetFolder) {
+            remaining.push(msg);
+            continue;
+          }
+          if (sourceRole === "inbox" && targetFolder !== "inbox") {
+            categoryDeltas.set(
+              msg.categoryId,
+              (categoryDeltas.get(msg.categoryId) ?? 0) - 1,
+            );
+          } else if (sourceRole !== "inbox" && targetFolder === "inbox") {
+            categoryDeltas.set(
+              msg.categoryId,
+              (categoryDeltas.get(msg.categoryId) ?? 0) + 1,
+            );
+          }
+          extracted.push(
+            cloneMessageDetail({ ...msg, folderRole: targetFolder }),
+          );
+        }
+        return remaining;
+      };
+
+      this.messages = drainFrom(this.messages, "inbox");
+      this.archivedMessages = drainFrom(this.archivedMessages, "archive");
+      this.spamMessages = drainFrom(this.spamMessages, "spam");
+      this.trashedMessages = drainFrom(this.trashedMessages, "trash");
+
+      if (extracted.length > 0) {
+        if (targetFolder === "archive") {
+          this.archivedMessages = this.sortByReceivedDesc([
+            ...extracted,
+            ...this.archivedMessages,
+          ]);
+        } else if (targetFolder === "spam") {
+          this.spamMessages = this.sortByReceivedDesc([
+            ...extracted,
+            ...this.spamMessages,
+          ]);
+        } else if (targetFolder === "trash") {
+          this.trashedMessages = this.sortByReceivedDesc([
+            ...extracted,
+            ...this.trashedMessages,
+          ]);
+        } else {
+          this.messages = this.sortByReceivedDesc([
+            ...extracted,
+            ...this.messages,
+          ]);
+        }
+      }
+
+      this.adjustCategoryTotals(categoryDeltas);
+      this.recalculateUnreadCounts();
+    }
+
+    return {
+      status: errors.length > 0 ? "partial" : "completed",
+      affectedCount: moveIds.size,
+      auditId,
+      errors,
+    };
+  }
+
+  async restoreMessages(
+    input: RestoreMessagesInput,
+  ): Promise<BatchMessageMutationResult> {
+    await wait(this.delayMs);
+    this.maybeThrow("restoreMessages");
+    const targetFolder = input.targetFolder ?? "inbox";
+    return this.moveMessagesAcrossPools(input.messageIds, targetFolder);
+  }
+
+  async reportSpam(input: ReportSpamInput): Promise<BatchMessageMutationResult> {
+    await wait(this.delayMs);
+    this.maybeThrow("reportSpam");
+    return this.moveMessagesAcrossPools(input.messageIds, "spam");
+  }
+
+  async markNotSpam(
+    input: MarkNotSpamInput,
+  ): Promise<BatchMessageMutationResult> {
+    await wait(this.delayMs);
+    this.maybeThrow("markNotSpam");
+
+    const spamIdSet = new Set(this.spamMessages.map((msg) => msg.id));
+    const filteredIds = input.messageIds.filter((id) => spamIdSet.has(id.trim()));
+    return this.moveMessagesAcrossPools(filteredIds, "inbox");
+  }
+
+  async testAccountConnection(
+    input: TestAccountConnectionInput,
+  ): Promise<TestAccountConnectionResult> {
+    await wait(this.delayMs);
+    this.maybeThrow("testAccountConnection");
+
+    if (this.testConnectionResultOverride) {
+      return {
+        ...this.testConnectionResultOverride,
+        detectedCapabilities: [
+          ...this.testConnectionResultOverride.detectedCapabilities,
+        ],
+      };
+    }
+
+    const email = input.email.trim().toLowerCase();
+    // Validate secret presence without retaining or echoing it anywhere.
+    const hasSecret = input.secret.trim().length > 0;
+    if (!email || !email.includes("@") || !hasSecret) {
+      return {
+        ok: false,
+        imapLatencyMs: null,
+        detectedCapabilities: [],
+        message: "连接测试失败：请先填写有效邮箱地址与授权凭据",
+      };
+    }
+
+    if (
+      input.secret.includes("INVALID") ||
+      email.includes("fail@") ||
+      email.includes("badauth")
+    ) {
+      return {
+        ok: false,
+        imapLatencyMs: 92,
+        detectedCapabilities: ["IMAP4rev1", "STARTTLS"],
+        message:
+          "IMAP 认证失败：请确认已在邮箱网页端开启 IMAP 服务，并填写正确的授权码或应用专用密码（非登录密码）。",
+      };
+    }
+
+    const detected = detectMockMailProvider(email);
+    const resolvedProvider = input.providerId?.trim() || detected.providerId;
+    const capabilities = ["IMAP4rev1", "IDLE", "UIDPLUS", "MOVE"];
+    if (resolvedProvider.startsWith("netease_") || detected.requiresRfc2971Id) {
+      capabilities.push("ID (RFC 2971)");
+    }
+    if (input.authMode === "oauth2Pkce") {
+      capabilities.push("AUTH=XOAUTH2");
+    }
+
+    const imapLatencyMs =
+      resolvedProvider === "gmail" || resolvedProvider === "outlook" ? 68 : 42;
+    return {
+      ok: true,
+      imapLatencyMs,
+      detectedCapabilities: capabilities,
+      message: `IMAP/SMTP TLS 握手与身份校验通过（${input.imapHost || detected.imapHost}:${input.imapPort || detected.imapPort}）。`,
+    };
+  }
+
+  async startOAuthLogin(input: StartOAuthLoginInput): Promise<StartOAuthLoginResult> {
+    await wait(this.delayMs);
+    this.maybeThrow("startOAuthLogin");
+
+    const providerOverride = this.oauthResultByProvider[input.providerId];
+    if (providerOverride && !input.clientIdOverride?.trim()) {
+      return { ...providerOverride };
+    }
+
+    const normalizedHint = input.emailHint?.trim().toLowerCase() ?? "";
+    const hasClientIdOverride = Boolean(input.clientIdOverride?.trim());
+    const needsClientId =
+      !hasClientIdOverride &&
+      (this.oauthClientIdRequiredProviders.has(input.providerId) ||
+        normalizedHint.includes("byo"));
+
+    if (needsClientId) {
+      return {
+        status: "clientIdRequired",
+        email: input.emailHint?.trim() || null,
+        accessTokenExpiresAt: null,
+        tokenPayloadJson: null,
+        message:
+          "当前邮局未内置公开 OAuth Client ID，请填写自备 Client ID（可选 Client Secret）后重试浏览器授权，或改用应用专用密码。",
+      };
+    }
+
+    const fallbackEmail =
+      input.providerId === "outlook"
+        ? "alex.work@outlook.com"
+        : "alex.new@gmail.com";
+    const resolvedEmail = input.emailHint?.trim() || fallbackEmail;
+    const expiresAt = new Date(Date.now() + 3_600_000).toISOString();
+
+    return {
+      status: "authorized",
+      email: resolvedEmail,
+      accessTokenExpiresAt: expiresAt,
+      tokenPayloadJson: JSON.stringify({
+        tokenType: "Bearer",
+        providerId: input.providerId,
+        pkceVerified: true,
+        issuedAt: new Date().toISOString(),
+      }),
+      message: hasClientIdOverride
+        ? "已使用自备 OAuth Client ID 完成浏览器 PKCE 授权。"
+        : "浏览器 OAuth2 PKCE 授权成功，已获取临时访问令牌。",
+    };
+  }
+
+  async deleteAccount(input: DeleteAccountInput): Promise<DeleteAccountResult> {
+    await wait(this.delayMs);
+    this.maybeThrow("deleteAccount");
+
+    const targetId = input.accountId.trim();
+    const exists = this.accounts.some((account) => account.id === targetId);
+    if (!exists) {
+      return { deleted: false };
+    }
+
+    this.accounts = this.accounts.filter((account) => account.id !== targetId);
+
+    const categoryDeltas = new Map<string, number>();
+    const nextInbox: MessageDetail[] = [];
+    for (const msg of this.messages) {
+      if (msg.accountId === targetId) {
+        categoryDeltas.set(
+          msg.categoryId,
+          (categoryDeltas.get(msg.categoryId) ?? 0) - 1,
+        );
+      } else {
+        nextInbox.push(msg);
+      }
+    }
+    this.messages = nextInbox;
+    this.archivedMessages = this.archivedMessages.filter(
+      (msg) => msg.accountId !== targetId,
+    );
+    this.spamMessages = this.spamMessages.filter(
+      (msg) => msg.accountId !== targetId,
+    );
+    this.trashedMessages = this.trashedMessages.filter(
+      (msg) => msg.accountId !== targetId,
+    );
+
+    this.adjustCategoryTotals(categoryDeltas);
+    this.recalculateUnreadCounts();
+    this.daemonStatus = {
+      ...this.daemonStatus,
+      activeAccounts: this.accounts.length,
+    };
+
+    return { deleted: true };
+  }
+
+  async getAutostartStatus(): Promise<AutostartStatus> {
+    await wait(this.delayMs);
+    this.maybeThrow("getAutostartStatus");
+    return { ...this.autostartStatus };
+  }
+
+  async setAutostartEnabled(
+    input: SetAutostartEnabledInput,
+  ): Promise<AutostartStatus> {
+    await wait(this.delayMs);
+    this.maybeThrow("setAutostartEnabled");
+    this.autostartStatus = {
+      ...this.autostartStatus,
+      enabled: Boolean(input.enabled),
+    };
+    if (this.persistAutostartToStorage) {
+      writePersistedMockAutostart(this.autostartStatus.enabled);
+    }
+    return { ...this.autostartStatus };
   }
 }

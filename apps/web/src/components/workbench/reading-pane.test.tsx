@@ -61,6 +61,16 @@ function createTauriMockTransport(): TuulikTransport {
     executeCleanup: (input) => mock.executeCleanup(input),
     resolveApprovalBatch: (input) => mock.resolveApprovalBatch(input),
     unsubscribeSender: (input) => mock.unsubscribeSender(input),
+    getFolderCounts: (input) => mock.getFolderCounts(input),
+    setMessageStarred: (input) => mock.setMessageStarred(input),
+    restoreMessages: (input) => mock.restoreMessages(input),
+    reportSpam: (input) => mock.reportSpam(input),
+    markNotSpam: (input) => mock.markNotSpam(input),
+    testAccountConnection: (input) => mock.testAccountConnection(input),
+    startOAuthLogin: (input) => mock.startOAuthLogin(input),
+    deleteAccount: (input) => mock.deleteAccount(input),
+    getAutostartStatus: () => mock.getAutostartStatus(),
+    setAutostartEnabled: (input) => mock.setAutostartEnabled(input),
   };
 }
 

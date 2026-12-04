@@ -9,9 +9,11 @@ import type {
   DecisionProvider,
   DistillationRunStatus,
   DistillationTier,
+  FolderFilterRole,
   GenerativeProvider,
   HardRuleMatchType,
   HardRuleSource,
+  MessageFolderRole,
   ProviderRegion,
   TriageMarkScope,
   UrgencyLevel,
@@ -589,4 +591,77 @@ export function getApprovalResolutionMeta(
       badgeClass: "border-border bg-muted text-muted-foreground",
     }
   );
+}
+
+export interface FolderMeta {
+  role: FolderFilterRole;
+  label: string;
+  emptyTitle: string;
+  emptyDescription: string;
+}
+
+export const SYSTEM_FOLDER_LIST: readonly FolderMeta[] = [
+  {
+    role: "inbox",
+    label: "收件箱",
+    emptyTitle: "收件箱暂时为空",
+    emptyDescription:
+      "当前筛选条件下没有可展示的邮件；可以清除过滤条件或同步全部账号。",
+  },
+  {
+    role: "starred",
+    label: "已加星标",
+    emptyTitle: "暂无已加星标邮件",
+    emptyDescription: "在邮件列表或阅读窗格点击星标按钮，即可在此集中查看重要邮件。",
+  },
+  {
+    role: "archive",
+    label: "已归档",
+    emptyTitle: "暂无已归档邮件",
+    emptyDescription: "使用快捷键 e 或归档操作整理过的邮件会保存在这里。",
+  },
+  {
+    role: "spam",
+    label: "垃圾邮件",
+    emptyTitle: "暂无垃圾邮件",
+    emptyDescription: "标记为垃圾邮件的来信会进入这里；如有误判可一键恢复到收件箱。",
+  },
+  {
+    role: "trash",
+    label: "垃圾箱",
+    emptyTitle: "垃圾箱为空",
+    emptyDescription: "移至垃圾箱的邮件可随时恢复到收件箱，或经审阅后彻底清理。",
+  },
+] as const;
+
+const FOLDER_META_BY_ROLE: Record<FolderFilterRole, FolderMeta> = {
+  inbox: SYSTEM_FOLDER_LIST[0]!,
+  starred: SYSTEM_FOLDER_LIST[1]!,
+  archive: SYSTEM_FOLDER_LIST[2]!,
+  spam: SYSTEM_FOLDER_LIST[3]!,
+  trash: SYSTEM_FOLDER_LIST[4]!,
+  all: {
+    role: "all",
+    label: "全部邮件",
+    emptyTitle: "暂无邮件",
+    emptyDescription: "当前筛选条件下没有可展示的邮件。",
+  },
+};
+
+export function getFolderMeta(role: FolderFilterRole): FolderMeta {
+  return FOLDER_META_BY_ROLE[role];
+}
+
+export function resolveEffectiveMessageFolder(
+  messageFolderRole: MessageFolderRole | undefined,
+  activeFolder: FolderFilterRole,
+): FolderFilterRole {
+  if (
+    messageFolderRole === "archive" ||
+    messageFolderRole === "trash" ||
+    messageFolderRole === "spam"
+  ) {
+    return messageFolderRole;
+  }
+  return activeFolder;
 }

@@ -1,10 +1,18 @@
-import { useEffect, useId, useRef, useState, type FormEvent } from "react";
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  type FormEvent,
+} from "react";
 import {
   CheckCircle2Icon,
-  ChevronDownIcon,
-  ChevronRightIcon,
+  GlobeIcon,
+  KeyRoundIcon,
   Loader2Icon,
-  ShieldCheckIcon,
+  PlugZapIcon,
 } from "lucide-react";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -13,19 +21,36 @@ import { DialogFooter } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { toast } from "@/components/ui/toast";
 import { useDebouncedValue } from "@/hooks/use-debounced-value";
-import {
-  ACCOUNT_AUTH_MODE_OPTIONS,
-  getAuthModeLabel,
-  getProviderRegionLabel,
-} from "@/lib/format";
+import { getAuthModeLabel, getProviderRegionLabel } from "@/lib/format";
+import { cn } from "@/lib/utils";
 import {
   isDetectableEmail,
   useCreateAccount,
   useDetectMailProvider,
+  useStartOAuthLogin,
+  useTestAccountConnection,
 } from "@/services/queries/accounts";
 import { sanitizeCredentialError } from "@/services/queries/credentials";
 import { useTriggerAccountSync } from "@/services/queries/messages";
-import type { AccountAuthMode, AccountSummary } from "@/services/transport";
+import type {
+  AccountAuthMode,
+  AccountSummary,
+  StartOAuthLoginResult,
+  TestAccountConnectionResult,
+} from "@/services/transport";
+import { AdvancedServerFields } from "./advanced-server-fields";
+import { ConnectionTestBanner } from "./connection-test-banner";
+import { OAuthLoginSection } from "./oauth-login-section";
+import { PasswordCredentialSection } from "./password-credential-section";
+import { ProviderPresetGrid } from "./provider-preset-grid";
+import {
+  doesPresetMatchEmail,
+  getAuthModeChoiceLabel,
+  getProviderPresetById,
+  getSafeHelpUrl,
+  getSecretFieldCopy,
+  type ProviderPreset,
+} from "./provider-presets";
 
 export interface AddAccountFormProps {
   onClose: () => void;
@@ -45,6 +70,7 @@ interface AccountFormState {
 
 type AccountFieldName = keyof AccountFormState;
 type AccountFormErrors = Partial<Record<AccountFieldName, string>>;
+type SanitizedOAuthState = Omit<StartOAuthLoginResult, "tokenPayloadJson">;
 
 const INITIAL_ACCOUNT_FORM: AccountFormState = {
   email: "",
@@ -56,6 +82,12 @@ const INITIAL_ACCOUNT_FORM: AccountFormState = {
   smtpPort: "465",
   secret: "",
 };
+
+const ALL_AUTH_MODES: ReadonlyArray<AccountAuthMode> = [
+  "oauth2Pkce",
+  "appPassword",
+  "basicTls",
+];
 
 function parseOptionalPort(raw: string): number | undefined {
   const trimmed = raw.trim();
@@ -69,45 +101,47 @@ function parseOptionalPort(raw: string): number | undefined {
   return parsed;
 }
 
-function getSecretLabel(authMode: AccountAuthMode): string {
-  switch (authMode) {
-    case "appPassword":
-      return "客户端授权码";
-    case "oauth2Pkce":
-      return "OAuth2 令牌 / 应用专用密码";
-    case "basicTls":
-      return "邮箱密码";
-  }
-}
-
-function getSecretPlaceholder(authMode: AccountAuthMode): string {
-  switch (authMode) {
-    case "appPassword":
-      return "输入 16 位 IMAP/SMTP 客户端授权码（提交后立即清空）";
-    case "oauth2Pkce":
-      return "输入 OAuth2 访问令牌或应用专用密码（提交后立即清空）";
-    case "basicTls":
-      return "输入邮箱登录密码（提交后立即清空）";
-  }
-}
-
 export function AddAccountForm({
   onClose,
   onAccountCreated,
 }: AddAccountFormProps) {
   const baseId = useId();
   const { createAccount, isPending: isCreating } = useCreateAccount();
+  const { testConnection, isPending: isTestingConnection } =
+    useTestAccountConnection();
+  const { startOAuthLogin, isPending: isAuthorizingOAuth } =
+    useStartOAuthLogin();
   const syncMutation = useTriggerAccountSync();
 
   const [formState, setFormState] = useState<AccountFormState>(INITIAL_ACCOUNT_FORM);
+  const [selectedPresetId, setSelectedPresetId] = useState<string | null>(null);
+  const [presetPriority, setPresetPriority] = useState(false);
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [fieldErrors, setFieldErrors] = useState<AccountFormErrors>({});
   const [submitError, setSubmitError] = useState<string | null>(null);
+  const [connectionResult, setConnectionResult] =
+    useState<TestAccountConnectionResult | null>(null);
+  const [connectionError, setConnectionError] = useState<string | null>(null);
 
+  // Sanitized OAuth2 status (tokenPayloadJson stripped before React state or Query cache).
+  const [oauthState, setOauthState] = useState<SanitizedOAuthState | null>(null);
+  const [oauthError, setOauthError] = useState<string | null>(null);
+  const [clientIdOverride, setClientIdOverride] = useState("");
+  const [clientSecretOverride, setClientSecretOverride] = useState("");
+
+  // Raw token payload lives only in this short-lived ref until encrypted submit/clear/unmount.
+  const oauthTokenPayloadRef = useRef<string | null>(null);
   const submittingRef = useRef(false);
   const lastAppliedSignatureRef = useRef<string | null>(null);
   const userCustomizedDisplayNameRef = useRef(false);
-  const userCustomizedAdvancedRef = useRef(false);
+  const userCustomizedServersRef = useRef(false);
+  const userSelectedAuthModeRef = useRef(false);
+
+  useEffect(() => {
+    return () => {
+      oauthTokenPayloadRef.current = null;
+    };
+  }, []);
 
   const normalizedEmail = formState.email.trim().toLowerCase();
   const debouncedEmail = useDebouncedValue(formState.email, 220);
@@ -121,9 +155,21 @@ export function AddAccountForm({
     !detectionQuery.isFetching;
   const currentDetection = isDetectionCurrent ? (detectionQuery.data ?? null) : null;
 
-  // Apply fresh provider detection to uncustomized fields whenever the email changes.
+  const selectedPreset = useMemo(
+    () => getProviderPresetById(selectedPresetId),
+    [selectedPresetId],
+  );
+  const matchingSelectedPreset = useMemo(
+    () =>
+      doesPresetMatchEmail(selectedPreset, normalizedEmail)
+        ? selectedPreset
+        : null,
+    [normalizedEmail, selectedPreset],
+  );
+
+  // Apply fresh provider detection when email-driven mode is active (`presetPriority === false`).
   useEffect(() => {
-    if (!currentDetection) {
+    if (!currentDetection || presetPriority) {
       return;
     }
     const signature = `${normalizedEmail}|${currentDetection.providerId}|${currentDetection.imapHost}|${currentDetection.smtpHost}`;
@@ -132,28 +178,165 @@ export function AddAccountForm({
     }
     lastAppliedSignatureRef.current = signature;
 
+    setSelectedPresetId((prev) => {
+      if (!prev) {
+        return null;
+      }
+      if (currentDetection.providerId.startsWith("netease_") && prev === "netease_163") {
+        return prev;
+      }
+      return currentDetection.providerId === prev ? prev : null;
+    });
+
+    setFormState((prev) => {
+      const supported =
+        currentDetection.supportedAuthModes.length > 0
+          ? currentDetection.supportedAuthModes
+          : ALL_AUTH_MODES;
+      const keepAuthMode =
+        userSelectedAuthModeRef.current && supported.includes(prev.authMode);
+      const nextAuthMode = keepAuthMode
+        ? prev.authMode
+        : supported.includes(currentDetection.recommendedAuth)
+          ? currentDetection.recommendedAuth
+          : (supported[0] ?? "appPassword");
+
+      if (prev.authMode === "oauth2Pkce" && nextAuthMode !== "oauth2Pkce") {
+        oauthTokenPayloadRef.current = null;
+      }
+
+      return {
+        ...prev,
+        displayName: userCustomizedDisplayNameRef.current
+          ? prev.displayName
+          : currentDetection.displayName,
+        authMode: nextAuthMode,
+        imapHost: userCustomizedServersRef.current
+          ? prev.imapHost
+          : currentDetection.imapHost,
+        imapPort: userCustomizedServersRef.current
+          ? prev.imapPort
+          : String(currentDetection.imapPort),
+        smtpHost: userCustomizedServersRef.current
+          ? prev.smtpHost
+          : currentDetection.smtpHost,
+        smtpPort: userCustomizedServersRef.current
+          ? prev.smtpPort
+          : String(currentDetection.smtpPort),
+      };
+    });
+  }, [currentDetection, normalizedEmail, presetPriority]);
+
+  const effectiveDetection = presetPriority ? null : currentDetection;
+  const activePresetFallback = presetPriority
+    ? selectedPreset
+    : matchingSelectedPreset;
+
+  const effectiveProviderId =
+    effectiveDetection?.providerId ?? activePresetFallback?.providerId;
+  const effectiveSetupHint =
+    effectiveDetection?.setupHint ?? activePresetFallback?.setupHint;
+  const effectiveHelpUrl = getSafeHelpUrl(
+    effectiveDetection?.authHelpUrl ?? activePresetFallback?.authHelpUrl ?? null,
+  );
+  const supportedAuthModes: ReadonlyArray<AccountAuthMode> = useMemo(() => {
+    if (effectiveDetection && effectiveDetection.supportedAuthModes.length > 0) {
+      return effectiveDetection.supportedAuthModes;
+    }
+    if (
+      activePresetFallback &&
+      activePresetFallback.supportedAuthModes.length > 0
+    ) {
+      return activePresetFallback.supportedAuthModes;
+    }
+    return ALL_AUTH_MODES;
+  }, [activePresetFallback, effectiveDetection]);
+
+  const recommendedAuthForScope: AccountAuthMode = useMemo(() => {
+    const candidate =
+      effectiveDetection?.recommendedAuth ??
+      activePresetFallback?.recommendedAuth ??
+      supportedAuthModes[0] ??
+      "appPassword";
+    return supportedAuthModes.includes(candidate)
+      ? candidate
+      : (supportedAuthModes[0] ?? "appPassword");
+  }, [activePresetFallback, effectiveDetection, supportedAuthModes]);
+
+  const clearConnectionFeedback = useCallback(() => {
+    setConnectionResult(null);
+    setConnectionError(null);
+  }, []);
+
+  const clearEphemeralOAuth = useCallback(() => {
+    oauthTokenPayloadRef.current = null;
+    setOauthState(null);
+    setOauthError(null);
+    setClientIdOverride("");
+    setClientSecretOverride("");
+  }, []);
+
+  // Derive active authMode strictly inside `supportedAuthModes` with zero cascading effects.
+  const effectiveAuthMode: AccountAuthMode = supportedAuthModes.includes(
+    formState.authMode,
+  )
+    ? formState.authMode
+    : recommendedAuthForScope;
+
+  const handleSelectPreset = (preset: ProviderPreset) => {
+    setSelectedPresetId(preset.providerId);
+    setPresetPriority(true);
+    userSelectedAuthModeRef.current = false;
+    userCustomizedServersRef.current = false;
+    clearConnectionFeedback();
+    clearEphemeralOAuth();
+    setFieldErrors({});
+    setSubmitError(null);
+
+    if (preset.providerId === "custom") {
+      setAdvancedOpen(true);
+    }
+
     setFormState((prev) => ({
       ...prev,
       displayName: userCustomizedDisplayNameRef.current
         ? prev.displayName
-        : currentDetection.displayName,
-      authMode: userCustomizedAdvancedRef.current
-        ? prev.authMode
-        : currentDetection.recommendedAuth,
-      imapHost: userCustomizedAdvancedRef.current
-        ? prev.imapHost
-        : currentDetection.imapHost,
-      imapPort: userCustomizedAdvancedRef.current
-        ? prev.imapPort
-        : String(currentDetection.imapPort),
-      smtpHost: userCustomizedAdvancedRef.current
-        ? prev.smtpHost
-        : currentDetection.smtpHost,
-      smtpPort: userCustomizedAdvancedRef.current
-        ? prev.smtpPort
-        : String(currentDetection.smtpPort),
+        : preset.title,
+      authMode: preset.recommendedAuth,
+      imapHost: preset.imapHost,
+      imapPort: String(preset.imapPort),
+      smtpHost: preset.smtpHost,
+      smtpPort: String(preset.smtpPort),
+      secret: "",
     }));
-  }, [currentDetection, normalizedEmail]);
+  };
+
+  const handleSelectAuthMode = (nextMode: AccountAuthMode) => {
+    if (!supportedAuthModes.includes(nextMode)) {
+      return;
+    }
+    userSelectedAuthModeRef.current = true;
+    clearConnectionFeedback();
+    if (nextMode !== "oauth2Pkce") {
+      clearEphemeralOAuth();
+    }
+    setFormState((prev) => ({
+      ...prev,
+      authMode: nextMode,
+      secret: nextMode === prev.authMode ? prev.secret : "",
+    }));
+    setFieldErrors((prev) => {
+      if (!prev.secret) {
+        return prev;
+      }
+      const next = { ...prev };
+      delete next.secret;
+      return next;
+    });
+    if (submitError) {
+      setSubmitError(null);
+    }
+  };
 
   const updateField = <K extends AccountFieldName>(
     field: K,
@@ -162,15 +345,26 @@ export function AddAccountForm({
     if (field === "displayName") {
       userCustomizedDisplayNameRef.current = true;
     }
+    if (field === "authMode") {
+      userSelectedAuthModeRef.current = true;
+    }
     if (
-      field === "authMode" ||
       field === "imapHost" ||
       field === "imapPort" ||
       field === "smtpHost" ||
       field === "smtpPort"
     ) {
-      userCustomizedAdvancedRef.current = true;
+      userCustomizedServersRef.current = true;
     }
+    if (field === "email") {
+      setPresetPriority(false);
+      lastAppliedSignatureRef.current = null;
+      clearEphemeralOAuth();
+    }
+    if (field !== "displayName") {
+      clearConnectionFeedback();
+    }
+
     setFormState((prev) => ({ ...prev, [field]: value }));
     setFieldErrors((prev) => {
       if (!prev[field]) {
@@ -185,17 +379,34 @@ export function AddAccountForm({
     }
   };
 
-  const validateForm = (): AccountFormErrors => {
+  const secretCopy = getSecretFieldCopy(
+    effectiveProviderId,
+    effectiveAuthMode,
+    effectiveSetupHint,
+  );
+
+  const resolveEffectiveSecret = (): string =>
+    effectiveAuthMode === "oauth2Pkce"
+      ? (oauthTokenPayloadRef.current ?? "")
+      : formState.secret;
+
+  const validateForAction = (requireDisplayName: boolean): AccountFormErrors => {
     const errors: AccountFormErrors = {};
     if (!isDetectableEmail(formState.email)) {
       errors.email = "请输入有效的邮箱地址（例如 demo@163.com）";
     }
-    if (formState.displayName.trim().length === 0) {
+    if (requireDisplayName && formState.displayName.trim().length === 0) {
       errors.displayName = "请输入账号显示名称";
     }
-    if (formState.secret.trim().length === 0) {
-      errors.secret = `请输入${getSecretLabel(formState.authMode)}`;
+    if (effectiveAuthMode === "oauth2Pkce") {
+      if (resolveEffectiveSecret().trim().length === 0) {
+        errors.secret =
+          "请先点击「使用浏览器授权登录」完成 OAuth2 授权，或切换为应用专用密码";
+      }
+    } else if (formState.secret.trim().length === 0) {
+      errors.secret = `请输入${secretCopy.label}`;
     }
+
     const imapPort = parseOptionalPort(formState.imapPort);
     if (imapPort !== undefined && Number.isNaN(imapPort)) {
       errors.imapPort = "IMAP 端口需为 1–65535 的整数";
@@ -207,13 +418,131 @@ export function AddAccountForm({
     return errors;
   };
 
-  const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    if (submittingRef.current || isCreating) {
+  const handleStartOAuth = async () => {
+    if (isAuthorizingOAuth || isCreating) {
       return;
     }
+    const targetProviderId = effectiveProviderId ?? "gmail";
+    const enteredClientSecret = clientSecretOverride;
+    setOauthError(null);
+    setSubmitError(null);
+    clearConnectionFeedback();
 
-    const errors = validateForm();
+    const tokenBox: { value: string | null } = { value: null };
+    try {
+      const sanitizedResult = await startOAuthLogin(
+        {
+          providerId: targetProviderId,
+          emailHint: formState.email.trim() || undefined,
+          clientIdOverride: clientIdOverride.trim() || undefined,
+          clientSecretOverride: enteredClientSecret.trim() || undefined,
+        },
+        {
+          onTokenPayload: (payload) => {
+            tokenBox.value = payload;
+          },
+        },
+      );
+
+      setClientSecretOverride("");
+
+      if (sanitizedResult.status === "authorized") {
+        const tokenValue = tokenBox.value?.trim() ?? "";
+        if (tokenValue.length === 0) {
+          oauthTokenPayloadRef.current = null;
+          setOauthState(null);
+          setOauthError(
+            "浏览器授权未返回有效令牌负载，请重新授权或改用客户端授权码。",
+          );
+          return;
+        }
+
+        oauthTokenPayloadRef.current = tokenValue;
+        const safeUiState: SanitizedOAuthState = {
+          status: sanitizedResult.status,
+          email: sanitizedResult.email,
+          accessTokenExpiresAt: sanitizedResult.accessTokenExpiresAt,
+          message: sanitizedResult.message,
+        };
+        setOauthState(safeUiState);
+        setFieldErrors((prev) => {
+          if (!prev.secret && !prev.email) {
+            return prev;
+          }
+          const next = { ...prev };
+          delete next.secret;
+          delete next.email;
+          return next;
+        });
+        if (sanitizedResult.email) {
+          const authorizedEmail = sanitizedResult.email;
+          setFormState((prev) => ({
+            ...prev,
+            email: prev.email.trim() ? prev.email : authorizedEmail,
+            displayName: prev.displayName.trim()
+              ? prev.displayName
+              : selectedPreset?.title ??
+                (targetProviderId === "outlook" ? "Outlook" : "Gmail"),
+          }));
+        }
+      } else {
+        oauthTokenPayloadRef.current = null;
+        setOauthState({
+          status: sanitizedResult.status,
+          email: sanitizedResult.email,
+          accessTokenExpiresAt: sanitizedResult.accessTokenExpiresAt,
+          message: sanitizedResult.message,
+        });
+      }
+    } catch (error) {
+      setClientSecretOverride("");
+      oauthTokenPayloadRef.current = null;
+      setOauthState(null);
+      setOauthError(
+        sanitizeCredentialError(
+          error,
+          enteredClientSecret,
+          "浏览器 OAuth2 授权未能完成，请重试或改用应用专用密码。",
+        ),
+      );
+    } finally {
+      tokenBox.value = null;
+    }
+  };
+
+  const buildServerConnectionPayload = () => {
+    const useAdvancedValues =
+      userCustomizedServersRef.current ||
+      presetPriority ||
+      isDetectionCurrent ||
+      Boolean(matchingSelectedPreset);
+    const imapPort = useAdvancedValues
+      ? parseOptionalPort(formState.imapPort)
+      : undefined;
+    const smtpPort = useAdvancedValues
+      ? parseOptionalPort(formState.smtpPort)
+      : undefined;
+
+    return {
+      providerId: effectiveProviderId,
+      imapHost: useAdvancedValues
+        ? formState.imapHost.trim() || undefined
+        : undefined,
+      imapPort:
+        imapPort !== undefined && !Number.isNaN(imapPort) ? imapPort : undefined,
+      smtpHost: useAdvancedValues
+        ? formState.smtpHost.trim() || undefined
+        : undefined,
+      smtpPort:
+        smtpPort !== undefined && !Number.isNaN(smtpPort) ? smtpPort : undefined,
+    };
+  };
+
+  const handleTestConnection = async () => {
+    if (isTestingConnection || isCreating) {
+      return;
+    }
+    const errors = validateForAction(false);
     if (Object.keys(errors).length > 0) {
       setFieldErrors(errors);
       if (errors.imapPort || errors.smtpPort) {
@@ -222,10 +551,47 @@ export function AddAccountForm({
       return;
     }
 
-    const submittedSecret = formState.secret;
-    const useAdvancedValues = userCustomizedAdvancedRef.current || isDetectionCurrent;
-    const imapPort = useAdvancedValues ? parseOptionalPort(formState.imapPort) : undefined;
-    const smtpPort = useAdvancedValues ? parseOptionalPort(formState.smtpPort) : undefined;
+    const activeSecret = resolveEffectiveSecret();
+    const serverPayload = buildServerConnectionPayload();
+    setConnectionResult(null);
+    setConnectionError(null);
+
+    try {
+      const result = await testConnection({
+        email: formState.email.trim(),
+        ...serverPayload,
+        authMode: effectiveAuthMode,
+        secret: activeSecret,
+      });
+      setConnectionResult(result);
+    } catch (error) {
+      setConnectionError(
+        sanitizeCredentialError(
+          error,
+          activeSecret,
+          "连接测试未能完成，请检查网络、端口与授权凭据。",
+        ),
+      );
+    }
+  };
+
+  const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (submittingRef.current || isCreating) {
+      return;
+    }
+
+    const errors = validateForAction(true);
+    if (Object.keys(errors).length > 0) {
+      setFieldErrors(errors);
+      if (errors.imapPort || errors.smtpPort) {
+        setAdvancedOpen(true);
+      }
+      return;
+    }
+
+    const submittedSecret = resolveEffectiveSecret();
+    const serverPayload = buildServerConnectionPayload();
 
     submittingRef.current = true;
     setFieldErrors({});
@@ -235,19 +601,14 @@ export function AddAccountForm({
       const created = await createAccount({
         email: formState.email.trim(),
         displayName: formState.displayName.trim(),
-        providerId: currentDetection?.providerId,
-        authMode: formState.authMode,
-        imapHost: useAdvancedValues ? formState.imapHost.trim() || undefined : undefined,
-        imapPort:
-          imapPort !== undefined && !Number.isNaN(imapPort) ? imapPort : undefined,
-        smtpHost: useAdvancedValues ? formState.smtpHost.trim() || undefined : undefined,
-        smtpPort:
-          smtpPort !== undefined && !Number.isNaN(smtpPort) ? smtpPort : undefined,
+        ...serverPayload,
+        authMode: effectiveAuthMode,
         secret: submittedSecret,
       });
 
-      // Immediately clear plaintext secret in state before closing (unmounting).
+      // Immediately clear plaintext secret / OAuth payload before closing (unmounting).
       setFormState((prev) => ({ ...prev, secret: "" }));
+      clearEphemeralOAuth();
       onClose();
       onAccountCreated?.(created);
 
@@ -257,7 +618,6 @@ export function AddAccountForm({
         description: `${created.email} 的凭据已交由后端主密钥加密存储，正在触发首次同步。`,
       });
 
-      // Do NOT capture `submittedSecret` inside async sync callbacks.
       void syncMutation
         .mutateAsync({ accountId: created.id })
         .then((syncResult) => {
@@ -313,13 +673,18 @@ export function AddAccountForm({
     imapPort: `${baseId}-imap-port`,
     smtpHost: `${baseId}-smtp-host`,
     smtpPort: `${baseId}-smtp-port`,
+    oauthClientId: `${baseId}-oauth-client-id`,
+    oauthClientSecret: `${baseId}-oauth-client-secret`,
   };
 
   const isDetectingNow =
+    !presetPriority &&
     emailDetectable &&
     (normalizedDebouncedEmail !== normalizedEmail ||
       detectionQuery.isPending ||
       detectionQuery.isFetching);
+
+  const canFallbackToAppPassword = supportedAuthModes.includes("appPassword");
 
   return (
     <form onSubmit={handleSubmit} noValidate className="space-y-4">
@@ -329,6 +694,14 @@ export function AddAccountForm({
           <AlertDescription>{submitError}</AlertDescription>
         </Alert>
       )}
+
+      <ProviderPresetGrid
+        selectedPresetId={selectedPresetId}
+        detectedProviderId={currentDetection?.providerId}
+        presetPriority={presetPriority}
+        disabled={isCreating}
+        onSelectPreset={handleSelectPreset}
+      />
 
       {/* Email Address */}
       <div className="space-y-1.5">
@@ -344,7 +717,10 @@ export function AddAccountForm({
           type="email"
           value={formState.email}
           onChange={(event) => updateField("email", event.target.value)}
-          placeholder="例如 demo@163.com / name@qq.com / user@gmail.com"
+          placeholder={
+            selectedPreset?.defaultEmailPlaceholder ??
+            "例如 demo@163.com / name@qq.com / user@gmail.com"
+          }
           disabled={isCreating}
           autoComplete="off"
           spellCheck={false}
@@ -359,7 +735,7 @@ export function AddAccountForm({
       </div>
 
       {/* Live Provider Detection Card */}
-      {emailDetectable && (
+      {!presetPriority && emailDetectable && (
         <div
           role="status"
           aria-live="polite"
@@ -416,6 +792,35 @@ export function AddAccountForm({
         </div>
       )}
 
+      {/* Dynamic Supported Auth Mode Selector (WCAG 2.1 AA toggle group) */}
+      <fieldset className="space-y-1.5">
+        <legend className="text-xs font-medium text-foreground">登录认证方式</legend>
+        <div className="flex flex-wrap gap-1.5">
+          {supportedAuthModes.map((mode) => {
+            const isSelected = effectiveAuthMode === mode;
+            const Icon = mode === "oauth2Pkce" ? GlobeIcon : KeyRoundIcon;
+            return (
+              <button
+                key={mode}
+                type="button"
+                aria-pressed={isSelected}
+                disabled={isCreating}
+                onClick={() => handleSelectAuthMode(mode)}
+                className={cn(
+                  "inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-xs transition-colors focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none disabled:opacity-50",
+                  isSelected
+                    ? "border-foreground bg-muted font-medium text-foreground"
+                    : "border-border bg-background text-muted-foreground hover:bg-muted/40 hover:text-foreground",
+                )}
+              >
+                <Icon className="size-3.5 shrink-0" aria-hidden="true" />
+                <span>{getAuthModeChoiceLabel(mode)}</span>
+              </button>
+            );
+          })}
+        </div>
+      </fieldset>
+
       {/* Display Name */}
       <div className="space-y-1.5">
         <label
@@ -448,216 +853,105 @@ export function AddAccountForm({
         )}
       </div>
 
-      {/* Auth Secret (Zero Plaintext Red Line) */}
-      <div className="space-y-1.5">
-        <label
-          htmlFor={fieldIds.secret}
-          className="block text-xs font-medium text-foreground"
-        >
-          {getSecretLabel(formState.authMode)}
-        </label>
-        <Input
-          id={fieldIds.secret}
-          name="accountSecret"
-          type="password"
-          value={formState.secret}
-          onChange={(event) => updateField("secret", event.target.value)}
-          placeholder={getSecretPlaceholder(formState.authMode)}
-          disabled={isCreating}
-          autoComplete="new-password"
-          autoCapitalize="off"
-          autoCorrect="off"
-          spellCheck={false}
-          aria-invalid={Boolean(fieldErrors.secret)}
-          aria-describedby={fieldErrors.secret ? `${fieldIds.secret}-err` : undefined}
+      {/* Auth Flow Branch: OAuth2 PKCE vs Password / App Password / Auth Code */}
+      {effectiveAuthMode === "oauth2Pkce" ? (
+        <OAuthLoginSection
+          fieldIds={fieldIds}
+          emailFallback={formState.email}
+          oauthState={oauthState}
+          oauthError={oauthError}
+          clientIdOverride={clientIdOverride}
+          clientSecretOverride={clientSecretOverride}
+          secretError={fieldErrors.secret}
+          isAuthorizing={isAuthorizingOAuth}
+          isSubmitting={isCreating}
+          canFallbackToAppPassword={canFallbackToAppPassword}
+          onClientIdChange={setClientIdOverride}
+          onClientSecretChange={setClientSecretOverride}
+          onStartOAuth={() => void handleStartOAuth()}
+          onFallbackToAppPassword={() => handleSelectAuthMode("appPassword")}
         />
-        {fieldErrors.secret && (
-          <p id={`${fieldIds.secret}-err`} role="alert" className="text-xs text-destructive">
-            {fieldErrors.secret}
-          </p>
-        )}
-        <p className="flex items-center gap-1 text-[11px] text-muted-foreground">
-          <ShieldCheckIcon className="size-3 shrink-0" aria-hidden="true" />
-          零明文留存：提交成功后立即清空输入框，前端不写入任何本地存储。
-        </p>
-      </div>
+      ) : (
+        <PasswordCredentialSection
+          secretInputId={fieldIds.secret}
+          secret={formState.secret}
+          secretCopy={secretCopy}
+          effectiveHelpUrl={effectiveHelpUrl}
+          secretError={fieldErrors.secret}
+          disabled={isCreating}
+          onChangeSecret={(value) => updateField("secret", value)}
+        />
+      )}
 
-      {/* Collapsible Advanced Configuration */}
-      <div className="rounded-lg border border-border/80">
-        <button
-          type="button"
-          aria-expanded={advancedOpen}
-          onClick={() => setAdvancedOpen((prev) => !prev)}
-          className="flex w-full items-center justify-between px-3 py-2 text-left text-xs font-medium text-foreground hover:bg-muted/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-        >
-          <span>高级配置（认证模式与自定义 IMAP / SMTP）</span>
-          {advancedOpen ? (
-            <ChevronDownIcon className="size-3.5 text-muted-foreground" aria-hidden="true" />
-          ) : (
-            <ChevronRightIcon className="size-3.5 text-muted-foreground" aria-hidden="true" />
-          )}
-        </button>
+      <ConnectionTestBanner
+        connectionResult={connectionResult}
+        connectionError={connectionError}
+      />
 
-        {advancedOpen && (
-          <div className="space-y-3 border-t border-border/80 p-3">
-            <div className="space-y-1.5">
-              <label
-                htmlFor={fieldIds.authMode}
-                className="block text-xs font-medium text-foreground"
-              >
-                认证方式
-              </label>
-              <div className="relative">
-                <select
-                  id={fieldIds.authMode}
-                  name="accountAuthMode"
-                  value={formState.authMode}
-                  onChange={(event) =>
-                    updateField("authMode", event.target.value as AccountAuthMode)
-                  }
-                  disabled={isCreating}
-                  className="h-8 w-full min-w-0 appearance-none rounded-lg border border-input bg-transparent py-1 pr-8 pl-2.5 text-xs text-foreground outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 disabled:opacity-50 dark:bg-input/30"
-                >
-                  {ACCOUNT_AUTH_MODE_OPTIONS.map((option) => (
-                    <option key={option.value} value={option.value}>
-                      {option.label}
-                    </option>
-                  ))}
-                </select>
-                <ChevronDownIcon
-                  className="pointer-events-none absolute top-1/2 right-2.5 size-3.5 -translate-y-1/2 text-muted-foreground"
-                  aria-hidden="true"
-                />
-              </div>
-            </div>
+      <AdvancedServerFields
+        open={advancedOpen}
+        onToggleOpen={() => setAdvancedOpen((prev) => !prev)}
+        fieldIds={fieldIds}
+        authMode={effectiveAuthMode}
+        supportedAuthModes={supportedAuthModes}
+        imapHost={formState.imapHost}
+        imapPort={formState.imapPort}
+        smtpHost={formState.smtpHost}
+        smtpPort={formState.smtpPort}
+        imapPortError={fieldErrors.imapPort}
+        smtpPortError={fieldErrors.smtpPort}
+        disabled={isCreating}
+        onSelectAuthMode={handleSelectAuthMode}
+        onChangeField={(field, value) => updateField(field, value)}
+      />
 
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-              <div className="space-y-1.5 sm:col-span-2">
-                <label
-                  htmlFor={fieldIds.imapHost}
-                  className="block text-xs font-medium text-foreground"
-                >
-                  IMAP 主机
-                </label>
-                <Input
-                  id={fieldIds.imapHost}
-                  name="imapHost"
-                  value={formState.imapHost}
-                  onChange={(event) => updateField("imapHost", event.target.value)}
-                  placeholder="例如 imap.163.com"
-                  disabled={isCreating}
-                  spellCheck={false}
-                  className="h-8 text-xs"
-                />
-              </div>
-              <div className="space-y-1.5">
-                <label
-                  htmlFor={fieldIds.imapPort}
-                  className="block text-xs font-medium text-foreground"
-                >
-                  IMAP 端口
-                </label>
-                <Input
-                  id={fieldIds.imapPort}
-                  name="imapPort"
-                  inputMode="numeric"
-                  value={formState.imapPort}
-                  onChange={(event) => updateField("imapPort", event.target.value)}
-                  placeholder="993"
-                  disabled={isCreating}
-                  aria-invalid={Boolean(fieldErrors.imapPort)}
-                  aria-describedby={
-                    fieldErrors.imapPort ? `${fieldIds.imapPort}-err` : undefined
-                  }
-                  className="h-8 text-xs"
-                />
-                {fieldErrors.imapPort && (
-                  <p
-                    id={`${fieldIds.imapPort}-err`}
-                    role="alert"
-                    className="text-[11px] text-destructive"
-                  >
-                    {fieldErrors.imapPort}
-                  </p>
-                )}
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-              <div className="space-y-1.5 sm:col-span-2">
-                <label
-                  htmlFor={fieldIds.smtpHost}
-                  className="block text-xs font-medium text-foreground"
-                >
-                  SMTP 主机
-                </label>
-                <Input
-                  id={fieldIds.smtpHost}
-                  name="smtpHost"
-                  value={formState.smtpHost}
-                  onChange={(event) => updateField("smtpHost", event.target.value)}
-                  placeholder="例如 smtp.163.com"
-                  disabled={isCreating}
-                  spellCheck={false}
-                  className="h-8 text-xs"
-                />
-              </div>
-              <div className="space-y-1.5">
-                <label
-                  htmlFor={fieldIds.smtpPort}
-                  className="block text-xs font-medium text-foreground"
-                >
-                  SMTP 端口
-                </label>
-                <Input
-                  id={fieldIds.smtpPort}
-                  name="smtpPort"
-                  inputMode="numeric"
-                  value={formState.smtpPort}
-                  onChange={(event) => updateField("smtpPort", event.target.value)}
-                  placeholder="465"
-                  disabled={isCreating}
-                  aria-invalid={Boolean(fieldErrors.smtpPort)}
-                  aria-describedby={
-                    fieldErrors.smtpPort ? `${fieldIds.smtpPort}-err` : undefined
-                  }
-                  className="h-8 text-xs"
-                />
-                {fieldErrors.smtpPort && (
-                  <p
-                    id={`${fieldIds.smtpPort}-err`}
-                    role="alert"
-                    className="text-[11px] text-destructive"
-                  >
-                    {fieldErrors.smtpPort}
-                  </p>
-                )}
-              </div>
-            </div>
-          </div>
-        )}
-      </div>
-
-      <DialogFooter>
+      <DialogFooter className="flex-wrap gap-2 sm:justify-between">
         <Button
           type="button"
           variant="outline"
           size="sm"
-          disabled={isCreating}
-          onClick={onClose}
+          disabled={isTestingConnection || isCreating || isAuthorizingOAuth}
+          onClick={() => void handleTestConnection()}
+          className="gap-1.5"
         >
-          取消
-        </Button>
-        <Button type="submit" size="sm" disabled={isCreating}>
-          {isCreating ? (
+          {isTestingConnection ? (
             <>
               <Loader2Icon className="size-3.5 animate-spin" aria-hidden="true" />
-              正在加密添加...
+              正在测活...
             </>
           ) : (
-            "确认添加并同步"
+            <>
+              <PlugZapIcon className="size-3.5" aria-hidden="true" />
+              测试连接
+            </>
           )}
         </Button>
+
+        <div className="flex items-center gap-2">
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={isCreating}
+            onClick={onClose}
+          >
+            取消
+          </Button>
+          <Button
+            type="submit"
+            size="sm"
+            disabled={isCreating || isAuthorizingOAuth}
+          >
+            {isCreating ? (
+              <>
+                <Loader2Icon className="size-3.5 animate-spin" aria-hidden="true" />
+                正在加密添加...
+              </>
+            ) : (
+              "确认添加并同步"
+            )}
+          </Button>
+        </div>
       </DialogFooter>
     </form>
   );

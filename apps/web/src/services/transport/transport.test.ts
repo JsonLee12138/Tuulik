@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   BrowserMockTransport,
   DEFAULT_MOCK_ACCOUNTS,
@@ -18,6 +18,10 @@ vi.mock("@tauri-apps/api/core", () => ({
 }));
 
 describe("Tuulik Transport Layer", () => {
+  beforeEach(() => {
+    window.localStorage.clear();
+  });
+
   it("detects Tauri runtime strictly via __TAURI_INTERNALS__", () => {
     expect(isTauriRuntime(undefined)).toBe(false);
     expect(isTauriRuntime({})).toBe(false);
@@ -254,6 +258,9 @@ describe("Tuulik Transport Layer", () => {
       smtpHost: "smtp.163.com",
       smtpPort: 465,
       recommendedAuth: "appPassword" as const,
+      supportedAuthModes: ["appPassword" as const],
+      oauthSupported: false,
+      authHelpUrl: "https://help.mail.163.com",
       requiresRfc2971Id: true,
       maxConcurrentConnections: 2,
       setupHint: "已启用 RFC 2971 ID 兼容",
@@ -309,6 +316,7 @@ describe("Tuulik Transport Layer", () => {
       subject: "验证码 849216",
       categoryId: "verification",
       urgency: "instant",
+      folderRole: "inbox" as const,
       isRead: false,
       isStarred: false,
       receivedAt: "2026-12-03T12:00:00Z",
@@ -1134,5 +1142,322 @@ describe("Tuulik Transport Layer", () => {
       messageId: "msg-otp-aliyun-01",
     });
     expect(unsupportedUnsub.status).toBe("unsupported");
+  });
+
+  it("invokes all 10 Polish Sprint Tauri commands with flat top-level camelCase payloads", async () => {
+    const folderCounts = {
+      inboxUnread: 9,
+      inboxTotal: 14,
+      starredTotal: 3,
+      archiveTotal: 2,
+      spamTotal: 2,
+      trashTotal: 4,
+    };
+    const batchMutation = {
+      status: "completed" as const,
+      affectedCount: 1,
+      auditId: "audit-1",
+      errors: [],
+    };
+    const testConnection = {
+      ok: true,
+      imapLatencyMs: 42,
+      detectedCapabilities: ["IMAP4rev1", "IDLE", "ID (RFC 2971)"],
+      message: "连接测试成功",
+    };
+    const oauthLogin = {
+      status: "authorized" as const,
+      email: "alice@gmail.com",
+      accessTokenExpiresAt: "2026-12-04T12:00:00Z",
+      tokenPayloadJson: "{\"tokenType\":\"Bearer\"}",
+      message: "OK",
+    };
+    const autostartStatus = {
+      enabled: true,
+      supported: true,
+      platform: "macos",
+      method: "launchd",
+      target: "~/Library/LaunchAgents/dev.tuulik.daemon.plist",
+      requiresApproval: false,
+    };
+
+    const invoker = vi.fn(async (command: string) => {
+      switch (command) {
+        case TUULIK_COMMANDS.listMessages:
+          return { items: [], total: 0, hasMore: false };
+        case TUULIK_COMMANDS.getFolderCounts:
+          return folderCounts;
+        case TUULIK_COMMANDS.setMessageStarred:
+          return { updatedCount: 2 };
+        case TUULIK_COMMANDS.restoreMessages:
+        case TUULIK_COMMANDS.reportSpam:
+        case TUULIK_COMMANDS.markNotSpam:
+          return batchMutation;
+        case TUULIK_COMMANDS.testAccountConnection:
+          return testConnection;
+        case TUULIK_COMMANDS.startOAuthLogin:
+          return oauthLogin;
+        case TUULIK_COMMANDS.deleteAccount:
+          return { deleted: true };
+        case TUULIK_COMMANDS.getAutostartStatus:
+        case TUULIK_COMMANDS.setAutostartEnabled:
+          return autostartStatus;
+        default:
+          throw new Error(`Unexpected command: ${command}`);
+      }
+    });
+
+    const transport = new TauriTransport(
+      invoker as <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>,
+    );
+
+    await transport.listMessages({ folderRole: "inbox", limit: 10, offset: 0 });
+    expect(await transport.getFolderCounts({ accountId: "acc-1" })).toEqual(
+      folderCounts,
+    );
+    expect(await transport.getFolderCounts()).toEqual(folderCounts);
+    expect(
+      await transport.setMessageStarred({
+        messageIds: ["m1", "m2"],
+        isStarred: true,
+      }),
+    ).toEqual({ updatedCount: 2 });
+    expect(
+      await transport.restoreMessages({
+        messageIds: ["m1"],
+        targetFolder: "inbox",
+      }),
+    ).toEqual(batchMutation);
+    expect(await transport.reportSpam({ messageIds: ["m1"] })).toEqual(
+      batchMutation,
+    );
+    expect(await transport.markNotSpam({ messageIds: ["m1"] })).toEqual(
+      batchMutation,
+    );
+    expect(
+      await transport.testAccountConnection({
+        email: "demo@163.com",
+        providerId: "netease_163",
+        authMode: "appPassword",
+        imapHost: "imap.163.com",
+        imapPort: 993,
+        smtpHost: undefined,
+        smtpPort: undefined,
+        secret: "auth-code",
+      }),
+    ).toEqual(testConnection);
+    expect(
+      await transport.startOAuthLogin({
+        providerId: "gmail",
+        emailHint: "alice@gmail.com",
+        clientIdOverride: "cid-1",
+        clientSecretOverride: undefined,
+      }),
+    ).toEqual(oauthLogin);
+    expect(await transport.deleteAccount({ accountId: "acc-1" })).toEqual({
+      deleted: true,
+    });
+    expect(await transport.getAutostartStatus()).toEqual(autostartStatus);
+    expect(await transport.setAutostartEnabled({ enabled: true })).toEqual(
+      autostartStatus,
+    );
+
+    expect(invoker).toHaveBeenNthCalledWith(1, "list_messages", {
+      folderRole: "inbox",
+      limit: 10,
+      offset: 0,
+    });
+    expect(invoker).toHaveBeenNthCalledWith(2, "get_folder_counts", {
+      accountId: "acc-1",
+    });
+    expect(invoker).toHaveBeenNthCalledWith(3, "get_folder_counts", {});
+    expect(invoker).toHaveBeenNthCalledWith(4, "set_message_starred", {
+      messageIds: ["m1", "m2"],
+      isStarred: true,
+    });
+    expect(invoker).toHaveBeenNthCalledWith(5, "restore_messages", {
+      messageIds: ["m1"],
+      targetFolder: "inbox",
+    });
+    expect(invoker).toHaveBeenNthCalledWith(6, "report_spam", {
+      messageIds: ["m1"],
+    });
+    expect(invoker).toHaveBeenNthCalledWith(7, "mark_not_spam", {
+      messageIds: ["m1"],
+    });
+    expect(invoker).toHaveBeenNthCalledWith(8, "test_account_connection", {
+      email: "demo@163.com",
+      providerId: "netease_163",
+      authMode: "appPassword",
+      imapHost: "imap.163.com",
+      imapPort: 993,
+      secret: "auth-code",
+    });
+    expect(invoker).toHaveBeenNthCalledWith(9, "start_oauth_login", {
+      providerId: "gmail",
+      emailHint: "alice@gmail.com",
+      clientIdOverride: "cid-1",
+    });
+    expect(invoker).toHaveBeenNthCalledWith(10, "delete_account", {
+      accountId: "acc-1",
+    });
+    expect(invoker).toHaveBeenNthCalledWith(11, "get_autostart_status");
+    expect(invoker).toHaveBeenNthCalledWith(12, "set_autostart_enabled", {
+      enabled: true,
+    });
+  });
+
+  it("supports Polish Sprint stateful folder isolation, OAuth2, connection tests, deleteAccount, and autostart in BrowserMockTransport", async () => {
+    const transport = new BrowserMockTransport({
+      oauthClientIdRequiredProviders: ["outlook"],
+    });
+
+    // 1. Provider detection extended fields
+    const gmailMeta = await transport.detectMailProvider({ email: "a@gmail.com" });
+    expect(gmailMeta.supportedAuthModes).toEqual(["oauth2Pkce", "appPassword"]);
+    expect(gmailMeta.oauthSupported).toBe(true);
+    expect(gmailMeta.authHelpUrl).toMatch(/^https:\/\//);
+
+    const qqMeta = await transport.detectMailProvider({ email: "1001@qq.com" });
+    expect(qqMeta.supportedAuthModes).toEqual(["appPassword"]);
+    expect(qqMeta.oauthSupported).toBe(false);
+    expect(qqMeta.setupHint).toContain("而非 QQ 登录密码");
+
+    // 2. Folder isolation + counts + star + archive/restore + spam/not-spam
+    const initialCounts = await transport.getFolderCounts();
+    expect(initialCounts).toEqual({
+      inboxUnread: 9,
+      inboxTotal: 14,
+      starredTotal: 3,
+      archiveTotal: 2,
+      spamTotal: 2,
+      trashTotal: 4,
+    });
+
+    const inboxList = await transport.listMessages({ limit: 50 });
+    expect(inboxList.items.every((item) => item.folderRole === "inbox")).toBe(true);
+
+    const archiveList = await transport.listMessages({
+      folderRole: "archive",
+      limit: 50,
+    });
+    expect(archiveList.total).toBe(2);
+    expect(archiveList.items.every((item) => item.folderRole === "archive")).toBe(
+      true,
+    );
+
+    const starredList = await transport.listMessages({
+      folderRole: "starred",
+      limit: 50,
+    });
+    expect(starredList.total).toBe(3);
+
+    // Star an unread inbox message -> starredTotal becomes 4
+    await transport.setMessageStarred({
+      messageIds: ["msg-otp-aliyun-01"],
+      isStarred: true,
+    });
+    expect((await transport.getFolderCounts()).starredTotal).toBe(4);
+
+    // Archive it -> leaves inbox, appears in archive, starredTotal remains 4 (inbox+archive)
+    await transport.executeCleanup({
+      action: "archive",
+      messageIds: ["msg-otp-aliyun-01"],
+    });
+    const afterArchiveCounts = await transport.getFolderCounts();
+    expect(afterArchiveCounts.inboxTotal).toBe(13);
+    expect(afterArchiveCounts.inboxUnread).toBe(8);
+    expect(afterArchiveCounts.archiveTotal).toBe(3);
+    expect(afterArchiveCounts.starredTotal).toBe(4);
+
+    // Restore back to inbox
+    const restored = await transport.restoreMessages({
+      messageIds: ["msg-otp-aliyun-01"],
+      targetFolder: "inbox",
+    });
+    expect(restored.status).toBe("completed");
+    expect((await transport.getFolderCounts()).inboxTotal).toBe(14);
+
+    // Report spam -> leaves inbox & starredTotal excludes spam
+    await transport.reportSpam({ messageIds: ["msg-otp-aliyun-01"] });
+    const afterSpamCounts = await transport.getFolderCounts();
+    expect(afterSpamCounts.inboxTotal).toBe(13);
+    expect(afterSpamCounts.spamTotal).toBe(3);
+    expect(afterSpamCounts.starredTotal).toBe(3);
+
+    // Mark not spam -> returns to inbox & restores starredTotal
+    await transport.markNotSpam({ messageIds: ["msg-otp-aliyun-01"] });
+    const afterNotSpamCounts = await transport.getFolderCounts();
+    expect(afterNotSpamCounts.inboxTotal).toBe(14);
+    expect(afterNotSpamCounts.spamTotal).toBe(2);
+    expect(afterNotSpamCounts.starredTotal).toBe(4);
+
+    // 3. Connection test & secret redaction
+    const testSecret = "SECRET-AUTH-TOKEN-0001";
+    const okConn = await transport.testAccountConnection({
+      email: "demo@163.com",
+      providerId: "netease_163",
+      authMode: "appPassword",
+      secret: testSecret,
+    });
+    expect(okConn.ok).toBe(true);
+    expect(okConn.imapLatencyMs).toBeGreaterThan(0);
+    expect(okConn.detectedCapabilities).toContain("ID (RFC 2971)");
+    expect(JSON.stringify(okConn)).not.toContain(testSecret);
+
+    const badConn = await transport.testAccountConnection({
+      email: "badauth@163.com",
+      providerId: "netease_163",
+      authMode: "appPassword",
+      secret: "INVALID-PASS-999",
+    });
+    expect(badConn.ok).toBe(false);
+    expect(JSON.stringify(badConn)).not.toContain("INVALID-PASS-999");
+
+    // 4. OAuth2 PKCE authorized + clientIdRequired + override
+    const gmailOAuth = await transport.startOAuthLogin({
+      providerId: "gmail",
+      emailHint: "alice@gmail.com",
+    });
+    expect(gmailOAuth.status).toBe("authorized");
+    expect(gmailOAuth.email).toBe("alice@gmail.com");
+
+    const outlookNeedsClientId = await transport.startOAuthLogin({
+      providerId: "outlook",
+      emailHint: "bob@outlook.com",
+    });
+    expect(outlookNeedsClientId.status).toBe("clientIdRequired");
+
+    const outlookWithOverride = await transport.startOAuthLogin({
+      providerId: "outlook",
+      emailHint: "bob@outlook.com",
+      clientIdOverride: "byo-client-id-123",
+    });
+    expect(outlookWithOverride.status).toBe("authorized");
+
+    // 5. Autostart state persistence across fresh BrowserMockTransport instances
+    expect((await transport.getAutostartStatus()).enabled).toBe(false);
+    const enabledAutostart = await transport.setAutostartEnabled({ enabled: true });
+    expect(enabledAutostart.enabled).toBe(true);
+    expect((await transport.getAutostartStatus()).enabled).toBe(true);
+
+    const reloadedTransport = new BrowserMockTransport();
+    expect((await reloadedTransport.getAutostartStatus()).enabled).toBe(true);
+
+    await reloadedTransport.setAutostartEnabled({ enabled: false });
+    expect((await new BrowserMockTransport().getAutostartStatus()).enabled).toBe(
+      false,
+    );
+
+    // 6. Delete account removes account & cascades messages
+    expect(await transport.deleteAccount({ accountId: "acc-qq-archive" })).toEqual({
+      deleted: true,
+    });
+    expect(await transport.deleteAccount({ accountId: "acc-qq-archive" })).toEqual({
+      deleted: false,
+    });
+    const remainingAccounts = await transport.listAccounts();
+    expect(remainingAccounts.some((acc) => acc.id === "acc-qq-archive")).toBe(false);
+    expect((await transport.getFolderCounts()).inboxTotal).toBeLessThan(14);
   });
 });

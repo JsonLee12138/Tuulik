@@ -11,6 +11,10 @@ export const tuulikQueryKeys = {
   daemonStatus: () => [...tuulikQueryKeys.all, "daemon-status"] as const,
   accounts: () => [...tuulikQueryKeys.all, "accounts"] as const,
   categories: () => [...tuulikQueryKeys.all, "categories"] as const,
+  folderCountsAll: () => [...tuulikQueryKeys.all, "folder-counts"] as const,
+  folderCounts: (accountId?: string) =>
+    [...tuulikQueryKeys.folderCountsAll(), accountId ?? "all"] as const,
+  autostartStatus: () => [...tuulikQueryKeys.all, "autostart-status"] as const,
   pendingApprovals: () => [...tuulikQueryKeys.all, "pending-approvals"] as const,
   aiRoutingStatus: () => [...tuulikQueryKeys.all, "ai-routing-status"] as const,
   aiConfig: () => [...tuulikQueryKeys.all, "ai-config"] as const,
@@ -75,9 +79,24 @@ export function aiRoutingStatusQueryOptions(transport: TuulikTransport) {
   });
 }
 
-export function useDaemonStatus() {
+export function folderCountsQueryOptions(
+  transport: TuulikTransport,
+  accountId?: string,
+) {
+  return queryOptions({
+    queryKey: tuulikQueryKeys.folderCounts(accountId),
+    queryFn: () =>
+      transport.getFolderCounts(accountId ? { accountId } : {}),
+    staleTime: 15_000,
+  });
+}
+
+export function useDaemonStatus(options?: { enabled?: boolean }) {
   const transport = useTuulikTransport();
-  return useQuery(daemonStatusQueryOptions(transport));
+  return useQuery({
+    ...daemonStatusQueryOptions(transport),
+    enabled: options?.enabled ?? true,
+  });
 }
 
 export function useAccounts() {
@@ -95,7 +114,15 @@ export function usePendingApprovals() {
   return useQuery(pendingApprovalsQueryOptions(transport));
 }
 
-export function useAiRoutingStatus() {
+export function useAiRoutingStatus(options?: { enabled?: boolean }) {
   const transport = useTuulikTransport();
-  return useQuery(aiRoutingStatusQueryOptions(transport));
+  return useQuery({
+    ...aiRoutingStatusQueryOptions(transport),
+    enabled: options?.enabled ?? true,
+  });
+}
+
+export function useFolderCounts(accountId?: string) {
+  const transport = useTuulikTransport();
+  return useQuery(folderCountsQueryOptions(transport, accountId));
 }

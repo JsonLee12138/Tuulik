@@ -10,42 +10,52 @@
 
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
-import { Route as SettingsCredentialsRouteImport } from './routes/settings.credentials'
+import { Route as SettingsRouteImport } from './routes/settings'
+import { Route as SettingsCredentialsRouteImport } from './routes/settings_.credentials'
 
 const IndexRoute = IndexRouteImport.update({
   id: '/',
   path: '/',
   getParentRoute: () => rootRouteImport,
 } as any)
+const SettingsRoute = SettingsRouteImport.update({
+  id: '/settings',
+  path: '/settings',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const SettingsCredentialsRoute = SettingsCredentialsRouteImport.update({
-  id: '/settings/credentials',
+  id: '/settings_/credentials',
   path: '/settings/credentials',
   getParentRoute: () => rootRouteImport,
 } as any)
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
+  '/settings': typeof SettingsRoute
   '/settings/credentials': typeof SettingsCredentialsRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
+  '/settings': typeof SettingsRoute
   '/settings/credentials': typeof SettingsCredentialsRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
-  '/settings/credentials': typeof SettingsCredentialsRoute
+  '/settings': typeof SettingsRoute
+  '/settings_/credentials': typeof SettingsCredentialsRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
-  fullPaths: '/' | '/settings/credentials'
+  fullPaths: '/' | '/settings' | '/settings/credentials'
   fileRoutesByTo: FileRoutesByTo
-  to: '/' | '/settings/credentials'
-  id: '__root__' | '/' | '/settings/credentials'
+  to: '/' | '/settings' | '/settings/credentials'
+  id: '__root__' | '/' | '/settings' | '/settings_/credentials'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
+  SettingsRoute: typeof SettingsRoute
   SettingsCredentialsRoute: typeof SettingsCredentialsRoute
 }
 
@@ -58,8 +68,15 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof IndexRouteImport
       parentRoute: typeof rootRouteImport
     }
-    '/settings/credentials': {
-      id: '/settings/credentials'
+    '/settings': {
+      id: '/settings'
+      path: '/settings'
+      fullPath: '/settings'
+      preLoaderRoute: typeof SettingsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/settings_/credentials': {
+      id: '/settings_/credentials'
       path: '/settings/credentials'
       fullPath: '/settings/credentials'
       preLoaderRoute: typeof SettingsCredentialsRouteImport
@@ -70,6 +87,7 @@ declare module '@tanstack/react-router' {
 
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
+  SettingsRoute: SettingsRoute,
   SettingsCredentialsRoute: SettingsCredentialsRoute,
 }
 export const routeTree = rootRouteImport

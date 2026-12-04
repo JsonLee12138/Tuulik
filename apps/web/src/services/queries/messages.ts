@@ -6,13 +6,20 @@ import {
   useQueryClient,
 } from "@tanstack/react-query";
 import type {
+  BatchMessageMutationResult,
   ListMessagesInput,
   ListMessagesResult,
   MarkMessageReadInput,
   MarkMessageReadResult,
+  MarkNotSpamInput,
   MessageDetail,
+  MessageFolderRole,
   MessageSearchHit,
+  ReportSpamInput,
+  RestoreMessagesInput,
   SearchMessagesInput,
+  SetMessageStarredInput,
+  SetMessageStarredResult,
   TriggerAccountSyncInput,
   TriggerAccountSyncResult,
 } from "@/services/transport";
@@ -27,9 +34,11 @@ export function useInfiniteMessages(
 ) {
   const transport = useTuulikTransport();
   const limit = filters.limit ?? DEFAULT_MESSAGE_PAGE_SIZE;
+  const folderRole = filters.folderRole ?? "inbox";
   const normalizedFilters: Omit<ListMessagesInput, "offset"> = {
     accountId: filters.accountId,
     categoryId: filters.categoryId,
+    folderRole,
     unreadOnly: filters.unreadOnly,
     limit,
   };
@@ -47,6 +56,7 @@ export function useInfiniteMessages(
       transport.listMessages({
         accountId: normalizedFilters.accountId,
         categoryId: normalizedFilters.categoryId,
+        folderRole,
         unreadOnly: normalizedFilters.unreadOnly,
         limit,
         offset: pageParam,
@@ -242,6 +252,7 @@ export function useMarkMessageRead() {
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: tuulikQueryKeys.accounts() }),
         queryClient.invalidateQueries({ queryKey: tuulikQueryKeys.categories() }),
+        queryClient.invalidateQueries({ queryKey: tuulikQueryKeys.folderCountsAll() }),
         queryClient.invalidateQueries({
           queryKey: [...tuulikQueryKeys.messages(), "list"],
         }),
@@ -278,9 +289,372 @@ export function useTriggerAccountSync() {
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: tuulikQueryKeys.accounts() }),
         queryClient.invalidateQueries({ queryKey: tuulikQueryKeys.categories() }),
+        queryClient.invalidateQueries({ queryKey: tuulikQueryKeys.folderCountsAll() }),
         queryClient.invalidateQueries({ queryKey: tuulikQueryKeys.messages() }),
         queryClient.invalidateQueries({ queryKey: tuulikQueryKeys.daemonStatus() }),
       ]);
+    },
+  });
+}
+
+interface PruneListCacheOptions {
+  onlyWhen?: (queryKey: readonly unknown[]) => boolean;
+  pruneSearch?: boolean;
+  updateFolderRoleTo?: MessageFolderRole;
+}
+
+function pruneMessagesFromListCaches(
+  queryClient: ReturnType<typeof useQueryClient>,
+  appliedIds: string[],
+  options: PruneListCacheOptions = {},
+) {
+  if (appliedIds.length === 0) {
+    return;
+  }
+  const appliedSet = new Set(appliedIds);
+  const listPrefix = [...tuulikQueryKeys.messages(), "list"] as const;
+  const searchPrefix = [...tuulikQueryKeys.messages(), "search"] as const;
+
+  const lists = queryClient.getQueriesData<
+    InfiniteData<ListMessagesResult, number>
+  >({
+    queryKey: listPrefix,
+  });
+  for (const [queryKey, previous] of lists) {
+    if (!previous) {
+      continue;
+    }
+    const shouldPrune = options.onlyWhen ? options.onlyWhen(queryKey) : true;
+    if (!shouldPrune) {
+      if (options.updateFolderRoleTo) {
+        const nextRole = options.updateFolderRoleTo;
+        let changed = false;
+        const nextPages = previous.pages.map((page) => {
+          let pageChanged = false;
+          const nextItems = page.items.map((item) => {
+            if (appliedSet.has(item.id) && item.folderRole !== nextRole) {
+              pageChanged = true;
+              return { ...item, folderRole: nextRole };
+            }
+            return item;
+          });
+          if (pageChanged) {
+            changed = true;
+          }
+          return pageChanged ? { ...page, items: nextItems } : page;
+        });
+        if (changed) {
+          queryClient.setQueryData<InfiniteData<ListMessagesResult, number>>(
+            queryKey,
+            { ...previous, pages: nextPages },
+          );
+        }
+      }
+      continue;
+    }
+    let totalRemoved = 0;
+    const filteredPages = previous.pages.map((page) => {
+      const nextItems = page.items.filter((item) => !appliedSet.has(item.id));
+      totalRemoved += page.items.length - nextItems.length;
+      return { page, nextItems };
+    });
+    if (totalRemoved === 0) {
+      continue;
+    }
+    queryClient.setQueryData<InfiniteData<ListMessagesResult, number>>(
+      queryKey,
+      {
+        ...previous,
+        pages: filteredPages.map(({ page, nextItems }) => ({
+          ...page,
+          items: nextItems,
+          total: Math.max(0, page.total - totalRemoved),
+        })),
+      },
+    );
+  }
+
+  if (options.pruneSearch !== false) {
+    queryClient.setQueriesData<MessageSearchHit[]>(
+      { queryKey: searchPrefix },
+      (previous) => {
+        if (!previous) {
+          return previous;
+        }
+        const next = previous.filter((hit) => !appliedSet.has(hit.id));
+        return next.length === previous.length ? previous : next;
+      },
+    );
+  }
+}
+
+function updateCachedDetailsFolderRole(
+  queryClient: ReturnType<typeof useQueryClient>,
+  appliedIds: string[],
+  folderRole: MessageFolderRole,
+) {
+  for (const id of appliedIds) {
+    const detailKey = tuulikQueryKeys.messageDetail(id);
+    const detail = queryClient.getQueryData<MessageDetail>(detailKey);
+    if (detail && detail.folderRole !== folderRole) {
+      queryClient.setQueryData<MessageDetail>(detailKey, {
+        ...detail,
+        folderRole,
+      });
+    }
+  }
+}
+
+interface StarRollbackContext {
+  previousStarredById: Map<string, boolean>;
+}
+
+const SET_MESSAGE_STARRED_MUTATION_KEY = [
+  ...tuulikQueryKeys.messages(),
+  "set-starred",
+] as const;
+
+export function useSetMessageStarred() {
+  const transport = useTuulikTransport();
+  const queryClient = useQueryClient();
+
+  const applyStarState = (starredById: Map<string, boolean>) => {
+    const listPrefix = [...tuulikQueryKeys.messages(), "list"] as const;
+    const lists = queryClient.getQueriesData<
+      InfiniteData<ListMessagesResult, number>
+    >({
+      queryKey: listPrefix,
+    });
+    for (const [queryKey, data] of lists) {
+      if (!data) {
+        continue;
+      }
+      queryClient.setQueryData<InfiniteData<ListMessagesResult, number>>(
+        queryKey,
+        {
+          ...data,
+          pages: data.pages.map((page) => ({
+            ...page,
+            items: page.items.map((item) => {
+              const nextStar = starredById.get(item.id);
+              return nextStar === undefined ? item : { ...item, isStarred: nextStar };
+            }),
+          })),
+        },
+      );
+    }
+
+    for (const [messageId, isStarred] of starredById.entries()) {
+      const detailKey = tuulikQueryKeys.messageDetail(messageId);
+      const detail = queryClient.getQueryData<MessageDetail>(detailKey);
+      if (detail) {
+        queryClient.setQueryData<MessageDetail>(detailKey, {
+          ...detail,
+          isStarred,
+        });
+      }
+    }
+  };
+
+  return useMutation<
+    SetMessageStarredResult,
+    Error,
+    SetMessageStarredInput,
+    StarRollbackContext
+  >({
+    mutationKey: SET_MESSAGE_STARRED_MUTATION_KEY,
+    mutationFn: async (input) => {
+      try {
+        return await transport.setMessageStarred(input);
+      } catch (error) {
+        throw new Error(
+          sanitizeCredentialError(error, undefined, "更新星标状态失败，请稍后重试"),
+        );
+      }
+    },
+    onMutate: async (variables) => {
+      const listPrefix = [...tuulikQueryKeys.messages(), "list"] as const;
+      await Promise.all([
+        queryClient.cancelQueries({ queryKey: listPrefix }),
+        ...variables.messageIds.map((id) =>
+          queryClient.cancelQueries({
+            queryKey: tuulikQueryKeys.messageDetail(id),
+            exact: true,
+          }),
+        ),
+      ]);
+
+      const previousStarredById = new Map<string, boolean>();
+      const lists = queryClient.getQueriesData<
+        InfiniteData<ListMessagesResult, number>
+      >({
+        queryKey: listPrefix,
+      });
+
+      for (const messageId of variables.messageIds) {
+        const detail = queryClient.getQueryData<MessageDetail>(
+          tuulikQueryKeys.messageDetail(messageId),
+        );
+        if (detail !== undefined) {
+          previousStarredById.set(messageId, detail.isStarred);
+          continue;
+        }
+        let foundInList: boolean | undefined;
+        for (const [, data] of lists) {
+          const match = data?.pages
+            .flatMap((page) => page.items)
+            .find((item) => item.id === messageId);
+          if (match) {
+            foundInList = match.isStarred;
+            break;
+          }
+        }
+        previousStarredById.set(messageId, foundInList ?? !variables.isStarred);
+      }
+
+      const nextMap = new Map<string, boolean>(
+        variables.messageIds.map((id) => [id, variables.isStarred]),
+      );
+      applyStarState(nextMap);
+
+      return { previousStarredById };
+    },
+    onError: (_error, _variables, context) => {
+      if (context) {
+        applyStarState(context.previousStarredById);
+      }
+    },
+    onSettled: async (_data, _error, variables) => {
+      if (
+        queryClient.isMutating({ mutationKey: SET_MESSAGE_STARRED_MUTATION_KEY }) > 1
+      ) {
+        return;
+      }
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: tuulikQueryKeys.folderCountsAll() }),
+        queryClient.invalidateQueries({
+          queryKey: [...tuulikQueryKeys.messages(), "list"],
+        }),
+        ...variables.messageIds.map((id) =>
+          queryClient.invalidateQueries({
+            queryKey: tuulikQueryKeys.messageDetail(id),
+          }),
+        ),
+      ]);
+    },
+  });
+}
+
+async function invalidateFolderMutationQueries(
+  queryClient: ReturnType<typeof useQueryClient>,
+  affectedIds: string[],
+) {
+  await Promise.all([
+    ...affectedIds.map((id) =>
+      queryClient.invalidateQueries({
+        queryKey: tuulikQueryKeys.messageDetail(id),
+        exact: true,
+      }),
+    ),
+    queryClient.invalidateQueries({ queryKey: [...tuulikQueryKeys.messages(), "list"] }),
+    queryClient.invalidateQueries({ queryKey: [...tuulikQueryKeys.messages(), "search"] }),
+    queryClient.invalidateQueries({ queryKey: tuulikQueryKeys.folderCountsAll() }),
+    queryClient.invalidateQueries({ queryKey: tuulikQueryKeys.accounts() }),
+    queryClient.invalidateQueries({ queryKey: tuulikQueryKeys.categories() }),
+  ]);
+}
+
+export function useRestoreMessages() {
+  const transport = useTuulikTransport();
+  const queryClient = useQueryClient();
+
+  return useMutation<BatchMessageMutationResult, Error, RestoreMessagesInput>({
+    mutationFn: async (input) => {
+      try {
+        return await transport.restoreMessages(input);
+      } catch (error) {
+        throw new Error(
+          sanitizeCredentialError(error, undefined, "恢复邮件失败，请稍后重试"),
+        );
+      }
+    },
+    onSuccess: async (result, variables) => {
+      const failedIds = new Set(result.errors.map((err) => err.messageId));
+      const appliedIds = variables.messageIds.filter((id) => !failedIds.has(id));
+      const dest = variables.targetFolder ?? "inbox";
+      pruneMessagesFromListCaches(queryClient, appliedIds, {
+        pruneSearch: false,
+        updateFolderRoleTo: dest,
+        onlyWhen: (queryKey) => {
+          const filters = queryKey[3] as { folderRole?: string } | undefined;
+          const role = filters?.folderRole ?? "inbox";
+          return role !== dest && role !== "starred" && role !== "all";
+        },
+      });
+      updateCachedDetailsFolderRole(queryClient, appliedIds, dest);
+      await invalidateFolderMutationQueries(queryClient, appliedIds);
+    },
+  });
+}
+
+export function useReportSpam() {
+  const transport = useTuulikTransport();
+  const queryClient = useQueryClient();
+
+  return useMutation<BatchMessageMutationResult, Error, ReportSpamInput>({
+    mutationFn: async (input) => {
+      try {
+        return await transport.reportSpam(input);
+      } catch (error) {
+        throw new Error(
+          sanitizeCredentialError(error, undefined, "举报垃圾邮件失败，请稍后重试"),
+        );
+      }
+    },
+    onSuccess: async (result, variables) => {
+      const failedIds = new Set(result.errors.map((err) => err.messageId));
+      const appliedIds = variables.messageIds.filter((id) => !failedIds.has(id));
+      pruneMessagesFromListCaches(queryClient, appliedIds, {
+        pruneSearch: true,
+        updateFolderRoleTo: "spam",
+        onlyWhen: (queryKey) => {
+          const filters = queryKey[3] as { folderRole?: string } | undefined;
+          return filters?.folderRole !== "spam" && filters?.folderRole !== "all";
+        },
+      });
+      updateCachedDetailsFolderRole(queryClient, appliedIds, "spam");
+      await invalidateFolderMutationQueries(queryClient, appliedIds);
+    },
+  });
+}
+
+export function useMarkNotSpam() {
+  const transport = useTuulikTransport();
+  const queryClient = useQueryClient();
+
+  return useMutation<BatchMessageMutationResult, Error, MarkNotSpamInput>({
+    mutationFn: async (input) => {
+      try {
+        return await transport.markNotSpam(input);
+      } catch (error) {
+        throw new Error(
+          sanitizeCredentialError(error, undefined, "移出垃圾邮件失败，请稍后重试"),
+        );
+      }
+    },
+    onSuccess: async (result, variables) => {
+      const failedIds = new Set(result.errors.map((err) => err.messageId));
+      const appliedIds = variables.messageIds.filter((id) => !failedIds.has(id));
+      pruneMessagesFromListCaches(queryClient, appliedIds, {
+        pruneSearch: false,
+        updateFolderRoleTo: "inbox",
+        onlyWhen: (queryKey) => {
+          const filters = queryKey[3] as { folderRole?: string } | undefined;
+          return filters?.folderRole === "spam";
+        },
+      });
+      updateCachedDetailsFolderRole(queryClient, appliedIds, "inbox");
+      await invalidateFolderMutationQueries(queryClient, appliedIds);
     },
   });
 }

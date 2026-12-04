@@ -1,5 +1,7 @@
 import { useCallback, useMemo, useState, type CSSProperties } from "react";
 import { useQueryClient } from "@tanstack/react-query";
+import { useRouter } from "@tanstack/react-router";
+import type { SettingsTab } from "@/components/settings/settings-tabs";
 import {
   ResizableHandle,
   ResizablePanel,
@@ -13,7 +15,6 @@ import { sanitizeCredentialError } from "@/services/queries/credentials";
 import {
   DEFAULT_MESSAGE_PAGE_SIZE,
   useInfiniteMessages,
-  useMarkMessageRead,
   useSearchMessages,
   useTriggerAccountSync,
 } from "@/services/queries/messages";
@@ -23,10 +24,11 @@ import {
   useAiRoutingStatus,
   useCategories,
   useDaemonStatus,
+  useFolderCounts,
   usePendingApprovals,
 } from "@/services/queries/workbench";
 import type {
-  CleanupExecutionResult,
+  FolderFilterRole,
   MessageSearchHit,
   MessageSummary,
 } from "@/services/transport";
@@ -40,14 +42,24 @@ import {
 import { CommandPalette } from "./command-palette";
 import { MessageListPane } from "./message-list-pane";
 import { ReadingPane } from "./reading-pane";
-import { SettingsSheet, type SettingsTab } from "./settings-sheet";
 import { SidebarNav } from "./sidebar-nav";
 import { StatusBar } from "./status-bar";
+import { useGmailShortcuts } from "./use-gmail-shortcuts";
+import { useWorkbenchMessageActions } from "./use-workbench-message-actions";
 
-export function TuulikWorkbench() {
+export interface TuulikWorkbenchProps {
+  onNavigateToSettings?: (tab: SettingsTab) => void;
+}
+
+export function TuulikWorkbench({
+  onNavigateToSettings,
+}: TuulikWorkbenchProps = {}) {
   const transport = useTuulikTransport();
   const queryClient = useQueryClient();
   const isMobile = useIsMobile();
+  const maybeRouter = useRouter({ warn: false }) as
+    | ReturnType<typeof useRouter>
+    | undefined;
 
   const daemonQuery = useDaemonStatus();
   const accountsQuery = useAccounts();
@@ -55,8 +67,10 @@ export function TuulikWorkbench() {
   const approvalsQuery = usePendingApprovals();
   const aiRoutingQuery = useAiRoutingStatus();
 
+  const [selectedFolder, setSelectedFolder] = useState<FolderFilterRole>("inbox");
   const [selectedAccountId, setSelectedAccountId] = useState<string | null>(null);
   const [selectedCategoryId, setSelectedCategoryId] = useState<string | null>(null);
+  const folderCountsQuery = useFolderCounts(selectedAccountId ?? undefined);
   const [unreadOnly, setUnreadOnly] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const [batchMode, setBatchMode] = useState(false);
@@ -68,18 +82,27 @@ export function TuulikWorkbench() {
   const [commandOpen, setCommandOpen] = useState(false);
   const [addAccountOpen, setAddAccountOpen] = useState(false);
   const [approvalsOpen, setApprovalsOpen] = useState(false);
-  const [settingsOpen, setSettingsOpen] = useState(false);
-  const [settingsTab, setSettingsTab] = useState<SettingsTab>("credentials");
   const [cleanupOpen, setCleanupOpen] = useState(false);
   const [cleanupSessionKey, setCleanupSessionKey] = useState(0);
   const [cleanupRequest, setCleanupRequest] = useState<CleanupPlanRequest | null>(
     null,
   );
 
-  const openSettingsAt = useCallback((tab: SettingsTab) => {
-    setSettingsTab(tab);
-    setSettingsOpen(true);
-  }, []);
+  const openSettingsAt = useCallback(
+    (tab: SettingsTab) => {
+      if (onNavigateToSettings) {
+        onNavigateToSettings(tab);
+        return;
+      }
+      if (maybeRouter?.navigate) {
+        void maybeRouter.navigate({
+          to: "/settings",
+          search: { tab },
+        });
+      }
+    },
+    [maybeRouter, onNavigateToSettings],
+  );
 
   const openCleanupReview = useCallback((request: CleanupPlanRequest) => {
     setCleanupSessionKey((prev) => prev + 1);
@@ -102,6 +125,7 @@ export function TuulikWorkbench() {
   const messagesQuery = useInfiniteMessages({
     accountId: selectedAccountId ?? undefined,
     categoryId: selectedCategoryId ?? undefined,
+    folderRole: selectedFolder,
     unreadOnly: unreadOnly || undefined,
     limit: DEFAULT_MESSAGE_PAGE_SIZE,
   });
@@ -116,7 +140,6 @@ export function TuulikWorkbench() {
     trimmedDebouncedSearch.length > 0,
   );
 
-  const markReadMutation = useMarkMessageRead();
   const syncMutation = useTriggerAccountSync();
 
   const accounts = useMemo(() => accountsQuery.data ?? [], [accountsQuery.data]);
@@ -190,6 +213,7 @@ export function TuulikWorkbench() {
         const cached = pagedMessagesById.get(hit.id);
         return {
           ...hit,
+          folderRole: cached?.folderRole ?? "inbox",
           isStarred: cached?.isStarred ?? false,
           hasAttachments: cached?.hasAttachments ?? false,
         };
@@ -234,30 +258,46 @@ export function TuulikWorkbench() {
     setSelectedIds((prev) => (prev.size === 0 ? prev : new Set()));
   }, []);
 
-  const handleCleanupApplied = useCallback(
-    (_result: CleanupExecutionResult, appliedMessageIds: string[]) => {
-      if (appliedMessageIds.length === 0) {
-        return;
-      }
-      clearSelection();
-      const appliedSet = new Set(appliedMessageIds);
-      if (selectedMessageId && appliedSet.has(selectedMessageId)) {
-        setSelectedMessageId(null);
-      }
-      if (isMobile && activeMessageId && appliedSet.has(activeMessageId)) {
-        setMobilePane("list");
-      }
-    },
-    [activeMessageId, clearSelection, isMobile, selectedMessageId],
-  );
+  const {
+    handleCleanupApplied,
+    handleArchiveMessages,
+    handleTrashMessages,
+    handleReportSpam,
+    handleMarkNotSpam,
+    handleRestoreMessages,
+    handleToggleStar,
+    handleToggleMessageRead,
+    handleBatchMarkRead,
+  } = useWorkbenchMessageActions({
+    selectedFolder,
+    visibleMessages,
+    selectedMessageId,
+    activeMessageId,
+    isMobile,
+    setSelectedIds,
+    setSelectedMessageId,
+    setMobilePane,
+  });
 
   const handleSelectUnifiedInbox = useCallback(() => {
+    setSelectedFolder("inbox");
     setSelectedAccountId(null);
     setSelectedCategoryId(null);
     setSelectedMessageId(null);
     clearSelection();
     setMobilePane("list");
   }, [clearSelection]);
+
+  const handleSelectFolder = useCallback(
+    (folder: FolderFilterRole) => {
+      setSelectedFolder(folder);
+      setSelectedCategoryId(null);
+      setSelectedMessageId(null);
+      clearSelection();
+      setMobilePane("list");
+    },
+    [clearSelection],
+  );
 
   const handleSelectAccount = useCallback(
     (accountId: string) => {
@@ -272,6 +312,7 @@ export function TuulikWorkbench() {
 
   const handleSelectCategory = useCallback(
     (categoryId: string) => {
+      setSelectedFolder("inbox");
       setSelectedCategoryId(categoryId);
       setSelectedMessageId(null);
       clearSelection();
@@ -296,6 +337,7 @@ export function TuulikWorkbench() {
   }, []);
 
   const handleClearFilters = useCallback(() => {
+    setSelectedFolder("inbox");
     setSelectedAccountId(null);
     setSelectedCategoryId(null);
     setUnreadOnly(false);
@@ -339,27 +381,42 @@ export function TuulikWorkbench() {
     [visibleMessages],
   );
 
-  const handleToggleMessageRead = useCallback(
-    (messageId: string, nextIsRead: boolean) => {
-      markReadMutation.mutate(
-        { messageId, isRead: nextIsRead },
-        {
-          onError: (error) => {
-            toast.add({
-              type: "error",
-              title: "更新已读状态失败",
-              description: sanitizeCredentialError(
-                error,
-                undefined,
-                "无法更新邮件已读状态，请稍后重试。",
-              ),
-            });
-          },
-        },
-      );
+  const shortcutTargetIds = useMemo(() => {
+    if (visibleSelectedIds.size > 0) {
+      return Array.from(visibleSelectedIds);
+    }
+    return activeMessageId ? [activeMessageId] : [];
+  }, [activeMessageId, visibleSelectedIds]);
+
+  useGmailShortcuts({
+    targetMessageIds: shortcutTargetIds,
+    activeFolder: selectedFolder,
+    disabled: commandOpen || addAccountOpen || approvalsOpen || cleanupOpen,
+    onArchive: (ids) => {
+      void handleArchiveMessages(ids);
     },
-    [markReadMutation],
-  );
+    onTrash: (ids) => {
+      void handleTrashMessages(ids);
+    },
+    onReportSpam: (ids) => {
+      void handleReportSpam(ids);
+    },
+    onToggleStar: (ids) => {
+      const visibleById = new Map(
+        visibleMessages.map((item) => [item.id, item]),
+      );
+      const shouldStar = ids.some(
+        (id) => !(visibleById.get(id)?.isStarred ?? false),
+      );
+      void handleToggleStar(ids, shouldStar);
+    },
+    onMarkRead: (ids) => {
+      void handleBatchMarkRead(ids, true);
+    },
+    onMarkUnread: (ids) => {
+      void handleBatchMarkRead(ids, false);
+    },
+  });
 
   const handleSelectMessage = useCallback(
     (message: MessageSummary) => {
@@ -484,6 +541,7 @@ export function TuulikWorkbench() {
       hasMore={!isSearchActive && Boolean(messagesQuery.hasNextPage)}
       isFetchingNextPage={messagesQuery.isFetchingNextPage}
       selectedMessageId={activeMessageId}
+      activeFolder={selectedFolder}
       activeAccount={activeAccount}
       activeCategory={activeCategory}
       unreadOnly={unreadOnly}
@@ -500,6 +558,13 @@ export function TuulikWorkbench() {
       onToggleUnreadOnly={handleToggleUnreadOnly}
       onSelectMessage={handleSelectMessage}
       onToggleMessageRead={handleToggleMessageRead}
+      onToggleStar={handleToggleStar}
+      onArchiveMessages={handleArchiveMessages}
+      onTrashMessages={handleTrashMessages}
+      onReportSpam={handleReportSpam}
+      onRestoreMessages={handleRestoreMessages}
+      onMarkNotSpam={handleMarkNotSpam}
+      onBatchMarkRead={handleBatchMarkRead}
       onLoadMore={handleLoadMore}
       onSync={handleTriggerSync}
       onToggleBatchMode={handleToggleBatchMode}
@@ -530,7 +595,10 @@ export function TuulikWorkbench() {
           aiRoutingStatus={aiRoutingQuery.data}
           selectedAccountId={selectedAccountId}
           selectedCategoryId={selectedCategoryId}
+          selectedFolder={selectedFolder}
+          folderCounts={folderCountsQuery.data}
           onSelectUnifiedInbox={handleSelectUnifiedInbox}
+          onSelectFolder={handleSelectFolder}
           onSelectAccount={handleSelectAccount}
           onSelectCategory={handleSelectCategory}
           onOpenCommandPalette={() => setCommandOpen(true)}
@@ -538,8 +606,9 @@ export function TuulikWorkbench() {
           onOpenApprovals={openReviewCenter}
           onOpenTrashCleanup={openTrashCleanup}
           onOpenAiRouting={() => openSettingsAt("ai")}
+          onOpenRules={() => openSettingsAt("rules")}
           onOpenNotifications={() => openSettingsAt("notifications")}
-          onOpenSettings={() => openSettingsAt("credentials")}
+          onOpenSettings={() => openSettingsAt("general")}
           onRetryLoad={handleRetryAll}
         />
 
@@ -550,7 +619,26 @@ export function TuulikWorkbench() {
                 <ReadingPane
                   messageId={activeMessageId}
                   categoriesById={categoriesById}
+                  activeFolder={selectedFolder}
                   onToggleRead={handleToggleMessageRead}
+                  onToggleStar={(id, nextStarred) => {
+                    void handleToggleStar([id], nextStarred);
+                  }}
+                  onArchiveMessage={(id) => {
+                    void handleArchiveMessages([id]);
+                  }}
+                  onTrashMessage={(id) => {
+                    void handleTrashMessages([id]);
+                  }}
+                  onReportSpam={(id) => {
+                    void handleReportSpam([id]);
+                  }}
+                  onRestoreMessage={(id, fromFolder) => {
+                    void handleRestoreMessages([id], fromFolder);
+                  }}
+                  onMarkNotSpam={(id) => {
+                    void handleMarkNotSpam([id]);
+                  }}
                   onRequestCleanup={openCleanupReview}
                   showBackButton
                   onBackToList={() => setMobilePane("list")}
@@ -574,7 +662,26 @@ export function TuulikWorkbench() {
                 <ReadingPane
                   messageId={activeMessageId}
                   categoriesById={categoriesById}
+                  activeFolder={selectedFolder}
                   onToggleRead={handleToggleMessageRead}
+                  onToggleStar={(id, nextStarred) => {
+                    void handleToggleStar([id], nextStarred);
+                  }}
+                  onArchiveMessage={(id) => {
+                    void handleArchiveMessages([id]);
+                  }}
+                  onTrashMessage={(id) => {
+                    void handleTrashMessages([id]);
+                  }}
+                  onReportSpam={(id) => {
+                    void handleReportSpam([id]);
+                  }}
+                  onRestoreMessage={(id, fromFolder) => {
+                    void handleRestoreMessages([id], fromFolder);
+                  }}
+                  onMarkNotSpam={(id) => {
+                    void handleMarkNotSpam([id]);
+                  }}
                   onRequestCleanup={openCleanupReview}
                 />
               </ResizablePanel>
@@ -613,14 +720,6 @@ export function TuulikWorkbench() {
         onRetry={() => {
           void approvalsQuery.refetch();
         }}
-      />
-
-      <SettingsSheet
-        open={settingsOpen}
-        onOpenChange={setSettingsOpen}
-        defaultTab={settingsTab}
-        aiRoutingStatus={aiRoutingQuery.data}
-        daemonStatus={daemonQuery.data}
       />
 
       <AddAccountDialog

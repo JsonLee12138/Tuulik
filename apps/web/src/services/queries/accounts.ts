@@ -4,7 +4,13 @@ import type {
   AccountAuthMode,
   AccountSummary,
   CreateAccountInput,
+  DeleteAccountInput,
+  DeleteAccountResult,
   ProviderDetection,
+  StartOAuthLoginInput,
+  StartOAuthLoginResult,
+  TestAccountConnectionInput,
+  TestAccountConnectionResult,
 } from "@/services/transport";
 import { useTuulikTransport } from "@/services/transport/context";
 import { sanitizeCredentialError } from "./credentials";
@@ -19,6 +25,22 @@ interface CreateAccountMetadata {
   imapPort?: number;
   smtpHost?: string;
   smtpPort?: number;
+}
+
+interface TestConnectionMetadata {
+  email: string;
+  providerId?: string;
+  authMode: AccountAuthMode;
+  imapHost?: string;
+  imapPort?: number;
+  smtpHost?: string;
+  smtpPort?: number;
+}
+
+interface StartOAuthMetadata {
+  providerId: string;
+  emailHint?: string;
+  clientIdOverride?: string;
 }
 
 export function isDetectableEmail(email: string): boolean {
@@ -77,6 +99,7 @@ export function useCreateAccount() {
         queryClient.invalidateQueries({ queryKey: tuulikQueryKeys.accounts() }),
         queryClient.invalidateQueries({ queryKey: tuulikQueryKeys.credentials() }),
         queryClient.invalidateQueries({ queryKey: tuulikQueryKeys.daemonStatus() }),
+        queryClient.invalidateQueries({ queryKey: tuulikQueryKeys.folderCountsAll() }),
       ]);
     },
   });
@@ -117,4 +140,183 @@ export function useCreateAccount() {
     isPending,
     reset,
   };
+}
+
+/**
+ * Tests IMAP/SMTP connectivity and authentication before saving an account,
+ * keeping plaintext `secret` isolated in a per-call WeakMap.
+ */
+export function useTestAccountConnection() {
+  const transport = useTuulikTransport();
+  const pendingSecretsRef = useRef<WeakMap<TestConnectionMetadata, string>>(new WeakMap());
+
+  const mutation = useMutation<
+    TestAccountConnectionResult,
+    Error,
+    TestConnectionMetadata
+  >({
+    gcTime: 0,
+    mutationFn: async (metadata) => {
+      const secret = pendingSecretsRef.current.get(metadata) ?? "";
+      pendingSecretsRef.current.delete(metadata);
+      try {
+        return await transport.testAccountConnection({
+          ...metadata,
+          secret,
+        });
+      } catch (error) {
+        throw new Error(
+          sanitizeCredentialError(error, secret, "连接测试失败，请检查服务器参数与凭据"),
+        );
+      }
+    },
+  });
+
+  const { mutateAsync, isPending, reset } = mutation;
+
+  const testConnection = useCallback(
+    async (input: TestAccountConnectionInput): Promise<TestAccountConnectionResult> => {
+      const metadata: TestConnectionMetadata = {
+        email: input.email,
+        providerId: input.providerId,
+        authMode: input.authMode,
+        imapHost: input.imapHost,
+        imapPort: input.imapPort,
+        smtpHost: input.smtpHost,
+        smtpPort: input.smtpPort,
+      };
+      pendingSecretsRef.current.set(metadata, input.secret);
+      try {
+        return await mutateAsync(metadata);
+      } finally {
+        pendingSecretsRef.current.delete(metadata);
+      }
+    },
+    [mutateAsync],
+  );
+
+  return {
+    testConnection,
+    isPending,
+    reset,
+  };
+}
+
+export type SanitizedOAuthLoginResult = Omit<
+  StartOAuthLoginResult,
+  "tokenPayloadJson"
+> & {
+  tokenPayloadJson: null;
+};
+
+export interface StartOAuthLoginOptions {
+  onTokenPayload?: (tokenPayloadJson: string | null) => void;
+}
+
+/**
+ * Initiates browser OAuth2 PKCE authorization while isolating both
+ * `clientSecretOverride` and returned `tokenPayloadJson` outside TanStack
+ * Query's MutationCache (the cached mutation result always strips `tokenPayloadJson`).
+ */
+export function useStartOAuthLogin() {
+  const transport = useTuulikTransport();
+  const pendingSecretsRef = useRef<WeakMap<StartOAuthMetadata, string | undefined>>(
+    new WeakMap(),
+  );
+  const pendingCallbacksRef = useRef<
+    WeakMap<StartOAuthMetadata, ((payload: string | null) => void) | undefined>
+  >(new WeakMap());
+
+  const mutation = useMutation<SanitizedOAuthLoginResult, Error, StartOAuthMetadata>(
+    {
+      gcTime: 0,
+      mutationFn: async (metadata) => {
+        const clientSecretOverride = pendingSecretsRef.current.get(metadata);
+        const onTokenPayload = pendingCallbacksRef.current.get(metadata);
+        pendingSecretsRef.current.delete(metadata);
+        pendingCallbacksRef.current.delete(metadata);
+        try {
+          const rawResult = await transport.startOAuthLogin({
+            ...metadata,
+            clientSecretOverride,
+          });
+          onTokenPayload?.(rawResult.tokenPayloadJson ?? null);
+          return {
+            status: rawResult.status,
+            email: rawResult.email,
+            accessTokenExpiresAt: rawResult.accessTokenExpiresAt,
+            tokenPayloadJson: null,
+            message: rawResult.message,
+          };
+        } catch (error) {
+          onTokenPayload?.(null);
+          throw new Error(
+            sanitizeCredentialError(
+              error,
+              clientSecretOverride,
+              "浏览器 OAuth2 授权失败，请重试或改用应用专用密码",
+            ),
+          );
+        }
+      },
+    },
+  );
+
+  const { mutateAsync, isPending, reset } = mutation;
+
+  const startOAuthLogin = useCallback(
+    async (
+      input: StartOAuthLoginInput,
+      options?: StartOAuthLoginOptions,
+    ): Promise<SanitizedOAuthLoginResult> => {
+      const metadata: StartOAuthMetadata = {
+        providerId: input.providerId,
+        emailHint: input.emailHint,
+        clientIdOverride: input.clientIdOverride,
+      };
+      pendingSecretsRef.current.set(metadata, input.clientSecretOverride);
+      pendingCallbacksRef.current.set(metadata, options?.onTokenPayload);
+      try {
+        return await mutateAsync(metadata);
+      } finally {
+        pendingSecretsRef.current.delete(metadata);
+        pendingCallbacksRef.current.delete(metadata);
+      }
+    },
+    [mutateAsync],
+  );
+
+  return {
+    startOAuthLogin,
+    isPending,
+    reset,
+  };
+}
+
+export function useDeleteAccount() {
+  const transport = useTuulikTransport();
+  const queryClient = useQueryClient();
+
+  return useMutation<DeleteAccountResult, Error, DeleteAccountInput>({
+    gcTime: 0,
+    mutationFn: async (input) => {
+      try {
+        return await transport.deleteAccount(input);
+      } catch (error) {
+        throw new Error(
+          sanitizeCredentialError(error, undefined, "删除账号失败，请稍后重试"),
+        );
+      }
+    },
+    onSuccess: async () => {
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: tuulikQueryKeys.accounts() }),
+        queryClient.invalidateQueries({ queryKey: tuulikQueryKeys.categories() }),
+        queryClient.invalidateQueries({ queryKey: tuulikQueryKeys.messages() }),
+        queryClient.invalidateQueries({ queryKey: tuulikQueryKeys.folderCountsAll() }),
+        queryClient.invalidateQueries({ queryKey: tuulikQueryKeys.daemonStatus() }),
+        queryClient.invalidateQueries({ queryKey: tuulikQueryKeys.credentials() }),
+      ]);
+    },
+  });
 }
