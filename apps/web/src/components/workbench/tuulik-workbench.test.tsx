@@ -27,7 +27,10 @@ function createTestQueryClient() {
   });
 }
 
-function renderWorkbench(transport: TuulikTransport = new BrowserMockTransport()) {
+function renderWorkbench(
+  transport: TuulikTransport = new BrowserMockTransport(),
+  onNavigateToSettings?: (tab: string) => void,
+) {
   const queryClient = createTestQueryClient();
   return render(
     <AppProviders
@@ -35,7 +38,7 @@ function renderWorkbench(transport: TuulikTransport = new BrowserMockTransport()
       transport={transport}
       defaultThemePreference="light"
     >
-      <TuulikWorkbench />
+      <TuulikWorkbench onNavigateToSettings={onNavigateToSettings} />
     </AppProviders>,
   );
 }
@@ -287,9 +290,10 @@ describe("TuulikWorkbench Phase 2 Unified Inbox & Sandbox", () => {
     expect(await screen.findByRole("heading", { level: 1, name: "合并收件箱" })).toBeInTheDocument();
   });
 
-  it("opens Pending Approvals, AI Routing, and Settings sheets with live DTO data", async () => {
+  it("opens Pending Approvals sheet and navigates to /settings tabs from sidebar and status bar", async () => {
     const user = userEvent.setup();
-    renderWorkbench();
+    const onNavigateToSettings = vi.fn();
+    renderWorkbench(new BrowserMockTransport(), onNavigateToSettings);
 
     await screen.findByText("待审批提案队列");
     await user.click(screen.getByRole("button", { name: /待审批提案队列/ }));
@@ -300,13 +304,10 @@ describe("TuulikWorkbench Phase 2 Unified Inbox & Sandbox", () => {
 
     await user.keyboard("{Escape}");
     await user.click(screen.getByRole("button", { name: /AI 引擎与规则蒸馏/ }));
-    expect(
-      await screen.findByText("L1 DecisionSlot · System 1 快速决策"),
-    ).toBeInTheDocument();
+    expect(onNavigateToSettings).toHaveBeenCalledWith("ai");
 
-    await user.keyboard("{Escape}");
     await user.click(screen.getByRole("button", { name: /设置/ }));
-    expect(await screen.findByRole("tab", { name: "凭据管理" })).toBeInTheDocument();
+    expect(onNavigateToSettings).toHaveBeenCalledWith("general");
   });
 
   it("renders camelCase authExpired sync status cleanly in sidebar", async () => {
@@ -625,34 +626,27 @@ describe("TuulikWorkbench Phase 2 Unified Inbox & Sandbox", () => {
     expect(document.activeElement).toBe(secondToggleBtn);
   });
 
-  it("Phase 3A: switches between AI Engine, Notification Policy, and Rules tabs inside SettingsSheet", async () => {
+  it("navigates to notification policy, rules, analytics, and credentials settings tabs from CommandPalette", async () => {
     const user = userEvent.setup();
-    renderWorkbench();
+    const onNavigateToSettings = vi.fn();
+    renderWorkbench(new BrowserMockTransport(), onNavigateToSettings);
 
-    await screen.findByText("AI 引擎与规则蒸馏");
-    await user.click(screen.getByRole("button", { name: /AI 引擎与规则蒸馏/ }));
+    await screen.findByRole("list", { name: "邮件会话列表" });
 
-    // AI Engine tab loads live dual slots & probes System 2
-    expect(
-      await screen.findByText("L1 DecisionSlot · System 1 快速决策"),
-    ).toBeInTheDocument();
-    await user.click(
-      screen.getByRole("button", { name: "测试 System 2 连接与测速" }),
-    );
-    expect(await screen.findByText("142 ms")).toBeInTheDocument();
+    fireEvent.keyDown(window, { key: "k", ctrlKey: true });
+    await user.click(await screen.findByText("打开风铃通知策略"));
+    expect(onNavigateToSettings).toHaveBeenLastCalledWith("notifications");
 
-    // Switch to 风铃通知策略 tab
-    await user.click(screen.getByRole("tab", { name: "风铃通知策略" }));
-    expect(await screen.findByText("Digest 合并摘要节奏")).toBeInTheDocument();
+    fireEvent.keyDown(window, { key: "k", ctrlKey: true });
+    await user.click(await screen.findByText("管理 L0 规则与 AI 记忆"));
+    expect(onNavigateToSettings).toHaveBeenLastCalledWith("rules");
 
-    // Switch to 规则与 AI 记忆 tab
-    await user.click(screen.getByRole("tab", { name: "规则与 AI 记忆" }));
-    expect(await screen.findByText("billing@cloudflare.com")).toBeInTheDocument();
+    fireEvent.keyDown(window, { key: "k", ctrlKey: true });
+    await user.click(await screen.findByText("查看分析台账与蒸馏面板"));
+    expect(onNavigateToSettings).toHaveBeenLastCalledWith("analytics");
 
-    // Switch to 分析与蒸馏 tab
-    await user.click(screen.getByRole("tab", { name: "分析与蒸馏" }));
-    expect(
-      await screen.findByText("L0 本地硬规则拦截率（近 30 天）"),
-    ).toBeInTheDocument();
+    fireEvent.keyDown(window, { key: "k", ctrlKey: true });
+    await user.click(await screen.findByText("打开设置与凭据管理"));
+    expect(onNavigateToSettings).toHaveBeenLastCalledWith("credentials");
   });
 });

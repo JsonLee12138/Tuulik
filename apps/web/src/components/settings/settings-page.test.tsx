@@ -1,0 +1,316 @@
+import { QueryClient } from "@tanstack/react-query";
+import {
+  Outlet,
+  RouterProvider,
+  createMemoryHistory,
+  createRootRoute,
+  createRoute,
+  createRouter,
+  useNavigate,
+} from "@tanstack/react-router";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { describe, expect, it, vi } from "vitest";
+import { AppProviders } from "@/components/providers";
+import {
+  BrowserMockTransport,
+  type TuulikTransport,
+} from "@/services/transport";
+import { SettingsPage } from "./settings-page";
+import { parseSettingsTab } from "./settings-tabs";
+
+function createTestQueryClient() {
+  return new QueryClient({
+    defaultOptions: {
+      queries: { retry: false, gcTime: 0 },
+    },
+  });
+}
+
+function createSettingsTestRouter(initialEntry = "/settings") {
+  const rootRoute = createRootRoute({
+    component: () => <Outlet />,
+  });
+
+  const indexRoute = createRoute({
+    getParentRoute: () => rootRoute,
+    path: "/",
+    component: () => <main>工作台主视图</main>,
+  });
+
+  const settingsRoute = createRoute({
+    getParentRoute: () => rootRoute,
+    path: "/settings",
+    validateSearch: (search: Record<string, unknown>) => ({
+      tab: parseSettingsTab(search.tab),
+    }),
+    component: function SettingsTestView() {
+      const { tab } = settingsRoute.useSearch();
+      const navigate = useNavigate();
+      return (
+        <SettingsPage
+          activeTab={tab}
+          onTabChange={(nextTab) => {
+            void navigate({
+              to: "/settings",
+              search: { tab: nextTab },
+              replace: true,
+            });
+          }}
+          onReturnToInbox={() => {
+            void navigate({ to: "/" });
+          }}
+        />
+      );
+    },
+  });
+
+  const routeTree = rootRoute.addChildren([indexRoute, settingsRoute]);
+  return createRouter({
+    routeTree,
+    history: createMemoryHistory({ initialEntries: [initialEntry] }),
+  });
+}
+
+function renderSettingsRouter(
+  initialEntry = "/settings",
+  transport: TuulikTransport = new BrowserMockTransport(),
+  queryClient: QueryClient = createTestQueryClient(),
+) {
+  const router = createSettingsTestRouter(initialEntry);
+  const view = render(
+    <AppProviders
+      queryClient={queryClient}
+      transport={transport}
+      defaultThemePreference="light"
+    >
+      <RouterProvider router={router} />
+    </AppProviders>,
+  );
+  return { ...view, router, queryClient, transport };
+}
+
+describe("Full-Page /settings Route & Panels (JSO-413)", () => {
+  it("supports ?tab= persistence across all 7 tabs and falls back invalid tabs to general", async () => {
+    const user = userEvent.setup();
+    const { router } = renderSettingsRouter("/settings?tab=invalidTab");
+
+    expect(
+      await screen.findByRole("heading", { level: 1, name: "Tuulik 设置 · 通用与外观" }),
+    ).toBeInTheDocument();
+    expect(router.state.location.search).toEqual({ tab: "general" });
+
+    const nav = screen.getByRole("navigation", { name: "设置菜单" });
+
+    await user.click(within(nav).getByRole("button", { name: /邮箱账号/ }));
+    expect(router.state.location.search).toEqual({ tab: "accounts" });
+    expect(await screen.findByText("已连接邮箱账号")).toBeInTheDocument();
+
+    await user.click(within(nav).getByRole("button", { name: /凭据管理/ }));
+    expect(router.state.location.search).toEqual({ tab: "credentials" });
+    expect(await screen.findByText("个人主邮箱 OAuth 令牌")).toBeInTheDocument();
+
+    await user.click(within(nav).getByRole("button", { name: /AI 引擎/ }));
+    expect(router.state.location.search).toEqual({ tab: "ai" });
+    expect(
+      await screen.findByText("L1 DecisionSlot · System 1 快速决策"),
+    ).toBeInTheDocument();
+
+    await user.click(within(nav).getByRole("button", { name: /风铃通知策略/ }));
+    expect(router.state.location.search).toEqual({ tab: "notifications" });
+    expect(await screen.findByText("Digest 合并摘要节奏")).toBeInTheDocument();
+
+    await user.click(within(nav).getByRole("button", { name: /规则与 AI 记忆/ }));
+    expect(router.state.location.search).toEqual({ tab: "rules" });
+    expect(await screen.findByText("billing@cloudflare.com")).toBeInTheDocument();
+
+    await user.click(within(nav).getByRole("button", { name: /分析与蒸馏/ }));
+    expect(router.state.location.search).toEqual({ tab: "analytics" });
+    expect(
+      await screen.findByText("L0 本地硬规则拦截率（近 30 天）"),
+    ).toBeInTheDocument();
+  });
+
+  it("handles General autostart loading, error+retry, switch persistence across remount, and requiresApproval alert", async () => {
+    const user = userEvent.setup();
+    const transport = new BrowserMockTransport({
+      autostartStatus: {
+        enabled: false,
+        supported: true,
+        platform: "macos",
+        method: "launchd (SMAppService / LaunchAgents)",
+        target: "~/Library/LaunchAgents/dev.tuulik.daemon.plist",
+        requiresApproval: true,
+      },
+    });
+    const getSpy = vi.spyOn(transport, "getAutostartStatus");
+    const setSpy = vi.spyOn(transport, "setAutostartEnabled");
+
+    // 1. Loading & Error+Retry
+    getSpy.mockRejectedValueOnce(new Error("launchd service unavailable"));
+    const firstRender = renderSettingsRouter("/settings?tab=general", transport);
+
+    expect(
+      await screen.findByText("无法读取开机自启动状态"),
+    ).toBeInTheDocument();
+    expect(screen.getByText("launchd service unavailable")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "重试读取" }));
+
+    const autostartSwitch = await screen.findByRole("switch", {
+      name: "开机自启动",
+    });
+    expect(autostartSwitch).toHaveAttribute("aria-checked", "false");
+    expect(screen.getByText("需要操作系统登录项审批")).toBeInTheDocument();
+    expect(screen.getByText("macOS")).toBeInTheDocument();
+    expect(
+      screen.getByText("~/Library/LaunchAgents/dev.tuulik.daemon.plist"),
+    ).toBeInTheDocument();
+
+    // 2. Toggle switch on -> persists in BrowserMockTransport across fresh query client & remount
+    await user.click(autostartSwitch);
+    await waitFor(() => {
+      expect(setSpy).toHaveBeenCalledWith({ enabled: true });
+    });
+    await waitFor(() => {
+      expect(autostartSwitch).toHaveAttribute("aria-checked", "true");
+    });
+    expect(await screen.findByText("已开启开机自启动")).toBeInTheDocument();
+
+    firstRender.unmount();
+
+    renderSettingsRouter("/settings?tab=general", transport, createTestQueryClient());
+    const remountedSwitch = await screen.findByRole("switch", {
+      name: "开机自启动",
+    });
+    expect(remountedSwitch).toHaveAttribute("aria-checked", "true");
+  });
+
+  it("displays connected accounts and deletes account with secondary confirmation dialog and query refresh", async () => {
+    const user = userEvent.setup();
+    const transport = new BrowserMockTransport();
+    const deleteSpy = vi.spyOn(transport, "deleteAccount");
+    const { queryClient } = renderSettingsRouter("/settings?tab=accounts", transport);
+    const invalidateSpy = vi.spyOn(queryClient, "invalidateQueries");
+
+    const accountList = await screen.findByRole("list", {
+      name: "已连接邮箱账号列表",
+    });
+    expect(within(accountList).getByText("个人主邮箱")).toBeInTheDocument();
+    expect(within(accountList).getByText("alex.chen@gmail.com")).toBeInTheDocument();
+    expect(within(accountList).getByText("国内通知")).toBeInTheDocument();
+    expect(within(accountList).getByText("OAuth2 (PKCE)")).toBeInTheDocument();
+
+    // Click Delete Account on 284910382@qq.com -> secondary confirmation dialog
+    await user.click(
+      screen.getByRole("button", { name: "删除账号：284910382@qq.com" }),
+    );
+    const confirmDialog = await screen.findByRole("alertdialog");
+    expect(within(confirmDialog).getByText("确认删除邮箱账号")).toBeInTheDocument();
+
+    // Cancel must not call deleteAccount
+    await user.click(within(confirmDialog).getByRole("button", { name: "取消" }));
+    expect(deleteSpy).not.toHaveBeenCalled();
+
+    // Reopen and confirm deletion
+    await user.click(
+      screen.getByRole("button", { name: "删除账号：284910382@qq.com" }),
+    );
+    const secondDialog = await screen.findByRole("alertdialog");
+    await user.click(
+      within(secondDialog).getByRole("button", { name: "确认删除账号" }),
+    );
+
+    await waitFor(() => {
+      expect(deleteSpy).toHaveBeenCalledWith({ accountId: "acc-qq-archive" });
+    });
+    await waitFor(() => {
+      expect(within(accountList).queryByText("284910382@qq.com")).not.toBeInTheDocument();
+    });
+    expect(invalidateSpy).toHaveBeenCalledWith({
+      queryKey: ["tuulik", "messages"],
+    });
+    expect(invalidateSpy).toHaveBeenCalledWith({
+      queryKey: ["tuulik", "folder-counts"],
+    });
+  });
+
+  it("returns to inbox on Esc when idle, and never hijacks Esc when dialog, popover, input, or textarea is active", async () => {
+    const user = userEvent.setup();
+
+    // 1. Open AddAccountDialog inside /settings?tab=accounts -> Esc closes dialog, stays on /settings
+    const { router } = renderSettingsRouter("/settings?tab=accounts");
+    await screen.findByText("已连接邮箱账号");
+
+    await user.click(screen.getByRole("button", { name: "添加新账号" }));
+    expect(await screen.findByRole("dialog")).toBeInTheDocument();
+
+    await user.keyboard("{Escape}");
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    });
+    expect(router.state.location.pathname).toBe("/settings");
+
+    // 2. Focus an input on Credentials tab -> Esc must NOT navigate away
+    const nav = screen.getByRole("navigation", { name: "设置菜单" });
+    await user.click(within(nav).getByRole("button", { name: /凭据管理/ }));
+    const credIdInput = await screen.findByLabelText("凭据标识（ID）");
+    act(() => {
+      credIdInput.focus();
+    });
+    fireEvent.keyDown(credIdInput, { key: "Escape" });
+    expect(router.state.location.pathname).toBe("/settings");
+
+    // 3. Focus a textarea and a select on AI Engine tab -> Esc must NOT navigate away
+    await user.click(within(nav).getByRole("button", { name: /AI 引擎/ }));
+    const promptTextarea = await screen.findByLabelText("全局分类与提醒偏好说明");
+    act(() => {
+      promptTextarea.focus();
+    });
+    fireEvent.keyDown(promptTextarea, { key: "Escape" });
+    expect(router.state.location.pathname).toBe("/settings");
+
+    const decisionProviderSelect = screen.getByLabelText("System 1 决策提供方");
+    act(() => {
+      decisionProviderSelect.focus();
+    });
+    fireEvent.keyDown(decisionProviderSelect, { key: "Escape" });
+    expect(router.state.location.pathname).toBe("/settings");
+
+    // 4. Focus a contentEditable region -> Esc must NOT navigate away
+    const editableDiv = document.createElement("div");
+    editableDiv.setAttribute("contenteditable", "true");
+    editableDiv.tabIndex = 0;
+    document.body.appendChild(editableDiv);
+    try {
+      act(() => {
+        editableDiv.focus();
+      });
+      fireEvent.keyDown(editableDiv, { key: "Escape" });
+      expect(router.state.location.pathname).toBe("/settings");
+    } finally {
+      editableDiv.remove();
+    }
+
+    // 4. Open popover-content sentinel -> Esc must NOT navigate away
+    const popoverMarker = document.createElement("div");
+    popoverMarker.setAttribute("data-slot", "popover-content");
+    document.body.appendChild(popoverMarker);
+    try {
+      act(() => {
+        (document.activeElement as HTMLElement | null)?.blur?.();
+      });
+      fireEvent.keyDown(window, { key: "Escape" });
+      expect(router.state.location.pathname).toBe("/settings");
+    } finally {
+      popoverMarker.remove();
+    }
+
+    // 5. Idle focus -> Esc navigates cleanly back to "/"
+    fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() => {
+      expect(router.state.location.pathname).toBe("/");
+    });
+    expect(await screen.findByText("工作台主视图")).toBeInTheDocument();
+  });
+});

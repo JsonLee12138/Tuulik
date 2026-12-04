@@ -1,5 +1,7 @@
 import { useCallback, useMemo, useState, type CSSProperties } from "react";
 import { useQueryClient } from "@tanstack/react-query";
+import { useRouter } from "@tanstack/react-router";
+import type { SettingsTab } from "@/components/settings/settings-tabs";
 import {
   ResizableHandle,
   ResizablePanel,
@@ -40,14 +42,22 @@ import {
 import { CommandPalette } from "./command-palette";
 import { MessageListPane } from "./message-list-pane";
 import { ReadingPane } from "./reading-pane";
-import { SettingsSheet, type SettingsTab } from "./settings-sheet";
 import { SidebarNav } from "./sidebar-nav";
 import { StatusBar } from "./status-bar";
 
-export function TuulikWorkbench() {
+export interface TuulikWorkbenchProps {
+  onNavigateToSettings?: (tab: SettingsTab) => void;
+}
+
+export function TuulikWorkbench({
+  onNavigateToSettings,
+}: TuulikWorkbenchProps = {}) {
   const transport = useTuulikTransport();
   const queryClient = useQueryClient();
   const isMobile = useIsMobile();
+  const maybeRouter = useRouter({ warn: false }) as
+    | ReturnType<typeof useRouter>
+    | undefined;
 
   const daemonQuery = useDaemonStatus();
   const accountsQuery = useAccounts();
@@ -68,18 +78,27 @@ export function TuulikWorkbench() {
   const [commandOpen, setCommandOpen] = useState(false);
   const [addAccountOpen, setAddAccountOpen] = useState(false);
   const [approvalsOpen, setApprovalsOpen] = useState(false);
-  const [settingsOpen, setSettingsOpen] = useState(false);
-  const [settingsTab, setSettingsTab] = useState<SettingsTab>("credentials");
   const [cleanupOpen, setCleanupOpen] = useState(false);
   const [cleanupSessionKey, setCleanupSessionKey] = useState(0);
   const [cleanupRequest, setCleanupRequest] = useState<CleanupPlanRequest | null>(
     null,
   );
 
-  const openSettingsAt = useCallback((tab: SettingsTab) => {
-    setSettingsTab(tab);
-    setSettingsOpen(true);
-  }, []);
+  const openSettingsAt = useCallback(
+    (tab: SettingsTab) => {
+      if (onNavigateToSettings) {
+        onNavigateToSettings(tab);
+        return;
+      }
+      if (maybeRouter?.navigate) {
+        void maybeRouter.navigate({
+          to: "/settings",
+          search: { tab },
+        });
+      }
+    },
+    [maybeRouter, onNavigateToSettings],
+  );
 
   const openCleanupReview = useCallback((request: CleanupPlanRequest) => {
     setCleanupSessionKey((prev) => prev + 1);
@@ -540,7 +559,7 @@ export function TuulikWorkbench() {
           onOpenTrashCleanup={openTrashCleanup}
           onOpenAiRouting={() => openSettingsAt("ai")}
           onOpenNotifications={() => openSettingsAt("notifications")}
-          onOpenSettings={() => openSettingsAt("credentials")}
+          onOpenSettings={() => openSettingsAt("general")}
           onRetryLoad={handleRetryAll}
         />
 
@@ -614,14 +633,6 @@ export function TuulikWorkbench() {
         onRetry={() => {
           void approvalsQuery.refetch();
         }}
-      />
-
-      <SettingsSheet
-        open={settingsOpen}
-        onOpenChange={setSettingsOpen}
-        defaultTab={settingsTab}
-        aiRoutingStatus={aiRoutingQuery.data}
-        daemonStatus={daemonQuery.data}
       />
 
       <AddAccountDialog
