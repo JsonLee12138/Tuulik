@@ -18,12 +18,15 @@ import type {
   ReportSpamInput,
   RestoreMessagesInput,
   SearchMessagesInput,
+  SendQuickReplyInput,
+  SendQuickReplyResult,
   SetMessageStarredInput,
   SetMessageStarredResult,
   TriggerAccountSyncInput,
   TriggerAccountSyncResult,
 } from "@/services/transport";
 import { useTuulikTransport } from "@/services/transport/context";
+import { formatQuickReplyError } from "@/lib/quick-reply-copy";
 import { sanitizeCredentialError } from "./credentials";
 import { tuulikQueryKeys } from "./workbench";
 
@@ -641,6 +644,33 @@ export function useMarkNotSpam() {
       });
       updateCachedDetailsFolderRole(queryClient, appliedIds, "inbox");
       await invalidateFolderMutationQueries(queryClient, appliedIds);
+    },
+  });
+}
+
+export function useSendQuickReply() {
+  const transport = useTuulikTransport();
+  const queryClient = useQueryClient();
+
+  return useMutation<SendQuickReplyResult, Error, SendQuickReplyInput>({
+    mutationFn: async (input) => {
+      try {
+        return await transport.sendQuickReply(input);
+      } catch (error) {
+        throw new Error(
+          formatQuickReplyError(error, "回复发送失败，请稍后重试"),
+        );
+      }
+    },
+    onSuccess: async (result) => {
+      if (result.status === "sent") {
+        await Promise.all([
+          queryClient.invalidateQueries({ queryKey: tuulikQueryKeys.messages() }),
+          queryClient.invalidateQueries({
+            queryKey: tuulikQueryKeys.folderCountsAll(),
+          }),
+        ]);
+      }
     },
   });
 }

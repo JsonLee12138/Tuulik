@@ -51,6 +51,7 @@ import {
 import { CommandPalette } from "./command-palette";
 import { MessageListPane } from "./message-list-pane";
 import { ReadingPane } from "./reading-pane";
+import type { QuickReplyLaunchIntent } from "./quick-reply-composer";
 import { SidebarNav } from "./sidebar-nav";
 import { StatusBar } from "./status-bar";
 import type { BreezePullRefreshResult } from "./use-breeze-pull-refresh";
@@ -81,6 +82,28 @@ function resolveNotificationFolder(
     default:
       return "inbox";
   }
+}
+
+function extractQuickReplyLaunchIntent(
+  event: NotificationNavigationEvent | null,
+): QuickReplyLaunchIntent | null {
+  if (!event) {
+    return null;
+  }
+  const intent = event.target.actionIntent;
+  if (intent !== "openQuickReply" && intent !== "retryFailedReply") {
+    return null;
+  }
+  const messageId = event.target.messageId?.trim();
+  if (!messageId) {
+    return null;
+  }
+  return {
+    nonce: `${event.notificationId}:${intent}:${event.target.failedReplyId ?? ""}`,
+    messageId,
+    mode: intent,
+    failedReplyId: event.target.failedReplyId?.trim() || null,
+  };
 }
 
 export function TuulikWorkbench({
@@ -128,6 +151,10 @@ export function TuulikWorkbench({
   const [deepLinkMessageId, setDeepLinkMessageId] = useState<string | null>(() =>
     initialNav ? (initialNav.target.messageId ?? null) : null,
   );
+  const [quickReplyIntent, setQuickReplyIntent] =
+    useState<QuickReplyLaunchIntent | null>(() =>
+      extractQuickReplyLaunchIntent(initialNav),
+    );
   const [mobilePane, setMobilePane] = useState<"list" | "reader">(() =>
     initialNav?.target.messageId ? "reader" : "list",
   );
@@ -341,6 +368,10 @@ export function TuulikWorkbench({
       clearSelection();
       setSelectedMessageId(target.messageId ?? null);
       setDeepLinkMessageId(target.messageId ?? null);
+      const nextQuickReplyIntent = extractQuickReplyLaunchIntent(event);
+      if (nextQuickReplyIntent) {
+        setQuickReplyIntent(nextQuickReplyIntent);
+      }
       if (isMobile && target.messageId) {
         setMobilePane("reader");
       } else if (!target.messageId) {
@@ -878,6 +909,7 @@ export function TuulikWorkbench({
                     void handleMarkNotSpam([id]);
                   }}
                   onRequestCleanup={openCleanupReview}
+                  quickReplyIntent={quickReplyIntent}
                   showBackButton
                   onBackToList={() => setMobilePane("list")}
                 />
@@ -955,6 +987,7 @@ export function TuulikWorkbench({
                     void handleMarkNotSpam([id]);
                   }}
                   onRequestCleanup={openCleanupReview}
+                  quickReplyIntent={quickReplyIntent}
                 />
               </div>
             </div>

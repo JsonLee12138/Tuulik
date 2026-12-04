@@ -730,6 +730,9 @@ impl AccountSyncExecutor for StaticSyncExecutor {
             messages: vec![tuulik_mail::FetchedEnvelope {
                 remote_uid: 1,
                 message_id: Some("<sync-1@tuulik.test>".to_owned()),
+                reply_to_email: None,
+                in_reply_to: None,
+                references_header: None,
                 thread_id: Some("thr-sync-1".to_owned()),
                 gmail_labels: Vec::new(),
                 from_name: Some("Tuulik Bot".to_owned()),

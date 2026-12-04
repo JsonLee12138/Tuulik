@@ -24,22 +24,28 @@ use objc2::{
 };
 use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy};
 use objc2_foundation::{
-    NSBundle, NSDictionary, NSError, NSObject, NSObjectProtocol, NSString,
-    ns_string,
+    NSArray, NSBundle, NSDictionary, NSError, NSObject, NSObjectProtocol,
+    NSSet, NSString, ns_string,
 };
 use objc2_user_notifications::{
     UNAuthorizationOptions, UNAuthorizationStatus,
-    UNMutableNotificationContent, UNNotification,
-    UNNotificationDismissActionIdentifier, UNNotificationPresentationOptions,
-    UNNotificationRequest, UNNotificationResponse, UNNotificationSettings,
-    UNNotificationSound, UNUserNotificationCenter,
-    UNUserNotificationCenterDelegate,
+    UNMutableNotificationContent, UNNotification, UNNotificationAction,
+    UNNotificationActionOptions, UNNotificationCategory,
+    UNNotificationCategoryOptions, UNNotificationDismissActionIdentifier,
+    UNNotificationPresentationOptions, UNNotificationRequest,
+    UNNotificationResponse, UNNotificationSettings, UNNotificationSound,
+    UNTextInputNotificationAction, UNTextInputNotificationResponse,
+    UNUserNotificationCenter, UNUserNotificationCenterDelegate,
 };
 use tuulik_core::{
-    NotificationPayload, NotificationTarget, NotificationTargetKind,
+    NotificationActionIntent, NotificationPayload, NotificationTarget,
+    NotificationTargetKind,
 };
 use tuulik_daemon::sanitize_notification_text;
 
+use super::quick_reply::{
+    TUULIK_ACT_QUICK_REPLY, TUULIK_CAT_REPLY, supports_inline_quick_reply,
+};
 use super::{
     GuiNotificationSink, OsNotificationPermissionStatus, target_kind_str,
 };
@@ -154,6 +160,24 @@ define_class!(
             let request = response.notification().request();
             let notification_id = extract_notification_id(&request);
             let fallback_target = extract_notification_target(&request);
+
+            if &*action_id == ns_string!(TUULIK_ACT_QUICK_REPLY) {
+                let user_text = response
+                    .downcast_ref::<UNTextInputNotificationResponse>()
+                    .map(|text_resp| text_resp.userText().to_string());
+                if let (Some(sink), Some(reply_text)) =
+                    (self.ivars().sink.upgrade(), user_text)
+                {
+                    sink.spawn_inline_quick_reply(
+                        &notification_id,
+                        fallback_target,
+                        reply_text,
+                    );
+                }
+                completion_handler.call(());
+                return;
+            }
+
             if let Some(sink) = self.ivars().sink.upgrade() {
                 let _ = sink.handle_notification_activated_with_target(
                     &notification_id,
@@ -208,6 +232,7 @@ pub(super) fn register_delegate(
     let proto: &ProtocolObject<dyn UNUserNotificationCenterDelegate> =
         ProtocolObject::from_ref(&*delegate);
     let center = UNUserNotificationCenter::currentNotificationCenter();
+    register_quick_reply_categories(&center);
     center.setDelegate(Some(proto));
     tracing::debug!(
         bundle_id = %bundle_id,
@@ -311,6 +336,8 @@ fn build_notification_request(
         content.setSubtitle(&NSString::from_str(&format!(
             "一键复制验证码: {safe_otp}"
         )));
+    } else if supports_inline_quick_reply(payload) {
+        content.setCategoryIdentifier(ns_string!(TUULIK_CAT_REPLY));
     }
     content.setSound(Some(&UNNotificationSound::defaultSound()));
 
@@ -338,6 +365,14 @@ fn build_notification_request(
         if let Some(message_id) = &target.message_id {
             keys.push(ns_string!("messageId"));
             values.push(NSString::from_str(message_id));
+        }
+        if let Some(intent) = target.action_intent {
+            keys.push(ns_string!("actionIntent"));
+            values.push(NSString::from_str(action_intent_str(intent)));
+        }
+        if let Some(failed_reply_id) = &target.failed_reply_id {
+            keys.push(ns_string!("failedReplyId"));
+            values.push(NSString::from_str(failed_reply_id));
         }
     }
 
@@ -516,12 +551,19 @@ fn extract_notification_target(
     let folder_role = user_info_str(&user_info, ns_string!("folderRole"));
     let category_id = user_info_str(&user_info, ns_string!("categoryId"));
     let message_id = user_info_str(&user_info, ns_string!("messageId"));
+    let action_intent = user_info_str(&user_info, ns_string!("actionIntent"))
+        .as_deref()
+        .and_then(parse_action_intent_str);
+    let failed_reply_id =
+        user_info_str(&user_info, ns_string!("failedReplyId"));
 
     if kind_str.is_none()
         && account_id.is_none()
         && folder_role.is_none()
         && category_id.is_none()
         && message_id.is_none()
+        && action_intent.is_none()
+        && failed_reply_id.is_none()
     {
         return None;
     }
@@ -541,10 +583,52 @@ fn extract_notification_target(
         folder_role,
         category_id,
         message_id,
-        action_intent: None,
+        action_intent,
         digest_batch_id: None,
-        failed_reply_id: None,
+        failed_reply_id,
     })
+}
+
+fn register_quick_reply_categories(center: &UNUserNotificationCenter) {
+    let quick_reply_action = UNTextInputNotificationAction::actionWithIdentifier_title_options_textInputButtonTitle_textInputPlaceholder(
+        ns_string!(TUULIK_ACT_QUICK_REPLY),
+        ns_string!("快速回复"),
+        UNNotificationActionOptions::empty(),
+        ns_string!("发送"),
+        ns_string!("输入快速回复..."),
+    );
+    let action_super: Retained<UNNotificationAction> =
+        Retained::into_super(quick_reply_action);
+    let actions = NSArray::from_retained_slice(&[action_super]);
+    let intents: Retained<NSArray<NSString>> = NSArray::new();
+    let category =
+        UNNotificationCategory::categoryWithIdentifier_actions_intentIdentifiers_options(
+            ns_string!(TUULIK_CAT_REPLY),
+            &actions,
+            &intents,
+            UNNotificationCategoryOptions::empty(),
+        );
+    let categories = NSSet::from_retained_slice(&[category]);
+    center.setNotificationCategories(&categories);
+}
+
+const fn action_intent_str(intent: NotificationActionIntent) -> &'static str {
+    match intent {
+        NotificationActionIntent::OpenMessage => "openMessage",
+        NotificationActionIntent::OpenQuickReply => "openQuickReply",
+        NotificationActionIntent::OpenDigestBatch => "openDigestBatch",
+        NotificationActionIntent::RetryFailedReply => "retryFailedReply",
+    }
+}
+
+fn parse_action_intent_str(raw: &str) -> Option<NotificationActionIntent> {
+    match raw {
+        "openMessage" => Some(NotificationActionIntent::OpenMessage),
+        "openQuickReply" => Some(NotificationActionIntent::OpenQuickReply),
+        "openDigestBatch" => Some(NotificationActionIntent::OpenDigestBatch),
+        "retryFailedReply" => Some(NotificationActionIntent::RetryFailedReply),
+        _ => None,
+    }
 }
 
 const fn map_auth_status(

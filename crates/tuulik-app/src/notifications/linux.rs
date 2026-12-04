@@ -8,11 +8,12 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use tuulik_core::{NotificationPayload, Urgency};
+use tuulik_core::{NotificationActionIntent, NotificationPayload, Urgency};
 use tuulik_daemon::{escape_xml_text, sanitize_notification_text};
 use zbus::zvariant::Value;
 use zbus::{Connection, MatchRule, MessageStream};
 
+use super::quick_reply::{LINUX_ACT_QUICK_REPLY, supports_inline_quick_reply};
 use super::{GuiNotificationSink, MAX_BOUNDED_ROUTE_ENTRIES};
 
 const DBUS_DEST: &str = "org.freedesktop.Notifications";
@@ -100,7 +101,7 @@ pub(super) fn start_dbus_host(
             let header = msg.header();
             let member = header.member().map(zbus::names::MemberName::as_str);
             if member == Some("ActionInvoked")
-                && let Ok((dbus_id, _action_key)) =
+                && let Ok((dbus_id, action_key)) =
                     msg.body().deserialize::<(u32, String)>()
             {
                 let notification_id =
@@ -108,7 +109,16 @@ pub(super) fn start_dbus_host(
                 if let (Some(notif_id), Some(sink_arc)) =
                     (notification_id, listener_sink.upgrade())
                 {
-                    let _ = sink_arc.handle_notification_activated(&notif_id);
+                    if action_key == LINUX_ACT_QUICK_REPLY {
+                        let _ = sink_arc
+                            .handle_notification_activated_with_intent(
+                                &notif_id,
+                                Some(NotificationActionIntent::OpenQuickReply),
+                            );
+                    } else {
+                        let _ =
+                            sink_arc.handle_notification_activated(&notif_id);
+                    }
                 }
             }
         }
@@ -152,7 +162,11 @@ pub(super) fn deliver_native_notification(
     hints.insert("urgency", Value::U8(urgency_byte));
     hints.insert("desktop-entry", Value::from("tuulik"));
 
-    let actions = vec!["default", "查看"];
+    let actions: Vec<&str> = if supports_inline_quick_reply(payload) {
+        vec!["default", "查看", LINUX_ACT_QUICK_REPLY, "快速回复"]
+    } else {
+        vec!["default", "查看"]
+    };
     let conn = host.connection.clone();
     let dbus_id_map = host.dbus_id_map.clone();
     let notif_id_owned = notification_id.to_owned();

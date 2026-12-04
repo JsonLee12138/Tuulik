@@ -121,6 +121,7 @@ export interface BrowserMockTransportOptions {
   oauthClientIdRequiredProviders?: string[];
   oauthResultByProvider?: Record<string, StartOAuthLoginResult>;
   testConnectionResultOverride?: TestAccountConnectionResult;
+  outboundReplies?: FailedReplyDraftDto[];
   failMethods?: Partial<Record<string, Error | string>>;
 }
 
@@ -1528,6 +1529,10 @@ export class BrowserMockTransport implements TuulikTransport {
   private trashedMessages: MessageDetail[];
   private archivedMessages: MessageDetail[];
   private spamMessages: MessageDetail[];
+  private sentMessages: MessageDetail[] = [];
+  private readonly outboundReplies = new Map<string, FailedReplyDraftDto>();
+  private readonly outboundIdempotencyResults = new Map<string, SendQuickReplyResult>();
+  private replySeq = 1;
   private readonly whitelistedSenders: Set<string>;
   private readonly syncErrors: AccountSyncError[];
   private aiConfig: AiEngineConfig;
@@ -1690,6 +1695,9 @@ export class BrowserMockTransport implements TuulikTransport {
     this.pendingNotificationTarget = options.pendingNotificationTarget ?? null;
     this.osNotificationPermissionStatus =
       options.osNotificationPermissionStatus ?? "granted";
+    for (const draft of options.outboundReplies ?? []) {
+      this.outboundReplies.set(draft.replyId, { ...draft });
+    }
     this.failMethods = { ...(options.failMethods ?? {}) };
   }
 
@@ -2074,7 +2082,8 @@ export class BrowserMockTransport implements TuulikTransport {
       this.messages.find((message) => message.id === input.messageId) ??
       this.archivedMessages.find((message) => message.id === input.messageId) ??
       this.spamMessages.find((message) => message.id === input.messageId) ??
-      this.trashedMessages.find((message) => message.id === input.messageId);
+      this.trashedMessages.find((message) => message.id === input.messageId) ??
+      this.sentMessages.find((message) => message.id === input.messageId);
     if (!found) {
       throw new Error(`未找到邮件详情（ID: ${input.messageId}）`);
     }
@@ -3514,10 +3523,97 @@ export class BrowserMockTransport implements TuulikTransport {
     return this.osNotificationPermissionStatus;
   }
 
-  async sendQuickReply(_input: SendQuickReplyInput): Promise<SendQuickReplyResult> {
+  async sendQuickReply(input: SendQuickReplyInput): Promise<SendQuickReplyResult> {
     await wait(this.delayMs);
     this.maybeThrow("sendQuickReply");
-    throw new Error("send_quick_reply is not implemented in PR 0 contract stub");
+
+    const idempotencyKey = input.idempotencyKey?.trim();
+    if (idempotencyKey) {
+      const existing = this.outboundIdempotencyResults.get(idempotencyKey);
+      if (existing) {
+        return { ...existing };
+      }
+    }
+
+    if (!input.bodyText.trim()) {
+      throw new Error("请输入回复内容");
+    }
+    if ([...input.bodyText].length > 4_000) {
+      throw new Error("回复内容过长，请控制在 4000 字以内");
+    }
+
+    const parent =
+      this.messages.find((message) => message.id === input.parentMessageId) ??
+      this.archivedMessages.find((message) => message.id === input.parentMessageId) ??
+      this.spamMessages.find((message) => message.id === input.parentMessageId) ??
+      this.trashedMessages.find((message) => message.id === input.parentMessageId);
+    if (!parent) {
+      throw new Error("未找到原邮件，无法发送回复");
+    }
+
+    const account = this.accounts.find((item) => item.id === parent.accountId);
+    const recipientEmail = parent.fromEmail.trim();
+    if (
+      account &&
+      recipientEmail.toLowerCase() === account.email.trim().toLowerCase()
+    ) {
+      throw new Error("不支持向当前发件邮箱自己发送快速回复");
+    }
+
+    const seq = this.replySeq++;
+    const replyId = `mock-reply-${seq}`;
+    const sentMessageId = `msg-sent-${seq}`;
+    const rfcMessageId = `<tuulik-${replyId}@tuulik.local>`;
+    const normalizedSubject = parent.subject.toLowerCase().startsWith("re:")
+      ? parent.subject
+      : `Re: ${parent.subject}`;
+
+    this.sentMessages.unshift({
+      id: sentMessageId,
+      accountId: parent.accountId,
+      threadId: parent.threadId,
+      fromName: account?.displayName ?? null,
+      fromEmail: account?.email ?? "",
+      toEmails: [recipientEmail],
+      ccEmails: [],
+      subject: normalizedSubject,
+      categoryId: parent.categoryId,
+      urgency: "silent",
+      folderRole: "sent",
+      isRead: true,
+      isStarred: false,
+      receivedAt: new Date().toISOString(),
+      bodyText: input.bodyText,
+      sanitizedHtmlUrl: `tuulik-mail://localhost/messages/${sentMessageId}`,
+      hasRemoteImages: false,
+      remoteImageCount: 0,
+      attachments: [],
+    });
+
+    this.outboundReplies.set(replyId, {
+      replyId,
+      accountId: parent.accountId,
+      parentMessageId: parent.id,
+      recipientEmail,
+      subject: normalizedSubject,
+      bodyText: input.bodyText,
+      status: "sent",
+      errorMessage: null,
+      createdAt: Math.floor(Date.now() / 1000),
+    });
+
+    const result: SendQuickReplyResult = {
+      replyId,
+      status: "sent",
+      recipientEmail,
+      sentMessageId,
+      rfcMessageId,
+      errorMessage: null,
+    };
+    if (idempotencyKey) {
+      this.outboundIdempotencyResults.set(idempotencyKey, { ...result });
+    }
+    return result;
   }
 
   async listDigestBatchMessages(
@@ -3532,11 +3628,12 @@ export class BrowserMockTransport implements TuulikTransport {
   }
 
   async getOutboundReply(
-    _input: GetOutboundReplyInput,
+    input: GetOutboundReplyInput,
   ): Promise<FailedReplyDraftDto | null> {
     await wait(this.delayMs);
     this.maybeThrow("getOutboundReply");
-    return null;
+    const found = this.outboundReplies.get(input.replyId);
+    return found ? { ...found } : null;
   }
 }
 

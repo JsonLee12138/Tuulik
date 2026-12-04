@@ -13,18 +13,23 @@ use std::collections::VecDeque;
 use std::fmt;
 use std::sync::Weak;
 
-use tuulik_core::NotificationPayload;
+use tuulik_core::{NotificationActionIntent, NotificationPayload};
 use tuulik_daemon::WindowsNotificationAdapter;
 use windows::Data::Xml::Dom::XmlDocument;
-use windows::Foundation::TypedEventHandler;
-use windows::UI::Notifications::{ToastNotification, ToastNotificationManager};
+use windows::Foundation::{IPropertyValue, TypedEventHandler};
+use windows::UI::Notifications::{
+    ToastActivatedEventArgs, ToastNotification, ToastNotificationManager,
+};
 use windows::Win32::Foundation::RPC_E_CHANGED_MODE;
 use windows::Win32::System::Com::{
     COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize,
 };
 use windows::Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID;
-use windows::core::{HSTRING, IInspectable};
+use windows::core::{HSTRING, IInspectable, Interface as _};
 
+use super::quick_reply::{
+    parse_windows_toast_activation, render_interactive_toast_xml,
+};
 use super::{GuiNotificationSink, MAX_BOUNDED_ROUTE_ENTRIES, TUULIK_APP_ID};
 
 #[derive(Default)]
@@ -96,7 +101,8 @@ pub(super) fn deliver_native_notification(
         should_uninit: com_hr.is_ok(),
     };
 
-    let xml = WindowsNotificationAdapter::render_toast_xml(payload);
+    let xml = render_interactive_toast_xml(notification_id, payload);
+    let _ = WindowsNotificationAdapter::render_toast_xml;
     let doc = XmlDocument::new().map_err(|err| err.to_string())?;
     doc.LoadXml(&HSTRING::from(xml))
         .map_err(|err| err.to_string())?;
@@ -106,10 +112,34 @@ pub(super) fn deliver_native_notification(
 
     let notif_id_owned = notification_id.to_owned();
     let handler = TypedEventHandler::<ToastNotification, IInspectable>::new(
-        move |_sender, _args| {
-            if let Some(sink_arc) = weak_sink.upgrade() {
-                let _ = sink_arc.handle_notification_activated(&notif_id_owned);
+        move |_sender, args| {
+            let Some(sink_arc) = weak_sink.upgrade() else {
+                return Ok(());
+            };
+            if let Some(insp) = args.as_ref()
+                && let Ok(toast_args) = insp.cast::<ToastActivatedEventArgs>()
+                && let Ok(raw_args) = toast_args.Arguments()
+            {
+                let args_str = raw_args.to_string_lossy();
+                let (action, nid) = parse_windows_toast_activation(&args_str);
+                if action == Some("quick_reply") {
+                    let target_nid = nid.unwrap_or(&notif_id_owned);
+                    if let Ok(user_input) = toast_args.UserInput()
+                        && let Ok(val) =
+                            user_input.Lookup(&HSTRING::from("replyText"))
+                        && let Ok(prop) = val.cast::<IPropertyValue>()
+                        && let Ok(text_hs) = prop.GetString()
+                    {
+                        let reply_text = text_hs.to_string_lossy();
+                        sink_arc.spawn_inline_quick_reply(
+                            target_nid, None, reply_text,
+                        );
+                    }
+                    // Do NOT activate or bring main window to foreground.
+                    return Ok(());
+                }
             }
+            let _ = sink_arc.handle_notification_activated(&notif_id_owned);
             Ok(())
         },
     );

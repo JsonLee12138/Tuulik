@@ -1,6 +1,8 @@
 import { useEffect, useRef } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { toast } from "@/components/ui/toast";
+import { getQuickReplyToastContent } from "@/lib/quick-reply-copy";
 import { tuulikQueryKeys } from "@/services/queries/workbench";
 import { isTauriRuntime, type DaemonEventPayload } from "@/services/transport";
 import { useTuulikTransport } from "@/services/transport/context";
@@ -133,6 +135,14 @@ export function useDaemonEvents(options: UseDaemonEventsOptions = {}): void {
         case "quickReplyResult":
           pendingRef.current.messages = true;
           pendingRef.current.folderCounts = true;
+          toast.add({
+            id: `quick-reply-${payload.replyId}`,
+            ...getQuickReplyToastContent({
+              status: payload.status,
+              recipientEmail: payload.recipientEmail,
+              errorMessage: payload.errorMessage,
+            }),
+          });
           break;
         case "notificationToast":
           return;
