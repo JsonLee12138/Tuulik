@@ -1,9 +1,28 @@
+import { StrictMode } from "react";
 import { QueryClient } from "@tanstack/react-query";
+import {
+  RouterProvider,
+  createMemoryHistory,
+  createRootRoute,
+  createRoute,
+  createRouter,
+  Outlet,
+} from "@tanstack/react-router";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AppProviders } from "@/components/providers";
+import {
+  NotificationNavigationProvider,
+  type NotificationEventListener,
+} from "@/contexts/notification-navigation";
+import {
+  useDaemonEvents,
+  type DaemonEventListener,
+} from "@/hooks/use-daemon-events";
 import { THEME_STORAGE_KEY } from "@/lib/theme";
+import { useCreateAccount } from "@/services/queries/accounts";
+import { tuulikQueryKeys } from "@/services/queries/workbench";
 import {
   BrowserMockTransport,
   DEFAULT_MOCK_ACCOUNTS,
@@ -12,6 +31,9 @@ import {
   DEFAULT_MOCK_CATEGORIES,
   DEFAULT_MOCK_CREDENTIALS,
   DEFAULT_MOCK_DAEMON_STATUS,
+  type DaemonEventPayload,
+  type ListMessagesResult,
+  type NotificationNavigationEvent,
   type TuulikTransport,
 } from "@/services/transport";
 import { TuulikWorkbench } from "./tuulik-workbench";
@@ -391,6 +413,9 @@ describe("TuulikWorkbench Phase 2 Unified Inbox & Sandbox", () => {
       deleteAccount: () => neverResolving,
       getAutostartStatus: () => neverResolving,
       setAutostartEnabled: () => neverResolving,
+      consumePendingNotificationTarget: () => neverResolving,
+      getOsNotificationPermissionStatus: () => neverResolving,
+      requestOsNotificationPermission: () => neverResolving,
     };
 
     renderWorkbench(pendingTransport);
@@ -451,6 +476,9 @@ describe("TuulikWorkbench Phase 2 Unified Inbox & Sandbox", () => {
       deleteAccount: vi.fn().mockRejectedValue(new Error("IPC socket timeout")),
       getAutostartStatus: vi.fn().mockRejectedValue(new Error("IPC socket timeout")),
       setAutostartEnabled: vi.fn().mockRejectedValue(new Error("IPC socket timeout")),
+      consumePendingNotificationTarget: vi.fn().mockResolvedValue(null),
+      getOsNotificationPermissionStatus: vi.fn().mockResolvedValue("unsupported"),
+      requestOsNotificationPermission: vi.fn().mockResolvedValue("unsupported"),
     };
 
     renderWorkbench(failingTransport);
@@ -531,6 +559,9 @@ describe("TuulikWorkbench Phase 2 Unified Inbox & Sandbox", () => {
       deleteAccount: vi.fn(),
       getAutostartStatus: vi.fn(),
       setAutostartEnabled: vi.fn(),
+      consumePendingNotificationTarget: vi.fn().mockResolvedValue(null),
+      getOsNotificationPermissionStatus: vi.fn().mockResolvedValue("unsupported"),
+      requestOsNotificationPermission: vi.fn().mockResolvedValue("unsupported"),
     };
 
     renderWorkbench(tauriTransport);
@@ -648,5 +679,359 @@ describe("TuulikWorkbench Phase 2 Unified Inbox & Sandbox", () => {
     fireEvent.keyDown(window, { key: "k", ctrlKey: true });
     await user.click(await screen.findByText("打开设置与凭据管理"));
     expect(onNavigateToSettings).toHaveBeenLastCalledWith("credentials");
+  });
+
+  it("invalidates messages and categories when useCreateAccount succeeds", async () => {
+    const transport = new BrowserMockTransport();
+    const queryClient = createTestQueryClient();
+    const invalidateSpy = vi.spyOn(queryClient, "invalidateQueries");
+
+    let triggerCreate!: ReturnType<typeof useCreateAccount>["createAccount"];
+    function Harness() {
+      const { createAccount } = useCreateAccount();
+      triggerCreate = createAccount;
+      return null;
+    }
+
+    render(
+      <AppProviders
+        queryClient={queryClient}
+        transport={transport}
+        defaultThemePreference="light"
+      >
+        <Harness />
+      </AppProviders>,
+    );
+
+    await act(async () => {
+      await triggerCreate({
+        email: "newbox@163.com",
+        displayName: "New Box",
+        authMode: "appPassword",
+        secret: "AUTH163PASS9999",
+      });
+    });
+
+    expect(invalidateSpy).toHaveBeenCalledWith({
+      queryKey: tuulikQueryKeys.messages(),
+    });
+    expect(invalidateSpy).toHaveBeenCalledWith({
+      queryKey: tuulikQueryKeys.categories(),
+    });
+    expect(invalidateSpy).toHaveBeenCalledWith({
+      queryKey: tuulikQueryKeys.accounts(),
+    });
+    expect(invalidateSpy).toHaveBeenCalledWith({
+      queryKey: tuulikQueryKeys.folderCountsAll(),
+    });
+  });
+
+  it("renders fromEmail fallback when fromName is null in list and reading pane", async () => {
+    const transport = new BrowserMockTransport({
+      messages: [
+        {
+          id: "msg-null-sender",
+          accountId: DEFAULT_MOCK_ACCOUNTS[0]!.id,
+          threadId: "thr-null-sender",
+          fromName: null,
+          fromEmail: "noreply@alerts.example.com",
+          toEmails: ["alex.chen@gmail.com"],
+          ccEmails: [],
+          subject: "Sender Display Fallback Subject",
+          categoryId: "work",
+          urgency: "instant",
+          folderRole: "inbox",
+          isRead: false,
+          isStarred: false,
+          receivedAt: "2026-12-04T08:00:00Z",
+          bodyText: "Body without display name",
+          sanitizedHtmlUrl: "tuulik-mail://localhost/messages/msg-null-sender",
+          hasRemoteImages: false,
+          remoteImageCount: 0,
+          attachments: [],
+        },
+      ],
+    });
+
+    renderWorkbench(transport);
+
+    const list = await screen.findByRole("list", { name: "邮件会话列表" });
+    expect(within(list).getByText("noreply@alerts.example.com")).toBeInTheDocument();
+    expect(screen.queryByText(/^null$/i)).not.toBeInTheDocument();
+
+    const reader = await screen.findByLabelText("安全沙盒邮件阅读区");
+    expect(
+      await within(reader).findByText("noreply@alerts.example.com"),
+    ).toBeInTheDocument();
+  });
+
+  it("navigates from /settings to / on notification event and guards selectedMessageId while list is loading", async () => {
+    let resolveDelayedList!: (res: ListMessagesResult) => void;
+    const baseTransport = new BrowserMockTransport();
+    const listSpy = vi
+      .spyOn(baseTransport, "listMessages")
+      .mockImplementation((input) => {
+        if (input?.accountId === "acc-qq-archive") {
+          return new Promise<ListMessagesResult>((resolve) => {
+            resolveDelayedList = resolve;
+          });
+        }
+        return BrowserMockTransport.prototype.listMessages.call(baseTransport, input);
+      });
+
+    let emitNotification!: (evt: { payload: NotificationNavigationEvent }) => void;
+    const mockListen: NotificationEventListener = vi.fn(async (_name, handler) => {
+      emitNotification = handler;
+      return () => {};
+    });
+
+    const rootRoute = createRootRoute({
+      component: () => (
+        <NotificationNavigationProvider
+          enableEventListener
+          listenFn={mockListen}
+        >
+          <Outlet />
+        </NotificationNavigationProvider>
+      ),
+    });
+    const indexRoute = createRoute({
+      getParentRoute: () => rootRoute,
+      path: "/",
+      component: () => <TuulikWorkbench />,
+    });
+    const settingsRoute = createRoute({
+      getParentRoute: () => rootRoute,
+      path: "/settings",
+      component: () => <div>设置中心占位页</div>,
+    });
+    const router = createRouter({
+      routeTree: rootRoute.addChildren([indexRoute, settingsRoute]),
+      history: createMemoryHistory({ initialEntries: ["/settings"] }),
+    });
+
+    const queryClient = createTestQueryClient();
+    render(
+      <AppProviders
+        queryClient={queryClient}
+        transport={baseTransport}
+        defaultThemePreference="light"
+      >
+        <RouterProvider router={router} />
+      </AppProviders>,
+    );
+
+    expect(await screen.findByText("设置中心占位页")).toBeInTheDocument();
+    await waitFor(() => {
+      expect(mockListen).toHaveBeenCalledTimes(1);
+    });
+
+    act(() => {
+      emitNotification({
+        payload: {
+          notificationId: "notif-deep-1",
+          target: {
+            kind: "message",
+            accountId: "acc-qq-archive",
+            folderRole: "inbox",
+            categoryId: "work",
+            messageId: "msg-promo-cloud-07",
+          },
+        },
+      });
+    });
+
+    // Automatically navigates back to "/" and switches to target account
+    expect(
+      await screen.findByRole("heading", { level: 1, name: "国内通知" }),
+    ).toBeInTheDocument();
+
+    // While target list is still loading, ReadingPane must already focus target message
+    // (never overwritten by fallback first message)
+    expect(
+      await screen.findByRole("heading", {
+        level: 2,
+        name: "双十二云主机限时 1.5 折，新老同享续费礼包",
+      }),
+    ).toBeInTheDocument();
+    expect(listSpy).toHaveBeenCalled();
+
+    // Even after delayed list resolves with a different top message, selectedMessageId stays guarded
+    act(() => {
+      resolveDelayedList({
+        items: [
+          {
+            id: "msg-other-top",
+            accountId: "acc-qq-archive",
+            threadId: "thr-other",
+            fromName: "Other Sender",
+            fromEmail: "other@qq.com",
+            subject: "First Item Should Not Override DeepLink",
+            snippet: "First",
+            categoryId: "work",
+            urgency: "digest",
+            folderRole: "inbox",
+            isRead: false,
+            isStarred: false,
+            hasAttachments: false,
+            receivedAt: "2026-12-04T09:00:00Z",
+          },
+        ],
+        total: 1,
+        hasMore: false,
+      });
+    });
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole("heading", {
+          level: 2,
+          name: "双十二云主机限时 1.5 折，新老同享续费礼包",
+        }),
+      ).toBeInTheDocument();
+    });
+  });
+
+  it("throttles useDaemonEvents cache invalidations over a 250ms window", async () => {
+    vi.useFakeTimers();
+    try {
+      const transport = new BrowserMockTransport();
+      const queryClient = createTestQueryClient();
+      const invalidateSpy = vi.spyOn(queryClient, "invalidateQueries");
+
+      let emitDaemonEvent!: (evt: { payload: DaemonEventPayload }) => void;
+      const mockListen: DaemonEventListener = vi.fn(async (_name, handler) => {
+        emitDaemonEvent = handler;
+        return () => {};
+      });
+
+      function Harness() {
+        useDaemonEvents({
+          enabled: true,
+          throttleMs: 250,
+          listenFn: mockListen,
+        });
+        return null;
+      }
+
+      render(
+        <AppProviders
+          queryClient={queryClient}
+          transport={transport}
+          defaultThemePreference="light"
+        >
+          <Harness />
+        </AppProviders>,
+      );
+
+      await act(async () => {
+        await Promise.resolve();
+      });
+
+      act(() => {
+        emitDaemonEvent({
+          payload: {
+            event: "mailArrived",
+            accountId: "acc-1",
+            folder: "INBOX",
+            newCount: 1,
+            expungedCount: 0,
+            uidValidityReset: false,
+            syncedAtEpoch: 1_796_363_333,
+          },
+        });
+        emitDaemonEvent({
+          payload: {
+            event: "mailArrived",
+            accountId: "acc-1",
+            folder: "INBOX",
+            newCount: 2,
+            expungedCount: 0,
+            uidValidityReset: false,
+            syncedAtEpoch: 1_796_363_334,
+          },
+        });
+      });
+
+      expect(invalidateSpy).not.toHaveBeenCalled();
+
+      await act(async () => {
+        vi.advanceTimersByTime(250);
+      });
+
+      expect(invalidateSpy).toHaveBeenCalledWith({
+        queryKey: tuulikQueryKeys.messages(),
+      });
+      expect(invalidateSpy).toHaveBeenCalledWith({
+        queryKey: tuulikQueryKeys.folderCountsAll(),
+      });
+      expect(invalidateSpy).toHaveBeenCalledTimes(5);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("preserves notification deep-link under StrictMode and does not persist unsupported OS guide flag", async () => {
+    window.localStorage.removeItem("tuulik.notificationPermissionGuideSeen");
+    const transport = new BrowserMockTransport();
+    Object.defineProperty(transport, "mode", { value: "tauri" });
+    transport.consumePendingNotificationTarget = vi.fn().mockResolvedValue({
+      notificationId: "notif-strict-1",
+      target: {
+        kind: "message",
+        accountId: "acc-qq-archive",
+        folderRole: "inbox",
+        categoryId: "work",
+        messageId: "msg-promo-cloud-07",
+      },
+    });
+    transport.getOsNotificationPermissionStatus = vi
+      .fn()
+      .mockResolvedValue("unsupported");
+
+    const rootRoute = createRootRoute({
+      component: () => (
+        <NotificationNavigationProvider enableEventListener={false}>
+          <Outlet />
+        </NotificationNavigationProvider>
+      ),
+    });
+    const indexRoute = createRoute({
+      getParentRoute: () => rootRoute,
+      path: "/",
+      component: () => <TuulikWorkbench />,
+    });
+    const settingsRoute = createRoute({
+      getParentRoute: () => rootRoute,
+      path: "/settings",
+      component: () => <div>设置页</div>,
+    });
+    const router = createRouter({
+      routeTree: rootRoute.addChildren([indexRoute, settingsRoute]),
+      history: createMemoryHistory({ initialEntries: ["/settings"] }),
+    });
+
+    render(
+      <StrictMode>
+        <AppProviders
+          queryClient={createTestQueryClient()}
+          transport={transport}
+          defaultThemePreference="light"
+        >
+          <RouterProvider router={router} />
+        </AppProviders>
+      </StrictMode>,
+    );
+
+    expect(
+      await screen.findByRole("heading", {
+        level: 2,
+        name: "双十二云主机限时 1.5 折，新老同享续费礼包",
+      }),
+    ).toBeInTheDocument();
+
+    expect(
+      window.localStorage.getItem("tuulik.notificationPermissionGuideSeen"),
+    ).toBeNull();
   });
 });

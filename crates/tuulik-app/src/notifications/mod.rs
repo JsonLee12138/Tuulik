@@ -1,0 +1,596 @@
+//! Tri-platform GUI system notification sink with bounded route tracking,
+//! zero-`WebView` safe activation/reconstruction, and graceful headless fallback.
+
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(target_os = "windows")]
+mod windows;
+
+use std::collections::{HashMap, VecDeque};
+use std::fmt;
+use std::sync::{Arc, Mutex, OnceLock, Weak};
+
+use serde::{Deserialize, Serialize};
+use tauri::{Emitter, Manager};
+use tuulik_core::{
+    CoreError, NotificationPayload, NotificationSink, NotificationTarget,
+    NotificationTargetKind, Urgency,
+};
+use tuulik_daemon::DesktopNotificationSink;
+use tuulik_daemon::platform::DesktopEnv;
+
+use crate::lifecycle::MAIN_WINDOW_LABEL;
+
+/// Environment variable disabling OS notification delivery when set to `"1"`.
+pub const ENV_DISABLE_OS_NOTIFICATIONS: &str =
+    "TUULIK_DISABLE_OS_NOTIFICATIONS";
+
+/// Canonical application / bundle / AUMID identifier for Tuulik.
+pub const TUULIK_APP_ID: &str = "io.github.jsonlee12138.tuulik";
+
+/// Tauri event emitted when `tuulik-daemon` publishes a [`tuulik_daemon::DaemonEvent`].
+pub const EVENT_DAEMON_EVENT: &str = "tuulik://daemon-event";
+
+/// Tauri event emitted when the user clicks a system notification on an open window.
+pub const EVENT_NOTIFICATION_NAVIGATE: &str = "tuulik://notification-navigate";
+
+/// Upper bound on retained `(notification_id -> NotificationTarget)` route mappings.
+pub const MAX_BOUNDED_ROUTE_ENTRIES: usize = 256;
+
+/// OS notification authorization state reported to the frontend permission guide.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum OsNotificationPermissionStatus {
+    Granted,
+    Denied,
+    NotDetermined,
+    Unsupported,
+}
+
+/// Deep-link navigation event delivered to the frontend via
+/// `consume_pending_notification_target` or `tuulik://notification-navigate`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NotificationNavigationEvent {
+    pub notification_id: String,
+    pub target: NotificationTarget,
+}
+
+#[derive(Debug, Default)]
+struct BoundedRouteMap {
+    order: VecDeque<String>,
+    entries: HashMap<String, NotificationTarget>,
+}
+
+impl BoundedRouteMap {
+    fn insert(&mut self, notification_id: String, target: NotificationTarget) {
+        if let std::collections::hash_map::Entry::Occupied(mut entry) =
+            self.entries.entry(notification_id.clone())
+        {
+            entry.insert(target);
+            return;
+        }
+        while self.entries.len() >= MAX_BOUNDED_ROUTE_ENTRIES {
+            if let Some(oldest) = self.order.pop_front() {
+                self.entries.remove(&oldest);
+            } else {
+                break;
+            }
+        }
+        self.order.push_back(notification_id.clone());
+        self.entries.insert(notification_id, target);
+    }
+
+    fn get(&self, notification_id: &str) -> Option<NotificationTarget> {
+        self.entries.get(notification_id).cloned()
+    }
+
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.entries.len()
+    }
+}
+
+#[derive(Default)]
+struct PlatformHostSlot {
+    #[cfg(target_os = "macos")]
+    macos: Option<macos::MacOsNotificationHost>,
+    #[cfg(target_os = "linux")]
+    linux: Option<linux::LinuxNotificationHost>,
+    #[cfg(target_os = "windows")]
+    windows: windows::WindowsNotificationHost,
+}
+
+impl fmt::Debug for PlatformHostSlot {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PlatformHostSlot").finish_non_exhaustive()
+    }
+}
+
+/// Returns whether the current process has native notification identity.
+///
+/// On macOS this requires running inside a `.app` bundle with a
+/// `CFBundleIdentifier` so `UNUserNotificationCenter` never throws
+/// `NSInternalInconsistencyException`.
+#[allow(
+    clippy::missing_const_for_fn,
+    reason = "macOS checks NSBundle::mainBundle at runtime"
+)]
+pub fn has_native_notification_identity() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        macos::has_bundle_identifier()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        true
+    }
+}
+
+/// Returns `true` when `TUULIK_DISABLE_OS_NOTIFICATIONS=1`.
+pub fn os_notifications_disabled() -> bool {
+    std::env::var(ENV_DISABLE_OS_NOTIFICATIONS)
+        .is_ok_and(|value| value.trim() == "1")
+}
+
+/// GUI-hosted [`NotificationSink`] shared between the embedded daemon runtime
+/// and Tauri's `AppState`.
+///
+/// Constructed before [`crate::embedded_runtime::EmbeddedDaemonBridge`] starts
+/// to break the startup dependency cycle; `attach_app_handle` completes binding
+/// once `tauri::Builder::setup` runs on the main thread.
+pub struct GuiNotificationSink {
+    self_weak: OnceLock<Weak<Self>>,
+    app_handle: OnceLock<tauri::AppHandle>,
+    pending_target: Mutex<Option<NotificationNavigationEvent>>,
+    routes: Mutex<BoundedRouteMap>,
+    fallback: Arc<dyn NotificationSink>,
+    platform_host: Mutex<PlatformHostSlot>,
+}
+
+impl fmt::Debug for GuiNotificationSink {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("GuiNotificationSink")
+            .field("has_app_handle", &self.app_handle.get().is_some())
+            .finish_non_exhaustive()
+    }
+}
+
+impl GuiNotificationSink {
+    /// Construct a GUI notification sink backed by [`DesktopNotificationSink`]
+    /// as its headless/non-bundle fallback.
+    pub fn new() -> Arc<Self> {
+        Self::with_fallback(Arc::new(DesktopNotificationSink::new(
+            DesktopEnv::current(),
+        )))
+    }
+
+    /// Construct a GUI notification sink with an explicit fallback
+    /// [`NotificationSink`] (used in unit tests).
+    pub fn with_fallback(fallback: Arc<dyn NotificationSink>) -> Arc<Self> {
+        let sink = Arc::new(Self {
+            self_weak: OnceLock::new(),
+            app_handle: OnceLock::new(),
+            pending_target: Mutex::new(None),
+            routes: Mutex::new(BoundedRouteMap::default()),
+            fallback,
+            platform_host: Mutex::new(PlatformHostSlot::default()),
+        });
+        let _ = sink.self_weak.set(Arc::downgrade(&sink));
+        sink
+    }
+
+    /// Register native OS notification delegates/identities on the GUI main
+    /// thread before [`Self::attach_app_handle`] or any notification dispatch.
+    pub fn register_native_delegate_on_main_thread(self: &Arc<Self>) {
+        #[cfg(target_os = "macos")]
+        if let Some(host) = macos::register_delegate(self)
+            && let Ok(mut slot) = self.platform_host.lock()
+        {
+            slot.macos = Some(host);
+        }
+
+        #[cfg(target_os = "windows")]
+        if let Ok(mut slot) = self.platform_host.lock()
+            && !slot.windows.ready
+        {
+            windows::ensure_aumid_registered();
+            slot.windows.ready = true;
+        }
+    }
+
+    /// Attach the live Tauri [`tauri::AppHandle`] after `setup` registers
+    /// platform delegates.
+    pub fn attach_app_handle(self: &Arc<Self>, app_handle: tauri::AppHandle) {
+        let _ = self.app_handle.set(app_handle);
+
+        #[cfg(target_os = "linux")]
+        if let Ok(mut slot) = self.platform_host.lock()
+            && slot.linux.is_none()
+        {
+            slot.linux = linux::start_dbus_host(self);
+        }
+    }
+
+    /// Atomically consume any pending deep-link target queued by a system
+    /// notification click (e.g. during cold-start / Zero-WebView rebuild).
+    pub fn consume_pending_target(
+        &self,
+    ) -> Option<NotificationNavigationEvent> {
+        self.pending_target.lock().ok()?.take()
+    }
+
+    /// Handle a native OS notification activation for `notification_id`,
+    /// preferring the in-memory bounded route map and falling back to any
+    /// platform-supplied `fallback_target` (e.g., macOS `userInfo` after cold
+    /// restart or route eviction) before degrading to the unified inbox.
+    pub fn handle_notification_activated_with_target(
+        &self,
+        notification_id: &str,
+        fallback_target: Option<NotificationTarget>,
+    ) -> NotificationNavigationEvent {
+        let target = self
+            .routes
+            .lock()
+            .ok()
+            .and_then(|map| map.get(notification_id))
+            .or(fallback_target)
+            .unwrap_or_else(default_fallback_target);
+
+        let event = NotificationNavigationEvent {
+            notification_id: notification_id.to_owned(),
+            target,
+        };
+
+        if let Ok(mut pending) = self.pending_target.lock() {
+            *pending = Some(event.clone());
+        }
+
+        if let Some(app) = self.app_handle.get() {
+            let app_for_ui = app.clone();
+            let event_for_emit = event.clone();
+            let _ = app.run_on_main_thread(move || {
+                bring_app_to_foreground();
+                let had_window =
+                    app_for_ui.get_webview_window(MAIN_WINDOW_LABEL).is_some();
+                crate::open_or_recreate_main_window(&app_for_ui);
+                if had_window {
+                    let _ = app_for_ui
+                        .emit(EVENT_NOTIFICATION_NAVIGATE, &event_for_emit);
+                }
+            });
+        }
+
+        event
+    }
+
+    /// Handle a native OS notification activation for `notification_id`.
+    ///
+    /// Resolves the target from the bounded route map (falling back to the
+    /// unified inbox), writes `pending_target`, brings the app to foreground /
+    /// recreates the main `WebView` if needed, and emits
+    /// `tuulik://notification-navigate` if a window is already open.
+    pub fn handle_notification_activated(
+        &self,
+        notification_id: &str,
+    ) -> NotificationNavigationEvent {
+        self.handle_notification_activated_with_target(notification_id, None)
+    }
+
+    /// Query the current host OS notification permission status.
+    pub fn permission_status(&self) -> OsNotificationPermissionStatus {
+        if os_notifications_disabled() || !has_native_notification_identity() {
+            return OsNotificationPermissionStatus::Unsupported;
+        }
+        #[cfg(target_os = "macos")]
+        {
+            macos::query_permission_status()
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            OsNotificationPermissionStatus::Granted
+        }
+    }
+
+    /// Request OS notification permission once when `NotDetermined` (never
+    /// nags if already `Denied`).
+    pub fn request_permission(&self) -> OsNotificationPermissionStatus {
+        if os_notifications_disabled() || !has_native_notification_identity() {
+            return OsNotificationPermissionStatus::Unsupported;
+        }
+        #[cfg(target_os = "macos")]
+        {
+            macos::request_permission_once()
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            OsNotificationPermissionStatus::Granted
+        }
+    }
+
+    fn record_route(
+        &self,
+        notification_id: String,
+        target: Option<NotificationTarget>,
+    ) {
+        let resolved = target.unwrap_or_else(default_fallback_target);
+        if let Ok(mut routes) = self.routes.lock() {
+            routes.insert(notification_id, resolved);
+        }
+    }
+}
+
+impl NotificationSink for GuiNotificationSink {
+    fn send(&self, payload: &NotificationPayload) -> Result<(), CoreError> {
+        if payload.urgency == Urgency::Silent {
+            return Ok(());
+        }
+        if os_notifications_disabled() {
+            return Ok(());
+        }
+        if self.app_handle.get().is_none() {
+            return self.fallback.send(payload);
+        }
+        if !has_native_notification_identity() {
+            return self.fallback.send(payload);
+        }
+
+        let notification_id = format!("tuulik-notif-{}", uuid::Uuid::new_v4());
+        self.record_route(notification_id.clone(), payload.target.clone());
+
+        let native_res: Result<(), String> = {
+            #[cfg(target_os = "macos")]
+            {
+                macos::deliver_native_notification(&notification_id, payload)
+            }
+            #[cfg(target_os = "linux")]
+            {
+                let host = self
+                    .platform_host
+                    .lock()
+                    .ok()
+                    .and_then(|guard| guard.linux.clone());
+                linux::deliver_native_notification(
+                    host.as_ref(),
+                    &notification_id,
+                    payload,
+                )
+            }
+            #[cfg(target_os = "windows")]
+            {
+                let weak_sink =
+                    self.self_weak.get().cloned().unwrap_or_default();
+                windows::deliver_native_notification(
+                    weak_sink,
+                    &notification_id,
+                    payload,
+                )
+                .map(|toast| {
+                    if let Ok(mut slot) = self.platform_host.lock() {
+                        slot.windows.retain_toast(toast);
+                    }
+                })
+            }
+            #[cfg(not(any(
+                target_os = "macos",
+                target_os = "linux",
+                target_os = "windows"
+            )))]
+            {
+                Err("unsupported desktop platform".to_owned())
+            }
+        };
+
+        if let Err(reason) = native_res {
+            tracing::warn!(
+                error = %reason,
+                "native OS notification delivery unavailable; falling back cleanly"
+            );
+            return self.fallback.send(payload);
+        }
+
+        Ok(())
+    }
+}
+
+const fn target_kind_str(kind: NotificationTargetKind) -> &'static str {
+    match kind {
+        NotificationTargetKind::Message => "message",
+        NotificationTargetKind::Digest => "digest",
+        NotificationTargetKind::Account => "account",
+    }
+}
+
+fn default_fallback_target() -> NotificationTarget {
+    NotificationTarget {
+        kind: NotificationTargetKind::Account,
+        account_id: None,
+        folder_role: Some("inbox".to_owned()),
+        category_id: None,
+        message_id: None,
+    }
+}
+
+fn bring_app_to_foreground() {
+    #[cfg(target_os = "macos")]
+    {
+        macos::activate_ns_application();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, Mutex};
+
+    use tuulik_core::{
+        CoreError, NotificationPayload, NotificationSink, NotificationTarget,
+        NotificationTargetKind, Urgency,
+    };
+
+    use super::{
+        BoundedRouteMap, ENV_DISABLE_OS_NOTIFICATIONS, GuiNotificationSink,
+        MAX_BOUNDED_ROUTE_ENTRIES, has_native_notification_identity,
+    };
+
+    #[derive(Debug, Default)]
+    struct CaptureSink {
+        sent: Mutex<Vec<NotificationPayload>>,
+    }
+
+    impl NotificationSink for CaptureSink {
+        fn send(&self, payload: &NotificationPayload) -> Result<(), CoreError> {
+            self.sent.lock().expect("lock").push(payload.clone());
+            Ok(())
+        }
+    }
+
+    static ENV_LOCK: Mutex<()> = Mutex::new(());
+
+    #[test]
+    fn unattached_sink_routes_to_fallback_and_respects_silent() {
+        let _guard = ENV_LOCK.lock().expect("env lock");
+        let fallback = Arc::new(CaptureSink::default());
+        let sink = GuiNotificationSink::with_fallback(fallback.clone());
+
+        let silent = NotificationPayload {
+            title: "Quiet".to_owned(),
+            body: "Hidden".to_owned(),
+            urgency: Urgency::Silent,
+            otp_code: None,
+            target: None,
+        };
+        sink.send(&silent).expect("silent ok");
+        assert!(fallback.sent.lock().expect("lock").is_empty());
+
+        let instant = NotificationPayload {
+            title: "New Mail".to_owned(),
+            body: "Body".to_owned(),
+            urgency: Urgency::Instant,
+            otp_code: None,
+            target: Some(NotificationTarget {
+                kind: NotificationTargetKind::Message,
+                account_id: Some("acc-1".to_owned()),
+                folder_role: Some("inbox".to_owned()),
+                category_id: Some("work".to_owned()),
+                message_id: Some("msg-1".to_owned()),
+            }),
+        };
+        sink.send(&instant).expect("fallback ok");
+        assert_eq!(fallback.sent.lock().expect("lock").len(), 1);
+    }
+
+    #[test]
+    fn non_bundle_binary_on_macos_reports_false_identity_without_crashing() {
+        let has_id = has_native_notification_identity();
+        if cfg!(target_os = "macos") {
+            assert!(!has_id);
+        } else {
+            assert!(has_id);
+        }
+    }
+
+    #[test]
+    fn pending_target_is_consumed_atomically_once_and_route_map_is_bounded() {
+        let fallback = Arc::new(CaptureSink::default());
+        let sink = GuiNotificationSink::with_fallback(fallback);
+
+        let target = NotificationTarget {
+            kind: NotificationTargetKind::Message,
+            account_id: Some("acc-42".to_owned()),
+            folder_role: Some("inbox".to_owned()),
+            category_id: Some("finance".to_owned()),
+            message_id: Some("msg-42".to_owned()),
+        };
+        sink.record_route("notif-42".to_owned(), Some(target.clone()));
+
+        let activated = sink.handle_notification_activated("notif-42");
+        assert_eq!(activated.notification_id, "notif-42");
+        assert_eq!(activated.target, target);
+
+        let first = sink.consume_pending_target();
+        assert_eq!(first, Some(activated));
+        assert!(
+            sink.consume_pending_target().is_none(),
+            "second consume_pending_target must return None"
+        );
+
+        let mut map = BoundedRouteMap::default();
+        for idx in 0..(MAX_BOUNDED_ROUTE_ENTRIES + 20) {
+            map.insert(
+                format!("n-{idx}"),
+                NotificationTarget {
+                    kind: NotificationTargetKind::Message,
+                    account_id: None,
+                    folder_role: Some("inbox".to_owned()),
+                    category_id: None,
+                    message_id: Some(format!("m-{idx}")),
+                },
+            );
+        }
+        assert_eq!(map.len(), MAX_BOUNDED_ROUTE_ENTRIES);
+        assert!(map.get("n-0").is_none());
+        assert!(map.get("n-275").is_some());
+    }
+
+    #[test]
+    fn fallback_target_preserves_deep_link_after_cold_restart_or_eviction() {
+        let sink = GuiNotificationSink::with_fallback(Arc::new(
+            CaptureSink::default(),
+        ));
+        let persisted_target = NotificationTarget {
+            kind: NotificationTargetKind::Message,
+            account_id: Some("acc-cold".to_owned()),
+            folder_role: Some("inbox".to_owned()),
+            category_id: Some("finance".to_owned()),
+            message_id: Some("msg-cold-1".to_owned()),
+        };
+
+        // Simulate app restart or route eviction where `routes` no longer holds the ID,
+        // yet native payload metadata (`userInfo`) supplied `persisted_target`.
+        let recovered = sink.handle_notification_activated_with_target(
+            "evicted-or-cold-notif",
+            Some(persisted_target.clone()),
+        );
+        assert_eq!(recovered.target, persisted_target);
+        assert_eq!(sink.consume_pending_target(), Some(recovered));
+
+        // Missing both route map entry and native fallback degrades safely to inbox.
+        let degraded =
+            sink.handle_notification_activated_with_target("unknown-id", None);
+        assert_eq!(degraded.target.kind, NotificationTargetKind::Account);
+        assert_eq!(degraded.target.folder_role.as_deref(), Some("inbox"));
+        assert!(degraded.target.message_id.is_none());
+    }
+
+    #[test]
+    #[allow(
+        unsafe_code,
+        reason = "scoped env var toggle in single-threaded test lock"
+    )]
+    fn disable_os_notifications_env_skips_delivery() {
+        let _guard = ENV_LOCK.lock().expect("env lock");
+        let fallback = Arc::new(CaptureSink::default());
+        let sink = GuiNotificationSink::with_fallback(fallback.clone());
+
+        // SAFETY: serialized under ENV_LOCK for this unit test only.
+        unsafe {
+            std::env::set_var(ENV_DISABLE_OS_NOTIFICATIONS, "1");
+        }
+        let payload = NotificationPayload {
+            title: "Should skip".to_owned(),
+            body: "Skipped".to_owned(),
+            urgency: Urgency::Instant,
+            otp_code: None,
+            target: None,
+        };
+        sink.send(&payload).expect("skip ok");
+        // SAFETY: serialized under ENV_LOCK for this unit test only.
+        unsafe {
+            std::env::remove_var(ENV_DISABLE_OS_NOTIFICATIONS);
+        }
+
+        assert!(fallback.sent.lock().expect("lock").is_empty());
+    }
+}

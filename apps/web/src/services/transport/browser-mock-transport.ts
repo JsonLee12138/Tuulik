@@ -47,7 +47,9 @@ import type {
   MessageFolderRole,
   MessageSearchHit,
   MessageSummary,
+  NotificationNavigationEvent,
   NotificationPolicy,
+  OsNotificationPermissionStatus,
   PlanCleanupInput,
   ProbeAiSlotInput,
   ProviderDetection,
@@ -98,6 +100,8 @@ export interface BrowserMockTransportOptions {
   aiConfig?: AiEngineConfig;
   hardRules?: HardRuleSummary[];
   correctionMemories?: CorrectionMemorySummary[];
+  pendingNotificationTarget?: NotificationNavigationEvent | null;
+  osNotificationPermissionStatus?: OsNotificationPermissionStatus;
   notificationPolicy?: NotificationPolicy;
   analysisStatsByWindow?: Partial<Record<number, AnalysisStats>>;
   distillationRuns?: DistillationRunSummary[];
@@ -1499,6 +1503,8 @@ export class BrowserMockTransport implements TuulikTransport {
   private readonly partialMutationErrorIds: Set<string>;
   private readonly approvalFailProposalIds: Set<string>;
   private readonly approvalOsAuthFailIds: Set<string>;
+  private pendingNotificationTarget: NotificationNavigationEvent | null;
+  private osNotificationPermissionStatus: OsNotificationPermissionStatus;
   private autostartStatus: AutostartStatus;
   private readonly persistAutostartToStorage: boolean;
   private readonly oauthClientIdRequiredProviders: Set<string>;
@@ -1632,6 +1638,9 @@ export class BrowserMockTransport implements TuulikTransport {
           ],
         }
       : null;
+    this.pendingNotificationTarget = options.pendingNotificationTarget ?? null;
+    this.osNotificationPermissionStatus =
+      options.osNotificationPermissionStatus ?? "granted";
     this.failMethods = { ...(options.failMethods ?? {}) };
   }
 
@@ -1913,9 +1922,10 @@ export class BrowserMockTransport implements TuulikTransport {
     await wait(this.delayMs);
     this.maybeThrow("listMessages");
 
+    const scopedAccountId = normalizeMockAccountId(input.accountId);
     const pool = this.getFolderMessagePool(input.folderRole);
     const filtered = pool.filter((message) => {
-      if (input.accountId && message.accountId !== input.accountId) {
+      if (scopedAccountId && message.accountId !== scopedAccountId) {
         return false;
       }
       if (input.categoryId && message.categoryId !== input.categoryId) {
@@ -1946,18 +1956,19 @@ export class BrowserMockTransport implements TuulikTransport {
     if (!rawQuery) {
       return [];
     }
+    const scopedAccountId = normalizeMockAccountId(input.accountId);
     const tokens = rawQuery.split(/\s+/).filter(Boolean);
     const limit = Math.max(1, input.limit ?? 20);
 
     const matched = this.messages.filter((message) => {
-      if (input.accountId && message.accountId !== input.accountId) {
+      if (scopedAccountId && message.accountId !== scopedAccountId) {
         return false;
       }
       if (input.categoryId && message.categoryId !== input.categoryId) {
         return false;
       }
       const haystack = [
-        message.fromName,
+        message.fromName ?? "",
         message.fromEmail,
         message.subject,
         message.bodyText,
@@ -3029,7 +3040,7 @@ export class BrowserMockTransport implements TuulikTransport {
     await wait(this.delayMs);
     this.maybeThrow("getFolderCounts");
 
-    const accountId = input.accountId?.trim() || null;
+    const accountId = normalizeMockAccountId(input.accountId);
     const matchesAccount = (msg: MessageDetail) =>
       !accountId || msg.accountId === accountId;
 
@@ -3393,4 +3404,35 @@ export class BrowserMockTransport implements TuulikTransport {
     }
     return { ...this.autostartStatus };
   }
+
+  async consumePendingNotificationTarget(): Promise<NotificationNavigationEvent | null> {
+    await wait(this.delayMs);
+    this.maybeThrow("consumePendingNotificationTarget");
+    const target = this.pendingNotificationTarget;
+    this.pendingNotificationTarget = null;
+    return target ? { ...target, target: { ...target.target } } : null;
+  }
+
+  async getOsNotificationPermissionStatus(): Promise<OsNotificationPermissionStatus> {
+    await wait(this.delayMs);
+    this.maybeThrow("getOsNotificationPermissionStatus");
+    return this.osNotificationPermissionStatus;
+  }
+
+  async requestOsNotificationPermission(): Promise<OsNotificationPermissionStatus> {
+    await wait(this.delayMs);
+    this.maybeThrow("requestOsNotificationPermission");
+    if (this.osNotificationPermissionStatus === "notDetermined") {
+      this.osNotificationPermissionStatus = "granted";
+    }
+    return this.osNotificationPermissionStatus;
+  }
+}
+
+function normalizeMockAccountId(accountId?: string): string | null {
+  const trimmed = accountId?.trim();
+  if (!trimmed || trimmed.toLowerCase() === "all") {
+    return null;
+  }
+  return trimmed;
 }

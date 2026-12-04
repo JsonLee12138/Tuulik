@@ -6,7 +6,9 @@ use std::collections::BTreeMap;
 use rusqlite::params;
 use serde::{Deserialize, Serialize};
 
-use crate::adapters::NotificationPayload;
+use crate::adapters::{
+    NotificationPayload, NotificationTarget, NotificationTargetKind,
+};
 use crate::domain::Urgency;
 use crate::error::CoreError;
 use crate::storage::Storage;
@@ -165,11 +167,31 @@ pub fn build_digest_summary_payload(
         ));
     }
 
+    let first_account_id = items[0].account_id.as_str();
+    let single_account = items
+        .iter()
+        .all(|item| item.account_id == first_account_id)
+        .then(|| first_account_id.to_owned());
+    let first_category_id = items[0].category_id.as_str();
+    let single_category = items
+        .iter()
+        .all(|item| item.category_id == first_category_id)
+        .then(|| first_category_id.to_owned());
+    let single_message =
+        (items.len() == 1).then(|| items[0].message_id.clone());
+
     Some(NotificationPayload {
         title,
         body: lines.join("；"),
         urgency: Urgency::Digest,
         otp_code: None,
+        target: Some(NotificationTarget {
+            kind: NotificationTargetKind::Digest,
+            account_id: single_account,
+            folder_role: Some("inbox".to_owned()),
+            category_id: single_category,
+            message_id: single_message,
+        }),
     })
 }
 

@@ -31,7 +31,12 @@ import {
   CommandShortcut,
 } from "@/components/ui/command";
 import { useDebouncedValue } from "@/hooks/use-debounced-value";
-import { formatRelativeTime, getProviderLabel, getUrgencyMeta } from "@/lib/format";
+import {
+  formatRelativeTime,
+  formatSenderName,
+  getProviderLabel,
+  getUrgencyMeta,
+} from "@/lib/format";
 import { useTheme } from "@/lib/theme";
 import { cn } from "@/lib/utils";
 import { sanitizeCredentialError } from "@/services/queries/credentials";
@@ -394,7 +399,9 @@ export function CommandPalette({
                           </span>
                         </div>
                         <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
-                          <span className="truncate font-medium">{hit.fromName}</span>
+                          <span className="truncate font-medium">
+                            {formatSenderName(hit.fromName, hit.fromEmail)}
+                          </span>
                           <span aria-hidden="true">·</span>
                           <span className="truncate">{hit.snippet}</span>
                         </div>

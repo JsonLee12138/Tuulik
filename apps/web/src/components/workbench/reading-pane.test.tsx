@@ -71,6 +71,12 @@ function createTauriMockTransport(): TuulikTransport {
     deleteAccount: (input) => mock.deleteAccount(input),
     getAutostartStatus: () => mock.getAutostartStatus(),
     setAutostartEnabled: (input) => mock.setAutostartEnabled(input),
+    consumePendingNotificationTarget: () =>
+      mock.consumePendingNotificationTarget(),
+    getOsNotificationPermissionStatus: () =>
+      mock.getOsNotificationPermissionStatus(),
+    requestOsNotificationPermission: () =>
+      mock.requestOsNotificationPermission(),
   };
 }
 

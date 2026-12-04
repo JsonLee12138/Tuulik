@@ -8,7 +8,9 @@ pub mod embedded_runtime;
 pub mod ipc_client;
 pub mod lifecycle;
 pub mod mail_protocol;
+pub mod notifications;
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 use std::thread;
 use std::time::Duration;
@@ -17,22 +19,27 @@ use tauri::menu::{MenuBuilder, MenuItemBuilder};
 use tauri::tray::{
     MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent,
 };
-use tauri::{Manager, RunEvent, WebviewUrl, WebviewWindowBuilder, WindowEvent};
+use tauri::{
+    Emitter, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder, WindowEvent,
+};
+use tokio::sync::broadcast::error::RecvError;
+use tuulik_daemon::DaemonEvent;
 
 use crate::commands::{
-    AppState, create_account, delete_account, delete_credential, delete_rule,
-    detect_mail_provider, execute_cleanup, get_ai_config,
-    get_ai_routing_status, get_analysis_stats, get_autostart_status,
-    get_daemon_status, get_folder_counts, get_message_detail,
-    get_notification_policy, list_accounts, list_categories, list_credentials,
-    list_distillation_runs, list_messages, list_pending_approvals, list_rules,
-    mark_message_read, mark_message_triage, mark_not_spam, plan_cleanup,
-    probe_ai_slot, record_message_behavior, report_spam,
-    resolve_approval_batch, restore_messages, rollback_distillation_run,
-    run_distillation, save_ai_config, save_credential,
-    save_notification_policy, search_messages, set_autostart_enabled,
-    set_message_starred, start_oauth_login, test_account_connection,
-    trigger_account_sync, unsubscribe_sender,
+    AppState, consume_pending_notification_target, create_account,
+    delete_account, delete_credential, delete_rule, detect_mail_provider,
+    execute_cleanup, get_ai_config, get_ai_routing_status, get_analysis_stats,
+    get_autostart_status, get_daemon_status, get_folder_counts,
+    get_message_detail, get_notification_policy,
+    get_os_notification_permission_status, list_accounts, list_categories,
+    list_credentials, list_distillation_runs, list_messages,
+    list_pending_approvals, list_rules, mark_message_read, mark_message_triage,
+    mark_not_spam, plan_cleanup, probe_ai_slot, record_message_behavior,
+    report_spam, request_os_notification_permission, resolve_approval_batch,
+    restore_messages, rollback_distillation_run, run_distillation,
+    save_ai_config, save_credential, save_notification_policy, search_messages,
+    set_autostart_enabled, set_message_starred, start_oauth_login,
+    test_account_connection, trigger_account_sync, unsubscribe_sender,
 };
 use crate::embedded_runtime::EmbeddedDaemonBridge;
 use crate::ipc_client::DaemonBridge;
@@ -43,6 +50,10 @@ use crate::lifecycle::{
 use crate::mail_protocol::{
     MAIL_PROTOCOL_SCHEME, handle_mail_protocol_request,
 };
+use crate::notifications::{EVENT_DAEMON_EVENT, GuiNotificationSink};
+
+static TRAY_REFRESH_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
+static TRAY_REFRESH_PENDING: AtomicBool = AtomicBool::new(false);
 
 /// Upper bound waited on tray "退出" for best-effort graceful daemon shutdown
 /// so a hung daemon can never freeze GUI exit.
@@ -68,7 +79,20 @@ pub fn build_tauri_app(state: AppState) -> tauri::Builder<tauri::Wry> {
             },
         )
         .setup(|app| {
+            let state = app.state::<AppState>();
+            // Register OS notification delegate on the main thread BEFORE
+            // attaching AppHandle or dispatching any notifications.
+            state
+                .notification_sink
+                .register_native_delegate_on_main_thread();
+            state
+                .notification_sink
+                .attach_app_handle(app.handle().clone());
             setup_system_tray(app)?;
+            spawn_daemon_event_forwarder(
+                app.handle().clone(),
+                state.bridge.as_ref(),
+            );
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -130,6 +154,9 @@ pub fn build_tauri_app(state: AppState) -> tauri::Builder<tauri::Wry> {
             test_account_connection,
             start_oauth_login,
             delete_account,
+            consume_pending_notification_target,
+            get_os_notification_permission_status,
+            request_os_notification_permission,
         ])
 }
 
@@ -145,8 +172,12 @@ pub fn tauri_context() -> tauri::Context<tauri::Wry> {
 /// Launch the Tuulik Tauri v2 desktop shell with in-process embedded daemon
 /// runtime (`EmbeddedDaemonBridge`, ADR-004).
 pub fn run() -> Result<(), Box<dyn std::error::Error>> {
-    let bridge = Arc::new(EmbeddedDaemonBridge::start_default()?);
-    let state = AppState::new(bridge);
+    let notification_sink = GuiNotificationSink::new();
+    let bridge =
+        Arc::new(EmbeddedDaemonBridge::start_default_with_notification_sink(
+            notification_sink.clone(),
+        )?);
+    let state = AppState::with_notification_sink(bridge, notification_sink);
     run_with_state(state)
 }
 
@@ -294,22 +325,87 @@ fn handle_tray_sync_all(app: &tauri::AppHandle) {
         });
 }
 
+fn spawn_daemon_event_forwarder(
+    app_handle: tauri::AppHandle,
+    bridge: &dyn DaemonBridge,
+) {
+    let Some(mut rx) = bridge.subscribe_events() else {
+        return;
+    };
+    tauri::async_runtime::spawn(async move {
+        loop {
+            match rx.recv().await {
+                Ok(evt) => {
+                    let should_refresh_tray = matches!(
+                        evt,
+                        DaemonEvent::MailArrived(_)
+                            | DaemonEvent::AccountStateChanged { .. }
+                            | DaemonEvent::AuthExpired { .. }
+                    );
+                    let _ = app_handle.emit(EVENT_DAEMON_EVENT, &evt);
+                    if should_refresh_tray {
+                        refresh_tray_tooltip_async(&app_handle);
+                    }
+                }
+                Err(RecvError::Lagged(lagged)) => {
+                    let _ = app_handle.emit(
+                        EVENT_DAEMON_EVENT,
+                        &DaemonEvent::ResyncRequired { lagged },
+                    );
+                    refresh_tray_tooltip_async(&app_handle);
+                }
+                Err(RecvError::Closed) => break,
+            }
+        }
+    });
+}
+
 fn refresh_tray_tooltip_async(app: &tauri::AppHandle) {
+    TRAY_REFRESH_PENDING.store(true, Ordering::Release);
+    if TRAY_REFRESH_IN_FLIGHT
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        return;
+    }
     let state = app.state::<AppState>();
     let bridge = state.bridge.clone();
     let app_handle = app.clone();
-    let _ = thread::Builder::new()
+    let spawn_res = thread::Builder::new()
         .name("tuulik-tray-status".to_owned())
         .spawn(move || {
-            if let Ok(summary) = bridge.get_tray_summary()
-                && let Some(tray) = app_handle.tray_by_id(TRAY_ID)
-            {
-                let _ = tray.set_tooltip(Some(summary.tooltip));
+            loop {
+                TRAY_REFRESH_PENDING.store(false, Ordering::Release);
+                if let Ok(summary) = bridge.get_tray_summary()
+                    && let Some(tray) = app_handle.tray_by_id(TRAY_ID)
+                {
+                    let _ = tray.set_tooltip(Some(summary.tooltip));
+                }
+                if !TRAY_REFRESH_PENDING.load(Ordering::Acquire) {
+                    TRAY_REFRESH_IN_FLIGHT.store(false, Ordering::Release);
+                    if TRAY_REFRESH_PENDING.load(Ordering::Acquire)
+                        && TRAY_REFRESH_IN_FLIGHT
+                            .compare_exchange(
+                                false,
+                                true,
+                                Ordering::AcqRel,
+                                Ordering::Acquire,
+                            )
+                            .is_ok()
+                    {
+                        continue;
+                    }
+                    break;
+                }
             }
         });
+    if spawn_res.is_err() {
+        TRAY_REFRESH_PENDING.store(false, Ordering::Release);
+        TRAY_REFRESH_IN_FLIGHT.store(false, Ordering::Release);
+    }
 }
 
-fn open_or_recreate_main_window(app: &tauri::AppHandle) {
+pub(crate) fn open_or_recreate_main_window(app: &tauri::AppHandle) {
     let state = app.state::<AppState>();
     let existing = app.get_webview_window(MAIN_WINDOW_LABEL);
     match state.lifecycle.on_open_main_window(existing.is_some()) {

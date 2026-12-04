@@ -1,6 +1,8 @@
 import type { ReactNode } from "react";
 import { HeadContent, Outlet, Scripts, createRootRoute } from "@tanstack/react-router";
 import { AppProviders } from "@/components/providers";
+import { NotificationNavigationProvider } from "@/contexts/notification-navigation";
+import { useDaemonEvents } from "@/hooks/use-daemon-events";
 import appCss from "@/styles/globals.css?url";
 
 export const Route = createRootRoute({
@@ -18,11 +20,19 @@ export const Route = createRootRoute({
   component: RootComponent,
 });
 
+function DaemonEventsBridge() {
+  useDaemonEvents();
+  return null;
+}
+
 function RootComponent() {
   return (
     <RootDocument>
       <AppProviders>
-        <Outlet />
+        <DaemonEventsBridge />
+        <NotificationNavigationProvider>
+          <Outlet />
+        </NotificationNavigationProvider>
       </AppProviders>
     </RootDocument>
   );

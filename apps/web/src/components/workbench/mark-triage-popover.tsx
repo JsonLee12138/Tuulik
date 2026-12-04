@@ -52,7 +52,7 @@ import type {
 export interface TriageTargetMessage {
   id: string;
   subject: string;
-  fromName: string;
+  fromName: string | null;
   fromEmail: string;
   categoryId: string;
   urgency: string;
@@ -451,7 +451,9 @@ export function MarkTriagePopover({
             <PopoverTitle>调整分类与提醒方式</PopoverTitle>
           </div>
           <PopoverDescription className="truncate">
-            {message.fromName} &lt;{message.fromEmail}&gt;
+            {message.fromName?.trim()
+              ? `${message.fromName.trim()} <${message.fromEmail}>`
+              : message.fromEmail}
           </PopoverDescription>
         </PopoverHeader>
 

@@ -18,6 +18,194 @@ use crate::domain::{
 /// Monotonic schema version for cross-platform DTO compatibility checks.
 pub const DTO_SCHEMA_VERSION: u32 = 1;
 
+/// Serde adapter for `i64` Unix epoch seconds and UTC RFC-3339 timestamps.
+///
+/// Serializes Unix seconds as UTC RFC-3339 (`YYYY-MM-DDTHH:MM:SSZ`) and
+/// deserializes both RFC-3339 strings (with strict calendar & overflow
+/// validation) and integer Unix seconds.
+pub mod rfc3339_unix_secs {
+    use std::fmt;
+
+    use serde::de::{self, Visitor};
+    use serde::{Deserializer, Serializer};
+
+    pub fn serialize<S>(
+        epoch_secs: &i64,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        let formatted = crate::service::format_unix_rfc3339(*epoch_secs);
+        serializer.serialize_str(&formatted)
+    }
+
+    pub fn deserialize<'de, D>(deserializer: D) -> Result<i64, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        struct UnixOrRfc3339Visitor;
+
+        impl Visitor<'_> for UnixOrRfc3339Visitor {
+            type Value = i64;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("an RFC-3339 timestamp string or i64 Unix seconds")
+            }
+
+            fn visit_i64<E>(self, value: i64) -> Result<Self::Value, E>
+            where
+                E: de::Error,
+            {
+                Ok(value)
+            }
+
+            fn visit_u64<E>(self, value: u64) -> Result<Self::Value, E>
+            where
+                E: de::Error,
+            {
+                i64::try_from(value).map_err(|_| {
+                    E::custom("unix timestamp seconds overflow i64")
+                })
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: de::Error,
+            {
+                parse_rfc3339_unix_secs(value).map_err(E::custom)
+            }
+        }
+
+        deserializer.deserialize_any(UnixOrRfc3339Visitor)
+    }
+
+    /// Parse a strict RFC-3339 UTC/offset timestamp into `i64` Unix seconds.
+    ///
+    /// Rejects invalid calendar dates (e.g., `02-30`, non-leap `02-29`,
+    /// out-of-range months/hours/minutes/seconds) and arithmetic overflow.
+    pub fn parse_rfc3339_unix_secs(raw: &str) -> Result<i64, &'static str> {
+        let s = raw.trim();
+        if !s.is_ascii() {
+            return Err("RFC-3339 timestamp must be ASCII");
+        }
+        let bytes = s.as_bytes();
+        // Minimum: `YYYY-MM-DDTHH:MM:SSZ` (20 bytes)
+        if bytes.len() < 20 {
+            return Err("invalid RFC-3339 timestamp length");
+        }
+        if bytes[4] != b'-'
+            || bytes[7] != b'-'
+            || !matches!(bytes[10], b'T' | b't')
+            || bytes[13] != b':'
+            || bytes[16] != b':'
+        {
+            return Err("invalid RFC-3339 separator format");
+        }
+
+        let year = parse_digits(&s[0..4])?;
+        let month = parse_digits(&s[5..7])?;
+        let day = parse_digits(&s[8..10])?;
+        let hour = parse_digits(&s[11..13])?;
+        let minute = parse_digits(&s[14..16])?;
+        let second = parse_digits(&s[17..19])?;
+
+        if !(1..=12).contains(&month) {
+            return Err("RFC-3339 month out of range (1..=12)");
+        }
+        let max_day = days_in_month(year, month);
+        if day == 0 || day > max_day {
+            return Err("RFC-3339 day out of range for month/year");
+        }
+        if hour > 23 || minute > 59 || second > 59 {
+            return Err("RFC-3339 time component out of range");
+        }
+
+        let mut tz_part = &s[19..];
+        if let Some(rest) = tz_part.strip_prefix('.') {
+            let frac_len = rest.bytes().take_while(u8::is_ascii_digit).count();
+            if frac_len == 0 {
+                return Err("RFC-3339 fractional seconds missing digits");
+            }
+            tz_part = &rest[frac_len..];
+        }
+
+        let tz_offset_secs: i64 = match tz_part {
+            "Z" | "z" => 0,
+            _ => {
+                let tb = tz_part.as_bytes();
+                if tb.len() != 6 || tb[3] != b':' {
+                    return Err("invalid RFC-3339 timezone offset");
+                }
+                let sign: i64 = match tb[0] {
+                    b'+' => 1,
+                    b'-' => -1,
+                    _ => return Err("invalid RFC-3339 timezone sign"),
+                };
+                let off_h = i64::from(parse_digits(&tz_part[1..3])?);
+                let off_m = i64::from(parse_digits(&tz_part[4..6])?);
+                if off_h > 23 || off_m > 59 {
+                    return Err("RFC-3339 timezone offset out of range");
+                }
+                sign * (off_h * 3_600 + off_m * 60)
+            }
+        };
+
+        let days =
+            days_from_civil(i64::from(year), i64::from(month), i64::from(day));
+        let day_secs = days
+            .checked_mul(86_400)
+            .ok_or("RFC-3339 timestamp seconds overflow")?;
+        let time_secs = i64::from(hour) * 3_600
+            + i64::from(minute) * 60
+            + i64::from(second);
+        day_secs
+            .checked_add(time_secs)
+            .and_then(|v| v.checked_sub(tz_offset_secs))
+            .ok_or("RFC-3339 timestamp arithmetic overflow")
+    }
+
+    fn parse_digits(slice: &str) -> Result<u32, &'static str> {
+        if slice.is_empty() || !slice.bytes().all(|b| b.is_ascii_digit()) {
+            return Err("expected ASCII digits in RFC-3339 timestamp");
+        }
+        slice
+            .parse::<u32>()
+            .map_err(|_| "digit parse overflow in RFC-3339 timestamp")
+    }
+
+    const fn is_leap_year(year: u32) -> bool {
+        (year.is_multiple_of(4) && !year.is_multiple_of(100))
+            || year.is_multiple_of(400)
+    }
+
+    const fn days_in_month(year: u32, month: u32) -> u32 {
+        match month {
+            1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+            4 | 6 | 9 | 11 => 30,
+            2 => {
+                if is_leap_year(year) {
+                    29
+                } else {
+                    28
+                }
+            }
+            _ => 0,
+        }
+    }
+
+    // Howard Hinnant's civil-to-days algorithm (proleptic Gregorian).
+    const fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
+        let y = if month <= 2 { year - 1 } else { year };
+        let era = y.div_euclid(400);
+        let yoe = y - era * 400;
+        let m_adj = if month > 2 { month - 3 } else { month + 9 };
+        let doy = (153 * m_adj + 2) / 5 + day - 1;
+        let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+        era * 146_097 + doe - 719_468
+    }
+}
+
 /// Day-1 Contract #1: `get_daemon_status`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -228,6 +416,7 @@ pub struct MessageSummaryDto {
     pub is_starred: bool,
     pub folder_role: String,
     pub has_attachments: bool,
+    #[serde(with = "crate::dto::rfc3339_unix_secs")]
     pub received_at: i64,
 }
 
@@ -281,6 +470,7 @@ pub struct MessageSearchHitDto {
     pub is_read: bool,
     pub is_starred: bool,
     pub has_attachments: bool,
+    #[serde(with = "crate::dto::rfc3339_unix_secs")]
     pub received_at: i64,
     pub score: f64,
 }
@@ -309,6 +499,7 @@ pub struct MessageDetailDto {
     pub is_read: bool,
     pub is_starred: bool,
     pub folder_role: String,
+    #[serde(with = "crate::dto::rfc3339_unix_secs")]
     pub received_at: i64,
     pub body_text: String,
     pub sanitized_html_url: String,

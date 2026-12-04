@@ -6,7 +6,10 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use super::digest_buffer::{DigestBufferItem, build_digest_summary_payload};
-use crate::adapters::{NotificationPayload, NotificationSink};
+use crate::adapters::{
+    NotificationPayload, NotificationSink, NotificationTarget,
+    NotificationTargetKind,
+};
 use crate::domain::Urgency;
 use crate::dto_phase3::{NotificationPolicyDto, parse_hhmm_minutes};
 use crate::error::CoreError;
@@ -97,6 +100,13 @@ pub fn is_in_quiet_hours(
 /// Format an `Instant` notification payload, attaching copyable OTP metadata
 /// and `"一键复制验证码"` action hint whenever an OTP code was extracted.
 pub fn build_instant_payload(event: &BellMailEvent) -> NotificationPayload {
+    let target = Some(NotificationTarget {
+        kind: NotificationTargetKind::Message,
+        account_id: Some(event.account_id.clone()),
+        folder_role: Some("inbox".to_owned()),
+        category_id: Some(event.category_id.clone()),
+        message_id: Some(event.message_id.clone()),
+    });
     if let Some(code) = &event.extracted_otp {
         let hint = event
             .otp_action_hint
@@ -108,6 +118,7 @@ pub fn build_instant_payload(event: &BellMailEvent) -> NotificationPayload {
             body: format!("{} · {}", hint, event.from_email),
             urgency: Urgency::Instant,
             otp_code: Some(code.clone()),
+            target,
         }
     } else {
         let body = event
@@ -123,6 +134,7 @@ pub fn build_instant_payload(event: &BellMailEvent) -> NotificationPayload {
             body,
             urgency: Urgency::Instant,
             otp_code: None,
+            target,
         }
     }
 }

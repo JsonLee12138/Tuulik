@@ -393,6 +393,19 @@ async fn offline_fallback_persists_safely_and_event_bus_drives_triage_e2e() {
     );
 
     let bus = DaemonEventBus::new(16);
+    service
+        .record_mail_event(&tuulik_core::MailEventRecord {
+            id: "mevt-triage-1".to_owned(),
+            account_id: "acc-1".to_owned(),
+            folder: "INBOX".to_owned(),
+            event_type: "mail.arrived".to_owned(),
+            new_count: 1,
+            expunged_count: 0,
+            payload_json: "{}".to_owned(),
+            created_at: 1_700_000_200,
+            consumed_at: None,
+        })
+        .expect("record mail_event");
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
     let consumer =
         spawn_triage_event_consumer(&bus, pipeline.clone(), shutdown_rx);
@@ -438,6 +451,13 @@ async fn offline_fallback_persists_safely_and_event_bus_drives_triage_e2e() {
         .expect("exists");
     assert_eq!(snap.triage_source, TriageSource::Fallback);
     assert_eq!(bell.items().len(), 1);
+    assert!(
+        service
+            .list_unconsumed_mail_events(10)
+            .expect("list unconsumed")
+            .is_empty(),
+        "triage consumer must batch-mark mail_events.consumed_at"
+    );
 
     // Pre-signaled watch shutdown exits immediately with zero lost wakeups.
     let (_pre_tx, pre_rx) = watch::channel(true);

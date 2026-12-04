@@ -17,6 +17,30 @@ use crate::dto::{
 };
 use crate::error::CoreError;
 
+/// Deep-link target kind carried by a desktop notification.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum NotificationTargetKind {
+    Message,
+    Digest,
+    Account,
+}
+
+/// Deep-link navigation target attached to [`NotificationPayload`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NotificationTarget {
+    pub kind: NotificationTargetKind,
+    #[serde(default)]
+    pub account_id: Option<String>,
+    #[serde(default)]
+    pub folder_role: Option<String>,
+    #[serde(default)]
+    pub category_id: Option<String>,
+    #[serde(default)]
+    pub message_id: Option<String>,
+}
+
 /// Payload sent to [`NotificationSink`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -25,6 +49,8 @@ pub struct NotificationPayload {
     pub body: String,
     pub urgency: Urgency,
     pub otp_code: Option<String>,
+    #[serde(default)]
+    pub target: Option<NotificationTarget>,
 }
 
 /// Periodic or delayed background work descriptor for [`BackgroundScheduler`].

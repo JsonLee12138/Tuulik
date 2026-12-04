@@ -1,4 +1,5 @@
 import { useId, useState, type FormEvent, type KeyboardEvent } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   BellRingIcon,
   ClockIcon,
@@ -31,7 +32,12 @@ import {
   useSaveNotificationPolicy,
 } from "@/services/queries/ai-settings";
 import { sanitizeCredentialError } from "@/services/queries/credentials";
-import type { NotificationPolicy } from "@/services/transport";
+import { tuulikQueryKeys } from "@/services/queries/workbench";
+import type {
+  NotificationPolicy,
+  OsNotificationPermissionStatus,
+} from "@/services/transport";
+import { useTuulikTransport } from "@/services/transport/context";
 
 const INTERVAL_PRESETS = [15, 30, 60, 120] as const;
 const MIN_DIGEST_INTERVAL_MINUTES = 1;
@@ -72,8 +78,24 @@ function parseIntervalInput(raw: string): number | null {
 
 export function NotificationPolicyPanel() {
   const baseId = useId();
+  const transport = useTuulikTransport();
+  const queryClient = useQueryClient();
   const policyQuery = useNotificationPolicy();
   const savePolicyMutation = useSaveNotificationPolicy();
+  const permissionStatusQuery = useQuery<OsNotificationPermissionStatus>({
+    queryKey: [...tuulikQueryKeys.notificationPolicy(), "os-permission"],
+    queryFn: () => transport.getOsNotificationPermissionStatus(),
+    staleTime: 30_000,
+  });
+  const requestPermissionMutation = useMutation({
+    mutationFn: () => transport.requestOsNotificationPermission(),
+    onSuccess: (nextStatus) => {
+      queryClient.setQueryData(
+        [...tuulikQueryKeys.notificationPolicy(), "os-permission"],
+        nextStatus,
+      );
+    },
+  });
 
   const [draft, setDraft] = useState<NotificationPolicy | null>(null);
   const [intervalInput, setIntervalInput] = useState<string | null>(null);
@@ -305,6 +327,61 @@ export function NotificationPolicyPanel() {
           <AlertTitle>保存通知策略失败</AlertTitle>
           <AlertDescription>{saveError}</AlertDescription>
         </Alert>
+      )}
+
+      {/* OS System Notification Permission Status & Guide */}
+      {permissionStatusQuery.data && permissionStatusQuery.data !== "unsupported" && (
+        <Card className="gap-2.5 py-3.5 shadow-none">
+          <CardHeader className="px-4 py-0">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <CardTitle className="flex items-center gap-2 text-sm font-semibold">
+                <BellRingIcon
+                  className="size-4 text-muted-foreground"
+                  aria-hidden="true"
+                />
+                系统通知权限与点击直达
+              </CardTitle>
+              <Badge
+                variant="outline"
+                className={cn(
+                  "text-[11px]",
+                  permissionStatusQuery.data === "granted"
+                    ? "border-emerald-500/35 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
+                    : permissionStatusQuery.data === "denied"
+                      ? "border-amber-500/40 bg-amber-500/10 text-amber-800 dark:text-amber-200"
+                      : "border-border bg-muted text-muted-foreground",
+                )}
+              >
+                {permissionStatusQuery.data === "granted"
+                  ? "已开启"
+                  : permissionStatusQuery.data === "denied"
+                    ? "系统设置中未允许"
+                    : "待授权"}
+              </Badge>
+            </div>
+            <CardDescription className="text-xs">
+              {permissionStatusQuery.data === "granted"
+                ? "收到即时邮件或风铃摘要时将弹出桌面通知，点击通知即可置前主窗口并直达目标邮件。"
+                : permissionStatusQuery.data === "denied"
+                  ? "当前系统已拦截 Tuulik 通知。请前往「系统设置 → 通知 → Tuulik」允许通知，拒绝后不会重复弹窗打扰。"
+                  : "首次使用可点击下方按钮请求系统通知权限；点击系统通知可直达对应邮箱与邮件。"}
+            </CardDescription>
+          </CardHeader>
+          {permissionStatusQuery.data === "notDetermined" && (
+            <CardContent className="px-4 py-0">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={requestPermissionMutation.isPending}
+                onClick={() => void requestPermissionMutation.mutateAsync()}
+                className="h-8 gap-1.5 text-xs"
+              >
+                {requestPermissionMutation.isPending ? "请求中..." : "允许系统通知"}
+              </Button>
+            </CardContent>
+          )}
+        </Card>
       )}
 
       {/* Digest Interval & Fixed Times */}

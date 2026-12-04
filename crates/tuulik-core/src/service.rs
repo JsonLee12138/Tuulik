@@ -516,6 +516,22 @@ impl TuulikService {
             .mark_mail_event_consumed(event_id, unix_now_secs())
     }
 
+    /// Batch-mark unconsumed mail arrival events for `(account_id, folder)` up
+    /// to `max_created_at` as consumed.
+    pub fn mark_mail_events_consumed_up_to(
+        &self,
+        account_id: &str,
+        folder: &str,
+        max_created_at: i64,
+    ) -> Result<usize, CoreError> {
+        self.lock_storage()?.mark_mail_events_consumed_up_to(
+            account_id,
+            folder,
+            max_created_at,
+            unix_now_secs(),
+        )
+    }
+
     /// Upsert a rich message record (sanitizing HTML automatically).
     pub fn upsert_message_record(
         &self,

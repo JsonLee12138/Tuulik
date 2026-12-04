@@ -27,8 +27,8 @@ use interprocess::local_socket::{
 };
 use tuulik_core::{
     AutostartManager, BatchedApprovalPolicy, CREDENTIALS_FILE_NAME, KeyStore,
-    LazyCredentialStore, OsAuthVerifier, ServiceRuntimeInfo, Storage,
-    TuulikService,
+    LazyCredentialStore, NotificationSink, OsAuthVerifier, ServiceRuntimeInfo,
+    Storage, TuulikService,
 };
 
 use crate::account_probe::{
@@ -60,7 +60,7 @@ use crate::platform::{DesktopEnv, DesktopPlatformFactory};
 use crate::scheduler::{DaemonScheduler, DistillationScheduleConfig};
 use crate::sync_runner::{AccountSyncExecutor, LiveImapSyncExecutor};
 use crate::sync_supervisor::{
-    AlwaysReachableProbe, SupervisorConfig, SyncSupervisor,
+    AlwaysReachableProbe, DaemonEventBus, SupervisorConfig, SyncSupervisor,
     SyncSupervisorHandle,
 };
 use crate::triage_pipeline::{TriagePipeline, spawn_triage_event_consumer};
@@ -174,6 +174,7 @@ pub struct DaemonConfig {
     pub daemon_executable: PathBuf,
     pub endpoint_override: Option<IpcEndpoint>,
     pub key_store_override: Option<Arc<dyn KeyStore>>,
+    pub notification_sink_override: Option<Arc<dyn NotificationSink>>,
     pub autostart_manager_override: Option<Arc<dyn AutostartManager>>,
     pub os_auth_verifier_override: Option<Arc<dyn OsAuthVerifier>>,
     pub sync_executor_override: Option<Arc<dyn AccountSyncExecutor>>,
@@ -211,6 +212,7 @@ impl DaemonConfig {
             daemon_executable,
             endpoint_override: None,
             key_store_override: None,
+            notification_sink_override: None,
             autostart_manager_override: None,
             os_auth_verifier_override: None,
             sync_executor_override: None,
@@ -236,6 +238,17 @@ impl DaemonConfig {
     #[must_use]
     pub fn with_key_store(mut self, key_store: Arc<dyn KeyStore>) -> Self {
         self.key_store_override = Some(key_store);
+        self
+    }
+
+    /// Inject a custom [`NotificationSink`] implementation (e.g. GUI-hosted
+    /// clickable OS notifications).
+    #[must_use]
+    pub fn with_notification_sink(
+        mut self,
+        sink: Arc<dyn NotificationSink>,
+    ) -> Self {
+        self.notification_sink_override = Some(sink);
         self
     }
 
@@ -401,6 +414,14 @@ impl DaemonServerHandle {
         self.supervisor_handle.as_ref()
     }
 
+    /// Return the supervisor's [`DaemonEventBus`] when the background
+    /// supervisor is active.
+    pub fn event_bus(&self) -> Option<&DaemonEventBus> {
+        self.supervisor_handle
+            .as_ref()
+            .map(SyncSupervisorHandle::event_bus)
+    }
+
     pub const fn shared_limiter(
         &self,
     ) -> &Arc<tuulik_mail::AccountConcurrencyLimiter> {
@@ -477,6 +498,11 @@ impl DaemonServer {
                 Arc::new(DesktopKeyStore::new(config.env.clone()))
             });
         adapters.key_store = key_store.clone();
+        if let Some(notification_sink) =
+            config.notification_sink_override.clone()
+        {
+            adapters.notification_sink = notification_sink;
+        }
         if let Some(autostart_mgr) = config.autostart_manager_override.clone() {
             adapters.autostart_manager = autostart_mgr;
         }

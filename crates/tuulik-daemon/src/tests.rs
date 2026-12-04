@@ -44,6 +44,7 @@ fn tri_platform_factories_compile_and_render_all_three_oses() {
         body: "Code 123456".to_owned(),
         urgency: Urgency::Instant,
         otp_code: Some("123456".to_owned()),
+        target: None,
     };
 
     for os in [DesktopOs::MacOs, DesktopOs::Linux, DesktopOs::Windows] {
@@ -297,6 +298,7 @@ fn linux_notification_inserts_option_terminator_before_untrusted_title() {
             body: "body".to_owned(),
             urgency: Urgency::Instant,
             otp_code: None,
+            target: None,
         });
         let sep_idx = plan
             .args
@@ -1448,6 +1450,74 @@ fn ipc_client_unconditionally_rejects_mismatched_ack_protocol_version() {
     }
 
     srv.join().expect("server thread");
+}
+
+#[test]
+fn daemon_event_serializes_all_variant_fields_in_camel_case() {
+    use crate::idle_fsm::IdleFsmState;
+    use crate::sync_supervisor::DaemonEvent;
+    use tuulik_core::SyncStatus;
+    use tuulik_mail::{NewMailEvent, NewMailSummary};
+
+    let mail_evt = DaemonEvent::MailArrived(NewMailEvent {
+        account_id: "acc-0".to_owned(),
+        folder: "INBOX".to_owned(),
+        new_count: 1,
+        expunged_count: 0,
+        uid_validity_reset: false,
+        messages: vec![NewMailSummary {
+            remote_uid: 101,
+            from_email: "alerts@example.com".to_owned(),
+            from_name: Some("Alerts".to_owned()),
+            subject: "Invoice".to_owned(),
+            snippet: "Due".to_owned(),
+            received_at: 1_796_363_333,
+        }],
+        synced_at_epoch: 1_796_363_340,
+    });
+    let mail_json = serde_json::to_value(&mail_evt).expect("json");
+    assert_eq!(mail_json["event"], "mailArrived");
+    assert_eq!(mail_json["accountId"], "acc-0");
+    assert_eq!(mail_json["newCount"], 1);
+    assert_eq!(mail_json["syncedAtEpoch"], 1_796_363_340);
+    assert_eq!(mail_json["messages"][0]["remoteUid"], 101);
+    assert!(mail_json.get("account_id").is_none());
+    assert!(mail_json["messages"][0].get("remote_uid").is_none());
+
+    let state_evt = DaemonEvent::AccountStateChanged {
+        account_id: "acc-1".to_owned(),
+        email: "alice@example.com".to_owned(),
+        state: IdleFsmState::Idling,
+        sync_status: SyncStatus::Idle,
+        last_sync_at: Some("2026-12-04T08:00:00Z".to_owned()),
+        last_error: None,
+    };
+    let state_json = serde_json::to_value(&state_evt).expect("json");
+    assert_eq!(state_json["event"], "accountStateChanged");
+    assert_eq!(state_json["accountId"], "acc-1");
+    assert_eq!(state_json["syncStatus"], "idle");
+    assert_eq!(state_json["lastSyncAt"], "2026-12-04T08:00:00Z");
+    assert!(state_json.get("lastError").is_some());
+    assert!(state_json.get("account_id").is_none());
+    assert!(state_json.get("sync_status").is_none());
+    assert!(state_json.get("last_sync_at").is_none());
+    assert!(state_json.get("last_error").is_none());
+
+    let auth_evt = DaemonEvent::AuthExpired {
+        account_id: "acc-2".to_owned(),
+        email: "bob@example.com".to_owned(),
+        reason: "token revoked".to_owned(),
+    };
+    let auth_json = serde_json::to_value(&auth_evt).expect("json");
+    assert_eq!(auth_json["event"], "authExpired");
+    assert_eq!(auth_json["accountId"], "acc-2");
+    assert_eq!(auth_json["reason"], "token revoked");
+    assert!(auth_json.get("account_id").is_none());
+
+    let resync_evt = DaemonEvent::ResyncRequired { lagged: 7 };
+    let resync_json = serde_json::to_value(&resync_evt).expect("json");
+    assert_eq!(resync_json["event"], "resyncRequired");
+    assert_eq!(resync_json["lagged"], 7);
 }
 
 #[tokio::test]

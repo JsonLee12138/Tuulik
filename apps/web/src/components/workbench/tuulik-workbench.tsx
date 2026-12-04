@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState, type CSSProperties } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useRouter } from "@tanstack/react-router";
 import type { SettingsTab } from "@/components/settings/settings-tabs";
@@ -9,12 +9,14 @@ import {
 } from "@/components/ui/resizable";
 import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar";
 import { toast } from "@/components/ui/toast";
+import { useNotificationNavigation } from "@/contexts/notification-navigation-context";
 import { useDebouncedValue } from "@/hooks/use-debounced-value";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { sanitizeCredentialError } from "@/services/queries/credentials";
 import {
   DEFAULT_MESSAGE_PAGE_SIZE,
   useInfiniteMessages,
+  useMessageDetail,
   useSearchMessages,
   useTriggerAccountSync,
 } from "@/services/queries/messages";
@@ -27,10 +29,12 @@ import {
   useFolderCounts,
   usePendingApprovals,
 } from "@/services/queries/workbench";
-import type {
-  FolderFilterRole,
-  MessageSearchHit,
-  MessageSummary,
+import {
+  isTauriRuntime,
+  type FolderFilterRole,
+  type MessageSearchHit,
+  type MessageSummary,
+  type NotificationNavigationEvent,
 } from "@/services/transport";
 import { useTuulikTransport } from "@/services/transport/context";
 import { AddAccountDialog } from "./add-account-dialog";
@@ -51,12 +55,35 @@ export interface TuulikWorkbenchProps {
   onNavigateToSettings?: (tab: SettingsTab) => void;
 }
 
+const NOTIFICATION_PERMISSION_GUIDE_KEY = "tuulik.notificationPermissionGuideSeen";
+
+function resolveNotificationFolder(
+  role: string | null | undefined,
+): FolderFilterRole {
+  switch (role) {
+    case "inbox":
+    case "starred":
+    case "archive":
+    case "spam":
+    case "trash":
+    case "all":
+      return role;
+    default:
+      return "inbox";
+  }
+}
+
 export function TuulikWorkbench({
   onNavigateToSettings,
 }: TuulikWorkbenchProps = {}) {
   const transport = useTuulikTransport();
   const queryClient = useQueryClient();
   const isMobile = useIsMobile();
+  const { peekPendingNavigation, subscribeNavigation } =
+    useNotificationNavigation();
+  const [initialNav] = useState<NotificationNavigationEvent | null>(() =>
+    peekPendingNavigation(),
+  );
   const maybeRouter = useRouter({ warn: false }) as
     | ReturnType<typeof useRouter>
     | undefined;
@@ -67,17 +94,35 @@ export function TuulikWorkbench({
   const approvalsQuery = usePendingApprovals();
   const aiRoutingQuery = useAiRoutingStatus();
 
-  const [selectedFolder, setSelectedFolder] = useState<FolderFilterRole>("inbox");
-  const [selectedAccountId, setSelectedAccountId] = useState<string | null>(null);
-  const [selectedCategoryId, setSelectedCategoryId] = useState<string | null>(null);
+  const [selectedFolder, setSelectedFolder] = useState<FolderFilterRole>(() =>
+    initialNav ? resolveNotificationFolder(initialNav.target.folderRole) : "inbox",
+  );
+  const [selectedAccountId, setSelectedAccountId] = useState<string | null>(() =>
+    initialNav ? (initialNav.target.accountId ?? null) : null,
+  );
+  const [selectedCategoryId, setSelectedCategoryId] = useState<string | null>(() =>
+    initialNav &&
+    initialNav.target.kind === "digest" &&
+    !initialNav.target.messageId
+      ? (initialNav.target.categoryId ?? null)
+      : null,
+  );
   const folderCountsQuery = useFolderCounts(selectedAccountId ?? undefined);
   const [unreadOnly, setUnreadOnly] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const [batchMode, setBatchMode] = useState(false);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
-  const [selectedMessageId, setSelectedMessageId] = useState<string | null>(null);
-  const [mobilePane, setMobilePane] = useState<"list" | "reader">("list");
+  const [selectedMessageId, setSelectedMessageId] = useState<string | null>(() =>
+    initialNav ? (initialNav.target.messageId ?? null) : null,
+  );
+  const [deepLinkMessageId, setDeepLinkMessageId] = useState<string | null>(() =>
+    initialNav ? (initialNav.target.messageId ?? null) : null,
+  );
+  const [mobilePane, setMobilePane] = useState<"list" | "reader">(() =>
+    initialNav?.target.messageId ? "reader" : "list",
+  );
   const [syncError, setSyncError] = useState<string | null>(null);
+  const notifiedMissingDeepLinkRef = useRef<string | null>(null);
 
   const [commandOpen, setCommandOpen] = useState(false);
   const [addAccountOpen, setAddAccountOpen] = useState(false);
@@ -202,7 +247,7 @@ export function TuulikWorkbench({
         if (unreadOnly && msg.isRead) {
           return false;
         }
-        const haystack = `${msg.fromName} ${msg.fromEmail} ${msg.subject} ${msg.snippet}`.toLowerCase();
+        const haystack = `${msg.fromName ?? ""} ${msg.fromEmail} ${msg.subject} ${msg.snippet}`.toLowerCase();
         return haystack.includes(lowered);
       });
     }
@@ -257,6 +302,123 @@ export function TuulikWorkbench({
   const clearSelection = useCallback(() => {
     setSelectedIds((prev) => (prev.size === 0 ? prev : new Set()));
   }, []);
+
+  const applyNotificationNavigation = useCallback(
+    (event: NotificationNavigationEvent) => {
+      const { target } = event;
+      setSelectedFolder(resolveNotificationFolder(target.folderRole));
+      setSelectedAccountId(target.accountId ?? null);
+      setSelectedCategoryId(
+        target.kind === "digest" && !target.messageId
+          ? (target.categoryId ?? null)
+          : null,
+      );
+      setUnreadOnly(false);
+      setSearchQuery("");
+      setBatchMode(false);
+      clearSelection();
+      setSelectedMessageId(target.messageId ?? null);
+      setDeepLinkMessageId(target.messageId ?? null);
+      if (isMobile && target.messageId) {
+        setMobilePane("reader");
+      } else if (!target.messageId) {
+        setMobilePane("list");
+      }
+    },
+    [clearSelection, isMobile],
+  );
+
+  useEffect(() => {
+    return subscribeNavigation(applyNotificationNavigation);
+  }, [applyNotificationNavigation, subscribeNavigation]);
+
+  const deepLinkDetailQuery = useMessageDetail(deepLinkMessageId);
+
+  useEffect(() => {
+    if (!deepLinkMessageId) {
+      return;
+    }
+    if (deepLinkDetailQuery.isSuccess) {
+      queueMicrotask(() => {
+        setDeepLinkMessageId((prev) => (prev === deepLinkMessageId ? null : prev));
+      });
+      return;
+    }
+    if (
+      deepLinkDetailQuery.isError &&
+      !deepLinkDetailQuery.isFetching &&
+      notifiedMissingDeepLinkRef.current !== deepLinkMessageId
+    ) {
+      notifiedMissingDeepLinkRef.current = deepLinkMessageId;
+      toast.add({
+        type: "warning",
+        title: "通知对应的邮件已不存在",
+        description: "该邮件可能已被移动或彻底删除，已为您打开目标邮箱列表。",
+      });
+      const missingId = deepLinkMessageId;
+      queueMicrotask(() => {
+        setDeepLinkMessageId((prev) => (prev === missingId ? null : prev));
+        setSelectedMessageId((prev) => (prev === missingId ? null : prev));
+      });
+    }
+  }, [
+    deepLinkDetailQuery.isError,
+    deepLinkDetailQuery.isFetching,
+    deepLinkDetailQuery.isSuccess,
+    deepLinkMessageId,
+  ]);
+
+  useEffect(() => {
+    if (transport.mode !== "tauri" && !isTauriRuntime()) {
+      return;
+    }
+    try {
+      if (window.localStorage.getItem(NOTIFICATION_PERMISSION_GUIDE_KEY) === "1") {
+        return;
+      }
+    } catch {
+      return;
+    }
+
+    let cancelled = false;
+    void transport
+      .getOsNotificationPermissionStatus()
+      .then(async (status) => {
+        if (cancelled || status === "unsupported") {
+          return;
+        }
+        try {
+          window.localStorage.setItem(NOTIFICATION_PERMISSION_GUIDE_KEY, "1");
+        } catch {
+          // Ignore storage write errors.
+        }
+        if (status === "notDetermined") {
+          const next = await transport.requestOsNotificationPermission();
+          if (!cancelled && next === "denied") {
+            toast.add({
+              type: "info",
+              title: "系统通知权限未开启",
+              description:
+                "如需在收到邮件时弹出并点击直达邮件，可在「系统设置 → 通知 → Tuulik」中开启允许通知。",
+            });
+          }
+        } else if (status === "denied") {
+          toast.add({
+            type: "info",
+            title: "系统通知权限未开启",
+            description:
+              "可前往「系统设置 → 通知 → Tuulik」允许通知，点击桌面通知即可直达对应邮件。",
+          });
+        }
+      })
+      .catch(() => {
+        // Ignore transient permission query failures.
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [transport]);
 
   const {
     handleCleanupApplied,

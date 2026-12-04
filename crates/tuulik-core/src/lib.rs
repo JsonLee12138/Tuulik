@@ -27,7 +27,8 @@ pub mod triage;
 pub use adapters::{
     ApprovalPrompter, AutostartManager, BackgroundScheduler, KeyStore,
     NoopPlatformAdapter, NotificationPayload, NotificationSink,
-    OsAuthChallenge, OsAuthVerifier, PlatformAdapters, ScheduledTask,
+    NotificationTarget, NotificationTargetKind, OsAuthChallenge,
+    OsAuthVerifier, PlatformAdapters, ScheduledTask,
 };
 pub use analytics::{
     DEFAULT_FALLBACK_L2_TOKENS_PER_MESSAGE, DEFAULT_LEDGER_RETENTION_DAYS,

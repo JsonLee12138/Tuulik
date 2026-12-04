@@ -2770,6 +2770,8 @@ version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9df9128cbbfef73cda168416ccf7f837b62737d748333bfe9ab71c245d76613e"
 dependencies = [
+ "bitflags",
+ "block2",
  "objc2",
  "objc2-foundation",
 ]
@@ -4315,6 +4317,7 @@ dependencies = [
  "signal-hook-registry",
  "socket2",
  "tokio-macros",
+ "tracing",
  "windows-sys 0.61.2",
 ]
 
@@ -4558,6 +4561,12 @@ dependencies = [
 name = "tuulik-app"
 version = "0.1.0"
 dependencies = [
+ "block2",
+ "futures-util",
+ "objc2",
+ "objc2-app-kit",
+ "objc2-foundation",
+ "objc2-user-notifications",
  "serde",
  "serde_json",
  "tauri",
@@ -4571,6 +4580,9 @@ dependencies = [
  "tuulik-daemon",
  "tuulik-mail",
  "url",
+ "uuid",
+ "windows",
+ "zbus",
 ]
 
 [[package]]
@@ -5590,6 +5602,7 @@ dependencies = [
  "serde_repr",
  "sha1",
  "static_assertions",
+ "tokio",
  "tracing",
  "uds_windows",
  "windows-sys 0.52.0",

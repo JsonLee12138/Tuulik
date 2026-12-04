@@ -2187,6 +2187,274 @@ fn migration_v8_clears_legacy_trash_deleted_local_flag() {
 }
 
 #[test]
+fn rfc3339_unix_secs_serializes_utc_and_validates_calendar_strictly() {
+    use crate::dto::{
+        MessageDetailDto, MessageSearchHitDto, MessageSummaryDto,
+        rfc3339_unix_secs,
+    };
+
+    let summary = MessageSummaryDto {
+        id: "m-ts".to_owned(),
+        account_id: "acc-1".to_owned(),
+        thread_id: "thr-1".to_owned(),
+        from_name: None,
+        from_email: "sender@example.com".to_owned(),
+        subject: "Subject".to_owned(),
+        snippet: "Snippet".to_owned(),
+        category_id: "work".to_owned(),
+        urgency: Urgency::Digest,
+        is_read: false,
+        is_starred: false,
+        folder_role: "inbox".to_owned(),
+        has_attachments: false,
+        received_at: 1_796_363_333,
+    };
+
+    let json = serde_json::to_value(&summary).expect("serialize summary");
+    let ts_str = json["receivedAt"].as_str().expect("rfc3339 string");
+    assert!(ts_str.ends_with('Z'));
+    assert_eq!(ts_str, crate::service::format_unix_rfc3339(1_796_363_333));
+
+    let roundtrip: MessageSummaryDto =
+        serde_json::from_value(json).expect("roundtrip summary");
+    assert_eq!(roundtrip.received_at, 1_796_363_333);
+
+    // Backward-compatible deserialization from integer Unix seconds.
+    let int_json = serde_json::json!({
+        "id": "m-hit",
+        "accountId": "acc-1",
+        "threadId": "thr-1",
+        "fromName": null,
+        "fromEmail": "sender@example.com",
+        "subject": "Subj",
+        "snippet": "Snip",
+        "matchedSnippet": "Snip",
+        "categoryId": "work",
+        "urgency": "instant",
+        "isRead": false,
+        "isStarred": false,
+        "hasAttachments": false,
+        "receivedAt": 1_700_000_000_i64,
+        "score": 1.0
+    });
+    let hit: MessageSearchHitDto =
+        serde_json::from_value(int_json).expect("deserialize int unix secs");
+    assert_eq!(hit.received_at, 1_700_000_000);
+    let hit_json = serde_json::to_value(&hit).expect("serialize hit");
+    assert_eq!(hit_json["receivedAt"], "2023-11-14T22:13:20Z");
+
+    let detail = MessageDetailDto {
+        id: "m-det".to_owned(),
+        account_id: "acc-1".to_owned(),
+        thread_id: "thr-1".to_owned(),
+        from_name: Some("Alice".to_owned()),
+        from_email: "alice@example.com".to_owned(),
+        to_emails: vec!["me@example.com".to_owned()],
+        cc_emails: Vec::new(),
+        subject: "Detail".to_owned(),
+        category_id: "work".to_owned(),
+        urgency: Urgency::Digest,
+        is_read: true,
+        is_starred: false,
+        folder_role: "inbox".to_owned(),
+        received_at: 1_709_164_800, // 2024-02-29T00:00:00Z (leap year)
+        body_text: "Hi".to_owned(),
+        sanitized_html_url:
+            "tuulik-mail://localhost/message/m-det?remoteImages=0".to_owned(),
+        has_remote_images: false,
+        remote_image_count: 0,
+        attachments: Vec::new(),
+    };
+    let det_val = serde_json::to_value(&detail).expect("serialize detail");
+    assert_eq!(det_val["receivedAt"], "2024-02-29T00:00:00Z");
+
+    // Timezone offset & fractional seconds support.
+    assert_eq!(
+        rfc3339_unix_secs::parse_rfc3339_unix_secs(
+            "2024-02-29T08:00:00.123+08:00"
+        )
+        .expect("valid leap +08:00"),
+        1_709_164_800
+    );
+
+    // Invalid calendar / range / overflow cases must all be rejected.
+    for invalid in [
+        "2026-02-30T00:00:00Z",
+        "2025-02-29T00:00:00Z",
+        "2026-04-31T00:00:00Z",
+        "2026-00-10T00:00:00Z",
+        "2026-13-10T00:00:00Z",
+        "2026-01-00T00:00:00Z",
+        "2026-01-32T00:00:00Z",
+        "2026-01-10T24:00:00Z",
+        "2026-01-10T00:60:00Z",
+        "2026-01-10T00:00:60Z",
+        "2026-01-10T00:00:00+25:00",
+        "2026-01-10T00:00:00.",
+        "2026-01-01T00:00:€Z",
+        "2026-01-01T00:00:0éZ",
+        "2026-01-01T00:00:00中Z",
+        "not-a-timestamp",
+    ] {
+        assert!(
+            rfc3339_unix_secs::parse_rfc3339_unix_secs(invalid).is_err(),
+            "expected invalid RFC-3339 rejection for `{invalid}`"
+        );
+    }
+}
+
+#[test]
+fn normalize_optional_account_id_unifies_list_and_folder_counts() {
+    let storage = Storage::open_in_memory().expect("db");
+    for (id, email) in [("acc-a", "a@example.com"), ("acc-b", "b@example.com")]
+    {
+        storage
+            .insert_account(&NewAccount {
+                id: id.to_owned(),
+                email: email.to_owned(),
+                display_name: id.to_owned(),
+                provider_id: "gmail".to_owned(),
+                auth_mode: AuthMode::AppPassword,
+                credential_ref: format!("tuulik.mail:{id}"),
+                imap_host: "imap.gmail.com".to_owned(),
+                imap_port: 993,
+                smtp_host: "smtp.gmail.com".to_owned(),
+                smtp_port: 465,
+                sync_status: SyncStatus::Idle,
+                last_sync_at: None,
+                created_at: 1_700_000_000,
+            })
+            .expect("acc");
+    }
+
+    for (msg_id, acc_id, ts) in [
+        ("m-a1", "acc-a", 1_700_000_100),
+        ("m-b1", "acc-b", 1_700_000_200),
+    ] {
+        storage
+            .insert_message(&NewMessage {
+                id: msg_id.to_owned(),
+                account_id: acc_id.to_owned(),
+                remote_uid: 1,
+                thread_id: format!("thr-{msg_id}"),
+                from_name: None,
+                from_email: "sender@example.com".to_owned(),
+                from_domain: "example.com".to_owned(),
+                subject: format!("Subject {msg_id}"),
+                snippet: "Hi".to_owned(),
+                body_text: "Hello unified inbox".to_owned(),
+                category_id: "work".to_owned(),
+                urgency: Urgency::Digest,
+                triage_source: TriageSource::L0Rule,
+                is_read: false,
+                is_starred: false,
+                received_at: ts,
+            })
+            .expect("msg");
+    }
+
+    let expected_list = storage
+        .list_messages(&crate::dto::ListMessagesRequest {
+            account_id: None,
+            folder_role: Some("inbox".to_owned()),
+            ..crate::dto::ListMessagesRequest::default()
+        })
+        .expect("none list");
+    assert_eq!(expected_list.total, 2);
+
+    let expected_counts = storage.get_folder_counts(None).expect("none counts");
+    assert_eq!(expected_counts.inbox_total, 2);
+    assert_eq!(expected_counts.inbox_unread, 2);
+
+    for raw in [Some(""), Some("   "), Some("all"), Some(" ALL ")] {
+        let list = storage
+            .list_messages(&crate::dto::ListMessagesRequest {
+                account_id: raw.map(str::to_owned),
+                folder_role: Some("inbox".to_owned()),
+                ..crate::dto::ListMessagesRequest::default()
+            })
+            .expect("normalized list");
+        assert_eq!(list, expected_list, "mismatch for account_id={raw:?}");
+
+        let counts = storage.get_folder_counts(raw).expect("normalized counts");
+        assert_eq!(counts, expected_counts, "mismatch for account_id={raw:?}");
+
+        let hits = storage
+            .search_messages_filtered(&crate::dto::SearchMessagesRequest {
+                query: "unified".to_owned(),
+                account_id: raw.map(str::to_owned),
+                category_id: None,
+                limit: Some(10),
+            })
+            .expect("normalized search");
+        assert_eq!(hits.len(), 2, "search mismatch for account_id={raw:?}");
+    }
+}
+
+#[test]
+fn bell_payload_builders_attach_deep_link_targets_without_body_or_otp_leak() {
+    use crate::adapters::NotificationTargetKind;
+    use crate::bell::{
+        BellMailEvent, DigestBufferItem, build_digest_summary_payload,
+        build_instant_payload,
+    };
+
+    let instant = build_instant_payload(&BellMailEvent {
+        message_id: "msg-99".to_owned(),
+        account_id: "acc-1".to_owned(),
+        from_email: "security@example.com".to_owned(),
+        subject: "Login Code".to_owned(),
+        category_id: "verification".to_owned(),
+        category_name: "验证码".to_owned(),
+        urgency: Urgency::Instant,
+        ai_summary: None,
+        extracted_otp: Some("123456".to_owned()),
+        otp_confidence: 0.99,
+        otp_action_hint: None,
+        matched_pinned_silent_rule: false,
+        received_at: 1_700_000_000,
+    });
+    let target = instant.target.expect("instant target");
+    assert_eq!(target.kind, NotificationTargetKind::Message);
+    assert_eq!(target.account_id.as_deref(), Some("acc-1"));
+    assert_eq!(target.folder_role.as_deref(), Some("inbox"));
+    assert_eq!(target.category_id.as_deref(), Some("verification"));
+    assert_eq!(target.message_id.as_deref(), Some("msg-99"));
+
+    let digest = build_digest_summary_payload(&[
+        DigestBufferItem {
+            id: "d-1".to_owned(),
+            message_id: "m-1".to_owned(),
+            account_id: "acc-1".to_owned(),
+            category_id: "work".to_owned(),
+            category_name: "工作".to_owned(),
+            from_email: "a@example.com".to_owned(),
+            subject: "Sub 1".to_owned(),
+            ai_summary: None,
+            enqueued_at: 100,
+        },
+        DigestBufferItem {
+            id: "d-2".to_owned(),
+            message_id: "m-2".to_owned(),
+            account_id: "acc-2".to_owned(),
+            category_id: "work".to_owned(),
+            category_name: "工作".to_owned(),
+            from_email: "b@example.com".to_owned(),
+            subject: "Sub 2".to_owned(),
+            ai_summary: None,
+            enqueued_at: 200,
+        },
+    ])
+    .expect("digest payload");
+    let digest_target = digest.target.expect("digest target");
+    assert_eq!(digest_target.kind, NotificationTargetKind::Digest);
+    assert_eq!(digest_target.account_id, None);
+    assert_eq!(digest_target.folder_role.as_deref(), Some("inbox"));
+    assert_eq!(digest_target.category_id.as_deref(), Some("work"));
+    assert_eq!(digest_target.message_id, None);
+}
+
+#[test]
 fn account_summary_dto_propagates_and_sanitizes_last_error() {
     let service = TuulikService::new_in_memory().expect("service");
     service

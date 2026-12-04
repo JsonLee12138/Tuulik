@@ -6,6 +6,7 @@ import {
   formatHitRate,
   formatRelativeTime,
   formatScheduleLabel,
+  formatSenderName,
   formatTokenCount,
   getApprovalKindLabel,
   getApprovalResolutionMeta,
@@ -122,5 +123,17 @@ describe("Presentation format helpers", () => {
     expect(getDistillationTierMeta("monthly").label).toBe("月蒸馏");
     expect(getDistillationStatusMeta("completed").label).toBe("已完成");
     expect(getApprovalResolutionMeta("executed").label).toBe("已执行");
+  });
+
+  it("handles null/blank fromName fallback to fromEmail and numeric Unix seconds defensively", () => {
+    expect(formatSenderName(null, "alice@example.com")).toBe("alice@example.com");
+    expect(formatSenderName("   ", "alice@example.com")).toBe("alice@example.com");
+    expect(formatSenderName("  Alice Chen ", "alice@example.com")).toBe("Alice Chen");
+
+    // Numeric Unix seconds (number or numeric string) must NOT be treated as 1970-01-21 ms
+    const secs2026 = Math.floor(new Date("2026-12-03T12:00:00Z").getTime() / 1000);
+    expect(formatDateTimeLabel(secs2026)).toMatch(/^2026-12-/);
+    expect(formatDateTimeLabel(String(secs2026))).toMatch(/^2026-12-/);
+    expect(formatRelativeTime(secs2026 - 300, secs2026 * 1000)).toBe("5 分钟前");
   });
 });
