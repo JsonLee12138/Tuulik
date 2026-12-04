@@ -3,13 +3,15 @@
 <plist version="1.0">
 <dict>
 	<key>CFBundleIdentifier</key>
-	<string>io.github.jsonlee12138.tuulik</string>
+	<string>@BUNDLE_ID@</string>
 	<key>CFBundleName</key>
-	<string>Tuulik</string>
+	<string>@DISPLAY_NAME@</string>
 	<key>CFBundleDisplayName</key>
-	<string>Tuulik</string>
+	<string>@DISPLAY_NAME@</string>
 	<key>CFBundleExecutable</key>
 	<string>tuulik-app</string>
+	<key>CFBundleIconFile</key>
+	<string>AppIcon</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>

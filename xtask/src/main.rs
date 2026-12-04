@@ -5,6 +5,8 @@
 //! (`cargo xtask ci`). `lint` never mutates files so a local failure matches
 //! CI exactly.
 
+mod bundle;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
@@ -23,12 +25,16 @@ tasks:
   check-core     verify cross-platform core and ai-cli feature isolation
   check-secrets  verify no tracked .env*, clean tauri.conf.json, and no TUULIK_OAUTH_ in apps/web/dist
                  (pass --require-web-dist to fail if apps/web/dist is missing)
+  icons          regenerate desktop icons in crates/tuulik-app/icons from apps/web/public/favicon.svg
+  bundle         macOS: build target/bundle/Tuulik.app (pass --install to ditto into ~/Applications)
+  dev-app        macOS: build target/dev-bundle/Tuulik Dev.app and launch against Vite HMR (--no-launch to build only)
   ci             lint, then test, then check-core, then check-secrets
 ";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let task = args.first().map_or("lint", String::as_str);
+    let task_args = if args.len() > 1 { &args[1..] } else { &[] };
     let require_web_dist =
         args.iter().skip(1).any(|a| a == "--require-web-dist")
             || std::env::var("TUULIK_REQUIRE_WEB_DIST").is_ok_and(|v| {
@@ -44,6 +50,9 @@ fn main() -> ExitCode {
         "test" => test(),
         "check-core" => check_core(),
         "check-secrets" => check_secrets(require_web_dist),
+        "icons" => bundle::icons(task_args),
+        "bundle" => bundle::bundle(task_args),
+        "dev-app" => bundle::dev_app(task_args),
         "ci" => lint()
             .and_then(|()| test())
             .and_then(|()| check_core())

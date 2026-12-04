@@ -1050,6 +1050,24 @@ describe("TuulikWorkbench Phase 2 Unified Inbox & Sandbox", () => {
       }),
     ).toBeInTheDocument();
 
+    const unsupportedBanner = await screen.findByRole("status", {
+      name: "系统通知运行环境提示",
+    });
+    expect(unsupportedBanner).toBeInTheDocument();
+    const bannerText = unsupportedBanner.textContent ?? "";
+    expect(bannerText).toContain("系统通知图标与点击打开暂不可用");
+    expect(bannerText).toContain("桌面已安装的 Tuulik 应用或开发应用包");
+    for (const jargon of [
+      "NSBundle",
+      "Bundle ID",
+      "osascript",
+      "Script Editor",
+      "Target",
+      "lsregister",
+    ]) {
+      expect(bannerText).not.toContain(jargon);
+    }
+
     expect(
       window.localStorage.getItem("tuulik.notificationPermissionGuideSeen"),
     ).toBeNull();

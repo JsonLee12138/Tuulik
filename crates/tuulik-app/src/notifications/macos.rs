@@ -11,8 +11,10 @@
     reason = "objc2 define_class!, UNUserNotificationCenterDelegate, and NSApplication foreground APIs require FFI"
 )]
 
+use std::collections::VecDeque;
 use std::ptr::NonNull;
-use std::sync::{Arc, Weak, mpsc};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, LazyLock, Mutex, Weak, mpsc};
 use std::time::Duration;
 
 use block2::RcBlock;
@@ -45,6 +47,42 @@ use super::{
 
 const NOTIFICATION_SETTINGS_TIMEOUT: Duration = Duration::from_secs(2);
 const NOTIFICATION_AUTH_TIMEOUT: Duration = Duration::from_secs(30);
+pub(super) const MAX_PENDING_AUTH_REQUESTS: usize = 8;
+
+#[derive(Debug, Default)]
+pub(super) struct PendingAuthQueue {
+    entries: VecDeque<(String, NotificationPayload)>,
+}
+
+impl PendingAuthQueue {
+    pub(super) fn enqueue(
+        &mut self,
+        notification_id: String,
+        payload: NotificationPayload,
+    ) {
+        while self.entries.len() >= MAX_PENDING_AUTH_REQUESTS {
+            let _ = self.entries.pop_front();
+        }
+        self.entries.push_back((notification_id, payload));
+    }
+
+    pub(super) fn drain_all(&mut self) -> Vec<(String, NotificationPayload)> {
+        self.entries.drain(..).collect()
+    }
+
+    pub(super) fn clear(&mut self) {
+        self.entries.clear();
+    }
+
+    #[cfg(test)]
+    pub(super) fn len(&self) -> usize {
+        self.entries.len()
+    }
+}
+
+static PENDING_AUTH_REQUESTS: LazyLock<Mutex<PendingAuthQueue>> =
+    LazyLock::new(|| Mutex::new(PendingAuthQueue::default()));
+static AUTH_REQUEST_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
 
 pub(super) struct MacOsNotificationHost {
     _delegate: Retained<TuulikNotificationDelegate>,
@@ -133,18 +171,24 @@ impl TuulikNotificationDelegate {
     }
 }
 
+pub(super) fn current_bundle_identifier() -> Option<String> {
+    NSBundle::mainBundle()
+        .bundleIdentifier()
+        .map(|id| id.to_string())
+        .filter(|id| !id.trim().is_empty())
+}
+
 pub(super) fn has_bundle_identifier() -> bool {
-    NSBundle::mainBundle().bundleIdentifier().is_some()
+    current_bundle_identifier().is_some()
 }
 
 pub(super) fn register_delegate(
     sink: &Arc<GuiNotificationSink>,
 ) -> Option<MacOsNotificationHost> {
-    if !has_bundle_identifier() {
-        return None;
-    }
+    let bundle_id = current_bundle_identifier()?;
     if MainThreadMarker::new().is_none() {
         tracing::warn!(
+            bundle_id = %bundle_id,
             "skipping UNUserNotificationCenter delegate registration off main thread"
         );
         return None;
@@ -155,6 +199,10 @@ pub(super) fn register_delegate(
         ProtocolObject::from_ref(&*delegate);
     let center = UNUserNotificationCenter::currentNotificationCenter();
     center.setDelegate(Some(proto));
+    tracing::debug!(
+        bundle_id = %bundle_id,
+        "registered UNUserNotificationCenter delegate"
+    );
 
     Some(MacOsNotificationHost {
         _delegate: delegate,
@@ -173,9 +221,28 @@ pub(super) fn activate_ns_application() {
     }
 }
 
+fn guard_sync_wait_off_main_thread(
+    on_main_thread: bool,
+    has_bundle: bool,
+) -> Option<OsNotificationPermissionStatus> {
+    if !has_bundle {
+        return Some(OsNotificationPermissionStatus::Unsupported);
+    }
+    if on_main_thread {
+        tracing::warn!(
+            "refusing synchronous macOS notification permission wait on main thread"
+        );
+        return Some(OsNotificationPermissionStatus::NotDetermined);
+    }
+    None
+}
+
 pub(super) fn query_permission_status() -> OsNotificationPermissionStatus {
-    if !has_bundle_identifier() {
-        return OsNotificationPermissionStatus::Unsupported;
+    if let Some(early) = guard_sync_wait_off_main_thread(
+        MainThreadMarker::new().is_some(),
+        has_bundle_identifier(),
+    ) {
+        return early;
     }
     let center = UNUserNotificationCenter::currentNotificationCenter();
     let (tx, rx) = mpsc::sync_channel(1);
@@ -192,6 +259,12 @@ pub(super) fn query_permission_status() -> OsNotificationPermissionStatus {
 }
 
 pub(super) fn request_permission_once() -> OsNotificationPermissionStatus {
+    if let Some(early) = guard_sync_wait_off_main_thread(
+        MainThreadMarker::new().is_some(),
+        has_bundle_identifier(),
+    ) {
+        return early;
+    }
     let current = query_permission_status();
     if current != OsNotificationPermissionStatus::NotDetermined {
         return current;
@@ -213,14 +286,18 @@ pub(super) fn request_permission_once() -> OsNotificationPermissionStatus {
         .unwrap_or_else(|_| query_permission_status())
 }
 
-pub(super) fn deliver_native_notification(
+struct AuthInFlightReset;
+
+impl Drop for AuthInFlightReset {
+    fn drop(&mut self) {
+        AUTH_REQUEST_IN_FLIGHT.store(false, Ordering::Release);
+    }
+}
+
+fn build_notification_request(
     notification_id: &str,
     payload: &NotificationPayload,
-) -> Result<(), String> {
-    if !has_bundle_identifier() {
-        return Err("macOS bundle identifier missing".to_owned());
-    }
-
+) -> Retained<UNNotificationRequest> {
     let content = UNMutableNotificationContent::new();
     let title = sanitize_notification_text(&payload.title, 160);
     let body = sanitize_notification_text(&payload.body, 400);
@@ -273,21 +350,150 @@ pub(super) fn deliver_native_notification(
         content.setUserInfo(&untyped_user_info);
     }
 
-    let request = UNNotificationRequest::requestWithIdentifier_content_trigger(
+    UNNotificationRequest::requestWithIdentifier_content_trigger(
         &notif_id_ns,
         &content,
         None,
-    );
-    let center = UNUserNotificationCenter::currentNotificationCenter();
+    )
+}
+
+fn dispatch_notification_request(
+    center: &UNUserNotificationCenter,
+    bundle_id: &str,
+    notification_id: &str,
+    payload: &NotificationPayload,
+) {
+    let request = build_notification_request(notification_id, payload);
+    let bundle_id_owned = bundle_id.to_owned();
+    let notif_id_owned = notification_id.to_owned();
     let handler = RcBlock::new(move |err: *mut NSError| {
         if !err.is_null() {
             // SAFETY: non-null NSError pointer provided by UserNotifications.
             let desc = unsafe { (&*err).localizedDescription() };
-            tracing::warn!(error = %desc, "UNUserNotificationCenter delivery error");
+            tracing::warn!(
+                bundle_id = %bundle_id_owned,
+                notification_id = %notif_id_owned,
+                error = %desc,
+                "UNUserNotificationCenter delivery failed"
+            );
         }
     });
     center
         .addNotificationRequest_withCompletionHandler(&request, Some(&handler));
+}
+
+fn enqueue_and_maybe_request_authorization(
+    bundle_id: String,
+    notification_id: String,
+    payload: NotificationPayload,
+) {
+    if let Ok(mut queue) = PENDING_AUTH_REQUESTS.lock() {
+        queue.enqueue(notification_id, payload);
+    }
+    if AUTH_REQUEST_IN_FLIGHT
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        return;
+    }
+
+    let auth_handler = RcBlock::new(move |granted: Bool, err: *mut NSError| {
+        let _reset = AuthInFlightReset;
+        if !err.is_null() {
+            // SAFETY: non-null NSError pointer provided by UserNotifications.
+            let desc = unsafe { (&*err).localizedDescription() };
+            tracing::warn!(
+                bundle_id = %bundle_id,
+                error = %desc,
+                "macOS notification authorization request failed"
+            );
+        }
+        if granted.as_bool() {
+            let pending = PENDING_AUTH_REQUESTS
+                .lock()
+                .map(|mut queue| queue.drain_all())
+                .unwrap_or_default();
+            if !pending.is_empty() {
+                let cb_center =
+                    UNUserNotificationCenter::currentNotificationCenter();
+                for (pending_id, pending_payload) in pending {
+                    dispatch_notification_request(
+                        &cb_center,
+                        &bundle_id,
+                        &pending_id,
+                        &pending_payload,
+                    );
+                }
+            }
+        } else if let Ok(mut queue) = PENDING_AUTH_REQUESTS.lock() {
+            queue.clear();
+        }
+    });
+
+    let options = UNAuthorizationOptions::Alert
+        | UNAuthorizationOptions::Sound
+        | UNAuthorizationOptions::Badge;
+    UNUserNotificationCenter::currentNotificationCenter()
+        .requestAuthorizationWithOptions_completionHandler(
+            options,
+            &auth_handler,
+        );
+}
+
+pub(super) fn deliver_native_notification(
+    notification_id: &str,
+    payload: &NotificationPayload,
+) -> Result<(), String> {
+    let Some(bundle_id) = current_bundle_identifier() else {
+        return Err("macOS bundle identifier missing".to_owned());
+    };
+
+    let notification_id_owned = notification_id.to_owned();
+    let payload_owned = payload.clone();
+    let center = UNUserNotificationCenter::currentNotificationCenter();
+
+    let settings_handler = RcBlock::new(
+        move |settings: NonNull<UNNotificationSettings>| {
+            // SAFETY: `UNUserNotificationCenter` passes a valid non-null
+            // `UNNotificationSettings` object for the duration of this handler.
+            let status = unsafe { settings.as_ref().authorizationStatus() };
+            match status {
+                UNAuthorizationStatus::Authorized
+                | UNAuthorizationStatus::Provisional
+                | UNAuthorizationStatus::Ephemeral => {
+                    let cb_center =
+                        UNUserNotificationCenter::currentNotificationCenter();
+                    dispatch_notification_request(
+                        &cb_center,
+                        &bundle_id,
+                        &notification_id_owned,
+                        &payload_owned,
+                    );
+                }
+                UNAuthorizationStatus::NotDetermined => {
+                    enqueue_and_maybe_request_authorization(
+                        bundle_id.clone(),
+                        notification_id_owned.clone(),
+                        payload_owned.clone(),
+                    );
+                }
+                UNAuthorizationStatus::Denied => {
+                    tracing::debug!(
+                        bundle_id = %bundle_id,
+                        "skipping macOS notification because authorization is denied"
+                    );
+                }
+                _ => {
+                    tracing::debug!(
+                        bundle_id = %bundle_id,
+                        "skipping macOS notification for unhandled authorization status"
+                    );
+                }
+            }
+        },
+    );
+
+    center.getNotificationSettingsWithCompletionHandler(&settings_handler);
     Ok(())
 }
 
@@ -357,5 +563,62 @@ const fn map_auth_status(
         }
         UNAuthorizationStatus::Denied => OsNotificationPermissionStatus::Denied,
         _ => OsNotificationPermissionStatus::NotDetermined,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use tuulik_core::{NotificationPayload, Urgency};
+
+    use super::*;
+
+    fn assert_send_sync<T: Send + Sync>() {}
+
+    fn sample_payload(title: &str) -> NotificationPayload {
+        NotificationPayload {
+            title: title.to_owned(),
+            body: "body".to_owned(),
+            urgency: Urgency::Instant,
+            otp_code: None,
+            target: None,
+            thread_group_id: None,
+            silent_delivery: false,
+            reply_capable: false,
+            digest_batch_id: None,
+        }
+    }
+
+    #[test]
+    fn pending_auth_queue_is_send_sync_and_enforces_fifo_cap_8() {
+        assert_send_sync::<(String, NotificationPayload)>();
+        assert_send_sync::<PendingAuthQueue>();
+
+        let mut queue = PendingAuthQueue::default();
+        for idx in 0..12 {
+            queue.enqueue(
+                format!("notif-{idx}"),
+                sample_payload(&format!("Mail {idx}")),
+            );
+        }
+        assert_eq!(queue.len(), MAX_PENDING_AUTH_REQUESTS);
+
+        let drained = queue.drain_all();
+        assert_eq!(drained.len(), MAX_PENDING_AUTH_REQUESTS);
+        assert_eq!(drained.first().map(|(id, _)| id.as_str()), Some("notif-4"));
+        assert_eq!(drained.last().map(|(id, _)| id.as_str()), Some("notif-11"));
+        assert_eq!(queue.len(), 0);
+    }
+
+    #[test]
+    fn main_thread_guard_returns_defensively_without_blocking() {
+        assert_eq!(
+            guard_sync_wait_off_main_thread(true, false),
+            Some(OsNotificationPermissionStatus::Unsupported)
+        );
+        assert_eq!(
+            guard_sync_wait_off_main_thread(true, true),
+            Some(OsNotificationPermissionStatus::NotDetermined)
+        );
+        assert_eq!(guard_sync_wait_off_main_thread(false, true), None);
     }
 }

@@ -1,12 +1,15 @@
 //! Tri-platform GUI system notification sink with bounded route tracking,
 //! zero-`WebView` safe activation/reconstruction, and graceful headless fallback.
 
+mod icon_sync;
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "windows")]
 mod windows;
+
+pub use icon_sync::sync_notification_icon;
 
 use std::collections::{HashMap, VecDeque};
 use std::fmt;
@@ -287,14 +290,24 @@ impl GuiNotificationSink {
             let app_for_ui = app.clone();
             let event_for_emit = event.clone();
             let _ = app.run_on_main_thread(move || {
-                bring_app_to_foreground();
                 let had_window =
                     app_for_ui.get_webview_window(MAIN_WINDOW_LABEL).is_some();
-                crate::open_or_recreate_main_window(&app_for_ui);
-                if had_window {
-                    let _ = app_for_ui
-                        .emit(EVENT_NOTIFICATION_NAVIGATE, &event_for_emit);
-                }
+                run_activation_sequence(
+                    || crate::open_or_recreate_main_window(&app_for_ui),
+                    bring_app_to_foreground,
+                    |window| {
+                        let _ = window.show();
+                        let _ = window.set_focus();
+                    },
+                    || {
+                        if had_window {
+                            let _ = app_for_ui.emit(
+                                EVENT_NOTIFICATION_NAVIGATE,
+                                &event_for_emit,
+                            );
+                        }
+                    },
+                );
             });
         }
 
@@ -449,6 +462,25 @@ fn default_fallback_target() -> NotificationTarget {
         digest_batch_id: None,
         failed_reply_id: None,
     }
+}
+
+fn run_activation_sequence<W, Ensure, Activate, Focus, Emit>(
+    ensure_window: Ensure,
+    activate_app: Activate,
+    focus_window: Focus,
+    emit_navigate: Emit,
+) where
+    Ensure: FnOnce() -> Option<W>,
+    Activate: FnOnce(),
+    Focus: FnOnce(&W),
+    Emit: FnOnce(),
+{
+    let window = ensure_window();
+    activate_app();
+    if let Some(ref win) = window {
+        focus_window(win);
+    }
+    emit_navigate();
 }
 
 fn bring_app_to_foreground() {
@@ -1004,6 +1036,36 @@ mod tests {
         assert!(
             sink.bridge().is_none(),
             "sink.bridge() must return None after runtime bridge is dropped"
+        );
+    }
+
+    #[test]
+    fn notification_activation_creates_window_before_foreground_and_focus() {
+        let trace = Mutex::new(Vec::<&'static str>::new());
+        super::run_activation_sequence(
+            || {
+                trace.lock().expect("lock").push("ensure_window");
+                Some("main-window")
+            },
+            || {
+                trace.lock().expect("lock").push("activate_app");
+            },
+            |win| {
+                assert_eq!(*win, "main-window");
+                trace.lock().expect("lock").push("focus_window");
+            },
+            || {
+                trace.lock().expect("lock").push("emit_navigate");
+            },
+        );
+        assert_eq!(
+            *trace.lock().expect("lock"),
+            vec![
+                "ensure_window",
+                "activate_app",
+                "focus_window",
+                "emit_navigate"
+            ]
         );
     }
 }

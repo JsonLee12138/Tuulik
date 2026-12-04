@@ -1,13 +1,18 @@
 # Tuulik: build, lint, test, and CI entry points.
 
 CARGO ?= cargo
+APPS ?= $(HOME)/Applications
 
-.PHONY: help build lint test ci fmt check-core clean
+.PHONY: help build icons bundle install dev-app lint test ci fmt check-core clean
 
 help:
 	@echo "Tuulik"
 	@echo
 	@echo "  make build       compile workspace (debug)"
+	@echo "  make icons       regenerate desktop icons from apps/web/public/favicon.svg"
+	@echo "  make bundle      macOS: build target/bundle/Tuulik.app"
+	@echo "  make install     macOS: build and install Tuulik.app into $(APPS)"
+	@echo "  make dev-app     macOS: build and launch target/dev-bundle/Tuulik Dev.app (HMR)"
 	@echo "  make lint        rustfmt --check and clippy -D warnings"
 	@echo "  make test        run full Rust workspace unit tests"
 	@echo "  make check-core  verify cross-platform core feature matrix"
@@ -17,6 +22,18 @@ help:
 
 build:
 	$(CARGO) build --workspace
+
+icons:
+	$(CARGO) xtask icons
+
+bundle:
+	$(CARGO) xtask bundle
+
+install:
+	TUULIK_BUNDLE_APP_DIR="$(APPS)" $(CARGO) xtask bundle --install
+
+dev-app:
+	$(CARGO) xtask dev-app
 
 lint:
 	$(CARGO) xtask lint
