@@ -628,6 +628,14 @@ pub struct NewMessageRecord {
     pub account_id: String,
     pub remote_uid: i64,
     pub thread_id: String,
+    #[serde(default)]
+    pub rfc_message_id: Option<String>,
+    #[serde(default)]
+    pub reply_to_email: Option<String>,
+    #[serde(default)]
+    pub in_reply_to: Option<String>,
+    #[serde(default)]
+    pub references_header: Option<String>,
     pub from_name: Option<String>,
     pub from_email: String,
     pub from_domain: String,

@@ -10,14 +10,16 @@ use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use tuulik_core::{NotificationPayload, Urgency};
+use tuulik_core::{NotificationActionIntent, NotificationPayload, Urgency};
 use tuulik_daemon::{escape_xml_text, sanitize_notification_text};
 use zbus::zvariant::Value;
 use zbus::{Connection, MatchRule, MessageStream};
 
 use super::linux_plan::{
-    build_linux_notify_actions, linux_clipboard_command_candidates,
+    LINUX_ACT_QUICK_REPLY, build_linux_notify_actions_with_reply,
+    linux_clipboard_command_candidates,
 };
+use super::quick_reply::supports_inline_quick_reply;
 use super::{GuiNotificationSink, MAX_BOUNDED_ROUTE_ENTRIES};
 
 const DBUS_DEST: &str = "org.freedesktop.Notifications";
@@ -120,6 +122,12 @@ pub(super) fn start_dbus_host(
                     tauri::async_runtime::spawn_blocking(move || {
                         if action_key == "copy_otp" {
                             let _ = sink_arc.handle_copy_otp(&notif_id, None);
+                        } else if action_key == LINUX_ACT_QUICK_REPLY {
+                            let _ = sink_arc
+                                .handle_notification_activated_with_intent(
+                                &notif_id,
+                                Some(NotificationActionIntent::OpenQuickReply),
+                            );
                         } else {
                             let _ = sink_arc
                                 .handle_notification_activated(&notif_id);
@@ -190,12 +198,13 @@ pub(super) fn deliver_native_notification(
     hints.insert("urgency", Value::U8(urgency_byte));
     hints.insert("desktop-entry", Value::from("tuulik"));
 
-    let actions = build_linux_notify_actions(
+    let actions = build_linux_notify_actions_with_reply(
         host.supports_actions,
         payload
             .otp_code
             .as_deref()
             .is_some_and(|code| !code.trim().is_empty()),
+        supports_inline_quick_reply(payload),
     );
     let conn = host.connection.clone();
     let dbus_id_map = host.dbus_id_map.clone();

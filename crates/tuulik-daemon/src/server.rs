@@ -57,6 +57,7 @@ use crate::platform::keystore::{
     DesktopKeyStore, FileRootKeyStore, ROOT_KEY_FILE_NAME,
 };
 use crate::platform::{DesktopEnv, DesktopPlatformFactory};
+use crate::quick_reply::{QuickReplyExecutor, SmtpQuickReplyTransport};
 use crate::scheduler::{DaemonScheduler, DistillationScheduleConfig};
 use crate::sync_runner::{AccountSyncExecutor, LiveImapSyncExecutor};
 use crate::sync_supervisor::{
@@ -182,6 +183,8 @@ pub struct DaemonConfig {
     pub mutation_executor_override: Option<Arc<dyn RemoteMutationExecutor>>,
     pub connection_tester_override: Option<Arc<dyn AccountConnectionTester>>,
     pub oauth_login_runner_override: Option<Arc<dyn OAuthLoginRunner>>,
+    pub smtp_quick_reply_transport_override:
+        Option<Arc<dyn SmtpQuickReplyTransport>>,
     pub enable_supervisor: Option<bool>,
     pub max_connections: usize,
 }
@@ -220,6 +223,7 @@ impl DaemonConfig {
             mutation_executor_override: None,
             connection_tester_override: None,
             oauth_login_runner_override: None,
+            smtp_quick_reply_transport_override: None,
             enable_supervisor: None,
             max_connections: MAX_ACTIVE_CONNECTIONS,
         }
@@ -326,6 +330,17 @@ impl DaemonConfig {
         runner: Arc<dyn OAuthLoginRunner>,
     ) -> Self {
         self.oauth_login_runner_override = Some(runner);
+        self
+    }
+
+    /// Inject a custom [`SmtpQuickReplyTransport`] for deterministic quick
+    /// reply IPC tests without real external SMTP servers.
+    #[must_use]
+    pub fn with_smtp_quick_reply_transport(
+        mut self,
+        transport: Arc<dyn SmtpQuickReplyTransport>,
+    ) -> Self {
+        self.smtp_quick_reply_transport_override = Some(transport);
         self
     }
 
@@ -558,6 +573,13 @@ impl DaemonServer {
             credential_store,
             service.clone(),
         ));
+        let quick_reply_executor = {
+            let base = QuickReplyExecutor::new(live_executor.clone());
+            Arc::new(match config.smtp_quick_reply_transport_override {
+                Some(transport) => base.with_transport(transport),
+                None => base,
+            })
+        };
         let default_connection_tester: Arc<dyn AccountConnectionTester> =
             Arc::new(
                 LiveAccountConnectionTester::new()
@@ -687,10 +709,16 @@ impl DaemonServer {
             Arc::new(move || hook_signal.signal_and_wake()),
         )
         .with_sync_executor(default_executor)
+        .with_quick_reply_executor(quick_reply_executor)
         .with_connection_tester(default_connection_tester)
         .with_distill_scheduler(distill_scheduler);
         if let Some(sup) = supervisor_handle.clone() {
             raw_dispatcher = raw_dispatcher.with_supervisor(sup);
+        } else {
+            raw_dispatcher =
+                raw_dispatcher.with_event_bus(DaemonEventBus::new(
+                    crate::sync_supervisor::DEFAULT_EVENT_BUS_CAPACITY,
+                ));
         }
         if let Some(executor) = config.sync_executor_override {
             raw_dispatcher = raw_dispatcher.with_sync_executor(executor);

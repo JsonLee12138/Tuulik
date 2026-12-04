@@ -15,7 +15,7 @@ use std::sync::Weak;
 
 use tuulik_core::NotificationPayload;
 use windows::Data::Xml::Dom::XmlDocument;
-use windows::Foundation::TypedEventHandler;
+use windows::Foundation::{IPropertyValue, TypedEventHandler};
 use windows::UI::Notifications::{
     ToastActivatedEventArgs, ToastNotification, ToastNotificationManager,
 };
@@ -134,17 +134,35 @@ pub(super) fn deliver_native_notification(
     let handler = TypedEventHandler::<ToastNotification, IInspectable>::new(
         move |_sender, args| {
             if let Some(sink_arc) = weak_sink.upgrade() {
-                let raw_args = args
+                let toast_args = args.as_ref().and_then(|insp| {
+                    insp.cast::<ToastActivatedEventArgs>().ok()
+                });
+                let raw_args = toast_args
                     .as_ref()
-                    .and_then(|insp| {
-                        insp.cast::<ToastActivatedEventArgs>().ok()
-                    })
                     .and_then(|evt| evt.Arguments().ok())
                     .map(|h| h.to_string())
                     .unwrap_or_default();
                 match parse_toast_activation_args(&raw_args) {
                     ToastActivationAction::CopyOtp { notification_id } => {
                         sink_arc.handle_copy_otp(&notification_id, None);
+                    }
+                    ToastActivationAction::QuickReply { notification_id } => {
+                        let target_nid = notification_id
+                            .as_deref()
+                            .unwrap_or(&notif_id_owned);
+                        if let Some(evt) = toast_args.as_ref()
+                            && let Ok(user_input) = evt.UserInput()
+                            && let Ok(val) =
+                                user_input.Lookup(&HSTRING::from("replyText"))
+                            && let Ok(prop) = val.cast::<IPropertyValue>()
+                            && let Ok(text_hs) = prop.GetString()
+                        {
+                            sink_arc.spawn_inline_quick_reply(
+                                target_nid,
+                                None,
+                                text_hs.to_string_lossy(),
+                            );
+                        }
                     }
                     ToastActivationAction::Activate => {
                         let _ = sink_arc

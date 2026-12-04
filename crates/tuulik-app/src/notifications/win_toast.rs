@@ -21,6 +21,7 @@ pub const MAX_WINDOWS_TOAST_GROUP_LEN: usize = 64;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ToastActivationAction {
     CopyOtp { notification_id: String },
+    QuickReply { notification_id: Option<String> },
     Activate,
 }
 
@@ -73,13 +74,18 @@ pub fn render_interactive_toast_xml(
     let safe_nid =
         escape_xml_text(&sanitize_notification_text(notification_id, 128));
 
-    let actions_xml = if payload
+    let has_otp = payload
         .otp_code
         .as_deref()
-        .is_some_and(|code| !code.trim().is_empty())
-    {
+        .is_some_and(|code| !code.trim().is_empty());
+
+    let actions_xml = if has_otp {
         format!(
             "<actions><action content=\"复制验证码\" arguments=\"action=copy_otp&amp;nid={safe_nid}\" activationType=\"foreground\"/></actions>"
+        )
+    } else if super::quick_reply::supports_inline_quick_reply(payload) {
+        format!(
+            "<actions><input id=\"replyText\" type=\"text\"/><action content=\"发送\" hint-inputId=\"replyText\" arguments=\"action=quick_reply&amp;nid={safe_nid}\" activationType=\"foreground\"/></actions>"
         )
     } else {
         String::new()
@@ -115,6 +121,11 @@ pub fn parse_toast_activation_args(arguments: &str) -> ToastActivationAction {
     {
         return ToastActivationAction::CopyOtp {
             notification_id: notification_id.to_owned(),
+        };
+    }
+    if action == Some("quick_reply") {
+        return ToastActivationAction::QuickReply {
+            notification_id: nid.filter(|v| !v.is_empty()).map(str::to_owned),
         };
     }
     ToastActivationAction::Activate

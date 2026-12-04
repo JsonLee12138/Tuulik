@@ -9,6 +9,9 @@
     )
 )]
 
+/// Linux D-Bus `org.freedesktop.Notifications` action key for quick reply.
+pub const LINUX_ACT_QUICK_REPLY: &str = "quick_reply";
+
 /// Construct `org.freedesktop.Notifications.Notify` action pairs based on
 /// `GetCapabilities` `"actions"` support and whether the notification carries
 /// an OTP code.
@@ -16,11 +19,23 @@ pub fn build_linux_notify_actions(
     supports_actions: bool,
     has_otp: bool,
 ) -> Vec<&'static str> {
+    build_linux_notify_actions_with_reply(supports_actions, has_otp, false)
+}
+
+/// Construct `org.freedesktop.Notifications.Notify` action pairs supporting both
+/// OTP quick copy (`copy_otp`) and inline quick reply (`quick_reply`).
+pub fn build_linux_notify_actions_with_reply(
+    supports_actions: bool,
+    has_otp: bool,
+    reply_capable: bool,
+) -> Vec<&'static str> {
     if !supports_actions {
         return Vec::new();
     }
     if has_otp {
         vec!["default", "查看", "copy_otp", "复制验证码"]
+    } else if reply_capable {
+        vec!["default", "查看", LINUX_ACT_QUICK_REPLY, "快速回复"]
     } else {
         vec!["default", "查看"]
     }

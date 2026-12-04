@@ -35,8 +35,8 @@ use tuulik_core::{
 };
 use tuulik_daemon::{
     DEFAULT_CONNECTION_PROBE_IPC_TIMEOUT, DEFAULT_OAUTH_IPC_TIMEOUT,
-    DEFAULT_OS_AUTH_TIMEOUT, DEFAULT_SHUTDOWN_IO_TIMEOUT, DaemonEvent,
-    IpcClient, IpcError,
+    DEFAULT_OS_AUTH_TIMEOUT, DEFAULT_QUICK_REPLY_IPC_TIMEOUT,
+    DEFAULT_SHUTDOWN_IO_TIMEOUT, DaemonEvent, IpcClient, IpcError,
 };
 
 use crate::daemon_launcher::{DaemonConnectError, DaemonLauncher};
@@ -663,7 +663,9 @@ impl DaemonBridge for LiveDaemonBridge {
         &self,
         req: &SendQuickReplyRequest,
     ) -> Result<SendQuickReplyResponseDto, String> {
-        self.execute(|client| client.send_quick_reply(req))
+        self.execute_isolated(DEFAULT_QUICK_REPLY_IPC_TIMEOUT, |client| {
+            client.send_quick_reply(req)
+        })
     }
 
     fn list_digest_batch_messages(

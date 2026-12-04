@@ -8,6 +8,7 @@ mod linux_plan;
 #[cfg(target_os = "macos")]
 mod macos;
 mod otp_cache;
+mod quick_reply;
 mod win_toast;
 #[cfg(target_os = "windows")]
 mod windows;
@@ -363,6 +364,51 @@ impl GuiNotificationSink {
         self.pending_target.lock().ok()?.take()
     }
 
+    /// Resolve the stored or fallback [`NotificationTarget`] for
+    /// `notification_id` without activating the main window.
+    pub fn resolve_route_or_fallback(
+        &self,
+        notification_id: &str,
+        fallback_target: Option<NotificationTarget>,
+    ) -> NotificationTarget {
+        self.routes
+            .lock()
+            .ok()
+            .and_then(|map| map.get(notification_id))
+            .or(fallback_target)
+            .unwrap_or_else(default_fallback_target)
+    }
+
+    /// Trigger an inline notification quick reply asynchronously without
+    /// activating or stealing focus to the main window.
+    pub fn spawn_inline_quick_reply(
+        self: &Arc<Self>,
+        notification_id: &str,
+        fallback_target: Option<NotificationTarget>,
+        reply_text: String,
+    ) {
+        quick_reply::dispatch_inline_quick_reply_bg(
+            Arc::downgrade(self),
+            notification_id.to_owned(),
+            fallback_target,
+            reply_text,
+        );
+    }
+
+    /// Handle a native OS notification activation with an explicit action
+    /// intent override (used by Linux D-Bus `"quick_reply"` -> `OpenQuickReply`).
+    pub fn handle_notification_activated_with_intent(
+        &self,
+        notification_id: &str,
+        action_intent: Option<NotificationActionIntent>,
+    ) -> NotificationNavigationEvent {
+        let mut target = self.resolve_route_or_fallback(notification_id, None);
+        if let Some(intent) = action_intent {
+            target.action_intent = Some(intent);
+        }
+        self.dispatch_activation_event(notification_id, target)
+    }
+
     /// Handle a native OS notification activation for `notification_id`,
     /// preferring the in-memory bounded route map and falling back to any
     /// platform-supplied `fallback_target` (e.g., macOS `userInfo` after cold
@@ -372,14 +418,16 @@ impl GuiNotificationSink {
         notification_id: &str,
         fallback_target: Option<NotificationTarget>,
     ) -> NotificationNavigationEvent {
-        let target = self
-            .routes
-            .lock()
-            .ok()
-            .and_then(|map| map.get(notification_id))
-            .or(fallback_target)
-            .unwrap_or_else(default_fallback_target);
+        let target =
+            self.resolve_route_or_fallback(notification_id, fallback_target);
+        self.dispatch_activation_event(notification_id, target)
+    }
 
+    fn dispatch_activation_event(
+        &self,
+        notification_id: &str,
+        target: NotificationTarget,
+    ) -> NotificationNavigationEvent {
         let event = NotificationNavigationEvent {
             notification_id: notification_id.to_owned(),
             target,
@@ -1294,6 +1342,474 @@ mod tests {
                 "emit_navigate"
             ]
         );
+    }
+
+    #[test]
+    fn interactive_toast_xml_and_inline_quick_reply_failure_receipt() {
+        use super::linux_plan::build_linux_notify_actions_with_reply;
+        use super::quick_reply::{
+            LINUX_ACT_QUICK_REPLY, supports_inline_quick_reply,
+        };
+        use super::win_toast::{
+            ToastActivationAction, parse_toast_activation_args,
+            render_interactive_toast_xml,
+        };
+        use tuulik_core::NotificationActionIntent;
+
+        assert_eq!(LINUX_ACT_QUICK_REPLY, "quick_reply");
+
+        let replyable = NotificationPayload {
+            title: "Alice".to_owned(),
+            body: "Are you free at 3pm?".to_owned(),
+            urgency: Urgency::Instant,
+            otp_code: None,
+            target: Some(NotificationTarget {
+                kind: NotificationTargetKind::Message,
+                account_id: Some("acc-1".to_owned()),
+                folder_role: Some("inbox".to_owned()),
+                category_id: Some("work".to_owned()),
+                message_id: Some("msg-101".to_owned()),
+                action_intent: None,
+                digest_batch_id: None,
+                failed_reply_id: None,
+            }),
+            thread_group_id: Some("msg-101".to_owned()),
+            silent_delivery: false,
+            reply_capable: true,
+            digest_batch_id: None,
+        };
+        assert!(supports_inline_quick_reply(&replyable));
+        let xml = render_interactive_toast_xml("notif-101", &replyable);
+        assert!(xml.contains("<input id=\"replyText\" type=\"text\"/>"));
+        assert!(xml.contains(
+            "<action content=\"发送\" hint-inputId=\"replyText\" arguments=\"action=quick_reply&amp;nid=notif-101\" activationType=\"foreground\"/>"
+        ));
+        assert_eq!(
+            parse_toast_activation_args("action=quick_reply&nid=notif-101"),
+            ToastActivationAction::QuickReply {
+                notification_id: Some("notif-101".to_owned()),
+            }
+        );
+        assert_eq!(
+            build_linux_notify_actions_with_reply(true, false, true),
+            vec!["default", "查看", "quick_reply", "快速回复"]
+        );
+
+        // OTP payload must NEVER expose quick reply even if reply_capable is set.
+        let mut otp_payload = replyable.clone();
+        otp_payload.otp_code = Some("849216".to_owned());
+        assert!(!supports_inline_quick_reply(&otp_payload));
+        let otp_xml = render_interactive_toast_xml("notif-otp", &otp_payload);
+        assert!(!otp_xml.contains("<input"));
+        assert!(otp_xml.contains("action=copy_otp"));
+
+        // Linux OpenQuickReply intent propagation
+        let fallback = Arc::new(CaptureSink::default());
+        let sink = GuiNotificationSink::with_fallback(fallback);
+        sink.record_route("notif-linux".to_owned(), replyable.target);
+        let activated = sink.handle_notification_activated_with_intent(
+            "notif-linux",
+            Some(NotificationActionIntent::OpenQuickReply),
+        );
+        assert_eq!(
+            activated.target.action_intent,
+            Some(NotificationActionIntent::OpenQuickReply)
+        );
+        assert_eq!(sink.consume_pending_target(), Some(activated));
+    }
+
+    #[test]
+    fn inline_quick_reply_failure_emits_retry_receipt_notification() {
+        use super::quick_reply::execute_inline_quick_reply_sync;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tuulik_core::NotificationActionIntent;
+
+        #[derive(Debug)]
+        struct MockReplyBridge {
+            calls: AtomicUsize,
+        }
+
+        impl crate::ipc_client::DaemonBridge for MockReplyBridge {
+            fn get_daemon_status(
+                &self,
+            ) -> Result<tuulik_core::DaemonStatusDto, String> {
+                Err("unused".into())
+            }
+            fn list_accounts(
+                &self,
+            ) -> Result<Vec<tuulik_core::AccountSummaryDto>, String>
+            {
+                Err("unused".into())
+            }
+            fn list_categories(
+                &self,
+            ) -> Result<Vec<tuulik_core::CategorySummaryDto>, String>
+            {
+                Err("unused".into())
+            }
+            fn list_pending_approvals(
+                &self,
+            ) -> Result<Vec<tuulik_core::ApprovalProposalSummaryDto>, String>
+            {
+                Err("unused".into())
+            }
+            fn get_ai_routing_status(
+                &self,
+            ) -> Result<tuulik_core::AiRoutingStatusDto, String> {
+                Err("unused".into())
+            }
+            fn list_credentials(
+                &self,
+            ) -> Result<Vec<tuulik_core::CredentialSummaryDto>, String>
+            {
+                Err("unused".into())
+            }
+            fn save_credential(
+                &self,
+                _req: &tuulik_core::SaveCredentialRequest,
+            ) -> Result<tuulik_core::CredentialSummaryDto, String> {
+                Err("unused".into())
+            }
+            fn delete_credential(
+                &self,
+                _id: &str,
+            ) -> Result<tuulik_core::DeleteCredentialResponse, String>
+            {
+                Err("unused".into())
+            }
+            fn detect_mail_provider(
+                &self,
+                _email: &str,
+            ) -> Result<tuulik_core::ProviderDetectionDto, String> {
+                Err("unused".into())
+            }
+            fn create_account(
+                &self,
+                _req: &tuulik_core::CreateAccountRequest,
+            ) -> Result<tuulik_core::AccountSummaryDto, String> {
+                Err("unused".into())
+            }
+            fn trigger_account_sync(
+                &self,
+                _account_id: Option<&str>,
+            ) -> Result<tuulik_core::TriggerSyncResponseDto, String>
+            {
+                Err("unused".into())
+            }
+            fn list_messages(
+                &self,
+                _req: &tuulik_core::ListMessagesRequest,
+            ) -> Result<tuulik_core::MessageListResponseDto, String>
+            {
+                Err("unused".into())
+            }
+            fn search_messages(
+                &self,
+                _req: &tuulik_core::SearchMessagesRequest,
+            ) -> Result<Vec<tuulik_core::MessageSearchHitDto>, String>
+            {
+                Err("unused".into())
+            }
+            fn get_message_detail(
+                &self,
+                _message_id: &str,
+            ) -> Result<tuulik_core::MessageDetailDto, String> {
+                Err("unused".into())
+            }
+            fn mark_message_read(
+                &self,
+                _message_id: &str,
+                _is_read: bool,
+            ) -> Result<tuulik_core::MarkMessageReadResponseDto, String>
+            {
+                Err("unused".into())
+            }
+            fn render_message_html(
+                &self,
+                _message_id: &str,
+                _allow_remote_images: bool,
+            ) -> Result<tuulik_core::RenderedMessageHtmlDto, String>
+            {
+                Err("unused".into())
+            }
+            fn get_autostart_status(
+                &self,
+            ) -> Result<tuulik_core::AutostartStatusDto, String> {
+                Err("unused".into())
+            }
+            fn set_autostart_enabled(
+                &self,
+                _enabled: bool,
+            ) -> Result<tuulik_core::AutostartStatusDto, String> {
+                Err("unused".into())
+            }
+            fn get_tray_summary(
+                &self,
+            ) -> Result<tuulik_core::TraySyncSummaryDto, String> {
+                Err("unused".into())
+            }
+            fn get_ai_config(
+                &self,
+            ) -> Result<tuulik_core::AiEngineConfigDto, String> {
+                Err("unused".into())
+            }
+            fn save_ai_config(
+                &self,
+                _config: &tuulik_core::AiEngineConfigDto,
+            ) -> Result<tuulik_core::AiEngineConfigDto, String> {
+                Err("unused".into())
+            }
+            fn probe_ai_slot(
+                &self,
+                _req: &tuulik_core::ProbeAiSlotRequest,
+            ) -> Result<tuulik_core::ProbeAiSlotResponseDto, String>
+            {
+                Err("unused".into())
+            }
+            fn list_rules(
+                &self,
+            ) -> Result<tuulik_core::RulesListResponseDto, String> {
+                Err("unused".into())
+            }
+            fn mark_message_triage(
+                &self,
+                _req: &tuulik_core::MarkMessageTriageRequest,
+            ) -> Result<tuulik_core::MarkMessageTriageResponseDto, String>
+            {
+                Err("unused".into())
+            }
+            fn delete_rule(
+                &self,
+                _rule_id: &str,
+            ) -> Result<tuulik_core::DeleteRuleResponseDto, String>
+            {
+                Err("unused".into())
+            }
+            fn get_notification_policy(
+                &self,
+            ) -> Result<tuulik_core::NotificationPolicyDto, String>
+            {
+                Err("unused".into())
+            }
+            fn save_notification_policy(
+                &self,
+                _policy: &tuulik_core::NotificationPolicyDto,
+            ) -> Result<tuulik_core::NotificationPolicyDto, String>
+            {
+                Err("unused".into())
+            }
+            fn record_message_behavior(
+                &self,
+                _req: &tuulik_core::RecordMessageBehaviorRequest,
+            ) -> Result<tuulik_core::RecordMessageBehaviorResponseDto, String>
+            {
+                Err("unused".into())
+            }
+            fn get_analysis_stats(
+                &self,
+                _window_days: Option<u32>,
+            ) -> Result<tuulik_core::AnalysisStatsDto, String> {
+                Err("unused".into())
+            }
+            fn list_distillation_runs(
+                &self,
+                _limit: Option<u32>,
+            ) -> Result<tuulik_core::ListDistillationRunsResponseDto, String>
+            {
+                Err("unused".into())
+            }
+            fn run_distillation(
+                &self,
+                _req: &tuulik_core::RunDistillationRequest,
+            ) -> Result<tuulik_core::DistillationRunSummaryDto, String>
+            {
+                Err("unused".into())
+            }
+            fn rollback_distillation_run(
+                &self,
+                _run_id: &str,
+            ) -> Result<tuulik_core::RollbackDistillationRunResponseDto, String>
+            {
+                Err("unused".into())
+            }
+            fn plan_cleanup(
+                &self,
+                _req: &tuulik_core::PlanCleanupRequest,
+            ) -> Result<tuulik_core::CleanupPlanDto, String> {
+                Err("unused".into())
+            }
+            fn execute_cleanup(
+                &self,
+                _req: &tuulik_core::ExecuteCleanupRequest,
+            ) -> Result<tuulik_core::ExecuteCleanupResponseDto, String>
+            {
+                Err("unused".into())
+            }
+            fn resolve_approval_batch(
+                &self,
+                _req: &tuulik_core::ResolveApprovalBatchRequest,
+            ) -> Result<tuulik_core::ResolveApprovalBatchResponseDto, String>
+            {
+                Err("unused".into())
+            }
+            fn unsubscribe_sender(
+                &self,
+                _message_id: &str,
+            ) -> Result<tuulik_core::UnsubscribeSenderResponseDto, String>
+            {
+                Err("unused".into())
+            }
+            fn get_folder_counts(
+                &self,
+                _account_id: Option<&str>,
+            ) -> Result<tuulik_core::FolderCountsDto, String> {
+                Err("unused".into())
+            }
+            fn set_message_starred(
+                &self,
+                _req: &tuulik_core::SetMessageStarredRequest,
+            ) -> Result<tuulik_core::SetMessageStarredResponseDto, String>
+            {
+                Err("unused".into())
+            }
+            fn restore_messages(
+                &self,
+                _req: &tuulik_core::RestoreMessagesRequest,
+            ) -> Result<tuulik_core::MessageFolderActionResponseDto, String>
+            {
+                Err("unused".into())
+            }
+            fn report_spam(
+                &self,
+                _req: &tuulik_core::ReportSpamRequest,
+            ) -> Result<tuulik_core::MessageFolderActionResponseDto, String>
+            {
+                Err("unused".into())
+            }
+            fn mark_not_spam(
+                &self,
+                _req: &tuulik_core::MarkNotSpamRequest,
+            ) -> Result<tuulik_core::MessageFolderActionResponseDto, String>
+            {
+                Err("unused".into())
+            }
+            fn test_account_connection(
+                &self,
+                _req: &tuulik_core::TestAccountConnectionRequest,
+            ) -> Result<tuulik_core::TestAccountConnectionResponseDto, String>
+            {
+                Err("unused".into())
+            }
+            fn start_oauth_login(
+                &self,
+                _req: &tuulik_core::StartOAuthLoginRequest,
+            ) -> Result<tuulik_core::StartOAuthLoginResponseDto, String>
+            {
+                Err("unused".into())
+            }
+            fn delete_account(
+                &self,
+                _account_id: &str,
+            ) -> Result<tuulik_core::DeleteAccountResponseDto, String>
+            {
+                Err("unused".into())
+            }
+            fn send_quick_reply(
+                &self,
+                _req: &tuulik_core::SendQuickReplyRequest,
+            ) -> Result<tuulik_core::SendQuickReplyResponseDto, String>
+            {
+                let n = self.calls.fetch_add(1, Ordering::SeqCst);
+                if n == 0 {
+                    Ok(tuulik_core::SendQuickReplyResponseDto {
+                        reply_id: "rep-fail-1".to_owned(),
+                        status: "failed".to_owned(),
+                        recipient_email: "alice@example.com".to_owned(),
+                        sent_message_id: None,
+                        rfc_message_id: None,
+                        error_message: Some(
+                            "回复发送失败，点击打开草稿重试".to_owned(),
+                        ),
+                    })
+                } else {
+                    Ok(tuulik_core::SendQuickReplyResponseDto {
+                        reply_id: "rep-ok-2".to_owned(),
+                        status: "sent".to_owned(),
+                        recipient_email: "alice@example.com".to_owned(),
+                        sent_message_id: Some("msg-sent-2".to_owned()),
+                        rfc_message_id: Some(
+                            "<rep-ok-2@tuulik.local>".to_owned(),
+                        ),
+                        error_message: None,
+                    })
+                }
+            }
+            fn list_digest_batch_messages(
+                &self,
+                _batch_id: &str,
+            ) -> Result<tuulik_core::ListDigestBatchResponseDto, String>
+            {
+                Err("unused".into())
+            }
+            fn get_outbound_reply(
+                &self,
+                _reply_id: &str,
+            ) -> Result<Option<tuulik_core::FailedReplyDraftDto>, String>
+            {
+                Err("unused".into())
+            }
+            fn shutdown_daemon(&self) -> Result<(), String> {
+                Ok(())
+            }
+        }
+
+        let fallback = Arc::new(CaptureSink::default());
+        let sink = GuiNotificationSink::with_fallback(fallback.clone());
+        let bridge: Arc<dyn crate::ipc_client::DaemonBridge> =
+            Arc::new(MockReplyBridge {
+                calls: AtomicUsize::new(0),
+            });
+        sink.attach_bridge(&bridge);
+        let route_target = Some(NotificationTarget {
+            kind: NotificationTargetKind::Message,
+            account_id: Some("acc-1".to_owned()),
+            folder_role: Some("inbox".to_owned()),
+            category_id: Some("work".to_owned()),
+            message_id: Some("msg-101".to_owned()),
+            action_intent: None,
+            digest_batch_id: None,
+            failed_reply_id: None,
+        });
+        sink.record_route("notif-reply-1".to_owned(), route_target);
+
+        execute_inline_quick_reply_sync(
+            &Arc::downgrade(&sink),
+            "notif-reply-1",
+            None,
+            "Sure, 3pm works".to_owned(),
+        );
+        let receipts = fallback.sent.lock().expect("lock").clone();
+        assert_eq!(receipts.len(), 1);
+        assert_eq!(receipts[0].title, "回复发送失败");
+        assert!(!receipts[0].reply_capable);
+        let receipt_target = receipts[0].target.as_ref().expect("target");
+        assert_eq!(
+            receipt_target.action_intent,
+            Some(NotificationActionIntent::RetryFailedReply)
+        );
+        assert_eq!(
+            receipt_target.failed_reply_id.as_deref(),
+            Some("rep-fail-1")
+        );
+
+        // Second call returns `sent` -> no extra failure receipt emitted.
+        execute_inline_quick_reply_sync(
+            &Arc::downgrade(&sink),
+            "notif-reply-1",
+            None,
+            "Second try".to_owned(),
+        );
+        assert_eq!(fallback.sent.lock().expect("lock").len(), 1);
     }
 
     #[test]

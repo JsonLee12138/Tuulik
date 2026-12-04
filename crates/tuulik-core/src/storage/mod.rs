@@ -10,6 +10,7 @@ mod approvals;
 mod config;
 mod credentials;
 mod messages;
+mod outbound_replies;
 mod schema;
 pub mod search;
 mod triage;
@@ -20,6 +21,7 @@ use rusqlite::Connection;
 
 pub use self::accounts::{
     AccountSyncRecord, MailEventRecord, SyncCheckpointRecord,
+    sanitize_account_error_message,
 };
 pub use self::analytics::AiWindowStats;
 pub use self::approvals::ApprovalRecord;
@@ -27,6 +29,10 @@ pub use self::credentials::CredentialMetadataRecord;
 #[cfg(test)]
 pub(crate) use self::messages::build_list_messages_query_sql;
 pub use self::messages::{StoredMessageHtml, build_sanitized_html_url};
+pub use self::outbound_replies::{
+    FinalizeQuickReplyInput, LOCAL_SENT_REMOTE_FOLDER, MAX_QUICK_REPLY_CHARS,
+    PrepareQuickReplyOutcome, PreparedQuickReply,
+};
 pub use self::search::{build_safe_fts5_match_query, escape_sql_like};
 use crate::error::CoreError;
 

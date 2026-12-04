@@ -389,7 +389,13 @@ impl BellDispatchSink for BellRuntimeSink {
             otp_action_hint: dispatch.otp_action_hint.clone(),
             matched_pinned_silent_rule: dispatch.matched_pinned_silent_rule,
             received_at: dispatch.received_at,
-            reply_capable: self.service.compute_message_reply_capable(
+            reply_capable: tuulik_core::compute_reply_capable(
+                &dispatch.from_email,
+                dispatch.reply_to_email.as_deref(),
+                dispatch.account_email.as_deref(),
+                dispatch.has_list_headers,
+                dispatch.extracted_otp.is_some(),
+            ) && self.service.compute_message_reply_capable(
                 &dispatch.message_id,
                 &dispatch.from_email,
                 dispatch.extracted_otp.is_some(),

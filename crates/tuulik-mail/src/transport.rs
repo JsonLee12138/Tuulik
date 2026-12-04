@@ -77,6 +77,12 @@ pub struct FetchedEnvelope {
     pub remote_uid: u32,
     pub message_id: Option<String>,
     #[serde(default)]
+    pub reply_to_email: Option<String>,
+    #[serde(default)]
+    pub in_reply_to: Option<String>,
+    #[serde(default)]
+    pub references_header: Option<String>,
+    #[serde(default)]
     pub thread_id: Option<String>,
     #[serde(default)]
     pub gmail_labels: Vec<String>,

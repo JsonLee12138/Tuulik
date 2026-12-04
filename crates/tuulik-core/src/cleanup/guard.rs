@@ -202,7 +202,7 @@ impl Storage {
                     })?;
                 sql.push_str(
                     " AND is_deleted_local = 0
-                      AND folder_role != 'trash'
+                      AND folder_role NOT IN ('trash', 'sent', 'drafts')
                       AND category_id = ?",
                 );
                 bound.push(Box::new(category_id.to_owned()));

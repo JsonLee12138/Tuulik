@@ -55,6 +55,7 @@ import { CommandPalette } from "./command-palette";
 import { DigestBatchSheet } from "./digest-batch-sheet";
 import { MessageListPane } from "./message-list-pane";
 import { ReadingPane } from "./reading-pane";
+import type { QuickReplyLaunchIntent } from "./quick-reply-composer";
 import { SidebarNav } from "./sidebar-nav";
 import { StatusBar } from "./status-bar";
 import type { BreezePullRefreshResult } from "./use-breeze-pull-refresh";
@@ -85,6 +86,28 @@ function resolveNotificationFolder(
     default:
       return "inbox";
   }
+}
+
+function extractQuickReplyLaunchIntent(
+  event: NotificationNavigationEvent | null,
+): QuickReplyLaunchIntent | null {
+  if (!event) {
+    return null;
+  }
+  const intent = event.target.actionIntent;
+  if (intent !== "openQuickReply" && intent !== "retryFailedReply") {
+    return null;
+  }
+  const messageId = event.target.messageId?.trim();
+  if (!messageId) {
+    return null;
+  }
+  return {
+    nonce: `${event.notificationId}:${intent}:${event.target.failedReplyId ?? ""}`,
+    messageId,
+    mode: intent,
+    failedReplyId: event.target.failedReplyId?.trim() || null,
+  };
 }
 
 function resolveDigestBatchTargetId(
@@ -148,6 +171,10 @@ export function TuulikWorkbench({
   const [deepLinkMessageId, setDeepLinkMessageId] = useState<string | null>(() =>
     initialNav ? (initialNav.target.messageId ?? null) : null,
   );
+  const [quickReplyIntent, setQuickReplyIntent] =
+    useState<QuickReplyLaunchIntent | null>(() =>
+      extractQuickReplyLaunchIntent(initialNav),
+    );
   const [mobilePane, setMobilePane] = useState<"list" | "reader">(() =>
     initialNav?.target.messageId ? "reader" : "list",
   );
@@ -369,6 +396,7 @@ export function TuulikWorkbench({
       clearSelection();
       setSelectedMessageId(target.messageId ?? null);
       setDeepLinkMessageId(target.messageId ?? null);
+      setQuickReplyIntent(extractQuickReplyLaunchIntent(event));
       if (nextBatchId) {
         setDigestBatchId(nextBatchId);
         setDigestBatchOpen(true);
@@ -384,6 +412,8 @@ export function TuulikWorkbench({
     [clearSelection, isMobile],
   );
 
+  const digestReplySeqRef = useRef(0);
+
   const openDigestBatchMessage = useCallback(
     (item: DigestBatchMessageDto) => {
       setDigestBatchOpen(false);
@@ -394,6 +424,7 @@ export function TuulikWorkbench({
       setSearchQuery("");
       setBatchMode(false);
       clearSelection();
+      setQuickReplyIntent(null);
       setSelectedMessageId(item.messageId);
       setDeepLinkMessageId(item.messageId);
       if (isMobile) {
@@ -401,6 +432,19 @@ export function TuulikWorkbench({
       }
     },
     [clearSelection, isMobile],
+  );
+
+  const openDigestBatchQuickReply = useCallback(
+    (item: DigestBatchMessageDto) => {
+      openDigestBatchMessage(item);
+      setQuickReplyIntent({
+        nonce: `digest-reply:${item.messageId}:${++digestReplySeqRef.current}`,
+        messageId: item.messageId,
+        mode: "openQuickReply",
+        failedReplyId: null,
+      });
+    },
+    [openDigestBatchMessage],
   );
 
   useEffect(() => {
@@ -529,6 +573,7 @@ export function TuulikWorkbench({
     setSelectedAccountId(null);
     setSelectedCategoryId(null);
     setSelectedMessageId(null);
+    setQuickReplyIntent(null);
     clearSelection();
     setMobilePane("list");
   }, [clearSelection]);
@@ -538,6 +583,7 @@ export function TuulikWorkbench({
       setSelectedFolder(folder);
       setSelectedCategoryId(null);
       setSelectedMessageId(null);
+      setQuickReplyIntent(null);
       clearSelection();
       setMobilePane("list");
     },
@@ -549,6 +595,7 @@ export function TuulikWorkbench({
       setSelectedAccountId(accountId);
       setSelectedCategoryId(null);
       setSelectedMessageId(null);
+      setQuickReplyIntent(null);
       clearSelection();
       setMobilePane("list");
     },
@@ -560,6 +607,7 @@ export function TuulikWorkbench({
       setSelectedFolder("inbox");
       setSelectedCategoryId(categoryId);
       setSelectedMessageId(null);
+      setQuickReplyIntent(null);
       clearSelection();
       setMobilePane("list");
     },
@@ -570,6 +618,7 @@ export function TuulikWorkbench({
     (next: boolean) => {
       setUnreadOnly(next);
       setSelectedMessageId(null);
+      setQuickReplyIntent(null);
       clearSelection();
     },
     [clearSelection],
@@ -578,6 +627,7 @@ export function TuulikWorkbench({
   const handleSearchChange = useCallback((nextQuery: string) => {
     setSearchQuery(nextQuery);
     setSelectedMessageId(null);
+    setQuickReplyIntent(null);
     setSelectedIds((prev) => (prev.size === 0 ? prev : new Set()));
   }, []);
 
@@ -588,6 +638,7 @@ export function TuulikWorkbench({
     setUnreadOnly(false);
     setSearchQuery("");
     setSelectedMessageId(null);
+    setQuickReplyIntent(null);
     clearSelection();
   }, [clearSelection]);
 
@@ -663,8 +714,13 @@ export function TuulikWorkbench({
     },
   });
 
+  const handleConsumeQuickReplyIntent = useCallback((nonce: string) => {
+    setQuickReplyIntent((prev) => (prev?.nonce === nonce ? null : prev));
+  }, []);
+
   const handleSelectMessage = useCallback(
     (message: MessageSummary) => {
+      setQuickReplyIntent(null);
       setSelectedMessageId(message.id);
       if (isMobile) {
         setMobilePane("reader");
@@ -688,6 +744,7 @@ export function TuulikWorkbench({
         setUnreadOnly(false);
       }
       setSearchQuery("");
+      setQuickReplyIntent(null);
       clearSelection();
       setSelectedMessageId(hit.id);
       if (isMobile) {
@@ -931,6 +988,8 @@ export function TuulikWorkbench({
                     void handleMarkNotSpam([id]);
                   }}
                   onRequestCleanup={openCleanupReview}
+                  quickReplyIntent={quickReplyIntent}
+                  onConsumeQuickReplyIntent={handleConsumeQuickReplyIntent}
                   showBackButton
                   onBackToList={() => setMobilePane("list")}
                 />
@@ -1008,6 +1067,8 @@ export function TuulikWorkbench({
                     void handleMarkNotSpam([id]);
                   }}
                   onRequestCleanup={openCleanupReview}
+                  quickReplyIntent={quickReplyIntent}
+                  onConsumeQuickReplyIntent={handleConsumeQuickReplyIntent}
                 />
               </div>
             </div>
@@ -1057,7 +1118,7 @@ export function TuulikWorkbench({
           void digestBatchQuery.refetch();
         }}
         onOpenMessage={openDigestBatchMessage}
-        onQuickReplyMessage={openDigestBatchMessage}
+        onQuickReplyMessage={openDigestBatchQuickReply}
       />
 
       <AddAccountDialog

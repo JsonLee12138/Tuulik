@@ -46,6 +46,9 @@ fn sample_envelope(
     FetchedEnvelope {
         remote_uid: uid,
         message_id: Some(message_id.to_owned()),
+        reply_to_email: None,
+        in_reply_to: None,
+        references_header: None,
         thread_id: Some(message_id.to_owned()),
         gmail_labels: Vec::new(),
         from_name: None,

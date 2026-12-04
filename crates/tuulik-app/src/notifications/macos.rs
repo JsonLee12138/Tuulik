@@ -37,7 +37,8 @@ use objc2_user_notifications::{
     UNNotificationCategoryOptions, UNNotificationDismissActionIdentifier,
     UNNotificationInterruptionLevel, UNNotificationPresentationOptions,
     UNNotificationRequest, UNNotificationResponse, UNNotificationSettings,
-    UNNotificationSound, UNUserNotificationCenter,
+    UNNotificationSound, UNTextInputNotificationAction,
+    UNTextInputNotificationResponse, UNUserNotificationCenter,
     UNUserNotificationCenterDelegate,
 };
 use tuulik_core::{
@@ -47,6 +48,9 @@ use tuulik_core::{
 use tuulik_daemon::sanitize_notification_text;
 use zeroize::Zeroizing;
 
+use super::quick_reply::{
+    TUULIK_ACT_QUICK_REPLY, TUULIK_CAT_REPLY, supports_inline_quick_reply,
+};
 use super::{
     GuiNotificationSink, OsNotificationPermissionStatus, target_kind_str,
 };
@@ -57,11 +61,6 @@ const CLIPBOARD_WRITE_TIMEOUT: Duration = Duration::from_secs(2);
 pub(super) const MAX_PENDING_AUTH_REQUESTS: usize = 8;
 pub(super) const TUULIK_CAT_OTP: &str = "TUULIK_CAT_OTP";
 pub(super) const TUULIK_ACT_COPY_OTP: &str = "TUULIK_ACT_COPY_OTP";
-#[allow(
-    dead_code,
-    reason = "Reserved category constant for JSO-445 inline reply action"
-)]
-pub(super) const TUULIK_CAT_REPLY: &str = "TUULIK_CAT_REPLY";
 
 #[derive(Debug, Default)]
 pub(super) struct PendingAuthQueue {
@@ -168,6 +167,24 @@ define_class!(
             let request = response.notification().request();
             let notification_id = extract_notification_id(&request);
             let fallback_target = extract_notification_target(&request);
+
+            if &*action_id == ns_string!(TUULIK_ACT_QUICK_REPLY) {
+                let user_text = response
+                    .downcast_ref::<UNTextInputNotificationResponse>()
+                    .map(|text_resp| text_resp.userText().to_string());
+                if let (Some(sink), Some(reply_text)) =
+                    (self.ivars().sink.upgrade(), user_text)
+                {
+                    sink.spawn_inline_quick_reply(
+                        &notification_id,
+                        fallback_target,
+                        reply_text,
+                    );
+                }
+                completion_handler.call(());
+                return;
+            }
+
             if let Some(sink) = self.ivars().sink.upgrade() {
                 if &*action_id == ns_string!(TUULIK_ACT_COPY_OTP) {
                     sink.handle_copy_otp(&notification_id, fallback_target);
@@ -225,6 +242,8 @@ pub(super) const fn presentation_options_for_interruption_level(
 }
 
 fn build_notification_categories() -> Retained<NSSet<UNNotificationCategory>> {
+    let empty_intents: Retained<NSArray<NSString>> = NSArray::new();
+
     let copy_otp_action =
         UNNotificationAction::actionWithIdentifier_title_options(
             ns_string!(TUULIK_ACT_COPY_OTP),
@@ -232,7 +251,6 @@ fn build_notification_categories() -> Retained<NSSet<UNNotificationCategory>> {
             UNNotificationActionOptions::empty(),
         );
     let otp_actions = NSArray::from_slice(&[&*copy_otp_action]);
-    let empty_intents: Retained<NSArray<NSString>> = NSArray::new();
     let otp_category =
         UNNotificationCategory::categoryWithIdentifier_actions_intentIdentifiers_options(
             ns_string!(TUULIK_CAT_OTP),
@@ -240,7 +258,26 @@ fn build_notification_categories() -> Retained<NSSet<UNNotificationCategory>> {
             &empty_intents,
             UNNotificationCategoryOptions::empty(),
         );
-    NSSet::from_slice(&[&*otp_category])
+
+    let quick_reply_action = UNTextInputNotificationAction::actionWithIdentifier_title_options_textInputButtonTitle_textInputPlaceholder(
+        ns_string!(TUULIK_ACT_QUICK_REPLY),
+        ns_string!("快速回复"),
+        UNNotificationActionOptions::empty(),
+        ns_string!("发送"),
+        ns_string!("输入快速回复..."),
+    );
+    let quick_reply_super: Retained<UNNotificationAction> =
+        Retained::into_super(quick_reply_action);
+    let reply_actions = NSArray::from_retained_slice(&[quick_reply_super]);
+    let reply_category =
+        UNNotificationCategory::categoryWithIdentifier_actions_intentIdentifiers_options(
+            ns_string!(TUULIK_CAT_REPLY),
+            &reply_actions,
+            &empty_intents,
+            UNNotificationCategoryOptions::empty(),
+        );
+
+    NSSet::from_retained_slice(&[otp_category, reply_category])
 }
 
 pub(super) fn register_delegate(
@@ -383,6 +420,10 @@ fn build_user_info_entries(
         if let Some(batch_id) = &target.digest_batch_id {
             entries.push((ns_string!("digestBatchId"), batch_id.clone()));
         }
+        if let Some(failed_reply_id) = &target.failed_reply_id {
+            entries
+                .push((ns_string!("failedReplyId"), failed_reply_id.clone()));
+        }
     } else if let Some(batch_id) = &payload.digest_batch_id {
         entries.push((ns_string!("digestBatchId"), batch_id.clone()));
     }
@@ -406,6 +447,8 @@ fn build_notification_request(
     {
         content.setSubtitle(ns_string!("点击「复制验证码」可静默复制"));
         content.setCategoryIdentifier(ns_string!(TUULIK_CAT_OTP));
+    } else if supports_inline_quick_reply(payload) {
+        content.setCategoryIdentifier(ns_string!(TUULIK_CAT_REPLY));
     }
     if let Some(group_id) = &payload.thread_group_id {
         content.setThreadIdentifier(&NSString::from_str(group_id));
@@ -426,7 +469,6 @@ fn build_notification_request(
         values.push(NSString::from_str(&v));
     }
 
-    let notif_id_ns = NSString::from_str(notification_id);
     let val_refs: Vec<&AnyObject> =
         values.iter().map(|v| -> &AnyObject { v }).collect();
     let user_info = NSDictionary::from_slices(&keys, &val_refs);
@@ -438,6 +480,7 @@ fn build_notification_request(
         content.setUserInfo(&untyped_user_info);
     }
 
+    let notif_id_ns = NSString::from_str(notification_id);
     UNNotificationRequest::requestWithIdentifier_content_trigger(
         &notif_id_ns,
         &content,
@@ -679,6 +722,8 @@ fn extract_notification_target(
         .and_then(parse_action_intent);
     let digest_batch_id =
         user_info_str(&user_info, ns_string!("digestBatchId"));
+    let failed_reply_id =
+        user_info_str(&user_info, ns_string!("failedReplyId"));
 
     if kind_str.is_none()
         && account_id.is_none()
@@ -687,6 +732,7 @@ fn extract_notification_target(
         && message_id.is_none()
         && action_intent.is_none()
         && digest_batch_id.is_none()
+        && failed_reply_id.is_none()
     {
         return None;
     }
@@ -710,7 +756,7 @@ fn extract_notification_target(
         message_id,
         action_intent,
         digest_batch_id,
-        failed_reply_id: None,
+        failed_reply_id,
     })
 }
 

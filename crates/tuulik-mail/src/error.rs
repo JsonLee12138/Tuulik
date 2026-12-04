@@ -12,6 +12,12 @@ pub enum MailError {
     #[error("authentication expired for account `{0}`")]
     AuthExpired(String),
 
+    #[error("smtp send permission insufficient: {0}")]
+    SmtpScopeInsufficient(String),
+
+    #[error("smtp delivery outcome uncertain after DATA terminator: {0}")]
+    SmtpUncertain(String),
+
     #[error("oauth error: {0}")]
     OAuth(String),
 

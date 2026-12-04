@@ -1526,11 +1526,54 @@ describe("Tuulik Transport Layer", () => {
       items: [],
     });
     expect(await mock.getOutboundReply({ replyId: "rep-missing" })).toBeNull();
+
+    const mockWithSeed = new BrowserMockTransport({
+      outboundReplies: [
+        {
+          replyId: "rep-failed-1",
+          accountId: "acc-feishu-work",
+          parentMessageId: "msg-work-contract-03",
+          recipientEmail: "zhiyuan.lin@tuulik.dev",
+          subject: "Re: Phase 2 前后端契约锁定与网易 163 联调清单",
+          bodyText: "草稿内容保留用于重试",
+          status: "failed",
+          errorMessage: "回复发送失败，点击打开草稿重试",
+          createdAt: 1_796_400_000,
+        },
+      ],
+    });
+    const seededDraft = await mockWithSeed.getOutboundReply({
+      replyId: "rep-failed-1",
+    });
+    expect(seededDraft?.bodyText).toBe("草稿内容保留用于重试");
+
+    const sentFirst = await mockWithSeed.sendQuickReply({
+      parentMessageId: "msg-work-contract-03",
+      bodyText: "收到，今晚 20:00 准时联调。",
+      idempotencyKey: "idem-key-1",
+    });
+    expect(sentFirst.status).toBe("sent");
+    expect(sentFirst.recipientEmail).toBe("zhiyuan.lin@tuulik.dev");
+    expect(sentFirst.sentMessageId).toBeTruthy();
+
+    const sentDup = await mockWithSeed.sendQuickReply({
+      parentMessageId: "msg-work-contract-03",
+      bodyText: "收到，今晚 20:00 准时联调。",
+      idempotencyKey: "idem-key-1",
+    });
+    expect(sentDup).toEqual(sentFirst);
+
+    const sentDetail = await mockWithSeed.getMessageDetail({
+      messageId: sentFirst.sentMessageId!,
+    });
+    expect(sentDetail.folderRole).toBe("sent");
+    expect(sentDetail.toEmails).toEqual(["zhiyuan.lin@tuulik.dev"]);
+
     await expect(
-      mock.sendQuickReply({
-        parentMessageId: "msg-1",
-        bodyText: "Hello",
+      mockWithSeed.sendQuickReply({
+        parentMessageId: "msg-work-contract-03",
+        bodyText: "   ",
       }),
-    ).rejects.toThrow("PR 0 contract stub");
+    ).rejects.toThrow("请输入回复内容");
   });
 });

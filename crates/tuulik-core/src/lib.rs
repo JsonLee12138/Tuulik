@@ -140,8 +140,10 @@ pub use sanitizer::{
 pub use service::{ServiceRuntimeInfo, TuulikService, validate_message_id};
 pub use storage::{
     AccountSyncRecord, AiWindowStats, ApprovalRecord, CredentialMetadataRecord,
-    MailEventRecord, Storage, StoredMessageHtml, SyncCheckpointRecord,
-    build_sanitized_html_url,
+    FinalizeQuickReplyInput, LOCAL_SENT_REMOTE_FOLDER, MAX_QUICK_REPLY_CHARS,
+    MailEventRecord, PrepareQuickReplyOutcome, PreparedQuickReply, Storage,
+    StoredMessageHtml, SyncCheckpointRecord, build_sanitized_html_url,
+    sanitize_account_error_message,
 };
 pub use triage::{
     CategoryPromptRecord, CorrectionMemoryRecord, EnabledHardRule,

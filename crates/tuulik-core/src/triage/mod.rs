@@ -32,6 +32,9 @@ pub struct TriageMessageSnapshot {
     pub urgency: crate::domain::Urgency,
     pub triage_source: crate::domain::TriageSource,
     pub received_at: i64,
+    pub account_email: Option<String>,
+    pub reply_to_email: Option<String>,
+    pub list_unsubscribe: Option<String>,
 }
 
 /// Structured triage result persisted atomically to `messages` and

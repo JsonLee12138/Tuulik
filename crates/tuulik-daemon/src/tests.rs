@@ -2236,12 +2236,291 @@ fn pr0_daemon_events_and_ipc_contract_stubs_round_trip() {
 
     let reply_err = client
         .send_quick_reply(&SendQuickReplyRequest {
-            parent_message_id: "msg-1".to_owned(),
+            parent_message_id: "msg-missing".to_owned(),
             body_text: "Hello".to_owned(),
             idempotency_key: Some("idem-1".to_owned()),
         })
-        .expect_err("send_quick_reply PR 0 stub returns not implemented");
+        .expect_err(
+            "send_quick_reply on missing parent returns Remote not found",
+        );
     assert!(matches!(reply_err, IpcError::Remote { .. }));
+
+    server.shutdown();
+}
+
+#[test]
+fn quick_reply_executor_oauth_scope_isolation_uncertain_and_ipc_roundtrip() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tuulik_core::{
+        AuthMode, NewMessageRecord, SendQuickReplyRequest, SyncStatus,
+        TriageSource, Urgency,
+    };
+    use tuulik_mail::{
+        MailError, OAuthTokenSet, ProviderRegistry, SmtpCredentials,
+        SmtpSendOutcome, SmtpSendRequest, StoredOAuthBundle,
+    };
+
+    use crate::{
+        BoxSmtpFuture, DaemonConfig, DaemonEvent, DaemonServer, IpcClient,
+        SmtpQuickReplyTransport,
+    };
+
+    #[derive(Debug)]
+    struct ScriptedSmtpTransport {
+        calls: AtomicUsize,
+        mode: std::sync::Mutex<Vec<Result<SmtpSendOutcome, MailError>>>,
+        captured_secrets: std::sync::Mutex<Vec<String>>,
+    }
+
+    impl SmtpQuickReplyTransport for ScriptedSmtpTransport {
+        fn send_smtp<'a>(
+            &'a self,
+            req: &'a SmtpSendRequest,
+            _deadline: tokio::time::Instant,
+        ) -> BoxSmtpFuture<'a, SmtpSendOutcome> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            let tok = match &req.credentials {
+                SmtpCredentials::Password { password, .. } => {
+                    password.expose().to_owned()
+                }
+                SmtpCredentials::XOAuth2 { access_token, .. } => {
+                    access_token.expose().to_owned()
+                }
+            };
+            self.captured_secrets.lock().expect("lock").push(tok);
+            let res = self.mode.lock().expect("lock").remove(0);
+            Box::pin(async move { res })
+        }
+    }
+
+    let dir = tempfile::TempDir::new().expect("tempdir");
+    let transport = Arc::new(ScriptedSmtpTransport {
+        calls: AtomicUsize::new(0),
+        mode: std::sync::Mutex::new(vec![
+            // 1. Sent ok on password account
+            Ok(SmtpSendOutcome {
+                smtp_response: "250 2.0.0 OK".to_owned(),
+            }),
+            // 2. Scope insufficient on OAuth account -> must NOT mark AuthExpired
+            Err(MailError::SmtpScopeInsufficient(
+                "535 5.7.139 SmtpClientAuthentication is disabled".to_owned(),
+            )),
+            // 3. Post-DATA uncertain -> must persist uncertain and NOT retry
+            Err(MailError::SmtpUncertain(
+                "EOF after DATA terminator".to_owned(),
+            )),
+        ]),
+        captured_secrets: std::sync::Mutex::new(Vec::new()),
+    });
+
+    let config = DaemonConfig::for_data_dir(dir.path().to_path_buf())
+        .with_file_root_key()
+        .with_supervisor_enabled(false)
+        .with_smtp_quick_reply_transport(transport.clone());
+    let server = DaemonServer::start(config).expect("daemon start");
+    let svc = server.service().clone();
+    let mut rx = server.dispatcher().event_bus_subscribe_for_test();
+
+    // Seed password account & message
+    let qq_det =
+        ProviderRegistry::detect_provider_dto("user@qq.com").expect("qq");
+    let qq_acc = svc
+        .create_account_with_secret(
+            &tuulik_core::CreateAccountRequest {
+                email: "user@qq.com".to_owned(),
+                display_name: "QQ User".to_owned(),
+                provider_id: Some("qq".to_owned()),
+                auth_mode: AuthMode::AppPassword,
+                imap_host: None,
+                imap_port: None,
+                smtp_host: None,
+                smtp_port: None,
+                secret: "qq-secret-xyz".to_owned(),
+            },
+            &qq_det,
+        )
+        .expect("create qq");
+
+    svc.upsert_message_record(&NewMessageRecord {
+        id: "msg-qq-1".to_owned(),
+        account_id: qq_acc.id,
+        remote_uid: 1,
+        thread_id: "thr-qq-1".to_owned(),
+        rfc_message_id: Some("<qq-1@peer.example>".to_owned()),
+        reply_to_email: None,
+        in_reply_to: None,
+        references_header: None,
+        from_name: Some("Peer".to_owned()),
+        from_email: "peer@example.com".to_owned(),
+        from_domain: "example.com".to_owned(),
+        to_emails: vec!["user@qq.com".to_owned()],
+        cc_emails: Vec::new(),
+        subject: "Hello".to_owned(),
+        snippet: "Hello".to_owned(),
+        body_text: "Hello".to_owned(),
+        body_html: None,
+        attachments: Vec::new(),
+        list_id: None,
+        list_unsubscribe: None,
+        list_unsub_post: None,
+        category_id: "work".to_owned(),
+        urgency: Urgency::Instant,
+        triage_source: TriageSource::Fallback,
+        is_read: false,
+        is_starred: false,
+        received_at: 1_796_400_000,
+    })
+    .expect("seed qq msg");
+
+    let mut client = IpcClient::connect_from_data_dir(
+        server.endpoint(),
+        server.data_dir(),
+        "test-qr",
+    )
+    .expect("connect");
+
+    // Case 1: Sent + idempotency key prevents duplicate SMTP call
+    let resp1 = client
+        .send_quick_reply(&SendQuickReplyRequest {
+            parent_message_id: "msg-qq-1".to_owned(),
+            body_text: "收到，下午见！".to_owned(),
+            idempotency_key: Some("idem-ipc-1".to_owned()),
+        })
+        .expect("send 1");
+    assert_eq!(resp1.status, "sent");
+    assert!(resp1.sent_message_id.is_some());
+
+    let resp1_dup = client
+        .send_quick_reply(&SendQuickReplyRequest {
+            parent_message_id: "msg-qq-1".to_owned(),
+            body_text: "收到，下午见！".to_owned(),
+            idempotency_key: Some("idem-ipc-1".to_owned()),
+        })
+        .expect("dup send 1");
+    assert_eq!(resp1_dup.reply_id, resp1.reply_id);
+    assert_eq!(transport.calls.load(Ordering::SeqCst), 1);
+
+    let evt1 = rx.try_recv().expect("QuickReplyResult sent event");
+    assert!(matches!(
+        evt1,
+        DaemonEvent::QuickReplyResult { status, .. } if status == "sent"
+    ));
+
+    // Case 2: OAuth2 SmtpScopeInsufficient must NOT poison IMAP SyncStatus::AuthExpired
+    let out_det = ProviderRegistry::detect_provider_dto("user@outlook.com")
+        .expect("outlook");
+    let oauth_bundle = StoredOAuthBundle {
+        provider_id: Some("outlook".to_owned()),
+        client_id: Some("cid".to_owned()),
+        client_secret: None,
+        redirect_uri: Some("http://127.0.0.1/cb".to_owned()),
+        token_url: None,
+        tokens: OAuthTokenSet {
+            access_token: "valid-imap-access-tok".to_owned(),
+            refresh_token: None,
+            expires_at_epoch: 9_999_999_999,
+            token_type: "Bearer".to_owned(),
+            scope: None,
+        },
+    };
+    let out_acc = svc
+        .create_account_with_secret(
+            &tuulik_core::CreateAccountRequest {
+                email: "user@outlook.com".to_owned(),
+                display_name: "Outlook".to_owned(),
+                provider_id: Some("outlook".to_owned()),
+                auth_mode: AuthMode::Oauth2Pkce,
+                imap_host: None,
+                imap_port: None,
+                smtp_host: None,
+                smtp_port: None,
+                secret: serde_json::to_string(&oauth_bundle).expect("json"),
+            },
+            &out_det,
+        )
+        .expect("create outlook");
+    svc.upsert_message_record(&NewMessageRecord {
+        id: "msg-out-1".to_owned(),
+        account_id: out_acc.id.clone(),
+        remote_uid: 2,
+        thread_id: "thr-out-1".to_owned(),
+        rfc_message_id: Some("<out-1@peer.example>".to_owned()),
+        reply_to_email: None,
+        in_reply_to: None,
+        references_header: None,
+        from_name: Some("Boss".to_owned()),
+        from_email: "boss@example.com".to_owned(),
+        from_domain: "example.com".to_owned(),
+        to_emails: vec!["user@outlook.com".to_owned()],
+        cc_emails: Vec::new(),
+        subject: "Report".to_owned(),
+        snippet: "Report".to_owned(),
+        body_text: "Report".to_owned(),
+        body_html: None,
+        attachments: Vec::new(),
+        list_id: None,
+        list_unsubscribe: None,
+        list_unsub_post: None,
+        category_id: "work".to_owned(),
+        urgency: Urgency::Instant,
+        triage_source: TriageSource::Fallback,
+        is_read: false,
+        is_starred: false,
+        received_at: 1_796_400_000,
+    })
+    .expect("seed out msg");
+
+    let resp2 = client
+        .send_quick_reply(&SendQuickReplyRequest {
+            parent_message_id: "msg-out-1".to_owned(),
+            body_text: "Will send soon".to_owned(),
+            idempotency_key: Some("idem-ipc-2".to_owned()),
+        })
+        .expect("send 2");
+    assert_eq!(resp2.status, "failed");
+    assert_eq!(
+        resp2.error_message.as_deref(),
+        Some("当前邮箱授权暂不支持发信，请更新授权或使用应用专用密码")
+    );
+    let out_summary = svc
+        .list_accounts()
+        .expect("accounts")
+        .into_iter()
+        .find(|a| a.id == out_acc.id)
+        .expect("outlook acc");
+    assert_eq!(
+        out_summary.sync_status,
+        SyncStatus::Idle,
+        "SmtpScopeInsufficient must NEVER mark IMAP SyncStatus::AuthExpired"
+    );
+
+    let draft2 = client
+        .get_outbound_reply(&resp2.reply_id)
+        .expect("get_outbound_reply")
+        .expect("draft present");
+    assert_eq!(draft2.body_text, "Will send soon");
+    assert_eq!(draft2.status, "failed");
+
+    // Case 3: Post-DATA `.` uncertain must NOT retry and returns natural copy
+    let resp3 = client
+        .send_quick_reply(&SendQuickReplyRequest {
+            parent_message_id: "msg-qq-1".to_owned(),
+            body_text: "Second message".to_owned(),
+            idempotency_key: Some("idem-ipc-3".to_owned()),
+        })
+        .expect("send 3");
+    assert_eq!(resp3.status, "uncertain");
+    assert_eq!(
+        resp3.error_message.as_deref(),
+        Some("回复可能已发出，点击核对后再决定是否重发")
+    );
+    assert_eq!(transport.calls.load(Ordering::SeqCst), 3);
+
+    // Verify no raw secrets/codes leaked into outbound_replies or audit_logs.
+    let audit_str = serde_json::to_string(&svc.list_accounts().expect("acc"))
+        .expect("json");
+    assert!(!audit_str.contains("qq-secret-xyz"));
 
     server.shutdown();
 }

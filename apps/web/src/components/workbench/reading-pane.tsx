@@ -33,6 +33,10 @@ import {
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Separator } from "@/components/ui/separator";
 import { Skeleton } from "@/components/ui/skeleton";
+import {
+  QuickReplyComposer,
+  type QuickReplyLaunchIntent,
+} from "./quick-reply-composer";
 import { toast } from "@/components/ui/toast";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import {
@@ -79,6 +83,8 @@ export interface ReadingPaneProps {
   onRestoreMessage?: (messageId: string, fromFolder: FolderFilterRole) => void;
   onMarkNotSpam?: (messageId: string) => void;
   onRequestCleanup?: (request: CleanupPlanRequest) => void;
+  quickReplyIntent?: QuickReplyLaunchIntent | null;
+  onConsumeQuickReplyIntent?: (nonce: string) => void;
   showBackButton?: boolean;
   onBackToList?: () => void;
 }
@@ -97,6 +103,8 @@ export function ReadingPane({
   onRestoreMessage,
   onMarkNotSpam,
   onRequestCleanup,
+  quickReplyIntent = null,
+  onConsumeQuickReplyIntent,
   showBackButton = false,
   onBackToList,
 }: ReadingPaneProps) {
@@ -815,6 +823,12 @@ export function ReadingPane({
           )}
         </div>
       )}
+      <QuickReplyComposer
+        key={detail.id}
+        message={detail}
+        quickReplyIntent={quickReplyIntent}
+        onConsumeQuickReplyIntent={onConsumeQuickReplyIntent}
+      />
     </section>
   );
 }
