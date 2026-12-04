@@ -67,7 +67,7 @@ export function CredentialsPanel({ headingLevel = 2 }: CredentialsPanelProps) {
           aria-hidden="true"
         />
         <p className="min-w-0 leading-relaxed">
-          所有密钥均通过单根密钥库（AES-256-GCM）在 Rust 守护进程侧本地加密落盘。前端仅提交写请求并展示脱敏元数据，不在浏览器存储、缓存或日志中保留任何明文。
+          所有密钥均在本地安全加密存储，界面仅展示脱敏信息，不在浏览器存储、缓存或日志中保留任何明文。
         </p>
       </div>
 

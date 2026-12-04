@@ -279,7 +279,7 @@ export function useTriggerAccountSync() {
         return await transport.triggerAccountSync(input);
       } catch (error) {
         throw new Error(
-          sanitizeCredentialError(error, undefined, "同步邮件失败，请检查网络或守护进程状态"),
+          sanitizeCredentialError(error, undefined, "同步邮件失败，请检查网络连接后重试"),
         );
       }
     },

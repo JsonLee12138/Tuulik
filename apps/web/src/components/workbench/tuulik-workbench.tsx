@@ -1,17 +1,22 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type PointerEvent as ReactPointerEvent,
+} from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useRouter } from "@tanstack/react-router";
 import type { SettingsTab } from "@/components/settings/settings-tabs";
-import {
-  ResizableHandle,
-  ResizablePanel,
-  ResizablePanelGroup,
-} from "@/components/ui/resizable";
 import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar";
 import { toast } from "@/components/ui/toast";
 import { useNotificationNavigation } from "@/contexts/notification-navigation-context";
 import { useDebouncedValue } from "@/hooks/use-debounced-value";
 import { useIsMobile } from "@/hooks/use-mobile";
+import { cn } from "@/lib/utils";
 import { sanitizeCredentialError } from "@/services/queries/credentials";
 import {
   DEFAULT_MESSAGE_PAGE_SIZE,
@@ -51,6 +56,14 @@ import { StatusBar } from "./status-bar";
 import type { BreezePullRefreshResult } from "./use-breeze-pull-refresh";
 import { useGmailShortcuts } from "./use-gmail-shortcuts";
 import { useWorkbenchMessageActions } from "./use-workbench-message-actions";
+import {
+  MESSAGE_LIST_DEFAULT_WIDTH_PX,
+  MESSAGE_LIST_MIN_WIDTH_PX,
+  clampMessageListWidth,
+  getMaxMessageListWidth,
+  readStoredMessageListWidth,
+  saveStoredMessageListWidth,
+} from "./workbench-split-layout";
 
 export interface TuulikWorkbenchProps {
   onNavigateToSettings?: (tab: SettingsTab) => void;
@@ -133,6 +146,141 @@ export function TuulikWorkbench({
   const [cleanupRequest, setCleanupRequest] = useState<CleanupPlanRequest | null>(
     null,
   );
+  const splitContainerRef = useRef<HTMLDivElement | null>(null);
+  const [splitContainerWidthPx, setSplitContainerWidthPx] = useState(0);
+  const [preferredListWidthPx, setPreferredListWidthPx] = useState<number>(() =>
+    readStoredMessageListWidth(),
+  );
+  const [isDraggingSplit, setIsDraggingSplit] = useState(false);
+  const splitDragCleanupRef = useRef<(() => void) | null>(null);
+
+  const effectiveListWidthPx = clampMessageListWidth(
+    preferredListWidthPx,
+    splitContainerWidthPx,
+  );
+  const maxListWidthPx = getMaxMessageListWidth(splitContainerWidthPx);
+
+  useEffect(() => {
+    const el = splitContainerRef.current;
+    if (!el || isMobile) {
+      return;
+    }
+    const updateWidth = (width: number) => {
+      if (width > 0) {
+        setSplitContainerWidthPx(Math.round(width));
+      }
+    };
+    updateWidth(el.clientWidth || el.getBoundingClientRect().width);
+    if (typeof ResizeObserver === "undefined") {
+      return;
+    }
+    const observer = new ResizeObserver((entries) => {
+      const entry = entries[0];
+      if (!entry) {
+        return;
+      }
+      updateWidth(entry.contentRect.width);
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [isMobile]);
+
+  useEffect(() => {
+    return () => {
+      splitDragCleanupRef.current?.();
+    };
+  }, []);
+
+  const handleSplitPointerDown = useCallback(
+    (event: ReactPointerEvent<HTMLDivElement>) => {
+      if (event.button !== 0) {
+        return;
+      }
+      event.preventDefault();
+      splitDragCleanupRef.current?.();
+
+      const startX = event.clientX;
+      const startWidth = effectiveListWidthPx;
+      const containerWidth =
+        splitContainerRef.current?.clientWidth ||
+        splitContainerRef.current?.getBoundingClientRect().width ||
+        splitContainerWidthPx;
+      let latestWidth = startWidth;
+
+      const prevUserSelect = document.body.style.userSelect;
+      const prevCursor = document.body.style.cursor;
+      document.body.style.userSelect = "none";
+      document.body.style.cursor = "col-resize";
+      setIsDraggingSplit(true);
+
+      const onPointerMove = (moveEvent: PointerEvent) => {
+        const nextWidth = clampMessageListWidth(
+          startWidth + (moveEvent.clientX - startX),
+          containerWidth,
+        );
+        latestWidth = nextWidth;
+        setPreferredListWidthPx(nextWidth);
+      };
+
+      const finishDrag = () => {
+        cleanup();
+        saveStoredMessageListWidth(latestWidth);
+      };
+
+      const cleanup = () => {
+        window.removeEventListener("pointermove", onPointerMove);
+        window.removeEventListener("pointerup", finishDrag);
+        window.removeEventListener("pointercancel", finishDrag);
+        document.body.style.userSelect = prevUserSelect;
+        document.body.style.cursor = prevCursor;
+        setIsDraggingSplit(false);
+        splitDragCleanupRef.current = null;
+      };
+
+      splitDragCleanupRef.current = cleanup;
+      window.addEventListener("pointermove", onPointerMove);
+      window.addEventListener("pointerup", finishDrag);
+      window.addEventListener("pointercancel", finishDrag);
+    },
+    [effectiveListWidthPx, splitContainerWidthPx],
+  );
+
+  const handleSplitKeyDown = useCallback(
+    (event: ReactKeyboardEvent<HTMLDivElement>) => {
+      const step = event.shiftKey ? 48 : 16;
+      let nextWidth: number | null = null;
+      if (event.key === "ArrowLeft") {
+        nextWidth = clampMessageListWidth(
+          effectiveListWidthPx - step,
+          splitContainerWidthPx,
+        );
+      } else if (event.key === "ArrowRight") {
+        nextWidth = clampMessageListWidth(
+          effectiveListWidthPx + step,
+          splitContainerWidthPx,
+        );
+      } else if (event.key === "Home") {
+        nextWidth = MESSAGE_LIST_MIN_WIDTH_PX;
+      } else if (event.key === "End") {
+        nextWidth = maxListWidthPx;
+      }
+      if (nextWidth !== null) {
+        event.preventDefault();
+        setPreferredListWidthPx(nextWidth);
+        saveStoredMessageListWidth(nextWidth);
+      }
+    },
+    [effectiveListWidthPx, maxListWidthPx, splitContainerWidthPx],
+  );
+
+  const handleSplitDoubleClick = useCallback(() => {
+    const resetWidth = clampMessageListWidth(
+      MESSAGE_LIST_DEFAULT_WIDTH_PX,
+      splitContainerWidthPx,
+    );
+    setPreferredListWidthPx(resetWidth);
+    saveStoredMessageListWidth(resetWidth);
+  }, [splitContainerWidthPx]);
 
   const openSettingsAt = useCallback(
     (tab: SettingsTab) => {
@@ -659,7 +807,7 @@ export function TuulikWorkbench({
       const message = sanitizeCredentialError(
         error,
         undefined,
-        "邮件同步失败，请检查守护进程或网络状态后重试。",
+        "邮件同步失败，请检查网络连接后重试。",
       );
       setSyncError(message);
       toast.add({
@@ -822,17 +970,48 @@ export function TuulikWorkbench({
               )}
             </div>
           ) : (
-            <ResizablePanelGroup
-              orientation="horizontal"
-              className="h-full min-h-0 w-full"
+            <div
+              ref={splitContainerRef}
+              data-testid="workbench-split-layout"
+              className="flex h-full min-h-0 w-full overflow-hidden"
             >
-              <ResizablePanel defaultSize="38%" minSize="26%" maxSize="55%">
+              <div
+                data-testid="message-list-column"
+                style={{ width: `${effectiveListWidthPx}px` }}
+                className="h-full min-h-0 shrink-0 overflow-hidden"
+              >
                 {messageListPane}
-              </ResizablePanel>
+              </div>
 
-              <ResizableHandle withHandle />
+              <div
+                role="separator"
+                tabIndex={0}
+                aria-orientation="vertical"
+                aria-label="调整邮件列表宽度"
+                aria-valuemin={MESSAGE_LIST_MIN_WIDTH_PX}
+                aria-valuemax={maxListWidthPx}
+                aria-valuenow={effectiveListWidthPx}
+                data-testid="workbench-split-handle"
+                onPointerDown={handleSplitPointerDown}
+                onKeyDown={handleSplitKeyDown}
+                onDoubleClick={handleSplitDoubleClick}
+                className={cn(
+                  "relative flex w-px shrink-0 cursor-col-resize items-center justify-center bg-border select-none transition-colors",
+                  "after:absolute after:inset-y-0 after:left-1/2 after:w-2 after:-translate-x-1/2",
+                  "hover:bg-foreground/30 focus-visible:bg-ring focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none",
+                  isDraggingSplit && "bg-foreground/40",
+                )}
+              >
+                <div
+                  aria-hidden="true"
+                  className="z-10 flex h-6 w-1 shrink-0 rounded-lg bg-border"
+                />
+              </div>
 
-              <ResizablePanel defaultSize="62%" minSize="38%">
+              <div
+                data-testid="reading-pane-column"
+                className="h-full min-h-0 min-w-0 flex-1 overflow-hidden"
+              >
                 <ReadingPane
                   messageId={activeMessageId}
                   categoriesById={categoriesById}
@@ -858,14 +1037,13 @@ export function TuulikWorkbench({
                   }}
                   onRequestCleanup={openCleanupReview}
                 />
-              </ResizablePanel>
-            </ResizablePanelGroup>
+              </div>
+            </div>
           )}
         </SidebarInset>
       </SidebarProvider>
 
       <StatusBar
-        transportMode={transport.mode}
         daemonStatus={daemonQuery.data}
         daemonLoading={daemonQuery.isLoading}
         daemonError={daemonQuery.error}

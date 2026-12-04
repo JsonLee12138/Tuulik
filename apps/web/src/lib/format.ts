@@ -313,7 +313,7 @@ export function isDestructiveApprovalKind(kind: string): boolean {
 
 const APPROVAL_SOURCE_LABELS: Record<string, string> = {
   mcpClient: "MCP 客户端",
-  daemonDistill: "守护进程蒸馏",
+  daemonDistill: "自动蒸馏",
   bulkCleanup: "批量清理护栏",
   userWorkflow: "用户工作流",
 };
@@ -497,7 +497,7 @@ export const CLEANUP_ACTION_META: Record<CleanupAction, CleanupActionMeta> = {
     label: "永久删除（Expunge）",
     shortLabel: "永久删除",
     description:
-      "不可恢复地彻底销毁邮件。确认后将按 ADR-002 进入待审批提案队列并需 OS 鉴权。",
+      "不可恢复地彻底销毁邮件。确认后将进入待审批列表，并需通过系统身份验证。",
     isDestructive: true,
   },
 };

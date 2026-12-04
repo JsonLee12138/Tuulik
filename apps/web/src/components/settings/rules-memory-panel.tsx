@@ -150,7 +150,7 @@ export function RulesMemoryPanel({ daemonStatus }: RulesMemoryPanelProps) {
             {sanitizeCredentialError(
               rulesQuery.error,
               undefined,
-              "无法读取本地硬规则与语义纠错记忆，请检查守护进程连接。",
+              "无法读取规则与 AI 记忆，请稍后重试。",
             )}
           </p>
           <Button
@@ -468,7 +468,7 @@ export function RulesMemoryPanel({ daemonStatus }: RulesMemoryPanelProps) {
             </span>
           </div>
           <CardDescription className="text-[11px]">
-            每日 03:00 零 Token 统计固化高频发件人 · 每周日 04:00 淘汰高纠错规则 · 每月 1 日 04:30 提炼用户画像（均由 tuulik-daemon 离线执行）。
+            每日 03:00 自动统计并固化高频发件人规则 · 每周日 04:00 清理低效规则 · 每月 1 日 04:30 更新分类偏好画像。
           </CardDescription>
         </CardHeader>
         <CardContent className="px-4 py-0" />

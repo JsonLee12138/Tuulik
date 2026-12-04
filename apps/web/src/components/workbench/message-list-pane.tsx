@@ -162,7 +162,7 @@ export function MessageListPane({
       ? `${activeAccount ? `${activeAccount.email} · ` : ""}${folderMeta.label} · 快捷键 s / e / # / !`
       : activeAccount
         ? activeAccount.email
-        : "全账号合并收件箱 · 本地 SQLite FTS5 实时驱动";
+        : "全账号合并收件箱";
 
   const hasSecondaryFilters = Boolean(
     activeAccount || activeCategory || unreadOnly || searchQuery.trim().length > 0,
@@ -551,7 +551,7 @@ export function MessageListPane({
               type="search"
               value={searchQuery}
               onChange={(event) => onSearchChange(event.currentTarget.value)}
-              placeholder="搜索发件人、主题或正文（本地 FTS5）"
+              placeholder="搜索发件人、主题或正文"
               aria-label="搜索邮件列表"
               className="h-8 bg-muted/40 pl-8 pr-8 text-xs shadow-none [&::-webkit-search-cancel-button]:hidden [&::-webkit-search-decoration]:hidden"
             />
@@ -722,13 +722,13 @@ export function MessageListPane({
           ) : error ? (
             <div className="p-4">
               <Alert variant="destructive">
-                <AlertTitle>无法读取守护进程数据</AlertTitle>
+                <AlertTitle>邮件列表加载失败</AlertTitle>
                 <AlertDescription className="mt-1 space-y-2">
                   <p>
                     {sanitizeCredentialError(
                       error,
                       undefined,
-                      "与本地 tuulik-daemon 的 IPC 通信暂时中断。",
+                      "暂时无法读取邮件列表，请稍后重试。",
                     )}
                   </p>
                   <Button type="button" variant="outline" size="sm" onClick={onRetry}>

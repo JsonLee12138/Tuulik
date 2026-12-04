@@ -1,10 +1,16 @@
 import { QueryClient } from "@tanstack/react-query";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AppProviders } from "@/components/providers";
 import { BrowserMockTransport } from "@/services/transport";
 import { TuulikWorkbench } from "./tuulik-workbench";
+import {
+  MESSAGE_LIST_DEFAULT_WIDTH_PX,
+  MESSAGE_LIST_MAX_WIDTH_PX,
+  MESSAGE_LIST_MIN_WIDTH_PX,
+  MESSAGE_LIST_WIDTH_STORAGE_KEY,
+} from "./workbench-split-layout";
 
 function createTestQueryClient() {
   return new QueryClient({
@@ -157,5 +163,65 @@ describe("SidebarNav desktop collapsible icon rail vs mobile offcanvas drawer", 
     expect(
       within(mobileSheet).getByRole("button", { name: /系统文件夹|已加星标/ }),
     ).toBeInTheDocument();
+  });
+
+  it("keeps middle message list column width fixed across sidebar collapse/expand and supports dragging split handle", async () => {
+    Object.defineProperty(window, "innerWidth", {
+      writable: true,
+      configurable: true,
+      value: 1440,
+    });
+    mockMatchMediaForWidth(1440);
+
+    const user = userEvent.setup();
+    render(
+      <AppProviders
+        queryClient={createTestQueryClient()}
+        transport={new BrowserMockTransport()}
+        defaultThemePreference="light"
+      >
+        <TuulikWorkbench />
+      </AppProviders>,
+    );
+
+    const middleCol = screen.getByTestId("message-list-column");
+    const readingCol = screen.getByTestId("reading-pane-column");
+    const handle = screen.getByTestId("workbench-split-handle");
+    const sidebarSlot = document.querySelector('[data-slot="sidebar"]');
+
+    expect(middleCol.className).toContain("shrink-0");
+    expect(readingCol.className).toContain("flex-1");
+    expect(readingCol.className).toContain("min-w-0");
+    expect(middleCol.style.width).toBe(`${MESSAGE_LIST_DEFAULT_WIDTH_PX}px`);
+
+    // Drag handle +90px -> middle column becomes 510px and persists
+    fireEvent.pointerDown(handle, { clientX: 500, button: 0 });
+    fireEvent.pointerMove(window, { clientX: 590 });
+    fireEvent.pointerUp(window, { clientX: 590 });
+    expect(middleCol.style.width).toBe(`${MESSAGE_LIST_DEFAULT_WIDTH_PX + 90}px`);
+    expect(window.localStorage.getItem(MESSAGE_LIST_WIDTH_STORAGE_KEY)).toBe(
+      String(MESSAGE_LIST_DEFAULT_WIDTH_PX + 90),
+    );
+
+    // Collapse sidebar -> middle column pixel width stays strictly identical
+    await user.click(screen.getByRole("button", { name: "展开或折叠侧边栏" }));
+    expect(sidebarSlot).toHaveAttribute("data-state", "collapsed");
+    expect(middleCol.style.width).toBe(`${MESSAGE_LIST_DEFAULT_WIDTH_PX + 90}px`);
+
+    // Expand sidebar -> middle column pixel width still stays strictly identical
+    await user.click(screen.getByRole("button", { name: "展开或折叠侧边栏" }));
+    expect(sidebarSlot).toHaveAttribute("data-state", "expanded");
+    expect(middleCol.style.width).toBe(`${MESSAGE_LIST_DEFAULT_WIDTH_PX + 90}px`);
+
+    // Drag clamping to [min, max]
+    fireEvent.pointerDown(handle, { clientX: 600, button: 0 });
+    fireEvent.pointerMove(window, { clientX: 1400 });
+    fireEvent.pointerUp(window, { clientX: 1400 });
+    expect(middleCol.style.width).toBe(`${MESSAGE_LIST_MAX_WIDTH_PX}px`);
+
+    fireEvent.pointerDown(handle, { clientX: 600, button: 0 });
+    fireEvent.pointerMove(window, { clientX: 50 });
+    fireEvent.pointerUp(window, { clientX: 50 });
+    expect(middleCol.style.width).toBe(`${MESSAGE_LIST_MIN_WIDTH_PX}px`);
   });
 });

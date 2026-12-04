@@ -9,7 +9,6 @@ import {
   ImageIcon,
   ImageOffIcon,
   Loader2Icon,
-  LockIcon,
   MailIcon,
   MailOpenIcon,
   PaperclipIcon,
@@ -193,9 +192,9 @@ export function ReadingPane({
             <EmptyMedia variant="icon">
               <MailOpenIcon className="size-5" aria-hidden="true" />
             </EmptyMedia>
-            <EmptyTitle className="text-sm">选择一封邮件开始安全阅读</EmptyTitle>
+            <EmptyTitle className="text-sm">选择一封邮件开始阅读</EmptyTitle>
             <EmptyDescription className="text-xs">
-              所有 HTML 正文均在严格最小权限的零脚本沙盒容器中隔离渲染。
+              可在右侧查看邮件正文、附件与发件人信息。
             </EmptyDescription>
           </EmptyHeader>
         </Empty>
@@ -239,11 +238,11 @@ export function ReadingPane({
     const errorMessage = sanitizeCredentialError(
       detailQuery.error,
       undefined,
-      "无法加载邮件详情，请检查本地守护进程连接后重试。",
+      "无法加载邮件详情，请稍后重试。",
     );
     return (
       <section
-        aria-label="安全沙盒邮件阅读区"
+        aria-label="邮件阅读区"
         className="flex h-full min-h-0 flex-col bg-background p-5"
       >
         {showBackButton && onBackToList && (
@@ -294,7 +293,7 @@ export function ReadingPane({
 
   return (
     <section
-      aria-label="安全沙盒邮件阅读区"
+      aria-label="邮件阅读区"
       className="flex h-full min-h-0 flex-col bg-background"
     >
       {/* Top Action Bar */}
@@ -339,7 +338,7 @@ export function ReadingPane({
               className="h-6 gap-1 px-2 text-[11px]"
             >
               <Code2Icon className="size-3" aria-hidden="true" />
-              HTML 沙盒
+              HTML 视图
             </Button>
             <Button
               type="button"
@@ -752,7 +751,7 @@ export function ReadingPane({
             )}
             <span className="truncate">
               {allowRemoteImages
-                ? `已仅对当前邮件临时允许加载 ${detail.remoteImageCount} 张远程图片（仍禁止脚本执行）`
+                ? `已仅对当前邮件临时允许加载 ${detail.remoteImageCount} 张远程图片`
                 : `已阻断 ${detail.remoteImageCount} 张远程图片（防追踪）`}
             </span>
           </div>
@@ -800,7 +799,7 @@ export function ReadingPane({
               sandbox=""
               referrerPolicy="no-referrer"
               src={resolvedHtmlUrl}
-              title={`安全沙盒邮件正文：${detail.subject}`}
+              title={`邮件正文：${detail.subject}`}
               className="h-full w-full flex-1 border-0 bg-background"
             />
           ) : (
@@ -810,31 +809,12 @@ export function ReadingPane({
               referrerPolicy="no-referrer"
               srcDoc={fallbackSrcDoc}
               data-resolved-html-url={resolvedHtmlUrl ?? undefined}
-              title={`安全沙盒邮件正文：${detail.subject}`}
+              title={`邮件正文：${detail.subject}`}
               className="h-full w-full flex-1 border-0 bg-background"
             />
           )}
         </div>
       )}
-
-      {/* Security Sandbox Footer */}
-      <Separator />
-      <footer className="flex shrink-0 items-center justify-between gap-2 bg-muted/30 px-4 py-1.5 text-[11px] text-muted-foreground">
-        <span className="flex items-center gap-1.5 truncate">
-          <LockIcon
-            className="size-3 shrink-0 text-emerald-600 dark:text-emerald-400"
-            aria-hidden="true"
-          />
-          <span className="truncate">
-            最小权限沙盒隔离：<code className="font-mono text-[10px]">sandbox=&quot;&quot;</code>{" "}
-            · <code className="font-mono text-[10px]">no-referrer</code> · 零脚本渲染
-          </span>
-        </span>
-        <span className="hidden shrink-0 items-center gap-1 sm:inline-flex">
-          <ShieldCheckIcon className="size-3" aria-hidden="true" />
-          {useDirectSanitizedSrc ? "tuulik-mail:// 清洗流" : "Browser Mock 沙盒流"}
-        </span>
-      </footer>
     </section>
   );
 }

@@ -313,7 +313,7 @@ export function GenerativeSlotCard({
                 </div>
               ) : (
                 <p className="text-[11px] text-muted-foreground">
-                  当前无附加参数；命令将由 Rust 端以安全参数数组方式拉起。
+                  当前无附加参数。
                 </p>
               )}
             </div>

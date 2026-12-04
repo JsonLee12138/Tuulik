@@ -687,7 +687,7 @@ export function AddAccountForm({
             toast.add({
               type: "info",
               title: `${created.displayName} 首次同步完成`,
-              description: `已拉取 ${syncResult.fetchedMessages} 封邮件并写入本地 FTS5 索引。`,
+              description: `已拉取 ${syncResult.fetchedMessages} 封邮件。`,
             });
           }
         })

@@ -290,7 +290,7 @@ export function NotificationPolicyPanel() {
             {sanitizeCredentialError(
               policyQuery.error,
               undefined,
-              "无法读取本地通知策略，请检查守护进程连接。",
+              "无法读取通知策略，请稍后重试。",
             )}
           </p>
           <Button

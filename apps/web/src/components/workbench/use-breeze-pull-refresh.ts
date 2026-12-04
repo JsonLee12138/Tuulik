@@ -5,6 +5,7 @@ import {
   useState,
   type RefObject,
 } from "react";
+import { playBreezeChimeSound } from "@/lib/breeze-chime-sound";
 
 export const PULL_REST_HEIGHT = 44;
 export const PULL_TRIGGER_THRESHOLD = 56;
@@ -20,6 +21,138 @@ export type BreezePullPhase =
   | "ready"
   | "refreshing"
   | "done";
+
+export interface BezierPoint {
+  x: number;
+  y: number;
+}
+
+export interface QuadraticBezierCurve {
+  p0: BezierPoint;
+  p1: BezierPoint;
+  p2: BezierPoint;
+}
+
+export interface WindChimeSpec {
+  id: string;
+  t: number;
+  anchor: BezierPoint;
+  dropLength: number;
+  radius: number;
+  readyAngleDeg: number;
+  swayDelayMs: number;
+}
+
+export interface WindChimeGeometry {
+  curve: QuadraticBezierCurve;
+  ropePath: string;
+  height: number;
+  progress: number;
+  chimes: ReadonlyArray<WindChimeSpec>;
+}
+
+export const CHIME_CURVE_PARAMS = [0.27, 0.5, 0.73] as const;
+export const CHIME_ROPE_VIEWBOX_WIDTH = 120;
+export const CHIME_ROPE_VIEWBOX_HEIGHT = 44;
+
+export function evaluateQuadraticBezier(
+  curve: QuadraticBezierCurve,
+  t: number,
+): BezierPoint {
+  const clampedT = Math.max(0, Math.min(1, t));
+  const oneMinusT = 1 - clampedT;
+  return {
+    x:
+      oneMinusT * oneMinusT * curve.p0.x +
+      2 * oneMinusT * clampedT * curve.p1.x +
+      clampedT * clampedT * curve.p2.x,
+    y:
+      oneMinusT * oneMinusT * curve.p0.y +
+      2 * oneMinusT * clampedT * curve.p1.y +
+      clampedT * clampedT * curve.p2.y,
+  };
+}
+
+export function computeWindChimeGeometry(
+  phase: BreezePullPhase,
+  pullDistance: number,
+  reducedMotion: boolean,
+): WindChimeGeometry {
+  const height =
+    phase === "refreshing" || phase === "done"
+      ? PULL_REST_HEIGHT
+      : Math.max(0, Math.min(PULL_MAX_DISTANCE, pullDistance));
+  const progress = Math.max(0, Math.min(1, height / PULL_TRIGGER_THRESHOLD));
+
+  const readyBounceSag = phase === "ready" && !reducedMotion ? 2.4 : 0;
+  const refreshingTensionSag =
+    phase === "refreshing" && !reducedMotion ? 1.2 : 0;
+  const sag = 2 + height * 0.18 + readyBounceSag + refreshingTensionSag;
+
+  const curve: QuadraticBezierCurve = {
+    p0: { x: 6, y: 3 },
+    p1: { x: CHIME_ROPE_VIEWBOX_WIDTH / 2, y: 3 + sag },
+    p2: { x: CHIME_ROPE_VIEWBOX_WIDTH - 6, y: 3 },
+  };
+
+  const ropePath = `M ${curve.p0.x} ${curve.p0.y} Q ${curve.p1.x} ${curve.p1.y}, ${curve.p2.x} ${curve.p2.y}`;
+
+  const chimeDefinitions: ReadonlyArray<{
+    id: string;
+    t: number;
+    baseDrop: number;
+    extraDrop: number;
+    radius: number;
+    readyAngleDeg: number;
+    swayDelayMs: number;
+  }> = [
+    {
+      id: "left",
+      t: CHIME_CURVE_PARAMS[0],
+      baseDrop: 7.5,
+      extraDrop: 5.5,
+      radius: 1.45,
+      readyAngleDeg: -6,
+      swayDelayMs: 0,
+    },
+    {
+      id: "center",
+      t: CHIME_CURVE_PARAMS[1],
+      baseDrop: 10,
+      extraDrop: 8,
+      radius: 1.6,
+      readyAngleDeg: 5,
+      swayDelayMs: 150,
+    },
+    {
+      id: "right",
+      t: CHIME_CURVE_PARAMS[2],
+      baseDrop: 8.5,
+      extraDrop: 6.5,
+      radius: 1.45,
+      readyAngleDeg: -4,
+      swayDelayMs: 300,
+    },
+  ];
+
+  const chimes: WindChimeSpec[] = chimeDefinitions.map((def) => ({
+    id: def.id,
+    t: def.t,
+    anchor: evaluateQuadraticBezier(curve, def.t),
+    dropLength: def.baseDrop + progress * def.extraDrop,
+    radius: def.radius,
+    readyAngleDeg: def.readyAngleDeg,
+    swayDelayMs: def.swayDelayMs,
+  }));
+
+  return {
+    curve,
+    ropePath,
+    height,
+    progress,
+    chimes,
+  };
+}
 
 export function computePullDamping(
   accum: number,
@@ -219,6 +352,7 @@ export function useBreezePullRefresh({
     updateDistance(PULL_REST_HEIGHT);
     updatePhase("refreshing");
     refreshStartedAtRef.current = performance.now();
+    playBreezeChimeSound();
 
     if (isSyncingRef.current) {
       reusingRunningSyncRef.current = true;

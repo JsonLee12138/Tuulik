@@ -31,7 +31,7 @@ export const SETTINGS_TAB_ITEMS: ReadonlyArray<SettingsTabMeta> = [
     id: "credentials",
     label: "凭据管理",
     shortLabel: "凭据",
-    description: "管理 AES-256-GCM 单根主密钥库中的邮箱令牌与 AI API Key 引用",
+    description: "管理本地安全加密保存的邮箱令牌与 AI 服务密钥",
   },
   {
     id: "ai",

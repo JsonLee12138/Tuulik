@@ -44,7 +44,7 @@ const OPENAI_KEY_PATTERN = /\bsk-[A-Za-z0-9_-]{8,}\b/g;
 export function sanitizeCredentialError(
   error: unknown,
   secret?: string,
-  fallback = "操作失败，请检查守护进程连接后重试",
+  fallback = "操作失败，请稍后重试",
 ): string {
   let raw: string;
   if (typeof error === "string" && error.trim().length > 0) {

@@ -262,7 +262,7 @@ export function ApprovalsSheet({
         sanitizeCredentialError(
           err,
           undefined,
-          "提交合并审批决定失败，请检查守护进程连接后重试。",
+          "提交审批决定失败，请稍后重试。",
         ),
       );
     } finally {
@@ -296,12 +296,12 @@ export function ApprovalsSheet({
             </Badge>
           </div>
           <SheetDescription>
-            高危不可逆操作与高影响规则提案按 ADR-002 落入合并审阅中心（Review Center），支持批量勾选批准或驳回。
+            高危操作与重要规则变更将汇总在此，支持批量勾选批准或驳回。
           </SheetDescription>
         </SheetHeader>
 
         <div className="border-b border-border bg-muted/35 px-5 py-2.5 text-xs text-muted-foreground">
-          永久删除（Expunge）等 L3 操作放行时须叠加逐条勾选确认与 OS 原生生物/密码验证；无桌面会话一律 Fail-Closed。
+          永久删除等高危操作须逐条勾选确认，并通过系统身份验证后方可执行。
         </div>
 
         {/* Batch selection & preset decision toolbar */}
@@ -477,7 +477,7 @@ export function ApprovalsSheet({
                     {sanitizeCredentialError(
                       error,
                       undefined,
-                      "无法读取待审批提案队列，请检查守护进程连接。",
+                      "无法读取待审批列表，请稍后重试。",
                     )}
                   </p>
                   <Button type="button" variant="outline" size="sm" onClick={onRetry}>
@@ -494,7 +494,7 @@ export function ApprovalsSheet({
                   </EmptyMedia>
                   <EmptyTitle className="text-sm">当前没有待审阅提案</EmptyTitle>
                   <EmptyDescription className="text-xs">
-                    当 MCP Agent 发起清理请求、用户提交永久删除或周期规则蒸馏产生高影响建议时，会汇总在此处等待你统一放行。
+                    当发起永久删除、批量清理或重要规则变更时，待确认的建议会汇总在此处等待您的审阅。
                   </EmptyDescription>
                 </EmptyHeader>
               </Empty>

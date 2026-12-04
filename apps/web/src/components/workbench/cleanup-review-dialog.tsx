@@ -366,7 +366,7 @@ function CleanupReviewDialogBody({
               {sanitizeCredentialError(
                 planQuery.error,
                 undefined,
-                "无法计算清理范围，请检查守护进程连接后重试。",
+                "无法计算清理范围，请稍后重试。",
               )}
             </p>
             <Button
@@ -452,10 +452,10 @@ function CleanupReviewDialogBody({
                 aria-hidden="true"
               />
               <AlertTitle className="text-xs font-semibold">
-                将进入合并审批队列（ADR-002）
+                将进入待审批列表
               </AlertTitle>
               <AlertDescription className="text-xs text-amber-900/90 dark:text-amber-100/90">
-                提交后不会立刻销毁邮件，而是写入待审批提案队列等待集中审阅窗与 OS 原生生物/密码鉴权放行。
+                提交后不会立刻销毁邮件，而是进入待审批列表，等待您通过系统身份验证后执行。
               </AlertDescription>
             </Alert>
           )}

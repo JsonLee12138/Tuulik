@@ -284,7 +284,7 @@ export function AiEnginePanel({
       toast.add({
         type: "success",
         title: "AI 引擎配置已保存",
-        description: "双槽位路由参数与全局偏好已同步至本地守护进程。",
+        description: "AI 引擎参数与全局偏好已保存。",
       });
     } catch (error) {
       setSaveError(
@@ -312,7 +312,7 @@ export function AiEnginePanel({
             {sanitizeCredentialError(
               aiConfigQuery.error,
               undefined,
-              "无法读取本地 AI 引擎配置，请检查守护进程连接。",
+              "无法读取 AI 引擎配置，请稍后重试。",
             )}
           </p>
           <Button
@@ -412,9 +412,7 @@ export function AiEnginePanel({
             全局偏好提示词与安全护栏
           </CardTitle>
           <CardDescription className="text-xs">
-            偏好文本原样透传给 Rust 侧{" "}
-            <code className="font-mono text-[11px]">crates/tuulik-ai</code>{" "}
-            引擎使用，前端不执行任何 Prompt 拼接。
+            输入的分类与提醒偏好将直接用于邮件智能分拣与提醒判断。
           </CardDescription>
         </CardHeader>
 
@@ -496,7 +494,7 @@ export function AiEnginePanel({
               有未保存更改
             </Badge>
           ) : (
-            <span className="text-muted-foreground">当前配置已与守护进程同步</span>
+            <span className="text-muted-foreground">当前配置已保存</span>
           )}
         </div>
         <div className="flex items-center gap-2">

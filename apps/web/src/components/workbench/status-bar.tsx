@@ -1,15 +1,9 @@
-import { CpuIcon, ShieldAlertIcon } from "lucide-react";
+import { AlertTriangleIcon, CpuIcon, ShieldAlertIcon } from "lucide-react";
 import { Separator } from "@/components/ui/separator";
-import { formatBytes, formatHitRate, formatScheduleLabel } from "@/lib/format";
-import { cn } from "@/lib/utils";
-import type {
-  AiRoutingStatus,
-  DaemonStatus,
-  TransportMode,
-} from "@/services/transport";
+import { formatHitRate, formatScheduleLabel } from "@/lib/format";
+import type { AiRoutingStatus, DaemonStatus } from "@/services/transport";
 
 export interface StatusBarProps {
-  transportMode: TransportMode;
   daemonStatus: DaemonStatus | undefined;
   daemonLoading: boolean;
   daemonError: unknown;
@@ -21,7 +15,6 @@ export interface StatusBarProps {
 }
 
 export function StatusBar({
-  transportMode,
   daemonStatus,
   daemonLoading,
   daemonError,
@@ -31,58 +24,40 @@ export function StatusBar({
   onOpenApprovals,
   onOpenAiRouting,
 }: StatusBarProps) {
-  const isConnected = Boolean(daemonStatus?.connected) && !daemonError;
+  const hasSyncServiceError =
+    Boolean(daemonError) ||
+    (!daemonLoading && Boolean(daemonStatus) && !daemonStatus?.connected);
 
   return (
     <footer
-      aria-label="守护进程与 AI 路由状态条"
+      aria-label="工作台状态条"
       className="flex h-(--status-bar-height) shrink-0 items-center justify-between gap-3 border-t border-border bg-sidebar px-3 text-[11px] text-muted-foreground select-none"
     >
-      {/* Left: Daemon connection, version, RSS, next distillation */}
+      {/* Left: Only surface sync service issue when abnormal; keep healthy state quiet */}
       <div className="flex min-w-0 items-center gap-2.5 overflow-hidden">
-        <span className="flex shrink-0 items-center gap-1.5 font-medium text-foreground">
+        {hasSyncServiceError && (
           <span
-            aria-hidden="true"
-            className={cn(
-              "size-2 rounded-full",
-              daemonLoading
-                ? "bg-amber-500"
-                : isConnected
-                  ? "bg-emerald-500"
-                  : "bg-destructive",
-            )}
-          />
-          <span>
-            {daemonLoading
-              ? "守护进程连接中"
-              : daemonError
-                ? "守护进程连接异常"
-                : isConnected
-                  ? "守护进程在线"
-                  : "守护进程离线"}
+            role="status"
+            className="flex shrink-0 items-center gap-1.5 font-medium text-destructive"
+          >
+            <AlertTriangleIcon className="size-3 shrink-0" aria-hidden="true" />
+            <span>
+              {daemonError ? "后台同步服务暂时不可用" : "后台同步服务未连接"}
+            </span>
           </span>
-        </span>
+        )}
 
         {daemonStatus && !daemonError && (
           <>
             <span className="hidden shrink-0 tabular-nums sm:inline">
               v{daemonStatus.daemonVersion}
             </span>
-            <Separator orientation="vertical" className="hidden h-3 sm:block" />
-            <span className="shrink-0 tabular-nums">
-              {formatBytes(daemonStatus.rssBytes)} RSS
-            </span>
             <Separator orientation="vertical" className="hidden h-3 md:block" />
             <span className="hidden truncate tabular-nums md:inline">
-              下次蒸馏 {formatScheduleLabel(daemonStatus.nextDistillationAt)}
+              下次规则整理 {formatScheduleLabel(daemonStatus.nextDistillationAt)}
             </span>
           </>
         )}
-
-        <Separator orientation="vertical" className="hidden h-3 xl:block" />
-        <span className="hidden shrink-0 rounded bg-muted px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground xl:inline">
-          {transportMode === "tauri" ? "Tauri IPC" : "Browser Mock"}
-        </span>
       </div>
 
       {/* Right: AI Routing & 30d L0 Hit Rate + Pending Approvals */}
@@ -109,7 +84,7 @@ export function StatusBar({
           {aiLoading ? (
             <span>AI 状态检测中...</span>
           ) : aiError ? (
-            <span>AI 路由异常</span>
+            <span>AI 服务异常</span>
           ) : aiRoutingStatus ? (
             <span className="flex items-center gap-2 tabular-nums">
               <span className="hidden max-w-44 truncate lg:inline">
@@ -126,7 +101,7 @@ export function StatusBar({
               </span>
             </span>
           ) : (
-            <span>AI 路由不可用</span>
+            <span>AI 分类暂不可用</span>
           )}
         </button>
       </div>

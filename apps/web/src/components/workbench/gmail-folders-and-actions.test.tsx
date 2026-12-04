@@ -370,7 +370,7 @@ describe("Gmail system folders, reversible actions, shortcuts, and undo toasts",
       }),
     ).not.toBeInTheDocument();
     const readerRegion = await screen.findByRole("region", {
-      name: "安全沙盒邮件阅读区",
+      name: "邮件阅读区",
     });
     expect(
       await within(readerRegion).findByRole("button", { name: "取消归档" }),
