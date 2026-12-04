@@ -13,21 +13,27 @@ use tuulik_core::{
     AccountSummaryDto, AiEngineConfigDto, AiRoutingStatusDto, AnalysisStatsDto,
     ApprovalProposalSummaryDto, AutostartStatusDto, CategorySummaryDto,
     CleanupPlanDto, CreateAccountRequest, CredentialSummaryDto,
-    DaemonStatusDto, DeleteCredentialResponse, DeleteRuleResponseDto,
-    DistillationRunSummaryDto, ExecuteCleanupRequest,
-    ExecuteCleanupResponseDto, ListDistillationRunsResponseDto,
-    ListMessagesRequest, MarkMessageReadResponseDto, MarkMessageTriageRequest,
-    MarkMessageTriageResponseDto, MessageDetailDto, MessageListResponseDto,
+    DaemonStatusDto, DeleteAccountResponseDto, DeleteCredentialResponse,
+    DeleteRuleResponseDto, DistillationRunSummaryDto, ExecuteCleanupRequest,
+    ExecuteCleanupResponseDto, FolderCountsDto,
+    ListDistillationRunsResponseDto, ListMessagesRequest,
+    MarkMessageReadResponseDto, MarkMessageTriageRequest,
+    MarkMessageTriageResponseDto, MarkNotSpamRequest, MessageDetailDto,
+    MessageFolderActionResponseDto, MessageListResponseDto,
     MessageSearchHitDto, NotificationPolicyDto, PlanCleanupRequest,
     ProbeAiSlotRequest, ProbeAiSlotResponseDto, ProviderDetectionDto,
     RecordMessageBehaviorRequest, RecordMessageBehaviorResponseDto,
-    RenderedMessageHtmlDto, ResolveApprovalBatchRequest,
-    ResolveApprovalBatchResponseDto, RollbackDistillationRunResponseDto,
-    RulesListResponseDto, RunDistillationRequest, SaveCredentialRequest,
-    SearchMessagesRequest, TraySyncSummaryDto, TriggerSyncResponseDto,
-    UnsubscribeSenderResponseDto,
+    RenderedMessageHtmlDto, ReportSpamRequest, ResolveApprovalBatchRequest,
+    ResolveApprovalBatchResponseDto, RestoreMessagesRequest,
+    RollbackDistillationRunResponseDto, RulesListResponseDto,
+    RunDistillationRequest, SaveCredentialRequest, SearchMessagesRequest,
+    SetMessageStarredRequest, SetMessageStarredResponseDto,
+    StartOAuthLoginRequest, StartOAuthLoginResponseDto,
+    TestAccountConnectionRequest, TestAccountConnectionResponseDto,
+    TraySyncSummaryDto, TriggerSyncResponseDto, UnsubscribeSenderResponseDto,
 };
 use tuulik_daemon::{
+    DEFAULT_CONNECTION_PROBE_IPC_TIMEOUT, DEFAULT_OAUTH_IPC_TIMEOUT,
     DEFAULT_OS_AUTH_TIMEOUT, DEFAULT_SHUTDOWN_IO_TIMEOUT, IpcClient, IpcError,
 };
 
@@ -167,6 +173,38 @@ pub trait DaemonBridge: Send + Sync + fmt::Debug {
         &self,
         message_id: &str,
     ) -> Result<UnsubscribeSenderResponseDto, String>;
+    fn get_folder_counts(
+        &self,
+        account_id: Option<&str>,
+    ) -> Result<FolderCountsDto, String>;
+    fn set_message_starred(
+        &self,
+        req: &SetMessageStarredRequest,
+    ) -> Result<SetMessageStarredResponseDto, String>;
+    fn restore_messages(
+        &self,
+        req: &RestoreMessagesRequest,
+    ) -> Result<MessageFolderActionResponseDto, String>;
+    fn report_spam(
+        &self,
+        req: &ReportSpamRequest,
+    ) -> Result<MessageFolderActionResponseDto, String>;
+    fn mark_not_spam(
+        &self,
+        req: &MarkNotSpamRequest,
+    ) -> Result<MessageFolderActionResponseDto, String>;
+    fn test_account_connection(
+        &self,
+        req: &TestAccountConnectionRequest,
+    ) -> Result<TestAccountConnectionResponseDto, String>;
+    fn start_oauth_login(
+        &self,
+        req: &StartOAuthLoginRequest,
+    ) -> Result<StartOAuthLoginResponseDto, String>;
+    fn delete_account(
+        &self,
+        account_id: &str,
+    ) -> Result<DeleteAccountResponseDto, String>;
     fn shutdown_daemon(&self) -> Result<(), String>;
 }
 
@@ -533,6 +571,73 @@ impl DaemonBridge for LiveDaemonBridge {
         self.execute_isolated(DEFAULT_ISOLATED_OP_IPC_TIMEOUT, |client| {
             client.unsubscribe_sender(message_id)
         })
+    }
+
+    fn get_folder_counts(
+        &self,
+        account_id: Option<&str>,
+    ) -> Result<FolderCountsDto, String> {
+        self.execute(|client| client.get_folder_counts(account_id))
+    }
+
+    fn set_message_starred(
+        &self,
+        req: &SetMessageStarredRequest,
+    ) -> Result<SetMessageStarredResponseDto, String> {
+        self.execute(|client| {
+            client.set_message_starred(&req.message_ids, req.is_starred)
+        })
+    }
+
+    fn restore_messages(
+        &self,
+        req: &RestoreMessagesRequest,
+    ) -> Result<MessageFolderActionResponseDto, String> {
+        self.execute(|client| {
+            client.restore_messages(
+                &req.message_ids,
+                req.target_folder.as_deref(),
+            )
+        })
+    }
+
+    fn report_spam(
+        &self,
+        req: &ReportSpamRequest,
+    ) -> Result<MessageFolderActionResponseDto, String> {
+        self.execute(|client| client.report_spam(&req.message_ids))
+    }
+
+    fn mark_not_spam(
+        &self,
+        req: &MarkNotSpamRequest,
+    ) -> Result<MessageFolderActionResponseDto, String> {
+        self.execute(|client| client.mark_not_spam(&req.message_ids))
+    }
+
+    fn test_account_connection(
+        &self,
+        req: &TestAccountConnectionRequest,
+    ) -> Result<TestAccountConnectionResponseDto, String> {
+        self.execute_isolated(DEFAULT_CONNECTION_PROBE_IPC_TIMEOUT, |client| {
+            client.test_account_connection(req)
+        })
+    }
+
+    fn start_oauth_login(
+        &self,
+        req: &StartOAuthLoginRequest,
+    ) -> Result<StartOAuthLoginResponseDto, String> {
+        self.execute_isolated(DEFAULT_OAUTH_IPC_TIMEOUT, |client| {
+            client.start_oauth_login(req)
+        })
+    }
+
+    fn delete_account(
+        &self,
+        account_id: &str,
+    ) -> Result<DeleteAccountResponseDto, String> {
+        self.execute(|client| client.delete_account(account_id))
     }
 
     fn shutdown_daemon(&self) -> Result<(), String> {

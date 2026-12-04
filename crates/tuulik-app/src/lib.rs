@@ -4,6 +4,7 @@
 
 pub mod commands;
 pub mod daemon_launcher;
+pub mod embedded_runtime;
 pub mod ipc_client;
 pub mod lifecycle;
 pub mod mail_protocol;
@@ -19,19 +20,22 @@ use tauri::tray::{
 use tauri::{Manager, RunEvent, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 
 use crate::commands::{
-    AppState, create_account, delete_credential, delete_rule,
+    AppState, create_account, delete_account, delete_credential, delete_rule,
     detect_mail_provider, execute_cleanup, get_ai_config,
     get_ai_routing_status, get_analysis_stats, get_autostart_status,
-    get_daemon_status, get_message_detail, get_notification_policy,
-    list_accounts, list_categories, list_credentials, list_distillation_runs,
-    list_messages, list_pending_approvals, list_rules, mark_message_read,
-    mark_message_triage, plan_cleanup, probe_ai_slot, record_message_behavior,
-    resolve_approval_batch, rollback_distillation_run, run_distillation,
-    save_ai_config, save_credential, save_notification_policy, search_messages,
-    set_autostart_enabled, trigger_account_sync, unsubscribe_sender,
+    get_daemon_status, get_folder_counts, get_message_detail,
+    get_notification_policy, list_accounts, list_categories, list_credentials,
+    list_distillation_runs, list_messages, list_pending_approvals, list_rules,
+    mark_message_read, mark_message_triage, mark_not_spam, plan_cleanup,
+    probe_ai_slot, record_message_behavior, report_spam,
+    resolve_approval_batch, restore_messages, rollback_distillation_run,
+    run_distillation, save_ai_config, save_credential,
+    save_notification_policy, search_messages, set_autostart_enabled,
+    set_message_starred, start_oauth_login, test_account_connection,
+    trigger_account_sync, unsubscribe_sender,
 };
-use crate::daemon_launcher::{DaemonLaunchConfig, DaemonLauncher};
-use crate::ipc_client::{DaemonBridge, LiveDaemonBridge};
+use crate::embedded_runtime::EmbeddedDaemonBridge;
+use crate::ipc_client::DaemonBridge;
 use crate::lifecycle::{
     CloseDecision, ExitDecision, MAIN_WINDOW_LABEL, OpenWindowAction, TRAY_ID,
     TRAY_MENU_OPEN_MAIN, TRAY_MENU_QUIT, TRAY_MENU_STATUS, TRAY_MENU_SYNC_ALL,
@@ -118,6 +122,14 @@ pub fn build_tauri_app(state: AppState) -> tauri::Builder<tauri::Wry> {
             execute_cleanup,
             resolve_approval_batch,
             unsubscribe_sender,
+            get_folder_counts,
+            set_message_starred,
+            restore_messages,
+            report_spam,
+            mark_not_spam,
+            test_account_connection,
+            start_oauth_login,
+            delete_account,
         ])
 }
 
@@ -130,27 +142,10 @@ pub fn tauri_context() -> tauri::Context<tauri::Wry> {
     tauri::generate_context!()
 }
 
-/// Launch the Tuulik Tauri v2 desktop shell backed by real `tuulik-daemon`
-/// Local IPC.
+/// Launch the Tuulik Tauri v2 desktop shell with in-process embedded daemon
+/// runtime (`EmbeddedDaemonBridge`, ADR-004).
 pub fn run() -> Result<(), Box<dyn std::error::Error>> {
-    let config = DaemonLaunchConfig::default_for_host()?;
-    let launcher = DaemonLauncher::new(config);
-    let bridge = Arc::new(LiveDaemonBridge::new(launcher));
-
-    // Warm up daemon handshake in a background thread so GUI cold start never
-    // blocks the main event loop; commands also lazily reconnect on demand.
-    let warmup_bridge = bridge.clone();
-    let _ = thread::Builder::new()
-        .name("tuulik-daemon-warmup".to_owned())
-        .spawn(move || {
-            if let Err(err) = warmup_bridge.ensure_connected() {
-                tracing::warn!(
-                    error = %err,
-                    "initial tuulik-daemon handshake failed"
-                );
-            }
-        });
-
+    let bridge = Arc::new(EmbeddedDaemonBridge::start_default()?);
     let state = AppState::new(bridge);
     run_with_state(state)
 }
@@ -169,6 +164,18 @@ pub fn run_with_state(
                 == ExitDecision::PreventExitStayInTray
             {
                 api.prevent_exit();
+            }
+        }
+        RunEvent::Exit => {
+            let state = app_handle.state::<AppState>();
+            if let Err(err) = shutdown_daemon_with_bound(
+                state.bridge.clone(),
+                TRAY_QUIT_SHUTDOWN_TIMEOUT,
+            ) {
+                tracing::warn!(
+                    error = %err,
+                    "embedded daemon runtime shutdown failed during app exit"
+                );
             }
         }
         #[cfg(target_os = "macos")]

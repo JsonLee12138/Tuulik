@@ -433,6 +433,58 @@ mod tests {
         ) -> Result<tuulik_core::UnsubscribeSenderResponseDto, String> {
             Err("unused".to_owned())
         }
+        fn get_folder_counts(
+            &self,
+            _account_id: Option<&str>,
+        ) -> Result<tuulik_core::FolderCountsDto, String> {
+            Err("unused".to_owned())
+        }
+        fn set_message_starred(
+            &self,
+            _req: &tuulik_core::SetMessageStarredRequest,
+        ) -> Result<tuulik_core::SetMessageStarredResponseDto, String> {
+            Err("unused".to_owned())
+        }
+        fn restore_messages(
+            &self,
+            _req: &tuulik_core::RestoreMessagesRequest,
+        ) -> Result<tuulik_core::MessageFolderActionResponseDto, String>
+        {
+            Err("unused".to_owned())
+        }
+        fn report_spam(
+            &self,
+            _req: &tuulik_core::ReportSpamRequest,
+        ) -> Result<tuulik_core::MessageFolderActionResponseDto, String>
+        {
+            Err("unused".to_owned())
+        }
+        fn mark_not_spam(
+            &self,
+            _req: &tuulik_core::MarkNotSpamRequest,
+        ) -> Result<tuulik_core::MessageFolderActionResponseDto, String>
+        {
+            Err("unused".to_owned())
+        }
+        fn test_account_connection(
+            &self,
+            _req: &tuulik_core::TestAccountConnectionRequest,
+        ) -> Result<tuulik_core::TestAccountConnectionResponseDto, String>
+        {
+            Err("unused".to_owned())
+        }
+        fn start_oauth_login(
+            &self,
+            _req: &tuulik_core::StartOAuthLoginRequest,
+        ) -> Result<tuulik_core::StartOAuthLoginResponseDto, String> {
+            Err("unused".to_owned())
+        }
+        fn delete_account(
+            &self,
+            _account_id: &str,
+        ) -> Result<tuulik_core::DeleteAccountResponseDto, String> {
+            Err("unused".to_owned())
+        }
         fn shutdown_daemon(&self) -> Result<(), String> {
             Ok(())
         }

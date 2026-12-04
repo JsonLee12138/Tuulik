@@ -15,19 +15,25 @@ use tuulik_core::{
     AuthMode, AutostartStatusDto, CategorySummaryDto, CleanupAction,
     CleanupPlanDto, CleanupScope, CreateAccountRequest, CredentialKind,
     CredentialSummaryDto, DaemonStatusDto, DecisionSlotConfigDto,
-    DeleteCredentialResponse, DeleteRuleResponseDto, DistillationRunSummaryDto,
-    DistillationTier, ExecuteCleanupRequest, ExecuteCleanupResponseDto,
-    GenerativeSlotConfigDto, ListDistillationRunsResponseDto,
-    ListMessagesRequest, MarkMessageReadResponseDto, MarkMessageTriageRequest,
-    MarkMessageTriageResponseDto, MessageBehaviorAction, MessageDetailDto,
-    MessageListResponseDto, MessageSearchHitDto, NotificationPolicyDto,
-    PlanCleanupRequest, ProbeAiSlotRequest, ProbeAiSlotResponseDto,
-    ProviderDetectionDto, RecordMessageBehaviorRequest,
-    RecordMessageBehaviorResponseDto, ResolveApprovalBatchRequest,
-    ResolveApprovalBatchResponseDto, RollbackDistillationRunResponseDto,
-    RulesListResponseDto, RunDistillationRequest, SaveCredentialRequest,
-    SearchMessagesRequest, TraySyncSummaryDto, TriageMarkScope,
-    TriggerSyncResponseDto, UnsubscribeSenderResponseDto, Urgency,
+    DeleteAccountResponseDto, DeleteCredentialResponse, DeleteRuleResponseDto,
+    DistillationRunSummaryDto, DistillationTier, ExecuteCleanupRequest,
+    ExecuteCleanupResponseDto, FolderCountsDto, GenerativeSlotConfigDto,
+    ListDistillationRunsResponseDto, ListMessagesRequest,
+    MarkMessageReadResponseDto, MarkMessageTriageRequest,
+    MarkMessageTriageResponseDto, MarkNotSpamRequest, MessageBehaviorAction,
+    MessageDetailDto, MessageFolderActionResponseDto, MessageListResponseDto,
+    MessageSearchHitDto, NotificationPolicyDto, PlanCleanupRequest,
+    ProbeAiSlotRequest, ProbeAiSlotResponseDto, ProviderDetectionDto,
+    RecordMessageBehaviorRequest, RecordMessageBehaviorResponseDto,
+    ReportSpamRequest, ResolveApprovalBatchRequest,
+    ResolveApprovalBatchResponseDto, RestoreMessagesRequest,
+    RollbackDistillationRunResponseDto, RulesListResponseDto,
+    RunDistillationRequest, SaveCredentialRequest, SearchMessagesRequest,
+    SetMessageStarredRequest, SetMessageStarredResponseDto,
+    StartOAuthLoginRequest, StartOAuthLoginResponseDto,
+    TestAccountConnectionRequest, TestAccountConnectionResponseDto,
+    TraySyncSummaryDto, TriageMarkScope, TriggerSyncResponseDto,
+    UnsubscribeSenderResponseDto, Urgency,
 };
 
 use crate::ipc_client::DaemonBridge;
@@ -272,6 +278,62 @@ impl AppState {
         self.bridge.unsubscribe_sender(message_id)
     }
 
+    pub fn get_folder_counts(
+        &self,
+        account_id: Option<&str>,
+    ) -> Result<FolderCountsDto, String> {
+        self.bridge.get_folder_counts(account_id)
+    }
+
+    pub fn set_message_starred(
+        &self,
+        req: &SetMessageStarredRequest,
+    ) -> Result<SetMessageStarredResponseDto, String> {
+        self.bridge.set_message_starred(req)
+    }
+
+    pub fn restore_messages(
+        &self,
+        req: &RestoreMessagesRequest,
+    ) -> Result<MessageFolderActionResponseDto, String> {
+        self.bridge.restore_messages(req)
+    }
+
+    pub fn report_spam(
+        &self,
+        req: &ReportSpamRequest,
+    ) -> Result<MessageFolderActionResponseDto, String> {
+        self.bridge.report_spam(req)
+    }
+
+    pub fn mark_not_spam(
+        &self,
+        req: &MarkNotSpamRequest,
+    ) -> Result<MessageFolderActionResponseDto, String> {
+        self.bridge.mark_not_spam(req)
+    }
+
+    pub fn test_account_connection(
+        &self,
+        req: &TestAccountConnectionRequest,
+    ) -> Result<TestAccountConnectionResponseDto, String> {
+        self.bridge.test_account_connection(req)
+    }
+
+    pub fn start_oauth_login(
+        &self,
+        req: &StartOAuthLoginRequest,
+    ) -> Result<StartOAuthLoginResponseDto, String> {
+        self.bridge.start_oauth_login(req)
+    }
+
+    pub fn delete_account(
+        &self,
+        account_id: &str,
+    ) -> Result<DeleteAccountResponseDto, String> {
+        self.bridge.delete_account(account_id)
+    }
+
     pub fn shutdown_daemon(&self) -> Result<(), String> {
         self.bridge.shutdown_daemon()
     }
@@ -495,16 +557,18 @@ pub async fn trigger_account_sync(
 /// Phase 2 Contract #4: `list_messages`.
 ///
 /// Matches frontend `invoke('list_messages', { accountId?, categoryId?,
-/// unreadOnly?, limit?, offset? })`.
+/// folderRole?, unreadOnly?, limit?, offset? })`.
 #[tauri::command]
 #[allow(
     clippy::needless_pass_by_value,
-    reason = "Tauri command macro injects arguments and tauri::State by value"
+    clippy::too_many_arguments,
+    reason = "Tauri v2 flat camelCase command signature matches frontend contract"
 )]
 pub async fn list_messages(
     state: State<'_, AppState>,
     account_id: Option<String>,
     category_id: Option<String>,
+    folder_role: Option<String>,
     unread_only: Option<bool>,
     limit: Option<u32>,
     offset: Option<u32>,
@@ -512,6 +576,7 @@ pub async fn list_messages(
     let request = ListMessagesRequest {
         account_id,
         category_id,
+        folder_role,
         unread_only,
         limit,
         offset,
@@ -952,4 +1017,168 @@ pub async fn unsubscribe_sender(
 ) -> Result<UnsubscribeSenderResponseDto, String> {
     let bridge = state.bridge.clone();
     run_blocking_ipc(bridge, move |b| b.unsubscribe_sender(&message_id)).await
+}
+
+/// Polish Sprint Contract #1: `get_folder_counts`.
+#[tauri::command]
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "Tauri command macro injects arguments and tauri::State by value"
+)]
+pub async fn get_folder_counts(
+    state: State<'_, AppState>,
+    account_id: Option<String>,
+) -> Result<FolderCountsDto, String> {
+    let bridge = state.bridge.clone();
+    run_blocking_ipc(bridge, move |b| {
+        b.get_folder_counts(account_id.as_deref())
+    })
+    .await
+}
+
+/// Polish Sprint Contract #2: `set_message_starred`.
+#[tauri::command]
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "Tauri command macro injects arguments and tauri::State by value"
+)]
+pub async fn set_message_starred(
+    state: State<'_, AppState>,
+    message_ids: Vec<String>,
+    is_starred: bool,
+) -> Result<SetMessageStarredResponseDto, String> {
+    let req = SetMessageStarredRequest {
+        message_ids,
+        is_starred,
+    };
+    let bridge = state.bridge.clone();
+    run_blocking_ipc(bridge, move |b| b.set_message_starred(&req)).await
+}
+
+/// Polish Sprint Contract #3: `restore_messages`.
+#[tauri::command]
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "Tauri command macro injects arguments and tauri::State by value"
+)]
+pub async fn restore_messages(
+    state: State<'_, AppState>,
+    message_ids: Vec<String>,
+    target_folder: Option<String>,
+) -> Result<MessageFolderActionResponseDto, String> {
+    let req = RestoreMessagesRequest {
+        message_ids,
+        target_folder,
+    };
+    let bridge = state.bridge.clone();
+    run_blocking_ipc(bridge, move |b| b.restore_messages(&req)).await
+}
+
+/// Polish Sprint Contract #4: `report_spam`.
+#[tauri::command]
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "Tauri command macro injects arguments and tauri::State by value"
+)]
+pub async fn report_spam(
+    state: State<'_, AppState>,
+    message_ids: Vec<String>,
+) -> Result<MessageFolderActionResponseDto, String> {
+    let req = ReportSpamRequest { message_ids };
+    let bridge = state.bridge.clone();
+    run_blocking_ipc(bridge, move |b| b.report_spam(&req)).await
+}
+
+/// Polish Sprint Contract #5: `mark_not_spam`.
+#[tauri::command]
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "Tauri command macro injects arguments and tauri::State by value"
+)]
+pub async fn mark_not_spam(
+    state: State<'_, AppState>,
+    message_ids: Vec<String>,
+) -> Result<MessageFolderActionResponseDto, String> {
+    let req = MarkNotSpamRequest { message_ids };
+    let bridge = state.bridge.clone();
+    run_blocking_ipc(bridge, move |b| b.mark_not_spam(&req)).await
+}
+
+/// Polish Sprint Contract #6: `test_account_connection`.
+#[tauri::command]
+#[allow(
+    clippy::needless_pass_by_value,
+    clippy::too_many_arguments,
+    reason = "Tauri v2 flat camelCase command signature matches frontend contract"
+)]
+pub async fn test_account_connection(
+    state: State<'_, AppState>,
+    email: String,
+    provider_id: Option<String>,
+    auth_mode: AuthMode,
+    imap_host: Option<String>,
+    imap_port: Option<u16>,
+    smtp_host: Option<String>,
+    smtp_port: Option<u16>,
+    secret: String,
+) -> Result<TestAccountConnectionResponseDto, String> {
+    let req = TestAccountConnectionRequest {
+        email,
+        provider_id,
+        auth_mode,
+        imap_host,
+        imap_port,
+        smtp_host,
+        smtp_port,
+        secret,
+    };
+    let bridge = state.bridge.clone();
+    run_blocking_ipc(bridge, move |b| {
+        let res = b.test_account_connection(&req);
+        drop(req);
+        res
+    })
+    .await
+}
+
+/// Polish Sprint Contract #7: `start_oauth_login`.
+#[tauri::command]
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "Tauri command macro injects arguments and tauri::State by value"
+)]
+pub async fn start_oauth_login(
+    state: State<'_, AppState>,
+    provider_id: String,
+    email_hint: Option<String>,
+    client_id_override: Option<String>,
+    client_secret_override: Option<String>,
+) -> Result<StartOAuthLoginResponseDto, String> {
+    let req = StartOAuthLoginRequest {
+        provider_id,
+        email_hint,
+        client_id_override,
+        client_secret_override,
+    };
+    let bridge = state.bridge.clone();
+    run_blocking_ipc(bridge, move |b| {
+        let res = b.start_oauth_login(&req);
+        drop(req);
+        res
+    })
+    .await
+}
+
+/// Polish Sprint Contract #8: `delete_account`.
+#[tauri::command]
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "Tauri command macro injects arguments and tauri::State by value"
+)]
+pub async fn delete_account(
+    state: State<'_, AppState>,
+    account_id: String,
+) -> Result<DeleteAccountResponseDto, String> {
+    let bridge = state.bridge.clone();
+    run_blocking_ipc(bridge, move |b| b.delete_account(&account_id)).await
 }
