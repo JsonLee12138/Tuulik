@@ -3,12 +3,14 @@
 //! `Factory + Adapter`, periodic distillation/approval scheduling, and local
 //! IPC dispatch.
 
+pub mod account_probe;
 pub mod autostart;
 pub mod distill_scheduler;
 pub mod idle_fsm;
 pub mod ipc;
 pub mod lock;
 pub mod notification;
+pub mod oauth_login;
 pub mod outbox_worker;
 pub mod platform;
 pub mod scheduler;
@@ -27,6 +29,10 @@ use tuulik_core::{
 };
 use tuulik_mail::ProviderRegistry;
 
+pub use crate::account_probe::{
+    AccountConnectionTester, BoxConnectionTestFuture,
+    DEFAULT_CONNECTION_PROBE_TIMEOUT, LiveAccountConnectionTester,
+};
 pub use crate::autostart::{
     AutostartAdapter, AutostartCommandRunner, AutostartFactory, AutostartFs,
     AutostartRegistrationState, AutostartSpec, CommandOutput,
@@ -41,7 +47,8 @@ pub use crate::idle_fsm::{
     IdleFsmEvent, IdleFsmState, IdleStateMachine, WallClockJumpDetector,
 };
 pub use crate::ipc::{
-    DAEMON_SOCKET_FILE_NAME, DEFAULT_IPC_IO_TIMEOUT,
+    DAEMON_SOCKET_FILE_NAME, DEFAULT_CONNECTION_PROBE_IPC_TIMEOUT,
+    DEFAULT_IPC_IO_TIMEOUT, DEFAULT_OAUTH_IPC_TIMEOUT,
     DEFAULT_SHUTDOWN_IO_TIMEOUT, IPC_PROTOCOL_VERSION, IPC_TOKEN_FILE_NAME,
     IpcAuthAck, IpcAuthHello, IpcClient, IpcDispatcher, IpcEndpoint, IpcError,
     IpcRequest, IpcResponse, MAX_IPC_FRAME_BYTES, MAX_SOCKET_PATH_BYTES,
@@ -60,6 +67,10 @@ pub use crate::notification::{
     current_local_hhmm, current_utc_hhmm, escape_xml_text,
     sanitize_notification_text, spawn_digest_flush_loop,
     spawn_digest_flush_loop_with_clock,
+};
+pub use crate::oauth_login::{
+    BoxOAuthLoginFuture, BrowserOpenPlan, EnvVarReader, LiveOAuthLoginRunner,
+    OAuthLoginRunner, OsBrowserOpener,
 };
 pub use crate::platform::auth::DEFAULT_OS_AUTH_TIMEOUT;
 use crate::platform::{DesktopEnv, DesktopPlatformFactory};

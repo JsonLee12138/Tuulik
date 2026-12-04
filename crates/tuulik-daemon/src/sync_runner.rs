@@ -640,11 +640,19 @@ pub(crate) fn resolve_provider_profile(
     ProviderRegistry::by_id(provider_id).unwrap_or_else(fallback_custom_profile)
 }
 
-fn build_imap_credentials(
+pub(crate) fn build_imap_credentials(
     account: &AccountSyncRecord,
     secret: &SecretString,
 ) -> ImapCredentials {
-    match account.auth_mode {
+    build_imap_credentials_for(&account.email, account.auth_mode, secret)
+}
+
+pub(crate) fn build_imap_credentials_for(
+    email: &str,
+    auth_mode: AuthMode,
+    secret: &SecretString,
+) -> ImapCredentials {
+    match auth_mode {
         AuthMode::Oauth2Pkce => {
             let access_token =
                 serde_json::from_str::<OAuthTokenSet>(secret.expose())
@@ -655,13 +663,13 @@ fn build_imap_credentials(
                         },
                     );
             ImapCredentials::XOAuth2 {
-                email: account.email.clone(),
+                email: email.to_owned(),
                 access_token,
             }
         }
         AuthMode::AppPassword | AuthMode::BasicTls => {
             ImapCredentials::Password {
-                username: account.email.clone(),
+                username: email.to_owned(),
                 password: secret.clone(),
             }
         }

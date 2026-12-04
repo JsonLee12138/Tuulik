@@ -6,7 +6,7 @@
 //! directory validation.
 
 use std::fs::{File, OpenOptions, TryLockError};
-use std::io::{Seek, SeekFrom, Write};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 use crate::ipc::IpcError;
@@ -58,7 +58,11 @@ impl InstanceLock {
                 Ok(Self { file, path })
             }
             Err(TryLockError::WouldBlock) => {
-                Err(IpcError::AlreadyRunning { lock_path: path })
+                let holder_pid = read_holder_pid(&mut file, &path);
+                Err(IpcError::AlreadyRunning {
+                    lock_path: path,
+                    holder_pid,
+                })
             }
             Err(TryLockError::Error(err)) => Err(IpcError::Io(err)),
         }
@@ -67,6 +71,27 @@ impl InstanceLock {
     pub fn path(&self) -> &Path {
         &self.path
     }
+}
+
+fn read_holder_pid(file: &mut File, path: &Path) -> Option<u32> {
+    let mut buf = [0_u8; 64];
+    if file.seek(SeekFrom::Start(0)).is_ok()
+        && let Ok(n) = file.read(&mut buf)
+        && n > 0
+        && let Some(pid) = parse_pid_line(&String::from_utf8_lossy(&buf[..n]))
+    {
+        return Some(pid);
+    }
+    let raw = std::fs::read_to_string(path).ok()?;
+    parse_pid_line(&raw)
+}
+
+fn parse_pid_line(raw: &str) -> Option<u32> {
+    raw.lines()
+        .next()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .and_then(|s| s.parse::<u32>().ok())
 }
 
 /// Read the Unix owner UID of `dir` without following symlinks (zero `unsafe`).

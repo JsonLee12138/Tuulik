@@ -35,36 +35,46 @@ use tuulik_core::{
     AccountSummaryDto, AiEngineConfigDto, AiRoutingStatusDto, AnalysisStatsDto,
     ApprovalProposalSummaryDto, AutostartStatusDto, CategorySummaryDto,
     CleanupPlanDto, CoreError, CreateAccountRequest, CredentialKind,
-    CredentialSummaryDto, DaemonStatusDto, DeleteCredentialRequest,
+    CredentialSummaryDto, DaemonStatusDto, DeleteAccountRequest,
+    DeleteAccountResponseDto, DeleteCredentialRequest,
     DeleteCredentialResponse, DeleteRuleRequest, DeleteRuleResponseDto,
-    DetectMailProviderRequest, DistillationRunSummaryDto,
-    ExecuteCleanupRequest, ExecuteCleanupResponseDto, GetAnalysisStatsRequest,
-    GetMessageDetailRequest, ListDistillationRunsRequest,
-    ListDistillationRunsResponseDto, ListMessagesRequest,
-    MarkMessageReadRequest, MarkMessageReadResponseDto,
-    MarkMessageTriageRequest, MarkMessageTriageResponseDto, MessageDetailDto,
-    MessageListResponseDto, MessageSearchHitDto, MessageUnsubscribeInfo,
-    NotificationPolicyDto, PlanCleanupRequest, ProbeAiSlotRequest,
+    DetectMailProviderRequest, DistillationRunSummaryDto, DistillationTier,
+    ExecuteCleanupRequest, ExecuteCleanupResponseDto, FolderCountsDto,
+    GetAnalysisStatsRequest, GetFolderCountsRequest, GetMessageDetailRequest,
+    ListDistillationRunsRequest, ListDistillationRunsResponseDto,
+    ListMessagesRequest, MarkMessageReadRequest, MarkMessageReadResponseDto,
+    MarkMessageTriageRequest, MarkMessageTriageResponseDto, MarkNotSpamRequest,
+    MessageDetailDto, MessageFolderActionResponseDto, MessageListResponseDto,
+    MessageSearchHitDto, MessageUnsubscribeInfo, NotificationPolicyDto,
+    OAuthLoginStatus, PlanCleanupRequest, ProbeAiSlotRequest,
     ProbeAiSlotResponseDto, ProviderDetectionDto, RecordMessageBehaviorRequest,
     RecordMessageBehaviorResponseDto, RenderMessageHtmlRequest,
-    RenderedMessageHtmlDto, ResolveApprovalBatchRequest,
-    ResolveApprovalBatchResponseDto, RollbackDistillationRunRequest,
-    RollbackDistillationRunResponseDto, RulesListResponseDto,
-    RunDistillationRequest, SaveCredentialRequest, SearchMessagesRequest,
-    SetAutostartEnabledRequest, TraySyncSummaryDto, TriggerAccountSyncRequest,
-    TriggerSyncResponseDto, TuulikService, UnsubscribeMethod,
-    UnsubscribeSenderRequest, UnsubscribeSenderResponseDto, UnsubscribeStatus,
-    write_atomic_private,
+    RenderedMessageHtmlDto, ReportSpamRequest, ResolveApprovalBatchRequest,
+    ResolveApprovalBatchResponseDto, RestoreMessagesRequest,
+    RollbackDistillationRunRequest, RollbackDistillationRunResponseDto,
+    RulesListResponseDto, RunDistillationRequest, SaveCredentialRequest,
+    SearchMessagesRequest, SetAutostartEnabledRequest,
+    SetMessageStarredRequest, SetMessageStarredResponseDto,
+    StartOAuthLoginRequest, StartOAuthLoginResponseDto,
+    TestAccountConnectionRequest, TestAccountConnectionResponseDto,
+    TraySyncSummaryDto, TriggerAccountSyncRequest, TriggerSyncResponseDto,
+    TuulikService, UnsubscribeMethod, UnsubscribeSenderRequest,
+    UnsubscribeSenderResponseDto, UnsubscribeStatus, write_atomic_private,
 };
 use tuulik_mail::{
-    ProviderRegistry, RustlsUnsubscribeTransport, ServerOverrides,
-    TokioDnsResolver, execute_rfc8058_unsubscribe,
+    DEFAULT_OAUTH_CALLBACK_TIMEOUT, ProviderRegistry,
+    RustlsUnsubscribeTransport, ServerOverrides, TokioDnsResolver,
+    execute_rfc8058_unsubscribe,
 };
 use zeroize::{Zeroize, Zeroizing};
 
+use crate::account_probe::{
+    AccountConnectionTester, DEFAULT_CONNECTION_PROBE_TIMEOUT,
+    LiveAccountConnectionTester,
+};
 use crate::distill_scheduler::DistillSchedulerHandle;
-
 use crate::lock::ensure_private_dir;
+use crate::oauth_login::{LiveOAuthLoginRunner, OAuthLoginRunner};
 use crate::platform::{DesktopEnv, DesktopOs};
 use crate::sync_runner::{
     AccountSyncExecutor, LiveImapSyncExecutor, run_account_sync,
@@ -83,7 +93,7 @@ pub const MAX_SOCKET_PATH_BYTES: usize = 96;
 pub const MAX_IPC_FRAME_BYTES: usize = 1 << 20;
 
 /// Current local IPC protocol version.
-pub const IPC_PROTOCOL_VERSION: u32 = 1;
+pub const IPC_PROTOCOL_VERSION: u32 = 2;
 
 /// Filename for the `0600` 32-byte random IPC bearer token inside `data_dir`.
 pub const IPC_TOKEN_FILE_NAME: &str = "ipc.token";
@@ -93,6 +103,14 @@ pub const DAEMON_SOCKET_FILE_NAME: &str = "daemon.sock";
 
 /// Default bounded client read/write timeout for normal RPC calls.
 pub const DEFAULT_IPC_IO_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Bounded IPC timeout used for pre-save IMAP connection probes.
+pub const DEFAULT_CONNECTION_PROBE_IPC_TIMEOUT: Duration =
+    DEFAULT_CONNECTION_PROBE_TIMEOUT.saturating_add(Duration::from_secs(5));
+
+/// Bounded IPC timeout used for interactive browser `OAuth2` PKCE logins.
+pub const DEFAULT_OAUTH_IPC_TIMEOUT: Duration =
+    DEFAULT_OAUTH_CALLBACK_TIMEOUT.saturating_add(Duration::from_secs(15));
 
 /// Short bounded timeout used when signaling graceful daemon shutdown during
 /// desktop tray quit so a hung daemon can never freeze GUI exit.
@@ -107,8 +125,24 @@ pub enum IpcError {
     #[error("IPC authentication failed")]
     Unauthorized,
 
-    #[error("another tuulik-daemon instance is already running (lock: {})", lock_path.display())]
-    AlreadyRunning { lock_path: PathBuf },
+    #[error(
+        "IPC protocol version mismatch: client v{client_version} != daemon v{server_version} (app {server_app_version}); restart or update the mismatched component"
+    )]
+    ProtocolVersionMismatch {
+        client_version: u32,
+        server_version: u32,
+        server_app_version: String,
+    },
+
+    #[error(
+        "another tuulik-daemon instance is already running (lock: {}{})",
+        lock_path.display(),
+        holder_pid.map_or_else(String::new, |pid| format!(", pid: {pid}"))
+    )]
+    AlreadyRunning {
+        lock_path: PathBuf,
+        holder_pid: Option<u32>,
+    },
 
     #[error("unknown IPC method `{0}`")]
     UnknownMethod(String),
@@ -289,6 +323,8 @@ pub struct IpcAuthHello {
     pub token: String,
     pub client_kind: String,
     pub protocol_version: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app_version: Option<String>,
 }
 
 impl Drop for IpcAuthHello {
@@ -303,6 +339,7 @@ impl fmt::Debug for IpcAuthHello {
             .field("token", &"[REDACTED]")
             .field("client_kind", &self.client_kind)
             .field("protocol_version", &self.protocol_version)
+            .field("app_version", &self.app_version)
             .finish()
     }
 }
@@ -313,6 +350,8 @@ impl fmt::Debug for IpcAuthHello {
 pub struct IpcAuthAck {
     pub ok: bool,
     pub protocol_version: u32,
+    #[serde(default)]
+    pub app_version: String,
     pub error: Option<String>,
 }
 
@@ -470,6 +509,8 @@ pub struct IpcDispatcher {
     supervisor: Option<SyncSupervisorHandle>,
     distill_scheduler: Option<DistillSchedulerHandle>,
     unsubscribe_executor: Arc<dyn UnsubscribeExecutor>,
+    connection_tester: Arc<dyn AccountConnectionTester>,
+    oauth_login_runner: Arc<dyn OAuthLoginRunner>,
 }
 
 impl fmt::Debug for IpcDispatcher {
@@ -493,6 +534,8 @@ impl IpcDispatcher {
             supervisor: None,
             distill_scheduler: None,
             unsubscribe_executor: Arc::new(LiveRfc8058UnsubscribeExecutor),
+            connection_tester: Arc::new(LiveAccountConnectionTester::new()),
+            oauth_login_runner: Arc::new(LiveOAuthLoginRunner::new()),
         }
     }
 
@@ -511,7 +554,15 @@ impl IpcDispatcher {
             supervisor: None,
             distill_scheduler: None,
             unsubscribe_executor: Arc::new(LiveRfc8058UnsubscribeExecutor),
+            connection_tester: Arc::new(LiveAccountConnectionTester::new()),
+            oauth_login_runner: Arc::new(LiveOAuthLoginRunner::new()),
         }
+    }
+
+    /// Return the underlying shared [`TuulikService`] (for in-process desktop
+    /// runtime inspection).
+    pub const fn service(&self) -> &Arc<TuulikService> {
+        &self.service
     }
 
     /// Override the account sync executor (used for deterministic IPC sync
@@ -556,24 +607,517 @@ impl IpcDispatcher {
         self
     }
 
-    /// Validate a client handshake frame using constant-time byte comparison.
+    /// Override the [`AccountConnectionTester`] used by
+    /// `test_account_connection`.
+    #[must_use]
+    pub fn with_connection_tester(
+        mut self,
+        tester: Arc<dyn AccountConnectionTester>,
+    ) -> Self {
+        self.connection_tester = tester;
+        self
+    }
+
+    /// Override the [`OAuthLoginRunner`] used by `start_oauth_login`.
+    #[must_use]
+    pub fn with_oauth_login_runner(
+        mut self,
+        runner: Arc<dyn OAuthLoginRunner>,
+    ) -> Self {
+        self.oauth_login_runner = runner;
+        self
+    }
+
+    /// Validate a client handshake frame using constant-time byte comparison
+    /// followed by protocol version compatibility checking.
     ///
     /// Fails closed whenever the server's configured `expected_token` is empty
-    /// or the client supplies an empty/mismatched token or protocol version.
+    /// or the client supplies an empty/mismatched token or unsupported
+    /// `protocol_version`.
     pub fn authenticate(&self, hello: &IpcAuthHello) -> Result<(), IpcError> {
         if self.expected_token.is_empty()
             || hello.token.is_empty()
-            || hello.protocol_version != IPC_PROTOCOL_VERSION
+            || !constant_time_eq(
+                hello.token.as_bytes(),
+                self.expected_token.as_bytes(),
+            )
         {
             return Err(IpcError::Unauthorized);
         }
-        if !constant_time_eq(
-            hello.token.as_bytes(),
-            self.expected_token.as_bytes(),
-        ) {
-            return Err(IpcError::Unauthorized);
+        if hello.protocol_version != IPC_PROTOCOL_VERSION {
+            return Err(IpcError::ProtocolVersionMismatch {
+                client_version: hello.protocol_version,
+                server_version: IPC_PROTOCOL_VERSION,
+                server_app_version: env!("CARGO_PKG_VERSION").to_owned(),
+            });
         }
         Ok(())
+    }
+
+    /// Trigger graceful shutdown hook if registered.
+    pub fn request_shutdown(&self) {
+        if let Some(hook) = &self.shutdown_hook {
+            hook();
+        }
+    }
+
+    pub fn get_daemon_status(&self) -> Result<DaemonStatusDto, CoreError> {
+        let mut status = self.service.get_daemon_status()?;
+        if let Some(rss) = sample_current_process_rss_bytes() {
+            status.rss_bytes = rss;
+        }
+        Ok(status)
+    }
+
+    pub fn get_autostart_status(
+        &self,
+    ) -> Result<AutostartStatusDto, CoreError> {
+        self.service.get_autostart_status()
+    }
+
+    pub fn set_autostart_enabled(
+        &self,
+        enabled: bool,
+    ) -> Result<AutostartStatusDto, CoreError> {
+        self.service.set_autostart_enabled(enabled)
+    }
+
+    pub fn get_tray_summary(&self) -> Result<TraySyncSummaryDto, CoreError> {
+        if let Some(sup) = &self.supervisor {
+            let snap = sup.snapshot();
+            if snap.total_accounts > 0 {
+                return Ok(summarize_supervisor_snapshot(&snap));
+            }
+        }
+        let accounts = self.service.list_accounts()?;
+        Ok(summarize_persisted_accounts(&accounts))
+    }
+
+    pub fn list_accounts(&self) -> Result<Vec<AccountSummaryDto>, CoreError> {
+        self.service.list_accounts()
+    }
+
+    pub fn list_categories(
+        &self,
+    ) -> Result<Vec<CategorySummaryDto>, CoreError> {
+        self.service.list_categories()
+    }
+
+    pub fn list_pending_approvals(
+        &self,
+    ) -> Result<Vec<ApprovalProposalSummaryDto>, CoreError> {
+        self.service.list_pending_approvals()
+    }
+
+    pub fn get_ai_routing_status(
+        &self,
+    ) -> Result<AiRoutingStatusDto, CoreError> {
+        self.service.get_ai_routing_status()
+    }
+
+    pub fn list_credentials(
+        &self,
+    ) -> Result<Vec<CredentialSummaryDto>, CoreError> {
+        self.service.list_credentials()
+    }
+
+    pub fn save_credential(
+        &self,
+        req: &SaveCredentialRequest,
+    ) -> Result<CredentialSummaryDto, CoreError> {
+        let summary = self.service.save_credential(req)?;
+        if matches!(
+            summary.kind,
+            CredentialKind::MailOauthToken | CredentialKind::MailPassword
+        ) && let Some(sup) = &self.supervisor
+        {
+            sup.notify_reauthorized(&summary.id);
+        }
+        Ok(summary)
+    }
+
+    pub fn delete_credential(
+        &self,
+        id: &str,
+    ) -> Result<DeleteCredentialResponse, CoreError> {
+        self.service.delete_credential(id)
+    }
+
+    pub fn credential_exists(&self, id: &str) -> Result<bool, CoreError> {
+        self.service.credential_exists(id)
+    }
+
+    pub fn detect_mail_provider(
+        &self,
+        email: &str,
+    ) -> Result<ProviderDetectionDto, IpcError> {
+        ProviderRegistry::detect_provider_dto(email)
+            .map_err(|err| IpcError::InvalidParams(err.to_string()))
+    }
+
+    pub fn create_account(
+        &self,
+        req: &CreateAccountRequest,
+    ) -> Result<AccountSummaryDto, IpcError> {
+        let overrides = ServerOverrides {
+            provider_id: req.provider_id.clone(),
+            imap_host: req.imap_host.clone(),
+            imap_port: req.imap_port,
+            smtp_host: req.smtp_host.clone(),
+            smtp_port: req.smtp_port,
+            auth_mode: Some(req.auth_mode),
+        };
+        let resolved = ProviderRegistry::detect_provider_dto_with_hooks(
+            &req.email,
+            &[],
+            &[],
+            Some(&overrides),
+        )
+        .map_err(|err| IpcError::InvalidParams(err.to_string()))?;
+        let summary =
+            self.service.create_account_with_secret(req, &resolved)?;
+        if let Some(sup) = &self.supervisor
+            && let Ok(records) =
+                self.service.list_account_sync_records(Some(&summary.id))
+        {
+            for rec in records {
+                sup.ensure_account_worker(rec);
+            }
+        }
+        Ok(summary)
+    }
+
+    pub fn delete_account(
+        &self,
+        account_id: &str,
+    ) -> Result<DeleteAccountResponseDto, CoreError> {
+        if let Some(sup) = &self.supervisor {
+            sup.remove_account_worker(account_id);
+        }
+        self.service.delete_account(account_id)
+    }
+
+    pub fn trigger_account_sync(
+        &self,
+        account_id: Option<&str>,
+    ) -> Result<TriggerSyncResponseDto, CoreError> {
+        if let Some(sup) = &self.supervisor {
+            sup.request_sync_blocking(account_id, DEFAULT_MANUAL_SYNC_TIMEOUT)
+        } else {
+            run_account_sync(
+                &self.service,
+                self.sync_executor.as_ref(),
+                account_id,
+            )
+        }
+    }
+
+    pub fn list_messages(
+        &self,
+        req: &ListMessagesRequest,
+    ) -> Result<MessageListResponseDto, CoreError> {
+        self.service.list_messages(req)
+    }
+
+    pub fn search_messages(
+        &self,
+        req: &SearchMessagesRequest,
+    ) -> Result<Vec<MessageSearchHitDto>, CoreError> {
+        self.service.search_messages_filtered(req)
+    }
+
+    pub fn get_message_detail(
+        &self,
+        message_id: &str,
+    ) -> Result<MessageDetailDto, CoreError> {
+        self.service.get_message_detail(message_id)
+    }
+
+    pub fn mark_message_read(
+        &self,
+        message_id: &str,
+        is_read: bool,
+    ) -> Result<MarkMessageReadResponseDto, CoreError> {
+        self.service.mark_message_read(message_id, is_read)
+    }
+
+    pub fn render_message_html(
+        &self,
+        message_id: &str,
+        allow_remote_images: bool,
+    ) -> Result<RenderedMessageHtmlDto, CoreError> {
+        self.service
+            .render_message_html(message_id, allow_remote_images)
+    }
+
+    pub fn get_folder_counts(
+        &self,
+        account_id: Option<&str>,
+    ) -> Result<FolderCountsDto, CoreError> {
+        self.service.get_folder_counts(account_id)
+    }
+
+    pub fn set_message_starred(
+        &self,
+        req: &SetMessageStarredRequest,
+    ) -> Result<SetMessageStarredResponseDto, CoreError> {
+        self.service.set_message_starred(req)
+    }
+
+    pub fn restore_messages(
+        &self,
+        req: &RestoreMessagesRequest,
+    ) -> Result<MessageFolderActionResponseDto, CoreError> {
+        self.service.restore_messages(req)
+    }
+
+    pub fn report_spam(
+        &self,
+        req: &ReportSpamRequest,
+    ) -> Result<MessageFolderActionResponseDto, CoreError> {
+        self.service.report_spam(req)
+    }
+
+    pub fn mark_not_spam(
+        &self,
+        req: &MarkNotSpamRequest,
+    ) -> Result<MessageFolderActionResponseDto, CoreError> {
+        self.service.mark_not_spam(req)
+    }
+
+    pub async fn test_account_connection_async(
+        &self,
+        req: &TestAccountConnectionRequest,
+    ) -> TestAccountConnectionResponseDto {
+        self.connection_tester.test_connection(req).await
+    }
+
+    pub fn test_account_connection(
+        &self,
+        req: &TestAccountConnectionRequest,
+    ) -> TestAccountConnectionResponseDto {
+        match block_on_isolated(self.connection_tester.test_connection(req)) {
+            Ok(resp) => resp,
+            Err(err) => TestAccountConnectionResponseDto {
+                ok: false,
+                imap_latency_ms: None,
+                detected_capabilities: Vec::new(),
+                message: format!(
+                    "failed initializing async IMAP probe runtime: {err}"
+                ),
+            },
+        }
+    }
+
+    pub async fn start_oauth_login_async(
+        &self,
+        req: &StartOAuthLoginRequest,
+    ) -> StartOAuthLoginResponseDto {
+        self.oauth_login_runner.start_oauth_login(req).await
+    }
+
+    pub fn start_oauth_login(
+        &self,
+        req: &StartOAuthLoginRequest,
+    ) -> StartOAuthLoginResponseDto {
+        match block_on_isolated(self.oauth_login_runner.start_oauth_login(req))
+        {
+            Ok(resp) => resp,
+            Err(err) => StartOAuthLoginResponseDto {
+                status: OAuthLoginStatus::Failed,
+                email: None,
+                access_token_expires_at: None,
+                token_payload_json: None,
+                message: format!(
+                    "failed initializing async OAuth2 runtime: {err}"
+                ),
+            },
+        }
+    }
+
+    pub fn get_ai_config(&self) -> Result<AiEngineConfigDto, CoreError> {
+        self.service.get_ai_config()
+    }
+
+    pub fn save_ai_config(
+        &self,
+        config: &AiEngineConfigDto,
+    ) -> Result<AiEngineConfigDto, CoreError> {
+        self.service.save_ai_config(config)
+    }
+
+    pub fn probe_ai_slot(
+        &self,
+        req: &ProbeAiSlotRequest,
+    ) -> Result<ProbeAiSlotResponseDto, CoreError> {
+        let config = self.service.get_ai_config()?;
+        let cred_id = match req.slot {
+            tuulik_core::AiSlotKind::Decision => {
+                config.decision_slot.credential_id.as_deref()
+            }
+            tuulik_core::AiSlotKind::Generative => {
+                config.generative_slot.credential_id.as_deref()
+            }
+        };
+        let secret_res = match cred_id.map(str::trim).filter(|s| !s.is_empty())
+        {
+            Some(id) => self.service.get_ai_credential_secret(id),
+            None => Ok(None),
+        };
+        Ok(match secret_res {
+            Ok(secret) => probe_ai_slot_sync_with_secret(
+                &config,
+                secret,
+                req,
+                &CancelToken::new(),
+                DEFAULT_PROBE_TIMEOUT,
+            ),
+            Err(err) => {
+                let provider = match req.slot {
+                    tuulik_core::AiSlotKind::Decision => {
+                        config.decision_slot.provider.as_str().to_owned()
+                    }
+                    tuulik_core::AiSlotKind::Generative => {
+                        config.generative_slot.provider.as_str().to_owned()
+                    }
+                };
+                let model = req
+                    .model_override
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map_or_else(
+                        || match req.slot {
+                            tuulik_core::AiSlotKind::Decision => {
+                                config.decision_slot.model.clone()
+                            }
+                            tuulik_core::AiSlotKind::Generative => {
+                                config.generative_slot.model.clone()
+                            }
+                        },
+                        str::to_owned,
+                    );
+                ProbeAiSlotResponseDto {
+                    ok: false,
+                    slot: req.slot,
+                    provider,
+                    model,
+                    latency_ms: 0,
+                    message: err.to_string(),
+                    available_models: Vec::new(),
+                }
+            }
+        })
+    }
+
+    pub fn list_rules(&self) -> Result<RulesListResponseDto, CoreError> {
+        self.service.list_rules()
+    }
+
+    pub fn mark_message_triage(
+        &self,
+        req: &MarkMessageTriageRequest,
+    ) -> Result<MarkMessageTriageResponseDto, CoreError> {
+        self.service.mark_message_triage(req)
+    }
+
+    pub fn delete_rule(
+        &self,
+        rule_id: &str,
+    ) -> Result<DeleteRuleResponseDto, CoreError> {
+        self.service.delete_rule(rule_id)
+    }
+
+    pub fn get_notification_policy(
+        &self,
+    ) -> Result<NotificationPolicyDto, CoreError> {
+        self.service.get_notification_policy()
+    }
+
+    pub fn save_notification_policy(
+        &self,
+        policy: &NotificationPolicyDto,
+    ) -> Result<NotificationPolicyDto, CoreError> {
+        self.service.save_notification_policy(policy)
+    }
+
+    pub fn record_message_behavior(
+        &self,
+        req: &RecordMessageBehaviorRequest,
+    ) -> Result<RecordMessageBehaviorResponseDto, CoreError> {
+        self.service.record_message_behavior(req)
+    }
+
+    pub fn get_analysis_stats(
+        &self,
+        window_days: Option<u32>,
+    ) -> Result<AnalysisStatsDto, CoreError> {
+        self.service.get_analysis_stats(window_days)
+    }
+
+    pub fn list_distillation_runs(
+        &self,
+        limit: Option<u32>,
+    ) -> Result<ListDistillationRunsResponseDto, CoreError> {
+        self.service.list_distillation_runs(limit)
+    }
+
+    pub fn run_distillation(
+        &self,
+        tier: DistillationTier,
+    ) -> Result<DistillationRunSummaryDto, CoreError> {
+        if let Some(sched) = &self.distill_scheduler {
+            sched.run_now_blocking(tier)
+        } else {
+            self.service.run_distillation(tier)
+        }
+    }
+
+    pub fn rollback_distillation_run(
+        &self,
+        run_id: &str,
+    ) -> Result<RollbackDistillationRunResponseDto, CoreError> {
+        self.service.rollback_distillation_run(run_id)
+    }
+
+    pub fn plan_cleanup(
+        &self,
+        req: &PlanCleanupRequest,
+    ) -> Result<CleanupPlanDto, CoreError> {
+        self.service.plan_cleanup(req)
+    }
+
+    pub fn execute_cleanup(
+        &self,
+        req: &ExecuteCleanupRequest,
+    ) -> Result<ExecuteCleanupResponseDto, CoreError> {
+        self.service.execute_cleanup(req)
+    }
+
+    pub fn resolve_approval_batch(
+        &self,
+        req: &ResolveApprovalBatchRequest,
+    ) -> Result<ResolveApprovalBatchResponseDto, CoreError> {
+        self.service.resolve_approval_batch(req)
+    }
+
+    pub fn unsubscribe_sender(
+        &self,
+        message_id: &str,
+    ) -> Result<UnsubscribeSenderResponseDto, CoreError> {
+        let info = self
+            .service
+            .get_message_unsubscribe_info(message_id)?
+            .ok_or_else(|| {
+                CoreError::NotFound(format!("message `{message_id}`"))
+            })?;
+        let resp = self.unsubscribe_executor.unsubscribe(&info);
+        let _ = self.service.record_unsubscribe_audit(
+            &info.message_id,
+            &resp,
+            "gui_user",
+        )?;
+        Ok(resp)
     }
 
     /// Dispatch a single NDJSON request line to [`TuulikService`].
@@ -594,200 +1138,134 @@ impl IpcDispatcher {
             "system.ping" => serde_json::json!({
                 "ok": true,
                 "protocolVersion": IPC_PROTOCOL_VERSION,
+                "appVersion": env!("CARGO_PKG_VERSION"),
             }),
             "system.shutdown" => {
-                if let Some(hook) = &self.shutdown_hook {
-                    hook();
-                }
+                self.request_shutdown();
                 serde_json::json!({ "shuttingDown": true })
             }
             "get_daemon_status" | "system.status" => {
-                let mut status = self.service.get_daemon_status()?;
-                if let Some(rss) = sample_current_process_rss_bytes() {
-                    status.rss_bytes = rss;
-                }
-                serde_json::to_value(status)?
+                serde_json::to_value(self.get_daemon_status()?)?
             }
             "get_autostart_status" | "system.autostart_status" => {
-                serde_json::to_value(self.service.get_autostart_status()?)?
+                serde_json::to_value(self.get_autostart_status()?)?
             }
             "set_autostart_enabled" | "system.set_autostart" => {
                 let payload: SetAutostartEnabledRequest =
-                    serde_json::from_value(params).map_err(|err| {
-                        IpcError::InvalidParams(err.to_string())
-                    })?;
+                    parse_ipc_params(params)?;
                 serde_json::to_value(
-                    self.service.set_autostart_enabled(payload.enabled)?,
+                    self.set_autostart_enabled(payload.enabled)?,
                 )?
             }
             "get_tray_summary" | "system.tray_summary" => {
-                let summary = if let Some(sup) = &self.supervisor {
-                    let snap = sup.snapshot();
-                    if snap.total_accounts > 0 {
-                        summarize_supervisor_snapshot(&snap)
-                    } else {
-                        let accounts = self.service.list_accounts()?;
-                        summarize_persisted_accounts(&accounts)
-                    }
-                } else {
-                    let accounts = self.service.list_accounts()?;
-                    summarize_persisted_accounts(&accounts)
-                };
-                serde_json::to_value(summary)?
+                serde_json::to_value(self.get_tray_summary()?)?
             }
             "list_accounts" | "account.list" => {
-                serde_json::to_value(self.service.list_accounts()?)?
+                serde_json::to_value(self.list_accounts()?)?
             }
             "list_categories" | "triage.list_categories" => {
-                serde_json::to_value(self.service.list_categories()?)?
+                serde_json::to_value(self.list_categories()?)?
             }
             "list_pending_approvals" | "approval.list_pending" => {
-                serde_json::to_value(self.service.list_pending_approvals()?)?
+                serde_json::to_value(self.list_pending_approvals()?)?
             }
             "get_ai_routing_status" | "ai.routing_status" => {
-                serde_json::to_value(self.service.get_ai_routing_status()?)?
+                serde_json::to_value(self.get_ai_routing_status()?)?
             }
             "list_credentials" | "credential.list" | "credential.list_refs" => {
-                serde_json::to_value(self.service.list_credentials()?)?
+                serde_json::to_value(self.list_credentials()?)?
             }
             "save_credential" | "credential.set" => {
-                let payload: SaveCredentialRequest =
-                    serde_json::from_value(params).map_err(|err| {
-                        IpcError::InvalidParams(err.to_string())
-                    })?;
-                let summary = self.service.save_credential(&payload)?;
-                if matches!(
-                    summary.kind,
-                    CredentialKind::MailOauthToken
-                        | CredentialKind::MailPassword
-                ) && let Some(sup) = &self.supervisor
-                {
-                    sup.notify_reauthorized(&summary.id);
-                }
-                serde_json::to_value(summary)?
+                let payload: SaveCredentialRequest = parse_ipc_params(params)?;
+                serde_json::to_value(self.save_credential(&payload)?)?
             }
             "delete_credential" | "credential.delete" => {
                 let payload: DeleteCredentialRequest =
-                    serde_json::from_value(params).map_err(|err| {
-                        IpcError::InvalidParams(err.to_string())
-                    })?;
-                serde_json::to_value(
-                    self.service.delete_credential(&payload.id)?,
-                )?
+                    parse_ipc_params(params)?;
+                serde_json::to_value(self.delete_credential(&payload.id)?)?
             }
             "credential.exists" => {
                 let payload: DeleteCredentialRequest =
-                    serde_json::from_value(params).map_err(|err| {
-                        IpcError::InvalidParams(err.to_string())
-                    })?;
+                    parse_ipc_params(params)?;
                 serde_json::json!({
-                    "exists": self.service.credential_exists(&payload.id)?,
+                    "exists": self.credential_exists(&payload.id)?,
                 })
             }
             "detect_mail_provider" | "account.detect_provider" => {
                 let payload: DetectMailProviderRequest =
-                    serde_json::from_value(params).map_err(|err| {
-                        IpcError::InvalidParams(err.to_string())
-                    })?;
-                let detected =
-                    ProviderRegistry::detect_provider_dto(&payload.email)
-                        .map_err(|err| {
-                            IpcError::InvalidParams(err.to_string())
-                        })?;
-                serde_json::to_value(detected)?
+                    parse_ipc_params(params)?;
+                serde_json::to_value(
+                    self.detect_mail_provider(&payload.email)?,
+                )?
+            }
+            "test_account_connection" | "account.test_connection" => {
+                let payload: TestAccountConnectionRequest =
+                    parse_ipc_params(params)?;
+                serde_json::to_value(self.test_account_connection(&payload))?
+            }
+            "start_oauth_login" | "account.start_oauth_login" => {
+                let payload: StartOAuthLoginRequest = parse_ipc_params(params)?;
+                serde_json::to_value(self.start_oauth_login(&payload))?
             }
             "create_account" | "account.add" => {
-                let payload: CreateAccountRequest =
-                    serde_json::from_value(params).map_err(|err| {
-                        IpcError::InvalidParams(err.to_string())
-                    })?;
-                let overrides = ServerOverrides {
-                    provider_id: payload.provider_id.clone(),
-                    imap_host: payload.imap_host.clone(),
-                    imap_port: payload.imap_port,
-                    smtp_host: payload.smtp_host.clone(),
-                    smtp_port: payload.smtp_port,
-                    auth_mode: Some(payload.auth_mode),
-                };
-                let resolved =
-                    ProviderRegistry::detect_provider_dto_with_hooks(
-                        &payload.email,
-                        &[],
-                        &[],
-                        Some(&overrides),
-                    )
-                    .map_err(|err| IpcError::InvalidParams(err.to_string()))?;
-                let summary = self
-                    .service
-                    .create_account_with_secret(&payload, &resolved)?;
-                if let Some(sup) = &self.supervisor
-                    && let Ok(records) = self
-                        .service
-                        .list_account_sync_records(Some(&summary.id))
-                {
-                    for rec in records {
-                        sup.ensure_account_worker(rec);
-                    }
-                }
-                serde_json::to_value(summary)?
+                let payload: CreateAccountRequest = parse_ipc_params(params)?;
+                serde_json::to_value(self.create_account(&payload)?)?
+            }
+            "delete_account" | "account.delete" => {
+                let payload: DeleteAccountRequest = parse_ipc_params(params)?;
+                serde_json::to_value(self.delete_account(&payload.account_id)?)?
             }
             "trigger_account_sync" | "account.sync_now" => {
-                let payload: TriggerAccountSyncRequest = if params.is_null() {
-                    TriggerAccountSyncRequest::default()
-                } else {
-                    serde_json::from_value(params).map_err(|err| {
-                        IpcError::InvalidParams(err.to_string())
-                    })?
-                };
-                let outcome = if let Some(sup) = &self.supervisor {
-                    sup.request_sync_blocking(
-                        payload.account_id.as_deref(),
-                        DEFAULT_MANUAL_SYNC_TIMEOUT,
-                    )?
-                } else {
-                    run_account_sync(
-                        &self.service,
-                        self.sync_executor.as_ref(),
-                        payload.account_id.as_deref(),
-                    )?
-                };
-                serde_json::to_value(outcome)?
+                let payload: TriggerAccountSyncRequest =
+                    parse_ipc_optional_params(params)?;
+                serde_json::to_value(
+                    self.trigger_account_sync(payload.account_id.as_deref())?,
+                )?
             }
             "list_messages" | "mail.list_unified" => {
-                let payload: ListMessagesRequest = if params.is_null() {
-                    ListMessagesRequest::default()
-                } else {
-                    serde_json::from_value(params).map_err(|err| {
-                        IpcError::InvalidParams(err.to_string())
-                    })?
-                };
-                serde_json::to_value(self.service.list_messages(&payload)?)?
+                let payload: ListMessagesRequest =
+                    parse_ipc_optional_params(params)?;
+                serde_json::to_value(self.list_messages(&payload)?)?
+            }
+            "get_folder_counts" | "mail.folder_counts" => {
+                let payload: GetFolderCountsRequest =
+                    parse_ipc_optional_params(params)?;
+                serde_json::to_value(
+                    self.get_folder_counts(payload.account_id.as_deref())?,
+                )?
+            }
+            "set_message_starred" | "mail.set_starred" => {
+                let payload: SetMessageStarredRequest =
+                    parse_ipc_params(params)?;
+                serde_json::to_value(self.set_message_starred(&payload)?)?
+            }
+            "restore_messages" | "mail.restore" => {
+                let payload: RestoreMessagesRequest = parse_ipc_params(params)?;
+                serde_json::to_value(self.restore_messages(&payload)?)?
+            }
+            "report_spam" | "mail.report_spam" => {
+                let payload: ReportSpamRequest = parse_ipc_params(params)?;
+                serde_json::to_value(self.report_spam(&payload)?)?
+            }
+            "mark_not_spam" | "mail.mark_not_spam" => {
+                let payload: MarkNotSpamRequest = parse_ipc_params(params)?;
+                serde_json::to_value(self.mark_not_spam(&payload)?)?
             }
             "search_messages" | "mail.search_fts" => {
-                let payload: SearchMessagesRequest =
-                    serde_json::from_value(params).map_err(|err| {
-                        IpcError::InvalidParams(err.to_string())
-                    })?;
-                serde_json::to_value(
-                    self.service.search_messages_filtered(&payload)?,
-                )?
+                let payload: SearchMessagesRequest = parse_ipc_params(params)?;
+                serde_json::to_value(self.search_messages(&payload)?)?
             }
             "get_message_detail" | "mail.get_message" => {
                 let payload: GetMessageDetailRequest =
-                    serde_json::from_value(params).map_err(|err| {
-                        IpcError::InvalidParams(err.to_string())
-                    })?;
+                    parse_ipc_params(params)?;
                 serde_json::to_value(
-                    self.service.get_message_detail(&payload.message_id)?,
+                    self.get_message_detail(&payload.message_id)?,
                 )?
             }
             "mark_message_read" | "mail.mark_read" => {
-                let payload: MarkMessageReadRequest =
-                    serde_json::from_value(params).map_err(|err| {
-                        IpcError::InvalidParams(err.to_string())
-                    })?;
+                let payload: MarkMessageReadRequest = parse_ipc_params(params)?;
                 serde_json::to_value(
-                    self.service.mark_message_read(
+                    self.mark_message_read(
                         &payload.message_id,
                         payload.is_read,
                     )?,
@@ -795,192 +1273,84 @@ impl IpcDispatcher {
             }
             "render_message_html" | "mail.render_html" => {
                 let payload: RenderMessageHtmlRequest =
-                    serde_json::from_value(params).map_err(|err| {
-                        IpcError::InvalidParams(err.to_string())
-                    })?;
-                serde_json::to_value(self.service.render_message_html(
+                    parse_ipc_params(params)?;
+                serde_json::to_value(self.render_message_html(
                     &payload.message_id,
                     payload.allow_remote_images,
                 )?)?
             }
             "get_ai_config" | "ai.get_config" => {
-                serde_json::to_value(self.service.get_ai_config()?)?
+                serde_json::to_value(self.get_ai_config()?)?
             }
             "save_ai_config" | "ai.save_config" => {
-                let payload: AiEngineConfigDto = serde_json::from_value(params)
-                    .map_err(|err| IpcError::InvalidParams(err.to_string()))?;
-                serde_json::to_value(self.service.save_ai_config(&payload)?)?
+                let payload: AiEngineConfigDto = parse_ipc_params(params)?;
+                serde_json::to_value(self.save_ai_config(&payload)?)?
             }
             "probe_ai_slot" | "ai.probe_slot" | "ai.probe_and_benchmark" => {
-                let payload: ProbeAiSlotRequest =
-                    serde_json::from_value(params).map_err(|err| {
-                        IpcError::InvalidParams(err.to_string())
-                    })?;
-                let config = self.service.get_ai_config()?;
-                let cred_id = match payload.slot {
-                    tuulik_core::AiSlotKind::Decision => {
-                        config.decision_slot.credential_id.as_deref()
-                    }
-                    tuulik_core::AiSlotKind::Generative => {
-                        config.generative_slot.credential_id.as_deref()
-                    }
-                };
-                let secret_res =
-                    match cred_id.map(str::trim).filter(|s| !s.is_empty()) {
-                        Some(id) => self.service.get_ai_credential_secret(id),
-                        None => Ok(None),
-                    };
-                let result = match secret_res {
-                    Ok(secret) => probe_ai_slot_sync_with_secret(
-                        &config,
-                        secret,
-                        &payload,
-                        &CancelToken::new(),
-                        DEFAULT_PROBE_TIMEOUT,
-                    ),
-                    Err(err) => {
-                        let provider = match payload.slot {
-                            tuulik_core::AiSlotKind::Decision => config
-                                .decision_slot
-                                .provider
-                                .as_str()
-                                .to_owned(),
-                            tuulik_core::AiSlotKind::Generative => config
-                                .generative_slot
-                                .provider
-                                .as_str()
-                                .to_owned(),
-                        };
-                        let model = payload
-                            .model_override
-                            .as_deref()
-                            .map(str::trim)
-                            .filter(|s| !s.is_empty())
-                            .map_or_else(
-                                || match payload.slot {
-                                    tuulik_core::AiSlotKind::Decision => {
-                                        config.decision_slot.model.clone()
-                                    }
-                                    tuulik_core::AiSlotKind::Generative => {
-                                        config.generative_slot.model.clone()
-                                    }
-                                },
-                                str::to_owned,
-                            );
-                        ProbeAiSlotResponseDto {
-                            ok: false,
-                            slot: payload.slot,
-                            provider,
-                            model,
-                            latency_ms: 0,
-                            message: err.to_string(),
-                            available_models: Vec::new(),
-                        }
-                    }
-                };
-                serde_json::to_value(result)?
+                let payload: ProbeAiSlotRequest = parse_ipc_params(params)?;
+                serde_json::to_value(self.probe_ai_slot(&payload)?)?
             }
             "list_rules" | "triage.list_rules" => {
-                serde_json::to_value(self.service.list_rules()?)?
+                serde_json::to_value(self.list_rules()?)?
             }
             "mark_message_triage" | "triage.mark_message" => {
                 let payload: MarkMessageTriageRequest =
-                    serde_json::from_value(params).map_err(|err| {
-                        IpcError::InvalidParams(err.to_string())
-                    })?;
-                serde_json::to_value(
-                    self.service.mark_message_triage(&payload)?,
-                )?
+                    parse_ipc_params(params)?;
+                serde_json::to_value(self.mark_message_triage(&payload)?)?
             }
             "delete_rule" | "triage.delete_rule" => {
-                let payload: DeleteRuleRequest = serde_json::from_value(params)
-                    .map_err(|err| IpcError::InvalidParams(err.to_string()))?;
-                serde_json::to_value(
-                    self.service.delete_rule(&payload.rule_id)?,
-                )?
+                let payload: DeleteRuleRequest = parse_ipc_params(params)?;
+                serde_json::to_value(self.delete_rule(&payload.rule_id)?)?
             }
             "get_notification_policy" | "bell.get_policy" => {
-                serde_json::to_value(self.service.get_notification_policy()?)?
+                serde_json::to_value(self.get_notification_policy()?)?
             }
             "save_notification_policy" | "bell.save_policy" => {
-                let payload: NotificationPolicyDto =
-                    serde_json::from_value(params).map_err(|err| {
-                        IpcError::InvalidParams(err.to_string())
-                    })?;
-                serde_json::to_value(
-                    self.service.save_notification_policy(&payload)?,
-                )?
+                let payload: NotificationPolicyDto = parse_ipc_params(params)?;
+                serde_json::to_value(self.save_notification_policy(&payload)?)?
             }
             "record_message_behavior" | "analytics.record_behavior" => {
                 let req: RecordMessageBehaviorRequest =
                     parse_ipc_params(params)?;
-                serde_json::to_value(
-                    self.service.record_message_behavior(&req)?,
-                )?
+                serde_json::to_value(self.record_message_behavior(&req)?)?
             }
             "get_analysis_stats" | "analytics.get_stats" => {
                 let req: GetAnalysisStatsRequest =
                     parse_ipc_optional_params(params)?;
-                serde_json::to_value(
-                    self.service.get_analysis_stats(req.window_days)?,
-                )?
+                serde_json::to_value(self.get_analysis_stats(req.window_days)?)?
             }
             "list_distillation_runs" | "distillation.list_runs" => {
                 let req: ListDistillationRunsRequest =
                     parse_ipc_optional_params(params)?;
-                serde_json::to_value(
-                    self.service.list_distillation_runs(req.limit)?,
-                )?
+                serde_json::to_value(self.list_distillation_runs(req.limit)?)?
             }
             "run_distillation" | "distillation.run" => {
                 let req: RunDistillationRequest = parse_ipc_params(params)?;
-                let summary = if let Some(sched) = &self.distill_scheduler {
-                    sched.run_now_blocking(req.tier)?
-                } else {
-                    self.service.run_distillation(req.tier)?
-                };
-                serde_json::to_value(summary)?
+                serde_json::to_value(self.run_distillation(req.tier)?)?
             }
             "rollback_distillation_run" | "distillation.rollback" => {
                 let req: RollbackDistillationRunRequest =
                     parse_ipc_params(params)?;
                 serde_json::to_value(
-                    self.service.rollback_distillation_run(&req.run_id)?,
+                    self.rollback_distillation_run(&req.run_id)?,
                 )?
             }
             "plan_cleanup" | "cleanup.plan" => {
                 let req: PlanCleanupRequest = parse_ipc_params(params)?;
-                serde_json::to_value(self.service.plan_cleanup(&req)?)?
+                serde_json::to_value(self.plan_cleanup(&req)?)?
             }
             "execute_cleanup" | "cleanup.execute" => {
                 let req: ExecuteCleanupRequest = parse_ipc_params(params)?;
-                serde_json::to_value(self.service.execute_cleanup(&req)?)?
+                serde_json::to_value(self.execute_cleanup(&req)?)?
             }
             "resolve_approval_batch" | "approval.resolve_batch" => {
                 let req: ResolveApprovalBatchRequest =
                     parse_ipc_params(params)?;
-                serde_json::to_value(
-                    self.service.resolve_approval_batch(&req)?,
-                )?
+                serde_json::to_value(self.resolve_approval_batch(&req)?)?
             }
             "unsubscribe_sender" | "cleanup.unsubscribe" => {
                 let req: UnsubscribeSenderRequest = parse_ipc_params(params)?;
-                let info = self
-                    .service
-                    .get_message_unsubscribe_info(&req.message_id)?
-                    .ok_or_else(|| {
-                        CoreError::NotFound(format!(
-                            "message `{}`",
-                            req.message_id
-                        ))
-                    })?;
-                let resp = self.unsubscribe_executor.unsubscribe(&info);
-                let _ = self.service.record_unsubscribe_audit(
-                    &info.message_id,
-                    &resp,
-                    "gui_user",
-                )?;
-                serde_json::to_value(resp)?
+                serde_json::to_value(self.unsubscribe_sender(&req.message_id)?)?
             }
             other => return Err(IpcError::UnknownMethod(other.to_owned())),
         };
@@ -1074,6 +1444,7 @@ impl IpcClient {
             token: token.to_owned(),
             client_kind: client_kind.to_owned(),
             protocol_version: IPC_PROTOCOL_VERSION,
+            app_version: Some(env!("CARGO_PKG_VERSION").to_owned()),
         };
         write_bounded_line(reader.get_mut(), &hello)?;
 
@@ -1084,6 +1455,23 @@ impl IpcClient {
         };
         let ack: IpcAuthAck = serde_json::from_str(&ack_line)?;
         if !ack.ok {
+            if ack.protocol_version != IPC_PROTOCOL_VERSION
+                || ack
+                    .error
+                    .as_deref()
+                    .is_some_and(|e| e.contains("protocol version mismatch"))
+            {
+                let server_app_version = if ack.app_version.trim().is_empty() {
+                    "unknown".to_owned()
+                } else {
+                    ack.app_version
+                };
+                return Err(IpcError::ProtocolVersionMismatch {
+                    client_version: IPC_PROTOCOL_VERSION,
+                    server_version: ack.protocol_version,
+                    server_app_version,
+                });
+            }
             return Err(IpcError::Unauthorized);
         }
 
@@ -1451,6 +1839,116 @@ impl IpcClient {
         })?;
         self.call("unsubscribe_sender", params)
     }
+
+    pub fn get_folder_counts(
+        &mut self,
+        account_id: Option<&str>,
+    ) -> Result<FolderCountsDto, IpcError> {
+        let params = serde_json::to_value(GetFolderCountsRequest {
+            account_id: account_id.map(str::to_owned),
+        })?;
+        self.call("get_folder_counts", params)
+    }
+
+    pub fn set_message_starred(
+        &mut self,
+        message_ids: &[String],
+        is_starred: bool,
+    ) -> Result<SetMessageStarredResponseDto, IpcError> {
+        let params = serde_json::to_value(SetMessageStarredRequest {
+            message_ids: message_ids.to_vec(),
+            is_starred,
+        })?;
+        self.call("set_message_starred", params)
+    }
+
+    pub fn restore_messages(
+        &mut self,
+        message_ids: &[String],
+        target_folder: Option<&str>,
+    ) -> Result<MessageFolderActionResponseDto, IpcError> {
+        let params = serde_json::to_value(RestoreMessagesRequest {
+            message_ids: message_ids.to_vec(),
+            target_folder: target_folder.map(str::to_owned),
+        })?;
+        self.call("restore_messages", params)
+    }
+
+    pub fn report_spam(
+        &mut self,
+        message_ids: &[String],
+    ) -> Result<MessageFolderActionResponseDto, IpcError> {
+        let params = serde_json::to_value(ReportSpamRequest {
+            message_ids: message_ids.to_vec(),
+        })?;
+        self.call("report_spam", params)
+    }
+
+    pub fn mark_not_spam(
+        &mut self,
+        message_ids: &[String],
+    ) -> Result<MessageFolderActionResponseDto, IpcError> {
+        let params = serde_json::to_value(MarkNotSpamRequest {
+            message_ids: message_ids.to_vec(),
+        })?;
+        self.call("mark_not_spam", params)
+    }
+
+    pub fn test_account_connection(
+        &mut self,
+        req: &TestAccountConnectionRequest,
+    ) -> Result<TestAccountConnectionResponseDto, IpcError> {
+        let params = serde_json::to_value(req)?;
+        self.set_io_timeout(Some(DEFAULT_CONNECTION_PROBE_IPC_TIMEOUT))?;
+        let res = self.call("test_account_connection", params);
+        let _ = self.set_io_timeout(Some(DEFAULT_IPC_IO_TIMEOUT));
+        res
+    }
+
+    pub fn start_oauth_login(
+        &mut self,
+        req: &StartOAuthLoginRequest,
+    ) -> Result<StartOAuthLoginResponseDto, IpcError> {
+        let params = serde_json::to_value(req)?;
+        self.set_io_timeout(Some(DEFAULT_OAUTH_IPC_TIMEOUT))?;
+        let res = self.call("start_oauth_login", params);
+        let _ = self.set_io_timeout(Some(DEFAULT_IPC_IO_TIMEOUT));
+        res
+    }
+
+    pub fn delete_account(
+        &mut self,
+        account_id: &str,
+    ) -> Result<DeleteAccountResponseDto, IpcError> {
+        let params = serde_json::to_value(DeleteAccountRequest {
+            account_id: account_id.to_owned(),
+        })?;
+        self.call("delete_account", params)
+    }
+}
+
+fn block_on_isolated<F, T>(fut: F) -> Result<T, std::io::Error>
+where
+    F: std::future::Future<Output = T> + Send,
+    T: Send,
+{
+    if tokio::runtime::Handle::try_current().is_err() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?;
+        return Ok(rt.block_on(fut));
+    }
+    std::thread::scope(|s| {
+        let handle = s.spawn(move || {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()?;
+            Ok(rt.block_on(fut))
+        });
+        handle.join().map_err(|_| {
+            std::io::Error::other("isolated async IPC worker thread panicked")
+        })?
+    })
 }
 
 fn parse_ipc_params<T: DeserializeOwned>(params: Value) -> Result<T, IpcError> {

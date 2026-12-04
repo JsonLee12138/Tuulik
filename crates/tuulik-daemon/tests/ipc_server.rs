@@ -82,6 +82,12 @@ fn valid_auth_handshake_and_day1_rpc_roundtrip_with_strict_permissions() {
     .expect("authenticated connect");
 
     client.ping().expect("system.ping");
+    let ping_resp = client
+        .call_raw("system.ping", Value::Null)
+        .expect("raw ping");
+    let ping_val = ping_resp.result.expect("ping result");
+    assert_eq!(ping_val["protocolVersion"], IPC_PROTOCOL_VERSION);
+    assert_eq!(ping_val["appVersion"], env!("CARGO_PKG_VERSION"));
 
     let status = client.get_daemon_status().expect("system.status");
     assert!(status.connected);
@@ -144,6 +150,12 @@ fn rejects_wrong_token_empty_token_and_unauthenticated_requests() {
     let ack: IpcAuthAck =
         serde_json::from_str(ack_line.trim()).expect("parse ack");
     assert!(!ack.ok);
+    assert_eq!(ack.protocol_version, IPC_PROTOCOL_VERSION);
+    assert_eq!(ack.app_version, env!("CARGO_PKG_VERSION"));
+    assert_eq!(
+        ack.error.as_deref(),
+        Some("authentication handshake required")
+    );
 
     // Next read must observe EOF because the server disconnected immediately.
     let mut after = String::new();
@@ -231,10 +243,16 @@ fn single_instance_lock_rejects_second_daemon_and_recovers_after_shutdown() {
     let duplicate = DaemonServer::start(DaemonConfig::for_data_dir(
         dir.path().to_path_buf(),
     ));
-    assert!(
-        matches!(duplicate, Err(IpcError::AlreadyRunning { .. })),
-        "expected AlreadyRunning error for duplicate daemon"
-    );
+    match duplicate {
+        Err(IpcError::AlreadyRunning { holder_pid, .. }) => {
+            assert_eq!(
+                holder_pid,
+                Some(std::process::id()),
+                "lock holder PID must match live daemon PID"
+            );
+        }
+        other => panic!("expected AlreadyRunning error, got {other:?}"),
+    }
 
     // Stopping the first daemon releases `daemon.lock`.
     first.shutdown();
@@ -349,6 +367,15 @@ fn rejects_oversized_auth_hello_wrong_protocol_version_and_redacts_request_debug
     let ack: IpcAuthAck =
         serde_json::from_str(ack_line.trim()).expect("parse ack");
     assert!(!ack.ok);
+    assert_eq!(ack.protocol_version, IPC_PROTOCOL_VERSION);
+    assert_eq!(ack.app_version, env!("CARGO_PKG_VERSION"));
+    assert!(
+        ack.error
+            .as_deref()
+            .is_some_and(|e| e.contains("protocol version mismatch")),
+        "expected diagnostic mismatch error, got: {:?}",
+        ack.error
+    );
 
     let mut eof_buf = String::new();
     assert_eq!(
@@ -473,4 +500,254 @@ fn refuses_stale_non_socket_file_and_symlink_at_socket_path() {
     ));
     assert!(matches!(err2, Err(IpcError::Protocol(_))));
     assert!(std::fs::symlink_metadata(&link_sock).is_ok());
+}
+
+#[derive(Debug)]
+struct StubOAuthRunner;
+
+impl tuulik_daemon::OAuthLoginRunner for StubOAuthRunner {
+    fn start_oauth_login<'a>(
+        &'a self,
+        req: &'a tuulik_core::StartOAuthLoginRequest,
+    ) -> tuulik_daemon::BoxOAuthLoginFuture<'a> {
+        Box::pin(async move {
+            if req.client_id_override.as_deref().unwrap_or("").is_empty() {
+                tuulik_core::StartOAuthLoginResponseDto {
+                    status: tuulik_core::OAuthLoginStatus::ClientIdRequired,
+                    email: None,
+                    access_token_expires_at: None,
+                    token_payload_json: None,
+                    message: "clientId required".to_owned(),
+                }
+            } else {
+                tuulik_core::StartOAuthLoginResponseDto {
+                    status: tuulik_core::OAuthLoginStatus::Authorized,
+                    email: Some("oauth-ipc@gmail.com".to_owned()),
+                    access_token_expires_at: Some(
+                        "2030-01-01T00:00:00Z".to_owned(),
+                    ),
+                    token_payload_json: Some(
+                        r#"{"accessToken":"ya29.ipc"}"#.to_owned(),
+                    ),
+                    message: "ok".to_owned(),
+                }
+            }
+        })
+    }
+}
+
+#[derive(Debug)]
+struct StubConnectionTester;
+
+impl tuulik_daemon::AccountConnectionTester for StubConnectionTester {
+    fn test_connection<'a>(
+        &'a self,
+        req: &'a tuulik_core::TestAccountConnectionRequest,
+    ) -> tuulik_daemon::BoxConnectionTestFuture<'a> {
+        Box::pin(async move {
+            if req.secret == "good-secret" {
+                tuulik_core::TestAccountConnectionResponseDto {
+                    ok: true,
+                    imap_latency_ms: Some(7),
+                    detected_capabilities: vec![
+                        "IMAP4REV1".to_owned(),
+                        "IDLE".to_owned(),
+                    ],
+                    message: "Connected".to_owned(),
+                }
+            } else {
+                tuulik_core::TestAccountConnectionResponseDto {
+                    ok: false,
+                    imap_latency_ms: None,
+                    detected_capabilities: Vec::new(),
+                    message: "authentication failed".to_owned(),
+                }
+            }
+        })
+    }
+}
+
+#[test]
+fn polish_sprint_ipc_commands_folder_filtering_probe_oauth_and_delete() {
+    use tuulik_core::{
+        AuthMode, CleanupAction, CreateAccountRequest, ExecuteCleanupRequest,
+        ListMessagesRequest, NewMessage, OAuthLoginStatus, ReportSpamRequest,
+        StartOAuthLoginRequest, TestAccountConnectionRequest, TriageSource,
+        Urgency,
+    };
+
+    let dir = TempDir::new().expect("tempdir");
+    let config = DaemonConfig::for_data_dir(dir.path().to_path_buf())
+        .with_file_root_key()
+        .with_connection_tester(std::sync::Arc::new(StubConnectionTester))
+        .with_oauth_login_runner(std::sync::Arc::new(StubOAuthRunner))
+        .with_supervisor_enabled(false);
+    let server = DaemonServer::start(config).expect("start daemon server");
+
+    let acc = server
+        .service()
+        .create_account_with_secret(
+            &CreateAccountRequest {
+                email: "polish@163.com".to_owned(),
+                display_name: "Polish".to_owned(),
+                provider_id: Some("netease_163".to_owned()),
+                auth_mode: AuthMode::AppPassword,
+                imap_host: None,
+                imap_port: None,
+                smtp_host: None,
+                smtp_port: None,
+                secret: "app-pw-123".to_owned(),
+            },
+            &tuulik_mail::ProviderRegistry::detect_provider_dto(
+                "polish@163.com",
+            )
+            .expect("detect"),
+        )
+        .expect("create account");
+
+    for (idx, id) in ["m-inbox", "m-arch", "m-spam", "m-trash"]
+        .into_iter()
+        .enumerate()
+    {
+        server
+            .service()
+            .add_message(&NewMessage {
+                id: id.to_owned(),
+                account_id: acc.id.clone(),
+                remote_uid: (idx + 1).cast_signed() as i64,
+                thread_id: format!("t-{id}"),
+                from_name: None,
+                from_email: "sender@example.com".to_owned(),
+                from_domain: "example.com".to_owned(),
+                subject: format!("Sub {id}"),
+                snippet: "Body".to_owned(),
+                body_text: "Body".to_owned(),
+                category_id: "newsletter".to_owned(),
+                urgency: Urgency::Digest,
+                triage_source: TriageSource::L0Rule,
+                is_read: false,
+                is_starred: false,
+                received_at: 1_700_000_100 + idx.cast_signed() as i64,
+            })
+            .expect("insert message");
+    }
+
+    server
+        .service()
+        .execute_cleanup(&ExecuteCleanupRequest {
+            action: CleanupAction::Archive,
+            message_ids: vec!["m-arch".to_owned()],
+            urgent_interactive: None,
+            reason: None,
+        })
+        .expect("archive m-arch");
+    server
+        .service()
+        .execute_cleanup(&ExecuteCleanupRequest {
+            action: CleanupAction::Trash,
+            message_ids: vec!["m-trash".to_owned()],
+            urgent_interactive: None,
+            reason: None,
+        })
+        .expect("trash m-trash");
+    server
+        .service()
+        .report_spam(&ReportSpamRequest {
+            message_ids: vec!["m-spam".to_owned()],
+        })
+        .expect("spam m-spam");
+
+    let mut client = IpcClient::connect_from_data_dir(
+        server.endpoint(),
+        server.data_dir(),
+        "polish-ipc-test",
+    )
+    .expect("connect");
+
+    // Default `list_messages` returns only inbox.
+    let inbox = client
+        .list_messages(&ListMessagesRequest {
+            account_id: Some(acc.id.clone()),
+            category_id: None,
+            folder_role: None,
+            unread_only: None,
+            limit: Some(20),
+            offset: Some(0),
+        })
+        .expect("list inbox");
+    assert_eq!(inbox.total, 1);
+    assert_eq!(inbox.items[0].id, "m-inbox");
+    assert_eq!(inbox.items[0].folder_role, "inbox");
+
+    let starred = client
+        .set_message_starred(&["m-inbox".to_owned()], true)
+        .expect("star");
+    assert_eq!(starred.updated_count, 1);
+
+    let counts = client
+        .get_folder_counts(Some(&acc.id))
+        .expect("folder counts");
+    assert_eq!(counts.inbox_total, 1);
+    assert_eq!(counts.starred_total, 1);
+    assert_eq!(counts.archive_total, 1);
+    assert_eq!(counts.spam_total, 1);
+    assert_eq!(counts.trash_total, 1);
+
+    let spam_res = client.report_spam(&["m-inbox".to_owned()]).expect("spam");
+    assert_eq!(spam_res.affected_count, 1);
+    let unspam = client
+        .mark_not_spam(&["m-inbox".to_owned()])
+        .expect("mark not spam");
+    assert_eq!(unspam.affected_count, 1);
+    let restored = client
+        .restore_messages(
+            &["m-trash".to_owned(), "m-arch".to_owned()],
+            Some("inbox"),
+        )
+        .expect("restore");
+    assert_eq!(restored.affected_count, 2);
+
+    let ok_probe = client
+        .test_account_connection(&TestAccountConnectionRequest {
+            email: "polish@163.com".to_owned(),
+            provider_id: Some("netease_163".to_owned()),
+            auth_mode: AuthMode::AppPassword,
+            imap_host: None,
+            imap_port: None,
+            smtp_host: None,
+            smtp_port: None,
+            secret: "good-secret".to_owned(),
+        })
+        .expect("probe ok");
+    assert!(ok_probe.ok);
+    assert_eq!(ok_probe.imap_latency_ms, Some(7));
+
+    let oauth_req = client
+        .start_oauth_login(&StartOAuthLoginRequest {
+            provider_id: "gmail".to_owned(),
+            email_hint: None,
+            client_id_override: None,
+            client_secret_override: None,
+        })
+        .expect("oauth clientIdRequired");
+    assert_eq!(oauth_req.status, OAuthLoginStatus::ClientIdRequired);
+
+    let oauth_ok = client
+        .start_oauth_login(&StartOAuthLoginRequest {
+            provider_id: "gmail".to_owned(),
+            email_hint: None,
+            client_id_override: Some("cid-123".to_owned()),
+            client_secret_override: None,
+        })
+        .expect("oauth ok");
+    assert_eq!(oauth_ok.status, OAuthLoginStatus::Authorized);
+    assert_eq!(oauth_ok.email.as_deref(), Some("oauth-ipc@gmail.com"));
+
+    let del = client.delete_account(&acc.id).expect("delete account");
+    assert!(del.deleted);
+    let del_again = client.delete_account(&acc.id).expect("idempotent delete");
+    assert!(!del_again.deleted);
+
+    drop(client);
+    server.shutdown();
 }

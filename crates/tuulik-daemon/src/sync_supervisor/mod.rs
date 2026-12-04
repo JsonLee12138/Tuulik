@@ -473,6 +473,22 @@ impl SyncSupervisorHandle {
         workers_guard.insert(account_id, handle);
     }
 
+    /// Stop and remove any background worker, cached status, and pending manual
+    /// sync entries for a deleted `account_id`.
+    pub fn remove_account_worker(&self, account_id: &str) {
+        if let Ok(mut workers_guard) = self.workers.write()
+            && let Some(handle) = workers_guard.remove(account_id)
+        {
+            handle.abort();
+        }
+        if let Ok(mut map) = self.statuses.write() {
+            map.remove(account_id);
+        }
+        if let Ok(mut pending) = self.pending_manual_syncs.lock() {
+            pending.remove(account_id);
+        }
+    }
+
     /// Capture an instantaneous snapshot of all supervised accounts without
     /// blocking any IMAP I/O.
     pub fn snapshot(&self) -> SupervisorSnapshot {

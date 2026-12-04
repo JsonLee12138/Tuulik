@@ -182,6 +182,7 @@ fn phase2_seven_commands_camel_case_contract_and_zero_secret_leak() {
             serde_json::to_value(ListMessagesRequest {
                 account_id: Some(account_id.clone()),
                 category_id: None,
+                folder_role: None,
                 unread_only: Some(false),
                 limit: Some(1),
                 offset: Some(0),
@@ -203,6 +204,7 @@ fn phase2_seven_commands_camel_case_contract_and_zero_secret_leak() {
         .list_messages(&ListMessagesRequest {
             account_id: Some(account_id.clone()),
             category_id: None,
+            folder_role: None,
             unread_only: Some(true),
             limit: Some(10),
             offset: Some(0),

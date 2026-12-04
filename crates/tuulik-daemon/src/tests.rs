@@ -150,6 +150,7 @@ fn ipc_endpoint_respects_posix_socket_limit_and_dispatches_day1_methods() {
                 token: "wrong".to_owned(),
                 client_kind: "tauri".to_owned(),
                 protocol_version: IPC_PROTOCOL_VERSION,
+                app_version: None,
             })
             .is_err()
     );
@@ -159,8 +160,22 @@ fn ipc_endpoint_respects_posix_socket_limit_and_dispatches_day1_methods() {
             token: "tok-12345".to_owned(),
             client_kind: "tauri".to_owned(),
             protocol_version: IPC_PROTOCOL_VERSION,
+            app_version: Some("0.1.0".to_owned()),
         })
         .expect("valid token");
+    assert!(matches!(
+        runtime.ipc.authenticate(&IpcAuthHello {
+            token: "tok-12345".to_owned(),
+            client_kind: "old-cli".to_owned(),
+            protocol_version: 1,
+            app_version: Some("0.0.1".to_owned()),
+        }),
+        Err(IpcError::ProtocolVersionMismatch {
+            client_version: 1,
+            server_version: IPC_PROTOCOL_VERSION,
+            ..
+        })
+    ));
 
     for method in [
         "get_daemon_status",
@@ -254,6 +269,7 @@ fn ipc_sanitizes_malicious_user_redacts_hello_debug_and_rejects_empty_token() {
         token: String::new(),
         client_kind: "tauri".to_owned(),
         protocol_version: IPC_PROTOCOL_VERSION,
+        app_version: None,
     };
     assert!(matches!(
         empty_token_runtime.ipc.authenticate(&empty_hello),
@@ -265,6 +281,7 @@ fn ipc_sanitizes_malicious_user_redacts_hello_debug_and_rejects_empty_token() {
         token: "super-secret-ipc-token-xyz".to_owned(),
         client_kind: "tauri".to_owned(),
         protocol_version: IPC_PROTOCOL_VERSION,
+        app_version: None,
     };
     let debug_str = format!("{secret_hello:?}");
     assert!(!debug_str.contains("super-secret-ipc-token-xyz"));
@@ -879,4 +896,261 @@ fn distill_overlap_guard_and_subprocess_auth_cross_os_fail_closed() {
             .execute(&foreign_plan)
             .expect("foreign OS plan must fail closed")
     );
+}
+
+#[test]
+fn tri_platform_browser_open_plan_validates_scheme_and_control_bytes() {
+    use crate::oauth_login::BrowserOpenPlan;
+
+    let mac = BrowserOpenPlan::for_os(
+        DesktopOs::MacOs,
+        "https://accounts.google.com/o/oauth2/v2/auth?state=abc",
+    )
+    .expect("macos plan");
+    assert_eq!(mac.program, "open");
+    assert_eq!(
+        mac.args,
+        vec!["https://accounts.google.com/o/oauth2/v2/auth?state=abc"]
+    );
+
+    let linux = BrowserOpenPlan::for_os(
+        DesktopOs::Linux,
+        "https://login.microsoftonline.com/common/oauth2/v2.0/authorize",
+    )
+    .expect("linux plan");
+    assert_eq!(linux.program, "xdg-open");
+
+    let win = BrowserOpenPlan::for_os(
+        DesktopOs::Windows,
+        "http://127.0.0.1:42100/oauth/callback?state=ok",
+    )
+    .expect("windows plan");
+    assert_eq!(win.program, "rundll32");
+    assert_eq!(win.args[0], "url.dll,FileProtocolHandler");
+
+    assert!(
+        BrowserOpenPlan::for_os(DesktopOs::MacOs, "file:///etc/passwd")
+            .is_err()
+    );
+    assert!(
+        BrowserOpenPlan::for_os(DesktopOs::Linux, "javascript:alert(1)")
+            .is_err()
+    );
+    assert!(
+        BrowserOpenPlan::for_os(
+            DesktopOs::Windows,
+            "https://example.com\n--evil"
+        )
+        .is_err()
+    );
+}
+
+#[tokio::test]
+async fn live_account_connection_tester_handles_success_auth_fail_and_redaction()
+ {
+    use std::sync::Arc;
+
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    use tokio::net::{TcpListener, TcpStream};
+    use tuulik_core::{AuthMode, TestAccountConnectionRequest};
+    use tuulik_mail::MailError;
+
+    use crate::account_probe::LiveAccountConnectionTester;
+    use crate::sync_runner::{
+        AsyncImapStream, BoxImapStreamFuture, ImapStreamConnector,
+    };
+
+    #[derive(Debug)]
+    struct LocalTcpImapConnector(std::net::SocketAddr);
+
+    impl ImapStreamConnector for LocalTcpImapConnector {
+        fn connect<'a>(
+            &'a self,
+            _host: &'a str,
+            _port: u16,
+        ) -> BoxImapStreamFuture<'a> {
+            let addr = self.0;
+            Box::pin(async move {
+                let tcp = TcpStream::connect(addr)
+                    .await
+                    .map_err(|e| MailError::Transport(e.to_string()))?;
+                let boxed: Box<dyn AsyncImapStream> = Box::new(tcp);
+                Ok(boxed)
+            })
+        }
+    }
+
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    tokio::spawn(async move {
+        for attempt in 0..2 {
+            let Ok((sock, _)) = listener.accept().await else {
+                break;
+            };
+            tokio::spawn(async move {
+                let mut reader = BufReader::new(sock);
+                let _ = reader
+                    .get_mut()
+                    .write_all(b"* OK [CAPABILITY IMAP4rev1] Mock\r\n")
+                    .await;
+                let mut line = String::new();
+                loop {
+                    line.clear();
+                    let n = reader.read_line(&mut line).await.unwrap_or(0);
+                    if n == 0 {
+                        break;
+                    }
+                    let mut parts = line.trim_end().splitn(2, ' ');
+                    let tag = parts.next().unwrap_or("");
+                    let cmd = parts.next().unwrap_or("").to_ascii_uppercase();
+                    if cmd == "CAPABILITY" {
+                        let _ = reader
+                            .get_mut()
+                            .write_all(
+                                format!(
+                                    "* CAPABILITY IMAP4rev1 IDLE UIDPLUS\r\n{tag} OK\r\n"
+                                )
+                                .as_bytes(),
+                            )
+                            .await;
+                    } else if cmd.starts_with("LOGIN ") {
+                        if attempt == 0 {
+                            let _ = reader
+                                .get_mut()
+                                .write_all(
+                                    format!("{tag} OK Logged in\r\n")
+                                        .as_bytes(),
+                                )
+                                .await;
+                        } else {
+                            let _ = reader
+                                .get_mut()
+                                .write_all(
+                                    format!("{tag} NO [AUTHENTICATIONFAILED] Rejected bad-probe-pw-xyz\r\n")
+                                        .as_bytes(),
+                                )
+                                .await;
+                        }
+                    } else if cmd == "LOGOUT" {
+                        let _ = reader
+                            .get_mut()
+                            .write_all(
+                                format!("* BYE\r\n{tag} OK\r\n").as_bytes(),
+                            )
+                            .await;
+                        break;
+                    } else {
+                        let _ = reader
+                            .get_mut()
+                            .write_all(format!("{tag} OK\r\n").as_bytes())
+                            .await;
+                    }
+                }
+            });
+        }
+    });
+
+    let tester = LiveAccountConnectionTester::with_connector(
+        Arc::new(LocalTcpImapConnector(addr)),
+        std::time::Duration::from_secs(3),
+    );
+    let ok = tester
+        .test_connection_async(&TestAccountConnectionRequest {
+            email: "probe@qq.com".to_owned(),
+            provider_id: Some("qq".to_owned()),
+            auth_mode: AuthMode::AppPassword,
+            imap_host: Some("127.0.0.1".to_owned()),
+            imap_port: Some(addr.port()),
+            smtp_host: None,
+            smtp_port: None,
+            secret: "good-probe-pw".to_owned(),
+        })
+        .await;
+    assert!(ok.ok, "expected probe ok, got: {ok:?}");
+    assert!(ok.imap_latency_ms.is_some());
+    assert!(ok.detected_capabilities.contains(&"IDLE".to_owned()));
+
+    let fail = tester
+        .test_connection_async(&TestAccountConnectionRequest {
+            email: "probe@qq.com".to_owned(),
+            provider_id: Some("qq".to_owned()),
+            auth_mode: AuthMode::AppPassword,
+            imap_host: Some("127.0.0.1".to_owned()),
+            imap_port: Some(addr.port()),
+            smtp_host: None,
+            smtp_port: None,
+            secret: "bad-probe-pw-xyz".to_owned(),
+        })
+        .await;
+    assert!(!fail.ok);
+    assert!(
+        !fail.message.contains("bad-probe-pw-xyz"),
+        "connection probe error must redact secret: {}",
+        fail.message
+    );
+}
+
+#[tokio::test]
+async fn live_oauth_login_runner_handles_client_id_required_and_unsupported_provider()
+ {
+    use std::sync::Arc;
+
+    use tuulik_core::{OAuthLoginStatus, StartOAuthLoginRequest};
+    use tuulik_mail::{
+        BoxOAuthFuture, BrowserOpener, OAuthHttpClient, OAuthHttpResponse,
+    };
+
+    use crate::oauth_login::LiveOAuthLoginRunner;
+
+    #[derive(Debug)]
+    struct UnusedHttp;
+    impl OAuthHttpClient for UnusedHttp {
+        fn post_form<'a>(
+            &'a self,
+            _url: &'a str,
+            _form_fields: &'a [(String, String)],
+        ) -> BoxOAuthFuture<'a, OAuthHttpResponse> {
+            Box::pin(async {
+                Ok(OAuthHttpResponse {
+                    status: 500,
+                    body: String::new(),
+                })
+            })
+        }
+    }
+
+    struct UnusedBrowser;
+    impl BrowserOpener for UnusedBrowser {
+        fn open_url(&self, _url: &str) -> Result<(), tuulik_mail::MailError> {
+            Ok(())
+        }
+    }
+
+    let runner = LiveOAuthLoginRunner::with_components(
+        Arc::new(UnusedHttp),
+        Arc::new(UnusedBrowser),
+        std::time::Duration::from_secs(2),
+        Arc::new(|_| None),
+    );
+
+    let missing_cid = runner
+        .start_oauth_login_async(&StartOAuthLoginRequest {
+            provider_id: "gmail".to_owned(),
+            email_hint: Some("alice@gmail.com".to_owned()),
+            client_id_override: None,
+            client_secret_override: None,
+        })
+        .await;
+    assert_eq!(missing_cid.status, OAuthLoginStatus::ClientIdRequired);
+    assert!(missing_cid.token_payload_json.is_none());
+
+    let unsupported = runner
+        .start_oauth_login_async(&StartOAuthLoginRequest {
+            provider_id: "qq".to_owned(),
+            email_hint: None,
+            client_id_override: Some("cid".to_owned()),
+            client_secret_override: None,
+        })
+        .await;
+    assert_eq!(unsupported.status, OAuthLoginStatus::Failed);
 }
