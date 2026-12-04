@@ -360,6 +360,7 @@ mod tests {
             sync_status: SyncStatus::Idle,
             unread_count: 2,
             last_sync_at: Some("2026-12-03T12:30:00Z".to_owned()),
+            last_error: None,
         }]);
         assert_eq!(fallback.idling_accounts, 1);
         assert!(fallback.status_line.contains("1/1 个账号保活中"));
