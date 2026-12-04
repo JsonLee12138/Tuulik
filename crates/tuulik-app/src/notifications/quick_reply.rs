@@ -9,8 +9,6 @@ use tuulik_core::{
     SendQuickReplyResponseDto, Urgency,
 };
 use tuulik_daemon::build_quick_reply_receipt_payload;
-#[cfg(any(target_os = "windows", test))]
-use tuulik_daemon::{escape_xml_text, sanitize_notification_text};
 
 use super::GuiNotificationSink;
 
@@ -22,71 +20,14 @@ pub const TUULIK_CAT_REPLY: &str = "TUULIK_CAT_REPLY";
 #[cfg(any(target_os = "macos", test))]
 pub const TUULIK_ACT_QUICK_REPLY: &str = "TUULIK_ACT_QUICK_REPLY";
 
-/// Linux D-Bus `org.freedesktop.Notifications` action key for quick reply.
-#[cfg(any(target_os = "linux", test))]
-pub const LINUX_ACT_QUICK_REPLY: &str = "quick_reply";
+#[cfg(test)]
+pub use super::linux_plan::LINUX_ACT_QUICK_REPLY;
 
 /// Whether a notification payload should attach inline quick-reply controls.
 pub const fn supports_inline_quick_reply(
     payload: &NotificationPayload,
 ) -> bool {
     payload.reply_capable && payload.otp_code.is_none()
-}
-
-/// Render Windows interactive Toast XML (`<input id="replyText"/>` + `<action>`
-/// when `supports_inline_quick_reply(payload)` is true).
-///
-/// Intentionally separate from `tuulik_daemon::WindowsNotificationAdapter::render_toast_xml`
-/// so headless daemon notification tests remain untouched.
-#[cfg(any(target_os = "windows", test))]
-pub fn render_interactive_toast_xml(
-    notification_id: &str,
-    payload: &NotificationPayload,
-) -> String {
-    let title =
-        escape_xml_text(&sanitize_notification_text(&payload.title, 160));
-    let body = escape_xml_text(&sanitize_notification_text(&payload.body, 400));
-    let otp_line =
-        payload
-            .otp_code
-            .as_deref()
-            .map_or_else(String::new, |code| {
-                let safe =
-                    escape_xml_text(&sanitize_notification_text(code, 32));
-                format!("<text>一键复制验证码: {safe}</text>")
-            });
-    let actions = if supports_inline_quick_reply(payload) {
-        let safe_nid = escape_xml_text(notification_id);
-        format!(
-            "<actions><input id=\"replyText\" type=\"text\"/><action content=\"发送\" hint-inputId=\"replyText\" arguments=\"action=quick_reply&amp;nid={safe_nid}\" activationType=\"foreground\"/></actions>"
-        )
-    } else {
-        String::new()
-    };
-
-    format!(
-        "<toast><visual><binding template=\"ToastGeneric\"><text>{title}</text><text>{body}</text>{otp_line}</binding></visual>{actions}</toast>"
-    )
-}
-
-/// Parse `"action=quick_reply&nid=..."` arguments from Windows Toast
-/// activation callbacks.
-#[cfg(any(target_os = "windows", test))]
-pub fn parse_windows_toast_activation(
-    args: &str,
-) -> (Option<&str>, Option<&str>) {
-    let mut action = None;
-    let mut nid = None;
-    for pair in args.split('&') {
-        if let Some((k, v)) = pair.split_once('=') {
-            match k.trim() {
-                "action" => action = Some(v.trim()),
-                "nid" => nid = Some(v.trim()),
-                _ => {}
-            }
-        }
-    }
-    (action, nid)
 }
 
 /// Execute an inline notification quick reply on a background thread so OS

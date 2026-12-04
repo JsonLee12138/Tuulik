@@ -44,16 +44,10 @@ impl NotificationAdapter for MacOsNotificationAdapter {
                 format!("一键复制验证码: {safe_code}")
             });
 
-        let mut env_vars = vec![
+        let env_vars = vec![
             ("TUULIK_NOTIFY_TITLE".to_owned(), title.clone()),
             ("TUULIK_NOTIFY_BODY".to_owned(), body.clone()),
         ];
-        if let Some(otp) = &payload.otp_code {
-            env_vars.push((
-                "TUULIK_NOTIFY_OTP".to_owned(),
-                sanitize_notification_text(otp, 32),
-            ));
-        }
 
         NotificationDispatchPlan {
             os: DesktopOs::MacOs,

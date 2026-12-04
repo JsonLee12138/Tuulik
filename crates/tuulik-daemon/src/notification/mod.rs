@@ -395,6 +395,10 @@ impl BellDispatchSink for BellRuntimeSink {
                 dispatch.account_email.as_deref(),
                 dispatch.has_list_headers,
                 dispatch.extracted_otp.is_some(),
+            ) && self.service.compute_message_reply_capable(
+                &dispatch.message_id,
+                &dispatch.from_email,
+                dispatch.extracted_otp.is_some(),
             ),
         };
         let (_, hhmm) = self.clock.now_local_date_and_hhmm();
@@ -587,6 +591,10 @@ mod tests {
         assert!(!plan.args[4].contains('\0'));
         assert!(!plan.args[4].contains('\n'));
         assert!(plan.args[5].contains("一键复制验证码: 482910"));
+        assert!(
+            !plan.env_vars.iter().any(|(k, _)| k == "TUULIK_NOTIFY_OTP"),
+            "plaintext OTP must never be injected into child process env"
+        );
     }
 
     #[test]
@@ -666,6 +674,10 @@ mod tests {
         let xml = WindowsNotificationAdapter::render_toast_xml(&hostile);
         assert!(xml.contains("&lt;script&gt;&amp;&quot;&apos;"));
         assert!(xml.contains("一键复制验证码: 482910"));
+        assert!(
+            !plan.env_vars.iter().any(|(k, _)| k == "TUULIK_NOTIFY_OTP"),
+            "plaintext OTP must never be injected into child process env"
+        );
         assert_eq!(escape_xml_text("<a&\"'>"), "&lt;a&amp;&quot;&apos;&gt;");
         assert_eq!(sanitize_notification_text("hi\0\n\tworld", 32), "hi world");
     }

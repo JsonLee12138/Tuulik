@@ -19,7 +19,7 @@ use crate::approval::{
 };
 use crate::bell::{
     BellMailEvent, BellRouteOutcome, DigestFlushOutcome, PreparedBellAction,
-    PreparedDigestFlush, prepare_bell_dispatch, prepare_due_digest_flush,
+    PreparedDigestBatch, prepare_bell_dispatch, prepare_due_digest_batch,
 };
 use crate::cleanup::approval_exec::PreparedApprovalContext;
 use crate::credentials::{
@@ -43,7 +43,7 @@ use crate::dto::{
 };
 use crate::dto_phase3::{
     AiEngineConfigDto, DecisionSlotProvider, DeleteRuleResponseDto,
-    FailedReplyDraftDto, MarkMessageTriageRequest,
+    FailedReplyDraftDto, ListDigestBatchResponseDto, MarkMessageTriageRequest,
     MarkMessageTriageResponseDto, NotificationPolicyDto, RulesListResponseDto,
     SendQuickReplyRequest, SendQuickReplyResponseDto,
     validate_ai_engine_config, validate_notification_policy,
@@ -1289,7 +1289,7 @@ impl TuulikService {
     /// provided dedupe slot key (for example `"YYYY-MM-DD HH:MM"` so identical
     /// wall-clock slots flush on consecutive calendar days).
     ///
-    /// Never holds the `Storage` mutex across [`NotificationSink::send`].
+    /// Never holds the `Storage` mutex across [`NotificationSink::send_digest_batch`].
     pub fn flush_digest_notifications_with_key(
         &self,
         current_hhmm: &str,
@@ -1301,7 +1301,7 @@ impl TuulikService {
         let prepared = {
             let storage = self.lock_storage()?;
             let policy = storage.get_notification_policy()?;
-            let res = prepare_due_digest_flush(
+            let res = prepare_due_digest_batch(
                 &storage,
                 &policy,
                 current_hhmm,
@@ -1314,24 +1314,81 @@ impl TuulikService {
             res?
         };
         match prepared {
-            PreparedDigestFlush::Empty => Ok(DigestFlushOutcome::Empty),
-            PreparedDigestFlush::DeferredQuietHours { pending_count } => {
+            PreparedDigestBatch::Empty => Ok(DigestFlushOutcome::Empty),
+            PreparedDigestBatch::StaleOnly { stale_ids } => {
+                let _ =
+                    self.lock_storage()?.mark_digest_items_flushed_with_batch(
+                        &stale_ids, now_secs, None,
+                    )?;
+                Ok(DigestFlushOutcome::Empty)
+            }
+            PreparedDigestBatch::DeferredQuietHours { pending_count } => {
                 Ok(DigestFlushOutcome::DeferredQuietHours { pending_count })
             }
-            PreparedDigestFlush::NotDueYet { pending_count } => {
+            PreparedDigestBatch::NotDueYet { pending_count } => {
                 Ok(DigestFlushOutcome::NotDueYet { pending_count })
             }
-            PreparedDigestFlush::Due { ids, payload } => {
-                self.adapters.notification_sink.send(&payload)?;
-                let item_count = self
-                    .lock_storage()?
-                    .mark_digest_items_flushed(&ids, now_secs)?;
+            PreparedDigestBatch::Due {
+                live_ids,
+                stale_ids,
+                batch,
+            } => {
+                self.adapters.notification_sink.send_digest_batch(&batch)?;
+                let item_count = live_ids.len();
+                let mut all_ids = live_ids;
+                all_ids.extend(stale_ids);
+                let _ =
+                    self.lock_storage()?.mark_digest_items_flushed_with_batch(
+                        &all_ids,
+                        now_secs,
+                        Some(&batch.batch_id),
+                    )?;
                 Ok(DigestFlushOutcome::Flushed {
                     item_count,
-                    payload,
+                    payload: batch.summary,
                 })
             }
         }
+    }
+
+    /// Query live messages associated with a flushed digest batch (`JSO-444`).
+    pub fn list_digest_batch_messages(
+        &self,
+        batch_id: &str,
+    ) -> Result<ListDigestBatchResponseDto, CoreError> {
+        let trimmed = batch_id.trim();
+        if trimmed.is_empty() || trimmed != batch_id {
+            return Err(CoreError::InvalidInput(
+                "batch_id must be non-empty without surrounding whitespace"
+                    .to_owned(),
+            ));
+        }
+        if trimmed.len() > 128 {
+            return Err(CoreError::InvalidInput(
+                "batch_id exceeds 128 characters".to_owned(),
+            ));
+        }
+        self.lock_storage()?.list_digest_batch_messages(trimmed)
+    }
+
+    /// Evaluate `reply_capable` for a persisted message using its stored
+    /// headers and account email (falling back safely on storage error).
+    pub fn compute_message_reply_capable(
+        &self,
+        message_id: &str,
+        from_email: &str,
+        has_otp: bool,
+    ) -> bool {
+        self.lock_storage()
+            .and_then(|storage| {
+                storage
+                    .load_message_reply_capable(message_id, from_email, has_otp)
+            })
+            .unwrap_or_else(|_| {
+                crate::bell::compute_reply_capable(
+                    from_email, None, None, false, has_otp,
+                )
+            })
     }
 
     /// Count pending unflushed entries in `digest_buffer`.

@@ -27,6 +27,7 @@ import type {
   DeleteRuleInput,
   DeleteRuleResult,
   DetectMailProviderInput,
+  DigestBatchMessageDto,
   DistillationRunSummary,
   ExecuteCleanupInput,
   FailedReplyDraftDto,
@@ -109,6 +110,7 @@ export interface BrowserMockTransportOptions {
   pendingNotificationTarget?: NotificationNavigationEvent | null;
   osNotificationPermissionStatus?: OsNotificationPermissionStatus;
   notificationPolicy?: NotificationPolicy;
+  digestBatches?: Record<string, DigestBatchMessageDto[]>;
   analysisStatsByWindow?: Partial<Record<number, AnalysisStats>>;
   distillationRuns?: DistillationRunSummary[];
   activeProfile?: UserProfilePrompt | null;
@@ -1559,6 +1561,7 @@ export class BrowserMockTransport implements TuulikTransport {
   private readonly approvalOsAuthFailIds: Set<string>;
   private pendingNotificationTarget: NotificationNavigationEvent | null;
   private osNotificationPermissionStatus: OsNotificationPermissionStatus;
+  private readonly digestBatches: Record<string, DigestBatchMessageDto[]>;
   private autostartStatus: AutostartStatus;
   private readonly persistAutostartToStorage: boolean;
   private readonly oauthClientIdRequiredProviders: Set<string>;
@@ -1698,6 +1701,12 @@ export class BrowserMockTransport implements TuulikTransport {
     for (const draft of options.outboundReplies ?? []) {
       this.outboundReplies.set(draft.replyId, { ...draft });
     }
+    this.digestBatches = Object.fromEntries(
+      Object.entries(options.digestBatches ?? {}).map(([batchId, items]) => [
+        batchId,
+        items.map((item) => ({ ...item })),
+      ]),
+    );
     this.failMethods = { ...(options.failMethods ?? {}) };
   }
 
@@ -3621,9 +3630,12 @@ export class BrowserMockTransport implements TuulikTransport {
   ): Promise<ListDigestBatchResponseDto> {
     await wait(this.delayMs);
     this.maybeThrow("listDigestBatchMessages");
+    const items = (this.digestBatches[input.batchId] ?? []).map((item) => ({
+      ...item,
+    }));
     return {
       batchId: input.batchId,
-      items: [],
+      items,
     };
   }
 

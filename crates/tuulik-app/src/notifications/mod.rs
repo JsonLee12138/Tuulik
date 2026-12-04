@@ -4,9 +4,12 @@
 mod icon_sync;
 #[cfg(target_os = "linux")]
 mod linux;
+mod linux_plan;
 #[cfg(target_os = "macos")]
 mod macos;
+mod otp_cache;
 mod quick_reply;
+mod win_toast;
 #[cfg(target_os = "windows")]
 mod windows;
 
@@ -15,15 +18,21 @@ pub use icon_sync::sync_notification_icon;
 use std::collections::{HashMap, VecDeque};
 use std::fmt;
 use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
 use tauri::{Emitter, Manager};
 use tuulik_core::{
-    CoreError, NotificationActionIntent, NotificationPayload, NotificationSink,
+    CoreError, DigestBatchPayload, DigestDeliveryMode,
+    NotificationActionIntent, NotificationPayload, NotificationSink,
     NotificationTarget, NotificationTargetKind, Urgency,
 };
-use tuulik_daemon::DesktopNotificationSink;
 use tuulik_daemon::platform::DesktopEnv;
+use tuulik_daemon::{DaemonEvent, DesktopNotificationSink};
+
+use self::otp_cache::{
+    BoundedOtpCache, ClipboardWriter, OtpCopyLookup, SystemClipboardWriter,
+};
 
 use crate::ipc_client::DaemonBridge;
 use crate::lifecycle::MAIN_WINDOW_LABEL;
@@ -140,6 +149,82 @@ pub fn os_notifications_disabled() -> bool {
         .is_ok_and(|value| value.trim() == "1")
 }
 
+trait NativeDeliverer: Send + Sync + fmt::Debug {
+    fn can_deliver_native(&self, sink: &GuiNotificationSink) -> bool;
+
+    fn deliver(
+        &self,
+        sink: &GuiNotificationSink,
+        notification_id: &str,
+        payload: &NotificationPayload,
+    ) -> Result<(), String>;
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct OsNativeDeliverer;
+
+impl NativeDeliverer for OsNativeDeliverer {
+    fn can_deliver_native(&self, sink: &GuiNotificationSink) -> bool {
+        sink.app_handle.get().is_some() && has_native_notification_identity()
+    }
+
+    fn deliver(
+        &self,
+        sink: &GuiNotificationSink,
+        notification_id: &str,
+        payload: &NotificationPayload,
+    ) -> Result<(), String> {
+        #[cfg(target_os = "macos")]
+        {
+            let _ = sink;
+            macos::deliver_native_notification(notification_id, payload)
+        }
+        #[cfg(target_os = "linux")]
+        {
+            let host = sink
+                .platform_host
+                .lock()
+                .ok()
+                .and_then(|guard| guard.linux.clone());
+            linux::deliver_native_notification(
+                host.as_ref(),
+                notification_id,
+                payload,
+            )
+        }
+        #[cfg(target_os = "windows")]
+        {
+            let weak_sink = sink.self_weak.get().cloned().unwrap_or_default();
+            windows::deliver_native_notification(
+                weak_sink,
+                notification_id,
+                payload,
+            )
+            .map(|toast| {
+                if let Ok(mut slot) = sink.platform_host.lock() {
+                    slot.windows.retain_toast(toast);
+                }
+            })
+        }
+        #[cfg(not(any(
+            target_os = "macos",
+            target_os = "linux",
+            target_os = "windows"
+        )))]
+        {
+            let _ = (sink, notification_id, payload);
+            Err("unsupported desktop platform".to_owned())
+        }
+    }
+}
+
+/// Outcome returned by [`GuiNotificationSink::handle_copy_otp`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum OtpCopyOutcome {
+    CopiedSilently,
+    FallbackActivated(NotificationNavigationEvent),
+}
+
 /// GUI-hosted [`NotificationSink`] shared between the embedded daemon runtime
 /// and Tauri's `AppState`.
 ///
@@ -152,6 +237,9 @@ pub struct GuiNotificationSink {
     bridge: OnceLock<Weak<dyn DaemonBridge>>,
     pending_target: Mutex<Option<NotificationNavigationEvent>>,
     routes: Mutex<BoundedRouteMap>,
+    otp_cache: Mutex<BoundedOtpCache>,
+    clipboard: Arc<dyn ClipboardWriter>,
+    native_deliverer: Arc<dyn NativeDeliverer>,
     fallback: Arc<dyn NotificationSink>,
     platform_host: Mutex<PlatformHostSlot>,
 }
@@ -181,12 +269,27 @@ impl GuiNotificationSink {
     /// Construct a GUI notification sink with an explicit fallback
     /// [`NotificationSink`] (used in unit tests).
     pub fn with_fallback(fallback: Arc<dyn NotificationSink>) -> Arc<Self> {
+        Self::with_components(
+            fallback,
+            Arc::new(SystemClipboardWriter),
+            Arc::new(OsNativeDeliverer),
+        )
+    }
+
+    fn with_components(
+        fallback: Arc<dyn NotificationSink>,
+        clipboard: Arc<dyn ClipboardWriter>,
+        native_deliverer: Arc<dyn NativeDeliverer>,
+    ) -> Arc<Self> {
         let sink = Arc::new(Self {
             self_weak: OnceLock::new(),
             app_handle: OnceLock::new(),
             bridge: OnceLock::new(),
             pending_target: Mutex::new(None),
             routes: Mutex::new(BoundedRouteMap::default()),
+            otp_cache: Mutex::new(BoundedOtpCache::default()),
+            clipboard,
+            native_deliverer,
             fallback,
             platform_host: Mutex::new(PlatformHostSlot::default()),
         });
@@ -406,6 +509,80 @@ impl GuiNotificationSink {
         }
     }
 
+    /// Handle a native OS notification `"复制验证码"` action button click
+    /// without activating or stealing focus from the user's active app.
+    ///
+    /// Falls back to opening/focusing the original email + emitting an in-app
+    /// toast when the OTP entry is missing, expired, or clipboard write fails.
+    pub fn handle_copy_otp(
+        &self,
+        notification_id: &str,
+        fallback_target: Option<NotificationTarget>,
+    ) -> OtpCopyOutcome {
+        let lookup = self
+            .otp_cache
+            .lock()
+            .map_or(OtpCopyLookup::Miss, |mut cache| {
+                cache.take_for_copy(notification_id, Instant::now())
+            });
+
+        match lookup {
+            OtpCopyLookup::Hit { code, target } => {
+                match self
+                    .clipboard
+                    .write_concealed_text(self.app_handle.get(), code.as_str())
+                {
+                    Ok(()) => OtpCopyOutcome::CopiedSilently,
+                    Err(err) => {
+                        tracing::warn!(
+                            notification_id = %notification_id,
+                            error = %err,
+                            "concealed clipboard write failed; opening original message"
+                        );
+                        self.activate_otp_fallback(
+                            notification_id,
+                            target.or(fallback_target),
+                            "验证码快捷复制失败",
+                            "无法写入系统剪贴板，已为你打开原邮件",
+                        )
+                    }
+                }
+            }
+            OtpCopyLookup::Expired { target } => self.activate_otp_fallback(
+                notification_id,
+                target.or(fallback_target),
+                "验证码快捷复制已失效",
+                "验证码快捷复制已过期，已为你打开原邮件",
+            ),
+            OtpCopyLookup::Miss => self.activate_otp_fallback(
+                notification_id,
+                fallback_target,
+                "验证码快捷复制已失效",
+                "验证码快捷复制已过期，已为你打开原邮件",
+            ),
+        }
+    }
+
+    fn activate_otp_fallback(
+        &self,
+        notification_id: &str,
+        target: Option<NotificationTarget>,
+        title: &str,
+        description: &str,
+    ) -> OtpCopyOutcome {
+        let nav_event = self
+            .handle_notification_activated_with_target(notification_id, target);
+        if let Some(app) = self.app_handle.get() {
+            let toast_event = DaemonEvent::NotificationToast {
+                kind: "info".to_owned(),
+                title: title.to_owned(),
+                description: description.to_owned(),
+            };
+            let _ = app.emit(EVENT_DAEMON_EVENT, &toast_event);
+        }
+        OtpCopyOutcome::FallbackActivated(nav_event)
+    }
+
     fn record_route(
         &self,
         notification_id: String,
@@ -415,6 +592,41 @@ impl GuiNotificationSink {
         if let Ok(mut routes) = self.routes.lock() {
             routes.insert(notification_id, resolved);
         }
+    }
+
+    fn deliver_single_native_or_err(
+        &self,
+        payload: &NotificationPayload,
+    ) -> Result<(), String> {
+        let notification_id = format!("tuulik-notif-{}", uuid::Uuid::new_v4());
+        self.record_route(notification_id.clone(), payload.target.clone());
+
+        let cached_otp = if let Some(otp) =
+            payload.otp_code.as_deref().filter(|s| !s.trim().is_empty())
+        {
+            if let Ok(mut cache) = self.otp_cache.lock() {
+                cache.insert(
+                    notification_id.clone(),
+                    otp.to_owned(),
+                    payload.target.clone(),
+                    Instant::now(),
+                );
+            }
+            true
+        } else {
+            false
+        };
+
+        let native_res =
+            self.native_deliverer
+                .deliver(self, &notification_id, payload);
+        if native_res.is_err()
+            && cached_otp
+            && let Ok(mut cache) = self.otp_cache.lock()
+        {
+            cache.remove(&notification_id);
+        }
+        native_res
     }
 }
 
@@ -426,60 +638,11 @@ impl NotificationSink for GuiNotificationSink {
         if os_notifications_disabled() {
             return Ok(());
         }
-        if self.app_handle.get().is_none() {
-            return self.fallback.send(payload);
-        }
-        if !has_native_notification_identity() {
+        if !self.native_deliverer.can_deliver_native(self) {
             return self.fallback.send(payload);
         }
 
-        let notification_id = format!("tuulik-notif-{}", uuid::Uuid::new_v4());
-        self.record_route(notification_id.clone(), payload.target.clone());
-
-        let native_res: Result<(), String> = {
-            #[cfg(target_os = "macos")]
-            {
-                macos::deliver_native_notification(&notification_id, payload)
-            }
-            #[cfg(target_os = "linux")]
-            {
-                let host = self
-                    .platform_host
-                    .lock()
-                    .ok()
-                    .and_then(|guard| guard.linux.clone());
-                linux::deliver_native_notification(
-                    host.as_ref(),
-                    &notification_id,
-                    payload,
-                )
-            }
-            #[cfg(target_os = "windows")]
-            {
-                let weak_sink =
-                    self.self_weak.get().cloned().unwrap_or_default();
-                windows::deliver_native_notification(
-                    weak_sink,
-                    &notification_id,
-                    payload,
-                )
-                .map(|toast| {
-                    if let Ok(mut slot) = self.platform_host.lock() {
-                        slot.windows.retain_toast(toast);
-                    }
-                })
-            }
-            #[cfg(not(any(
-                target_os = "macos",
-                target_os = "linux",
-                target_os = "windows"
-            )))]
-            {
-                Err("unsupported desktop platform".to_owned())
-            }
-        };
-
-        if let Err(reason) = native_res {
+        if let Err(reason) = self.deliver_single_native_or_err(payload) {
             tracing::warn!(
                 error = %reason,
                 "native OS notification delivery unavailable; falling back cleanly"
@@ -488,6 +651,70 @@ impl NotificationSink for GuiNotificationSink {
         }
 
         Ok(())
+    }
+
+    fn send_digest_batch(
+        &self,
+        batch: &DigestBatchPayload,
+    ) -> Result<(), CoreError> {
+        if batch.items.is_empty() || os_notifications_disabled() {
+            return Ok(());
+        }
+        if !self.native_deliverer.can_deliver_native(self) {
+            return self.fallback.send(&batch.summary);
+        }
+        if cfg!(target_os = "linux")
+            || batch.delivery_mode == DigestDeliveryMode::SingleSummaryCard
+        {
+            return self.send(&batch.summary);
+        }
+
+        let cap = batch.max_native_stack.max(1);
+        let stack_count = batch.items.len().min(cap);
+        let mut delivered_count = 0_usize;
+
+        for (idx, item) in batch.items.iter().take(stack_count).enumerate() {
+            let mut item_payload = item.clone();
+            item_payload.silent_delivery = idx > 0;
+            match self.deliver_single_native_or_err(&item_payload) {
+                Ok(()) => delivered_count += 1,
+                Err(reason) => {
+                    tracing::warn!(
+                        error = %reason,
+                        index = idx,
+                        batch_id = %batch.batch_id,
+                        "digest item native delivery failed; continuing batch"
+                    );
+                }
+            }
+        }
+
+        if batch.items.len() > cap {
+            let mut overflow = batch.summary.clone();
+            overflow.silent_delivery = true;
+            overflow.digest_batch_id = Some(batch.batch_id.clone());
+            if let Some(target) = overflow.target.as_mut() {
+                target.action_intent =
+                    Some(NotificationActionIntent::OpenDigestBatch);
+                target.digest_batch_id = Some(batch.batch_id.clone());
+            }
+            match self.deliver_single_native_or_err(&overflow) {
+                Ok(()) => delivered_count += 1,
+                Err(reason) => {
+                    tracing::warn!(
+                        error = %reason,
+                        batch_id = %batch.batch_id,
+                        "digest overflow card native delivery failed"
+                    );
+                }
+            }
+        }
+
+        if delivered_count >= 1 {
+            Ok(())
+        } else {
+            self.fallback.send(&batch.summary)
+        }
     }
 }
 
@@ -1119,9 +1346,13 @@ mod tests {
 
     #[test]
     fn interactive_toast_xml_and_inline_quick_reply_failure_receipt() {
+        use super::linux_plan::build_linux_notify_actions_with_reply;
         use super::quick_reply::{
-            LINUX_ACT_QUICK_REPLY, parse_windows_toast_activation,
-            render_interactive_toast_xml, supports_inline_quick_reply,
+            LINUX_ACT_QUICK_REPLY, supports_inline_quick_reply,
+        };
+        use super::win_toast::{
+            ToastActivationAction, parse_toast_activation_args,
+            render_interactive_toast_xml,
         };
         use tuulik_core::NotificationActionIntent;
 
@@ -1154,8 +1385,14 @@ mod tests {
             "<action content=\"发送\" hint-inputId=\"replyText\" arguments=\"action=quick_reply&amp;nid=notif-101\" activationType=\"foreground\"/>"
         ));
         assert_eq!(
-            parse_windows_toast_activation("action=quick_reply&nid=notif-101"),
-            (Some("quick_reply"), Some("notif-101"))
+            parse_toast_activation_args("action=quick_reply&nid=notif-101"),
+            ToastActivationAction::QuickReply {
+                notification_id: Some("notif-101".to_owned()),
+            }
+        );
+        assert_eq!(
+            build_linux_notify_actions_with_reply(true, false, true),
+            vec!["default", "查看", "quick_reply", "快速回复"]
         );
 
         // OTP payload must NEVER expose quick reply even if reply_capable is set.
@@ -1164,6 +1401,7 @@ mod tests {
         assert!(!supports_inline_quick_reply(&otp_payload));
         let otp_xml = render_interactive_toast_xml("notif-otp", &otp_payload);
         assert!(!otp_xml.contains("<input"));
+        assert!(otp_xml.contains("action=copy_otp"));
 
         // Linux OpenQuickReply intent propagation
         let fallback = Arc::new(CaptureSink::default());
@@ -1572,5 +1810,387 @@ mod tests {
             "Second try".to_owned(),
         );
         assert_eq!(fallback.sent.lock().expect("lock").len(), 1);
+    }
+
+    #[test]
+    fn bounded_otp_cache_enforces_fifo_64_300s_ttl_single_use_and_zeroizing() {
+        use std::time::{Duration, Instant};
+
+        use super::otp_cache::{
+            BoundedOtpCache, MAX_OTP_CACHE_ENTRIES, OTP_CACHE_TTL,
+        };
+
+        let mut cache = BoundedOtpCache::default();
+        let t0 = Instant::now();
+
+        // 65 inserts evict the oldest (`n-0`) via FIFO cap 64.
+        for idx in 0..=MAX_OTP_CACHE_ENTRIES {
+            cache.insert(format!("n-{idx}"), format!("100{idx:03}"), None, t0);
+        }
+        assert_eq!(cache.len(), MAX_OTP_CACHE_ENTRIES);
+        assert!(cache.take("n-0", t0).is_none());
+
+        // Single-use consumption: first take returns Zeroizing code, second returns None.
+        let code = cache
+            .take("n-1", t0 + Duration::from_secs(299))
+            .expect("valid before 300s TTL");
+        assert_eq!(code.as_str(), "100001");
+        assert!(cache.take("n-1", t0 + Duration::from_secs(299)).is_none());
+
+        // Expiration at 300s boundary and lazy pruning on next insert.
+        assert!(cache.take("n-2", t0 + OTP_CACHE_TTL).is_none());
+        cache.insert(
+            "fresh".to_owned(),
+            "999888".to_owned(),
+            None,
+            t0 + OTP_CACHE_TTL,
+        );
+        assert_eq!(cache.len(), 1);
+    }
+
+    #[test]
+    fn handle_copy_otp_copies_silently_and_falls_back_on_miss_or_expiry() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        use super::OtpCopyOutcome;
+        use super::otp_cache::ClipboardWriter;
+        use tuulik_core::NotificationActionIntent;
+
+        #[derive(Debug, Default)]
+        struct MockClipboard {
+            copied: Mutex<Vec<String>>,
+            fail: AtomicBool,
+        }
+
+        impl ClipboardWriter for MockClipboard {
+            fn write_concealed_text(
+                &self,
+                _app_handle: Option<&tauri::AppHandle>,
+                text: &str,
+            ) -> Result<(), String> {
+                if self.fail.load(Ordering::SeqCst) {
+                    return Err("clipboard locked".to_owned());
+                }
+                self.copied.lock().expect("lock").push(text.to_owned());
+                Ok(())
+            }
+        }
+
+        #[derive(Debug, Default)]
+        struct RecordingDeliverer {
+            delivered: Mutex<Vec<(String, NotificationPayload)>>,
+        }
+
+        impl super::NativeDeliverer for RecordingDeliverer {
+            fn can_deliver_native(&self, _sink: &GuiNotificationSink) -> bool {
+                true
+            }
+
+            fn deliver(
+                &self,
+                _sink: &GuiNotificationSink,
+                notification_id: &str,
+                payload: &NotificationPayload,
+            ) -> Result<(), String> {
+                self.delivered
+                    .lock()
+                    .expect("lock")
+                    .push((notification_id.to_owned(), payload.clone()));
+                Ok(())
+            }
+        }
+
+        let clipboard = Arc::new(MockClipboard::default());
+        let deliverer = Arc::new(RecordingDeliverer::default());
+        let fallback = Arc::new(CaptureSink::default());
+        let sink = GuiNotificationSink::with_components(
+            fallback,
+            clipboard.clone(),
+            deliverer.clone(),
+        );
+
+        let target = NotificationTarget {
+            kind: NotificationTargetKind::Message,
+            account_id: Some("acc-otp".to_owned()),
+            folder_role: Some("inbox".to_owned()),
+            category_id: Some("verification".to_owned()),
+            message_id: Some("msg-otp-9".to_owned()),
+            action_intent: Some(NotificationActionIntent::OpenMessage),
+            digest_batch_id: None,
+            failed_reply_id: None,
+        };
+        sink.send(&NotificationPayload {
+            title: "验证码 482910 · 登录".to_owned(),
+            body: "一键复制验证码：482910".to_owned(),
+            urgency: Urgency::Instant,
+            otp_code: Some("482910".to_owned()),
+            target: Some(target.clone()),
+            thread_group_id: None,
+            silent_delivery: false,
+            reply_capable: false,
+            digest_batch_id: None,
+        })
+        .expect("send otp");
+
+        let notif_id = deliverer.delivered.lock().expect("lock")[0].0.clone();
+
+        // First copy succeeds silently without queuing pending_target.
+        assert_eq!(
+            sink.handle_copy_otp(&notif_id, None),
+            OtpCopyOutcome::CopiedSilently
+        );
+        assert_eq!(*clipboard.copied.lock().expect("lock"), vec!["482910"]);
+        assert!(sink.consume_pending_target().is_none());
+
+        // Second copy (already consumed) degrades to opening original message.
+        let second = sink.handle_copy_otp(&notif_id, Some(target));
+        match second {
+            OtpCopyOutcome::FallbackActivated(nav) => {
+                assert_eq!(nav.target.message_id.as_deref(), Some("msg-otp-9"));
+            }
+            OtpCopyOutcome::CopiedSilently => {
+                panic!("second copy must fall back");
+            }
+        }
+        assert!(sink.consume_pending_target().is_some());
+    }
+
+    #[test]
+    fn gui_sink_send_digest_batch_stacks_up_to_5_adds_overflow_and_isolates_partial_errors()
+     {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use tuulik_core::{
+            DigestBatchPayload, DigestDeliveryMode, NotificationActionIntent,
+        };
+
+        #[derive(Debug, Default)]
+        struct FlakyNativeDeliverer {
+            attempts: AtomicUsize,
+            delivered: Mutex<Vec<NotificationPayload>>,
+            fail_on_attempt: Option<usize>,
+            fail_all: bool,
+        }
+
+        impl super::NativeDeliverer for FlakyNativeDeliverer {
+            fn can_deliver_native(&self, _sink: &GuiNotificationSink) -> bool {
+                true
+            }
+
+            fn deliver(
+                &self,
+                _sink: &GuiNotificationSink,
+                _notification_id: &str,
+                payload: &NotificationPayload,
+            ) -> Result<(), String> {
+                let attempt = self.attempts.fetch_add(1, Ordering::SeqCst);
+                if self.fail_all || self.fail_on_attempt == Some(attempt) {
+                    return Err("simulated native failure".to_owned());
+                }
+                let mut guard = self.delivered.lock().expect("lock");
+                guard.push(payload.clone());
+                drop(guard);
+                Ok(())
+            }
+        }
+
+        let make_batch = |mode: DigestDeliveryMode| -> DigestBatchPayload {
+            let items: Vec<NotificationPayload> = (0..7)
+                .map(|i| NotificationPayload {
+                    title: format!("Mail {i}"),
+                    body: format!("Summary {i}"),
+                    urgency: Urgency::Digest,
+                    otp_code: None,
+                    target: Some(NotificationTarget {
+                        kind: NotificationTargetKind::Message,
+                        account_id: Some("acc-1".to_owned()),
+                        folder_role: Some("inbox".to_owned()),
+                        category_id: Some("collab".to_owned()),
+                        message_id: Some(format!("m-{i}")),
+                        action_intent: Some(
+                            NotificationActionIntent::OpenMessage,
+                        ),
+                        digest_batch_id: Some("digbatch-k7".to_owned()),
+                        failed_reply_id: None,
+                    }),
+                    thread_group_id: Some("tuulik-digest:acc-1".to_owned()),
+                    silent_delivery: i > 0,
+                    reply_capable: true,
+                    digest_batch_id: Some("digbatch-k7".to_owned()),
+                })
+                .collect();
+            DigestBatchPayload {
+                batch_id: "digbatch-k7".to_owned(),
+                delivery_mode: mode,
+                max_native_stack: 5,
+                summary: NotificationPayload {
+                    title: "协作：新增 7 封邮件".to_owned(),
+                    body: "协作：新增 7 封".to_owned(),
+                    urgency: Urgency::Digest,
+                    otp_code: None,
+                    target: Some(NotificationTarget {
+                        kind: NotificationTargetKind::Digest,
+                        account_id: Some("acc-1".to_owned()),
+                        folder_role: Some("inbox".to_owned()),
+                        category_id: Some("collab".to_owned()),
+                        message_id: None,
+                        action_intent: Some(
+                            NotificationActionIntent::OpenDigestBatch,
+                        ),
+                        digest_batch_id: Some("digbatch-k7".to_owned()),
+                        failed_reply_id: None,
+                    }),
+                    thread_group_id: Some("tuulik-digest:acc-1".to_owned()),
+                    silent_delivery: false,
+                    reply_capable: false,
+                    digest_batch_id: Some("digbatch-k7".to_owned()),
+                },
+                items,
+            }
+        };
+
+        // Case 1: NativeThreadStack with K=7 and partial failure on 2nd item still succeeds with >=1 delivered.
+        let deliverer = Arc::new(FlakyNativeDeliverer {
+            attempts: AtomicUsize::new(0),
+            delivered: Mutex::new(Vec::new()),
+            fail_on_attempt: Some(1),
+            fail_all: false,
+        });
+        let fallback = Arc::new(CaptureSink::default());
+        let sink = GuiNotificationSink::with_components(
+            fallback.clone(),
+            Arc::new(super::otp_cache::SystemClipboardWriter),
+            deliverer.clone(),
+        );
+        sink.send_digest_batch(&make_batch(
+            DigestDeliveryMode::NativeThreadStack,
+        ))
+        .expect("partial failure must return Ok");
+        {
+            let sent = deliverer.delivered.lock().expect("lock").clone();
+            // 5 items attempted (1 failed) + 1 overflow card = 5 delivered.
+            if !cfg!(target_os = "linux") {
+                assert_eq!(sent.len(), 5);
+                assert!(!sent[0].silent_delivery);
+                assert!(sent[1].silent_delivery);
+                let overflow = sent.last().expect("overflow card");
+                assert!(overflow.silent_delivery);
+                assert_eq!(
+                    overflow.target.as_ref().and_then(|t| t.action_intent),
+                    Some(NotificationActionIntent::OpenDigestBatch)
+                );
+                assert!(fallback.sent.lock().expect("lock").is_empty());
+            }
+        }
+
+        // Case 2: Total native failure falls back once to summary.
+        let all_fail = Arc::new(FlakyNativeDeliverer {
+            attempts: AtomicUsize::new(0),
+            delivered: Mutex::new(Vec::new()),
+            fail_on_attempt: None,
+            fail_all: true,
+        });
+        let fallback2 = Arc::new(CaptureSink::default());
+        let sink2 = GuiNotificationSink::with_components(
+            fallback2.clone(),
+            Arc::new(super::otp_cache::SystemClipboardWriter),
+            all_fail,
+        );
+        sink2
+            .send_digest_batch(&make_batch(
+                DigestDeliveryMode::NativeThreadStack,
+            ))
+            .expect("fallback on total fail");
+        assert_eq!(fallback2.sent.lock().expect("lock").len(), 1);
+
+        // Case 3: SingleSummaryCard delivers only 1 summary card.
+        let single_deliv = Arc::new(FlakyNativeDeliverer::default());
+        let sink3 = GuiNotificationSink::with_components(
+            Arc::new(CaptureSink::default()),
+            Arc::new(super::otp_cache::SystemClipboardWriter),
+            single_deliv.clone(),
+        );
+        sink3
+            .send_digest_batch(&make_batch(
+                DigestDeliveryMode::SingleSummaryCard,
+            ))
+            .expect("single summary card");
+        assert_eq!(single_deliv.delivered.lock().expect("lock").len(), 1);
+    }
+
+    #[test]
+    fn windows_interactive_toast_xml_and_linux_action_plans_never_leak_otp() {
+        use super::linux_plan::{
+            build_linux_notify_actions, linux_clipboard_command_candidates,
+        };
+        use super::win_toast::{
+            MAX_WINDOWS_TOAST_GROUP_LEN, ToastActivationAction,
+            parse_toast_activation_args, render_interactive_toast_xml,
+            truncate_windows_toast_group,
+        };
+
+        let otp_payload = NotificationPayload {
+            title: "验证码 654321 · 登录".to_owned(),
+            body: "安全登录通知".to_owned(),
+            urgency: Urgency::Instant,
+            otp_code: Some("654321".to_owned()),
+            target: None,
+            thread_group_id: None,
+            silent_delivery: false,
+            reply_capable: false,
+            digest_batch_id: None,
+        };
+
+        let interactive_xml =
+            render_interactive_toast_xml("nid-123", &otp_payload);
+        assert!(interactive_xml.contains(
+            "<action content=\"复制验证码\" arguments=\"action=copy_otp&amp;nid=nid-123\" activationType=\"foreground\"/>"
+        ));
+        let actions_segment = interactive_xml
+            .split("<actions>")
+            .nth(1)
+            .expect("actions segment");
+        assert!(
+            !actions_segment.contains("654321"),
+            "WinRT <action arguments> must never contain plaintext OTP"
+        );
+
+        let headless_xml =
+            tuulik_daemon::WindowsNotificationAdapter::render_toast_xml(
+                &otp_payload,
+            );
+        assert!(
+            !headless_xml.contains("<action "),
+            "headless WindowsNotificationAdapter XML must remain free of interactive buttons"
+        );
+
+        let long_group = format!("tuulik-digest:{}", "a".repeat(96));
+        let truncated_a = truncate_windows_toast_group(&long_group);
+        let truncated_b = truncate_windows_toast_group(&long_group);
+        assert_eq!(truncated_a, truncated_b);
+        assert!(truncated_a.len() <= MAX_WINDOWS_TOAST_GROUP_LEN);
+
+        assert_eq!(
+            parse_toast_activation_args("action=copy_otp&nid=nid-123"),
+            ToastActivationAction::CopyOtp {
+                notification_id: "nid-123".to_owned()
+            }
+        );
+        assert_eq!(
+            parse_toast_activation_args(""),
+            ToastActivationAction::Activate
+        );
+
+        assert_eq!(
+            build_linux_notify_actions(true, true),
+            vec!["default", "查看", "copy_otp", "复制验证码"]
+        );
+        assert!(build_linux_notify_actions(false, true).is_empty());
+
+        let wayland = linux_clipboard_command_candidates(Some("wayland-0"));
+        assert_eq!(wayland[0].0, "wl-copy");
+        for (_, args) in wayland {
+            assert!(!args.contains(&"654321"));
+        }
     }
 }

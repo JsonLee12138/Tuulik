@@ -145,6 +145,11 @@ export function useDaemonEvents(options: UseDaemonEventsOptions = {}): void {
           });
           break;
         case "notificationToast":
+          toast.add({
+            type: normalizeDaemonToastType(payload.kind),
+            title: payload.title,
+            description: payload.description,
+          });
           return;
       }
       scheduleFlush();
@@ -179,4 +184,18 @@ export function useDaemonEvents(options: UseDaemonEventsOptions = {}): void {
       }
     };
   }, [enabled, listenFn, queryClient, throttleMs]);
+}
+
+function normalizeDaemonToastType(
+  kind: string,
+): "success" | "info" | "warning" | "error" {
+  switch (kind) {
+    case "success":
+    case "info":
+    case "warning":
+    case "error":
+      return kind;
+    default:
+      return "info";
+  }
 }

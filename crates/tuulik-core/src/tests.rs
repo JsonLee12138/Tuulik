@@ -3450,3 +3450,318 @@ fn quick_reply_idempotency_local_sent_isolation_cleanup_guard_and_reply_capable(
     assert_eq!(sent_detail.folder_role, "sent");
     let _ = LOCAL_SENT_REMOTE_FOLDER;
 }
+
+#[test]
+fn jso444_digest_three_phase_flush_handles_stale_rows_stacking_and_batch_query()
+{
+    use std::sync::{Arc, Mutex};
+
+    use crate::adapters::{
+        DigestBatchPayload, DigestDeliveryMode, NotificationActionIntent,
+        NotificationSink, PlatformAdapters,
+    };
+    use crate::approval::BatchedApprovalPolicy;
+    use crate::bell::{BellMailEvent, DigestFlushOutcome};
+    use crate::domain::{AuthMode, SyncStatus, TriageSource, Urgency};
+    use crate::dto::{NewAccount, NewMessage};
+    use crate::dto_phase3::NotificationPolicyDto;
+    use crate::dto_phase3b_4a::{CleanupAction, ExecuteCleanupRequest};
+    use crate::dto_polish::ReportSpamRequest;
+    use crate::service::{ServiceRuntimeInfo, TuulikService};
+    use crate::storage::Storage;
+
+    #[derive(Debug, Default)]
+    struct BatchRecordingSink {
+        batches: Mutex<Vec<DigestBatchPayload>>,
+        summaries: Mutex<Vec<crate::adapters::NotificationPayload>>,
+        simulate_partial_success: Mutex<bool>,
+    }
+
+    impl NotificationSink for BatchRecordingSink {
+        fn send(
+            &self,
+            payload: &crate::adapters::NotificationPayload,
+        ) -> Result<(), CoreError> {
+            self.summaries.lock().expect("lock").push(payload.clone());
+            Ok(())
+        }
+
+        fn send_digest_batch(
+            &self,
+            batch: &DigestBatchPayload,
+        ) -> Result<(), CoreError> {
+            self.batches.lock().expect("lock").push(batch.clone());
+            let _partial = *self.simulate_partial_success.lock().expect("lock");
+            Ok(())
+        }
+    }
+
+    let sink = Arc::new(BatchRecordingSink::default());
+    let adapters = PlatformAdapters {
+        notification_sink: sink.clone(),
+        ..PlatformAdapters::headless_default()
+    };
+    let service = TuulikService::new(
+        Storage::open_in_memory().expect("db"),
+        adapters,
+        BatchedApprovalPolicy::default(),
+        ServiceRuntimeInfo::default(),
+    );
+
+    for (acc_id, email) in
+        [("acc-a", "alice@example.com"), ("acc-b", "bob@example.com")]
+    {
+        service
+            .add_account(&NewAccount {
+                id: acc_id.to_owned(),
+                email: email.to_owned(),
+                display_name: acc_id.to_owned(),
+                provider_id: "gmail".to_owned(),
+                auth_mode: AuthMode::AppPassword,
+                credential_ref: format!("tuulik.mail:{acc_id}"),
+                imap_host: "imap.gmail.com".to_owned(),
+                imap_port: 993,
+                smtp_host: "smtp.gmail.com".to_owned(),
+                smtp_port: 465,
+                sync_status: SyncStatus::Idle,
+                last_sync_at: None,
+                created_at: 1_700_000_000,
+            })
+            .expect("add account");
+    }
+
+    // 1. All-stale rows (trashed / spam / deleted) must return Empty with NULL flush_batch_id and zero notifications.
+    for (idx, msg_id) in [(0_i64, "m-stale-trash"), (1_i64, "m-stale-spam")] {
+        service
+            .add_message(&NewMessage {
+                id: msg_id.to_owned(),
+                account_id: "acc-a".to_owned(),
+                remote_uid: 100 + idx,
+                thread_id: format!("thr-stale-{idx}"),
+                from_name: None,
+                from_email: "stale@example.com".to_owned(),
+                from_domain: "example.com".to_owned(),
+                subject: format!("Stale {idx}"),
+                snippet: "Body".to_owned(),
+                body_text: "Body".to_owned(),
+                category_id: "collab".to_owned(),
+                urgency: Urgency::Digest,
+                triage_source: TriageSource::L0Rule,
+                is_read: false,
+                is_starred: false,
+                received_at: 1_700_000_100 + idx,
+            })
+            .expect("seed stale msg");
+        let _ = service
+            .route_bell_notification(
+                &BellMailEvent {
+                    message_id: msg_id.to_owned(),
+                    account_id: "acc-a".to_owned(),
+                    from_email: "stale@example.com".to_owned(),
+                    subject: format!("Stale {idx}"),
+                    category_id: "collab".to_owned(),
+                    category_name: "协作".to_owned(),
+                    urgency: Urgency::Digest,
+                    ai_summary: None,
+                    extracted_otp: None,
+                    otp_confidence: 0.0,
+                    otp_action_hint: None,
+                    matched_pinned_silent_rule: false,
+                    received_at: 1_700_000_100 + idx,
+                    reply_capable: true,
+                },
+                "10:00",
+            )
+            .expect("enqueue stale");
+    }
+    service
+        .execute_cleanup(&ExecuteCleanupRequest {
+            action: CleanupAction::Trash,
+            message_ids: vec!["m-stale-trash".to_owned()],
+            reason: None,
+            urgent_interactive: None,
+        })
+        .expect("trash stale");
+    service
+        .report_spam(&ReportSpamRequest {
+            message_ids: vec!["m-stale-spam".to_owned()],
+        })
+        .expect("spam stale");
+
+    let stale_outcome = service
+        .flush_digest_notifications_with_key("10:30", "10:30", None, true)
+        .expect("flush stale");
+    assert_eq!(stale_outcome, DigestFlushOutcome::Empty);
+    assert!(sink.batches.lock().expect("lock").is_empty());
+    assert_eq!(service.count_pending_digest_items().expect("pending"), 0);
+
+    // 2. K = 7 live messages across 2 accounts (plus 1 stale deleted message) ->
+    //    produces DigestBatchPayload with 7 newest-first items, per-account thread_group_id,
+    //    accurate reply_capable, and persisted flush_batch_id queryable via list_digest_batch_messages.
+    for idx in 1..=7_i64 {
+        let msg_id = format!("m-live-{idx}");
+        let acc_id = if idx % 2 == 0 { "acc-b" } else { "acc-a" };
+        let from_email = if idx == 7 {
+            "noreply@github.com"
+        } else {
+            "teammate@company.com"
+        };
+        service
+            .add_message(&NewMessage {
+                id: msg_id.clone(),
+                account_id: acc_id.to_owned(),
+                remote_uid: 200 + idx,
+                thread_id: format!("thr-live-{idx}"),
+                from_name: Some("Teammate".to_owned()),
+                from_email: from_email.to_owned(),
+                from_domain: "company.com".to_owned(),
+                subject: format!("Digest Mail {idx}"),
+                snippet: format!("Snippet {idx}"),
+                body_text: format!("Body {idx}"),
+                category_id: "collab".to_owned(),
+                urgency: Urgency::Digest,
+                triage_source: TriageSource::L0Rule,
+                is_read: false,
+                is_starred: false,
+                received_at: 1_700_000_200 + idx,
+            })
+            .expect("seed live");
+        let _ = service
+            .route_bell_notification(
+                &BellMailEvent {
+                    message_id: msg_id,
+                    account_id: acc_id.to_owned(),
+                    from_email: from_email.to_owned(),
+                    subject: format!("Digest Mail {idx}"),
+                    category_id: "collab".to_owned(),
+                    category_name: "协作".to_owned(),
+                    urgency: Urgency::Digest,
+                    ai_summary: Some(format!("AI 摘要 {idx}")),
+                    extracted_otp: None,
+                    otp_confidence: 0.0,
+                    otp_action_hint: None,
+                    matched_pinned_silent_rule: false,
+                    received_at: 1_700_000_200 + idx,
+                    reply_capable: false,
+                },
+                "11:00",
+            )
+            .expect("enqueue live");
+    }
+
+    *sink.simulate_partial_success.lock().expect("lock") = true;
+    let outcome = service
+        .flush_digest_notifications_with_key("11:30", "11:30", None, true)
+        .expect("flush k=7");
+    let batch_id = match outcome {
+        DigestFlushOutcome::Flushed {
+            item_count,
+            payload,
+        } => {
+            assert_eq!(item_count, 7);
+            assert_eq!(
+                payload.target.as_ref().and_then(|t| t.action_intent),
+                Some(NotificationActionIntent::OpenDigestBatch)
+            );
+            payload.digest_batch_id.expect("batch_id on summary")
+        }
+        other => panic!("expected Flushed, got {other:?}"),
+    };
+    assert_eq!(service.count_pending_digest_items().expect("flushed"), 0);
+
+    let batch = {
+        let recorded_batches = sink.batches.lock().expect("lock");
+        assert_eq!(recorded_batches.len(), 1);
+        recorded_batches[0].clone()
+    };
+    assert_eq!(batch.delivery_mode, DigestDeliveryMode::NativeThreadStack);
+    assert_eq!(batch.max_native_stack, 5);
+    assert_eq!(batch.items.len(), 7);
+    // Newest item first (`m-live-7` has largest id/enqueued_at), silent_delivery false on 0 only.
+    assert_eq!(
+        batch.items[0]
+            .target
+            .as_ref()
+            .and_then(|t| t.message_id.as_deref()),
+        Some("m-live-7")
+    );
+    assert!(!batch.items[0].silent_delivery);
+    assert!(!batch.items[0].reply_capable, "noreply@ must be false");
+    assert!(batch.items[1].silent_delivery);
+    assert!(batch.items[1].reply_capable, "human sender must be true");
+    for item in &batch.items {
+        let acc = item
+            .target
+            .as_ref()
+            .and_then(|t| t.account_id.as_deref())
+            .expect("account_id");
+        assert_eq!(
+            item.thread_group_id.as_deref(),
+            Some(format!("tuulik-digest:{acc}").as_str())
+        );
+    }
+
+    let queried = service
+        .list_digest_batch_messages(&batch_id)
+        .expect("list_digest_batch_messages");
+    assert_eq!(queried.batch_id, batch_id);
+    assert_eq!(queried.items.len(), 7);
+    assert_eq!(queried.items[0].message_id, "m-live-7");
+    assert!(!queried.items[0].reply_capable);
+    assert!(queried.items[1].reply_capable);
+
+    // Moving a message to trash removes it from future batch queries.
+    service
+        .execute_cleanup(&ExecuteCleanupRequest {
+            action: CleanupAction::Trash,
+            message_ids: vec!["m-live-7".to_owned()],
+            reason: None,
+            urgent_interactive: None,
+        })
+        .expect("trash after flush");
+    let after_trash = service
+        .list_digest_batch_messages(&batch_id)
+        .expect("list after trash");
+    assert_eq!(after_trash.items.len(), 6);
+    assert!(after_trash.items.iter().all(|i| i.message_id != "m-live-7"));
+
+    // 3. SingleSummaryCard policy mode propagates to DigestBatchPayload.delivery_mode.
+    service
+        .save_notification_policy(&NotificationPolicyDto {
+            digest_delivery_mode: DigestDeliveryMode::SingleSummaryCard,
+            ..NotificationPolicyDto::default()
+        })
+        .expect("save SingleSummaryCard policy");
+    let _ = service
+        .route_bell_notification(
+            &BellMailEvent {
+                message_id: "m-live-6".to_owned(),
+                account_id: "acc-b".to_owned(),
+                from_email: "teammate@company.com".to_owned(),
+                subject: "Single Card Check".to_owned(),
+                category_id: "collab".to_owned(),
+                category_name: "协作".to_owned(),
+                urgency: Urgency::Digest,
+                ai_summary: None,
+                extracted_otp: None,
+                otp_confidence: 0.0,
+                otp_action_hint: None,
+                matched_pinned_silent_rule: false,
+                received_at: 1_700_000_500,
+                reply_capable: true,
+            },
+            "12:00",
+        )
+        .expect("enqueue single card");
+    let _ = service
+        .flush_digest_notifications_with_key("12:30", "12:30", None, true)
+        .expect("flush single card");
+    assert_eq!(
+        sink.batches
+            .lock()
+            .expect("lock")
+            .last()
+            .map(|b| b.delivery_mode),
+        Some(DigestDeliveryMode::SingleSummaryCard)
+    );
+}

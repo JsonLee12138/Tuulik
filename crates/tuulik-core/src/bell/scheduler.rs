@@ -5,10 +5,13 @@
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use super::digest_buffer::{DigestBufferItem, build_digest_summary_payload};
+use super::digest_buffer::{
+    DigestBufferItem, PendingDigestRow, build_digest_batch_payload,
+    build_digest_summary_payload,
+};
 use crate::adapters::{
-    NotificationPayload, NotificationSink, NotificationTarget,
-    NotificationTargetKind,
+    DigestBatchPayload, NotificationPayload, NotificationSink,
+    NotificationTarget, NotificationTargetKind,
 };
 use crate::domain::Urgency;
 use crate::dto_phase3::{NotificationPolicyDto, parse_hhmm_minutes};
@@ -369,6 +372,110 @@ pub fn dispatch_bell_event(
     }
 }
 
+/// Two-phase digest batch flush plan produced under the `Storage` lock.
+///
+/// Callers can invoke [`NotificationSink::send_digest_batch`] outside any
+/// database lock and mark flushed IDs (alongside stale rows) in a brief
+/// follow-up transaction.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[allow(
+    clippy::large_enum_variant,
+    reason = "Keep unboxed DigestBatchPayload in internal two-phase digest batch plan"
+)]
+pub enum PreparedDigestBatch {
+    Empty,
+    StaleOnly {
+        stale_ids: Vec<String>,
+    },
+    DeferredQuietHours {
+        pending_count: usize,
+    },
+    NotDueYet {
+        pending_count: usize,
+    },
+    Due {
+        live_ids: Vec<String>,
+        stale_ids: Vec<String>,
+        batch: DigestBatchPayload,
+    },
+}
+
+/// Phase 1 of digest batch flushing without I/O.
+///
+/// Loads pending `digest_buffer` rows joined with `messages`/`accounts`,
+/// filters stale entries, evaluates quiet hours & schedule due checks, and
+/// constructs a [`DigestBatchPayload`].
+pub fn prepare_due_digest_batch(
+    storage: &Storage,
+    policy: &NotificationPolicyDto,
+    current_hhmm: &str,
+    current_slot_key: &str,
+    now_secs: i64,
+    last_fixed_flush_key: Option<&str>,
+    force: bool,
+) -> Result<PreparedDigestBatch, CoreError> {
+    let rows = storage.load_pending_digest_rows()?;
+    if rows.is_empty() {
+        return Ok(PreparedDigestBatch::Empty);
+    }
+
+    let mut live_rows: Vec<PendingDigestRow> = Vec::new();
+    let mut stale_ids: Vec<String> = Vec::new();
+    for row in rows {
+        if row.is_live {
+            live_rows.push(row);
+        } else {
+            stale_ids.push(row.item.id);
+        }
+    }
+
+    if live_rows.is_empty() {
+        return Ok(PreparedDigestBatch::StaleOnly { stale_ids });
+    }
+
+    if !force && is_in_quiet_hours(policy, current_hhmm) {
+        return Ok(PreparedDigestBatch::DeferredQuietHours {
+            pending_count: live_rows.len(),
+        });
+    }
+
+    let oldest_enqueued = live_rows
+        .iter()
+        .map(|row| row.item.enqueued_at)
+        .min()
+        .unwrap_or(now_secs);
+    let interval_secs = i64::from(policy.digest_interval_minutes.max(1)) * 60;
+    let interval_due =
+        now_secs.saturating_sub(oldest_enqueued) >= interval_secs;
+
+    let fixed_time_due = last_fixed_flush_key != Some(current_slot_key)
+        && policy
+            .digest_fixed_times
+            .iter()
+            .any(|slot| slot.trim() == current_hhmm.trim());
+
+    if !force && !interval_due && !fixed_time_due {
+        return Ok(PreparedDigestBatch::NotDueYet {
+            pending_count: live_rows.len(),
+        });
+    }
+
+    let batch_id = format!("digbatch-{}", Uuid::new_v4());
+    let Some(batch) = build_digest_batch_payload(
+        &batch_id,
+        policy.digest_delivery_mode,
+        &live_rows,
+    ) else {
+        return Ok(PreparedDigestBatch::Empty);
+    };
+    let live_ids = live_rows.into_iter().map(|row| row.item.id).collect();
+    Ok(PreparedDigestBatch::Due {
+        live_ids,
+        stale_ids,
+        batch,
+    })
+}
+
 /// Phase 1 of digest flushing: inspect pending `digest_buffer` rows and
 /// compute the aggregated payload (if due) without performing any I/O.
 pub fn prepare_due_digest_flush(
@@ -420,8 +527,8 @@ pub fn prepare_due_digest_flush(
 }
 
 /// Evaluate whether pending items in `digest_buffer` are due for flush at
-/// `(current_hhmm, now_secs)` and, if so, send a single aggregated summary via
-/// `sink` and mark all flushed rows in `SQLite`.
+/// `(current_hhmm, now_secs)` and, if so, dispatch the batch via
+/// `sink.send_digest_batch` and mark all live/stale rows in `SQLite`.
 pub fn flush_digest_buffer_if_due(
     storage: &mut Storage,
     sink: &dyn NotificationSink,
@@ -431,7 +538,7 @@ pub fn flush_digest_buffer_if_due(
     last_fixed_flush_hhmm: Option<&str>,
     force: bool,
 ) -> Result<DigestFlushOutcome, CoreError> {
-    match prepare_due_digest_flush(
+    match prepare_due_digest_batch(
         storage,
         policy,
         current_hhmm,
@@ -440,20 +547,36 @@ pub fn flush_digest_buffer_if_due(
         last_fixed_flush_hhmm,
         force,
     )? {
-        PreparedDigestFlush::Empty => Ok(DigestFlushOutcome::Empty),
-        PreparedDigestFlush::DeferredQuietHours { pending_count } => {
+        PreparedDigestBatch::Empty => Ok(DigestFlushOutcome::Empty),
+        PreparedDigestBatch::StaleOnly { stale_ids } => {
+            let _ = storage.mark_digest_items_flushed_with_batch(
+                &stale_ids, now_secs, None,
+            )?;
+            Ok(DigestFlushOutcome::Empty)
+        }
+        PreparedDigestBatch::DeferredQuietHours { pending_count } => {
             Ok(DigestFlushOutcome::DeferredQuietHours { pending_count })
         }
-        PreparedDigestFlush::NotDueYet { pending_count } => {
+        PreparedDigestBatch::NotDueYet { pending_count } => {
             Ok(DigestFlushOutcome::NotDueYet { pending_count })
         }
-        PreparedDigestFlush::Due { ids, payload } => {
-            sink.send(&payload)?;
-            let item_count =
-                storage.mark_digest_items_flushed(&ids, now_secs)?;
+        PreparedDigestBatch::Due {
+            live_ids,
+            stale_ids,
+            batch,
+        } => {
+            sink.send_digest_batch(&batch)?;
+            let item_count = live_ids.len();
+            let mut all_ids = live_ids;
+            all_ids.extend(stale_ids);
+            let _ = storage.mark_digest_items_flushed_with_batch(
+                &all_ids,
+                now_secs,
+                Some(&batch.batch_id),
+            )?;
             Ok(DigestFlushOutcome::Flushed {
                 item_count,
-                payload,
+                payload: batch.summary,
             })
         }
     }

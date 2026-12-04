@@ -334,4 +334,68 @@ describe("QuickReplyComposer & quick-reply flow", () => {
       vi.useRealTimers();
     }
   });
+
+  it("opens target message and focuses QuickReplyComposer when clicking 查看并回复 in DigestBatchSheet", async () => {
+    const user = userEvent.setup();
+    const transport = new BrowserMockTransport({
+      digestBatches: {
+        "batch-merge-1": [
+          {
+            id: "db-item-1",
+            messageId: "msg-work-contract-03",
+            accountId: "acc-feishu-work",
+            categoryId: "work",
+            categoryName: "工作协作",
+            fromEmail: "zhiyuan.lin@tuulik.dev",
+            subject: "Re: Phase 2 前后端契约锁定与网易 163 联调清单",
+            aiSummary: "核对网易 163 与 iframe sandbox 隔离开关",
+            enqueuedAt: 1_796_400_000,
+            replyCapable: true,
+          },
+        ],
+      },
+    });
+    Object.defineProperty(transport, "mode", { value: "tauri" });
+    transport.consumePendingNotificationTarget = vi.fn().mockResolvedValue({
+      notificationId: "notif-digest-batch-1",
+      target: {
+        kind: "digest",
+        accountId: "acc-feishu-work",
+        folderRole: "inbox",
+        categoryId: null,
+        messageId: null,
+        actionIntent: "openDigestBatch",
+        digestBatchId: "batch-merge-1",
+      },
+    });
+
+    render(
+      <AppProviders
+        queryClient={createTestQueryClient()}
+        transport={transport}
+        defaultThemePreference="light"
+      >
+        <NotificationNavigationProvider enableEventListener={false}>
+          <TuulikWorkbench />
+        </NotificationNavigationProvider>
+      </AppProviders>,
+    );
+
+    const quickReplyBtn = await screen.findByRole("button", {
+      name: "查看并回复",
+    });
+    await user.click(quickReplyBtn);
+
+    expect(
+      await screen.findByRole("heading", {
+        level: 2,
+        name: /Phase 2 前后端契约锁定与网易 163 联调清单/,
+      }),
+    ).toBeInTheDocument();
+
+    const textarea = await screen.findByLabelText("快速回复正文");
+    await waitFor(() => {
+      expect(textarea).toHaveFocus();
+    });
+  });
 });

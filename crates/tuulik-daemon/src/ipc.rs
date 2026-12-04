@@ -1125,10 +1125,7 @@ impl IpcDispatcher {
         &self,
         req: &ListDigestBatchRequest,
     ) -> Result<ListDigestBatchResponseDto, CoreError> {
-        Ok(ListDigestBatchResponseDto {
-            batch_id: req.batch_id.clone(),
-            items: Vec::new(),
-        })
+        self.service.list_digest_batch_messages(&req.batch_id)
     }
 
     pub fn get_outbound_reply(

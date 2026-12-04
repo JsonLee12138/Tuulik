@@ -5,12 +5,17 @@
 pub mod digest_buffer;
 pub mod scheduler;
 
-pub use self::digest_buffer::{DigestBufferItem, build_digest_summary_payload};
+pub use self::digest_buffer::{
+    DigestBufferItem, MAX_NATIVE_DIGEST_STACK, PendingDigestRow,
+    account_digest_thread_group_id, build_digest_batch_payload,
+    build_digest_summary_payload,
+};
 pub use self::scheduler::{
     BellMailEvent, BellRouteOutcome, DigestFlushOutcome, PreparedBellAction,
-    PreparedDigestFlush, build_instant_payload, compute_reply_capable,
-    dispatch_bell_event, flush_digest_buffer_if_due, is_in_quiet_hours,
-    prepare_bell_dispatch, prepare_due_digest_flush,
+    PreparedDigestBatch, PreparedDigestFlush, build_instant_payload,
+    compute_reply_capable, dispatch_bell_event, flush_digest_buffer_if_due,
+    is_in_quiet_hours, prepare_bell_dispatch, prepare_due_digest_batch,
+    prepare_due_digest_flush,
 };
 
 #[cfg(test)]

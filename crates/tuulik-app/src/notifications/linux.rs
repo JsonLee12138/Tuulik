@@ -5,21 +5,29 @@
 //! cleanly without panicking when no D-Bus session is available.
 
 use std::collections::{HashMap, VecDeque};
+use std::io::Write as _;
+use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use tuulik_core::{NotificationActionIntent, NotificationPayload, Urgency};
 use tuulik_daemon::{escape_xml_text, sanitize_notification_text};
 use zbus::zvariant::Value;
 use zbus::{Connection, MatchRule, MessageStream};
 
-use super::quick_reply::{LINUX_ACT_QUICK_REPLY, supports_inline_quick_reply};
+use super::linux_plan::{
+    LINUX_ACT_QUICK_REPLY, build_linux_notify_actions_with_reply,
+    linux_clipboard_command_candidates,
+};
+use super::quick_reply::supports_inline_quick_reply;
 use super::{GuiNotificationSink, MAX_BOUNDED_ROUTE_ENTRIES};
 
 const DBUS_DEST: &str = "org.freedesktop.Notifications";
 const DBUS_PATH: &str = "/org/freedesktop/Notifications";
 const DBUS_IFACE: &str = "org.freedesktop.Notifications";
 const DBUS_CALL_TIMEOUT: Duration = Duration::from_secs(3);
+const CLIPBOARD_CMD_TIMEOUT: Duration = Duration::from_secs(2);
+const CLIPBOARD_POLL_INTERVAL: Duration = Duration::from_millis(20);
 
 #[derive(Debug, Default)]
 struct BoundedDbusIdMap {
@@ -53,6 +61,7 @@ impl BoundedDbusIdMap {
 pub(super) struct LinuxNotificationHost {
     connection: Connection,
     dbus_id_map: Arc<Mutex<BoundedDbusIdMap>>,
+    supports_actions: bool,
 }
 
 pub(super) fn start_dbus_host(
@@ -73,6 +82,7 @@ pub(super) fn start_dbus_host(
     })
     .ok()?;
 
+    let supports_actions = probe_actions_capability(&conn);
     let dbus_id_map = Arc::new(Mutex::new(BoundedDbusIdMap::default()));
     let listener_conn = conn.clone();
     let listener_map = dbus_id_map.clone();
@@ -109,16 +119,20 @@ pub(super) fn start_dbus_host(
                 if let (Some(notif_id), Some(sink_arc)) =
                     (notification_id, listener_sink.upgrade())
                 {
-                    if action_key == LINUX_ACT_QUICK_REPLY {
-                        let _ = sink_arc
-                            .handle_notification_activated_with_intent(
+                    tauri::async_runtime::spawn_blocking(move || {
+                        if action_key == "copy_otp" {
+                            let _ = sink_arc.handle_copy_otp(&notif_id, None);
+                        } else if action_key == LINUX_ACT_QUICK_REPLY {
+                            let _ = sink_arc
+                                .handle_notification_activated_with_intent(
                                 &notif_id,
                                 Some(NotificationActionIntent::OpenQuickReply),
                             );
-                    } else {
-                        let _ =
-                            sink_arc.handle_notification_activated(&notif_id);
-                    }
+                        } else {
+                            let _ = sink_arc
+                                .handle_notification_activated(&notif_id);
+                        }
+                    });
                 }
             }
         }
@@ -127,7 +141,29 @@ pub(super) fn start_dbus_host(
     Some(LinuxNotificationHost {
         connection: conn,
         dbus_id_map,
+        supports_actions,
     })
+}
+
+fn probe_actions_capability(conn: &Connection) -> bool {
+    let conn_clone = conn.clone();
+    let caps = tauri::async_runtime::block_on(async move {
+        let msg = tokio::time::timeout(
+            DBUS_CALL_TIMEOUT,
+            conn_clone.call_method(
+                Some(DBUS_DEST),
+                DBUS_PATH,
+                Some(DBUS_IFACE),
+                "GetCapabilities",
+                &(),
+            ),
+        )
+        .await
+        .ok()?
+        .ok()?;
+        msg.body().deserialize::<Vec<String>>().ok()
+    });
+    caps.is_some_and(|list| list.iter().any(|cap| cap == "actions"))
 }
 
 pub(super) fn deliver_native_notification(
@@ -162,11 +198,14 @@ pub(super) fn deliver_native_notification(
     hints.insert("urgency", Value::U8(urgency_byte));
     hints.insert("desktop-entry", Value::from("tuulik"));
 
-    let actions: Vec<&str> = if supports_inline_quick_reply(payload) {
-        vec!["default", "查看", LINUX_ACT_QUICK_REPLY, "快速回复"]
-    } else {
-        vec!["default", "查看"]
-    };
+    let actions = build_linux_notify_actions_with_reply(
+        host.supports_actions,
+        payload
+            .otp_code
+            .as_deref()
+            .is_some_and(|code| !code.trim().is_empty()),
+        supports_inline_quick_reply(payload),
+    );
     let conn = host.connection.clone();
     let dbus_id_map = host.dbus_id_map.clone();
     let notif_id_owned = notification_id.to_owned();
@@ -198,4 +237,73 @@ pub(super) fn deliver_native_notification(
     }
 
     Ok(())
+}
+
+pub(super) fn write_concealed_clipboard(text: &str) -> Result<(), String> {
+    let wayland_display = std::env::var("WAYLAND_DISPLAY").ok();
+    let candidates =
+        linux_clipboard_command_candidates(wayland_display.as_deref());
+    let mut last_err = "no Linux clipboard utility available".to_owned();
+
+    for (program, args) in candidates {
+        match Command::new(program)
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+        {
+            Ok(mut child) => {
+                if let Some(mut stdin) = child.stdin.take() {
+                    if let Err(err) = stdin.write_all(text.as_bytes()) {
+                        last_err =
+                            format!("{program} stdin write failed: {err}");
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        continue;
+                    }
+                    drop(stdin);
+                }
+                match wait_child_with_timeout(&mut child, CLIPBOARD_CMD_TIMEOUT)
+                {
+                    Ok(true) => return Ok(()),
+                    Ok(false) => {
+                        last_err =
+                            format!("{program} exited with non-zero status");
+                    }
+                    Err(err) => {
+                        last_err = format!("{program} {err}");
+                    }
+                }
+            }
+            Err(err) => {
+                last_err = format!("{program} spawn failed: {err}");
+            }
+        }
+    }
+
+    Err(last_err)
+}
+
+fn wait_child_with_timeout(
+    child: &mut Child,
+    timeout: Duration,
+) -> Result<bool, String> {
+    let deadline = Instant::now() + timeout;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return Ok(status.success()),
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(
+                        "timed out waiting for clipboard helper".to_owned()
+                    );
+                }
+                std::thread::sleep(CLIPBOARD_POLL_INTERVAL);
+            }
+            Err(err) => return Err(format!("wait failed: {err}")),
+        }
+    }
 }
