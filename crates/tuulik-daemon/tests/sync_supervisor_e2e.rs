@@ -51,7 +51,7 @@ impl ImapStreamConnector for LoopbackConnector {
         Box::pin(async move {
             let tcp = TcpStream::connect(addr).await?;
             let boxed: Box<dyn AsyncImapStream> = Box::new(tcp);
-            Ok(boxed)
+            Ok(tuulik_mail::ConnectedImapStream::plain(boxed))
         })
     }
 }
@@ -1550,7 +1550,7 @@ async fn shutdown_and_wait_timeout_with_fast_and_stalled_accounts_does_not_panic
                 }
                 let tcp = TcpStream::connect(fast_addr).await?;
                 let boxed: Box<dyn AsyncImapStream> = Box::new(tcp);
-                Ok(boxed)
+                Ok(tuulik_mail::ConnectedImapStream::plain(boxed))
             })
         }
     }

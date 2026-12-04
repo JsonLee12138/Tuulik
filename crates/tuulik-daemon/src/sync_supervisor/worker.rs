@@ -12,8 +12,9 @@ use tuulik_core::{
     AccountSyncRecord, MailEventRecord, SyncStatus, TuulikService,
 };
 use tuulik_mail::{
-    FetchedEnvelope, IdleEngineConfig, IdleInterrupt, IdleWaitOutcome,
-    ImapSession, MailError, NewMailEvent, SyncCheckpoint,
+    DEFAULT_IMAP_HANDSHAKE_BUDGET, FetchedEnvelope, IdleEngineConfig,
+    IdleInterrupt, IdleWaitOutcome, ImapSession, MailError, NewMailEvent,
+    SyncCheckpoint, imap_limiter_key, open_imap_session_with_timeout,
     parse_cn_tolerant_message,
 };
 use uuid::Uuid;
@@ -427,8 +428,11 @@ async fn drive_connected_session(
         }
     };
 
-    // Acquire ONE per-account concurrency permit BEFORE dialing TCP/TLS.
-    let _permit = match ctx.executor.limiter().acquire(&account.id, cap).await {
+    // Acquire ONE shared `(imap_host, email)` concurrency permit BEFORE dialing
+    // TCP/TLS.
+    let limiter_key = imap_limiter_key(&account.imap_host, &account.email);
+    let _permit = match ctx.executor.limiter().acquire(&limiter_key, cap).await
+    {
         Ok(permit) => permit,
         Err(err) => {
             let reason = err.to_string();
@@ -760,13 +764,21 @@ async fn connect_and_auth_session(
     ctx: &WorkerContext,
 ) -> Result<ImapSession<Box<dyn crate::sync_runner::AsyncImapStream>>, MailError>
 {
-    let stream = ctx
+    let deadline = tokio::time::Instant::now() + DEFAULT_IMAP_HANDSHAKE_BUDGET;
+    let connected = ctx
         .executor
-        .connect_stream(&account.imap_host, account.imap_port)
+        .connect_stream_with_deadline(
+            &account.imap_host,
+            account.imap_port,
+            deadline,
+        )
         .await?;
-    let mut session =
-        ImapSession::from_stream_with_timeout(stream, ctx.config.io_timeout)
-            .await?;
+    let mut session = open_imap_session_with_timeout(
+        connected.stream,
+        connected.greeting_consumed,
+        ctx.config.io_timeout,
+    )
+    .await?;
     let _ = session.capability().await?;
     session.authenticate(creds).await?;
     if profile.requires_rfc2971_id {
