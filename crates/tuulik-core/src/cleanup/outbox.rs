@@ -287,7 +287,7 @@ impl Storage {
             CleanupAction::Trash => (
                 MutationAction::Trash,
                 "trash",
-                1_i32,
+                0_i32,
                 MessageBehaviorAction::Trashed,
                 "cleanup.trash",
             ),

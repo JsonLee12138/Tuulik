@@ -89,7 +89,7 @@ fn sqlite_migration_creates_all_ten_tables_and_fts5() {
     let db_path = dir.path().join("tuulik.db");
 
     let storage = Storage::open(&db_path).expect("open db");
-    assert_eq!(storage.schema_version().expect("version"), 7);
+    assert_eq!(storage.schema_version().expect("version"), 8);
 
     let tables = storage.list_table_names().expect("tables");
     for required in [
@@ -122,7 +122,7 @@ fn sqlite_migration_creates_all_ten_tables_and_fts5() {
     // Re-opening runs migration idempotently.
     drop(storage);
     let reopened = Storage::open(&db_path).expect("reopen db");
-    assert_eq!(reopened.schema_version().expect("version"), 7);
+    assert_eq!(reopened.schema_version().expect("version"), 8);
 
     // Verify auxiliary tables accept writes cleanly.
     reopened
@@ -1275,6 +1275,9 @@ fn phase2_message_dao_and_account_creation_enforce_camel_case_and_zero_plaintext
         smtp_host: "smtp.163.com".to_owned(),
         smtp_port: 465,
         recommended_auth: AuthMode::AppPassword,
+        supported_auth_modes: vec![AuthMode::AppPassword],
+        oauth_supported: false,
+        auth_help_url: Some("https://help.mail.163.com/faq.htm".to_owned()),
         requires_rfc2971_id: true,
         max_concurrent_connections: 3,
         setup_hint: "Use NetEase auth code".to_owned(),
@@ -1335,6 +1338,7 @@ fn phase2_message_dao_and_account_creation_enforce_camel_case_and_zero_plaintext
         .list_messages(&ListMessagesRequest {
             account_id: Some(account.id),
             category_id: Some("finance".to_owned()),
+            folder_role: None,
             unread_only: Some(true),
             limit: Some(10),
             offset: Some(0),
@@ -1438,6 +1442,9 @@ fn create_account_and_sync_batch_are_atomic_and_preserve_local_triage() {
         smtp_host: "smtp.qq.com".to_owned(),
         smtp_port: 465,
         recommended_auth: AuthMode::AppPassword,
+        supported_auth_modes: vec![AuthMode::AppPassword],
+        oauth_supported: false,
+        auth_help_url: None,
         requires_rfc2971_id: false,
         max_concurrent_connections: 2,
         setup_hint: "QQ auth code".to_owned(),
@@ -1728,4 +1735,453 @@ fn distillation_approval_propagates_os_auth_verified_to_dto_and_audit() {
         )
         .expect("audit row");
     assert_eq!(verified_flag, 1);
+}
+
+#[test]
+fn polish_folder_filtering_counts_starred_restore_spam_and_delete_account() {
+    use crate::domain::ProviderRegion;
+    use crate::dto::{
+        CreateAccountRequest, ListMessagesRequest, NewMessageRecord, NewRule,
+        ProviderDetectionDto,
+    };
+    use crate::dto_phase3b_4a::{CleanupAction, ExecuteCleanupRequest};
+    use crate::dto_polish::{
+        MarkNotSpamRequest, MessageBatchActionStatus, OAuthLoginStatus,
+        ReportSpamRequest, RestoreMessagesRequest, SetMessageStarredRequest,
+        StartOAuthLoginRequest, StartOAuthLoginResponseDto,
+        TestAccountConnectionRequest,
+    };
+    use crate::storage::SyncCheckpointRecord;
+
+    let dir = TempDir::new().expect("tempdir");
+    let db_path = dir.path().join("polish.db");
+    let enc_path = dir.path().join(CREDENTIALS_FILE_NAME);
+    let key_store = Arc::new(CountingKeyStore::new(0xB7));
+    let cred_store = Arc::new(LazyCredentialStore::new(
+        enc_path,
+        "uid:501:polish",
+        key_store,
+    ));
+
+    let service = TuulikService::new(
+        Storage::open(&db_path).expect("open db"),
+        PlatformAdapters::headless_default(),
+        BatchedApprovalPolicy::default(),
+        ServiceRuntimeInfo::default(),
+    )
+    .with_credential_store(cred_store.clone());
+
+    let detected = ProviderDetectionDto {
+        provider_id: "qq".to_owned(),
+        display_name: "QQ Mail".to_owned(),
+        region: ProviderRegion::China,
+        imap_host: "imap.qq.com".to_owned(),
+        imap_port: 993,
+        smtp_host: "smtp.qq.com".to_owned(),
+        smtp_port: 465,
+        recommended_auth: AuthMode::AppPassword,
+        supported_auth_modes: vec![AuthMode::AppPassword],
+        oauth_supported: false,
+        auth_help_url: Some("https://wx.mail.qq.com/".to_owned()),
+        requires_rfc2971_id: false,
+        max_concurrent_connections: 2,
+        setup_hint: "Use QQ auth code".to_owned(),
+    };
+
+    let acc1 = service
+        .create_account_with_secret(
+            &CreateAccountRequest {
+                email: "one@qq.com".to_owned(),
+                display_name: "Account One".to_owned(),
+                provider_id: Some("qq".to_owned()),
+                auth_mode: AuthMode::AppPassword,
+                imap_host: None,
+                imap_port: None,
+                smtp_host: None,
+                smtp_port: None,
+                secret: "qq-secret-1".to_owned(),
+            },
+            &detected,
+        )
+        .expect("create acc1");
+    let acc2 = service
+        .create_account_with_secret(
+            &CreateAccountRequest {
+                email: "two@qq.com".to_owned(),
+                display_name: "Account Two".to_owned(),
+                provider_id: Some("qq".to_owned()),
+                auth_mode: AuthMode::AppPassword,
+                imap_host: None,
+                imap_port: None,
+                smtp_host: None,
+                smtp_port: None,
+                secret: "qq-secret-2".to_owned(),
+            },
+            &detected,
+        )
+        .expect("create acc2");
+
+    let insert_msg = |id: &str,
+                      account_id: &str,
+                      uid: i64,
+                      is_read: bool,
+                      is_starred: bool| {
+        service
+            .upsert_message_record(&NewMessageRecord {
+                id: id.to_owned(),
+                account_id: account_id.to_owned(),
+                remote_uid: uid,
+                thread_id: format!("thr-{id}"),
+                from_name: Some("Sender".to_owned()),
+                from_email: "sender@example.com".to_owned(),
+                from_domain: "example.com".to_owned(),
+                to_emails: vec!["one@qq.com".to_owned()],
+                cc_emails: Vec::new(),
+                subject: format!("Subject {id}"),
+                snippet: format!("Snippet {id}"),
+                body_text: format!("Body {id} searchable_unique_{account_id}"),
+                body_html: None,
+                attachments: Vec::new(),
+                list_id: None,
+                list_unsubscribe: None,
+                list_unsub_post: None,
+                category_id: "work".to_owned(),
+                urgency: Urgency::Digest,
+                triage_source: TriageSource::Fallback,
+                is_read,
+                is_starred,
+                received_at: 1_780_000_000 + uid,
+            })
+            .expect("upsert msg");
+    };
+
+    insert_msg("m-in-1", &acc1.id, 1, false, true);
+    insert_msg("m-in-2", &acc1.id, 2, true, false);
+    insert_msg("m-arch", &acc1.id, 3, false, false);
+    insert_msg("m-trash", &acc1.id, 4, false, false);
+    insert_msg("m-spam", &acc1.id, 5, false, true);
+    insert_msg("m-acc2", &acc2.id, 6, false, false);
+
+    // Archive m-arch, star it inside archive, Trash m-trash via execute_cleanup
+    // (verifying is_deleted_local remains 0 for Trash), and report m-spam as
+    // spam.
+    let arch_res = service
+        .execute_cleanup(&ExecuteCleanupRequest {
+            action: CleanupAction::Archive,
+            message_ids: vec!["m-arch".to_owned()],
+            reason: None,
+            urgent_interactive: None,
+        })
+        .expect("archive");
+    assert_eq!(arch_res.affected_count, 1);
+    let star_arch = service
+        .set_message_starred(&SetMessageStarredRequest {
+            message_ids: vec!["m-arch".to_owned()],
+            is_starred: true,
+        })
+        .expect("star archived");
+    assert_eq!(star_arch.updated_count, 1);
+    let trash_res = service
+        .execute_cleanup(&ExecuteCleanupRequest {
+            action: CleanupAction::Trash,
+            message_ids: vec!["m-trash".to_owned()],
+            reason: None,
+            urgent_interactive: None,
+        })
+        .expect("trash");
+    assert_eq!(trash_res.affected_count, 1);
+    let spam_res = service
+        .report_spam(&ReportSpamRequest {
+            message_ids: vec!["m-spam".to_owned(), "m-missing".to_owned()],
+        })
+        .expect("report_spam");
+    assert_eq!(spam_res.status, MessageBatchActionStatus::Partial);
+    assert_eq!(spam_res.affected_count, 1);
+    assert_eq!(spam_res.errors.len(), 1);
+    assert_eq!(spam_res.errors[0].message_id, "m-missing");
+
+    // Star m-trash directly in DB to ensure starred view & starredTotal exclude
+    // starred items inside trash/spam.
+    service
+        .execute_raw_sql_for_test(
+            "UPDATE messages SET is_starred = 1 WHERE id = 'm-trash'",
+        )
+        .expect("star trashed message");
+
+    // Default list_messages (folderRole == None) MUST return only inbox items.
+    let inbox_default = service
+        .list_messages(&ListMessagesRequest::default())
+        .expect("default inbox");
+    let inbox_ids: Vec<&str> =
+        inbox_default.items.iter().map(|m| m.id.as_str()).collect();
+    assert_eq!(inbox_ids, vec!["m-acc2", "m-in-2", "m-in-1"]);
+    assert_eq!(inbox_default.items[0].folder_role, "inbox");
+
+    // Explicit folder filters match exact roles.
+    let starred = service
+        .list_messages(&ListMessagesRequest {
+            folder_role: Some("starred".to_owned()),
+            ..ListMessagesRequest::default()
+        })
+        .expect("starred");
+    let starred_ids: Vec<&str> =
+        starred.items.iter().map(|m| m.id.as_str()).collect();
+    assert_eq!(starred_ids, vec!["m-arch", "m-in-1"]);
+
+    let archived = service
+        .list_messages(&ListMessagesRequest {
+            folder_role: Some("archive".to_owned()),
+            ..ListMessagesRequest::default()
+        })
+        .expect("archive");
+    assert_eq!(archived.items.len(), 1);
+    assert_eq!(archived.items[0].id, "m-arch");
+    assert_eq!(archived.items[0].folder_role, "archive");
+
+    let trashed = service
+        .list_messages(&ListMessagesRequest {
+            folder_role: Some("trash".to_owned()),
+            ..ListMessagesRequest::default()
+        })
+        .expect("trash");
+    assert_eq!(trashed.items.len(), 1);
+    assert_eq!(trashed.items[0].id, "m-trash");
+    assert_eq!(trashed.items[0].folder_role, "trash");
+
+    let spam = service
+        .list_messages(&ListMessagesRequest {
+            folder_role: Some("spam".to_owned()),
+            ..ListMessagesRequest::default()
+        })
+        .expect("spam");
+    assert_eq!(spam.items.len(), 1);
+    assert_eq!(spam.items[0].id, "m-spam");
+    assert_eq!(spam.items[0].folder_role, "spam");
+
+    let all = service
+        .list_messages(&ListMessagesRequest {
+            folder_role: Some("all".to_owned()),
+            ..ListMessagesRequest::default()
+        })
+        .expect("all");
+    assert_eq!(all.total, 6);
+
+    assert!(
+        service
+            .list_messages(&ListMessagesRequest {
+                folder_role: Some("bogus".to_owned()),
+                ..ListMessagesRequest::default()
+            })
+            .is_err(),
+        "unsupported folderRole must fail closed"
+    );
+
+    // Folder counts match list_messages queries (all accounts + scoped).
+    let counts_all = service.get_folder_counts(None).expect("counts all");
+    assert_eq!(counts_all.inbox_unread, 2);
+    assert_eq!(counts_all.inbox_total, 3);
+    assert_eq!(counts_all.starred_total, 2);
+    assert_eq!(counts_all.archive_total, 1);
+    assert_eq!(counts_all.spam_total, 1);
+    assert_eq!(counts_all.trash_total, 1);
+
+    let counts_acc1 = service
+        .get_folder_counts(Some(&acc1.id))
+        .expect("counts acc1");
+    assert_eq!(counts_acc1.inbox_unread, 1);
+    assert_eq!(counts_acc1.inbox_total, 2);
+    assert_eq!(counts_acc1.starred_total, 2);
+
+    // Accounts & categories unread counts only count inbox items.
+    let accts = service.list_accounts().expect("list accounts");
+    let a1_summary = accts.iter().find(|a| a.id == acc1.id).expect("acc1");
+    assert_eq!(a1_summary.unread_count, 1);
+
+    // set_message_starred updates starredTotal and detail.folder_role.
+    let star_res = service
+        .set_message_starred(&SetMessageStarredRequest {
+            message_ids: vec!["m-in-2".to_owned()],
+            is_starred: true,
+        })
+        .expect("star m-in-2");
+    assert_eq!(star_res.updated_count, 1);
+    assert_eq!(service.get_folder_counts(None).expect("c").starred_total, 3);
+
+    // restore_messages & mark_not_spam move items back to inbox cleanly.
+    let restore_res = service
+        .restore_messages(&RestoreMessagesRequest {
+            message_ids: vec!["m-arch".to_owned(), "m-trash".to_owned()],
+            target_folder: None,
+        })
+        .expect("restore");
+    assert_eq!(restore_res.status, MessageBatchActionStatus::Completed);
+    assert_eq!(restore_res.affected_count, 2);
+    assert_eq!(
+        service
+            .get_message_detail("m-trash")
+            .expect("detail")
+            .folder_role,
+        "inbox"
+    );
+
+    let not_spam_res = service
+        .mark_not_spam(&MarkNotSpamRequest {
+            message_ids: vec!["m-spam".to_owned()],
+        })
+        .expect("mark_not_spam");
+    assert_eq!(not_spam_res.status, MessageBatchActionStatus::Completed);
+    assert_eq!(not_spam_res.affected_count, 1);
+
+    let counts_after_restore = service
+        .get_folder_counts(None)
+        .expect("counts after restore");
+    assert_eq!(counts_after_restore.inbox_total, 6);
+    assert_eq!(counts_after_restore.archive_total, 0);
+    assert_eq!(counts_after_restore.spam_total, 0);
+    assert_eq!(counts_after_restore.trash_total, 0);
+
+    // Seed account-scoped rule & checkpoint for acc1, then delete_account.
+    service
+        .add_rule(&NewRule {
+            id: "rule-acc1".to_owned(),
+            match_type: RuleMatchType::Domain,
+            match_value: "example.com".to_owned(),
+            account_scope: Some(acc1.id.clone()),
+            target_category_id: "work".to_owned(),
+            urgency_override: None,
+            source: RuleSource::User,
+            pinned: false,
+            priority: 100,
+            created_at: 1_780_000_000,
+        })
+        .expect("add scoped rule");
+    service
+        .upsert_sync_checkpoint(&SyncCheckpointRecord {
+            account_id: acc1.id.clone(),
+            folder: "INBOX".to_owned(),
+            uid_validity: Some(42),
+            highest_modseq: None,
+            last_seen_uid: 5,
+            updated_at: 1_780_000_000,
+        })
+        .expect("upsert checkpoint");
+
+    let del = service.delete_account(&acc1.id).expect("delete acc1");
+    assert!(del.deleted);
+    assert!(
+        cred_store
+            .get(MAIL_CREDENTIAL_SERVICE, &acc1.id)
+            .expect("cred get")
+            .is_none(),
+        "deleted account secret must be removed from LazyCredentialStore"
+    );
+    assert!(
+        service
+            .get_sync_checkpoint(&acc1.id, "INBOX")
+            .expect("cp")
+            .is_none()
+    );
+    assert!(
+        service
+            .search_messages(&format!("searchable_unique_{}", acc1.id), 10)
+            .expect("search")
+            .is_empty(),
+        "FTS5 entries for deleted account must be removed"
+    );
+    assert_eq!(service.list_accounts().expect("accts").len(), 1);
+    assert!(
+        cred_store
+            .get(MAIL_CREDENTIAL_SERVICE, &acc2.id)
+            .expect("acc2 secret")
+            .is_some(),
+        "deleting acc1 must leave acc2 untouched"
+    );
+
+    // Idempotent second delete returns deleted: false.
+    assert!(
+        !service
+            .delete_account(&acc1.id)
+            .expect("idempotent delete")
+            .deleted
+    );
+
+    // Verify new auth DTOs redact secrets & serialize camelCase.
+    let conn_req = TestAccountConnectionRequest {
+        email: "dev@qq.com".to_owned(),
+        provider_id: Some("qq".to_owned()),
+        auth_mode: AuthMode::AppPassword,
+        imap_host: None,
+        imap_port: None,
+        smtp_host: None,
+        smtp_port: None,
+        secret: "never-leak-conn-secret".to_owned(),
+    };
+    assert!(!format!("{conn_req:?}").contains("never-leak-conn-secret"));
+    assert!(format!("{conn_req:?}").contains("[REDACTED]"));
+
+    let oauth_req = StartOAuthLoginRequest {
+        provider_id: "gmail".to_owned(),
+        email_hint: Some("alice@gmail.com".to_owned()),
+        client_id_override: Some("cid-123".to_owned()),
+        client_secret_override: Some("never-leak-client-secret".to_owned()),
+    };
+    assert!(!format!("{oauth_req:?}").contains("never-leak-client-secret"));
+
+    let oauth_resp = StartOAuthLoginResponseDto {
+        status: OAuthLoginStatus::ClientIdRequired,
+        email: None,
+        access_token_expires_at: None,
+        token_payload_json: Some("never-leak-token-json".to_owned()),
+        message: "client id required".to_owned(),
+    };
+    assert!(!format!("{oauth_resp:?}").contains("never-leak-token-json"));
+    let resp_json = serde_json::to_value(&oauth_resp).expect("json");
+    assert_eq!(resp_json["status"], "clientIdRequired");
+}
+
+#[test]
+fn migration_v8_clears_legacy_trash_deleted_local_flag() {
+    let dir = TempDir::new().expect("tempdir");
+    let db_path = dir.path().join("legacy_v7.db");
+
+    // Simulate a database upgraded to v8 where a legacy row in Trash had
+    // `is_deleted_local = 1`: re-applying v8 backfill or opening DB keeps
+    // trash visible cleanly.
+    let storage = Storage::open(&db_path).expect("open db");
+    storage
+        .execute_raw_sql(
+            "INSERT INTO accounts (
+                id, email, display_name, provider_id, auth_mode,
+                credential_ref, imap_host, imap_port, smtp_host, smtp_port,
+                created_at, updated_at
+             ) VALUES (
+                'acc-legacy', 'legacy@163.com', 'Legacy', 'netease_163',
+                'app_password', 'tuulik.mail:acc-legacy', 'imap.163.com',
+                993, 'smtp.163.com', 465, 1, 1
+             );
+             INSERT INTO messages (
+                id, account_id, remote_uid, thread_id, from_email, from_domain,
+                subject, snippet, body_text, category_id, urgency,
+                triage_source, folder_role, is_deleted_local, received_at,
+                created_at
+             ) VALUES (
+                'm-legacy-trash', 'acc-legacy', 1, 't-1', 'a@b.com', 'b.com',
+                'Legacy Trash', 's', 'b', 'work', 'digest', 'fallback',
+                'trash', 1, 100, 100
+             );
+             DELETE FROM schema_migrations WHERE version = 8;",
+        )
+        .expect("seed legacy v7 trash");
+    drop(storage);
+
+    let migrated = Storage::open(&db_path).expect("migrate v7 -> v8");
+    assert_eq!(migrated.schema_version().expect("version"), 8);
+    let list = migrated
+        .list_messages(&crate::dto::ListMessagesRequest {
+            folder_role: Some("trash".to_owned()),
+            ..crate::dto::ListMessagesRequest::default()
+        })
+        .expect("trash visible after v8 migration");
+    assert_eq!(list.items.len(), 1);
+    assert_eq!(list.items[0].id, "m-legacy-trash");
 }

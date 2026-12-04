@@ -251,6 +251,7 @@ impl Storage {
                     a.sync_status,
                     COALESCE(SUM(CASE
                         WHEN m.id IS NOT NULL
+                             AND m.folder_role = 'inbox'
                              AND m.is_read = 0
                              AND m.is_deleted_local = 0
                         THEN 1 ELSE 0 END), 0) AS unread_count,
@@ -294,6 +295,7 @@ impl Storage {
                 a.sync_status,
                 COALESCE(SUM(CASE
                     WHEN m.id IS NOT NULL
+                         AND m.folder_role = 'inbox'
                          AND m.is_read = 0
                          AND m.is_deleted_local = 0
                     THEN 1 ELSE 0 END), 0) AS unread_count,
@@ -527,5 +529,66 @@ impl Storage {
             params![event_id, consumed_at],
         )?;
         Ok(affected > 0)
+    }
+
+    /// Atomically delete an account, its scoped rules, archived analysis
+    /// records, credential metadata, cascading messages (plus FTS5 index via
+    /// trigger), sync checkpoints, mail events, outbox mutations, and write an
+    /// audit log entry.
+    ///
+    /// Returns `Ok(Some(credential_ref))` if the account existed and was
+    /// removed, or `Ok(None)` when no matching account existed.
+    pub fn delete_account_with_audit(
+        &mut self,
+        account_id: &str,
+        audit_id: &str,
+        actor: &str,
+        now_secs: i64,
+    ) -> Result<Option<String>, CoreError> {
+        let tx = self.conn.transaction()?;
+        let row: Option<(String, String)> = tx
+            .query_row(
+                "SELECT email, credential_ref FROM accounts WHERE id = ?1",
+                params![account_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        let Some((email, credential_ref)) = row else {
+            return Ok(None);
+        };
+
+        tx.execute(
+            "DELETE FROM rules WHERE account_scope = ?1",
+            params![account_id],
+        )?;
+        tx.execute(
+            "DELETE FROM analysis_records_archive WHERE account_id = ?1",
+            params![account_id],
+        )?;
+        tx.execute(
+            "DELETE FROM credential_metadata WHERE id = ?1 OR credential_ref = ?2",
+            params![account_id, credential_ref],
+        )?;
+        tx.execute("DELETE FROM accounts WHERE id = ?1", params![account_id])?;
+        tx.execute(
+            "INSERT INTO audit_logs (
+                id, actor, action, affected_count, os_auth_verified,
+                detail_json, created_at
+             ) VALUES (?1, ?2, 'account.delete', 1, 0, ?3, ?4)",
+            params![
+                audit_id,
+                actor,
+                serde_json::json!({
+                    "accountId": account_id,
+                    "email": email,
+                    "credentialRef": credential_ref,
+                    "deleted": true,
+                })
+                .to_string(),
+                now_secs,
+            ],
+        )?;
+        tx.commit()?;
+        Ok(Some(credential_ref))
     }
 }

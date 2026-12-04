@@ -17,6 +17,7 @@ pub mod domain;
 pub mod dto;
 pub mod dto_phase3;
 pub mod dto_phase3b_4a;
+pub mod dto_polish;
 pub mod error;
 pub mod sanitizer;
 pub mod service;
@@ -112,6 +113,15 @@ pub use dto_phase3b_4a::{
     RunDistillationRequest, UnsubscribeMethod, UnsubscribeSenderRequest,
     UnsubscribeSenderResponseDto, UnsubscribeStatus, UserProfilePromptDto,
     WhitelistEntryDto, WhitelistMatchType,
+};
+pub use dto_polish::{
+    BatchItemErrorDto, DeleteAccountRequest, DeleteAccountResponseDto,
+    FolderCountsDto, GetFolderCountsRequest, MarkNotSpamRequest,
+    MessageBatchActionStatus, MessageFolderActionResponseDto, OAuthLoginStatus,
+    ReportSpamRequest, RestoreMessagesRequest, SetMessageStarredRequest,
+    SetMessageStarredResponseDto, StartOAuthLoginRequest,
+    StartOAuthLoginResponseDto, TestAccountConnectionRequest,
+    TestAccountConnectionResponseDto,
 };
 pub use error::CoreError;
 pub use sanitizer::{
