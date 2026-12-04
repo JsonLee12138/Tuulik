@@ -194,14 +194,23 @@ describe("SidebarNav desktop collapsible icon rail vs mobile offcanvas drawer", 
     expect(readingCol.className).toContain("min-w-0");
     expect(middleCol.style.width).toBe(`${MESSAGE_LIST_DEFAULT_WIDTH_PX}px`);
 
-    // Drag handle +90px -> middle column becomes 510px and persists
-    fireEvent.pointerDown(handle, { clientX: 500, button: 0 });
+    // Drag handle +90px -> disables pointer events on reading pane column during drag, persists 510px
+    expect(readingCol.className).not.toContain("pointer-events-none");
+    fireEvent.pointerDown(handle, { clientX: 500, button: 0, pointerId: 1 });
+    expect(readingCol.className).toContain("pointer-events-none");
     fireEvent.pointerMove(window, { clientX: 590 });
     fireEvent.pointerUp(window, { clientX: 590 });
+    expect(readingCol.className).not.toContain("pointer-events-none");
     expect(middleCol.style.width).toBe(`${MESSAGE_LIST_DEFAULT_WIDTH_PX + 90}px`);
     expect(window.localStorage.getItem(MESSAGE_LIST_WIDTH_STORAGE_KEY)).toBe(
       String(MESSAGE_LIST_DEFAULT_WIDTH_PX + 90),
     );
+
+    // Window blur fallback also releases drag shield cleanly
+    fireEvent.pointerDown(handle, { clientX: 590, button: 0, pointerId: 2 });
+    expect(readingCol.className).toContain("pointer-events-none");
+    fireEvent.blur(window);
+    expect(readingCol.className).not.toContain("pointer-events-none");
 
     // Collapse sidebar -> middle column pixel width stays strictly identical
     await user.click(screen.getByRole("button", { name: "展开或折叠侧边栏" }));
@@ -223,5 +232,18 @@ describe("SidebarNav desktop collapsible icon rail vs mobile offcanvas drawer", 
     fireEvent.pointerMove(window, { clientX: 50 });
     fireEvent.pointerUp(window, { clientX: 50 });
     expect(middleCol.style.width).toBe(`${MESSAGE_LIST_MIN_WIDTH_PX}px`);
+
+    // Keyboard resize (ArrowRight / ArrowLeft / End / Home) and dblClick reset
+    handle.focus();
+    fireEvent.keyDown(handle, { key: "ArrowRight" });
+    expect(middleCol.style.width).toBe(`${MESSAGE_LIST_MIN_WIDTH_PX + 16}px`);
+    fireEvent.keyDown(handle, { key: "ArrowLeft" });
+    expect(middleCol.style.width).toBe(`${MESSAGE_LIST_MIN_WIDTH_PX}px`);
+    fireEvent.keyDown(handle, { key: "End" });
+    expect(middleCol.style.width).toBe(`${MESSAGE_LIST_MAX_WIDTH_PX}px`);
+    fireEvent.keyDown(handle, { key: "Home" });
+    expect(middleCol.style.width).toBe(`${MESSAGE_LIST_MIN_WIDTH_PX}px`);
+    fireEvent.doubleClick(handle);
+    expect(middleCol.style.width).toBe(`${MESSAGE_LIST_DEFAULT_WIDTH_PX}px`);
   });
 });

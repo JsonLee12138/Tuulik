@@ -537,7 +537,7 @@ export function ReadingPane({
                               } else {
                                 notifyUpcomingAction(
                                   "归档预览",
-                                  "请在工作台上下文中发起 Mark-and-Review 归档确认。",
+                                  "请在工作台上下文中发起批量归档确认。",
                                 );
                               }
                             }}
@@ -595,7 +595,7 @@ export function ReadingPane({
                             } else {
                               notifyUpcomingAction(
                                 "可逆移至垃圾箱",
-                                "请在工作台上下文中发起 Mark-and-Review 清理确认。",
+                                "请在工作台上下文中发起批量清理确认。",
                               );
                             }
                           }}

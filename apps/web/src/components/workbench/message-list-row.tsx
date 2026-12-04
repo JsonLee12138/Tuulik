@@ -210,8 +210,9 @@ export const MessageListRow = memo(function MessageListRow({
           "bg-gradient-to-l to-transparent",
           isSelected
             ? "from-accent/95 via-accent/75"
-            : "from-background/95 via-background/75",
+            : "from-background/90 via-background/65 group-hover:from-muted/90 group-hover:via-muted/65",
           "group-hover:opacity-100 group-focus-within:opacity-100 focus-within:opacity-100",
+          "has-[[data-popup-open]]:opacity-100 has-[[aria-expanded='true']]:opacity-100",
         )}
       >
         <div
@@ -220,6 +221,7 @@ export const MessageListRow = memo(function MessageListRow({
             "pointer-events-none flex items-center gap-0.5 rounded-md border border-border/70 px-1 py-0.5 shadow-sm backdrop-blur-md",
             isSelected ? "bg-accent/85" : "bg-background/80 dark:bg-card/85",
             "group-hover:pointer-events-auto group-focus-within:pointer-events-auto focus-within:pointer-events-auto",
+            "has-[[data-popup-open]]:pointer-events-auto has-[[aria-expanded='true']]:pointer-events-auto",
           )}
         >
           {onToggleStar && (

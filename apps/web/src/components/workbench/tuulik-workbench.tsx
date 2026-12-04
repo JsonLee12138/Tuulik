@@ -5,8 +5,6 @@ import {
   useRef,
   useState,
   type CSSProperties,
-  type KeyboardEvent as ReactKeyboardEvent,
-  type PointerEvent as ReactPointerEvent,
 } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useRouter } from "@tanstack/react-router";
@@ -57,12 +55,8 @@ import type { BreezePullRefreshResult } from "./use-breeze-pull-refresh";
 import { useGmailShortcuts } from "./use-gmail-shortcuts";
 import { useWorkbenchMessageActions } from "./use-workbench-message-actions";
 import {
-  MESSAGE_LIST_DEFAULT_WIDTH_PX,
   MESSAGE_LIST_MIN_WIDTH_PX,
-  clampMessageListWidth,
-  getMaxMessageListWidth,
-  readStoredMessageListWidth,
-  saveStoredMessageListWidth,
+  useWorkbenchSplitLayout,
 } from "./workbench-split-layout";
 
 export interface TuulikWorkbenchProps {
@@ -146,141 +140,15 @@ export function TuulikWorkbench({
   const [cleanupRequest, setCleanupRequest] = useState<CleanupPlanRequest | null>(
     null,
   );
-  const splitContainerRef = useRef<HTMLDivElement | null>(null);
-  const [splitContainerWidthPx, setSplitContainerWidthPx] = useState(0);
-  const [preferredListWidthPx, setPreferredListWidthPx] = useState<number>(() =>
-    readStoredMessageListWidth(),
-  );
-  const [isDraggingSplit, setIsDraggingSplit] = useState(false);
-  const splitDragCleanupRef = useRef<(() => void) | null>(null);
-
-  const effectiveListWidthPx = clampMessageListWidth(
-    preferredListWidthPx,
-    splitContainerWidthPx,
-  );
-  const maxListWidthPx = getMaxMessageListWidth(splitContainerWidthPx);
-
-  useEffect(() => {
-    const el = splitContainerRef.current;
-    if (!el || isMobile) {
-      return;
-    }
-    const updateWidth = (width: number) => {
-      if (width > 0) {
-        setSplitContainerWidthPx(Math.round(width));
-      }
-    };
-    updateWidth(el.clientWidth || el.getBoundingClientRect().width);
-    if (typeof ResizeObserver === "undefined") {
-      return;
-    }
-    const observer = new ResizeObserver((entries) => {
-      const entry = entries[0];
-      if (!entry) {
-        return;
-      }
-      updateWidth(entry.contentRect.width);
-    });
-    observer.observe(el);
-    return () => observer.disconnect();
-  }, [isMobile]);
-
-  useEffect(() => {
-    return () => {
-      splitDragCleanupRef.current?.();
-    };
-  }, []);
-
-  const handleSplitPointerDown = useCallback(
-    (event: ReactPointerEvent<HTMLDivElement>) => {
-      if (event.button !== 0) {
-        return;
-      }
-      event.preventDefault();
-      splitDragCleanupRef.current?.();
-
-      const startX = event.clientX;
-      const startWidth = effectiveListWidthPx;
-      const containerWidth =
-        splitContainerRef.current?.clientWidth ||
-        splitContainerRef.current?.getBoundingClientRect().width ||
-        splitContainerWidthPx;
-      let latestWidth = startWidth;
-
-      const prevUserSelect = document.body.style.userSelect;
-      const prevCursor = document.body.style.cursor;
-      document.body.style.userSelect = "none";
-      document.body.style.cursor = "col-resize";
-      setIsDraggingSplit(true);
-
-      const onPointerMove = (moveEvent: PointerEvent) => {
-        const nextWidth = clampMessageListWidth(
-          startWidth + (moveEvent.clientX - startX),
-          containerWidth,
-        );
-        latestWidth = nextWidth;
-        setPreferredListWidthPx(nextWidth);
-      };
-
-      const finishDrag = () => {
-        cleanup();
-        saveStoredMessageListWidth(latestWidth);
-      };
-
-      const cleanup = () => {
-        window.removeEventListener("pointermove", onPointerMove);
-        window.removeEventListener("pointerup", finishDrag);
-        window.removeEventListener("pointercancel", finishDrag);
-        document.body.style.userSelect = prevUserSelect;
-        document.body.style.cursor = prevCursor;
-        setIsDraggingSplit(false);
-        splitDragCleanupRef.current = null;
-      };
-
-      splitDragCleanupRef.current = cleanup;
-      window.addEventListener("pointermove", onPointerMove);
-      window.addEventListener("pointerup", finishDrag);
-      window.addEventListener("pointercancel", finishDrag);
-    },
-    [effectiveListWidthPx, splitContainerWidthPx],
-  );
-
-  const handleSplitKeyDown = useCallback(
-    (event: ReactKeyboardEvent<HTMLDivElement>) => {
-      const step = event.shiftKey ? 48 : 16;
-      let nextWidth: number | null = null;
-      if (event.key === "ArrowLeft") {
-        nextWidth = clampMessageListWidth(
-          effectiveListWidthPx - step,
-          splitContainerWidthPx,
-        );
-      } else if (event.key === "ArrowRight") {
-        nextWidth = clampMessageListWidth(
-          effectiveListWidthPx + step,
-          splitContainerWidthPx,
-        );
-      } else if (event.key === "Home") {
-        nextWidth = MESSAGE_LIST_MIN_WIDTH_PX;
-      } else if (event.key === "End") {
-        nextWidth = maxListWidthPx;
-      }
-      if (nextWidth !== null) {
-        event.preventDefault();
-        setPreferredListWidthPx(nextWidth);
-        saveStoredMessageListWidth(nextWidth);
-      }
-    },
-    [effectiveListWidthPx, maxListWidthPx, splitContainerWidthPx],
-  );
-
-  const handleSplitDoubleClick = useCallback(() => {
-    const resetWidth = clampMessageListWidth(
-      MESSAGE_LIST_DEFAULT_WIDTH_PX,
-      splitContainerWidthPx,
-    );
-    setPreferredListWidthPx(resetWidth);
-    saveStoredMessageListWidth(resetWidth);
-  }, [splitContainerWidthPx]);
+  const {
+    splitContainerRef,
+    effectiveListWidthPx,
+    maxListWidthPx,
+    isDraggingSplit,
+    handleSplitPointerDown,
+    handleSplitKeyDown,
+    handleSplitDoubleClick,
+  } = useWorkbenchSplitLayout(isMobile);
 
   const openSettingsAt = useCallback(
     (tab: SettingsTab) => {
@@ -1010,7 +878,10 @@ export function TuulikWorkbench({
 
               <div
                 data-testid="reading-pane-column"
-                className="h-full min-h-0 min-w-0 flex-1 overflow-hidden"
+                className={cn(
+                  "h-full min-h-0 min-w-0 flex-1 overflow-hidden",
+                  isDraggingSplit && "pointer-events-none",
+                )}
               >
                 <ReadingPane
                   messageId={activeMessageId}

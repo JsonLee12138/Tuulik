@@ -162,7 +162,10 @@ export function playBreezeChimeSound(options: PlayBreezeChimeOptions = {}): bool
   }
 
   try {
-    const ctx = sharedAudioContext ?? new AudioCtx();
+    const ctx =
+      sharedAudioContext && sharedAudioContext.state !== "closed"
+        ? sharedAudioContext
+        : new AudioCtx();
     sharedAudioContext = ctx;
 
     if (ctx.state === "suspended" && typeof ctx.resume === "function") {

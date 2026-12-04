@@ -256,7 +256,7 @@ function CleanupReviewDialogBody({
                   aria-hidden="true"
                 />
               )}
-              <span>Mark-and-Review 批量清理预览</span>
+              <span>批量清理预览</span>
             </DialogTitle>
             <Badge variant="secondary" className="h-5 rounded-sm px-1.5 text-[11px]">
               {scopeBadgeText}

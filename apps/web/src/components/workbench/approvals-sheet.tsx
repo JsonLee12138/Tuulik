@@ -447,7 +447,7 @@ export function ApprovalsSheet({
                                   className="size-3"
                                   aria-hidden="true"
                                 />
-                                未经过 OS 鉴权
+                                未通过系统身份验证
                               </Badge>
                             )}
                           </div>

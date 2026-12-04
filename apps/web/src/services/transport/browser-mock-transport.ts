@@ -3035,7 +3035,7 @@ export class BrowserMockTransport implements TuulikTransport {
           status: "executed",
           osAuthVerified: true,
           message: noteText
-            ? `OS 鉴权已验证，已执行永久清理（备注：${noteText}）。`
+            ? `系统身份验证已通过，已执行永久清理（备注：${noteText}）。`
             : "OS 生物/密码鉴权已验证，永久清理已执行并记录审计日志。",
         });
       } else {

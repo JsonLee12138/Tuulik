@@ -92,12 +92,50 @@ describe("MessageListRow layout & frosted-glass hover overlay", () => {
     expect(overlay.className).toContain("opacity-0");
     expect(overlay.className).toContain("group-hover:opacity-100");
     expect(overlay.className).toContain("group-focus-within:opacity-100");
+    expect(overlay.className).toContain("has-[[data-popup-open]]:opacity-100");
+    expect(overlay.className).toContain("has-[[aria-expanded='true']]:opacity-100");
 
-    // Frosted-glass pill with backdrop blur and interactive pointer-events on hover/focus
+    // Frosted-glass pill with backdrop blur and interactive pointer-events on hover/focus/open-popup
     const pill = screen.getByTestId("message-row-actions-pill");
     expect(pill.className).toContain("backdrop-blur-md");
     expect(pill.className).toContain("group-hover:pointer-events-auto");
     expect(pill.className).toContain("group-focus-within:pointer-events-auto");
+    expect(pill.className).toContain("has-[[data-popup-open]]:pointer-events-auto");
+    expect(pill.className).toContain("has-[[aria-expanded='true']]:pointer-events-auto");
+  });
+
+  it("keeps overlay visible & interactive via popup-open state when MarkTriagePopover portal is open", async () => {
+    const user = userEvent.setup();
+    renderRow(
+      <MessageListRow
+        message={SAMPLE_MESSAGE}
+        activeFolder="inbox"
+        isSelected={false}
+        isChecked={false}
+        forceShowCheckbox={false}
+        categoryMeta={SAMPLE_CATEGORY}
+        categoryList={[SAMPLE_CATEGORY]}
+        onSelectMessage={vi.fn()}
+        onToggleMessageSelection={vi.fn()}
+        onToggleMessageRead={vi.fn()}
+      />,
+    );
+
+    const triageTrigger = screen.getByRole("button", {
+      name: `调整分类 / 提醒方式：${SAMPLE_MESSAGE.subject}`,
+    });
+    await user.click(triageTrigger);
+
+    // Popover renders in a portal outside <li>, while trigger retains popup-open/aria-expanded inside pill
+    expect(
+      await screen.findByRole("radiogroup", { name: "选择目标分类" }),
+    ).toBeInTheDocument();
+    expect(
+      triageTrigger.hasAttribute("data-popup-open") ||
+        triageTrigger.getAttribute("aria-expanded") === "true",
+    ).toBe(true);
+    const pill = screen.getByTestId("message-row-actions-pill");
+    expect(pill.contains(triageTrigger)).toBe(true);
   });
 
   it("triggers quick action buttons via hover/focus-within without triggering row selection", async () => {

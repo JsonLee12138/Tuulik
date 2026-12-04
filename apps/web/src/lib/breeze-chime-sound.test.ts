@@ -152,4 +152,17 @@ describe("breeze-chime-sound", () => {
     expect(() => playBreezeChimeSound({ nowMs: 2000 })).not.toThrow();
     expect(playBreezeChimeSound({ nowMs: 2000 })).toBe(false);
   });
+
+  it("recreates AudioContext cleanly if the cached instance was closed", () => {
+    const mock = createMockAudioContextClass();
+    (window as unknown as { AudioContext: unknown }).AudioContext =
+      mock.MockAudioContext;
+
+    expect(playBreezeChimeSound({ nowMs: 1000 })).toBe(true);
+    expect(mock.instances).toHaveLength(1);
+
+    mock.instances[0]!.state = "closed";
+    expect(playBreezeChimeSound({ nowMs: 2000 })).toBe(true);
+    expect(mock.instances).toHaveLength(2);
+  });
 });

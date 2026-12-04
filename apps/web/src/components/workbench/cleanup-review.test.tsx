@@ -55,7 +55,7 @@ describe("Phase 4A Mark-and-Review Unified Bulk Cleanup", () => {
 
     const dialog = await screen.findByRole("dialog");
     expect(
-      within(dialog).getByText("Mark-and-Review 批量清理预览"),
+      within(dialog).getByText("批量清理预览"),
     ).toBeInTheDocument();
 
     // Candidate count = 4, eligible = 2, starred = 1, whitelist = 1
