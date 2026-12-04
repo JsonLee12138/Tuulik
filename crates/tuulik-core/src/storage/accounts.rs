@@ -255,7 +255,8 @@ impl Storage {
                              AND m.is_read = 0
                              AND m.is_deleted_local = 0
                         THEN 1 ELSE 0 END), 0) AS unread_count,
-                    a.last_sync_at
+                    a.last_sync_at,
+                    a.last_error
                  FROM accounts a
                  LEFT JOIN messages m ON m.account_id = a.id
                  WHERE a.id = ?1
@@ -264,6 +265,7 @@ impl Storage {
                 |row| {
                     let sync_raw: String = row.get(4)?;
                     let unread_i64: i64 = row.get(5)?;
+                    let raw_error: Option<String> = row.get(7)?;
                     Ok(AccountSummaryDto {
                         id: row.get(0)?,
                         email: row.get(1)?,
@@ -276,6 +278,9 @@ impl Storage {
                         )?,
                         unread_count: unread_i64.max(0) as u32,
                         last_sync_at: row.get(6)?,
+                        last_error: raw_error
+                            .as_deref()
+                            .and_then(sanitize_account_error_message),
                     })
                 },
             )
@@ -299,7 +304,8 @@ impl Storage {
                          AND m.is_read = 0
                          AND m.is_deleted_local = 0
                     THEN 1 ELSE 0 END), 0) AS unread_count,
-                a.last_sync_at
+                a.last_sync_at,
+                a.last_error
              FROM accounts a
              LEFT JOIN messages m ON m.account_id = a.id
              GROUP BY a.id
@@ -308,6 +314,7 @@ impl Storage {
         let rows = stmt.query_map([], |row| {
             let sync_raw: String = row.get(4)?;
             let unread_i64: i64 = row.get(5)?;
+            let raw_error: Option<String> = row.get(7)?;
             Ok(AccountSummaryDto {
                 id: row.get(0)?,
                 email: row.get(1)?,
@@ -316,6 +323,9 @@ impl Storage {
                 sync_status: parse_db_enum(4, &sync_raw, SyncStatus::from_db)?,
                 unread_count: unread_i64.max(0) as u32,
                 last_sync_at: row.get(6)?,
+                last_error: raw_error
+                    .as_deref()
+                    .and_then(sanitize_account_error_message),
             })
         })?;
         rows.collect::<Result<Vec<_>, _>>().map_err(CoreError::from)
@@ -361,7 +371,8 @@ impl Storage {
         rows.collect::<Result<Vec<_>, _>>().map_err(CoreError::from)
     }
 
-    /// Update an account's sync status, timestamp, and optional error message.
+    /// Update an account's sync status, timestamp, and optional error message
+    /// (sanitized before persistence).
     pub fn update_account_sync_status(
         &self,
         account_id: &str,
@@ -370,6 +381,8 @@ impl Storage {
         last_error: Option<&str>,
         updated_at: i64,
     ) -> Result<bool, CoreError> {
+        let sanitized_error =
+            last_error.and_then(sanitize_account_error_message);
         let affected = self.conn.execute(
             "UPDATE accounts
              SET sync_status = ?2,
@@ -381,7 +394,7 @@ impl Storage {
                 account_id,
                 status.as_str(),
                 last_sync_at,
-                last_error,
+                sanitized_error.as_deref(),
                 updated_at,
             ],
         )?;
@@ -596,4 +609,185 @@ impl Storage {
         tx.commit()?;
         Ok(Some(credential_ref))
     }
+}
+
+const MAX_ACCOUNT_ERROR_CHARS: usize = 512;
+
+/// Sanitize and truncate an account sync error before persisting or surfacing
+/// it through [`AccountSummaryDto`].
+pub fn sanitize_account_error_message(raw: &str) -> Option<String> {
+    let mut collapsed =
+        String::with_capacity(raw.len().min(MAX_ACCOUNT_ERROR_CHARS));
+    let mut prev_space = true;
+    for ch in raw.chars() {
+        if ch.is_control() || ch.is_whitespace() {
+            if !prev_space {
+                collapsed.push(' ');
+                prev_space = true;
+            }
+        } else {
+            collapsed.push(ch);
+            prev_space = false;
+        }
+    }
+    let trimmed = collapsed.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    let redacted = redact_url_userinfo(&redact_sensitive_kv(trimmed));
+    let final_str = truncate_chars(&redacted, MAX_ACCOUNT_ERROR_CHARS);
+    (!final_str.is_empty()).then_some(final_str)
+}
+
+fn redact_url_userinfo(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut rest = input;
+    while let Some(scheme_pos) = rest.find("://") {
+        let after_scheme = &rest[scheme_pos + 3..];
+        let authority_end = after_scheme
+            .find(['/', '?', '#', ' '])
+            .unwrap_or(after_scheme.len());
+        let authority = &after_scheme[..authority_end];
+        if let Some(at_pos) = authority.rfind('@') {
+            out.push_str(&rest[..scheme_pos + 3]);
+            out.push_str("[REDACTED]@");
+            out.push_str(&authority[at_pos + 1..]);
+        } else {
+            out.push_str(&rest[..scheme_pos + 3 + authority_end]);
+        }
+        rest = &after_scheme[authority_end..];
+    }
+    out.push_str(rest);
+    out
+}
+
+fn redact_sensitive_kv(input: &str) -> String {
+    let lower = input.to_ascii_lowercase();
+    let bytes = input.as_bytes();
+    let lower_bytes = lower.as_bytes();
+    let mut out = String::with_capacity(input.len());
+    let mut i = 0;
+
+    while i < bytes.len() {
+        let prev_boundary = i == 0
+            || !(bytes[i - 1].is_ascii_alphanumeric()
+                || bytes[i - 1] == b'_'
+                || bytes[i - 1] == b'-');
+        if prev_boundary {
+            if lower_bytes[i..].starts_with(b"bearer ") {
+                out.push_str("Bearer [REDACTED]");
+                i += 7;
+                while i < bytes.len() && bytes[i] == b' ' {
+                    i += 1;
+                }
+                while i < bytes.len()
+                    && !bytes[i].is_ascii_whitespace()
+                    && !matches!(bytes[i], b',' | b';' | b'"' | b'\'')
+                {
+                    i += 1;
+                }
+                continue;
+            }
+            if let Some(hdr) = [
+                "proxy-authorization:",
+                "authorization:",
+                "authenticate xoauth2 ",
+            ]
+            .into_iter()
+            .find(|p| lower_bytes[i..].starts_with(p.as_bytes()))
+            {
+                out.push_str(&input[i..i + hdr.len()]);
+                out.push_str(" [REDACTED]");
+                i += hdr.len();
+                while i < bytes.len() && bytes[i] == b' ' {
+                    i += 1;
+                }
+                while i < bytes.len()
+                    && !matches!(bytes[i], b',' | b';' | b'\r' | b'\n')
+                {
+                    if hdr == "authenticate xoauth2 " && bytes[i] == b' ' {
+                        break;
+                    }
+                    i += 1;
+                }
+                continue;
+            }
+            if let Some((key_end_idx, sep_idx)) = [
+                "client_secret",
+                "refresh_token",
+                "access_token",
+                "password",
+                "secret",
+                "token",
+                "pass",
+            ]
+            .into_iter()
+            .find_map(|k| {
+                if !lower_bytes[i..].starts_with(k.as_bytes()) {
+                    return None;
+                }
+                let mut sep_pos = i + k.len();
+                if bytes
+                    .get(sep_pos)
+                    .is_some_and(|b| matches!(b, b'"' | b'\''))
+                {
+                    sep_pos += 1;
+                }
+                bytes
+                    .get(sep_pos)
+                    .is_some_and(|b| matches!(b, b'=' | b':'))
+                    .then_some((i + k.len(), sep_pos))
+            }) {
+                let _ = key_end_idx;
+                out.push_str(&input[i..=sep_idx]);
+                i = sep_idx + 1;
+                while i < bytes.len() && bytes[i] == b' ' {
+                    out.push(' ');
+                    i += 1;
+                }
+                if bytes.get(i).is_some_and(|b| matches!(b, b'"' | b'\'')) {
+                    let quote = bytes[i];
+                    out.push(char::from(quote));
+                    i += 1;
+                    out.push_str("[REDACTED]");
+                    while i < bytes.len() && bytes[i] != quote {
+                        i += 1;
+                    }
+                    if i < bytes.len() && bytes[i] == quote {
+                        out.push(char::from(quote));
+                        i += 1;
+                    }
+                } else {
+                    out.push_str("[REDACTED]");
+                    while i < bytes.len()
+                        && !bytes[i].is_ascii_whitespace()
+                        && !matches!(
+                            bytes[i],
+                            b'&' | b',' | b';' | b')' | b']' | b'}'
+                        )
+                    {
+                        i += 1;
+                    }
+                }
+                continue;
+            }
+        }
+        let Some(ch) = input[i..].chars().next() else {
+            break;
+        };
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+fn truncate_chars(input: &str, max_chars: usize) -> String {
+    for (count, (idx, _)) in input.char_indices().enumerate() {
+        if count == max_chars {
+            let prefix = input[..idx].trim_end();
+            return format!("{prefix}...");
+        }
+    }
+    input.to_owned()
 }

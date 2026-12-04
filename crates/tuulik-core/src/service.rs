@@ -431,6 +431,7 @@ impl TuulikService {
             sync_status: SyncStatus::Idle,
             unread_count: 0,
             last_sync_at: None,
+            last_error: None,
         })
     }
 

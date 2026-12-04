@@ -31,7 +31,9 @@ use tuulik_core::{
     Storage, TuulikService,
 };
 
-use crate::account_probe::AccountConnectionTester;
+use crate::account_probe::{
+    AccountConnectionTester, LiveAccountConnectionTester,
+};
 use crate::distill_scheduler::{
     DEFAULT_DISTILL_POLL_INTERVAL, DistillSchedulerHandle,
     spawn_distill_scheduler_loop,
@@ -368,6 +370,7 @@ pub struct DaemonServerHandle {
     scheduler: DaemonScheduler,
     supervisor_handle: Option<SyncSupervisorHandle>,
     supervisor_thread: Option<JoinHandle<()>>,
+    shared_limiter: Arc<tuulik_mail::AccountConcurrencyLimiter>,
     shutdown_signal: Arc<ShutdownSignal>,
     accept_thread: Option<JoinHandle<()>>,
     _lock: InstanceLock,
@@ -417,6 +420,12 @@ impl DaemonServerHandle {
         self.supervisor_handle
             .as_ref()
             .map(SyncSupervisorHandle::event_bus)
+    }
+
+    pub const fn shared_limiter(
+        &self,
+    ) -> &Arc<tuulik_mail::AccountConcurrencyLimiter> {
+        &self.shared_limiter
     }
 
     pub fn is_shutdown_requested(&self) -> bool {
@@ -545,10 +554,15 @@ impl DaemonServer {
         let shared_limiter =
             Arc::new(tuulik_mail::AccountConcurrencyLimiter::new());
         let live_executor = Arc::new(LiveImapSyncExecutor::with_service_oauth(
-            shared_limiter,
+            shared_limiter.clone(),
             credential_store,
             service.clone(),
         ));
+        let default_connection_tester: Arc<dyn AccountConnectionTester> =
+            Arc::new(
+                LiveAccountConnectionTester::new()
+                    .with_limiter(shared_limiter.clone()),
+            );
         let default_executor: Arc<dyn AccountSyncExecutor> =
             live_executor.clone();
         let distill_scheduler = DistillSchedulerHandle::new(service.clone());
@@ -673,6 +687,7 @@ impl DaemonServer {
             Arc::new(move || hook_signal.signal_and_wake()),
         )
         .with_sync_executor(default_executor)
+        .with_connection_tester(default_connection_tester)
         .with_distill_scheduler(distill_scheduler);
         if let Some(sup) = supervisor_handle.clone() {
             raw_dispatcher = raw_dispatcher.with_supervisor(sup);
@@ -721,6 +736,7 @@ impl DaemonServer {
             scheduler,
             supervisor_handle,
             supervisor_thread,
+            shared_limiter,
             shutdown_signal,
             accept_thread: Some(accept_thread),
             _lock: lock,

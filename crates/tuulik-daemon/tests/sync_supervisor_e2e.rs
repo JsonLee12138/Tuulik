@@ -51,7 +51,7 @@ impl ImapStreamConnector for LoopbackConnector {
         Box::pin(async move {
             let tcp = TcpStream::connect(addr).await?;
             let boxed: Box<dyn AsyncImapStream> = Box::new(tcp);
-            Ok(boxed)
+            Ok(tuulik_mail::ConnectedImapStream::plain(boxed))
         })
     }
 }
@@ -1550,7 +1550,7 @@ async fn shutdown_and_wait_timeout_with_fast_and_stalled_accounts_does_not_panic
                 }
                 let tcp = TcpStream::connect(fast_addr).await?;
                 let boxed: Box<dyn AsyncImapStream> = Box::new(tcp);
-                Ok(boxed)
+                Ok(tuulik_mail::ConnectedImapStream::plain(boxed))
             })
         }
     }
@@ -1727,4 +1727,213 @@ async fn shutdown_and_wait_timeout_with_fast_and_stalled_accounts_does_not_panic
         "shutdown_and_wait took unexpectedly long: {:?}",
         started.elapsed()
     );
+}
+
+#[tokio::test]
+async fn sync_supervisor_persists_sanitized_last_error_during_backoff_and_clears_on_recovery()
+ {
+    #[derive(Debug)]
+    struct FailFirstConnector {
+        addr: SocketAddr,
+        attempts: AtomicUsize,
+    }
+
+    impl ImapStreamConnector for FailFirstConnector {
+        fn connect<'a>(
+            &'a self,
+            _host: &'a str,
+            _port: u16,
+        ) -> BoxImapStreamFuture<'a> {
+            let n = self.attempts.fetch_add(1, Ordering::SeqCst);
+            let addr = self.addr;
+            Box::pin(async move {
+                if n == 0 {
+                    return Err(tuulik_mail::MailError::Transport(
+                        "[stage=tls_handshake target=imap.gmail.com:993 proxy=socks5://u:topsecret-pw@127.0.0.1:1080 io_kind=UnexpectedEof] tls handshake eof"
+                            .to_owned(),
+                    ));
+                }
+                let tcp = TcpStream::connect(addr).await?;
+                let boxed: Box<dyn AsyncImapStream> = Box::new(tcp);
+                Ok(tuulik_mail::ConnectedImapStream::plain(boxed))
+            })
+        }
+    }
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            tokio::spawn(async move {
+                let mut reader = BufReader::new(stream);
+                let _ = reader.get_mut().write_all(b"* OK Ready\r\n").await;
+                let mut line = String::new();
+                loop {
+                    line.clear();
+                    if reader.read_line(&mut line).await.unwrap_or(0) == 0 {
+                        break;
+                    }
+                    let mut parts = line.trim_end().splitn(2, ' ');
+                    let tag = parts.next().unwrap_or("");
+                    let cmd = parts.next().unwrap_or("").to_ascii_uppercase();
+                    if cmd == "CAPABILITY" {
+                        let _ = reader
+                            .get_mut()
+                            .write_all(
+                                format!(
+                                    "* CAPABILITY IMAP4rev1 IDLE\r\n{tag} OK\r\n"
+                                )
+                                .as_bytes(),
+                            )
+                            .await;
+                    } else if cmd.starts_with("SELECT ") {
+                        let _ = reader
+                            .get_mut()
+                            .write_all(
+                                format!("* 0 EXISTS\r\n* OK [UIDVALIDITY 1]\r\n{tag} OK\r\n")
+                                    .as_bytes(),
+                            )
+                            .await;
+                    } else if cmd == "IDLE" {
+                        let _ =
+                            reader.get_mut().write_all(b"+ idling\r\n").await;
+                    } else if cmd == "DONE" {
+                        let _ = reader
+                            .get_mut()
+                            .write_all(
+                                format!("{tag} OK IDLE terminated\r\n")
+                                    .as_bytes(),
+                            )
+                            .await;
+                    } else if cmd == "LOGOUT" {
+                        let _ = reader
+                            .get_mut()
+                            .write_all(
+                                format!("* BYE\r\n{tag} OK\r\n").as_bytes(),
+                            )
+                            .await;
+                        break;
+                    } else {
+                        let _ = reader
+                            .get_mut()
+                            .write_all(format!("{tag} OK\r\n").as_bytes())
+                            .await;
+                    }
+                }
+            });
+        }
+    });
+
+    let dir = TempDir::new().expect("tempdir");
+    let storage =
+        Storage::open(&dir.path().join("tuulik.db")).expect("storage");
+    let key_store =
+        Arc::new(FileRootKeyStore::new(dir.path().join(ROOT_KEY_FILE_NAME)));
+    let cred_store = Arc::new(LazyCredentialStore::new(
+        dir.path().join(CREDENTIALS_FILE_NAME),
+        "tuulik:test:backoff-last-error".to_owned(),
+        key_store,
+    ));
+    let service = TuulikService::new(
+        storage,
+        PlatformAdapters::headless_default(),
+        BatchedApprovalPolicy::default(),
+        ServiceRuntimeInfo::default(),
+    )
+    .with_credential_store(cred_store)
+    .into_shared();
+
+    let mut det =
+        ProviderRegistry::detect_provider_dto("err@gmail.com").expect("detect");
+    det.imap_host = "127.0.0.1".to_owned();
+    det.imap_port = addr.port();
+    let acc = service
+        .create_account_with_secret(
+            &CreateAccountRequest {
+                email: "err@gmail.com".to_owned(),
+                display_name: "Err Gmail".to_owned(),
+                provider_id: Some("gmail".to_owned()),
+                auth_mode: AuthMode::AppPassword,
+                imap_host: Some("127.0.0.1".to_owned()),
+                imap_port: Some(addr.port()),
+                smtp_host: None,
+                smtp_port: None,
+                secret: "app-pw".to_owned(),
+            },
+            &det,
+        )
+        .expect("create account");
+
+    let executor = Arc::new(LiveImapSyncExecutor::new().with_connector(
+        Arc::new(FailFirstConnector {
+            addr,
+            attempts: AtomicUsize::new(0),
+        }),
+    ));
+    let supervisor = SyncSupervisor::start(
+        service.clone(),
+        executor,
+        SupervisorConfig {
+            backoff: BackoffPolicy {
+                base: Duration::from_millis(250),
+                max: Duration::from_millis(250),
+                jitter_pct: 0,
+            },
+            heartbeat_override: Some(Duration::from_secs(30)),
+            io_timeout: Duration::from_secs(5),
+            ..SupervisorConfig::default()
+        },
+        Arc::new(AlwaysReachableProbe),
+    );
+    let handle = supervisor.handle().clone();
+
+    // 1. Wait until worker enters BackoffWait and verify SQLite `list_accounts`
+    //    surfaces `SyncStatus::Error` + sanitized `last_error`.
+    timeout(Duration::from_secs(2), async {
+        loop {
+            let summaries = service.list_accounts().expect("list");
+            if let Some(s) = summaries.iter().find(|a| a.id == acc.id)
+                && s.sync_status == SyncStatus::Error
+                && s.last_error.is_some()
+            {
+                let err_msg = s.last_error.as_deref().unwrap_or("");
+                assert!(
+                    err_msg.contains("tls handshake eof"),
+                    "got: {err_msg}"
+                );
+                assert!(
+                    !err_msg.contains("topsecret-pw"),
+                    "proxy password leaked in persisted last_error: {err_msg}"
+                );
+                assert!(err_msg.contains("[REDACTED]"));
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+    })
+    .await
+    .expect(
+        "WaitBackoff must persist SyncStatus::Error and sanitized last_error",
+    );
+
+    // 2. After backoff elapses, worker recovers -> `SyncStatus::Idle` and
+    //    `last_error == None`.
+    timeout(Duration::from_secs(3), async {
+        loop {
+            let snap = handle.snapshot();
+            let summaries = service.list_accounts().expect("list");
+            if snap.accounts.iter().any(|a| {
+                a.account_id == acc.id && a.state == IdleFsmState::Idling
+            }) && summaries.iter().find(|a| a.id == acc.id).is_some_and(
+                |a| a.sync_status == SyncStatus::Idle && a.last_error.is_none(),
+            ) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("recovery sync must clear persisted last_error to None");
+
+    supervisor.shutdown_and_wait(Duration::from_secs(1)).await;
 }

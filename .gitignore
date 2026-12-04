@@ -10,3 +10,6 @@ crates/tuulik-app/gen/
 *.db-shm
 *.db-wal
 *.enc
+.env
+.env.*
+!.env.example

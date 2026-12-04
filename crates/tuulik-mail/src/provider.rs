@@ -151,7 +151,7 @@ const BUILTIN_PROVIDERS: &[ProviderProfile] = &[
         uses_modified_utf7_folders: false,
         supports_jmap: false,
         max_concurrent_conns: 4,
-        idle_renew_secs: 1200,
+        idle_renew_secs: 300,
         fallback_charset: None,
         setup_hint: "Sign in with Google OAuth2 (PKCE) or generate an App Password with 2-Step Verification enabled.",
         auth_help_url: Some("https://support.google.com/mail/answer/185833"),
@@ -186,7 +186,7 @@ const BUILTIN_PROVIDERS: &[ProviderProfile] = &[
         uses_modified_utf7_folders: false,
         supports_jmap: false,
         max_concurrent_conns: 3,
-        idle_renew_secs: 1200,
+        idle_renew_secs: 300,
         fallback_charset: None,
         setup_hint: "Sign in with Microsoft OAuth2 (PKCE); modern auth is required for Outlook.com and Microsoft 365.",
         auth_help_url: Some(
@@ -220,7 +220,7 @@ const BUILTIN_PROVIDERS: &[ProviderProfile] = &[
         uses_modified_utf7_folders: false,
         supports_jmap: false,
         max_concurrent_conns: 3,
-        idle_renew_secs: 900,
+        idle_renew_secs: 300,
         fallback_charset: None,
         setup_hint: "Create an app-specific password at appleid.apple.com under Sign-In and Security.",
         auth_help_url: Some("https://support.apple.com/en-us/102654"),
@@ -249,7 +249,7 @@ const BUILTIN_PROVIDERS: &[ProviderProfile] = &[
         uses_modified_utf7_folders: false,
         supports_jmap: true,
         max_concurrent_conns: 4,
-        idle_renew_secs: 1200,
+        idle_renew_secs: 300,
         fallback_charset: None,
         setup_hint: "Generate a Fastmail app password with IMAP/SMTP access in Settings -> Privacy & Security.",
         auth_help_url: Some(
@@ -280,7 +280,7 @@ const BUILTIN_PROVIDERS: &[ProviderProfile] = &[
         uses_modified_utf7_folders: false,
         supports_jmap: false,
         max_concurrent_conns: 3,
-        idle_renew_secs: 900,
+        idle_renew_secs: 300,
         fallback_charset: None,
         setup_hint: "Generate a Yahoo third-party app password in Account Security settings.",
         auth_help_url: Some(
@@ -537,7 +537,7 @@ const BUILTIN_PROVIDERS: &[ProviderProfile] = &[
         uses_modified_utf7_folders: false,
         supports_jmap: false,
         max_concurrent_conns: 3,
-        idle_renew_secs: 360,
+        idle_renew_secs: 300,
         fallback_charset: None,
         setup_hint: "Generate a Lark Mail third-party client password in Mail Settings -> Third-party Clients (TLS 993/465).",
         auth_help_url: Some(

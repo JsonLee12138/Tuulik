@@ -10,7 +10,11 @@ pub mod imap;
 pub use imap as imap_sync;
 pub mod mime_decode;
 pub mod mutf7;
+pub mod net;
 pub mod oauth;
+#[cfg(test)]
+mod oauth_build_env;
+pub mod oauth_builtin;
 pub mod provider;
 pub mod transport;
 pub mod unsubscribe;
@@ -26,9 +30,11 @@ pub use imap::{
     IdleInterrupt, IdleWaitOutcome, ImapCredentials, ImapSession,
     MailboxChangeKind, OVERSEAS_DEFAULT_MIN_HEARTBEAT_SECS,
     RFC2177_SAFE_MAX_HEARTBEAT_SECS, RawMessageDecoder, SelectedMailbox,
-    connect_imap_tls, make_snippet, parse_mailbox_change,
-    parse_rfc5322_message, parse_server_bye, probe_imap_connection_stream,
-    recommended_idle_heartbeat_secs, sync_imap_stream,
+    connect_imap_stream, connect_imap_tls, imap_limiter_key, make_snippet,
+    open_imap_session_with_timeout, parse_mailbox_change,
+    parse_rfc5322_message, parse_server_bye, probe_connected_imap_stream,
+    probe_imap_connection_stream, recommended_idle_heartbeat_secs,
+    sync_connected_imap_stream_permitted, sync_imap_stream,
     sync_imap_stream_permitted,
 };
 pub use mime_decode::{
@@ -38,6 +44,12 @@ pub use mime_decode::{
 };
 pub use mutf7::{
     decode_mutf7, decode_mutf7_lossy, encode_mutf7, normalize_cn_folder_role,
+};
+pub use net::{
+    ConnectedImapStream, DEFAULT_HANDSHAKE_ATTEMPT_TIMEOUT,
+    DEFAULT_IMAP_HANDSHAKE_BUDGET, MAX_HANDSHAKE_ATTEMPTS,
+    MIN_AUTH_RESERVE_BUDGET, NetworkStage, ProxyMode,
+    connect_imap_stream_with_deadline,
 };
 pub use oauth::{
     AccountAuthStateSink, BoxOAuthFuture, BrowserOpener,
@@ -52,6 +64,12 @@ pub use oauth::{
     extract_email_from_id_token, parse_oauth_callback_request_line,
     run_oauth_pkce_loopback_flow, run_oauth_pkce_loopback_with_listener,
     sanitize_oauth_diagnostic_text, verify_oauth_state,
+};
+pub use oauth_builtin::{
+    BuiltinOAuthClientCredentials, OAuthCredentialResolutionError,
+    OAuthCredentialSource, ResolvedOAuthClientCredentials,
+    builtin_oauth_credentials, oauth_provider_env_prefix,
+    resolve_oauth_client_credentials,
 };
 pub use provider::{
     CanonicalFolderRole, CustomProviderRule, ProviderProfile, ProviderRegistry,

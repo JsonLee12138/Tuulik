@@ -2453,3 +2453,59 @@ fn bell_payload_builders_attach_deep_link_targets_without_body_or_otp_leak() {
     assert_eq!(digest_target.category_id.as_deref(), Some("work"));
     assert_eq!(digest_target.message_id, None);
 }
+
+#[test]
+fn account_summary_dto_propagates_and_sanitizes_last_error() {
+    let service = TuulikService::new_in_memory().expect("service");
+    service
+        .add_account(&NewAccount {
+            id: "acc-err".to_owned(),
+            email: "user@gmail.com".to_owned(),
+            display_name: "Gmail".to_owned(),
+            provider_id: "gmail".to_owned(),
+            auth_mode: AuthMode::Oauth2Pkce,
+            credential_ref: "tuulik.mail:acc-err".to_owned(),
+            imap_host: "imap.gmail.com".to_owned(),
+            imap_port: 993,
+            smtp_host: "smtp.gmail.com".to_owned(),
+            smtp_port: 465,
+            sync_status: SyncStatus::Idle,
+            last_sync_at: None,
+            created_at: 1_700_000_000,
+        })
+        .expect("add account");
+
+    let raw_err = "[stage=tls_handshake target=imap.gmail.com:993 proxy=socks5://alice:super-secret-pw@127.0.0.1:1080 io_kind=UnexpectedEof]\nBearer ya29.secret-tok password=hunter2 {\"access_token\": \"ya29.json-tok\"}";
+    service
+        .update_account_sync_status(
+            "acc-err",
+            SyncStatus::Error,
+            None,
+            Some(raw_err),
+        )
+        .expect("update error");
+
+    let accounts = service.list_accounts().expect("list accounts");
+    let json = serde_json::to_value(&accounts[0]).expect("serialize");
+    let last_error = json["lastError"]
+        .as_str()
+        .expect("lastError must serialize as camelCase string");
+    assert!(last_error.contains("stage=tls_handshake"));
+    assert!(!last_error.contains("super-secret-pw"));
+    assert!(!last_error.contains("ya29.secret-tok"));
+    assert!(!last_error.contains("ya29.json-tok"));
+    assert!(!last_error.contains("hunter2"));
+    assert!(last_error.contains("[REDACTED]"));
+
+    service
+        .update_account_sync_status(
+            "acc-err",
+            SyncStatus::Idle,
+            Some("2026-12-04T08:00:00Z"),
+            None,
+        )
+        .expect("clear error");
+    let cleared = service.list_accounts().expect("list cleared");
+    let cleared_json = serde_json::to_value(&cleared[0]).expect("serialize");
+    assert!(cleared_json["lastError"].is_null());
+}

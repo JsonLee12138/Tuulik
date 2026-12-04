@@ -69,8 +69,8 @@ pub use crate::notification::{
     spawn_digest_flush_loop_with_clock,
 };
 pub use crate::oauth_login::{
-    BoxOAuthLoginFuture, BrowserOpenPlan, EnvVarReader, LiveOAuthLoginRunner,
-    OAuthLoginRunner, OsBrowserOpener,
+    BoxOAuthLoginFuture, BrowserOpenPlan, BuiltinCredentialReader,
+    EnvVarReader, LiveOAuthLoginRunner, OAuthLoginRunner, OsBrowserOpener,
 };
 pub use crate::platform::auth::DEFAULT_OS_AUTH_TIMEOUT;
 use crate::platform::{DesktopEnv, DesktopPlatformFactory};

@@ -413,7 +413,7 @@ async fn live_imap_sync_executor_single_flight_oauth_refresh_and_revocation() {
             Box::pin(async move {
                 let tcp = TcpStream::connect(addr).await?;
                 let boxed: Box<dyn AsyncImapStream> = Box::new(tcp);
-                Ok(boxed)
+                Ok(tuulik_mail::ConnectedImapStream::plain(boxed))
             })
         }
     }
@@ -1019,7 +1019,7 @@ async fn live_account_connection_tester_handles_success_auth_fail_and_redaction(
                     .await
                     .map_err(|e| MailError::Transport(e.to_string()))?;
                 let boxed: Box<dyn AsyncImapStream> = Box::new(tcp);
-                Ok(boxed)
+                Ok(tuulik_mail::ConnectedImapStream::plain(boxed))
             })
         }
     }
@@ -1224,7 +1224,8 @@ async fn live_oauth_login_runner_handles_client_id_required_and_unsupported_prov
         Arc::new(UnusedBrowser),
         std::time::Duration::from_secs(2),
         Arc::new(|_| None),
-    );
+    )
+    .with_builtin_reader(Arc::new(|_| None));
 
     let missing_cid = runner
         .start_oauth_login_async(&StartOAuthLoginRequest {
@@ -1338,7 +1339,8 @@ async fn live_oauth_login_runner_never_mixes_env_secret_with_client_id_override(
             }
             _ => None,
         }),
-    );
+    )
+    .with_builtin_reader(Arc::new(|_| None));
 
     // 1. Passing `client_id_override` with no `client_secret_override` MUST NOT
     //    inherit `TUULIK_OAUTH_OUTLOOK_CLIENT_SECRET`.
@@ -1516,4 +1518,659 @@ fn daemon_event_serializes_all_variant_fields_in_camel_case() {
     let resync_json = serde_json::to_value(&resync_evt).expect("json");
     assert_eq!(resync_json["event"], "resyncRequired");
     assert_eq!(resync_json["lagged"], 7);
+}
+
+#[tokio::test]
+async fn live_oauth_login_runner_enforces_four_tier_precedence_orphan_guard_and_redacts_builtin_secret()
+ {
+    use std::collections::HashMap;
+    use std::sync::{Arc, Mutex};
+
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tuulik_core::{OAuthLoginStatus, StartOAuthLoginRequest};
+    use tuulik_mail::{
+        BoxOAuthFuture, BrowserOpener, BuiltinOAuthClientCredentials,
+        OAuthHttpClient, OAuthHttpResponse,
+    };
+
+    use crate::oauth_login::LiveOAuthLoginRunner;
+
+    #[derive(Debug)]
+    struct CapturingOrErrorHttp {
+        captured: Arc<Mutex<Vec<HashMap<String, String>>>>,
+        fail_with_secret: Option<String>,
+    }
+
+    impl OAuthHttpClient for CapturingOrErrorHttp {
+        fn post_form<'a>(
+            &'a self,
+            _url: &'a str,
+            form_fields: &'a [(String, String)],
+        ) -> BoxOAuthFuture<'a, OAuthHttpResponse> {
+            let map: HashMap<String, String> =
+                form_fields.iter().cloned().collect();
+            self.captured.lock().expect("lock").push(map);
+            let secret_echo = self.fail_with_secret.clone();
+            Box::pin(async move {
+                if let Some(secret) = secret_echo {
+                    return Ok(OAuthHttpResponse {
+                        status: 400,
+                        body: format!(
+                            r#"{{"error":"invalid_client","error_description":"rejected built-in client_secret={secret} verbatim {secret}"}}"#
+                        ),
+                    });
+                }
+                Ok(OAuthHttpResponse {
+                    status: 200,
+                    body: r#"{"access_token":"ya29.ok","refresh_token":"1//ref","expires_in":3600}"#
+                        .to_owned(),
+                })
+            })
+        }
+    }
+
+    struct AutoCallbackBrowser;
+
+    impl BrowserOpener for AutoCallbackBrowser {
+        fn open_url(
+            &self,
+            auth_url: &str,
+        ) -> Result<(), tuulik_mail::MailError> {
+            let parsed = url::Url::parse(auth_url).expect("auth url");
+            let state = parsed
+                .query_pairs()
+                .find_map(|(k, v)| (k == "state").then(|| v.into_owned()))
+                .expect("state");
+            let redirect = parsed
+                .query_pairs()
+                .find_map(|(k, v)| {
+                    (k == "redirect_uri").then(|| v.into_owned())
+                })
+                .expect("redirect_uri");
+            let cb_url = url::Url::parse(&redirect).expect("redirect url");
+            let port = cb_url.port().expect("cb port");
+            tokio::spawn(async move {
+                let mut sock =
+                    tokio::net::TcpStream::connect(("127.0.0.1", port))
+                        .await
+                        .expect("connect cb");
+                let req = format!(
+                    "GET /oauth/callback?code=cb-code-1&state={state} HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"
+                );
+                let _ = sock.write_all(req.as_bytes()).await;
+                let mut resp = String::new();
+                let _ = sock.read_to_string(&mut resp).await;
+            });
+            Ok(())
+        }
+    }
+
+    // 1. Orphan client_secret_override without client_id_override MUST fail
+    //    synchronously with the exact DTO error message.
+    let captured = Arc::new(Mutex::new(Vec::<HashMap<String, String>>::new()));
+    let runner_orphan = LiveOAuthLoginRunner::with_components(
+        Arc::new(CapturingOrErrorHttp {
+            captured: captured.clone(),
+            fail_with_secret: None,
+        }),
+        Arc::new(AutoCallbackBrowser),
+        std::time::Duration::from_secs(5),
+        Arc::new(|key| match key {
+            "TUULIK_OAUTH_GMAIL_CLIENT_ID" => Some("env-gmail-cid".to_owned()),
+            "TUULIK_OAUTH_GMAIL_CLIENT_SECRET" => {
+                Some("env-gmail-sec".to_owned())
+            }
+            _ => None,
+        }),
+    )
+    .with_builtin_reader(Arc::new(|pid| {
+        (pid == "gmail").then(|| BuiltinOAuthClientCredentials {
+            client_id: "builtin-gmail-cid".to_owned(),
+            client_secret: Some("builtin-gmail-secret-999".to_owned()),
+        })
+    }));
+
+    let orphan_res = runner_orphan
+        .start_oauth_login_async(&StartOAuthLoginRequest {
+            provider_id: "gmail".to_owned(),
+            email_hint: None,
+            client_id_override: Some("   ".to_owned()),
+            client_secret_override: Some("orphan-secret".to_owned()),
+        })
+        .await;
+    assert_eq!(orphan_res.status, OAuthLoginStatus::Failed);
+    assert_eq!(
+        orphan_res.message,
+        "clientSecretOverride requires a matching clientIdOverride"
+    );
+    assert!(captured.lock().expect("lock").is_empty());
+
+    // 2. Tier 2 env CLIENT_ID without env CLIENT_SECRET must NOT mix with
+    //    Tier 3 built-in CLIENT_SECRET.
+    let runner_env_id_only = LiveOAuthLoginRunner::with_components(
+        Arc::new(CapturingOrErrorHttp {
+            captured: captured.clone(),
+            fail_with_secret: None,
+        }),
+        Arc::new(AutoCallbackBrowser),
+        std::time::Duration::from_secs(5),
+        Arc::new(|key| match key {
+            "TUULIK_OAUTH_GMAIL_CLIENT_ID" => {
+                Some("env-gmail-cid-only".to_owned())
+            }
+            _ => None,
+        }),
+    )
+    .with_builtin_reader(Arc::new(|pid| {
+        (pid == "gmail").then(|| BuiltinOAuthClientCredentials {
+            client_id: "builtin-gmail-cid".to_owned(),
+            client_secret: Some("builtin-gmail-secret-MUST-NOT-MIX".to_owned()),
+        })
+    }));
+    let env_only_res = runner_env_id_only
+        .start_oauth_login_async(&StartOAuthLoginRequest {
+            provider_id: "gmail".to_owned(),
+            email_hint: Some("alice@gmail.com".to_owned()),
+            client_id_override: None,
+            client_secret_override: None,
+        })
+        .await;
+    assert_eq!(env_only_res.status, OAuthLoginStatus::Authorized);
+
+    // 3. Tier 3 built-in kicks in when BYO & runtime env are absent.
+    let runner_builtin = LiveOAuthLoginRunner::with_components(
+        Arc::new(CapturingOrErrorHttp {
+            captured: captured.clone(),
+            fail_with_secret: None,
+        }),
+        Arc::new(AutoCallbackBrowser),
+        std::time::Duration::from_secs(5),
+        Arc::new(|_| None),
+    )
+    .with_builtin_reader(Arc::new(|pid| {
+        (pid == "gmail").then(|| BuiltinOAuthClientCredentials {
+            client_id: "builtin-gmail-cid".to_owned(),
+            client_secret: Some("builtin-gmail-secret-999".to_owned()),
+        })
+    }));
+    let builtin_res = runner_builtin
+        .start_oauth_login_async(&StartOAuthLoginRequest {
+            provider_id: "gmail".to_owned(),
+            email_hint: Some("bob@gmail.com".to_owned()),
+            client_id_override: None,
+            client_secret_override: None,
+        })
+        .await;
+    assert_eq!(builtin_res.status, OAuthLoginStatus::Authorized);
+
+    let forms = captured.lock().expect("lock").clone();
+    assert_eq!(forms.len(), 2);
+    assert_eq!(
+        forms[0].get("client_id").map(String::as_str),
+        Some("env-gmail-cid-only")
+    );
+    assert!(
+        !forms[0].contains_key("client_secret"),
+        "Tier 2 env client_id must never inherit Tier 3 built-in client_secret: {:?}",
+        forms[0]
+    );
+    assert_eq!(
+        forms[1].get("client_id").map(String::as_str),
+        Some("builtin-gmail-cid")
+    );
+    assert_eq!(
+        forms[1].get("client_secret").map(String::as_str),
+        Some("builtin-gmail-secret-999")
+    );
+
+    // 4. HTTP 400 echoing built-in client_secret MUST be redacted before leaving
+    //    the runner (DTO message & logs).
+    let leaked_secret = "GOCSPX-builtin-super-secret-xyz";
+    let err_captured =
+        Arc::new(Mutex::new(Vec::<HashMap<String, String>>::new()));
+    let runner_err = LiveOAuthLoginRunner::with_components(
+        Arc::new(CapturingOrErrorHttp {
+            captured: err_captured,
+            fail_with_secret: Some(leaked_secret.to_owned()),
+        }),
+        Arc::new(AutoCallbackBrowser),
+        std::time::Duration::from_secs(5),
+        Arc::new(|_| None),
+    )
+    .with_builtin_reader(Arc::new(|pid| {
+        (pid == "gmail").then(|| BuiltinOAuthClientCredentials {
+            client_id: "builtin-gmail-cid".to_owned(),
+            client_secret: Some(leaked_secret.to_owned()),
+        })
+    }));
+    let err_res = runner_err
+        .start_oauth_login_async(&StartOAuthLoginRequest {
+            provider_id: "gmail".to_owned(),
+            email_hint: Some("carol@gmail.com".to_owned()),
+            client_id_override: None,
+            client_secret_override: None,
+        })
+        .await;
+    assert_eq!(err_res.status, OAuthLoginStatus::Failed);
+    assert!(
+        !err_res.message.contains(leaked_secret),
+        "built-in client_secret leaked in error message: {}",
+        err_res.message
+    );
+    assert!(
+        err_res.message.contains("[REDACTED]"),
+        "expected [REDACTED] placeholder in: {}",
+        err_res.message
+    );
+}
+
+#[tokio::test]
+async fn sync_executor_preserves_stored_oauth_pair_across_rotation_and_fills_legacy_pair_scoped()
+ {
+    use std::collections::HashMap;
+    use std::sync::{Arc, Mutex};
+
+    use tuulik_core::{AccountSyncRecord, AuthMode, SecretString, SyncStatus};
+    use tuulik_mail::{
+        BoxOAuthFuture, BuiltinOAuthClientCredentials, MailError,
+        NoopAuthStateSink, OAuthCredentialBackend, OAuthHttpClient,
+        OAuthHttpResponse, OAuthTokenSet, SingleFlightTokenRefresher,
+        StoredOAuthBundle,
+    };
+
+    use crate::sync_runner::LiveImapSyncExecutor;
+
+    #[derive(Debug)]
+    struct CapturingRefreshHttp {
+        forms: Arc<Mutex<Vec<HashMap<String, String>>>>,
+    }
+
+    impl OAuthHttpClient for CapturingRefreshHttp {
+        fn post_form<'a>(
+            &'a self,
+            _url: &'a str,
+            form_fields: &'a [(String, String)],
+        ) -> BoxOAuthFuture<'a, OAuthHttpResponse> {
+            let map: HashMap<String, String> =
+                form_fields.iter().cloned().collect();
+            self.forms.lock().expect("lock").push(map);
+            Box::pin(async {
+                Ok(OAuthHttpResponse {
+                    status: 200,
+                    body: r#"{"access_token":"ya29.rotated-ok","refresh_token":"1//ref-new","expires_in":9999999999}"#
+                        .to_owned(),
+                })
+            })
+        }
+    }
+
+    #[derive(Default)]
+    struct MemBackend {
+        tokens: Mutex<HashMap<String, OAuthTokenSet>>,
+    }
+
+    impl OAuthCredentialBackend for MemBackend {
+        fn load_token_set(
+            &self,
+            account_id: &str,
+        ) -> Result<Option<OAuthTokenSet>, MailError> {
+            Ok(self.tokens.lock().expect("lock").get(account_id).cloned())
+        }
+
+        fn save_token_set(
+            &self,
+            account_id: &str,
+            tokens: &OAuthTokenSet,
+        ) -> Result<(), MailError> {
+            self.tokens
+                .lock()
+                .expect("lock")
+                .insert(account_id.to_owned(), tokens.clone());
+            Ok(())
+        }
+    }
+
+    let forms = Arc::new(Mutex::new(Vec::<HashMap<String, String>>::new()));
+    let http = Arc::new(CapturingRefreshHttp {
+        forms: forms.clone(),
+    });
+    let backend = Arc::new(MemBackend::default());
+    let sink = Arc::new(NoopAuthStateSink);
+    let refresher =
+        Arc::new(SingleFlightTokenRefresher::new(http, backend.clone(), sink));
+
+    let stale_tokens = OAuthTokenSet {
+        access_token: "ya29.stale".to_owned(),
+        refresh_token: Some("1//valid-refresh".to_owned()),
+        expires_at_epoch: 100,
+        token_type: "Bearer".to_owned(),
+        scope: None,
+    };
+
+    let make_account = |id: &str| AccountSyncRecord {
+        id: id.to_owned(),
+        email: "alice@gmail.com".to_owned(),
+        display_name: "Alice".to_owned(),
+        provider_id: "gmail".to_owned(),
+        auth_mode: AuthMode::Oauth2Pkce,
+        credential_ref: format!("tuulik.mail:{id}"),
+        imap_host: "imap.gmail.com".to_owned(),
+        imap_port: 993,
+        smtp_host: "smtp.gmail.com".to_owned(),
+        smtp_port: 465,
+        max_concurrency: 4,
+        sync_status: SyncStatus::Idle,
+        last_sync_at: None,
+    };
+
+    // 1. Account with persisted (client_id, client_secret) MUST continue using
+    //    its original pair even after built-in credentials rotate.
+    backend
+        .save_token_set("acc-persisted", &stale_tokens)
+        .expect("seed");
+    let executor_rotated = LiveImapSyncExecutor::new()
+        .with_token_refresher(refresher.clone())
+        .with_env_reader(Arc::new(|_| None))
+        .with_builtin_reader(Arc::new(|pid| {
+            (pid == "gmail").then(|| BuiltinOAuthClientCredentials {
+                client_id: "rotated-new-builtin-cid".to_owned(),
+                client_secret: Some("rotated-new-builtin-sec".to_owned()),
+            })
+        }));
+    let persisted_secret = SecretString::new(
+        serde_json::to_string(&StoredOAuthBundle {
+            tokens: stale_tokens.clone(),
+            client_id: Some("original-stored-cid".to_owned()),
+            client_secret: Some("original-stored-sec".to_owned()),
+            token_url: None,
+            redirect_uri: None,
+            provider_id: Some("gmail".to_owned()),
+        })
+        .expect("json"),
+    );
+    executor_rotated
+        .resolve_credentials(&make_account("acc-persisted"), &persisted_secret)
+        .await
+        .expect("persisted bundle refresh succeeds");
+
+    // 2. Legacy bundle missing `client_id` with Tier 2 env ID only must NOT
+    //    inherit Tier 3 built-in secret or stale orphan secret.
+    backend
+        .save_token_set("acc-legacy-env", &stale_tokens)
+        .expect("seed");
+    let executor_legacy_env = LiveImapSyncExecutor::new()
+        .with_token_refresher(refresher.clone())
+        .with_env_reader(Arc::new(|key| match key {
+            "TUULIK_OAUTH_GMAIL_CLIENT_ID" => {
+                Some("legacy-env-cid-only".to_owned())
+            }
+            _ => None,
+        }))
+        .with_builtin_reader(Arc::new(|pid| {
+            (pid == "gmail").then(|| BuiltinOAuthClientCredentials {
+                client_id: "builtin-cid".to_owned(),
+                client_secret: Some("builtin-sec-MUST-NOT-MIX".to_owned()),
+            })
+        }));
+    let legacy_secret = SecretString::new(
+        serde_json::to_string(&StoredOAuthBundle {
+            tokens: stale_tokens.clone(),
+            client_id: None,
+            client_secret: Some("orphan-legacy-sec-MUST-NOT-MIX".to_owned()),
+            token_url: None,
+            redirect_uri: None,
+            provider_id: Some("gmail".to_owned()),
+        })
+        .expect("json"),
+    );
+    executor_legacy_env
+        .resolve_credentials(&make_account("acc-legacy-env"), &legacy_secret)
+        .await
+        .expect("legacy env refresh succeeds");
+
+    // 3. Legacy bundle missing `client_id` with no env vars falls back to
+    //    Tier 3 built-in credential pair.
+    backend
+        .save_token_set("acc-legacy-builtin", &stale_tokens)
+        .expect("seed");
+    let executor_legacy_builtin = LiveImapSyncExecutor::new()
+        .with_token_refresher(refresher)
+        .with_env_reader(Arc::new(|_| None))
+        .with_builtin_reader(Arc::new(|pid| {
+            (pid == "gmail").then(|| BuiltinOAuthClientCredentials {
+                client_id: "fallback-builtin-cid".to_owned(),
+                client_secret: Some("fallback-builtin-sec".to_owned()),
+            })
+        }));
+    executor_legacy_builtin
+        .resolve_credentials(
+            &make_account("acc-legacy-builtin"),
+            &legacy_secret,
+        )
+        .await
+        .expect("legacy builtin refresh succeeds");
+
+    let recorded = forms.lock().expect("lock").clone();
+    assert_eq!(recorded.len(), 3);
+
+    assert_eq!(
+        recorded[0].get("client_id").map(String::as_str),
+        Some("original-stored-cid")
+    );
+    assert_eq!(
+        recorded[0].get("client_secret").map(String::as_str),
+        Some("original-stored-sec")
+    );
+
+    assert_eq!(
+        recorded[1].get("client_id").map(String::as_str),
+        Some("legacy-env-cid-only")
+    );
+    assert!(
+        !recorded[1].contains_key("client_secret"),
+        "legacy Tier 2 fallback must not mix Tier 3 or orphan secrets: {:?}",
+        recorded[1]
+    );
+
+    assert_eq!(
+        recorded[2].get("client_id").map(String::as_str),
+        Some("fallback-builtin-cid")
+    );
+    assert_eq!(
+        recorded[2].get("client_secret").map(String::as_str),
+        Some("fallback-builtin-sec")
+    );
+}
+
+#[tokio::test]
+async fn probe_and_sync_share_imap_limiter_key_and_daemon_server_injects_shared_tester()
+ {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
+
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    use tokio::net::{TcpListener, TcpStream};
+    use tuulik_core::{AuthMode, TestAccountConnectionRequest};
+    use tuulik_mail::{
+        AccountConcurrencyLimiter, ConnectedImapStream, MailError,
+        imap_limiter_key,
+    };
+
+    use crate::account_probe::LiveAccountConnectionTester;
+    use crate::server::{DaemonConfig, DaemonServer};
+    use crate::sync_runner::{
+        AsyncImapStream, BoxImapStreamFuture, ImapStreamConnector,
+        LiveImapSyncExecutor,
+    };
+
+    #[derive(Debug)]
+    struct LocalProbeConnector(std::net::SocketAddr);
+    impl ImapStreamConnector for LocalProbeConnector {
+        fn connect<'a>(
+            &'a self,
+            _host: &'a str,
+            _port: u16,
+        ) -> BoxImapStreamFuture<'a> {
+            let addr = self.0;
+            Box::pin(async move {
+                let tcp = TcpStream::connect(addr)
+                    .await
+                    .map_err(|e| MailError::Transport(e.to_string()))?;
+                let boxed: Box<dyn AsyncImapStream> = Box::new(tcp);
+                Ok(ConnectedImapStream::plain(boxed))
+            })
+        }
+    }
+
+    assert_eq!(
+        imap_limiter_key(" IMAP.QQ.COM ", " Alice@QQ.com "),
+        "imap.qq.com::alice@qq.com"
+    );
+
+    // 1. Unit-level shared limiter check between LiveAccountConnectionTester and
+    //    LiveImapSyncExecutor using `imap_limiter_key`.
+    let hits = Arc::new(AtomicUsize::new(0));
+    let hits_srv = hits.clone();
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    tokio::spawn(async move {
+        while let Ok((sock, _)) = listener.accept().await {
+            hits_srv.fetch_add(1, Ordering::SeqCst);
+            tokio::spawn(async move {
+                let mut reader = BufReader::new(sock);
+                let _ = reader.get_mut().write_all(b"* OK Ready\r\n").await;
+                let mut line = String::new();
+                loop {
+                    line.clear();
+                    if reader.read_line(&mut line).await.unwrap_or(0) == 0 {
+                        break;
+                    }
+                    let mut parts = line.trim_end().splitn(2, ' ');
+                    let tag = parts.next().unwrap_or("");
+                    let cmd = parts.next().unwrap_or("").to_ascii_uppercase();
+                    if cmd == "CAPABILITY" {
+                        let _ = reader
+                            .get_mut()
+                            .write_all(
+                                format!("* CAPABILITY IMAP4rev1 IDLE\r\n{tag} OK\r\n")
+                                    .as_bytes(),
+                            )
+                            .await;
+                    } else if cmd == "LOGOUT" {
+                        let _ = reader
+                            .get_mut()
+                            .write_all(
+                                format!("* BYE\r\n{tag} OK\r\n").as_bytes(),
+                            )
+                            .await;
+                        break;
+                    } else {
+                        let _ = reader
+                            .get_mut()
+                            .write_all(format!("{tag} OK\r\n").as_bytes())
+                            .await;
+                    }
+                }
+            });
+        }
+    });
+
+    let shared_limiter = Arc::new(AccountConcurrencyLimiter::new());
+    let _executor =
+        LiveImapSyncExecutor::new().with_limiter(shared_limiter.clone());
+    let tester = Arc::new(
+        LiveAccountConnectionTester::with_connector(
+            Arc::new(LocalProbeConnector(addr)),
+            Duration::from_secs(15),
+        )
+        .with_limiter(shared_limiter.clone()),
+    );
+
+    let key = imap_limiter_key("127.0.0.1", "alice@qq.com");
+    let p1 = shared_limiter.acquire(&key, 2).await.expect("p1");
+    let p2 = shared_limiter.acquire(&key, 2).await.expect("p2");
+
+    let tester_bg = tester.clone();
+    let req = TestAccountConnectionRequest {
+        email: "ALICE@QQ.COM".to_owned(),
+        provider_id: Some("qq".to_owned()),
+        auth_mode: AuthMode::AppPassword,
+        imap_host: Some("127.0.0.1".to_owned()),
+        imap_port: Some(addr.port()),
+        smtp_host: None,
+        smtp_port: None,
+        secret: "app-pw".to_owned(),
+    };
+    let handle =
+        tokio::spawn(
+            async move { tester_bg.test_connection_async(&req).await },
+        );
+    tokio::time::sleep(Duration::from_millis(80)).await;
+    assert_eq!(
+        hits.load(Ordering::SeqCst),
+        0,
+        "probe must wait for shared QQ permit instead of opening a 3rd socket"
+    );
+    drop(p1);
+    drop(p2);
+    let res = handle.await.expect("join");
+    assert!(
+        res.ok,
+        "probe must succeed once shared permit is released: {res:?}"
+    );
+    assert_eq!(hits.load(Ordering::SeqCst), 1);
+
+    // 2. [RISK-NOTE] DaemonServer::start MUST wire `with_connection_tester`
+    //    holding `shared_limiter` instead of falling back to `ipc.rs` default.
+    let dir = tempfile::TempDir::new().expect("tempdir");
+    let config = DaemonConfig::for_data_dir(dir.path().to_path_buf())
+        .with_file_root_key()
+        .with_supervisor_enabled(false);
+    let server = DaemonServer::start(config).expect("daemon start");
+    let daemon_key = imap_limiter_key("127.0.0.1", "daemon-qq@qq.com");
+    let dp1 = server
+        .shared_limiter()
+        .acquire(&daemon_key, 2)
+        .await
+        .expect("p1");
+    let dp2 = server
+        .shared_limiter()
+        .acquire(&daemon_key, 2)
+        .await
+        .expect("p2");
+
+    let disp = server.dispatcher().clone();
+    let probe_task = tokio::spawn(async move {
+        disp.test_account_connection_async(&TestAccountConnectionRequest {
+            email: "daemon-qq@qq.com".to_owned(),
+            provider_id: Some("qq".to_owned()),
+            auth_mode: AuthMode::AppPassword,
+            imap_host: Some("127.0.0.1".to_owned()),
+            imap_port: Some(addr.port()),
+            smtp_host: None,
+            smtp_port: None,
+            secret: "pw".to_owned(),
+        })
+        .await
+    });
+    tokio::time::sleep(Duration::from_millis(80)).await;
+    assert!(
+        !probe_task.is_finished(),
+        "DaemonServer dispatcher must use shared_limiter-backed connection tester"
+    );
+    assert_eq!(
+        hits.load(Ordering::SeqCst),
+        1,
+        "DaemonServer must not allow a 3rd socket while shared permits are held"
+    );
+    drop(dp1);
+    drop(dp2);
+    let probe_res = probe_task.await.expect("probe join");
+    assert!(
+        probe_res.message.contains("stage=tls_handshake"),
+        "DaemonServer production TLS probe must dial after permit release: {probe_res:?}"
+    );
+    assert_eq!(hits.load(Ordering::SeqCst), 2);
+    server.shutdown();
 }
