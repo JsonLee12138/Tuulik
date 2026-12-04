@@ -27,14 +27,14 @@ export function AddAccountDialog({
 
   return (
     <Dialog open onOpenChange={onOpenChange}>
-      <DialogContent className="max-h-[90svh] overflow-y-auto sm:max-w-lg">
+      <DialogContent className="max-h-[90svh] overflow-y-auto sm:max-w-xl">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <MailPlusIcon className="size-4 text-muted-foreground" aria-hidden="true" />
             添加邮箱账号
           </DialogTitle>
           <DialogDescription>
-            输入邮箱地址后自动识别国内外邮局参数（支持网易 RFC 2971、QQ、Gmail、Outlook 与自建邮局）。凭据仅透传给 Rust 后端加密保存。
+            选择主流邮局模板或直接输入邮箱地址，支持 OAuth2 浏览器授权、应用专用密码与客户端授权码，支持保存前实时测活。
           </DialogDescription>
         </DialogHeader>
 
