@@ -19,12 +19,14 @@ use tuulik_core::{
     SyncStatus, TriageSource, TriggerSyncResponseDto, TuulikService, Urgency,
 };
 use tuulik_mail::{
-    AccountAuthStateSink, AccountConcurrencyLimiter, ImapCredentials,
-    LazyStoreOAuthBackend, MailError, OAuthProviderConfig, OAuthTokenSet,
-    ProviderProfile, ProviderRegistry, RustlsOAuthHttpClient,
-    SingleFlightTokenRefresher, StoredOAuthBundle, SyncBatch, SyncCheckpoint,
-    builtin_oauth_credentials, connect_imap_tls, parse_cn_tolerant_message,
-    resolve_oauth_client_credentials, sync_imap_stream_permitted,
+    AccountAuthStateSink, AccountConcurrencyLimiter, ConnectedImapStream,
+    DEFAULT_IMAP_HANDSHAKE_BUDGET, ImapCredentials, LazyStoreOAuthBackend,
+    MailError, OAuthProviderConfig, OAuthTokenSet, ProviderProfile,
+    ProviderRegistry, RustlsOAuthHttpClient, SingleFlightTokenRefresher,
+    StoredOAuthBundle, SyncBatch, SyncCheckpoint, builtin_oauth_credentials,
+    connect_imap_stream, connect_imap_stream_with_deadline, imap_limiter_key,
+    parse_cn_tolerant_message, resolve_oauth_client_credentials,
+    sync_connected_imap_stream_permitted,
 };
 use uuid::Uuid;
 
@@ -36,27 +38,41 @@ pub trait AsyncImapStream: AsyncRead + AsyncWrite + Unpin + Send {}
 
 impl<T: AsyncRead + AsyncWrite + Unpin + Send> AsyncImapStream for T {}
 
-/// Boxed future yielding an [`AsyncImapStream`].
+/// Boxed future yielding a [`ConnectedImapStream`].
 pub type BoxImapStreamFuture<'a> = Pin<
     Box<
-        dyn Future<Output = Result<Box<dyn AsyncImapStream>, MailError>>
-            + Send
+        dyn Future<
+                Output = Result<
+                    ConnectedImapStream<Box<dyn AsyncImapStream>>,
+                    MailError,
+                >,
+            > + Send
             + 'a,
     >,
 >;
 
-/// Pluggable async IMAP transport connector (production uses implicit TLS via
-/// `tokio-rustls`; tests can inject plain loopback TCP or duplex streams).
+/// Pluggable async IMAP transport connector (production uses implicit TLS or
+/// `STARTTLS` via `tokio-rustls`; tests can inject plain loopback TCP or
+/// duplex streams).
 pub trait ImapStreamConnector: Send + Sync + fmt::Debug {
     fn connect<'a>(
         &'a self,
         host: &'a str,
         port: u16,
     ) -> BoxImapStreamFuture<'a>;
+
+    fn connect_with_deadline<'a>(
+        &'a self,
+        host: &'a str,
+        port: u16,
+        _deadline: tokio::time::Instant,
+    ) -> BoxImapStreamFuture<'a> {
+        self.connect(host, port)
+    }
 }
 
-/// Default production connector establishing implicit TLS (`rustls` +
-/// `webpki-roots`, zero OpenSSL).
+/// Default production connector establishing implicit TLS (`port != 143`) or
+/// explicit `STARTTLS` (`port == 143`) via `rustls` + `webpki-roots`.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct TlsImapStreamConnector;
 
@@ -67,9 +83,27 @@ impl ImapStreamConnector for TlsImapStreamConnector {
         port: u16,
     ) -> BoxImapStreamFuture<'a> {
         Box::pin(async move {
-            let tls = connect_imap_tls(host, port).await?;
-            let boxed: Box<dyn AsyncImapStream> = Box::new(tls);
-            Ok(boxed)
+            let connected = connect_imap_stream(host, port).await?;
+            Ok(connected.map_stream(|tls| {
+                let boxed: Box<dyn AsyncImapStream> = Box::new(tls);
+                boxed
+            }))
+        })
+    }
+
+    fn connect_with_deadline<'a>(
+        &'a self,
+        host: &'a str,
+        port: u16,
+        deadline: tokio::time::Instant,
+    ) -> BoxImapStreamFuture<'a> {
+        Box::pin(async move {
+            let connected =
+                connect_imap_stream_with_deadline(host, port, deadline).await?;
+            Ok(connected.map_stream(|tls| {
+                let boxed: Box<dyn AsyncImapStream> = Box::new(tls);
+                boxed
+            }))
         })
     }
 }
@@ -260,8 +294,20 @@ impl LiveImapSyncExecutor {
         &self,
         host: &str,
         port: u16,
-    ) -> Result<Box<dyn AsyncImapStream>, MailError> {
+    ) -> Result<ConnectedImapStream<Box<dyn AsyncImapStream>>, MailError> {
         self.connector.connect(host, port).await
+    }
+
+    /// Establish a raw async IMAP stream bounded by `deadline`.
+    pub async fn connect_stream_with_deadline(
+        &self,
+        host: &str,
+        port: u16,
+        deadline: tokio::time::Instant,
+    ) -> Result<ConnectedImapStream<Box<dyn AsyncImapStream>>, MailError> {
+        self.connector
+            .connect_with_deadline(host, port, deadline)
+            .await
     }
 
     /// Resolve effective [`ImapCredentials`] for `account`, performing a
@@ -395,16 +441,23 @@ impl LiveImapSyncExecutor {
             .max_concurrency
             .min(profile.max_concurrent_conns)
             .max(1);
-        // Acquire the per-account concurrency permit BEFORE dialing TCP/TLS so
-        // strict servers (e.g. QQ Mail <= 2) never see excess simultaneous
-        // sockets.
-        let _permit = self.limiter.acquire(&account.id, cap).await?;
-        let stream = self
+        // Acquire the shared `(imap_host, email)` concurrency permit BEFORE
+        // dialing TCP/TLS so strict servers (e.g. QQ Mail <= 2) never see
+        // excess simultaneous sockets across sync, IDLE, outbox, and probe.
+        let limiter_key = imap_limiter_key(&account.imap_host, &account.email);
+        let _permit = self.limiter.acquire(&limiter_key, cap).await?;
+        let deadline =
+            tokio::time::Instant::now() + DEFAULT_IMAP_HANDSHAKE_BUDGET;
+        let connected = self
             .connector
-            .connect(&account.imap_host, account.imap_port)
+            .connect_with_deadline(
+                &account.imap_host,
+                account.imap_port,
+                deadline,
+            )
             .await?;
-        sync_imap_stream_permitted(
-            stream,
+        sync_connected_imap_stream_permitted(
+            connected,
             profile,
             creds,
             checkpoint,
@@ -767,7 +820,7 @@ fn fallback_custom_profile() -> &'static ProviderProfile {
         uses_modified_utf7_folders: true,
         supports_jmap: false,
         max_concurrent_conns: 2,
-        idle_renew_secs: 600,
+        idle_renew_secs: 300,
         fallback_charset: Some("GB18030"),
         setup_hint: "Custom IMAP server",
         auth_help_url: None,

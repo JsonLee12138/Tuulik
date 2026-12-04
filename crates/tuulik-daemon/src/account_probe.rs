@@ -12,8 +12,9 @@ use tuulik_core::{
     TestAccountConnectionResponseDto,
 };
 use tuulik_mail::{
-    ImapCredentials, OAuthTokenSet, ProviderRegistry, ServerOverrides,
-    StoredOAuthBundle, probe_imap_connection_stream,
+    AccountConcurrencyLimiter, ImapCredentials, OAuthTokenSet,
+    ProviderRegistry, ServerOverrides, StoredOAuthBundle, imap_limiter_key,
+    probe_connected_imap_stream,
 };
 use zeroize::Zeroizing;
 
@@ -45,6 +46,7 @@ pub trait AccountConnectionTester: Send + Sync + fmt::Debug {
 #[derive(Clone, Debug)]
 pub struct LiveAccountConnectionTester {
     connector: Arc<dyn ImapStreamConnector>,
+    limiter: Arc<AccountConcurrencyLimiter>,
     io_timeout: Duration,
 }
 
@@ -58,6 +60,7 @@ impl LiveAccountConnectionTester {
     pub fn new() -> Self {
         Self {
             connector: Arc::new(TlsImapStreamConnector),
+            limiter: Arc::new(AccountConcurrencyLimiter::new()),
             io_timeout: DEFAULT_CONNECTION_PROBE_TIMEOUT,
         }
     }
@@ -69,8 +72,25 @@ impl LiveAccountConnectionTester {
     ) -> Self {
         Self {
             connector,
+            limiter: Arc::new(AccountConcurrencyLimiter::new()),
             io_timeout: io_timeout.max(Duration::from_millis(50)),
         }
+    }
+
+    /// Share the daemon-wide [`AccountConcurrencyLimiter`] so pre-save probe
+    /// obeys the same `(imap_host, email)` quota as background `IDLE` / sync.
+    #[must_use]
+    pub fn with_limiter(
+        mut self,
+        limiter: Arc<AccountConcurrencyLimiter>,
+    ) -> Self {
+        self.limiter = limiter;
+        self
+    }
+
+    /// Return the configured [`AccountConcurrencyLimiter`].
+    pub const fn limiter(&self) -> &Arc<AccountConcurrencyLimiter> {
+        &self.limiter
     }
 
     /// Execute the IMAP handshake + authentication probe and measure latency.
@@ -116,16 +136,31 @@ impl LiveAccountConnectionTester {
         let profile = resolve_provider_profile(&resolved.provider_id);
         let started = Instant::now();
         let timeout = self.io_timeout;
+        let deadline = tokio::time::Instant::now() + timeout;
+        let limiter_key =
+            imap_limiter_key(&resolved.imap_host, req.email.trim());
 
         let probe_future = async {
-            let stream = self
-                .connector
-                .connect(&resolved.imap_host, resolved.imap_port)
+            let _permit = self
+                .limiter
+                .acquire(&limiter_key, profile.max_concurrent_conns)
                 .await?;
-            probe_imap_connection_stream(stream, profile, &creds, timeout).await
+            let connected = self
+                .connector
+                .connect_with_deadline(
+                    &resolved.imap_host,
+                    resolved.imap_port,
+                    deadline,
+                )
+                .await?;
+            let remaining = deadline
+                .saturating_duration_since(tokio::time::Instant::now())
+                .max(Duration::from_millis(50));
+            probe_connected_imap_stream(connected, profile, &creds, remaining)
+                .await
         };
 
-        match tokio::time::timeout(timeout, probe_future).await {
+        match tokio::time::timeout_at(deadline, probe_future).await {
             Ok(Ok(capabilities)) => {
                 let elapsed_ms = u64::try_from(started.elapsed().as_millis())
                     .unwrap_or(u64::MAX);

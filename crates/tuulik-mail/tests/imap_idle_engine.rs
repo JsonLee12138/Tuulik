@@ -45,13 +45,14 @@ fn per_provider_idle_heartbeat_policy_differentiates_china_and_overseas() {
         );
     }
 
-    for id in ["gmail", "outlook", "icloud", "fastmail", "yahoo"] {
+    for id in ["gmail", "outlook", "icloud", "fastmail", "yahoo", "lark"] {
         let profile = ProviderRegistry::by_id(id).expect("overseas profile");
         assert_eq!(profile.region, ProviderRegion::Overseas);
         let secs = recommended_idle_heartbeat_secs(profile);
         assert!(
-            (900..=RFC2177_SAFE_MAX_HEARTBEAT_SECS).contains(&secs),
-            "overseas provider {id} heartbeat {secs}s must be within 900..=1500s (< 29m RFC 2177)"
+            (180..=300).contains(&secs)
+                && secs <= RFC2177_SAFE_MAX_HEARTBEAT_SECS,
+            "overseas provider {id} heartbeat {secs}s must be within 180..=300s"
         );
     }
 

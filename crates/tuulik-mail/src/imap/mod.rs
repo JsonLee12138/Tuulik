@@ -15,16 +15,18 @@ use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
 
-use rustls::pki_types::ServerName;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpStream;
 use tokio::sync::{Mutex, OwnedSemaphorePermit, Semaphore};
-use tokio::time::timeout;
+use tokio::time::Instant;
 use tokio_rustls::client::TlsStream;
 use tuulik_core::SecretString;
 
 use crate::error::MailError;
-use crate::oauth::build_rustls_connector;
+use crate::net::{
+    ConnectedImapStream, DEFAULT_IMAP_HANDSHAKE_BUDGET,
+    connect_imap_implicit_tls_with_deadline, connect_imap_stream_with_deadline,
+};
 use crate::provider::ProviderProfile;
 use crate::transport::{FetchedEnvelope, SyncBatch, SyncCheckpoint};
 
@@ -37,8 +39,75 @@ pub use idle::{
 pub use parser::{make_snippet, parse_rfc5322_message};
 pub use session::ImapSession;
 
-/// Default network timeout for IMAP connect/TLS handshake.
-const IMAP_CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+/// Build the canonical shared IMAP concurrency limiter key
+/// (`<imap_host_lower>::<email_lower>`).
+///
+/// Ensures background `IDLE`/sync, outbox mutations, and pre-save connection
+/// probes share the same per-mailbox quota.
+pub fn imap_limiter_key(imap_host: &str, email: &str) -> String {
+    format!(
+        "{}::{}",
+        imap_host.trim().to_ascii_lowercase(),
+        email.trim().to_ascii_lowercase()
+    )
+}
+
+/// Establish an implicit TLS (`rustls` + `webpki-roots`) IMAP connection to
+/// `host:port` using the shared network dialer (`DEFAULT_IMAP_HANDSHAKE_BUDGET`).
+///
+/// Rejects `port == 143` explicitly because port 143 requires explicit
+/// `STARTTLS` via [`connect_imap_stream`].
+pub async fn connect_imap_tls(
+    host: &str,
+    port: u16,
+) -> Result<TlsStream<TcpStream>, MailError> {
+    if port == 143 {
+        return Err(MailError::Transport(
+            "connect_imap_tls establishes implicit TLS only; use connect_imap_stream for port 143 STARTTLS"
+                .to_owned(),
+        ));
+    }
+    connect_imap_implicit_tls_with_deadline(
+        host,
+        port,
+        Instant::now() + DEFAULT_IMAP_HANDSHAKE_BUDGET,
+    )
+    .await
+}
+
+/// Establish an IMAP TLS connection (`port == 143` explicit `STARTTLS`,
+/// otherwise implicit TLS).
+///
+/// Includes proxy support, `TCP_NODELAY` + `SO_KEEPALIVE`, split ticket-free
+/// `rustls` config, and bounded transient handshake retries.
+pub async fn connect_imap_stream(
+    host: &str,
+    port: u16,
+) -> Result<ConnectedImapStream<TlsStream<TcpStream>>, MailError> {
+    connect_imap_stream_with_deadline(
+        host,
+        port,
+        Instant::now() + DEFAULT_IMAP_HANDSHAKE_BUDGET,
+    )
+    .await
+}
+
+/// Construct an [`ImapSession`] from a [`ConnectedImapStream`], skipping the
+/// initial greeting read when `greeting_consumed` is `Some(...)` (`STARTTLS`).
+pub async fn open_imap_session_with_timeout<
+    S: AsyncRead + AsyncWrite + Unpin + Send,
+>(
+    stream: S,
+    greeting_consumed: Option<String>,
+    io_timeout: Duration,
+) -> Result<ImapSession<S>, MailError> {
+    match greeting_consumed {
+        Some(greeting) => Ok(ImapSession::from_upgraded_stream_with_timeout(
+            stream, greeting, io_timeout,
+        )),
+        None => ImapSession::from_stream_with_timeout(stream, io_timeout).await,
+    }
+}
 
 /// Default per-operation I/O timeout for authenticated IMAP reads and writes.
 pub const DEFAULT_IMAP_IO_TIMEOUT: Duration = Duration::from_secs(30);
@@ -195,34 +264,6 @@ impl AccountConcurrencyLimiter {
     }
 }
 
-/// Establish an implicit TLS (`rustls` + `webpki-roots`) IMAP connection to
-/// `host:port`.
-pub async fn connect_imap_tls(
-    host: &str,
-    port: u16,
-) -> Result<TlsStream<TcpStream>, MailError> {
-    let connector = build_rustls_connector()?;
-    let server_name = ServerName::try_from(host.to_owned()).map_err(|err| {
-        MailError::Transport(format!("invalid IMAP TLS host `{host}`: {err}"))
-    })?;
-    let tcp = timeout(IMAP_CONNECT_TIMEOUT, TcpStream::connect((host, port)))
-        .await
-        .map_err(|_| {
-            MailError::Transport(format!(
-                "IMAP connect to {host}:{port} timed out"
-            ))
-        })??;
-    let tls =
-        timeout(IMAP_CONNECT_TIMEOUT, connector.connect(server_name, tcp))
-            .await
-            .map_err(|_| {
-                MailError::Transport(format!(
-                    "IMAP TLS handshake with {host}:{port} timed out"
-                ))
-            })??;
-    Ok(tls)
-}
-
 /// High-level helper that acquires a per-account concurrency permit, runs
 /// `CAPABILITY` + `authenticate` + optional RFC 2971 `ID` + `sync_folder` +
 /// `LOGOUT` on any injected stream.
@@ -256,7 +297,33 @@ pub async fn sync_imap_stream_permitted<
     checkpoint: &SyncCheckpoint,
     raw_decoder: Option<RawMessageDecoder>,
 ) -> Result<SyncBatch, MailError> {
-    let mut session = ImapSession::from_stream(stream).await?;
+    sync_connected_imap_stream_permitted(
+        ConnectedImapStream::plain(stream),
+        profile,
+        creds,
+        checkpoint,
+        raw_decoder,
+    )
+    .await
+}
+
+/// Sync a single folder on a [`ConnectedImapStream`], branching on
+/// `greeting_consumed` to avoid a second greeting read after `STARTTLS`.
+pub async fn sync_connected_imap_stream_permitted<
+    S: AsyncRead + AsyncWrite + Unpin + Send,
+>(
+    connected: ConnectedImapStream<S>,
+    profile: &ProviderProfile,
+    creds: &ImapCredentials,
+    checkpoint: &SyncCheckpoint,
+    raw_decoder: Option<RawMessageDecoder>,
+) -> Result<SyncBatch, MailError> {
+    let mut session = open_imap_session_with_timeout(
+        connected.stream,
+        connected.greeting_consumed,
+        DEFAULT_IMAP_IO_TIMEOUT,
+    )
+    .await?;
     let _ = session.capability().await?;
     session.authenticate(creds).await?;
     if profile.requires_rfc2971_id {
@@ -280,8 +347,31 @@ pub async fn probe_imap_connection_stream<
     creds: &ImapCredentials,
     io_timeout: Duration,
 ) -> Result<Vec<String>, MailError> {
-    let mut session =
-        ImapSession::from_stream_with_timeout(stream, io_timeout).await?;
+    probe_connected_imap_stream(
+        ConnectedImapStream::plain(stream),
+        profile,
+        creds,
+        io_timeout,
+    )
+    .await
+}
+
+/// Probe IMAP connectivity on a [`ConnectedImapStream`], branching on
+/// `greeting_consumed` to avoid a second greeting read after `STARTTLS`.
+pub async fn probe_connected_imap_stream<
+    S: AsyncRead + AsyncWrite + Unpin + Send,
+>(
+    connected: ConnectedImapStream<S>,
+    profile: &ProviderProfile,
+    creds: &ImapCredentials,
+    io_timeout: Duration,
+) -> Result<Vec<String>, MailError> {
+    let mut session = open_imap_session_with_timeout(
+        connected.stream,
+        connected.greeting_consumed,
+        io_timeout,
+    )
+    .await?;
     let _ = session.capability().await?;
     session.authenticate(creds).await?;
     if profile.requires_rfc2971_id {

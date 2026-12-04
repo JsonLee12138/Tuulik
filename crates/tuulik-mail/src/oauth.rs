@@ -14,20 +14,17 @@
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::future::Future;
-use std::net::{IpAddr, SocketAddr};
 use std::pin::Pin;
-use std::sync::{Arc, Mutex as StdMutex, OnceLock};
+use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use rand_core::{OsRng, RngCore};
-use rustls::pki_types::ServerName;
-use rustls::{ClientConfig, RootCertStore};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream, lookup_host};
+use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::mpsc::error::TrySendError;
 use tokio::sync::{Mutex, mpsc, watch};
 use tokio::task::JoinSet;
@@ -40,6 +37,14 @@ use url::Url;
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 use crate::error::MailError;
+use crate::net::{NetworkStage, format_net_error, oauth_https_tls_connector};
+#[cfg(test)]
+use crate::net::{ProxyConfig, ProxyTargetKind, resolve_proxy};
+#[cfg(test)]
+pub(crate) use crate::net::{
+    establish_http_connect_tunnel, format_host_port, format_https_host_header,
+    should_bypass_proxy,
+};
 
 /// Default refresh safety window: refresh access tokens 5 minutes before
 /// expiry.
@@ -51,9 +56,6 @@ const MAX_OAUTH_RESPONSE_BYTES: usize = 256 * 1024;
 /// Maximum number of `1xx` informational HTTP responses skipped before final
 /// response headers.
 const MAX_INFORMATIONAL_RESPONSES: usize = 4;
-
-/// Maximum HTTP CONNECT proxy response header bytes (`8 KiB`).
-const MAX_PROXY_HEADER_BYTES: usize = 8 * 1024;
 
 /// Default network timeout for `OAuth2` token endpoint requests.
 const OAUTH_HTTP_TIMEOUT: Duration = Duration::from_secs(15);
@@ -621,414 +623,42 @@ impl OAuthHttpClient for RustlsOAuthHttpClient {
     }
 }
 
-#[derive(Clone)]
-pub(crate) struct HttpProxyConfig {
-    pub(crate) host: String,
-    pub(crate) port: u16,
-    pub(crate) basic_auth: Option<Zeroizing<String>>,
-}
-
-impl fmt::Debug for HttpProxyConfig {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("HttpProxyConfig")
-            .field("host", &self.host)
-            .field("port", &self.port)
-            .field(
-                "basic_auth",
-                &self.basic_auth.as_ref().map(|_| "[REDACTED]"),
-            )
-            .finish()
-    }
-}
-
-fn strip_ipv6_brackets(host: &str) -> &str {
-    host.strip_prefix('[')
-        .and_then(|s| s.strip_suffix(']'))
-        .unwrap_or(host)
-}
-
-fn format_authority_host(host: &str) -> String {
-    let bare = strip_ipv6_brackets(host);
-    if bare.contains(':') {
-        format!("[{bare}]")
-    } else {
-        bare.to_owned()
-    }
-}
-
-pub(crate) fn format_host_port(host: &str, port: u16) -> String {
-    format!("{}:{port}", format_authority_host(host))
-}
-
-pub(crate) fn format_https_host_header(host: &str, port: u16) -> String {
-    let authority_host = format_authority_host(host);
-    if port == 443 {
-        authority_host
-    } else {
-        format!("{authority_host}:{port}")
-    }
-}
-
-fn percent_decode_utf8(input: &str) -> String {
-    let bytes = input.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%'
-            && i + 2 < bytes.len()
-            && let (Some(hi), Some(lo)) =
-                (hex_nibble(bytes[i + 1]), hex_nibble(bytes[i + 2]))
-        {
-            out.push((hi << 4) | lo);
-            i += 3;
-            continue;
-        }
-        out.push(bytes[i]);
-        i += 1;
-    }
-    String::from_utf8_lossy(&out).into_owned()
-}
-
-const fn hex_nibble(b: u8) -> Option<u8> {
-    match b {
-        b'0'..=b'9' => Some(b - b'0'),
-        b'a'..=b'f' => Some(b - b'a' + 10),
-        b'A'..=b'F' => Some(b - b'A' + 10),
-        _ => None,
-    }
-}
-
-fn split_no_proxy_entry(entry: &str) -> (&str, Option<u16>) {
-    let trimmed = entry.trim();
-    if let Some(rest) = trimmed.strip_prefix('[')
-        && let Some(end) = rest.find(']')
-    {
-        let host = &rest[..end];
-        let after = &rest[end + 1..];
-        if let Some(port_str) = after.strip_prefix(':')
-            && let Ok(port) = port_str.parse::<u16>()
-        {
-            return (host, Some(port));
-        }
-        return (host, None);
-    }
-
-    if let Some((host, port_str)) = trimmed.rsplit_once(':')
-        && !host.contains(':')
-        && let Ok(port) = port_str.parse::<u16>()
-    {
-        return (host, Some(port));
-    }
-
-    (trimmed, None)
-}
-
-pub(crate) fn should_bypass_proxy(
-    target_host: &str,
-    target_port: u16,
-    no_proxy: &str,
-) -> bool {
-    let target = strip_ipv6_brackets(target_host.trim()).to_ascii_lowercase();
-    let target = target.trim_end_matches('.');
-    if target.is_empty() {
-        return false;
-    }
-
-    for raw_entry in no_proxy.split(',') {
-        let entry = raw_entry.trim();
-        if entry.is_empty() {
-            continue;
-        }
-        if entry == "*" {
-            return true;
-        }
-        let (rule_host_raw, rule_port) = split_no_proxy_entry(entry);
-        if let Some(port) = rule_port
-            && port != target_port
-        {
-            continue;
-        }
-        let rule_lower =
-            strip_ipv6_brackets(rule_host_raw.trim()).to_ascii_lowercase();
-        let suffix = rule_lower.trim_start_matches('.').trim_end_matches('.');
-        if suffix.is_empty() {
-            continue;
-        }
-        if suffix.parse::<IpAddr>().is_ok() {
-            if target == suffix {
-                return true;
-            }
-        } else if target == suffix
-            || (target.len() > suffix.len()
-                && target.ends_with(suffix)
-                && target.as_bytes()[target.len() - suffix.len() - 1] == b'.')
-        {
-            return true;
-        }
-    }
-    false
-}
-
+#[cfg(test)]
 pub(crate) fn resolve_https_proxy(
     target_host: &str,
     target_port: u16,
     env_lookup: &(dyn Fn(&str) -> Option<String> + Sync),
-) -> Result<Option<HttpProxyConfig>, MailError> {
-    let no_proxy = env_lookup("NO_PROXY")
-        .filter(|s| !s.trim().is_empty())
-        .or_else(|| env_lookup("no_proxy").filter(|s| !s.trim().is_empty()));
-    if let Some(ref np) = no_proxy
-        && should_bypass_proxy(target_host, target_port, np)
-    {
-        return Ok(None);
-    }
-
-    let Some(proxy_raw) = env_lookup("HTTPS_PROXY")
-        .map(|s| s.trim().to_owned())
-        .filter(|s| !s.is_empty())
-        .or_else(|| {
-            env_lookup("https_proxy")
-                .map(|s| s.trim().to_owned())
-                .filter(|s| !s.is_empty())
-        })
-    else {
-        return Ok(None);
-    };
-
-    let parsed = Url::parse(&proxy_raw).map_err(|_| {
-        MailError::Transport("invalid HTTPS_PROXY URL configuration".to_owned())
-    })?;
-    if parsed.scheme() != "http" {
-        return Err(MailError::Transport(format!(
-            "unsupported OAuth2 HTTPS_PROXY scheme `{}` (only http:// CONNECT proxies are supported)",
-            parsed.scheme()
-        )));
-    }
-    let host = parsed
-        .host_str()
-        .ok_or_else(|| {
-            MailError::Transport("HTTPS_PROXY URL missing host".to_owned())
-        })?
-        .to_owned();
-    if host.chars().any(|c| c.is_control() || c.is_whitespace()) {
-        return Err(MailError::Transport(
-            "HTTPS_PROXY host contains illegal control characters".to_owned(),
-        ));
-    }
-    let port = parsed
-        .port_or_known_default()
-        .filter(|&p| p != 0)
-        .ok_or_else(|| {
-            MailError::Transport(
-                "HTTPS_PROXY URL missing valid port".to_owned(),
-            )
-        })?;
-
-    let basic_auth = if !parsed.username().is_empty()
-        || parsed.password().is_some()
-    {
-        let user = Zeroizing::new(percent_decode_utf8(parsed.username()));
-        let pass = Zeroizing::new(
-            parsed
-                .password()
-                .map(percent_decode_utf8)
-                .unwrap_or_default(),
-        );
-        let raw_pair =
-            Zeroizing::new(format!("{}:{}", user.as_str(), pass.as_str()));
-        let encoded = Zeroizing::new(format!(
-            "Basic {}",
-            STANDARD.encode(raw_pair.as_bytes())
-        ));
-        if encoded.contains(['\r', '\n']) {
-            return Err(MailError::Transport(
-                "HTTPS_PROXY credentials contain illegal characters".to_owned(),
-            ));
-        }
-        Some(encoded)
-    } else {
-        None
-    };
-
-    Ok(Some(HttpProxyConfig {
-        host,
-        port,
-        basic_auth,
-    }))
-}
-
-async fn connect_tcp_with_fallback(
-    host: &str,
-    port: u16,
-    deadline: Instant,
-    label: &str,
-) -> Result<TcpStream, MailError> {
-    let bare_host = strip_ipv6_brackets(host);
-    let addrs: Vec<SocketAddr> =
-        timeout_at(deadline, lookup_host((bare_host, port)))
-            .await
-            .map_err(|_| {
-                MailError::Transport(format!("{label} DNS lookup timed out"))
-            })?
-            .map_err(|err| {
-                MailError::Transport(format!(
-                    "{label} DNS resolution failed: {err}"
-                ))
-            })?
-            .collect();
-    if addrs.is_empty() {
-        return Err(MailError::Transport(format!(
-            "{label} DNS returned zero addresses"
-        )));
-    }
-
-    let mut last_err: Option<String> = None;
-    let total = addrs.len();
-    for (idx, addr) in addrs.into_iter().enumerate() {
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
-            break;
-        }
-        let left = u32::try_from(total - idx).unwrap_or(1).max(1);
-        let budget = if left == 1 {
-            remaining
-        } else {
-            (remaining / left)
-                .max(Duration::from_millis(500))
-                .min(remaining)
-        };
-        match timeout(budget, TcpStream::connect(addr)).await {
-            Ok(Ok(stream)) => return Ok(stream),
-            Ok(Err(err)) => last_err = Some(err.to_string()),
-            Err(_) => last_err = Some("TCP connect timed out".to_owned()),
-        }
-    }
-
-    let detail = last_err.unwrap_or_else(|| "TCP connect timed out".to_owned());
-    Err(MailError::Transport(format!(
-        "{label} TCP connect failed: {detail}"
-    )))
-}
-
-pub(crate) async fn establish_http_connect_tunnel<S>(
-    stream: &mut S,
-    target_host: &str,
-    target_port: u16,
-    basic_auth: Option<&str>,
-    deadline: Instant,
-) -> Result<(), MailError>
-where
-    S: AsyncRead + AsyncWrite + Unpin,
-{
-    let authority = format_host_port(target_host, target_port);
-    if authority
-        .chars()
-        .any(|c| c.is_control() || c.is_whitespace())
-    {
-        return Err(MailError::Protocol(
-            "invalid OAuth2 proxy CONNECT target".to_owned(),
-        ));
-    }
-
-    let mut req = Zeroizing::new(format!(
-        "CONNECT {authority} HTTP/1.1\r\n\
-         Host: {authority}\r\n\
-         Proxy-Connection: Keep-Alive\r\n"
-    ));
-    if let Some(auth) = basic_auth {
-        if auth.contains(['\r', '\n']) {
-            return Err(MailError::Transport(
-                "invalid proxy authorization header".to_owned(),
-            ));
-        }
-        req.push_str("Proxy-Authorization: ");
-        req.push_str(auth);
-        req.push_str("\r\n");
-    }
-    req.push_str("\r\n");
-
-    timeout_at(deadline, stream.write_all(req.as_bytes()))
-        .await
-        .map_err(|_| {
-            MailError::Transport(
-                "HTTP proxy CONNECT write timed out".to_owned(),
-            )
-        })??;
-    timeout_at(deadline, stream.flush()).await.map_err(|_| {
-        MailError::Transport("HTTP proxy CONNECT flush timed out".to_owned())
-    })??;
-
-    let mut buf = Vec::with_capacity(512);
-    let mut chunk = [0_u8; 1024];
-    loop {
-        let n = timeout_at(deadline, stream.read(&mut chunk))
-            .await
-            .map_err(|_| {
-                MailError::Transport(
-                    "HTTP proxy CONNECT response timed out".to_owned(),
-                )
-            })??;
-        if n == 0 {
-            return Err(MailError::Transport(
-                "HTTP proxy closed connection during CONNECT handshake"
-                    .to_owned(),
-            ));
-        }
-        if buf.len().saturating_add(n) > MAX_PROXY_HEADER_BYTES {
-            return Err(MailError::Protocol(
-                "HTTP proxy CONNECT response headers exceeded 8 KiB ceiling"
-                    .to_owned(),
-            ));
-        }
-        buf.extend_from_slice(&chunk[..n]);
-        if let Some(split) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
-            let header_str =
-                std::str::from_utf8(&buf[..split]).map_err(|_| {
-                    MailError::Protocol(
-                        "non-UTF-8 HTTP proxy CONNECT response headers"
-                            .to_owned(),
-                    )
-                })?;
-            let status_line = header_str.lines().next().ok_or_else(|| {
-                MailError::Protocol(
-                    "empty HTTP proxy CONNECT status line".to_owned(),
-                )
-            })?;
-            let mut parts = status_line.split_whitespace();
-            let http_ver = parts.next().unwrap_or("");
-            let status = parts
-                .next()
-                .and_then(|s| s.parse::<u16>().ok())
-                .ok_or_else(|| {
-                    MailError::Protocol(
-                        "invalid HTTP proxy CONNECT status line".to_owned(),
-                    )
-                })?;
-            if !http_ver.starts_with("HTTP/1.") {
-                return Err(MailError::Protocol(
-                    "unsupported HTTP proxy response version".to_owned(),
-                ));
-            }
-            if !(200..300).contains(&status) {
-                return Err(MailError::Transport(format!(
-                    "HTTP proxy CONNECT tunnel rejected with HTTP {status}"
-                )));
-            }
-            if split + 4 < buf.len() {
-                return Err(MailError::Protocol(
-                    "HTTP proxy sent unexpected trailing bytes after CONNECT 2xx response"
-                        .to_owned(),
-                ));
-            }
-            return Ok(());
-        }
-    }
+) -> Result<Option<ProxyConfig>, MailError> {
+    resolve_proxy(
+        ProxyTargetKind::OAuthHttps,
+        target_host,
+        target_port,
+        env_lookup,
+    )
 }
 
 async fn post_form_over_rustls_with_env(
     url: &str,
     form_fields: &[(String, String)],
     total_timeout: Duration,
+    env_lookup: &(dyn Fn(&str) -> Option<String> + Sync),
+) -> Result<OAuthHttpResponse, MailError> {
+    let connector = oauth_https_tls_connector()?;
+    post_form_over_rustls_with_connector_and_env(
+        url,
+        form_fields,
+        total_timeout,
+        &connector,
+        env_lookup,
+    )
+    .await
+}
+
+pub(crate) async fn post_form_over_rustls_with_connector_and_env(
+    url: &str,
+    form_fields: &[(String, String)],
+    total_timeout: Duration,
+    connector: &TlsConnector,
     env_lookup: &(dyn Fn(&str) -> Option<String> + Sync),
 ) -> Result<OAuthHttpResponse, MailError> {
     let parsed = Url::parse(url)
@@ -1074,42 +704,13 @@ async fn post_form_over_rustls_with_env(
     };
 
     let deadline = Instant::now() + total_timeout;
-    let proxy = resolve_https_proxy(host, port, env_lookup)?;
-
-    let tcp = if let Some(proxy_cfg) = proxy {
-        let mut proxy_tcp = connect_tcp_with_fallback(
-            &proxy_cfg.host,
-            proxy_cfg.port,
-            deadline,
-            "OAuth2 HTTPS proxy",
+    let (mut tls, proxy_mode) =
+        crate::net::connect_https_tls_with_connector_and_env_and_deadline(
+            host, port, deadline, connector, env_lookup,
         )
         .await?;
-        establish_http_connect_tunnel(
-            &mut proxy_tcp,
-            host,
-            port,
-            proxy_cfg.basic_auth.as_deref().map(String::as_str),
-            deadline,
-        )
-        .await?;
-        proxy_tcp
-    } else {
-        connect_tcp_with_fallback(host, port, deadline, "OAuth2").await?
-    };
 
-    let connector = build_rustls_connector()?;
-    let tls_host = strip_ipv6_brackets(host);
-    let server_name =
-        ServerName::try_from(tls_host.to_owned()).map_err(|err| {
-            MailError::Transport(format!("invalid TLS host `{host}`: {err}"))
-        })?;
-    let mut tls = timeout_at(deadline, connector.connect(server_name, tcp))
-        .await
-        .map_err(|_| {
-            MailError::Transport("OAuth2 TLS handshake timed out".to_owned())
-        })??;
-
-    let host_header = format_https_host_header(host, port);
+    let host_header = crate::net::format_https_host_header(host, port);
     let request = Zeroizing::new(format!(
         "POST {path_and_query} HTTP/1.1\r\n\
          Host: {host_header}\r\n\
@@ -1124,33 +725,26 @@ async fn post_form_over_rustls_with_env(
         encoded_body.as_str()
     ));
 
-    exchange_oauth_http1(&mut tls, request.as_bytes(), deadline).await
+    // [RISK-NOTE] Strictly single-shot HTTP POST after TLS handshake: once
+    // request bytes are written to `/token`, any EOF/reset MUST NOT be replayed
+    // to protect one-time authorization codes and refresh token rotation.
+    exchange_oauth_http1(&mut tls, request.as_bytes(), deadline)
+        .await
+        .map_err(|err| match err {
+            MailError::Io(io_err) => format_net_error(
+                NetworkStage::OAuthHttpRead,
+                host,
+                port,
+                proxy_mode,
+                Some(io_err.kind()),
+                &io_err.to_string(),
+            ),
+            other => other,
+        })
 }
 
-static RUSTLS_CLIENT_CONFIG: OnceLock<Result<Arc<ClientConfig>, String>> =
-    OnceLock::new();
-
 pub(crate) fn build_rustls_connector() -> Result<TlsConnector, MailError> {
-    let cached = RUSTLS_CLIENT_CONFIG.get_or_init(|| {
-        let mut root_store = RootCertStore::empty();
-        root_store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-        ClientConfig::builder_with_provider(Arc::new(
-            rustls::crypto::ring::default_provider(),
-        ))
-        .with_safe_default_protocol_versions()
-        .map(|builder| {
-            Arc::new(
-                builder
-                    .with_root_certificates(root_store)
-                    .with_no_client_auth(),
-            )
-        })
-        .map_err(|err| format!("rustls config error: {err}"))
-    });
-    match cached {
-        Ok(config) => Ok(TlsConnector::from(Arc::clone(config))),
-        Err(reason) => Err(MailError::Transport(reason.clone())),
-    }
+    oauth_https_tls_connector()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
