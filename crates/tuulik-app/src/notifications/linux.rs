@@ -6,9 +6,9 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::io::Write as _;
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use tuulik_core::{NotificationPayload, Urgency};
 use tuulik_daemon::{escape_xml_text, sanitize_notification_text};
@@ -24,6 +24,8 @@ const DBUS_DEST: &str = "org.freedesktop.Notifications";
 const DBUS_PATH: &str = "/org/freedesktop/Notifications";
 const DBUS_IFACE: &str = "org.freedesktop.Notifications";
 const DBUS_CALL_TIMEOUT: Duration = Duration::from_secs(3);
+const CLIPBOARD_CMD_TIMEOUT: Duration = Duration::from_secs(2);
+const CLIPBOARD_POLL_INTERVAL: Duration = Duration::from_millis(20);
 
 #[derive(Debug, Default)]
 struct BoundedDbusIdMap {
@@ -115,12 +117,14 @@ pub(super) fn start_dbus_host(
                 if let (Some(notif_id), Some(sink_arc)) =
                     (notification_id, listener_sink.upgrade())
                 {
-                    if action_key == "copy_otp" {
-                        sink_arc.handle_copy_otp(&notif_id, None);
-                    } else {
-                        let _ =
-                            sink_arc.handle_notification_activated(&notif_id);
-                    }
+                    tauri::async_runtime::spawn_blocking(move || {
+                        if action_key == "copy_otp" {
+                            let _ = sink_arc.handle_copy_otp(&notif_id, None);
+                        } else {
+                            let _ = sink_arc
+                                .handle_notification_activated(&notif_id);
+                        }
+                    });
                 }
             }
         }
@@ -188,7 +192,10 @@ pub(super) fn deliver_native_notification(
 
     let actions = build_linux_notify_actions(
         host.supports_actions,
-        payload.otp_code.is_some(),
+        payload
+            .otp_code
+            .as_deref()
+            .is_some_and(|code| !code.trim().is_empty()),
     );
     let conn = host.connection.clone();
     let dbus_id_map = host.dbus_id_map.clone();
@@ -248,14 +255,15 @@ pub(super) fn write_concealed_clipboard(text: &str) -> Result<(), String> {
                     }
                     drop(stdin);
                 }
-                match child.wait() {
-                    Ok(status) if status.success() => return Ok(()),
-                    Ok(status) => {
+                match wait_child_with_timeout(&mut child, CLIPBOARD_CMD_TIMEOUT)
+                {
+                    Ok(true) => return Ok(()),
+                    Ok(false) => {
                         last_err =
-                            format!("{program} exited with status {status}");
+                            format!("{program} exited with non-zero status");
                     }
                     Err(err) => {
-                        last_err = format!("{program} wait failed: {err}");
+                        last_err = format!("{program} {err}");
                     }
                 }
             }
@@ -266,4 +274,27 @@ pub(super) fn write_concealed_clipboard(text: &str) -> Result<(), String> {
     }
 
     Err(last_err)
+}
+
+fn wait_child_with_timeout(
+    child: &mut Child,
+    timeout: Duration,
+) -> Result<bool, String> {
+    let deadline = Instant::now() + timeout;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return Ok(status.success()),
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(
+                        "timed out waiting for clipboard helper".to_owned()
+                    );
+                }
+                std::thread::sleep(CLIPBOARD_POLL_INTERVAL);
+            }
+            Err(err) => return Err(format!("wait failed: {err}")),
+        }
+    }
 }

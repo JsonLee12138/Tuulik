@@ -399,7 +399,11 @@ fn build_notification_request(
     content.setTitle(&NSString::from_str(&title));
     content.setBody(&NSString::from_str(&body));
 
-    if payload.otp_code.is_some() {
+    if payload
+        .otp_code
+        .as_deref()
+        .is_some_and(|code| !code.trim().is_empty())
+    {
         content.setSubtitle(ns_string!("点击「复制验证码」可静默复制"));
         content.setCategoryIdentifier(ns_string!(TUULIK_CAT_OTP));
     }

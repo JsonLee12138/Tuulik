@@ -19,7 +19,9 @@ use windows::Foundation::TypedEventHandler;
 use windows::UI::Notifications::{
     ToastActivatedEventArgs, ToastNotification, ToastNotificationManager,
 };
-use windows::Win32::Foundation::{HANDLE, HGLOBAL, RPC_E_CHANGED_MODE};
+use windows::Win32::Foundation::{
+    GlobalFree, HANDLE, HGLOBAL, RPC_E_CHANGED_MODE,
+};
 use windows::Win32::System::Com::{
     COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize,
 };
@@ -28,11 +30,12 @@ use windows::Win32::System::DataExchange::{
     SetClipboardData,
 };
 use windows::Win32::System::Memory::{
-    GMEM_MOVEABLE, GlobalAlloc, GlobalFree, GlobalLock, GlobalUnlock,
+    GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock,
 };
 use windows::Win32::System::Ole::CF_UNICODETEXT;
 use windows::Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID;
 use windows::core::{HSTRING, IInspectable, Interface as _, w};
+use zeroize::Zeroizing;
 
 use super::win_toast::{
     ToastActivationAction, parse_toast_activation_args,
@@ -181,8 +184,8 @@ pub(super) fn write_concealed_clipboard(text: &str) -> Result<(), String> {
     // SAFETY: clipboard is locked on the current thread.
     unsafe { EmptyClipboard() }.map_err(|err| err.to_string())?;
 
-    let utf16: Vec<u16> =
-        text.encode_utf16().chain(std::iter::once(0)).collect();
+    let utf16: Zeroizing<Vec<u16>> =
+        Zeroizing::new(text.encode_utf16().chain(std::iter::once(0)).collect());
     let byte_len = utf16
         .len()
         .checked_mul(std::mem::size_of::<u16>())

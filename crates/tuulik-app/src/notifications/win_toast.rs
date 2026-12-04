@@ -73,7 +73,11 @@ pub fn render_interactive_toast_xml(
     let safe_nid =
         escape_xml_text(&sanitize_notification_text(notification_id, 128));
 
-    let actions_xml = if payload.otp_code.is_some() {
+    let actions_xml = if payload
+        .otp_code
+        .as_deref()
+        .is_some_and(|code| !code.trim().is_empty())
+    {
         format!(
             "<actions><action content=\"复制验证码\" arguments=\"action=copy_otp&amp;nid={safe_nid}\" activationType=\"foreground\"/></actions>"
         )
