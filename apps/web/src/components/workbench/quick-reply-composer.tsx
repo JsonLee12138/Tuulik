@@ -30,6 +30,7 @@ export interface QuickReplyLaunchIntent {
 export interface QuickReplyComposerProps {
   message: MessageDetail;
   quickReplyIntent?: QuickReplyLaunchIntent | null;
+  onConsumeQuickReplyIntent?: (nonce: string) => void;
 }
 
 interface ComposerNotice {
@@ -47,6 +48,7 @@ function generateIdempotencyKey(): string {
 export function QuickReplyComposer({
   message,
   quickReplyIntent = null,
+  onConsumeQuickReplyIntent,
 }: QuickReplyComposerProps) {
   const transport = useTuulikTransport();
   const sendMutation = useSendQuickReply();
@@ -62,10 +64,7 @@ export function QuickReplyComposer({
     matchesIntent && quickReplyIntent?.mode === "retryFailedReply";
   const canCompose = (!isBlockedFolder && Boolean(recipientEmail)) || hasRetryDraftIntent;
 
-  const [manualExpandState, setManualExpandState] = useState<{
-    open: boolean;
-    intentNonce: string | null;
-  } | null>(null);
+  const [expanded, setExpanded] = useState<boolean>(Boolean(matchesIntent));
   const [bodyText, setBodyText] = useState("");
   const [notice, setNotice] = useState<ComposerNotice | null>(null);
   const [resolvedDraftNonce, setResolvedDraftNonce] = useState<string | null>(null);
@@ -76,10 +75,6 @@ export function QuickReplyComposer({
 
   const activeIntentNonce =
     matchesIntent && quickReplyIntent ? quickReplyIntent.nonce : null;
-  const expanded =
-    manualExpandState && manualExpandState.intentNonce === activeIntentNonce
-      ? manualExpandState.open
-      : Boolean(activeIntentNonce);
 
   const needsRetryDraft = Boolean(
     matchesIntent &&
@@ -94,18 +89,19 @@ export function QuickReplyComposer({
       return;
     }
 
+    const targetNonce = quickReplyIntent.nonce;
     if (
       quickReplyIntent.mode === "retryFailedReply" &&
       quickReplyIntent.failedReplyId
     ) {
       let cancelled = false;
-      const targetNonce = quickReplyIntent.nonce;
       void transport
         .getOutboundReply({ replyId: quickReplyIntent.failedReplyId })
         .then((draft) => {
           if (cancelled) {
             return;
           }
+          setExpanded(true);
           setResolvedDraftNonce(targetNonce);
           if (draft) {
             setBodyText(draft.bodyText);
@@ -127,6 +123,7 @@ export function QuickReplyComposer({
               });
             }
           }
+          onConsumeQuickReplyIntent?.(targetNonce);
           window.requestAnimationFrame(() => {
             const el = textareaRef.current;
             if (el) {
@@ -140,11 +137,13 @@ export function QuickReplyComposer({
           if (cancelled) {
             return;
           }
+          setExpanded(true);
           setResolvedDraftNonce(targetNonce);
           setNotice({
             tone: "error",
             text: formatQuickReplyError(error, "读取失败草稿异常，请手动输入重发"),
           });
+          onConsumeQuickReplyIntent?.(targetNonce);
         });
 
       return () => {
@@ -153,12 +152,14 @@ export function QuickReplyComposer({
     }
 
     const frameId = window.requestAnimationFrame(() => {
+      setExpanded(true);
       textareaRef.current?.focus();
+      onConsumeQuickReplyIntent?.(targetNonce);
     });
     return () => {
       window.cancelAnimationFrame(frameId);
     };
-  }, [matchesIntent, quickReplyIntent, transport]);
+  }, [matchesIntent, onConsumeQuickReplyIntent, quickReplyIntent, transport]);
 
   if (!canCompose) {
     return null;
@@ -209,7 +210,10 @@ export function QuickReplyComposer({
         setBodyText("");
         setConfirmationNeeded(false);
         setNotice(null);
-        setManualExpandState({ open: false, intentNonce: activeIntentNonce });
+        setExpanded(false);
+        if (activeIntentNonce) {
+          onConsumeQuickReplyIntent?.(activeIntentNonce);
+        }
         toast.add({
           id: `quick-reply-${result.replyId}`,
           ...getQuickReplyToastContent(result),
@@ -253,7 +257,7 @@ export function QuickReplyComposer({
         <button
           type="button"
           onClick={() => {
-            setManualExpandState({ open: true, intentNonce: activeIntentNonce });
+            setExpanded(true);
             window.requestAnimationFrame(() => {
               textareaRef.current?.focus();
             });
@@ -279,12 +283,12 @@ export function QuickReplyComposer({
           </span>
           <button
             type="button"
-            onClick={() =>
-              setManualExpandState({
-                open: false,
-                intentNonce: activeIntentNonce,
-              })
-            }
+            onClick={() => {
+              setExpanded(false);
+              if (activeIntentNonce) {
+                onConsumeQuickReplyIntent?.(activeIntentNonce);
+              }
+            }}
             disabled={isSending}
             className="inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-50"
             aria-label="收起快速回复"

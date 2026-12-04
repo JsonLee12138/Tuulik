@@ -55,7 +55,9 @@ pub fn parse_rfc5322_message(
     let to_emails = extract_all_addresses(msg.to());
     let cc_emails = extract_all_addresses(msg.cc());
     let subject = msg.subject().unwrap_or_default().to_owned();
-    let message_id = msg.message_id().map(|id| format!("<{id}>"));
+    let message_id = msg.message_id().and_then(|id| {
+        crate::smtp::normalize_message_id("Message-ID", id).ok()
+    });
     let in_reply_to = extract_in_reply_to_header(&msg);
     let references_header = extract_references_header(&msg);
     let received_at = msg.date().map_or(0, mail_parser::DateTime::to_timestamp);

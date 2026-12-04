@@ -42,15 +42,14 @@ pub struct BuiltQuickReplyMessage {
     pub raw_rfc5322: String,
 }
 
-/// Reject `\r`, `\n`, `\0`, and ASCII control characters in header values.
+/// Reject `\r`, `\n`, `\0`, and non-HTAB ASCII control characters in header values.
 pub fn reject_header_injection(
     field: &str,
     value: &str,
 ) -> Result<(), MailError> {
-    if value
-        .chars()
-        .any(|c| matches!(c, '\r' | '\n' | '\0') || c.is_control())
-    {
+    if value.chars().any(|c| {
+        matches!(c, '\r' | '\n' | '\0') || (c.is_control() && c != '\t')
+    }) {
         return Err(MailError::Protocol(format!(
             "header `{field}` contains forbidden control or newline characters"
         )));
@@ -159,7 +158,8 @@ pub fn generate_tuulik_message_id(
 /// Deduplicate leading `"Re:"` prefixes and prepend a single `"Re: "`.
 pub fn format_reply_subject(raw_subject: &str) -> Result<String, MailError> {
     reject_header_injection("Subject", raw_subject)?;
-    let mut rest = raw_subject.trim();
+    let unfolded = raw_subject.replace('\t', " ");
+    let mut rest = unfolded.trim();
     loop {
         let trimmed = rest.trim_start();
         if let Some(after) = strip_ascii_prefix_ci(trimmed, "re:") {
@@ -427,25 +427,29 @@ pub fn build_quick_reply_rfc5322(
     {
         Some(name) => {
             reject_header_injection("From", name)?;
-            if name.is_ascii() {
-                let safe_name = name.replace(['"', '\\'], "");
+            let unfolded_name = name.replace('\t', " ");
+            let clean_name = unfolded_name.trim();
+            if clean_name.is_empty() {
+                format!("<{mail_from}>")
+            } else if clean_name.is_ascii() {
+                let safe_name = clean_name.replace(['"', '\\'], "");
                 format!("\"{safe_name}\" <{mail_from}>")
             } else {
-                format!("{} <{mail_from}>", encode_rfc2047_utf8_base64(name))
+                format!(
+                    "{} <{mail_from}>",
+                    encode_rfc2047_utf8_base64(clean_name)
+                )
             }
         }
         None => format!("<{mail_from}>"),
     };
 
-    let in_reply_to = match input
+    let in_reply_to = input
         .parent_rfc_message_id
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
-    {
-        Some(parent) => Some(normalize_message_id("In-Reply-To", parent)?),
-        None => None,
-    };
+        .and_then(|parent| normalize_message_id("In-Reply-To", parent).ok());
 
     let references_header = build_references_header(
         input.parent_references_header.as_deref(),

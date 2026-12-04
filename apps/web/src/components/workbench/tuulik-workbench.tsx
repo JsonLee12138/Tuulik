@@ -368,10 +368,7 @@ export function TuulikWorkbench({
       clearSelection();
       setSelectedMessageId(target.messageId ?? null);
       setDeepLinkMessageId(target.messageId ?? null);
-      const nextQuickReplyIntent = extractQuickReplyLaunchIntent(event);
-      if (nextQuickReplyIntent) {
-        setQuickReplyIntent(nextQuickReplyIntent);
-      }
+      setQuickReplyIntent(extractQuickReplyLaunchIntent(event));
       if (isMobile && target.messageId) {
         setMobilePane("reader");
       } else if (!target.messageId) {
@@ -507,6 +504,7 @@ export function TuulikWorkbench({
     setSelectedAccountId(null);
     setSelectedCategoryId(null);
     setSelectedMessageId(null);
+    setQuickReplyIntent(null);
     clearSelection();
     setMobilePane("list");
   }, [clearSelection]);
@@ -516,6 +514,7 @@ export function TuulikWorkbench({
       setSelectedFolder(folder);
       setSelectedCategoryId(null);
       setSelectedMessageId(null);
+      setQuickReplyIntent(null);
       clearSelection();
       setMobilePane("list");
     },
@@ -527,6 +526,7 @@ export function TuulikWorkbench({
       setSelectedAccountId(accountId);
       setSelectedCategoryId(null);
       setSelectedMessageId(null);
+      setQuickReplyIntent(null);
       clearSelection();
       setMobilePane("list");
     },
@@ -538,6 +538,7 @@ export function TuulikWorkbench({
       setSelectedFolder("inbox");
       setSelectedCategoryId(categoryId);
       setSelectedMessageId(null);
+      setQuickReplyIntent(null);
       clearSelection();
       setMobilePane("list");
     },
@@ -548,6 +549,7 @@ export function TuulikWorkbench({
     (next: boolean) => {
       setUnreadOnly(next);
       setSelectedMessageId(null);
+      setQuickReplyIntent(null);
       clearSelection();
     },
     [clearSelection],
@@ -556,6 +558,7 @@ export function TuulikWorkbench({
   const handleSearchChange = useCallback((nextQuery: string) => {
     setSearchQuery(nextQuery);
     setSelectedMessageId(null);
+    setQuickReplyIntent(null);
     setSelectedIds((prev) => (prev.size === 0 ? prev : new Set()));
   }, []);
 
@@ -566,6 +569,7 @@ export function TuulikWorkbench({
     setUnreadOnly(false);
     setSearchQuery("");
     setSelectedMessageId(null);
+    setQuickReplyIntent(null);
     clearSelection();
   }, [clearSelection]);
 
@@ -641,8 +645,13 @@ export function TuulikWorkbench({
     },
   });
 
+  const handleConsumeQuickReplyIntent = useCallback((nonce: string) => {
+    setQuickReplyIntent((prev) => (prev?.nonce === nonce ? null : prev));
+  }, []);
+
   const handleSelectMessage = useCallback(
     (message: MessageSummary) => {
+      setQuickReplyIntent(null);
       setSelectedMessageId(message.id);
       if (isMobile) {
         setMobilePane("reader");
@@ -666,6 +675,7 @@ export function TuulikWorkbench({
         setUnreadOnly(false);
       }
       setSearchQuery("");
+      setQuickReplyIntent(null);
       clearSelection();
       setSelectedMessageId(hit.id);
       if (isMobile) {
@@ -910,6 +920,7 @@ export function TuulikWorkbench({
                   }}
                   onRequestCleanup={openCleanupReview}
                   quickReplyIntent={quickReplyIntent}
+                  onConsumeQuickReplyIntent={handleConsumeQuickReplyIntent}
                   showBackButton
                   onBackToList={() => setMobilePane("list")}
                 />
@@ -988,6 +999,7 @@ export function TuulikWorkbench({
                   }}
                   onRequestCleanup={openCleanupReview}
                   quickReplyIntent={quickReplyIntent}
+                  onConsumeQuickReplyIntent={handleConsumeQuickReplyIntent}
                 />
               </div>
             </div>

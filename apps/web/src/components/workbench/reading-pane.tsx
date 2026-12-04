@@ -84,6 +84,7 @@ export interface ReadingPaneProps {
   onMarkNotSpam?: (messageId: string) => void;
   onRequestCleanup?: (request: CleanupPlanRequest) => void;
   quickReplyIntent?: QuickReplyLaunchIntent | null;
+  onConsumeQuickReplyIntent?: (nonce: string) => void;
   showBackButton?: boolean;
   onBackToList?: () => void;
 }
@@ -103,6 +104,7 @@ export function ReadingPane({
   onMarkNotSpam,
   onRequestCleanup,
   quickReplyIntent = null,
+  onConsumeQuickReplyIntent,
   showBackButton = false,
   onBackToList,
 }: ReadingPaneProps) {
@@ -825,6 +827,7 @@ export function ReadingPane({
         key={detail.id}
         message={detail}
         quickReplyIntent={quickReplyIntent}
+        onConsumeQuickReplyIntent={onConsumeQuickReplyIntent}
       />
     </section>
   );

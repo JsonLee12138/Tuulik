@@ -223,10 +223,17 @@ impl QuickReplyExecutor {
 
         let deadline = Instant::now() + self.timeout;
         let send_fut = async {
-            let (imap_creds, oauth_cfg) = self
-                .sync_executor
-                .resolve_credentials(&prepared.account, &secret)
-                .await?;
+            let (imap_creds, oauth_cfg) = tokio::time::timeout_at(
+                deadline,
+                self.sync_executor
+                    .resolve_credentials(&prepared.account, &secret),
+            )
+            .await
+            .map_err(|_| {
+                MailError::Transport(
+                    "SMTP quick-reply credential deadline exceeded".to_owned(),
+                )
+            })??;
             let smtp_creds = to_smtp_credentials(&imap_creds);
             let mut smtp_req = SmtpSendRequest {
                 host: prepared.account.smtp_host.clone(),
@@ -253,14 +260,22 @@ impl QuickReplyExecutor {
                             "SMTP OAuth2 authorization rejected".to_owned(),
                         ));
                     }
-                    let refreshed_creds = self
-                        .sync_executor
-                        .refresh_credentials_after_auth_failure(
-                            &prepared.account,
-                            &cfg,
-                            &imap_creds,
+                    let refreshed_creds = tokio::time::timeout_at(
+                        deadline,
+                        self.sync_executor
+                            .refresh_credentials_after_auth_failure(
+                                &prepared.account,
+                                &cfg,
+                                &imap_creds,
+                            ),
+                    )
+                    .await
+                    .map_err(|_| {
+                        MailError::Transport(
+                            "SMTP quick-reply OAuth2 refresh deadline exceeded"
+                                .to_owned(),
                         )
-                        .await?;
+                    })??;
                     smtp_req.credentials =
                         to_smtp_credentials(&refreshed_creds);
                     // Retry at most once with the refreshed token; if SMTP still
@@ -285,7 +300,11 @@ impl QuickReplyExecutor {
             }
         };
 
-        let res = match tokio::time::timeout_at(deadline, send_fut).await {
+        // Give `send_smtp` a small slack past `deadline` so post-DATA timeouts
+        // return `MailError::SmtpUncertain` cleanly instead of racing `timeout_at`.
+        let outer_deadline = deadline + Duration::from_millis(250);
+        let res = match tokio::time::timeout_at(outer_deadline, send_fut).await
+        {
             Ok(inner) => inner,
             Err(_) => Err(MailError::Transport(
                 "SMTP quick-reply send deadline exceeded".to_owned(),

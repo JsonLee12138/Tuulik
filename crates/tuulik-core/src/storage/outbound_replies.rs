@@ -570,15 +570,15 @@ fn validate_single_plain_email(
 }
 
 fn build_deduped_reply_subject(raw_subject: &str) -> Result<String, CoreError> {
-    if raw_subject
-        .chars()
-        .any(|c| matches!(c, '\r' | '\n' | '\0') || c.is_control())
-    {
+    if raw_subject.chars().any(|c| {
+        matches!(c, '\r' | '\n' | '\0') || (c.is_control() && c != '\t')
+    }) {
         return Err(CoreError::InvalidInput(
             "subject contains forbidden control characters".to_owned(),
         ));
     }
-    let mut rest = raw_subject.trim();
+    let unfolded = raw_subject.replace('\t', " ");
+    let mut rest = unfolded.trim();
     loop {
         let trimmed = rest.trim_start();
         if trimmed

@@ -866,3 +866,50 @@ fn imap_parser_extracts_reply_headers_and_feishu_oauth_returns_scope_insufficien
     assert!(matches!(feishu_err, MailError::SmtpScopeInsufficient(_)));
     assert!(!feishu_err.to_string().contains("feishu-secret-token"));
 }
+
+#[test]
+fn folded_htab_headers_and_malformed_parent_message_id_do_not_block_reply() {
+    let raw = concat!(
+        "From: \"Alice\tDev\" <alice@example.com>\r\n",
+        "To: me@example.com\r\n",
+        "Subject: Re:\tFolded\tSubject Line\r\n",
+        "Message-ID: <bad message id with spaces@example.com>\r\n",
+        "References: <root-0@example.com>\r\n\t<prev-0@example.com>\r\n",
+        "\r\n",
+        "Folded email\r\n"
+    );
+    let env = crate::parse_rfc5322_message(raw.as_bytes(), None);
+    assert_eq!(env.message_id, None);
+    assert_eq!(
+        env.references_header.as_deref(),
+        Some("<root-0@example.com> <prev-0@example.com>")
+    );
+
+    let recipient_email = resolve_quick_reply_recipient(
+        "me@example.com",
+        &env.from_email,
+        env.reply_to_email.as_deref(),
+    )
+    .expect("recipient");
+    let built = build_quick_reply_rfc5322(&QuickReplyMimeInput {
+        account_email: "me@example.com".to_owned(),
+        from_display_name: Some("My\tTeam".to_owned()),
+        recipient_email,
+        subject: env.subject,
+        parent_rfc_message_id: Some("bad id with spaces".to_owned()),
+        parent_references_header: env.references_header,
+        body_text: "Replying cleanly".to_owned(),
+        rfc_message_id: None,
+        sent_at_unix: Some(1_796_400_000),
+    })
+    .expect("folded HTAB headers and malformed parent Message-ID must still build reply");
+
+    assert_eq!(built.subject, "Re: Folded Subject Line");
+    assert!(!built.subject.contains('\t'));
+    assert!(!built.raw_rfc5322.contains("In-Reply-To:"));
+    assert!(
+        built.raw_rfc5322.contains(
+            "References: <root-0@example.com> <prev-0@example.com>\r\n"
+        )
+    );
+}

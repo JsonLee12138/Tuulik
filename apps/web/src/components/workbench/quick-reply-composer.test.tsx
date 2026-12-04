@@ -244,6 +244,30 @@ describe("QuickReplyComposer & quick-reply flow", () => {
     await user.type(textarea, "e");
     expect(textarea.value).toBe("已补充好配置文件，请查收。e");
     expect(archiveSpy).not.toHaveBeenCalled();
+
+    // Switching away to another message and revisiting the original message MUST NOT reload stale failed draft
+    await user.click(
+      await screen.findByText(/PR #48: Implement IMAP sync engine/),
+    );
+    expect(
+      await screen.findByRole("heading", {
+        level: 2,
+        name: /PR #48: Implement IMAP sync engine/,
+      }),
+    ).toBeInTheDocument();
+
+    await user.click(
+      await screen.findByText(/Phase 2 前后端契约锁定与网易 163 联调清单/),
+    );
+    expect(
+      await screen.findByRole("heading", {
+        level: 2,
+        name: /Phase 2 前后端契约锁定与网易 163 联调清单/,
+      }),
+    ).toBeInTheDocument();
+    expect(getOutboundSpy).toHaveBeenCalledTimes(1);
+    expect(screen.queryByLabelText("快速回复正文")).not.toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
 
   it("handles quickReplyResult daemon events with sanitized Chinese toast and throttled invalidation", async () => {

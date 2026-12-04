@@ -13,8 +13,7 @@ use std::collections::VecDeque;
 use std::fmt;
 use std::sync::Weak;
 
-use tuulik_core::{NotificationActionIntent, NotificationPayload};
-use tuulik_daemon::WindowsNotificationAdapter;
+use tuulik_core::NotificationPayload;
 use windows::Data::Xml::Dom::XmlDocument;
 use windows::Foundation::{IPropertyValue, TypedEventHandler};
 use windows::UI::Notifications::{
@@ -102,7 +101,6 @@ pub(super) fn deliver_native_notification(
     };
 
     let xml = render_interactive_toast_xml(notification_id, payload);
-    let _ = WindowsNotificationAdapter::render_toast_xml;
     let doc = XmlDocument::new().map_err(|err| err.to_string())?;
     doc.LoadXml(&HSTRING::from(xml))
         .map_err(|err| err.to_string())?;

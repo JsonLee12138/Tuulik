@@ -3296,7 +3296,56 @@ fn quick_reply_idempotency_local_sent_isolation_cleanup_guard_and_reply_capable(
         false,
     ));
 
-    // 2. Reject empty, over-4000-char, and self-send loops.
+    // 2. Folded HTAB in subject unfolds cleanly rather than failing validation.
+    svc.upsert_message_record(&NewMessageRecord {
+        id: "msg-folded-tab".to_owned(),
+        account_id: "acc-qr".to_owned(),
+        remote_uid: 13,
+        thread_id: "thr-folded".to_owned(),
+        rfc_message_id: Some("<rfc-folded@peer.example>".to_owned()),
+        reply_to_email: None,
+        in_reply_to: None,
+        references_header: Some(
+            "<r0@peer.example>\t<r1@peer.example>".to_owned(),
+        ),
+        from_name: Some("Folded\tSender".to_owned()),
+        from_email: "folded@peer.example".to_owned(),
+        from_domain: "peer.example".to_owned(),
+        to_emails: vec!["me@example.com".to_owned()],
+        cc_emails: Vec::new(),
+        subject: "Re:\tFolded\tSubject".to_owned(),
+        snippet: "Folded".to_owned(),
+        body_text: "Folded".to_owned(),
+        body_html: None,
+        attachments: Vec::new(),
+        list_id: None,
+        list_unsubscribe: None,
+        list_unsub_post: None,
+        category_id: "work".to_owned(),
+        urgency: Urgency::Digest,
+        triage_source: TriageSource::Fallback,
+        is_read: false,
+        is_starred: false,
+        received_at: now,
+    })
+    .expect("seed folded");
+    let folded_prep = svc
+        .prepare_quick_reply_send(&SendQuickReplyRequest {
+            parent_message_id: "msg-folded-tab".to_owned(),
+            body_text: "Tab reply ok".to_owned(),
+            idempotency_key: Some("idem-folded-tab".to_owned()),
+        })
+        .expect("folded HTAB subject must prepare cleanly");
+    match folded_prep {
+        crate::PrepareQuickReplyOutcome::Ready(prepared) => {
+            assert_eq!(prepared.subject, "Re: Folded Subject");
+        }
+        crate::PrepareQuickReplyOutcome::IdempotentExisting(other) => {
+            panic!("expected Ready outcome, got {other:?}")
+        }
+    }
+
+    // 3. Reject empty, over-4000-char, and self-send loops.
     assert!(
         svc.prepare_quick_reply_send(&SendQuickReplyRequest {
             parent_message_id: "msg-human".to_owned(),
