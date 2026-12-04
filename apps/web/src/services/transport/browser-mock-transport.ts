@@ -485,6 +485,40 @@ export const DEFAULT_MOCK_DISTILLATION_RUNS: DistillationRunSummary[] = [
   },
 ];
 
+export const MOCK_AUTOSTART_STORAGE_KEY = "tuulik.mock.autostart_enabled";
+
+function readPersistedMockAutostart(): boolean | null {
+  try {
+    if (typeof window === "undefined" || !window.localStorage) {
+      return null;
+    }
+    const raw = window.localStorage.getItem(MOCK_AUTOSTART_STORAGE_KEY);
+    if (raw === "true") {
+      return true;
+    }
+    if (raw === "false") {
+      return false;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function writePersistedMockAutostart(enabled: boolean): void {
+  try {
+    if (typeof window === "undefined" || !window.localStorage) {
+      return;
+    }
+    window.localStorage.setItem(
+      MOCK_AUTOSTART_STORAGE_KEY,
+      enabled ? "true" : "false",
+    );
+  } catch {
+    // Ignore storage quota or private-browsing errors in mock mode.
+  }
+}
+
 export const DEFAULT_MOCK_AUTOSTART_STATUS: AutostartStatus = {
   enabled: false,
   supported: true,
@@ -1466,6 +1500,7 @@ export class BrowserMockTransport implements TuulikTransport {
   private readonly approvalFailProposalIds: Set<string>;
   private readonly approvalOsAuthFailIds: Set<string>;
   private autostartStatus: AutostartStatus;
+  private readonly persistAutostartToStorage: boolean;
   private readonly oauthClientIdRequiredProviders: Set<string>;
   private readonly oauthResultByProvider: Record<string, StartOAuthLoginResult>;
   private readonly testConnectionResultOverride: TestAccountConnectionResult | null;
@@ -1577,8 +1612,13 @@ export class BrowserMockTransport implements TuulikTransport {
     this.partialMutationErrorIds = new Set(options.partialMutationErrorIds ?? []);
     this.approvalFailProposalIds = new Set(options.approvalFailProposalIds ?? []);
     this.approvalOsAuthFailIds = new Set(options.approvalOsAuthFailIds ?? []);
+    this.persistAutostartToStorage = options.autostartStatus === undefined;
+    const persistedAutostart = this.persistAutostartToStorage
+      ? readPersistedMockAutostart()
+      : null;
     this.autostartStatus = {
       ...(options.autostartStatus ?? DEFAULT_MOCK_AUTOSTART_STATUS),
+      ...(persistedAutostart === null ? {} : { enabled: persistedAutostart }),
     };
     this.oauthClientIdRequiredProviders = new Set(
       options.oauthClientIdRequiredProviders ?? [],
@@ -3348,6 +3388,9 @@ export class BrowserMockTransport implements TuulikTransport {
       ...this.autostartStatus,
       enabled: Boolean(input.enabled),
     };
+    if (this.persistAutostartToStorage) {
+      writePersistedMockAutostart(this.autostartStatus.enabled);
+    }
     return { ...this.autostartStatus };
   }
 }

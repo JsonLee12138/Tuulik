@@ -10,7 +10,7 @@ import {
 } from "@tanstack/react-router";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { AppProviders } from "@/components/providers";
 import {
   BrowserMockTransport,
@@ -91,6 +91,10 @@ function renderSettingsRouter(
 }
 
 describe("Full-Page /settings Route & Panels (JSO-413)", () => {
+  beforeEach(() => {
+    window.localStorage.clear();
+  });
+
   it("supports ?tab= persistence across all 7 tabs and falls back invalid tabs to general", async () => {
     const user = userEvent.setup();
     const { router } = renderSettingsRouter("/settings?tab=invalidTab");

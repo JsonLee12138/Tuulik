@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   BrowserMockTransport,
   DEFAULT_MOCK_ACCOUNTS,
@@ -18,6 +18,10 @@ vi.mock("@tauri-apps/api/core", () => ({
 }));
 
 describe("Tuulik Transport Layer", () => {
+  beforeEach(() => {
+    window.localStorage.clear();
+  });
+
   it("detects Tauri runtime strictly via __TAURI_INTERNALS__", () => {
     expect(isTauriRuntime(undefined)).toBe(false);
     expect(isTauriRuntime({})).toBe(false);
@@ -1431,11 +1435,19 @@ describe("Tuulik Transport Layer", () => {
     });
     expect(outlookWithOverride.status).toBe("authorized");
 
-    // 5. Autostart state persistence
+    // 5. Autostart state persistence across fresh BrowserMockTransport instances
     expect((await transport.getAutostartStatus()).enabled).toBe(false);
     const enabledAutostart = await transport.setAutostartEnabled({ enabled: true });
     expect(enabledAutostart.enabled).toBe(true);
     expect((await transport.getAutostartStatus()).enabled).toBe(true);
+
+    const reloadedTransport = new BrowserMockTransport();
+    expect((await reloadedTransport.getAutostartStatus()).enabled).toBe(true);
+
+    await reloadedTransport.setAutostartEnabled({ enabled: false });
+    expect((await new BrowserMockTransport().getAutostartStatus()).enabled).toBe(
+      false,
+    );
 
     // 6. Delete account removes account & cascades messages
     expect(await transport.deleteAccount({ accountId: "acc-qq-archive" })).toEqual({
