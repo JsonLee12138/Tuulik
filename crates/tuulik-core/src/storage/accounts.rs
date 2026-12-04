@@ -713,7 +713,7 @@ fn redact_sensitive_kv(input: &str) -> String {
                 }
                 continue;
             }
-            if let Some(key) = [
+            if let Some((key_end_idx, sep_idx)) = [
                 "client_secret",
                 "refresh_token",
                 "access_token",
@@ -723,28 +723,52 @@ fn redact_sensitive_kv(input: &str) -> String {
                 "pass",
             ]
             .into_iter()
-            .find(|k| {
-                lower_bytes[i..].starts_with(k.as_bytes())
-                    && bytes
-                        .get(i + k.len())
-                        .is_some_and(|b| matches!(b, b'=' | b':'))
+            .find_map(|k| {
+                if !lower_bytes[i..].starts_with(k.as_bytes()) {
+                    return None;
+                }
+                let mut sep_pos = i + k.len();
+                if bytes
+                    .get(sep_pos)
+                    .is_some_and(|b| matches!(b, b'"' | b'\''))
+                {
+                    sep_pos += 1;
+                }
+                bytes
+                    .get(sep_pos)
+                    .is_some_and(|b| matches!(b, b'=' | b':'))
+                    .then_some((i + k.len(), sep_pos))
             }) {
-                let sep_idx = i + key.len();
+                let _ = key_end_idx;
                 out.push_str(&input[i..=sep_idx]);
                 i = sep_idx + 1;
                 while i < bytes.len() && bytes[i] == b' ' {
                     out.push(' ');
                     i += 1;
                 }
-                out.push_str("[REDACTED]");
-                while i < bytes.len()
-                    && !bytes[i].is_ascii_whitespace()
-                    && !matches!(
-                        bytes[i],
-                        b'&' | b',' | b';' | b')' | b']' | b'}'
-                    )
-                {
+                if bytes.get(i).is_some_and(|b| matches!(b, b'"' | b'\'')) {
+                    let quote = bytes[i];
+                    out.push(char::from(quote));
                     i += 1;
+                    out.push_str("[REDACTED]");
+                    while i < bytes.len() && bytes[i] != quote {
+                        i += 1;
+                    }
+                    if i < bytes.len() && bytes[i] == quote {
+                        out.push(char::from(quote));
+                        i += 1;
+                    }
+                } else {
+                    out.push_str("[REDACTED]");
+                    while i < bytes.len()
+                        && !bytes[i].is_ascii_whitespace()
+                        && !matches!(
+                            bytes[i],
+                            b'&' | b',' | b';' | b')' | b']' | b'}'
+                        )
+                    {
+                        i += 1;
+                    }
                 }
                 continue;
             }

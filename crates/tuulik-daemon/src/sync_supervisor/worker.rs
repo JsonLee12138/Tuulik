@@ -305,12 +305,20 @@ pub(super) async fn run_account_worker(
                     wait_while_suspended(&account.id, &mut fsm, &mut ctx).await;
             }
             IdleFsmAction::WaitBackoff(delay) => {
+                let last_err = fsm.last_error().map(str::to_owned);
+                ctx.persist_account_sync_status(
+                    &account.id,
+                    SyncStatus::Error,
+                    None,
+                    last_err.clone(),
+                )
+                .await;
                 ctx.update_status(
                     &account,
                     IdleFsmState::BackoffWait,
                     SyncStatus::Error,
                     None,
-                    fsm.last_error().map(str::to_owned),
+                    last_err,
                     fsm.consecutive_failures(),
                 );
                 next_action = wait_interruptible_delay(

@@ -75,7 +75,6 @@ pub enum NetworkStage {
     StartTlsCapability,
     StartTlsUpgrade,
     TlsHandshake,
-    OAuthHttpWrite,
     OAuthHttpRead,
 }
 
@@ -89,7 +88,6 @@ impl NetworkStage {
             Self::StartTlsCapability => "starttls_capability",
             Self::StartTlsUpgrade => "starttls_upgrade",
             Self::TlsHandshake => "tls_handshake",
-            Self::OAuthHttpWrite => "oauth_http_write",
             Self::OAuthHttpRead => "oauth_http_read",
         }
     }
@@ -318,9 +316,9 @@ static OAUTH_HTTPS_RUSTLS_CLIENT_CONFIG: OnceLock<
     Result<Arc<ClientConfig>, String>,
 > = OnceLock::new();
 
-fn build_no_resumption_client_config() -> Result<Arc<ClientConfig>, String> {
-    let mut root_store = RootCertStore::empty();
-    root_store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+fn build_client_config_with_roots(
+    root_store: RootCertStore,
+) -> Result<ClientConfig, String> {
     ClientConfig::builder_with_provider(Arc::new(
         rustls::crypto::ring::default_provider(),
     ))
@@ -332,9 +330,15 @@ fn build_no_resumption_client_config() -> Result<Arc<ClientConfig>, String> {
         // Disable cross-connection TLS session tickets/IDs so proxy multi-egress
         // switching never triggers `tls handshake eof` on stale tickets.
         cfg.resumption = Resumption::disabled();
-        Arc::new(cfg)
+        cfg
     })
     .map_err(|err| format!("rustls config error: {err}"))
+}
+
+fn build_no_resumption_client_config() -> Result<Arc<ClientConfig>, String> {
+    let mut root_store = RootCertStore::empty();
+    root_store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    build_client_config_with_roots(root_store).map(Arc::new)
 }
 
 pub(crate) fn imap_rustls_client_config() -> Result<Arc<ClientConfig>, MailError>
@@ -772,6 +776,7 @@ where
         target_host,
         target_port,
         basic_auth,
+        false,
         deadline,
     )
     .await
@@ -783,6 +788,7 @@ async fn establish_http_connect_tunnel_inner<S>(
     target_host: &str,
     target_port: u16,
     basic_auth: Option<&str>,
+    server_speaks_first: bool,
     deadline: Instant,
 ) -> Result<(), DialError>
 where
@@ -861,7 +867,15 @@ where
     let mut buf = Vec::with_capacity(512);
     let mut chunk = [0_u8; 1024];
     loop {
-        let n = timeout_at(deadline, stream.read(&mut chunk))
+        // For server-speaks-first plaintext protocols (IMAP 143 STARTTLS),
+        // read byte-by-byte up to `\r\n\r\n` so the proxy's immediate forward
+        // of `* OK ...` is never consumed or rejected as trailing bytes.
+        let read_slice = if server_speaks_first {
+            &mut chunk[..1]
+        } else {
+            &mut chunk[..]
+        };
+        let n = timeout_at(deadline, stream.read(read_slice))
             .await
             .map_err(|_| {
                 DialError::transient(format_net_error(
@@ -898,7 +912,7 @@ where
                     .to_owned(),
             )));
         }
-        buf.extend_from_slice(&chunk[..n]);
+        buf.extend_from_slice(&read_slice[..n]);
         if let Some(split) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
             let header_str =
                 std::str::from_utf8(&buf[..split]).map_err(|_| {
@@ -945,7 +959,7 @@ where
                     Err(DialError::permanent(err))
                 };
             }
-            if split + 4 < buf.len() {
+            if !server_speaks_first && split + 4 < buf.len() {
                 return Err(DialError::permanent(MailError::Protocol(
                     "HTTP proxy sent unexpected trailing bytes after CONNECT 2xx response"
                         .to_owned(),
@@ -1359,6 +1373,7 @@ async fn establish_tunnel_tcp(
     target_host: &str,
     target_port: u16,
     proxy: Option<&ProxyConfig>,
+    server_speaks_first: bool,
     deadline: Instant,
 ) -> Result<TcpStream, DialError> {
     let Some(cfg) = proxy else {
@@ -1381,6 +1396,7 @@ async fn establish_tunnel_tcp(
                 target_host,
                 target_port,
                 cfg.http_basic_auth.as_deref().map(String::as_str),
+                server_speaks_first,
                 deadline,
             )
             .await?;
@@ -1866,6 +1882,7 @@ pub(crate) async fn connect_https_tls_with_connector_and_env_and_deadline(
                     host,
                     port,
                     proxy_ref,
+                    false,
                     attempt_deadline,
                 )
                 .await?;
@@ -1884,6 +1901,24 @@ pub(crate) async fn connect_https_tls_with_connector_and_env_and_deadline(
     .await?;
 
     Ok((tls, proxy_mode))
+}
+
+pub(crate) async fn connect_imap_implicit_tls_with_deadline(
+    host: &str,
+    port: u16,
+    deadline: Instant,
+) -> Result<TlsStream<TcpStream>, MailError> {
+    let connector = imap_tls_connector()?;
+    let connected = connect_imap_stream_with_connector_and_env_and_deadline(
+        host,
+        port,
+        false,
+        deadline,
+        &connector,
+        &|k| std::env::var(k).ok(),
+    )
+    .await?;
+    Ok(connected.stream)
 }
 
 /// Connect to an IMAP server (`port == 143` explicit `STARTTLS`, otherwise
@@ -1933,6 +1968,7 @@ pub(crate) async fn connect_imap_stream_with_connector_and_env_and_deadline(
                     host,
                     port,
                     proxy_ref,
+                    use_starttls,
                     attempt_deadline,
                 )
                 .await?;
@@ -2080,7 +2116,7 @@ mod tests {
         let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(
             TEST_KEY_DER.to_vec(),
         ));
-        let server_cfg = ServerConfig::builder_with_provider(provider.clone())
+        let server_cfg = ServerConfig::builder_with_provider(provider)
             .with_safe_default_protocol_versions()
             .expect("versions")
             .with_no_client_auth()
@@ -2089,12 +2125,8 @@ mod tests {
 
         let mut root_store = RootCertStore::empty();
         root_store.add(ca_cert).expect("add test CA");
-        let mut client_cfg = ClientConfig::builder_with_provider(provider)
-            .with_safe_default_protocol_versions()
-            .expect("versions")
-            .with_root_certificates(root_store)
-            .with_no_client_auth();
-        client_cfg.resumption = Resumption::disabled();
+        let client_cfg =
+            build_client_config_with_roots(root_store).expect("client cfg");
 
         (
             TlsAcceptor::from(Arc::new(server_cfg)),
@@ -2102,8 +2134,8 @@ mod tests {
         )
     }
 
-    #[test]
-    fn tls_configs_are_independent_and_disable_session_resumption() {
+    #[tokio::test]
+    async fn tls_configs_are_independent_and_disable_session_resumption() {
         let imap_cfg = imap_rustls_client_config().expect("imap config");
         let oauth_cfg =
             oauth_https_rustls_client_config().expect("oauth config");
@@ -2111,6 +2143,101 @@ mod tests {
             !Arc::ptr_eq(&imap_cfg, &oauth_cfg),
             "IMAP and OAuth2 HTTPS must not share a global ClientConfig"
         );
+
+        // Verify `build_client_config_with_roots` (used by both production TLS
+        // configs) genuinely disables TLS session resumption across repeated
+        // handshakes against a ticket/session-resumption-capable server.
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let ca_cert = CertificateDer::from(TEST_CA_DER.to_vec());
+        let leaf_cert = CertificateDer::from(TEST_CERT_DER.to_vec());
+        let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(
+            TEST_KEY_DER.to_vec(),
+        ));
+        let mut server_cfg =
+            ServerConfig::builder_with_provider(provider.clone())
+                .with_safe_default_protocol_versions()
+                .expect("versions")
+                .with_no_client_auth()
+                .with_single_cert(vec![leaf_cert], key)
+                .expect("server cert");
+        server_cfg.session_storage =
+            rustls::server::ServerSessionMemoryCache::new(32);
+        let acceptor = TlsAcceptor::from(Arc::new(server_cfg));
+
+        let mut root_store = RootCertStore::empty();
+        root_store.add(ca_cert).expect("add CA");
+        let no_resume_connector = TlsConnector::from(Arc::new(
+            build_client_config_with_roots(root_store.clone())
+                .expect("no-resume cfg"),
+        ));
+
+        let mut control_cfg = ClientConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .expect("versions")
+            .with_root_certificates(root_store)
+            .with_no_client_auth();
+        control_cfg.resumption = Resumption::in_memory_sessions(32);
+        let control_connector = TlsConnector::from(Arc::new(control_cfg));
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        tokio::spawn(async move {
+            for _ in 0..4 {
+                let Ok((sock, _)) = listener.accept().await else {
+                    break;
+                };
+                let acc = acceptor.clone();
+                tokio::spawn(async move {
+                    if let Ok(mut tls) = acc.accept(sock).await {
+                        let mut buf = [0_u8; 4];
+                        let _ = tls.read(&mut buf).await;
+                        let _ = tls.write_all(b"OK").await;
+                        let _ = tls.shutdown().await;
+                    }
+                });
+            }
+        });
+
+        let server_name =
+            ServerName::try_from("localhost".to_owned()).expect("name");
+        // Control client resumes on 2nd connection, proving server issues
+        // tickets/sessions.
+        for attempt in 0..2 {
+            let tcp = TcpStream::connect(addr).await.expect("connect");
+            let mut tls = control_connector
+                .connect(server_name.clone(), tcp)
+                .await
+                .expect("control tls");
+            tls.write_all(b"HI").await.expect("w");
+            let mut r = [0_u8; 2];
+            tls.read_exact(&mut r).await.expect("r");
+            let kind = tls.get_ref().1.handshake_kind();
+            if attempt == 1 {
+                assert_eq!(
+                    kind,
+                    Some(rustls::HandshakeKind::Resumed),
+                    "control client should resume on 2nd connection"
+                );
+            }
+        }
+
+        // Production `build_client_config_with_roots` MUST perform a Full
+        // handshake every time (never Resumed).
+        for attempt in 0..2 {
+            let tcp = TcpStream::connect(addr).await.expect("connect");
+            let mut tls = no_resume_connector
+                .connect(server_name.clone(), tcp)
+                .await
+                .expect("no-resume tls");
+            tls.write_all(b"HI").await.expect("w");
+            let mut r = [0_u8; 2];
+            tls.read_exact(&mut r).await.expect("r");
+            assert_eq!(
+                tls.get_ref().1.handshake_kind(),
+                Some(rustls::HandshakeKind::Full),
+                "attempt {attempt}: Resumption::disabled() must never resume"
+            );
+        }
     }
 
     #[tokio::test]
@@ -2630,6 +2757,7 @@ mod tests {
             "imap.example.com",
             993,
             Some(&http_cfg),
+            false,
             Instant::now() + Duration::from_secs(2),
         )
         .await
@@ -2731,6 +2859,7 @@ mod tests {
                 target_host,
                 443,
                 Some(&proxy_cfg),
+                false,
                 Instant::now() + Duration::from_secs(2),
             )
             .await
@@ -2761,5 +2890,129 @@ mod tests {
         .await
         .expect("fallback to second address succeeds");
         assert!(fallback_stream.nodelay().expect("nodelay"));
+    }
+
+    #[tokio::test]
+    async fn http_connect_with_starttls_preserves_coalesced_server_greeting() {
+        let (acceptor, connector) = test_tls_acceptor_and_connector();
+        let proxy_listener =
+            TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let proxy_addr = proxy_listener.local_addr().expect("addr");
+        tokio::spawn(async move {
+            let (sock, _) = proxy_listener.accept().await.expect("accept");
+            let mut reader = BufReader::new(sock);
+            let mut line = String::new();
+            loop {
+                line.clear();
+                let n = reader.read_line(&mut line).await.expect("read");
+                if n == 0 || line == "\r\n" {
+                    break;
+                }
+            }
+            // Write HTTP 200 AND the server-speaks-first IMAP `* OK` greeting in
+            // one coalesced TCP write, simulating a live HTTP proxy forwarding
+            // port 143 banner immediately.
+            reader
+                .get_mut()
+                .write_all(
+                    b"HTTP/1.1 200 Connection Established\r\n\r\n* OK [CAPABILITY IMAP4rev1 STARTTLS] Coalesced Ready\r\n",
+                )
+                .await
+                .expect("coalesced 200 + greeting");
+
+            loop {
+                line.clear();
+                let n = reader.read_line(&mut line).await.expect("read cmd");
+                assert!(n > 0);
+                let mut parts = line.trim_end().splitn(2, ' ');
+                let tag = parts.next().unwrap_or("");
+                let cmd = parts.next().unwrap_or("").to_ascii_uppercase();
+                if cmd == "CAPABILITY" {
+                    reader
+                        .get_mut()
+                        .write_all(
+                            format!("* CAPABILITY IMAP4rev1 STARTTLS\r\n{tag} OK\r\n")
+                                .as_bytes(),
+                        )
+                        .await
+                        .expect("cap");
+                } else if cmd == "STARTTLS" {
+                    reader
+                        .get_mut()
+                        .write_all(format!("{tag} OK Begin TLS\r\n").as_bytes())
+                        .await
+                        .expect("starttls ok");
+                    reader.get_mut().flush().await.expect("flush");
+                    break;
+                }
+            }
+
+            let plain = reader.into_inner();
+            let tls = acceptor.accept(plain).await.expect("tls accept");
+            let mut tls_reader = BufReader::new(tls);
+            loop {
+                line.clear();
+                let n =
+                    tls_reader.read_line(&mut line).await.expect("tls read");
+                if n == 0 {
+                    break;
+                }
+                let mut parts = line.trim_end().splitn(2, ' ');
+                let tag = parts.next().unwrap_or("");
+                let cmd = parts.next().unwrap_or("").to_ascii_uppercase();
+                if cmd == "CAPABILITY" {
+                    tls_reader
+                        .get_mut()
+                        .write_all(
+                            format!("* CAPABILITY IMAP4rev1 IDLE AUTH=PLAIN\r\n{tag} OK\r\n")
+                                .as_bytes(),
+                        )
+                        .await
+                        .expect("tls cap");
+                } else if cmd == "LOGOUT" {
+                    tls_reader
+                        .get_mut()
+                        .write_all(format!("* BYE\r\n{tag} OK\r\n").as_bytes())
+                        .await
+                        .expect("bye");
+                    break;
+                } else {
+                    tls_reader
+                        .get_mut()
+                        .write_all(format!("{tag} OK\r\n").as_bytes())
+                        .await
+                        .expect("ok");
+                }
+            }
+        });
+
+        let connected =
+            connect_imap_stream_with_connector_and_env_and_deadline(
+                "127.0.0.1",
+                143,
+                true,
+                Instant::now() + Duration::from_secs(5),
+                &connector,
+                &|k| {
+                    (k == "TUULIK_IMAP_PROXY").then(|| {
+                        format!("http://127.0.0.1:{}", proxy_addr.port())
+                    })
+                },
+            )
+            .await
+            .expect("HTTP CONNECT + 143 STARTTLS must preserve coalesced * OK");
+
+        let caps = probe_connected_imap_stream(
+            connected,
+            ProviderRegistry::by_id("gmail").expect("gmail"),
+            &ImapCredentials::Password {
+                username: "u@example.com".to_owned(),
+                password: SecretString::new("pw"),
+            },
+            Duration::from_secs(3),
+        )
+        .await
+        .expect("probe succeeds after coalesced HTTP CONNECT + STARTTLS");
+        assert!(caps.iter().any(|c| c == "IDLE"));
     }
 }

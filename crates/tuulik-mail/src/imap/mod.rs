@@ -25,7 +25,7 @@ use tuulik_core::SecretString;
 use crate::error::MailError;
 use crate::net::{
     ConnectedImapStream, DEFAULT_IMAP_HANDSHAKE_BUDGET,
-    connect_imap_stream_with_deadline,
+    connect_imap_implicit_tls_with_deadline, connect_imap_stream_with_deadline,
 };
 use crate::provider::ProviderProfile;
 use crate::transport::{FetchedEnvelope, SyncBatch, SyncCheckpoint};
@@ -54,12 +54,25 @@ pub fn imap_limiter_key(imap_host: &str, email: &str) -> String {
 
 /// Establish an implicit TLS (`rustls` + `webpki-roots`) IMAP connection to
 /// `host:port` using the shared network dialer (`DEFAULT_IMAP_HANDSHAKE_BUDGET`).
+///
+/// Rejects `port == 143` explicitly because port 143 requires explicit
+/// `STARTTLS` via [`connect_imap_stream`].
 pub async fn connect_imap_tls(
     host: &str,
     port: u16,
 ) -> Result<TlsStream<TcpStream>, MailError> {
-    let connected = connect_imap_stream(host, port).await?;
-    Ok(connected.stream)
+    if port == 143 {
+        return Err(MailError::Transport(
+            "connect_imap_tls establishes implicit TLS only; use connect_imap_stream for port 143 STARTTLS"
+                .to_owned(),
+        ));
+    }
+    connect_imap_implicit_tls_with_deadline(
+        host,
+        port,
+        Instant::now() + DEFAULT_IMAP_HANDSHAKE_BUDGET,
+    )
+    .await
 }
 
 /// Establish an IMAP TLS connection (`port == 143` explicit `STARTTLS`,

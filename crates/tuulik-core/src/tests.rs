@@ -2207,7 +2207,7 @@ fn account_summary_dto_propagates_and_sanitizes_last_error() {
         })
         .expect("add account");
 
-    let raw_err = "[stage=tls_handshake target=imap.gmail.com:993 proxy=socks5://alice:super-secret-pw@127.0.0.1:1080 io_kind=UnexpectedEof]\nBearer ya29.secret-tok password=hunter2";
+    let raw_err = "[stage=tls_handshake target=imap.gmail.com:993 proxy=socks5://alice:super-secret-pw@127.0.0.1:1080 io_kind=UnexpectedEof]\nBearer ya29.secret-tok password=hunter2 {\"access_token\": \"ya29.json-tok\"}";
     service
         .update_account_sync_status(
             "acc-err",
@@ -2225,6 +2225,7 @@ fn account_summary_dto_propagates_and_sanitizes_last_error() {
     assert!(last_error.contains("stage=tls_handshake"));
     assert!(!last_error.contains("super-secret-pw"));
     assert!(!last_error.contains("ya29.secret-tok"));
+    assert!(!last_error.contains("ya29.json-tok"));
     assert!(!last_error.contains("hunter2"));
     assert!(last_error.contains("[REDACTED]"));
 

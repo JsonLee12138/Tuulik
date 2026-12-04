@@ -1591,6 +1591,7 @@ async fn probe_and_sync_share_imap_limiter_key_and_daemon_server_injects_shared_
     //    holding `shared_limiter` instead of falling back to `ipc.rs` default.
     let dir = tempfile::TempDir::new().expect("tempdir");
     let config = DaemonConfig::for_data_dir(dir.path().to_path_buf())
+        .with_file_root_key()
         .with_supervisor_enabled(false);
     let server = DaemonServer::start(config).expect("daemon start");
     let daemon_key = imap_limiter_key("127.0.0.1", "daemon-qq@qq.com");
@@ -1624,8 +1625,18 @@ async fn probe_and_sync_share_imap_limiter_key_and_daemon_server_injects_shared_
         !probe_task.is_finished(),
         "DaemonServer dispatcher must use shared_limiter-backed connection tester"
     );
+    assert_eq!(
+        hits.load(Ordering::SeqCst),
+        1,
+        "DaemonServer must not allow a 3rd socket while shared permits are held"
+    );
     drop(dp1);
     drop(dp2);
-    probe_task.abort();
+    let probe_res = probe_task.await.expect("probe join");
+    assert!(
+        probe_res.message.contains("stage=tls_handshake"),
+        "DaemonServer production TLS probe must dial after permit release: {probe_res:?}"
+    );
+    assert_eq!(hits.load(Ordering::SeqCst), 2);
     server.shutdown();
 }
