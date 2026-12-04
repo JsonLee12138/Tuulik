@@ -48,6 +48,7 @@ import { MessageListPane } from "./message-list-pane";
 import { ReadingPane } from "./reading-pane";
 import { SidebarNav } from "./sidebar-nav";
 import { StatusBar } from "./status-bar";
+import type { BreezePullRefreshResult } from "./use-breeze-pull-refresh";
 import { useGmailShortcuts } from "./use-gmail-shortcuts";
 import { useWorkbenchMessageActions } from "./use-workbench-message-actions";
 
@@ -624,7 +625,7 @@ export function TuulikWorkbench({
     ],
   );
 
-  const handleTriggerSync = useCallback(async (): Promise<number | void> => {
+  const handleTriggerSync = useCallback(async (): Promise<BreezePullRefreshResult> => {
     setSyncError(null);
     try {
       const result = await syncMutation.mutateAsync(
@@ -642,7 +643,10 @@ export function TuulikWorkbench({
           title: `同步完成（${result.errors.length} 个账号存在异常）`,
           description: firstErr,
         });
-        return result.fetchedMessages;
+        return {
+          ok: result.fetchedMessages > 0,
+          fetchedCount: result.fetchedMessages,
+        };
       }
       setSyncError(null);
       toast.add({
@@ -650,7 +654,7 @@ export function TuulikWorkbench({
         title: "邮件同步完成",
         description: `已同步 ${result.syncedAccounts} 个账号，新拉取 ${result.fetchedMessages} 封邮件。`,
       });
-      return result.fetchedMessages;
+      return { ok: true, fetchedCount: result.fetchedMessages };
     } catch (error) {
       const message = sanitizeCredentialError(
         error,
@@ -663,7 +667,7 @@ export function TuulikWorkbench({
         title: "邮件同步失败",
         description: message,
       });
-      return undefined;
+      return { ok: false };
     }
   }, [selectedAccountId, syncMutation]);
 

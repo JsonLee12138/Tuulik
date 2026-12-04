@@ -1,4 +1,4 @@
-import { memo, type CSSProperties } from "react";
+import { memo, useMemo, type CSSProperties } from "react";
 import {
   AlertTriangleIcon,
   ArchiveIcon,
@@ -48,6 +48,7 @@ export interface MessageListRowProps {
   onRestoreMessages?: (messageIds: string[], fromFolder: FolderFilterRole) => void;
   onMarkNotSpam?: (messageIds: string[]) => void;
   onExpungeMessage?: (message: MessageSummary) => void;
+  offsetY?: number;
   style?: CSSProperties;
   dataIndex?: number;
   measureRef?: (node: HTMLLIElement | null) => void;
@@ -71,6 +72,7 @@ export const MessageListRow = memo(function MessageListRow({
   onRestoreMessages,
   onMarkNotSpam,
   onExpungeMessage,
+  offsetY,
   style,
   dataIndex,
   measureRef,
@@ -81,12 +83,25 @@ export const MessageListRow = memo(function MessageListRow({
     message.folderRole,
     activeFolder,
   );
+  const rowStyle = useMemo<CSSProperties | undefined>(() => {
+    if (offsetY === undefined) {
+      return style;
+    }
+    return {
+      position: "absolute",
+      top: 0,
+      left: 0,
+      width: "100%",
+      transform: `translateY(${offsetY}px)`,
+      ...style,
+    };
+  }, [offsetY, style]);
 
   return (
     <li
       ref={measureRef}
       data-index={dataIndex}
-      style={style}
+      style={rowStyle}
       className={cn(
         "group relative flex items-start gap-2 border-b border-border/70 px-3 py-2.5 transition-colors",
         isSelected ? "bg-accent text-accent-foreground" : "hover:bg-muted/50",

@@ -53,8 +53,6 @@ export function BreezePullRefreshHeader({
       data-testid="breeze-pull-refresh"
       data-phase={phase}
       data-reduced-motion={reducedMotion ? "true" : "false"}
-      aria-live="polite"
-      aria-hidden={!isVisible}
       style={{
         height: `${height}px`,
         transition:
@@ -103,6 +101,7 @@ export function BreezePullRefreshHeader({
           />
           <g
             style={{
+              transformBox: "view-box",
               transformOrigin: "10px 3.5px",
               transform:
                 phase === "ready" && !reducedMotion
@@ -127,6 +126,7 @@ export function BreezePullRefreshHeader({
           </g>
           <g
             style={{
+              transformBox: "view-box",
               transformOrigin: "18px 3.5px",
               transform:
                 phase === "ready" && !reducedMotion
@@ -151,6 +151,7 @@ export function BreezePullRefreshHeader({
           </g>
           <g
             style={{
+              transformBox: "view-box",
               transformOrigin: "26px 3.5px",
               transform:
                 phase === "ready" && !reducedMotion
@@ -174,8 +175,13 @@ export function BreezePullRefreshHeader({
             <circle cx="26" cy={5.5 + dropRight} r="1.45" fill="currentColor" />
           </g>
         </svg>
-        <span className="text-[11px] font-medium tracking-tight text-muted-foreground">
-          {statusLabel}
+        <span
+          aria-live={
+            phase === "refreshing" || phase === "done" ? "polite" : "off"
+          }
+          className="text-[11px] font-medium tracking-tight text-muted-foreground"
+        >
+          {isVisible ? statusLabel : ""}
         </span>
       </div>
     </div>

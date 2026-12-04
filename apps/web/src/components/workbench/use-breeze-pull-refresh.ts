@@ -86,11 +86,17 @@ export function usePrefersReducedMotion(): boolean {
   return reducedMotion;
 }
 
+export type BreezePullRefreshResult =
+  | boolean
+  | number
+  | { ok: boolean; fetchedCount?: number }
+  | void;
+
 export interface UseBreezePullRefreshOptions {
   scrollRef: RefObject<HTMLElement | null>;
   isSyncing: boolean;
   disabled?: boolean;
-  onRefresh: () => Promise<number | void> | number | void;
+  onRefresh: () => Promise<BreezePullRefreshResult> | BreezePullRefreshResult;
 }
 
 export interface BreezePullRefreshState {
@@ -223,6 +229,21 @@ export function useBreezePullRefresh({
     void Promise.resolve()
       .then(() => onRefreshRef.current())
       .then((result) => {
+        if (result === false) {
+          finishRefresh(null, false);
+          return;
+        }
+        if (typeof result === "object" && result !== null) {
+          if (!result.ok) {
+            finishRefresh(null, false);
+            return;
+          }
+          finishRefresh(
+            typeof result.fetchedCount === "number" ? result.fetchedCount : null,
+            true,
+          );
+          return;
+        }
         finishRefresh(typeof result === "number" ? result : null, true);
       })
       .catch(() => {
@@ -240,6 +261,10 @@ export function useBreezePullRefresh({
     clearReleaseTimer();
     releaseTimerRef.current = setTimeout(() => {
       releaseTimerRef.current = null;
+      if (disabledRef.current) {
+        resetToIdle();
+        return;
+      }
       if (phaseRef.current === "refreshing" || phaseRef.current === "done") {
         return;
       }
@@ -253,14 +278,25 @@ export function useBreezePullRefresh({
 
   useEffect(() => {
     if (
+      disabled &&
+      (phaseRef.current === "pulling" || phaseRef.current === "ready")
+    ) {
+      clearReleaseTimer();
+      touchActiveRef.current = false;
+      resetToIdle();
+    }
+  }, [clearReleaseTimer, disabled, resetToIdle]);
+
+  useEffect(() => {
+    if (
       reusingRunningSyncRef.current &&
-      phaseRef.current === "refreshing" &&
+      phase === "refreshing" &&
       !isSyncing
     ) {
       reusingRunningSyncRef.current = false;
       finishRefresh(null, true);
     }
-  }, [finishRefresh, isSyncing]);
+  }, [finishRefresh, isSyncing, phase]);
 
   useEffect(() => {
     isMountedRef.current = true;
@@ -302,7 +338,10 @@ export function useBreezePullRefresh({
       if (
         disabledRef.current ||
         phaseRef.current === "refreshing" ||
-        phaseRef.current === "done"
+        phaseRef.current === "done" ||
+        event.ctrlKey ||
+        event.metaKey ||
+        Math.abs(event.deltaX) > Math.abs(event.deltaY)
       ) {
         return;
       }

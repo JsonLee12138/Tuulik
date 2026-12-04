@@ -67,6 +67,7 @@ function PaneHarness({
 }: PaneHarnessProps) {
   const [messages, setMessages] = useState(initialMessages);
   const [prependBatch, setPrependBatch] = useState(1);
+  const [searchQuery, setSearchQuery] = useState("");
   const [selectedId, setSelectedId] = useState<string | null>(
     initialMessages[0]?.id ?? null,
   );
@@ -105,14 +106,14 @@ function PaneHarness({
               activeCategory={null}
               unreadOnly={unreadOnly}
               categoriesById={CATEGORIES_BY_ID}
-              searchQuery=""
+              searchQuery={searchQuery}
               batchMode={false}
               selectedIds={new Set()}
               isLoading={false}
               isSyncing={false}
               error={null}
               syncError={null}
-              onSearchChange={vi.fn()}
+              onSearchChange={setSearchQuery}
               onToggleUnreadOnly={setUnreadOnly}
               onSelectMessage={(msg) => setSelectedId(msg.id)}
               onToggleMessageRead={vi.fn()}
@@ -308,5 +309,36 @@ describe("Virtual Message List (@tanstack/react-virtual)", () => {
     });
     await user.click(screen.getByRole("button", { name: "仅未读" }));
     expect(scroller.scrollTop).toBe(0);
+  });
+
+  it("resets scrollTop to 0 when editing searchQuery and never displays new-top pill in search mode", async () => {
+    const user = userEvent.setup();
+    const messages = makeMessages(60);
+    render(<PaneHarness initialMessages={messages} />);
+
+    const searchInput = screen.getByRole("searchbox", { name: "搜索邮件列表" });
+    await user.type(searchInput, "invoice");
+
+    const scroller = screen.getByTestId("message-list-scroll");
+    act(() => {
+      Object.defineProperty(scroller, "scrollTop", {
+        value: 360,
+        writable: true,
+        configurable: true,
+      });
+      fireEvent.scroll(scroller);
+    });
+    expect(scroller.scrollTop).toBe(360);
+
+    // Editing search query resets scrollTop to 0 and prepending search hits does not show top-insert pill
+    await user.type(searchInput, "{Backspace}");
+    expect(scroller.scrollTop).toBe(0);
+
+    act(() => {
+      scroller.scrollTop = 360;
+      fireEvent.scroll(scroller);
+    });
+    await user.click(screen.getByRole("button", { name: "prepend-3" }));
+    expect(screen.queryByRole("button", { name: /回到顶部/ })).not.toBeInTheDocument();
   });
 });

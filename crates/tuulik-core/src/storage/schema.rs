@@ -20,7 +20,7 @@ const MIGRATION_V9_SQL: &str = r"
 CREATE INDEX IF NOT EXISTS idx_messages_account_folder_list
     ON messages (is_deleted_local, account_id, folder_role, received_at DESC, id DESC);
 CREATE INDEX IF NOT EXISTS idx_messages_starred_keyset
-    ON messages (is_deleted_local, is_starred, folder_role, received_at DESC, id DESC);
+    ON messages (is_deleted_local, is_starred, received_at DESC, id DESC, folder_role);
 ";
 
 const MIGRATION_V8_SQL: &str = r"

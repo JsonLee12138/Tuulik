@@ -2542,6 +2542,62 @@ fn sqlite_v9_migration_adds_account_folder_and_starred_keyset_indexes() {
         )
         .expect("query indexes");
     assert_eq!(idx_count, 2);
+
+    // Verify EXPLAIN QUERY PLAN for single-account inbox & starred keyset queries.
+    let explain = |req: &crate::dto::ListMessagesRequest,
+                   cursor: (i64, String)| {
+        let (sql, params) = crate::storage::build_list_messages_query_sql(
+            req,
+            Some(&cursor),
+            41,
+            0,
+        )
+        .expect("build query");
+        let explain_sql = format!("EXPLAIN QUERY PLAN {sql}");
+        let mut stmt =
+            migrated.conn.prepare(&explain_sql).expect("prepare eqp");
+        let rows = stmt
+            .query_map(rusqlite::params_from_iter(params), |row| {
+                row.get::<_, String>(3)
+            })
+            .expect("query eqp");
+        rows.collect::<Result<Vec<_>, _>>()
+            .expect("collect eqp")
+            .join(" | ")
+    };
+
+    let account_plan = explain(
+        &crate::dto::ListMessagesRequest {
+            account_id: Some("acc-1".to_owned()),
+            folder_role: Some("inbox".to_owned()),
+            ..crate::dto::ListMessagesRequest::default()
+        },
+        (1_700_000_500, "m-5".to_owned()),
+    );
+    assert!(
+        account_plan.contains("idx_messages_account_folder_list"),
+        "expected idx_messages_account_folder_list, got: {account_plan}"
+    );
+    assert!(
+        !account_plan.contains("TEMP B-TREE"),
+        "unexpected TEMP B-TREE in account plan: {account_plan}"
+    );
+
+    let starred_plan = explain(
+        &crate::dto::ListMessagesRequest {
+            folder_role: Some("starred".to_owned()),
+            ..crate::dto::ListMessagesRequest::default()
+        },
+        (1_700_000_500, "m-5".to_owned()),
+    );
+    assert!(
+        starred_plan.contains("idx_messages_starred_keyset"),
+        "expected idx_messages_starred_keyset, got: {starred_plan}"
+    );
+    assert!(
+        !starred_plan.contains("TEMP B-TREE"),
+        "unexpected TEMP B-TREE in starred plan: {starred_plan}"
+    );
 }
 
 #[test]

@@ -48,7 +48,10 @@ import { CategoryCleanupBar } from "./category-cleanup-bar";
 import type { CleanupPlanRequest } from "./cleanup-review-dialog";
 import { MessageBatchToolbar } from "./message-batch-toolbar";
 import { MessageListRow } from "./message-list-row";
-import { useBreezePullRefresh } from "./use-breeze-pull-refresh";
+import {
+  type BreezePullRefreshResult,
+  useBreezePullRefresh,
+} from "./use-breeze-pull-refresh";
 
 const TOP_ANCHOR_SILENT_THRESHOLD_PX = 32;
 const ESTIMATED_ROW_HEIGHT_PX = 88;
@@ -86,7 +89,7 @@ export interface MessageListPaneProps {
   onMarkNotSpam?: (messageIds: string[]) => void;
   onBatchMarkRead?: (messageIds: string[], nextIsRead: boolean) => void;
   onLoadMore: () => void;
-  onSync: () => Promise<number | void> | void;
+  onSync: () => Promise<BreezePullRefreshResult> | BreezePullRefreshResult;
   onToggleBatchMode: () => void;
   onToggleMessageSelection: (messageId: string, checked: boolean) => void;
   onToggleSelectAllVisible: (checked: boolean) => void;
@@ -172,11 +175,12 @@ export function MessageListPane({
     [messages, selectedIds],
   );
   const showBatchToolbar = batchMode || selectedIds.size > 0;
-  const isSearchActive = searchQuery.trim().length > 0;
+  const trimmedSearch = searchQuery.trim();
+  const isSearchActive = trimmedSearch.length > 0;
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const [newTopCount, setNewTopCount] = useState(0);
 
-  const filterResetKey = `${activeFolder}|${activeAccount?.id ?? "all"}|${activeCategory?.id ?? "all"}|${unreadOnly ? 1 : 0}|${isSearchActive ? 1 : 0}`;
+  const filterResetKey = `${activeFolder}|${activeAccount?.id ?? "all"}|${activeCategory?.id ?? "all"}|${unreadOnly ? 1 : 0}|${trimmedSearch}`;
   const prevFilterKeyRef = useRef(filterResetKey);
   const prevMessageIdsRef = useRef<string[]>(messages.map((m) => m.id));
   const lastScrollTopRef = useRef(0);
@@ -312,7 +316,10 @@ export function MessageListPane({
     const prevIds = prevMessageIdsRef.current;
     prevMessageIdsRef.current = nextIds;
 
-    if (!el || prevIds.length === 0 || nextIds.length === 0) {
+    if (!el || isSearchActive || prevIds.length === 0 || nextIds.length === 0) {
+      if (el) {
+        captureAnchorSnapshot(el, messages);
+      }
       return;
     }
 
@@ -362,7 +369,7 @@ export function MessageListPane({
     }
 
     captureAnchorSnapshot(el, messages);
-  }, [captureAnchorSnapshot, filterResetKey, messages, virtualizer]);
+  }, [captureAnchorSnapshot, filterResetKey, isSearchActive, messages, virtualizer]);
 
   const handleScrollViewport = useCallback(() => {
     const el = scrollRef.current;
@@ -794,13 +801,7 @@ export function MessageListPane({
                       key={virtualItem.key}
                       dataIndex={virtualItem.index}
                       measureRef={virtualizer.measureElement}
-                      style={{
-                        position: "absolute",
-                        top: 0,
-                        left: 0,
-                        width: "100%",
-                        transform: `translateY(${virtualItem.start}px)`,
-                      }}
+                      offsetY={virtualItem.start}
                       message={message}
                       activeFolder={activeFolder}
                       isSelected={message.id === selectedMessageId}

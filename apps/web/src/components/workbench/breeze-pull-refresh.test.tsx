@@ -9,16 +9,19 @@ import {
   PULL_TRIGGER_THRESHOLD,
   WHEEL_INERTIA_COOLDOWN_MS,
   WHEEL_RELEASE_TIMEOUT_MS,
+  type BreezePullRefreshResult,
   useBreezePullRefresh,
 } from "./use-breeze-pull-refresh";
 
 interface HarnessProps {
   isSyncing?: boolean;
-  onRefresh?: () => Promise<number | void> | number | void;
+  disabled?: boolean;
+  onRefresh?: () => Promise<BreezePullRefreshResult> | BreezePullRefreshResult;
 }
 
 function PullRefreshHarness({
   isSyncing = false,
+  disabled = false,
   onRefresh = vi.fn(),
 }: HarnessProps) {
   const scrollRef = useRef<HTMLDivElement | null>(null);
@@ -26,6 +29,7 @@ function PullRefreshHarness({
     useBreezePullRefresh({
       scrollRef,
       isSyncing,
+      disabled,
       onRefresh,
     });
 
@@ -372,6 +376,104 @@ describe("BreezePullRefresh (SVG D1 + desktop wheel gesture)", () => {
       "data-phase",
       "idle",
     );
+    expect(onRefresh).not.toHaveBeenCalled();
+  });
+
+  it("retracts cleanly to idle without flashing done when sync returns { ok: false }", async () => {
+    const onRefresh = vi.fn().mockResolvedValue({ ok: false });
+    render(<PullRefreshHarness onRefresh={onRefresh} />);
+
+    const container = screen.getByTestId("scroll-container");
+    setScrollMetrics(container, {
+      scrollTop: 0,
+      scrollHeight: 800,
+      clientHeight: 200,
+    });
+
+    for (let i = 0; i < 4; i += 1) {
+      act(() => {
+        container.dispatchEvent(
+          new WheelEvent("wheel", {
+            deltaY: -90,
+            bubbles: true,
+            cancelable: true,
+          }),
+        );
+      });
+    }
+
+    await act(async () => {
+      vi.advanceTimersByTime(WHEEL_RELEASE_TIMEOUT_MS);
+    });
+    expect(onRefresh).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      vi.advanceTimersByTime(PULL_MIN_DISPLAY_MS);
+    });
+    const header = screen.getByTestId("breeze-pull-refresh");
+    expect(header).toHaveAttribute("data-phase", "idle");
+    expect(screen.queryByText("已更新")).not.toBeInTheDocument();
+  });
+
+  it("ignores pinch-zoom (ctrlKey/metaKey), horizontal-dominant wheel, and cancels pending release when disabled", () => {
+    const onRefresh = vi.fn();
+    const { rerender } = render(<PullRefreshHarness onRefresh={onRefresh} />);
+
+    const container = screen.getByTestId("scroll-container");
+    setScrollMetrics(container, {
+      scrollTop: 0,
+      scrollHeight: 800,
+      clientHeight: 200,
+    });
+
+    const zoomWheel = new WheelEvent("wheel", {
+      deltaY: -120,
+      ctrlKey: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    const horizontalWheel = new WheelEvent("wheel", {
+      deltaX: 120,
+      deltaY: -40,
+      bubbles: true,
+      cancelable: true,
+    });
+    act(() => {
+      container.dispatchEvent(zoomWheel);
+      container.dispatchEvent(horizontalWheel);
+    });
+    expect(zoomWheel.defaultPrevented).toBe(false);
+    expect(horizontalWheel.defaultPrevented).toBe(false);
+    expect(screen.getByTestId("breeze-pull-refresh")).toHaveAttribute(
+      "data-phase",
+      "idle",
+    );
+
+    // Pull past threshold then disable before 140ms release timeout fires.
+    for (let i = 0; i < 4; i += 1) {
+      act(() => {
+        container.dispatchEvent(
+          new WheelEvent("wheel", {
+            deltaY: -90,
+            bubbles: true,
+            cancelable: true,
+          }),
+        );
+      });
+    }
+    expect(screen.getByTestId("breeze-pull-refresh")).toHaveAttribute(
+      "data-phase",
+      "ready",
+    );
+
+    rerender(<PullRefreshHarness disabled={true} onRefresh={onRefresh} />);
+    expect(screen.getByTestId("breeze-pull-refresh")).toHaveAttribute(
+      "data-phase",
+      "idle",
+    );
+    act(() => {
+      vi.advanceTimersByTime(WHEEL_RELEASE_TIMEOUT_MS + 20);
+    });
     expect(onRefresh).not.toHaveBeenCalled();
   });
 });

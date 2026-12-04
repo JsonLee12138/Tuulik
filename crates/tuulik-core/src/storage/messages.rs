@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use rusqlite::{OptionalExtension, params};
+use rusqlite::{OptionalExtension, params, params_from_iter};
 
 use super::accounts::SyncCheckpointRecord;
 use super::{Storage, parse_db_enum};
@@ -260,87 +260,33 @@ impl Storage {
             .unwrap_or(DEFAULT_LIST_LIMIT)
             .clamp(1, MAX_LIST_LIMIT);
         let limit_plus_one = i64::from(limit) + 1;
-        let unread_only = i32::from(req.unread_only.unwrap_or(false));
-        let folder_clause = folder_role_sql_clause(req.folder_role.as_deref())?;
-        let scoped_account =
-            normalize_optional_account_id(req.account_id.as_deref());
 
+        let (count_where, count_params) =
+            build_list_messages_filter(req, None)?;
         let count_sql = format!(
             "SELECT COUNT(*)
              FROM messages m
-             WHERE m.is_deleted_local = 0
-               AND m.folder_role != 'expunged'
-               AND ({folder_clause})
-               AND (?1 IS NULL OR m.account_id = ?1)
-               AND (?2 IS NULL OR m.category_id = ?2)
-               AND (?3 = 0 OR m.is_read = 0)"
+             WHERE {count_where}"
         );
         let total_i64: i64 = self.conn.query_row(
             &count_sql,
-            params![scoped_account, req.category_id, unread_only],
+            params_from_iter(count_params),
             |row| row.get(0),
         )?;
         let total = total_i64.max(0) as u64;
 
-        let mut items = if let Some((cursor_ts, cursor_id)) = decoded_cursor {
-            let list_sql = format!(
-                "SELECT
-                    m.id, m.account_id, m.thread_id, m.from_name, m.from_email,
-                    m.subject, m.snippet, m.category_id, m.urgency, m.is_read,
-                    m.is_starred, m.attachments_json, m.received_at, m.folder_role
-                 FROM messages m
-                 WHERE m.is_deleted_local = 0
-                   AND m.folder_role != 'expunged'
-                   AND ({folder_clause})
-                   AND (?1 IS NULL OR m.account_id = ?1)
-                   AND (?2 IS NULL OR m.category_id = ?2)
-                   AND (?3 = 0 OR m.is_read = 0)
-                   AND (m.received_at < ?4 OR (m.received_at = ?4 AND m.id < ?5))
-                 ORDER BY m.received_at DESC, m.id DESC
-                 LIMIT ?6"
-            );
-            let mut stmt = self.conn.prepare(&list_sql)?;
-            let rows = stmt.query_map(
-                params![
-                    scoped_account,
-                    req.category_id,
-                    unread_only,
-                    cursor_ts,
-                    cursor_id,
-                    limit_plus_one,
-                ],
-                map_message_summary_row,
-            )?;
-            rows.collect::<Result<Vec<_>, _>>()?
-        } else {
-            let list_sql = format!(
-                "SELECT
-                    m.id, m.account_id, m.thread_id, m.from_name, m.from_email,
-                    m.subject, m.snippet, m.category_id, m.urgency, m.is_read,
-                    m.is_starred, m.attachments_json, m.received_at, m.folder_role
-                 FROM messages m
-                 WHERE m.is_deleted_local = 0
-                   AND m.folder_role != 'expunged'
-                   AND ({folder_clause})
-                   AND (?1 IS NULL OR m.account_id = ?1)
-                   AND (?2 IS NULL OR m.category_id = ?2)
-                   AND (?3 = 0 OR m.is_read = 0)
-                 ORDER BY m.received_at DESC, m.id DESC
-                 LIMIT ?4 OFFSET ?5"
-            );
-            let mut stmt = self.conn.prepare(&list_sql)?;
-            let rows = stmt.query_map(
-                params![
-                    scoped_account,
-                    req.category_id,
-                    unread_only,
-                    limit_plus_one,
-                    i64::from(offset),
-                ],
-                map_message_summary_row,
-            )?;
-            rows.collect::<Result<Vec<_>, _>>()?
-        };
+        let (list_sql, list_params) = build_list_messages_query_sql(
+            req,
+            decoded_cursor.as_ref(),
+            limit_plus_one,
+            offset,
+        )?;
+        let mut stmt = self.conn.prepare(&list_sql)?;
+        let rows = stmt.query_map(
+            params_from_iter(list_params),
+            map_message_summary_row,
+        )?;
+        let mut items = rows.collect::<Result<Vec<_>, _>>()?;
 
         let has_more = items.len() > limit as usize;
         if has_more {
@@ -974,6 +920,66 @@ impl Storage {
         )?;
         Ok(affected)
     }
+}
+
+fn build_list_messages_filter(
+    req: &ListMessagesRequest,
+    decoded_cursor: Option<&(i64, String)>,
+) -> Result<(String, Vec<rusqlite::types::Value>), CoreError> {
+    let folder_clause = folder_role_sql_clause(req.folder_role.as_deref())?;
+    let scoped_account =
+        normalize_optional_account_id(req.account_id.as_deref());
+    let mut clauses = vec![
+        "m.is_deleted_local = 0".to_owned(),
+        "m.folder_role != 'expunged'".to_owned(),
+        format!("({folder_clause})"),
+    ];
+    let mut values: Vec<rusqlite::types::Value> = Vec::new();
+    if let Some(account_id) = scoped_account {
+        clauses.push("m.account_id = ?".to_owned());
+        values.push(rusqlite::types::Value::Text(account_id.to_owned()));
+    }
+    if let Some(category_id) = &req.category_id {
+        clauses.push("m.category_id = ?".to_owned());
+        values.push(rusqlite::types::Value::Text(category_id.clone()));
+    }
+    if req.unread_only.unwrap_or(false) {
+        clauses.push("m.is_read = 0".to_owned());
+    }
+    if let Some((cursor_ts, cursor_id)) = decoded_cursor {
+        clauses.push("(m.received_at, m.id) < (?, ?)".to_owned());
+        values.push(rusqlite::types::Value::Integer(*cursor_ts));
+        values.push(rusqlite::types::Value::Text(cursor_id.clone()));
+    }
+    Ok((clauses.join("\n               AND "), values))
+}
+
+pub fn build_list_messages_query_sql(
+    req: &ListMessagesRequest,
+    decoded_cursor: Option<&(i64, String)>,
+    limit_plus_one: i64,
+    offset: u32,
+) -> Result<(String, Vec<rusqlite::types::Value>), CoreError> {
+    let (where_clause, mut values) =
+        build_list_messages_filter(req, decoded_cursor)?;
+    values.push(rusqlite::types::Value::Integer(limit_plus_one));
+    let pagination_clause = if decoded_cursor.is_some() {
+        "LIMIT ?"
+    } else {
+        values.push(rusqlite::types::Value::Integer(i64::from(offset)));
+        "LIMIT ? OFFSET ?"
+    };
+    let list_sql = format!(
+        "SELECT
+            m.id, m.account_id, m.thread_id, m.from_name, m.from_email,
+            m.subject, m.snippet, m.category_id, m.urgency, m.is_read,
+            m.is_starred, m.attachments_json, m.received_at, m.folder_role
+         FROM messages m
+         WHERE {where_clause}
+         ORDER BY m.received_at DESC, m.id DESC
+         {pagination_clause}"
+    );
+    Ok((list_sql, values))
 }
 
 pub(super) fn parse_attachments_non_empty(att_json: &str) -> bool {
