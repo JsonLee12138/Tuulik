@@ -1,5 +1,6 @@
 import { useCallback, useMemo, type KeyboardEvent } from "react";
 import {
+  AlertTriangleIcon,
   ArchiveIcon,
   BellOffIcon,
   CheckSquareIcon,
@@ -16,6 +17,7 @@ import {
   StarIcon,
   TagIcon,
   Trash2Icon,
+  Undo2Icon,
   XIcon,
 } from "lucide-react";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
@@ -38,6 +40,7 @@ import { toast } from "@/components/ui/toast";
 import {
   formatRelativeTime,
   getCategoryDotClass,
+  getFolderMeta,
   getUrgencyMeta,
 } from "@/lib/format";
 import { cn } from "@/lib/utils";
@@ -46,6 +49,7 @@ import type {
   AccountSummary,
   CategorySummary,
   CleanupAction,
+  FolderFilterRole,
   MessageSummary,
 } from "@/services/transport";
 import { CategoryCleanupBar } from "./category-cleanup-bar";
@@ -60,6 +64,7 @@ export interface MessageListPaneProps {
   hasMore: boolean;
   isFetchingNextPage: boolean;
   selectedMessageId: string | null;
+  activeFolder?: FolderFilterRole;
   activeAccount: AccountSummary | null;
   activeCategory: CategorySummary | null;
   unreadOnly: boolean;
@@ -76,6 +81,13 @@ export interface MessageListPaneProps {
   onToggleUnreadOnly: (next: boolean) => void;
   onSelectMessage: (message: MessageSummary) => void;
   onToggleMessageRead: (messageId: string, nextIsRead: boolean) => void;
+  onToggleStar?: (messageIds: string[], nextStarred: boolean) => void;
+  onArchiveMessages?: (messageIds: string[]) => void;
+  onTrashMessages?: (messageIds: string[]) => void;
+  onReportSpam?: (messageIds: string[]) => void;
+  onRestoreMessages?: (messageIds: string[], fromFolder: FolderFilterRole) => void;
+  onMarkNotSpam?: (messageIds: string[]) => void;
+  onBatchMarkRead?: (messageIds: string[], nextIsRead: boolean) => void;
   onLoadMore: () => void;
   onSync: () => void;
   onToggleBatchMode: () => void;
@@ -94,6 +106,7 @@ export function MessageListPane({
   hasMore,
   isFetchingNextPage,
   selectedMessageId,
+  activeFolder = "inbox",
   activeAccount,
   activeCategory,
   unreadOnly,
@@ -110,6 +123,13 @@ export function MessageListPane({
   onToggleUnreadOnly,
   onSelectMessage,
   onToggleMessageRead,
+  onToggleStar,
+  onArchiveMessages,
+  onTrashMessages,
+  onReportSpam,
+  onRestoreMessages,
+  onMarkNotSpam,
+  onBatchMarkRead,
   onLoadMore,
   onSync,
   onToggleBatchMode,
@@ -130,26 +150,41 @@ export function MessageListPane({
     trigger: handleBatchUnsubscribe,
     dismiss: dismissBatchUnsubscribe,
   } = useTargetUnsubscribe(singleSelectedId);
+  const folderMeta = getFolderMeta(activeFolder);
   const scopeTitle = activeCategory
     ? activeCategory.name
-    : activeAccount
-      ? activeAccount.displayName
-      : "合并收件箱";
+    : activeFolder !== "inbox"
+      ? activeAccount
+        ? `${activeAccount.displayName} · ${folderMeta.label}`
+        : folderMeta.label
+      : activeAccount
+        ? activeAccount.displayName
+        : "合并收件箱";
 
   const activeCategoryUrgency = activeCategory
     ? getUrgencyMeta(activeCategory.defaultUrgency)
     : null;
   const scopeSubtitle = activeCategoryUrgency
     ? `${activeCategoryUrgency.shortLabel} · ${activeCategoryUrgency.zhLabel}`
-    : activeAccount
-      ? activeAccount.email
-      : "全账号合并收件箱 · 本地 SQLite FTS5 实时驱动";
+    : activeFolder !== "inbox"
+      ? `${activeAccount ? `${activeAccount.email} · ` : ""}${folderMeta.label} · 快捷键 s / e / # / !`
+      : activeAccount
+        ? activeAccount.email
+        : "全账号合并收件箱 · 本地 SQLite FTS5 实时驱动";
 
-  const hasActiveFilters = Boolean(
+  const hasSecondaryFilters = Boolean(
     activeAccount || activeCategory || unreadOnly || searchQuery.trim().length > 0,
   );
+  const hasActiveFilters = hasSecondaryFilters || activeFolder !== "inbox";
   const allVisibleSelected =
     messages.length > 0 && messages.every((msg) => selectedIds.has(msg.id));
+  const selectedList = useMemo(() => Array.from(selectedIds), [selectedIds]);
+  const selectedMessages = useMemo(
+    () => messages.filter((msg) => selectedIds.has(msg.id)),
+    [messages, selectedIds],
+  );
+  const shouldStarSelection = selectedMessages.some((msg) => !msg.isStarred);
+  const showBatchToolbar = batchMode || selectedIds.size > 0;
 
   const handleListKeyDown = useCallback(
     (event: KeyboardEvent<HTMLUListElement>) => {
@@ -330,8 +365,16 @@ export function MessageListPane({
         </div>
 
         {/* Active filter indicators */}
-        {(activeAccount || activeCategory || unreadOnly) && (
+        {(activeFolder !== "inbox" ||
+          activeAccount ||
+          activeCategory ||
+          unreadOnly) && (
           <div className="flex flex-wrap items-center gap-1.5">
+            {activeFolder !== "inbox" && (
+              <Badge variant="secondary" className="h-5 gap-1 rounded-md px-1.5 text-[11px]">
+                文件夹：{folderMeta.label}
+              </Badge>
+            )}
             {activeAccount && (
               <Badge variant="secondary" className="h-5 gap-1 rounded-md px-1.5 text-[11px]">
                 账号：{activeAccount.displayName}
@@ -368,7 +411,7 @@ export function MessageListPane({
       </header>
 
       {/* Category & Inbox Cleanup Bar */}
-      {onRequestCleanup && (
+      {onRequestCleanup && (activeFolder === "inbox" || activeCategory !== null) && (
         <CategoryCleanupBar
           activeAccount={activeAccount}
           activeCategory={activeCategory}
@@ -379,7 +422,7 @@ export function MessageListPane({
       )}
 
       {/* Batch selection action bar */}
-      {batchMode && (
+      {showBatchToolbar && (
         <div
           role="region"
           aria-label="批量操作栏"
@@ -409,28 +452,130 @@ export function MessageListPane({
             </div>
 
             <div className="flex flex-wrap items-center gap-1">
-              <Button
-                type="button"
-                variant="outline"
-                size="xs"
-                disabled={selectedIds.size === 0}
-                onClick={() => triggerSelectedCleanup("archive", "归档")}
-                className="h-6.5 gap-1 px-2 text-[11px]"
-              >
-                <ArchiveIcon className="size-3" aria-hidden="true" />
-                归档
-              </Button>
-              <Button
-                type="button"
-                variant="outline"
-                size="xs"
-                disabled={selectedIds.size === 0}
-                onClick={() => triggerSelectedCleanup("trash", "移至垃圾箱")}
-                className="h-6.5 gap-1 px-2 text-[11px]"
-              >
-                <Trash2Icon className="size-3" aria-hidden="true" />
-                移至垃圾箱
-              </Button>
+              {(activeFolder === "inbox" ||
+                activeFolder === "starred" ||
+                activeFolder === "all") && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="xs"
+                  disabled={selectedIds.size === 0}
+                  onClick={() =>
+                    onArchiveMessages
+                      ? onArchiveMessages(selectedList)
+                      : triggerSelectedCleanup("archive", "归档")
+                  }
+                  className="h-6.5 gap-1 px-2 text-[11px]"
+                >
+                  <ArchiveIcon className="size-3" aria-hidden="true" />
+                  归档
+                </Button>
+              )}
+
+              {(activeFolder === "archive" || activeFolder === "trash") &&
+                onRestoreMessages && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="xs"
+                    disabled={selectedIds.size === 0}
+                    onClick={() => onRestoreMessages(selectedList, activeFolder)}
+                    className="h-6.5 gap-1 px-2 text-[11px]"
+                  >
+                    <Undo2Icon className="size-3" aria-hidden="true" />
+                    {activeFolder === "archive" ? "取消归档" : "恢复到收件箱"}
+                  </Button>
+                )}
+
+              {activeFolder === "spam" && onMarkNotSpam && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="xs"
+                  disabled={selectedIds.size === 0}
+                  onClick={() => onMarkNotSpam(selectedList)}
+                  className="h-6.5 gap-1 px-2 text-[11px]"
+                >
+                  <ShieldCheckIcon className="size-3" aria-hidden="true" />
+                  不是垃圾邮件
+                </Button>
+              )}
+
+              {activeFolder !== "spam" &&
+                activeFolder !== "trash" &&
+                onReportSpam && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="xs"
+                    disabled={selectedIds.size === 0}
+                    onClick={() => onReportSpam(selectedList)}
+                    className="h-6.5 gap-1 px-2 text-[11px]"
+                  >
+                    <AlertTriangleIcon className="size-3" aria-hidden="true" />
+                    举报垃圾邮件
+                  </Button>
+                )}
+
+              {activeFolder !== "trash" && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="xs"
+                  disabled={selectedIds.size === 0}
+                  onClick={() =>
+                    onTrashMessages
+                      ? onTrashMessages(selectedList)
+                      : triggerSelectedCleanup("trash", "移至垃圾箱")
+                  }
+                  className="h-6.5 gap-1 px-2 text-[11px]"
+                >
+                  <Trash2Icon className="size-3" aria-hidden="true" />
+                  移至垃圾箱
+                </Button>
+              )}
+
+              {onToggleStar && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="xs"
+                  disabled={selectedIds.size === 0}
+                  onClick={() => onToggleStar(selectedList, shouldStarSelection)}
+                  className="h-6.5 gap-1 px-2 text-[11px]"
+                >
+                  <StarIcon className="size-3" aria-hidden="true" />
+                  {shouldStarSelection ? "加星标" : "取消星标"}
+                </Button>
+              )}
+
+              {onBatchMarkRead && (
+                <>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="xs"
+                    disabled={selectedIds.size === 0}
+                    onClick={() => onBatchMarkRead(selectedList, true)}
+                    className="h-6.5 gap-1 px-2 text-[11px]"
+                  >
+                    <MailOpenIcon className="size-3" aria-hidden="true" />
+                    标为已读
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="xs"
+                    disabled={selectedIds.size === 0}
+                    onClick={() => onBatchMarkRead(selectedList, false)}
+                    className="h-6.5 gap-1 px-2 text-[11px]"
+                  >
+                    <MailIcon className="size-3" aria-hidden="true" />
+                    标为未读
+                  </Button>
+                </>
+              )}
+
               <Button
                 type="button"
                 variant="outline"
@@ -526,12 +671,18 @@ export function MessageListPane({
                 <InboxIcon className="size-5" aria-hidden="true" />
               </EmptyMedia>
               <EmptyTitle className="text-sm">
-                {hasActiveFilters ? "当前筛选下没有匹配的邮件" : "收件箱暂时为空"}
+                {hasSecondaryFilters
+                  ? "当前筛选下没有匹配的邮件"
+                  : activeFolder !== "inbox"
+                    ? folderMeta.emptyTitle
+                    : "收件箱暂时为空"}
               </EmptyTitle>
               <EmptyDescription className="text-xs">
-                {hasActiveFilters
+                {hasSecondaryFilters
                   ? "尝试清除搜索关键词、取消「仅未读」筛选，或切换回合并收件箱。"
-                  : "连接您的首个邮箱账号或点击同步以拉取最新邮件。"}
+                  : activeFolder !== "inbox"
+                    ? folderMeta.emptyDescription
+                    : "连接您的首个邮箱账号或点击同步以拉取最新邮件。"}
               </EmptyDescription>
             </EmptyHeader>
             <EmptyContent>
@@ -582,17 +733,22 @@ export function MessageListPane({
                         : "hover:bg-muted/50",
                     )}
                   >
-                    {batchMode && (
-                      <div className="pt-0.5">
-                        <Checkbox
-                          checked={isChecked}
-                          onCheckedChange={(checked) =>
-                            onToggleMessageSelection(message.id, Boolean(checked))
-                          }
-                          aria-label={`选择邮件：${message.subject}`}
-                        />
-                      </div>
-                    )}
+                    <div
+                      className={cn(
+                        "pt-0.5 transition-opacity",
+                        batchMode || isChecked || selectedIds.size > 0
+                          ? "opacity-100"
+                          : "opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-within:opacity-100",
+                      )}
+                    >
+                      <Checkbox
+                        checked={isChecked}
+                        onCheckedChange={(checked) =>
+                          onToggleMessageSelection(message.id, Boolean(checked))
+                        }
+                        aria-label={`选择邮件：${message.subject}`}
+                      />
+                    </div>
 
                     <button
                       type="button"
@@ -621,7 +777,7 @@ export function MessageListPane({
                           </span>
                           {message.isStarred && (
                             <StarIcon
-                              aria-label="已加星标"
+                              aria-hidden="true"
                               className="size-3 shrink-0 fill-amber-400 text-amber-500"
                             />
                           )}
@@ -679,6 +835,169 @@ export function MessageListPane({
                     </button>
 
                     <div className="flex shrink-0 items-center gap-0.5 pt-0.5">
+                      {onToggleStar && (
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="icon-xs"
+                          data-row-action="toggle-star"
+                          aria-pressed={message.isStarred}
+                          aria-label={
+                            message.isStarred
+                              ? `取消星标：${message.subject}`
+                              : `加星标：${message.subject}`
+                          }
+                          title={message.isStarred ? "取消星标 (s)" : "加星标 (s)"}
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            onToggleStar([message.id], !message.isStarred);
+                          }}
+                          className={cn(
+                            "transition-opacity focus-visible:opacity-100 group-hover:opacity-100 group-focus-within:opacity-100",
+                            message.isStarred
+                              ? "text-amber-500 opacity-100 hover:text-amber-600"
+                              : "text-muted-foreground opacity-0 hover:text-foreground",
+                          )}
+                        >
+                          <StarIcon
+                            className={cn(
+                              "size-3.5",
+                              message.isStarred && "fill-amber-400 text-amber-500",
+                            )}
+                            aria-hidden="true"
+                          />
+                        </Button>
+                      )}
+
+                      {(activeFolder === "inbox" ||
+                        activeFolder === "starred" ||
+                        activeFolder === "all") &&
+                        onArchiveMessages && (
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="icon-xs"
+                            data-row-action="archive"
+                            aria-label={`归档：${message.subject}`}
+                            title="归档 (e)"
+                            onClick={(event) => {
+                              event.stopPropagation();
+                              onArchiveMessages([message.id]);
+                            }}
+                            className="text-muted-foreground opacity-0 transition-opacity hover:text-foreground focus-visible:opacity-100 group-hover:opacity-100 group-focus-within:opacity-100"
+                          >
+                            <ArchiveIcon className="size-3.5" aria-hidden="true" />
+                          </Button>
+                        )}
+
+                      {(activeFolder === "archive" || activeFolder === "trash") &&
+                        onRestoreMessages && (
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="icon-xs"
+                            data-row-action="restore"
+                            aria-label={
+                              activeFolder === "archive"
+                                ? `取消归档：${message.subject}`
+                                : `恢复到收件箱：${message.subject}`
+                            }
+                            title={
+                              activeFolder === "archive"
+                                ? "取消归档"
+                                : "恢复到收件箱"
+                            }
+                            onClick={(event) => {
+                              event.stopPropagation();
+                              onRestoreMessages([message.id], activeFolder);
+                            }}
+                            className="text-muted-foreground opacity-0 transition-opacity hover:text-foreground focus-visible:opacity-100 group-hover:opacity-100 group-focus-within:opacity-100"
+                          >
+                            <Undo2Icon className="size-3.5" aria-hidden="true" />
+                          </Button>
+                        )}
+
+                      {activeFolder === "spam" && onMarkNotSpam && (
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="icon-xs"
+                          data-row-action="not-spam"
+                          aria-label={`不是垃圾邮件：${message.subject}`}
+                          title="不是垃圾邮件"
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            onMarkNotSpam([message.id]);
+                          }}
+                          className="text-muted-foreground opacity-0 transition-opacity hover:text-foreground focus-visible:opacity-100 group-hover:opacity-100 group-focus-within:opacity-100"
+                        >
+                          <ShieldCheckIcon className="size-3.5" aria-hidden="true" />
+                        </Button>
+                      )}
+
+                      {activeFolder !== "spam" &&
+                        activeFolder !== "trash" &&
+                        onReportSpam && (
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="icon-xs"
+                            data-row-action="report-spam"
+                            aria-label={`举报垃圾邮件：${message.subject}`}
+                            title="举报垃圾邮件 (!)"
+                            onClick={(event) => {
+                              event.stopPropagation();
+                              onReportSpam([message.id]);
+                            }}
+                            className="text-muted-foreground opacity-0 transition-opacity hover:text-foreground focus-visible:opacity-100 group-hover:opacity-100 group-focus-within:opacity-100"
+                          >
+                            <AlertTriangleIcon className="size-3.5" aria-hidden="true" />
+                          </Button>
+                        )}
+
+                      {activeFolder !== "trash" && onTrashMessages && (
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="icon-xs"
+                          data-row-action="trash"
+                          aria-label={`移至垃圾箱：${message.subject}`}
+                          title="移至垃圾箱 (#)"
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            onTrashMessages([message.id]);
+                          }}
+                          className="text-muted-foreground opacity-0 transition-opacity hover:text-destructive focus-visible:opacity-100 group-hover:opacity-100 group-focus-within:opacity-100"
+                        >
+                          <Trash2Icon className="size-3.5" aria-hidden="true" />
+                        </Button>
+                      )}
+
+                      {activeFolder === "trash" && onRequestCleanup && (
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="icon-xs"
+                          data-row-action="expunge"
+                          aria-label={`彻底删除：${message.subject}`}
+                          title="彻底删除"
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            onRequestCleanup({
+                              scope: "selectedMessages",
+                              accountId: activeAccount?.id ?? null,
+                              categoryId: activeCategory?.id ?? null,
+                              messageIds: [message.id],
+                              action: "expunge",
+                              scopeLabel: `彻底删除：${message.subject}`,
+                            });
+                          }}
+                          className="text-destructive/80 opacity-0 transition-opacity hover:text-destructive focus-visible:opacity-100 group-hover:opacity-100 group-focus-within:opacity-100"
+                        >
+                          <ShieldAlertIcon className="size-3.5" aria-hidden="true" />
+                        </Button>
+                      )}
+
                       <MarkTriagePopover
                         message={{
                           id: message.id,
@@ -716,7 +1035,10 @@ export function MessageListPane({
                             : `标为已读：${message.subject}`
                         }
                         title={message.isRead ? "标为未读" : "标为已读"}
-                        onClick={() => onToggleMessageRead(message.id, !message.isRead)}
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          onToggleMessageRead(message.id, !message.isRead);
+                        }}
                         className="text-muted-foreground opacity-70 transition-opacity hover:text-foreground focus-visible:opacity-100 group-hover:opacity-100"
                       >
                         {message.isRead ? (

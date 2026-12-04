@@ -254,13 +254,13 @@ describe("Phase 4A Mark-and-Review Unified Bulk Cleanup", () => {
     );
 
     planSpy.mockClear();
-    await user.click(within(batchBar).getByRole("button", { name: "移至垃圾箱" }));
+    await user.click(within(batchBar).getByRole("button", { name: "彻底删除" }));
     await waitFor(() => {
       expect(planSpy).toHaveBeenCalledWith(
         expect.objectContaining({
           scope: "selectedMessages",
           messageIds: ["msg-promo-saas-12"],
-          action: "trash",
+          action: "expunge",
         }),
       );
     });
@@ -370,21 +370,13 @@ describe("Phase 4A Mark-and-Review Unified Bulk Cleanup", () => {
       within(readerRegion).getByRole("button", { name: "移至垃圾箱" }),
     );
 
-    const dialog = await screen.findByRole("dialog");
-    await user.click(
-      await within(dialog).findByRole("button", {
-        name: /确认执行移至垃圾箱 \(1\)/,
-      }),
-    );
-    expect(
-      await within(dialog).findByText(/已完成清理（处理 1 封邮件）/),
-    ).toBeInTheDocument();
-    await user.click(within(dialog).getByRole("button", { name: "关闭" }));
-
+    await waitFor(() => {
+      expect(
+        within(listRegion).queryByText("双十二云主机限时 1.5 折，新老同享续费礼包"),
+      ).not.toBeInTheDocument();
+    });
     expect(screen.queryByText("邮件详情加载失败")).not.toBeInTheDocument();
-    expect(
-      within(listRegion).queryByText("双十二云主机限时 1.5 折，新老同享续费礼包"),
-    ).not.toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: "撤销" })).toBeInTheDocument();
     expect(detailSpy).not.toHaveBeenCalledWith({
       messageId: "msg-promo-cloud-07",
     });

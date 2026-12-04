@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import {
+  AlertTriangleIcon,
   ArchiveIcon,
   ArrowLeftIcon,
   BellOffIcon,
@@ -13,9 +14,12 @@ import {
   MailOpenIcon,
   PaperclipIcon,
   RefreshCwIcon,
+  ShieldAlertIcon,
   ShieldCheckIcon,
+  StarIcon,
   TagIcon,
   Trash2Icon,
+  Undo2Icon,
 } from "lucide-react";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -49,6 +53,7 @@ import { sanitizeCredentialError } from "@/services/queries/credentials";
 import { useMessageDetail } from "@/services/queries/messages";
 import type {
   CategorySummary,
+  FolderFilterRole,
   TuulikTransport,
 } from "@/services/transport";
 import { useTuulikTransport } from "@/services/transport/context";
@@ -64,7 +69,14 @@ const reportedOpenedByTransport = new WeakMap<TuulikTransport, Set<string>>();
 export interface ReadingPaneProps {
   messageId: string | null;
   categoriesById: Map<string, CategorySummary>;
+  activeFolder?: FolderFilterRole;
   onToggleRead: (messageId: string, nextIsRead: boolean) => void;
+  onToggleStar?: (messageId: string, nextStarred: boolean) => void;
+  onArchiveMessage?: (messageId: string) => void;
+  onTrashMessage?: (messageId: string) => void;
+  onReportSpam?: (messageId: string) => void;
+  onRestoreMessage?: (messageId: string, fromFolder: FolderFilterRole) => void;
+  onMarkNotSpam?: (messageId: string) => void;
   onRequestCleanup?: (request: CleanupPlanRequest) => void;
   showBackButton?: boolean;
   onBackToList?: () => void;
@@ -75,7 +87,14 @@ type ReadingViewMode = "html" | "plain";
 export function ReadingPane({
   messageId,
   categoriesById,
+  activeFolder = "inbox",
   onToggleRead,
+  onToggleStar,
+  onArchiveMessage,
+  onTrashMessage,
+  onReportSpam,
+  onRestoreMessage,
+  onMarkNotSpam,
   onRequestCleanup,
   showBackButton = false,
   onBackToList,
@@ -395,71 +414,237 @@ export function ReadingPane({
             <span className="hidden sm:inline">退订发件人</span>
           </Button>
 
-          <Tooltip>
-            <TooltipTrigger
-              render={
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon-sm"
-                  aria-label="归档此邮件"
-                  onClick={() => {
-                    if (onRequestCleanup) {
-                      onRequestCleanup({
-                        scope: "selectedMessages",
-                        accountId: detail.accountId,
-                        categoryId: detail.categoryId,
-                        messageIds: [detail.id],
-                        action: "archive",
-                        scopeLabel: `单封归档：${detail.fromName}`,
-                      });
-                    } else {
-                      notifyUpcomingAction(
-                        "归档预览",
-                        "请在工作台上下文中发起 Mark-and-Review 归档确认。",
-                      );
-                    }
-                  }}
+          {onToggleStar && (
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon-sm"
+                    aria-pressed={detail.isStarred}
+                    aria-label={detail.isStarred ? "取消星标" : "加星标"}
+                    onClick={() => onToggleStar(detail.id, !detail.isStarred)}
+                  />
+                }
+              >
+                <StarIcon
+                  className={cn(
+                    "size-3.5",
+                    detail.isStarred
+                      ? "fill-amber-400 text-amber-500"
+                      : "text-muted-foreground",
+                  )}
+                  aria-hidden="true"
                 />
-              }
-            >
-              <ArchiveIcon className="size-3.5" aria-hidden="true" />
-            </TooltipTrigger>
-            <TooltipContent>归档</TooltipContent>
-          </Tooltip>
+              </TooltipTrigger>
+              <TooltipContent>
+                {detail.isStarred ? "取消星标 (s)" : "加星标 (s)"}
+              </TooltipContent>
+            </Tooltip>
+          )}
 
-          <Tooltip>
-            <TooltipTrigger
-              render={
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon-sm"
-                  aria-label="移至垃圾箱"
-                  onClick={() => {
-                    if (onRequestCleanup) {
-                      onRequestCleanup({
-                        scope: "selectedMessages",
-                        accountId: detail.accountId,
-                        categoryId: detail.categoryId,
-                        messageIds: [detail.id],
-                        action: "trash",
-                        scopeLabel: `移至垃圾箱：${detail.fromName}`,
-                      });
-                    } else {
-                      notifyUpcomingAction(
-                        "可逆移至垃圾箱",
-                        "请在工作台上下文中发起 Mark-and-Review 清理确认。",
-                      );
-                    }
-                  }}
-                />
-              }
-            >
-              <Trash2Icon className="size-3.5" aria-hidden="true" />
-            </TooltipTrigger>
-            <TooltipContent>移至垃圾箱</TooltipContent>
-          </Tooltip>
+          {(() => {
+            const effectiveFolder: FolderFilterRole =
+              detail.folderRole === "archive" ||
+              detail.folderRole === "trash" ||
+              detail.folderRole === "spam"
+                ? detail.folderRole
+                : activeFolder;
+
+            return (
+              <>
+                {(effectiveFolder === "archive" || effectiveFolder === "trash") &&
+                  onRestoreMessage && (
+                    <Tooltip>
+                      <TooltipTrigger
+                        render={
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="xs"
+                            aria-label={
+                              effectiveFolder === "archive"
+                                ? "取消归档"
+                                : "恢复到收件箱"
+                            }
+                            onClick={() =>
+                              onRestoreMessage(detail.id, effectiveFolder)
+                            }
+                            className="h-7 gap-1 px-2 text-[11px]"
+                          />
+                        }
+                      >
+                        <Undo2Icon className="size-3.5" aria-hidden="true" />
+                        <span>
+                          {effectiveFolder === "archive"
+                            ? "取消归档"
+                            : "恢复到收件箱"}
+                        </span>
+                      </TooltipTrigger>
+                      <TooltipContent>
+                        {effectiveFolder === "archive"
+                          ? "取消归档并移回收件箱"
+                          : "恢复此邮件至收件箱"}
+                      </TooltipContent>
+                    </Tooltip>
+                  )}
+
+                {effectiveFolder === "spam" && onMarkNotSpam && (
+                  <Tooltip>
+                    <TooltipTrigger
+                      render={
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="xs"
+                          aria-label="不是垃圾邮件"
+                          onClick={() => onMarkNotSpam(detail.id)}
+                          className="h-7 gap-1 px-2 text-[11px]"
+                        />
+                      }
+                    >
+                      <ShieldCheckIcon className="size-3.5" aria-hidden="true" />
+                      <span>不是垃圾邮件</span>
+                    </TooltipTrigger>
+                    <TooltipContent>移出垃圾邮件并恢复到收件箱</TooltipContent>
+                  </Tooltip>
+                )}
+
+                {effectiveFolder !== "archive" &&
+                  effectiveFolder !== "trash" &&
+                  effectiveFolder !== "spam" && (
+                    <Tooltip>
+                      <TooltipTrigger
+                        render={
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="icon-sm"
+                            aria-label="归档此邮件"
+                            onClick={() => {
+                              if (onArchiveMessage) {
+                                onArchiveMessage(detail.id);
+                              } else if (onRequestCleanup) {
+                                onRequestCleanup({
+                                  scope: "selectedMessages",
+                                  accountId: detail.accountId,
+                                  categoryId: detail.categoryId,
+                                  messageIds: [detail.id],
+                                  action: "archive",
+                                  scopeLabel: `单封归档：${detail.fromName}`,
+                                });
+                              } else {
+                                notifyUpcomingAction(
+                                  "归档预览",
+                                  "请在工作台上下文中发起 Mark-and-Review 归档确认。",
+                                );
+                              }
+                            }}
+                          />
+                        }
+                      >
+                        <ArchiveIcon className="size-3.5" aria-hidden="true" />
+                      </TooltipTrigger>
+                      <TooltipContent>归档 (e)</TooltipContent>
+                    </Tooltip>
+                  )}
+
+                {effectiveFolder !== "spam" &&
+                  effectiveFolder !== "trash" &&
+                  onReportSpam && (
+                    <Tooltip>
+                      <TooltipTrigger
+                        render={
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="icon-sm"
+                            aria-label="举报垃圾邮件"
+                            onClick={() => onReportSpam(detail.id)}
+                          />
+                        }
+                      >
+                        <AlertTriangleIcon className="size-3.5" aria-hidden="true" />
+                      </TooltipTrigger>
+                      <TooltipContent>举报垃圾邮件 (!)</TooltipContent>
+                    </Tooltip>
+                  )}
+
+                {effectiveFolder !== "trash" ? (
+                  <Tooltip>
+                    <TooltipTrigger
+                      render={
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="icon-sm"
+                          aria-label="移至垃圾箱"
+                          onClick={() => {
+                            if (onTrashMessage) {
+                              onTrashMessage(detail.id);
+                            } else if (onRequestCleanup) {
+                              onRequestCleanup({
+                                scope: "selectedMessages",
+                                accountId: detail.accountId,
+                                categoryId: detail.categoryId,
+                                messageIds: [detail.id],
+                                action: "trash",
+                                scopeLabel: `移至垃圾箱：${detail.fromName}`,
+                              });
+                            } else {
+                              notifyUpcomingAction(
+                                "可逆移至垃圾箱",
+                                "请在工作台上下文中发起 Mark-and-Review 清理确认。",
+                              );
+                            }
+                          }}
+                        />
+                      }
+                    >
+                      <Trash2Icon className="size-3.5" aria-hidden="true" />
+                    </TooltipTrigger>
+                    <TooltipContent>移至垃圾箱 (#)</TooltipContent>
+                  </Tooltip>
+                ) : (
+                  <Tooltip>
+                    <TooltipTrigger
+                      render={
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="xs"
+                          aria-label="彻底删除"
+                          onClick={() => {
+                            if (onRequestCleanup) {
+                              onRequestCleanup({
+                                scope: "selectedMessages",
+                                accountId: detail.accountId,
+                                categoryId: detail.categoryId,
+                                messageIds: [detail.id],
+                                action: "expunge",
+                                scopeLabel: `彻底删除：${detail.fromName}`,
+                              });
+                            } else {
+                              notifyUpcomingAction(
+                                "彻底删除确认",
+                                "请在工作台上下文中发起彻底删除审批。",
+                              );
+                            }
+                          }}
+                          className="h-7 gap-1 border-destructive/30 px-2 text-[11px] text-destructive hover:bg-destructive/10 hover:text-destructive"
+                        />
+                      }
+                    >
+                      <ShieldAlertIcon className="size-3.5" aria-hidden="true" />
+                      <span>彻底删除</span>
+                    </TooltipTrigger>
+                    <TooltipContent>永久彻底删除（需审批确认）</TooltipContent>
+                  </Tooltip>
+                )}
+              </>
+            );
+          })()}
         </div>
       </div>
 

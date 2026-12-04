@@ -1,5 +1,8 @@
 import {
+  AlertTriangleIcon,
+  ArchiveIcon,
   BellRingIcon,
+  BookOpenCheckIcon,
   CommandIcon,
   CpuIcon,
   InboxIcon,
@@ -9,6 +12,7 @@ import {
   RefreshCwIcon,
   SettingsIcon,
   ShieldAlertIcon,
+  StarIcon,
   SunIcon,
   Trash2Icon,
 } from "lucide-react";
@@ -33,6 +37,7 @@ import {
 import { Skeleton } from "@/components/ui/skeleton";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import {
+  SYSTEM_FOLDER_LIST,
   formatHitRate,
   getCategoryDotClass,
   getProviderLabel,
@@ -46,6 +51,8 @@ import type {
   AiRoutingStatus,
   CategorySummary,
   DaemonStatus,
+  FolderCounts,
+  FolderFilterRole,
 } from "@/services/transport";
 
 export interface SidebarNavProps {
@@ -59,7 +66,10 @@ export interface SidebarNavProps {
   aiRoutingStatus: AiRoutingStatus | undefined;
   selectedAccountId: string | null;
   selectedCategoryId: string | null;
+  selectedFolder?: FolderFilterRole;
+  folderCounts?: FolderCounts;
   onSelectUnifiedInbox: () => void;
+  onSelectFolder?: (folder: FolderFilterRole) => void;
   onSelectAccount: (accountId: string) => void;
   onSelectCategory: (categoryId: string) => void;
   onOpenCommandPalette: () => void;
@@ -67,6 +77,7 @@ export interface SidebarNavProps {
   onOpenApprovals: () => void;
   onOpenTrashCleanup?: () => void;
   onOpenAiRouting: () => void;
+  onOpenRules?: () => void;
   onOpenNotifications?: () => void;
   onOpenSettings: () => void;
   onRetryLoad: () => void;
@@ -104,7 +115,10 @@ export function SidebarNav({
   aiRoutingStatus,
   selectedAccountId,
   selectedCategoryId,
+  selectedFolder = "inbox",
+  folderCounts,
   onSelectUnifiedInbox,
+  onSelectFolder,
   onSelectAccount,
   onSelectCategory,
   onOpenCommandPalette,
@@ -112,14 +126,54 @@ export function SidebarNav({
   onOpenApprovals,
   onOpenTrashCleanup,
   onOpenAiRouting,
+  onOpenRules,
   onOpenNotifications,
   onOpenSettings,
   onRetryLoad,
 }: SidebarNavProps) {
   const { resolvedTheme, toggleTheme } = useTheme();
-  const isUnifiedActive = selectedAccountId === null && selectedCategoryId === null;
+  const isUnifiedActive =
+    selectedAccountId === null &&
+    selectedCategoryId === null &&
+    selectedFolder === "inbox";
   const totalUnread = (accounts ?? []).reduce((sum, item) => sum + item.unreadCount, 0);
   const pendingApprovalCount = daemonStatus?.pendingApprovalCount ?? 0;
+
+  const getFolderBadgeCount = (role: FolderFilterRole): number | undefined => {
+    if (!folderCounts) {
+      return undefined;
+    }
+    switch (role) {
+      case "inbox":
+        return folderCounts.inboxUnread;
+      case "starred":
+        return folderCounts.starredTotal;
+      case "archive":
+        return folderCounts.archiveTotal;
+      case "spam":
+        return folderCounts.spamTotal;
+      case "trash":
+        return folderCounts.trashTotal;
+      default:
+        return undefined;
+    }
+  };
+
+  const renderFolderIcon = (role: FolderFilterRole) => {
+    switch (role) {
+      case "inbox":
+        return <InboxIcon className="size-4 shrink-0" aria-hidden="true" />;
+      case "starred":
+        return <StarIcon className="size-4 shrink-0" aria-hidden="true" />;
+      case "archive":
+        return <ArchiveIcon className="size-4 shrink-0" aria-hidden="true" />;
+      case "spam":
+        return <AlertTriangleIcon className="size-4 shrink-0" aria-hidden="true" />;
+      case "trash":
+      default:
+        return <Trash2Icon className="size-4 shrink-0" aria-hidden="true" />;
+    }
+  };
 
   return (
     <Sidebar
@@ -290,6 +344,45 @@ export function SidebarNav({
 
             <Separator className="mx-2.5 w-auto bg-sidebar-border" />
 
+            {/* System Folders */}
+            <SidebarGroup className="py-1">
+              <SidebarGroupLabel className="px-2.5 text-[11px] font-medium text-muted-foreground">
+                <span>系统文件夹</span>
+              </SidebarGroupLabel>
+              <SidebarGroupContent>
+                <SidebarMenu>
+                  {SYSTEM_FOLDER_LIST.map((folder) => {
+                    const isActive =
+                      selectedFolder === folder.role &&
+                      selectedCategoryId === null;
+                    const count = getFolderBadgeCount(folder.role);
+                    return (
+                      <SidebarMenuItem key={folder.role}>
+                        <SidebarMenuButton
+                          isActive={isActive}
+                          data-folder-role={folder.role}
+                          onClick={() => onSelectFolder?.(folder.role)}
+                          className="h-8 px-2.5"
+                        >
+                          {renderFolderIcon(folder.role)}
+                          <span className="truncate font-medium">
+                            {folder.label}
+                          </span>
+                        </SidebarMenuButton>
+                        {typeof count === "number" && count > 0 && (
+                          <SidebarMenuBadge className="tabular-nums text-[11px]">
+                            {count}
+                          </SidebarMenuBadge>
+                        )}
+                      </SidebarMenuItem>
+                    );
+                  })}
+                </SidebarMenu>
+              </SidebarGroupContent>
+            </SidebarGroup>
+
+            <Separator className="mx-2.5 w-auto bg-sidebar-border" />
+
             {/* AI Categories with Wind-Chime Urgency Badges */}
             <SidebarGroup className="py-1">
               <SidebarGroupLabel className="flex items-center justify-between px-2.5 text-[11px] font-medium text-muted-foreground">
@@ -441,6 +534,23 @@ export function SidebarNav({
               )}
             </SidebarMenuButton>
           </SidebarMenuItem>
+
+          {onOpenRules && (
+            <SidebarMenuItem>
+              <SidebarMenuButton
+                onClick={onOpenRules}
+                className="h-8.5 justify-between px-2.5"
+              >
+                <span className="flex min-w-0 items-center gap-2">
+                  <BookOpenCheckIcon
+                    className="size-4 shrink-0 text-muted-foreground"
+                    aria-hidden="true"
+                  />
+                  <span className="truncate text-xs font-medium">规则与 AI 记忆</span>
+                </span>
+              </SidebarMenuButton>
+            </SidebarMenuItem>
+          )}
 
           <SidebarMenuItem>
             <SidebarMenuButton
