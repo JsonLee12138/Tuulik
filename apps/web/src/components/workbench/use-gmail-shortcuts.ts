@@ -1,4 +1,5 @@
 import { useEffect, useRef } from "react";
+import { shouldBlockGlobalShortcut } from "@/lib/keyboard-guard";
 import type { FolderFilterRole } from "@/services/transport";
 
 export interface UseGmailShortcutsOptions {
@@ -11,41 +12,6 @@ export interface UseGmailShortcutsOptions {
   onToggleStar: (messageIds: string[]) => void;
   onMarkRead: (messageIds: string[]) => void;
   onMarkUnread: (messageIds: string[]) => void;
-}
-
-const EDITABLE_SELECTOR =
-  'input, textarea, select, [contenteditable], [contenteditable="true"], [role="textbox"], [role="searchbox"], [role="combobox"]';
-
-const OPEN_OVERLAY_SELECTOR = [
-  '[role="dialog"]:not([data-slot="toast"]):not([hidden]):not([aria-hidden="true"]):not([data-closed])',
-  '[role="alertdialog"]:not([data-slot="toast"]):not([hidden]):not([aria-hidden="true"]):not([data-closed])',
-  '[data-slot="dialog-content"]:not([hidden]):not([aria-hidden="true"]):not([data-closed])',
-  '[data-slot="popover-content"]:not([hidden]):not([aria-hidden="true"]):not([data-closed])',
-  '[data-slot="sheet-content"]:not([hidden]):not([aria-hidden="true"]):not([data-closed])',
-  '[role="menu"]:not([hidden]):not([aria-hidden="true"]):not([data-closed])',
-  '[role="listbox"]:not([hidden]):not([aria-hidden="true"]):not([data-closed])',
-].join(", ");
-
-function isEditableElement(node: EventTarget | null): boolean {
-  if (!(node instanceof HTMLElement)) {
-    return false;
-  }
-  if (
-    node instanceof HTMLInputElement ||
-    node instanceof HTMLTextAreaElement ||
-    node instanceof HTMLSelectElement ||
-    node.isContentEditable
-  ) {
-    return true;
-  }
-  return node.closest(EDITABLE_SELECTOR) !== null;
-}
-
-function hasOpenOverlay(): boolean {
-  if (typeof document === "undefined") {
-    return false;
-  }
-  return document.querySelector(OPEN_OVERLAY_SELECTOR) !== null;
 }
 
 /**
@@ -74,11 +40,7 @@ export function useGmailShortcuts(options: UseGmailShortcutsOptions) {
         return;
       }
 
-      if (
-        isEditableElement(event.target) ||
-        isEditableElement(document.activeElement) ||
-        hasOpenOverlay()
-      ) {
+      if (shouldBlockGlobalShortcut(event.target)) {
         return;
       }
 

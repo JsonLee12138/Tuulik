@@ -26,6 +26,7 @@ import {
 } from "@/components/settings/settings-tabs";
 import { Button } from "@/components/ui/button";
 import { Kbd } from "@/components/ui/kbd";
+import { shouldBlockGlobalShortcut } from "@/lib/keyboard-guard";
 import { useTheme } from "@/lib/theme";
 import { cn } from "@/lib/utils";
 import {
@@ -43,53 +44,6 @@ const TAB_ICONS: Record<SettingsTab, typeof SlidersHorizontalIcon> = {
   analytics: BarChart3Icon,
 };
 
-const OPEN_OVERLAY_SELECTOR = [
-  '[role="dialog"]:not([data-slot="toast"]):not([hidden]):not([aria-hidden="true"]):not([data-closed])',
-  '[role="alertdialog"]:not([data-slot="toast"]):not([hidden]):not([aria-hidden="true"]):not([data-closed])',
-  '[data-slot="dialog-content"]:not([hidden]):not([aria-hidden="true"]):not([data-closed])',
-  '[data-slot="popover-content"]:not([hidden]):not([aria-hidden="true"]):not([data-closed])',
-  '[data-slot="sheet-content"]:not([hidden]):not([aria-hidden="true"]):not([data-closed])',
-  '[role="menu"]:not([hidden]):not([aria-hidden="true"]):not([data-closed])',
-  '[role="listbox"]:not([hidden]):not([aria-hidden="true"]):not([data-closed])',
-].join(", ");
-
-const EDITABLE_ELEMENT_SELECTOR = [
-  "input",
-  "textarea",
-  "select",
-  '[contenteditable="true"]',
-  '[contenteditable=""]',
-  '[role="textbox"]',
-  '[role="searchbox"]',
-  '[role="combobox"]',
-  '[role="dialog"]:not([data-slot="toast"])',
-  '[role="alertdialog"]:not([data-slot="toast"])',
-  '[data-slot="popover-content"]',
-].join(", ");
-
-function isEditableOrModalContext(target: EventTarget | null): boolean {
-  if (document.querySelector(OPEN_OVERLAY_SELECTOR)) {
-    return true;
-  }
-
-  const checkElement = (node: unknown): boolean => {
-    if (!(node instanceof HTMLElement)) {
-      return false;
-    }
-    if (
-      node instanceof HTMLInputElement ||
-      node instanceof HTMLTextAreaElement ||
-      node instanceof HTMLSelectElement ||
-      node.isContentEditable
-    ) {
-      return true;
-    }
-    return Boolean(node.closest(EDITABLE_ELEMENT_SELECTOR));
-  };
-
-  return checkElement(target) || checkElement(document.activeElement);
-}
-
 export interface SettingsPageProps {
   activeTab: SettingsTab;
   onTabChange: (tab: SettingsTab) => void;
@@ -102,8 +56,8 @@ export function SettingsPage({
   onReturnToInbox,
 }: SettingsPageProps) {
   const { resolvedTheme, toggleTheme } = useTheme();
-  const aiRoutingQuery = useAiRoutingStatus();
-  const daemonQuery = useDaemonStatus();
+  const aiRoutingQuery = useAiRoutingStatus({ enabled: activeTab === "ai" });
+  const daemonQuery = useDaemonStatus({ enabled: activeTab === "rules" });
   const activeMeta = getSettingsTabMeta(activeTab);
 
   useEffect(() => {
@@ -114,7 +68,7 @@ export function SettingsPage({
         blockedOnCapture = false;
         return;
       }
-      blockedOnCapture = isEditableOrModalContext(event.target);
+      blockedOnCapture = shouldBlockGlobalShortcut(event.target);
     };
 
     const handleKeyDown = (event: KeyboardEvent) => {
@@ -132,7 +86,7 @@ export function SettingsPage({
       ) {
         return;
       }
-      if (wasBlocked || isEditableOrModalContext(event.target)) {
+      if (wasBlocked || shouldBlockGlobalShortcut(event.target)) {
         return;
       }
       event.preventDefault();

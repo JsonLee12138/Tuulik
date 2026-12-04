@@ -296,7 +296,7 @@ describe("Full-Page /settings Route & Panels (JSO-413)", () => {
       editableDiv.remove();
     }
 
-    // 4. Open popover-content sentinel -> Esc must NOT navigate away
+    // 5. Open popover-content sentinel -> Esc must NOT navigate away
     const popoverMarker = document.createElement("div");
     popoverMarker.setAttribute("data-slot", "popover-content");
     document.body.appendChild(popoverMarker);
@@ -310,11 +310,22 @@ describe("Full-Page /settings Route & Panels (JSO-413)", () => {
       popoverMarker.remove();
     }
 
-    // 5. Idle focus -> Esc navigates cleanly back to "/"
+    // 6. Idle focus -> Esc navigates cleanly back to "/"
     fireEvent.keyDown(window, { key: "Escape" });
     await waitFor(() => {
       expect(router.state.location.pathname).toBe("/");
     });
     expect(await screen.findByText("工作台主视图")).toBeInTheDocument();
+  });
+
+  it("defers getAiRoutingStatus and getDaemonStatus queries unless ai or rules tab is active", async () => {
+    const transport = new BrowserMockTransport();
+    const aiSpy = vi.spyOn(transport, "getAiRoutingStatus");
+    const daemonSpy = vi.spyOn(transport, "getDaemonStatus");
+
+    renderSettingsRouter("/settings?tab=general", transport);
+    expect(await screen.findByText("开机自启动与后台驻留")).toBeInTheDocument();
+    expect(aiSpy).not.toHaveBeenCalled();
+    expect(daemonSpy).not.toHaveBeenCalled();
   });
 });

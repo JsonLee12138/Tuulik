@@ -91,9 +91,12 @@ export function folderCountsQueryOptions(
   });
 }
 
-export function useDaemonStatus() {
+export function useDaemonStatus(options?: { enabled?: boolean }) {
   const transport = useTuulikTransport();
-  return useQuery(daemonStatusQueryOptions(transport));
+  return useQuery({
+    ...daemonStatusQueryOptions(transport),
+    enabled: options?.enabled ?? true,
+  });
 }
 
 export function useAccounts() {
@@ -111,9 +114,12 @@ export function usePendingApprovals() {
   return useQuery(pendingApprovalsQueryOptions(transport));
 }
 
-export function useAiRoutingStatus() {
+export function useAiRoutingStatus(options?: { enabled?: boolean }) {
   const transport = useTuulikTransport();
-  return useQuery(aiRoutingStatusQueryOptions(transport));
+  return useQuery({
+    ...aiRoutingStatusQueryOptions(transport),
+    enabled: options?.enabled ?? true,
+  });
 }
 
 export function useFolderCounts(accountId?: string) {
