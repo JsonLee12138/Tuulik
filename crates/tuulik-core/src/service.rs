@@ -691,9 +691,9 @@ impl TuulikService {
             .lock_storage()?
             .delete_account_with_audit(id, &audit_id, "gui_user", now_secs)?;
 
-        let Some(_credential_ref) = deleted_ref else {
+        if deleted_ref.is_none() {
             return Ok(DeleteAccountResponseDto { deleted: false });
-        };
+        }
 
         if let Some(store) = &self.credential_store
             && let Err(err) = store.delete(MAIL_CREDENTIAL_SERVICE, id)

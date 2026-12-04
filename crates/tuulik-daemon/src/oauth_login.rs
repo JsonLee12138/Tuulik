@@ -59,12 +59,34 @@ impl BrowserOpenPlan {
                 "refusing browser launch for malformed OAuth URL".to_owned(),
             ));
         }
-        let lower = trimmed.to_ascii_lowercase();
-        if !lower.starts_with("https://")
-            && !lower.starts_with("http://127.0.0.1")
-        {
+        let parsed = url::Url::parse(trimmed).map_err(|err| {
+            MailError::OAuth(format!(
+                "refusing browser launch for malformed OAuth URL: {err}"
+            ))
+        })?;
+        if !parsed.username().is_empty() || parsed.password().is_some() {
             return Err(MailError::OAuth(
-                "OAuth2 authorization URL must use https".to_owned(),
+                "refusing browser launch for OAuth URL with userinfo"
+                    .to_owned(),
+            ));
+        }
+        let allowed = match parsed.scheme() {
+            "https" => parsed.host().is_some(),
+            "http" => {
+                matches!(
+                    parsed.host(),
+                    Some(url::Host::Ipv4(ip)) if ip.is_loopback()
+                ) || matches!(
+                    parsed.host(),
+                    Some(url::Host::Ipv6(ip)) if ip.is_loopback()
+                )
+            }
+            _ => false,
+        };
+        if !allowed {
+            return Err(MailError::OAuth(
+                "OAuth2 authorization URL must use https or loopback IP http"
+                    .to_owned(),
             ));
         }
 
@@ -107,7 +129,7 @@ impl OsBrowserOpener {
 impl BrowserOpener for OsBrowserOpener {
     fn open_url(&self, url: &str) -> Result<(), MailError> {
         let plan = BrowserOpenPlan::for_os(self.os, url)?;
-        Command::new(&plan.program)
+        let mut child = Command::new(&plan.program)
             .args(&plan.args)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -119,6 +141,14 @@ impl BrowserOpener for OsBrowserOpener {
                     plan.program
                 ))
             })?;
+
+        // Reap exit status in a background thread so browser launchers (e.g.
+        // `open` / `xdg-open`) never leave `<defunct>` zombies on Unix.
+        let _ = std::thread::Builder::new()
+            .name("tuulik-browser-reaper".to_owned())
+            .spawn(move || {
+                let _ = child.wait();
+            });
         Ok(())
     }
 }

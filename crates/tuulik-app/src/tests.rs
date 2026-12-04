@@ -1704,3 +1704,138 @@ fn embedded_daemon_bridge_dispatches_in_process_shares_ipc_v2_and_refuses_lock_c
     .expect("lock released cleanly for restart");
     relaunched.shutdown_daemon().expect("cleanup");
 }
+
+#[tokio::test]
+async fn embedded_bridge_live_executors_inside_spawn_blocking_never_panic() {
+    use tuulik_core::{
+        NewMessage, OAuthLoginStatus, StartOAuthLoginRequest,
+        TestAccountConnectionRequest, TriageSource, Urgency,
+    };
+
+    use crate::embedded_runtime::EmbeddedDaemonBridge;
+
+    let closed_listener =
+        std::net::TcpListener::bind(("127.0.0.1", 0)).expect("ephemeral bind");
+    let closed_port = closed_listener.local_addr().expect("addr").port();
+    drop(closed_listener);
+
+    let dir = TempDir::new().expect("tempdir");
+    // Use all production default executors (live unsubscribe, live IMAP sync,
+    // live connection tester, live OAuth runner) with no overrides.
+    let config = DaemonConfig::for_data_dir(dir.path().to_path_buf())
+        .with_file_root_key()
+        .with_supervisor_enabled(false);
+    let bridge =
+        Arc::new(EmbeddedDaemonBridge::start(config).expect("boot embedded"));
+
+    let acc = bridge
+        .create_account(&CreateAccountRequest {
+            email: "nested-rt@example.com".to_owned(),
+            display_name: "Nested RT".to_owned(),
+            provider_id: Some("custom".to_owned()),
+            auth_mode: AuthMode::AppPassword,
+            imap_host: Some("127.0.0.1".to_owned()),
+            imap_port: Some(closed_port),
+            smtp_host: Some("127.0.0.1".to_owned()),
+            smtp_port: Some(closed_port),
+            secret: "pw-secret".to_owned(),
+        })
+        .expect("create account");
+
+    let msg_id = "msg-nested-rt-unsub".to_owned();
+    bridge
+        .service()
+        .add_message(&NewMessage {
+            id: msg_id.clone(),
+            account_id: acc.id.clone(),
+            remote_uid: 1,
+            thread_id: "t-nested-rt".to_owned(),
+            from_name: None,
+            from_email: "list@example.com".to_owned(),
+            from_domain: "example.com".to_owned(),
+            subject: "Newsletter".to_owned(),
+            snippet: "Unsubscribe test".to_owned(),
+            body_text: "Unsubscribe test".to_owned(),
+            category_id: "newsletter".to_owned(),
+            urgency: Urgency::Digest,
+            triage_source: TriageSource::L0Rule,
+            is_read: false,
+            is_starred: false,
+            received_at: 1_700_000_000,
+        })
+        .expect("insert message");
+    bridge
+        .service()
+        .set_message_list_headers(
+            &msg_id,
+            None,
+            Some("<mailto:unsub@example.com>"),
+            None,
+        )
+        .expect("set list-unsubscribe mailto");
+
+    // Simulate Tauri's `tauri::async_runtime::spawn_blocking` calling into the
+    // synchronous `DaemonBridge` while a Tokio runtime is active on caller threads.
+    let b1 = bridge.clone();
+    let mid = msg_id.clone();
+    let unsub =
+        tokio::task::spawn_blocking(move || b1.unsubscribe_sender(&mid))
+            .await
+            .expect("unsubscribe spawn_blocking must not panic")
+            .expect("unsubscribe returns structured outcome");
+    assert_eq!(unsub.status, tuulik_core::UnsubscribeStatus::MailtoRequired);
+
+    let b2 = bridge.clone();
+    let probe = tokio::task::spawn_blocking(move || {
+        b2.test_account_connection(&TestAccountConnectionRequest {
+            email: "nested-rt@example.com".to_owned(),
+            provider_id: Some("custom".to_owned()),
+            auth_mode: AuthMode::AppPassword,
+            imap_host: Some("127.0.0.1".to_owned()),
+            imap_port: Some(closed_port),
+            smtp_host: None,
+            smtp_port: None,
+            secret: "pw-secret".to_owned(),
+        })
+    })
+    .await
+    .expect("test_account_connection spawn_blocking must not panic")
+    .expect("probe returns response");
+    assert!(!probe.ok);
+
+    let b3 = bridge.clone();
+    let provider_for_oauth =
+        if std::env::var_os("TUULIK_OAUTH_GMAIL_CLIENT_ID").is_none() {
+            "gmail"
+        } else {
+            "qq"
+        };
+    let oauth = tokio::task::spawn_blocking(move || {
+        b3.start_oauth_login(&StartOAuthLoginRequest {
+            provider_id: provider_for_oauth.to_owned(),
+            email_hint: None,
+            client_id_override: None,
+            client_secret_override: None,
+        })
+    })
+    .await
+    .expect("start_oauth_login spawn_blocking must not panic")
+    .expect("oauth returns response");
+    if provider_for_oauth == "gmail" {
+        assert_eq!(oauth.status, OAuthLoginStatus::ClientIdRequired);
+    } else {
+        assert_eq!(oauth.status, OAuthLoginStatus::Failed);
+    }
+
+    let b4 = bridge.clone();
+    let acc_id = acc.id.clone();
+    let sync_out = tokio::task::spawn_blocking(move || {
+        b4.trigger_account_sync(Some(&acc_id))
+    })
+    .await
+    .expect("trigger_account_sync spawn_blocking must not panic")
+    .expect("sync returns structured error response");
+    assert!(!sync_out.errors.is_empty());
+
+    bridge.shutdown_daemon().expect("shutdown cleanly");
+}

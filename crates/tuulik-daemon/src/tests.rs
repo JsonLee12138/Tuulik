@@ -943,6 +943,48 @@ fn tri_platform_browser_open_plan_validates_scheme_and_control_bytes() {
         )
         .is_err()
     );
+    assert!(
+        BrowserOpenPlan::for_os(
+            DesktopOs::MacOs,
+            "http://127.0.0.1.evil.com/oauth/callback"
+        )
+        .is_err()
+    );
+    assert!(
+        BrowserOpenPlan::for_os(
+            DesktopOs::Linux,
+            "http://127.0.0.1@evil.com/oauth/callback"
+        )
+        .is_err()
+    );
+    assert!(
+        BrowserOpenPlan::for_os(
+            DesktopOs::Windows,
+            "https://user:pass@example.com/auth"
+        )
+        .is_err()
+    );
+    assert!(
+        BrowserOpenPlan::for_os(
+            DesktopOs::MacOs,
+            "https://user@example.com/auth"
+        )
+        .is_err()
+    );
+    assert!(
+        BrowserOpenPlan::for_os(
+            DesktopOs::Linux,
+            "http://localhost:4100/oauth/callback"
+        )
+        .is_err()
+    );
+    assert!(
+        BrowserOpenPlan::for_os(
+            DesktopOs::MacOs,
+            "http://example.com/oauth/callback"
+        )
+        .is_err()
+    );
 }
 
 #[tokio::test]
@@ -983,7 +1025,7 @@ async fn live_account_connection_tester_handles_success_auth_fail_and_redaction(
     let listener = TcpListener::bind(("127.0.0.1", 0)).await.expect("bind");
     let addr = listener.local_addr().expect("addr");
     tokio::spawn(async move {
-        for attempt in 0..2 {
+        for attempt in 0..3 {
             let Ok((sock, _)) = listener.accept().await else {
                 break;
             };
@@ -991,7 +1033,9 @@ async fn live_account_connection_tester_handles_success_auth_fail_and_redaction(
                 let mut reader = BufReader::new(sock);
                 let _ = reader
                     .get_mut()
-                    .write_all(b"* OK [CAPABILITY IMAP4rev1] Mock\r\n")
+                    .write_all(
+                        b"* OK [CAPABILITY IMAP4rev1 AUTH=XOAUTH2] Mock\r\n",
+                    )
                     .await;
                 let mut line = String::new();
                 loop {
@@ -1031,6 +1075,19 @@ async fn live_account_connection_tester_handles_success_auth_fail_and_redaction(
                                 )
                                 .await;
                         }
+                    } else if cmd.starts_with("AUTHENTICATE XOAUTH2") {
+                        let _ = reader.get_mut().write_all(b"+ \r\n").await;
+                        let mut dummy = String::new();
+                        let _ = reader.read_line(&mut dummy).await;
+                        let _ = reader
+                            .get_mut()
+                            .write_all(
+                                format!(
+                                    "{tag} BAD leaked ya29.bundle-access-99 1//bundle-refresh-88 cs-bundle-secret-77\r\n"
+                                )
+                                .as_bytes(),
+                            )
+                            .await;
                     } else if cmd == "LOGOUT" {
                         let _ = reader
                             .get_mut()
@@ -1088,6 +1145,40 @@ async fn live_account_connection_tester_handles_success_auth_fail_and_redaction(
         "connection probe error must redact secret: {}",
         fail.message
     );
+
+    let bundle_json = serde_json::json!({
+        "accessToken": "ya29.bundle-access-99",
+        "refreshToken": "1//bundle-refresh-88",
+        "expiresAtEpoch": 1_800_000_000_i64,
+        "tokenType": "Bearer",
+        "clientSecret": "cs-bundle-secret-77"
+    })
+    .to_string();
+    let oauth_fail = tester
+        .test_connection_async(&TestAccountConnectionRequest {
+            email: "oauth-probe@gmail.com".to_owned(),
+            provider_id: Some("gmail".to_owned()),
+            auth_mode: AuthMode::Oauth2Pkce,
+            imap_host: Some("127.0.0.1".to_owned()),
+            imap_port: Some(addr.port()),
+            smtp_host: None,
+            smtp_port: None,
+            secret: bundle_json,
+        })
+        .await;
+    assert!(!oauth_fail.ok);
+    for secret_part in [
+        "ya29.bundle-access-99",
+        "1//bundle-refresh-88",
+        "cs-bundle-secret-77",
+    ] {
+        assert!(
+            !oauth_fail.message.contains(secret_part),
+            "OAuth2 probe failure leaked `{secret_part}` in `{}`",
+            oauth_fail.message
+        );
+    }
+    assert!(oauth_fail.message.contains("[REDACTED]"));
 }
 
 #[tokio::test]
@@ -1153,4 +1244,70 @@ async fn live_oauth_login_runner_handles_client_id_required_and_unsupported_prov
         })
         .await;
     assert_eq!(unsupported.status, OAuthLoginStatus::Failed);
+}
+
+#[test]
+fn ipc_client_unconditionally_rejects_mismatched_ack_protocol_version() {
+    use std::io::BufReader;
+
+    use interprocess::local_socket::ListenerOptions;
+    use interprocess::local_socket::traits::Listener as _;
+
+    use crate::ipc::{
+        IpcAuthAck, IpcClient, MAX_IPC_FRAME_BYTES, read_bounded_line,
+        write_bounded_line,
+    };
+    use crate::lock::ensure_private_dir;
+    use crate::server::DaemonConfig;
+
+    let dir = tempfile::TempDir::new().expect("tempdir");
+    ensure_private_dir(dir.path(), None).expect("private dir");
+    let endpoint = DaemonConfig::for_data_dir(dir.path().to_path_buf())
+        .resolved_endpoint();
+    let name = endpoint.to_socket_name().expect("socket name");
+    let listener = ListenerOptions::new()
+        .name(name)
+        .create_sync()
+        .expect("bind");
+
+    let srv = std::thread::spawn(move || {
+        for ok_flag in [true, false] {
+            let stream = listener.accept().expect("accept");
+            let mut reader = BufReader::new(stream);
+            let _hello = read_bounded_line(&mut reader, MAX_IPC_FRAME_BYTES)
+                .expect("read");
+            write_bounded_line(
+                reader.get_mut(),
+                &IpcAuthAck {
+                    ok: ok_flag,
+                    protocol_version: IPC_PROTOCOL_VERSION.saturating_sub(1),
+                    app_version: "0.0.9".to_owned(),
+                    error: if ok_flag {
+                        None
+                    } else {
+                        Some("stale protocol".to_owned())
+                    },
+                },
+            )
+            .expect("write ack");
+        }
+    });
+
+    for case in ["ok-true-mismatch", "ok-false-mismatch"] {
+        let err = IpcClient::connect_with_token(&endpoint, "tok", case)
+            .expect_err("must reject mismatched protocolVersion");
+        assert!(
+            matches!(
+                err,
+                IpcError::ProtocolVersionMismatch {
+                    client_version: IPC_PROTOCOL_VERSION,
+                    server_version: 1,
+                    ref server_app_version,
+                } if server_app_version == "0.0.9"
+            ),
+            "{case}: unexpected error {err:?}"
+        );
+    }
+
+    srv.join().expect("server thread");
 }

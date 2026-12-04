@@ -409,15 +409,14 @@ impl AccountSyncExecutor for LiveImapSyncExecutor {
         secret: &SecretString,
         checkpoint: &SyncCheckpoint,
     ) -> Result<SyncBatch, MailError> {
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .map_err(|err| {
-                MailError::Transport(format!(
-                    "failed to create async sync runtime: {err}"
-                ))
-            })?;
-        rt.block_on(self.sync_account_async(account, secret, checkpoint))
+        crate::ipc::block_on_isolated(
+            self.sync_account_async(account, secret, checkpoint),
+        )
+        .map_err(|err| {
+            MailError::Transport(format!(
+                "failed to create async sync runtime: {err}"
+            ))
+        })?
     }
 }
 

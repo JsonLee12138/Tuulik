@@ -912,13 +912,21 @@ pub async fn exchange_authorization_code_with_id_token(
     {
         form.push(("client_secret".to_owned(), secret.to_owned()));
     }
-    let resp = client.post_form(&config.token_url, &form).await?;
+    let resp = client.post_form(&config.token_url, &form).await;
+    zeroize_form_values(&mut form);
+    let resp = resp?;
     parse_token_response_with_id_token(
         &resp,
         None,
         now_epoch,
         &config.provider_id,
     )
+}
+
+fn zeroize_form_values(form: &mut [(String, String)]) {
+    for (_, value) in form.iter_mut() {
+        value.zeroize();
+    }
 }
 
 fn parse_token_response(
@@ -1392,7 +1400,9 @@ impl SingleFlightTokenRefresher {
             form.push(("client_secret".to_owned(), secret.to_owned()));
         }
 
-        let resp = match self.http.post_form(&config.token_url, &form).await {
+        let resp = self.http.post_form(&config.token_url, &form).await;
+        zeroize_form_values(&mut form);
+        let resp = match resp {
             Ok(resp) => resp,
             Err(MailError::AuthExpired(_)) => {
                 self.mark_account_expired(
@@ -1553,10 +1563,12 @@ pub enum OAuthCallbackOutcome {
         state: String,
     },
     AccessDenied {
+        state: Option<String>,
         description: Option<String>,
     },
     ProviderError {
         error: String,
+        state: Option<String>,
         description: Option<String>,
     },
 }
@@ -1604,6 +1616,11 @@ pub fn parse_oauth_callback_request_line(
     if !method.eq_ignore_ascii_case("GET") {
         return Ok(None);
     }
+    if !target.starts_with('/') || target.starts_with("//") {
+        return Err(MailError::OAuth(
+            "OAuth2 callback request target must be origin-form".to_owned(),
+        ));
+    }
     let parsed =
         Url::parse(&format!("http://127.0.0.1{target}")).map_err(|err| {
             MailError::OAuth(format!("invalid callback URL: {err}"))
@@ -1633,11 +1650,13 @@ pub fn parse_oauth_callback_request_line(
     if let Some(err_code) = error {
         if err_code.eq_ignore_ascii_case("access_denied") {
             return Ok(Some(OAuthCallbackOutcome::AccessDenied {
+                state,
                 description,
             }));
         }
         return Ok(Some(OAuthCallbackOutcome::ProviderError {
             error: err_code,
+            state,
             description,
         }));
     }
@@ -1795,7 +1814,20 @@ pub async fn run_oauth_pkce_loopback_with_listener(
         };
 
         match outcome {
-            OAuthCallbackOutcome::AccessDenied { description } => {
+            OAuthCallbackOutcome::AccessDenied { state, description } => {
+                if let Some(cb_state) = state.as_deref()
+                    && let Err(err) = verify_oauth_state(pkce.state(), cb_state)
+                {
+                    write_http_response(
+                        &mut stream,
+                        "400 Bad Request",
+                        CALLBACK_ERROR_HTML,
+                    )
+                    .await;
+                    return OAuthLoopbackFlowOutcome::Failed {
+                        message: err.to_string(),
+                    };
+                }
                 write_http_response(
                     &mut stream,
                     "400 Bad Request",
@@ -1814,7 +1846,24 @@ pub async fn run_oauth_pkce_loopback_with_listener(
                     );
                 return OAuthLoopbackFlowOutcome::Cancelled { message: msg };
             }
-            OAuthCallbackOutcome::ProviderError { error, description } => {
+            OAuthCallbackOutcome::ProviderError {
+                error,
+                state,
+                description,
+            } => {
+                if let Some(cb_state) = state.as_deref()
+                    && let Err(err) = verify_oauth_state(pkce.state(), cb_state)
+                {
+                    write_http_response(
+                        &mut stream,
+                        "400 Bad Request",
+                        CALLBACK_ERROR_HTML,
+                    )
+                    .await;
+                    return OAuthLoopbackFlowOutcome::Failed {
+                        message: err.to_string(),
+                    };
+                }
                 write_http_response(
                     &mut stream,
                     "400 Bad Request",

@@ -4564,6 +4564,7 @@ dependencies = [
  "tauri-build",
  "tempfile",
  "thiserror 2.0.21",
+ "tokio",
  "tracing",
  "tuulik-core",
  "tuulik-daemon",
@@ -4609,6 +4610,7 @@ dependencies = [
  "tuulik-ai",
  "tuulik-core",
  "tuulik-mail",
+ "url",
  "uuid",
  "zeroize",
 ]

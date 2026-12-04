@@ -12,8 +12,10 @@ use tuulik_core::{
     TestAccountConnectionResponseDto,
 };
 use tuulik_mail::{
-    ProviderRegistry, ServerOverrides, probe_imap_connection_stream,
+    ImapCredentials, OAuthTokenSet, ProviderRegistry, ServerOverrides,
+    StoredOAuthBundle, probe_imap_connection_stream,
 };
+use zeroize::Zeroizing;
 
 use crate::sync_runner::{
     ImapStreamConnector, TlsImapStreamConnector, build_imap_credentials_for,
@@ -94,10 +96,12 @@ impl LiveAccountConnectionTester {
             req.auth_mode,
             &secret,
         );
+        let redact_tokens =
+            collect_sensitive_secrets(&req.secret, Some(&creds));
         if matches!(
             (&creds, req.auth_mode),
             (
-                tuulik_mail::ImapCredentials::XOAuth2 { access_token, .. },
+                ImapCredentials::XOAuth2 { access_token, .. },
                 AuthMode::Oauth2Pkce
             ) if access_token.expose().trim().is_empty()
         ) {
@@ -139,7 +143,10 @@ impl LiveAccountConnectionTester {
                 ok: false,
                 imap_latency_ms: None,
                 detected_capabilities: Vec::new(),
-                message: sanitize_error_message(&err.to_string(), &req.secret),
+                message: sanitize_error_message(
+                    &err.to_string(),
+                    &redact_tokens,
+                ),
             },
             Err(_) => TestAccountConnectionResponseDto {
                 ok: false,
@@ -201,14 +208,63 @@ fn resolve_probe_target(
         &[],
         Some(&overrides),
     )
-    .map_err(|err| sanitize_error_message(&err.to_string(), &req.secret))
+    .map_err(|err| {
+        let secrets = collect_sensitive_secrets(&req.secret, None);
+        sanitize_error_message(&err.to_string(), &secrets)
+    })
 }
 
-fn sanitize_error_message(raw: &str, secret: &str) -> String {
-    let trimmed = secret.trim();
-    if !trimmed.is_empty() && raw.contains(trimmed) {
-        raw.replace(trimmed, "[REDACTED]")
-    } else {
-        raw.to_owned()
+fn collect_sensitive_secrets(
+    raw_secret: &str,
+    creds: Option<&ImapCredentials>,
+) -> Vec<Zeroizing<String>> {
+    let mut out: Vec<Zeroizing<String>> = Vec::new();
+    let mut push = |candidate: &str| {
+        let trimmed = candidate.trim();
+        if !trimmed.is_empty() && !out.iter().any(|s| s.as_str() == trimmed) {
+            out.push(Zeroizing::new(trimmed.to_owned()));
+        }
+    };
+
+    push(raw_secret);
+    if let Some(c) = creds {
+        match c {
+            ImapCredentials::Password { password, .. } => {
+                push(password.expose());
+            }
+            ImapCredentials::XOAuth2 { access_token, .. } => {
+                push(access_token.expose());
+            }
+        }
     }
+
+    let trimmed = raw_secret.trim();
+    if let Ok(bundle) = serde_json::from_str::<StoredOAuthBundle>(trimmed) {
+        push(&bundle.tokens.access_token);
+        if let Some(refresh) = &bundle.tokens.refresh_token {
+            push(refresh);
+        }
+        if let Some(client_secret) = &bundle.client_secret {
+            push(client_secret);
+        }
+    } else if let Ok(tokens) = serde_json::from_str::<OAuthTokenSet>(trimmed) {
+        push(&tokens.access_token);
+        if let Some(refresh) = &tokens.refresh_token {
+            push(refresh);
+        }
+    }
+
+    out.sort_by_key(|s| std::cmp::Reverse(s.len()));
+    out
+}
+
+fn sanitize_error_message(raw: &str, secrets: &[Zeroizing<String>]) -> String {
+    let mut sanitized = raw.to_owned();
+    for secret in secrets {
+        let needle = secret.as_str();
+        if !needle.is_empty() && sanitized.contains(needle) {
+            sanitized = sanitized.replace(needle, "[REDACTED]");
+        }
+    }
+    sanitized
 }

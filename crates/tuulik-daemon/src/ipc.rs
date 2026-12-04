@@ -479,25 +479,24 @@ impl UnsubscribeExecutor for LiveRfc8058UnsubscribeExecutor {
         &self,
         info: &MessageUnsubscribeInfo,
     ) -> UnsubscribeSenderResponseDto {
-        let Ok(rt) = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-        else {
-            return UnsubscribeSenderResponseDto {
-                status: UnsubscribeStatus::Failed,
-                method: UnsubscribeMethod::Rfc8058OneClick,
-                target: None,
-                message: "failed initializing async HTTP runtime".to_owned(),
-            };
-        };
         let resolver = TokioDnsResolver;
         let transport = RustlsUnsubscribeTransport;
-        rt.block_on(execute_rfc8058_unsubscribe(
+        match block_on_isolated(execute_rfc8058_unsubscribe(
             info.list_unsubscribe.as_deref(),
             info.list_unsub_post.as_deref(),
             &resolver,
             &transport,
-        ))
+        )) {
+            Ok(outcome) => outcome,
+            Err(err) => UnsubscribeSenderResponseDto {
+                status: UnsubscribeStatus::Failed,
+                method: UnsubscribeMethod::Rfc8058OneClick,
+                target: None,
+                message: format!(
+                    "failed initializing async HTTP runtime: {err}"
+                ),
+            },
+        }
     }
 }
 
@@ -1454,12 +1453,23 @@ impl IpcClient {
             return Err(IpcError::Unauthorized);
         };
         let ack: IpcAuthAck = serde_json::from_str(&ack_line)?;
+        if ack.protocol_version != IPC_PROTOCOL_VERSION {
+            let server_app_version = if ack.app_version.trim().is_empty() {
+                "unknown".to_owned()
+            } else {
+                ack.app_version
+            };
+            return Err(IpcError::ProtocolVersionMismatch {
+                client_version: IPC_PROTOCOL_VERSION,
+                server_version: ack.protocol_version,
+                server_app_version,
+            });
+        }
         if !ack.ok {
-            if ack.protocol_version != IPC_PROTOCOL_VERSION
-                || ack
-                    .error
-                    .as_deref()
-                    .is_some_and(|e| e.contains("protocol version mismatch"))
+            if ack
+                .error
+                .as_deref()
+                .is_some_and(|e| e.contains("protocol version mismatch"))
             {
                 let server_app_version = if ack.app_version.trim().is_empty() {
                     "unknown".to_owned()
@@ -1927,7 +1937,7 @@ impl IpcClient {
     }
 }
 
-fn block_on_isolated<F, T>(fut: F) -> Result<T, std::io::Error>
+pub(crate) fn block_on_isolated<F, T>(fut: F) -> Result<T, std::io::Error>
 where
     F: std::future::Future<Output = T> + Send,
     T: Send,

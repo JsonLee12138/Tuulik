@@ -20,6 +20,7 @@ tracing-subscriber.workspace = true
 tuulik-ai = { workspace = true, features = ["ai-cli"] }
 tuulik-core.workspace = true
 tuulik-mail.workspace = true
+url.workspace = true
 uuid.workspace = true
 zeroize.workspace = true
 

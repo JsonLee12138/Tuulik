@@ -566,8 +566,13 @@ impl Storage {
             params![account_id],
         )?;
         tx.execute(
-            "DELETE FROM credential_metadata WHERE id = ?1 OR credential_ref = ?2",
-            params![account_id, credential_ref],
+            "DELETE FROM credential_metadata
+             WHERE (id = ?1 AND service_namespace = ?2) OR credential_ref = ?3",
+            params![
+                account_id,
+                crate::credentials::MAIL_CREDENTIAL_SERVICE,
+                credential_ref
+            ],
         )?;
         tx.execute("DELETE FROM accounts WHERE id = ?1", params![account_id])?;
         tx.execute(

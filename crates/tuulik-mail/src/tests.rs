@@ -2042,12 +2042,31 @@ fn oauth_callback_parser_handles_favicon_csrf_state_and_denial() {
     );
     assert_eq!(
         parse_oauth_callback_request_line(
-            "GET /oauth/callback?error=access_denied&error_description=User+denied HTTP/1.1"
+            "GET /oauth/callback?error=access_denied&state=st456&error_description=User+denied HTTP/1.1"
         )
         .expect("denied"),
         Some(OAuthCallbackOutcome::AccessDenied {
+            state: Some("st456".to_owned()),
             description: Some("User denied".to_owned()),
         })
+    );
+    assert!(
+        parse_oauth_callback_request_line(
+            "GET @evil.com/oauth/callback?code=c&state=s HTTP/1.1"
+        )
+        .is_err()
+    );
+    assert!(
+        parse_oauth_callback_request_line(
+            "GET //evil.com/oauth/callback?code=c&state=s HTTP/1.1"
+        )
+        .is_err()
+    );
+    assert!(
+        parse_oauth_callback_request_line(
+            "GET http://evil.com/oauth/callback?code=c&state=s HTTP/1.1"
+        )
+        .is_err()
     );
     assert!(verify_oauth_state("expected-csrf", "expected-csrf").is_ok());
     assert!(verify_oauth_state("expected-csrf", "tampered-csrf").is_err());
@@ -2293,7 +2312,48 @@ async fn oauth_loopback_flow_end_to_end_and_security_cases() {
         OAuthLoopbackFlowOutcome::Failed { .. }
     ));
 
-    // 3. access_denied returns Cancelled.
+    // 3a. Forged access_denied or provider error with mismatched CSRF state
+    //     rejects cleanly with Failed + HTTP 400.
+    let cb_forged_err = TcpListener::bind(("127.0.0.1", 0))
+        .await
+        .expect("forged err");
+    let forged_port = cb_forged_err.local_addr().expect("addr").port();
+    let cfg_forged = OAuthProviderConfig::gmail(
+        "client-e2e",
+        format!("http://127.0.0.1:{forged_port}/oauth/callback"),
+    );
+    let opener_forged = Arc::new(RecordingBrowserOpener::new());
+    let opener_forged_wait = opener_forged.clone();
+    tokio::spawn(async move {
+        opener_forged_wait.notify.notified().await;
+        let mut cb = tokio::net::TcpStream::connect(("127.0.0.1", forged_port))
+            .await
+            .expect("cb");
+        cb.write_all(
+            b"GET /oauth/callback?error=access_denied&state=forged-state HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
+        )
+        .await
+        .expect("write");
+        let mut resp = String::new();
+        let _ =
+            tokio::io::AsyncReadExt::read_to_string(&mut cb, &mut resp).await;
+        assert!(resp.starts_with("HTTP/1.1 400"));
+    });
+    let forged_outcome = run_oauth_pkce_loopback_with_listener(
+        cb_forged_err,
+        &cfg_forged,
+        &http,
+        opener_forged.as_ref(),
+        None,
+        Duration::from_secs(5),
+    )
+    .await;
+    assert!(matches!(
+        forged_outcome,
+        OAuthLoopbackFlowOutcome::Failed { .. }
+    ));
+
+    // 3b. Valid access_denied with matching state returns Cancelled.
     let cb_deny = TcpListener::bind(("127.0.0.1", 0)).await.expect("deny");
     let deny_port = cb_deny.local_addr().expect("addr").port();
     let cfg_deny = OAuthProviderConfig::gmail(
@@ -2304,14 +2364,19 @@ async fn oauth_loopback_flow_end_to_end_and_security_cases() {
     let opener_deny_wait = opener_deny.clone();
     tokio::spawn(async move {
         opener_deny_wait.notify.notified().await;
+        let auth_url = opener_deny_wait.urls.lock().expect("lock")[0].clone();
+        let parsed = url::Url::parse(&auth_url).expect("auth url");
+        let state = parsed
+            .query_pairs()
+            .find_map(|(k, v)| (k == "state").then(|| v.into_owned()))
+            .expect("state");
         let mut cb = tokio::net::TcpStream::connect(("127.0.0.1", deny_port))
             .await
             .expect("cb");
-        cb.write_all(
-            b"GET /oauth/callback?error=access_denied HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
-        )
-        .await
-        .expect("write");
+        let req = format!(
+            "GET /oauth/callback?error=access_denied&state={state} HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"
+        );
+        cb.write_all(req.as_bytes()).await.expect("write");
     });
     let deny_outcome = run_oauth_pkce_loopback_with_listener(
         cb_deny,
