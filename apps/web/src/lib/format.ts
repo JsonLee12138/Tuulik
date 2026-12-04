@@ -76,12 +76,50 @@ export function formatApprovalWindow(value: string | null): string {
   return formatScheduleLabel(value.trim());
 }
 
-export function formatRelativeTime(isoValue: string, nowMs: number = Date.now()): string {
-  const parsed = new Date(isoValue);
-  const targetMs = parsed.getTime();
-  if (Number.isNaN(targetMs)) {
-    return isoValue;
+export function formatSenderName(
+  fromName: string | null | undefined,
+  fromEmail: string,
+): string {
+  return fromName?.trim() || fromEmail;
+}
+
+export function parseTimestampInput(value: string | number): Date | null {
+  if (typeof value === "number") {
+    if (!Number.isFinite(value)) {
+      return null;
+    }
+    const ms = Math.abs(value) < 1e12 ? value * 1000 : value;
+    const parsed = new Date(ms);
+    return Number.isNaN(parsed.getTime()) ? null : parsed;
   }
+
+  const trimmed = value.trim();
+  if (!trimmed) {
+    return null;
+  }
+  if (/^-?\d+(\.\d+)?$/.test(trimmed)) {
+    const numeric = Number(trimmed);
+    if (!Number.isFinite(numeric)) {
+      return null;
+    }
+    const ms = Math.abs(numeric) < 1e12 ? numeric * 1000 : numeric;
+    const parsed = new Date(ms);
+    return Number.isNaN(parsed.getTime()) ? null : parsed;
+  }
+
+  const parsed = new Date(trimmed);
+  return Number.isNaN(parsed.getTime()) ? null : parsed;
+}
+
+export function formatRelativeTime(
+  isoValue: string | number,
+  nowMs: number = Date.now(),
+): string {
+  const parsed = parseTimestampInput(isoValue);
+  if (!parsed) {
+    return String(isoValue);
+  }
+  const targetMs = parsed.getTime();
 
   const diffMs = nowMs - targetMs;
   if (diffMs < 0) {
@@ -122,10 +160,10 @@ export function formatRelativeTime(isoValue: string, nowMs: number = Date.now())
   return `${parsed.getFullYear()}-${month}-${day}`;
 }
 
-export function formatDateTimeLabel(isoValue: string): string {
-  const parsed = new Date(isoValue);
-  if (Number.isNaN(parsed.getTime())) {
-    return isoValue;
+export function formatDateTimeLabel(isoValue: string | number): string {
+  const parsed = parseTimestampInput(isoValue);
+  if (!parsed) {
+    return String(isoValue);
   }
   const year = parsed.getFullYear();
   const month = String(parsed.getMonth() + 1).padStart(2, "0");

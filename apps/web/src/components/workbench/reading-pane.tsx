@@ -40,6 +40,7 @@ import {
   formatBytes,
   formatDateTimeLabel,
   formatRelativeTime,
+  formatSenderName,
   getUrgencyMeta,
   resolveEffectiveMessageFolder,
 } from "@/lib/format";
@@ -280,7 +281,8 @@ export function ReadingPane({
 
   const urgency = getUrgencyMeta(detail.urgency);
   const categoryMeta = categoriesById.get(detail.categoryId);
-  const senderInitial = (detail.fromName || detail.fromEmail).slice(0, 1).toUpperCase();
+  const senderDisplayName = formatSenderName(detail.fromName, detail.fromEmail);
+  const senderInitial = senderDisplayName.slice(0, 1).toUpperCase();
 
   const notifyUpcomingAction = (label: string, description: string) => {
     toast.add({
@@ -531,7 +533,7 @@ export function ReadingPane({
                                   categoryId: detail.categoryId,
                                   messageIds: [detail.id],
                                   action: "archive",
-                                  scopeLabel: `单封归档：${detail.fromName}`,
+                                  scopeLabel: `单封归档：${senderDisplayName}`,
                                 });
                               } else {
                                 notifyUpcomingAction(
@@ -589,7 +591,7 @@ export function ReadingPane({
                                 categoryId: detail.categoryId,
                                 messageIds: [detail.id],
                                 action: "trash",
-                                scopeLabel: `移至垃圾箱：${detail.fromName}`,
+                                scopeLabel: `移至垃圾箱：${senderDisplayName}`,
                               });
                             } else {
                               notifyUpcomingAction(
@@ -622,7 +624,7 @@ export function ReadingPane({
                                 categoryId: detail.categoryId,
                                 messageIds: [detail.id],
                                 action: "expunge",
-                                scopeLabel: `彻底删除：${detail.fromName}`,
+                                scopeLabel: `彻底删除：${senderDisplayName}`,
                               });
                             } else {
                               notifyUpcomingAction(
@@ -664,7 +666,7 @@ export function ReadingPane({
             <div className="min-w-0 space-y-0.5">
               <div className="flex flex-wrap items-baseline gap-1.5">
                 <span className="truncate text-sm font-medium text-foreground">
-                  {detail.fromName}
+                  {senderDisplayName}
                 </span>
                 <span className="truncate text-xs text-muted-foreground">
                   &lt;{detail.fromEmail}&gt;

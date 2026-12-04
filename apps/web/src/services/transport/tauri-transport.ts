@@ -38,7 +38,9 @@ import {
   type MarkNotSpamInput,
   type MessageDetail,
   type MessageSearchHit,
+  type NotificationNavigationEvent,
   type NotificationPolicy,
+  type OsNotificationPermissionStatus,
   type PlanCleanupInput,
   type ProbeAiSlotInput,
   type ProviderDetection,
@@ -474,5 +476,23 @@ export class TauriTransport implements TuulikTransport {
     return this.invoker<AutostartStatus>(TUULIK_COMMANDS.setAutostartEnabled, {
       enabled: input.enabled,
     });
+  }
+
+  consumePendingNotificationTarget(): Promise<NotificationNavigationEvent | null> {
+    return this.invoker<NotificationNavigationEvent | null>(
+      TUULIK_COMMANDS.consumePendingNotificationTarget,
+    );
+  }
+
+  getOsNotificationPermissionStatus(): Promise<OsNotificationPermissionStatus> {
+    return this.invoker<OsNotificationPermissionStatus>(
+      TUULIK_COMMANDS.getOsNotificationPermissionStatus,
+    );
+  }
+
+  requestOsNotificationPermission(): Promise<OsNotificationPermissionStatus> {
+    return this.invoker<OsNotificationPermissionStatus>(
+      TUULIK_COMMANDS.requestOsNotificationPermission,
+    );
   }
 }

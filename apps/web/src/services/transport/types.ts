@@ -177,7 +177,7 @@ export interface MessageSummary {
   id: string;
   accountId: string;
   threadId: string;
-  fromName: string;
+  fromName: string | null;
   fromEmail: string;
   subject: string;
   snippet: string;
@@ -207,7 +207,7 @@ export interface MessageSearchHit {
   id: string;
   accountId: string;
   threadId: string;
-  fromName: string;
+  fromName: string | null;
   fromEmail: string;
   subject: string;
   snippet: string;
@@ -232,7 +232,7 @@ export interface MessageDetail {
   id: string;
   accountId: string;
   threadId: string;
-  fromName: string;
+  fromName: string | null;
   fromEmail: string;
   toEmails: string[];
   ccEmails: string[];
@@ -696,6 +696,57 @@ export interface SetAutostartEnabledInput {
   enabled: boolean;
 }
 
+export type DaemonEventPayload =
+  | {
+      event: "mailArrived";
+      accountId: string;
+      folder: string;
+      newCount: number;
+      expungedCount: number;
+      uidValidityReset: boolean;
+      syncedAtEpoch: number;
+    }
+  | {
+      event: "accountStateChanged";
+      accountId: string;
+      email: string;
+      state: string;
+      syncStatus: AccountSyncStatus;
+      lastSyncAt: string | null;
+      lastError: string | null;
+    }
+  | {
+      event: "authExpired";
+      accountId: string;
+      email: string;
+      reason: string;
+    }
+  | {
+      event: "resyncRequired";
+      lagged: number;
+    };
+
+export type NotificationTargetKind = "message" | "digest" | "account";
+
+export interface NotificationTarget {
+  kind: NotificationTargetKind;
+  accountId: string | null;
+  folderRole: string | null;
+  categoryId: string | null;
+  messageId: string | null;
+}
+
+export interface NotificationNavigationEvent {
+  notificationId: string;
+  target: NotificationTarget;
+}
+
+export type OsNotificationPermissionStatus =
+  | "granted"
+  | "denied"
+  | "notDetermined"
+  | "unsupported";
+
 export const TUULIK_COMMANDS = {
   getDaemonStatus: "get_daemon_status",
   listAccounts: "list_accounts",
@@ -739,6 +790,9 @@ export const TUULIK_COMMANDS = {
   deleteAccount: "delete_account",
   getAutostartStatus: "get_autostart_status",
   setAutostartEnabled: "set_autostart_enabled",
+  consumePendingNotificationTarget: "consume_pending_notification_target",
+  getOsNotificationPermissionStatus: "get_os_notification_permission_status",
+  requestOsNotificationPermission: "request_os_notification_permission",
 } as const;
 
 export type TuulikCommandName = (typeof TUULIK_COMMANDS)[keyof typeof TUULIK_COMMANDS];
@@ -799,4 +853,7 @@ export interface TuulikTransport {
   deleteAccount(input: DeleteAccountInput): Promise<DeleteAccountResult>;
   getAutostartStatus(): Promise<AutostartStatus>;
   setAutostartEnabled(input: SetAutostartEnabledInput): Promise<AutostartStatus>;
+  consumePendingNotificationTarget(): Promise<NotificationNavigationEvent | null>;
+  getOsNotificationPermissionStatus(): Promise<OsNotificationPermissionStatus>;
+  requestOsNotificationPermission(): Promise<OsNotificationPermissionStatus>;
 }

@@ -74,6 +74,15 @@ function createTransportStub(overrides: Partial<TuulikTransport> = {}): TuulikTr
     deleteAccount: vi.fn((input) => mock.deleteAccount(input)),
     getAutostartStatus: vi.fn(() => mock.getAutostartStatus()),
     setAutostartEnabled: vi.fn((input) => mock.setAutostartEnabled(input)),
+    consumePendingNotificationTarget: vi.fn(() =>
+      mock.consumePendingNotificationTarget(),
+    ),
+    getOsNotificationPermissionStatus: vi.fn(() =>
+      mock.getOsNotificationPermissionStatus(),
+    ),
+    requestOsNotificationPermission: vi.fn(() =>
+      mock.requestOsNotificationPermission(),
+    ),
     ...overrides,
   };
 }
@@ -323,6 +332,12 @@ describe("CredentialsPanel (JSO-377)", () => {
       deleteAccount: (input) => baseTransport.deleteAccount(input),
       getAutostartStatus: () => baseTransport.getAutostartStatus(),
       setAutostartEnabled: (input) => baseTransport.setAutostartEnabled(input),
+      consumePendingNotificationTarget: () =>
+        baseTransport.consumePendingNotificationTarget(),
+      getOsNotificationPermissionStatus: () =>
+        baseTransport.getOsNotificationPermissionStatus(),
+      requestOsNotificationPermission: () =>
+        baseTransport.requestOsNotificationPermission(),
     };
 
     const { queryClient } = renderCredentialsPanel(transport);

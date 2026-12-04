@@ -1,0 +1,166 @@
+import { useEffect, useRef } from "react";
+import { useQueryClient } from "@tanstack/react-query";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { tuulikQueryKeys } from "@/services/queries/workbench";
+import { isTauriRuntime, type DaemonEventPayload } from "@/services/transport";
+import { useTuulikTransport } from "@/services/transport/context";
+
+export const DAEMON_EVENT_NAME = "tuulik://daemon-event";
+export const DAEMON_EVENT_THROTTLE_MS = 250;
+
+export type DaemonEventListener = (
+  eventName: string,
+  handler: (event: { payload: DaemonEventPayload }) => void,
+) => Promise<UnlistenFn>;
+
+interface PendingInvalidations {
+  all: boolean;
+  accounts: boolean;
+  categories: boolean;
+  folderCounts: boolean;
+  daemonStatus: boolean;
+  messages: boolean;
+}
+
+const EMPTY_PENDING: PendingInvalidations = {
+  all: false,
+  accounts: false,
+  categories: false,
+  folderCounts: false,
+  daemonStatus: false,
+  messages: false,
+};
+
+export interface UseDaemonEventsOptions {
+  enabled?: boolean;
+  throttleMs?: number;
+  listenFn?: DaemonEventListener;
+}
+
+/**
+ * Globally subscribes to `tuulik://daemon-event` from `tuulik-app` and
+ * invalidates affected TanStack Query caches on a 250ms throttle window,
+ * keeping `/`, `/settings`, and unified inbox counts fresh in real time.
+ */
+export function useDaemonEvents(options: UseDaemonEventsOptions = {}): void {
+  const transport = useTuulikTransport();
+  const queryClient = useQueryClient();
+  const enabled =
+    options.enabled ?? (transport.mode === "tauri" || isTauriRuntime());
+  const throttleMs = options.throttleMs ?? DAEMON_EVENT_THROTTLE_MS;
+  const listenFn = options.listenFn ?? listen;
+
+  const pendingRef = useRef<PendingInvalidations>({ ...EMPTY_PENDING });
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    if (!enabled) {
+      return;
+    }
+
+    let disposed = false;
+    let unlisten: UnlistenFn | null = null;
+
+    const flushInvalidations = () => {
+      timerRef.current = null;
+      const pending = pendingRef.current;
+      pendingRef.current = { ...EMPTY_PENDING };
+
+      if (pending.all) {
+        void queryClient.invalidateQueries({ queryKey: tuulikQueryKeys.all });
+        return;
+      }
+
+      const tasks: Promise<void>[] = [];
+      if (pending.accounts) {
+        tasks.push(
+          queryClient.invalidateQueries({ queryKey: tuulikQueryKeys.accounts() }),
+        );
+      }
+      if (pending.categories) {
+        tasks.push(
+          queryClient.invalidateQueries({ queryKey: tuulikQueryKeys.categories() }),
+        );
+      }
+      if (pending.folderCounts) {
+        tasks.push(
+          queryClient.invalidateQueries({
+            queryKey: tuulikQueryKeys.folderCountsAll(),
+          }),
+        );
+      }
+      if (pending.daemonStatus) {
+        tasks.push(
+          queryClient.invalidateQueries({
+            queryKey: tuulikQueryKeys.daemonStatus(),
+          }),
+        );
+      }
+      if (pending.messages) {
+        tasks.push(
+          queryClient.invalidateQueries({ queryKey: tuulikQueryKeys.messages() }),
+        );
+      }
+      if (tasks.length > 0) {
+        void Promise.all(tasks);
+      }
+    };
+
+    const scheduleFlush = () => {
+      if (timerRef.current !== null) {
+        return;
+      }
+      timerRef.current = setTimeout(flushInvalidations, throttleMs);
+    };
+
+    const handlePayload = (payload: DaemonEventPayload) => {
+      switch (payload.event) {
+        case "mailArrived":
+          pendingRef.current.accounts = true;
+          pendingRef.current.categories = true;
+          pendingRef.current.folderCounts = true;
+          pendingRef.current.daemonStatus = true;
+          pendingRef.current.messages = true;
+          break;
+        case "accountStateChanged":
+        case "authExpired":
+          pendingRef.current.accounts = true;
+          pendingRef.current.daemonStatus = true;
+          break;
+        case "resyncRequired":
+          pendingRef.current.all = true;
+          break;
+      }
+      scheduleFlush();
+    };
+
+    void listenFn<DaemonEventPayload>(DAEMON_EVENT_NAME, (event) => {
+      if (disposed || !event?.payload) {
+        return;
+      }
+      handlePayload(event.payload);
+    })
+      .then((fn) => {
+        if (disposed) {
+          fn();
+        } else {
+          unlisten = fn;
+        }
+      })
+      .catch(() => {
+        // Non-Tauri or test contexts without event bus degrade silently.
+      });
+
+    return () => {
+      disposed = true;
+      if (timerRef.current !== null) {
+        clearTimeout(timerRef.current);
+        timerRef.current = null;
+      }
+      pendingRef.current = { ...EMPTY_PENDING };
+      if (unlisten) {
+        unlisten();
+      }
+    };
+  }, [enabled, listenFn, queryClient, throttleMs]);
+}

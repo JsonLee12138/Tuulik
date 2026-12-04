@@ -17,6 +17,7 @@ import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import {
   formatRelativeTime,
+  formatSenderName,
   getCategoryDotClass,
   getUrgencyMeta,
   resolveEffectiveMessageFolder,
@@ -120,7 +121,7 @@ export const MessageListRow = memo(function MessageListRow({
                 isUnread ? "font-semibold text-foreground" : "font-medium text-foreground/80",
               )}
             >
-              {message.fromName}
+              {formatSenderName(message.fromName, message.fromEmail)}
             </span>
             {message.isStarred && (
               <StarIcon
