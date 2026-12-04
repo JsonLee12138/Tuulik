@@ -228,7 +228,7 @@ export interface SyncStatusMeta {
 }
 
 export const SYNC_STATUS_META: Record<AccountSyncStatus, SyncStatusMeta> = {
-  idle: { label: "IDLE 保活", dotClass: "bg-emerald-500" },
+  idle: { label: "已连接", dotClass: "bg-emerald-500" },
   syncing: { label: "同步中", dotClass: "bg-sky-500" },
   error: { label: "连接异常", dotClass: "bg-destructive" },
   authExpired: { label: "需重新授权", dotClass: "bg-amber-500" },

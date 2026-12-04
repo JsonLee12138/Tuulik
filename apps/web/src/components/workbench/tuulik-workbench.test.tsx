@@ -92,7 +92,8 @@ describe("TuulikWorkbench Phase 2 Unified Inbox & Sandbox", () => {
     const nav = screen.getByRole("navigation", { name: "Tuulik 导航栏" });
     expect(await within(nav).findByText("个人主邮箱")).toBeInTheDocument();
     expect(within(nav).getByText("工程团队")).toBeInTheDocument();
-    expect(within(nav).getAllByText("IDLE 保活").length).toBeGreaterThan(0);
+    expect(within(nav).getAllByText("已连接").length).toBeGreaterThan(0);
+    expect(within(nav).queryByText(/IDLE/)).not.toBeInTheDocument();
     expect(within(nav).getByText("同步中")).toBeInTheDocument();
     expect(within(nav).getByRole("button", { name: "添加账号" })).toBeInTheDocument();
 
