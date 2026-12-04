@@ -38,27 +38,60 @@ use tuulik_core::{
 
 use crate::ipc_client::DaemonBridge;
 use crate::lifecycle::WindowLifecycleController;
+use crate::notifications::{
+    GuiNotificationSink, NotificationNavigationEvent,
+    OsNotificationPermissionStatus,
+};
 
 /// Shared application state managed by Tauri.
 #[derive(Clone, Debug)]
 pub struct AppState {
     pub bridge: Arc<dyn DaemonBridge>,
     pub lifecycle: Arc<WindowLifecycleController>,
+    pub notification_sink: Arc<GuiNotificationSink>,
 }
 
 impl AppState {
     pub fn new(bridge: Arc<dyn DaemonBridge>) -> Self {
-        Self::with_lifecycle(
+        Self::with_lifecycle_and_notification_sink(
             bridge,
             Arc::new(WindowLifecycleController::default()),
+            GuiNotificationSink::new(),
         )
     }
 
-    pub const fn with_lifecycle(
+    pub fn with_lifecycle(
         bridge: Arc<dyn DaemonBridge>,
         lifecycle: Arc<WindowLifecycleController>,
     ) -> Self {
-        Self { bridge, lifecycle }
+        Self::with_lifecycle_and_notification_sink(
+            bridge,
+            lifecycle,
+            GuiNotificationSink::new(),
+        )
+    }
+
+    pub fn with_notification_sink(
+        bridge: Arc<dyn DaemonBridge>,
+        notification_sink: Arc<GuiNotificationSink>,
+    ) -> Self {
+        Self::with_lifecycle_and_notification_sink(
+            bridge,
+            Arc::new(WindowLifecycleController::default()),
+            notification_sink,
+        )
+    }
+
+    pub const fn with_lifecycle_and_notification_sink(
+        bridge: Arc<dyn DaemonBridge>,
+        lifecycle: Arc<WindowLifecycleController>,
+        notification_sink: Arc<GuiNotificationSink>,
+    ) -> Self {
+        Self {
+            bridge,
+            lifecycle,
+            notification_sink,
+        }
     }
 
     pub fn daemon_status(&self) -> Result<DaemonStatusDto, String> {
@@ -1181,4 +1214,47 @@ pub async fn delete_account(
 ) -> Result<DeleteAccountResponseDto, String> {
     let bridge = state.bridge.clone();
     run_blocking_ipc(bridge, move |b| b.delete_account(&account_id)).await
+}
+
+/// Notification deep-link: atomically consume any pending navigation target
+/// recorded when the user clicked a system notification (cold-start / Zero-WebView).
+#[tauri::command]
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "Tauri command macro injects tauri::State<'_, AppState> by value"
+)]
+pub async fn consume_pending_notification_target(
+    state: State<'_, AppState>,
+) -> Result<Option<NotificationNavigationEvent>, String> {
+    Ok(state.notification_sink.consume_pending_target())
+}
+
+/// Query current OS notification permission status for the permission guide.
+#[tauri::command]
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "Tauri command macro injects tauri::State<'_, AppState> by value"
+)]
+pub async fn get_os_notification_permission_status(
+    state: State<'_, AppState>,
+) -> Result<OsNotificationPermissionStatus, String> {
+    let sink = state.notification_sink.clone();
+    tauri::async_runtime::spawn_blocking(move || sink.permission_status())
+        .await
+        .map_err(|err| format!("notification permission query failed: {err}"))
+}
+
+/// Request OS notification permission once when `notDetermined`.
+#[tauri::command]
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "Tauri command macro injects tauri::State<'_, AppState> by value"
+)]
+pub async fn request_os_notification_permission(
+    state: State<'_, AppState>,
+) -> Result<OsNotificationPermissionStatus, String> {
+    let sink = state.notification_sink.clone();
+    tauri::async_runtime::spawn_blocking(move || sink.request_permission())
+        .await
+        .map_err(|err| format!("notification permission request failed: {err}"))
 }

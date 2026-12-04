@@ -132,6 +132,9 @@ impl TriagePipeline {
         let uids: Vec<u32> =
             event.messages.iter().map(|m| m.remote_uid).collect();
         if uids.is_empty() {
+            if event.expunged_count > 0 || event.uid_validity_reset {
+                self.mark_event_consumed(event).await;
+            }
             return Vec::new();
         }
         let service = self.service.clone();
@@ -173,7 +176,40 @@ impl TriagePipeline {
                 }
             }
         }
+        self.mark_event_consumed(event).await;
         outcomes
+    }
+
+    async fn mark_event_consumed(&self, event: &NewMailEvent) {
+        let service = self.service.clone();
+        let account_id = event.account_id.clone();
+        let folder = event.folder.clone();
+        let max_created_at = event.synced_at_epoch;
+        let res = tokio::task::spawn_blocking(move || {
+            service.mark_mail_events_consumed_up_to(
+                &account_id,
+                &folder,
+                max_created_at,
+            )
+        })
+        .await;
+        match res {
+            Ok(Ok(_)) => {}
+            Ok(Err(err)) => {
+                tracing::warn!(
+                    account_id = %event.account_id,
+                    error = %err,
+                    "failed marking mail_events consumed_at"
+                );
+            }
+            Err(err) => {
+                tracing::warn!(
+                    account_id = %event.account_id,
+                    error = %err,
+                    "mail_events consumed_at update task failed"
+                );
+            }
+        }
     }
 
     /// Run the full 3-layer triage pipeline for a single message snapshot.

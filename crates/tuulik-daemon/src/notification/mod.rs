@@ -563,6 +563,7 @@ mod tests {
             body: "Code\n482910\0injected".to_owned(),
             urgency: Urgency::Instant,
             otp_code: Some("482910".to_owned()),
+            target: None,
         };
         let plan = adapter.build_dispatch_plan(&hostile);
         assert_eq!(plan.program, "osascript");
@@ -586,6 +587,7 @@ mod tests {
             body: "Use\r\ncode 991122".to_owned(),
             urgency: Urgency::Instant,
             otp_code: Some("991122".to_owned()),
+            target: None,
         };
         let plan = adapter.build_dispatch_plan(&payload);
         assert_eq!(plan.program, "notify-send");
@@ -633,6 +635,7 @@ mod tests {
             body: "OTP <482910> & verify".to_owned(),
             urgency: Urgency::Instant,
             otp_code: Some("482910".to_owned()),
+            target: None,
         };
         let plan = adapter.build_dispatch_plan(&hostile);
         assert_eq!(plan.program, "powershell.exe");
@@ -761,6 +764,7 @@ mod tests {
                 .to_owned(),
             urgency: Urgency::Instant,
             otp_code: None,
+            target: None,
         });
         assert_eq!(plan.program, "notify-send");
         let body_arg = plan.args.last().expect("body arg");

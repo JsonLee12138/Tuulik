@@ -21,10 +21,11 @@ use tuulik_core::{
     MarkMessageReadResponseDto, MarkMessageTriageRequest,
     MarkMessageTriageResponseDto, MarkNotSpamRequest, MessageDetailDto,
     MessageFolderActionResponseDto, MessageListResponseDto,
-    MessageSearchHitDto, NotificationPolicyDto, PlanCleanupRequest,
-    ProbeAiSlotRequest, ProbeAiSlotResponseDto, ProviderDetectionDto,
-    RecordMessageBehaviorRequest, RecordMessageBehaviorResponseDto,
-    RenderedMessageHtmlDto, ReportSpamRequest, ResolveApprovalBatchRequest,
+    MessageSearchHitDto, NotificationPolicyDto, NotificationSink,
+    PlanCleanupRequest, ProbeAiSlotRequest, ProbeAiSlotResponseDto,
+    ProviderDetectionDto, RecordMessageBehaviorRequest,
+    RecordMessageBehaviorResponseDto, RenderedMessageHtmlDto,
+    ReportSpamRequest, ResolveApprovalBatchRequest,
     ResolveApprovalBatchResponseDto, RestoreMessagesRequest,
     RollbackDistillationRunResponseDto, RulesListResponseDto,
     RunDistillationRequest, SaveCredentialRequest, SearchMessagesRequest,
@@ -35,8 +36,8 @@ use tuulik_core::{
     UnsubscribeSenderResponseDto,
 };
 use tuulik_daemon::{
-    DaemonConfig, DaemonServer, DaemonServerHandle, IpcDispatcher, IpcEndpoint,
-    IpcError,
+    DaemonConfig, DaemonEvent, DaemonEventBus, DaemonServer,
+    DaemonServerHandle, IpcDispatcher, IpcEndpoint, IpcError,
 };
 
 use crate::daemon_launcher::DaemonLaunchConfig;
@@ -65,6 +66,7 @@ pub struct EmbeddedDaemonBridge {
     data_dir: PathBuf,
     endpoint: IpcEndpoint,
     dispatcher: Arc<IpcDispatcher>,
+    event_bus: Option<DaemonEventBus>,
     handle: Mutex<Option<DaemonServerHandle>>,
 }
 
@@ -94,6 +96,22 @@ impl EmbeddedDaemonBridge {
         Self::start(DaemonConfig::for_data_dir(launch_cfg.data_dir))
     }
 
+    /// Boot the in-process daemon runtime using the host's canonical `data_dir`
+    /// with a pre-constructed [`NotificationSink`] (breaking the startup
+    /// dependency cycle between [`GuiNotificationSink`] and `AppHandle`).
+    pub fn start_default_with_notification_sink(
+        notification_sink: Arc<dyn NotificationSink>,
+    ) -> Result<Self, EmbeddedDaemonError> {
+        let launch_cfg =
+            DaemonLaunchConfig::default_for_host().map_err(|err| {
+                EmbeddedDaemonError::StartupFailed(err.to_string())
+            })?;
+        Self::start(
+            DaemonConfig::for_data_dir(launch_cfg.data_dir)
+                .with_notification_sink(notification_sink),
+        )
+    }
+
     /// Boot the in-process daemon runtime with an explicit [`DaemonConfig`].
     pub fn start(config: DaemonConfig) -> Result<Self, EmbeddedDaemonError> {
         let server = match DaemonServer::start(config) {
@@ -117,11 +135,13 @@ impl EmbeddedDaemonBridge {
         let data_dir = server.data_dir().to_path_buf();
         let endpoint = server.endpoint().clone();
         let dispatcher = server.dispatcher().clone();
+        let event_bus = server.event_bus().cloned();
 
         Ok(Self {
             data_dir,
             endpoint,
             dispatcher,
+            event_bus,
             handle: Mutex::new(Some(server)),
         })
     }
@@ -503,6 +523,12 @@ impl DaemonBridge for EmbeddedDaemonBridge {
         self.dispatcher
             .delete_account(account_id)
             .map_err(|err| err.to_string())
+    }
+
+    fn subscribe_events(
+        &self,
+    ) -> Option<tokio::sync::broadcast::Receiver<DaemonEvent>> {
+        self.event_bus.as_ref().map(DaemonEventBus::subscribe)
     }
 
     fn shutdown_daemon(&self) -> Result<(), String> {

@@ -92,6 +92,7 @@ pub enum SupervisorSignal {
 #[serde(tag = "event", rename_all = "camelCase")]
 pub enum DaemonEvent {
     MailArrived(NewMailEvent),
+    #[serde(rename_all = "camelCase")]
     AccountStateChanged {
         account_id: String,
         email: String,
@@ -100,10 +101,15 @@ pub enum DaemonEvent {
         last_sync_at: Option<String>,
         last_error: Option<String>,
     },
+    #[serde(rename_all = "camelCase")]
     AuthExpired {
         account_id: String,
         email: String,
         reason: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    ResyncRequired {
+        lagged: u64,
     },
 }
 

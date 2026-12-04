@@ -34,7 +34,8 @@ use tuulik_core::{
 };
 use tuulik_daemon::{
     DEFAULT_CONNECTION_PROBE_IPC_TIMEOUT, DEFAULT_OAUTH_IPC_TIMEOUT,
-    DEFAULT_OS_AUTH_TIMEOUT, DEFAULT_SHUTDOWN_IO_TIMEOUT, IpcClient, IpcError,
+    DEFAULT_OS_AUTH_TIMEOUT, DEFAULT_SHUTDOWN_IO_TIMEOUT, DaemonEvent,
+    IpcClient, IpcError,
 };
 
 use crate::daemon_launcher::{DaemonConnectError, DaemonLauncher};
@@ -205,6 +206,11 @@ pub trait DaemonBridge: Send + Sync + fmt::Debug {
         &self,
         account_id: &str,
     ) -> Result<DeleteAccountResponseDto, String>;
+    fn subscribe_events(
+        &self,
+    ) -> Option<tokio::sync::broadcast::Receiver<DaemonEvent>> {
+        None
+    }
     fn shutdown_daemon(&self) -> Result<(), String>;
 }
 
