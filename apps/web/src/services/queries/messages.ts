@@ -13,6 +13,7 @@ import type {
   MarkMessageReadResult,
   MarkNotSpamInput,
   MessageDetail,
+  MessageFolderRole,
   MessageSearchHit,
   ReportSpamInput,
   RestoreMessagesInput,
@@ -296,10 +297,16 @@ export function useTriggerAccountSync() {
   });
 }
 
+interface PruneListCacheOptions {
+  onlyWhen?: (queryKey: readonly unknown[]) => boolean;
+  pruneSearch?: boolean;
+  updateFolderRoleTo?: MessageFolderRole;
+}
+
 function pruneMessagesFromListCaches(
   queryClient: ReturnType<typeof useQueryClient>,
   appliedIds: string[],
-  onlyWhen?: (queryKey: readonly unknown[]) => boolean,
+  options: PruneListCacheOptions = {},
 ) {
   if (appliedIds.length === 0) {
     return;
@@ -314,7 +321,35 @@ function pruneMessagesFromListCaches(
     queryKey: listPrefix,
   });
   for (const [queryKey, previous] of lists) {
-    if (!previous || (onlyWhen && !onlyWhen(queryKey))) {
+    if (!previous) {
+      continue;
+    }
+    const shouldPrune = options.onlyWhen ? options.onlyWhen(queryKey) : true;
+    if (!shouldPrune) {
+      if (options.updateFolderRoleTo) {
+        const nextRole = options.updateFolderRoleTo;
+        let changed = false;
+        const nextPages = previous.pages.map((page) => {
+          let pageChanged = false;
+          const nextItems = page.items.map((item) => {
+            if (appliedSet.has(item.id) && item.folderRole !== nextRole) {
+              pageChanged = true;
+              return { ...item, folderRole: nextRole };
+            }
+            return item;
+          });
+          if (pageChanged) {
+            changed = true;
+          }
+          return pageChanged ? { ...page, items: nextItems } : page;
+        });
+        if (changed) {
+          queryClient.setQueryData<InfiniteData<ListMessagesResult, number>>(
+            queryKey,
+            { ...previous, pages: nextPages },
+          );
+        }
+      }
       continue;
     }
     let totalRemoved = 0;
@@ -339,16 +374,35 @@ function pruneMessagesFromListCaches(
     );
   }
 
-  queryClient.setQueriesData<MessageSearchHit[]>(
-    { queryKey: searchPrefix },
-    (previous) => {
-      if (!previous) {
-        return previous;
-      }
-      const next = previous.filter((hit) => !appliedSet.has(hit.id));
-      return next.length === previous.length ? previous : next;
-    },
-  );
+  if (options.pruneSearch !== false) {
+    queryClient.setQueriesData<MessageSearchHit[]>(
+      { queryKey: searchPrefix },
+      (previous) => {
+        if (!previous) {
+          return previous;
+        }
+        const next = previous.filter((hit) => !appliedSet.has(hit.id));
+        return next.length === previous.length ? previous : next;
+      },
+    );
+  }
+}
+
+function updateCachedDetailsFolderRole(
+  queryClient: ReturnType<typeof useQueryClient>,
+  appliedIds: string[],
+  folderRole: MessageFolderRole,
+) {
+  for (const id of appliedIds) {
+    const detailKey = tuulikQueryKeys.messageDetail(id);
+    const detail = queryClient.getQueryData<MessageDetail>(detailKey);
+    if (detail && detail.folderRole !== folderRole) {
+      queryClient.setQueryData<MessageDetail>(detailKey, {
+        ...detail,
+        folderRole,
+      });
+    }
+  }
 }
 
 interface StarRollbackContext {
@@ -420,7 +474,15 @@ export function useSetMessageStarred() {
     },
     onMutate: async (variables) => {
       const listPrefix = [...tuulikQueryKeys.messages(), "list"] as const;
-      await queryClient.cancelQueries({ queryKey: listPrefix });
+      await Promise.all([
+        queryClient.cancelQueries({ queryKey: listPrefix }),
+        ...variables.messageIds.map((id) =>
+          queryClient.cancelQueries({
+            queryKey: tuulikQueryKeys.messageDetail(id),
+            exact: true,
+          }),
+        ),
+      ]);
 
       const previousStarredById = new Map<string, boolean>();
       const lists = queryClient.getQueriesData<
@@ -520,10 +582,16 @@ export function useRestoreMessages() {
       const failedIds = new Set(result.errors.map((err) => err.messageId));
       const appliedIds = variables.messageIds.filter((id) => !failedIds.has(id));
       const dest = variables.targetFolder ?? "inbox";
-      pruneMessagesFromListCaches(queryClient, appliedIds, (queryKey) => {
-        const filters = queryKey[3] as { folderRole?: string } | undefined;
-        return filters?.folderRole !== dest && filters?.folderRole !== "all";
+      pruneMessagesFromListCaches(queryClient, appliedIds, {
+        pruneSearch: false,
+        updateFolderRoleTo: dest,
+        onlyWhen: (queryKey) => {
+          const filters = queryKey[3] as { folderRole?: string } | undefined;
+          const role = filters?.folderRole ?? "inbox";
+          return role !== dest && role !== "starred" && role !== "all";
+        },
       });
+      updateCachedDetailsFolderRole(queryClient, appliedIds, dest);
       await invalidateFolderMutationQueries(queryClient, appliedIds);
     },
   });
@@ -546,10 +614,15 @@ export function useReportSpam() {
     onSuccess: async (result, variables) => {
       const failedIds = new Set(result.errors.map((err) => err.messageId));
       const appliedIds = variables.messageIds.filter((id) => !failedIds.has(id));
-      pruneMessagesFromListCaches(queryClient, appliedIds, (queryKey) => {
-        const filters = queryKey[3] as { folderRole?: string } | undefined;
-        return filters?.folderRole !== "spam" && filters?.folderRole !== "all";
+      pruneMessagesFromListCaches(queryClient, appliedIds, {
+        pruneSearch: true,
+        updateFolderRoleTo: "spam",
+        onlyWhen: (queryKey) => {
+          const filters = queryKey[3] as { folderRole?: string } | undefined;
+          return filters?.folderRole !== "spam" && filters?.folderRole !== "all";
+        },
       });
+      updateCachedDetailsFolderRole(queryClient, appliedIds, "spam");
       await invalidateFolderMutationQueries(queryClient, appliedIds);
     },
   });
@@ -572,10 +645,15 @@ export function useMarkNotSpam() {
     onSuccess: async (result, variables) => {
       const failedIds = new Set(result.errors.map((err) => err.messageId));
       const appliedIds = variables.messageIds.filter((id) => !failedIds.has(id));
-      pruneMessagesFromListCaches(queryClient, appliedIds, (queryKey) => {
-        const filters = queryKey[3] as { folderRole?: string } | undefined;
-        return filters?.folderRole === "spam";
+      pruneMessagesFromListCaches(queryClient, appliedIds, {
+        pruneSearch: false,
+        updateFolderRoleTo: "inbox",
+        onlyWhen: (queryKey) => {
+          const filters = queryKey[3] as { folderRole?: string } | undefined;
+          return filters?.folderRole === "spam";
+        },
       });
+      updateCachedDetailsFolderRole(queryClient, appliedIds, "inbox");
       await invalidateFolderMutationQueries(queryClient, appliedIds);
     },
   });

@@ -11,19 +11,11 @@ import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar";
 import { toast } from "@/components/ui/toast";
 import { useDebouncedValue } from "@/hooks/use-debounced-value";
 import { useIsMobile } from "@/hooks/use-mobile";
-import {
-  useExecuteCleanup,
-} from "@/services/queries/cleanup";
 import { sanitizeCredentialError } from "@/services/queries/credentials";
 import {
   DEFAULT_MESSAGE_PAGE_SIZE,
   useInfiniteMessages,
-  useMarkMessageRead,
-  useMarkNotSpam,
-  useReportSpam,
-  useRestoreMessages,
   useSearchMessages,
-  useSetMessageStarred,
   useTriggerAccountSync,
 } from "@/services/queries/messages";
 import {
@@ -36,8 +28,6 @@ import {
   usePendingApprovals,
 } from "@/services/queries/workbench";
 import type {
-  BatchMessageMutationResult,
-  CleanupExecutionResult,
   FolderFilterRole,
   MessageSearchHit,
   MessageSummary,
@@ -55,6 +45,7 @@ import { ReadingPane } from "./reading-pane";
 import { SidebarNav } from "./sidebar-nav";
 import { StatusBar } from "./status-bar";
 import { useGmailShortcuts } from "./use-gmail-shortcuts";
+import { useWorkbenchMessageActions } from "./use-workbench-message-actions";
 
 export interface TuulikWorkbenchProps {
   onNavigateToSettings?: (tab: SettingsTab) => void;
@@ -149,13 +140,7 @@ export function TuulikWorkbench({
     trimmedDebouncedSearch.length > 0,
   );
 
-  const markReadMutation = useMarkMessageRead();
   const syncMutation = useTriggerAccountSync();
-  const executeCleanupMutation = useExecuteCleanup();
-  const setStarredMutation = useSetMessageStarred();
-  const restoreMessagesMutation = useRestoreMessages();
-  const reportSpamMutation = useReportSpam();
-  const markNotSpamMutation = useMarkNotSpam();
 
   const accounts = useMemo(() => accountsQuery.data ?? [], [accountsQuery.data]);
   const categories = useMemo(() => categoriesQuery.data ?? [], [categoriesQuery.data]);
@@ -273,349 +258,26 @@ export function TuulikWorkbench({
     setSelectedIds((prev) => (prev.size === 0 ? prev : new Set()));
   }, []);
 
-  const clearAffectedSelection = useCallback(
-    (appliedMessageIds: string[]) => {
-      if (appliedMessageIds.length === 0) {
-        return;
-      }
-      const appliedSet = new Set(appliedMessageIds);
-      setSelectedIds((prev) => {
-        if (prev.size === 0) {
-          return prev;
-        }
-        const next = new Set<string>();
-        for (const id of prev) {
-          if (!appliedSet.has(id)) {
-            next.add(id);
-          }
-        }
-        return next.size === prev.size ? prev : next;
-      });
-      if (selectedMessageId && appliedSet.has(selectedMessageId)) {
-        setSelectedMessageId(null);
-      }
-      if (isMobile && activeMessageId && appliedSet.has(activeMessageId)) {
-        setMobilePane("list");
-      }
-    },
-    [activeMessageId, isMobile, selectedMessageId],
-  );
-
-  const showUndoToast = useCallback(
-    (options: {
-      title: string;
-      description?: string;
-      undoErrorTitle: string;
-      onUndo: () => Promise<void>;
-    }) => {
-      let undone = false;
-      let toastId = "";
-      toastId = toast.add({
-        type: "success",
-        title: options.title,
-        description: options.description,
-        actionProps: {
-          children: "撤销",
-          onClick: () => {
-            if (undone) {
-              return;
-            }
-            undone = true;
-            if (toastId) {
-              toast.close(toastId);
-            }
-            void options.onUndo().catch((error: unknown) => {
-              toast.add({
-                type: "error",
-                title: options.undoErrorTitle,
-                description: sanitizeCredentialError(
-                  error,
-                  undefined,
-                  "撤销操作失败，请稍后重试。",
-                ),
-              });
-            });
-          },
-        },
-      });
-    },
-    [],
-  );
-
-  const applyBatchResult = useCallback(
-    (
-      messageIds: string[],
-      result: Pick<BatchMessageMutationResult, "errors">,
-      options: {
-        errorTitle: string;
-        successTitle: (count: number) => string;
-        undoErrorTitle: string;
-        onUndo: (appliedIds: string[]) => Promise<void>;
-      },
-    ) => {
-      const failedIds = new Set(result.errors.map((err) => err.messageId));
-      const appliedIds = messageIds.filter((id) => !failedIds.has(id));
-      if (appliedIds.length > 0) {
-        clearAffectedSelection(appliedIds);
-        showUndoToast({
-          title: options.successTitle(appliedIds.length),
-          undoErrorTitle: options.undoErrorTitle,
-          onUndo: () => options.onUndo(appliedIds),
-        });
-      }
-      if (result.errors.length > 0) {
-        toast.add({
-          type: "warning",
-          title: options.errorTitle,
-          description: sanitizeCredentialError(
-            result.errors[0]?.message,
-            undefined,
-            "部分邮件处理失败，请稍后重试。",
-          ),
-        });
-      }
-    },
-    [clearAffectedSelection, showUndoToast],
-  );
-
-  const handleCleanupApplied = useCallback(
-    (_result: CleanupExecutionResult, appliedMessageIds: string[]) => {
-      clearAffectedSelection(appliedMessageIds);
-    },
-    [clearAffectedSelection],
-  );
-
-  const handleArchiveMessages = useCallback(
-    async (messageIds: string[]) => {
-      if (messageIds.length === 0) {
-        return;
-      }
-      try {
-        const result = await executeCleanupMutation.mutateAsync({
-          action: "archive",
-          messageIds,
-        });
-        applyBatchResult(messageIds, result, {
-          errorTitle: "部分邮件归档失败",
-          successTitle: (count) => `已归档 ${count} 封邮件`,
-          undoErrorTitle: "撤销归档失败",
-          onUndo: async (appliedIds) => {
-            await restoreMessagesMutation.mutateAsync({
-              messageIds: appliedIds,
-              targetFolder: "inbox",
-            });
-          },
-        });
-      } catch (error) {
-        toast.add({
-          type: "error",
-          title: "归档失败",
-          description: sanitizeCredentialError(
-            error,
-            undefined,
-            "无法归档所选邮件，请稍后重试。",
-          ),
-        });
-      }
-    },
-    [applyBatchResult, executeCleanupMutation, restoreMessagesMutation],
-  );
-
-  const handleTrashMessages = useCallback(
-    async (messageIds: string[]) => {
-      if (messageIds.length === 0) {
-        return;
-      }
-      const restoreTarget: "inbox" | "archive" | "spam" =
-        selectedFolder === "archive"
-          ? "archive"
-          : selectedFolder === "spam"
-            ? "spam"
-            : "inbox";
-      try {
-        const result = await executeCleanupMutation.mutateAsync({
-          action: "trash",
-          messageIds,
-        });
-        applyBatchResult(messageIds, result, {
-          errorTitle: "部分邮件移至垃圾箱失败",
-          successTitle: (count) => `已将 ${count} 封邮件移至垃圾箱`,
-          undoErrorTitle: "恢复邮件失败",
-          onUndo: async (appliedIds) => {
-            await restoreMessagesMutation.mutateAsync({
-              messageIds: appliedIds,
-              targetFolder: restoreTarget,
-            });
-          },
-        });
-      } catch (error) {
-        toast.add({
-          type: "error",
-          title: "移至垃圾箱失败",
-          description: sanitizeCredentialError(
-            error,
-            undefined,
-            "无法移至垃圾箱，请稍后重试。",
-          ),
-        });
-      }
-    },
-    [
-      applyBatchResult,
-      executeCleanupMutation,
-      restoreMessagesMutation,
-      selectedFolder,
-    ],
-  );
-
-  const handleReportSpam = useCallback(
-    async (messageIds: string[]) => {
-      if (messageIds.length === 0) {
-        return;
-      }
-      try {
-        const result = await reportSpamMutation.mutateAsync({ messageIds });
-        applyBatchResult(messageIds, result, {
-          errorTitle: "部分邮件举报失败",
-          successTitle: (count) => `已将 ${count} 封邮件移入垃圾邮件`,
-          undoErrorTitle: "撤销垃圾邮件标记失败",
-          onUndo: async (appliedIds) => {
-            await markNotSpamMutation.mutateAsync({ messageIds: appliedIds });
-          },
-        });
-      } catch (error) {
-        toast.add({
-          type: "error",
-          title: "举报垃圾邮件失败",
-          description: sanitizeCredentialError(
-            error,
-            undefined,
-            "无法标记为垃圾邮件，请稍后重试。",
-          ),
-        });
-      }
-    },
-    [applyBatchResult, markNotSpamMutation, reportSpamMutation],
-  );
-
-  const handleMarkNotSpam = useCallback(
-    async (messageIds: string[]) => {
-      if (messageIds.length === 0) {
-        return;
-      }
-      try {
-        const result = await markNotSpamMutation.mutateAsync({ messageIds });
-        applyBatchResult(messageIds, result, {
-          errorTitle: "部分邮件移出垃圾邮件失败",
-          successTitle: (count) => `已将 ${count} 封邮件恢复至收件箱`,
-          undoErrorTitle: "撤销移出失败",
-          onUndo: async (appliedIds) => {
-            await reportSpamMutation.mutateAsync({ messageIds: appliedIds });
-          },
-        });
-      } catch (error) {
-        toast.add({
-          type: "error",
-          title: "移出垃圾邮件失败",
-          description: sanitizeCredentialError(
-            error,
-            undefined,
-            "无法移出垃圾邮件，请稍后重试。",
-          ),
-        });
-      }
-    },
-    [applyBatchResult, markNotSpamMutation, reportSpamMutation],
-  );
-
-  const handleRestoreMessages = useCallback(
-    async (messageIds: string[], fromFolder: FolderFilterRole) => {
-      if (messageIds.length === 0) {
-        return;
-      }
-      try {
-        const result = await restoreMessagesMutation.mutateAsync({
-          messageIds,
-          targetFolder: "inbox",
-        });
-        applyBatchResult(messageIds, result, {
-          errorTitle: "部分邮件恢复失败",
-          successTitle: (count) =>
-            fromFolder === "archive"
-              ? `已将 ${count} 封邮件移回收件箱`
-              : `已从垃圾箱恢复 ${count} 封邮件`,
-          undoErrorTitle: "撤销恢复失败",
-          onUndo: async (appliedIds) => {
-            if (fromFolder === "archive") {
-              await executeCleanupMutation.mutateAsync({
-                action: "archive",
-                messageIds: appliedIds,
-              });
-            } else if (fromFolder === "trash") {
-              await executeCleanupMutation.mutateAsync({
-                action: "trash",
-                messageIds: appliedIds,
-              });
-            }
-          },
-        });
-      } catch (error) {
-        toast.add({
-          type: "error",
-          title: "恢复邮件失败",
-          description: sanitizeCredentialError(
-            error,
-            undefined,
-            "无法恢复邮件至收件箱，请稍后重试。",
-          ),
-        });
-      }
-    },
-    [applyBatchResult, executeCleanupMutation, restoreMessagesMutation],
-  );
-
-  const handleToggleStar = useCallback(
-    async (messageIds: string[], nextStarred: boolean) => {
-      if (messageIds.length === 0) {
-        return;
-      }
-      try {
-        await setStarredMutation.mutateAsync({
-          messageIds,
-          isStarred: nextStarred,
-        });
-        if (selectedFolder === "starred" && !nextStarred) {
-          clearAffectedSelection(messageIds);
-          showUndoToast({
-            title: `已取消 ${messageIds.length} 封邮件星标`,
-            undoErrorTitle: "恢复星标失败",
-            onUndo: async () => {
-              await setStarredMutation.mutateAsync({
-                messageIds,
-                isStarred: true,
-              });
-            },
-          });
-        }
-      } catch (error) {
-        toast.add({
-          type: "error",
-          title: "更新星标失败",
-          description: sanitizeCredentialError(
-            error,
-            undefined,
-            "无法更新星标状态，请稍后重试。",
-          ),
-        });
-      }
-    },
-    [
-      clearAffectedSelection,
-      selectedFolder,
-      setStarredMutation,
-      showUndoToast,
-    ],
-  );
+  const {
+    handleCleanupApplied,
+    handleArchiveMessages,
+    handleTrashMessages,
+    handleReportSpam,
+    handleMarkNotSpam,
+    handleRestoreMessages,
+    handleToggleStar,
+    handleToggleMessageRead,
+    handleBatchMarkRead,
+  } = useWorkbenchMessageActions({
+    selectedFolder,
+    visibleMessages,
+    selectedMessageId,
+    activeMessageId,
+    isMobile,
+    setSelectedIds,
+    setSelectedMessageId,
+    setMobilePane,
+  });
 
   const handleSelectUnifiedInbox = useCallback(() => {
     setSelectedFolder("inbox");
@@ -717,70 +379,6 @@ export function TuulikWorkbench({
       }
     },
     [visibleMessages],
-  );
-
-  const handleToggleMessageRead = useCallback(
-    (messageId: string, nextIsRead: boolean) => {
-      markReadMutation.mutate(
-        { messageId, isRead: nextIsRead },
-        {
-          onError: (error) => {
-            toast.add({
-              type: "error",
-              title: "更新已读状态失败",
-              description: sanitizeCredentialError(
-                error,
-                undefined,
-                "无法更新邮件已读状态，请稍后重试。",
-              ),
-            });
-          },
-        },
-      );
-    },
-    [markReadMutation],
-  );
-
-  const handleBatchMarkRead = useCallback(
-    async (messageIds: string[], nextIsRead: boolean) => {
-      if (messageIds.length === 0) {
-        return;
-      }
-      const results = await Promise.allSettled(
-        messageIds.map((messageId) =>
-          markReadMutation.mutateAsync({ messageId, isRead: nextIsRead }),
-        ),
-      );
-      const succeededIds = messageIds.filter(
-        (_, index) => results[index]?.status === "fulfilled",
-      );
-      if (succeededIds.length > 0) {
-        showUndoToast({
-          title: nextIsRead
-            ? `已将 ${succeededIds.length} 封邮件标为已读`
-            : `已将 ${succeededIds.length} 封邮件标为未读`,
-          undoErrorTitle: "撤销已读状态失败",
-          onUndo: async () => {
-            await Promise.all(
-              succeededIds.map((messageId) =>
-                markReadMutation.mutateAsync({
-                  messageId,
-                  isRead: !nextIsRead,
-                }),
-              ),
-            );
-          },
-        });
-      }
-      if (succeededIds.length < messageIds.length) {
-        toast.add({
-          type: "error",
-          title: "部分邮件状态更新失败",
-          description: "无法更新部分邮件的已读状态，请稍后重试。",
-        });
-      }
-    },
-    [markReadMutation, showUndoToast],
   );
 
   const shortcutTargetIds = useMemo(() => {
@@ -960,27 +558,13 @@ export function TuulikWorkbench({
       onToggleUnreadOnly={handleToggleUnreadOnly}
       onSelectMessage={handleSelectMessage}
       onToggleMessageRead={handleToggleMessageRead}
-      onToggleStar={(ids, nextStarred) => {
-        void handleToggleStar(ids, nextStarred);
-      }}
-      onArchiveMessages={(ids) => {
-        void handleArchiveMessages(ids);
-      }}
-      onTrashMessages={(ids) => {
-        void handleTrashMessages(ids);
-      }}
-      onReportSpam={(ids) => {
-        void handleReportSpam(ids);
-      }}
-      onRestoreMessages={(ids, fromFolder) => {
-        void handleRestoreMessages(ids, fromFolder);
-      }}
-      onMarkNotSpam={(ids) => {
-        void handleMarkNotSpam(ids);
-      }}
-      onBatchMarkRead={(ids, nextIsRead) => {
-        void handleBatchMarkRead(ids, nextIsRead);
-      }}
+      onToggleStar={handleToggleStar}
+      onArchiveMessages={handleArchiveMessages}
+      onTrashMessages={handleTrashMessages}
+      onReportSpam={handleReportSpam}
+      onRestoreMessages={handleRestoreMessages}
+      onMarkNotSpam={handleMarkNotSpam}
+      onBatchMarkRead={handleBatchMarkRead}
       onLoadMore={handleLoadMore}
       onSync={handleTriggerSync}
       onToggleBatchMode={handleToggleBatchMode}

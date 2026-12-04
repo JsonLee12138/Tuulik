@@ -13,6 +13,7 @@ import type {
   GenerativeProvider,
   HardRuleMatchType,
   HardRuleSource,
+  MessageFolderRole,
   ProviderRegion,
   TriageMarkScope,
   UrgencyLevel,
@@ -649,4 +650,18 @@ const FOLDER_META_BY_ROLE: Record<FolderFilterRole, FolderMeta> = {
 
 export function getFolderMeta(role: FolderFilterRole): FolderMeta {
   return FOLDER_META_BY_ROLE[role];
+}
+
+export function resolveEffectiveMessageFolder(
+  messageFolderRole: MessageFolderRole | undefined,
+  activeFolder: FolderFilterRole,
+): FolderFilterRole {
+  if (
+    messageFolderRole === "archive" ||
+    messageFolderRole === "trash" ||
+    messageFolderRole === "spam"
+  ) {
+    return messageFolderRole;
+  }
+  return activeFolder;
 }

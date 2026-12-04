@@ -41,6 +41,7 @@ import {
   formatDateTimeLabel,
   formatRelativeTime,
   getUrgencyMeta,
+  resolveEffectiveMessageFolder,
 } from "@/lib/format";
 import {
   buildSandboxedMessageSrcDoc,
@@ -445,12 +446,10 @@ export function ReadingPane({
           )}
 
           {(() => {
-            const effectiveFolder: FolderFilterRole =
-              detail.folderRole === "archive" ||
-              detail.folderRole === "trash" ||
-              detail.folderRole === "spam"
-                ? detail.folderRole
-                : activeFolder;
+            const effectiveFolder = resolveEffectiveMessageFolder(
+              detail.folderRole,
+              activeFolder,
+            );
 
             return (
               <>
