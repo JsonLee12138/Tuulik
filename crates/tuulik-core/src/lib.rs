@@ -25,8 +25,9 @@ pub mod storage;
 pub mod triage;
 
 pub use adapters::{
-    ApprovalPrompter, AutostartManager, BackgroundScheduler, KeyStore,
-    NoopPlatformAdapter, NotificationPayload, NotificationSink,
+    ApprovalPrompter, AutostartManager, BackgroundScheduler,
+    DigestBatchPayload, DigestDeliveryMode, KeyStore, NoopPlatformAdapter,
+    NotificationActionIntent, NotificationPayload, NotificationSink,
     NotificationTarget, NotificationTargetKind, OsAuthChallenge,
     OsAuthVerifier, PlatformAdapters, ScheduledTask,
 };
@@ -42,8 +43,9 @@ pub use approval::{
 pub use bell::{
     BellMailEvent, BellRouteOutcome, DigestBufferItem, DigestFlushOutcome,
     PreparedBellAction, PreparedDigestFlush, build_digest_summary_payload,
-    build_instant_payload, dispatch_bell_event, flush_digest_buffer_if_due,
-    is_in_quiet_hours, prepare_bell_dispatch, prepare_due_digest_flush,
+    build_instant_payload, compute_reply_capable, dispatch_bell_event,
+    flush_digest_buffer_if_due, is_in_quiet_hours, prepare_bell_dispatch,
+    prepare_due_digest_flush,
 };
 pub use cleanup::{
     DEFAULT_MUTATION_MAX_RETRIES, MessageProtectionCheck,
@@ -91,13 +93,16 @@ pub use dto_phase3::{
     DEFAULT_AI_CONFIDENCE_THRESHOLD, DEFAULT_GENERATIVE_ENDPOINT,
     DEFAULT_GENERATIVE_MODEL, DEFAULT_LAYA_ENDPOINT, DEFAULT_LAYA_MODEL,
     DecisionSlotConfigDto, DecisionSlotProvider, DeleteRuleRequest,
-    DeleteRuleResponseDto, GenerativeSlotConfigDto, GenerativeSlotProvider,
+    DeleteRuleResponseDto, DigestBatchMessageDto, FailedReplyDraftDto,
+    GenerativeSlotConfigDto, GenerativeSlotProvider, GetOutboundReplyRequest,
     HardRuleMatchType, HardRuleSource, HardRuleSummaryDto,
+    ListDigestBatchRequest, ListDigestBatchResponseDto,
     MarkMessageTriageRequest, MarkMessageTriageResponseDto,
     NotificationPolicyDto, ProbeAiSlotRequest, ProbeAiSlotResponseDto,
-    RulesListResponseDto, TriageMarkScope, parse_hhmm_minutes,
-    validate_ai_engine_config, validate_http_or_https_endpoint,
-    validate_loopback_http_endpoint, validate_notification_policy,
+    RulesListResponseDto, SendQuickReplyRequest, SendQuickReplyResponseDto,
+    TriageMarkScope, parse_hhmm_minutes, validate_ai_engine_config,
+    validate_http_or_https_endpoint, validate_loopback_http_endpoint,
+    validate_notification_policy,
 };
 pub use dto_phase3b_4a::{
     AnalysisStatsDto, BatchApprovalItemResultDto, BatchApprovalResultStatus,

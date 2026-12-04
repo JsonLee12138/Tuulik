@@ -130,6 +130,12 @@ export function useDaemonEvents(options: UseDaemonEventsOptions = {}): void {
         case "resyncRequired":
           pendingRef.current.all = true;
           break;
+        case "quickReplyResult":
+          pendingRef.current.messages = true;
+          pendingRef.current.folderCounts = true;
+          break;
+        case "notificationToast":
+          return;
       }
       scheduleFlush();
     };

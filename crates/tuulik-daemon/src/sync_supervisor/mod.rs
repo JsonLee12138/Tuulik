@@ -111,6 +111,21 @@ pub enum DaemonEvent {
     ResyncRequired {
         lagged: u64,
     },
+    #[serde(rename_all = "camelCase")]
+    QuickReplyResult {
+        reply_id: String,
+        message_id: String,
+        account_id: String,
+        recipient_email: String,
+        status: String,
+        error_message: Option<String>,
+    },
+    #[serde(rename_all = "camelCase")]
+    NotificationToast {
+        kind: String,
+        title: String,
+        description: String,
+    },
 }
 
 /// Live per-account status snapshot maintained lock-free across `.await` points.

@@ -39,10 +39,12 @@ use tuulik_core::{
     DeleteAccountResponseDto, DeleteCredentialRequest,
     DeleteCredentialResponse, DeleteRuleRequest, DeleteRuleResponseDto,
     DetectMailProviderRequest, DistillationRunSummaryDto, DistillationTier,
-    ExecuteCleanupRequest, ExecuteCleanupResponseDto, FolderCountsDto,
-    GetAnalysisStatsRequest, GetFolderCountsRequest, GetMessageDetailRequest,
-    ListDistillationRunsRequest, ListDistillationRunsResponseDto,
-    ListMessagesRequest, MarkMessageReadRequest, MarkMessageReadResponseDto,
+    ExecuteCleanupRequest, ExecuteCleanupResponseDto, FailedReplyDraftDto,
+    FolderCountsDto, GetAnalysisStatsRequest, GetFolderCountsRequest,
+    GetMessageDetailRequest, GetOutboundReplyRequest, ListDigestBatchRequest,
+    ListDigestBatchResponseDto, ListDistillationRunsRequest,
+    ListDistillationRunsResponseDto, ListMessagesRequest,
+    MarkMessageReadRequest, MarkMessageReadResponseDto,
     MarkMessageTriageRequest, MarkMessageTriageResponseDto, MarkNotSpamRequest,
     MessageDetailDto, MessageFolderActionResponseDto, MessageListResponseDto,
     MessageSearchHitDto, MessageUnsubscribeInfo, NotificationPolicyDto,
@@ -53,13 +55,14 @@ use tuulik_core::{
     ResolveApprovalBatchResponseDto, RestoreMessagesRequest,
     RollbackDistillationRunRequest, RollbackDistillationRunResponseDto,
     RulesListResponseDto, RunDistillationRequest, SaveCredentialRequest,
-    SearchMessagesRequest, SetAutostartEnabledRequest,
-    SetMessageStarredRequest, SetMessageStarredResponseDto,
-    StartOAuthLoginRequest, StartOAuthLoginResponseDto,
-    TestAccountConnectionRequest, TestAccountConnectionResponseDto,
-    TraySyncSummaryDto, TriggerAccountSyncRequest, TriggerSyncResponseDto,
-    TuulikService, UnsubscribeMethod, UnsubscribeSenderRequest,
-    UnsubscribeSenderResponseDto, UnsubscribeStatus, write_atomic_private,
+    SearchMessagesRequest, SendQuickReplyRequest, SendQuickReplyResponseDto,
+    SetAutostartEnabledRequest, SetMessageStarredRequest,
+    SetMessageStarredResponseDto, StartOAuthLoginRequest,
+    StartOAuthLoginResponseDto, TestAccountConnectionRequest,
+    TestAccountConnectionResponseDto, TraySyncSummaryDto,
+    TriggerAccountSyncRequest, TriggerSyncResponseDto, TuulikService,
+    UnsubscribeMethod, UnsubscribeSenderRequest, UnsubscribeSenderResponseDto,
+    UnsubscribeStatus, write_atomic_private,
 };
 use tuulik_mail::{
     DEFAULT_OAUTH_CALLBACK_TIMEOUT, ProviderRegistry,
@@ -1040,6 +1043,33 @@ impl IpcDispatcher {
         self.service.save_notification_policy(policy)
     }
 
+    pub fn send_quick_reply(
+        &self,
+        _req: &SendQuickReplyRequest,
+    ) -> Result<SendQuickReplyResponseDto, CoreError> {
+        Err(CoreError::Adapter(
+            "send_quick_reply is not implemented in PR 0 contract stub"
+                .to_owned(),
+        ))
+    }
+
+    pub fn list_digest_batch_messages(
+        &self,
+        req: &ListDigestBatchRequest,
+    ) -> Result<ListDigestBatchResponseDto, CoreError> {
+        Ok(ListDigestBatchResponseDto {
+            batch_id: req.batch_id.clone(),
+            items: Vec::new(),
+        })
+    }
+
+    pub const fn get_outbound_reply(
+        &self,
+        _reply_id: &str,
+    ) -> Result<Option<FailedReplyDraftDto>, CoreError> {
+        Ok(None)
+    }
+
     pub fn record_message_behavior(
         &self,
         req: &RecordMessageBehaviorRequest,
@@ -1307,6 +1337,19 @@ impl IpcDispatcher {
             "save_notification_policy" | "bell.save_policy" => {
                 let payload: NotificationPolicyDto = parse_ipc_params(params)?;
                 serde_json::to_value(self.save_notification_policy(&payload)?)?
+            }
+            "send_quick_reply" | "mail.send_quick_reply" => {
+                let req: SendQuickReplyRequest = parse_ipc_params(params)?;
+                serde_json::to_value(self.send_quick_reply(&req)?)?
+            }
+            "list_digest_batch_messages"
+            | "bell.list_digest_batch_messages" => {
+                let req: ListDigestBatchRequest = parse_ipc_params(params)?;
+                serde_json::to_value(self.list_digest_batch_messages(&req)?)?
+            }
+            "get_outbound_reply" | "mail.get_outbound_reply" => {
+                let req: GetOutboundReplyRequest = parse_ipc_params(params)?;
+                serde_json::to_value(self.get_outbound_reply(&req.reply_id)?)?
             }
             "record_message_behavior" | "analytics.record_behavior" => {
                 let req: RecordMessageBehaviorRequest =
@@ -1770,6 +1813,34 @@ impl IpcClient {
     ) -> Result<NotificationPolicyDto, IpcError> {
         let params = serde_json::to_value(policy)?;
         self.call("save_notification_policy", params)
+    }
+
+    pub fn send_quick_reply(
+        &mut self,
+        req: &SendQuickReplyRequest,
+    ) -> Result<SendQuickReplyResponseDto, IpcError> {
+        let params = serde_json::to_value(req)?;
+        self.call("send_quick_reply", params)
+    }
+
+    pub fn list_digest_batch_messages(
+        &mut self,
+        batch_id: &str,
+    ) -> Result<ListDigestBatchResponseDto, IpcError> {
+        let params = serde_json::to_value(ListDigestBatchRequest {
+            batch_id: batch_id.to_owned(),
+        })?;
+        self.call("list_digest_batch_messages", params)
+    }
+
+    pub fn get_outbound_reply(
+        &mut self,
+        reply_id: &str,
+    ) -> Result<Option<FailedReplyDraftDto>, IpcError> {
+        let params = serde_json::to_value(GetOutboundReplyRequest {
+            reply_id: reply_id.to_owned(),
+        })?;
+        self.call("get_outbound_reply", params)
     }
 
     pub fn record_message_behavior(

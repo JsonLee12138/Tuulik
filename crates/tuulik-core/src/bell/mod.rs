@@ -8,9 +8,9 @@ pub mod scheduler;
 pub use self::digest_buffer::{DigestBufferItem, build_digest_summary_payload};
 pub use self::scheduler::{
     BellMailEvent, BellRouteOutcome, DigestFlushOutcome, PreparedBellAction,
-    PreparedDigestFlush, build_instant_payload, dispatch_bell_event,
-    flush_digest_buffer_if_due, is_in_quiet_hours, prepare_bell_dispatch,
-    prepare_due_digest_flush,
+    PreparedDigestFlush, build_instant_payload, compute_reply_capable,
+    dispatch_bell_event, flush_digest_buffer_if_due, is_in_quiet_hours,
+    prepare_bell_dispatch, prepare_due_digest_flush,
 };
 
 #[cfg(test)]
@@ -21,7 +21,8 @@ mod tests {
 
     use super::{
         BellMailEvent, BellRouteOutcome, DigestFlushOutcome,
-        dispatch_bell_event, flush_digest_buffer_if_due, is_in_quiet_hours,
+        compute_reply_capable, dispatch_bell_event, flush_digest_buffer_if_due,
+        is_in_quiet_hours,
     };
     use crate::adapters::{NotificationPayload, NotificationSink};
     use crate::domain::{AuthMode, SyncStatus, TriageSource, Urgency};
@@ -144,6 +145,7 @@ mod tests {
             otp_action_hint: Some("一键复制验证码 482910".to_owned()),
             matched_pinned_silent_rule: false,
             received_at: 1_700_000_001,
+            reply_capable: false,
         };
         let res1 = dispatch_bell_event(
             &storage,
@@ -197,6 +199,7 @@ mod tests {
             otp_action_hint: None,
             matched_pinned_silent_rule: false,
             received_at: 1_700_000_003,
+            reply_capable: false,
         };
         let res3 = dispatch_bell_event(
             &storage,
@@ -224,6 +227,7 @@ mod tests {
             quiet_hours_end: "08:00".to_owned(),
             otp_bypass_quiet_hours: true,
             otp_bypass_silent: true,
+            ..NotificationPolicyDto::default()
         };
 
         // Session 1: enqueue two digest items, then simulate daemon restart.
@@ -250,6 +254,7 @@ mod tests {
                     otp_action_hint: None,
                     matched_pinned_silent_rule: false,
                     received_at: 1_700_000_000,
+                    reply_capable: false,
                 };
                 let outcome = dispatch_bell_event(
                     &storage,
@@ -414,6 +419,7 @@ mod tests {
                 otp_action_hint: None,
                 matched_pinned_silent_rule: false,
                 received_at: 1_700_000_000,
+                reply_capable: true,
             };
             svc_t1
                 .route_bell_notification(&evt, "10:00")
@@ -450,6 +456,7 @@ mod tests {
             otp_action_hint: None,
             matched_pinned_silent_rule: false,
             received_at: 1_700_000_000,
+            reply_capable: false,
         };
         service
             .route_bell_notification(&digest_evt, "10:00")
@@ -478,5 +485,66 @@ mod tests {
         ));
         assert_eq!(service.count_pending_digest_items().expect("cnt"), 0);
         assert_eq!(sink.sent.lock().expect("lock").len(), 2);
+    }
+
+    #[test]
+    fn compute_reply_capable_enforces_human_direct_mail_guards() {
+        assert!(compute_reply_capable(
+            "alice@example.com",
+            None,
+            Some("me@example.com"),
+            false,
+            false,
+        ));
+        assert!(compute_reply_capable(
+            "bounce@mailer.example.com",
+            Some("human@partner.io"),
+            Some("me@example.com"),
+            false,
+            false,
+        ));
+        // Reject OTP, mailing list, self-sent, no-reply, and malformed addresses.
+        assert!(!compute_reply_capable(
+            "alice@example.com",
+            None,
+            Some("me@example.com"),
+            false,
+            true,
+        ));
+        assert!(!compute_reply_capable(
+            "alice@example.com",
+            None,
+            Some("me@example.com"),
+            true,
+            false,
+        ));
+        assert!(!compute_reply_capable(
+            "me@example.com",
+            None,
+            Some("ME@example.com"),
+            false,
+            false,
+        ));
+        assert!(!compute_reply_capable(
+            "no-reply@service.test",
+            None,
+            Some("me@example.com"),
+            false,
+            false,
+        ));
+        assert!(!compute_reply_capable(
+            "noreply+123@service.test",
+            None,
+            Some("me@example.com"),
+            false,
+            false,
+        ));
+        assert!(!compute_reply_capable(
+            "invalid-email",
+            None,
+            None,
+            false,
+            false,
+        ));
     }
 }

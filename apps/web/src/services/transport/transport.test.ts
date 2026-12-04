@@ -591,6 +591,7 @@ describe("Tuulik Transport Layer", () => {
       quietHoursEnd: "08:00",
       otpBypassQuietHours: true,
       otpBypassSilent: true,
+      digestDeliveryMode: "nativeThreadStack" as const,
     };
 
     const invoker = vi.fn(async (command: string) => {
@@ -1459,5 +1460,77 @@ describe("Tuulik Transport Layer", () => {
     const remainingAccounts = await transport.listAccounts();
     expect(remainingAccounts.some((acc) => acc.id === "acc-qq-archive")).toBe(false);
     expect((await transport.getFolderCounts()).inboxTotal).toBeLessThan(14);
+  });
+
+  it("supports PR 0 quick reply & digest batch contract stubs in TauriTransport and BrowserMockTransport", async () => {
+    const replyResult = {
+      replyId: "rep-1",
+      status: "sent",
+      recipientEmail: "peer@example.com",
+      sentMessageId: "msg-sent-1",
+      rfcMessageId: "<rep-1@tuulik.local>",
+      errorMessage: null,
+    };
+    const batchResult = {
+      batchId: "batch-1",
+      items: [],
+    };
+    const failedDraft = {
+      replyId: "rep-err",
+      accountId: "acc-1",
+      parentMessageId: "msg-1",
+      recipientEmail: "peer@example.com",
+      subject: "Re: Test",
+      bodyText: "Draft body",
+      status: "failed",
+      errorMessage: "535 auth",
+      createdAt: 1_700_000_000,
+    };
+
+    const invoker = vi.fn(async (command: string) => {
+      switch (command) {
+        case TUULIK_COMMANDS.sendQuickReply:
+          return replyResult;
+        case TUULIK_COMMANDS.listDigestBatchMessages:
+          return batchResult;
+        case TUULIK_COMMANDS.getOutboundReply:
+          return failedDraft;
+        default:
+          throw new Error(`Unexpected command: ${command}`);
+      }
+    });
+
+    const tauri = new TauriTransport(
+      invoker as <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>,
+    );
+    expect(
+      await tauri.sendQuickReply({
+        parentMessageId: "msg-1",
+        bodyText: "OK",
+        idempotencyKey: "idem-1",
+      }),
+    ).toEqual(replyResult);
+    expect(
+      await tauri.listDigestBatchMessages({ batchId: "batch-1" }),
+    ).toEqual(batchResult);
+    expect(await tauri.getOutboundReply({ replyId: "rep-err" })).toEqual(
+      failedDraft,
+    );
+
+    const mock = new BrowserMockTransport();
+    expect((await mock.getNotificationPolicy()).digestDeliveryMode).toBe(
+      "nativeThreadStack",
+    );
+    expect(await mock.listDigestBatchMessages({ batchId: "batch-9" })).toEqual({
+      batchId: "batch-9",
+      items: [],
+    });
+    expect(await mock.getOutboundReply({ replyId: "rep-missing" })).toBeNull();
+    await expect(
+      mock.sendQuickReply({
+        parentMessageId: "msg-1",
+        bodyText: "Hello",
+      }),
+    ).rejects.toThrow("PR 0 contract stub");
   });
 });

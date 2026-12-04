@@ -191,7 +191,14 @@ pub fn build_digest_summary_payload(
             folder_role: Some("inbox".to_owned()),
             category_id: single_category,
             message_id: single_message,
+            action_intent: None,
+            digest_batch_id: None,
+            failed_reply_id: None,
         }),
+        thread_group_id: None,
+        silent_delivery: false,
+        reply_capable: false,
+        digest_batch_id: None,
     })
 }
 

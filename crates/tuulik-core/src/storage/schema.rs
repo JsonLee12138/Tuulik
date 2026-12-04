@@ -15,6 +15,65 @@ const SCHEMA_VERSION_6: i64 = 6;
 const SCHEMA_VERSION_7: i64 = 7;
 const SCHEMA_VERSION_8: i64 = 8;
 const SCHEMA_VERSION_9: i64 = 9;
+const SCHEMA_VERSION_10: i64 = 10;
+
+const MIGRATION_V10_COLUMNS: &[(&str, &str, &str)] = &[
+    (
+        "messages",
+        "rfc_message_id",
+        "ALTER TABLE messages ADD COLUMN rfc_message_id TEXT;",
+    ),
+    (
+        "messages",
+        "reply_to_email",
+        "ALTER TABLE messages ADD COLUMN reply_to_email TEXT;",
+    ),
+    (
+        "messages",
+        "in_reply_to",
+        "ALTER TABLE messages ADD COLUMN in_reply_to TEXT;",
+    ),
+    (
+        "messages",
+        "references_header",
+        "ALTER TABLE messages ADD COLUMN references_header TEXT;",
+    ),
+    (
+        "digest_buffer",
+        "flush_batch_id",
+        "ALTER TABLE digest_buffer ADD COLUMN flush_batch_id TEXT;",
+    ),
+    (
+        "notification_policy",
+        "digest_delivery_mode",
+        "ALTER TABLE notification_policy ADD COLUMN digest_delivery_mode TEXT NOT NULL DEFAULT 'nativeThreadStack';",
+    ),
+];
+
+const MIGRATION_V10_SQL: &str = r"
+CREATE TABLE IF NOT EXISTS outbound_replies (
+    id                TEXT PRIMARY KEY,
+    idempotency_key   TEXT NOT NULL UNIQUE,
+    account_id        TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    parent_message_id TEXT NOT NULL,
+    recipient_email   TEXT NOT NULL,
+    subject           TEXT NOT NULL,
+    body_text         TEXT NOT NULL,
+    rfc_message_id    TEXT NOT NULL,
+    status            TEXT NOT NULL,
+    smtp_response     TEXT,
+    error_message     TEXT,
+    created_at        INTEGER NOT NULL,
+    sent_at           INTEGER
+);
+
+CREATE INDEX IF NOT EXISTS idx_messages_rfc_message_id
+    ON messages (account_id, rfc_message_id);
+CREATE INDEX IF NOT EXISTS idx_digest_buffer_batch
+    ON digest_buffer (flush_batch_id, enqueued_at DESC);
+CREATE INDEX IF NOT EXISTS idx_outbound_replies_parent_created
+    ON outbound_replies (parent_message_id, created_at DESC);
+";
 
 const MIGRATION_V9_SQL: &str = r"
 CREATE INDEX IF NOT EXISTS idx_messages_account_folder_list
@@ -675,6 +734,22 @@ impl Storage {
             tx.commit()?;
         }
 
+        if current_version < SCHEMA_VERSION_10 {
+            let tx = self.conn.transaction()?;
+            for &(table, column, alter_sql) in MIGRATION_V10_COLUMNS {
+                if !table_has_column(&tx, table, column)? {
+                    tx.execute_batch(alter_sql)?;
+                }
+            }
+            tx.execute_batch(MIGRATION_V10_SQL)?;
+            tx.execute(
+                "INSERT OR IGNORE INTO schema_migrations (version, applied_at)
+                 VALUES (?1, strftime('%s', 'now'))",
+                params![SCHEMA_VERSION_10],
+            )?;
+            tx.commit()?;
+        }
+
         Ok(())
     }
 
@@ -699,4 +774,21 @@ impl Storage {
         let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
         rows.collect::<Result<Vec<_>, _>>().map_err(CoreError::from)
     }
+}
+
+fn table_has_column(
+    tx: &rusqlite::Transaction<'_>,
+    table: &str,
+    column: &str,
+) -> Result<bool, CoreError> {
+    let pragma = format!("PRAGMA table_info({table})");
+    let mut stmt = tx.prepare(&pragma)?;
+    let mut rows = stmt.query([])?;
+    while let Some(row) = rows.next()? {
+        let name: String = row.get(1)?;
+        if name == column {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }

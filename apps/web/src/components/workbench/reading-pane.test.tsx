@@ -77,6 +77,9 @@ function createTauriMockTransport(): TuulikTransport {
       mock.getOsNotificationPermissionStatus(),
     requestOsNotificationPermission: () =>
       mock.requestOsNotificationPermission(),
+    sendQuickReply: (input) => mock.sendQuickReply(input),
+    listDigestBatchMessages: (input) => mock.listDigestBatchMessages(input),
+    getOutboundReply: (input) => mock.getOutboundReply(input),
   };
 }
 

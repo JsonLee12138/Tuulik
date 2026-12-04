@@ -386,6 +386,14 @@ export interface DeleteRuleResult {
   deleted: boolean;
 }
 
+export type DigestDeliveryMode = "nativeThreadStack" | "singleSummaryCard";
+
+export type NotificationActionIntent =
+  | "openMessage"
+  | "openQuickReply"
+  | "openDigestBatch"
+  | "retryFailedReply";
+
 export interface NotificationPolicy {
   digestIntervalMinutes: number;
   digestFixedTimes: string[];
@@ -394,9 +402,72 @@ export interface NotificationPolicy {
   quietHoursEnd: string;
   otpBypassQuietHours: boolean;
   otpBypassSilent: boolean;
+  digestDeliveryMode: DigestDeliveryMode;
 }
 
-export type SaveNotificationPolicyInput = NotificationPolicy;
+export type SaveNotificationPolicyInput = Omit<
+  NotificationPolicy,
+  "digestDeliveryMode"
+> & {
+  digestDeliveryMode?: DigestDeliveryMode;
+};
+
+export interface SendQuickReplyInput {
+  parentMessageId: string;
+  bodyText: string;
+  idempotencyKey?: string | null;
+}
+
+export type SendQuickReplyRequest = SendQuickReplyInput;
+
+export interface SendQuickReplyResult {
+  replyId: string;
+  status: string;
+  recipientEmail: string;
+  sentMessageId: string | null;
+  rfcMessageId: string | null;
+  errorMessage: string | null;
+}
+
+export type SendQuickReplyResponseDto = SendQuickReplyResult;
+
+export interface ListDigestBatchInput {
+  batchId: string;
+}
+
+export interface DigestBatchMessageDto {
+  id: string;
+  messageId: string;
+  accountId: string;
+  categoryId: string;
+  categoryName: string;
+  fromEmail: string;
+  subject: string;
+  aiSummary: string | null;
+  enqueuedAt: number;
+  replyCapable: boolean;
+}
+
+export interface ListDigestBatchResponseDto {
+  batchId: string;
+  items: DigestBatchMessageDto[];
+}
+
+export interface GetOutboundReplyInput {
+  replyId: string;
+}
+
+export interface FailedReplyDraftDto {
+  replyId: string;
+  accountId: string;
+  parentMessageId: string;
+  recipientEmail: string;
+  subject: string;
+  bodyText: string;
+  status: string;
+  errorMessage: string | null;
+  createdAt: number;
+}
 
 export type MessageBehaviorAction =
   | "opened"
@@ -726,6 +797,21 @@ export type DaemonEventPayload =
   | {
       event: "resyncRequired";
       lagged: number;
+    }
+  | {
+      event: "quickReplyResult";
+      replyId: string;
+      messageId: string;
+      accountId: string;
+      recipientEmail: string;
+      status: string;
+      errorMessage: string | null;
+    }
+  | {
+      event: "notificationToast";
+      kind: string;
+      title: string;
+      description: string;
     };
 
 export type NotificationTargetKind = "message" | "digest" | "account";
@@ -736,6 +822,9 @@ export interface NotificationTarget {
   folderRole: string | null;
   categoryId: string | null;
   messageId: string | null;
+  actionIntent?: NotificationActionIntent | null;
+  digestBatchId?: string | null;
+  failedReplyId?: string | null;
 }
 
 export interface NotificationNavigationEvent {
@@ -795,6 +884,9 @@ export const TUULIK_COMMANDS = {
   consumePendingNotificationTarget: "consume_pending_notification_target",
   getOsNotificationPermissionStatus: "get_os_notification_permission_status",
   requestOsNotificationPermission: "request_os_notification_permission",
+  sendQuickReply: "send_quick_reply",
+  listDigestBatchMessages: "list_digest_batch_messages",
+  getOutboundReply: "get_outbound_reply",
 } as const;
 
 export type TuulikCommandName = (typeof TUULIK_COMMANDS)[keyof typeof TUULIK_COMMANDS];
@@ -858,4 +950,11 @@ export interface TuulikTransport {
   consumePendingNotificationTarget(): Promise<NotificationNavigationEvent | null>;
   getOsNotificationPermissionStatus(): Promise<OsNotificationPermissionStatus>;
   requestOsNotificationPermission(): Promise<OsNotificationPermissionStatus>;
+  sendQuickReply(input: SendQuickReplyInput): Promise<SendQuickReplyResult>;
+  listDigestBatchMessages(
+    input: ListDigestBatchInput,
+  ): Promise<ListDigestBatchResponseDto>;
+  getOutboundReply(
+    input: GetOutboundReplyInput,
+  ): Promise<FailedReplyDraftDto | null>;
 }

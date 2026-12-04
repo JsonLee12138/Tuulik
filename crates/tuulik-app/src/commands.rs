@@ -16,8 +16,9 @@ use tuulik_core::{
     CleanupPlanDto, CleanupScope, CreateAccountRequest, CredentialKind,
     CredentialSummaryDto, DaemonStatusDto, DecisionSlotConfigDto,
     DeleteAccountResponseDto, DeleteCredentialResponse, DeleteRuleResponseDto,
-    DistillationRunSummaryDto, DistillationTier, ExecuteCleanupRequest,
-    ExecuteCleanupResponseDto, FolderCountsDto, GenerativeSlotConfigDto,
+    DigestDeliveryMode, DistillationRunSummaryDto, DistillationTier,
+    ExecuteCleanupRequest, ExecuteCleanupResponseDto, FailedReplyDraftDto,
+    FolderCountsDto, GenerativeSlotConfigDto, ListDigestBatchResponseDto,
     ListDistillationRunsResponseDto, ListMessagesRequest,
     MarkMessageReadResponseDto, MarkMessageTriageRequest,
     MarkMessageTriageResponseDto, MarkNotSpamRequest, MessageBehaviorAction,
@@ -29,11 +30,11 @@ use tuulik_core::{
     ResolveApprovalBatchResponseDto, RestoreMessagesRequest,
     RollbackDistillationRunResponseDto, RulesListResponseDto,
     RunDistillationRequest, SaveCredentialRequest, SearchMessagesRequest,
-    SetMessageStarredRequest, SetMessageStarredResponseDto,
-    StartOAuthLoginRequest, StartOAuthLoginResponseDto,
-    TestAccountConnectionRequest, TestAccountConnectionResponseDto,
-    TraySyncSummaryDto, TriageMarkScope, TriggerSyncResponseDto,
-    UnsubscribeSenderResponseDto, Urgency,
+    SendQuickReplyRequest, SendQuickReplyResponseDto, SetMessageStarredRequest,
+    SetMessageStarredResponseDto, StartOAuthLoginRequest,
+    StartOAuthLoginResponseDto, TestAccountConnectionRequest,
+    TestAccountConnectionResponseDto, TraySyncSummaryDto, TriageMarkScope,
+    TriggerSyncResponseDto, UnsubscribeSenderResponseDto, Urgency,
 };
 
 use crate::ipc_client::DaemonBridge;
@@ -859,6 +860,7 @@ pub async fn save_notification_policy(
     quiet_hours_end: String,
     otp_bypass_quiet_hours: bool,
     otp_bypass_silent: bool,
+    digest_delivery_mode: Option<DigestDeliveryMode>,
 ) -> Result<NotificationPolicyDto, String> {
     let policy = NotificationPolicyDto {
         digest_interval_minutes,
@@ -868,6 +870,7 @@ pub async fn save_notification_policy(
         quiet_hours_end,
         otp_bypass_quiet_hours,
         otp_bypass_silent,
+        digest_delivery_mode: digest_delivery_mode.unwrap_or_default(),
     };
     let bridge = state.bridge.clone();
     run_blocking_ipc(bridge, move |b| b.save_notification_policy(&policy)).await
@@ -1259,4 +1262,54 @@ pub async fn request_os_notification_permission(
     tauri::async_runtime::spawn_blocking(move || sink.request_permission())
         .await
         .map_err(|err| format!("notification permission request failed: {err}"))
+}
+
+/// PR 0 contract entry: `send_quick_reply` (`JSO-442` / `JSO-445`).
+#[tauri::command]
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "Tauri command macro injects arguments and tauri::State by value"
+)]
+pub async fn send_quick_reply(
+    state: State<'_, AppState>,
+    parent_message_id: String,
+    body_text: String,
+    idempotency_key: Option<String>,
+) -> Result<SendQuickReplyResponseDto, String> {
+    let req = SendQuickReplyRequest {
+        parent_message_id,
+        body_text,
+        idempotency_key,
+    };
+    let bridge = state.bridge.clone();
+    run_blocking_ipc(bridge, move |b| b.send_quick_reply(&req)).await
+}
+
+/// PR 0 contract entry: `list_digest_batch_messages` (`JSO-442` / `JSO-444`).
+#[tauri::command]
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "Tauri command macro injects arguments and tauri::State by value"
+)]
+pub async fn list_digest_batch_messages(
+    state: State<'_, AppState>,
+    batch_id: String,
+) -> Result<ListDigestBatchResponseDto, String> {
+    let bridge = state.bridge.clone();
+    run_blocking_ipc(bridge, move |b| b.list_digest_batch_messages(&batch_id))
+        .await
+}
+
+/// PR 0 contract entry: `get_outbound_reply` (`JSO-442` / `JSO-445`).
+#[tauri::command]
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "Tauri command macro injects arguments and tauri::State by value"
+)]
+pub async fn get_outbound_reply(
+    state: State<'_, AppState>,
+    reply_id: String,
+) -> Result<Option<FailedReplyDraftDto>, String> {
+    let bridge = state.bridge.clone();
+    run_blocking_ipc(bridge, move |b| b.get_outbound_reply(&reply_id)).await
 }

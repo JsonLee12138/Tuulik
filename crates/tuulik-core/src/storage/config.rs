@@ -4,6 +4,7 @@
 use rusqlite::{OptionalExtension, params};
 
 use super::{Storage, parse_db_enum};
+use crate::adapters::DigestDeliveryMode;
 use crate::dto_phase3::{
     AiEngineConfigDto, CliPreset, DecisionSlotConfigDto, DecisionSlotProvider,
     GenerativeSlotConfigDto, GenerativeSlotProvider, NotificationPolicyDto,
@@ -218,7 +219,8 @@ impl Storage {
                 "SELECT
                     digest_interval_minutes, digest_fixed_times_json,
                     quiet_hours_enabled, quiet_hours_start, quiet_hours_end,
-                    otp_bypass_quiet_hours, otp_bypass_silent
+                    otp_bypass_quiet_hours, otp_bypass_silent,
+                    digest_delivery_mode
                  FROM notification_policy
                  WHERE id = 1",
                 [],
@@ -228,8 +230,14 @@ impl Storage {
                     let quiet_enabled: i64 = r.get(2)?;
                     let otp_quiet: i64 = r.get(5)?;
                     let otp_silent: i64 = r.get(6)?;
+                    let mode_raw: String = r.get(7)?;
                     let digest_fixed_times: Vec<String> =
                         serde_json::from_str(&times_json).unwrap_or_default();
+                    let digest_delivery_mode = parse_db_enum(
+                        7,
+                        &mode_raw,
+                        DigestDeliveryMode::from_db,
+                    )?;
                     Ok(NotificationPolicyDto {
                         digest_interval_minutes: interval.clamp(1, 1_440)
                             as u32,
@@ -239,6 +247,7 @@ impl Storage {
                         quiet_hours_end: r.get(4)?,
                         otp_bypass_quiet_hours: otp_quiet != 0,
                         otp_bypass_silent: otp_silent != 0,
+                        digest_delivery_mode,
                     })
                 },
             )
@@ -259,8 +268,9 @@ impl Storage {
             "INSERT INTO notification_policy (
                 id, digest_interval_minutes, digest_fixed_times_json,
                 quiet_hours_enabled, quiet_hours_start, quiet_hours_end,
-                otp_bypass_quiet_hours, otp_bypass_silent, updated_at
-            ) VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                otp_bypass_quiet_hours, otp_bypass_silent,
+                digest_delivery_mode, updated_at
+            ) VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
             ON CONFLICT(id) DO UPDATE SET
                 digest_interval_minutes = excluded.digest_interval_minutes,
                 digest_fixed_times_json = excluded.digest_fixed_times_json,
@@ -269,6 +279,7 @@ impl Storage {
                 quiet_hours_end = excluded.quiet_hours_end,
                 otp_bypass_quiet_hours = excluded.otp_bypass_quiet_hours,
                 otp_bypass_silent = excluded.otp_bypass_silent,
+                digest_delivery_mode = excluded.digest_delivery_mode,
                 updated_at = excluded.updated_at",
             params![
                 i64::from(policy.digest_interval_minutes),
@@ -278,6 +289,7 @@ impl Storage {
                 policy.quiet_hours_end,
                 i32::from(policy.otp_bypass_quiet_hours),
                 i32::from(policy.otp_bypass_silent),
+                policy.digest_delivery_mode.as_str(),
                 updated_at,
             ],
         )?;

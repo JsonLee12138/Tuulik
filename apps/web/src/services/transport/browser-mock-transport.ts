@@ -29,11 +29,15 @@ import type {
   DetectMailProviderInput,
   DistillationRunSummary,
   ExecuteCleanupInput,
+  FailedReplyDraftDto,
   FolderCounts,
   GetAnalysisStatsInput,
   GetFolderCountsInput,
   GetMessageDetailInput,
+  GetOutboundReplyInput,
   HardRuleSummary,
+  ListDigestBatchInput,
+  ListDigestBatchResponseDto,
   ListDistillationRunsInput,
   ListDistillationRunsResult,
   ListMessagesInput,
@@ -67,6 +71,8 @@ import type {
   SaveCredentialInput,
   SaveNotificationPolicyInput,
   SearchMessagesInput,
+  SendQuickReplyInput,
+  SendQuickReplyResult,
   SetAutostartEnabledInput,
   SetMessageStarredInput,
   SetMessageStarredResult,
@@ -316,6 +322,7 @@ export const DEFAULT_MOCK_NOTIFICATION_POLICY: NotificationPolicy = {
   quietHoursEnd: "08:00",
   otpBypassQuietHours: true,
   otpBypassSilent: true,
+  digestDeliveryMode: "nativeThreadStack",
 };
 
 export const DEFAULT_MOCK_HARD_RULES: HardRuleSummary[] = [
@@ -2428,6 +2435,8 @@ export class BrowserMockTransport implements TuulikTransport {
       quietHoursEnd: input.quietHoursEnd.trim(),
       otpBypassQuietHours: Boolean(input.otpBypassQuietHours),
       otpBypassSilent: Boolean(input.otpBypassSilent),
+      digestDeliveryMode:
+        input.digestDeliveryMode ?? this.notificationPolicy.digestDeliveryMode,
     };
 
     this.notificationPolicy = cloneNotificationPolicy(nextPolicy);
@@ -3503,6 +3512,31 @@ export class BrowserMockTransport implements TuulikTransport {
       this.osNotificationPermissionStatus = "granted";
     }
     return this.osNotificationPermissionStatus;
+  }
+
+  async sendQuickReply(_input: SendQuickReplyInput): Promise<SendQuickReplyResult> {
+    await wait(this.delayMs);
+    this.maybeThrow("sendQuickReply");
+    throw new Error("send_quick_reply is not implemented in PR 0 contract stub");
+  }
+
+  async listDigestBatchMessages(
+    input: ListDigestBatchInput,
+  ): Promise<ListDigestBatchResponseDto> {
+    await wait(this.delayMs);
+    this.maybeThrow("listDigestBatchMessages");
+    return {
+      batchId: input.batchId,
+      items: [],
+    };
+  }
+
+  async getOutboundReply(
+    _input: GetOutboundReplyInput,
+  ): Promise<FailedReplyDraftDto | null> {
+    await wait(this.delayMs);
+    this.maybeThrow("getOutboundReply");
+    return null;
   }
 }
 

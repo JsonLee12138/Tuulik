@@ -45,6 +45,10 @@ fn tri_platform_factories_compile_and_render_all_three_oses() {
         urgency: Urgency::Instant,
         otp_code: Some("123456".to_owned()),
         target: None,
+        thread_group_id: None,
+        silent_delivery: false,
+        reply_capable: false,
+        digest_batch_id: None,
     };
 
     for os in [DesktopOs::MacOs, DesktopOs::Linux, DesktopOs::Windows] {
@@ -299,6 +303,10 @@ fn linux_notification_inserts_option_terminator_before_untrusted_title() {
             urgency: Urgency::Instant,
             otp_code: None,
             target: None,
+            thread_group_id: None,
+            silent_delivery: false,
+            reply_capable: false,
+            digest_batch_id: None,
         });
         let sep_idx = plan
             .args
@@ -2172,5 +2180,70 @@ async fn probe_and_sync_share_imap_limiter_key_and_daemon_server_injects_shared_
         "DaemonServer production TLS probe must dial after permit release: {probe_res:?}"
     );
     assert_eq!(hits.load(Ordering::SeqCst), 2);
+    server.shutdown();
+}
+
+#[test]
+fn pr0_daemon_events_and_ipc_contract_stubs_round_trip() {
+    use tuulik_core::{SendQuickReplyRequest, TuulikService};
+
+    use crate::{DaemonConfig, DaemonEvent, DaemonServer, IpcClient, IpcError};
+
+    let quick_reply_evt = DaemonEvent::QuickReplyResult {
+        reply_id: "rep-1".to_owned(),
+        message_id: "msg-1".to_owned(),
+        account_id: "acc-1".to_owned(),
+        recipient_email: "peer@example.com".to_owned(),
+        status: "sent".to_owned(),
+        error_message: None,
+    };
+    let qr_json = serde_json::to_value(&quick_reply_evt).expect("serialize");
+    assert_eq!(qr_json["event"], "quickReplyResult");
+    assert_eq!(qr_json["replyId"], "rep-1");
+    assert_eq!(qr_json["recipientEmail"], "peer@example.com");
+
+    let toast_evt = DaemonEvent::NotificationToast {
+        kind: "error".to_owned(),
+        title: "发送失败".to_owned(),
+        description: "SMTP 535".to_owned(),
+    };
+    let toast_json = serde_json::to_value(&toast_evt).expect("serialize");
+    assert_eq!(toast_json["event"], "notificationToast");
+    assert_eq!(toast_json["title"], "发送失败");
+
+    let dir = tempfile::TempDir::new().expect("tempdir");
+    let config = DaemonConfig::for_data_dir(dir.path().to_path_buf())
+        .with_file_root_key()
+        .with_supervisor_enabled(false);
+    let server = DaemonServer::start(config).expect("daemon start");
+    let mut client = IpcClient::connect_from_data_dir(
+        server.endpoint(),
+        server.data_dir(),
+        "test-pr0",
+    )
+    .expect("connect");
+
+    let batch = client
+        .list_digest_batch_messages("batch-42")
+        .expect("list_digest_batch_messages stub");
+    assert_eq!(batch.batch_id, "batch-42");
+    assert!(batch.items.is_empty());
+
+    let draft = client
+        .get_outbound_reply("rep-missing")
+        .expect("get_outbound_reply stub");
+    assert!(draft.is_none());
+
+    let reply_err = client
+        .send_quick_reply(&SendQuickReplyRequest {
+            parent_message_id: "msg-1".to_owned(),
+            body_text: "Hello".to_owned(),
+            idempotency_key: Some("idem-1".to_owned()),
+        })
+        .expect_err("send_quick_reply PR 0 stub returns not implemented");
+    assert!(matches!(reply_err, IpcError::Remote { .. }));
+
+    // Suppress unused import check for TuulikService if not needed directly.
+    let _ = std::mem::size_of::<TuulikService>();
     server.shutdown();
 }

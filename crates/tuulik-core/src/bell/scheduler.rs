@@ -33,10 +33,85 @@ pub struct BellMailEvent {
     pub otp_action_hint: Option<String>,
     pub matched_pinned_silent_rule: bool,
     pub received_at: i64,
+    #[serde(default)]
+    pub reply_capable: bool,
+}
+
+/// Pure classifier determining whether a triaged message should expose inline
+/// quick-reply actions on desktop notifications (`JSO-442` / `JSO-445`).
+///
+/// Rejects OTP notifications, mailing-list / bulk messages (`has_list_headers`),
+/// self-sent messages (anti-loop), malformed addresses, and automated `no-reply`
+/// senders.
+pub fn compute_reply_capable(
+    from_email: &str,
+    reply_to_email: Option<&str>,
+    account_email: Option<&str>,
+    has_list_headers: bool,
+    has_otp: bool,
+) -> bool {
+    if has_otp || has_list_headers {
+        return false;
+    }
+    let candidate = reply_to_email
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| from_email.trim());
+
+    let Some((local, domain)) = parse_plain_email_parts(candidate) else {
+        return false;
+    };
+
+    if let Some(account) =
+        account_email.map(str::trim).filter(|s| !s.is_empty())
+        && candidate.eq_ignore_ascii_case(account)
+    {
+        return false;
+    }
+
+    let local_lower = local.to_ascii_lowercase();
+    let automated_local = matches!(
+        local_lower.as_str(),
+        "noreply"
+            | "no-reply"
+            | "no_reply"
+            | "donotreply"
+            | "do-not-reply"
+            | "do_not_reply"
+            | "mailer-daemon"
+            | "postmaster"
+    ) || local_lower.starts_with("noreply+")
+        || local_lower.starts_with("no-reply+");
+
+    !automated_local && domain.contains('.')
+}
+
+fn parse_plain_email_parts(raw: &str) -> Option<(&str, &str)> {
+    if raw.is_empty()
+        || raw.chars().any(|c| {
+            c.is_whitespace() || c.is_control() || matches!(c, '<' | '>')
+        })
+    {
+        return None;
+    }
+    let (local, domain) = raw.split_once('@')?;
+    if local.is_empty()
+        || domain.is_empty()
+        || domain.contains('@')
+        || domain.starts_with('.')
+        || domain.ends_with('.')
+    {
+        return None;
+    }
+    Some((local, domain))
 }
 
 /// Decision recorded when routing a [`BellMailEvent`].
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[allow(
+    clippy::large_enum_variant,
+    reason = "Keep unboxed NotificationPayload in public PR 0 routing outcome contract"
+)]
 pub enum BellRouteOutcome {
     SentInstant {
         payload: NotificationPayload,
@@ -52,6 +127,10 @@ pub enum BellRouteOutcome {
 
 /// Outcome of a scheduled digest flush evaluation.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[allow(
+    clippy::large_enum_variant,
+    reason = "Keep unboxed NotificationPayload in public PR 0 digest outcome contract"
+)]
 pub enum DigestFlushOutcome {
     Empty,
     DeferredQuietHours {
@@ -106,6 +185,9 @@ pub fn build_instant_payload(event: &BellMailEvent) -> NotificationPayload {
         folder_role: Some("inbox".to_owned()),
         category_id: Some(event.category_id.clone()),
         message_id: Some(event.message_id.clone()),
+        action_intent: None,
+        digest_batch_id: None,
+        failed_reply_id: None,
     });
     if let Some(code) = &event.extracted_otp {
         let hint = event
@@ -119,6 +201,10 @@ pub fn build_instant_payload(event: &BellMailEvent) -> NotificationPayload {
             urgency: Urgency::Instant,
             otp_code: Some(code.clone()),
             target,
+            thread_group_id: None,
+            silent_delivery: false,
+            reply_capable: false,
+            digest_batch_id: None,
         }
     } else {
         let body = event
@@ -135,6 +221,10 @@ pub fn build_instant_payload(event: &BellMailEvent) -> NotificationPayload {
             urgency: Urgency::Instant,
             otp_code: None,
             target,
+            thread_group_id: None,
+            silent_delivery: false,
+            reply_capable: event.reply_capable,
+            digest_batch_id: None,
         }
     }
 }
@@ -142,6 +232,10 @@ pub fn build_instant_payload(event: &BellMailEvent) -> NotificationPayload {
 /// Two-phase dispatch plan produced under the `Storage` lock so callers can
 /// invoke [`NotificationSink::send`] outside any database lock.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[allow(
+    clippy::large_enum_variant,
+    reason = "Keep unboxed NotificationPayload in internal two-phase bell plan"
+)]
 pub enum PreparedBellAction {
     SendInstant {
         payload: NotificationPayload,
@@ -159,6 +253,10 @@ pub enum PreparedBellAction {
 /// can invoke [`NotificationSink::send`] outside any database lock and mark
 /// flushed IDs in a brief follow-up transaction.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[allow(
+    clippy::large_enum_variant,
+    reason = "Keep unboxed NotificationPayload in internal two-phase digest plan"
+)]
 pub enum PreparedDigestFlush {
     Empty,
     DeferredQuietHours {

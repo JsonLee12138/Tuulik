@@ -485,6 +485,24 @@ mod tests {
         ) -> Result<tuulik_core::DeleteAccountResponseDto, String> {
             Err("unused".to_owned())
         }
+        fn send_quick_reply(
+            &self,
+            _req: &tuulik_core::SendQuickReplyRequest,
+        ) -> Result<tuulik_core::SendQuickReplyResponseDto, String> {
+            Err("unused".to_owned())
+        }
+        fn list_digest_batch_messages(
+            &self,
+            _batch_id: &str,
+        ) -> Result<tuulik_core::ListDigestBatchResponseDto, String> {
+            Err("unused".to_owned())
+        }
+        fn get_outbound_reply(
+            &self,
+            _reply_id: &str,
+        ) -> Result<Option<tuulik_core::FailedReplyDraftDto>, String> {
+            Err("unused".to_owned())
+        }
         fn shutdown_daemon(&self) -> Result<(), String> {
             Ok(())
         }

@@ -21,6 +21,7 @@ use tuulik_core::{
 use tuulik_daemon::DesktopNotificationSink;
 use tuulik_daemon::platform::DesktopEnv;
 
+use crate::ipc_client::DaemonBridge;
 use crate::lifecycle::MAIN_WINDOW_LABEL;
 
 /// Environment variable disabling OS notification delivery when set to `"1"`.
@@ -144,6 +145,7 @@ pub fn os_notifications_disabled() -> bool {
 pub struct GuiNotificationSink {
     self_weak: OnceLock<Weak<Self>>,
     app_handle: OnceLock<tauri::AppHandle>,
+    bridge: OnceLock<Arc<dyn DaemonBridge>>,
     pending_target: Mutex<Option<NotificationNavigationEvent>>,
     routes: Mutex<BoundedRouteMap>,
     fallback: Arc<dyn NotificationSink>,
@@ -154,6 +156,7 @@ impl fmt::Debug for GuiNotificationSink {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("GuiNotificationSink")
             .field("has_app_handle", &self.app_handle.get().is_some())
+            .field("has_bridge", &self.bridge.get().is_some())
             .finish_non_exhaustive()
     }
 }
@@ -173,6 +176,7 @@ impl GuiNotificationSink {
         let sink = Arc::new(Self {
             self_weak: OnceLock::new(),
             app_handle: OnceLock::new(),
+            bridge: OnceLock::new(),
             pending_target: Mutex::new(None),
             routes: Mutex::new(BoundedRouteMap::default()),
             fallback,
@@ -201,8 +205,24 @@ impl GuiNotificationSink {
         }
     }
 
-    /// Attach the live Tauri [`tauri::AppHandle`] after `setup` registers
-    /// platform delegates.
+    /// Attach the live Tauri [`tauri::AppHandle`] and [`DaemonBridge`] after
+    /// `setup` registers platform delegates.
+    pub fn attach_runtime(
+        self: &Arc<Self>,
+        app_handle: tauri::AppHandle,
+        bridge: Arc<dyn DaemonBridge>,
+    ) {
+        let _ = self.bridge.set(bridge);
+        self.attach_app_handle(app_handle);
+    }
+
+    /// Return the attached [`DaemonBridge`] once [`Self::attach_runtime`] has
+    /// run.
+    pub fn bridge(&self) -> Option<Arc<dyn DaemonBridge>> {
+        self.bridge.get().cloned()
+    }
+
+    /// Backward-compatible wrapper attaching only [`tauri::AppHandle`].
     pub fn attach_app_handle(self: &Arc<Self>, app_handle: tauri::AppHandle) {
         let _ = self.app_handle.set(app_handle);
 
@@ -410,6 +430,9 @@ fn default_fallback_target() -> NotificationTarget {
         folder_role: Some("inbox".to_owned()),
         category_id: None,
         message_id: None,
+        action_intent: None,
+        digest_batch_id: None,
+        failed_reply_id: None,
     }
 }
 
@@ -460,6 +483,10 @@ mod tests {
             urgency: Urgency::Silent,
             otp_code: None,
             target: None,
+            thread_group_id: None,
+            silent_delivery: false,
+            reply_capable: false,
+            digest_batch_id: None,
         };
         sink.send(&silent).expect("silent ok");
         assert!(fallback.sent.lock().expect("lock").is_empty());
@@ -475,7 +502,14 @@ mod tests {
                 folder_role: Some("inbox".to_owned()),
                 category_id: Some("work".to_owned()),
                 message_id: Some("msg-1".to_owned()),
+                action_intent: None,
+                digest_batch_id: None,
+                failed_reply_id: None,
             }),
+            thread_group_id: None,
+            silent_delivery: false,
+            reply_capable: false,
+            digest_batch_id: None,
         };
         sink.send(&instant).expect("fallback ok");
         assert_eq!(fallback.sent.lock().expect("lock").len(), 1);
@@ -502,6 +536,9 @@ mod tests {
             folder_role: Some("inbox".to_owned()),
             category_id: Some("finance".to_owned()),
             message_id: Some("msg-42".to_owned()),
+            action_intent: None,
+            digest_batch_id: None,
+            failed_reply_id: None,
         };
         sink.record_route("notif-42".to_owned(), Some(target.clone()));
 
@@ -526,6 +563,9 @@ mod tests {
                     folder_role: Some("inbox".to_owned()),
                     category_id: None,
                     message_id: Some(format!("m-{idx}")),
+                    action_intent: None,
+                    digest_batch_id: None,
+                    failed_reply_id: None,
                 },
             );
         }
@@ -545,6 +585,9 @@ mod tests {
             folder_role: Some("inbox".to_owned()),
             category_id: Some("finance".to_owned()),
             message_id: Some("msg-cold-1".to_owned()),
+            action_intent: None,
+            digest_batch_id: None,
+            failed_reply_id: None,
         };
 
         // Simulate app restart or route eviction where `routes` no longer holds the ID,
@@ -584,6 +627,10 @@ mod tests {
             urgency: Urgency::Instant,
             otp_code: None,
             target: None,
+            thread_group_id: None,
+            silent_delivery: false,
+            reply_capable: false,
+            digest_batch_id: None,
         };
         sink.send(&payload).expect("skip ok");
         // SAFETY: serialized under ENV_LOCK for this unit test only.

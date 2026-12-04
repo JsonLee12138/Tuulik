@@ -422,6 +422,9 @@ describe("TuulikWorkbench Phase 2 Unified Inbox & Sandbox", () => {
       consumePendingNotificationTarget: () => neverResolving,
       getOsNotificationPermissionStatus: () => neverResolving,
       requestOsNotificationPermission: () => neverResolving,
+      sendQuickReply: () => neverResolving,
+      listDigestBatchMessages: () => neverResolving,
+      getOutboundReply: () => neverResolving,
     };
 
     renderWorkbench(pendingTransport);
@@ -485,6 +488,11 @@ describe("TuulikWorkbench Phase 2 Unified Inbox & Sandbox", () => {
       consumePendingNotificationTarget: vi.fn().mockResolvedValue(null),
       getOsNotificationPermissionStatus: vi.fn().mockResolvedValue("unsupported"),
       requestOsNotificationPermission: vi.fn().mockResolvedValue("unsupported"),
+      sendQuickReply: vi.fn().mockRejectedValue(new Error("IPC socket timeout")),
+      listDigestBatchMessages: vi
+        .fn()
+        .mockRejectedValue(new Error("IPC socket timeout")),
+      getOutboundReply: vi.fn().mockRejectedValue(new Error("IPC socket timeout")),
     };
 
     renderWorkbench(failingTransport);
@@ -568,6 +576,12 @@ describe("TuulikWorkbench Phase 2 Unified Inbox & Sandbox", () => {
       consumePendingNotificationTarget: vi.fn().mockResolvedValue(null),
       getOsNotificationPermissionStatus: vi.fn().mockResolvedValue("unsupported"),
       requestOsNotificationPermission: vi.fn().mockResolvedValue("unsupported"),
+      sendQuickReply: vi.fn(),
+      listDigestBatchMessages: vi.fn().mockResolvedValue({
+        batchId: "b-1",
+        items: [],
+      }),
+      getOutboundReply: vi.fn().mockResolvedValue(null),
     };
 
     renderWorkbench(tauriTransport);

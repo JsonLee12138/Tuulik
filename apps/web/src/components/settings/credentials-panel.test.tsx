@@ -83,6 +83,11 @@ function createTransportStub(overrides: Partial<TuulikTransport> = {}): TuulikTr
     requestOsNotificationPermission: vi.fn(() =>
       mock.requestOsNotificationPermission(),
     ),
+    sendQuickReply: vi.fn((input) => mock.sendQuickReply(input)),
+    listDigestBatchMessages: vi.fn((input) =>
+      mock.listDigestBatchMessages(input),
+    ),
+    getOutboundReply: vi.fn((input) => mock.getOutboundReply(input)),
     ...overrides,
   };
 }
@@ -338,6 +343,10 @@ describe("CredentialsPanel (JSO-377)", () => {
         baseTransport.getOsNotificationPermissionStatus(),
       requestOsNotificationPermission: () =>
         baseTransport.requestOsNotificationPermission(),
+      sendQuickReply: (input) => baseTransport.sendQuickReply(input),
+      listDigestBatchMessages: (input) =>
+        baseTransport.listDigestBatchMessages(input),
+      getOutboundReply: (input) => baseTransport.getOutboundReply(input),
     };
 
     const { queryClient } = renderCredentialsPanel(transport);
