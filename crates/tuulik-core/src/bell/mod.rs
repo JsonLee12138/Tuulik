@@ -546,5 +546,12 @@ mod tests {
             false,
             false,
         ));
+        assert!(!compute_reply_capable(
+            "alice@bad..example.com",
+            None,
+            None,
+            false,
+            false,
+        ));
     }
 }

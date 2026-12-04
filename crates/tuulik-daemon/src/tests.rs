@@ -2185,7 +2185,7 @@ async fn probe_and_sync_share_imap_limiter_key_and_daemon_server_injects_shared_
 
 #[test]
 fn pr0_daemon_events_and_ipc_contract_stubs_round_trip() {
-    use tuulik_core::{SendQuickReplyRequest, TuulikService};
+    use tuulik_core::SendQuickReplyRequest;
 
     use crate::{DaemonConfig, DaemonEvent, DaemonServer, IpcClient, IpcError};
 
@@ -2243,7 +2243,5 @@ fn pr0_daemon_events_and_ipc_contract_stubs_round_trip() {
         .expect_err("send_quick_reply PR 0 stub returns not implemented");
     assert!(matches!(reply_err, IpcError::Remote { .. }));
 
-    // Suppress unused import check for TuulikService if not needed directly.
-    let _ = std::mem::size_of::<TuulikService>();
     server.shutdown();
 }

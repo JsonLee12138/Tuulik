@@ -862,6 +862,42 @@ pub async fn save_notification_policy(
     otp_bypass_silent: bool,
     digest_delivery_mode: Option<DigestDeliveryMode>,
 ) -> Result<NotificationPolicyDto, String> {
+    let bridge = state.bridge.clone();
+    run_blocking_ipc(bridge, move |b| {
+        save_notification_policy_preserving_mode(
+            b,
+            digest_interval_minutes,
+            digest_fixed_times,
+            quiet_hours_enabled,
+            quiet_hours_start,
+            quiet_hours_end,
+            otp_bypass_quiet_hours,
+            otp_bypass_silent,
+            digest_delivery_mode,
+        )
+    })
+    .await
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Matches Tauri v2 flat camelCase save_notification_policy arguments"
+)]
+pub(crate) fn save_notification_policy_preserving_mode(
+    bridge: &dyn DaemonBridge,
+    digest_interval_minutes: u32,
+    digest_fixed_times: Vec<String>,
+    quiet_hours_enabled: bool,
+    quiet_hours_start: String,
+    quiet_hours_end: String,
+    otp_bypass_quiet_hours: bool,
+    otp_bypass_silent: bool,
+    digest_delivery_mode: Option<DigestDeliveryMode>,
+) -> Result<NotificationPolicyDto, String> {
+    let resolved_mode = match digest_delivery_mode {
+        Some(mode) => mode,
+        None => bridge.get_notification_policy()?.digest_delivery_mode,
+    };
     let policy = NotificationPolicyDto {
         digest_interval_minutes,
         digest_fixed_times,
@@ -870,10 +906,9 @@ pub async fn save_notification_policy(
         quiet_hours_end,
         otp_bypass_quiet_hours,
         otp_bypass_silent,
-        digest_delivery_mode: digest_delivery_mode.unwrap_or_default(),
+        digest_delivery_mode: resolved_mode,
     };
-    let bridge = state.bridge.clone();
-    run_blocking_ipc(bridge, move |b| b.save_notification_policy(&policy)).await
+    bridge.save_notification_policy(&policy)
 }
 
 /// Phase 3B Contract #1: `record_message_behavior`.

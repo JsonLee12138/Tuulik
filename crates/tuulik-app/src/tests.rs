@@ -1860,3 +1860,73 @@ async fn embedded_bridge_live_executors_inside_spawn_blocking_never_panic() {
 
     bridge.shutdown_daemon().expect("shutdown cleanly");
 }
+
+#[test]
+fn save_notification_policy_preserves_existing_delivery_mode_when_omitted_and_avoids_arc_cycle()
+ {
+    use tuulik_core::DigestDeliveryMode;
+
+    use crate::commands::save_notification_policy_preserving_mode;
+    use crate::embedded_runtime::EmbeddedDaemonBridge;
+    use crate::notifications::GuiNotificationSink;
+
+    let dir = TempDir::new().expect("tempdir");
+    let sink = GuiNotificationSink::new();
+    let config = DaemonConfig::for_data_dir(dir.path().to_path_buf())
+        .with_file_root_key()
+        .with_supervisor_enabled(false)
+        .with_notification_sink(sink.clone());
+    let bridge: Arc<dyn DaemonBridge> =
+        Arc::new(EmbeddedDaemonBridge::start(config).expect("boot embedded"));
+
+    sink.attach_bridge(&bridge);
+    assert!(sink.bridge().is_some());
+
+    // 1. Explicitly persist SingleSummaryCard.
+    let updated = save_notification_policy_preserving_mode(
+        bridge.as_ref(),
+        45,
+        vec!["09:00".to_owned()],
+        false,
+        "22:00".to_owned(),
+        "08:00".to_owned(),
+        true,
+        true,
+        Some(DigestDeliveryMode::SingleSummaryCard),
+    )
+    .expect("save explicit mode");
+    assert_eq!(
+        updated.digest_delivery_mode,
+        DigestDeliveryMode::SingleSummaryCard
+    );
+
+    // 2. Omitting digest_delivery_mode preserves SingleSummaryCard instead of
+    //    resetting to NativeThreadStack.
+    let preserved = save_notification_policy_preserving_mode(
+        bridge.as_ref(),
+        60,
+        vec!["10:00".to_owned()],
+        true,
+        "23:00".to_owned(),
+        "07:00".to_owned(),
+        false,
+        true,
+        None,
+    )
+    .expect("save preserving mode");
+    assert_eq!(preserved.digest_interval_minutes, 60);
+    assert_eq!(
+        preserved.digest_delivery_mode,
+        DigestDeliveryMode::SingleSummaryCard
+    );
+
+    // 3. Dropping external Arc<dyn DaemonBridge> breaks the cycle cleanly.
+    let weak_bridge = Arc::downgrade(&bridge);
+    drop(bridge);
+    assert_eq!(
+        weak_bridge.strong_count(),
+        0,
+        "GuiNotificationSink must not retain a strong Arc cycle to EmbeddedDaemonBridge"
+    );
+    assert!(sink.bridge().is_none());
+}

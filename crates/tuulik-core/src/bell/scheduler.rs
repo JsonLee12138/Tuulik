@@ -98,6 +98,7 @@ fn parse_plain_email_parts(raw: &str) -> Option<(&str, &str)> {
     if local.is_empty()
         || domain.is_empty()
         || domain.contains('@')
+        || domain.contains("..")
         || domain.starts_with('.')
         || domain.ends_with('.')
     {
