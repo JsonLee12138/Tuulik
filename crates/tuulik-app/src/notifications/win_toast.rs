@@ -1,0 +1,121 @@
+//! Pure cross-platform Windows Toast XML rendering, `SetGroup` truncation, and
+//! activation argument parsing (`JSO-444`), isolated from headless
+//! `WindowsNotificationAdapter::render_toast_xml`.
+
+#![cfg_attr(
+    not(target_os = "windows"),
+    allow(
+        dead_code,
+        reason = "Cross-platform unit tests exercise Windows Toast XML and group logic on non-Windows hosts"
+    )
+)]
+
+use sha2::{Digest as _, Sha256};
+use tuulik_core::NotificationPayload;
+use tuulik_daemon::{escape_xml_text, sanitize_notification_text};
+
+/// Windows Toast `SetGroup` / `SetTag` hard length ceiling (64 characters).
+pub const MAX_WINDOWS_TOAST_GROUP_LEN: usize = 64;
+
+/// Parsed Windows Toast `Activated` callback intent.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ToastActivationAction {
+    CopyOtp { notification_id: String },
+    Activate,
+}
+
+/// Deterministically truncate/hash `group_id` to at most 64 ASCII characters
+/// so long account IDs remain valid for `WinRT` `ToastNotification::SetGroup`.
+pub fn truncate_windows_toast_group(group_id: &str) -> String {
+    if group_id.len() <= MAX_WINDOWS_TOAST_GROUP_LEN && group_id.is_ascii() {
+        return group_id.to_owned();
+    }
+    let mut hasher = Sha256::new();
+    hasher.update(group_id.as_bytes());
+    let digest = hasher.finalize();
+    let hex_suffix = format!(
+        "{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
+        digest[0],
+        digest[1],
+        digest[2],
+        digest[3],
+        digest[4],
+        digest[5],
+        digest[6],
+        digest[7]
+    );
+    let prefix: String = group_id
+        .chars()
+        .filter(|ch| {
+            ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | ':')
+        })
+        .take(MAX_WINDOWS_TOAST_GROUP_LEN - 1 - hex_suffix.len())
+        .collect();
+    if prefix.is_empty() {
+        format!("tuulik-dg-{hex_suffix}")
+    } else {
+        format!("{prefix}-{hex_suffix}")
+    }
+}
+
+/// Render an interactive `WinRT` Toast XML payload for GUI notifications.
+///
+/// Strictly separate from `WindowsNotificationAdapter::render_toast_xml` so
+/// headless fallback toasts never include unbacked `<action>` buttons, and
+/// NEVER embeds plaintext OTP inside `<action arguments="...">`.
+pub fn render_interactive_toast_xml(
+    notification_id: &str,
+    payload: &NotificationPayload,
+) -> String {
+    let title =
+        escape_xml_text(&sanitize_notification_text(&payload.title, 160));
+    let body = escape_xml_text(&sanitize_notification_text(&payload.body, 400));
+    let safe_nid =
+        escape_xml_text(&sanitize_notification_text(notification_id, 128));
+
+    let actions_xml = if payload
+        .otp_code
+        .as_deref()
+        .is_some_and(|code| !code.trim().is_empty())
+    {
+        format!(
+            "<actions><action content=\"复制验证码\" arguments=\"action=copy_otp&amp;nid={safe_nid}\" activationType=\"foreground\"/></actions>"
+        )
+    } else {
+        String::new()
+    };
+
+    let audio_xml = if payload.silent_delivery {
+        "<audio silent=\"true\"/>"
+    } else {
+        ""
+    };
+
+    format!(
+        "<toast><visual><binding template=\"ToastGeneric\"><text>{title}</text><text>{body}</text></binding></visual>{actions_xml}{audio_xml}</toast>"
+    )
+}
+
+/// Parse `WinRT` `ToastActivatedEventArgs::Arguments()` into a typed action.
+pub fn parse_toast_activation_args(arguments: &str) -> ToastActivationAction {
+    let mut action: Option<&str> = None;
+    let mut nid: Option<&str> = None;
+    for pair in arguments.split('&') {
+        let Some((key, value)) = pair.split_once('=') else {
+            continue;
+        };
+        match key.trim() {
+            "action" => action = Some(value.trim()),
+            "nid" => nid = Some(value.trim()),
+            _ => {}
+        }
+    }
+    if action == Some("copy_otp")
+        && let Some(notification_id) = nid.filter(|v| !v.is_empty())
+    {
+        return ToastActivationAction::CopyOtp {
+            notification_id: notification_id.to_owned(),
+        };
+    }
+    ToastActivationAction::Activate
+}

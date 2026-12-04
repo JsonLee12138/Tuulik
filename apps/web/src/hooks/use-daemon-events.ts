@@ -1,6 +1,7 @@
 import { useEffect, useRef } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { toast } from "@/components/ui/toast";
 import { tuulikQueryKeys } from "@/services/queries/workbench";
 import { isTauriRuntime, type DaemonEventPayload } from "@/services/transport";
 import { useTuulikTransport } from "@/services/transport/context";
@@ -135,6 +136,11 @@ export function useDaemonEvents(options: UseDaemonEventsOptions = {}): void {
           pendingRef.current.folderCounts = true;
           break;
         case "notificationToast":
+          toast.add({
+            type: normalizeDaemonToastType(payload.kind),
+            title: payload.title,
+            description: payload.description,
+          });
           return;
       }
       scheduleFlush();
@@ -169,4 +175,18 @@ export function useDaemonEvents(options: UseDaemonEventsOptions = {}): void {
       }
     };
   }, [enabled, listenFn, queryClient, throttleMs]);
+}
+
+function normalizeDaemonToastType(
+  kind: string,
+): "success" | "info" | "warning" | "error" {
+  switch (kind) {
+    case "success":
+    case "info":
+    case "warning":
+    case "error":
+      return kind;
+    default:
+      return "info";
+  }
 }

@@ -42,10 +42,12 @@ pub use approval::{
 };
 pub use bell::{
     BellMailEvent, BellRouteOutcome, DigestBufferItem, DigestFlushOutcome,
-    PreparedBellAction, PreparedDigestFlush, build_digest_summary_payload,
+    MAX_NATIVE_DIGEST_STACK, PendingDigestRow, PreparedBellAction,
+    PreparedDigestBatch, PreparedDigestFlush, account_digest_thread_group_id,
+    build_digest_batch_payload, build_digest_summary_payload,
     build_instant_payload, compute_reply_capable, dispatch_bell_event,
     flush_digest_buffer_if_due, is_in_quiet_hours, prepare_bell_dispatch,
-    prepare_due_digest_flush,
+    prepare_due_digest_batch, prepare_due_digest_flush,
 };
 pub use cleanup::{
     DEFAULT_MUTATION_MAX_RETRIES, MessageProtectionCheck,
