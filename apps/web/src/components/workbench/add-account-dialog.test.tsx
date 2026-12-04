@@ -611,4 +611,193 @@ describe("AddAccountDialog (Phase 2)", () => {
     expect(okStatus).toHaveTextContent("IDLE");
     expect(JSON.stringify(okStatus.textContent)).not.toContain(goodSecret);
   });
+
+  it("sanitizes rawResult.message from startOAuthLogin before storing in MutationCache (JSO-414 #7)", async () => {
+    const user = userEvent.setup();
+    const transport = new BrowserMockTransport({
+      oauthClientIdRequiredProviders: ["gmail"],
+    });
+    const secretOverride = "GOCSPX-RAW-RESULT-LEAK-9988";
+    const startSpy = vi.spyOn(transport, "startOAuthLogin");
+    startSpy
+      .mockResolvedValueOnce({
+        status: "clientIdRequired",
+        email: null,
+        accessTokenExpiresAt: null,
+        tokenPayloadJson: null,
+        message: "No OAuth2 Client ID configured for gmail",
+      })
+      .mockResolvedValueOnce({
+        status: "failed",
+        email: null,
+        accessTokenExpiresAt: null,
+        tokenPayloadJson: null,
+        message: `token endpoint HTTP 401 (invalid_client: rejected ${secretOverride} access_token=ya29.raw-leak-11)`,
+      });
+
+    const { queryClient } = renderDialog(transport);
+    const presetGrid = screen.getByLabelText("主流服务商快捷卡片");
+    await user.click(within(presetGrid).getByRole("button", { name: /Gmail/ }));
+    await user.click(screen.getByRole("button", { name: "使用浏览器授权登录" }));
+
+    expect(
+      await screen.findByText("需要填写自备 OAuth2 Client ID"),
+    ).toBeInTheDocument();
+    await user.type(
+      screen.getByLabelText("OAuth2 Client ID"),
+      "my-gmail-cid.apps.googleusercontent.com",
+    );
+    await user.type(
+      screen.getByLabelText("OAuth2 Client Secret（Google 桌面端必填）"),
+      secretOverride,
+    );
+    await user.click(
+      screen.getByRole("button", { name: "使用自备凭据重试授权" }),
+    );
+
+    expect(await screen.findByText("OAuth2 授权未成功")).toBeInTheDocument();
+    expect(document.body.textContent).not.toContain(secretOverride);
+    expect(document.body.textContent).not.toContain("ya29.raw-leak-11");
+    expect(document.body.textContent).toContain("token endpoint HTTP 401");
+    expect(document.body.textContent).toContain("[已脱敏]");
+
+    const cacheDump = JSON.stringify(
+      queryClient.getMutationCache().getAll().map((m) => m.state),
+    );
+    expect(cacheDump).not.toContain(secretOverride);
+    expect(cacheDump).not.toContain("ya29.raw-leak-11");
+    expect(cacheDump).toContain("[已脱敏]");
+  });
+
+  it("keeps BYO panel open across failed/cancelled/catch, enforces Gmail secret validation on both buttons, supports retry & reset, and preserves Outlook label (JSO-414 #8)", async () => {
+    const user = userEvent.setup();
+    const transport = new BrowserMockTransport({
+      oauthClientIdRequiredProviders: ["gmail", "outlook"],
+    });
+    const startSpy = vi.spyOn(transport, "startOAuthLogin");
+    startSpy
+      // 1. Initial Gmail click -> clientIdRequired
+      .mockResolvedValueOnce({
+        status: "clientIdRequired",
+        email: null,
+        accessTokenExpiresAt: null,
+        tokenPayloadJson: null,
+        message: "No OAuth2 Client ID configured for gmail",
+      })
+      // 2. First BYO submit -> failed
+      .mockResolvedValueOnce({
+        status: "failed",
+        email: null,
+        accessTokenExpiresAt: null,
+        tokenPayloadJson: null,
+        message: "token endpoint HTTP 401 (invalid_client: wrong secret)",
+      })
+      // 3. Second BYO submit -> cancelled
+      .mockResolvedValueOnce({
+        status: "cancelled",
+        email: null,
+        accessTokenExpiresAt: null,
+        tokenPayloadJson: null,
+        message: "OAuth2 authorization cancelled by user",
+      })
+      // 4. Third BYO submit -> transport rejection (catch)
+      .mockRejectedValueOnce(new Error("IPC timeout waiting for daemon"))
+      // 5. Fourth BYO submit -> authorized
+      .mockResolvedValueOnce({
+        status: "authorized",
+        email: "retry-ok@gmail.com",
+        accessTokenExpiresAt: "2026-12-04T15:00:00+08:00",
+        tokenPayloadJson: JSON.stringify({
+          accessToken: "ya29.retry-ok",
+          refreshToken: "1//retry-ok",
+          expiresAtEpoch: 1_900_000_000,
+          tokenType: "Bearer",
+        }),
+        message: "OAuth2 authorization completed for gmail",
+      });
+
+    const first = renderDialog(transport);
+    const presetGrid = screen.getByLabelText("主流服务商快捷卡片");
+    await user.click(within(presetGrid).getByRole("button", { name: /Gmail/ }));
+    await user.click(screen.getByRole("button", { name: "使用浏览器授权登录" }));
+
+    const clientIdInput = await screen.findByLabelText("OAuth2 Client ID");
+    const secretInput = screen.getByLabelText(
+      "OAuth2 Client Secret（Google 桌面端必填）",
+    );
+    await user.type(clientIdInput, "gmail-byo-cid");
+
+    // Both top button and panel button block empty Gmail Client Secret and focus it.
+    await user.click(screen.getByRole("button", { name: "使用浏览器授权登录" }));
+    expect(startSpy).toHaveBeenCalledTimes(1);
+    expect(
+      await screen.findByText(/Google 桌面端自备凭据授权必须填写 OAuth2 Client Secret/),
+    ).toBeInTheDocument();
+    expect(document.activeElement).toBe(secretInput);
+
+    await user.click(
+      screen.getByRole("button", { name: "使用自备凭据重试授权" }),
+    );
+    expect(startSpy).toHaveBeenCalledTimes(1);
+    expect(document.activeElement).toBe(secretInput);
+
+    // Submit with secret -> failed: BYO panel stays visible, Client ID retained, Secret cleared.
+    await user.type(secretInput, "bad-gmail-secret-1");
+    await user.click(
+      screen.getByRole("button", { name: "使用自备凭据重试授权" }),
+    );
+    expect(await screen.findByText("OAuth2 授权未成功")).toBeInTheDocument();
+    expect(screen.getByLabelText("OAuth2 Client ID")).toHaveValue("gmail-byo-cid");
+    expect(
+      screen.getByLabelText("OAuth2 Client Secret（Google 桌面端必填）"),
+    ).toHaveValue("");
+    expect(
+      screen.getByRole("button", { name: "改用应用专用密码" }),
+    ).toBeInTheDocument();
+
+    // Re-enter secret -> cancelled: BYO panel stays visible, Secret cleared.
+    await user.type(secretInput, "bad-gmail-secret-2");
+    await user.click(
+      screen.getByRole("button", { name: "使用自备凭据重试授权" }),
+    );
+    expect(await screen.findByText("浏览器授权已取消")).toBeInTheDocument();
+    expect(screen.getByLabelText("OAuth2 Client ID")).toHaveValue("gmail-byo-cid");
+    expect(secretInput).toHaveValue("");
+
+    // Re-enter secret -> catch rejection: BYO panel STILL stays visible even when oauthState=null.
+    await user.type(secretInput, "bad-gmail-secret-3");
+    await user.click(screen.getByRole("button", { name: "使用浏览器授权登录" }));
+    expect(
+      await screen.findByText("IPC timeout waiting for daemon"),
+    ).toBeInTheDocument();
+    expect(screen.getByLabelText("OAuth2 Client ID")).toHaveValue("gmail-byo-cid");
+    expect(secretInput).toHaveValue("");
+
+    // Re-enter secret and retry -> succeeds!
+    await user.type(secretInput, "good-gmail-secret-4");
+    await user.click(
+      screen.getByRole("button", { name: "使用自备凭据重试授权" }),
+    );
+    expect(await screen.findByText("浏览器授权已就绪")).toBeInTheDocument();
+    expect(screen.getByLabelText("邮箱地址")).toHaveValue("retry-ok@gmail.com");
+
+    // Reset button collapses BYO panel and clears Client ID override.
+    await user.click(screen.getByRole("button", { name: "重置自备凭据" }));
+    expect(screen.queryByLabelText("OAuth2 Client ID")).not.toBeInTheDocument();
+    first.unmount();
+
+    // Outlook preserves `OAuth2 Client Secret（可选）` label and allows empty Secret + msn.com alias.
+    renderDialog(transport);
+    const grid2 = screen.getByLabelText("主流服务商快捷卡片");
+    await user.click(within(grid2).getByRole("button", { name: /Outlook/ }));
+    await user.type(screen.getByLabelText("邮箱地址"), "alice@msn.com");
+    await user.click(screen.getByRole("button", { name: "使用浏览器授权登录" }));
+
+    expect(
+      await screen.findByLabelText("OAuth2 Client Secret（可选）"),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(/Microsoft 公共客户端请保持 Client Secret 留空/),
+    ).toBeInTheDocument();
+  });
 });

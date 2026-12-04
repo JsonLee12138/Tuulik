@@ -117,6 +117,35 @@ describe("sanitizeCredentialError", () => {
     expect(sanitizeCredentialError("   ", undefined, "默认兜底")).toBe("默认兜底");
     expect(sanitizeCredentialError(null, undefined, "默认兜底")).toBe("默认兜底");
   });
+
+  it("redacts OAuth key=value and JSON secrets without corrupting natural-language diagnostics (JSO-414 #6)", () => {
+    const kvInput =
+      "failed: client_secret=cs-val-1&access_token=ya29.tok2&refresh_token=1//ref3&id_token=eyJ.a.b";
+    const kvSanitized = sanitizeCredentialError(kvInput);
+    expect(kvSanitized).toBe(
+      "failed: client_secret=[已脱敏]&access_token=[已脱敏]&refresh_token=[已脱敏]&id_token=[已脱敏]",
+    );
+
+    const jsonInput =
+      'upstream {"client_secret":"cs-json-1","access_token": "ya29.json2","refresh_token":"1//json3","id_token":"eyJ.json4"}';
+    const jsonSanitized = sanitizeCredentialError(jsonInput);
+    expect(jsonSanitized).not.toContain("cs-json-1");
+    expect(jsonSanitized).not.toContain("ya29.json2");
+    expect(jsonSanitized).not.toContain("1//json3");
+    expect(jsonSanitized).not.toContain("eyJ.json4");
+    expect(jsonSanitized).toContain('"client_secret":"[已脱敏]"');
+    expect(jsonSanitized).toContain('"access_token":"[已脱敏]"');
+    expect(jsonSanitized).toContain('"refresh_token":"[已脱敏]"');
+    expect(jsonSanitized).toContain('"id_token":"[已脱敏]"');
+
+    // Must preserve natural-language OAuth diagnostics intact.
+    expect(sanitizeCredentialError("invalid token: expired")).toBe(
+      "invalid token: expired",
+    );
+    expect(
+      sanitizeCredentialError("token endpoint HTTP 400 (invalid_client: bad)"),
+    ).toBe("token endpoint HTTP 400 (invalid_client: bad)");
+  });
 });
 
 describe("CredentialsPanel (JSO-377)", () => {

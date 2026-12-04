@@ -1,3 +1,4 @@
+import type { RefObject } from "react";
 import {
   AlertTriangleIcon,
   CheckCircle2Icon,
@@ -15,37 +16,72 @@ export interface OAuthLoginSectionProps {
     oauthClientId: string;
     oauthClientSecret: string;
   };
+  providerId: string;
   emailFallback: string;
   oauthState: Omit<StartOAuthLoginResult, "tokenPayloadJson"> | null;
   oauthError: string | null;
+  showCustomCredentials: boolean;
   clientIdOverride: string;
   clientSecretOverride: string;
+  clientIdInputRef: RefObject<HTMLInputElement | null>;
+  clientSecretInputRef: RefObject<HTMLInputElement | null>;
   secretError?: string;
   isAuthorizing: boolean;
   isSubmitting: boolean;
   canFallbackToAppPassword: boolean;
   onClientIdChange: (value: string) => void;
   onClientSecretChange: (value: string) => void;
+  onToggleCustomCredentials: () => void;
+  onResetCustomCredentials: () => void;
   onStartOAuth: () => void;
   onFallbackToAppPassword: () => void;
 }
 
 export function OAuthLoginSection({
   fieldIds,
+  providerId,
   emailFallback,
   oauthState,
   oauthError,
+  showCustomCredentials,
   clientIdOverride,
   clientSecretOverride,
+  clientIdInputRef,
+  clientSecretInputRef,
   secretError,
   isAuthorizing,
   isSubmitting,
   canFallbackToAppPassword,
   onClientIdChange,
   onClientSecretChange,
+  onToggleCustomCredentials,
+  onResetCustomCredentials,
   onStartOAuth,
   onFallbackToAppPassword,
 }: OAuthLoginSectionProps) {
+  const isGmail = providerId === "gmail";
+  const isOutlook = providerId === "outlook";
+  const isCustomPanelOpen =
+    showCustomCredentials || oauthState?.status === "clientIdRequired";
+  const hasFailureOrCancel =
+    oauthState?.status === "cancelled" ||
+    oauthState?.status === "failed" ||
+    Boolean(oauthError);
+
+  const clientSecretLabel = isGmail
+    ? "OAuth2 Client Secret（Google 桌面端必填）"
+    : "OAuth2 Client Secret（可选）";
+  const clientSecretPlaceholder = isGmail
+    ? "请输入 Google Desktop App Client Secret（提交后清空）"
+    : isOutlook
+      ? "Microsoft 公共客户端请保持留空"
+      : "仅桌面应用需要时填写（提交后清空）";
+  const clientSecretHelper = isGmail
+    ? "Google 桌面端凭据必须填写 Client Secret；为避免明文留存，每次重试授权前需重新输入。"
+    : isOutlook
+      ? "Microsoft 公共客户端请保持 Client Secret 留空。"
+      : "仅服务商要求机密客户端时填写；提交后会自动清空。";
+
   return (
     <div className="space-y-3 rounded-lg border border-border bg-muted/25 p-3.5">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -81,6 +117,21 @@ export function OAuthLoginSection({
         </Button>
       </div>
 
+      {!isCustomPanelOpen && (
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            type="button"
+            variant="ghost"
+            size="xs"
+            disabled={isAuthorizing || isSubmitting}
+            onClick={onToggleCustomCredentials}
+            className="h-6 px-2 text-[11px] text-muted-foreground hover:text-foreground"
+          >
+            使用自备 OAuth2 凭据
+          </Button>
+        </div>
+      )}
+
       {oauthError && (
         <Alert variant="destructive" className="py-2">
           <AlertTriangleIcon className="size-4" aria-hidden="true" />
@@ -109,15 +160,53 @@ export function OAuthLoginSection({
         </div>
       )}
 
-      {oauthState?.status === "clientIdRequired" && (
+      {(oauthState?.status === "cancelled" || oauthState?.status === "failed") && (
+        <Alert
+          variant={oauthState.status === "failed" ? "destructive" : "default"}
+          className="py-2"
+        >
+          <AlertTriangleIcon className="size-4" aria-hidden="true" />
+          <AlertTitle className="text-xs font-semibold">
+            {oauthState.status === "cancelled"
+              ? "浏览器授权已取消"
+              : "OAuth2 授权未成功"}
+          </AlertTitle>
+          <AlertDescription className="text-xs">{oauthState.message}</AlertDescription>
+        </Alert>
+      )}
+
+      {!isCustomPanelOpen && hasFailureOrCancel && canFallbackToAppPassword && (
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            type="button"
+            variant="outline"
+            size="xs"
+            disabled={isAuthorizing || isSubmitting}
+            onClick={onFallbackToAppPassword}
+            className="h-7 bg-background px-2.5 text-[11px] text-foreground"
+          >
+            改用应用专用密码
+          </Button>
+        </div>
+      )}
+
+      {isCustomPanelOpen && (
         <div
           role="status"
           aria-label="需要自备 OAuth Client ID"
           className="space-y-3 rounded-md border border-amber-500/35 bg-amber-500/8 p-3 text-xs text-amber-950 dark:border-amber-400/30 dark:bg-amber-400/10 dark:text-amber-100"
         >
           <div className="space-y-1">
-            <p className="font-semibold">需要填写自备 OAuth2 Client ID</p>
-            <p className="leading-relaxed opacity-90">{oauthState.message}</p>
+            <p className="font-semibold">
+              {oauthState?.status === "clientIdRequired"
+                ? "需要填写自备 OAuth2 Client ID"
+                : "自备 OAuth2 凭据"}
+            </p>
+            <p className="leading-relaxed opacity-90">
+              {oauthState?.status === "clientIdRequired"
+                ? oauthState.message
+                : "已保留当前 Client ID；为避免明文留存，Client Secret 每次提交后都会清空，重试前请按需重新填写。"}
+            </p>
           </div>
 
           <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
@@ -129,6 +218,7 @@ export function OAuthLoginSection({
                 OAuth2 Client ID
               </label>
               <Input
+                ref={clientIdInputRef}
                 id={fieldIds.oauthClientId}
                 value={clientIdOverride}
                 onChange={(event) => onClientIdChange(event.target.value)}
@@ -143,18 +233,22 @@ export function OAuthLoginSection({
                 htmlFor={fieldIds.oauthClientSecret}
                 className="block text-[11px] font-medium"
               >
-                OAuth2 Client Secret（可选）
+                {clientSecretLabel}
               </label>
               <Input
+                ref={clientSecretInputRef}
                 id={fieldIds.oauthClientSecret}
                 type="password"
                 value={clientSecretOverride}
                 onChange={(event) => onClientSecretChange(event.target.value)}
-                placeholder="仅桌面应用需要时填写（提交后清空）"
+                placeholder={clientSecretPlaceholder}
                 autoComplete="new-password"
                 spellCheck={false}
                 className="h-8 bg-background text-xs text-foreground"
               />
+              <p className="text-[11px] leading-snug opacity-85">
+                {clientSecretHelper}
+              </p>
             </div>
           </div>
 
@@ -162,17 +256,28 @@ export function OAuthLoginSection({
             <Button
               type="button"
               size="xs"
-              disabled={isAuthorizing || clientIdOverride.trim().length === 0}
+              disabled={isAuthorizing || isSubmitting}
               onClick={onStartOAuth}
               className="h-7 gap-1 px-2.5 text-[11px]"
             >
               使用自备凭据重试授权
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              size="xs"
+              disabled={isAuthorizing || isSubmitting}
+              onClick={onResetCustomCredentials}
+              className="h-7 bg-background px-2.5 text-[11px] text-foreground"
+            >
+              重置自备凭据
             </Button>
             {canFallbackToAppPassword && (
               <Button
                 type="button"
                 variant="outline"
                 size="xs"
+                disabled={isAuthorizing || isSubmitting}
                 onClick={onFallbackToAppPassword}
                 className="h-7 bg-background px-2.5 text-[11px] text-foreground"
               >
@@ -181,21 +286,6 @@ export function OAuthLoginSection({
             )}
           </div>
         </div>
-      )}
-
-      {(oauthState?.status === "cancelled" || oauthState?.status === "failed") && (
-        <Alert
-          variant={oauthState.status === "failed" ? "destructive" : "default"}
-          className="py-2"
-        >
-          <AlertTriangleIcon className="size-4" aria-hidden="true" />
-          <AlertTitle className="text-xs font-semibold">
-            {oauthState.status === "cancelled"
-              ? "浏览器授权已取消"
-              : "OAuth2 授权未成功"}
-          </AlertTitle>
-          <AlertDescription className="text-xs">{oauthState.message}</AlertDescription>
-        </Alert>
       )}
 
       {secretError && (
