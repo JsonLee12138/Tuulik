@@ -223,7 +223,7 @@ export function AnalyticsDistillationPanel() {
                 {sanitizeCredentialError(
                   statsQuery.error,
                   undefined,
-                  "无法读取分析台账统计，请检查守护进程连接。",
+                  "无法读取分析统计数据，请稍后重试。",
                 )}
               </p>
               <Button
@@ -588,7 +588,7 @@ export function AnalyticsDistillationPanel() {
                 {sanitizeCredentialError(
                   runsQuery.error,
                   undefined,
-                  "无法读取蒸馏执行历史，请检查守护进程连接。",
+                  "无法读取规则整理执行历史，请稍后重试。",
                 )}
               </p>
               <Button

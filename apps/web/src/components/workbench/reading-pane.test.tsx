@@ -110,7 +110,7 @@ describe("ReadingPane (Phase 2 Sandboxed Reader)", () => {
     const banner = await screen.findByLabelText("远程图片防追踪提示");
     expect(banner).toHaveTextContent("已阻断 2 张远程图片（防追踪）");
 
-    const iframe = screen.getByTitle(/安全沙盒邮件正文：登录校验验证码 849216/);
+    const iframe = screen.getByTitle(/邮件正文：登录校验验证码 849216/);
     expect(iframe.tagName).toBe("IFRAME");
     expect(iframe.getAttribute("sandbox")).toBe("");
     expect(iframe.getAttribute("referrerpolicy")).toBe("no-referrer");
@@ -149,6 +149,9 @@ describe("ReadingPane (Phase 2 Sandboxed Reader)", () => {
       "tuulik-mail://localhost/messages/msg-finance-cloudflare-04?locale=en",
     );
     expect(secondIframe.getAttribute("src")).not.toContain("remoteImages=1");
+    expect(document.body.textContent).not.toMatch(
+      /sandbox=|no-referrer|tuulik-mail:\/\/|清洗流|零脚本渲染|守护进程/,
+    );
   });
 
   it("renders attachments, recipients, plain-text toggle, and safe srcDoc fallback in browser-mock mode", async () => {
@@ -187,7 +190,7 @@ describe("ReadingPane (Phase 2 Sandboxed Reader)", () => {
     expect(within(attachments).getByText(/application\/pdf/)).toBeInTheDocument();
 
     // Browser-mock sandboxed iframe uses srcDoc with strict sandbox="" & no-referrer
-    const iframe = screen.getByTitle(/安全沙盒邮件正文：/);
+    const iframe = screen.getByTitle(/邮件正文：/);
     expect(iframe.getAttribute("sandbox")).toBe("");
     expect(iframe.getAttribute("referrerpolicy")).toBe("no-referrer");
     expect(iframe.getAttribute("src")).toBeNull();
@@ -195,7 +198,7 @@ describe("ReadingPane (Phase 2 Sandboxed Reader)", () => {
 
     // Switch to plain-text mode
     await user.click(screen.getByRole("button", { name: "纯文本" }));
-    expect(screen.queryByTitle(/安全沙盒邮件正文：/)).not.toBeInTheDocument();
+    expect(screen.queryByTitle(/邮件正文：/)).not.toBeInTheDocument();
     expect(
       screen.getByText(/Implemented SQLite FTS5 trigram full-text indexing/),
     ).toBeInTheDocument();

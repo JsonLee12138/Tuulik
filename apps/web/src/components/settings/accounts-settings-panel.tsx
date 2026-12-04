@@ -118,7 +118,7 @@ export function AccountsSettingsPanel() {
         description: sanitizeCredentialError(
           error,
           undefined,
-          "同步请求未完成，请检查网络连接或守护进程状态。",
+          "同步请求未完成，请检查网络连接后重试。",
         ),
       });
     } finally {
@@ -196,7 +196,7 @@ export function AccountsSettingsPanel() {
                   {sanitizeCredentialError(
                     accountsQuery.error,
                     undefined,
-                    "无法从守护进程读取已连接邮箱账号，请检查连接后重试。",
+                    "无法读取已连接邮箱账号，请稍后重试。",
                   )}
                 </p>
                 <Button

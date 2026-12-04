@@ -1894,7 +1894,7 @@ export class BrowserMockTransport implements TuulikTransport {
               `您的邮箱账号 ${account.email} 已完成首次 IMAP 同步连接。`,
               detected.requiresRfc2971Id
                 ? "已启用 RFC 2971 IMAP ID 兼容握手，确保网易邮局稳定收信。"
-                : "所有后续邮件将由 tuulik-daemon 在后台静默同步并写入本地 FTS5 索引。",
+                : "所有后续邮件将由后台自动静默同步并建立本地索引。",
             ].join("\n\n"),
             sanitizedHtmlUrl: `tuulik-mail://localhost/messages/${welcomeId}`,
             hasRemoteImages: false,
@@ -3006,8 +3006,7 @@ export class BrowserMockTransport implements TuulikTransport {
           proposalId: proposal.id,
           status: "failed",
           osAuthVerified: false,
-          message:
-            "OS 生物识别 / 密码鉴权未通过或被取消，按 ADR-002 Fail-Closed 策略拒绝执行。",
+          message: "系统身份验证未通过或被取消，已中止执行。",
         });
         continue;
       }
@@ -3036,7 +3035,7 @@ export class BrowserMockTransport implements TuulikTransport {
           status: "executed",
           osAuthVerified: true,
           message: noteText
-            ? `OS 鉴权已验证，已执行永久清理（备注：${noteText}）。`
+            ? `系统身份验证已通过，已执行永久清理（备注：${noteText}）。`
             : "OS 生物/密码鉴权已验证，永久清理已执行并记录审计日志。",
         });
       } else {

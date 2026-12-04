@@ -1,5 +1,6 @@
 import {
   AlertTriangleIcon,
+  BellIcon,
   CheckCircle2Icon,
   LaptopIcon,
   Loader2Icon,
@@ -8,6 +9,8 @@ import {
   PowerIcon,
   RefreshCwIcon,
   SunIcon,
+  Volume2Icon,
+  VolumeXIcon,
 } from "lucide-react";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -22,6 +25,7 @@ import {
 import { Skeleton } from "@/components/ui/skeleton";
 import { Switch } from "@/components/ui/switch";
 import { toast } from "@/components/ui/toast";
+import { useBreezePullSoundPreference } from "@/lib/breeze-chime-sound";
 import { useTheme, type ThemePreference } from "@/lib/theme";
 import { cn } from "@/lib/utils";
 import {
@@ -51,7 +55,7 @@ const THEME_OPTIONS: ReadonlyArray<{
   {
     value: "dark",
     label: "深色外观",
-    description: "低眩光暗色桌面工作台，冷刷新零闪屏",
+    description: "低眩光暗色桌面工作台，适合夜间或暗光环境阅读",
     icon: MoonIcon,
   },
 ];
@@ -73,6 +77,8 @@ function getPlatformDisplayName(platform: string): string {
 
 export function GeneralSettingsPanel() {
   const { preference, setPreference } = useTheme();
+  const [breezeSoundEnabled, setBreezeSoundEnabled] =
+    useBreezePullSoundPreference();
   const autostartQuery = useAutostartStatus();
   const setAutostartMutation = useSetAutostartEnabled();
 
@@ -112,7 +118,7 @@ export function GeneralSettingsPanel() {
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <PowerIcon className="size-4 text-foreground" aria-hidden="true" />
-              <CardTitle className="text-sm font-semibold">开机自启动与后台驻留</CardTitle>
+              <CardTitle className="text-sm font-semibold">开机自启动与后台同步</CardTitle>
             </div>
             {status && (
               <Badge
@@ -128,7 +134,7 @@ export function GeneralSettingsPanel() {
             )}
           </div>
           <CardDescription className="text-xs">
-            开机自动以无头后台守护进程模式（tuulik-daemon）启动并保持多邮箱 IDLE 同步，关闭桌面窗口不会消耗 WebView 内存。
+            开机自动在后台保持多邮箱实时同步，关闭桌面窗口后仍可及时接收新邮件。
           </CardDescription>
         </CardHeader>
 
@@ -153,7 +159,7 @@ export function GeneralSettingsPanel() {
                   {sanitizeCredentialError(
                     autostartQuery.error,
                     undefined,
-                    "与守护进程通信异常，暂时无法查询登录项状态。",
+                    "暂时无法查询系统登录项状态，请稍后重试。",
                   )}
                 </p>
                 <Button
@@ -173,7 +179,7 @@ export function GeneralSettingsPanel() {
                 <div className="min-w-0 space-y-0.5">
                   <div className="flex items-center gap-2">
                     <span className="text-xs font-medium text-foreground">
-                      开机自动启动 Tuulik 后台守护进程
+                      开机自动启动 Tuulik 后台同步服务
                     </span>
                     {setAutostartMutation.isPending && (
                       <Loader2Icon
@@ -184,8 +190,8 @@ export function GeneralSettingsPanel() {
                   </div>
                   <p className="text-[11px] text-muted-foreground">
                     {status.supported
-                      ? "开启后系统登录时自动拉起同步与规则蒸馏调度器。"
-                      : "当前运行环境不支持自动注册系统登录项，请手动启动守护进程。"}
+                      ? "开启后系统登录时自动启动后台邮件同步与智能整理。"
+                      : "当前运行环境不支持自动注册系统登录项。"}
                   </p>
                 </div>
 
@@ -261,12 +267,52 @@ export function GeneralSettingsPanel() {
         </CardContent>
       </Card>
 
+      {/* Interaction & Sound Feedback */}
+      <Card className="gap-4 py-4 shadow-none">
+        <CardHeader className="px-4 py-0 sm:px-5">
+          <div className="flex items-center gap-2">
+            <BellIcon className="size-4 text-foreground" aria-hidden="true" />
+            <CardTitle className="text-sm font-semibold">交互与体验反馈</CardTitle>
+          </div>
+          <CardDescription className="text-xs">
+            调整列表下拉刷新时的风铃轻响与日常交互提示反馈。
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="px-4 py-0 sm:px-5">
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-muted/30 px-3.5 py-3">
+            <div className="min-w-0 space-y-0.5">
+              <div className="flex items-center gap-2">
+                {breezeSoundEnabled ? (
+                  <Volume2Icon className="size-3.5 text-foreground" aria-hidden="true" />
+                ) : (
+                  <VolumeXIcon
+                    className="size-3.5 text-muted-foreground"
+                    aria-hidden="true"
+                  />
+                )}
+                <span className="text-xs font-medium text-foreground">
+                  下拉刷新风铃声效
+                </span>
+              </div>
+              <p className="text-[11px] text-muted-foreground">
+                在邮件列表下拉触发同步时播放轻柔的风铃提示音。
+              </p>
+            </div>
+            <Switch
+              aria-label="下拉刷新风铃声效"
+              checked={breezeSoundEnabled}
+              onCheckedChange={(checked) => setBreezeSoundEnabled(Boolean(checked))}
+            />
+          </div>
+        </CardContent>
+      </Card>
+
       {/* Appearance & Theme */}
       <Card className="gap-4 py-4 shadow-none">
         <CardHeader className="px-4 py-0 sm:px-5">
           <CardTitle className="text-sm font-semibold">界面主题与外观</CardTitle>
           <CardDescription className="text-xs">
-            首帧主题初始化通过外置静态脚本同步执行，符合 Tauri 严格 CSP 策略且冷刷新零闪屏。
+            选择适合您的桌面外观模式，支持跟随系统浅色与深色自动切换。
           </CardDescription>
         </CardHeader>
         <CardContent className="grid grid-cols-1 gap-2.5 px-4 py-0 sm:grid-cols-3 sm:px-5">

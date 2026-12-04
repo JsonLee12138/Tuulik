@@ -1,17 +1,20 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+} from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useRouter } from "@tanstack/react-router";
 import type { SettingsTab } from "@/components/settings/settings-tabs";
-import {
-  ResizableHandle,
-  ResizablePanel,
-  ResizablePanelGroup,
-} from "@/components/ui/resizable";
 import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar";
 import { toast } from "@/components/ui/toast";
 import { useNotificationNavigation } from "@/contexts/notification-navigation-context";
 import { useDebouncedValue } from "@/hooks/use-debounced-value";
 import { useIsMobile } from "@/hooks/use-mobile";
+import { cn } from "@/lib/utils";
 import { sanitizeCredentialError } from "@/services/queries/credentials";
 import {
   DEFAULT_MESSAGE_PAGE_SIZE,
@@ -51,6 +54,10 @@ import { StatusBar } from "./status-bar";
 import type { BreezePullRefreshResult } from "./use-breeze-pull-refresh";
 import { useGmailShortcuts } from "./use-gmail-shortcuts";
 import { useWorkbenchMessageActions } from "./use-workbench-message-actions";
+import {
+  MESSAGE_LIST_MIN_WIDTH_PX,
+  useWorkbenchSplitLayout,
+} from "./workbench-split-layout";
 
 export interface TuulikWorkbenchProps {
   onNavigateToSettings?: (tab: SettingsTab) => void;
@@ -133,6 +140,15 @@ export function TuulikWorkbench({
   const [cleanupRequest, setCleanupRequest] = useState<CleanupPlanRequest | null>(
     null,
   );
+  const {
+    splitContainerRef,
+    effectiveListWidthPx,
+    maxListWidthPx,
+    isDraggingSplit,
+    handleSplitPointerDown,
+    handleSplitKeyDown,
+    handleSplitDoubleClick,
+  } = useWorkbenchSplitLayout(isMobile);
 
   const openSettingsAt = useCallback(
     (tab: SettingsTab) => {
@@ -659,7 +675,7 @@ export function TuulikWorkbench({
       const message = sanitizeCredentialError(
         error,
         undefined,
-        "邮件同步失败，请检查守护进程或网络状态后重试。",
+        "邮件同步失败，请检查网络连接后重试。",
       );
       setSyncError(message);
       toast.add({
@@ -822,17 +838,51 @@ export function TuulikWorkbench({
               )}
             </div>
           ) : (
-            <ResizablePanelGroup
-              orientation="horizontal"
-              className="h-full min-h-0 w-full"
+            <div
+              ref={splitContainerRef}
+              data-testid="workbench-split-layout"
+              className="flex h-full min-h-0 w-full overflow-hidden"
             >
-              <ResizablePanel defaultSize="38%" minSize="26%" maxSize="55%">
+              <div
+                data-testid="message-list-column"
+                style={{ width: `${effectiveListWidthPx}px` }}
+                className="h-full min-h-0 shrink-0 overflow-hidden"
+              >
                 {messageListPane}
-              </ResizablePanel>
+              </div>
 
-              <ResizableHandle withHandle />
+              <div
+                role="separator"
+                tabIndex={0}
+                aria-orientation="vertical"
+                aria-label="调整邮件列表宽度"
+                aria-valuemin={MESSAGE_LIST_MIN_WIDTH_PX}
+                aria-valuemax={maxListWidthPx}
+                aria-valuenow={effectiveListWidthPx}
+                data-testid="workbench-split-handle"
+                onPointerDown={handleSplitPointerDown}
+                onKeyDown={handleSplitKeyDown}
+                onDoubleClick={handleSplitDoubleClick}
+                className={cn(
+                  "relative flex w-px shrink-0 cursor-col-resize items-center justify-center bg-border select-none transition-colors",
+                  "after:absolute after:inset-y-0 after:left-1/2 after:w-2 after:-translate-x-1/2",
+                  "hover:bg-foreground/30 focus-visible:bg-ring focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none",
+                  isDraggingSplit && "bg-foreground/40",
+                )}
+              >
+                <div
+                  aria-hidden="true"
+                  className="z-10 flex h-6 w-1 shrink-0 rounded-lg bg-border"
+                />
+              </div>
 
-              <ResizablePanel defaultSize="62%" minSize="38%">
+              <div
+                data-testid="reading-pane-column"
+                className={cn(
+                  "h-full min-h-0 min-w-0 flex-1 overflow-hidden",
+                  isDraggingSplit && "pointer-events-none",
+                )}
+              >
                 <ReadingPane
                   messageId={activeMessageId}
                   categoriesById={categoriesById}
@@ -858,14 +908,13 @@ export function TuulikWorkbench({
                   }}
                   onRequestCleanup={openCleanupReview}
                 />
-              </ResizablePanel>
-            </ResizablePanelGroup>
+              </div>
+            </div>
           )}
         </SidebarInset>
       </SidebarProvider>
 
       <StatusBar
-        transportMode={transport.mode}
         daemonStatus={daemonQuery.data}
         daemonLoading={daemonQuery.isLoading}
         daemonError={daemonQuery.error}

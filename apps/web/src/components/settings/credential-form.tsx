@@ -209,7 +209,7 @@ export function CredentialForm({
       toast.add({
         type: "success",
         title: wasEditing ? "凭据密钥已更新" : "凭据已安全保存",
-        description: `「${saved.label}」（${saved.id}）已交由 Rust 后端主密钥加密存储。`,
+        description: `「${saved.label}」（${saved.id}）已安全加密保存。`,
       });
     } catch (error) {
       setSubmitError(
@@ -246,7 +246,7 @@ export function CredentialForm({
           <CardDescription className="text-xs">
             {isEditing
               ? `正在覆盖更新凭据「${formState.label || initialCredential.id}」（${initialCredential.id}），请输入新的密钥内容。旧密钥不会回显。`
-              : "填写凭据标识与密钥内容，提交后由 Rust 后端立即加密保存并清空前端输入框。"}
+              : "填写凭据标识与密钥内容，提交后将立即加密保存并清空输入框。"}
           </CardDescription>
         </CardHeader>
 

@@ -176,7 +176,7 @@ describe("Phase 4A ApprovalsSheet (Review Center)", () => {
     expect(
       within(resultsRegion).getByText("系统生物/密码鉴权已验证"),
     ).toBeInTheDocument();
-    expect(within(resultsRegion).getByText("未经过 OS 鉴权")).toBeInTheDocument();
+    expect(within(resultsRegion).getByText("未通过系统身份验证")).toBeInTheDocument();
   });
 
   it("displays OS auth Fail-Closed failure clearly when osAuthVerified is false on destructive approval", async () => {
@@ -198,9 +198,9 @@ describe("Phase 4A ApprovalsSheet (Review Center)", () => {
       name: "批量审阅结果",
     });
     expect(within(resultsRegion).getByText("执行失败")).toBeInTheDocument();
-    expect(within(resultsRegion).getByText("未经过 OS 鉴权")).toBeInTheDocument();
+    expect(within(resultsRegion).getByText("未通过系统身份验证")).toBeInTheDocument();
     expect(
-      within(resultsRegion).getByText(/OS 生物识别 \/ 密码鉴权未通过/),
+      within(resultsRegion).getByText(/系统身份验证未通过或被取消/),
     ).toBeInTheDocument();
   });
 });

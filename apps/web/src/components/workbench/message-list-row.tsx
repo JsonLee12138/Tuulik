@@ -203,208 +203,228 @@ export const MessageListRow = memo(function MessageListRow({
         </div>
       </button>
 
-      <div className="flex shrink-0 items-center gap-0.5 pt-0.5">
-        {onToggleStar && (
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon-xs"
-            data-row-action="toggle-star"
-            aria-pressed={message.isStarred}
-            aria-label={
-              message.isStarred
-                ? `取消星标：${message.subject}`
-                : `加星标：${message.subject}`
-            }
-            title={message.isStarred ? "取消星标 (s)" : "加星标 (s)"}
-            onClick={(event) => {
-              event.stopPropagation();
-              onToggleStar([message.id], !message.isStarred);
-            }}
-            className={cn(
-              "transition-opacity focus-visible:opacity-100 group-hover:opacity-100 group-focus-within:opacity-100",
-              message.isStarred
-                ? "text-amber-500 opacity-100 hover:text-amber-600"
-                : "text-muted-foreground opacity-0 hover:text-foreground",
-            )}
-          >
-            <StarIcon
-              className={cn(
-                "size-3.5",
-                message.isStarred && "fill-amber-400 text-amber-500",
-              )}
-              aria-hidden="true"
-            />
-          </Button>
+      <div
+        data-testid="message-row-actions-overlay"
+        className={cn(
+          "pointer-events-none absolute inset-y-0 right-0 z-10 flex items-start justify-end pt-1.5 pr-2 pl-8 opacity-0 transition-opacity duration-150",
+          "bg-gradient-to-l to-transparent",
+          isSelected
+            ? "from-accent/95 via-accent/75"
+            : "from-background/90 via-background/65 group-hover:from-muted/90 group-hover:via-muted/65",
+          "group-hover:opacity-100 group-focus-within:opacity-100 focus-within:opacity-100",
+          "has-[[data-popup-open]]:opacity-100 has-[[aria-expanded='true']]:opacity-100",
         )}
-
-        {effectiveFolder !== "archive" &&
-          effectiveFolder !== "trash" &&
-          effectiveFolder !== "spam" &&
-          onArchiveMessages && (
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon-xs"
-              data-row-action="archive"
-              aria-label={`归档：${message.subject}`}
-              title="归档 (e)"
-              onClick={(event) => {
-                event.stopPropagation();
-                onArchiveMessages([message.id]);
-              }}
-              className="text-muted-foreground opacity-0 transition-opacity hover:text-foreground focus-visible:opacity-100 group-hover:opacity-100 group-focus-within:opacity-100"
-            >
-              <ArchiveIcon className="size-3.5" aria-hidden="true" />
-            </Button>
+      >
+        <div
+          data-testid="message-row-actions-pill"
+          className={cn(
+            "pointer-events-none flex items-center gap-0.5 rounded-md border border-border/70 px-1 py-0.5 shadow-sm backdrop-blur-md",
+            isSelected ? "bg-accent/85" : "bg-background/80 dark:bg-card/85",
+            "group-hover:pointer-events-auto group-focus-within:pointer-events-auto focus-within:pointer-events-auto",
+            "has-[[data-popup-open]]:pointer-events-auto has-[[aria-expanded='true']]:pointer-events-auto",
           )}
-
-        {(effectiveFolder === "archive" || effectiveFolder === "trash") &&
-          onRestoreMessages && (
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon-xs"
-              data-row-action="restore"
-              aria-label={
-                effectiveFolder === "archive"
-                  ? `取消归档：${message.subject}`
-                  : `恢复到收件箱：${message.subject}`
-              }
-              title={effectiveFolder === "archive" ? "取消归档" : "恢复到收件箱"}
-              onClick={(event) => {
-                event.stopPropagation();
-                onRestoreMessages([message.id], effectiveFolder);
-              }}
-              className="text-muted-foreground opacity-0 transition-opacity hover:text-foreground focus-visible:opacity-100 group-hover:opacity-100 group-focus-within:opacity-100"
-            >
-              <Undo2Icon className="size-3.5" aria-hidden="true" />
-            </Button>
-          )}
-
-        {effectiveFolder === "spam" && onMarkNotSpam && (
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon-xs"
-            data-row-action="not-spam"
-            aria-label={`不是垃圾邮件：${message.subject}`}
-            title="不是垃圾邮件"
-            onClick={(event) => {
-              event.stopPropagation();
-              onMarkNotSpam([message.id]);
-            }}
-            className="text-muted-foreground opacity-0 transition-opacity hover:text-foreground focus-visible:opacity-100 group-hover:opacity-100 group-focus-within:opacity-100"
-          >
-            <ShieldCheckIcon className="size-3.5" aria-hidden="true" />
-          </Button>
-        )}
-
-        {effectiveFolder !== "spam" &&
-          effectiveFolder !== "trash" &&
-          onReportSpam && (
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon-xs"
-              data-row-action="report-spam"
-              aria-label={`举报垃圾邮件：${message.subject}`}
-              title="举报垃圾邮件 (!)"
-              onClick={(event) => {
-                event.stopPropagation();
-                onReportSpam([message.id]);
-              }}
-              className="text-muted-foreground opacity-0 transition-opacity hover:text-foreground focus-visible:opacity-100 group-hover:opacity-100 group-focus-within:opacity-100"
-            >
-              <AlertTriangleIcon className="size-3.5" aria-hidden="true" />
-            </Button>
-          )}
-
-        {effectiveFolder !== "trash" && onTrashMessages && (
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon-xs"
-            data-row-action="trash"
-            aria-label={`移至垃圾箱：${message.subject}`}
-            title="移至垃圾箱 (#)"
-            onClick={(event) => {
-              event.stopPropagation();
-              onTrashMessages([message.id]);
-            }}
-            className="text-muted-foreground opacity-0 transition-opacity hover:text-destructive focus-visible:opacity-100 group-hover:opacity-100 group-focus-within:opacity-100"
-          >
-            <Trash2Icon className="size-3.5" aria-hidden="true" />
-          </Button>
-        )}
-
-        {effectiveFolder === "trash" && onExpungeMessage && (
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon-xs"
-            data-row-action="expunge"
-            aria-label={`彻底删除：${message.subject}`}
-            title="彻底删除"
-            onClick={(event) => {
-              event.stopPropagation();
-              onExpungeMessage(message);
-            }}
-            className="text-destructive/80 opacity-0 transition-opacity hover:text-destructive focus-visible:opacity-100 group-hover:opacity-100 group-focus-within:opacity-100"
-          >
-            <ShieldAlertIcon className="size-3.5" aria-hidden="true" />
-          </Button>
-        )}
-
-        <MarkTriagePopover
-          message={{
-            id: message.id,
-            subject: message.subject,
-            fromName: message.fromName,
-            fromEmail: message.fromEmail,
-            categoryId: message.categoryId,
-            urgency: message.urgency,
-          }}
-          categories={categoryList}
-          align="end"
-          trigger={
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon-xs"
-              data-row-action="mark-triage"
-              aria-label={`调整分类 / 提醒方式：${message.subject}`}
-              title="调整分类 / 提醒方式"
-              onClick={(event) => event.stopPropagation()}
-              className="text-muted-foreground opacity-70 transition-opacity hover:text-foreground focus-visible:opacity-100 group-hover:opacity-100 group-focus-within:opacity-100"
-            >
-              <TagIcon className="size-3.5" aria-hidden="true" />
-            </Button>
-          }
-        />
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon-xs"
-          data-row-action="toggle-read"
-          aria-label={
-            message.isRead
-              ? `标为未读：${message.subject}`
-              : `标为已读：${message.subject}`
-          }
-          title={message.isRead ? "标为未读" : "标为已读"}
-          onClick={(event) => {
-            event.stopPropagation();
-            onToggleMessageRead(message.id, !message.isRead);
-          }}
-          className="text-muted-foreground opacity-70 transition-opacity hover:text-foreground focus-visible:opacity-100 group-hover:opacity-100"
         >
-          {message.isRead ? (
-            <MailIcon className="size-3.5" aria-hidden="true" />
-          ) : (
-            <MailOpenIcon className="size-3.5" aria-hidden="true" />
+          {onToggleStar && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-xs"
+              data-row-action="toggle-star"
+              aria-pressed={message.isStarred}
+              aria-label={
+                message.isStarred
+                  ? `取消星标：${message.subject}`
+                  : `加星标：${message.subject}`
+              }
+              title={message.isStarred ? "取消星标 (s)" : "加星标 (s)"}
+              onClick={(event) => {
+                event.stopPropagation();
+                onToggleStar([message.id], !message.isStarred);
+              }}
+              className={cn(
+                message.isStarred
+                  ? "text-amber-500 hover:text-amber-600"
+                  : "text-muted-foreground hover:text-foreground",
+              )}
+            >
+              <StarIcon
+                className={cn(
+                  "size-3.5",
+                  message.isStarred && "fill-amber-400 text-amber-500",
+                )}
+                aria-hidden="true"
+              />
+            </Button>
           )}
-        </Button>
+
+          {effectiveFolder !== "archive" &&
+            effectiveFolder !== "trash" &&
+            effectiveFolder !== "spam" &&
+            onArchiveMessages && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-xs"
+                data-row-action="archive"
+                aria-label={`归档：${message.subject}`}
+                title="归档 (e)"
+                onClick={(event) => {
+                  event.stopPropagation();
+                  onArchiveMessages([message.id]);
+                }}
+                className="text-muted-foreground hover:text-foreground"
+              >
+                <ArchiveIcon className="size-3.5" aria-hidden="true" />
+              </Button>
+            )}
+
+          {(effectiveFolder === "archive" || effectiveFolder === "trash") &&
+            onRestoreMessages && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-xs"
+                data-row-action="restore"
+                aria-label={
+                  effectiveFolder === "archive"
+                    ? `取消归档：${message.subject}`
+                    : `恢复到收件箱：${message.subject}`
+                }
+                title={effectiveFolder === "archive" ? "取消归档" : "恢复到收件箱"}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  onRestoreMessages([message.id], effectiveFolder);
+                }}
+                className="text-muted-foreground hover:text-foreground"
+              >
+                <Undo2Icon className="size-3.5" aria-hidden="true" />
+              </Button>
+            )}
+
+          {effectiveFolder === "spam" && onMarkNotSpam && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-xs"
+              data-row-action="not-spam"
+              aria-label={`不是垃圾邮件：${message.subject}`}
+              title="不是垃圾邮件"
+              onClick={(event) => {
+                event.stopPropagation();
+                onMarkNotSpam([message.id]);
+              }}
+              className="text-muted-foreground hover:text-foreground"
+            >
+              <ShieldCheckIcon className="size-3.5" aria-hidden="true" />
+            </Button>
+          )}
+
+          {effectiveFolder !== "spam" &&
+            effectiveFolder !== "trash" &&
+            onReportSpam && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-xs"
+                data-row-action="report-spam"
+                aria-label={`举报垃圾邮件：${message.subject}`}
+                title="举报垃圾邮件 (!)"
+                onClick={(event) => {
+                  event.stopPropagation();
+                  onReportSpam([message.id]);
+                }}
+                className="text-muted-foreground hover:text-foreground"
+              >
+                <AlertTriangleIcon className="size-3.5" aria-hidden="true" />
+              </Button>
+            )}
+
+          {effectiveFolder !== "trash" && onTrashMessages && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-xs"
+              data-row-action="trash"
+              aria-label={`移至垃圾箱：${message.subject}`}
+              title="移至垃圾箱 (#)"
+              onClick={(event) => {
+                event.stopPropagation();
+                onTrashMessages([message.id]);
+              }}
+              className="text-muted-foreground hover:text-destructive"
+            >
+              <Trash2Icon className="size-3.5" aria-hidden="true" />
+            </Button>
+          )}
+
+          {effectiveFolder === "trash" && onExpungeMessage && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-xs"
+              data-row-action="expunge"
+              aria-label={`彻底删除：${message.subject}`}
+              title="彻底删除"
+              onClick={(event) => {
+                event.stopPropagation();
+                onExpungeMessage(message);
+              }}
+              className="text-destructive/80 hover:text-destructive"
+            >
+              <ShieldAlertIcon className="size-3.5" aria-hidden="true" />
+            </Button>
+          )}
+
+          <MarkTriagePopover
+            message={{
+              id: message.id,
+              subject: message.subject,
+              fromName: message.fromName,
+              fromEmail: message.fromEmail,
+              categoryId: message.categoryId,
+              urgency: message.urgency,
+            }}
+            categories={categoryList}
+            align="end"
+            trigger={
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-xs"
+                data-row-action="mark-triage"
+                aria-label={`调整分类 / 提醒方式：${message.subject}`}
+                title="调整分类 / 提醒方式"
+                onClick={(event) => event.stopPropagation()}
+                className="text-muted-foreground hover:text-foreground"
+              >
+                <TagIcon className="size-3.5" aria-hidden="true" />
+              </Button>
+            }
+          />
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-xs"
+            data-row-action="toggle-read"
+            aria-label={
+              message.isRead
+                ? `标为未读：${message.subject}`
+                : `标为已读：${message.subject}`
+            }
+            title={message.isRead ? "标为未读" : "标为已读"}
+            onClick={(event) => {
+              event.stopPropagation();
+              onToggleMessageRead(message.id, !message.isRead);
+            }}
+            className="text-muted-foreground hover:text-foreground"
+          >
+            {message.isRead ? (
+              <MailIcon className="size-3.5" aria-hidden="true" />
+            ) : (
+              <MailOpenIcon className="size-3.5" aria-hidden="true" />
+            )}
+          </Button>
+        </div>
       </div>
     </li>
   );

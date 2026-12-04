@@ -324,8 +324,37 @@ describe("Full-Page /settings Route & Panels (JSO-413)", () => {
     const daemonSpy = vi.spyOn(transport, "getDaemonStatus");
 
     renderSettingsRouter("/settings?tab=general", transport);
-    expect(await screen.findByText("开机自启动与后台驻留")).toBeInTheDocument();
+    expect(
+      await screen.findByText("开机自启动与后台同步"),
+    ).toBeInTheDocument();
     expect(aiSpy).not.toHaveBeenCalled();
     expect(daemonSpy).not.toHaveBeenCalled();
+    expect(document.body.textContent).not.toMatch(
+      /守护进程|tuulik-daemon|WebView|Tauri|Rust|CSP/,
+    );
+  });
+
+  it("renders breeze pull-refresh sound switch enabled by default and persists toggle in localStorage", async () => {
+    const user = userEvent.setup();
+    const firstRender = renderSettingsRouter("/settings?tab=general");
+
+    const soundSwitch = await screen.findByRole("switch", {
+      name: "下拉刷新风铃声效",
+    });
+    expect(soundSwitch).toHaveAttribute("aria-checked", "true");
+
+    await user.click(soundSwitch);
+    expect(soundSwitch).toHaveAttribute("aria-checked", "false");
+    expect(window.localStorage.getItem("tuulik.breezePullSoundEnabled")).toBe(
+      "false",
+    );
+
+    firstRender.unmount();
+
+    renderSettingsRouter("/settings?tab=general");
+    const remountedSwitch = await screen.findByRole("switch", {
+      name: "下拉刷新风铃声效",
+    });
+    expect(remountedSwitch).toHaveAttribute("aria-checked", "false");
   });
 });

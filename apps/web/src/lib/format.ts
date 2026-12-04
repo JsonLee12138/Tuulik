@@ -297,8 +297,8 @@ export function getCategoryDotClass(colorToken: string): string {
 }
 
 export const APPROVAL_KIND_LABELS: Record<ApprovalProposalKind, string> = {
-  expungeMessages: "高危永久删除 · 需 OS 鉴权",
-  bulkCrossCategoryDelete: "跨分类批量删除 · 需 OS 鉴权",
+  expungeMessages: "高危永久删除 · 需系统身份验证",
+  bulkCrossCategoryDelete: "跨分类批量删除 · 需系统身份验证",
   highRiskUnsubscribe: "高风险退订 / 静默",
   highRiskRuleChange: "高影响规则变更",
 };
@@ -313,7 +313,7 @@ export function isDestructiveApprovalKind(kind: string): boolean {
 
 const APPROVAL_SOURCE_LABELS: Record<string, string> = {
   mcpClient: "MCP 客户端",
-  daemonDistill: "守护进程蒸馏",
+  daemonDistill: "自动蒸馏",
   bulkCleanup: "批量清理护栏",
   userWorkflow: "用户工作流",
 };
@@ -494,10 +494,10 @@ export const CLEANUP_ACTION_META: Record<CleanupAction, CleanupActionMeta> = {
   },
   expunge: {
     value: "expunge",
-    label: "永久删除（Expunge）",
+    label: "永久删除",
     shortLabel: "永久删除",
     description:
-      "不可恢复地彻底销毁邮件。确认后将按 ADR-002 进入待审批提案队列并需 OS 鉴权。",
+      "不可恢复地彻底销毁邮件。确认后将进入待审批列表，并需通过系统身份验证。",
     isDestructive: true,
   },
 };

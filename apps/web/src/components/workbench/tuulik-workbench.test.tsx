@@ -107,12 +107,22 @@ describe("TuulikWorkbench Phase 2 Unified Inbox & Sandbox", () => {
     expect(activeMessageBtn).toHaveTextContent("登录校验验证码 849216");
     expect(screen.queryByRole("button", { name: "加载更多邮件" })).not.toBeInTheDocument();
 
-    // Status bar metrics
-    const statusBar = screen.getByLabelText("守护进程与 AI 路由状态条");
-    expect(within(statusBar).getByText("守护进程在线")).toBeInTheDocument();
+    // Status bar metrics: no daemon online / RSS / IPC jargon in healthy state
+    const statusBar = screen.getByLabelText("工作台状态条");
+    expect(within(statusBar).queryByText("守护进程在线")).not.toBeInTheDocument();
+    expect(within(statusBar).queryByText(/RSS/)).not.toBeInTheDocument();
     expect(within(statusBar).getByText("v0.2.0-phase2")).toBeInTheDocument();
-    expect(within(statusBar).getByText("28.4 MB RSS")).toBeInTheDocument();
     expect(within(statusBar).getByText("L0 74.2%")).toBeInTheDocument();
+
+    // Regression: no internal implementation jargon rendered to users in workbench UI chrome
+    const listHeader = screen.getByRole("region", { name: "邮件列表" }).querySelector("header");
+    expect(listHeader).not.toBeNull();
+    expect(within(listHeader as HTMLElement).queryByText(/SQLite|FTS5/)).not.toBeInTheDocument();
+    expect(screen.getByPlaceholderText("搜索发件人、主题或正文")).toBeInTheDocument();
+    const readerRegion = screen.getByRole("region", { name: "邮件阅读区" });
+    expect(within(readerRegion).queryByText(/sandbox=|no-referrer|tuulik-mail:\/\/|清洗流|零脚本渲染|Browser Mock/)).not.toBeInTheDocument();
+    expect(within(nav).queryByText(/守护进程|Daemon|IPC|SQLite|FTS5|Tauri|Rust|WebView/)).not.toBeInTheDocument();
+    expect(within(statusBar).queryByText(/守护进程|Daemon|IPC|RSS|Tauri|Browser Mock/)).not.toBeInTheDocument();
   });
 
   it("supports account, category, unread-only filtering, and pagination load more", async () => {
@@ -257,7 +267,7 @@ describe("TuulikWorkbench Phase 2 Unified Inbox & Sandbox", () => {
     expect(banner).toHaveTextContent("已阻断 2 张远程图片（防追踪）");
     expect(within(banner).getByRole("button", { name: "加载远程图片" })).toBeInTheDocument();
 
-    const iframe = screen.getByTitle(/安全沙盒邮件正文：/);
+    const iframe = screen.getByTitle(/邮件正文：/);
     expect(iframe.tagName).toBe("IFRAME");
     expect(iframe.getAttribute("sandbox")).toBe("");
     expect(iframe.getAttribute("referrerpolicy")).toBe("no-referrer");
@@ -353,10 +363,10 @@ describe("TuulikWorkbench Phase 2 Unified Inbox & Sandbox", () => {
     renderWorkbench();
 
     const mobileList = await screen.findByRole("list", { name: "邮件会话列表" });
-    expect(screen.queryByTitle(/安全沙盒邮件正文：/)).not.toBeInTheDocument();
+    expect(screen.queryByTitle(/邮件正文：/)).not.toBeInTheDocument();
 
     await user.click(within(mobileList).getByText(/登录校验验证码 849216/));
-    expect(await screen.findByTitle(/安全沙盒邮件正文：/)).toBeInTheDocument();
+    expect(await screen.findByTitle(/邮件正文：/)).toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: "返回列表" }));
     expect(await screen.findByRole("list", { name: "邮件会话列表" })).toBeInTheDocument();
@@ -421,7 +431,7 @@ describe("TuulikWorkbench Phase 2 Unified Inbox & Sandbox", () => {
 
     expect(screen.getByLabelText("邮件列表加载中")).toBeInTheDocument();
     expect(screen.getByLabelText("账号列表加载中")).toBeInTheDocument();
-    expect(screen.getByText("守护进程连接中")).toBeInTheDocument();
+    expect(screen.queryByText("守护进程连接中")).not.toBeInTheDocument();
   });
 
   it("displays Error state, guards stale status bar metrics, and retries via query invalidation", async () => {
@@ -478,12 +488,12 @@ describe("TuulikWorkbench Phase 2 Unified Inbox & Sandbox", () => {
 
     renderWorkbench(failingTransport);
 
-    expect(await screen.findByText("无法读取守护进程数据")).toBeInTheDocument();
+    expect(await screen.findByText("邮件列表加载失败")).toBeInTheDocument();
     expect(screen.getByText("IPC socket timeout")).toBeInTheDocument();
 
-    const statusBar = screen.getByLabelText("守护进程与 AI 路由状态条");
-    expect(within(statusBar).getByText("守护进程连接异常")).toBeInTheDocument();
-    expect(within(statusBar).getByText("AI 路由异常")).toBeInTheDocument();
+    const statusBar = screen.getByLabelText("工作台状态条");
+    expect(within(statusBar).getByText("后台同步服务暂时不可用")).toBeInTheDocument();
+    expect(within(statusBar).getByText("AI 服务异常")).toBeInTheDocument();
     expect(within(statusBar).queryByText(/待审批/)).not.toBeInTheDocument();
 
     const callsBeforeRetry = listAccounts.mock.calls.length;
@@ -562,7 +572,7 @@ describe("TuulikWorkbench Phase 2 Unified Inbox & Sandbox", () => {
     renderWorkbench(tauriTransport);
 
     expect(await screen.findByText("收件箱暂时为空")).toBeInTheDocument();
-    expect(screen.getByText("Tauri IPC")).toBeInTheDocument();
+    expect(screen.queryByText("Tauri IPC")).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "添加邮箱账号" })).toBeInTheDocument();
   });
 
@@ -612,7 +622,7 @@ describe("TuulikWorkbench Phase 2 Unified Inbox & Sandbox", () => {
 
     renderWorkbench(transport);
 
-    expect(await screen.findByText("无法读取守护进程数据")).toBeInTheDocument();
+    expect(await screen.findByText("邮件列表加载失败")).toBeInTheDocument();
     expect(
       screen.getByText("IPC daemon auth failed: token=[已脱敏] on socket"),
     ).toBeInTheDocument();
@@ -754,7 +764,7 @@ describe("TuulikWorkbench Phase 2 Unified Inbox & Sandbox", () => {
     expect(within(list).getByText("noreply@alerts.example.com")).toBeInTheDocument();
     expect(screen.queryByText(/^null$/i)).not.toBeInTheDocument();
 
-    const reader = await screen.findByLabelText("安全沙盒邮件阅读区");
+    const reader = await screen.findByLabelText("邮件阅读区");
     expect(
       await within(reader).findByText("noreply@alerts.example.com"),
     ).toBeInTheDocument();

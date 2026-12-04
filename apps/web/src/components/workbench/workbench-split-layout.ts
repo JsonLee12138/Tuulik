@@ -1,0 +1,270 @@
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type PointerEvent as ReactPointerEvent,
+} from "react";
+
+export const MESSAGE_LIST_WIDTH_STORAGE_KEY =
+  "tuulik.workbench.messageListWidthPx";
+export const MESSAGE_LIST_DEFAULT_WIDTH_PX = 420;
+export const MESSAGE_LIST_MIN_WIDTH_PX = 280;
+export const MESSAGE_LIST_MAX_WIDTH_PX = 640;
+export const READING_PANE_MIN_WIDTH_PX = 340;
+export const SPLIT_HANDLE_WIDTH_PX = 1;
+
+export function getMaxMessageListWidth(containerWidthPx: number): number {
+  if (!Number.isFinite(containerWidthPx) || containerWidthPx <= 0) {
+    return MESSAGE_LIST_MAX_WIDTH_PX;
+  }
+  const availableMax = Math.floor(
+    containerWidthPx - READING_PANE_MIN_WIDTH_PX - SPLIT_HANDLE_WIDTH_PX,
+  );
+  return Math.max(
+    MESSAGE_LIST_MIN_WIDTH_PX,
+    Math.min(MESSAGE_LIST_MAX_WIDTH_PX, availableMax),
+  );
+}
+
+export function clampMessageListWidth(
+  requestedPx: number,
+  containerWidthPx = 0,
+): number {
+  if (!Number.isFinite(requestedPx)) {
+    return MESSAGE_LIST_DEFAULT_WIDTH_PX;
+  }
+  const maxAllowed = getMaxMessageListWidth(containerWidthPx);
+  return Math.min(
+    maxAllowed,
+    Math.max(MESSAGE_LIST_MIN_WIDTH_PX, Math.round(requestedPx)),
+  );
+}
+
+export function readStoredMessageListWidth(): number {
+  if (typeof window === "undefined") {
+    return MESSAGE_LIST_DEFAULT_WIDTH_PX;
+  }
+  try {
+    const raw = window.localStorage.getItem(MESSAGE_LIST_WIDTH_STORAGE_KEY);
+    if (!raw) {
+      return MESSAGE_LIST_DEFAULT_WIDTH_PX;
+    }
+    const parsed = Number(raw);
+    if (!Number.isFinite(parsed)) {
+      return MESSAGE_LIST_DEFAULT_WIDTH_PX;
+    }
+    return clampMessageListWidth(parsed);
+  } catch {
+    return MESSAGE_LIST_DEFAULT_WIDTH_PX;
+  }
+}
+
+export function saveStoredMessageListWidth(widthPx: number): void {
+  if (typeof window === "undefined") {
+    return;
+  }
+  try {
+    const clamped = clampMessageListWidth(widthPx);
+    window.localStorage.setItem(
+      MESSAGE_LIST_WIDTH_STORAGE_KEY,
+      String(clamped),
+    );
+  } catch {
+    // Ignore restricted storage environments.
+  }
+}
+
+export function computeSplitWidths(params: {
+  viewportWidthPx: number;
+  sidebarWidthPx: number;
+  preferredListWidthPx: number;
+}): {
+  containerWidthPx: number;
+  messageListWidthPx: number;
+  readingPaneWidthPx: number;
+} {
+  const containerWidthPx = Math.max(
+    0,
+    params.viewportWidthPx - params.sidebarWidthPx,
+  );
+  const messageListWidthPx = clampMessageListWidth(
+    params.preferredListWidthPx,
+    containerWidthPx,
+  );
+  const readingPaneWidthPx = Math.max(
+    0,
+    containerWidthPx - messageListWidthPx - SPLIT_HANDLE_WIDTH_PX,
+  );
+  return {
+    containerWidthPx,
+    messageListWidthPx,
+    readingPaneWidthPx,
+  };
+}
+
+export function useWorkbenchSplitLayout(isMobile: boolean) {
+  const splitContainerRef = useRef<HTMLDivElement | null>(null);
+  const [splitContainerWidthPx, setSplitContainerWidthPx] = useState(0);
+  const [preferredListWidthPx, setPreferredListWidthPx] = useState<number>(() =>
+    readStoredMessageListWidth(),
+  );
+  const [isDraggingSplit, setIsDraggingSplit] = useState(false);
+  const splitDragCleanupRef = useRef<(() => void) | null>(null);
+
+  const effectiveListWidthPx = clampMessageListWidth(
+    preferredListWidthPx,
+    splitContainerWidthPx,
+  );
+  const maxListWidthPx = getMaxMessageListWidth(splitContainerWidthPx);
+
+  useEffect(() => {
+    const el = splitContainerRef.current;
+    if (!el || isMobile) {
+      return;
+    }
+    const updateWidth = (width: number) => {
+      if (width > 0) {
+        setSplitContainerWidthPx(Math.round(width));
+      }
+    };
+    updateWidth(el.clientWidth || el.getBoundingClientRect().width);
+    if (typeof ResizeObserver === "undefined") {
+      return;
+    }
+    const observer = new ResizeObserver((entries) => {
+      const entry = entries[0];
+      if (!entry) {
+        return;
+      }
+      updateWidth(entry.contentRect.width);
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [isMobile]);
+
+  useEffect(() => {
+    return () => {
+      splitDragCleanupRef.current?.();
+    };
+  }, []);
+
+  const handleSplitPointerDown = useCallback(
+    (event: ReactPointerEvent<HTMLDivElement>) => {
+      if (event.button !== 0) {
+        return;
+      }
+      event.preventDefault();
+      splitDragCleanupRef.current?.();
+
+      const handleEl = event.currentTarget;
+      const pointerId = event.pointerId;
+      try {
+        handleEl.setPointerCapture?.(pointerId);
+      } catch {
+        // Ignore synthetic test events without an active pointer ID.
+      }
+
+      const startX = event.clientX;
+      const startWidth = effectiveListWidthPx;
+      const containerWidth =
+        splitContainerRef.current?.clientWidth ||
+        splitContainerRef.current?.getBoundingClientRect().width ||
+        splitContainerWidthPx;
+      let latestWidth = startWidth;
+
+      const prevUserSelect = document.body.style.userSelect;
+      const prevCursor = document.body.style.cursor;
+      document.body.style.userSelect = "none";
+      document.body.style.cursor = "col-resize";
+      setIsDraggingSplit(true);
+
+      const onPointerMove = (moveEvent: PointerEvent) => {
+        const nextWidth = clampMessageListWidth(
+          startWidth + (moveEvent.clientX - startX),
+          containerWidth,
+        );
+        latestWidth = nextWidth;
+        setPreferredListWidthPx(nextWidth);
+      };
+
+      const finishDrag = () => {
+        cleanup();
+        saveStoredMessageListWidth(latestWidth);
+      };
+
+      const cleanup = () => {
+        window.removeEventListener("pointermove", onPointerMove);
+        window.removeEventListener("pointerup", finishDrag);
+        window.removeEventListener("pointercancel", finishDrag);
+        window.removeEventListener("blur", finishDrag);
+        try {
+          if (handleEl.hasPointerCapture?.(pointerId)) {
+            handleEl.releasePointerCapture?.(pointerId);
+          }
+        } catch {
+          // Ignore already-released or synthetic pointer IDs.
+        }
+        document.body.style.userSelect = prevUserSelect;
+        document.body.style.cursor = prevCursor;
+        setIsDraggingSplit(false);
+        splitDragCleanupRef.current = null;
+      };
+
+      splitDragCleanupRef.current = cleanup;
+      window.addEventListener("pointermove", onPointerMove);
+      window.addEventListener("pointerup", finishDrag);
+      window.addEventListener("pointercancel", finishDrag);
+      window.addEventListener("blur", finishDrag);
+    },
+    [effectiveListWidthPx, splitContainerWidthPx],
+  );
+
+  const handleSplitKeyDown = useCallback(
+    (event: ReactKeyboardEvent<HTMLDivElement>) => {
+      const step = event.shiftKey ? 48 : 16;
+      let nextWidth: number | null = null;
+      if (event.key === "ArrowLeft") {
+        nextWidth = clampMessageListWidth(
+          effectiveListWidthPx - step,
+          splitContainerWidthPx,
+        );
+      } else if (event.key === "ArrowRight") {
+        nextWidth = clampMessageListWidth(
+          effectiveListWidthPx + step,
+          splitContainerWidthPx,
+        );
+      } else if (event.key === "Home") {
+        nextWidth = MESSAGE_LIST_MIN_WIDTH_PX;
+      } else if (event.key === "End") {
+        nextWidth = maxListWidthPx;
+      }
+      if (nextWidth !== null) {
+        event.preventDefault();
+        setPreferredListWidthPx(nextWidth);
+        saveStoredMessageListWidth(nextWidth);
+      }
+    },
+    [effectiveListWidthPx, maxListWidthPx, splitContainerWidthPx],
+  );
+
+  const handleSplitDoubleClick = useCallback(() => {
+    const resetWidth = clampMessageListWidth(
+      MESSAGE_LIST_DEFAULT_WIDTH_PX,
+      splitContainerWidthPx,
+    );
+    setPreferredListWidthPx(resetWidth);
+    saveStoredMessageListWidth(resetWidth);
+  }, [splitContainerWidthPx]);
+
+  return {
+    splitContainerRef,
+    effectiveListWidthPx,
+    maxListWidthPx,
+    isDraggingSplit,
+    handleSplitPointerDown,
+    handleSplitKeyDown,
+    handleSplitDoubleClick,
+  };
+}

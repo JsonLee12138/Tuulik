@@ -55,7 +55,7 @@ describe("Phase 4A Mark-and-Review Unified Bulk Cleanup", () => {
 
     const dialog = await screen.findByRole("dialog");
     expect(
-      within(dialog).getByText("Mark-and-Review 批量清理预览"),
+      within(dialog).getByText("批量清理预览"),
     ).toBeInTheDocument();
 
     // Candidate count = 4, eligible = 2, starred = 1, whitelist = 1
@@ -357,7 +357,7 @@ describe("Phase 4A Mark-and-Review Unified Bulk Cleanup", () => {
       await within(listRegion).findByText("双十二云主机限时 1.5 折，新老同享续费礼包"),
     );
 
-    const readerRegion = screen.getByRole("region", { name: "安全沙盒邮件阅读区" });
+    const readerRegion = screen.getByRole("region", { name: "邮件阅读区" });
     expect(
       await within(readerRegion).findByRole("heading", {
         level: 2,

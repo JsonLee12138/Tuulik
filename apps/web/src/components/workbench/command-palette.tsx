@@ -190,7 +190,7 @@ export function CommandPalette({
           ? [
               {
                 id: "trash-cleanup",
-                label: "清理垃圾箱（Mark-and-Review）",
+                label: "清理垃圾箱",
                 keywords: "清理 垃圾箱 批量删除 trash cleanup expunge",
                 shortcut: "Cleanup",
                 icon: Trash2Icon,
@@ -333,7 +333,7 @@ export function CommandPalette({
         />
         <CommandList className="max-h-96">
           {trimmedInput.length > 0 && (
-            <CommandGroup heading="本地 FTS5 邮件全文检索">
+            <CommandGroup heading="邮件全文检索">
               {isSearching ? (
                 <div
                   role="status"
