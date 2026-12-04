@@ -101,6 +101,8 @@ pub struct AccountSummaryDto {
     pub sync_status: SyncStatus,
     pub unread_count: u32,
     pub last_sync_at: Option<String>,
+    #[serde(default)]
+    pub last_error: Option<String>,
 }
 
 /// Day-1 Contract #3: `list_categories` element.

@@ -411,7 +411,7 @@ async fn live_imap_sync_executor_single_flight_oauth_refresh_and_revocation() {
             Box::pin(async move {
                 let tcp = TcpStream::connect(addr).await?;
                 let boxed: Box<dyn AsyncImapStream> = Box::new(tcp);
-                Ok(boxed)
+                Ok(tuulik_mail::ConnectedImapStream::plain(boxed))
             })
         }
     }
@@ -1017,7 +1017,7 @@ async fn live_account_connection_tester_handles_success_auth_fail_and_redaction(
                     .await
                     .map_err(|e| MailError::Transport(e.to_string()))?;
                 let boxed: Box<dyn AsyncImapStream> = Box::new(tcp);
-                Ok(boxed)
+                Ok(tuulik_mail::ConnectedImapStream::plain(boxed))
             })
         }
     }
@@ -1446,4 +1446,197 @@ fn ipc_client_unconditionally_rejects_mismatched_ack_protocol_version() {
     }
 
     srv.join().expect("server thread");
+}
+
+#[tokio::test]
+async fn probe_and_sync_share_imap_limiter_key_and_daemon_server_injects_shared_tester()
+ {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
+
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    use tokio::net::{TcpListener, TcpStream};
+    use tuulik_core::{AuthMode, TestAccountConnectionRequest};
+    use tuulik_mail::{
+        AccountConcurrencyLimiter, ConnectedImapStream, MailError,
+        imap_limiter_key,
+    };
+
+    use crate::account_probe::LiveAccountConnectionTester;
+    use crate::server::{DaemonConfig, DaemonServer};
+    use crate::sync_runner::{
+        AsyncImapStream, BoxImapStreamFuture, ImapStreamConnector,
+        LiveImapSyncExecutor,
+    };
+
+    #[derive(Debug)]
+    struct LocalProbeConnector(std::net::SocketAddr);
+    impl ImapStreamConnector for LocalProbeConnector {
+        fn connect<'a>(
+            &'a self,
+            _host: &'a str,
+            _port: u16,
+        ) -> BoxImapStreamFuture<'a> {
+            let addr = self.0;
+            Box::pin(async move {
+                let tcp = TcpStream::connect(addr)
+                    .await
+                    .map_err(|e| MailError::Transport(e.to_string()))?;
+                let boxed: Box<dyn AsyncImapStream> = Box::new(tcp);
+                Ok(ConnectedImapStream::plain(boxed))
+            })
+        }
+    }
+
+    assert_eq!(
+        imap_limiter_key(" IMAP.QQ.COM ", " Alice@QQ.com "),
+        "imap.qq.com::alice@qq.com"
+    );
+
+    // 1. Unit-level shared limiter check between LiveAccountConnectionTester and
+    //    LiveImapSyncExecutor using `imap_limiter_key`.
+    let hits = Arc::new(AtomicUsize::new(0));
+    let hits_srv = hits.clone();
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    tokio::spawn(async move {
+        while let Ok((sock, _)) = listener.accept().await {
+            hits_srv.fetch_add(1, Ordering::SeqCst);
+            tokio::spawn(async move {
+                let mut reader = BufReader::new(sock);
+                let _ = reader.get_mut().write_all(b"* OK Ready\r\n").await;
+                let mut line = String::new();
+                loop {
+                    line.clear();
+                    if reader.read_line(&mut line).await.unwrap_or(0) == 0 {
+                        break;
+                    }
+                    let mut parts = line.trim_end().splitn(2, ' ');
+                    let tag = parts.next().unwrap_or("");
+                    let cmd = parts.next().unwrap_or("").to_ascii_uppercase();
+                    if cmd == "CAPABILITY" {
+                        let _ = reader
+                            .get_mut()
+                            .write_all(
+                                format!("* CAPABILITY IMAP4rev1 IDLE\r\n{tag} OK\r\n")
+                                    .as_bytes(),
+                            )
+                            .await;
+                    } else if cmd == "LOGOUT" {
+                        let _ = reader
+                            .get_mut()
+                            .write_all(
+                                format!("* BYE\r\n{tag} OK\r\n").as_bytes(),
+                            )
+                            .await;
+                        break;
+                    } else {
+                        let _ = reader
+                            .get_mut()
+                            .write_all(format!("{tag} OK\r\n").as_bytes())
+                            .await;
+                    }
+                }
+            });
+        }
+    });
+
+    let shared_limiter = Arc::new(AccountConcurrencyLimiter::new());
+    let _executor =
+        LiveImapSyncExecutor::new().with_limiter(shared_limiter.clone());
+    let tester = Arc::new(
+        LiveAccountConnectionTester::with_connector(
+            Arc::new(LocalProbeConnector(addr)),
+            Duration::from_secs(15),
+        )
+        .with_limiter(shared_limiter.clone()),
+    );
+
+    let key = imap_limiter_key("127.0.0.1", "alice@qq.com");
+    let p1 = shared_limiter.acquire(&key, 2).await.expect("p1");
+    let p2 = shared_limiter.acquire(&key, 2).await.expect("p2");
+
+    let tester_bg = tester.clone();
+    let req = TestAccountConnectionRequest {
+        email: "ALICE@QQ.COM".to_owned(),
+        provider_id: Some("qq".to_owned()),
+        auth_mode: AuthMode::AppPassword,
+        imap_host: Some("127.0.0.1".to_owned()),
+        imap_port: Some(addr.port()),
+        smtp_host: None,
+        smtp_port: None,
+        secret: "app-pw".to_owned(),
+    };
+    let handle =
+        tokio::spawn(
+            async move { tester_bg.test_connection_async(&req).await },
+        );
+    tokio::time::sleep(Duration::from_millis(80)).await;
+    assert_eq!(
+        hits.load(Ordering::SeqCst),
+        0,
+        "probe must wait for shared QQ permit instead of opening a 3rd socket"
+    );
+    drop(p1);
+    drop(p2);
+    let res = handle.await.expect("join");
+    assert!(
+        res.ok,
+        "probe must succeed once shared permit is released: {res:?}"
+    );
+    assert_eq!(hits.load(Ordering::SeqCst), 1);
+
+    // 2. [RISK-NOTE] DaemonServer::start MUST wire `with_connection_tester`
+    //    holding `shared_limiter` instead of falling back to `ipc.rs` default.
+    let dir = tempfile::TempDir::new().expect("tempdir");
+    let config = DaemonConfig::for_data_dir(dir.path().to_path_buf())
+        .with_file_root_key()
+        .with_supervisor_enabled(false);
+    let server = DaemonServer::start(config).expect("daemon start");
+    let daemon_key = imap_limiter_key("127.0.0.1", "daemon-qq@qq.com");
+    let dp1 = server
+        .shared_limiter()
+        .acquire(&daemon_key, 2)
+        .await
+        .expect("p1");
+    let dp2 = server
+        .shared_limiter()
+        .acquire(&daemon_key, 2)
+        .await
+        .expect("p2");
+
+    let disp = server.dispatcher().clone();
+    let probe_task = tokio::spawn(async move {
+        disp.test_account_connection_async(&TestAccountConnectionRequest {
+            email: "daemon-qq@qq.com".to_owned(),
+            provider_id: Some("qq".to_owned()),
+            auth_mode: AuthMode::AppPassword,
+            imap_host: Some("127.0.0.1".to_owned()),
+            imap_port: Some(addr.port()),
+            smtp_host: None,
+            smtp_port: None,
+            secret: "pw".to_owned(),
+        })
+        .await
+    });
+    tokio::time::sleep(Duration::from_millis(80)).await;
+    assert!(
+        !probe_task.is_finished(),
+        "DaemonServer dispatcher must use shared_limiter-backed connection tester"
+    );
+    assert_eq!(
+        hits.load(Ordering::SeqCst),
+        1,
+        "DaemonServer must not allow a 3rd socket while shared permits are held"
+    );
+    drop(dp1);
+    drop(dp2);
+    let probe_res = probe_task.await.expect("probe join");
+    assert!(
+        probe_res.message.contains("stage=tls_handshake"),
+        "DaemonServer production TLS probe must dial after permit release: {probe_res:?}"
+    );
+    assert_eq!(hits.load(Ordering::SeqCst), 2);
+    server.shutdown();
 }

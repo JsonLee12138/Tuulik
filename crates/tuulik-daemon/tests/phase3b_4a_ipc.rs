@@ -739,7 +739,7 @@ impl ImapStreamConnector for LoopbackTcpConnector {
         Box::pin(async move {
             let stream = tokio::net::TcpStream::connect(addr).await?;
             let boxed: Box<dyn AsyncImapStream> = Box::new(stream);
-            Ok(boxed)
+            Ok(tuulik_mail::ConnectedImapStream::plain(boxed))
         })
     }
 }

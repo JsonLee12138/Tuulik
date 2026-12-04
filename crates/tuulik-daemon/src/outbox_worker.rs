@@ -23,9 +23,10 @@ use tuulik_core::{
     MutationStatus, TuulikService,
 };
 use tuulik_mail::{
-    CanonicalFolderRole, DiscoveredFolder, ImapCredentials, ImapMoveOutcome,
-    ImapSession, MailError, ProviderProfile, RemoteMutation,
-    decode_mutf7_lossy,
+    CanonicalFolderRole, DEFAULT_IMAP_HANDSHAKE_BUDGET,
+    DEFAULT_IMAP_IO_TIMEOUT, DiscoveredFolder, ImapCredentials,
+    ImapMoveOutcome, MailError, ProviderProfile, RemoteMutation,
+    decode_mutf7_lossy, imap_limiter_key, open_imap_session_with_timeout,
 };
 
 use crate::sync_runner::{LiveImapSyncExecutor, resolve_provider_profile};
@@ -221,18 +222,30 @@ impl LiveImapMutationExecutor {
             .max_concurrency
             .min(profile.max_concurrent_conns)
             .max(1);
+        let limiter_key = imap_limiter_key(&account.imap_host, &account.email);
         let _permit = self
             .sync_executor
             .limiter()
-            .acquire(&account.id, cap)
+            .acquire(&limiter_key, cap)
             .await?;
 
-        let stream = self
+        let deadline =
+            tokio::time::Instant::now() + DEFAULT_IMAP_HANDSHAKE_BUDGET;
+        let connected = self
             .sync_executor
-            .connect_stream(&account.imap_host, account.imap_port)
+            .connect_stream_with_deadline(
+                &account.imap_host,
+                account.imap_port,
+                deadline,
+            )
             .await?;
 
-        let mut session = ImapSession::from_stream(stream).await?;
+        let mut session = open_imap_session_with_timeout(
+            connected.stream,
+            connected.greeting_consumed,
+            DEFAULT_IMAP_IO_TIMEOUT,
+        )
+        .await?;
         let _ = session.capability().await?;
         session.authenticate(creds).await?;
         if profile.requires_rfc2971_id {

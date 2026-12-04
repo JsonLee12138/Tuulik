@@ -2946,11 +2946,22 @@ async fn oauth_http1_framing_unexpected_eof_compression_and_connect_proxy_guards
         "HTTPS_PROXY" => Some("socks5://user:pass@127.0.0.1:1080".to_owned()),
         _ => None,
     };
-    let scheme_err =
+    let socks_cfg =
         resolve_https_proxy("oauth2.googleapis.com", 443, &env_socks)
-            .expect_err("socks5 must error explicitly")
+            .expect("socks5 resolves cleanly")
+            .expect("socks5 proxy");
+    assert_eq!(socks_cfg.host, "127.0.0.1");
+    assert_eq!(socks_cfg.port, 1080);
+
+    let env_unsupported = |k: &str| match k {
+        "HTTPS_PROXY" => Some("ftp://user:pass@127.0.0.1:21".to_owned()),
+        _ => None,
+    };
+    let scheme_err =
+        resolve_https_proxy("oauth2.googleapis.com", 443, &env_unsupported)
+            .expect_err("ftp must error explicitly")
             .to_string();
-    assert!(scheme_err.contains("socks5"));
+    assert!(scheme_err.contains("ftp"));
     assert!(!scheme_err.contains("pass"));
 
     // 7. HTTP CONNECT tunnel: valid 200 succeeds (with IPv6 authority + Basic auth),

@@ -4,8 +4,10 @@
 //! - Per-provider differentiated heartbeat cadence:
 //!   - Domestic China providers (163/126/Yeah/QQ/Foxmail/Aliyun/Exmail/Feishu/
 //!     Sina/Sohu/139): 5–8 minutes (`300–480s`) `DONE -> NOOP -> IDLE`.
-//!   - Overseas providers (Gmail/Outlook/iCloud/Fastmail/Yahoo/Generic):
-//!     15–25 minutes (`900–1500s`, safely under RFC 2177's 29-minute limit).
+//!   - Overseas providers (Gmail/Outlook/iCloud/Fastmail/Yahoo/Lark/Generic):
+//!     `<= 300s` (5 minutes) `DONE -> NOOP -> IDLE` to prevent silent NAT /
+//!     cross-border proxy drops while staying well under RFC 2177's 29-minute
+//!     limit.
 //!   - Overridable via [`IdleEngineConfig::with_heartbeat_interval`] for
 //!     deterministic millisecond/second unit & integration tests.
 //! - Literal-safe, cancel-safe bounded line reading during `IDLE` with
@@ -41,9 +43,9 @@ pub const CN_MIN_HEARTBEAT_SECS: u64 = 300;
 /// Maximum recommended `IDLE` renewal interval for China providers (`8 min`).
 pub const CN_MAX_HEARTBEAT_SECS: u64 = 480;
 
-/// Minimum recommended `IDLE` renewal interval for overseas providers
-/// (`15 min`, excluding cross-border gateways with explicit shorter profiles).
-pub const OVERSEAS_DEFAULT_MIN_HEARTBEAT_SECS: u64 = 900;
+/// Default/maximum `IDLE` renewal interval for overseas providers (`5 min =
+/// 300s`), preventing silent NAT/proxy connection drops.
+pub const OVERSEAS_DEFAULT_MIN_HEARTBEAT_SECS: u64 = 300;
 
 /// Bounded timeout used when sending `DONE` during a manual-sync interrupt.
 const INTERRUPT_DONE_MAX_TIMEOUT: Duration = Duration::from_secs(3);
@@ -101,8 +103,8 @@ impl IdleEngineConfig {
 ///
 /// - China providers are clamped within `300..=480s` (5–8 minutes) to avoid
 ///   aggressive domestic NAT / IMAP gateway idle drops.
-/// - Overseas providers stay safely under RFC 2177's 29-minute limit
-///   (`<= 1500s`, typically `900..=1500s`).
+/// - Overseas providers are clamped to `<= 300s` (5 minutes) to prevent
+///   silent NAT/proxy drops and stay well under RFC 2177's 29-minute limit.
 pub const fn recommended_idle_heartbeat_secs(profile: &ProviderProfile) -> u64 {
     let raw = profile.idle_renew_secs;
     match profile.region {
@@ -116,10 +118,8 @@ pub const fn recommended_idle_heartbeat_secs(profile: &ProviderProfile) -> u64 {
             }
         }
         ProviderRegion::Overseas | ProviderRegion::Custom => {
-            if raw == 0 {
+            if raw == 0 || raw > OVERSEAS_DEFAULT_MIN_HEARTBEAT_SECS {
                 OVERSEAS_DEFAULT_MIN_HEARTBEAT_SECS
-            } else if raw > RFC2177_SAFE_MAX_HEARTBEAT_SECS {
-                RFC2177_SAFE_MAX_HEARTBEAT_SECS
             } else {
                 raw
             }
