@@ -1466,6 +1466,48 @@ function wait(ms: number): Promise<void> {
   });
 }
 
+function encodeMockMessageCursor(receivedAtMs: number, id: string): string {
+  const bytes = new TextEncoder().encode(id);
+  let binary = "";
+  for (const byte of bytes) {
+    binary += String.fromCharCode(byte);
+  }
+  const idB64 = btoa(binary)
+    .replace(/\+/g, "-")
+    .replace(/\//g, "_")
+    .replace(/=+$/g, "");
+  return `v1:${receivedAtMs}:${idB64}`;
+}
+
+function decodeMockMessageCursor(raw: string): { ts: number; id: string } {
+  const parts = raw.split(":");
+  if (parts.length !== 3 || parts[0] !== "v1" || !parts[1] || !parts[2]) {
+    throw new Error("invalid message cursor");
+  }
+  const ts = Number(parts[1]);
+  if (!Number.isSafeInteger(ts) || String(ts) !== parts[1]) {
+    throw new Error("invalid message cursor");
+  }
+  if (!/^[A-Za-z0-9_-]+$/.test(parts[2])) {
+    throw new Error("invalid message cursor");
+  }
+  const padded = parts[2].replace(/-/g, "+").replace(/_/g, "/");
+  const mod = padded.length % 4;
+  if (mod === 1) {
+    throw new Error("invalid message cursor");
+  }
+  const binary = atob(mod === 0 ? padded : padded + "=".repeat(4 - mod));
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  const id = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  if (!id) {
+    throw new Error("invalid message cursor");
+  }
+  return { ts, id };
+}
+
 export class BrowserMockTransport implements TuulikTransport {
   readonly mode = "browser-mock" as const;
   private readonly delayMs: number;
@@ -1938,13 +1980,49 @@ export class BrowserMockTransport implements TuulikTransport {
     });
 
     const offset = Math.max(0, input.offset ?? 0);
-    const limit = Math.max(1, input.limit ?? 10);
-    const slice = filtered.slice(offset, offset + limit);
+    if (input.cursor != null && offset > 0) {
+      throw new Error("cannot specify both cursor and non-zero offset");
+    }
+    const decodedCursor =
+      input.cursor != null ? decodeMockMessageCursor(input.cursor) : null;
+
+    const sorted = [...filtered].sort((a, b) => {
+      const tsDiff = (Date.parse(b.receivedAt) || 0) - (Date.parse(a.receivedAt) || 0);
+      if (tsDiff !== 0) {
+        return tsDiff;
+      }
+      return b.id < a.id ? -1 : b.id > a.id ? 1 : 0;
+    });
+
+    const limit = Math.max(1, input.limit ?? 40);
+    let slice: MessageDetail[];
+    let hasMore: boolean;
+    if (decodedCursor) {
+      const afterCursor = sorted.filter((msg) => {
+        const ts = Date.parse(msg.receivedAt) || 0;
+        return (
+          ts < decodedCursor.ts ||
+          (ts === decodedCursor.ts && msg.id < decodedCursor.id)
+        );
+      });
+      slice = afterCursor.slice(0, limit);
+      hasMore = afterCursor.length > slice.length;
+    } else {
+      slice = sorted.slice(offset, offset + limit);
+      hasMore = offset + slice.length < sorted.length;
+    }
+
+    const last = slice.length > 0 ? slice[slice.length - 1] : undefined;
+    const nextCursor =
+      hasMore && last
+        ? encodeMockMessageCursor(Date.parse(last.receivedAt) || 0, last.id)
+        : null;
 
     return {
       items: slice.map(toMessageSummary),
-      total: filtered.length,
-      hasMore: offset + slice.length < filtered.length,
+      total: sorted.length,
+      hasMore,
+      nextCursor,
     };
   }
 

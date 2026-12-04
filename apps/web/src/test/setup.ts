@@ -38,6 +38,20 @@ if (typeof HTMLElement !== "undefined" && !HTMLElement.prototype.scrollIntoView)
   HTMLElement.prototype.scrollIntoView = vi.fn();
 }
 
+if (typeof HTMLElement !== "undefined" && !HTMLElement.prototype.scrollTo) {
+  HTMLElement.prototype.scrollTo = function scrollTo(
+    optionsOrX?: ScrollToOptions | number,
+    y?: number,
+  ) {
+    const nextTop =
+      typeof optionsOrX === "number"
+        ? (y ?? 0)
+        : (optionsOrX?.top ?? this.scrollTop);
+    this.scrollTop = nextTop;
+    this.dispatchEvent(new Event("scroll"));
+  };
+}
+
 if (typeof window !== "undefined") {
   window.scrollTo = vi.fn();
 }

@@ -100,12 +100,12 @@ describe("TuulikWorkbench Phase 2 Unified Inbox & Sandbox", () => {
     expect(within(nav).getAllByText("Digest").length).toBeGreaterThan(0);
     expect(within(nav).getAllByText("Silent").length).toBeGreaterThan(0);
 
-    // Semantic list driven by list_messages (first page of 10 + load more)
+    // Semantic list driven by list_messages (page size 40 loads all 14 mock inbox items on page 1)
     expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
     const messageList = await screen.findByRole("list", { name: "邮件会话列表" });
     const activeMessageBtn = within(messageList).getByRole("button", { current: true });
     expect(activeMessageBtn).toHaveTextContent("登录校验验证码 849216");
-    expect(screen.getByRole("button", { name: "加载更多邮件" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "加载更多邮件" })).not.toBeInTheDocument();
 
     // Status bar metrics
     const statusBar = screen.getByLabelText("守护进程与 AI 路由状态条");
@@ -123,12 +123,7 @@ describe("TuulikWorkbench Phase 2 Unified Inbox & Sandbox", () => {
     await within(nav).findByText("个人主邮箱");
     await screen.findByRole("list", { name: "邮件会话列表" });
 
-    // Load page 2 -> expands from 10 items to 14 items
-    expect(screen.getByText("已加载 10 / 14 封邮件")).toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "加载更多邮件" }));
-    await waitFor(() => {
-      expect(screen.queryByRole("button", { name: "加载更多邮件" })).not.toBeInTheDocument();
-    });
+    // Page size 40 loads all 14 default mock items immediately without extra manual clicks
     expect(
       screen.getByText(/Security advisory summary: zero critical vulnerabilities/),
     ).toBeInTheDocument();
@@ -290,11 +285,11 @@ describe("TuulikWorkbench Phase 2 Unified Inbox & Sandbox", () => {
     expect(document.documentElement.classList.contains("dark")).toBe(true);
     expect(window.localStorage.getItem(THEME_STORAGE_KEY)).toBe("dark");
 
-    // Batch select all 10 visible messages on page 1
+    // Batch select all 14 visible messages on page 1
     await user.click(screen.getByRole("button", { name: "批量选择" }));
     const batchBar = screen.getByRole("region", { name: "批量操作栏" });
     await user.click(within(batchBar).getByRole("checkbox", { name: "全选当前列表邮件" }));
-    expect(within(batchBar).getByText("已选 10 封")).toBeInTheDocument();
+    expect(within(batchBar).getByText("已选 14 封")).toBeInTheDocument();
 
     // Switching to promo category prunes hidden selections
     await user.click(within(nav).getByRole("button", { name: /营销推广/ }));

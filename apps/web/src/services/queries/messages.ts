@@ -27,15 +27,21 @@ import { useTuulikTransport } from "@/services/transport/context";
 import { sanitizeCredentialError } from "./credentials";
 import { tuulikQueryKeys } from "./workbench";
 
-export const DEFAULT_MESSAGE_PAGE_SIZE = 10;
+export const DEFAULT_MESSAGE_PAGE_SIZE = 40;
+
+export type MessageListPageParam = string | null;
+export type MessageListInfiniteData = InfiniteData<
+  ListMessagesResult,
+  MessageListPageParam
+>;
 
 export function useInfiniteMessages(
-  filters: Omit<ListMessagesInput, "offset"> = {},
+  filters: Omit<ListMessagesInput, "offset" | "cursor"> = {},
 ) {
   const transport = useTuulikTransport();
   const limit = filters.limit ?? DEFAULT_MESSAGE_PAGE_SIZE;
   const folderRole = filters.folderRole ?? "inbox";
-  const normalizedFilters: Omit<ListMessagesInput, "offset"> = {
+  const normalizedFilters: Omit<ListMessagesInput, "offset" | "cursor"> = {
     accountId: filters.accountId,
     categoryId: filters.categoryId,
     folderRole,
@@ -46,12 +52,12 @@ export function useInfiniteMessages(
   return useInfiniteQuery<
     ListMessagesResult,
     Error,
-    InfiniteData<ListMessagesResult, number>,
+    MessageListInfiniteData,
     ReturnType<typeof tuulikQueryKeys.messageList>,
-    number
+    MessageListPageParam
   >({
     queryKey: tuulikQueryKeys.messageList(normalizedFilters),
-    initialPageParam: 0,
+    initialPageParam: null,
     queryFn: ({ pageParam }) =>
       transport.listMessages({
         accountId: normalizedFilters.accountId,
@@ -59,14 +65,13 @@ export function useInfiniteMessages(
         folderRole,
         unreadOnly: normalizedFilters.unreadOnly,
         limit,
-        offset: pageParam,
+        cursor: pageParam ?? undefined,
       }),
-    getNextPageParam: (lastPage, allPages) => {
-      if (!lastPage.hasMore) {
+    getNextPageParam: (lastPage): MessageListPageParam | undefined => {
+      if (!lastPage.hasMore || !lastPage.nextCursor) {
         return undefined;
       }
-      const loadedCount = allPages.reduce((sum, page) => sum + page.items.length, 0);
-      return loadedCount;
+      return lastPage.nextCursor;
     },
     staleTime: 15_000,
   });
@@ -126,27 +131,22 @@ export function useMarkMessageRead() {
     const searchPrefix = [...tuulikQueryKeys.messages(), "search"] as const;
     const detailKey = tuulikQueryKeys.messageDetail(messageId);
 
-    const lists = queryClient.getQueriesData<
-      InfiniteData<ListMessagesResult, number>
-    >({
+    const lists = queryClient.getQueriesData<MessageListInfiniteData>({
       queryKey: listPrefix,
     });
     for (const [queryKey, data] of lists) {
       if (!data) {
         continue;
       }
-      queryClient.setQueryData<InfiniteData<ListMessagesResult, number>>(
-        queryKey,
-        {
-          ...data,
-          pages: data.pages.map((page) => ({
-            ...page,
-            items: page.items.map((item) =>
-              item.id === messageId ? { ...item, isRead } : item,
-            ),
-          })),
-        },
-      );
+      queryClient.setQueryData<MessageListInfiniteData>(queryKey, {
+        ...data,
+        pages: data.pages.map((page) => ({
+          ...page,
+          items: page.items.map((item) =>
+            item.id === messageId ? { ...item, isRead } : item,
+          ),
+        })),
+      });
     }
 
     const detail = queryClient.getQueryData<MessageDetail>(detailKey);
@@ -204,9 +204,7 @@ export function useMarkMessageRead() {
         queryClient.getQueryData<MessageDetail>(detailKey)?.isRead;
 
       if (previousIsRead === undefined) {
-        const lists = queryClient.getQueriesData<
-          InfiniteData<ListMessagesResult, number>
-        >({
+        const lists = queryClient.getQueriesData<MessageListInfiniteData>({
           queryKey: listPrefix,
         });
         for (const [, data] of lists) {
@@ -315,9 +313,7 @@ function pruneMessagesFromListCaches(
   const listPrefix = [...tuulikQueryKeys.messages(), "list"] as const;
   const searchPrefix = [...tuulikQueryKeys.messages(), "search"] as const;
 
-  const lists = queryClient.getQueriesData<
-    InfiniteData<ListMessagesResult, number>
-  >({
+  const lists = queryClient.getQueriesData<MessageListInfiniteData>({
     queryKey: listPrefix,
   });
   for (const [queryKey, previous] of lists) {
@@ -344,10 +340,10 @@ function pruneMessagesFromListCaches(
           return pageChanged ? { ...page, items: nextItems } : page;
         });
         if (changed) {
-          queryClient.setQueryData<InfiniteData<ListMessagesResult, number>>(
-            queryKey,
-            { ...previous, pages: nextPages },
-          );
+          queryClient.setQueryData<MessageListInfiniteData>(queryKey, {
+            ...previous,
+            pages: nextPages,
+          });
         }
       }
       continue;
@@ -361,17 +357,14 @@ function pruneMessagesFromListCaches(
     if (totalRemoved === 0) {
       continue;
     }
-    queryClient.setQueryData<InfiniteData<ListMessagesResult, number>>(
-      queryKey,
-      {
-        ...previous,
-        pages: filteredPages.map(({ page, nextItems }) => ({
-          ...page,
-          items: nextItems,
-          total: Math.max(0, page.total - totalRemoved),
-        })),
-      },
-    );
+    queryClient.setQueryData<MessageListInfiniteData>(queryKey, {
+      ...previous,
+      pages: filteredPages.map(({ page, nextItems }) => ({
+        ...page,
+        items: nextItems,
+        total: Math.max(0, page.total - totalRemoved),
+      })),
+    });
   }
 
   if (options.pruneSearch !== false) {
@@ -420,28 +413,23 @@ export function useSetMessageStarred() {
 
   const applyStarState = (starredById: Map<string, boolean>) => {
     const listPrefix = [...tuulikQueryKeys.messages(), "list"] as const;
-    const lists = queryClient.getQueriesData<
-      InfiniteData<ListMessagesResult, number>
-    >({
+    const lists = queryClient.getQueriesData<MessageListInfiniteData>({
       queryKey: listPrefix,
     });
     for (const [queryKey, data] of lists) {
       if (!data) {
         continue;
       }
-      queryClient.setQueryData<InfiniteData<ListMessagesResult, number>>(
-        queryKey,
-        {
-          ...data,
-          pages: data.pages.map((page) => ({
-            ...page,
-            items: page.items.map((item) => {
-              const nextStar = starredById.get(item.id);
-              return nextStar === undefined ? item : { ...item, isStarred: nextStar };
-            }),
-          })),
-        },
-      );
+      queryClient.setQueryData<MessageListInfiniteData>(queryKey, {
+        ...data,
+        pages: data.pages.map((page) => ({
+          ...page,
+          items: page.items.map((item) => {
+            const nextStar = starredById.get(item.id);
+            return nextStar === undefined ? item : { ...item, isStarred: nextStar };
+          }),
+        })),
+      });
     }
 
     for (const [messageId, isStarred] of starredById.entries()) {
@@ -485,9 +473,7 @@ export function useSetMessageStarred() {
       ]);
 
       const previousStarredById = new Map<string, boolean>();
-      const lists = queryClient.getQueriesData<
-        InfiniteData<ListMessagesResult, number>
-      >({
+      const lists = queryClient.getQueriesData<MessageListInfiniteData>({
         queryKey: listPrefix,
       });
 

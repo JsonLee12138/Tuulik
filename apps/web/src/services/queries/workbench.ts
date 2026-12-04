@@ -22,7 +22,7 @@ export const tuulikQueryKeys = {
   notificationPolicy: () => [...tuulikQueryKeys.all, "notification-policy"] as const,
   credentials: () => [...tuulikQueryKeys.all, "credentials"] as const,
   messages: () => [...tuulikQueryKeys.all, "messages"] as const,
-  messageList: (filters: Omit<ListMessagesInput, "offset">) =>
+  messageList: (filters: Omit<ListMessagesInput, "offset" | "cursor">) =>
     [...tuulikQueryKeys.messages(), "list", filters] as const,
   messageDetail: (messageId: string) =>
     [...tuulikQueryKeys.messages(), "detail", messageId] as const,

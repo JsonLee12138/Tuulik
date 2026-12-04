@@ -624,48 +624,47 @@ export function TuulikWorkbench({
     ],
   );
 
-  const handleTriggerSync = useCallback(() => {
+  const handleTriggerSync = useCallback(async (): Promise<number | void> => {
     setSyncError(null);
-    syncMutation.mutate(
-      selectedAccountId ? { accountId: selectedAccountId } : {},
-      {
-        onSuccess: (result) => {
-          if (result.errors.length > 0) {
-            const firstErr = sanitizeCredentialError(
-              result.errors[0]?.message,
-              undefined,
-              "部分账号同步失败",
-            );
-            setSyncError(firstErr);
-            toast.add({
-              type: "warning",
-              title: `同步完成（${result.errors.length} 个账号存在异常）`,
-              description: firstErr,
-            });
-            return;
-          }
-          setSyncError(null);
-          toast.add({
-            type: "success",
-            title: "邮件同步完成",
-            description: `已同步 ${result.syncedAccounts} 个账号，新拉取 ${result.fetchedMessages} 封邮件。`,
-          });
-        },
-        onError: (error) => {
-          const message = sanitizeCredentialError(
-            error,
-            undefined,
-            "邮件同步失败，请检查守护进程或网络状态后重试。",
-          );
-          setSyncError(message);
-          toast.add({
-            type: "error",
-            title: "邮件同步失败",
-            description: message,
-          });
-        },
-      },
-    );
+    try {
+      const result = await syncMutation.mutateAsync(
+        selectedAccountId ? { accountId: selectedAccountId } : {},
+      );
+      if (result.errors.length > 0) {
+        const firstErr = sanitizeCredentialError(
+          result.errors[0]?.message,
+          undefined,
+          "部分账号同步失败",
+        );
+        setSyncError(firstErr);
+        toast.add({
+          type: "warning",
+          title: `同步完成（${result.errors.length} 个账号存在异常）`,
+          description: firstErr,
+        });
+        return result.fetchedMessages;
+      }
+      setSyncError(null);
+      toast.add({
+        type: "success",
+        title: "邮件同步完成",
+        description: `已同步 ${result.syncedAccounts} 个账号，新拉取 ${result.fetchedMessages} 封邮件。`,
+      });
+      return result.fetchedMessages;
+    } catch (error) {
+      const message = sanitizeCredentialError(
+        error,
+        undefined,
+        "邮件同步失败，请检查守护进程或网络状态后重试。",
+      );
+      setSyncError(message);
+      toast.add({
+        type: "error",
+        title: "邮件同步失败",
+        description: message,
+      });
+      return undefined;
+    }
   }, [selectedAccountId, syncMutation]);
 
   const handleLoadMore = useCallback(() => {
@@ -684,10 +683,18 @@ export function TuulikWorkbench({
     categoriesQuery.isLoading ||
     (!isSearchActive && messagesQuery.isLoading) ||
     (isSearchActive && inlineSearchQuery.isPending);
+  const nextPageError: unknown =
+    !isSearchActive && messagesQuery.isFetchNextPageError
+      ? messagesQuery.error
+      : null;
+  const listPageError: unknown =
+    !isSearchActive && !messagesQuery.isFetchNextPageError
+      ? messagesQuery.error
+      : null;
   const listError: unknown =
     accountsQuery.error ??
     categoriesQuery.error ??
-    (isSearchActive ? inlineSearchQuery.error : messagesQuery.error) ??
+    (isSearchActive ? inlineSearchQuery.error : listPageError) ??
     null;
 
   const isInlineSearching =
@@ -715,6 +722,7 @@ export function TuulikWorkbench({
       isLoading={listLoading}
       isSyncing={syncMutation.isPending}
       error={listError}
+      nextPageError={nextPageError}
       syncError={syncError}
       onSearchChange={handleSearchChange}
       onToggleUnreadOnly={handleToggleUnreadOnly}
