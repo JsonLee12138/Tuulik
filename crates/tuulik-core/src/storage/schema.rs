@@ -13,6 +13,18 @@ const SCHEMA_VERSION_4: i64 = 4;
 const SCHEMA_VERSION_5: i64 = 5;
 const SCHEMA_VERSION_6: i64 = 6;
 const SCHEMA_VERSION_7: i64 = 7;
+const SCHEMA_VERSION_8: i64 = 8;
+
+const MIGRATION_V8_SQL: &str = r"
+UPDATE messages
+SET is_deleted_local = 0
+WHERE folder_role = 'trash' AND is_deleted_local = 1;
+
+CREATE INDEX IF NOT EXISTS idx_messages_folder_list
+    ON messages (is_deleted_local, folder_role, received_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_messages_starred
+    ON messages (is_deleted_local, is_starred, folder_role, received_at DESC);
+";
 
 const MIGRATION_V7_SQL: &str = r"
 ALTER TABLE messages ADD COLUMN remote_folder TEXT NOT NULL DEFAULT 'INBOX';
@@ -629,6 +641,17 @@ impl Storage {
                 "INSERT INTO schema_migrations (version, applied_at)
                  VALUES (?1, strftime('%s', 'now'))",
                 params![SCHEMA_VERSION_7],
+            )?;
+            tx.commit()?;
+        }
+
+        if current_version < SCHEMA_VERSION_8 {
+            let tx = self.conn.transaction()?;
+            tx.execute_batch(MIGRATION_V8_SQL)?;
+            tx.execute(
+                "INSERT INTO schema_migrations (version, applied_at)
+                 VALUES (?1, strftime('%s', 'now'))",
+                params![SCHEMA_VERSION_8],
             )?;
             tx.commit()?;
         }

@@ -31,6 +31,7 @@ use tuulik_core::{
     TuulikService,
 };
 
+use crate::account_probe::AccountConnectionTester;
 use crate::distill_scheduler::{
     DEFAULT_DISTILL_POLL_INTERVAL, DistillSchedulerHandle,
     spawn_distill_scheduler_loop,
@@ -45,6 +46,7 @@ use crate::lock::{InstanceLock, ensure_private_dir};
 use crate::notification::{
     BellRuntimeSink, DEFAULT_DIGEST_POLL_INTERVAL, spawn_digest_flush_loop,
 };
+use crate::oauth_login::OAuthLoginRunner;
 use crate::outbox_worker::{
     DEFAULT_OUTBOX_POLL_INTERVAL, LiveImapMutationExecutor, OutboxWorker,
     RemoteMutationExecutor, spawn_outbox_worker_loop,
@@ -175,6 +177,8 @@ pub struct DaemonConfig {
     pub sync_executor_override: Option<Arc<dyn AccountSyncExecutor>>,
     pub unsubscribe_executor_override: Option<Arc<dyn UnsubscribeExecutor>>,
     pub mutation_executor_override: Option<Arc<dyn RemoteMutationExecutor>>,
+    pub connection_tester_override: Option<Arc<dyn AccountConnectionTester>>,
+    pub oauth_login_runner_override: Option<Arc<dyn OAuthLoginRunner>>,
     pub enable_supervisor: Option<bool>,
     pub max_connections: usize,
 }
@@ -210,6 +214,8 @@ impl DaemonConfig {
             sync_executor_override: None,
             unsubscribe_executor_override: None,
             mutation_executor_override: None,
+            connection_tester_override: None,
+            oauth_login_runner_override: None,
             enable_supervisor: None,
             max_connections: MAX_ACTIVE_CONNECTIONS,
         }
@@ -286,6 +292,28 @@ impl DaemonConfig {
         self
     }
 
+    /// Inject a custom [`AccountConnectionTester`] for deterministic pre-save
+    /// IMAP probe tests.
+    #[must_use]
+    pub fn with_connection_tester(
+        mut self,
+        tester: Arc<dyn AccountConnectionTester>,
+    ) -> Self {
+        self.connection_tester_override = Some(tester);
+        self
+    }
+
+    /// Inject a custom [`OAuthLoginRunner`] for deterministic `OAuth2` login
+    /// tests.
+    #[must_use]
+    pub fn with_oauth_login_runner(
+        mut self,
+        runner: Arc<dyn OAuthLoginRunner>,
+    ) -> Self {
+        self.oauth_login_runner_override = Some(runner);
+        self
+    }
+
     /// Explicitly enable or disable the background `IMAP IDLE`
     /// [`SyncSupervisor`] thread. Defaults to enabled in production and
     /// disabled when `sync_executor_override` is injected for offline unit
@@ -323,6 +351,7 @@ pub struct DaemonServerHandle {
     data_dir: PathBuf,
     endpoint: IpcEndpoint,
     service: Arc<TuulikService>,
+    dispatcher: Arc<IpcDispatcher>,
     scheduler: DaemonScheduler,
     supervisor_handle: Option<SyncSupervisorHandle>,
     supervisor_thread: Option<JoinHandle<()>>,
@@ -357,6 +386,10 @@ impl DaemonServerHandle {
         &self.service
     }
 
+    pub const fn dispatcher(&self) -> &Arc<IpcDispatcher> {
+        &self.dispatcher
+    }
+
     pub const fn scheduler(&self) -> &DaemonScheduler {
         &self.scheduler
     }
@@ -367,6 +400,15 @@ impl DaemonServerHandle {
 
     pub fn is_shutdown_requested(&self) -> bool {
         self.shutdown_signal.is_requested()
+    }
+
+    /// Signal asynchronous shutdown without consuming the handle (useful for
+    /// shared desktop handles prior to `shutdown()`).
+    pub fn request_shutdown(&self) {
+        if let Some(sup) = &self.supervisor_handle {
+            sup.shutdown();
+        }
+        self.shutdown_signal.signal_and_wake();
     }
 
     /// Block the current thread on a [`Condvar`] until shutdown is signaled
@@ -616,16 +658,24 @@ impl DaemonServer {
             raw_dispatcher =
                 raw_dispatcher.with_unsubscribe_executor(unsub_exec);
         }
+        if let Some(tester) = config.connection_tester_override {
+            raw_dispatcher = raw_dispatcher.with_connection_tester(tester);
+        }
+        if let Some(oauth_runner) = config.oauth_login_runner_override {
+            raw_dispatcher =
+                raw_dispatcher.with_oauth_login_runner(oauth_runner);
+        }
         let dispatcher = Arc::new(raw_dispatcher);
 
         let max_connections = config.max_connections.max(1);
         let accept_shutdown = shutdown_signal.clone();
+        let accept_dispatcher = dispatcher.clone();
         let accept_thread = thread::Builder::new()
             .name("tuulik-ipc-accept".to_owned())
             .spawn(move || {
                 run_accept_loop(
                     &listener,
-                    &dispatcher,
+                    &accept_dispatcher,
                     &accept_shutdown,
                     max_connections,
                 );
@@ -641,6 +691,7 @@ impl DaemonServer {
             data_dir: config.data_dir,
             endpoint,
             service,
+            dispatcher,
             scheduler,
             supervisor_handle,
             supervisor_thread,
@@ -679,6 +730,10 @@ fn prepare_endpoint_for_bind(
             match fs::symlink_metadata(sock_path) {
                 Ok(meta) => {
                     if meta.file_type().is_socket() {
+                        tracing::warn!(
+                            socket_path = %sock_path.display(),
+                            "removing stale daemon IPC unix socket after acquiring instance lock"
+                        );
                         fs::remove_file(sock_path)?;
                     } else {
                         return Err(IpcError::Protocol(format!(
@@ -808,6 +863,7 @@ fn handle_connection(
     let mut reader = BufReader::new(stream);
 
     // First frame MUST be a bounded `IpcAuthHello`.
+    let app_version = env!("CARGO_PKG_VERSION").to_owned();
     let hello_line = match read_bounded_line(&mut reader, MAX_IPC_FRAME_BYTES) {
         Ok(Some(line)) => line,
         Err(IpcError::FrameTooLarge) => {
@@ -816,6 +872,7 @@ fn handle_connection(
                 &IpcAuthAck {
                     ok: false,
                     protocol_version: IPC_PROTOCOL_VERSION,
+                    app_version,
                     error: Some(IpcError::FrameTooLarge.to_string()),
                 },
             );
@@ -830,27 +887,57 @@ fn handle_connection(
             &IpcAuthAck {
                 ok: false,
                 protocol_version: IPC_PROTOCOL_VERSION,
+                app_version,
                 error: Some("authentication handshake required".to_owned()),
             },
         );
         return;
     };
 
-    if dispatcher.authenticate(&hello).is_err() {
-        tracing::warn!(
-            client_kind = %hello.client_kind,
-            protocol_version = hello.protocol_version,
-            "rejected unauthorized IPC client"
-        );
-        let _ = write_bounded_line(
-            reader.get_mut(),
-            &IpcAuthAck {
-                ok: false,
-                protocol_version: IPC_PROTOCOL_VERSION,
-                error: Some("unauthorized".to_owned()),
+    match dispatcher.authenticate(&hello) {
+        Ok(()) => {}
+        Err(
+            err @ IpcError::ProtocolVersionMismatch {
+                client_version,
+                server_version,
+                ..
             },
-        );
-        return;
+        ) => {
+            tracing::warn!(
+                client_kind = %hello.client_kind,
+                client_version,
+                client_app_version = ?hello.app_version,
+                server_version,
+                "rejected IPC client due to protocol version mismatch"
+            );
+            let _ = write_bounded_line(
+                reader.get_mut(),
+                &IpcAuthAck {
+                    ok: false,
+                    protocol_version: server_version,
+                    app_version,
+                    error: Some(err.to_string()),
+                },
+            );
+            return;
+        }
+        Err(_) => {
+            tracing::warn!(
+                client_kind = %hello.client_kind,
+                protocol_version = hello.protocol_version,
+                "rejected unauthorized IPC client"
+            );
+            let _ = write_bounded_line(
+                reader.get_mut(),
+                &IpcAuthAck {
+                    ok: false,
+                    protocol_version: IPC_PROTOCOL_VERSION,
+                    app_version,
+                    error: Some("unauthorized".to_owned()),
+                },
+            );
+            return;
+        }
     }
 
     if write_bounded_line(
@@ -858,6 +945,7 @@ fn handle_connection(
         &IpcAuthAck {
             ok: true,
             protocol_version: IPC_PROTOCOL_VERSION,
+            app_version,
             error: None,
         },
     )

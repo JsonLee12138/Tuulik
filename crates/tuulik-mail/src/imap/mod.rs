@@ -268,3 +268,30 @@ pub async fn sync_imap_stream_permitted<
     let _ = session.logout().await;
     Ok(batch)
 }
+
+/// Probe IMAP connectivity, authentication, optional RFC 2971 `ID`, and server
+/// capabilities on an already-connected stream without downloading message
+/// bodies.
+pub async fn probe_imap_connection_stream<
+    S: AsyncRead + AsyncWrite + Unpin + Send,
+>(
+    stream: S,
+    profile: &ProviderProfile,
+    creds: &ImapCredentials,
+    io_timeout: Duration,
+) -> Result<Vec<String>, MailError> {
+    let mut session =
+        ImapSession::from_stream_with_timeout(stream, io_timeout).await?;
+    let _ = session.capability().await?;
+    session.authenticate(creds).await?;
+    if profile.requires_rfc2971_id {
+        session.send_rfc2971_id(env!("CARGO_PKG_VERSION")).await?;
+    }
+    let _ = session.capability().await;
+    let capabilities: Vec<String> =
+        session.capabilities().iter().cloned().collect();
+    let _ = session
+        .logout_with_timeout(Duration::from_secs(2).min(io_timeout))
+        .await;
+    Ok(capabilities)
+}

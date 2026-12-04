@@ -638,6 +638,54 @@ impl DaemonBridge for HangingShutdownBridge {
     ) -> Result<tuulik_core::UnsubscribeSenderResponseDto, String> {
         Err("unused".to_owned())
     }
+    fn get_folder_counts(
+        &self,
+        _account_id: Option<&str>,
+    ) -> Result<tuulik_core::FolderCountsDto, String> {
+        Err("unused".to_owned())
+    }
+    fn set_message_starred(
+        &self,
+        _req: &tuulik_core::SetMessageStarredRequest,
+    ) -> Result<tuulik_core::SetMessageStarredResponseDto, String> {
+        Err("unused".to_owned())
+    }
+    fn restore_messages(
+        &self,
+        _req: &tuulik_core::RestoreMessagesRequest,
+    ) -> Result<tuulik_core::MessageFolderActionResponseDto, String> {
+        Err("unused".to_owned())
+    }
+    fn report_spam(
+        &self,
+        _req: &tuulik_core::ReportSpamRequest,
+    ) -> Result<tuulik_core::MessageFolderActionResponseDto, String> {
+        Err("unused".to_owned())
+    }
+    fn mark_not_spam(
+        &self,
+        _req: &tuulik_core::MarkNotSpamRequest,
+    ) -> Result<tuulik_core::MessageFolderActionResponseDto, String> {
+        Err("unused".to_owned())
+    }
+    fn test_account_connection(
+        &self,
+        _req: &tuulik_core::TestAccountConnectionRequest,
+    ) -> Result<tuulik_core::TestAccountConnectionResponseDto, String> {
+        Err("unused".to_owned())
+    }
+    fn start_oauth_login(
+        &self,
+        _req: &tuulik_core::StartOAuthLoginRequest,
+    ) -> Result<tuulik_core::StartOAuthLoginResponseDto, String> {
+        Err("unused".to_owned())
+    }
+    fn delete_account(
+        &self,
+        _account_id: &str,
+    ) -> Result<tuulik_core::DeleteAccountResponseDto, String> {
+        Err("unused".to_owned())
+    }
     fn shutdown_daemon(&self) -> Result<(), String> {
         std::thread::sleep(Duration::from_secs(5));
         Ok(())
@@ -755,6 +803,7 @@ fn app_state_forwards_all_seven_phase2_commands_and_mail_protocol_over_live_ipc(
         .list_messages(&ListMessagesRequest {
             account_id: Some(created.id),
             category_id: None,
+            folder_role: None,
             unread_only: Some(true),
             limit: Some(20),
             offset: Some(0),
@@ -1355,4 +1404,438 @@ fn app_state_forwards_all_nine_phase3b_4a_commands_over_live_ipc() {
     assert!(resolved.results[0].os_auth_verified);
 
     server.shutdown();
+}
+
+#[test]
+fn embedded_daemon_bridge_dispatches_in_process_shares_ipc_v2_and_refuses_lock_conflict()
+ {
+    use tuulik_core::{
+        CleanupAction, ExecuteCleanupRequest, MarkNotSpamRequest, NewMessage,
+        OAuthLoginStatus, ReportSpamRequest, RestoreMessagesRequest,
+        SetMessageStarredRequest, StartOAuthLoginRequest,
+        TestAccountConnectionRequest, TriageSource, Urgency,
+    };
+    use tuulik_daemon::{
+        AccountConnectionTester, BoxConnectionTestFuture, BoxOAuthLoginFuture,
+        IPC_PROTOCOL_VERSION, IpcClient, OAuthLoginRunner,
+    };
+
+    use crate::embedded_runtime::{EmbeddedDaemonBridge, EmbeddedDaemonError};
+
+    #[derive(Debug)]
+    struct EmbeddedMockProbe;
+    impl AccountConnectionTester for EmbeddedMockProbe {
+        fn test_connection<'a>(
+            &'a self,
+            _req: &'a TestAccountConnectionRequest,
+        ) -> BoxConnectionTestFuture<'a> {
+            Box::pin(async {
+                tuulik_core::TestAccountConnectionResponseDto {
+                    ok: true,
+                    imap_latency_ms: Some(4),
+                    detected_capabilities: vec![
+                        "IMAP4REV1".to_owned(),
+                        "CONDSTORE".to_owned(),
+                    ],
+                    message: "in-process ok".to_owned(),
+                }
+            })
+        }
+    }
+
+    #[derive(Debug)]
+    struct EmbeddedMockOAuth;
+    impl OAuthLoginRunner for EmbeddedMockOAuth {
+        fn start_oauth_login<'a>(
+            &'a self,
+            req: &'a StartOAuthLoginRequest,
+        ) -> BoxOAuthLoginFuture<'a> {
+            Box::pin(async move {
+                if req.client_id_override.is_none() {
+                    tuulik_core::StartOAuthLoginResponseDto {
+                        status: OAuthLoginStatus::ClientIdRequired,
+                        email: None,
+                        access_token_expires_at: None,
+                        token_payload_json: None,
+                        message: "client id needed".to_owned(),
+                    }
+                } else {
+                    tuulik_core::StartOAuthLoginResponseDto {
+                        status: OAuthLoginStatus::Authorized,
+                        email: Some("embedded@gmail.com".to_owned()),
+                        access_token_expires_at: Some(
+                            "2030-01-01T00:00:00Z".to_owned(),
+                        ),
+                        token_payload_json: Some(
+                            r#"{"accessToken":"ya29.emb"}"#.to_owned(),
+                        ),
+                        message: "ok".to_owned(),
+                    }
+                }
+            })
+        }
+    }
+
+    let dir = TempDir::new().expect("tempdir");
+
+    // 1. Stale Unix socket file (when lock is not held) is recovered cleanly.
+    #[cfg(unix)]
+    if let IpcEndpoint::UnixSocket(sock) =
+        DaemonConfig::for_data_dir(dir.path().to_path_buf()).resolved_endpoint()
+    {
+        std::fs::create_dir_all(sock.parent().expect("parent")).expect("mkdir");
+        let stale_listener =
+            std::os::unix::net::UnixListener::bind(&sock).expect("bind stale");
+        drop(stale_listener);
+        assert!(sock.exists());
+    }
+
+    let config = DaemonConfig::for_data_dir(dir.path().to_path_buf())
+        .with_file_root_key()
+        .with_connection_tester(Arc::new(EmbeddedMockProbe))
+        .with_oauth_login_runner(Arc::new(EmbeddedMockOAuth))
+        .with_supervisor_enabled(false);
+    let bridge =
+        Arc::new(EmbeddedDaemonBridge::start(config).expect("boot embedded"));
+    let state = AppState::new(bridge.clone());
+
+    // 2. Lock conflict returns diagnostic AlreadyRunning without silently
+    //    connecting to the running daemon.
+    let duplicate = EmbeddedDaemonBridge::start(
+        DaemonConfig::for_data_dir(dir.path().to_path_buf())
+            .with_file_root_key(),
+    );
+    match duplicate {
+        Err(EmbeddedDaemonError::AlreadyRunning { holder_pid, .. }) => {
+            assert_eq!(holder_pid, Some(std::process::id()));
+        }
+        other => panic!("expected AlreadyRunning, got {other:?}"),
+    }
+
+    // 3. In-process AppState commands dispatch directly on EmbeddedDaemonBridge.
+    let detected = state
+        .detect_mail_provider("alice@qq.com")
+        .expect("detect qq");
+    assert!(
+        detected
+            .supported_auth_modes
+            .contains(&AuthMode::AppPassword)
+    );
+    assert!(!detected.oauth_supported);
+
+    let acc = state
+        .create_account(&CreateAccountRequest {
+            email: "alice@qq.com".to_owned(),
+            display_name: "Alice QQ".to_owned(),
+            provider_id: Some("qq".to_owned()),
+            auth_mode: AuthMode::AppPassword,
+            imap_host: None,
+            imap_port: None,
+            smtp_host: None,
+            smtp_port: None,
+            secret: "qq-auth-code".to_owned(),
+        })
+        .expect("create account");
+
+    for (idx, id) in ["e-in", "e-arch", "e-spam", "e-trash"]
+        .into_iter()
+        .enumerate()
+    {
+        bridge
+            .service()
+            .add_message(&NewMessage {
+                id: id.to_owned(),
+                account_id: acc.id.clone(),
+                remote_uid: (idx + 1).cast_signed() as i64,
+                thread_id: format!("t-{id}"),
+                from_name: None,
+                from_email: "sender@example.com".to_owned(),
+                from_domain: "example.com".to_owned(),
+                subject: format!("Msg {id}"),
+                snippet: "hello".to_owned(),
+                body_text: "hello".to_owned(),
+                category_id: "newsletter".to_owned(),
+                urgency: Urgency::Digest,
+                triage_source: TriageSource::L0Rule,
+                is_read: false,
+                is_starred: false,
+                received_at: 1_700_000_000 + idx.cast_signed() as i64,
+            })
+            .expect("add msg");
+    }
+    state
+        .execute_cleanup(&ExecuteCleanupRequest {
+            action: CleanupAction::Archive,
+            message_ids: vec!["e-arch".to_owned()],
+            reason: None,
+            urgent_interactive: None,
+        })
+        .expect("archive");
+    state
+        .execute_cleanup(&ExecuteCleanupRequest {
+            action: CleanupAction::Trash,
+            message_ids: vec!["e-trash".to_owned()],
+            reason: None,
+            urgent_interactive: None,
+        })
+        .expect("trash");
+    state
+        .report_spam(&ReportSpamRequest {
+            message_ids: vec!["e-spam".to_owned()],
+        })
+        .expect("spam");
+    state
+        .set_message_starred(&SetMessageStarredRequest {
+            message_ids: vec!["e-in".to_owned()],
+            is_starred: true,
+        })
+        .expect("star");
+
+    let inbox = state
+        .list_messages(&ListMessagesRequest {
+            account_id: Some(acc.id.clone()),
+            category_id: None,
+            folder_role: None,
+            unread_only: None,
+            limit: None,
+            offset: None,
+        })
+        .expect("default inbox");
+    assert_eq!(inbox.total, 1);
+    assert_eq!(inbox.items[0].id, "e-in");
+
+    let starred = state
+        .list_messages(&ListMessagesRequest {
+            account_id: Some(acc.id.clone()),
+            category_id: None,
+            folder_role: Some("starred".to_owned()),
+            unread_only: None,
+            limit: None,
+            offset: None,
+        })
+        .expect("starred");
+    assert_eq!(starred.total, 1);
+
+    let counts = state.get_folder_counts(Some(&acc.id)).expect("counts");
+    assert_eq!(counts.inbox_total, 1);
+    assert_eq!(counts.starred_total, 1);
+    assert_eq!(counts.archive_total, 1);
+    assert_eq!(counts.spam_total, 1);
+    assert_eq!(counts.trash_total, 1);
+
+    let restored = state
+        .restore_messages(&RestoreMessagesRequest {
+            message_ids: vec!["e-arch".to_owned(), "e-trash".to_owned()],
+            target_folder: Some("inbox".to_owned()),
+        })
+        .expect("restore");
+    assert_eq!(restored.affected_count, 2);
+    let unspammed = state
+        .mark_not_spam(&MarkNotSpamRequest {
+            message_ids: vec!["e-spam".to_owned()],
+        })
+        .expect("mark not spam");
+    assert_eq!(unspammed.affected_count, 1);
+
+    let probe = state
+        .test_account_connection(&TestAccountConnectionRequest {
+            email: "alice@qq.com".to_owned(),
+            provider_id: Some("qq".to_owned()),
+            auth_mode: AuthMode::AppPassword,
+            imap_host: None,
+            imap_port: None,
+            smtp_host: None,
+            smtp_port: None,
+            secret: "pw".to_owned(),
+        })
+        .expect("probe");
+    assert!(probe.ok);
+
+    let oauth_req = state
+        .start_oauth_login(&StartOAuthLoginRequest {
+            provider_id: "gmail".to_owned(),
+            email_hint: None,
+            client_id_override: None,
+            client_secret_override: None,
+        })
+        .expect("oauth clientIdRequired");
+    assert_eq!(oauth_req.status, OAuthLoginStatus::ClientIdRequired);
+
+    // 4. External Local IPC v2 client shares live state with EmbeddedDaemonBridge.
+    let mut ipc_client = IpcClient::connect_from_data_dir(
+        bridge.endpoint(),
+        bridge.data_dir(),
+        "cli-tool",
+    )
+    .expect("external IPC client connects");
+    let ping = ipc_client
+        .call_raw("system.ping", Value::Null)
+        .expect("ping")
+        .result
+        .expect("ping value");
+    assert_eq!(ping["protocolVersion"], IPC_PROTOCOL_VERSION);
+    assert_eq!(ping["appVersion"], env!("CARGO_PKG_VERSION"));
+    let ipc_counts = ipc_client
+        .get_folder_counts(Some(&acc.id))
+        .expect("shared counts via IPC");
+    assert_eq!(ipc_counts.inbox_total, 4);
+
+    // 5. delete_account cascades through AppState + IPC.
+    let deleted = state.delete_account(&acc.id).expect("delete");
+    assert!(deleted.deleted);
+    assert!(ipc_client.list_accounts().expect("list").is_empty());
+
+    drop(ipc_client);
+
+    // 6. Idempotent graceful shutdown cleans socket & releases daemon.lock.
+    bridge.shutdown_daemon().expect("first shutdown");
+    bridge
+        .shutdown_daemon()
+        .expect("second shutdown is idempotent");
+    #[cfg(unix)]
+    if let IpcEndpoint::UnixSocket(sock) = bridge.endpoint() {
+        assert!(!sock.exists(), "socket must be removed after shutdown");
+    }
+    let relaunched = EmbeddedDaemonBridge::start(
+        DaemonConfig::for_data_dir(dir.path().to_path_buf())
+            .with_file_root_key()
+            .with_supervisor_enabled(false),
+    )
+    .expect("lock released cleanly for restart");
+    relaunched.shutdown_daemon().expect("cleanup");
+}
+
+#[tokio::test]
+async fn embedded_bridge_live_executors_inside_spawn_blocking_never_panic() {
+    use tuulik_core::{
+        NewMessage, OAuthLoginStatus, StartOAuthLoginRequest,
+        TestAccountConnectionRequest, TriageSource, Urgency,
+    };
+
+    use crate::embedded_runtime::EmbeddedDaemonBridge;
+
+    let closed_listener =
+        std::net::TcpListener::bind(("127.0.0.1", 0)).expect("ephemeral bind");
+    let closed_port = closed_listener.local_addr().expect("addr").port();
+    drop(closed_listener);
+
+    let dir = TempDir::new().expect("tempdir");
+    // Use all production default executors (live unsubscribe, live IMAP sync,
+    // live connection tester, live OAuth runner) with no overrides.
+    let config = DaemonConfig::for_data_dir(dir.path().to_path_buf())
+        .with_file_root_key()
+        .with_supervisor_enabled(false);
+    let bridge =
+        Arc::new(EmbeddedDaemonBridge::start(config).expect("boot embedded"));
+
+    let acc = bridge
+        .create_account(&CreateAccountRequest {
+            email: "nested-rt@example.com".to_owned(),
+            display_name: "Nested RT".to_owned(),
+            provider_id: Some("custom".to_owned()),
+            auth_mode: AuthMode::AppPassword,
+            imap_host: Some("127.0.0.1".to_owned()),
+            imap_port: Some(closed_port),
+            smtp_host: Some("127.0.0.1".to_owned()),
+            smtp_port: Some(closed_port),
+            secret: "pw-secret".to_owned(),
+        })
+        .expect("create account");
+
+    let msg_id = "msg-nested-rt-unsub".to_owned();
+    bridge
+        .service()
+        .add_message(&NewMessage {
+            id: msg_id.clone(),
+            account_id: acc.id.clone(),
+            remote_uid: 1,
+            thread_id: "t-nested-rt".to_owned(),
+            from_name: None,
+            from_email: "list@example.com".to_owned(),
+            from_domain: "example.com".to_owned(),
+            subject: "Newsletter".to_owned(),
+            snippet: "Unsubscribe test".to_owned(),
+            body_text: "Unsubscribe test".to_owned(),
+            category_id: "newsletter".to_owned(),
+            urgency: Urgency::Digest,
+            triage_source: TriageSource::L0Rule,
+            is_read: false,
+            is_starred: false,
+            received_at: 1_700_000_000,
+        })
+        .expect("insert message");
+    bridge
+        .service()
+        .set_message_list_headers(
+            &msg_id,
+            None,
+            Some("<mailto:unsub@example.com>"),
+            None,
+        )
+        .expect("set list-unsubscribe mailto");
+
+    // Simulate Tauri's `tauri::async_runtime::spawn_blocking` calling into the
+    // synchronous `DaemonBridge` while a Tokio runtime is active on caller threads.
+    let b1 = bridge.clone();
+    let mid = msg_id.clone();
+    let unsub =
+        tokio::task::spawn_blocking(move || b1.unsubscribe_sender(&mid))
+            .await
+            .expect("unsubscribe spawn_blocking must not panic")
+            .expect("unsubscribe returns structured outcome");
+    assert_eq!(unsub.status, tuulik_core::UnsubscribeStatus::MailtoRequired);
+
+    let b2 = bridge.clone();
+    let probe = tokio::task::spawn_blocking(move || {
+        b2.test_account_connection(&TestAccountConnectionRequest {
+            email: "nested-rt@example.com".to_owned(),
+            provider_id: Some("custom".to_owned()),
+            auth_mode: AuthMode::AppPassword,
+            imap_host: Some("127.0.0.1".to_owned()),
+            imap_port: Some(closed_port),
+            smtp_host: None,
+            smtp_port: None,
+            secret: "pw-secret".to_owned(),
+        })
+    })
+    .await
+    .expect("test_account_connection spawn_blocking must not panic")
+    .expect("probe returns response");
+    assert!(!probe.ok);
+
+    let b3 = bridge.clone();
+    let provider_for_oauth =
+        if std::env::var_os("TUULIK_OAUTH_GMAIL_CLIENT_ID").is_none() {
+            "gmail"
+        } else {
+            "qq"
+        };
+    let oauth = tokio::task::spawn_blocking(move || {
+        b3.start_oauth_login(&StartOAuthLoginRequest {
+            provider_id: provider_for_oauth.to_owned(),
+            email_hint: None,
+            client_id_override: None,
+            client_secret_override: None,
+        })
+    })
+    .await
+    .expect("start_oauth_login spawn_blocking must not panic")
+    .expect("oauth returns response");
+    if provider_for_oauth == "gmail" {
+        assert_eq!(oauth.status, OAuthLoginStatus::ClientIdRequired);
+    } else {
+        assert_eq!(oauth.status, OAuthLoginStatus::Failed);
+    }
+
+    let b4 = bridge.clone();
+    let acc_id = acc.id.clone();
+    let sync_out = tokio::task::spawn_blocking(move || {
+        b4.trigger_account_sync(Some(&acc_id))
+    })
+    .await
+    .expect("trigger_account_sync spawn_blocking must not panic")
+    .expect("sync returns structured error response");
+    assert!(!sync_out.errors.is_empty());
+
+    bridge.shutdown_daemon().expect("shutdown cleanly");
 }

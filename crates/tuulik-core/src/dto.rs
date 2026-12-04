@@ -77,6 +77,12 @@ pub struct ProviderDetectionDto {
     pub smtp_host: String,
     pub smtp_port: u16,
     pub recommended_auth: AuthMode,
+    #[serde(default)]
+    pub supported_auth_modes: Vec<AuthMode>,
+    #[serde(default)]
+    pub oauth_supported: bool,
+    #[serde(default)]
+    pub auth_help_url: Option<String>,
     pub requires_rfc2971_id: bool,
     pub max_concurrent_connections: u8,
     pub setup_hint: String,
@@ -218,6 +224,7 @@ pub struct MessageSummaryDto {
     pub urgency: Urgency,
     pub is_read: bool,
     pub is_starred: bool,
+    pub folder_role: String,
     pub has_attachments: bool,
     pub received_at: i64,
 }
@@ -237,6 +244,8 @@ pub struct MessageListResponseDto {
 pub struct ListMessagesRequest {
     pub account_id: Option<String>,
     pub category_id: Option<String>,
+    #[serde(default)]
+    pub folder_role: Option<String>,
     pub unread_only: Option<bool>,
     pub limit: Option<u32>,
     pub offset: Option<u32>,
@@ -297,6 +306,7 @@ pub struct MessageDetailDto {
     pub urgency: Urgency,
     pub is_read: bool,
     pub is_starred: bool,
+    pub folder_role: String,
     pub received_at: i64,
     pub body_text: String,
     pub sanitized_html_url: String,

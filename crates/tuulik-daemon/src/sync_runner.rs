@@ -409,15 +409,14 @@ impl AccountSyncExecutor for LiveImapSyncExecutor {
         secret: &SecretString,
         checkpoint: &SyncCheckpoint,
     ) -> Result<SyncBatch, MailError> {
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .map_err(|err| {
-                MailError::Transport(format!(
-                    "failed to create async sync runtime: {err}"
-                ))
-            })?;
-        rt.block_on(self.sync_account_async(account, secret, checkpoint))
+        crate::ipc::block_on_isolated(
+            self.sync_account_async(account, secret, checkpoint),
+        )
+        .map_err(|err| {
+            MailError::Transport(format!(
+                "failed to create async sync runtime: {err}"
+            ))
+        })?
     }
 }
 
@@ -640,11 +639,19 @@ pub(crate) fn resolve_provider_profile(
     ProviderRegistry::by_id(provider_id).unwrap_or_else(fallback_custom_profile)
 }
 
-fn build_imap_credentials(
+pub(crate) fn build_imap_credentials(
     account: &AccountSyncRecord,
     secret: &SecretString,
 ) -> ImapCredentials {
-    match account.auth_mode {
+    build_imap_credentials_for(&account.email, account.auth_mode, secret)
+}
+
+pub(crate) fn build_imap_credentials_for(
+    email: &str,
+    auth_mode: AuthMode,
+    secret: &SecretString,
+) -> ImapCredentials {
+    match auth_mode {
         AuthMode::Oauth2Pkce => {
             let access_token =
                 serde_json::from_str::<OAuthTokenSet>(secret.expose())
@@ -655,13 +662,13 @@ fn build_imap_credentials(
                         },
                     );
             ImapCredentials::XOAuth2 {
-                email: account.email.clone(),
+                email: email.to_owned(),
                 access_token,
             }
         }
         AuthMode::AppPassword | AuthMode::BasicTls => {
             ImapCredentials::Password {
-                username: account.email.clone(),
+                username: email.to_owned(),
                 password: secret.clone(),
             }
         }
@@ -690,6 +697,7 @@ fn fallback_custom_profile() -> &'static ProviderProfile {
         idle_renew_secs: 600,
         fallback_charset: Some("GB18030"),
         setup_hint: "Custom IMAP server",
+        auth_help_url: None,
         folder_aliases: &[],
     };
     &CUSTOM_FALLBACK

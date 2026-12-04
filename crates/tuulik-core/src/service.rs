@@ -57,6 +57,11 @@ use crate::dto_phase3b_4a::{
     ResolveApprovalBatchResponseDto, RollbackDistillationRunResponseDto,
     UnsubscribeSenderResponseDto, UserProfilePromptDto, WhitelistEntryDto,
 };
+use crate::dto_polish::{
+    DeleteAccountResponseDto, FolderCountsDto, MarkNotSpamRequest,
+    MessageFolderActionResponseDto, ReportSpamRequest, RestoreMessagesRequest,
+    SetMessageStarredRequest, SetMessageStarredResponseDto,
+};
 use crate::error::CoreError;
 use crate::sanitizer::{
     render_plaintext_as_html_fragment, sanitize_email_html,
@@ -611,6 +616,97 @@ impl TuulikService {
         let id = validate_message_id(message_id)?;
         let updated = self.lock_storage()?.mark_message_read(id, is_read)?;
         Ok(MarkMessageReadResponseDto { updated })
+    }
+
+    // -------------------------------------------------------------------------
+    // Polish Sprint (JSO-412): Folder counts, Gmail actions & account deletion
+    // -------------------------------------------------------------------------
+
+    /// Polish Sprint Contract #1: `get_folder_counts`.
+    pub fn get_folder_counts(
+        &self,
+        account_id: Option<&str>,
+    ) -> Result<FolderCountsDto, CoreError> {
+        self.lock_storage()?.get_folder_counts(account_id)
+    }
+
+    /// Polish Sprint Contract #2: `set_message_starred`.
+    pub fn set_message_starred(
+        &self,
+        req: &SetMessageStarredRequest,
+    ) -> Result<SetMessageStarredResponseDto, CoreError> {
+        self.lock_storage()?.set_message_starred(
+            &req.message_ids,
+            req.is_starred,
+            unix_now_secs(),
+        )
+    }
+
+    /// Polish Sprint Contract #3: `restore_messages`.
+    pub fn restore_messages(
+        &self,
+        req: &RestoreMessagesRequest,
+    ) -> Result<MessageFolderActionResponseDto, CoreError> {
+        self.lock_storage()?.restore_messages(
+            &req.message_ids,
+            req.target_folder.as_deref(),
+            unix_now_secs(),
+        )
+    }
+
+    /// Polish Sprint Contract #4: `report_spam`.
+    pub fn report_spam(
+        &self,
+        req: &ReportSpamRequest,
+    ) -> Result<MessageFolderActionResponseDto, CoreError> {
+        self.lock_storage()?
+            .report_spam(&req.message_ids, unix_now_secs())
+    }
+
+    /// Polish Sprint Contract #5: `mark_not_spam`.
+    pub fn mark_not_spam(
+        &self,
+        req: &MarkNotSpamRequest,
+    ) -> Result<MessageFolderActionResponseDto, CoreError> {
+        self.lock_storage()?
+            .mark_not_spam(&req.message_ids, unix_now_secs())
+    }
+
+    /// Polish Sprint Contract #8: `delete_account`.
+    ///
+    /// Atomically removes the account, cascading local messages/FTS/events/
+    /// checkpoints/outbox rows, scoped rules, archived telemetry, credential
+    /// metadata, and its encrypted secret from [`LazyCredentialStore`].
+    /// Idempotent: returns `{ deleted: false }` if the account is absent.
+    pub fn delete_account(
+        &self,
+        account_id: &str,
+    ) -> Result<DeleteAccountResponseDto, CoreError> {
+        let id = validate_credential_id(account_id)?;
+        let _cred_guard = self.lock_credential_ops()?;
+        let now_secs = unix_now_secs();
+        let audit_id = Uuid::new_v4().to_string();
+
+        let deleted_ref = self
+            .lock_storage()?
+            .delete_account_with_audit(id, &audit_id, "gui_user", now_secs)?;
+
+        if deleted_ref.is_none() {
+            return Ok(DeleteAccountResponseDto { deleted: false });
+        }
+
+        if let Some(store) = &self.credential_store
+            && let Err(err) = store.delete(MAIL_CREDENTIAL_SERVICE, id)
+        {
+            tracing::warn!(
+                account_id = %id,
+                error = %err,
+                "deleted account in SQLite, but failed removing encrypted credential secret"
+            );
+        }
+
+        tracing::info!(account_id = %id, "deleted mail account and local data");
+        Ok(DeleteAccountResponseDto { deleted: true })
     }
 
     /// Upsert a category definition.

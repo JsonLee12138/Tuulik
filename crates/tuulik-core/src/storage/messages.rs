@@ -10,12 +10,17 @@ use super::{Storage, parse_db_enum};
 use crate::domain::Urgency;
 use crate::dto::{
     CategorySummaryDto, ListMessagesRequest, MessageAttachmentDto,
-    MessageDetailDto, MessageListResponseDto, MessageSummaryDto, NewCategory,
-    NewMessage, NewMessageRecord,
+    MessageDetailDto, MessageListResponseDto, MessageSummaryDto, NewAuditLog,
+    NewCategory, NewMessage, NewMessageRecord,
 };
 use crate::dto_phase3b_4a::MessageUnsubscribeInfo;
+use crate::dto_polish::{
+    BatchItemErrorDto, FolderCountsDto, MessageBatchActionStatus,
+    MessageFolderActionResponseDto, SetMessageStarredResponseDto,
+};
 use crate::error::CoreError;
 use crate::sanitizer::sanitize_email_html;
+use crate::service::validate_message_id;
 use crate::triage::compute_subject_fingerprint;
 
 const DEFAULT_LIST_LIMIT: u32 = 50;
@@ -69,7 +74,7 @@ impl Storage {
         Ok(())
     }
 
-    /// List categories with live total and unread counts.
+    /// List categories with live total and unread counts for inbox messages.
     pub fn list_categories(
         &self,
     ) -> Result<Vec<CategorySummaryDto>, CoreError> {
@@ -80,11 +85,14 @@ impl Storage {
                 c.default_urgency,
                 COALESCE(SUM(CASE
                     WHEN m.id IS NOT NULL
+                         AND m.folder_role = 'inbox'
                          AND m.is_read = 0
                          AND m.is_deleted_local = 0
                     THEN 1 ELSE 0 END), 0) AS unread_count,
                 COALESCE(SUM(CASE
-                    WHEN m.id IS NOT NULL AND m.is_deleted_local = 0
+                    WHEN m.id IS NOT NULL
+                         AND m.folder_role = 'inbox'
+                         AND m.is_deleted_local = 0
                     THEN 1 ELSE 0 END), 0) AS total_count,
                 c.color_token
              FROM categories c
@@ -216,8 +224,9 @@ impl Storage {
         Ok(ingested)
     }
 
-    /// Paginated inbox message query supporting optional `account_id`,
-    /// `category_id`, `unread_only`, `limit`, and `offset`.
+    /// Paginated message query supporting optional `account_id`,
+    /// `category_id`, `folder_role` (defaults to `"inbox"`), `unread_only`,
+    /// `limit`, and `offset`.
     pub fn list_messages(
         &self,
         req: &ListMessagesRequest,
@@ -228,32 +237,41 @@ impl Storage {
             .clamp(1, MAX_LIST_LIMIT);
         let offset = req.offset.unwrap_or(0);
         let unread_only = i32::from(req.unread_only.unwrap_or(false));
+        let folder_clause = folder_role_sql_clause(req.folder_role.as_deref())?;
 
-        let total_i64: i64 = self.conn.query_row(
+        let count_sql = format!(
             "SELECT COUNT(*)
              FROM messages m
              WHERE m.is_deleted_local = 0
+               AND m.folder_role != 'expunged'
+               AND ({folder_clause})
                AND (?1 IS NULL OR m.account_id = ?1)
                AND (?2 IS NULL OR m.category_id = ?2)
-               AND (?3 = 0 OR m.is_read = 0)",
+               AND (?3 = 0 OR m.is_read = 0)"
+        );
+        let total_i64: i64 = self.conn.query_row(
+            &count_sql,
             params![req.account_id, req.category_id, unread_only],
             |row| row.get(0),
         )?;
         let total = total_i64.max(0) as u64;
 
-        let mut stmt = self.conn.prepare(
+        let list_sql = format!(
             "SELECT
                 m.id, m.account_id, m.thread_id, m.from_name, m.from_email,
                 m.subject, m.snippet, m.category_id, m.urgency, m.is_read,
-                m.is_starred, m.attachments_json, m.received_at
+                m.is_starred, m.attachments_json, m.received_at, m.folder_role
              FROM messages m
              WHERE m.is_deleted_local = 0
+               AND m.folder_role != 'expunged'
+               AND ({folder_clause})
                AND (?1 IS NULL OR m.account_id = ?1)
                AND (?2 IS NULL OR m.category_id = ?2)
                AND (?3 = 0 OR m.is_read = 0)
              ORDER BY m.received_at DESC, m.id DESC
-             LIMIT ?4 OFFSET ?5",
-        )?;
+             LIMIT ?4 OFFSET ?5"
+        );
+        let mut stmt = self.conn.prepare(&list_sql)?;
         let rows = stmt.query_map(
             params![
                 req.account_id,
@@ -280,6 +298,7 @@ impl Storage {
                     urgency: parse_db_enum(8, &urgency_raw, Urgency::from_db)?,
                     is_read: is_read_int != 0,
                     is_starred: is_starred_int != 0,
+                    folder_role: row.get(13)?,
                     has_attachments,
                     received_at: row.get(12)?,
                 })
@@ -307,7 +326,8 @@ impl Storage {
                     id, account_id, thread_id, from_name, from_email,
                     to_json, cc_json, subject, category_id, urgency,
                     is_read, is_starred, received_at, body_text,
-                    has_remote_images, remote_image_count, attachments_json
+                    has_remote_images, remote_image_count, attachments_json,
+                    folder_role
                  FROM messages
                  WHERE id = ?1 AND is_deleted_local = 0",
                 params![message_id],
@@ -349,6 +369,7 @@ impl Storage {
                         )?,
                         is_read: is_read_int != 0,
                         is_starred: is_starred_int != 0,
+                        folder_role: row.get(17)?,
                         received_at: row.get(12)?,
                         body_text: row.get(13)?,
                         has_remote_images: has_remote_int != 0,
@@ -359,6 +380,290 @@ impl Storage {
             )
             .optional()
             .map_err(CoreError::from)
+    }
+
+    /// Count active messages across system folder roles, optionally scoped to
+    /// `account_id`.
+    pub fn get_folder_counts(
+        &self,
+        account_id: Option<&str>,
+    ) -> Result<FolderCountsDto, CoreError> {
+        let scoped_account =
+            account_id.map(str::trim).filter(|s| !s.is_empty());
+        self.conn
+            .query_row(
+                "SELECT
+                    COALESCE(SUM(CASE
+                        WHEN folder_role = 'inbox' AND is_read = 0
+                        THEN 1 ELSE 0 END), 0),
+                    COALESCE(SUM(CASE
+                        WHEN folder_role = 'inbox'
+                        THEN 1 ELSE 0 END), 0),
+                    COALESCE(SUM(CASE
+                        WHEN is_starred = 1
+                             AND folder_role NOT IN ('trash', 'spam', 'expunged')
+                        THEN 1 ELSE 0 END), 0),
+                    COALESCE(SUM(CASE
+                        WHEN folder_role = 'archive'
+                        THEN 1 ELSE 0 END), 0),
+                    COALESCE(SUM(CASE
+                        WHEN folder_role = 'spam'
+                        THEN 1 ELSE 0 END), 0),
+                    COALESCE(SUM(CASE
+                        WHEN folder_role = 'trash'
+                        THEN 1 ELSE 0 END), 0)
+                 FROM messages
+                 WHERE is_deleted_local = 0
+                   AND folder_role != 'expunged'
+                   AND (?1 IS NULL OR account_id = ?1)",
+                params![scoped_account],
+                |row| {
+                    Ok(FolderCountsDto {
+                        inbox_unread: row.get::<_, i64>(0)?.max(0) as u64,
+                        inbox_total: row.get::<_, i64>(1)?.max(0) as u64,
+                        starred_total: row.get::<_, i64>(2)?.max(0) as u64,
+                        archive_total: row.get::<_, i64>(3)?.max(0) as u64,
+                        spam_total: row.get::<_, i64>(4)?.max(0) as u64,
+                        trash_total: row.get::<_, i64>(5)?.max(0) as u64,
+                    })
+                },
+            )
+            .map_err(CoreError::from)
+    }
+
+    /// Batch-toggle `is_starred` on non-deleted messages and record an audit
+    /// entry when at least one row changes.
+    pub fn set_message_starred(
+        &mut self,
+        message_ids: &[String],
+        is_starred: bool,
+        now_secs: i64,
+    ) -> Result<SetMessageStarredResponseDto, CoreError> {
+        let deduped = validate_and_dedupe_ids(message_ids)?;
+        if deduped.is_empty() {
+            return Ok(SetMessageStarredResponseDto { updated_count: 0 });
+        }
+
+        let tx = self.conn.transaction()?;
+        let mut updated_count = 0_usize;
+        let star_val = i32::from(is_starred);
+        for id in &deduped {
+            let affected = tx.execute(
+                "UPDATE messages
+                 SET is_starred = ?2
+                 WHERE id = ?1
+                   AND is_deleted_local = 0
+                   AND folder_role != 'expunged'",
+                params![id, star_val],
+            )?;
+            updated_count = updated_count.saturating_add(affected);
+        }
+
+        if updated_count > 0 {
+            let audit = NewAuditLog {
+                id: uuid::Uuid::new_v4().to_string(),
+                actor: "gui_user".to_owned(),
+                action: if is_starred {
+                    "message.star".to_owned()
+                } else {
+                    "message.unstar".to_owned()
+                },
+                affected_count: u32::try_from(updated_count)
+                    .unwrap_or(u32::MAX),
+                os_auth_verified: false,
+                detail_json: serde_json::json!({
+                    "messageIds": deduped,
+                    "isStarred": is_starred,
+                    "updatedCount": updated_count,
+                })
+                .to_string(),
+                created_at: now_secs,
+            };
+            tx.execute(
+                "INSERT INTO audit_logs (
+                    id, actor, action, affected_count, os_auth_verified,
+                    detail_json, created_at
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![
+                    audit.id,
+                    audit.actor,
+                    audit.action,
+                    i64::from(audit.affected_count),
+                    i32::from(audit.os_auth_verified),
+                    audit.detail_json,
+                    audit.created_at,
+                ],
+            )?;
+        }
+
+        tx.commit()?;
+        Ok(SetMessageStarredResponseDto { updated_count })
+    }
+
+    /// Restore messages from `archive`, `trash`, or `spam` back to
+    /// `target_folder` (defaults to `"inbox"`), recording an audit log entry.
+    pub fn restore_messages(
+        &mut self,
+        message_ids: &[String],
+        target_folder: Option<&str>,
+        now_secs: i64,
+    ) -> Result<MessageFolderActionResponseDto, CoreError> {
+        let target = validate_restore_target_folder(target_folder)?;
+        self.apply_folder_transition_batch(
+            message_ids,
+            target,
+            false,
+            false,
+            "message.restore",
+            now_secs,
+        )
+    }
+
+    /// Move messages to `folder_role = 'spam'` and record an audit log entry.
+    pub fn report_spam(
+        &mut self,
+        message_ids: &[String],
+        now_secs: i64,
+    ) -> Result<MessageFolderActionResponseDto, CoreError> {
+        self.apply_folder_transition_batch(
+            message_ids,
+            "spam",
+            true,
+            true,
+            "message.report_spam",
+            now_secs,
+        )
+    }
+
+    /// Move messages from `spam` (or other non-expunged folders) back to
+    /// `folder_role = 'inbox'` and record an audit log entry.
+    pub fn mark_not_spam(
+        &mut self,
+        message_ids: &[String],
+        now_secs: i64,
+    ) -> Result<MessageFolderActionResponseDto, CoreError> {
+        self.apply_folder_transition_batch(
+            message_ids,
+            "inbox",
+            true,
+            false,
+            "message.mark_not_spam",
+            now_secs,
+        )
+    }
+
+    fn apply_folder_transition_batch(
+        &mut self,
+        message_ids: &[String],
+        target_role: &str,
+        reject_deleted_local: bool,
+        mark_cleaned_at: bool,
+        audit_action: &str,
+        now_secs: i64,
+    ) -> Result<MessageFolderActionResponseDto, CoreError> {
+        if message_ids.is_empty() {
+            return Err(CoreError::InvalidInput(
+                "messageIds must not be empty".to_owned(),
+            ));
+        }
+        let deduped = validate_and_dedupe_ids(message_ids)?;
+        let audit_id = uuid::Uuid::new_v4().to_string();
+
+        let tx = self.conn.transaction()?;
+        let mut affected_count = 0_usize;
+        let mut errors = Vec::new();
+        let mut updated_ids = Vec::new();
+
+        for msg_id in &deduped {
+            let state: Option<(String, i64)> = tx
+                .query_row(
+                    "SELECT folder_role, is_deleted_local
+                     FROM messages
+                     WHERE id = ?1",
+                    params![msg_id],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .optional()?;
+
+            let Some((current_role, is_deleted_local)) = state else {
+                errors.push(BatchItemErrorDto {
+                    message_id: msg_id.clone(),
+                    message: "message not found or already expunged".to_owned(),
+                });
+                continue;
+            };
+
+            if current_role == "expunged"
+                || (reject_deleted_local && is_deleted_local != 0)
+            {
+                errors.push(BatchItemErrorDto {
+                    message_id: msg_id.clone(),
+                    message: "message not found or already expunged".to_owned(),
+                });
+                continue;
+            }
+
+            if current_role == target_role && is_deleted_local == 0 {
+                continue;
+            }
+
+            let affected = if mark_cleaned_at {
+                tx.execute(
+                    "UPDATE messages
+                     SET folder_role = ?2,
+                         is_deleted_local = 0,
+                         cleaned_at = COALESCE(cleaned_at, ?3)
+                     WHERE id = ?1",
+                    params![msg_id, target_role, now_secs],
+                )?
+            } else {
+                tx.execute(
+                    "UPDATE messages
+                     SET folder_role = ?2,
+                         is_deleted_local = 0,
+                         cleaned_at = NULL
+                     WHERE id = ?1",
+                    params![msg_id, target_role],
+                )?
+            };
+            if affected > 0 {
+                affected_count = affected_count.saturating_add(affected);
+                updated_ids.push(msg_id.clone());
+            }
+        }
+
+        tx.execute(
+            "INSERT INTO audit_logs (
+                id, actor, action, affected_count, os_auth_verified,
+                detail_json, created_at
+             ) VALUES (?1, 'gui_user', ?2, ?3, 0, ?4, ?5)",
+            params![
+                audit_id,
+                audit_action,
+                i64::try_from(affected_count).unwrap_or(i64::MAX),
+                serde_json::json!({
+                    "targetFolder": target_role,
+                    "affectedCount": affected_count,
+                    "messageIds": updated_ids,
+                    "errors": errors,
+                })
+                .to_string(),
+                now_secs,
+            ],
+        )?;
+        tx.commit()?;
+
+        let status = if errors.is_empty() {
+            MessageBatchActionStatus::Completed
+        } else {
+            MessageBatchActionStatus::Partial
+        };
+        Ok(MessageFolderActionResponseDto {
+            status,
+            affected_count,
+            audit_id,
+            errors,
+        })
     }
 
     /// Fetch the stored HTML/text body source of a message for sandboxed
@@ -607,6 +912,56 @@ impl Storage {
 pub(super) fn parse_attachments_non_empty(att_json: &str) -> bool {
     serde_json::from_str::<Vec<MessageAttachmentDto>>(att_json)
         .is_ok_and(|list| !list.is_empty())
+}
+
+fn folder_role_sql_clause(
+    folder_role: Option<&str>,
+) -> Result<&'static str, CoreError> {
+    let normalized = folder_role.map(str::trim).filter(|s| !s.is_empty());
+    match normalized {
+        None | Some("inbox") => Ok("m.folder_role = 'inbox'"),
+        Some("starred") => {
+            Ok("m.is_starred = 1 AND m.folder_role NOT IN ('trash', 'spam')")
+        }
+        Some("archive") => Ok("m.folder_role = 'archive'"),
+        Some("trash") => Ok("m.folder_role = 'trash'"),
+        Some("spam") => Ok("m.folder_role = 'spam'"),
+        Some("sent") => Ok("m.folder_role = 'sent'"),
+        Some("drafts") => Ok("m.folder_role = 'drafts'"),
+        Some("all") => Ok("1 = 1"),
+        Some(other) => Err(CoreError::InvalidInput(format!(
+            "unsupported folderRole `{other}`"
+        ))),
+    }
+}
+
+fn validate_restore_target_folder(
+    target_folder: Option<&str>,
+) -> Result<&'static str, CoreError> {
+    let normalized = target_folder.map(str::trim).filter(|s| !s.is_empty());
+    match normalized {
+        None | Some("inbox") => Ok("inbox"),
+        Some("archive") => Ok("archive"),
+        Some("sent") => Ok("sent"),
+        Some("drafts") => Ok("drafts"),
+        Some(other) => Err(CoreError::InvalidInput(format!(
+            "unsupported targetFolder `{other}`; expected one of inbox, archive, sent, drafts"
+        ))),
+    }
+}
+
+fn validate_and_dedupe_ids(
+    raw_ids: &[String],
+) -> Result<Vec<String>, CoreError> {
+    let mut deduped = Vec::with_capacity(raw_ids.len());
+    let mut seen = std::collections::BTreeSet::new();
+    for raw in raw_ids {
+        let valid = validate_message_id(raw)?.to_owned();
+        if seen.insert(valid.clone()) {
+            deduped.push(valid);
+        }
+    }
+    Ok(deduped)
 }
 
 fn upsert_message_on_conn(
