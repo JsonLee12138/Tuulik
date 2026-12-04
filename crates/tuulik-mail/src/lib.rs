@@ -12,6 +12,9 @@ pub mod mime_decode;
 pub mod mutf7;
 pub mod net;
 pub mod oauth;
+#[cfg(test)]
+mod oauth_build_env;
+pub mod oauth_builtin;
 pub mod provider;
 pub mod transport;
 pub mod unsubscribe;
@@ -61,6 +64,12 @@ pub use oauth::{
     extract_email_from_id_token, parse_oauth_callback_request_line,
     run_oauth_pkce_loopback_flow, run_oauth_pkce_loopback_with_listener,
     sanitize_oauth_diagnostic_text, verify_oauth_state,
+};
+pub use oauth_builtin::{
+    BuiltinOAuthClientCredentials, OAuthCredentialResolutionError,
+    OAuthCredentialSource, ResolvedOAuthClientCredentials,
+    builtin_oauth_credentials, oauth_provider_env_prefix,
+    resolve_oauth_client_credentials,
 };
 pub use provider::{
     CanonicalFolderRole, CustomProviderRule, ProviderProfile, ProviderRegistry,

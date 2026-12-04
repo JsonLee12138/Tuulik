@@ -23,11 +23,14 @@ use tuulik_mail::{
     DEFAULT_IMAP_HANDSHAKE_BUDGET, ImapCredentials, LazyStoreOAuthBackend,
     MailError, OAuthProviderConfig, OAuthTokenSet, ProviderProfile,
     ProviderRegistry, RustlsOAuthHttpClient, SingleFlightTokenRefresher,
-    StoredOAuthBundle, SyncBatch, SyncCheckpoint, connect_imap_stream,
-    connect_imap_stream_with_deadline, imap_limiter_key,
-    parse_cn_tolerant_message, sync_connected_imap_stream_permitted,
+    StoredOAuthBundle, SyncBatch, SyncCheckpoint, builtin_oauth_credentials,
+    connect_imap_stream, connect_imap_stream_with_deadline, imap_limiter_key,
+    parse_cn_tolerant_message, resolve_oauth_client_credentials,
+    sync_connected_imap_stream_permitted,
 };
 use uuid::Uuid;
+
+use crate::oauth_login::{BuiltinCredentialReader, EnvVarReader};
 
 /// Trait alias for any boxed async IMAP byte stream (`TlsStream<TcpStream>` in
 /// production or plain loopback `TcpStream` / duplex stream in tests).
@@ -158,6 +161,8 @@ pub struct LiveImapSyncExecutor {
     connector: Arc<dyn ImapStreamConnector>,
     token_refresher: Option<Arc<SingleFlightTokenRefresher>>,
     oauth_configs: StdMutex<HashMap<String, OAuthProviderConfig>>,
+    env_reader: EnvVarReader,
+    builtin_reader: BuiltinCredentialReader,
 }
 
 impl fmt::Debug for LiveImapSyncExecutor {
@@ -181,6 +186,8 @@ impl LiveImapSyncExecutor {
             connector: Arc::new(TlsImapStreamConnector),
             token_refresher: None,
             oauth_configs: StdMutex::new(HashMap::new()),
+            env_reader: Arc::new(|key| std::env::var(key).ok()),
+            builtin_reader: Arc::new(builtin_oauth_credentials),
         }
     }
 
@@ -202,7 +209,28 @@ impl LiveImapSyncExecutor {
             connector: Arc::new(TlsImapStreamConnector),
             token_refresher: Some(refresher),
             oauth_configs: StdMutex::new(HashMap::new()),
+            env_reader: Arc::new(|key| std::env::var(key).ok()),
+            builtin_reader: Arc::new(builtin_oauth_credentials),
         }
+    }
+
+    /// Override the runtime environment lookup used when legacy
+    /// [`StoredOAuthBundle`] records lack `client_id`.
+    #[must_use]
+    pub fn with_env_reader(mut self, env_reader: EnvVarReader) -> Self {
+        self.env_reader = env_reader;
+        self
+    }
+
+    /// Override the compile-time built-in credential lookup used when legacy
+    /// [`StoredOAuthBundle`] records lack `client_id`.
+    #[must_use]
+    pub fn with_builtin_reader(
+        mut self,
+        builtin_reader: BuiltinCredentialReader,
+    ) -> Self {
+        self.builtin_reader = builtin_reader;
+        self
     }
 
     /// Share an external [`AccountConcurrencyLimiter`] (e.g. with
@@ -451,7 +479,52 @@ impl LiveImapSyncExecutor {
                 return Some(cfg.clone());
             }
         }
-        bundle.and_then(|b| b.resolve_provider_config(&account.provider_id))
+        bundle.and_then(|b| {
+            b.resolve_provider_config(&account.provider_id)
+                .or_else(|| self.resolve_fallback_oauth_config(account, b))
+        })
+    }
+
+    fn resolve_fallback_oauth_config(
+        &self,
+        account: &AccountSyncRecord,
+        bundle: &StoredOAuthBundle,
+    ) -> Option<OAuthProviderConfig> {
+        let provider_id = bundle
+            .provider_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(account.provider_id.as_str());
+        let resolved = resolve_oauth_client_credentials(
+            provider_id,
+            None,
+            None,
+            &*self.env_reader,
+            &*self.builtin_reader,
+        )
+        .ok()?;
+        let redirect_uri = bundle
+            .redirect_uri
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("http://127.0.0.1/callback");
+        let mut cfg = OAuthProviderConfig::for_provider(
+            provider_id,
+            resolved.client_id.clone(),
+            resolved.client_secret.clone(),
+            redirect_uri,
+        )?;
+        if let Some(token_url) = bundle
+            .token_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            token_url.clone_into(&mut cfg.token_url);
+        }
+        Some(cfg)
     }
 }
 
