@@ -26,6 +26,14 @@ use crate::triage::compute_subject_fingerprint;
 const DEFAULT_LIST_LIMIT: u32 = 50;
 const MAX_LIST_LIMIT: u32 = 200;
 
+/// Normalize an optional `account_id` filter so `None`, `""`, whitespace-only,
+/// and case-insensitive `"all"` all map consistently to `None` (unified scope).
+pub fn normalize_optional_account_id(account_id: Option<&str>) -> Option<&str> {
+    account_id
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("all"))
+}
+
 /// Stored HTML/text source loaded for `tuulik-mail://` sandboxed rendering.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StoredMessageHtml {
@@ -238,6 +246,8 @@ impl Storage {
         let offset = req.offset.unwrap_or(0);
         let unread_only = i32::from(req.unread_only.unwrap_or(false));
         let folder_clause = folder_role_sql_clause(req.folder_role.as_deref())?;
+        let scoped_account =
+            normalize_optional_account_id(req.account_id.as_deref());
 
         let count_sql = format!(
             "SELECT COUNT(*)
@@ -251,7 +261,7 @@ impl Storage {
         );
         let total_i64: i64 = self.conn.query_row(
             &count_sql,
-            params![req.account_id, req.category_id, unread_only],
+            params![scoped_account, req.category_id, unread_only],
             |row| row.get(0),
         )?;
         let total = total_i64.max(0) as u64;
@@ -274,7 +284,7 @@ impl Storage {
         let mut stmt = self.conn.prepare(&list_sql)?;
         let rows = stmt.query_map(
             params![
-                req.account_id,
+                scoped_account,
                 req.category_id,
                 unread_only,
                 i64::from(limit),
@@ -388,8 +398,7 @@ impl Storage {
         &self,
         account_id: Option<&str>,
     ) -> Result<FolderCountsDto, CoreError> {
-        let scoped_account =
-            account_id.map(str::trim).filter(|s| !s.is_empty());
+        let scoped_account = normalize_optional_account_id(account_id);
         self.conn
             .query_row(
                 "SELECT
@@ -906,6 +915,27 @@ impl Storage {
             )
             .optional()
             .map_err(CoreError::from)
+    }
+
+    /// Batch-mark unconsumed `mail_events` for `(account_id, folder)` up to
+    /// `max_created_at` as consumed (`consumed_at = consumed_at_secs`).
+    pub fn mark_mail_events_consumed_up_to(
+        &self,
+        account_id: &str,
+        folder: &str,
+        max_created_at: i64,
+        consumed_at_secs: i64,
+    ) -> Result<usize, CoreError> {
+        let affected = self.conn.execute(
+            "UPDATE mail_events
+             SET consumed_at = ?4
+             WHERE account_id = ?1
+               AND folder = ?2
+               AND created_at <= ?3
+               AND consumed_at IS NULL",
+            params![account_id, folder, max_created_at, consumed_at_secs],
+        )?;
+        Ok(affected)
     }
 }
 

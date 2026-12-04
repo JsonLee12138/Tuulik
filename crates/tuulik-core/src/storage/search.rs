@@ -4,7 +4,9 @@
 
 use rusqlite::{ToSql, params_from_iter};
 
-use super::messages::parse_attachments_non_empty;
+use super::messages::{
+    normalize_optional_account_id, parse_attachments_non_empty,
+};
 use super::{Storage, parse_db_enum};
 use crate::domain::Urgency;
 use crate::dto::{MessageSearchHitDto, SearchMessagesRequest};
@@ -84,10 +86,12 @@ impl Storage {
         )?;
 
         let primary_term = tokens.first().copied().unwrap_or("");
+        let scoped_account =
+            normalize_optional_account_id(req.account_id.as_deref());
         let rows = stmt.query_map(
             rusqlite::params![
                 match_expr,
-                req.account_id,
+                scoped_account,
                 req.category_id,
                 i64::from(limit),
             ],
@@ -152,9 +156,11 @@ impl Storage {
         );
 
         let mut bound: Vec<Box<dyn ToSql>> = Vec::new();
-        if let Some(account_id) = &req.account_id {
+        if let Some(account_id) =
+            normalize_optional_account_id(req.account_id.as_deref())
+        {
             sql.push_str(" AND m.account_id = ?");
-            bound.push(Box::new(account_id.clone()));
+            bound.push(Box::new(account_id.to_owned()));
         }
         if let Some(category_id) = &req.category_id {
             sql.push_str(" AND m.category_id = ?");
