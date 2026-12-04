@@ -1,8 +1,8 @@
-import { useEffect, useId, useRef, useState } from "react";
 import { cn } from "@/lib/utils";
 import {
-  DEFAULT_CHIME_STAGE_WIDTH,
-  computeWindChimeGeometry,
+  PULL_MAX_DISTANCE,
+  PULL_REST_HEIGHT,
+  PULL_TRIGGER_THRESHOLD,
   type BreezePullPhase,
 } from "./use-breeze-pull-refresh";
 
@@ -19,52 +19,18 @@ export function BreezePullRefreshHeader({
   fetchedCount,
   reducedMotion,
 }: BreezePullRefreshHeaderProps) {
-  const containerRef = useRef<HTMLDivElement | null>(null);
-  const gradientId = useId();
-  const [stageWidth, setStageWidth] = useState<number>(DEFAULT_CHIME_STAGE_WIDTH);
-
-  useEffect(() => {
-    const el = containerRef.current;
-    if (!el) {
-      return;
-    }
-
-    const updateMeasuredWidth = (candidate?: number) => {
-      const raw =
-        candidate && candidate > 0
-          ? candidate
-          : el.getBoundingClientRect().width || el.clientWidth;
-      if (Number.isFinite(raw) && raw > 0) {
-        const normalized = Math.round(raw * 100) / 100;
-        setStageWidth((prev) =>
-          Math.abs(prev - normalized) > 0.05 ? normalized : prev,
-        );
-      }
-    };
-
-    updateMeasuredWidth();
-
-    if (typeof ResizeObserver === "undefined") {
-      return;
-    }
-    const ro = new ResizeObserver((entries) => {
-      const entry = entries[0];
-      updateMeasuredWidth(entry?.contentRect.width);
-    });
-    ro.observe(el);
-    return () => ro.disconnect();
-  }, []);
-
   const isVisible = phase !== "idle" || pullDistance > 0.5;
-  const geometry = computeWindChimeGeometry(
-    phase,
-    pullDistance,
-    reducedMotion,
-    stageWidth,
-  );
-  const { width, svgHeight, height, progress, ropePath, washPath, chimes } =
-    geometry;
-
+  const height =
+    phase === "refreshing" || phase === "done"
+      ? PULL_REST_HEIGHT
+      : Math.max(0, Math.min(PULL_MAX_DISTANCE, pullDistance));
+  const progress = Math.max(0, Math.min(1, height / PULL_TRIGGER_THRESHOLD));
+  const ribbonSag = 4 + Math.min(18, height * 0.24);
+  const rippleAmp = reducedMotion
+    ? 0
+    : phase === "refreshing"
+      ? 2.4
+      : progress * 1.6;
   const statusLabel =
     phase === "done"
       ? fetchedCount && fetchedCount > 0
@@ -78,16 +44,15 @@ export function BreezePullRefreshHeader({
 
   const isAnimated =
     !reducedMotion && (phase === "refreshing" || phase === "ready");
-  const statusLeft = Math.round(width / 2) + 28;
-  const statusTop = Math.max(10, Math.round(height - 24));
+  const dropLeft = 7 + progress * 6;
+  const dropMid = 10 + progress * 9;
+  const dropRight = 8.5 + progress * 7.5;
 
   return (
     <div
-      ref={containerRef}
       data-testid="breeze-pull-refresh"
       data-phase={phase}
       data-reduced-motion={reducedMotion ? "true" : "false"}
-      data-stage-width={width}
       style={{
         height: `${height}px`,
         transition:
@@ -96,134 +61,129 @@ export function BreezePullRefreshHeader({
             : "height 220ms cubic-bezier(0.22, 1, 0.36, 1)",
       }}
       className={cn(
-        "relative w-full shrink-0 select-none overflow-hidden border-border/50 bg-background/85 text-foreground",
+        "relative flex w-full shrink-0 select-none items-center justify-center overflow-hidden border-border/50 bg-background/85 text-foreground",
         isVisible ? "border-b opacity-100" : "border-b-0 opacity-0",
       )}
     >
-      {/* Single full-width 1:1 SVG: seamless breeze wash + edge-to-edge Bezier rope + central chime ornaments */}
+      {/* Top translucent breeze ribbon arc */}
       <svg
-        data-testid="breeze-chime-svg"
-        viewBox={`0 0 ${width} ${svgHeight}`}
+        viewBox="0 0 360 36"
+        preserveAspectRatio="none"
         aria-hidden="true"
-        style={{ height: `${svgHeight}px` }}
-        className="pointer-events-none block w-full shrink-0 text-foreground/85"
+        className="pointer-events-none absolute inset-x-0 top-0 h-8 w-full text-primary/20 dark:text-primary/30"
       >
-        <defs>
-          <linearGradient id={gradientId} x1="0" y1="0" x2="0" y2="1">
-            <stop
-              offset="0%"
-              stopColor="var(--primary)"
-              stopOpacity={0.08 + 0.08 * progress}
-            />
-            <stop
-              offset="100%"
-              stopColor="var(--primary)"
-              stopOpacity={0.015}
-            />
-          </linearGradient>
-        </defs>
-
         <path
-          data-testid="breeze-chime-wash"
-          d={washPath}
-          fill={`url(#${gradientId})`}
-        />
-
-        <path
-          data-testid="breeze-chime-rope"
-          d={ropePath}
+          d={`M 0 1 Q 90 ${1 + ribbonSag - rippleAmp}, 180 ${1 + ribbonSag} T 360 1`}
           fill="none"
           stroke="currentColor"
-          strokeWidth="1.35"
-          strokeLinecap="round"
+          strokeWidth="1.25"
+          vectorEffect="non-scaling-stroke"
         />
-
-        {chimes.map((chime, index) => {
-          const tubeY = chime.anchor.y + chime.upperStringLength;
-          const tubeBottomY = tubeY + chime.tubeHeight;
-          const bobCenterY = tubeBottomY + chime.lowerStringLength;
-          const tailEndY = bobCenterY + chime.tailLength;
-
-          return (
-            <g
-              key={chime.id}
-              data-chime-index={index}
-              style={{
-                transformBox: "view-box",
-                transformOrigin: `${chime.anchor.x}px ${chime.anchor.y}px`,
-                transform:
-                  phase === "ready" && !reducedMotion
-                    ? `rotate(${chime.readyAngleDeg}deg)`
-                    : undefined,
-                animation:
-                  isAnimated && phase === "refreshing"
-                    ? `tuulik-chime-sway 1.15s ease-in-out ${chime.swayDelayMs}ms infinite`
-                    : undefined,
-              }}
-            >
-              <circle
-                data-testid={`breeze-chime-knot-${index}`}
-                cx={chime.anchor.x}
-                cy={chime.anchor.y}
-                r={1.05}
-                fill="currentColor"
-              />
-              <line
-                data-testid={`breeze-chime-string-${index}`}
-                x1={chime.anchor.x}
-                y1={chime.anchor.y}
-                x2={chime.anchor.x}
-                y2={tubeY}
-                stroke="currentColor"
-                strokeWidth="1.05"
-                strokeLinecap="round"
-              />
-              <rect
-                data-testid={`breeze-chime-tube-${index}`}
-                x={chime.anchor.x - chime.tubeWidth / 2}
-                y={tubeY}
-                width={chime.tubeWidth}
-                height={chime.tubeHeight}
-                rx={chime.tubeWidth / 2}
-                fill="currentColor"
-              />
-              <line
-                data-testid={`breeze-chime-tail-${index}`}
-                x1={chime.anchor.x}
-                y1={tubeBottomY}
-                x2={chime.anchor.x}
-                y2={tailEndY}
-                stroke="currentColor"
-                strokeWidth="0.95"
-                strokeOpacity="0.82"
-                strokeLinecap="round"
-              />
-              <circle
-                data-testid={`breeze-chime-bob-${index}`}
-                cx={chime.anchor.x}
-                cy={bobCenterY}
-                r={chime.bobRadius}
-                fill="currentColor"
-              />
-            </g>
-          );
-        })}
+        <path
+          d={`M 0 0 Q 180 ${ribbonSag * 0.9}, 360 0 L 360 0 L 0 0 Z`}
+          fill="currentColor"
+          fillOpacity={0.14 * progress + 0.04}
+        />
       </svg>
 
-      {/* Whisper-quiet status caption offset to the right of the centered chimes */}
-      <span
-        data-testid="breeze-pull-status"
-        aria-live={
-          phase === "refreshing" || phase === "done" ? "polite" : "off"
-        }
-        style={{
-          left: `${statusLeft}px`,
-          top: `${statusTop}px`,
-        }}
-        className="pointer-events-none absolute whitespace-nowrap text-[11px] leading-4 font-medium tracking-tight text-muted-foreground"
-      >
-        {isVisible ? statusLabel : ""}
-      </span>
+      {/* Wind-chime trio echoing TuulikMark */}
+      <div className="relative z-10 flex items-center gap-2 px-3">
+        <svg
+          viewBox="0 0 36 28"
+          aria-hidden="true"
+          className="h-6 w-7 shrink-0 text-foreground/85"
+        >
+          <path
+            d="M4 3.5h28"
+            stroke="currentColor"
+            strokeWidth="1.5"
+            strokeLinecap="round"
+          />
+          <g
+            style={{
+              transformBox: "view-box",
+              transformOrigin: "10px 3.5px",
+              transform:
+                phase === "ready" && !reducedMotion
+                  ? "rotate(-6deg)"
+                  : undefined,
+              animation:
+                isAnimated && phase === "refreshing"
+                  ? "tuulik-chime-sway 1.15s ease-in-out 0ms infinite"
+                  : undefined,
+            }}
+          >
+            <line
+              x1="10"
+              y1="3.5"
+              x2="10"
+              y2={3.5 + dropLeft}
+              stroke="currentColor"
+              strokeWidth="1.4"
+              strokeLinecap="round"
+            />
+            <circle cx="10" cy={5.5 + dropLeft} r="1.45" fill="currentColor" />
+          </g>
+          <g
+            style={{
+              transformBox: "view-box",
+              transformOrigin: "18px 3.5px",
+              transform:
+                phase === "ready" && !reducedMotion
+                  ? "rotate(5deg)"
+                  : undefined,
+              animation:
+                isAnimated && phase === "refreshing"
+                  ? "tuulik-chime-sway 1.15s ease-in-out 150ms infinite"
+                  : undefined,
+            }}
+          >
+            <line
+              x1="18"
+              y1="3.5"
+              x2="18"
+              y2={3.5 + dropMid}
+              stroke="currentColor"
+              strokeWidth="1.4"
+              strokeLinecap="round"
+            />
+            <circle cx="18" cy={5.5 + dropMid} r="1.55" fill="currentColor" />
+          </g>
+          <g
+            style={{
+              transformBox: "view-box",
+              transformOrigin: "26px 3.5px",
+              transform:
+                phase === "ready" && !reducedMotion
+                  ? "rotate(-4deg)"
+                  : undefined,
+              animation:
+                isAnimated && phase === "refreshing"
+                  ? "tuulik-chime-sway 1.15s ease-in-out 300ms infinite"
+                  : undefined,
+            }}
+          >
+            <line
+              x1="26"
+              y1="3.5"
+              x2="26"
+              y2={3.5 + dropRight}
+              stroke="currentColor"
+              strokeWidth="1.4"
+              strokeLinecap="round"
+            />
+            <circle cx="26" cy={5.5 + dropRight} r="1.45" fill="currentColor" />
+          </g>
+        </svg>
+        <span
+          aria-live={
+            phase === "refreshing" || phase === "done" ? "polite" : "off"
+          }
+          className="text-[11px] font-medium tracking-tight text-muted-foreground"
+        >
+          {isVisible ? statusLabel : ""}
+        </span>
+      </div>
     </div>
   );
 }
