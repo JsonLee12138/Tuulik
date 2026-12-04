@@ -3,7 +3,9 @@
 
 use std::collections::BTreeMap;
 
-use rusqlite::{OptionalExtension, params};
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use rusqlite::{OptionalExtension, params, params_from_iter};
 
 use super::accounts::SyncCheckpointRecord;
 use super::{Storage, parse_db_enum};
@@ -23,8 +25,9 @@ use crate::sanitizer::sanitize_email_html;
 use crate::service::validate_message_id;
 use crate::triage::compute_subject_fingerprint;
 
-const DEFAULT_LIST_LIMIT: u32 = 50;
+const DEFAULT_LIST_LIMIT: u32 = 40;
 const MAX_LIST_LIMIT: u32 = 200;
+const MESSAGE_CURSOR_PREFIX: &str = "v1";
 
 /// Normalize an optional `account_id` filter so `None`, `""`, whitespace-only,
 /// and case-insensitive `"all"` all map consistently to `None` (unified scope).
@@ -234,93 +237,73 @@ impl Storage {
 
     /// Paginated message query supporting optional `account_id`,
     /// `category_id`, `folder_role` (defaults to `"inbox"`), `unread_only`,
-    /// `limit`, and `offset`.
+    /// `limit`, `cursor` (Keyset `v1:<ts>:<base64url(id)>`), and legacy
+    /// `offset` (mutually exclusive with `cursor`).
     pub fn list_messages(
         &self,
         req: &ListMessagesRequest,
     ) -> Result<MessageListResponseDto, CoreError> {
+        let offset = req.offset.unwrap_or(0);
+        if req.cursor.is_some() && offset > 0 {
+            return Err(CoreError::InvalidInput(
+                "cannot specify both cursor and non-zero offset".to_owned(),
+            ));
+        }
+        let decoded_cursor = req
+            .cursor
+            .as_deref()
+            .map(decode_message_cursor)
+            .transpose()?;
+
         let limit = req
             .limit
             .unwrap_or(DEFAULT_LIST_LIMIT)
             .clamp(1, MAX_LIST_LIMIT);
-        let offset = req.offset.unwrap_or(0);
-        let unread_only = i32::from(req.unread_only.unwrap_or(false));
-        let folder_clause = folder_role_sql_clause(req.folder_role.as_deref())?;
-        let scoped_account =
-            normalize_optional_account_id(req.account_id.as_deref());
+        let limit_plus_one = i64::from(limit) + 1;
 
+        let (count_where, count_params) =
+            build_list_messages_filter(req, None)?;
         let count_sql = format!(
             "SELECT COUNT(*)
              FROM messages m
-             WHERE m.is_deleted_local = 0
-               AND m.folder_role != 'expunged'
-               AND ({folder_clause})
-               AND (?1 IS NULL OR m.account_id = ?1)
-               AND (?2 IS NULL OR m.category_id = ?2)
-               AND (?3 = 0 OR m.is_read = 0)"
+             WHERE {count_where}"
         );
         let total_i64: i64 = self.conn.query_row(
             &count_sql,
-            params![scoped_account, req.category_id, unread_only],
+            params_from_iter(count_params),
             |row| row.get(0),
         )?;
         let total = total_i64.max(0) as u64;
 
-        let list_sql = format!(
-            "SELECT
-                m.id, m.account_id, m.thread_id, m.from_name, m.from_email,
-                m.subject, m.snippet, m.category_id, m.urgency, m.is_read,
-                m.is_starred, m.attachments_json, m.received_at, m.folder_role
-             FROM messages m
-             WHERE m.is_deleted_local = 0
-               AND m.folder_role != 'expunged'
-               AND ({folder_clause})
-               AND (?1 IS NULL OR m.account_id = ?1)
-               AND (?2 IS NULL OR m.category_id = ?2)
-               AND (?3 = 0 OR m.is_read = 0)
-             ORDER BY m.received_at DESC, m.id DESC
-             LIMIT ?4 OFFSET ?5"
-        );
+        let (list_sql, list_params) = build_list_messages_query_sql(
+            req,
+            decoded_cursor.as_ref(),
+            limit_plus_one,
+            offset,
+        )?;
         let mut stmt = self.conn.prepare(&list_sql)?;
         let rows = stmt.query_map(
-            params![
-                scoped_account,
-                req.category_id,
-                unread_only,
-                i64::from(limit),
-                i64::from(offset),
-            ],
-            |row| {
-                let urgency_raw: String = row.get(8)?;
-                let is_read_int: i64 = row.get(9)?;
-                let is_starred_int: i64 = row.get(10)?;
-                let att_json: String = row.get(11)?;
-                let has_attachments = parse_attachments_non_empty(&att_json);
-                Ok(MessageSummaryDto {
-                    id: row.get(0)?,
-                    account_id: row.get(1)?,
-                    thread_id: row.get(2)?,
-                    from_name: row.get(3)?,
-                    from_email: row.get(4)?,
-                    subject: row.get(5)?,
-                    snippet: row.get(6)?,
-                    category_id: row.get(7)?,
-                    urgency: parse_db_enum(8, &urgency_raw, Urgency::from_db)?,
-                    is_read: is_read_int != 0,
-                    is_starred: is_starred_int != 0,
-                    folder_role: row.get(13)?,
-                    has_attachments,
-                    received_at: row.get(12)?,
-                })
-            },
+            params_from_iter(list_params),
+            map_message_summary_row,
         )?;
-        let items = rows.collect::<Result<Vec<_>, _>>()?;
-        let has_more =
-            (u64::from(offset).saturating_add(items.len() as u64)) < total;
+        let mut items = rows.collect::<Result<Vec<_>, _>>()?;
+
+        let has_more = items.len() > limit as usize;
+        if has_more {
+            items.truncate(limit as usize);
+        }
+        let next_cursor = if has_more {
+            items
+                .last()
+                .map(|last| encode_message_cursor(last.received_at, &last.id))
+        } else {
+            None
+        };
         Ok(MessageListResponseDto {
             items,
             total,
             has_more,
+            next_cursor,
         })
     }
 
@@ -939,9 +922,148 @@ impl Storage {
     }
 }
 
+fn build_list_messages_filter(
+    req: &ListMessagesRequest,
+    decoded_cursor: Option<&(i64, String)>,
+) -> Result<(String, Vec<rusqlite::types::Value>), CoreError> {
+    let folder_clause = folder_role_sql_clause(req.folder_role.as_deref())?;
+    let scoped_account =
+        normalize_optional_account_id(req.account_id.as_deref());
+    let mut clauses = vec![
+        "m.is_deleted_local = 0".to_owned(),
+        "m.folder_role != 'expunged'".to_owned(),
+        format!("({folder_clause})"),
+    ];
+    let mut values: Vec<rusqlite::types::Value> = Vec::new();
+    if let Some(account_id) = scoped_account {
+        clauses.push("m.account_id = ?".to_owned());
+        values.push(rusqlite::types::Value::Text(account_id.to_owned()));
+    }
+    if let Some(category_id) = &req.category_id {
+        clauses.push("m.category_id = ?".to_owned());
+        values.push(rusqlite::types::Value::Text(category_id.clone()));
+    }
+    if req.unread_only.unwrap_or(false) {
+        clauses.push("m.is_read = 0".to_owned());
+    }
+    if let Some((cursor_ts, cursor_id)) = decoded_cursor {
+        clauses.push("(m.received_at, m.id) < (?, ?)".to_owned());
+        values.push(rusqlite::types::Value::Integer(*cursor_ts));
+        values.push(rusqlite::types::Value::Text(cursor_id.clone()));
+    }
+    Ok((clauses.join("\n               AND "), values))
+}
+
+pub fn build_list_messages_query_sql(
+    req: &ListMessagesRequest,
+    decoded_cursor: Option<&(i64, String)>,
+    limit_plus_one: i64,
+    offset: u32,
+) -> Result<(String, Vec<rusqlite::types::Value>), CoreError> {
+    let (where_clause, mut values) =
+        build_list_messages_filter(req, decoded_cursor)?;
+    values.push(rusqlite::types::Value::Integer(limit_plus_one));
+    let pagination_clause = if decoded_cursor.is_some() {
+        "LIMIT ?"
+    } else {
+        values.push(rusqlite::types::Value::Integer(i64::from(offset)));
+        "LIMIT ? OFFSET ?"
+    };
+    let list_sql = format!(
+        "SELECT
+            m.id, m.account_id, m.thread_id, m.from_name, m.from_email,
+            m.subject, m.snippet, m.category_id, m.urgency, m.is_read,
+            m.is_starred, m.attachments_json, m.received_at, m.folder_role
+         FROM messages m
+         WHERE {where_clause}
+         ORDER BY m.received_at DESC, m.id DESC
+         {pagination_clause}"
+    );
+    Ok((list_sql, values))
+}
+
 pub(super) fn parse_attachments_non_empty(att_json: &str) -> bool {
     serde_json::from_str::<Vec<MessageAttachmentDto>>(att_json)
         .is_ok_and(|list| !list.is_empty())
+}
+
+fn map_message_summary_row(
+    row: &rusqlite::Row<'_>,
+) -> rusqlite::Result<MessageSummaryDto> {
+    let urgency_raw: String = row.get(8)?;
+    let is_read_int: i64 = row.get(9)?;
+    let is_starred_int: i64 = row.get(10)?;
+    let att_json: String = row.get(11)?;
+    let has_attachments = parse_attachments_non_empty(&att_json);
+    Ok(MessageSummaryDto {
+        id: row.get(0)?,
+        account_id: row.get(1)?,
+        thread_id: row.get(2)?,
+        from_name: row.get(3)?,
+        from_email: row.get(4)?,
+        subject: row.get(5)?,
+        snippet: row.get(6)?,
+        category_id: row.get(7)?,
+        urgency: parse_db_enum(8, &urgency_raw, Urgency::from_db)?,
+        is_read: is_read_int != 0,
+        is_starred: is_starred_int != 0,
+        folder_role: row.get(13)?,
+        has_attachments,
+        received_at: row.get(12)?,
+    })
+}
+
+fn encode_message_cursor(received_at: i64, id: &str) -> String {
+    let id_b64 = URL_SAFE_NO_PAD.encode(id.as_bytes());
+    format!("{MESSAGE_CURSOR_PREFIX}:{received_at}:{id_b64}")
+}
+
+fn decode_message_cursor(raw: &str) -> Result<(i64, String), CoreError> {
+    let mut parts = raw.split(':');
+    let Some(version) = parts.next() else {
+        return Err(CoreError::InvalidInput(
+            "invalid message cursor".to_owned(),
+        ));
+    };
+    let Some(ts_raw) = parts.next() else {
+        return Err(CoreError::InvalidInput(
+            "invalid message cursor".to_owned(),
+        ));
+    };
+    let Some(id_b64) = parts.next() else {
+        return Err(CoreError::InvalidInput(
+            "invalid message cursor".to_owned(),
+        ));
+    };
+    if parts.next().is_some()
+        || version != MESSAGE_CURSOR_PREFIX
+        || ts_raw.is_empty()
+        || id_b64.is_empty()
+    {
+        return Err(CoreError::InvalidInput(
+            "invalid message cursor".to_owned(),
+        ));
+    }
+    let ts: i64 = ts_raw.parse().map_err(|_| {
+        CoreError::InvalidInput("invalid message cursor".to_owned())
+    })?;
+    if ts.to_string() != ts_raw {
+        return Err(CoreError::InvalidInput(
+            "invalid message cursor".to_owned(),
+        ));
+    }
+    let id_bytes = URL_SAFE_NO_PAD.decode(id_b64.as_bytes()).map_err(|_| {
+        CoreError::InvalidInput("invalid message cursor".to_owned())
+    })?;
+    let id = String::from_utf8(id_bytes).map_err(|_| {
+        CoreError::InvalidInput("invalid message cursor".to_owned())
+    })?;
+    if id.is_empty() || id.len() > 512 || id.chars().any(char::is_control) {
+        return Err(CoreError::InvalidInput(
+            "invalid message cursor".to_owned(),
+        ));
+    }
+    Ok((ts, id))
 }
 
 fn folder_role_sql_clause(

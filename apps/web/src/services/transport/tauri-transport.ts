@@ -180,6 +180,7 @@ export class TauriTransport implements TuulikTransport {
         unreadOnly: input.unreadOnly,
         limit: input.limit,
         offset: input.offset,
+        cursor: input.cursor ?? undefined,
       }),
     );
   }

@@ -1,5 +1,15 @@
-import { useCallback, useMemo, type KeyboardEvent } from "react";
 import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent,
+} from "react";
+import { useVirtualizer } from "@tanstack/react-virtual";
+import {
+  ArrowUpIcon,
   CheckSquareIcon,
   InboxIcon,
   Loader2Icon,
@@ -20,7 +30,6 @@ import {
   EmptyTitle,
 } from "@/components/ui/empty";
 import { Input } from "@/components/ui/input";
-import { ScrollArea } from "@/components/ui/scroll-area";
 import { SidebarTrigger } from "@/components/ui/sidebar";
 import { Skeleton } from "@/components/ui/skeleton";
 import { toast } from "@/components/ui/toast";
@@ -34,10 +43,19 @@ import type {
   FolderFilterRole,
   MessageSummary,
 } from "@/services/transport";
+import { BreezePullRefreshHeader } from "./breeze-pull-refresh";
 import { CategoryCleanupBar } from "./category-cleanup-bar";
 import type { CleanupPlanRequest } from "./cleanup-review-dialog";
 import { MessageBatchToolbar } from "./message-batch-toolbar";
 import { MessageListRow } from "./message-list-row";
+import {
+  type BreezePullRefreshResult,
+  useBreezePullRefresh,
+} from "./use-breeze-pull-refresh";
+
+const TOP_ANCHOR_SILENT_THRESHOLD_PX = 32;
+const ESTIMATED_ROW_HEIGHT_PX = 88;
+const LOAD_MORE_LOOKAHEAD = 6;
 
 export interface MessageListPaneProps {
   messages: MessageSummary[];
@@ -57,6 +75,7 @@ export interface MessageListPaneProps {
   isLoading: boolean;
   isSyncing: boolean;
   error: unknown;
+  nextPageError?: unknown;
   syncError: string | null;
   onSearchChange: (value: string) => void;
   onToggleUnreadOnly: (next: boolean) => void;
@@ -70,7 +89,7 @@ export interface MessageListPaneProps {
   onMarkNotSpam?: (messageIds: string[]) => void;
   onBatchMarkRead?: (messageIds: string[], nextIsRead: boolean) => void;
   onLoadMore: () => void;
-  onSync: () => void;
+  onSync: () => Promise<BreezePullRefreshResult> | BreezePullRefreshResult;
   onToggleBatchMode: () => void;
   onToggleMessageSelection: (messageId: string, checked: boolean) => void;
   onToggleSelectAllVisible: (checked: boolean) => void;
@@ -99,6 +118,7 @@ export function MessageListPane({
   isLoading,
   isSyncing,
   error,
+  nextPageError = null,
   syncError,
   onSearchChange,
   onToggleUnreadOnly,
@@ -155,6 +175,220 @@ export function MessageListPane({
     [messages, selectedIds],
   );
   const showBatchToolbar = batchMode || selectedIds.size > 0;
+  const trimmedSearch = searchQuery.trim();
+  const isSearchActive = trimmedSearch.length > 0;
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+  const [newTopCount, setNewTopCount] = useState(0);
+
+  const filterResetKey = `${activeFolder}|${activeAccount?.id ?? "all"}|${activeCategory?.id ?? "all"}|${unreadOnly ? 1 : 0}|${trimmedSearch}`;
+  const prevFilterKeyRef = useRef(filterResetKey);
+  const prevMessageIdsRef = useRef<string[]>(messages.map((m) => m.id));
+  const lastScrollTopRef = useRef(0);
+  const anchorSnapshotRef = useRef<{ id: string; delta: number } | null>(null);
+
+  const pullRefresh = useBreezePullRefresh({
+    scrollRef,
+    isSyncing,
+    disabled: isLoading || Boolean(error) || isSearchActive,
+    onRefresh: onSync,
+  });
+
+  const virtualizer = useVirtualizer({
+    count: messages.length,
+    getScrollElement: () => scrollRef.current,
+    estimateSize: () => ESTIMATED_ROW_HEIGHT_PX,
+    overscan: 6,
+    useFlushSync: false,
+    initialRect: { width: 360, height: 640 },
+    getItemKey: (index) => messages[index]?.id ?? index,
+    observeElementRect: (instance, cb) => {
+      const el = instance.scrollElement;
+      if (!el) {
+        return;
+      }
+      const emitRect = (width: number, height: number) => {
+        cb({
+          width: width > 0 ? Math.round(width) : 360,
+          height: height > 0 ? Math.round(height) : 640,
+        });
+      };
+      const rect = el.getBoundingClientRect();
+      emitRect(el.clientWidth || rect.width, el.clientHeight || rect.height);
+      if (typeof ResizeObserver === "undefined") {
+        return;
+      }
+      const ro = new ResizeObserver((entries) => {
+        const entry = entries[0];
+        if (!entry) {
+          return;
+        }
+        emitRect(entry.contentRect.width, entry.contentRect.height);
+      });
+      ro.observe(el);
+      return () => ro.disconnect();
+    },
+    measureElement: (element, entry, instance) => {
+      const boxHeight = entry?.borderBoxSize?.[0]?.blockSize;
+      const fallbackDomHeight =
+        element.getBoundingClientRect().height ||
+        (element instanceof HTMLElement ? element.offsetHeight : 0);
+      const measured =
+        typeof boxHeight === "number" && boxHeight > 0
+          ? Math.round(boxHeight)
+          : fallbackDomHeight;
+      if (measured > 0) {
+        return measured;
+      }
+      const index = instance.indexFromElement(element);
+      return instance.options.estimateSize(index);
+    },
+  });
+
+  const virtualItems = virtualizer.getVirtualItems();
+  const lastVirtualIndex = virtualItems[virtualItems.length - 1]?.index ?? -1;
+
+  // Auto-load next cursor page when approaching the bottom 6 virtual rows.
+  useEffect(() => {
+    if (
+      lastVirtualIndex >= 0 &&
+      lastVirtualIndex >= messages.length - LOAD_MORE_LOOKAHEAD &&
+      hasMore &&
+      !isFetchingNextPage &&
+      !isLoading &&
+      !isSearchActive &&
+      !nextPageError
+    ) {
+      onLoadMore();
+    }
+  }, [
+    hasMore,
+    isFetchingNextPage,
+    isLoading,
+    isSearchActive,
+    lastVirtualIndex,
+    messages.length,
+    nextPageError,
+    onLoadMore,
+  ]);
+
+  const captureAnchorSnapshot = useCallback(
+    (el: HTMLDivElement, currentMessages: MessageSummary[]) => {
+      const currentScrollTop = el.scrollTop;
+      lastScrollTopRef.current = currentScrollTop;
+      if (currentScrollTop <= TOP_ANCHOR_SILENT_THRESHOLD_PX) {
+        anchorSnapshotRef.current = null;
+        setNewTopCount((prev) => (prev === 0 ? prev : 0));
+        return;
+      }
+      const items = virtualizer.getVirtualItems();
+      const firstVisible =
+        items.find((item) => item.end > currentScrollTop) ?? items[0];
+      const anchorMsg = firstVisible
+        ? currentMessages[firstVisible.index]
+        : undefined;
+      if (firstVisible && anchorMsg) {
+        anchorSnapshotRef.current = {
+          id: anchorMsg.id,
+          delta: currentScrollTop - firstVisible.start,
+        };
+      }
+    },
+    [virtualizer],
+  );
+
+  // Reset scroll on scope switches & preserve anchor row on top insertions.
+  useLayoutEffect(() => {
+    const el = scrollRef.current;
+    const nextIds = messages.map((m) => m.id);
+    if (prevFilterKeyRef.current !== filterResetKey) {
+      prevFilterKeyRef.current = filterResetKey;
+      prevMessageIdsRef.current = nextIds;
+      lastScrollTopRef.current = 0;
+      anchorSnapshotRef.current = null;
+      setNewTopCount(0);
+      if (el) {
+        el.scrollTop = 0;
+        el.dispatchEvent(new Event("scroll"));
+      }
+      return;
+    }
+
+    const prevIds = prevMessageIdsRef.current;
+    prevMessageIdsRef.current = nextIds;
+
+    if (!el || isSearchActive || prevIds.length === 0 || nextIds.length === 0) {
+      if (el) {
+        captureAnchorSnapshot(el, messages);
+      }
+      return;
+    }
+
+    const prevIdSet = new Set(prevIds);
+    const nextIdSet = new Set(nextIds);
+    const firstSurvivingPrevId = prevIds.find((id) => nextIdSet.has(id));
+    let insertedTopCount = 0;
+    if (firstSurvivingPrevId) {
+      const survivingIndex = nextIds.indexOf(firstSurvivingPrevId);
+      for (let i = 0; i < survivingIndex; i += 1) {
+        const candidateId = nextIds[i];
+        if (candidateId && !prevIdSet.has(candidateId)) {
+          insertedTopCount += 1;
+        }
+      }
+    }
+
+    const prevScrollTop = lastScrollTopRef.current;
+    const anchor = anchorSnapshotRef.current;
+    if (
+      insertedTopCount > 0 &&
+      prevScrollTop > TOP_ANCHOR_SILENT_THRESHOLD_PX &&
+      anchor
+    ) {
+      const nextAnchorIndex = nextIds.indexOf(anchor.id);
+      if (nextAnchorIndex >= 0) {
+        let anchorStart = virtualizer.measurementsCache[nextAnchorIndex]?.start;
+        if (anchorStart === undefined) {
+          anchorStart = 0;
+          for (let i = 0; i < nextAnchorIndex; i += 1) {
+            const key = nextIds[i] ?? i;
+            anchorStart +=
+              virtualizer.itemSizeCache.get(key) ?? ESTIMATED_ROW_HEIGHT_PX;
+          }
+        }
+        const targetScrollTop = Math.max(0, anchorStart + anchor.delta);
+        el.scrollTop = targetScrollTop;
+        lastScrollTopRef.current = targetScrollTop;
+        el.dispatchEvent(new Event("scroll"));
+        anchorSnapshotRef.current = {
+          id: anchor.id,
+          delta: anchor.delta,
+        };
+      }
+      setNewTopCount((prev) => prev + insertedTopCount);
+      return;
+    }
+
+    captureAnchorSnapshot(el, messages);
+  }, [captureAnchorSnapshot, filterResetKey, isSearchActive, messages, virtualizer]);
+
+  const handleScrollViewport = useCallback(() => {
+    const el = scrollRef.current;
+    if (!el) {
+      return;
+    }
+    captureAnchorSnapshot(el, messages);
+  }, [captureAnchorSnapshot, messages]);
+
+  const handleJumpToTop = useCallback(() => {
+    const el = scrollRef.current;
+    setNewTopCount(0);
+    lastScrollTopRef.current = 0;
+    anchorSnapshotRef.current = null;
+    if (el) {
+      el.scrollTop = 0;
+      el.dispatchEvent(new Event("scroll"));
+    }
+  }, []);
 
   const handleListKeyDown = useCallback(
     (event: KeyboardEvent<HTMLUListElement>) => {
@@ -182,14 +416,24 @@ export function MessageListPane({
       const nextMessage = messages[nextIndex];
       if (nextMessage) {
         onSelectMessage(nextMessage);
-        const listEl = event.currentTarget;
-        const buttons = listEl.querySelectorAll<HTMLButtonElement>(
-          'button[data-message-item-button="true"]',
+        virtualizer.scrollToIndex(nextIndex, { align: "auto" });
+        const focusRowButton = () => {
+          const btn = scrollRef.current?.querySelector<HTMLButtonElement>(
+            `button[data-message-id="${CSS.escape(nextMessage.id)}"]`,
+          );
+          btn?.focus();
+        };
+        const immediate = scrollRef.current?.querySelector<HTMLButtonElement>(
+          `button[data-message-id="${CSS.escape(nextMessage.id)}"]`,
         );
-        buttons[nextIndex]?.focus();
+        if (immediate) {
+          immediate.focus();
+        } else {
+          requestAnimationFrame(focusRowButton);
+        }
       }
     },
-    [messages, selectedMessageId, onSelectMessage],
+    [messages, onSelectMessage, selectedMessageId, virtualizer],
   );
 
   const triggerSelectedCleanup = useCallback(
@@ -428,148 +672,210 @@ export function MessageListPane({
         />
       )}
 
-      {/* List content with Loading / Error / Empty states */}
-      <ScrollArea className="min-h-0 flex-1">
-        {isLoading || (searchQuery.trim().length > 0 && isSearching && messages.length === 0) ? (
-          <div className="space-y-3 p-3" role="status" aria-label="邮件列表加载中">
-            {Array.from({ length: 5 }).map((_, index) => (
-              <div
-                key={index}
-                className="space-y-2 rounded-lg border border-border/60 p-3"
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <Skeleton className="h-3.5 w-28" />
-                  <Skeleton className="h-3 w-10" />
+      {/* Pure SVG breeze pull-to-refresh indicator */}
+      <BreezePullRefreshHeader
+        phase={pullRefresh.phase}
+        pullDistance={pullRefresh.pullDistance}
+        fetchedCount={pullRefresh.fetchedCount}
+        reducedMotion={pullRefresh.reducedMotion}
+      />
+
+      {/* List content with Loading / Error / Empty states & Virtual Scroll */}
+      <div className="relative min-h-0 flex-1">
+        {newTopCount > 0 && (
+          <div className="pointer-events-none absolute inset-x-0 top-2 z-20 flex justify-center px-3">
+            <Button
+              type="button"
+              size="xs"
+              variant="secondary"
+              onClick={handleJumpToTop}
+              className="pointer-events-auto h-7 gap-1 rounded-full border border-border/80 bg-background/95 px-3 text-[11px] font-medium shadow-sm backdrop-blur-sm hover:bg-accent"
+            >
+              <ArrowUpIcon className="size-3" aria-hidden="true" />
+              <span>新增 {newTopCount} 封 · 回到顶部</span>
+            </Button>
+          </div>
+        )}
+
+        <div
+          ref={scrollRef}
+          data-testid="message-list-scroll"
+          onScroll={handleScrollViewport}
+          className="h-full min-h-0 overflow-y-auto overscroll-y-contain"
+        >
+          {isLoading || (isSearchActive && isSearching && messages.length === 0) ? (
+            <div className="space-y-3 p-3" role="status" aria-label="邮件列表加载中">
+              {Array.from({ length: 5 }).map((_, index) => (
+                <div
+                  key={index}
+                  className="space-y-2 rounded-lg border border-border/60 p-3"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <Skeleton className="h-3.5 w-28" />
+                    <Skeleton className="h-3 w-10" />
+                  </div>
+                  <Skeleton className="h-3.5 w-4/5" />
+                  <Skeleton className="h-3 w-full" />
                 </div>
-                <Skeleton className="h-3.5 w-4/5" />
-                <Skeleton className="h-3 w-full" />
-              </div>
-            ))}
-          </div>
-        ) : error ? (
-          <div className="p-4">
-            <Alert variant="destructive">
-              <AlertTitle>无法读取守护进程数据</AlertTitle>
-              <AlertDescription className="mt-1 space-y-2">
-                <p>
-                  {sanitizeCredentialError(
-                    error,
-                    undefined,
-                    "与本地 tuulik-daemon 的 IPC 通信暂时中断。",
+              ))}
+            </div>
+          ) : error ? (
+            <div className="p-4">
+              <Alert variant="destructive">
+                <AlertTitle>无法读取守护进程数据</AlertTitle>
+                <AlertDescription className="mt-1 space-y-2">
+                  <p>
+                    {sanitizeCredentialError(
+                      error,
+                      undefined,
+                      "与本地 tuulik-daemon 的 IPC 通信暂时中断。",
+                    )}
+                  </p>
+                  <Button type="button" variant="outline" size="sm" onClick={onRetry}>
+                    <RefreshCwIcon className="size-3.5" aria-hidden="true" />
+                    重试连接
+                  </Button>
+                </AlertDescription>
+              </Alert>
+            </div>
+          ) : messages.length === 0 ? (
+            <Empty className="min-h-72 border-0 py-12">
+              <EmptyHeader>
+                <EmptyMedia variant="icon">
+                  <InboxIcon className="size-5" aria-hidden="true" />
+                </EmptyMedia>
+                <EmptyTitle className="text-sm">
+                  {hasSecondaryFilters
+                    ? "当前筛选下没有匹配的邮件"
+                    : activeFolder !== "inbox"
+                      ? folderMeta.emptyTitle
+                      : "收件箱暂时为空"}
+                </EmptyTitle>
+                <EmptyDescription className="text-xs">
+                  {hasSecondaryFilters
+                    ? "尝试清除搜索关键词、取消「仅未读」筛选，或切换回合并收件箱。"
+                    : activeFolder !== "inbox"
+                      ? folderMeta.emptyDescription
+                      : "连接您的首个邮箱账号或点击同步以拉取最新邮件。"}
+                </EmptyDescription>
+              </EmptyHeader>
+              <EmptyContent>
+                <div className="flex flex-wrap items-center justify-center gap-2">
+                  {hasActiveFilters && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={onClearFilters}
+                    >
+                      返回合并收件箱
+                    </Button>
                   )}
-                </p>
-                <Button type="button" variant="outline" size="sm" onClick={onRetry}>
-                  <RefreshCwIcon className="size-3.5" aria-hidden="true" />
-                  重试连接
-                </Button>
-              </AlertDescription>
-            </Alert>
-          </div>
-        ) : messages.length === 0 ? (
-          <Empty className="min-h-72 border-0 py-12">
-            <EmptyHeader>
-              <EmptyMedia variant="icon">
-                <InboxIcon className="size-5" aria-hidden="true" />
-              </EmptyMedia>
-              <EmptyTitle className="text-sm">
-                {hasSecondaryFilters
-                  ? "当前筛选下没有匹配的邮件"
-                  : activeFolder !== "inbox"
-                    ? folderMeta.emptyTitle
-                    : "收件箱暂时为空"}
-              </EmptyTitle>
-              <EmptyDescription className="text-xs">
-                {hasSecondaryFilters
-                  ? "尝试清除搜索关键词、取消「仅未读」筛选，或切换回合并收件箱。"
-                  : activeFolder !== "inbox"
-                    ? folderMeta.emptyDescription
-                    : "连接您的首个邮箱账号或点击同步以拉取最新邮件。"}
-              </EmptyDescription>
-            </EmptyHeader>
-            <EmptyContent>
-              <div className="flex flex-wrap items-center justify-center gap-2">
-                {hasActiveFilters && (
                   <Button
                     type="button"
-                    variant="outline"
+                    variant={hasActiveFilters ? "ghost" : "default"}
                     size="sm"
-                    onClick={onClearFilters}
+                    onClick={onOpenAddAccount}
                   >
-                    返回合并收件箱
+                    <PlusIcon className="size-3.5" aria-hidden="true" />
+                    添加邮箱账号
                   </Button>
-                )}
-                <Button
-                  type="button"
-                  variant={hasActiveFilters ? "ghost" : "default"}
-                  size="sm"
-                  onClick={onOpenAddAccount}
-                >
-                  <PlusIcon className="size-3.5" aria-hidden="true" />
-                  添加邮箱账号
-                </Button>
-              </div>
-            </EmptyContent>
-          </Empty>
-        ) : (
-          <>
-            <ul
-              aria-label="邮件会话列表"
-              onKeyDown={handleListKeyDown}
-              className="divide-y divide-border/70"
-            >
-              {messages.map((message) => (
-                <MessageListRow
-                  key={message.id}
-                  message={message}
-                  activeFolder={activeFolder}
-                  isSelected={message.id === selectedMessageId}
-                  isChecked={selectedIds.has(message.id)}
-                  forceShowCheckbox={batchMode || selectedIds.size > 0}
-                  categoryMeta={categoriesById.get(message.categoryId)}
-                  categoryList={categoryList}
-                  onSelectMessage={onSelectMessage}
-                  onToggleMessageSelection={onToggleMessageSelection}
-                  onToggleMessageRead={onToggleMessageRead}
-                  onToggleStar={onToggleStar}
-                  onArchiveMessages={onArchiveMessages}
-                  onTrashMessages={onTrashMessages}
-                  onReportSpam={onReportSpam}
-                  onRestoreMessages={onRestoreMessages}
-                  onMarkNotSpam={onMarkNotSpam}
-                  onExpungeMessage={
-                    onRequestCleanup ? handleExpungeRowMessage : undefined
+                </div>
+              </EmptyContent>
+            </Empty>
+          ) : (
+            <>
+              <ul
+                aria-label="邮件会话列表"
+                onKeyDown={handleListKeyDown}
+                style={{ height: `${virtualizer.getTotalSize()}px` }}
+                className="relative w-full"
+              >
+                {virtualItems.map((virtualItem) => {
+                  const message = messages[virtualItem.index];
+                  if (!message) {
+                    return null;
                   }
-                />
-              ))}
-            </ul>
+                  return (
+                    <MessageListRow
+                      key={virtualItem.key}
+                      dataIndex={virtualItem.index}
+                      measureRef={virtualizer.measureElement}
+                      offsetY={virtualItem.start}
+                      message={message}
+                      activeFolder={activeFolder}
+                      isSelected={message.id === selectedMessageId}
+                      isChecked={selectedIds.has(message.id)}
+                      forceShowCheckbox={batchMode || selectedIds.size > 0}
+                      categoryMeta={categoriesById.get(message.categoryId)}
+                      categoryList={categoryList}
+                      onSelectMessage={onSelectMessage}
+                      onToggleMessageSelection={onToggleMessageSelection}
+                      onToggleMessageRead={onToggleMessageRead}
+                      onToggleStar={onToggleStar}
+                      onArchiveMessages={onArchiveMessages}
+                      onTrashMessages={onTrashMessages}
+                      onReportSpam={onReportSpam}
+                      onRestoreMessages={onRestoreMessages}
+                      onMarkNotSpam={onMarkNotSpam}
+                      onExpungeMessage={
+                        onRequestCleanup ? handleExpungeRowMessage : undefined
+                      }
+                    />
+                  );
+                })}
+              </ul>
 
-            {hasMore && searchQuery.trim().length === 0 && (
-              <div className="flex flex-col items-center gap-1.5 border-t border-border/60 px-3 py-3">
-                <span className="text-[11px] tabular-nums text-muted-foreground">
-                  已加载 {messages.length} / {totalCount} 封邮件
-                </span>
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  disabled={isFetchingNextPage}
-                  onClick={onLoadMore}
-                  className="h-7 gap-1.5 px-3 text-xs"
+              {(hasMore || Boolean(nextPageError)) && !isSearchActive && (
+                <div
+                  data-testid="list-pagination-sentinel"
+                  className="flex flex-col items-center gap-1.5 border-t border-border/60 px-3 py-3"
                 >
-                  {isFetchingNextPage ? (
-                    <>
+                  <span className="text-[11px] tabular-nums text-muted-foreground">
+                    已加载 {messages.length} / {totalCount} 封邮件
+                  </span>
+                  {nextPageError ? (
+                    <div className="flex flex-col items-center gap-1.5">
+                      <span className="text-xs text-destructive">
+                        {sanitizeCredentialError(
+                          nextPageError,
+                          undefined,
+                          "加载下一页邮件失败，请重试",
+                        )}
+                      </span>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        onClick={onLoadMore}
+                        className="h-7 gap-1.5 px-3 text-xs"
+                      >
+                        <RefreshCwIcon className="size-3" aria-hidden="true" />
+                        重试加载更多
+                      </Button>
+                    </div>
+                  ) : isFetchingNextPage ? (
+                    <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
                       <Loader2Icon className="size-3.5 animate-spin" aria-hidden="true" />
-                      正在加载更多...
-                    </>
+                      <span>正在加载更多...</span>
+                    </div>
                   ) : (
-                    "加载更多邮件"
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={onLoadMore}
+                      className="h-7 gap-1.5 px-3 text-xs"
+                    >
+                      加载更多邮件
+                    </Button>
                   )}
-                </Button>
-              </div>
-            )}
-          </>
-        )}
-      </ScrollArea>
+                </div>
+              )}
+            </>
+          )}
+        </div>
+      </div>
     </section>
   );
 }

@@ -171,6 +171,7 @@ export interface ListMessagesInput {
   unreadOnly?: boolean;
   limit?: number;
   offset?: number;
+  cursor?: string | null;
 }
 
 export interface MessageSummary {
@@ -194,6 +195,7 @@ export interface ListMessagesResult {
   items: MessageSummary[];
   total: number;
   hasMore: boolean;
+  nextCursor?: string | null;
 }
 
 export interface SearchMessagesInput {

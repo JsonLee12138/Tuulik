@@ -24,6 +24,8 @@ pub use self::accounts::{
 pub use self::analytics::AiWindowStats;
 pub use self::approvals::ApprovalRecord;
 pub use self::credentials::CredentialMetadataRecord;
+#[cfg(test)]
+pub(crate) use self::messages::build_list_messages_query_sql;
 pub use self::messages::{StoredMessageHtml, build_sanitized_html_url};
 pub use self::search::{build_safe_fts5_match_query, escape_sql_like};
 use crate::error::CoreError;

@@ -1,5 +1,4 @@
 import {
-  type InfiniteData,
   queryOptions,
   useMutation,
   useQueryClient,
@@ -8,7 +7,6 @@ import type {
   CleanupExecutionResult,
   CleanupPlan,
   ExecuteCleanupInput,
-  ListMessagesResult,
   MessageDetail,
   MessageSearchHit,
   PlanCleanupInput,
@@ -22,6 +20,7 @@ import type {
 } from "@/services/transport";
 import { useTuulikTransport } from "@/services/transport/context";
 import { sanitizeCredentialError } from "./credentials";
+import type { MessageListInfiniteData } from "./messages";
 import { tuulikQueryKeys } from "./workbench";
 
 export function cleanupPlanQueryOptions(
@@ -76,9 +75,7 @@ export function useExecuteCleanup() {
         if (appliedSet.size > 0) {
           const isArchive = variables.action === "archive";
 
-          const lists = queryClient.getQueriesData<
-            InfiniteData<ListMessagesResult, number>
-          >({
+          const lists = queryClient.getQueriesData<MessageListInfiniteData>({
             queryKey: listPrefix,
           });
           for (const [queryKey, previous] of lists) {
@@ -105,10 +102,10 @@ export function useExecuteCleanup() {
                 return pageChanged ? { ...page, items: nextItems } : page;
               });
               if (changed) {
-                queryClient.setQueryData<InfiniteData<ListMessagesResult, number>>(
-                  queryKey,
-                  { ...previous, pages: nextPages },
-                );
+                queryClient.setQueryData<MessageListInfiniteData>(queryKey, {
+                  ...previous,
+                  pages: nextPages,
+                });
               }
               continue;
             }
@@ -128,17 +125,14 @@ export function useExecuteCleanup() {
             if (totalRemoved === 0) {
               continue;
             }
-            queryClient.setQueryData<InfiniteData<ListMessagesResult, number>>(
-              queryKey,
-              {
-                ...previous,
-                pages: filteredPages.map(({ page, nextItems }) => ({
-                  ...page,
-                  items: nextItems,
-                  total: Math.max(0, page.total - totalRemoved),
-                })),
-              },
-            );
+            queryClient.setQueryData<MessageListInfiniteData>(queryKey, {
+              ...previous,
+              pages: filteredPages.map(({ page, nextItems }) => ({
+                ...page,
+                items: nextItems,
+                total: Math.max(0, page.total - totalRemoved),
+              })),
+            });
           }
 
           if (!isArchive) {
