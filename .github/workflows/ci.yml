@@ -1,0 +1,72 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+  CI: "true"
+  TUULIK_OAUTH_DISABLE_DOTENV: "1"
+
+jobs:
+  rust-and-web-gates:
+    name: Rust & Web Quality + Secret Leak Gates
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Linux desktop system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            libappindicator3-dev \
+            librsvg2-dev \
+            patchelf \
+            libssl-dev \
+            pkg-config
+
+      - name: Install Rust toolchain (pinned in rust-toolchain.toml)
+        uses: dtolnay/rust-toolchain@master
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "pnpm"
+          cache-dependency-path: apps/web/pnpm-lock.yaml
+
+      - name: Install and check frontend
+        working-directory: apps/web
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm typecheck
+          pnpm lint
+          pnpm test
+          pnpm build
+
+      - name: Verify Rust workspace CI gates and static secret leak guards
+        run: |
+          cargo xtask ci
+          cargo xtask check-secrets --require-web-dist
+          cargo check --manifest-path crates/tuulik-app/Cargo.toml --features custom-protocol
+
+      - name: Verify CI ignores stray workspace .env file
+        run: |
+          python3 -c '
+          import pathlib, subprocess, os
+          env_file = pathlib.Path(".env")
+          try:
+              env_file.write_text("TUULIK_OAUTH_GMAIL_CLIENT_ID=leak-check\nTUULIK_OAUTH_OUTLOOK_CLIENT_ID=leak-check\n")
+              subprocess.run(["cargo", "test", "-p", "tuulik-mail", "oauth_buil"], check=True)
+          finally:
+              env_file.unlink(missing_ok=True)
+          '

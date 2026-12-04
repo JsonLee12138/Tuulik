@@ -9,13 +9,14 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use tuulik_core::{
-    AuthMode, OAuthLoginStatus, StartOAuthLoginRequest,
-    StartOAuthLoginResponseDto,
+    OAuthLoginStatus, StartOAuthLoginRequest, StartOAuthLoginResponseDto,
 };
 use tuulik_mail::{
-    BrowserOpener, DEFAULT_OAUTH_CALLBACK_TIMEOUT, MailError, OAuthHttpClient,
-    OAuthLoopbackFlowOutcome, OAuthProviderConfig, ProviderRegistry,
-    RustlsOAuthHttpClient, StoredOAuthBundle, run_oauth_pkce_loopback_flow,
+    BrowserOpener, BuiltinOAuthClientCredentials,
+    DEFAULT_OAUTH_CALLBACK_TIMEOUT, MailError, OAuthCredentialResolutionError,
+    OAuthHttpClient, OAuthLoopbackFlowOutcome, OAuthProviderConfig,
+    RustlsOAuthHttpClient, StoredOAuthBundle, builtin_oauth_credentials,
+    resolve_oauth_client_credentials, run_oauth_pkce_loopback_flow,
     sanitize_oauth_diagnostic_text,
 };
 
@@ -28,6 +29,10 @@ pub type BoxOAuthLoginFuture<'a> =
 
 /// Pluggable lookup closure for environment-injected `OAuth2` client IDs/secrets.
 pub type EnvVarReader = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
+
+/// Pluggable lookup closure for compile-time built-in `OAuth2` credentials.
+pub type BuiltinCredentialReader =
+    Arc<dyn Fn(&str) -> Option<BuiltinOAuthClientCredentials> + Send + Sync>;
 
 /// Pluggable `OAuth2` PKCE interactive login runner used by
 /// [`crate::ipc::IpcDispatcher`].
@@ -162,6 +167,7 @@ pub struct LiveOAuthLoginRunner {
     browser_opener: Arc<dyn BrowserOpener>,
     callback_timeout: Duration,
     env_reader: EnvVarReader,
+    builtin_reader: BuiltinCredentialReader,
 }
 
 impl fmt::Debug for LiveOAuthLoginRunner {
@@ -185,6 +191,7 @@ impl LiveOAuthLoginRunner {
             browser_opener: Arc::new(OsBrowserOpener::default()),
             callback_timeout: DEFAULT_OAUTH_CALLBACK_TIMEOUT,
             env_reader: Arc::new(|key| std::env::var(key).ok()),
+            builtin_reader: Arc::new(builtin_oauth_credentials),
         }
     }
 
@@ -200,7 +207,17 @@ impl LiveOAuthLoginRunner {
             browser_opener,
             callback_timeout: callback_timeout.max(Duration::from_millis(20)),
             env_reader,
+            builtin_reader: Arc::new(builtin_oauth_credentials),
         }
+    }
+
+    #[must_use]
+    pub fn with_builtin_reader(
+        mut self,
+        builtin_reader: BuiltinCredentialReader,
+    ) -> Self {
+        self.builtin_reader = builtin_reader;
+        self
     }
 
     pub async fn start_oauth_login_async(
@@ -212,32 +229,32 @@ impl LiveOAuthLoginRunner {
             return failed_response("providerId must not be empty".to_owned());
         }
 
-        let Some(env_prefix) = oauth_provider_env_prefix(provider_id) else {
-            return failed_response(format!(
-                "OAuth2 PKCE login is not supported for provider `{provider_id}`"
-            ));
-        };
-
-        let custom_client_id =
-            resolve_non_empty(req.client_id_override.as_deref(), None);
-
-        let (client_id, client_secret) = if let Some(override_id) =
-            custom_client_id
-        {
-            // When a BYO Client ID override is provided, never fall back to
-            // `TUULIK_OAUTH_<ENV>_CLIENT_SECRET` to avoid mixing a user's
-            // custom Client ID with an unrelated environment secret.
-            let override_secret =
-                resolve_non_empty(req.client_secret_override.as_deref(), None);
-            (override_id, override_secret)
-        } else {
-            let Some(env_client_id) = resolve_non_empty(
-                (self.env_reader)(&format!(
-                    "TUULIK_OAUTH_{env_prefix}_CLIENT_ID"
-                ))
-                .as_deref(),
-                None,
-            ) else {
+        let resolved = match resolve_oauth_client_credentials(
+            provider_id,
+            req.client_id_override.as_deref(),
+            req.client_secret_override.as_deref(),
+            &*self.env_reader,
+            &*self.builtin_reader,
+        ) {
+            Ok(creds) => creds,
+            Err(OAuthCredentialResolutionError::UnsupportedProvider {
+                provider_id,
+            }) => {
+                return failed_response(format!(
+                    "OAuth2 PKCE login is not supported for provider `{provider_id}`"
+                ));
+            }
+            Err(
+                OAuthCredentialResolutionError::MissingClientIdOverrideForSecret,
+            ) => {
+                return failed_response(
+                    "clientSecretOverride requires a matching clientIdOverride"
+                        .to_owned(),
+                );
+            }
+            Err(OAuthCredentialResolutionError::ClientIdRequired {
+                provider_id,
+            }) => {
                 return StartOAuthLoginResponseDto {
                     status: OAuthLoginStatus::ClientIdRequired,
                     email: None,
@@ -247,16 +264,10 @@ impl LiveOAuthLoginRunner {
                         "No OAuth2 Client ID is configured for `{provider_id}`. Enter a custom Client ID to sign in via browser."
                     ),
                 };
-            };
-            let env_secret = resolve_non_empty(
-                req.client_secret_override.as_deref(),
-                (self.env_reader)(&format!(
-                    "TUULIK_OAUTH_{env_prefix}_CLIENT_SECRET"
-                ))
-                .as_deref(),
-            );
-            (env_client_id, env_secret)
+            }
         };
+        let client_id = resolved.client_id.clone();
+        let client_secret = resolved.client_secret.clone();
 
         let outcome = run_oauth_pkce_loopback_flow(
             self.http.as_ref(),
@@ -374,37 +385,6 @@ impl OAuthLoginRunner for LiveOAuthLoginRunner {
     ) -> BoxOAuthLoginFuture<'a> {
         Box::pin(self.start_oauth_login_async(req))
     }
-}
-
-fn oauth_provider_env_prefix(provider_id: &str) -> Option<&'static str> {
-    let profile = ProviderRegistry::by_id(provider_id)?;
-    if !profile.auth_modes.contains(&AuthMode::Oauth2Pkce) {
-        return None;
-    }
-    match profile.id {
-        "gmail" => Some("GMAIL"),
-        "outlook" => Some("OUTLOOK"),
-        "yahoo" => Some("YAHOO"),
-        "feishu" => Some("FEISHU"),
-        "lark" => Some("LARK"),
-        _ => None,
-    }
-}
-
-fn resolve_non_empty(
-    primary: Option<&str>,
-    fallback: Option<&str>,
-) -> Option<String> {
-    primary
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned)
-        .or_else(|| {
-            fallback
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned)
-        })
 }
 
 const fn failed_response(message: String) -> StartOAuthLoginResponseDto {

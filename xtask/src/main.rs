@@ -1,27 +1,40 @@
 //! Workspace quality gates for Tuulik.
 //!
 //! Each check can be invoked individually (`cargo xtask fmt`, `clippy`, `test`,
-//! `check-core`) or through the aggregate CI entry point (`cargo xtask ci`).
-//! `lint` never mutates files so a local failure matches CI exactly.
+//! `check-core`, `check-secrets`) or through the aggregate CI entry point
+//! (`cargo xtask ci`). `lint` never mutates files so a local failure matches
+//! CI exactly.
 
+use std::fs;
+use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 
+const FORBIDDEN_FRONTEND_PATTERN: &[u8] = b"TUULIK_OAUTH_";
+
 const USAGE: &str = "\
-usage: cargo xtask <task>
+usage: cargo xtask <task> [flags]
 
 tasks:
-  fmt         rustfmt --all --check across the workspace
-  fmt-fix     rustfmt --all in place
-  clippy      clippy --workspace --all-targets -- -D warnings
-  lint        fmt --check, then clippy with -D warnings
-  test        cargo test --workspace
-  check-core  verify cross-platform core and ai-cli feature isolation
-  ci          lint, then test, then check-core
+  fmt            rustfmt --all --check across the workspace
+  fmt-fix        rustfmt --all in place
+  clippy         clippy --workspace --all-targets -- -D warnings
+  lint           fmt --check, then clippy with -D warnings
+  test           cargo test --workspace
+  check-core     verify cross-platform core and ai-cli feature isolation
+  check-secrets  verify no tracked .env*, clean tauri.conf.json, and no TUULIK_OAUTH_ in apps/web/dist
+                 (pass --require-web-dist to fail if apps/web/dist is missing)
+  ci             lint, then test, then check-core, then check-secrets
 ";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let task = args.first().map_or("lint", String::as_str);
+    let require_web_dist =
+        args.iter().skip(1).any(|a| a == "--require-web-dist")
+            || std::env::var("TUULIK_REQUIRE_WEB_DIST").is_ok_and(|v| {
+                let trimmed = v.trim();
+                trimmed == "1" || trimmed.eq_ignore_ascii_case("true")
+            });
 
     let outcome = match task {
         "fmt" => fmt(false),
@@ -30,7 +43,11 @@ fn main() -> ExitCode {
         "lint" => lint(),
         "test" => test(),
         "check-core" => check_core(),
-        "ci" => lint().and_then(|()| test()).and_then(|()| check_core()),
+        "check-secrets" => check_secrets(require_web_dist),
+        "ci" => lint()
+            .and_then(|()| test())
+            .and_then(|()| check_core())
+            .and_then(|()| check_secrets(require_web_dist)),
         "help" | "-h" | "--help" => {
             println!("{USAGE}");
             return ExitCode::SUCCESS;
@@ -116,6 +133,146 @@ fn check_core() -> Result<(), String> {
     run(&["test", "-p", "tuulik-ai", "--features", "ai-cli"])
 }
 
+fn check_secrets(require_web_dist: bool) -> Result<(), String> {
+    let root = workspace_root()?;
+    check_git_tracked_env_files(&root)?;
+    check_tauri_conf(&root)?;
+    check_web_dist_bundle(&root, require_web_dist)
+}
+
+fn workspace_root() -> Result<PathBuf, String> {
+    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    manifest_dir.parent().map(Path::to_path_buf).ok_or_else(|| {
+        "could not resolve workspace root from CARGO_MANIFEST_DIR".to_owned()
+    })
+}
+
+fn check_git_tracked_env_files(root: &Path) -> Result<(), String> {
+    let output = Command::new("git")
+        .args(["ls-files", "-z"])
+        .current_dir(root)
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|err| format!("failed to run `git ls-files -z`: {err}"))?;
+    if !output.status.success() {
+        return Err("`git ls-files -z` exited with non-zero status".to_owned());
+    }
+
+    let tracked = String::from_utf8_lossy(&output.stdout);
+    let offending: Vec<&str> = tracked
+        .split('\0')
+        .filter(|path| !path.is_empty() && is_forbidden_tracked_env_path(path))
+        .collect();
+
+    if !offending.is_empty() {
+        return Err(format!(
+            "forbidden tracked .env file(s) detected: {}",
+            offending.join(", ")
+        ));
+    }
+    Ok(())
+}
+
+fn is_forbidden_tracked_env_path(rel_path: &str) -> bool {
+    let Some(file_name) =
+        Path::new(rel_path).file_name().and_then(|n| n.to_str())
+    else {
+        return false;
+    };
+    (file_name == ".env" || file_name.starts_with(".env."))
+        && file_name != ".env.example"
+}
+
+fn check_tauri_conf(root: &Path) -> Result<(), String> {
+    let conf_path = root.join("crates/tuulik-app/tauri.conf.json");
+    let contents = fs::read_to_string(&conf_path).map_err(|err| {
+        format!("failed reading `{}`: {err}", conf_path.display())
+    })?;
+    validate_tauri_conf_contents(&contents)
+}
+
+fn validate_tauri_conf_contents(contents: &str) -> Result<(), String> {
+    if contents.contains(".env") {
+        return Err(
+            "crates/tuulik-app/tauri.conf.json must never reference `.env` resources"
+                .to_owned(),
+        );
+    }
+    Ok(())
+}
+
+fn check_web_dist_bundle(
+    root: &Path,
+    require_web_dist: bool,
+) -> Result<(), String> {
+    let dist_dir = root.join("apps/web/dist");
+    if !dist_dir.exists() {
+        if require_web_dist {
+            return Err(format!(
+                "`{}` is required for release secret leak verification",
+                dist_dir.display()
+            ));
+        }
+        eprintln!(
+            "xtask check-secrets: `{}` not present; skipping frontend bundle scan",
+            dist_dir.display()
+        );
+        return Ok(());
+    }
+
+    if let Some(hit) =
+        scan_dir_for_forbidden_pattern(&dist_dir, FORBIDDEN_FRONTEND_PATTERN)?
+    {
+        return Err(format!(
+            "forbidden `TUULIK_OAUTH_` symbol found in frontend dist artifact: {}",
+            hit.display()
+        ));
+    }
+    Ok(())
+}
+
+fn scan_dir_for_forbidden_pattern(
+    dir: &Path,
+    pattern: &[u8],
+) -> Result<Option<PathBuf>, String> {
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(current) = stack.pop() {
+        let entries = fs::read_dir(&current).map_err(|err| {
+            format!("failed reading directory `{}`: {err}", current.display())
+        })?;
+        for entry_res in entries {
+            let entry = entry_res.map_err(|err| {
+                format!(
+                    "failed reading entry in `{}`: {err}",
+                    current.display()
+                )
+            })?;
+            let path = entry.path();
+            let file_type = entry.file_type().map_err(|err| {
+                format!("failed inspecting `{}`: {err}", path.display())
+            })?;
+            if file_type.is_dir() {
+                stack.push(path);
+            } else if file_type.is_file() {
+                let bytes = fs::read(&path).map_err(|err| {
+                    format!("failed reading `{}`: {err}", path.display())
+                })?;
+                if contains_subslice(&bytes, pattern) {
+                    return Ok(Some(path));
+                }
+            }
+        }
+    }
+    Ok(None)
+}
+
+fn contains_subslice(haystack: &[u8], needle: &[u8]) -> bool {
+    !needle.is_empty()
+        && haystack
+            .windows(needle.len())
+            .any(|window| window == needle)
+}
+
 fn run(args: &[&str]) -> Result<(), String> {
     let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_owned());
     let display = format!("{cargo} {}", args.join(" "));
@@ -128,5 +285,66 @@ fn run(args: &[&str]) -> Result<(), String> {
         Ok(())
     } else {
         Err(format!("`{display}` failed"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tracked_env_filter_permits_only_env_example() {
+        assert!(!is_forbidden_tracked_env_path(".env.example"));
+        assert!(!is_forbidden_tracked_env_path("README.md"));
+        assert!(is_forbidden_tracked_env_path(".env"));
+        assert!(is_forbidden_tracked_env_path(".env.local"));
+        assert!(is_forbidden_tracked_env_path(".env.production"));
+        assert!(is_forbidden_tracked_env_path("apps/web/.env"));
+        assert!(is_forbidden_tracked_env_path("apps/web/.env.local"));
+    }
+
+    #[test]
+    fn tauri_conf_guard_rejects_env_resource() {
+        assert!(
+            validate_tauri_conf_contents(
+                r#"{"bundle":{"active":true,"icon":["icons/icon.png"]}}"#
+            )
+            .is_ok()
+        );
+        assert!(
+            validate_tauri_conf_contents(
+                r#"{"bundle":{"resources":[".env"]}}"#
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn web_dist_scanner_catches_tuulik_oauth_leak() {
+        let tmp = std::env::temp_dir()
+            .join(format!("tuulik-xtask-secret-scan-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        let assets = tmp.join("assets");
+        fs::create_dir_all(&assets).expect("create assets");
+        fs::write(tmp.join("index.html"), "<html><body>ok</body></html>")
+            .expect("write html");
+        fs::write(assets.join("app.js"), "console.log('clean');")
+            .expect("write clean js");
+
+        assert_eq!(
+            scan_dir_for_forbidden_pattern(&tmp, FORBIDDEN_FRONTEND_PATTERN)
+                .expect("clean scan"),
+            None
+        );
+
+        let leaked = assets.join("leaked.js");
+        fs::write(&leaked, "const id = 'TUULIK_OAUTH_GMAIL_CLIENT_SECRET';")
+            .expect("write leaked js");
+        let hit =
+            scan_dir_for_forbidden_pattern(&tmp, FORBIDDEN_FRONTEND_PATTERN)
+                .expect("leak scan");
+        assert_eq!(hit.as_deref(), Some(leaked.as_path()));
+
+        let _ = fs::remove_dir_all(&tmp);
     }
 }

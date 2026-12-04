@@ -167,8 +167,19 @@ Gmail 在 Tuulik 中提供 **两种** 登录方式，推荐先评估方案 A，�
    - **OAuth2 Client Secret（可选）**：Gmail 桌面端需要填写，Outlook 桌面端保持留空
 3. 点击 **「使用自备凭据重试授权」**，Tuulik 会自动拉起系统默认浏览器进入官方授权页；授权成功后，Client ID / Client Secret / Access Token / Refresh Token 会一并加密保存在系统凭据存储（`tuulik.mail` 服务命名空间）中，后续静默续期自动生效。
 
-### 方式二：通过环境变量注入（适合开发自测与自动化启动）
-在启动桌面端 `tuulik-app` 或守护进程 `tuulik-daemon` 前设置如下环境变量，Tuulik 会自动读取，不再弹出 `clientIdRequired`；**若界面同时传入 `clientIdOverride` / `clientSecretOverride`，界面输入优先级高于环境变量**。
+### 方式二：通过环境变量或工作区 `.env` 注入（适合本地开发、本地打包与 CI Secrets 内置）
+
+Tuulik 支持**纯 Rust 编译期内置（`crates/tuulik-mail/build.rs` + `option_env!`）**与**运行时环境变量**双路径，**绝不将任何 `TUULIK_OAUTH_*` 注入 `apps/web` 前端包**。
+
+- **运行时严格 4 级 Pair-Scoped 覆盖优先级**（同层成对生效，严禁跨层混配 `clientId` 与 `clientSecret`）：
+  1. **Tier 1 — 界面 BYO 覆盖**：`clientIdOverride`（及匹配的 `clientSecretOverride`；若仅填 `clientSecretOverride` 而无 `clientIdOverride`，直接返回 `failed`）。
+  2. **Tier 2 — 运行时进程环境变量**：`TUULIK_OAUTH_<PROVIDER>_CLIENT_ID`（及同层 `_CLIENT_SECRET`，绝不回落内置 Secret）。
+  3. **Tier 3 — 编译期内置凭据（`tuulik_mail::oauth_builtin`）**：桌面 GUI 直接双击 `.app` 启动无终端环境时自动生效。
+  4. **Tier 4 — 缺失引导**：返回 `clientIdRequired`，引导用户填写 BYO 凭据或改用应用专用密码。
+
+- **本地 `.env` 与 CI/Release 门控策略（选项 B1）**：
+  - **本地开发 / 本地打包（非 CI）**：复制根目录 `.env.example` 为 `.env` 并填入测试应用凭据即可（`.env` 已被 `.gitignore` 忽略且不会打入 `tauri.conf.json` 资源）；构建进程显式环境变量优先级高于根目录 `.env`。
+  - **公开 Release CI / 正式门控（`CI=true` 或 `TUULIK_OAUTH_DISABLE_DOTENV=1`）**：`build.rs` **强制跳过根目录 `.env`**，仅读取 CI Secrets。默认仅内置 **Outlook Public Client**（PKCE，无需 Secret）；**Gmail 内置受显式构建开关 `TUULIK_OAUTH_ALLOW_PUBLIC_GMAIL_BUILTIN=1` 门控**——未显式开启时，即使构建环境存在 Gmail 变量也不会编译进二进制，运行时保持引导 BYO 或应用专用密码。
 
 | `providerId` | Client ID 环境变量 | Client Secret 环境变量（可选） |
 | --- | --- | --- |
@@ -202,6 +213,9 @@ Gmail 在 Tuulik 中提供 **两种** 登录方式，推荐先评估方案 A，�
 | 网易 163/126 报 `NO SELECT Unsafe Login` | 误用了网页密码或旧客户端未发 IMAP ID | 确认填入的是「客户端授权码」而非登录密码（Tuulik 会自动发 RFC 2971 ID） |
 | QQ 邮箱偶发连接拒绝/限流 | 同账号活跃连接超过 QQ 限制 | 关闭其它高频轮询客户端；Tuulik 已内置最多 2 并发限流 |
 
-### 2. 未来公开发布桌面版（免用户自备 Client ID）的规划说明
-- **Outlook / Microsoft 365**：可直接使用官方公共客户端（Public Client + PKCE，无需内置 Secret），打包时通过构建环境注入 `TUULIK_OAUTH_OUTLOOK_CLIENT_ID` 即可支持所有用户一键登录。
-- **Gmail**：因请求完整读写邮件的 `https://mail.google.com/` 属于 Google **Restricted Scope（受限权限）**，面向公开用户发布应用时需通过 Google OAuth 应用验证及第三方年度 **CASA（Cloud Application Security Assessment）安全评估**，同时桌面构建仍涉及 `client_secret` 分发权衡；在此之前，个人「自建桌面应用（Testing 模式）」或「应用专用密码」是最轻量的官方合规路径。
+### 2. 未来公开发布桌面版（免用户自备 Client ID）的规划与安全边界说明（策略 B1）
+- **Outlook / Microsoft 365**：RFC 8252 Public Client（PKCE，无需内置 Secret），打包时在 Release CI Secrets 中注入 `TUULIK_OAUTH_OUTLOOK_CLIENT_ID` 即可默认支持所有用户一键登录。
+- **Gmail / Google Workspace**：因桌面端 OAuth `/token` 要求携带 `client_secret`（Google 明示桌面原生二进制内文字面量可被提取），且请求完整读写邮件的 `https://mail.google.com/` 属于 Google **Restricted Scope（受限权限）**（未过 Brand Verification 与年度 **CASA Tier 2** 审计前，Testing 模式限 100 名测试用户且 Refresh Token 7 天失效）：
+  - **公开 Release CI 默认关闭 Gmail 内置**（受 `TUULIK_OAUTH_ALLOW_PUBLIC_GMAIL_BUILTIN=1` 显式开关门控）；未开启时即使构建环境存在 Gmail 变量也不会编译入二进制，运行时引导用户使用 **BYO 自备凭据** 或 **16 位应用专用密码**；
+  - 个人本地开发 / 私有打包可通过 `.env` 全量内置调试，待完成 Google 审核与 CASA 审计后再于 Release CI 开启 `TUULIK_OAUTH_ALLOW_PUBLIC_GMAIL_BUILTIN=1`。
+- **Yahoo / 飞书 / Lark**：飞书/Lark 不允许动态回环端口 `127.0.0.1:0` 且标准 OAuth Scope 面向 OpenAPI 而非 IMAP `XOAUTH2`，Yahoo 审核严苛且需固定回调；公开桌面版不内置其 OAuth 凭据，继续以 **应用专用密码 / 授权码** 为主、BYO 为辅。
