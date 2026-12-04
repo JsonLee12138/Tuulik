@@ -69,7 +69,7 @@ describe("Presentation format helpers", () => {
     expect(getProviderLabel("gmail")).toBe("Gmail");
     expect(getProviderLabel("unknown_provider")).toBe("unknown_provider");
 
-    expect(getSyncStatusMeta("idle").label).toBe("IDLE 保活");
+    expect(getSyncStatusMeta("idle").label).toBe("已连接");
     expect(getSyncStatusMeta("syncing").label).toBe("同步中");
     expect(getSyncStatusMeta("error").label).toBe("连接异常");
     expect(getSyncStatusMeta("authExpired").label).toBe("需重新授权");

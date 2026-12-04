@@ -7,13 +7,17 @@ import {
 } from "@/lib/breeze-chime-sound";
 import { BreezePullRefreshHeader } from "./breeze-pull-refresh";
 import {
-  CHIME_CURVE_PARAMS,
+  CHIME_CENTER_OFFSETS_PX,
+  DEFAULT_CHIME_STAGE_WIDTH,
   PULL_DONE_HOLD_MS,
+  PULL_MAX_DISTANCE,
   PULL_MIN_DISPLAY_MS,
   PULL_REST_HEIGHT,
   PULL_TRIGGER_THRESHOLD,
   WHEEL_INERTIA_COOLDOWN_MS,
   WHEEL_RELEASE_TIMEOUT_MS,
+  computeChimeCurveParams,
+  computeWindChimeGeometry,
   evaluateQuadraticBezier,
   type BreezePullPhase,
   type BreezePullRefreshResult,
@@ -194,7 +198,7 @@ describe("BreezePullRefresh (SVG D1 + desktop wheel gesture)", () => {
     expect(onRefresh).not.toHaveBeenCalled();
   });
 
-  it("triggers refresh past 56px, holds 400ms min display, flashes count, and retracts in 220ms", async () => {
+  it("triggers refresh past 64px, holds 400ms min display, flashes count, and retracts in 220ms", async () => {
     const onRefresh = vi.fn().mockResolvedValue(3);
     render(<PullRefreshHarness onRefresh={onRefresh} />);
 
@@ -510,75 +514,223 @@ describe("BreezePullRefresh (SVG D1 + desktop wheel gesture)", () => {
     expect(onRefresh).not.toHaveBeenCalled();
   });
 
-  it("strictly attaches every wind-chime top anchor and transformOrigin to exact quadratic Bezier B(t) across all pullDistances and phases (< 0.01px error)", () => {
-    const cases: Array<{
-      phase: BreezePullPhase;
-      pullDistance: number;
-      reducedMotion: boolean;
-    }> = [
-      { phase: "idle", pullDistance: 0, reducedMotion: false },
-      { phase: "pulling", pullDistance: 12, reducedMotion: false },
-      { phase: "pulling", pullDistance: 36, reducedMotion: false },
-      { phase: "ready", pullDistance: 56, reducedMotion: false },
-      { phase: "ready", pullDistance: 76, reducedMotion: false },
-      { phase: "refreshing", pullDistance: PULL_REST_HEIGHT, reducedMotion: false },
-      { phase: "done", pullDistance: PULL_REST_HEIGHT, reducedMotion: false },
-      { phase: "pulling", pullDistance: 40, reducedMotion: true },
-      { phase: "ready", pullDistance: 64, reducedMotion: true },
-      { phase: "refreshing", pullDistance: PULL_REST_HEIGHT, reducedMotion: true },
-    ];
+  it("strictly attaches every wind-chime top anchor and transformOrigin to exact quadratic Bezier B(t) across widths (320px/360px/420px), pullDistances, and phases (< 0.01px error)", () => {
+    const originalResizeObserver = globalThis.ResizeObserver;
+    const observers: Array<{
+      callback: ResizeObserverCallback;
+      target: Element | null;
+    }> = [];
 
-    const { rerender } = render(
-      <BreezePullRefreshHeader
-        phase="idle"
-        pullDistance={0}
-        fetchedCount={null}
-        reducedMotion={false}
-      />,
-    );
+    class MockResizeObserver {
+      private readonly callback: ResizeObserverCallback;
+      constructor(callback: ResizeObserverCallback) {
+        this.callback = callback;
+        observers.push({ callback, target: null });
+      }
+      observe(target: Element) {
+        const entry = observers.find((item) => item.callback === this.callback);
+        if (entry) {
+          entry.target = target;
+        }
+      }
+      unobserve() {}
+      disconnect() {}
+    }
 
-    for (const testCase of cases) {
-      rerender(
+    globalThis.ResizeObserver =
+      MockResizeObserver as unknown as typeof ResizeObserver;
+
+    try {
+      const cases: Array<{
+        phase: BreezePullPhase;
+        pullDistance: number;
+        reducedMotion: boolean;
+      }> = [
+        { phase: "idle", pullDistance: 0, reducedMotion: false },
+        { phase: "pulling", pullDistance: 12, reducedMotion: false },
+        { phase: "pulling", pullDistance: 36, reducedMotion: false },
+        { phase: "ready", pullDistance: PULL_TRIGGER_THRESHOLD, reducedMotion: false },
+        { phase: "ready", pullDistance: PULL_MAX_DISTANCE, reducedMotion: false },
+        { phase: "refreshing", pullDistance: PULL_REST_HEIGHT, reducedMotion: false },
+        { phase: "done", pullDistance: PULL_REST_HEIGHT, reducedMotion: false },
+        { phase: "pulling", pullDistance: 40, reducedMotion: true },
+        { phase: "ready", pullDistance: PULL_TRIGGER_THRESHOLD, reducedMotion: true },
+        { phase: "refreshing", pullDistance: PULL_REST_HEIGHT, reducedMotion: true },
+      ];
+
+      const { rerender } = render(
         <BreezePullRefreshHeader
-          phase={testCase.phase}
-          pullDistance={testCase.pullDistance}
-          fetchedCount={testCase.phase === "done" ? 2 : null}
-          reducedMotion={testCase.reducedMotion}
+          phase="idle"
+          pullDistance={0}
+          fetchedCount={null}
+          reducedMotion={false}
         />,
       );
 
-      const rope = screen.getByTestId("breeze-chime-rope");
-      const curve = parseQuadraticPath(rope.getAttribute("d") ?? "");
+      const widthCases = [DEFAULT_CHIME_STAGE_WIDTH, 320, 420];
+      for (const stageWidth of widthCases) {
+        if (stageWidth !== DEFAULT_CHIME_STAGE_WIDTH) {
+          act(() => {
+            for (const observer of observers) {
+              if (observer.target) {
+                observer.callback(
+                  [
+                    {
+                      target: observer.target,
+                      contentRect: {
+                        width: stageWidth,
+                        height: PULL_REST_HEIGHT,
+                        top: 0,
+                        left: 0,
+                        bottom: PULL_REST_HEIGHT,
+                        right: stageWidth,
+                        x: 0,
+                        y: 0,
+                        toJSON: () => ({}),
+                      },
+                    } as ResizeObserverEntry,
+                  ],
+                  {} as ResizeObserver,
+                );
+              }
+            }
+          });
+        }
 
-      CHIME_CURVE_PARAMS.forEach((t, index) => {
-        const expectedAnchor = evaluateQuadraticBezier(curve, t);
-        const line = screen.getByTestId(`breeze-chime-string-${index}`);
-        const knot = screen.getByTestId(`breeze-chime-knot-${index}`);
-        const group = line.closest("g");
-        expect(group).not.toBeNull();
+        const expectedParams = computeChimeCurveParams(stageWidth);
 
-        const x1 = Number(line.getAttribute("x1"));
-        const y1 = Number(line.getAttribute("y1"));
-        const cx = Number(knot.getAttribute("cx"));
-        const cy = Number(knot.getAttribute("cy"));
+        for (const testCase of cases) {
+          rerender(
+            <BreezePullRefreshHeader
+              phase={testCase.phase}
+              pullDistance={testCase.pullDistance}
+              fetchedCount={testCase.phase === "done" ? 2 : null}
+              reducedMotion={testCase.reducedMotion}
+            />,
+          );
 
-        expect(Math.abs(x1 - expectedAnchor.x)).toBeLessThan(0.01);
-        expect(Math.abs(y1 - expectedAnchor.y)).toBeLessThan(0.01);
-        expect(Math.abs(cx - expectedAnchor.x)).toBeLessThan(0.01);
-        expect(Math.abs(cy - expectedAnchor.y)).toBeLessThan(0.01);
+          const header = screen.getByTestId("breeze-pull-refresh");
+          const svgs = header.querySelectorAll("svg");
+          expect(svgs).toHaveLength(1);
+          const svg = screen.getByTestId("breeze-chime-svg");
+          expect(svg.getAttribute("preserveAspectRatio")).not.toBe("none");
 
-        const origin = group?.style.transformOrigin ?? "";
-        const originMatch = /^([+-]?\d*\.?\d+)px\s+([+-]?\d*\.?\d+)px$/.exec(
-          origin.trim(),
-        );
-        expect(originMatch).not.toBeNull();
-        expect(Math.abs(Number(originMatch![1]) - expectedAnchor.x)).toBeLessThan(
-          0.01,
-        );
-        expect(Math.abs(Number(originMatch![2]) - expectedAnchor.y)).toBeLessThan(
-          0.01,
-        );
-      });
+          const viewBoxParts = (svg.getAttribute("viewBox") ?? "")
+            .trim()
+            .split(/\s+/)
+            .map(Number);
+          expect(viewBoxParts[0]).toBe(0);
+          expect(viewBoxParts[1]).toBe(0);
+          expect(viewBoxParts[2]).toBe(stageWidth);
+          const svgHeight = viewBoxParts[3] ?? 0;
+          expect(svgHeight).toBeGreaterThanOrEqual(PULL_REST_HEIGHT);
+
+          const rope = screen.getByTestId("breeze-chime-rope");
+          const ropeD = rope.getAttribute("d") ?? "";
+          const curve = parseQuadraticPath(ropeD);
+          expect(curve.p0.x).toBe(0);
+          expect(curve.p0.y).toBe(2);
+          expect(curve.p1.x).toBe(stageWidth / 2);
+          expect(curve.p2.x).toBe(stageWidth);
+          expect(curve.p2.y).toBe(2);
+
+          const wash = screen.getByTestId("breeze-chime-wash");
+          expect(wash.getAttribute("d")).toBe(
+            `${ropeD} L ${stageWidth} 0 L 0 0 Z`,
+          );
+
+          const anchorXs: number[] = [];
+          expectedParams.forEach((t, index) => {
+            const expectedAnchor = evaluateQuadraticBezier(curve, t);
+            const line = screen.getByTestId(`breeze-chime-string-${index}`);
+            const knot = screen.getByTestId(`breeze-chime-knot-${index}`);
+            const tube = screen.getByTestId(`breeze-chime-tube-${index}`);
+            const tail = screen.getByTestId(`breeze-chime-tail-${index}`);
+            const bob = screen.getByTestId(`breeze-chime-bob-${index}`);
+            const group = line.closest("g");
+            expect(group).not.toBeNull();
+
+            const x1 = Number(line.getAttribute("x1"));
+            const y1 = Number(line.getAttribute("y1"));
+            const cx = Number(knot.getAttribute("cx"));
+            const cy = Number(knot.getAttribute("cy"));
+            anchorXs.push(cx);
+
+            expect(Math.abs(x1 - expectedAnchor.x)).toBeLessThan(0.01);
+            expect(Math.abs(y1 - expectedAnchor.y)).toBeLessThan(0.01);
+            expect(Math.abs(cx - expectedAnchor.x)).toBeLessThan(0.01);
+            expect(Math.abs(cy - expectedAnchor.y)).toBeLessThan(0.01);
+
+            const origin = group?.style.transformOrigin ?? "";
+            const originMatch = /^([+-]?\d*\.?\d+)px\s+([+-]?\d*\.?\d+)px$/.exec(
+              origin.trim(),
+            );
+            expect(originMatch).not.toBeNull();
+            expect(
+              Math.abs(Number(originMatch![1]) - expectedAnchor.x),
+            ).toBeLessThan(0.01);
+            expect(
+              Math.abs(Number(originMatch![2]) - expectedAnchor.y),
+            ).toBeLessThan(0.01);
+
+            // Slender capsule tube silhouette (2.2-2.6px wide, 11-18px tall)
+            const tubeWidth = Number(tube.getAttribute("width"));
+            const tubeHeight = Number(tube.getAttribute("height"));
+            const tubeRx = Number(tube.getAttribute("rx"));
+            expect(tubeWidth).toBeGreaterThanOrEqual(2.2);
+            expect(tubeWidth).toBeLessThanOrEqual(2.6);
+            expect(tubeHeight).toBeGreaterThanOrEqual(11);
+            expect(tubeHeight).toBeLessThanOrEqual(18);
+            expect(Math.abs(tubeRx - tubeWidth / 2)).toBeLessThan(0.01);
+
+            // Total ornament drop is elongated and never clipped by svgHeight
+            const tailEndY = Number(tail.getAttribute("y2"));
+            const bobY = Number(bob.getAttribute("cy"));
+            expect(bobY).toBeLessThan(tailEndY);
+            expect(tailEndY).toBeLessThanOrEqual(svgHeight);
+            if (
+              testCase.phase === "ready" ||
+              testCase.phase === "refreshing" ||
+              testCase.phase === "done"
+            ) {
+              expect(tailEndY).toBeLessThanOrEqual(
+                parseFloat(header.style.height),
+              );
+            }
+          });
+
+          // Tight central clustering [-16, 0, +16] around width/2
+          CHIME_CENTER_OFFSETS_PX.forEach((dx, index) => {
+            expect(Math.abs(anchorXs[index]! - (stageWidth / 2 + dx))).toBeLessThan(
+              0.01,
+            );
+          });
+          expect(anchorXs[2]! - anchorXs[0]!).toBeCloseTo(32, 2);
+
+          // Status label stays offset to the right of the chime cluster
+          const status = screen.getByTestId("breeze-pull-status");
+          expect(parseFloat(status.style.left)).toBeGreaterThan(
+            anchorXs[2]! + 8,
+          );
+        }
+      }
+
+      // Direct geometry check for drop ranges: left ~22-29, center ~29-38, right ~25-33
+      const idleGeom = computeWindChimeGeometry("idle", 0, false, 360);
+      const readyGeom = computeWindChimeGeometry(
+        "ready",
+        PULL_TRIGGER_THRESHOLD,
+        false,
+        360,
+      );
+      expect(idleGeom.chimes[0]!.totalDrop).toBeCloseTo(22, 1);
+      expect(readyGeom.chimes[0]!.totalDrop).toBeCloseTo(29, 1);
+      expect(idleGeom.chimes[1]!.totalDrop).toBeCloseTo(29, 1);
+      expect(readyGeom.chimes[1]!.totalDrop).toBeCloseTo(38, 1);
+      expect(idleGeom.chimes[2]!.totalDrop).toBeCloseTo(25, 1);
+      expect(readyGeom.chimes[2]!.totalDrop).toBeCloseTo(33, 1);
+    } finally {
+      globalThis.ResizeObserver = originalResizeObserver;
     }
   });
 
@@ -617,7 +769,7 @@ describe("BreezePullRefresh (SVG D1 + desktop wheel gesture)", () => {
       clientHeight: 200,
     });
 
-    // Sub-threshold pull (< 56px) -> releases without triggering refresh or sound
+    // Sub-threshold pull (< 64px) -> releases without triggering refresh or sound
     act(() => {
       container.dispatchEvent(
         new WheelEvent("wheel", {
@@ -634,7 +786,7 @@ describe("BreezePullRefresh (SVG D1 + desktop wheel gesture)", () => {
     expect(audioCtorSpy).not.toHaveBeenCalled();
     expect(startSpy).not.toHaveBeenCalled();
 
-    // Past-threshold pull (>= 56px) -> triggers refresh and plays wind-chime sound once
+    // Past-threshold pull (>= 64px) -> triggers refresh and plays wind-chime sound once
     for (let i = 0; i < 4; i += 1) {
       act(() => {
         container.dispatchEvent(
