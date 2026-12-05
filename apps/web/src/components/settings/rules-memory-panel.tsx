@@ -298,9 +298,10 @@ export function RulesMemoryPanel({ daemonStatus }: RulesMemoryPanelProps) {
                               getCategoryDotClass(category?.colorToken ?? "slate"),
                             )}
                           />
-                          {category
-                            ? getLocalizedCategoryName(category.id, category.name)
-                            : rule.targetCategoryId}
+                          {getLocalizedCategoryName(
+                            category?.id ?? rule.targetCategoryId,
+                            category?.name,
+                          )}
                         </span>
 
                         {urgencyMeta ? (
@@ -404,9 +405,10 @@ export function RulesMemoryPanel({ daemonStatus }: RulesMemoryPanelProps) {
                 ? categoriesById.get(memory.originalCategoryId)
                 : undefined;
               const originalCategoryLabel = memory.originalCategoryId
-                ? (originalCat
-                    ? getLocalizedCategoryName(originalCat.id, originalCat.name)
-                    : memory.originalCategoryId)
+                ? getLocalizedCategoryName(
+                    originalCat?.id ?? memory.originalCategoryId,
+                    originalCat?.name,
+                  )
                 : t("rules.uncategorized");
               const correctedCat = categoriesById.get(memory.correctedCategoryId);
               const urgencyMeta = memory.correctedUrgency
@@ -454,12 +456,10 @@ export function RulesMemoryPanel({ daemonStatus }: RulesMemoryPanelProps) {
                               getCategoryDotClass(correctedCat?.colorToken ?? "slate"),
                             )}
                           />
-                          {correctedCat
-                            ? getLocalizedCategoryName(
-                                correctedCat.id,
-                                correctedCat.name,
-                              )
-                            : memory.correctedCategoryId}
+                          {getLocalizedCategoryName(
+                            correctedCat?.id ?? memory.correctedCategoryId,
+                            correctedCat?.name,
+                          )}
                         </span>
                         {urgencyMeta ? (
                           <Badge

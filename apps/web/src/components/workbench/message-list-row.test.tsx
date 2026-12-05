@@ -95,41 +95,105 @@ describe("MessageListRow v1 two-static-button layout & borderless frosted-glass 
     expect(directActionButtons).toHaveLength(2);
     expect(directActionButtons[0]?.getAttribute("data-row-action")).toBe("mark-triage");
     expect(directActionButtons[1]?.getAttribute("data-row-action")).toBe("toggle-read");
+    expect(actionsContainer.className).toContain("z-10");
+    expect(directActionButtons[0]?.className).toContain("z-10");
+    expect(directActionButtons[1]?.className).toContain("z-10");
 
     // Secondary actions (including toggle-star, archive, report-spam, trash) sit inside right-full overlay
     const starBtn = within(overlay).getByRole("button", {
       name: `取消星标：${SAMPLE_MESSAGE.subject}`,
     });
+    const archiveBtn = within(overlay).getByRole("button", {
+      name: `归档：${SAMPLE_MESSAGE.subject}`,
+    });
+    const trashBtn = within(overlay).getByRole("button", {
+      name: `移至回收站：${SAMPLE_MESSAGE.subject}`,
+    });
+    const spamBtn = within(overlay).getByRole("button", {
+      name: `举报垃圾信箱：${SAMPLE_MESSAGE.subject}`,
+    });
     expect(overlay.contains(starBtn)).toBe(true);
-    expect(
-      within(overlay).getByRole("button", { name: `移至回收站：${SAMPLE_MESSAGE.subject}` }),
-    ).toBeInTheDocument();
-    expect(
-      within(overlay).getByRole("button", { name: `举报垃圾信箱：${SAMPLE_MESSAGE.subject}` }),
-    ).toBeInTheDocument();
+    expect(archiveBtn).toBeInTheDocument();
+    expect(trashBtn).toBeInTheDocument();
+    expect(spamBtn).toBeInTheDocument();
 
-    // Overlay is right-full anchored, hidden with pointer-events-none when idle, and has NO border/rounded-md/shadow-sm pill box
+    // Overlay container remains pointer-events-none for click-through, and only buttons become pointer-events-auto
     expect(overlay.className).toContain("absolute");
     expect(overlay.className).toContain("right-full");
+    expect(overlay.className).toContain("z-10");
     expect(overlay.className).toContain("pointer-events-none");
     expect(overlay.className).toContain("opacity-0");
     expect(overlay.className).toContain("group-hover:opacity-100");
-    expect(overlay.className).toContain("group-hover:pointer-events-auto");
     expect(overlay.className).toContain("group-focus-within:opacity-100");
-    expect(overlay.className).toContain("group-focus-within:pointer-events-auto");
+    expect(overlay.className).toContain("focus-within:opacity-100");
+    expect(overlay.className).not.toContain("group-hover:pointer-events-auto");
+    expect(overlay.className).not.toContain("group-focus-within:pointer-events-auto");
+    expect(overlay.className).not.toContain("focus-within:pointer-events-auto");
     expect(overlay.className).not.toContain("border");
     expect(overlay.className).not.toContain("rounded-md");
     expect(overlay.className).not.toContain("shadow-sm");
     expect(screen.queryByTestId("message-row-actions-pill")).not.toBeInTheDocument();
 
-    // Independent feathered frosted-glass backdrop layer
+    for (const actionBtn of [starBtn, archiveBtn, spamBtn, trashBtn]) {
+      expect(actionBtn.className).toContain("z-10");
+      expect(actionBtn.className).toContain("pointer-events-none");
+      expect(actionBtn.className).toContain("group-hover:pointer-events-auto");
+      expect(actionBtn.className).toContain("group-focus-within:pointer-events-auto");
+      expect(actionBtn.className).toContain("focus-within:pointer-events-auto");
+    }
+
+    // Full-height right-edge frosted-glass backdrop is a direct child of <li>, NOT nested in overlay
+    expect(backdrop.parentElement).toBe(row);
+    expect(overlay.contains(backdrop)).toBe(false);
+    expect(actionsContainer.contains(backdrop)).toBe(false);
+    expect(backdrop.className).toContain("pointer-events-none");
+    expect(backdrop.className).toContain("absolute");
+    expect(backdrop.className).toContain("inset-y-0");
+    expect(backdrop.className).toContain("right-0");
+    expect(backdrop.className).toContain("z-[5]");
     expect(backdrop.className).toContain("backdrop-blur-sm");
+    expect(backdrop.className).toContain("opacity-0");
+    expect(backdrop.className).toContain("group-hover:opacity-100");
+    expect(backdrop.className).toContain("group-focus-within:opacity-100");
+    expect(backdrop.className).toContain("bg-muted/85");
+    expect(backdrop.className).not.toContain("bg-accent");
     expect(backdrop.className).toContain(
-      "[mask-image:linear-gradient(to_left,black_70%,transparent)]",
+      "[-webkit-mask-image:linear-gradient(to_left,black_55%,transparent)]",
+    );
+    expect(backdrop.className).toContain(
+      "[mask-image:linear-gradient(to_left,black_55%,transparent)]",
     );
     expect(backdrop.className).not.toContain("border");
     expect(backdrop.className).not.toContain("rounded-md");
     expect(backdrop.className).not.toContain("shadow-sm");
+  });
+
+  it("matches bg-accent on backdrop when selected and allows row click-through", async () => {
+    const user = userEvent.setup();
+    const onSelectMessage = vi.fn();
+
+    renderRow(
+      <MessageListRow
+        message={SAMPLE_MESSAGE}
+        activeFolder="inbox"
+        isSelected={true}
+        isChecked={false}
+        forceShowCheckbox={false}
+        categoryMeta={SAMPLE_CATEGORY}
+        categoryList={[SAMPLE_CATEGORY]}
+        onSelectMessage={onSelectMessage}
+        onToggleMessageSelection={vi.fn()}
+        onToggleMessageRead={vi.fn()}
+      />,
+    );
+
+    const backdrop = screen.getByTestId("message-row-actions-backdrop");
+    expect(backdrop.className).toContain("bg-accent");
+    expect(backdrop.className).not.toContain("bg-muted/85");
+    expect(backdrop.className).toContain("pointer-events-none");
+
+    await user.click(screen.getByRole("button", { name: /Alice Lin/ }));
+    expect(onSelectMessage).toHaveBeenCalledWith(SAMPLE_MESSAGE);
   });
 
   it("keeps MarkTriagePopover trigger directly accessible in static flow without hover", async () => {
@@ -245,5 +309,98 @@ describe("MessageListRow v1 two-static-button layout & borderless frosted-glass 
     expect(
       screen.getByRole("button", { name: `Report spam: ${SAMPLE_MESSAGE.subject}` }),
     ).toBeInTheDocument();
+    expect(screen.getByText("Work & Priority")).toBeInTheDocument();
+  });
+
+  it("localizes built-in category names for zh-CN and en and preserves custom category fallback", async () => {
+    const customCategory: CategorySummary = {
+      id: "custom-vip",
+      name: "VIP Clients",
+      colorToken: "violet",
+      defaultUrgency: "instant",
+      unreadCount: 0,
+      totalCount: 2,
+    };
+
+    const { unmount } = renderRow(
+      <>
+        <MessageListRow
+          message={SAMPLE_MESSAGE}
+          activeFolder="inbox"
+          isSelected={false}
+          isChecked={false}
+          forceShowCheckbox={false}
+          categoryMeta={SAMPLE_CATEGORY}
+          categoryList={[SAMPLE_CATEGORY, customCategory]}
+          onSelectMessage={vi.fn()}
+          onToggleMessageSelection={vi.fn()}
+          onToggleMessageRead={vi.fn()}
+        />
+        <MessageListRow
+          message={{ ...SAMPLE_MESSAGE, id: "msg-row-2", categoryId: "finance" }}
+          activeFolder="inbox"
+          isSelected={false}
+          isChecked={false}
+          forceShowCheckbox={false}
+          categoryMeta={undefined}
+          categoryList={[SAMPLE_CATEGORY]}
+          onSelectMessage={vi.fn()}
+          onToggleMessageSelection={vi.fn()}
+          onToggleMessageRead={vi.fn()}
+        />
+        <MessageListRow
+          message={{ ...SAMPLE_MESSAGE, id: "msg-row-3", categoryId: "custom-vip" }}
+          activeFolder="inbox"
+          isSelected={false}
+          isChecked={false}
+          forceShowCheckbox={false}
+          categoryMeta={customCategory}
+          categoryList={[SAMPLE_CATEGORY, customCategory]}
+          onSelectMessage={vi.fn()}
+          onToggleMessageSelection={vi.fn()}
+          onToggleMessageRead={vi.fn()}
+        />
+      </>,
+      "zh-CN",
+    );
+
+    expect(screen.getByText("核心工作往来")).toBeInTheDocument();
+    expect(screen.getByText("账单与云资源")).toBeInTheDocument();
+    expect(screen.getByText("VIP Clients")).toBeInTheDocument();
+
+    unmount();
+
+    renderRow(
+      <>
+        <MessageListRow
+          message={{ ...SAMPLE_MESSAGE, id: "msg-row-en-1", categoryId: "finance" }}
+          activeFolder="inbox"
+          isSelected={false}
+          isChecked={false}
+          forceShowCheckbox={false}
+          categoryMeta={undefined}
+          categoryList={[SAMPLE_CATEGORY]}
+          onSelectMessage={vi.fn()}
+          onToggleMessageSelection={vi.fn()}
+          onToggleMessageRead={vi.fn()}
+        />
+        <MessageListRow
+          message={{ ...SAMPLE_MESSAGE, id: "msg-row-en-2", categoryId: "custom-vip" }}
+          activeFolder="inbox"
+          isSelected={false}
+          isChecked={false}
+          forceShowCheckbox={false}
+          categoryMeta={customCategory}
+          categoryList={[SAMPLE_CATEGORY, customCategory]}
+          onSelectMessage={vi.fn()}
+          onToggleMessageSelection={vi.fn()}
+          onToggleMessageRead={vi.fn()}
+        />
+      </>,
+      "en",
+    );
+
+    expect(await screen.findByText("Finance & Billing")).toBeInTheDocument();
+    expect(screen.getByText("VIP Clients")).toBeInTheDocument();
   });
 });

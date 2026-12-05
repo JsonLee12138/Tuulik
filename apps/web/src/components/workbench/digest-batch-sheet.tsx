@@ -26,6 +26,7 @@ import {
   SheetTitle,
 } from "@/components/ui/sheet";
 import { Skeleton } from "@/components/ui/skeleton";
+import { getLocalizedCategoryName } from "@/lib/i18n-labels";
 import { sanitizeCredentialError } from "@/services/queries/credentials";
 import type {
   AccountSummary,
@@ -163,9 +164,12 @@ export function DigestBatchSheet({
                           </div>
                         </div>
                         <div className="flex shrink-0 items-center gap-1.5">
-                          {item.categoryName && (
+                          {(item.categoryId || item.categoryName) && (
                             <Badge variant="secondary" className="text-[11px]">
-                              {item.categoryName}
+                              {getLocalizedCategoryName(
+                                item.categoryId,
+                                item.categoryName,
+                              )}
                             </Badge>
                           )}
                           <span className="inline-flex items-center gap-1 text-[11px] tabular-nums text-muted-foreground">
