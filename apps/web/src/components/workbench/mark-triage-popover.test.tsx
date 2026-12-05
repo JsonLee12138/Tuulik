@@ -540,5 +540,98 @@ describe("MarkTriagePopover & Entry Points (Phase 3A)", () => {
     expect(await screen.findByText("Adjust Category & Alert")).toBeInTheDocument();
     expect(screen.getByRole("radiogroup", { name: "Select target category" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Apply" })).toBeInTheDocument();
+    // Built-in categories localize to English even when raw CategorySummary.name is Chinese
+    expect(screen.getByRole("radio", { name: /Work & Priority/ })).toBeInTheDocument();
+    expect(screen.queryByRole("radio", { name: /核心工作往来/ })).not.toBeInTheDocument();
+  });
+
+  it("shows tooltip on hover, closes tooltip when popover opens on click, and localizes category names with custom fallback", async () => {
+    const user = userEvent.setup();
+    const transport = new BrowserMockTransport();
+    const workMsg = createDefaultMockMessages().find(
+      (m) => m.id === "msg-work-contract-03",
+    )!;
+    const englishRawCategories = [
+      {
+        ...DEFAULT_MOCK_CATEGORIES.find((c) => c.id === "work")!,
+        name: "Work & Priority",
+      },
+      {
+        id: "custom-vip",
+        name: "VIP 客户",
+        colorToken: "amber",
+        defaultUrgency: "instant" as const,
+        unreadCount: 0,
+        totalCount: 1,
+      },
+    ];
+
+    render(
+      <AppProviders
+        queryClient={createTestQueryClient()}
+        transport={transport}
+        defaultThemePreference="light"
+        defaultLanguage="zh-CN"
+      >
+        <MarkTriagePopover
+          message={workMsg}
+          categories={englishRawCategories}
+          tooltip="调整分类与提醒方式"
+          trigger={
+            <button type="button" aria-label="调整分类 / 提醒方式">
+              T
+            </button>
+          }
+        />
+      </AppProviders>,
+    );
+
+    const triggerBtn = screen.getByRole("button", { name: "调整分类 / 提醒方式" });
+
+    // Hover displays tooltip
+    await user.hover(triggerBtn);
+    await waitFor(() => {
+      const tooltipEl = document.querySelector('[data-slot="tooltip-content"]');
+      expect(tooltipEl).not.toBeNull();
+      expect(tooltipEl).toHaveTextContent("调整分类与提醒方式");
+    });
+
+    // Click opens popover and forces tooltip closed (no residual floating tooltip)
+    await user.click(triggerBtn);
+    expect(
+      await screen.findByRole("radiogroup", { name: "选择目标分类" }),
+    ).toBeInTheDocument();
+    await waitFor(() => {
+      expect(document.querySelector('[data-slot="tooltip-content"]')).toBeNull();
+    });
+
+    // Built-in English raw name is localized to Chinese, while custom category keeps fallback name
+    const categoryGroup = screen.getByRole("radiogroup", { name: "选择目标分类" });
+    expect(
+      within(categoryGroup).getByRole("radio", { name: /核心工作往来/ }),
+    ).toBeInTheDocument();
+    expect(
+      within(categoryGroup).queryByRole("radio", { name: /Work & Priority/ }),
+    ).not.toBeInTheDocument();
+    expect(
+      within(categoryGroup).getByRole("radio", { name: /VIP 客户/ }),
+    ).toBeInTheDocument();
+
+    // Submit and verify Toast title also uses localized category name
+    await user.click(screen.getByRole("button", { name: "确认调整" }));
+    expect(await screen.findByText("已调整为「核心工作往来」")).toBeInTheDocument();
+
+    // Wait for popover to close, then hover trigger again cleanly without conflict
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("radiogroup", { name: "选择目标分类" }),
+      ).not.toBeInTheDocument();
+    });
+    await user.hover(triggerBtn);
+    await waitFor(() => {
+      const tooltipEl = document.querySelector('[data-slot="tooltip-content"]');
+      expect(tooltipEl).not.toBeNull();
+      expect(tooltipEl).toHaveTextContent("调整分类与提醒方式");
+    });
   });
 });

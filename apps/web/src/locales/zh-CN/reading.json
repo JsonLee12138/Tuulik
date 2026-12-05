@@ -16,13 +16,20 @@
   "viewMode": {
     "groupLabel": "正文阅读模式",
     "html": "HTML 视图",
-    "plain": "纯文本"
+    "htmlTooltip": "HTML 富文本视图",
+    "plain": "纯文本",
+    "plainTooltip": "纯文本视图"
   },
   "actions": {
     "markUnread": "标为未读",
     "markRead": "标为已读",
+    "markUnreadTooltip": "标为未读",
+    "markReadTooltip": "标为已读",
     "markTriage": "调整分类 / 提醒方式",
+    "markTriageTooltip": "调整分类与提醒方式",
     "unsubscribe": "退订发件人",
+    "unsubscribeTooltip": "退订发件人",
+    "unsubscribingTooltip": "正在退订...",
     "unstar": "取消星标",
     "star": "加星标",
     "unstarTooltip": "取消星标 (s)",

@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { QueryClient } from "@tanstack/react-query";
-import { render, screen, within } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { AppProviders } from "@/components/providers";
@@ -368,5 +368,158 @@ describe("ReadingPane (Phase 2 Sandboxed Reader)", () => {
     expect(actionBar!.className).toContain("flex-wrap");
     expect(actionBar!.className).toContain("min-w-0");
     expect(actionBar!.className).toContain("max-w-full");
+  });
+
+  it("renders icon-only top action buttons with tooltips, puts CopyOtpButton last, and localizes category names", async () => {
+    const user = userEvent.setup();
+    const transport = createTauriMockTransport();
+    const queryClient = createTestQueryClient();
+    const englishRawCategories = new Map(
+      DEFAULT_MOCK_CATEGORIES.map((category) => [
+        category.id,
+        category.id === "verification"
+          ? { ...category, name: "Verification & Security" }
+          : category.id === "work"
+            ? { ...category, name: "Work & Priority" }
+            : category,
+      ]),
+    );
+
+    const { rerender } = render(
+      <AppProviders
+        queryClient={queryClient}
+        transport={transport}
+        defaultThemePreference="light"
+        defaultLanguage="zh-CN"
+      >
+        <ReadingPane
+          messageId="msg-otp-aliyun-01"
+          categoriesById={englishRawCategories}
+          onToggleRead={vi.fn()}
+          onToggleStar={vi.fn()}
+          onReportSpam={vi.fn()}
+        />
+      </AppProviders>,
+    );
+
+    const copyBtn = await screen.findByRole("button", { name: "复制验证码" });
+    expect(copyBtn.className).toContain("whitespace-nowrap");
+    expect(copyBtn.className).toContain("shrink-0");
+
+    // Category label in top bar is localized to Chinese even if raw category name was English
+    expect(screen.getByText("验证码与安全告警")).toBeInTheDocument();
+    expect(screen.queryByText("Verification & Security")).not.toBeInTheDocument();
+
+    const plainTextBtn = screen.getByRole("button", { name: "纯文本" });
+    const actionBar = plainTextBtn.closest('[role="group"]')?.parentElement;
+    expect(actionBar).not.toBeNull();
+
+    // CopyOtpButton must be the very last button and last element child in the right action bar
+    const actionButtons = within(actionBar!).getAllByRole("button");
+    expect(actionButtons[actionButtons.length - 1]).toBe(copyBtn);
+    expect(actionBar!.lastElementChild).toBe(copyBtn);
+
+    // All non-OTP buttons in the top action bar are icon-only (empty textContent)
+    for (const btn of actionButtons.slice(0, -1)) {
+      expect(btn.textContent?.trim()).toBe("");
+      expect(btn.getAttribute("aria-label")).toBeTruthy();
+    }
+
+    // Hovering icon buttons shows Chinese tooltips
+    await user.hover(plainTextBtn);
+    expect(await screen.findByText("纯文本视图")).toBeInTheDocument();
+
+    await user.hover(screen.getByRole("button", { name: "标为已读" }));
+    expect(await screen.findByText("标为已读")).toBeInTheDocument();
+
+    const triageBtn = screen.getByRole("button", { name: "调整分类 / 提醒方式" });
+    await user.hover(triageBtn);
+    await waitFor(() => {
+      const tooltipEl = document.querySelector('[data-slot="tooltip-content"]');
+      expect(tooltipEl).not.toBeNull();
+      expect(tooltipEl).toHaveTextContent("调整分类与提醒方式");
+    });
+
+    // Clicking triage icon button opens popover and dismisses tooltip without conflict
+    await user.click(triageBtn);
+    expect(
+      await screen.findByRole("radiogroup", { name: "选择目标分类" }),
+    ).toBeInTheDocument();
+    await waitFor(() => {
+      expect(document.querySelector('[data-slot="tooltip-content"]')).toBeNull();
+    });
+
+    // Close popover before switching locale
+    await user.click(screen.getByRole("button", { name: "关闭分类标记浮层" }));
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("radiogroup", { name: "选择目标分类" }),
+      ).not.toBeInTheDocument();
+    });
+
+    // Switch to English locale -> top bar category & tooltips switch to English
+    rerender(
+      <AppProviders
+        queryClient={queryClient}
+        transport={transport}
+        defaultThemePreference="light"
+        defaultLanguage="en"
+      >
+        <ReadingPane
+          messageId="msg-otp-aliyun-01"
+          categoriesById={new Map(DEFAULT_MOCK_CATEGORIES.map((c) => [c.id, c]))}
+          onToggleRead={vi.fn()}
+          onToggleStar={vi.fn()}
+          onReportSpam={vi.fn()}
+        />
+      </AppProviders>,
+    );
+
+    expect(await screen.findByText("Verification & Security")).toBeInTheDocument();
+    expect(screen.queryByText("验证码与安全告警")).not.toBeInTheDocument();
+
+    await user.hover(screen.getByRole("button", { name: "Plain Text" }));
+    expect(await screen.findByText("Plain Text View")).toBeInTheDocument();
+
+    await user.hover(screen.getByRole("button", { name: "Unsubscribe" }));
+    expect(
+      await screen.findByText("Unsubscribe from sender"),
+    ).toBeInTheDocument();
+  });
+
+  it("falls back to custom category name when categoryId is non-builtin", async () => {
+    const transport = new BrowserMockTransport({
+      messages: createDefaultMockMessages().map((msg) =>
+        msg.id === "msg-collab-github-02"
+          ? { ...msg, categoryId: "custom-vip" }
+          : msg,
+      ),
+    });
+    const categories = new Map(CATEGORIES_BY_ID);
+    categories.set("custom-vip", {
+      id: "custom-vip",
+      name: "VIP 客户",
+      colorToken: "amber",
+      defaultUrgency: "instant",
+      unreadCount: 0,
+      totalCount: 1,
+    });
+
+    render(
+      <AppProviders
+        queryClient={createTestQueryClient()}
+        transport={transport}
+        defaultThemePreference="light"
+        defaultLanguage="en"
+      >
+        <ReadingPane
+          messageId="msg-collab-github-02"
+          categoriesById={categories}
+          onToggleRead={vi.fn()}
+        />
+      </AppProviders>,
+    );
+
+    expect(await screen.findByText("VIP 客户")).toBeInTheDocument();
   });
 });
