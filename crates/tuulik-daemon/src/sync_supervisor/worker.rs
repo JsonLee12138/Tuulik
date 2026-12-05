@@ -817,15 +817,18 @@ async fn drive_connected_session(
                             account,
                             profile,
                             &creds,
+                            fsm,
                             ctx,
                         )
                         .await
                         {
-                            Ok((extra_ingested, extra_ts)) => Ok((
-                                ingested.saturating_add(extra_ingested),
-                                extra_ts.unwrap_or(sync_ts),
-                                None,
-                            )),
+                            Ok((extra_ingested, extra_ts, extra_action)) => {
+                                Ok((
+                                    ingested.saturating_add(extra_ingested),
+                                    extra_ts.unwrap_or(sync_ts),
+                                    extra_action,
+                                ))
+                            }
                             Err(err) => Err(err),
                         }
                     }
@@ -884,6 +887,25 @@ async fn drive_connected_session(
                 }
             }
             Err(MailError::AuthExpired(_)) => {
+                if ctx.is_removed() {
+                    if let Some(mut s) = session_opt.take() {
+                        let _ = s
+                            .logout_with_timeout(BEST_EFFORT_LOGOUT_TIMEOUT)
+                            .await;
+                    }
+                    WorkerContext::resolve_waiters(
+                        in_flight_waiters,
+                        0,
+                        Some("账号已删除"),
+                    );
+                    ctx.resolve_all_pending_manual_syncs(
+                        &account.id,
+                        0,
+                        Some("账号已删除"),
+                    );
+                    let seed = ctx.next_jitter_seed(&account.id);
+                    return fsm.apply(IdleFsmEvent::Shutdown, seed);
+                }
                 let reason =
                     "账号授权已过期或凭据无效，请重新登录后继续同步".to_owned();
                 let is_manual =
@@ -915,6 +937,25 @@ async fn drive_connected_session(
                 return fsm.apply(IdleFsmEvent::AuthExpired { reason }, seed);
             }
             Err(err) => {
+                if ctx.is_removed() {
+                    if let Some(mut s) = session_opt.take() {
+                        let _ = s
+                            .logout_with_timeout(BEST_EFFORT_LOGOUT_TIMEOUT)
+                            .await;
+                    }
+                    WorkerContext::resolve_waiters(
+                        in_flight_waiters,
+                        0,
+                        Some("账号已删除"),
+                    );
+                    ctx.resolve_all_pending_manual_syncs(
+                        &account.id,
+                        0,
+                        Some("账号已删除"),
+                    );
+                    let seed = ctx.next_jitter_seed(&account.id);
+                    return fsm.apply(IdleFsmEvent::Shutdown, seed);
+                }
                 let (kind, reason) = classify_mail_error_zh(&err);
                 let is_manual =
                     ctx.manual_triggered_in_cycle.swap(false, Ordering::SeqCst);
@@ -1098,11 +1139,39 @@ const fn canonical_role_from_core(role: FolderRole) -> CanonicalFolderRole {
 }
 
 fn is_gmail_all_mail_folder(folder: &str) -> bool {
-    let lower = folder.trim().to_ascii_lowercase();
+    let decoded = decode_mutf7_lossy(folder.trim());
+    let lower = decoded.trim().to_ascii_lowercase();
+    let leaf = lower
+        .rsplit(['/', '.'])
+        .next()
+        .map_or(lower.as_str(), str::trim);
     matches!(
         lower.as_str(),
-        "[gmail]/all mail" | "[google mail]/all mail" | "all mail" | "所有邮件"
+        "[gmail]/all mail"
+            | "[google mail]/all mail"
+            | "[gmail]/所有邮件"
+            | "[google mail]/所有邮件"
+            | "all mail"
+            | "所有邮件"
+            | "所有郵件"
+    ) || matches!(
+        leaf,
+        "all mail"
+            | "所有邮件"
+            | "所有郵件"
+            | "alle nachrichten"
+            | "tous les messages"
+            | "tutti i messaggi"
+            | "todos"
     )
+}
+
+fn active_session(
+    session_opt: &mut Option<ImapSession<Box<dyn AsyncImapStream>>>,
+) -> Result<&mut ImapSession<Box<dyn AsyncImapStream>>, MailError> {
+    session_opt.as_mut().ok_or_else(|| {
+        MailError::Transport("IMAP session unavailable".to_owned())
+    })
 }
 
 async fn ensure_connected_and_selected(
@@ -1200,9 +1269,7 @@ async fn fetch_slice_with_recovery(
                     )
                     .await?;
                 }
-                let raw = session_opt
-                    .as_mut()
-                    .expect("session")
+                let raw = active_session(session_opt)?
                     .fetch_degraded_raw_uid(uid, use_gmail, max_modseq)
                     .await?;
                 let charset = profile.fallback_charset;
@@ -1237,7 +1304,7 @@ async fn fetch_slice_with_recovery(
             )
             .await?;
         }
-        let session = session_opt.as_mut().expect("session");
+        let session = active_session(session_opt)?;
         match session
             .fetch_raw_slice(&uids, use_gmail, max_modseq, since_modseq)
             .await
@@ -1376,7 +1443,25 @@ async fn persist_and_publish_slice(
     Ok((ingested, sync_ts))
 }
 
-#[allow(clippy::too_many_arguments, clippy::fn_params_excessive_bools)]
+#[derive(Clone, Copy, Debug)]
+enum SliceCheckpointMode {
+    /// Progressive Phase 1 / Phase 2 on `INBOX`: updates `last_seen_uid` and
+    /// `oldest_uid` per persisted slice.
+    Progressive {
+        complete_on_last: bool,
+        clear_target_on_complete: bool,
+    },
+    /// Multi-slice incremental or secondary pagination: holds `last_seen_uid`
+    /// at the pre-batch value until the final slice succeeds, prevents resetting
+    /// `initial_sync_completed` to `false` when already complete, and keeps
+    /// `has_more_remote` conservative until the last slice commits.
+    TransactionalBatch {
+        already_completed: bool,
+        final_target_anchor: Option<u32>,
+    },
+}
+
+#[allow(clippy::too_many_arguments)]
 async fn execute_planned_slices(
     session_opt: &mut Option<ImapSession<Box<dyn AsyncImapStream>>>,
     folder: &str,
@@ -1390,7 +1475,7 @@ async fn execute_planned_slices(
     mut max_uid: u32,
     mut oldest_uid: Option<u32>,
     target_uid_anchor: Option<u32>,
-    mark_completed_on_last: bool,
+    checkpoint_mode: SliceCheckpointMode,
     is_backfill: bool,
     filter_gt_uid: Option<u32>,
     notify_gt_uid: Option<u32>,
@@ -1410,6 +1495,7 @@ async fn execute_planned_slices(
     ),
     MailError,
 > {
+    let pre_batch_max_uid = max_uid;
     let plans = plan_byte_packed_slices(probed_desc);
     let total_plans = plans.len();
     let mut total_ingested = 0_u32;
@@ -1491,14 +1577,36 @@ async fn execute_planned_slices(
         }
 
         let is_last = idx + 1 == total_plans;
-        let init_done = mark_completed_on_last && is_last;
-        let slice_target = if init_done
-            && is_backfill
-            && explicit_role == Some(FolderRole::Inbox)
+        let (persisted_max_uid, init_done, slice_target) = match checkpoint_mode
         {
-            Some(0)
-        } else {
-            target_uid_anchor
+            SliceCheckpointMode::Progressive {
+                complete_on_last,
+                clear_target_on_complete,
+            } => {
+                let done = complete_on_last && is_last;
+                let tgt = if done && clear_target_on_complete {
+                    Some(0)
+                } else {
+                    target_uid_anchor
+                };
+                (max_uid, done, tgt)
+            }
+            SliceCheckpointMode::TransactionalBatch {
+                already_completed,
+                final_target_anchor,
+            } => {
+                let done = already_completed || is_last;
+                let persisted_max =
+                    if is_last { max_uid } else { pre_batch_max_uid };
+                let tgt = if is_last {
+                    final_target_anchor
+                } else if final_target_anchor == Some(0) {
+                    Some(1)
+                } else {
+                    final_target_anchor.or(target_uid_anchor)
+                };
+                (persisted_max, done, tgt)
+            }
         };
         let (ingested, sync_ts) = persist_and_publish_slice(
             account,
@@ -1507,7 +1615,7 @@ async fn execute_planned_slices(
             uid_validity,
             reset_pending,
             max_modseq,
-            max_uid,
+            persisted_max_uid,
             init_done,
             oldest_uid,
             slice_target,
@@ -1672,7 +1780,7 @@ async fn run_inbox_sync_and_backfill(
             effective_last_uid.saturating_add(1)
         };
         let search_uids = {
-            let s = session_opt.as_mut().expect("session");
+            let s = active_session(session_opt)?;
             if let (true, Some(modseq)) = (use_condstore, effective_modseq) {
                 s.uid_search_modseq(modseq.saturating_add(1)).await?
             } else {
@@ -1686,9 +1794,7 @@ async fn run_inbox_sync_and_backfill(
             uids
         } else {
             // Bounded tail check when UID SEARCH unsupported/oversized.
-            let mut uids = session_opt
-                .as_mut()
-                .expect("session")
+            let mut uids = active_session(session_opt)?
                 .discover_tail_uids(selected.exists, INITIAL_TAIL_UID_LIMIT)
                 .await?;
             uids.retain(|&u| u > effective_last_uid);
@@ -1696,9 +1802,7 @@ async fn run_inbox_sync_and_backfill(
         };
 
         if !delta_uids.is_empty() {
-            let mut probed = session_opt
-                .as_mut()
-                .expect("session")
+            let mut probed = active_session(session_opt)?
                 .probe_uids_metadata(&delta_uids, use_gmail)
                 .await?;
             if probed.is_empty() {
@@ -1739,7 +1843,10 @@ async fn run_inbox_sync_and_backfill(
                     max_uid,
                     oldest_uid,
                     target_uid_anchor,
-                    true,
+                    SliceCheckpointMode::TransactionalBatch {
+                        already_completed: true,
+                        final_target_anchor: target_uid_anchor,
+                    },
                     false,
                     filter_gt,
                     notify_gt,
@@ -1755,9 +1862,7 @@ async fn run_inbox_sync_and_backfill(
         }
     } else {
         // Phase 1: bounded tail `FETCH <max(1, exists - 299)>:* (UID)` + first 50 descending.
-        let tail_uids = session_opt
-            .as_mut()
-            .expect("session")
+        let tail_uids = active_session(session_opt)?
             .discover_tail_uids(selected.exists, INITIAL_TAIL_UID_LIMIT)
             .await?;
 
@@ -1786,7 +1891,7 @@ async fn run_inbox_sync_and_backfill(
         tail_desc.sort_unstable_by(|a, b| b.cmp(a));
         tail_desc.dedup();
 
-        let tail_start_uid = *tail_uids.first().expect("non-empty tail");
+        let tail_start_uid = tail_desc.iter().copied().min().unwrap_or(0);
         let computed_target = if tail_desc.len() <= FIRST_SCREEN_UID_LIMIT {
             0
         } else {
@@ -1813,9 +1918,7 @@ async fn run_inbox_sync_and_backfill(
             .collect();
 
         if !first_screen_pending.is_empty() {
-            let mut probed = session_opt
-                .as_mut()
-                .expect("session")
+            let mut probed = active_session(session_opt)?
                 .probe_uids_metadata(&first_screen_pending, use_gmail)
                 .await?;
             if probed.is_empty() {
@@ -1846,7 +1949,10 @@ async fn run_inbox_sync_and_backfill(
                     max_uid,
                     oldest_uid,
                     target_uid_anchor,
-                    no_phase2,
+                    SliceCheckpointMode::Progressive {
+                        complete_on_last: no_phase2,
+                        clear_target_on_complete: false,
+                    },
                     false,
                     None,
                     None,
@@ -1885,16 +1991,16 @@ async fn run_inbox_sync_and_backfill(
                 && !ctx.has_pending_manual_sync(&account.id)
             {
                 let range_end = oldest - 1;
-                let mut bf_probed = session_opt
-                    .as_mut()
-                    .expect("session")
+                let mut bf_probed = active_session(session_opt)?
                     .probe_uid_colon_range_metadata(
                         target, range_end, use_gmail,
                     )
                     .await?;
                 if bf_probed.is_empty() {
-                    bf_probed = (target..=range_end)
-                        .filter(|u| tail_uids.binary_search(u).is_ok())
+                    bf_probed = tail_uids
+                        .iter()
+                        .copied()
+                        .filter(|&u| u >= target && u <= range_end)
                         .map(|uid| ProbedUidInfo {
                             uid,
                             rfc822_size: 0,
@@ -1956,7 +2062,10 @@ async fn run_inbox_sync_and_backfill(
                         max_uid,
                         oldest_uid,
                         Some(target),
-                        true,
+                        SliceCheckpointMode::Progressive {
+                            complete_on_last: true,
+                            clear_target_on_complete: true,
+                        },
                         true,
                         None,
                         None,
@@ -2033,21 +2142,18 @@ async fn run_secondary_folder_page(
         .list_folders(profile, decode_mutf7_lossy)
         .await?;
 
-    let Some(remote_folder) = folders
+    let Some(discovered) = folders
         .into_iter()
-        .filter(|f| f.selectable && f.role == want_canonical)
-        .map(|f| f.remote_name_raw)
-        .next()
+        .find(|f| f.selectable && f.role == want_canonical)
     else {
         return Ok((
             0,
             crate::sync_runner::format_unix_rfc3339(unix_now_secs()),
         ));
     };
+    let remote_folder = discovered.remote_name_raw;
 
-    let selected = session_opt
-        .as_mut()
-        .expect("session")
+    let selected = active_session(session_opt)?
         .select_folder(&remote_folder, false)
         .await?;
 
@@ -2073,12 +2179,12 @@ async fn run_secondary_folder_page(
     let uid_validity = selected
         .uid_validity
         .or_else(|| saved_cp.as_ref().and_then(|c| c.uid_validity));
-    let mut max_uid = if uid_validity_reset {
+    let max_uid = if uid_validity_reset {
         0
     } else {
         saved_cp.as_ref().map_or(0, |c| c.last_seen_uid)
     };
-    let mut oldest_uid = if uid_validity_reset {
+    let oldest_uid = if uid_validity_reset {
         None
     } else {
         saved_cp.as_ref().and_then(|c| c.backfill_oldest_uid)
@@ -2086,10 +2192,13 @@ async fn run_secondary_folder_page(
     let initial_completed = !uid_validity_reset
         && saved_cp.as_ref().is_some_and(|c| c.initial_sync_completed);
 
-    let session = session_opt.as_mut().expect("session");
+    let session = active_session(session_opt)?;
     let use_gmail =
         profile.use_gmail_extensions && session.has_capability("X-GM-EXT-1");
-    let is_all_mail = use_gmail && is_gmail_all_mail_folder(&remote_folder);
+    let is_all_mail = use_gmail
+        && (target_role == FolderRole::Archive
+            || is_gmail_all_mail_folder(&discovered.display_name)
+            || is_gmail_all_mail_folder(&remote_folder));
 
     if selected.exists == 0 {
         return persist_and_publish_slice(
@@ -2149,8 +2258,7 @@ async fn run_secondary_folder_page(
             .await?;
         older.sort_unstable_by(|a, b| b.cmp(a));
         older.dedup();
-        let more = older.len() > SECONDARY_PAGE_SIZE
-            || older.last().copied().unwrap_or(0) > 1;
+        let more = older.len() > SECONDARY_PAGE_SIZE;
         older.truncate(SECONDARY_PAGE_SIZE);
         (older, more)
     } else {
@@ -2197,14 +2305,14 @@ async fn run_secondary_folder_page(
         .await;
     }
 
+    let mut page_max_uid = max_uid;
+    let mut page_oldest_uid = oldest_uid;
     for &u in &page_uids {
-        max_uid = max_uid.max(u);
-        oldest_uid = Some(oldest_uid.map_or(u, |prev| prev.min(u)));
+        page_max_uid = page_max_uid.max(u);
+        page_oldest_uid = Some(page_oldest_uid.map_or(u, |prev| prev.min(u)));
     }
 
-    let mut probed = session_opt
-        .as_mut()
-        .expect("session")
+    let mut probed = active_session(session_opt)?
         .probe_uids_metadata(&page_uids, use_gmail)
         .await?;
     if probed.is_empty() {
@@ -2226,7 +2334,7 @@ async fn run_secondary_folder_page(
     probed.sort_by_key(|item| std::cmp::Reverse(item.uid));
 
     let target_anchor =
-        if has_more_possible && oldest_uid.is_some_and(|o| o > 1) {
+        if has_more_possible && page_oldest_uid.is_some_and(|o| o > 1) {
             Some(1)
         } else {
             Some(0)
@@ -2240,9 +2348,9 @@ async fn run_secondary_folder_page(
             uid_validity,
             uid_validity_reset,
             selected.highest_modseq,
-            max_uid,
+            page_max_uid,
             true,
-            oldest_uid,
+            page_oldest_uid,
             target_anchor,
             true,
             &[],
@@ -2252,30 +2360,55 @@ async fn run_secondary_folder_page(
         .await;
     }
 
-    let (ingested, sync_ts, _, _, _, _) = execute_planned_slices(
-        session_opt,
-        &remote_folder,
-        Some(target_role),
-        &probed,
-        use_gmail,
-        uid_validity,
-        uid_validity_reset,
-        selected.highest_modseq,
-        None,
-        max_uid,
-        oldest_uid,
-        target_anchor,
-        true,
-        true,
-        None,
-        None,
-        account,
-        profile,
-        creds,
-        None,
-        ctx,
-    )
-    .await?;
+    let (ingested, mut sync_ts, _, done_max, done_old, done_mod) =
+        execute_planned_slices(
+            session_opt,
+            &remote_folder,
+            Some(target_role),
+            &probed,
+            use_gmail,
+            uid_validity,
+            uid_validity_reset,
+            selected.highest_modseq,
+            None,
+            max_uid,
+            oldest_uid,
+            target_anchor,
+            SliceCheckpointMode::TransactionalBatch {
+                already_completed: initial_completed,
+                final_target_anchor: target_anchor,
+            },
+            true,
+            None,
+            None,
+            account,
+            profile,
+            creds,
+            None,
+            ctx,
+        )
+        .await?;
+
+    if done_max < page_max_uid || done_old != page_oldest_uid {
+        let (_, ts) = persist_and_publish_slice(
+            account,
+            &remote_folder,
+            Some(target_role),
+            uid_validity,
+            false,
+            done_mod,
+            page_max_uid,
+            true,
+            page_oldest_uid,
+            target_anchor,
+            true,
+            &[],
+            Vec::new(),
+            ctx,
+        )
+        .await?;
+        sync_ts = Some(ts);
+    }
 
     Ok((
         ingested,
@@ -2290,15 +2423,13 @@ async fn ensure_inbox_watermark_after_switch(
     account: &AccountSyncRecord,
     profile: &'static ProviderProfile,
     creds: &ImapCredentials,
+    fsm: &mut IdleStateMachine,
     ctx: &mut WorkerContext,
-) -> Result<(u32, Option<String>), MailError> {
+) -> Result<(u32, Option<String>, Option<IdleFsmAction>), MailError> {
     let inbox = ctx.config.folder.clone();
-    let selected = {
-        let session = session_opt.as_mut().ok_or_else(|| {
-            MailError::Transport("IMAP session unavailable".to_owned())
-        })?;
-        session.select_folder(&inbox, false).await?
-    };
+    let selected = active_session(session_opt)?
+        .select_folder(&inbox, false)
+        .await?;
 
     let cp_service = ctx.service.clone();
     let cp_acc = account.id.clone();
@@ -2312,54 +2443,56 @@ async fn ensure_inbox_watermark_after_switch(
     })?
     .map_err(MailError::from)?;
 
-    let (uidv_changed, modseq_changed, uidnext_changed, missing_watermarks) =
-        if let Some(cp) = saved_cp {
-            let uidv = matches!(
-                (cp.uid_validity, selected.uid_validity),
-                (Some(old), Some(new)) if old != new
-            );
-            let modseq = selected
-                .highest_modseq
-                .zip(cp.highest_modseq)
-                .is_some_and(|(cur, prev)| cur > prev);
-            let uidnext = selected
-                .uid_next
-                .is_some_and(|next| next > cp.last_seen_uid.saturating_add(1));
-            let legacy_no_wm = selected.uid_next.is_none()
-                && selected.highest_modseq.is_none();
-            (uidv, modseq, uidnext, legacy_no_wm)
-        } else {
-            (true, false, false, true)
-        };
+    let (
+        uidv_changed,
+        modseq_changed,
+        uidnext_changed,
+        missing_watermarks,
+        unfinished_initial,
+    ) = if let Some(cp) = saved_cp {
+        let uidv = matches!(
+            (cp.uid_validity, selected.uid_validity),
+            (Some(old), Some(new)) if old != new
+        );
+        let modseq = selected
+            .highest_modseq
+            .zip(cp.highest_modseq)
+            .is_some_and(|(cur, prev)| cur > prev);
+        let uidnext = selected
+            .uid_next
+            .is_some_and(|next| next > cp.last_seen_uid.saturating_add(1));
+        let legacy_no_wm =
+            selected.uid_next.is_none() && selected.highest_modseq.is_none();
+        (
+            uidv,
+            modseq,
+            uidnext,
+            legacy_no_wm,
+            !cp.initial_sync_completed,
+        )
+    } else {
+        (true, false, false, true, true)
+    };
 
-    if uidv_changed || modseq_changed || uidnext_changed || missing_watermarks {
-        let mut dummy_fsm = IdleStateMachine::new(ctx.config.backoff);
-        let (ingested, sync_ts, _) = run_inbox_sync_and_backfill(
+    if uidv_changed
+        || modseq_changed
+        || uidnext_changed
+        || missing_watermarks
+        || unfinished_initial
+    {
+        let (ingested, sync_ts, action) = run_inbox_sync_and_backfill(
             session_opt,
             account,
             profile,
             creds,
-            &mut dummy_fsm,
+            fsm,
             ctx,
         )
         .await?;
-        return Ok((ingested, Some(sync_ts)));
+        return Ok((ingested, Some(sync_ts), action));
     }
 
-    Ok((0, None))
-}
-
-#[allow(dead_code)]
-async fn _unused_compat_sync<
-    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send,
->(
-    session: &mut ImapSession<S>,
-    profile: &'static ProviderProfile,
-    checkpoint: &SyncCheckpoint,
-) -> Result<SyncBatch, MailError> {
-    session
-        .sync_folder(profile, checkpoint, Some(parse_cn_tolerant_message))
-        .await
+    Ok((0, None, None))
 }
 
 async fn wait_idle_with_signals<S>(

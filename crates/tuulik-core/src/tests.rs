@@ -5115,3 +5115,225 @@ fn jso452_local_sent_merge_and_ownership_priority_with_self_heal() {
             .any(|c| ('\u{4E00}'..='\u{9FFF}').contains(&c))
     );
 }
+
+#[test]
+fn jso452_mutf7_and_localized_special_use_folder_sync_states_and_gmail_all_mail_dedup()
+ {
+    use crate::{ListFolderSyncStatesRequest, NewMessageRecord};
+
+    let svc = TuulikService::new_in_memory().expect("service");
+    let acc_id = "acc-gm-mutf7";
+    svc.add_account(&NewAccount {
+        id: acc_id.to_owned(),
+        email: "gm@gmail.com".to_owned(),
+        display_name: "GM".to_owned(),
+        provider_id: "gmail".to_owned(),
+        auth_mode: AuthMode::AppPassword,
+        credential_ref: "tuulik.mail:acc-gm-mutf7".to_owned(),
+        imap_host: "imap.gmail.com".to_owned(),
+        imap_port: 993,
+        smtp_host: "smtp.gmail.com".to_owned(),
+        smtp_port: 465,
+        sync_status: SyncStatus::Idle,
+        last_sync_at: None,
+        created_at: 1_700_000_000,
+    })
+    .expect("create");
+
+    // Seed INBOX message with Gmail remote_msg_id = "9001".
+    svc.apply_synced_folder_batch(
+        acc_id,
+        false,
+        &[NewMessageRecord {
+            id: "msg-inbox-1".to_owned(),
+            account_id: acc_id.to_owned(),
+            remote_uid: 10,
+            thread_id: "th-9001".to_owned(),
+            rfc_message_id: Some("<9001@example.com>".to_owned()),
+            remote_msg_id: Some("9001".to_owned()),
+            reply_to_email: None,
+            in_reply_to: None,
+            references_header: None,
+            from_name: None,
+            from_email: "alice@example.com".to_owned(),
+            from_domain: "example.com".to_owned(),
+            to_emails: vec!["gm@gmail.com".to_owned()],
+            cc_emails: Vec::new(),
+            subject: "Keep Inbox".to_owned(),
+            snippet: "Hi".to_owned(),
+            body_text: "Hi".to_owned(),
+            body_html: None,
+            attachments: Vec::new(),
+            list_id: None,
+            list_unsubscribe: None,
+            list_unsub_post: None,
+            folder_role: Some(FolderRole::Inbox),
+            body_truncated: false,
+            is_read: false,
+            is_starred: false,
+            category_id: "work".to_owned(),
+            urgency: Urgency::Digest,
+            triage_source: TriageSource::Fallback,
+            received_at: 1_700_000_100,
+        }],
+        &SyncCheckpointRecord {
+            account_id: acc_id.to_owned(),
+            folder: "INBOX".to_owned(),
+            uid_validity: Some(1),
+            highest_modseq: None,
+            last_seen_uid: 10,
+            updated_at: 1_700_000_200,
+            initial_sync_completed: true,
+            backfill_oldest_uid: Some(1),
+            backfill_target_uid: Some(0),
+        },
+    )
+    .expect("seed inbox");
+
+    // Ingest localized Chinese Gmail All Mail (`[Gmail]/&YkBnCZCuTvY-`) referencing same remote_msg_id.
+    svc.apply_synced_folder_batch(
+        acc_id,
+        false,
+        &[NewMessageRecord {
+            id: "msg-allmail-dup".to_owned(),
+            account_id: acc_id.to_owned(),
+            remote_uid: 500,
+            thread_id: "th-9001".to_owned(),
+            rfc_message_id: Some("<9001@example.com>".to_owned()),
+            remote_msg_id: Some("9001".to_owned()),
+            reply_to_email: None,
+            in_reply_to: None,
+            references_header: None,
+            from_name: None,
+            from_email: "alice@example.com".to_owned(),
+            from_domain: "example.com".to_owned(),
+            to_emails: vec!["gm@gmail.com".to_owned()],
+            cc_emails: Vec::new(),
+            subject: "Keep Inbox".to_owned(),
+            snippet: "Hi".to_owned(),
+            body_text: "Hi".to_owned(),
+            body_html: None,
+            attachments: Vec::new(),
+            list_id: None,
+            list_unsubscribe: None,
+            list_unsub_post: None,
+            folder_role: Some(FolderRole::Archive),
+            body_truncated: false,
+            is_read: false,
+            is_starred: false,
+            category_id: "work".to_owned(),
+            urgency: Urgency::Digest,
+            triage_source: TriageSource::Fallback,
+            received_at: 1_700_000_100,
+        }],
+        &SyncCheckpointRecord {
+            account_id: acc_id.to_owned(),
+            folder: "[Gmail]/&YkBnCZCuTvY-".to_owned(),
+            uid_validity: Some(2),
+            highest_modseq: None,
+            last_seen_uid: 500,
+            updated_at: 1_700_000_300,
+            initial_sync_completed: true,
+            backfill_oldest_uid: Some(100),
+            backfill_target_uid: Some(1),
+        },
+    )
+    .expect("all mail batch");
+
+    let inbox_loc = svc
+        .get_message_remote_location("msg-inbox-1")
+        .expect("loc")
+        .expect("exists");
+    assert_eq!(
+        inbox_loc.0, "INBOX",
+        "localized Gmail All Mail must NOT overwrite INBOX role/folder"
+    );
+
+    // Seed MUTF-7 Spam (`&V4NXPpCuTvY-`) and arbitrary localized SPECIAL-USE folder backed by messages.
+    for (fld, role, msg_id, uid) in [
+        ("&V4NXPpCuTvY-", FolderRole::Spam, "msg-spam-1", 12_u32),
+        ("&XfJSIJZk-", FolderRole::Trash, "msg-trash-1", 15_u32),
+        (
+            "Custom/MyLocalizedBin",
+            FolderRole::Trash,
+            "msg-custom-bin-1",
+            18_u32,
+        ),
+    ] {
+        svc.apply_synced_folder_batch(
+            acc_id,
+            false,
+            &[NewMessageRecord {
+                id: msg_id.to_owned(),
+                account_id: acc_id.to_owned(),
+                remote_uid: i64::from(uid),
+                thread_id: format!("th-{msg_id}"),
+                rfc_message_id: Some(format!("<{msg_id}@example.com>")),
+                remote_msg_id: None,
+                reply_to_email: None,
+                in_reply_to: None,
+                references_header: None,
+                from_name: None,
+                from_email: "bob@example.com".to_owned(),
+                from_domain: "example.com".to_owned(),
+                to_emails: vec!["gm@gmail.com".to_owned()],
+                cc_emails: Vec::new(),
+                subject: "Msg".to_owned(),
+                snippet: "S".to_owned(),
+                body_text: "S".to_owned(),
+                body_html: None,
+                attachments: Vec::new(),
+                list_id: None,
+                list_unsubscribe: None,
+                list_unsub_post: None,
+                folder_role: Some(role),
+                body_truncated: false,
+                is_read: false,
+                is_starred: false,
+                category_id: "work".to_owned(),
+                urgency: Urgency::Digest,
+                triage_source: TriageSource::Fallback,
+                received_at: 1_700_000_150,
+            }],
+            &SyncCheckpointRecord {
+                account_id: acc_id.to_owned(),
+                folder: fld.to_owned(),
+                uid_validity: Some(5),
+                highest_modseq: None,
+                last_seen_uid: uid,
+                updated_at: 1_700_000_400,
+                initial_sync_completed: true,
+                backfill_oldest_uid: Some(5),
+                backfill_target_uid: Some(1),
+            },
+        )
+        .expect("seed secondary mutf7");
+    }
+
+    let states = svc
+        .list_folder_sync_states(&ListFolderSyncStatesRequest {
+            account_id: Some(acc_id.to_owned()),
+        })
+        .expect("states")
+        .states;
+    assert!(
+        states
+            .iter()
+            .any(|s| s.folder_role == FolderRole::Archive && s.has_more_remote),
+        "MUTF-7 Gmail All Mail checkpoint must resolve to Archive"
+    );
+    assert!(
+        states
+            .iter()
+            .any(|s| s.folder_role == FolderRole::Spam && s.has_more_remote),
+        "MUTF-7 Spam (&V4NXPpCuTvY-) checkpoint must resolve to Spam"
+    );
+    let trash_count = states
+        .iter()
+        .filter(|s| s.folder_role == FolderRole::Trash && s.has_more_remote)
+        .count();
+    assert_eq!(
+        trash_count, 2,
+        "MUTF-7 Trash (&XfJSIJZk-) and arbitrary SPECIAL-USE Custom/MyLocalizedBin must both resolve"
+    );
+}

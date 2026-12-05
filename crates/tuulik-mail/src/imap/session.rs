@@ -474,8 +474,11 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> ImapSession<S> {
                         .highest_modseq
                         .or(effective_modseq),
                     last_seen_uid: effective_last_uid,
-                    initial_sync_completed: checkpoint.initial_sync_completed
-                        && !uid_validity_reset,
+                    initial_sync_completed: if selected.exists == 0 {
+                        true
+                    } else {
+                        checkpoint.initial_sync_completed && !uid_validity_reset
+                    },
                     backfill_oldest_uid: if uid_validity_reset {
                         None
                     } else {

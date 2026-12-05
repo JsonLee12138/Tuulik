@@ -1209,10 +1209,30 @@ struct ExistingMessageRow {
 }
 
 fn is_all_mail_folder_name(folder: &str) -> bool {
-    let lower = folder.trim().to_ascii_lowercase();
+    let decoded = super::decode_imap_mutf7_lossy(folder.trim());
+    let decoded_lower = decoded.trim().to_ascii_lowercase();
+    let leaf = decoded_lower
+        .rsplit(['/', '.'])
+        .next()
+        .map_or(decoded_lower.as_str(), str::trim);
     matches!(
-        lower.as_str(),
-        "[gmail]/all mail" | "[google mail]/all mail" | "all mail" | "所有邮件"
+        decoded_lower.as_str(),
+        "[gmail]/all mail"
+            | "[google mail]/all mail"
+            | "[gmail]/所有邮件"
+            | "[google mail]/所有邮件"
+            | "all mail"
+            | "所有邮件"
+            | "所有郵件"
+    ) || matches!(
+        leaf,
+        "all mail"
+            | "所有邮件"
+            | "所有郵件"
+            | "alle nachrichten"
+            | "tous les messages"
+            | "tutti i messaggi"
+            | "todos"
     )
 }
 
@@ -1265,13 +1285,16 @@ fn find_existing_by_dedup(
                    AND remote_msg_id = ?2
                    AND folder_role != 'expunged'
                  ORDER BY
-                    (remote_folder = ?3) DESC,
-                    CASE
-                        WHEN lower(remote_folder) IN (
+                    (folder_role = 'archive' AND (
+                        remote_msg_id IS NOT NULL
+                        OR lower(remote_folder) IN (
                             '[gmail]/all mail', '[google mail]/all mail', 'all mail'
-                        ) OR remote_folder = '所有邮件'
-                        THEN 1 ELSE 0
-                    END ASC,
+                        )
+                        OR lower(remote_folder) LIKE '[gmail]/%'
+                        OR lower(remote_folder) LIKE '[google mail]/%'
+                        OR remote_folder = '所有邮件'
+                    )) ASC,
+                    (remote_folder = ?3) DESC,
                     created_at ASC,
                     id ASC
                  LIMIT 1",
@@ -1477,10 +1500,12 @@ fn upsert_message_on_conn(
 
     let has_active_mutation =
         has_active_mutation_for_message(conn, &msg.account_id, &target.id)?;
-    let incoming_is_all_mail =
-        folder_role == "archive" && is_all_mail_folder_name(remote_folder);
+    let incoming_is_all_mail = folder_role == "archive"
+        && (is_all_mail_folder_name(remote_folder)
+            || incoming_remote_msg_id.is_some());
     let existing_is_all_mail = target.folder_role == "archive"
-        && is_all_mail_folder_name(&target.remote_folder);
+        && (is_all_mail_folder_name(&target.remote_folder)
+            || target.remote_msg_id.is_some());
 
     // Ownership priority:
     // 1. Local unplayed mutations (`pending`/`in_flight` or `remote_uid_valid == 0`)

@@ -539,6 +539,9 @@ impl Storage {
                 backfill_target_uid,
             ) = row?;
             let Some(folder_role) = map_checkpoint_folder_to_role(&folder)
+                .or_else(|| {
+                    lookup_folder_role_in_messages(&self.conn, &acc_id, &folder)
+                })
             else {
                 continue;
             };
@@ -1000,13 +1003,45 @@ fn truncate_chars(input: &str, max_chars: usize) -> String {
     input.to_owned()
 }
 
+fn lookup_folder_role_in_messages(
+    conn: &rusqlite::Connection,
+    account_id: &str,
+    remote_folder: &str,
+) -> Option<FolderRole> {
+    let role_str: Option<String> = conn
+        .query_row(
+            "SELECT folder_role
+             FROM messages
+             WHERE account_id = ?1
+               AND remote_folder = ?2
+               AND folder_role != 'expunged'
+             ORDER BY created_at DESC
+             LIMIT 1",
+            params![account_id, remote_folder],
+            |row| row.get(0),
+        )
+        .optional()
+        .ok()
+        .flatten();
+    role_str.as_deref().and_then(FolderRole::from_db)
+}
+
 fn map_checkpoint_folder_to_role(folder: &str) -> Option<FolderRole> {
     let trimmed = folder.trim();
     if let Some(role) = FolderRole::from_db(trimmed) {
         return Some(role);
     }
-    let leaf = trimmed.rsplit(['/', '.']).next().map_or(trimmed, str::trim);
-    for candidate in [trimmed, leaf] {
+    let decoded = super::decode_imap_mutf7_lossy(trimmed);
+    let decoded_trimmed = decoded.trim();
+    if let Some(role) = FolderRole::from_db(decoded_trimmed) {
+        return Some(role);
+    }
+    let leaf_raw = trimmed.rsplit(['/', '.']).next().map_or(trimmed, str::trim);
+    let leaf_dec = decoded_trimmed
+        .rsplit(['/', '.'])
+        .next()
+        .map_or(decoded_trimmed, str::trim);
+    for candidate in [trimmed, leaf_raw, decoded_trimmed, leaf_dec] {
         let lower = candidate.to_ascii_lowercase();
         match lower.as_str() {
             "inbox" | "收件箱" => return Some(FolderRole::Inbox),
@@ -1019,8 +1054,11 @@ fn map_checkpoint_folder_to_role(folder: &str) -> Option<FolderRole> {
                 return Some(FolderRole::Drafts);
             }
             "trash" | "deleted" | "deleted items" | "deleted messages"
-            | "bin" | "[gmail]/trash" | "已删除" | "已删除邮件" | "垃圾箱"
-            | "回收站" | "废纸篓" => return Some(FolderRole::Trash),
+            | "bin" | "[gmail]/trash" | "papierkorb" | "corbeille"
+            | "cestino" | "papelera" | "已删除" | "已删除邮件" | "垃圾箱"
+            | "回收站" | "废纸篓" => {
+                return Some(FolderRole::Trash);
+            }
             "spam" | "junk" | "junk email" | "junk e-mail" | "bulk"
             | "bulk mail" | "[gmail]/spam" | "垃圾邮件" | "垃圾信箱"
             | "广告邮件" => return Some(FolderRole::Spam),
@@ -1028,8 +1066,13 @@ fn map_checkpoint_folder_to_role(folder: &str) -> Option<FolderRole> {
             | "all mail"
             | "[gmail]/all mail"
             | "[google mail]/all mail"
+            | "alle nachrichten"
+            | "tous les messages"
+            | "tutti i messaggi"
+            | "todos"
             | "归档"
-            | "所有邮件" => {
+            | "所有邮件"
+            | "所有郵件" => {
                 return Some(FolderRole::Archive);
             }
             _ => {}

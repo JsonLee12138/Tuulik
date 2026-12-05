@@ -2840,3 +2840,437 @@ async fn jso452_delete_account_cancels_worker_safely_no_zombie_and_notifier_cool
 
     supervisor.shutdown_and_wait(Duration::from_secs(1)).await;
 }
+
+#[tokio::test]
+async fn jso452_localized_gmail_all_mail_mutf7_and_mid_page_error_checkpoint() {
+    use tuulik_core::{
+        FolderRole, ListFolderSyncStatesRequest, ListMessagesRequest,
+        PlatformAdapters, Storage,
+    };
+
+    fn expand_seq_set(seq_set: &str) -> Vec<u32> {
+        let mut out = Vec::new();
+        for part in seq_set.split(',') {
+            if let Some((a, b)) = part.split_once(':') {
+                if let (Ok(s), Ok(e)) = (a.parse::<u32>(), b.parse::<u32>()) {
+                    let (lo, hi) = if s <= e { (s, e) } else { (e, s) };
+                    out.extend(lo..=hi);
+                }
+            } else if let Ok(u) = part.parse::<u32>() {
+                out.push(u);
+            }
+        }
+        out
+    }
+
+    // Mock IMAP with:
+    // - Chinese Gmail All Mail in MUTF-7 (`[Gmail]/&YkBnCZCuTvY-`, \All)
+    // - MUTF-7 Trash (`&XfJSIJZk-`, \Trash) with 75 messages (`UIDs 1..=75`)
+    //   where Slice 2 of Page 2 (`fetch_older: true`) drops TCP once before succeeding.
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let trash_slice2_dropped = Arc::new(AtomicBool::new(false));
+    let drop_flag = trash_slice2_dropped.clone();
+    let fetched_all_mail_bodies = Arc::new(Mutex::new(Vec::<u32>::new()));
+    let all_mail_bodies_srv = fetched_all_mail_bodies.clone();
+
+    tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            let drop_srv = drop_flag.clone();
+            let am_bodies = all_mail_bodies_srv.clone();
+            tokio::spawn(async move {
+                let mut reader = BufReader::new(stream);
+                let _ = reader.get_mut().write_all(b"* OK Ready\r\n").await;
+                let mut line = String::new();
+                let mut cur = String::from("INBOX");
+                while reader.read_line(&mut line).await.unwrap_or(0) > 0 {
+                    let trimmed = line.trim().to_owned();
+                    line.clear();
+                    let mut parts = trimmed.splitn(2, ' ');
+                    let tag = parts.next().unwrap_or("T0").to_owned();
+                    let cmd = parts.next().unwrap_or("");
+                    let upper = cmd.to_ascii_uppercase();
+                    if upper.starts_with("CAPABILITY") {
+                        let _ = reader
+                            .get_mut()
+                            .write_all(
+                                format!("* CAPABILITY IMAP4rev1 IDLE X-GM-EXT-1\r\n{tag} OK\r\n")
+                                    .as_bytes(),
+                            )
+                            .await;
+                    } else if upper.starts_with("LIST ") {
+                        let out = format!(
+                            "* LIST (\\HasNoChildren) \"/\" \"INBOX\"\r\n\
+                             * LIST (\\HasNoChildren \\All) \"/\" \"[Gmail]/&YkBnCZCuTvY-\"\r\n\
+                             * LIST (\\HasNoChildren \\Trash) \"/\" \"&XfJSIJZk-\"\r\n\
+                             {tag} OK LIST\r\n"
+                        );
+                        let _ =
+                            reader.get_mut().write_all(out.as_bytes()).await;
+                    } else if upper.starts_with("SELECT ") {
+                        cur = cmd
+                            .split_once(' ')
+                            .map_or("INBOX", |(_, r)| r)
+                            .trim()
+                            .trim_matches('"')
+                            .to_owned();
+                        let (exists, uidnext) =
+                            if cur.eq_ignore_ascii_case("INBOX") {
+                                (1, 2)
+                            } else if cur.contains("&YkBnCZCuTvY-") {
+                                (2, 3)
+                            } else {
+                                (75, 76)
+                            };
+                        let _ = reader
+                            .get_mut()
+                            .write_all(
+                                format!(
+                                    "* {exists} EXISTS\r\n* OK [UIDVALIDITY 7]\r\n* OK [UIDNEXT {uidnext}]\r\n{tag} OK\r\n"
+                                )
+                                .as_bytes(),
+                            )
+                            .await;
+                    } else if !upper.starts_with("UID FETCH")
+                        && upper.starts_with("FETCH ")
+                        && upper.contains("(UID)")
+                    {
+                        let mut out = String::new();
+                        if cur.eq_ignore_ascii_case("INBOX") {
+                            let _ = write!(out, "* 1 FETCH (UID 1)\r\n");
+                        } else if cur.contains("&YkBnCZCuTvY-") {
+                            let _ = write!(
+                                out,
+                                "* 1 FETCH (UID 1)\r\n* 2 FETCH (UID 2)\r\n"
+                            );
+                        } else {
+                            for uid in 1_u32..=75 {
+                                let _ = write!(
+                                    out,
+                                    "* {uid} FETCH (UID {uid})\r\n"
+                                );
+                            }
+                        }
+                        let _ = write!(out, "{tag} OK\r\n");
+                        let _ =
+                            reader.get_mut().write_all(out.as_bytes()).await;
+                    } else if upper.starts_with("UID SEARCH") {
+                        let mut out = String::from("* SEARCH");
+                        if cur.contains("&XfJSIJZk-")
+                            && let Some(range_tok) =
+                                upper.split_whitespace().last()
+                        {
+                            for u in expand_seq_set(range_tok) {
+                                if (1..=75).contains(&u) {
+                                    let _ = write!(out, " {u}");
+                                }
+                            }
+                        }
+                        let _ = write!(out, "\r\n{tag} OK\r\n");
+                        let _ =
+                            reader.get_mut().write_all(out.as_bytes()).await;
+                    } else if upper.starts_with("UID FETCH ")
+                        && upper.contains("RFC822.SIZE")
+                    {
+                        let seq_set = cmd
+                            .strip_prefix("UID FETCH ")
+                            .and_then(|s| s.split_whitespace().next())
+                            .unwrap_or("");
+                        let wanted = expand_seq_set(seq_set);
+                        let mut out = String::new();
+                        if cur.eq_ignore_ascii_case("INBOX") {
+                            let _ = write!(
+                                out,
+                                "* 1 FETCH (UID 1 FLAGS () INTERNALDATE \"05-Dec-2026 09:00:00 +0000\" RFC822.SIZE 128 X-GM-MSGID 9001 X-GM-LABELS (\\Inbox))\r\n"
+                            );
+                        } else if cur.contains("&YkBnCZCuTvY-") {
+                            for u in wanted {
+                                // UID 2 has \Inbox label -> MUST be filtered before body fetch!
+                                let lbl =
+                                    if u == 2 { "\\Inbox" } else { "\\All" };
+                                let _ = write!(
+                                    out,
+                                    "* {u} FETCH (UID {u} FLAGS () INTERNALDATE \"05-Dec-2026 08:00:00 +0000\" RFC822.SIZE 128 X-GM-MSGID {} X-GM-LABELS ({lbl}))\r\n",
+                                    if u == 1 { 9001_u64 } else { 9002_u64 }
+                                );
+                            }
+                        } else {
+                            for u in wanted {
+                                let _ = write!(
+                                    out,
+                                    "* {u} FETCH (UID {u} FLAGS () INTERNALDATE \"05-Dec-2026 08:00:00 +0000\" RFC822.SIZE 128)\r\n"
+                                );
+                            }
+                        }
+                        let _ = write!(out, "{tag} OK\r\n");
+                        let _ =
+                            reader.get_mut().write_all(out.as_bytes()).await;
+                    } else if upper.starts_with("UID FETCH ") {
+                        let seq_set = cmd
+                            .strip_prefix("UID FETCH ")
+                            .and_then(|s| s.split_whitespace().next())
+                            .unwrap_or("");
+                        let uids = expand_seq_set(seq_set);
+                        // Simulate mid-page network drop on Slice 2 of Trash Page 2 (UIDs <= 5) once.
+                        if cur.contains("&XfJSIJZk-")
+                            && uids.contains(&5)
+                            && !drop_srv.swap(true, Ordering::SeqCst)
+                        {
+                            break;
+                        }
+                        if cur.contains("&YkBnCZCuTvY-") {
+                            am_bodies.lock().expect("lock").extend(&uids);
+                        }
+                        let mut out = String::new();
+                        for uid in uids {
+                            let raw = if cur.eq_ignore_ascii_case("INBOX") {
+                                "Message-ID: <in-1@ex.com>\r\nSubject: In1\r\nFrom: a@ex.com\r\n\r\nIn1\r\n"
+                                    .to_owned()
+                            } else if cur.contains("&YkBnCZCuTvY-") {
+                                "Message-ID: <in-1@ex.com>\r\nSubject: In1\r\nFrom: a@ex.com\r\n\r\nAllMailCopy\r\n"
+                                    .to_owned()
+                            } else {
+                                format!(
+                                    "Message-ID: <tr-{uid}@ex.com>\r\nSubject: Tr {uid}\r\nFrom: b@ex.com\r\n\r\nBody {uid}\r\n"
+                                )
+                            };
+                            let xg = if cur.contains("&YkBnCZCuTvY-")
+                                || cur.eq_ignore_ascii_case("INBOX")
+                            {
+                                " X-GM-MSGID 9001 X-GM-THRID 1"
+                            } else {
+                                ""
+                            };
+                            let _ = write!(
+                                out,
+                                "* {uid} FETCH (UID {uid} FLAGS (){xg} BODY[] {{{}}}\r\n{raw})\r\n",
+                                raw.len()
+                            );
+                        }
+                        let _ = write!(out, "{tag} OK\r\n");
+                        let _ =
+                            reader.get_mut().write_all(out.as_bytes()).await;
+                    } else if upper.starts_with("IDLE") {
+                        let _ =
+                            reader.get_mut().write_all(b"+ idling\r\n").await;
+                        let mut done = String::new();
+                        let _ = reader.read_line(&mut done).await;
+                        let _ = reader
+                            .get_mut()
+                            .write_all(format!("{tag} OK IDLE\r\n").as_bytes())
+                            .await;
+                    } else {
+                        let _ = reader
+                            .get_mut()
+                            .write_all(format!("{tag} OK\r\n").as_bytes())
+                            .await;
+                    }
+                }
+            });
+        }
+    });
+
+    let dir = TempDir::new().expect("tempdir");
+    let storage = Storage::open(&dir.path().join("tuulik.db")).expect("db");
+    let ks =
+        Arc::new(FileRootKeyStore::new(dir.path().join(ROOT_KEY_FILE_NAME)));
+    let cs = Arc::new(LazyCredentialStore::new(
+        dir.path().join(CREDENTIALS_FILE_NAME),
+        "e2e-jso452-fix".to_owned(),
+        ks,
+    ));
+    let service = TuulikService::new(
+        storage,
+        PlatformAdapters::headless_default(),
+        BatchedApprovalPolicy::default(),
+        ServiceRuntimeInfo::default(),
+    )
+    .with_credential_store(cs)
+    .into_shared();
+    let detected = ProviderRegistry::detect_provider_dto("gm-fix@gmail.com")
+        .expect("detect");
+    let acc = service
+        .create_account_with_secret(
+            &CreateAccountRequest {
+                email: "gm-fix@gmail.com".to_owned(),
+                display_name: "GMFix".to_owned(),
+                provider_id: Some("gmail".to_owned()),
+                auth_mode: AuthMode::AppPassword,
+                imap_host: Some("127.0.0.1".to_owned()),
+                imap_port: Some(addr.port()),
+                smtp_host: None,
+                smtp_port: None,
+                secret: "pw".to_owned(),
+            },
+            &detected,
+        )
+        .expect("create");
+    let executor = Arc::new(
+        LiveImapSyncExecutor::new()
+            .with_connector(Arc::new(LoopbackConnector { addr })),
+    );
+    let supervisor = SyncSupervisor::start(
+        service.clone(),
+        executor,
+        SupervisorConfig {
+            backoff: BackoffPolicy {
+                base: Duration::from_millis(20),
+                max: Duration::from_millis(40),
+                jitter_pct: 5,
+            },
+            ..SupervisorConfig::default()
+        },
+        Arc::new(AlwaysReachableProbe),
+    );
+    let handle = supervisor.handle().clone();
+
+    // 1. Wait for INBOX initial sync.
+    timeout(Duration::from_secs(3), async {
+        loop {
+            if let Ok(Some(cp)) = service.get_sync_checkpoint(&acc.id, "INBOX")
+                && cp.initial_sync_completed
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+    })
+    .await
+    .expect("inbox initial");
+
+    // 2. Pull localized MUTF-7 Gmail All Mail (`[Gmail]/&YkBnCZCuTvY-`):
+    // UID 2 must be filtered before body fetch, and UID 1 must NOT overwrite INBOX role.
+    let _ = handle.request_sync_async(
+        Some(&acc.id),
+        Some(FolderRole::Archive),
+        false,
+    );
+    timeout(Duration::from_secs(3), async {
+        loop {
+            if service
+                .list_folder_sync_states(&ListFolderSyncStatesRequest {
+                    account_id: Some(acc.id.clone()),
+                })
+                .expect("states")
+                .states
+                .iter()
+                .any(|s| {
+                    s.folder_role == FolderRole::Archive
+                        && s.initial_sync_completed
+                })
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+    })
+    .await
+    .expect("all mail state");
+    assert_eq!(
+        *fetched_all_mail_bodies.lock().expect("lock"),
+        vec![1],
+        "localized All Mail MUST filter \\Inbox-labeled UID 2 before body fetch"
+    );
+    let inbox_msgs = service
+        .list_messages(&ListMessagesRequest {
+            account_id: Some(acc.id.clone()),
+            folder_role: Some("inbox".to_owned()),
+            ..ListMessagesRequest::default()
+        })
+        .expect("list inbox")
+        .items;
+    assert_eq!(
+        inbox_msgs.len(),
+        1,
+        "localized All Mail must never overwrite INBOX message to archive"
+    );
+
+    // 3. Lazy-load Trash Page 1 (`UIDs 26..=75`, oldest=26, has_more_remote=true).
+    let _ = handle.request_sync_async(
+        Some(&acc.id),
+        Some(FolderRole::Trash),
+        false,
+    );
+    timeout(Duration::from_secs(3), async {
+        loop {
+            if let Ok(Some(cp)) =
+                service.get_sync_checkpoint(&acc.id, "&XfJSIJZk-")
+                && cp.initial_sync_completed
+                && cp.backfill_oldest_uid == Some(26)
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+    })
+    .await
+    .expect("trash page 1");
+
+    // 4. Request Page 2 (`fetch_older: true`): Slice 1 (`25..=6`) succeeds, Slice 2 (`5..=1`) drops TCP once!
+    // Checkpoint MUST preserve `oldest_uid == Some(6)` + `initial_sync_completed == true` + `has_more_remote == true`
+    // while Slice 2 failed, and retry recovers remaining 5 UIDs cleanly.
+    let _ =
+        handle.request_sync_async(Some(&acc.id), Some(FolderRole::Trash), true);
+    timeout(Duration::from_secs(3), async {
+        loop {
+            if let Ok(Some(cp)) = service.get_sync_checkpoint(&acc.id, "&XfJSIJZk-")
+                && cp.backfill_oldest_uid == Some(6)
+            {
+                assert!(
+                    cp.initial_sync_completed,
+                    "fetch_older partial failure must keep initial_sync_completed = true"
+                );
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("slice 1 checkpoint at 6");
+
+    let _ =
+        handle.request_sync_async(Some(&acc.id), Some(FolderRole::Trash), true);
+    timeout(Duration::from_secs(3), async {
+        loop {
+            if let Ok(Some(cp)) =
+                service.get_sync_checkpoint(&acc.id, "&XfJSIJZk-")
+                && cp.backfill_oldest_uid == Some(1)
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+    })
+    .await
+    .expect("trash page 2 retry finishes at 1");
+
+    let trash_total = service
+        .list_messages(&ListMessagesRequest {
+            account_id: Some(acc.id.clone()),
+            folder_role: Some("trash".to_owned()),
+            limit: Some(100),
+            ..ListMessagesRequest::default()
+        })
+        .expect("list trash")
+        .items
+        .len();
+    assert_eq!(
+        trash_total, 75,
+        "mid-page slice failure retry must lose zero Trash messages"
+    );
+    let trash_state = service
+        .list_folder_sync_states(&ListFolderSyncStatesRequest {
+            account_id: Some(acc.id.clone()),
+        })
+        .expect("states")
+        .states
+        .into_iter()
+        .find(|s| s.folder_role == FolderRole::Trash)
+        .expect("trash state");
+    assert!(
+        !trash_state.has_more_remote,
+        "after reaching UID 1 with no older UIDs, has_more_remote must be false"
+    );
+
+    supervisor.shutdown_and_wait(Duration::from_secs(1)).await;
+}

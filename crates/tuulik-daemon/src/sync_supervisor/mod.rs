@@ -498,12 +498,14 @@ impl SyncSupervisorHandle {
             } else {
                 accepted_accounts.push(acc.id.clone());
                 if let Ok(mut pq) = self.pending_priority_syncs.lock() {
-                    pq.entry(acc.id.clone()).or_default().push_back(
-                        PrioritySyncRequest {
-                            folder_role,
-                            fetch_older,
-                        },
-                    );
+                    let req = PrioritySyncRequest {
+                        folder_role,
+                        fetch_older,
+                    };
+                    let queue = pq.entry(acc.id.clone()).or_default();
+                    if !queue.contains(&req) {
+                        queue.push_back(req);
+                    }
                 }
             }
 
