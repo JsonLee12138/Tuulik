@@ -1374,21 +1374,51 @@ pub async fn get_outbound_reply(
     run_blocking_ipc(bridge, move |b| b.get_outbound_reply(&reply_id)).await
 }
 
-/// PR 0 contract entry: `copy_message_otp` (`JSO-451` / `JSO-455`).
+/// PR 4 (`JSO-455`): copy a message OTP secret to the concealed clipboard.
 ///
-/// Full clipboard write and 3-second ephemeral OS notification are scheduled
-/// for PR 4 (`JSO-455`); PR 0 registers the typed command boundary and fails
-/// clearly until wired.
+/// Reads `Zeroizing<String>` in-process, drops it immediately after writing,
+/// and triggers the sanitized 3-second auto-dismiss confirmation notice (or
+/// signals an in-app fallback toast).
 #[tauri::command]
 #[allow(
     clippy::needless_pass_by_value,
     reason = "Tauri command macro injects arguments and tauri::State by value"
 )]
 pub async fn copy_message_otp(
-    _state: State<'_, AppState>,
+    state: State<'_, AppState>,
+    message_id: String,
+) -> Result<CopyMessageOtpResponseDto, String> {
+    copy_message_otp_with_state(&state, message_id).await
+}
+
+pub(crate) async fn copy_message_otp_with_state(
+    state: &AppState,
     message_id: String,
 ) -> Result<CopyMessageOtpResponseDto, String> {
     tuulik_core::validate_message_id(&message_id)
         .map_err(|err| err.to_string())?;
-    Err("copy_message_otp is not yet implemented".to_owned())
+
+    let bridge = state.bridge.clone();
+    let sink = state.notification_sink.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let maybe_secret = bridge.get_message_otp_secret(&message_id)?;
+        let Some(secret) = maybe_secret else {
+            return Ok(CopyMessageOtpResponseDto {
+                copied: false,
+                native_notice_sent: false,
+                fallback_toast_required: false,
+            });
+        };
+        if secret.trim().is_empty() {
+            drop(secret);
+            return Ok(CopyMessageOtpResponseDto {
+                copied: false,
+                native_notice_sent: false,
+                fallback_toast_required: false,
+            });
+        }
+        sink.copy_otp_secret_to_clipboard_and_notify(secret)
+    })
+    .await
+    .map_err(|err| format!("OTP copy task failed: {err}"))?
 }
