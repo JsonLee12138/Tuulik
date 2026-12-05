@@ -8,7 +8,6 @@ import {
   type FormEvent,
 } from "react";
 import {
-  CheckCircle2Icon,
   GlobeIcon,
   KeyRoundIcon,
   Loader2Icon,
@@ -16,13 +15,11 @@ import {
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { DialogFooter } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { toast } from "@/components/ui/toast";
 import { useDebouncedValue } from "@/hooks/use-debounced-value";
-import { getAuthModeLabel, getProviderRegionLabel } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import {
   isDetectableEmail,
@@ -696,13 +693,6 @@ export function AddAccountForm({
     oauthClientSecret: `${baseId}-oauth-client-secret`,
   };
 
-  const isDetectingNow =
-    !presetPriority &&
-    emailDetectable &&
-    (normalizedDebouncedEmail !== normalizedEmail ||
-      detectionQuery.isPending ||
-      detectionQuery.isFetching);
-
   const canFallbackToAppPassword = supportedAuthModes.includes("appPassword");
 
   return (
@@ -752,66 +742,6 @@ export function AddAccountForm({
           </p>
         )}
       </div>
-
-      {/* Live Provider Detection Card */}
-      {!presetPriority && emailDetectable && (
-        <div
-          role="status"
-          aria-live="polite"
-          aria-label={t("addAccount.detectionAriaLabel")}
-          className="rounded-lg border border-border bg-muted/40 p-3 text-xs"
-        >
-          {isDetectingNow ? (
-            <div className="flex items-center gap-2 text-muted-foreground">
-              <Loader2Icon className="size-3.5 animate-spin" aria-hidden="true" />
-              <span>{t("addAccount.detecting")}</span>
-            </div>
-          ) : detectionQuery.error ? (
-            <p className="text-destructive">
-              {sanitizeCredentialError(
-                detectionQuery.error,
-                undefined,
-                t("addAccount.detectionFailed"),
-              )}
-            </p>
-          ) : currentDetection ? (
-            <div className="space-y-2">
-              <div className="flex flex-wrap items-center gap-1.5">
-                <CheckCircle2Icon
-                  className="size-3.5 shrink-0 text-emerald-600 dark:text-emerald-400"
-                  aria-hidden="true"
-                />
-                <span className="font-semibold text-foreground">
-                  {currentDetection.displayName}
-                </span>
-                <Badge variant="secondary" className="h-4.5 px-1.5 text-[10px]">
-                  {getProviderRegionLabel(currentDetection.region)}
-                </Badge>
-                <Badge variant="outline" className="h-4.5 px-1.5 text-[10px]">
-                  {t("addAccount.recommendedAuth", {
-                    mode: getAuthModeLabel(currentDetection.recommendedAuth),
-                  })}
-                </Badge>
-                {currentDetection.requiresRfc2971Id && (
-                  <Badge
-                    variant="outline"
-                    className="h-4.5 border-amber-500/35 bg-amber-500/10 px-1.5 text-[10px] text-amber-800 dark:text-amber-300"
-                  >
-                    {t("addAccount.rfc2971Badge")}
-                  </Badge>
-                )}
-              </div>
-              <p className="leading-relaxed text-muted-foreground">
-                {currentDetection.setupHint}
-              </p>
-              <p className="font-mono text-[11px] text-muted-foreground">
-                IMAP {currentDetection.imapHost || t("addAccount.customHost")}:{currentDetection.imapPort} · SMTP{" "}
-                {currentDetection.smtpHost || t("addAccount.customHost")}:{currentDetection.smtpPort}
-              </p>
-            </div>
-          ) : null}
-        </div>
-      )}
 
       {/* Dynamic Supported Auth Mode Selector (WCAG 2.1 AA toggle group) */}
       <fieldset className="space-y-1.5">

@@ -28,12 +28,6 @@
     "oauthMissingToken": "Browser authorization did not return a valid token payload. Please retry or use an app password.",
     "oauthFailed": "Browser OAuth2 authorization failed. Please retry or use an app password.",
     "testConnectionFailed": "Connection test failed. Please check network, ports, and credentials.",
-    "detectionAriaLabel": "Detected mail provider",
-    "detecting": "Detecting mail provider and protocol settings...",
-    "detectionFailed": "Provider auto-detection failed. Expand Advanced Settings to enter IMAP/SMTP details manually.",
-    "recommendedAuth": "Recommended: {{mode}}",
-    "rfc2971Badge": "RFC 2971 ID Compatible",
-    "customHost": "Custom",
     "authModeLegend": "Authentication method",
     "testingConnection": "Testing...",
     "testConnection": "Test connection",
@@ -147,8 +141,10 @@
     },
     "connectionTest": {
       "ariaLabel": "Connection test result",
-      "failedTitle": "Connection test failed",
-      "passedTitle": "IMAP / SMTP connection test passed"
+      "failedTitle": "Connection failed",
+      "failedFallback": "Unable to reach the mail server. Please check your email, auth code, and network settings.",
+      "passedTitle": "Connection successful",
+      "passedDescription": "Verified and ready to add."
     },
     "passwordSection": {
       "helpLink": "Auth code guide",

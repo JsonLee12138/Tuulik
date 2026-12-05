@@ -1,7 +1,7 @@
 import { AlertTriangleIcon, CheckCircle2Icon } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { Badge } from "@/components/ui/badge";
-import { formatLatencyMs } from "@/lib/format";
+import { formatLatencyMs, formatUserFacingSyncError } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import type { TestAccountConnectionResult } from "@/services/transport";
 
@@ -20,6 +20,12 @@ export function ConnectionTestBanner({
   }
 
   const failed = Boolean(connectionError || !connectionResult?.ok);
+  const description = failed
+    ? formatUserFacingSyncError(
+        connectionError ?? connectionResult?.message,
+        t("addAccount.connectionTest.failedFallback"),
+      )
+    : t("addAccount.connectionTest.passedDescription");
 
   return (
     <div
@@ -27,7 +33,7 @@ export function ConnectionTestBanner({
       aria-live="polite"
       aria-label={t("addAccount.connectionTest.ariaLabel")}
       className={cn(
-        "space-y-2 rounded-lg border p-3 text-xs",
+        "space-y-1.5 rounded-lg border p-3 text-xs",
         failed
           ? "border-destructive/40 bg-destructive/8 text-destructive"
           : "border-emerald-500/35 bg-emerald-500/8 text-emerald-950 dark:border-emerald-400/25 dark:bg-emerald-400/10 dark:text-emerald-100",
@@ -47,30 +53,14 @@ export function ConnectionTestBanner({
           </span>
         </span>
 
-        {connectionResult?.imapLatencyMs != null && (
+        {!failed && connectionResult?.imapLatencyMs != null && (
           <Badge variant="outline" className="h-4.5 px-1.5 text-[10px] tabular-nums">
             {formatLatencyMs(connectionResult.imapLatencyMs)}
           </Badge>
         )}
       </div>
 
-      <p className="leading-relaxed">
-        {connectionError ?? connectionResult?.message}
-      </p>
-
-      {connectionResult && connectionResult.detectedCapabilities.length > 0 && (
-        <div className="flex flex-wrap items-center gap-1">
-          {connectionResult.detectedCapabilities.map((cap) => (
-            <Badge
-              key={cap}
-              variant="secondary"
-              className="h-4.5 rounded-sm px-1.5 font-mono text-[10px]"
-            >
-              {cap}
-            </Badge>
-          ))}
-        </div>
-      )}
+      <p className="leading-relaxed">{description}</p>
     </div>
   );
 }

@@ -258,9 +258,13 @@ describe("TuulikWorkbench Phase 2 All Mail & Sandbox", () => {
     await user.click(within(nav).getByRole("button", { name: "添加账号" }));
     const emailInput = await screen.findByLabelText("邮箱地址");
     await user.type(emailInput, "demo@163.com");
-    expect(
-      await screen.findByText("RFC 2971 ID 兼容", undefined, { timeout: 4000 }),
-    ).toBeInTheDocument();
+    await waitFor(
+      () => {
+        expect(screen.getByLabelText("账号显示名称")).toHaveValue("网易 163 邮箱");
+      },
+      { timeout: 4000 },
+    );
+    expect(screen.queryByText("RFC 2971 ID 兼容")).not.toBeInTheDocument();
 
     await user.type(screen.getByLabelText("客户端授权码"), "AUTH163CODE9988");
     await user.click(screen.getByRole("button", { name: "确认添加并同步" }));
@@ -1754,6 +1758,21 @@ describe("TuulikWorkbench Phase 2 All Mail & Sandbox", () => {
     expect(nav.querySelector('[data-folder-sub="inbox"]')).not.toBeNull();
     expect(nav.querySelector('[data-folder-sub="archive"]')).toBeNull();
 
+    // JSO-468: Folder row shares one unified surface container with transparent, non-penetrating chevron toggle
+    const inboxRow = nav.querySelector('[data-folder-row="inbox"]') as HTMLElement;
+    const archiveRow = nav.querySelector('[data-folder-row="archive"]') as HTMLElement;
+    expect(inboxRow).not.toBeNull();
+    expect(inboxRow).toHaveAttribute("data-active", "true");
+    expect(inboxRow.contains(inboxToggle)).toBe(true);
+    expect(inboxRow.contains(nav.querySelector('[data-folder-role="inbox"]'))).toBe(true);
+    expect(archiveRow).toHaveAttribute("data-active", "false");
+    expect(archiveRow.contains(archiveToggle)).toBe(true);
+    expect(inboxToggle.className).toContain("bg-transparent");
+    expect(inboxToggle.className).not.toContain("hover:bg-sidebar-accent");
+    expect(inboxToggle.className).not.toContain("bg-muted");
+    expect(archiveToggle.className).toContain("bg-transparent");
+    expect(archiveToggle.className).not.toContain("hover:bg-sidebar-accent");
+
     // ProviderIcon SVG and per-account counts under expanded "全部邮件"
     const inboxSub = nav.querySelector('[data-folder-sub="inbox"]') as HTMLElement;
     expect(inboxSub.querySelector('[data-provider-icon="gmail"]')).not.toBeNull();
@@ -1767,7 +1786,7 @@ describe("TuulikWorkbench Phase 2 All Mail & Sandbox", () => {
     expect(qqInboxItem.querySelector('[data-account-folder-count]')).toHaveTextContent("1");
 
     // Clicking Archive chevron expands Archive and automatically collapses Inbox (single-open accordion)
-    // without switching the active folder selection
+    // without switching the active folder selection (no click penetration)
     await user.click(archiveToggle);
     expect(within(nav).getByRole("button", { name: "展开 全部邮件 账号列表" })).toHaveAttribute(
       "aria-expanded",
@@ -1780,6 +1799,8 @@ describe("TuulikWorkbench Phase 2 All Mail & Sandbox", () => {
     expect(nav.querySelector('[data-folder-sub="inbox"]')).toBeNull();
     const archiveSub = nav.querySelector('[data-folder-sub="archive"]') as HTMLElement;
     expect(archiveSub).not.toBeNull();
+    expect(inboxRow).toHaveAttribute("data-active", "true");
+    expect(archiveRow).toHaveAttribute("data-active", "false");
 
     // Active heading is still 全部邮件 until user clicks Archive root or sub-account
     expect(
