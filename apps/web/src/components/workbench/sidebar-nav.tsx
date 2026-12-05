@@ -168,10 +168,10 @@ function getAccountFolderCount(
   accountId: string,
   role: FolderFilterRole,
 ): number | undefined {
-  if (!folderCounts) {
+  if (!folderCounts?.byAccount) {
     return undefined;
   }
-  const bucket = folderCounts.byAccount?.[accountId];
+  const bucket = folderCounts.byAccount[accountId];
   switch (role) {
     case "inbox":
       return bucket?.inboxUnread ?? 0;

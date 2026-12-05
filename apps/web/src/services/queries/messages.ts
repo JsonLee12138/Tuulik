@@ -627,7 +627,7 @@ export function useReportSpam() {
         updateFolderRoleTo: "spam",
         onlyWhen: (queryKey) => {
           const filters = queryKey[3] as { folderRole?: string } | undefined;
-          return filters?.folderRole !== "spam" && filters?.folderRole !== "all";
+          return filters?.folderRole !== "spam";
         },
       });
       updateCachedDetailsFolderRole(queryClient, appliedIds, "spam");

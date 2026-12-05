@@ -269,6 +269,13 @@ describe("Keyset cursor pagination and 13-site MessageListInfiniteData cache mig
       [],
       1,
     );
+    const allKey = seedTwoPageCache(
+      queryClient,
+      "all",
+      [makeSummary("m-arch", { isStarred: true, folderRole: "inbox" })],
+      [makeSummary("m-trash", { folderRole: "inbox" })],
+      2,
+    );
 
     const { result } = renderHook(() => useExecuteCleanup(), {
       wrapper: createWrapper(queryClient, transport),
@@ -283,10 +290,13 @@ describe("Keyset cursor pagination and 13-site MessageListInfiniteData cache mig
 
     const inboxAfterArch = queryClient.getQueryData<MessageListInfiniteData>(inboxKey);
     const starredAfterArch = queryClient.getQueryData<MessageListInfiniteData>(starredKey);
+    const allAfterArch = queryClient.getQueryData<MessageListInfiniteData>(allKey);
     expect(inboxAfterArch?.pages[0]?.items).toHaveLength(0);
     expect(inboxAfterArch?.pages[0]?.total).toBe(1);
     expect(starredAfterArch?.pages[0]?.items[0]?.folderRole).toBe("archive");
     expect(starredAfterArch?.pageParams).toEqual([null, "v1:1700000100:bS0x"]);
+    expect(allAfterArch?.pages[0]?.items[0]?.folderRole).toBe("archive");
+    expect(allAfterArch?.pages[0]?.total).toBe(2);
 
     await act(async () => {
       await result.current.mutateAsync({
@@ -295,11 +305,14 @@ describe("Keyset cursor pagination and 13-site MessageListInfiniteData cache mig
       });
     });
     const inboxAfterTrash = queryClient.getQueryData<MessageListInfiniteData>(inboxKey);
+    const allAfterTrash = queryClient.getQueryData<MessageListInfiniteData>(allKey);
     expect(inboxAfterTrash?.pages[1]?.items).toHaveLength(0);
     expect(inboxAfterTrash?.pages[1]?.total).toBe(0);
+    expect(allAfterTrash?.pages[1]?.items).toHaveLength(0);
+    expect(allAfterTrash?.pages[1]?.total).toBe(1);
 
     // Failed cleanup does not prune remaining items.
-    const allKey = seedTwoPageCache(
+    const allFailKey = seedTwoPageCache(
       queryClient,
       "all",
       [makeSummary("m-keep")],
@@ -316,7 +329,7 @@ describe("Keyset cursor pagination and 13-site MessageListInfiniteData cache mig
     ).rejects.toThrow("trash failed");
     expect(execSpy).toHaveBeenCalledTimes(3);
     expect(
-      queryClient.getQueryData<MessageListInfiniteData>(allKey)?.pages[0]?.items,
+      queryClient.getQueryData<MessageListInfiniteData>(allFailKey)?.pages[0]?.items,
     ).toHaveLength(1);
   });
 
@@ -369,6 +382,13 @@ describe("Keyset cursor pagination and 13-site MessageListInfiniteData cache mig
       [makeSummary("m-ns2", { folderRole: "spam" })],
       2,
     );
+    const allKey = seedTwoPageCache(
+      queryClient,
+      "all",
+      [makeSummary("m-s1", { folderRole: "inbox" })],
+      [makeSummary("m-unarch", { folderRole: "archive" })],
+      2,
+    );
 
     const wrapper = createWrapper(queryClient, transport);
     const restoreHook = renderHook(() => useRestoreMessages(), { wrapper });
@@ -402,6 +422,13 @@ describe("Keyset cursor pagination and 13-site MessageListInfiniteData cache mig
     expect(
       queryClient.getQueryData<MessageListInfiniteData>(inboxKey)?.pages[0]?.items,
     ).toHaveLength(0);
+    // Gmail "All Mail" excludes spam: reportSpam must prune folderRole="all" cache immediately
+    expect(
+      queryClient.getQueryData<MessageListInfiniteData>(allKey)?.pages[0]?.items,
+    ).toHaveLength(0);
+    expect(
+      queryClient.getQueryData<MessageListInfiniteData>(allKey)?.pages[0]?.total,
+    ).toBe(1);
     await expect(
       act(async () => {
         await spamHook.result.current.mutateAsync({ messageIds: ["m-s2"] });

@@ -1845,4 +1845,27 @@ describe("TuulikWorkbench Phase 2 All Mail & Sandbox", () => {
       });
     }
   });
+
+  it("persists collapsed none accordion state in localStorage across remounts", async () => {
+    const user = userEvent.setup();
+    const { unmount } = renderWorkbench();
+
+    const nav = screen.getByRole("navigation", { name: "Tuulik 导航栏" });
+    const collapseInbox = await within(nav).findByRole("button", {
+      name: "收起 全部邮件 账号列表",
+    });
+    await user.click(collapseInbox);
+    expect(window.localStorage.getItem("tuulik.sidebarExpandedFolder")).toBe("none");
+    expect(nav.querySelector("[data-folder-sub]")).toBeNull();
+
+    unmount();
+    renderWorkbench();
+    const remountedNav = screen.getByRole("navigation", { name: "Tuulik 导航栏" });
+    expect(
+      await within(remountedNav).findByRole("button", {
+        name: "展开 全部邮件 账号列表",
+      }),
+    ).toHaveAttribute("aria-expanded", "false");
+    expect(remountedNav.querySelector("[data-folder-sub]")).toBeNull();
+  });
 });
