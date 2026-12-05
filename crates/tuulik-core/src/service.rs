@@ -4,12 +4,14 @@
 //! into this single service facade and consume its versioned `camelCase` DTOs.
 
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use uuid::Uuid;
+use zeroize::Zeroizing;
 
-use crate::adapters::{OsAuthChallenge, PlatformAdapters};
+use crate::adapters::{NotificationPayload, OsAuthChallenge, PlatformAdapters};
 use crate::analytics::{
     DEFAULT_LEDGER_RETENTION_DAYS, DEFAULT_STATS_WINDOW_DAYS,
     LedgerArchiveOutcome, RichAnalysisRecord,
@@ -19,7 +21,8 @@ use crate::approval::{
 };
 use crate::bell::{
     BellMailEvent, BellRouteOutcome, DigestFlushOutcome, PreparedBellAction,
-    PreparedDigestBatch, prepare_bell_dispatch, prepare_due_digest_batch,
+    PreparedDigestBatch, is_in_quiet_hours, prepare_bell_dispatch,
+    prepare_due_digest_batch,
 };
 use crate::cleanup::approval_exec::PreparedApprovalContext;
 use crate::credentials::{
@@ -28,13 +31,14 @@ use crate::credentials::{
 };
 use crate::domain::{
     ApprovalStatus, AuthMode, CredentialKind, DistillationTier, McpAccessMode,
-    SyncStatus,
+    SyncStatus, Urgency,
 };
 use crate::dto::{
     AccountSummaryDto, AiRoutingStatusDto, ApprovalDecisionDto,
     ApprovalProposalSummaryDto, ApprovalResolutionDto, AutostartStatusDto,
     CategorySummaryDto, CreateAccountRequest, CredentialSummaryDto,
-    DaemonStatusDto, DeleteCredentialResponse, ListMessagesRequest,
+    DaemonStatusDto, DeleteCredentialResponse, ListFolderSyncStatesRequest,
+    ListFolderSyncStatesResponseDto, ListMessagesRequest,
     MarkMessageReadResponseDto, MessageDetailDto, MessageListResponseDto,
     MessageSearchHitDto, NewAccount, NewAnalysisRecord, NewApprovalProposal,
     NewAuditLog, NewCategory, NewMessage, NewMessageRecord, NewRule,
@@ -113,6 +117,7 @@ pub struct TuulikService {
     runtime_info: Mutex<ServiceRuntimeInfo>,
     credential_store: Option<Arc<LazyCredentialStore>>,
     credential_op_lock: Mutex<()>,
+    global_silent_mode: AtomicBool,
 }
 
 impl TuulikService {
@@ -130,6 +135,7 @@ impl TuulikService {
             runtime_info: Mutex::new(runtime_info),
             credential_store: None,
             credential_op_lock: Mutex::new(()),
+            global_silent_mode: AtomicBool::new(false),
         }
     }
 
@@ -595,6 +601,28 @@ impl TuulikService {
         self.lock_storage()?
             .get_message_detail(id)?
             .ok_or_else(|| CoreError::NotFound(format!("message `{id}`")))
+    }
+
+    /// Return the stored OTP secret for `message_id` inside a zeroizing
+    /// buffer (strictly for in-process desktop invocation; never exposed over
+    /// Local IPC JSON or `WebView` DOM).
+    pub fn get_message_otp_secret(
+        &self,
+        message_id: &str,
+    ) -> Result<Option<Zeroizing<String>>, CoreError> {
+        let id = validate_message_id(message_id)?;
+        self.lock_storage()?.get_message_otp_secret(id)
+    }
+
+    /// Query persisted folder sync/backfill checkpoint states.
+    pub fn list_folder_sync_states(
+        &self,
+        req: &ListFolderSyncStatesRequest,
+    ) -> Result<ListFolderSyncStatesResponseDto, CoreError> {
+        let states = self
+            .lock_storage()?
+            .list_folder_sync_states(req.account_id.as_deref())?;
+        Ok(ListFolderSyncStatesResponseDto { states })
     }
 
     /// Render a message's sanitized HTML document for `tuulik-mail://`.
@@ -1219,6 +1247,63 @@ impl TuulikService {
         validate_notification_policy(policy)?;
         self.lock_storage()?
             .save_notification_policy(policy, unix_now_secs())
+    }
+
+    /// Return whether global silent mode is active for system notifications.
+    pub fn is_global_silent_mode(&self) -> bool {
+        self.global_silent_mode.load(Ordering::Relaxed)
+    }
+
+    /// Toggle global silent mode for system notifications.
+    pub fn set_global_silent_mode(&self, enabled: bool) {
+        self.global_silent_mode.store(enabled, Ordering::Relaxed);
+    }
+
+    /// Pure-Rust entry point for dispatching a system notification through
+    /// [`PlatformAdapters::notification_sink`].
+    ///
+    /// Checks `global_silent_mode` and quiet hours (`is_in_quiet_hours`) under
+    /// a brief `Storage` lock and releases the lock before invoking
+    /// `notification_sink.send`. `Urgency::Silent` is always suppressed;
+    /// `Urgency::Instant` (and non-silent alerts) bypass `digest_buffer`
+    /// batching and deliver immediately unless gated by silent mode / quiet
+    /// hours (with standard OTP bypass rules when `otp_code` is present).
+    /// Returns `Ok(true)` if dispatched or `Ok(false)` if suppressed.
+    pub fn send_system_notification(
+        &self,
+        payload: &NotificationPayload,
+        current_hhmm: Option<&str>,
+    ) -> Result<bool, CoreError> {
+        if payload.urgency == Urgency::Silent {
+            return Ok(false);
+        }
+
+        let policy = {
+            let storage = self.lock_storage()?;
+            storage.get_notification_policy()?
+        };
+
+        let has_otp = payload
+            .otp_code
+            .as_deref()
+            .is_some_and(|code| !code.trim().is_empty());
+
+        if self.is_global_silent_mode()
+            && !(has_otp && policy.otp_bypass_silent)
+        {
+            return Ok(false);
+        }
+
+        let hhmm = current_hhmm
+            .map_or_else(|| format_unix_hhmm(unix_now_secs()), str::to_owned);
+        if is_in_quiet_hours(&policy, &hhmm)
+            && !(has_otp && policy.otp_bypass_quiet_hours)
+        {
+            return Ok(false);
+        }
+
+        self.adapters.notification_sink.send(payload)?;
+        Ok(true)
     }
 
     /// Route a triaged mail event through the Wind Chime 3-tier notification

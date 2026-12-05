@@ -194,6 +194,8 @@ pub struct NewMailEvent {
     pub uid_validity_reset: bool,
     pub messages: Vec<NewMailSummary>,
     pub synced_at_epoch: i64,
+    #[serde(default)]
+    pub is_backfill: bool,
 }
 
 impl NewMailEvent {
@@ -243,6 +245,7 @@ impl NewMailEvent {
             uid_validity_reset,
             messages,
             synced_at_epoch,
+            is_backfill: false,
         }
     }
 }

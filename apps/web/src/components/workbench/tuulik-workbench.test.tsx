@@ -425,6 +425,8 @@ describe("TuulikWorkbench Phase 2 Unified Inbox & Sandbox", () => {
       sendQuickReply: () => neverResolving,
       listDigestBatchMessages: () => neverResolving,
       getOutboundReply: () => neverResolving,
+      listFolderSyncStates: () => neverResolving,
+      copyMessageOtp: () => neverResolving,
     };
 
     renderWorkbench(pendingTransport);
@@ -493,6 +495,10 @@ describe("TuulikWorkbench Phase 2 Unified Inbox & Sandbox", () => {
         .fn()
         .mockRejectedValue(new Error("IPC socket timeout")),
       getOutboundReply: vi.fn().mockRejectedValue(new Error("IPC socket timeout")),
+      listFolderSyncStates: vi
+        .fn()
+        .mockRejectedValue(new Error("IPC socket timeout")),
+      copyMessageOtp: vi.fn().mockRejectedValue(new Error("IPC socket timeout")),
     };
 
     renderWorkbench(failingTransport);
@@ -582,6 +588,12 @@ describe("TuulikWorkbench Phase 2 Unified Inbox & Sandbox", () => {
         items: [],
       }),
       getOutboundReply: vi.fn().mockResolvedValue(null),
+      listFolderSyncStates: vi.fn().mockResolvedValue({ states: [] }),
+      copyMessageOtp: vi.fn().mockResolvedValue({
+        copied: false,
+        nativeNoticeSent: false,
+        fallbackToastRequired: false,
+      }),
     };
 
     renderWorkbench(tauriTransport);

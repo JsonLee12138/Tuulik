@@ -2,6 +2,7 @@ import {
   AlertTriangleIcon,
   BellIcon,
   CheckCircle2Icon,
+  LanguagesIcon,
   LaptopIcon,
   Loader2Icon,
   MonitorIcon,
@@ -12,6 +13,7 @@ import {
   Volume2Icon,
   VolumeXIcon,
 } from "lucide-react";
+import { useTranslation } from "react-i18next";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -26,6 +28,11 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Switch } from "@/components/ui/switch";
 import { toast } from "@/components/ui/toast";
 import { useBreezePullSoundPreference } from "@/lib/breeze-chime-sound";
+import {
+  normalizeSupportedLocale,
+  setAppLanguage,
+  type SupportedLocale,
+} from "@/lib/i18n";
 import { useTheme, type ThemePreference } from "@/lib/theme";
 import { cn } from "@/lib/utils";
 import {
@@ -76,7 +83,25 @@ function getPlatformDisplayName(platform: string): string {
 }
 
 export function GeneralSettingsPanel() {
+  const { t, i18n } = useTranslation("common");
   const { preference, setPreference } = useTheme();
+  const currentLocale = normalizeSupportedLocale(i18n.resolvedLanguage ?? i18n.language);
+  const languageOptions: ReadonlyArray<{
+    value: SupportedLocale;
+    label: string;
+    description: string;
+  }> = [
+    {
+      value: "zh-CN",
+      label: t("language.options.zhCN.label"),
+      description: t("language.options.zhCN.description"),
+    },
+    {
+      value: "en",
+      label: t("language.options.en.label"),
+      description: t("language.options.en.description"),
+    },
+  ];
   const [breezeSoundEnabled, setBreezeSoundEnabled] =
     useBreezePullSoundPreference();
   const autostartQuery = useAutostartStatus();
@@ -339,6 +364,53 @@ export function GeneralSettingsPanel() {
                   </span>
                   {isActive && (
                     <CheckCircle2Icon className="size-3.5 shrink-0 text-foreground" aria-hidden="true" />
+                  )}
+                </div>
+                <p className="text-[11px] leading-snug text-muted-foreground">
+                  {option.description}
+                </p>
+              </button>
+            );
+          })}
+        </CardContent>
+      </Card>
+
+      {/* Interface Language */}
+      <Card className="gap-4 py-4 shadow-none">
+        <CardHeader className="px-4 py-0 sm:px-5">
+          <div className="flex items-center gap-2">
+            <LanguagesIcon className="size-4 text-foreground" aria-hidden="true" />
+            <CardTitle className="text-sm font-semibold">
+              {t("language.cardTitle")}
+            </CardTitle>
+          </div>
+          <CardDescription className="text-xs">
+            {t("language.cardDescription")}
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="grid grid-cols-1 gap-2.5 px-4 py-0 sm:grid-cols-2 sm:px-5">
+          {languageOptions.map((option) => {
+            const isActive = currentLocale === option.value;
+            return (
+              <button
+                key={option.value}
+                type="button"
+                aria-pressed={isActive}
+                onClick={() => setAppLanguage(option.value)}
+                className={cn(
+                  "flex flex-col items-start gap-1.5 rounded-lg border p-3.5 text-left transition-colors focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none",
+                  isActive
+                    ? "border-foreground bg-muted/60 text-foreground"
+                    : "border-border bg-background text-muted-foreground hover:bg-muted/35 hover:text-foreground",
+                )}
+              >
+                <div className="flex w-full items-center justify-between gap-1.5 text-xs font-medium text-foreground">
+                  <span>{option.label}</span>
+                  {isActive && (
+                    <CheckCircle2Icon
+                      className="size-3.5 shrink-0 text-foreground"
+                      aria-hidden="true"
+                    />
                   )}
                 </div>
                 <p className="text-[11px] leading-snug text-muted-foreground">

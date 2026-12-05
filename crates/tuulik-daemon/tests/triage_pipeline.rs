@@ -181,6 +181,9 @@ fn seed_account_and_msg(
             list_id: None,
             list_unsubscribe: None,
             list_unsub_post: None,
+            folder_role: None,
+            remote_msg_id: None,
+            body_truncated: false,
             category_id: "work".to_owned(),
             urgency: Urgency::Digest,
             triage_source: TriageSource::Fallback,
@@ -429,6 +432,7 @@ async fn offline_fallback_persists_safely_and_event_bus_drives_triage_e2e() {
             received_at: 1_700_000_177,
         }],
         synced_at_epoch: 1_700_000_200,
+        is_backfill: false,
     }));
 
     // Poll briefly until consumer writes analysis_records.

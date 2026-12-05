@@ -16,6 +16,8 @@ import type {
   CleanupExecutionResult,
   CleanupPlan,
   CleanupSenderBucket,
+  CopyMessageOtpInput,
+  CopyMessageOtpResult,
   CorrectionMemorySummary,
   CreateAccountInput,
   CredentialSummary,
@@ -32,6 +34,7 @@ import type {
   ExecuteCleanupInput,
   FailedReplyDraftDto,
   FolderCounts,
+  FolderSyncState,
   GetAnalysisStatsInput,
   GetFolderCountsInput,
   GetMessageDetailInput,
@@ -41,6 +44,8 @@ import type {
   ListDigestBatchResponseDto,
   ListDistillationRunsInput,
   ListDistillationRunsResult,
+  ListFolderSyncStatesInput,
+  ListFolderSyncStatesResult,
   ListMessagesInput,
   ListMessagesResult,
   MarkMessageReadInput,
@@ -700,6 +705,8 @@ export function createDefaultMockSpamMessages(): MessageDetail[] {
       hasRemoteImages: true,
       remoteImageCount: 2,
       attachments: [],
+      hasOtp: true,
+      bodyTruncated: false,
     },
     {
       id: "msg-spam-ads-302",
@@ -753,6 +760,8 @@ export function createDefaultMockMessages(): MessageDetail[] {
       hasRemoteImages: true,
       remoteImageCount: 2,
       attachments: [],
+      hasOtp: true,
+      bodyTruncated: false,
     },
     {
       id: "msg-collab-github-02",
@@ -1311,6 +1320,8 @@ function cloneMessageDetail(detail: MessageDetail): MessageDetail {
     toEmails: [...detail.toEmails],
     ccEmails: [...detail.ccEmails],
     attachments: detail.attachments.map((att) => ({ ...att })),
+    hasOtp: detail.hasOtp ?? false,
+    bodyTruncated: detail.bodyTruncated ?? false,
   };
 }
 
@@ -1950,6 +1961,8 @@ export class BrowserMockTransport implements TuulikTransport {
       syncedAccounts: targetAccounts.length,
       fetchedMessages,
       errors,
+      acceptedAccounts: targetAccounts.map((acc) => acc.id),
+      inProgressAccounts: [],
     };
   }
 
@@ -3646,6 +3659,44 @@ export class BrowserMockTransport implements TuulikTransport {
     this.maybeThrow("getOutboundReply");
     const found = this.outboundReplies.get(input.replyId);
     return found ? { ...found } : null;
+  }
+
+  async listFolderSyncStates(
+    input: ListFolderSyncStatesInput = {},
+  ): Promise<ListFolderSyncStatesResult> {
+    await wait(this.delayMs);
+    this.maybeThrow("listFolderSyncStates");
+    const scoped = normalizeMockAccountId(input.accountId);
+    const states: FolderSyncState[] = this.accounts
+      .filter((account) => !scoped || account.id === scoped)
+      .map((account) => ({
+        accountId: account.id,
+        folderRole: "inbox",
+        initialSyncCompleted: true,
+        hasMoreRemote: false,
+        backfillOldestUid: null,
+      }));
+    return { states };
+  }
+
+  async copyMessageOtp(input: CopyMessageOtpInput): Promise<CopyMessageOtpResult> {
+    await wait(this.delayMs);
+    this.maybeThrow("copyMessageOtp");
+    const detail =
+      this.messages.find((message) => message.id === input.messageId) ??
+      this.archivedMessages.find((message) => message.id === input.messageId) ??
+      this.spamMessages.find((message) => message.id === input.messageId) ??
+      this.trashedMessages.find((message) => message.id === input.messageId) ??
+      this.sentMessages.find((message) => message.id === input.messageId);
+    if (!detail) {
+      throw new Error(`未找到邮件详情（ID: ${input.messageId}）`);
+    }
+    const hasOtp = detail.hasOtp === true;
+    return {
+      copied: hasOtp,
+      nativeNoticeSent: false,
+      fallbackToastRequired: hasOtp,
+    };
   }
 }
 

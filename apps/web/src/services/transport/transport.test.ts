@@ -1576,4 +1576,90 @@ describe("Tuulik Transport Layer", () => {
       }),
     ).rejects.toThrow("请输入回复内容");
   });
+
+  it("supports PR 0 multi-folder sync states, triggerSync options, MessageDetail flags, and copyMessageOtp", async () => {
+    const folderStates = {
+      states: [
+        {
+          accountId: "acc-1",
+          folderRole: "inbox" as const,
+          initialSyncCompleted: true,
+          hasMoreRemote: true,
+          backfillOldestUid: 120,
+        },
+      ],
+    };
+    const syncResult = {
+      syncedAccounts: 0,
+      fetchedMessages: 0,
+      errors: [],
+      acceptedAccounts: ["acc-1"],
+      inProgressAccounts: [],
+    };
+    const copyOtpResult = {
+      copied: true,
+      nativeNoticeSent: true,
+      fallbackToastRequired: false,
+    };
+
+    const invoker = vi.fn(async (command: string) => {
+      switch (command) {
+        case TUULIK_COMMANDS.triggerAccountSync:
+          return syncResult;
+        case TUULIK_COMMANDS.listFolderSyncStates:
+          return folderStates;
+        case TUULIK_COMMANDS.copyMessageOtp:
+          return copyOtpResult;
+        default:
+          throw new Error(`Unexpected command: ${command}`);
+      }
+    });
+
+    const tauri = new TauriTransport(
+      invoker as <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>,
+    );
+
+    expect(
+      await tauri.triggerAccountSync({
+        accountId: "acc-1",
+        folderRole: "archive",
+        fetchOlder: true,
+      }),
+    ).toEqual(syncResult);
+    expect(await tauri.listFolderSyncStates({ accountId: "acc-1" })).toEqual(
+      folderStates,
+    );
+    expect(await tauri.copyMessageOtp({ messageId: "msg-otp-1" })).toEqual(
+      copyOtpResult,
+    );
+
+    expect(invoker).toHaveBeenNthCalledWith(1, "trigger_account_sync", {
+      accountId: "acc-1",
+      folderRole: "archive",
+      fetchOlder: true,
+    });
+    expect(invoker).toHaveBeenNthCalledWith(2, "list_folder_sync_states", {
+      accountId: "acc-1",
+    });
+    expect(invoker).toHaveBeenNthCalledWith(3, "copy_message_otp", {
+      messageId: "msg-otp-1",
+    });
+
+    const mock = new BrowserMockTransport();
+    const mockStates = await mock.listFolderSyncStates();
+    expect(mockStates.states.length).toBeGreaterThan(0);
+    expect(mockStates.states[0]?.folderRole).toBe("inbox");
+
+    const otpDetail = await mock.getMessageDetail({
+      messageId: "msg-otp-aliyun-01",
+    });
+    expect(otpDetail.bodyTruncated).toBe(false);
+    expect(
+      await mock.copyMessageOtp({ messageId: "msg-otp-aliyun-01" }),
+    ).toEqual({
+      copied: true,
+      nativeNoticeSent: false,
+      fallbackToastRequired: true,
+    });
+  });
 });

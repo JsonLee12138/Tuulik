@@ -1482,6 +1482,7 @@ fn daemon_event_serializes_all_variant_fields_in_camel_case() {
             received_at: 1_796_363_333,
         }],
         synced_at_epoch: 1_796_363_340,
+        is_backfill: false,
     });
     let mail_json = serde_json::to_value(&mail_evt).expect("json");
     assert_eq!(mail_json["event"], "mailArrived");
@@ -2364,6 +2365,9 @@ fn quick_reply_executor_oauth_scope_isolation_uncertain_and_ipc_roundtrip() {
         list_id: None,
         list_unsubscribe: None,
         list_unsub_post: None,
+        folder_role: None,
+        remote_msg_id: None,
+        body_truncated: false,
         category_id: "work".to_owned(),
         urgency: Urgency::Instant,
         triage_source: TriageSource::Fallback,
@@ -2462,6 +2466,9 @@ fn quick_reply_executor_oauth_scope_isolation_uncertain_and_ipc_roundtrip() {
         list_id: None,
         list_unsubscribe: None,
         list_unsub_post: None,
+        folder_role: None,
+        remote_msg_id: None,
+        body_truncated: false,
         category_id: "work".to_owned(),
         urgency: Urgency::Instant,
         triage_source: TriageSource::Fallback,
@@ -2523,4 +2530,92 @@ fn quick_reply_executor_oauth_scope_isolation_uncertain_and_ipc_roundtrip() {
     assert!(!audit_str.contains("qq-secret-xyz"));
 
     server.shutdown();
+}
+
+#[test]
+fn jso451_persist_sync_batch_preserves_backfill_progress_until_uidvalidity_reset()
+ {
+    use tuulik_core::{AuthMode, NewAccount, SyncCheckpointRecord, SyncStatus};
+    use tuulik_mail::{SyncBatch, SyncCheckpoint};
+
+    let svc = tuulik_core::TuulikService::new_in_memory().expect("service");
+    svc.add_account(&NewAccount {
+        id: "acc-daemon-cp".to_owned(),
+        email: "cp@tuulik.test".to_owned(),
+        display_name: "CP User".to_owned(),
+        provider_id: "gmail".to_owned(),
+        auth_mode: AuthMode::AppPassword,
+        credential_ref: "tuulik.mail:acc-daemon-cp".to_owned(),
+        imap_host: "imap.gmail.com".to_owned(),
+        imap_port: 993,
+        smtp_host: "smtp.gmail.com".to_owned(),
+        smtp_port: 465,
+        sync_status: SyncStatus::Idle,
+        last_sync_at: None,
+        created_at: 1_700_000_000,
+    })
+    .expect("add account");
+
+    // Seed a v11-protected legacy/backfill checkpoint on INBOX.
+    svc.upsert_sync_checkpoint(&SyncCheckpointRecord {
+        account_id: "acc-daemon-cp".to_owned(),
+        folder: "INBOX".to_owned(),
+        uid_validity: Some(42),
+        highest_modseq: Some(100),
+        last_seen_uid: 500,
+        updated_at: 1_700_000_010,
+        initial_sync_completed: true,
+        backfill_oldest_uid: Some(120),
+        backfill_target_uid: Some(0),
+    })
+    .expect("seed checkpoint");
+
+    // Incremental sync without UIDVALIDITY reset must NOT wipe backfill progress.
+    let batch_inc = SyncBatch {
+        next_checkpoint: SyncCheckpoint {
+            folder: "INBOX".to_owned(),
+            uid_validity: Some(42),
+            highest_modseq: Some(105),
+            last_seen_uid: 510,
+        },
+        messages: Vec::new(),
+        expunged_uids: Vec::new(),
+        uid_validity_reset: false,
+    };
+    crate::sync_runner::persist_sync_batch(&svc, "acc-daemon-cp", &batch_inc)
+        .expect("persist incremental sync");
+
+    let cp_after_inc = svc
+        .get_sync_checkpoint("acc-daemon-cp", "INBOX")
+        .expect("get checkpoint")
+        .expect("checkpoint exists");
+    assert_eq!(cp_after_inc.last_seen_uid, 510);
+    assert!(cp_after_inc.initial_sync_completed);
+    assert_eq!(cp_after_inc.backfill_oldest_uid, Some(120));
+    assert_eq!(cp_after_inc.backfill_target_uid, Some(0));
+
+    // UIDVALIDITY reset MUST reset initial_sync_completed & backfill bounds.
+    let batch_reset = SyncBatch {
+        next_checkpoint: SyncCheckpoint {
+            folder: "INBOX".to_owned(),
+            uid_validity: Some(99),
+            highest_modseq: Some(1),
+            last_seen_uid: 10,
+        },
+        messages: Vec::new(),
+        expunged_uids: Vec::new(),
+        uid_validity_reset: true,
+    };
+    crate::sync_runner::persist_sync_batch(&svc, "acc-daemon-cp", &batch_reset)
+        .expect("persist uidvalidity reset sync");
+
+    let cp_after_reset = svc
+        .get_sync_checkpoint("acc-daemon-cp", "INBOX")
+        .expect("get checkpoint")
+        .expect("checkpoint exists");
+    assert_eq!(cp_after_reset.uid_validity, Some(99));
+    assert_eq!(cp_after_reset.last_seen_uid, 10);
+    assert!(!cp_after_reset.initial_sync_completed);
+    assert_eq!(cp_after_reset.backfill_oldest_uid, None);
+    assert_eq!(cp_after_reset.backfill_target_uid, None);
 }

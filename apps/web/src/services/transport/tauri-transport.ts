@@ -12,6 +12,8 @@ import {
   type CategorySummary,
   type CleanupExecutionResult,
   type CleanupPlan,
+  type CopyMessageOtpInput,
+  type CopyMessageOtpResult,
   type CreateAccountInput,
   type CredentialSummary,
   type DaemonStatus,
@@ -34,6 +36,8 @@ import {
   type ListDigestBatchResponseDto,
   type ListDistillationRunsInput,
   type ListDistillationRunsResult,
+  type ListFolderSyncStatesInput,
+  type ListFolderSyncStatesResult,
   type ListMessagesInput,
   type ListMessagesResult,
   type MarkMessageReadInput,
@@ -172,6 +176,8 @@ export class TauriTransport implements TuulikTransport {
       TUULIK_COMMANDS.triggerAccountSync,
       compactArgs({
         accountId: input.accountId,
+        folderRole: input.folderRole,
+        fetchOlder: input.fetchOlder,
       }),
     );
   }
@@ -538,5 +544,22 @@ export class TauriTransport implements TuulikTransport {
         replyId: input.replyId,
       },
     );
+  }
+
+  listFolderSyncStates(
+    input: ListFolderSyncStatesInput = {},
+  ): Promise<ListFolderSyncStatesResult> {
+    return this.invoker<ListFolderSyncStatesResult>(
+      TUULIK_COMMANDS.listFolderSyncStates,
+      compactArgs({
+        accountId: input.accountId,
+      }),
+    );
+  }
+
+  copyMessageOtp(input: CopyMessageOtpInput): Promise<CopyMessageOtpResult> {
+    return this.invoker<CopyMessageOtpResult>(TUULIK_COMMANDS.copyMessageOtp, {
+      messageId: input.messageId,
+    });
   }
 }

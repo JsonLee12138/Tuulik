@@ -1933,3 +1933,131 @@ fn save_notification_policy_preserves_existing_delivery_mode_when_omitted_and_av
     );
     assert!(sink.bridge().is_none());
 }
+
+#[test]
+fn jso451_otp_secret_restricted_to_embedded_bridge_and_copy_stub_fails_closed()
+{
+    use tuulik_core::{
+        AuthMode, CreateAccountRequest, NewMessageRecord,
+        TriagePersistenceUpdate, TriageSource, Urgency,
+    };
+
+    use crate::daemon_launcher::DaemonLaunchConfig;
+    use crate::embedded_runtime::EmbeddedDaemonBridge;
+
+    let dir = TempDir::new().expect("tempdir");
+    let config = DaemonConfig::for_data_dir(dir.path().to_path_buf())
+        .with_file_root_key()
+        .with_supervisor_enabled(false);
+    let embedded = EmbeddedDaemonBridge::start(config).expect("boot embedded");
+
+    let acc = embedded
+        .create_account(&CreateAccountRequest {
+            email: "otp-app@tuulik.test".to_owned(),
+            display_name: "OTP App".to_owned(),
+            provider_id: Some("gmail".to_owned()),
+            auth_mode: AuthMode::AppPassword,
+            imap_host: None,
+            imap_port: None,
+            smtp_host: None,
+            smtp_port: None,
+            secret: "secret-pw".to_owned(),
+        })
+        .expect("create account");
+
+    embedded
+        .service()
+        .upsert_message_record(&NewMessageRecord {
+            id: "msg-app-otp".to_owned(),
+            account_id: acc.id.clone(),
+            remote_uid: 1,
+            thread_id: "thr-1".to_owned(),
+            rfc_message_id: None,
+            reply_to_email: None,
+            in_reply_to: None,
+            references_header: None,
+            from_name: Some("Auth".to_owned()),
+            from_email: "auth@tuulik.test".to_owned(),
+            from_domain: "tuulik.test".to_owned(),
+            to_emails: vec!["otp-app@tuulik.test".to_owned()],
+            cc_emails: Vec::new(),
+            subject: "Verification login code".to_owned(),
+            snippet: "Your login code arrived".to_owned(),
+            body_text: "Use the login verification secret attached privately."
+                .to_owned(),
+            body_html: None,
+            attachments: Vec::new(),
+            list_id: None,
+            list_unsubscribe: None,
+            list_unsub_post: None,
+            folder_role: None,
+            remote_msg_id: None,
+            body_truncated: false,
+            category_id: "verification".to_owned(),
+            urgency: Urgency::Instant,
+            triage_source: TriageSource::L0Rule,
+            is_read: false,
+            is_starred: false,
+            received_at: 1_700_000_100,
+        })
+        .expect("upsert msg");
+
+    embedded
+        .service()
+        .apply_triage_result(&TriagePersistenceUpdate {
+            message_id: "msg-app-otp".to_owned(),
+            account_id: acc.id,
+            from_email: "auth@tuulik.test".to_owned(),
+            from_domain: "tuulik.test".to_owned(),
+            subject_fingerprint: "code".to_owned(),
+            source: TriageSource::L0Rule,
+            rule_id: None,
+            model_id: None,
+            category_id: "verification".to_owned(),
+            urgency: Urgency::Instant,
+            merge_eligible: false,
+            confidence: 0.99,
+            latency_ms: 1,
+            prompt_tokens: 0,
+            completion_tokens: 0,
+            ai_summary: None,
+            extracted_otp: Some("918273".to_owned()),
+            created_at: 1_700_000_101,
+        })
+        .expect("apply triage otp");
+
+    // Embedded bridge reads OTP secret in-process via Zeroizing<String>,
+    // while MessageDetailDto exposes only `has_otp = true`.
+    let detail = embedded.get_message_detail("msg-app-otp").expect("detail");
+    assert!(detail.has_otp);
+    let detail_json = serde_json::to_string(&detail).expect("json");
+    assert!(!detail_json.contains("918273"));
+    assert!(!detail_json.contains("extractedOtp"));
+    assert!(!detail_json.contains("extracted_otp"));
+
+    let secret = embedded
+        .get_message_otp_secret("msg-app-otp")
+        .expect("embedded secret")
+        .expect("some secret");
+    assert_eq!(secret.as_str(), "918273");
+
+    // Default DaemonBridge trait & LiveDaemonBridge MUST reject OTP secret queries.
+    let live_bridge =
+        LiveDaemonBridge::new(DaemonLauncher::new(DaemonLaunchConfig {
+            os: DesktopOs::current(),
+            data_dir: dir.path().to_path_buf(),
+            endpoint: tuulik_daemon::IpcEndpoint::resolve_for_data_dir(
+                DesktopOs::current(),
+                dir.path(),
+                Some("test"),
+            ),
+            daemon_bin: PathBuf::from("tuulik-daemon"),
+            connect_timeout: Duration::from_secs(1),
+            initial_backoff: Duration::from_millis(10),
+            max_backoff: Duration::from_millis(50),
+        }));
+    let live_err = live_bridge
+        .get_message_otp_secret("msg-app-otp")
+        .expect_err("LiveDaemonBridge must never expose OTP secret");
+    assert!(live_err.contains("restricted to embedded"));
+}

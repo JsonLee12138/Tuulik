@@ -1,0 +1,16 @@
+{
+  "language": {
+    "cardTitle": "Interface Language",
+    "cardDescription": "Choose the display language for Tuulik. Changes apply immediately and are saved automatically.",
+    "options": {
+      "zhCN": {
+        "label": "简体中文",
+        "description": "Display the workspace and settings in Simplified Chinese."
+      },
+      "en": {
+        "label": "English",
+        "description": "Display the workspace and settings in English."
+      }
+    }
+  }
+}

@@ -89,7 +89,7 @@ fn sqlite_migration_creates_all_ten_tables_and_fts5() {
     let db_path = dir.path().join("tuulik.db");
 
     let storage = Storage::open(&db_path).expect("open db");
-    assert_eq!(storage.schema_version().expect("version"), 10);
+    assert_eq!(storage.schema_version().expect("version"), 11);
 
     let tables = storage.list_table_names().expect("tables");
     for required in [
@@ -122,7 +122,7 @@ fn sqlite_migration_creates_all_ten_tables_and_fts5() {
     // Re-opening runs migration idempotently.
     drop(storage);
     let reopened = Storage::open(&db_path).expect("reopen db");
-    assert_eq!(reopened.schema_version().expect("version"), 10);
+    assert_eq!(reopened.schema_version().expect("version"), 11);
 
     // Verify auxiliary tables accept writes cleanly.
     reopened
@@ -1329,6 +1329,9 @@ fn phase2_message_dao_and_account_creation_enforce_camel_case_and_zero_plaintext
             list_id: None,
             list_unsubscribe: None,
             list_unsub_post: None,
+            folder_role: None,
+            remote_msg_id: None,
+            body_truncated: false,
             category_id: "finance".to_owned(),
             urgency: Urgency::Digest,
             triage_source: TriageSource::L1Decision,
@@ -1537,6 +1540,9 @@ fn create_account_and_sync_batch_are_atomic_and_preserve_local_triage() {
         list_id: None,
         list_unsubscribe: None,
         list_unsub_post: None,
+        folder_role: None,
+        remote_msg_id: None,
+        body_truncated: false,
         category_id: "finance".to_owned(),
         urgency: Urgency::Instant,
         triage_source: TriageSource::UserMark,
@@ -1556,6 +1562,7 @@ fn create_account_and_sync_batch_are_atomic_and_preserve_local_triage() {
                 highest_modseq: Some(1),
                 last_seen_uid: 77,
                 updated_at: 1_700_000_101,
+                ..SyncCheckpointRecord::default()
             },
         )
         .expect("initial batch");
@@ -1582,6 +1589,7 @@ fn create_account_and_sync_batch_are_atomic_and_preserve_local_triage() {
                 highest_modseq: Some(2),
                 last_seen_uid: 77,
                 updated_at: 1_700_000_200,
+                ..SyncCheckpointRecord::default()
             },
         )
         .expect("resync batch");
@@ -1638,6 +1646,9 @@ fn phase3b_4a_sql_backfill_and_audit_columns() {
             list_id: Some("list.sql.example".to_owned()),
             list_unsubscribe: None,
             list_unsub_post: None,
+            folder_role: None,
+            remote_msg_id: None,
+            body_truncated: false,
             category_id: "finance".to_owned(),
             urgency: Urgency::Digest,
             triage_source: TriageSource::L2Llm,
@@ -1862,6 +1873,9 @@ fn polish_folder_filtering_counts_starred_restore_spam_and_delete_account() {
                 list_id: None,
                 list_unsubscribe: None,
                 list_unsub_post: None,
+                folder_role: None,
+                remote_msg_id: None,
+                body_truncated: false,
                 category_id: "work".to_owned(),
                 urgency: Urgency::Digest,
                 triage_source: TriageSource::Fallback,
@@ -2080,6 +2094,7 @@ fn polish_folder_filtering_counts_starred_restore_spam_and_delete_account() {
             highest_modseq: None,
             last_seen_uid: 5,
             updated_at: 1_780_000_000,
+            ..SyncCheckpointRecord::default()
         })
         .expect("upsert checkpoint");
 
@@ -2192,7 +2207,7 @@ fn migration_v8_clears_legacy_trash_deleted_local_flag() {
     drop(storage);
 
     let migrated = Storage::open(&db_path).expect("migrate v7 -> v8");
-    assert_eq!(migrated.schema_version().expect("version"), 10);
+    assert_eq!(migrated.schema_version().expect("version"), 11);
     let list = migrated
         .list_messages(&crate::dto::ListMessagesRequest {
             folder_role: Some("trash".to_owned()),
@@ -2281,6 +2296,8 @@ fn rfc3339_unix_secs_serializes_utc_and_validates_calendar_strictly() {
         has_remote_images: false,
         remote_image_count: 0,
         attachments: Vec::new(),
+        has_otp: false,
+        body_truncated: false,
     };
     let det_val = serde_json::to_value(&detail).expect("serialize detail");
     assert_eq!(det_val["receivedAt"], "2024-02-29T00:00:00Z");
@@ -2544,7 +2561,7 @@ fn sqlite_v9_migration_adds_account_folder_and_starred_keyset_indexes() {
     drop(storage);
 
     let migrated = Storage::open(&db_path).expect("migrate v8 -> v9");
-    assert_eq!(migrated.schema_version().expect("version"), 10);
+    assert_eq!(migrated.schema_version().expect("version"), 11);
     let idx_count: i64 = migrated
         .conn
         .query_row(
@@ -2665,6 +2682,9 @@ fn list_messages_keyset_cursor_survives_top_inserts_and_mid_deletes() {
                 list_id: None,
                 list_unsubscribe: None,
                 list_unsub_post: None,
+                folder_role: None,
+                remote_msg_id: None,
+                body_truncated: false,
                 category_id: "work".to_owned(),
                 urgency: Urgency::Digest,
                 triage_source: TriageSource::Fallback,
@@ -2834,13 +2854,14 @@ fn sqlite_v10_migration_upgrades_v9_idempotently_and_enforces_constraints() {
 
     // Simulate a genuine V9 SQLite database without any V10 columns, table, or indexes.
     {
-        let storage = Storage::open(&db_path).expect("open fresh v10");
-        assert_eq!(storage.schema_version().expect("v10"), 10);
+        let storage = Storage::open(&db_path).expect("open fresh v11");
+        assert_eq!(storage.schema_version().expect("v11"), 11);
     }
     {
         let conn = Connection::open(&db_path).expect("raw sqlite");
         conn.execute_batch(
             "PRAGMA foreign_keys = OFF;
+             DROP INDEX IF EXISTS idx_messages_account_remote_msg_id;
              DROP INDEX IF EXISTS idx_messages_rfc_message_id;
              DROP INDEX IF EXISTS idx_digest_buffer_batch;
              DROP INDEX IF EXISTS idx_outbound_replies_parent_created;
@@ -2849,16 +2870,21 @@ fn sqlite_v10_migration_upgrades_v9_idempotently_and_enforces_constraints() {
              ALTER TABLE messages DROP COLUMN reply_to_email;
              ALTER TABLE messages DROP COLUMN in_reply_to;
              ALTER TABLE messages DROP COLUMN references_header;
+             ALTER TABLE messages DROP COLUMN remote_msg_id;
+             ALTER TABLE messages DROP COLUMN body_truncated;
+             ALTER TABLE sync_checkpoints DROP COLUMN initial_sync_completed;
+             ALTER TABLE sync_checkpoints DROP COLUMN backfill_oldest_uid;
+             ALTER TABLE sync_checkpoints DROP COLUMN backfill_target_uid;
              ALTER TABLE digest_buffer DROP COLUMN flush_batch_id;
              ALTER TABLE notification_policy DROP COLUMN digest_delivery_mode;
-             DELETE FROM schema_migrations WHERE version = 10;",
+             DELETE FROM schema_migrations WHERE version >= 10;",
         )
         .expect("downgrade to v9");
     }
 
-    // 1. Upgrade V9 -> V10 cleanly.
-    let mut migrated = Storage::open(&db_path).expect("migrate v9 -> v10");
-    assert_eq!(migrated.schema_version().expect("version"), 10);
+    // 1. Upgrade V9 -> V11 cleanly.
+    let mut migrated = Storage::open(&db_path).expect("migrate v9 -> v11");
+    assert_eq!(migrated.schema_version().expect("version"), 11);
 
     let tables = migrated.list_table_names().expect("tables");
     assert!(
@@ -2980,13 +3006,13 @@ fn sqlite_v10_migration_upgrades_v9_idempotently_and_enforces_constraints() {
         "outbound_replies must cascade on account delete"
     );
 
-    // 4. Re-run migration even if schema_migrations lost row 10 (column guard idempotency).
+    // 4. Re-run migration even if schema_migrations lost row 10/11 (column guard idempotency).
     migrated
-        .execute_raw_sql("DELETE FROM schema_migrations WHERE version = 10;")
-        .expect("drop v10 marker");
+        .execute_raw_sql("DELETE FROM schema_migrations WHERE version >= 10;")
+        .expect("drop v10+ markers");
     drop(migrated);
     let reopened = Storage::open(&db_path).expect("idempotent re-migration");
-    assert_eq!(reopened.schema_version().expect("version"), 10);
+    assert_eq!(reopened.schema_version().expect("version"), 11);
 }
 
 #[test]
@@ -3196,6 +3222,9 @@ fn quick_reply_idempotency_local_sent_isolation_cleanup_guard_and_reply_capable(
         list_id: None,
         list_unsubscribe: None,
         list_unsub_post: None,
+        folder_role: None,
+        remote_msg_id: None,
+        body_truncated: false,
         category_id: "work".to_owned(),
         urgency: Urgency::Instant,
         triage_source: TriageSource::Fallback,
@@ -3227,6 +3256,9 @@ fn quick_reply_idempotency_local_sent_isolation_cleanup_guard_and_reply_capable(
         list_id: None,
         list_unsubscribe: Some("<https://news.example/unsub>".to_owned()),
         list_unsub_post: None,
+        folder_role: None,
+        remote_msg_id: None,
+        body_truncated: false,
         category_id: "work".to_owned(),
         urgency: Urgency::Digest,
         triage_source: TriageSource::Fallback,
@@ -3258,6 +3290,9 @@ fn quick_reply_idempotency_local_sent_isolation_cleanup_guard_and_reply_capable(
         list_id: None,
         list_unsubscribe: None,
         list_unsub_post: None,
+        folder_role: None,
+        remote_msg_id: None,
+        body_truncated: false,
         category_id: "work".to_owned(),
         urgency: Urgency::Digest,
         triage_source: TriageSource::Fallback,
@@ -3321,6 +3356,9 @@ fn quick_reply_idempotency_local_sent_isolation_cleanup_guard_and_reply_capable(
         list_id: None,
         list_unsubscribe: None,
         list_unsub_post: None,
+        folder_role: None,
+        remote_msg_id: None,
+        body_truncated: false,
         category_id: "work".to_owned(),
         urgency: Urgency::Digest,
         triage_source: TriageSource::Fallback,
@@ -3441,6 +3479,7 @@ fn quick_reply_idempotency_local_sent_isolation_cleanup_guard_and_reply_capable(
             highest_modseq: None,
             last_seen_uid: 0,
             updated_at: now + 10,
+            ..SyncCheckpointRecord::default()
         },
     )
     .expect("uidvalidity reset");
@@ -3764,4 +3803,641 @@ fn jso444_digest_three_phase_flush_handles_stale_rows_stacking_and_batch_query()
             .map(|b| b.delivery_mode),
         Some(DigestDeliveryMode::SingleSummaryCard)
     );
+}
+
+#[test]
+fn jso451_schema_v11_migrates_checkpoints_messages_fts_and_enforces_foreign_keys()
+ {
+    use crate::{NewMessageRecord, SyncCheckpointRecord};
+    use rusqlite::Connection;
+
+    let dir = TempDir::new().expect("tempdir");
+    let db_path = dir.path().join("tuulik-v10-to-v11.db");
+
+    // 1. Seed a genuine v10 database with accounts, sync_checkpoints,
+    //    messages (including OTP + FTS5 + child rows), then downgrade to v10.
+    {
+        let mut storage = Storage::open(&db_path).expect("open fresh");
+        assert_eq!(storage.schema_version().expect("v11"), 11);
+
+        storage
+            .insert_account(&NewAccount {
+                id: "acc-v11".to_owned(),
+                email: "v11@tuulik.test".to_owned(),
+                display_name: "V11 User".to_owned(),
+                provider_id: "gmail".to_owned(),
+                auth_mode: AuthMode::AppPassword,
+                credential_ref: "tuulik.mail:acc-v11".to_owned(),
+                imap_host: "imap.gmail.com".to_owned(),
+                imap_port: 993,
+                smtp_host: "smtp.gmail.com".to_owned(),
+                smtp_port: 465,
+                sync_status: SyncStatus::Idle,
+                last_sync_at: None,
+                created_at: 1_700_000_000,
+            })
+            .expect("insert account");
+
+        storage
+            .upsert_sync_checkpoint(&SyncCheckpointRecord {
+                account_id: "acc-v11".to_owned(),
+                folder: "INBOX".to_owned(),
+                uid_validity: Some(100),
+                highest_modseq: Some(200),
+                last_seen_uid: 55,
+                updated_at: 1_700_000_100,
+                initial_sync_completed: false,
+                backfill_oldest_uid: None,
+                backfill_target_uid: None,
+            })
+            .expect("insert inbox cp");
+        storage
+            .upsert_sync_checkpoint(&SyncCheckpointRecord {
+                account_id: "acc-v11".to_owned(),
+                folder: "Archive".to_owned(),
+                uid_validity: Some(101),
+                highest_modseq: None,
+                last_seen_uid: 0,
+                updated_at: 1_700_000_100,
+                initial_sync_completed: false,
+                backfill_oldest_uid: None,
+                backfill_target_uid: None,
+            })
+            .expect("insert archive cp");
+
+        storage
+            .upsert_message_record(&NewMessageRecord {
+                id: "msg-v10-fts".to_owned(),
+                account_id: "acc-v11".to_owned(),
+                remote_uid: 10,
+                thread_id: "thr-v10".to_owned(),
+                rfc_message_id: Some("<v10@tuulik.test>".to_owned()),
+                reply_to_email: None,
+                in_reply_to: None,
+                references_header: None,
+                from_name: Some("Security".to_owned()),
+                from_email: "sec@tuulik.test".to_owned(),
+                from_domain: "tuulik.test".to_owned(),
+                to_emails: vec!["v11@tuulik.test".to_owned()],
+                cc_emails: Vec::new(),
+                subject: "跨版本全文检索验证 MigrationTokenXYZ".to_owned(),
+                snippet: "验证码 731904".to_owned(),
+                body_text: "您的 MigrationTokenXYZ 验证码为 731904".to_owned(),
+                body_html: None,
+                attachments: Vec::new(),
+                list_id: None,
+                list_unsubscribe: None,
+                list_unsub_post: None,
+                folder_role: None,
+                remote_msg_id: None,
+                body_truncated: false,
+                category_id: "verification".to_owned(),
+                urgency: Urgency::Instant,
+                triage_source: TriageSource::L0Rule,
+                is_read: false,
+                is_starred: false,
+                received_at: 1_700_000_200,
+            })
+            .expect("insert v10 msg");
+
+        storage
+            .execute_raw_sql(
+                "UPDATE messages SET extracted_otp = '994411' WHERE id = 'msg-v10-fts';
+                 INSERT INTO message_behaviors (id, message_id, action, created_at)
+                 VALUES ('beh-1', 'msg-v10-fts', 'opened', 1700000250);",
+            )
+            .expect("seed otp and fk child row");
+        let _ = &mut storage;
+    }
+
+    // Downgrade on-disk schema to v10 layout (UNIQUE(account_id, remote_uid),
+    // without v11 columns/indexes).
+    {
+        let conn = Connection::open(&db_path).expect("raw sqlite");
+        conn.execute_batch(
+            "PRAGMA foreign_keys = OFF;
+             DROP INDEX IF EXISTS idx_messages_account_remote_msg_id;
+             CREATE TABLE messages_v10 AS SELECT
+                id, account_id, remote_uid, thread_id, from_name, from_email,
+                from_domain, subject, snippet, body_text, body_html_sanitized,
+                extracted_otp, is_read, is_starred, is_deleted_local,
+                category_id, urgency, triage_source, ai_summary, received_at,
+                opened_at, cleaned_at, created_at, to_json, cc_json,
+                attachments_json, has_remote_images, remote_image_count,
+                list_id, subject_fingerprint, triage_confidence, merge_eligible,
+                list_unsubscribe, list_unsub_post, folder_role, remote_folder,
+                remote_uid_valid, rfc_message_id, reply_to_email, in_reply_to,
+                references_header
+             FROM messages;
+             DROP TABLE messages;
+             ALTER TABLE messages_v10 RENAME TO messages;
+             ALTER TABLE sync_checkpoints DROP COLUMN initial_sync_completed;
+             ALTER TABLE sync_checkpoints DROP COLUMN backfill_oldest_uid;
+             ALTER TABLE sync_checkpoints DROP COLUMN backfill_target_uid;
+             DELETE FROM schema_migrations WHERE version >= 11;",
+        )
+        .expect("downgrade to v10");
+    }
+
+    // 2. Upgrade v10 -> v11.
+    let migrated = Storage::open(&db_path).expect("migrate v10 -> v11");
+    assert_eq!(migrated.schema_version().expect("version"), 11);
+
+    // Verify PRAGMA foreign_keys = ON was restored unconditionally.
+    let fk_enabled: i64 = migrated
+        .conn
+        .query_row("PRAGMA foreign_keys", [], |r| r.get(0))
+        .expect("pragma foreign_keys");
+    assert_eq!(fk_enabled, 1, "PRAGMA foreign_keys must be restored to ON");
+
+    // Verify legacy last_seen_uid > 0 checkpoint was marked initial_sync_completed = 1
+    // and backfill_target_uid = 0, while last_seen_uid == 0 remained 0.
+    let inbox_cp = migrated
+        .get_sync_checkpoint("acc-v11", "INBOX")
+        .expect("get inbox cp")
+        .expect("inbox cp exists");
+    assert!(inbox_cp.initial_sync_completed);
+    assert_eq!(inbox_cp.backfill_target_uid, Some(0));
+
+    let archive_cp = migrated
+        .get_sync_checkpoint("acc-v11", "Archive")
+        .expect("get archive cp")
+        .expect("archive cp exists");
+    assert!(!archive_cp.initial_sync_completed);
+    assert_eq!(archive_cp.backfill_target_uid, None);
+
+    // Verify all 12 messages indexes & 3 FTS triggers exist.
+    let idx_count: i64 = migrated
+        .conn
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master
+             WHERE type = 'index' AND tbl_name = 'messages'
+               AND name LIKE 'idx_messages_%'",
+            [],
+            |r| r.get(0),
+        )
+        .expect("count message indexes");
+    assert_eq!(idx_count, 12, "expected all 12 idx_messages_* indexes");
+
+    let trigger_count: i64 = migrated
+        .conn
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master
+             WHERE type = 'trigger' AND tbl_name = 'messages'",
+            [],
+            |r| r.get(0),
+        )
+        .expect("count triggers");
+    assert_eq!(trigger_count, 3, "expected 3 FTS5 triggers on messages");
+
+    // Verify existing messages_fts index was NOT destroyed during v11 migration.
+    let hits = migrated
+        .search_messages_filtered(&crate::SearchMessagesRequest {
+            query: "MigrationTokenXYZ".to_owned(),
+            ..crate::SearchMessagesRequest::default()
+        })
+        .expect("fts search after v11 migration");
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].id, "msg-v10-fts");
+
+    // Verify same remote_uid = 10 can coexist across different remote_folders.
+    let mut migrated = migrated;
+    migrated
+        .apply_synced_folder_batch(
+            "acc-v11",
+            false,
+            &[NewMessageRecord {
+                id: "msg-v11-archive-uid10".to_owned(),
+                account_id: "acc-v11".to_owned(),
+                remote_uid: 10,
+                thread_id: "thr-arch-10".to_owned(),
+                rfc_message_id: None,
+                reply_to_email: None,
+                in_reply_to: None,
+                references_header: None,
+                from_name: Some("Archive".to_owned()),
+                from_email: "arch@tuulik.test".to_owned(),
+                from_domain: "tuulik.test".to_owned(),
+                to_emails: vec!["v11@tuulik.test".to_owned()],
+                cc_emails: Vec::new(),
+                subject: "Archived UID 10".to_owned(),
+                snippet: "Same UID different folder".to_owned(),
+                body_text: "Archived body".to_owned(),
+                body_html: None,
+                attachments: Vec::new(),
+                list_id: None,
+                list_unsubscribe: None,
+                list_unsub_post: None,
+                folder_role: Some(crate::FolderRole::Archive),
+                remote_msg_id: Some("gm-123456".to_owned()),
+                body_truncated: true,
+                category_id: "work".to_owned(),
+                urgency: Urgency::Digest,
+                triage_source: TriageSource::Fallback,
+                is_read: true,
+                is_starred: false,
+                received_at: 1_700_000_300,
+            }],
+            &SyncCheckpointRecord {
+                account_id: "acc-v11".to_owned(),
+                folder: "Archive".to_owned(),
+                uid_validity: Some(101),
+                highest_modseq: None,
+                last_seen_uid: 10,
+                updated_at: 1_700_000_300,
+                initial_sync_completed: true,
+                backfill_oldest_uid: Some(5),
+                backfill_target_uid: Some(1),
+            },
+        )
+        .expect("same remote_uid in Archive must coexist with INBOX");
+
+    let arch_detail = migrated
+        .get_message_detail("msg-v11-archive-uid10")
+        .expect("query arch detail")
+        .expect("arch detail exists");
+    assert_eq!(arch_detail.folder_role, "archive");
+    assert!(arch_detail.body_truncated);
+    assert!(!arch_detail.has_otp);
+
+    let otp_detail = migrated
+        .get_message_detail("msg-v10-fts")
+        .expect("query otp detail")
+        .expect("otp detail exists");
+    assert!(otp_detail.has_otp);
+    let otp_detail_json = serde_json::to_string(&otp_detail).expect("json");
+    assert!(
+        !otp_detail_json.contains("994411")
+            && !otp_detail_json.contains("extractedOtp"),
+        "MessageDetailDto JSON must NEVER contain plaintext OTP"
+    );
+
+    // 3. Re-running migration idempotently preserves everything.
+    migrated
+        .execute_raw_sql("DELETE FROM schema_migrations WHERE version = 11;")
+        .expect("drop v11 marker");
+    drop(migrated);
+    let reopened = Storage::open(&db_path).expect("idempotent v11 re-run");
+    assert_eq!(reopened.schema_version().expect("version"), 11);
+    assert_eq!(
+        reopened
+            .get_message_otp_secret("msg-v10-fts")
+            .expect("get otp secret")
+            .as_deref()
+            .map(String::as_str),
+        Some("994411")
+    );
+}
+
+#[test]
+fn jso451_record_remote_folder_move_avoids_unique_collision_without_copyuid() {
+    use std::collections::BTreeMap;
+
+    use crate::{FolderRole, NewMessageRecord};
+
+    let mut storage = Storage::open_in_memory().expect("open memory");
+    storage
+        .insert_account(&NewAccount {
+            id: "acc-move".to_owned(),
+            email: "move@tuulik.test".to_owned(),
+            display_name: "Move User".to_owned(),
+            provider_id: "gmail".to_owned(),
+            auth_mode: AuthMode::AppPassword,
+            credential_ref: "tuulik.mail:acc-move".to_owned(),
+            imap_host: "imap.gmail.com".to_owned(),
+            imap_port: 993,
+            smtp_host: "smtp.gmail.com".to_owned(),
+            smtp_port: 465,
+            sync_status: SyncStatus::Idle,
+            last_sync_at: None,
+            created_at: 1_700_000_000,
+        })
+        .expect("insert account");
+
+    let make_msg = |id: &str, folder_role: Option<FolderRole>, uid: i64| {
+        NewMessageRecord {
+            id: id.to_owned(),
+            account_id: "acc-move".to_owned(),
+            remote_uid: uid,
+            thread_id: format!("thr-{id}"),
+            rfc_message_id: None,
+            reply_to_email: None,
+            in_reply_to: None,
+            references_header: None,
+            from_name: None,
+            from_email: "sender@tuulik.test".to_owned(),
+            from_domain: "tuulik.test".to_owned(),
+            to_emails: vec!["move@tuulik.test".to_owned()],
+            cc_emails: Vec::new(),
+            subject: format!("Subject {id}"),
+            snippet: "Snippet".to_owned(),
+            body_text: "Body".to_owned(),
+            body_html: None,
+            attachments: Vec::new(),
+            list_id: None,
+            list_unsubscribe: None,
+            list_unsub_post: None,
+            folder_role,
+            remote_msg_id: None,
+            body_truncated: false,
+            category_id: "work".to_owned(),
+            urgency: Urgency::Digest,
+            triage_source: TriageSource::Fallback,
+            is_read: false,
+            is_starred: false,
+            received_at: 1_700_000_000,
+        }
+    };
+
+    // Seed UID 10 in INBOX and UID 10 already in Trash.
+    storage
+        .apply_synced_folder_batch(
+            "acc-move",
+            false,
+            &[make_msg("msg-inbox-10", Some(FolderRole::Inbox), 10)],
+            &crate::SyncCheckpointRecord {
+                account_id: "acc-move".to_owned(),
+                folder: "INBOX".to_owned(),
+                ..crate::SyncCheckpointRecord::default()
+            },
+        )
+        .expect("seed inbox uid 10");
+    storage
+        .apply_synced_folder_batch(
+            "acc-move",
+            false,
+            &[
+                make_msg("msg-trash-10", Some(FolderRole::Trash), 10),
+                make_msg("msg-trash-20", Some(FolderRole::Trash), 20),
+            ],
+            &crate::SyncCheckpointRecord {
+                account_id: "acc-move".to_owned(),
+                folder: "Trash".to_owned(),
+                ..crate::SyncCheckpointRecord::default()
+            },
+        )
+        .expect("seed trash uid 10 & 20");
+
+    // Also seed whitespace-only extracted_otp and ensure has_otp stays false.
+    storage
+        .execute_raw_sql(
+            "UPDATE messages SET extracted_otp = '   ' WHERE id = 'msg-trash-10';",
+        )
+        .expect("set whitespace otp");
+    let trash_detail = storage
+        .get_message_detail("msg-trash-10")
+        .expect("detail")
+        .expect("exists");
+    assert!(!trash_detail.has_otp);
+    assert!(
+        storage
+            .get_message_otp_secret("msg-trash-10")
+            .expect("secret")
+            .is_none()
+    );
+
+    // 1. Empty COPYUID when Trash already has remote_uid = 10 must allocate
+    //    a negative placeholder UID without violating UNIQUE(account_id, remote_folder, remote_uid).
+    let moved_empty = storage
+        .record_remote_folder_move(
+            "acc-move",
+            &["msg-inbox-10".to_owned()],
+            &[10],
+            "Trash",
+            &BTreeMap::new(),
+        )
+        .expect("move without copyuid must avoid unique constraint collision");
+    assert_eq!(moved_empty, 1);
+
+    let (moved_folder, moved_uid, uid_valid): (String, i64, i64) = storage
+        .conn
+        .query_row(
+            "SELECT remote_folder, remote_uid, remote_uid_valid
+             FROM messages WHERE id = 'msg-inbox-10'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .expect("query moved row");
+    assert_eq!(moved_folder, "Trash");
+    assert_eq!(moved_uid, -1);
+    assert_eq!(uid_valid, 0);
+
+    // 2. Also verify colliding COPYUID falls back cleanly with second negative UID.
+    storage
+        .apply_synced_folder_batch(
+            "acc-move",
+            false,
+            &[make_msg("msg-inbox-20", Some(FolderRole::Inbox), 20)],
+            &crate::SyncCheckpointRecord {
+                account_id: "acc-move".to_owned(),
+                folder: "INBOX".to_owned(),
+                ..crate::SyncCheckpointRecord::default()
+            },
+        )
+        .expect("seed inbox uid 20");
+    let mut colliding_copyuid = BTreeMap::new();
+    colliding_copyuid.insert(20_u32, 10_u32);
+    let moved_colliding = storage
+        .record_remote_folder_move(
+            "acc-move",
+            &["msg-inbox-20".to_owned()],
+            &[20],
+            "Trash",
+            &colliding_copyuid,
+        )
+        .expect("colliding copyuid fallback must allocate -2");
+    assert_eq!(moved_colliding, 1);
+
+    let (moved_uid2, uid_valid2): (i64, i64) = storage
+        .conn
+        .query_row(
+            "SELECT remote_uid, remote_uid_valid
+             FROM messages WHERE id = 'msg-inbox-20'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .expect("query moved row 2");
+    assert_eq!(moved_uid2, -2);
+    assert_eq!(uid_valid2, 0);
+}
+
+#[test]
+fn jso451_service_contracts_otp_folder_sync_states_and_system_notifications() {
+    use std::sync::{Arc, Condvar, Mutex};
+    use std::thread;
+
+    use crate::adapters::{
+        NotificationPayload, NotificationSink, PlatformAdapters,
+    };
+    use crate::dto::{
+        ListFolderSyncStatesRequest, TriggerAccountSyncRequest,
+        TriggerSyncResponseDto,
+    };
+    use crate::dto_phase3::NotificationPolicyDto;
+    use crate::{FolderRole, SyncCheckpointRecord, SyncErrorKind};
+
+    #[derive(Debug, Default)]
+    struct GateSink {
+        sent: Mutex<Vec<NotificationPayload>>,
+        state: Mutex<(bool, bool)>,
+        cv: Condvar,
+    }
+
+    impl NotificationSink for GateSink {
+        fn send(&self, payload: &NotificationPayload) -> Result<(), CoreError> {
+            let mut st = self.state.lock().expect("lock");
+            st.0 = true;
+            self.cv.notify_all();
+            while !st.1 {
+                st = self.cv.wait(st).expect("wait");
+            }
+            drop(st);
+
+            self.sent.lock().expect("lock").push(payload.clone());
+            Ok(())
+        }
+    }
+
+    let sink = Arc::new(GateSink::default());
+    let mut adapters = PlatformAdapters::headless_default();
+    adapters.notification_sink = sink.clone();
+
+    let svc = Arc::new(TuulikService::new(
+        Storage::open_in_memory().expect("db"),
+        adapters,
+        BatchedApprovalPolicy::default(),
+        ServiceRuntimeInfo::default(),
+    ));
+
+    // Seed account + folder sync checkpoints + OTP message.
+    svc.upsert_sync_checkpoint(&SyncCheckpointRecord {
+        account_id: "acc-missing".to_owned(),
+        folder: "INBOX".to_owned(),
+        ..SyncCheckpointRecord::default()
+    })
+    .expect_err("FK must reject unknown account");
+
+    svc.add_account(&NewAccount {
+        id: "acc-pr0".to_owned(),
+        email: "pr0@tuulik.test".to_owned(),
+        display_name: "PR0".to_owned(),
+        provider_id: "gmail".to_owned(),
+        auth_mode: AuthMode::AppPassword,
+        credential_ref: "tuulik.mail:acc-pr0".to_owned(),
+        imap_host: "imap.gmail.com".to_owned(),
+        imap_port: 993,
+        smtp_host: "smtp.gmail.com".to_owned(),
+        smtp_port: 465,
+        sync_status: SyncStatus::Idle,
+        last_sync_at: None,
+        created_at: 1_700_000_000,
+    })
+    .expect("create account");
+
+    svc.upsert_sync_checkpoint(&SyncCheckpointRecord {
+        account_id: "acc-pr0".to_owned(),
+        folder: "[Gmail]/All Mail".to_owned(),
+        uid_validity: Some(55),
+        highest_modseq: None,
+        last_seen_uid: 300,
+        updated_at: 1_700_000_000,
+        initial_sync_completed: true,
+        backfill_oldest_uid: Some(50),
+        backfill_target_uid: Some(10),
+    })
+    .expect("upsert checkpoint");
+
+    let states = svc
+        .list_folder_sync_states(&ListFolderSyncStatesRequest {
+            account_id: Some("acc-pr0".to_owned()),
+        })
+        .expect("list_folder_sync_states");
+    assert_eq!(states.states.len(), 1);
+    assert_eq!(states.states[0].folder_role, FolderRole::Archive);
+    assert!(states.states[0].initial_sync_completed);
+    assert!(states.states[0].has_more_remote);
+    assert_eq!(states.states[0].backfill_oldest_uid, Some(50));
+
+    // Verify TriggerSyncRequest / TriggerSyncResponseDto / SyncErrorKind camelCase.
+    let req: TriggerAccountSyncRequest = serde_json::from_str(
+        r#"{"accountId":"acc-1","folderRole":"spam","fetchOlder":true}"#,
+    )
+    .expect("parse TriggerAccountSyncRequest");
+    assert_eq!(req.folder_role, Some(FolderRole::Spam));
+    assert!(req.fetch_older);
+    let resp: TriggerSyncResponseDto = serde_json::from_str(
+        r#"{"syncedAccounts":1,"fetchedMessages":0,"errors":[],"acceptedAccounts":["acc-1"],"inProgressAccounts":[]}"#,
+    )
+    .expect("parse TriggerSyncResponseDto");
+    assert_eq!(resp.accepted_accounts, vec!["acc-1"]);
+    assert_eq!(SyncErrorKind::TlsOrNetwork.as_str(), "tls_or_network");
+
+    // Configure quiet hours and test global_silent_mode + lock-free dispatch.
+    svc.save_notification_policy(&NotificationPolicyDto {
+        quiet_hours_enabled: true,
+        quiet_hours_start: "22:00".to_owned(),
+        quiet_hours_end: "08:00".to_owned(),
+        ..NotificationPolicyDto::default()
+    })
+    .expect("save policy");
+
+    let alert = NotificationPayload {
+        title: "Sync Alert".to_owned(),
+        body: "Need reauth".to_owned(),
+        urgency: Urgency::Instant,
+        otp_code: None,
+        target: None,
+        thread_group_id: None,
+        silent_delivery: false,
+        reply_capable: false,
+        digest_batch_id: None,
+    };
+
+    // Suppressed during quiet hours.
+    assert!(
+        !svc.send_system_notification(&alert, Some("23:30"))
+            .expect("quiet hours")
+    );
+
+    // Suppressed under global_silent_mode.
+    svc.set_global_silent_mode(true);
+    assert!(svc.is_global_silent_mode());
+    assert!(
+        !svc.send_system_notification(&alert, Some("12:00"))
+            .expect("global silent")
+    );
+
+    // Urgency::Silent always suppressed.
+    svc.set_global_silent_mode(false);
+    let mut silent_alert = alert.clone();
+    silent_alert.urgency = Urgency::Silent;
+    assert!(
+        !svc.send_system_notification(&silent_alert, Some("12:00"))
+            .expect("silent urgency")
+    );
+
+    // Allowed outside quiet hours and releases DB lock before notification_sink.send!
+    let svc_bg = Arc::clone(&svc);
+    let handle = thread::spawn(move || {
+        svc_bg
+            .send_system_notification(&alert, Some("12:00"))
+            .expect("send system notification")
+    });
+
+    let mut st = sink.state.lock().expect("lock");
+    while !st.0 {
+        st = sink.cv.wait(st).expect("wait inside");
+    }
+    drop(st);
+
+    // DB lock must NOT be held while NotificationSink::send is blocked!
+    let _ = svc.list_accounts().expect("storage lock must be free");
+
+    let mut st = sink.state.lock().expect("lock");
+    st.1 = true;
+    sink.cv.notify_all();
+    drop(st);
+
+    assert!(handle.join().expect("join"));
+    assert_eq!(sink.sent.lock().expect("lock").len(), 1);
 }

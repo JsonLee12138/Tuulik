@@ -16,6 +16,152 @@ const SCHEMA_VERSION_7: i64 = 7;
 const SCHEMA_VERSION_8: i64 = 8;
 const SCHEMA_VERSION_9: i64 = 9;
 const SCHEMA_VERSION_10: i64 = 10;
+const SCHEMA_VERSION_11: i64 = 11;
+
+const MIGRATION_V11_SYNC_CHECKPOINT_COLUMNS: &[(&str, &str)] = &[
+    (
+        "initial_sync_completed",
+        "ALTER TABLE sync_checkpoints ADD COLUMN initial_sync_completed INTEGER NOT NULL DEFAULT 0;",
+    ),
+    (
+        "backfill_oldest_uid",
+        "ALTER TABLE sync_checkpoints ADD COLUMN backfill_oldest_uid INTEGER;",
+    ),
+    (
+        "backfill_target_uid",
+        "ALTER TABLE sync_checkpoints ADD COLUMN backfill_target_uid INTEGER;",
+    ),
+];
+
+const MIGRATION_V11_CREATE_MESSAGES_SQL: &str = r"
+DROP TABLE IF EXISTS messages_v11;
+
+CREATE TABLE messages_v11 (
+    id                  TEXT PRIMARY KEY,
+    account_id          TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    remote_uid          INTEGER NOT NULL,
+    thread_id           TEXT NOT NULL,
+    from_name           TEXT,
+    from_email          TEXT NOT NULL,
+    from_domain         TEXT NOT NULL,
+    subject             TEXT NOT NULL DEFAULT '',
+    snippet             TEXT NOT NULL DEFAULT '',
+    body_text           TEXT NOT NULL DEFAULT '',
+    body_html_sanitized TEXT,
+    extracted_otp       TEXT,
+    is_read             INTEGER NOT NULL DEFAULT 0,
+    is_starred          INTEGER NOT NULL DEFAULT 0,
+    is_deleted_local    INTEGER NOT NULL DEFAULT 0,
+    category_id         TEXT NOT NULL REFERENCES categories(id),
+    urgency             TEXT NOT NULL,
+    triage_source       TEXT NOT NULL,
+    ai_summary          TEXT,
+    received_at         INTEGER NOT NULL,
+    opened_at           INTEGER,
+    cleaned_at          INTEGER,
+    created_at          INTEGER NOT NULL,
+    to_json             TEXT NOT NULL DEFAULT '[]',
+    cc_json             TEXT NOT NULL DEFAULT '[]',
+    attachments_json    TEXT NOT NULL DEFAULT '[]',
+    has_remote_images   INTEGER NOT NULL DEFAULT 0,
+    remote_image_count  INTEGER NOT NULL DEFAULT 0,
+    list_id             TEXT,
+    subject_fingerprint TEXT NOT NULL DEFAULT '',
+    triage_confidence   REAL NOT NULL DEFAULT 0.0,
+    merge_eligible      INTEGER NOT NULL DEFAULT 1,
+    list_unsubscribe    TEXT,
+    list_unsub_post     TEXT,
+    folder_role         TEXT NOT NULL DEFAULT 'inbox',
+    remote_folder       TEXT NOT NULL DEFAULT 'INBOX',
+    remote_uid_valid    INTEGER NOT NULL DEFAULT 1,
+    rfc_message_id      TEXT,
+    reply_to_email      TEXT,
+    in_reply_to         TEXT,
+    references_header   TEXT,
+    remote_msg_id       TEXT,
+    body_truncated      INTEGER NOT NULL DEFAULT 0,
+    UNIQUE(account_id, remote_folder, remote_uid)
+);
+
+INSERT INTO messages_v11 (
+    id, account_id, remote_uid, thread_id, from_name, from_email, from_domain,
+    subject, snippet, body_text, body_html_sanitized, extracted_otp, is_read,
+    is_starred, is_deleted_local, category_id, urgency, triage_source,
+    ai_summary, received_at, opened_at, cleaned_at, created_at, to_json,
+    cc_json, attachments_json, has_remote_images, remote_image_count, list_id,
+    subject_fingerprint, triage_confidence, merge_eligible, list_unsubscribe,
+    list_unsub_post, folder_role, remote_folder, remote_uid_valid,
+    rfc_message_id, reply_to_email, in_reply_to, references_header,
+    remote_msg_id, body_truncated
+)
+SELECT
+    id, account_id, remote_uid, thread_id, from_name, from_email, from_domain,
+    subject, snippet, body_text, body_html_sanitized, extracted_otp, is_read,
+    is_starred, is_deleted_local, category_id, urgency, triage_source,
+    ai_summary, received_at, opened_at, cleaned_at, created_at, to_json,
+    cc_json, attachments_json, has_remote_images, remote_image_count, list_id,
+    subject_fingerprint, triage_confidence, merge_eligible, list_unsubscribe,
+    list_unsub_post, folder_role, remote_folder, remote_uid_valid,
+    rfc_message_id, reply_to_email, in_reply_to, references_header,
+    NULL, 0
+FROM messages;
+
+DROP TABLE messages;
+ALTER TABLE messages_v11 RENAME TO messages;
+";
+
+const MIGRATION_V11_INDEXES_AND_TRIGGERS_SQL: &str = r"
+CREATE INDEX IF NOT EXISTS idx_messages_unified
+    ON messages (received_at DESC, is_deleted_local);
+CREATE INDEX IF NOT EXISTS idx_messages_cat_time
+    ON messages (category_id, received_at DESC, is_read, is_starred);
+CREATE INDEX IF NOT EXISTS idx_messages_thread
+    ON messages (thread_id, received_at ASC);
+CREATE INDEX IF NOT EXISTS idx_messages_account_time
+    ON messages (account_id, received_at DESC, is_deleted_local);
+CREATE INDEX IF NOT EXISTS idx_messages_sender_cat_time
+    ON messages (from_email, category_id, received_at DESC);
+CREATE INDEX IF NOT EXISTS idx_messages_cleanup
+    ON messages (folder_role, is_deleted_local, is_starred, received_at ASC);
+CREATE INDEX IF NOT EXISTS idx_messages_folder_list
+    ON messages (is_deleted_local, folder_role, received_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_messages_starred
+    ON messages (is_deleted_local, is_starred, folder_role, received_at DESC);
+CREATE INDEX IF NOT EXISTS idx_messages_account_folder_list
+    ON messages (is_deleted_local, account_id, folder_role, received_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_messages_starred_keyset
+    ON messages (is_deleted_local, is_starred, received_at DESC, id DESC, folder_role);
+CREATE INDEX IF NOT EXISTS idx_messages_rfc_message_id
+    ON messages (account_id, rfc_message_id);
+CREATE INDEX IF NOT EXISTS idx_messages_account_remote_msg_id
+    ON messages (account_id, remote_msg_id);
+
+CREATE TRIGGER IF NOT EXISTS messages_fts_ai
+AFTER INSERT ON messages BEGIN
+    INSERT INTO messages_fts (
+        message_id, subject, from_name, from_email, body_text, ai_summary
+    ) VALUES (
+        new.id, new.subject, COALESCE(new.from_name, ''),
+        new.from_email, new.body_text, COALESCE(new.ai_summary, '')
+    );
+END;
+
+CREATE TRIGGER IF NOT EXISTS messages_fts_ad
+AFTER DELETE ON messages BEGIN
+    DELETE FROM messages_fts WHERE message_id = old.id;
+END;
+
+CREATE TRIGGER IF NOT EXISTS messages_fts_au
+AFTER UPDATE OF subject, from_name, from_email, body_text, ai_summary ON messages BEGIN
+    DELETE FROM messages_fts WHERE message_id = old.id;
+    INSERT INTO messages_fts (
+        message_id, subject, from_name, from_email, body_text, ai_summary
+    ) VALUES (
+        new.id, new.subject, COALESCE(new.from_name, ''),
+        new.from_email, new.body_text, COALESCE(new.ai_summary, '')
+    );
+END;
+";
 
 const MIGRATION_V10_COLUMNS: &[(&str, &str, &str)] = &[
     (
@@ -750,6 +896,71 @@ impl Storage {
             tx.commit()?;
         }
 
+        if current_version < SCHEMA_VERSION_11 {
+            // `PRAGMA foreign_keys` cannot be changed inside an active
+            // transaction; toggle it outside `migrate_v11_inner` and restore
+            // `ON` unconditionally regardless of success or error.
+            self.conn.execute_batch("PRAGMA foreign_keys = OFF;")?;
+            let migration_res = self.migrate_v11_inner();
+            let restore_res =
+                self.conn.execute_batch("PRAGMA foreign_keys = ON;");
+            migration_res?;
+            restore_res?;
+        }
+
+        Ok(())
+    }
+
+    fn migrate_v11_inner(&mut self) -> Result<(), CoreError> {
+        let tx = self.conn.transaction()?;
+
+        let mut added_initial_sync_completed = false;
+        for &(column, alter_sql) in MIGRATION_V11_SYNC_CHECKPOINT_COLUMNS {
+            if !table_has_column(&tx, "sync_checkpoints", column)? {
+                tx.execute_batch(alter_sql)?;
+                if column == "initial_sync_completed" {
+                    added_initial_sync_completed = true;
+                }
+            }
+        }
+        if added_initial_sync_completed {
+            tx.execute(
+                "UPDATE sync_checkpoints
+                 SET initial_sync_completed = 1,
+                     backfill_target_uid = 0
+                 WHERE last_seen_uid > 0",
+                [],
+            )?;
+        }
+
+        let needs_messages_rebuild =
+            !table_has_column(&tx, "messages", "remote_msg_id")?
+                || !table_has_column(&tx, "messages", "body_truncated")?;
+        if needs_messages_rebuild {
+            tx.execute_batch(MIGRATION_V11_CREATE_MESSAGES_SQL)?;
+        }
+        tx.execute_batch(MIGRATION_V11_INDEXES_AND_TRIGGERS_SQL)?;
+
+        {
+            let mut fk_stmt = tx.prepare("PRAGMA foreign_key_check")?;
+            let mut fk_rows = fk_stmt.query([])?;
+            if let Some(row) = fk_rows.next()? {
+                let table: String = row.get(0)?;
+                let rowid: i64 = row.get(1)?;
+                let parent: String = row.get(2)?;
+                let fkid: i64 = row.get(3)?;
+                return Err(CoreError::Adapter(format!(
+                    "schema v11 foreign_key_check failed: table={table} rowid={rowid} parent={parent} fkid={fkid}"
+                )));
+            }
+        }
+
+        tx.execute(
+            "INSERT OR IGNORE INTO schema_migrations (version, applied_at)
+             VALUES (?1, strftime('%s', 'now'))",
+            params![SCHEMA_VERSION_11],
+        )?;
+        tx.commit()?;
         Ok(())
     }
 

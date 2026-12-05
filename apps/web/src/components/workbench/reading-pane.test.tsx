@@ -80,6 +80,8 @@ function createTauriMockTransport(): TuulikTransport {
     sendQuickReply: (input) => mock.sendQuickReply(input),
     listDigestBatchMessages: (input) => mock.listDigestBatchMessages(input),
     getOutboundReply: (input) => mock.getOutboundReply(input),
+    listFolderSyncStates: (input) => mock.listFolderSyncStates(input),
+    copyMessageOtp: (input) => mock.copyMessageOtp(input),
   };
 }
 

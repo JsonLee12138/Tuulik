@@ -88,6 +88,8 @@ function createTransportStub(overrides: Partial<TuulikTransport> = {}): TuulikTr
       mock.listDigestBatchMessages(input),
     ),
     getOutboundReply: vi.fn((input) => mock.getOutboundReply(input)),
+    listFolderSyncStates: vi.fn((input) => mock.listFolderSyncStates(input)),
+    copyMessageOtp: vi.fn((input) => mock.copyMessageOtp(input)),
     ...overrides,
   };
 }
@@ -347,6 +349,8 @@ describe("CredentialsPanel (JSO-377)", () => {
       listDigestBatchMessages: (input) =>
         baseTransport.listDigestBatchMessages(input),
       getOutboundReply: (input) => baseTransport.getOutboundReply(input),
+      listFolderSyncStates: (input) => baseTransport.listFolderSyncStates(input),
+      copyMessageOtp: (input) => baseTransport.copyMessageOtp(input),
     };
 
     const { queryClient } = renderCredentialsPanel(transport);

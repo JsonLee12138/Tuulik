@@ -17,6 +17,7 @@ use tuulik_core::{
     DeleteRuleResponseDto, DistillationRunSummaryDto, ExecuteCleanupRequest,
     ExecuteCleanupResponseDto, FailedReplyDraftDto, FolderCountsDto,
     ListDigestBatchResponseDto, ListDistillationRunsResponseDto,
+    ListFolderSyncStatesRequest, ListFolderSyncStatesResponseDto,
     ListMessagesRequest, MarkMessageReadResponseDto, MarkMessageTriageRequest,
     MarkMessageTriageResponseDto, MarkNotSpamRequest, MessageDetailDto,
     MessageFolderActionResponseDto, MessageListResponseDto,
@@ -31,13 +32,15 @@ use tuulik_core::{
     SetMessageStarredResponseDto, StartOAuthLoginRequest,
     StartOAuthLoginResponseDto, TestAccountConnectionRequest,
     TestAccountConnectionResponseDto, TraySyncSummaryDto,
-    TriggerSyncResponseDto, UnsubscribeSenderResponseDto,
+    TriggerAccountSyncRequest, TriggerSyncResponseDto,
+    UnsubscribeSenderResponseDto,
 };
 use tuulik_daemon::{
     DEFAULT_CONNECTION_PROBE_IPC_TIMEOUT, DEFAULT_OAUTH_IPC_TIMEOUT,
     DEFAULT_OS_AUTH_TIMEOUT, DEFAULT_QUICK_REPLY_IPC_TIMEOUT,
     DEFAULT_SHUTDOWN_IO_TIMEOUT, DaemonEvent, IpcClient, IpcError,
 };
+use zeroize::Zeroizing;
 
 use crate::daemon_launcher::{DaemonConnectError, DaemonLauncher};
 
@@ -88,6 +91,19 @@ pub trait DaemonBridge: Send + Sync + fmt::Debug {
         &self,
         account_id: Option<&str>,
     ) -> Result<TriggerSyncResponseDto, String>;
+    fn trigger_account_sync_request(
+        &self,
+        req: &TriggerAccountSyncRequest,
+    ) -> Result<TriggerSyncResponseDto, String> {
+        self.trigger_account_sync(req.account_id.as_deref())
+    }
+    fn list_folder_sync_states(
+        &self,
+        req: &ListFolderSyncStatesRequest,
+    ) -> Result<ListFolderSyncStatesResponseDto, String> {
+        let _ = req;
+        Ok(ListFolderSyncStatesResponseDto::default())
+    }
     fn list_messages(
         &self,
         req: &ListMessagesRequest,
@@ -219,6 +235,19 @@ pub trait DaemonBridge: Send + Sync + fmt::Debug {
         &self,
         reply_id: &str,
     ) -> Result<Option<FailedReplyDraftDto>, String>;
+    /// Retrieve plaintext OTP secret in-process only.
+    ///
+    /// Default implementation fails closed so Local IPC JSON bridges never
+    /// transport plaintext OTP secrets across process boundaries.
+    fn get_message_otp_secret(
+        &self,
+        _message_id: &str,
+    ) -> Result<Option<Zeroizing<String>>, String> {
+        Err(
+            "OTP secret access is restricted to embedded desktop runtime"
+                .to_owned(),
+        )
+    }
     fn subscribe_events(
         &self,
     ) -> Option<tokio::sync::broadcast::Receiver<DaemonEvent>> {
@@ -411,6 +440,22 @@ impl DaemonBridge for LiveDaemonBridge {
         self.execute_isolated(DEFAULT_SYNC_IPC_TIMEOUT, |client| {
             client.trigger_account_sync(account_id)
         })
+    }
+
+    fn trigger_account_sync_request(
+        &self,
+        req: &TriggerAccountSyncRequest,
+    ) -> Result<TriggerSyncResponseDto, String> {
+        self.execute_isolated(DEFAULT_SYNC_IPC_TIMEOUT, |client| {
+            client.trigger_account_sync_request(req)
+        })
+    }
+
+    fn list_folder_sync_states(
+        &self,
+        req: &ListFolderSyncStatesRequest,
+    ) -> Result<ListFolderSyncStatesResponseDto, String> {
+        self.execute(|client| client.list_folder_sync_states(req))
     }
 
     fn list_messages(
