@@ -32,11 +32,13 @@ import {
 } from "@/components/ui/popover";
 import { Textarea } from "@/components/ui/textarea";
 import { toast } from "@/components/ui/toast";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import {
   getCategoryDotClass,
   getUrgencyMeta,
   isUrgencyLevel,
 } from "@/lib/format";
+import { getLocalizedCategoryName } from "@/lib/i18n-labels";
 import { cn } from "@/lib/utils";
 import {
   useDeleteRule,
@@ -62,6 +64,8 @@ export interface MarkTriagePopoverProps {
   message: TriageTargetMessage;
   categories: CategorySummary[];
   trigger: ReactElement;
+  tooltip?: string;
+  tooltipSide?: "top" | "bottom" | "left" | "right";
   align?: "start" | "center" | "end";
   side?: "top" | "bottom" | "left" | "right";
 }
@@ -139,6 +143,8 @@ export function MarkTriagePopover({
   message,
   categories,
   trigger,
+  tooltip,
+  tooltipSide = "bottom",
   align = "end",
   side = "bottom",
 }: MarkTriagePopoverProps) {
@@ -242,6 +248,7 @@ export function MarkTriagePopover({
   const initialUrgency = isUrgencyLevel(message.urgency) ? message.urgency : null;
 
   const [open, setOpen] = useState(false);
+  const [tooltipOpen, setTooltipOpen] = useState(false);
   const [trackedMessageId, setTrackedMessageId] = useState(message.id);
   const [categoryId, setCategoryId] = useState(message.categoryId);
   const [urgency, setUrgency] = useState<UrgencyLevel | null>(initialUrgency);
@@ -264,6 +271,7 @@ export function MarkTriagePopover({
   if (trackedMessageId !== message.id) {
     setTrackedMessageId(message.id);
     setOpen(false);
+    setTooltipOpen(false);
     setCategoryId(message.categoryId);
     setUrgency(initialUrgency);
     setScope("singleMessage");
@@ -296,6 +304,7 @@ export function MarkTriagePopover({
   const handleOpenChange = (nextOpen: boolean) => {
     submitSeqRef.current += 1;
     if (nextOpen) {
+      setTooltipOpen(false);
       resetFormFromMessage();
     } else {
       setWarningState(null);
@@ -390,7 +399,10 @@ export function MarkTriagePopover({
         submitSeqRef.current !== seq;
 
       const targetCat = categories.find((cat) => cat.id === result.categoryId);
-      const targetCatName = targetCat?.name ?? result.categoryId;
+      const targetCatName = getLocalizedCategoryName(
+        result.categoryId,
+        targetCat?.name,
+      );
       const urgencyText = formatUrgencyDisplay(
         result.urgency,
         targetCat?.defaultUrgency,
@@ -500,7 +512,19 @@ export function MarkTriagePopover({
 
   return (
     <Popover open={open} onOpenChange={handleOpenChange}>
-      <PopoverTrigger render={trigger} />
+      {tooltip ? (
+        <Tooltip
+          open={open ? false : tooltipOpen}
+          onOpenChange={(nextTooltipOpen) => {
+            setTooltipOpen(open ? false : nextTooltipOpen);
+          }}
+        >
+          <PopoverTrigger render={<TooltipTrigger render={trigger} />} />
+          <TooltipContent side={tooltipSide}>{tooltip}</TooltipContent>
+        </Tooltip>
+      ) : (
+        <PopoverTrigger render={trigger} />
+      )}
       <PopoverContent
         align={align}
         side={side}
@@ -629,7 +653,9 @@ export function MarkTriagePopover({
                             getCategoryDotClass(cat.colorToken),
                           )}
                         />
-                        <span className="truncate">{cat.name}</span>
+                        <span className="truncate">
+                          {getLocalizedCategoryName(cat.id, cat.name)}
+                        </span>
                       </span>
                       {isSelected && (
                         <CheckIcon className="size-3 shrink-0" aria-hidden="true" />

@@ -16,13 +16,20 @@
   "viewMode": {
     "groupLabel": "Reading view mode",
     "html": "HTML View",
-    "plain": "Plain Text"
+    "htmlTooltip": "HTML View",
+    "plain": "Plain Text",
+    "plainTooltip": "Plain Text View"
   },
   "actions": {
     "markUnread": "Mark Unread",
     "markRead": "Mark Read",
+    "markUnreadTooltip": "Mark as unread",
+    "markReadTooltip": "Mark as read",
     "markTriage": "Category & Alert",
+    "markTriageTooltip": "Adjust category & alert",
     "unsubscribe": "Unsubscribe",
+    "unsubscribeTooltip": "Unsubscribe from sender",
+    "unsubscribingTooltip": "Unsubscribing...",
     "unstar": "Remove star",
     "star": "Add star",
     "unstarTooltip": "Remove star (s)",

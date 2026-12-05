@@ -49,6 +49,7 @@ import {
   getUrgencyMeta,
   resolveEffectiveMessageFolder,
 } from "@/lib/format";
+import { getLocalizedCategoryName } from "@/lib/i18n-labels";
 import {
   buildSandboxedMessageSrcDoc,
   buildSanitizedMessageUrl,
@@ -347,63 +348,79 @@ export function ReadingPane({
             {urgency.shortLabel} · {urgencyLabel}
           </Badge>
           <span className="truncate text-xs text-muted-foreground">
-            {categoryMeta?.name ?? detail.categoryId}
+            {getLocalizedCategoryName(detail.categoryId, categoryMeta?.name)}
           </span>
         </div>
 
         <div className="flex min-w-0 max-w-full flex-wrap items-center justify-end gap-1">
-          {detail.hasOtp === true && (
-            <CopyOtpButton key={detail.id} messageId={detail.id} />
-          )}
           {/* HTML Sandbox vs Plain Text View Switcher */}
           <div
             role="group"
             aria-label={t("viewMode.groupLabel")}
             className="mr-1 inline-flex shrink-0 items-center rounded-md border border-border bg-muted/40 p-0.5"
           >
-            <Button
-              type="button"
-              variant={viewMode === "html" ? "secondary" : "ghost"}
-              size="xs"
-              aria-pressed={viewMode === "html"}
-              onClick={() => setViewMode("html")}
-              className="h-6 gap-1 px-2 text-[11px]"
-            >
-              <Code2Icon className="size-3" aria-hidden="true" />
-              {t("viewMode.html")}
-            </Button>
-            <Button
-              type="button"
-              variant={viewMode === "plain" ? "secondary" : "ghost"}
-              size="xs"
-              aria-pressed={viewMode === "plain"}
-              onClick={() => setViewMode("plain")}
-              className="h-6 gap-1 px-2 text-[11px]"
-            >
-              <FileTextIcon className="size-3" aria-hidden="true" />
-              {t("viewMode.plain")}
-            </Button>
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <Button
+                    type="button"
+                    variant={viewMode === "html" ? "secondary" : "ghost"}
+                    size="icon-sm"
+                    aria-pressed={viewMode === "html"}
+                    aria-label={t("viewMode.html")}
+                    onClick={() => setViewMode("html")}
+                  />
+                }
+              >
+                <Code2Icon className="size-3.5" aria-hidden="true" />
+              </TooltipTrigger>
+              <TooltipContent side="bottom">{t("viewMode.htmlTooltip")}</TooltipContent>
+            </Tooltip>
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <Button
+                    type="button"
+                    variant={viewMode === "plain" ? "secondary" : "ghost"}
+                    size="icon-sm"
+                    aria-pressed={viewMode === "plain"}
+                    aria-label={t("viewMode.plain")}
+                    onClick={() => setViewMode("plain")}
+                  />
+                }
+              >
+                <FileTextIcon className="size-3.5" aria-hidden="true" />
+              </TooltipTrigger>
+              <TooltipContent side="bottom">{t("viewMode.plainTooltip")}</TooltipContent>
+            </Tooltip>
           </div>
 
-          <Button
-            type="button"
-            variant="outline"
-            size="xs"
-            onClick={() => onToggleRead(detail.id, !detail.isRead)}
-            className="h-7 gap-1 px-2 text-[11px]"
-          >
-            {detail.isRead ? (
-              <>
-                <MailIcon className="size-3" aria-hidden="true" />
-                {t("actions.markUnread")}
-              </>
-            ) : (
-              <>
-                <MailOpenIcon className="size-3" aria-hidden="true" />
-                {t("actions.markRead")}
-              </>
-            )}
-          </Button>
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-sm"
+                  aria-label={
+                    detail.isRead ? t("actions.markUnread") : t("actions.markRead")
+                  }
+                  onClick={() => onToggleRead(detail.id, !detail.isRead)}
+                />
+              }
+            >
+              {detail.isRead ? (
+                <MailIcon className="size-3.5" aria-hidden="true" />
+              ) : (
+                <MailOpenIcon className="size-3.5" aria-hidden="true" />
+              )}
+            </TooltipTrigger>
+            <TooltipContent side="bottom">
+              {detail.isRead
+                ? t("actions.markUnreadTooltip")
+                : t("actions.markReadTooltip")}
+            </TooltipContent>
+          </Tooltip>
 
           <MarkTriagePopover
             message={{
@@ -416,37 +433,46 @@ export function ReadingPane({
             }}
             categories={categoryList}
             align="end"
+            tooltip={t("actions.markTriageTooltip")}
+            tooltipSide="bottom"
             trigger={
               <Button
                 type="button"
-                variant="outline"
-                size="xs"
+                variant="ghost"
+                size="icon-sm"
                 aria-label={t("actions.markTriage")}
-                title={t("actions.markTriage")}
-                className="h-7 gap-1 px-2 text-[11px]"
               >
-                <TagIcon className="size-3" aria-hidden="true" />
-                <span className="hidden sm:inline">{t("actions.markTriage")}</span>
+                <TagIcon className="size-3.5" aria-hidden="true" />
               </Button>
             }
           />
 
-          <Button
-            type="button"
-            variant="outline"
-            size="xs"
-            disabled={isUnsubscribing}
-            onClick={() => void handleUnsubscribeSender()}
-            aria-label={t("actions.unsubscribe")}
-            className="h-7 gap-1 px-2 text-[11px]"
-          >
-            {isUnsubscribing ? (
-              <Loader2Icon className="size-3 animate-spin" aria-hidden="true" />
-            ) : (
-              <BellOffIcon className="size-3" aria-hidden="true" />
-            )}
-            <span className="hidden sm:inline">{t("actions.unsubscribe")}</span>
-          </Button>
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-sm"
+                  disabled={isUnsubscribing}
+                  aria-busy={isUnsubscribing}
+                  onClick={() => void handleUnsubscribeSender()}
+                  aria-label={t("actions.unsubscribe")}
+                />
+              }
+            >
+              {isUnsubscribing ? (
+                <Loader2Icon className="size-3.5 animate-spin" aria-hidden="true" />
+              ) : (
+                <BellOffIcon className="size-3.5" aria-hidden="true" />
+              )}
+            </TooltipTrigger>
+            <TooltipContent side="bottom">
+              {isUnsubscribing
+                ? t("actions.unsubscribingTooltip")
+                : t("actions.unsubscribeTooltip")}
+            </TooltipContent>
+          </Tooltip>
 
           {onToggleStar && (
             <Tooltip>
@@ -474,7 +500,7 @@ export function ReadingPane({
                   aria-hidden="true"
                 />
               </TooltipTrigger>
-              <TooltipContent>
+              <TooltipContent side="bottom">
                 {detail.isStarred
                   ? t("actions.unstarTooltip")
                   : t("actions.starTooltip")}
@@ -497,8 +523,8 @@ export function ReadingPane({
                         render={
                           <Button
                             type="button"
-                            variant="outline"
-                            size="xs"
+                            variant="ghost"
+                            size="icon-sm"
                             aria-label={
                               effectiveFolder === "archive"
                                 ? t("actions.unarchive")
@@ -507,18 +533,12 @@ export function ReadingPane({
                             onClick={() =>
                               onRestoreMessage(detail.id, effectiveFolder)
                             }
-                            className="h-7 gap-1 px-2 text-[11px]"
                           />
                         }
                       >
                         <Undo2Icon className="size-3.5" aria-hidden="true" />
-                        <span>
-                          {effectiveFolder === "archive"
-                            ? t("actions.unarchive")
-                            : t("actions.restoreToInbox")}
-                        </span>
                       </TooltipTrigger>
-                      <TooltipContent>
+                      <TooltipContent side="bottom">
                         {effectiveFolder === "archive"
                           ? t("actions.unarchiveTooltip")
                           : t("actions.restoreToInboxTooltip")}
@@ -532,18 +552,16 @@ export function ReadingPane({
                       render={
                         <Button
                           type="button"
-                          variant="outline"
-                          size="xs"
+                          variant="ghost"
+                          size="icon-sm"
                           aria-label={t("actions.notSpam")}
                           onClick={() => onMarkNotSpam(detail.id)}
-                          className="h-7 gap-1 px-2 text-[11px]"
                         />
                       }
                     >
                       <ShieldCheckIcon className="size-3.5" aria-hidden="true" />
-                      <span>{t("actions.notSpam")}</span>
                     </TooltipTrigger>
-                    <TooltipContent>{t("actions.notSpamTooltip")}</TooltipContent>
+                    <TooltipContent side="bottom">{t("actions.notSpamTooltip")}</TooltipContent>
                   </Tooltip>
                 )}
 
@@ -584,7 +602,7 @@ export function ReadingPane({
                       >
                         <ArchiveIcon className="size-3.5" aria-hidden="true" />
                       </TooltipTrigger>
-                      <TooltipContent>{t("actions.archiveTooltip")}</TooltipContent>
+                      <TooltipContent side="bottom">{t("actions.archiveTooltip")}</TooltipContent>
                     </Tooltip>
                   )}
 
@@ -605,7 +623,7 @@ export function ReadingPane({
                       >
                         <AlertTriangleIcon className="size-3.5" aria-hidden="true" />
                       </TooltipTrigger>
-                      <TooltipContent>{t("actions.reportSpamTooltip")}</TooltipContent>
+                      <TooltipContent side="bottom">{t("actions.reportSpamTooltip")}</TooltipContent>
                     </Tooltip>
                   )}
 
@@ -644,7 +662,7 @@ export function ReadingPane({
                     >
                       <Trash2Icon className="size-3.5" aria-hidden="true" />
                     </TooltipTrigger>
-                    <TooltipContent>{t("actions.trashTooltip")}</TooltipContent>
+                    <TooltipContent side="bottom">{t("actions.trashTooltip")}</TooltipContent>
                   </Tooltip>
                 ) : (
                   <Tooltip>
@@ -652,8 +670,8 @@ export function ReadingPane({
                       render={
                         <Button
                           type="button"
-                          variant="outline"
-                          size="xs"
+                          variant="ghost"
+                          size="icon-sm"
                           aria-label={t("actions.expunge")}
                           onClick={() => {
                             if (onRequestCleanup) {
@@ -674,19 +692,22 @@ export function ReadingPane({
                               );
                             }
                           }}
-                          className="h-7 gap-1 border-destructive/30 px-2 text-[11px] text-destructive hover:bg-destructive/10 hover:text-destructive"
+                          className="text-destructive hover:bg-destructive/10 hover:text-destructive"
                         />
                       }
                     >
                       <ShieldAlertIcon className="size-3.5" aria-hidden="true" />
-                      <span>{t("actions.expunge")}</span>
                     </TooltipTrigger>
-                    <TooltipContent>{t("actions.expungeTooltip")}</TooltipContent>
+                    <TooltipContent side="bottom">{t("actions.expungeTooltip")}</TooltipContent>
                   </Tooltip>
                 )}
               </>
             );
           })()}
+
+          {detail.hasOtp === true && (
+            <CopyOtpButton key={detail.id} messageId={detail.id} />
+          )}
         </div>
       </div>
 
@@ -941,7 +962,7 @@ function CopyOtpButton({ messageId }: { messageId: string }) {
       disabled={isCopying}
       onClick={() => void handleCopy()}
       aria-label={t("copyAction.label")}
-      className="h-7 gap-1 px-2 text-[11px]"
+      className="h-7 shrink-0 gap-1 px-2 text-[11px] whitespace-nowrap"
     >
       {isCopying ? (
         <Loader2Icon className="size-3 animate-spin" aria-hidden="true" />
