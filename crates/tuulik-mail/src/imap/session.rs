@@ -14,7 +14,8 @@ use zeroize::Zeroizing;
 use crate::error::MailError;
 use crate::imap::parser::{
     build_uid_fetch_windows, build_uid_sequence_windows, parse_fetch_item,
-    parse_list_line, parse_search_uids, parse_select_untagged,
+    parse_list_line, parse_probe_metadata_item, parse_search_uids,
+    parse_select_untagged, parse_uid_from_fetch_item,
 };
 use crate::imap::wire::{
     ImapLiteral, ImapResponseItem, MAX_IMAP_HEADER_BYTES, MAX_IMAP_LINE_BYTES,
@@ -24,17 +25,139 @@ use crate::imap::wire::{
     quote_imap_string, split_trailing_literal, strip_prefix_ignore_ascii_case,
 };
 use crate::imap::{
-    DEFAULT_IMAP_IO_TIMEOUT, DEFAULT_UID_FETCH_WINDOW, ImapCredentials,
-    RawMessageDecoder, SelectedMailbox,
+    DEFAULT_IMAP_IO_TIMEOUT, DEFAULT_UID_FETCH_WINDOW,
+    DEGRADED_TEXT_PEEK_BYTES, INITIAL_TAIL_UID_LIMIT, ImapCredentials,
+    MAX_SLICE_MESSAGE_COUNT, MAX_SLICE_PACKED_BYTES, RawMessageDecoder,
+    SelectedMailbox,
 };
 use crate::oauth::build_xoauth2_sasl_response;
 use crate::provider::{ProviderProfile, build_rfc2971_id_command};
 use crate::transport::{
-    DiscoveredFolder, ImapMoveOutcome, RemoteMutation, SyncBatch,
-    SyncCheckpoint,
+    DiscoveredFolder, FetchedEnvelope, ImapMoveOutcome, RemoteMutation,
+    SyncBatch, SyncCheckpoint,
 };
 
 const MAX_EXPANDED_COPYUID_ENTRIES: usize = 10_000;
+
+/// Metadata returned by light probe `UID FETCH (... UID FLAGS INTERNALDATE RFC822.SIZE ...)`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProbedUidInfo {
+    pub uid: u32,
+    pub rfc822_size: u64,
+    pub internal_date_epoch: Option<i64>,
+    pub gmail_labels: Vec<String>,
+    pub remote_msg_id: Option<String>,
+}
+
+/// Planned fetch unit produced by byte-packing descending probed UIDs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FetchSlicePlan {
+    Packed(Vec<u32>),
+    Degraded(u32),
+}
+
+/// Raw untagged IMAP fetch response prior to CPU-intensive MIME/charset decoding.
+#[derive(Clone, Debug)]
+pub struct RawFetchBatch {
+    pub items: Vec<ImapResponseItem>,
+    pub initial_modseq: Option<u64>,
+}
+
+/// Returns `true` when Gmail `[Gmail]/All Mail` labels indicate the message also
+/// belongs to a named system folder and should not be fetched redundantly.
+pub fn is_gmail_all_mail_excluded_by_labels(labels: &[String]) -> bool {
+    labels.iter().any(|label| {
+        let lower = label.trim().to_ascii_lowercase();
+        matches!(
+            lower.as_str(),
+            "\\inbox"
+                | "\\sent"
+                | "\\draft"
+                | "\\drafts"
+                | "\\trash"
+                | "\\junk"
+                | "\\spam"
+        )
+    })
+}
+
+/// Pack descending probed UIDs into slices of `<= 12 MiB` and `<= 20` messages,
+/// routing `> 12 MiB` messages directly to [`FetchSlicePlan::Degraded`].
+pub fn plan_byte_packed_slices(
+    items_desc: &[ProbedUidInfo],
+) -> Vec<FetchSlicePlan> {
+    let mut plans = Vec::new();
+    let mut current_uids: Vec<u32> = Vec::new();
+    let mut current_bytes: u64 = 0;
+    let max_bytes = MAX_SLICE_PACKED_BYTES as u64;
+
+    for item in items_desc {
+        if item.rfc822_size > max_bytes {
+            if !current_uids.is_empty() {
+                plans.push(FetchSlicePlan::Packed(std::mem::take(
+                    &mut current_uids,
+                )));
+                current_bytes = 0;
+            }
+            plans.push(FetchSlicePlan::Degraded(item.uid));
+            continue;
+        }
+
+        let exceeds_count = current_uids.len() >= MAX_SLICE_MESSAGE_COUNT;
+        let exceeds_bytes = !current_uids.is_empty()
+            && current_bytes.saturating_add(item.rfc822_size) > max_bytes;
+        if exceeds_count || exceeds_bytes {
+            plans.push(FetchSlicePlan::Packed(std::mem::take(
+                &mut current_uids,
+            )));
+            current_bytes = 0;
+        }
+
+        current_uids.push(item.uid);
+        current_bytes = current_bytes.saturating_add(item.rfc822_size);
+    }
+
+    if !current_uids.is_empty() {
+        plans.push(FetchSlicePlan::Packed(current_uids));
+    }
+    plans
+}
+
+/// Parse a [`RawFetchBatch`] into decoded [`FetchedEnvelope`] items off the async
+/// reactor (suitable for `tokio::task::spawn_blocking`).
+pub fn parse_raw_fetch_batch(
+    raw: &RawFetchBatch,
+    fallback_charset: Option<&str>,
+    raw_decoder: Option<RawMessageDecoder>,
+    force_truncated: bool,
+) -> (Vec<FetchedEnvelope>, Option<u64>) {
+    let mut max_modseq = raw.initial_modseq;
+    let mut envelopes = Vec::new();
+    for item in &raw.items {
+        if let Some(mut env) = parse_fetch_item(
+            item,
+            fallback_charset,
+            raw_decoder,
+            &mut max_modseq,
+        ) {
+            if force_truncated {
+                env.body_truncated = true;
+            }
+            envelopes.push(env);
+        }
+    }
+    (envelopes, max_modseq)
+}
+
+pub(crate) fn format_uid_set_expr(uids: &[u32]) -> String {
+    let mut sorted = uids.to_vec();
+    sorted.sort_unstable();
+    sorted.dedup();
+    build_uid_sequence_windows(&sorted, sorted.len().max(1) as u32)
+        .into_iter()
+        .collect::<Vec<_>>()
+        .join(",")
+}
 
 /// Result of reading one bounded IMAP response line.
 enum LineRead {
@@ -318,9 +441,16 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> ImapSession<S> {
         let use_gmail =
             profile.use_gmail_extensions && self.has_capability("X-GM-EXT-1");
 
-        // Short-circuit when the mailbox is empty or already up-to-date.
+        // Short-circuit when the mailbox is empty or already up-to-date AND the
+        // initial tail sync actually completed (preventing disconnect/resume from
+        // mistakenly skipping unfetched messages).
+        let is_initial_or_reset = uid_validity_reset
+            || !checkpoint.initial_sync_completed
+            || effective_last_uid == 0;
         let already_caught_up = if selected.exists == 0 {
             true
+        } else if is_initial_or_reset {
+            false
         } else if use_condstore {
             selected.highest_modseq.is_some()
                 && selected.highest_modseq == effective_modseq
@@ -344,74 +474,112 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> ImapSession<S> {
                         .highest_modseq
                         .or(effective_modseq),
                     last_seen_uid: effective_last_uid,
+                    initial_sync_completed: checkpoint.initial_sync_completed
+                        && !uid_validity_reset,
+                    backfill_oldest_uid: if uid_validity_reset {
+                        None
+                    } else {
+                        checkpoint.backfill_oldest_uid
+                    },
+                    backfill_target_uid: if uid_validity_reset {
+                        None
+                    } else {
+                        checkpoint.backfill_target_uid
+                    },
                 },
                 messages: Vec::new(),
                 expunged_uids: Vec::new(),
                 uid_validity_reset,
+                is_backfill: false,
             });
         }
 
         let mut items = "UID FLAGS INTERNALDATE BODY.PEEK[]".to_owned();
         if use_gmail {
-            items.push_str(" X-GM-THRID X-GM-LABELS");
+            items.push_str(" X-GM-THRID X-GM-LABELS X-GM-MSGID");
         }
 
-        let range_start = if use_condstore {
-            1
+        let fetch_expressions: Vec<String> = if is_initial_or_reset {
+            let tail_uids = self
+                .discover_tail_uids(selected.exists, INITIAL_TAIL_UID_LIMIT)
+                .await?;
+            if tail_uids.is_empty() {
+                return Ok(SyncBatch {
+                    next_checkpoint: SyncCheckpoint {
+                        folder: checkpoint.folder.clone(),
+                        uid_validity: selected
+                            .uid_validity
+                            .or(checkpoint.uid_validity),
+                        highest_modseq: selected
+                            .highest_modseq
+                            .or(effective_modseq),
+                        last_seen_uid: effective_last_uid,
+                        initial_sync_completed: true,
+                        backfill_oldest_uid: None,
+                        backfill_target_uid: None,
+                    },
+                    messages: Vec::new(),
+                    expunged_uids: Vec::new(),
+                    uid_validity_reset,
+                    is_backfill: false,
+                });
+            }
+            build_uid_sequence_windows(&tail_uids, self.fetch_window_size)
         } else {
-            effective_last_uid.saturating_add(1)
-        };
-
-        // Sparse-mailbox optimization:
-        // - Under CONDSTORE (`effective_modseq` present), query only modified
-        //   UIDs via `UID SEARCH MODSEQ <modseq + 1>` instead of scanning the
-        //   entire `1:*` mailbox.
-        // - Without CONDSTORE, query existing UIDs via
-        //   `UID SEARCH UID <start>:*`.
-        // - Falls back cleanly to arithmetic `UIDNEXT` windowing if a server
-        //   rejects `UID SEARCH` or returns an oversized (> 1 MiB) `* SEARCH`
-        //   line.
-        let search_uids =
-            if let (true, Some(modseq)) = (use_condstore, effective_modseq) {
+            let range_start = if use_condstore {
+                1
+            } else {
+                effective_last_uid.saturating_add(1)
+            };
+            let search_uids = if let (true, Some(modseq)) =
+                (use_condstore, effective_modseq)
+            {
                 self.uid_search_modseq(modseq.saturating_add(1)).await?
             } else {
                 self.uid_search_from(range_start).await?
             };
-        let fetch_expressions: Vec<String> = match search_uids {
-            Some(mut uids) => {
-                if !use_condstore {
-                    uids.retain(|&uid| uid > effective_last_uid);
+            match search_uids {
+                Some(mut uids) => {
+                    if !use_condstore {
+                        uids.retain(|&uid| uid > effective_last_uid);
+                    }
+                    if uids.is_empty() {
+                        return Ok(SyncBatch {
+                            next_checkpoint: SyncCheckpoint {
+                                folder: checkpoint.folder.clone(),
+                                uid_validity: selected
+                                    .uid_validity
+                                    .or(checkpoint.uid_validity),
+                                highest_modseq: selected
+                                    .highest_modseq
+                                    .or(effective_modseq),
+                                last_seen_uid: effective_last_uid,
+                                initial_sync_completed: true,
+                                backfill_oldest_uid: checkpoint
+                                    .backfill_oldest_uid,
+                                backfill_target_uid: checkpoint
+                                    .backfill_target_uid,
+                            },
+                            messages: Vec::new(),
+                            expunged_uids: Vec::new(),
+                            uid_validity_reset,
+                            is_backfill: false,
+                        });
+                    }
+                    build_uid_sequence_windows(&uids, self.fetch_window_size)
                 }
-                if uids.is_empty() {
-                    return Ok(SyncBatch {
-                        next_checkpoint: SyncCheckpoint {
-                            folder: checkpoint.folder.clone(),
-                            uid_validity: selected
-                                .uid_validity
-                                .or(checkpoint.uid_validity),
-                            highest_modseq: selected
-                                .highest_modseq
-                                .or(effective_modseq),
-                            last_seen_uid: effective_last_uid,
-                        },
-                        messages: Vec::new(),
-                        expunged_uids: Vec::new(),
-                        uid_validity_reset,
-                    });
-                }
-                build_uid_sequence_windows(&uids, self.fetch_window_size)
+                None => build_uid_fetch_windows(
+                    range_start,
+                    selected.uid_next,
+                    self.fetch_window_size,
+                )
+                .into_iter()
+                .map(|(win_start, win_end_opt)| match win_end_opt {
+                    Some(win_end) => format!("{win_start}:{win_end}"),
+                    None => format!("{win_start}:*"),
+                })
+                .collect(),
             }
-            None => build_uid_fetch_windows(
-                range_start,
-                selected.uid_next,
-                self.fetch_window_size,
-            )
-            .into_iter()
-            .map(|(win_start, win_end_opt)| match win_end_opt {
-                Some(win_end) => format!("{win_start}:{win_end}"),
-                None => format!("{win_start}:*"),
-            })
-            .collect(),
         };
 
         let mut messages = Vec::new();
@@ -421,7 +589,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> ImapSession<S> {
 
         for range_expr in fetch_expressions {
             let cmd = if let (true, Some(modseq)) =
-                (use_condstore, effective_modseq)
+                (!is_initial_or_reset && use_condstore, effective_modseq)
             {
                 format!(
                     "UID FETCH {range_expr} ({items}) (CHANGEDSINCE {modseq})"
@@ -454,8 +622,9 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> ImapSession<S> {
                     // RFC 3501 §6.4.8: `UID FETCH N:*` always returns the
                     // highest UID even if it is <= last_seen_uid; filter
                     // duplicates unless CONDSTORE explicitly requested changed
-                    // items.
-                    if !use_condstore
+                    // items or we are completing an initial/reset tail sync.
+                    if !is_initial_or_reset
+                        && !use_condstore
                         && fetched.remote_uid <= effective_last_uid
                     {
                         continue;
@@ -474,10 +643,297 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> ImapSession<S> {
                 uid_validity: selected.uid_validity.or(checkpoint.uid_validity),
                 highest_modseq: max_modseq,
                 last_seen_uid: max_uid,
+                initial_sync_completed: true,
+                backfill_oldest_uid: checkpoint.backfill_oldest_uid,
+                backfill_target_uid: checkpoint.backfill_target_uid,
             },
             messages,
             expunged_uids: Vec::new(),
             uid_validity_reset,
+            is_backfill: false,
+        })
+    }
+
+    /// Discover at most `tail_limit` newest UIDs via bounded sequence range
+    /// `FETCH <max(1, exists - (tail_limit - 1))>:* (UID)`.
+    pub async fn discover_tail_uids(
+        &mut self,
+        exists: u32,
+        tail_limit: u32,
+    ) -> Result<Vec<u32>, MailError> {
+        if exists == 0 || tail_limit == 0 {
+            return Ok(Vec::new());
+        }
+        let seq_start =
+            exists.saturating_sub(tail_limit.saturating_sub(1)).max(1);
+        let cmd = format!("FETCH {seq_start}:* (UID)");
+        let mut budget = ReadBudget::batch_default();
+        let outcome = self
+            .run_command_with_budget(&cmd, self.io_timeout, &mut budget)
+            .await?;
+        if !outcome.status.eq_ignore_ascii_case("OK") {
+            return Err(MailError::Protocol(format!(
+                "FETCH {seq_start}:* (UID) failed: {} {}",
+                outcome.status, outcome.text
+            )));
+        }
+        let mut uids = Vec::new();
+        for item in &outcome.untagged {
+            if let Some(uid) = parse_uid_from_fetch_item(item)
+                && uid > 0
+            {
+                uids.push(uid);
+            }
+        }
+        uids.sort_unstable();
+        uids.dedup();
+        Ok(uids)
+    }
+
+    /// Discover up to `max_count` newest UIDs strictly older than
+    /// `before_uid_exclusive` (`>= target_floor_uid`), guarding against `0`.
+    pub async fn discover_uids_before(
+        &mut self,
+        before_uid_exclusive: u32,
+        target_floor_uid: u32,
+        max_count: usize,
+    ) -> Result<Vec<u32>, MailError> {
+        if before_uid_exclusive <= 1 || max_count == 0 {
+            return Ok(Vec::new());
+        }
+        let floor = target_floor_uid.max(1);
+        let ceiling = before_uid_exclusive - 1;
+        if ceiling < floor {
+            return Ok(Vec::new());
+        }
+
+        if let Some(mut uids) = self
+            .run_uid_search_tolerant(&format!(
+                "UID SEARCH UID {floor}:{ceiling}"
+            ))
+            .await?
+        {
+            uids.retain(|&u| u >= floor && u <= ceiling);
+            uids.sort_unstable();
+            uids.dedup();
+            if uids.len() > max_count {
+                let keep_from = uids.len() - max_count;
+                uids.drain(..keep_from);
+            }
+            return Ok(uids);
+        }
+
+        // Fallback if server rejects UID SEARCH or emits oversized line: scan
+        // backwards in bounded UID windows without issuing UID 0.
+        let mut collected = Vec::new();
+        let mut hi = ceiling;
+        while hi >= floor && collected.len() < max_count {
+            let lo = hi.saturating_sub(199).max(floor);
+            let cmd = format!("UID FETCH {lo}:{hi} (UID)");
+            let mut budget = ReadBudget::batch_default();
+            let outcome = self
+                .run_command_with_budget(&cmd, self.io_timeout, &mut budget)
+                .await?;
+            if outcome.status.eq_ignore_ascii_case("OK") {
+                for item in &outcome.untagged {
+                    if let Some(uid) = parse_uid_from_fetch_item(item)
+                        && uid >= floor
+                        && uid <= hi
+                    {
+                        collected.push(uid);
+                    }
+                }
+            }
+            if lo <= floor {
+                break;
+            }
+            hi = lo - 1;
+        }
+        collected.sort_unstable();
+        collected.dedup();
+        if collected.len() > max_count {
+            let keep_from = collected.len() - max_count;
+            collected.drain(..keep_from);
+        }
+        Ok(collected)
+    }
+
+    /// Lightweight metadata probe using an explicit colon UID range
+    /// `UID FETCH <start_uid>:<end_uid> (UID FLAGS INTERNALDATE RFC822.SIZE ...)`.
+    /// Explicitly rejects `start_uid == 0 || end_uid < start_uid` so UID `0` is
+    /// never sent on the wire.
+    pub async fn probe_uid_colon_range_metadata(
+        &mut self,
+        start_uid: u32,
+        end_uid: u32,
+        include_gmail_attrs: bool,
+    ) -> Result<Vec<ProbedUidInfo>, MailError> {
+        if start_uid == 0 || end_uid < start_uid {
+            return Err(MailError::Protocol(format!(
+                "refusing invalid UID FETCH range {start_uid}:{end_uid}"
+            )));
+        }
+        let gmail_suffix = if include_gmail_attrs {
+            " X-GM-MSGID X-GM-LABELS"
+        } else {
+            ""
+        };
+        let cmd = format!(
+            "UID FETCH {start_uid}:{end_uid} (UID FLAGS INTERNALDATE RFC822.SIZE{gmail_suffix})"
+        );
+        let mut budget = ReadBudget::batch_default();
+        let outcome = self
+            .run_command_with_budget(&cmd, self.io_timeout, &mut budget)
+            .await?;
+        if !outcome.status.eq_ignore_ascii_case("OK") {
+            return Err(MailError::Protocol(format!(
+                "UID FETCH range probe failed: {} {}",
+                outcome.status, outcome.text
+            )));
+        }
+        let mut out = Vec::new();
+        for item in &outcome.untagged {
+            if let Some(meta) = parse_probe_metadata_item(item) {
+                out.push(ProbedUidInfo {
+                    uid: meta.uid,
+                    rfc822_size: meta.rfc822_size,
+                    internal_date_epoch: meta.internal_date_epoch,
+                    gmail_labels: meta.gmail_labels,
+                    remote_msg_id: meta.remote_msg_id,
+                });
+            }
+        }
+        Ok(out)
+    }
+
+    /// Lightweight metadata probe for byte-packing and date/label pre-filtering.
+    pub async fn probe_uids_metadata(
+        &mut self,
+        uids: &[u32],
+        include_gmail_attrs: bool,
+    ) -> Result<Vec<ProbedUidInfo>, MailError> {
+        let mut filtered: Vec<u32> =
+            uids.iter().copied().filter(|&u| u > 0).collect();
+        if filtered.is_empty() {
+            return Ok(Vec::new());
+        }
+        filtered.sort_unstable();
+        filtered.dedup();
+
+        let mut out = Vec::new();
+        let gmail_suffix = if include_gmail_attrs {
+            " X-GM-MSGID X-GM-LABELS"
+        } else {
+            ""
+        };
+        for expr in
+            build_uid_sequence_windows(&filtered, self.fetch_window_size)
+        {
+            let cmd = format!(
+                "UID FETCH {expr} (UID FLAGS INTERNALDATE RFC822.SIZE{gmail_suffix})"
+            );
+            let mut budget = ReadBudget::batch_default();
+            let outcome = self
+                .run_command_with_budget(&cmd, self.io_timeout, &mut budget)
+                .await?;
+            if !outcome.status.eq_ignore_ascii_case("OK") {
+                return Err(MailError::Protocol(format!(
+                    "UID FETCH metadata probe failed: {} {}",
+                    outcome.status, outcome.text
+                )));
+            }
+            for item in &outcome.untagged {
+                if let Some(meta) = parse_probe_metadata_item(item) {
+                    out.push(ProbedUidInfo {
+                        uid: meta.uid,
+                        rfc822_size: meta.rfc822_size,
+                        internal_date_epoch: meta.internal_date_epoch,
+                        gmail_labels: meta.gmail_labels,
+                        remote_msg_id: meta.remote_msg_id,
+                    });
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// Fetch raw untagged items for a slice of UIDs under a `16 MiB` `ReadBudget`.
+    /// Callers must treat `is_literal_budget_exceeded(&err)` as a tainted stream,
+    /// reconnect, and bisect down to a single UID / degraded fetch.
+    pub async fn fetch_raw_slice(
+        &mut self,
+        uids: &[u32],
+        use_gmail: bool,
+        initial_modseq: Option<u64>,
+        since_modseq: Option<u64>,
+    ) -> Result<RawFetchBatch, MailError> {
+        let valid: Vec<u32> = uids.iter().copied().filter(|&u| u > 0).collect();
+        if valid.is_empty() {
+            return Ok(RawFetchBatch {
+                items: Vec::new(),
+                initial_modseq,
+            });
+        }
+        let range_expr = format_uid_set_expr(&valid);
+        let mut items_spec = "UID FLAGS INTERNALDATE BODY.PEEK[]".to_owned();
+        if use_gmail {
+            items_spec.push_str(" X-GM-THRID X-GM-LABELS X-GM-MSGID");
+        }
+        let cmd = match since_modseq {
+            Some(modseq) => format!(
+                "UID FETCH {range_expr} ({items_spec}) (CHANGEDSINCE {modseq})"
+            ),
+            None => format!("UID FETCH {range_expr} ({items_spec})"),
+        };
+        let mut slice_budget = ReadBudget::slice_default();
+        let outcome = self
+            .run_command_with_budget(&cmd, self.io_timeout, &mut slice_budget)
+            .await?;
+        if !outcome.status.eq_ignore_ascii_case("OK") {
+            return Err(MailError::Protocol(format!(
+                "UID FETCH slice failed: {} {}",
+                outcome.status, outcome.text
+            )));
+        }
+        Ok(RawFetchBatch {
+            items: outcome.untagged,
+            initial_modseq,
+        })
+    }
+
+    /// Fetch a single oversized/degraded message using dual literals:
+    /// `BODY.PEEK[HEADER]` + `BODY.PEEK[TEXT]<0.262144>`.
+    pub async fn fetch_degraded_raw_uid(
+        &mut self,
+        uid: u32,
+        use_gmail: bool,
+        initial_modseq: Option<u64>,
+    ) -> Result<RawFetchBatch, MailError> {
+        if uid == 0 {
+            return Err(MailError::Protocol(
+                "refusing degraded UID FETCH for invalid UID 0".to_owned(),
+            ));
+        }
+        let mut items_spec = format!(
+            "UID FLAGS INTERNALDATE BODY.PEEK[HEADER] BODY.PEEK[TEXT]<0.{DEGRADED_TEXT_PEEK_BYTES}>"
+        );
+        if use_gmail {
+            items_spec.push_str(" X-GM-THRID X-GM-LABELS X-GM-MSGID");
+        }
+        let cmd = format!("UID FETCH {uid} ({items_spec})");
+        let mut slice_budget = ReadBudget::slice_default();
+        let outcome = self
+            .run_command_with_budget(&cmd, self.io_timeout, &mut slice_budget)
+            .await?;
+        if !outcome.status.eq_ignore_ascii_case("OK") {
+            return Err(MailError::Protocol(format!(
+                "degraded UID FETCH failed: {} {}",
+                outcome.status, outcome.text
+            )));
+        }
+        Ok(RawFetchBatch {
+            items: outcome.untagged,
+            initial_modseq,
         })
     }
 

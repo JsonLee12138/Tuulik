@@ -622,12 +622,18 @@ pub fn run_account_sync(
                 uid_validity: None,
                 highest_modseq: None,
                 last_seen_uid: 0,
+                initial_sync_completed: false,
+                backfill_oldest_uid: None,
+                backfill_target_uid: None,
             },
             |cp| SyncCheckpoint {
                 folder: cp.folder,
                 uid_validity: cp.uid_validity,
                 highest_modseq: cp.highest_modseq,
                 last_seen_uid: cp.last_seen_uid,
+                initial_sync_completed: cp.initial_sync_completed,
+                backfill_oldest_uid: cp.backfill_oldest_uid,
+                backfill_target_uid: cp.backfill_target_uid,
             },
         );
 
@@ -645,8 +651,8 @@ pub fn run_account_sync(
                 fetched_messages = fetched_messages.saturating_add(ingested);
             }
             Err(MailError::AuthExpired(_)) => {
-                let msg = "authentication expired; please re-authorize account"
-                    .to_owned();
+                let msg =
+                    "账号授权已过期或凭据无效，请重新登录后继续同步".to_owned();
                 let _ = service.update_account_sync_status(
                     &acc.id,
                     SyncStatus::AuthExpired,
@@ -659,7 +665,8 @@ pub fn run_account_sync(
                 });
             }
             Err(err) => {
-                let msg = err.to_string();
+                let (_, msg) =
+                    crate::sync_supervisor::classify_mail_error_zh(&err);
                 let _ = service.update_account_sync_status(
                     &acc.id,
                     SyncStatus::Error,
@@ -690,7 +697,41 @@ pub(crate) fn persist_sync_batch(
     account_id: &str,
     batch: &SyncBatch,
 ) -> Result<(u32, String), tuulik_core::CoreError> {
+    persist_sync_batch_with_role(service, account_id, batch, None)
+}
+
+pub(crate) fn infer_folder_role_from_name(
+    folder: &str,
+) -> tuulik_core::FolderRole {
+    match tuulik_mail::normalize_cn_folder_role(folder) {
+        tuulik_mail::CanonicalFolderRole::Sent => tuulik_core::FolderRole::Sent,
+        tuulik_mail::CanonicalFolderRole::Drafts => {
+            tuulik_core::FolderRole::Drafts
+        }
+        tuulik_mail::CanonicalFolderRole::Trash => {
+            tuulik_core::FolderRole::Trash
+        }
+        tuulik_mail::CanonicalFolderRole::Spam => tuulik_core::FolderRole::Spam,
+        tuulik_mail::CanonicalFolderRole::Archive => {
+            tuulik_core::FolderRole::Archive
+        }
+        tuulik_mail::CanonicalFolderRole::Inbox
+        | tuulik_mail::CanonicalFolderRole::Custom => {
+            tuulik_core::FolderRole::Inbox
+        }
+    }
+}
+
+pub(crate) fn persist_sync_batch_with_role(
+    service: &TuulikService,
+    account_id: &str,
+    batch: &SyncBatch,
+    explicit_role: Option<tuulik_core::FolderRole>,
+) -> Result<(u32, String), tuulik_core::CoreError> {
     let now_secs = unix_now_secs();
+    let folder_role = explicit_role.unwrap_or_else(|| {
+        infer_folder_role_from_name(&batch.next_checkpoint.folder)
+    });
     let records: Vec<NewMessageRecord> = batch
         .messages
         .iter()
@@ -735,9 +776,9 @@ pub(crate) fn persist_sync_batch(
                 list_id: env.list_id.clone(),
                 list_unsubscribe: env.list_unsubscribe.clone(),
                 list_unsub_post: env.list_unsub_post.clone(),
-                folder_role: None,
-                remote_msg_id: None,
-                body_truncated: false,
+                folder_role: Some(folder_role),
+                remote_msg_id: env.remote_msg_id.clone(),
+                body_truncated: env.body_truncated,
                 category_id: "work".to_owned(),
                 urgency: Urgency::Digest,
                 triage_source: TriageSource::Fallback,
@@ -754,17 +795,29 @@ pub(crate) fn persist_sync_batch(
 
     let (initial_sync_completed, backfill_oldest_uid, backfill_target_uid) =
         if batch.uid_validity_reset {
-            (false, None, None)
+            (
+                batch.next_checkpoint.initial_sync_completed,
+                batch.next_checkpoint.backfill_oldest_uid,
+                batch.next_checkpoint.backfill_target_uid,
+            )
         } else {
-            service
-                .get_sync_checkpoint(account_id, &batch.next_checkpoint.folder)?
-                .map_or((false, None, None), |cp| {
-                    (
-                        cp.initial_sync_completed,
-                        cp.backfill_oldest_uid,
-                        cp.backfill_target_uid,
-                    )
-                })
+            let existing = service.get_sync_checkpoint(
+                account_id,
+                &batch.next_checkpoint.folder,
+            )?;
+            let init_done = batch.next_checkpoint.initial_sync_completed
+                || existing
+                    .as_ref()
+                    .is_some_and(|cp| cp.initial_sync_completed);
+            let oldest =
+                batch.next_checkpoint.backfill_oldest_uid.or_else(|| {
+                    existing.as_ref().and_then(|cp| cp.backfill_oldest_uid)
+                });
+            let target =
+                batch.next_checkpoint.backfill_target_uid.or_else(|| {
+                    existing.as_ref().and_then(|cp| cp.backfill_target_uid)
+                });
+            (init_done, oldest, target)
         };
 
     let checkpoint_record = SyncCheckpointRecord {

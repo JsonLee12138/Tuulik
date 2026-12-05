@@ -37,7 +37,33 @@ pub use idle::{
     parse_mailbox_change, parse_server_bye, recommended_idle_heartbeat_secs,
 };
 pub use parser::{make_snippet, parse_rfc5322_message};
-pub use session::ImapSession;
+pub use session::{
+    FetchSlicePlan, ImapSession, ProbedUidInfo, RawFetchBatch,
+    is_gmail_all_mail_excluded_by_labels, parse_raw_fetch_batch,
+    plan_byte_packed_slices,
+};
+pub use wire::{ImapResponseItem, is_literal_budget_exceeded};
+
+/// Initial first-screen message count fetched eagerly in descending UID order.
+pub const FIRST_SCREEN_UID_LIMIT: usize = 50;
+
+/// Maximum bounded tail fetched during initial `INBOX` sync (`first 50` + `backfill` up to `300`).
+pub const INITIAL_TAIL_UID_LIMIT: u32 = 300;
+
+/// Soft byte-packing ceiling per slice (`12 MiB`).
+pub const MAX_SLICE_PACKED_BYTES: usize = 12 << 20;
+
+/// Soft message-count ceiling per slice (`20` messages).
+pub const MAX_SLICE_MESSAGE_COUNT: usize = 20;
+
+/// Partial body prefix size (`256 KiB`) fetched when degrading oversized messages.
+pub const DEGRADED_TEXT_PEEK_BYTES: usize = 262_144;
+
+/// Maximum historical window (`30 days`) for background inbox backfill.
+pub const BACKFILL_WINDOW_SECS: i64 = 30 * 86_400;
+
+/// Bounded page size (`50` messages) for lazy secondary folder sync/pagination.
+pub const SECONDARY_PAGE_SIZE: usize = 50;
 
 /// Build the canonical shared IMAP concurrency limiter key
 /// (`<imap_host_lower>::<email_lower>`).

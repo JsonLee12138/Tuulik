@@ -66,6 +66,7 @@ fn sample_envelope(
         is_read: false,
         is_starred: false,
         received_at,
+        ..FetchedEnvelope::default()
     }
 }
 
@@ -325,6 +326,8 @@ fn rfc2971_command_folder_mapping_and_mock_sync_engine() {
             uid_validity: Some(1),
             highest_modseq: Some(5),
             last_seen_uid: 10,
+            initial_sync_completed: true,
+            ..SyncCheckpoint::default()
         })
         .expect("sync");
     assert_eq!(engine.state(), SessionState::Idling);
@@ -681,6 +684,26 @@ async fn spawn_mock_imap_server(
                         );
                         let _ =
                             reader.get_mut().write_all(resp.as_bytes()).await;
+                    } else if upper.starts_with("FETCH ")
+                        && upper.contains("(UID)")
+                    {
+                        let msgs = st.lock().expect("lock").messages.clone();
+                        for (idx, msg) in msgs.iter().enumerate() {
+                            let seq = idx + 1;
+                            let resp =
+                                format!("* {seq} FETCH (UID {})\r\n", msg.uid);
+                            let _ = reader
+                                .get_mut()
+                                .write_all(resp.as_bytes())
+                                .await;
+                        }
+                        let _ = reader
+                            .get_mut()
+                            .write_all(
+                                format!("{tag} OK FETCH completed\r\n")
+                                    .as_bytes(),
+                            )
+                            .await;
                     } else if upper.starts_with("UID FETCH ") {
                         let changed_since: Option<u64> = upper
                             .split("CHANGEDSINCE ")
@@ -839,6 +862,7 @@ async fn imap_sync_handles_initial_incremental_uidvalidity_reset_and_gmail_exten
             uid_validity: None,
             highest_modseq: None,
             last_seen_uid: 0,
+            ..SyncCheckpoint::default()
         },
         &limiter,
         None,
@@ -1075,6 +1099,17 @@ async fn imap_session_handles_status_braces_trailing_label_literals_windows_and_
                             .as_bytes(),
                         )
                         .await;
+                } else if !upper.contains("UID FETCH")
+                    && upper.contains("FETCH ")
+                    && upper.contains("(UID)")
+                {
+                    use std::fmt::Write as _;
+                    let mut out = String::new();
+                    for uid in 1..=7 {
+                        let _ = write!(out, "* {uid} FETCH (UID {uid})\r\n");
+                    }
+                    let _ = write!(out, "{tag} OK FETCH completed\r\n");
+                    let _ = reader.get_mut().write_all(out.as_bytes()).await;
                 } else if upper.starts_with("UID SEARCH ") {
                     let start_uid: u32 = upper
                         .split("UID ")
@@ -1187,6 +1222,7 @@ async fn imap_session_handles_status_braces_trailing_label_literals_windows_and_
                 uid_validity: None,
                 highest_modseq: None,
                 last_seen_uid: 0,
+                ..SyncCheckpoint::default()
             },
             None,
         )
@@ -1347,6 +1383,19 @@ async fn sparse_large_uidnext_mailbox_uses_uid_search_to_avoid_empty_windows() {
                             .as_bytes(),
                         )
                         .await;
+                } else if !upper.contains("UID FETCH")
+                    && upper.contains("FETCH ")
+                    && upper.contains("(UID)")
+                {
+                    search_srv.lock().expect("lock").push(cmd.clone());
+                    let resp = format!(
+                        "* 1 FETCH (UID 42)\r\n\
+                         * 2 FETCH (UID 500000)\r\n\
+                         * 3 FETCH (UID 500001)\r\n\
+                         * 4 FETCH (UID 999999)\r\n\
+                         {tag} OK FETCH completed\r\n"
+                    );
+                    let _ = reader.get_mut().write_all(resp.as_bytes()).await;
                 } else if upper.starts_with("UID SEARCH ") {
                     search_srv.lock().expect("lock").push(cmd.clone());
                     let _ = reader
@@ -1438,16 +1487,14 @@ async fn sparse_large_uidnext_mailbox_uses_uid_search_to_avoid_empty_windows() {
                 uid_validity: None,
                 highest_modseq: None,
                 last_seen_uid: 0,
+                ..SyncCheckpoint::default()
             },
             None,
         )
         .await
         .expect("sparse sync");
 
-    assert_eq!(
-        *search_cmds.lock().expect("lock"),
-        vec!["UID SEARCH UID 1:*"]
-    );
+    assert_eq!(*search_cmds.lock().expect("lock"), vec!["FETCH 1:* (UID)"]);
     // Window size 3 splits 4 sparse UIDs into 2 compressed sequence sets,
     // instead of ~333,333 empty arithmetic windows!
     assert_eq!(
@@ -1495,6 +1542,22 @@ async fn imap_single_command_literal_budget_fails_closed_before_allocation() {
                         .write_all(
                             format!(
                                 "* 3 EXISTS\r\n* OK [UIDVALIDITY 1]\r\n* OK [UIDNEXT 4]\r\n{tag} OK\r\n"
+                            )
+                            .as_bytes(),
+                        )
+                        .await;
+                } else if !upper.contains("UID FETCH")
+                    && upper.contains("FETCH ")
+                    && upper.contains("(UID)")
+                {
+                    let _ = reader
+                        .get_mut()
+                        .write_all(
+                            format!(
+                                "* 1 FETCH (UID 1)\r\n\
+                                 * 2 FETCH (UID 2)\r\n\
+                                 * 3 FETCH (UID 3)\r\n\
+                                 {tag} OK\r\n"
                             )
                             .as_bytes(),
                         )
@@ -1568,6 +1631,7 @@ async fn imap_single_command_literal_budget_fails_closed_before_allocation() {
                 uid_validity: None,
                 highest_modseq: None,
                 last_seen_uid: 0,
+                ..SyncCheckpoint::default()
             },
             None,
         )
@@ -1668,6 +1732,8 @@ async fn imap_condstore_uses_uid_search_modseq_and_oversized_search_falls_back()
                 uid_validity: Some(7),
                 highest_modseq: Some(50),
                 last_seen_uid: 8,
+                initial_sync_completed: true,
+                ..SyncCheckpoint::default()
             },
             None,
         )
@@ -1758,6 +1824,8 @@ async fn imap_condstore_uses_uid_search_modseq_and_oversized_search_falls_back()
                 uid_validity: Some(9),
                 highest_modseq: None,
                 last_seen_uid: 1,
+                initial_sync_completed: true,
+                ..SyncCheckpoint::default()
             },
             None,
         )
@@ -3259,4 +3327,416 @@ async fn oauth_loopback_handles_slow_preconnect_concurrent_409_431_and_conn_cap(
         "must fail immediately without waiting for 180s timeout, took {:?}",
         cap_started.elapsed()
     );
+}
+
+#[test]
+fn jso452_dual_literal_reassembly_internaldate_and_cn_aliases() {
+    use crate::imap::parser::parse_fetch_item;
+    use crate::imap::wire::{ImapLiteral, ImapResponseItem};
+    use crate::imap::{
+        is_gmail_all_mail_excluded_by_labels, parse_raw_fetch_batch,
+    };
+    use crate::provider::map_generic_folder_role;
+    use crate::{CanonicalFolderRole, RawFetchBatch, normalize_cn_folder_role};
+
+    // 1. Plaintext dual-literal (`BODY[HEADER]` + `BODY[TEXT]<0>`) + INTERNALDATE + X-GM-MSGID
+    let item1 = ImapResponseItem {
+        header: "* 1 FETCH (UID 42 FLAGS (\\Seen) INTERNALDATE \"05-Dec-2026 10:20:30 +0800\" X-GM-MSGID 1789001122 BODY[HEADER] __TUULIK_LIT_0__ BODY[TEXT]<0> __TUULIK_LIT_1__)"
+            .to_owned(),
+        literals: vec![
+            ImapLiteral {
+                attr_context: "BODY[HEADER]".to_owned(),
+                bytes: b"From: Alice <alice@example.com>\r\nSubject: Dual Literal\r\nMessage-ID: <dual1@example.com>\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n"
+                    .to_vec(),
+            },
+            ImapLiteral {
+                attr_context: "BODY[TEXT]<0>".to_owned(),
+                bytes: b"Truncated plaintext prefix".to_vec(),
+            },
+        ],
+    };
+    let mut modseq = None;
+    let env1 = parse_fetch_item(&item1, None, None, &mut modseq)
+        .expect("parse dual literal 1");
+    assert_eq!(env1.remote_uid, 42);
+    assert_eq!(env1.remote_msg_id.as_deref(), Some("1789001122"));
+    assert_eq!(env1.subject, "Dual Literal");
+    assert!(env1.body_text.contains("Truncated plaintext prefix"));
+    assert!(env1.body_truncated);
+    assert!(env1.internal_date_epoch.is_some());
+    assert_eq!(env1.received_at, env1.internal_date_epoch.unwrap());
+
+    // 2. Missing blank-line separator between BODY[HEADER] and BODY[TEXT]<0>
+    let item2 = ImapResponseItem {
+        header: "* 2 FETCH (UID 43 FLAGS () BODY[HEADER] __TUULIK_LIT_0__ BODY[TEXT]<0> __TUULIK_LIT_1__)"
+            .to_owned(),
+        literals: vec![
+            ImapLiteral {
+                attr_context: "BODY[HEADER]".to_owned(),
+                bytes: b"From: Bob <bob@example.com>\r\nSubject: No Blank Sep\r\nContent-Type: text/plain; charset=utf-8"
+                    .to_vec(),
+            },
+            ImapLiteral {
+                attr_context: "BODY[TEXT]<0>".to_owned(),
+                bytes: b"Body recovered after injected CRLFCRLF".to_vec(),
+            },
+        ],
+    };
+    let env2 = parse_fetch_item(&item2, None, None, &mut modseq)
+        .expect("parse dual literal 2");
+    assert_eq!(env2.subject, "No Blank Sep");
+    assert!(
+        env2.body_text
+            .contains("Body recovered after injected CRLFCRLF")
+    );
+    assert!(env2.body_truncated);
+
+    // 3. Truncated multipart body still parses text/plain prefix cleanly
+    let item3 = ImapResponseItem {
+        header: "* 3 FETCH (UID 44 FLAGS () BODY[HEADER] __TUULIK_LIT_0__ BODY[TEXT]<0> __TUULIK_LIT_1__)"
+            .to_owned(),
+        literals: vec![
+            ImapLiteral {
+                attr_context: "BODY[HEADER]".to_owned(),
+                bytes: b"From: Carol <carol@example.com>\r\nSubject: Huge Attachment Truncated\r\nContent-Type: multipart/mixed; boundary=\"bnd42\"\r\n\r\n"
+                    .to_vec(),
+            },
+            ImapLiteral {
+                attr_context: "BODY[TEXT]<0>".to_owned(),
+                bytes: b"--bnd42\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nVisible summary before attachment.\r\n--bnd42\r\nContent-Type: application/octet-stream\r\nContent-Transfer-Encoding: base64\r\n\r\nAAAA"
+                    .to_vec(),
+            },
+        ],
+    };
+    let (parsed_batch, _) = parse_raw_fetch_batch(
+        &RawFetchBatch {
+            items: vec![item3],
+            initial_modseq: None,
+        },
+        None,
+        None,
+        false,
+    );
+    assert_eq!(parsed_batch.len(), 1);
+    assert_eq!(parsed_batch[0].subject, "Huge Attachment Truncated");
+    assert!(
+        parsed_batch[0]
+            .body_text
+            .contains("Visible summary before attachment.")
+    );
+    assert!(parsed_batch[0].body_truncated);
+
+    // 4. Gmail All Mail X-GM-LABELS case-insensitive filter
+    assert!(is_gmail_all_mail_excluded_by_labels(
+        &["\\INBOX".to_owned()]
+    ));
+    assert!(is_gmail_all_mail_excluded_by_labels(&["\\sent".to_owned()]));
+    assert!(is_gmail_all_mail_excluded_by_labels(
+        &["\\Draft".to_owned()]
+    ));
+    assert!(is_gmail_all_mail_excluded_by_labels(&[
+        "\\Drafts".to_owned()
+    ]));
+    assert!(is_gmail_all_mail_excluded_by_labels(
+        &["\\TRASH".to_owned()]
+    ));
+    assert!(is_gmail_all_mail_excluded_by_labels(&["\\Junk".to_owned()]));
+    assert!(is_gmail_all_mail_excluded_by_labels(&["\\spam".to_owned()]));
+    assert!(!is_gmail_all_mail_excluded_by_labels(&[
+        "\\All".to_owned(),
+        "Receipts".to_owned()
+    ]));
+
+    // 5. Folder alias normalization
+    assert_eq!(
+        normalize_cn_folder_role("垃圾箱"),
+        CanonicalFolderRole::Trash
+    );
+    assert_eq!(
+        normalize_cn_folder_role("回收站"),
+        CanonicalFolderRole::Trash
+    );
+    assert_eq!(
+        normalize_cn_folder_role("垃圾信箱"),
+        CanonicalFolderRole::Spam
+    );
+    assert_eq!(
+        map_generic_folder_role("回收站"),
+        CanonicalFolderRole::Trash
+    );
+    assert_eq!(
+        map_generic_folder_role("垃圾信箱"),
+        CanonicalFolderRole::Spam
+    );
+}
+
+#[tokio::test]
+async fn jso452_bounded_tail_500_msgs_and_16mib_bisect_to_degraded() {
+    use crate::imap::wire::is_literal_budget_exceeded;
+    use crate::imap::{
+        FetchSlicePlan, INITIAL_TAIL_UID_LIMIT, ProbedUidInfo,
+        plan_byte_packed_slices,
+    };
+    use crate::parse_raw_fetch_batch;
+    use tokio::net::TcpStream;
+
+    // Byte packing rules: <= 12 MiB and <= 20 msgs; > 12 MiB -> Degraded.
+    let mut mixed = Vec::new();
+    for uid in (100_u32..=124).rev() {
+        mixed.push(ProbedUidInfo {
+            uid,
+            rfc822_size: 10_000,
+            internal_date_epoch: Some(1_700_000_000),
+            gmail_labels: Vec::new(),
+            remote_msg_id: None,
+        });
+    }
+    mixed.push(ProbedUidInfo {
+        uid: 99,
+        rfc822_size: 15 * 1024 * 1024,
+        internal_date_epoch: Some(1_700_000_000),
+        gmail_labels: Vec::new(),
+        remote_msg_id: None,
+    });
+    mixed.push(ProbedUidInfo {
+        uid: 98,
+        rfc822_size: 7 * 1024 * 1024,
+        internal_date_epoch: Some(1_700_000_000),
+        gmail_labels: Vec::new(),
+        remote_msg_id: None,
+    });
+    mixed.push(ProbedUidInfo {
+        uid: 97,
+        rfc822_size: 7 * 1024 * 1024,
+        internal_date_epoch: Some(1_700_000_000),
+        gmail_labels: Vec::new(),
+        remote_msg_id: None,
+    });
+    let plan = plan_byte_packed_slices(&mixed);
+    assert_eq!(
+        plan,
+        vec![
+            FetchSlicePlan::Packed((105..=124).rev().collect()),
+            FetchSlicePlan::Packed((100..=104).rev().collect()),
+            FetchSlicePlan::Degraded(99),
+            FetchSlicePlan::Packed(vec![98]),
+            FetchSlicePlan::Packed(vec![97]),
+        ]
+    );
+
+    // Over-the-wire mock:
+    // - 520 EXISTS -> `discover_tail_uids(520, 300)` MUST send `FETCH 221:* (UID)`.
+    // - Probe lies (reports 1000 bytes for UID 520 & 519), while UID FETCH streams
+    //   9 MiB for 520 and 9 MiB for 519 (18 MiB > 16 MiB ReadBudget::slice_default()).
+    // - After budget trip, fresh session bisects and fetches degraded UID 520/519.
+    let seen_cmds = Arc::new(Mutex::new(Vec::<String>::new()));
+    let seen_cmds_srv = seen_cmds.clone();
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+
+    tokio::spawn(async move {
+        loop {
+            let Ok((stream, _)) = listener.accept().await else {
+                break;
+            };
+            let cmds_srv = seen_cmds_srv.clone();
+            tokio::spawn(async move {
+                let mut reader = BufReader::new(stream);
+                let _ = reader.get_mut().write_all(b"* OK Ready\r\n").await;
+                let mut line = String::new();
+                while reader.read_line(&mut line).await.unwrap_or(0) > 0 {
+                    let trimmed = line.trim().to_owned();
+                    line.clear();
+                    let mut parts = trimmed.splitn(2, ' ');
+                    let tag = parts.next().unwrap_or("T0").to_owned();
+                    let cmd = parts.next().unwrap_or("").to_owned();
+                    let upper = cmd.to_ascii_uppercase();
+                    cmds_srv.lock().expect("lock").push(cmd.clone());
+
+                    if upper == "CAPABILITY" {
+                        let _ = reader
+                            .get_mut()
+                            .write_all(
+                                format!(
+                                    "* CAPABILITY IMAP4rev1\r\n{tag} OK\r\n"
+                                )
+                                .as_bytes(),
+                            )
+                            .await;
+                    } else if upper.starts_with("SELECT ") {
+                        let _ = reader
+                            .get_mut()
+                            .write_all(
+                                format!(
+                                    "* 520 EXISTS\r\n* OK [UIDVALIDITY 42]\r\n* OK [UIDNEXT 521]\r\n{tag} OK\r\n"
+                                )
+                                .as_bytes(),
+                            )
+                            .await;
+                    } else if upper.starts_with("FETCH ")
+                        && upper.contains("(UID)")
+                    {
+                        use std::fmt::Write as _;
+                        let mut out = String::new();
+                        for (idx, uid) in (221_u32..=520).enumerate() {
+                            let seq = 221 + idx;
+                            let _ =
+                                write!(out, "* {seq} FETCH (UID {uid})\r\n");
+                        }
+                        let _ = write!(out, "{tag} OK FETCH\r\n");
+                        let _ =
+                            reader.get_mut().write_all(out.as_bytes()).await;
+                    } else if upper.starts_with("UID FETCH ")
+                        && upper.contains("RFC822.SIZE")
+                    {
+                        let out = format!(
+                            "* 519 FETCH (UID 519 FLAGS () INTERNALDATE \"05-Dec-2026 08:00:00 +0000\" RFC822.SIZE 1000)\r\n\
+                             * 520 FETCH (UID 520 FLAGS () INTERNALDATE \"05-Dec-2026 09:00:00 +0000\" RFC822.SIZE 1000)\r\n\
+                             {tag} OK\r\n"
+                        );
+                        let _ =
+                            reader.get_mut().write_all(out.as_bytes()).await;
+                    } else if upper.starts_with("UID FETCH 519:520") {
+                        let body = format!(
+                            "From: a@example.com\r\nSubject: Big\r\n\r\n{}",
+                            "X".repeat(9 * 1024 * 1024)
+                        );
+                        for uid in [519_u32, 520] {
+                            let hdr = format!(
+                                "* {uid} FETCH (UID {uid} FLAGS () BODY[] {{{}}}\r\n",
+                                body.len()
+                            );
+                            if reader
+                                .get_mut()
+                                .write_all(hdr.as_bytes())
+                                .await
+                                .is_err()
+                                || reader
+                                    .get_mut()
+                                    .write_all(body.as_bytes())
+                                    .await
+                                    .is_err()
+                                || reader
+                                    .get_mut()
+                                    .write_all(b")\r\n")
+                                    .await
+                                    .is_err()
+                            {
+                                return;
+                            }
+                        }
+                        let _ = reader
+                            .get_mut()
+                            .write_all(format!("{tag} OK\r\n").as_bytes())
+                            .await;
+                    } else if upper.contains("BODY.PEEK[HEADER]") {
+                        let hdr = b"From: huge@example.com\r\nSubject: 15MiB Degraded\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n";
+                        let txt = b"First 256KiB preview of huge mail";
+                        let line1 = format!(
+                            "* 520 FETCH (UID 520 FLAGS () INTERNALDATE \"05-Dec-2026 09:00:00 +0000\" BODY[HEADER] {{{}}}\r\n",
+                            hdr.len()
+                        );
+                        let _ =
+                            reader.get_mut().write_all(line1.as_bytes()).await;
+                        let _ = reader.get_mut().write_all(hdr).await;
+                        let line2 =
+                            format!(" BODY[TEXT]<0> {{{}}}\r\n", txt.len());
+                        let _ =
+                            reader.get_mut().write_all(line2.as_bytes()).await;
+                        let _ = reader.get_mut().write_all(txt).await;
+                        let _ = reader.get_mut().write_all(b")\r\n").await;
+                        let _ = reader
+                            .get_mut()
+                            .write_all(format!("{tag} OK\r\n").as_bytes())
+                            .await;
+                    } else if upper.starts_with("UID FETCH 520 ") {
+                        let body = b"From: single@example.com\r\nSubject: Single OK\r\n\r\nShort after bisect";
+                        let head = format!(
+                            "* 520 FETCH (UID 520 FLAGS () BODY[] {{{}}}\r\n",
+                            body.len()
+                        );
+                        let _ =
+                            reader.get_mut().write_all(head.as_bytes()).await;
+                        let _ = reader.get_mut().write_all(body).await;
+                        let _ = reader.get_mut().write_all(b")\r\n").await;
+                        let _ = reader
+                            .get_mut()
+                            .write_all(format!("{tag} OK\r\n").as_bytes())
+                            .await;
+                    } else if upper == "LOGOUT" {
+                        let _ = reader
+                            .get_mut()
+                            .write_all(
+                                format!("* BYE\r\n{tag} OK\r\n").as_bytes(),
+                            )
+                            .await;
+                        break;
+                    } else {
+                        let _ = reader
+                            .get_mut()
+                            .write_all(format!("{tag} OK\r\n").as_bytes())
+                            .await;
+                    }
+                }
+            });
+        }
+    });
+
+    let mut s1 = ImapSession::from_stream_with_timeout(
+        TcpStream::connect(addr).await.expect("c1"),
+        Duration::from_secs(5),
+    )
+    .await
+    .expect("s1");
+    let _ = s1.capability().await.expect("cap");
+    let selected = s1.select_folder("INBOX", false).await.expect("sel");
+    let tail = s1
+        .discover_tail_uids(selected.exists, INITIAL_TAIL_UID_LIMIT)
+        .await
+        .expect("tail");
+    assert_eq!(tail.len(), 300);
+    assert_eq!(tail.first().copied(), Some(221));
+    assert_eq!(tail.last().copied(), Some(520));
+
+    let probed = s1
+        .probe_uids_metadata(&[519, 520], false)
+        .await
+        .expect("probe");
+    assert_eq!(probed.len(), 2);
+
+    // Combined fetch of [519, 520] exceeds 16 MiB ReadBudget::slice_default().
+    let err = s1
+        .fetch_raw_slice(&[519, 520], false, None, None)
+        .await
+        .expect_err("18 MiB slice must exceed 16 MiB ReadBudget");
+    assert!(is_literal_budget_exceeded(&err), "got: {err:?}");
+    drop(s1);
+
+    // Reconnect fresh session to avoid stream desync, bisect single UID + degraded fetch.
+    let mut s2 = ImapSession::from_stream_with_timeout(
+        TcpStream::connect(addr).await.expect("c2"),
+        Duration::from_secs(5),
+    )
+    .await
+    .expect("s2");
+    let _ = s2.select_folder("INBOX", false).await.expect("sel2");
+    let bisected = s2
+        .fetch_raw_slice(&[520], false, None, None)
+        .await
+        .expect("single uid bisect succeeds");
+    assert_eq!(bisected.items.len(), 1);
+
+    let degraded = s2
+        .fetch_degraded_raw_uid(520, false, None)
+        .await
+        .expect("degraded dual-literal succeeds");
+    let (envs, _) = parse_raw_fetch_batch(&degraded, None, None, true);
+    assert_eq!(envs.len(), 1);
+    assert_eq!(envs[0].subject, "15MiB Degraded");
+    assert!(envs[0].body_truncated);
+    assert!(envs[0].body_text.contains("First 256KiB preview"));
+
+    let cmds = seen_cmds.lock().expect("lock").clone();
+    assert!(cmds.iter().any(|c| c == "FETCH 221:* (UID)"));
+    assert!(!cmds.iter().any(|c| c.starts_with("UID SEARCH")));
 }

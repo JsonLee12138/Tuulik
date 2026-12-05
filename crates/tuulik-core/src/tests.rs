@@ -15,18 +15,22 @@ use crate::credentials::{
 };
 use crate::domain::{
     ApprovalKind, ApprovalSource, ApprovalStatus, AuthMode, CredentialKind,
-    DistillationStatus, DistillationTier, McpAccessMode, RuleMatchType,
-    RuleSource, SyncStatus, TriageSource, Urgency,
+    DistillationStatus, DistillationTier, FolderRole, McpAccessMode,
+    RuleMatchType, RuleSource, SyncStatus, TriageSource, Urgency,
 };
 use crate::dto::{
-    ApprovalDecisionDto, ApprovalProposalSummaryDto, NewAccount,
-    NewAnalysisRecord, NewApprovalProposal, NewCorrectionMemory,
+    ApprovalDecisionDto, ApprovalProposalSummaryDto, ListMessagesRequest,
+    NewAccount, NewAnalysisRecord, NewApprovalProposal, NewCorrectionMemory,
     NewDistillationRun, NewMessage, NewRule, NewUserProfilePrompt,
     SaveCredentialRequest,
 };
 use crate::error::CoreError;
 use crate::service::{ServiceRuntimeInfo, TuulikService};
-use crate::storage::Storage;
+use crate::storage::{
+    FinalizeQuickReplyInput, PrepareQuickReplyOutcome, Storage,
+    SyncCheckpointRecord, sanitize_account_error_message,
+};
+use crate::{MarkNotSpamRequest, ReportSpamRequest, SendQuickReplyRequest};
 
 struct CountingKeyStore {
     secret: [u8; 32],
@@ -2520,17 +2524,23 @@ fn account_summary_dto_propagates_and_sanitizes_last_error() {
         )
         .expect("update error");
 
+    let redacted = sanitize_account_error_message(raw_err).expect("redacted");
+    assert!(redacted.contains("stage=tls_handshake"));
+    assert!(redacted.contains("[REDACTED]"));
+
     let accounts = service.list_accounts().expect("list accounts");
     let json = serde_json::to_value(&accounts[0]).expect("serialize");
     let last_error = json["lastError"]
         .as_str()
         .expect("lastError must serialize as camelCase string");
-    assert!(last_error.contains("stage=tls_handshake"));
     assert!(!last_error.contains("super-secret-pw"));
     assert!(!last_error.contains("ya29.secret-tok"));
     assert!(!last_error.contains("ya29.json-tok"));
     assert!(!last_error.contains("hunter2"));
-    assert!(last_error.contains("[REDACTED]"));
+    assert!(!last_error.contains("stage="));
+    assert!(!last_error.contains("io_kind"));
+    assert!(!last_error.contains("[REDACTED]"));
+    assert!(last_error.contains("安全") || last_error.contains("连接"));
 
     service
         .update_account_sync_status(
@@ -4440,4 +4450,668 @@ fn jso451_service_contracts_otp_folder_sync_states_and_system_notifications() {
 
     assert!(handle.join().expect("join"));
     assert_eq!(sink.sent.lock().expect("lock").len(), 1);
+}
+
+#[test]
+fn jso452_gmail_all_mail_dedup_in_place_update_preserves_id_and_children() {
+    use crate::domain::TriageSource;
+    use crate::dto::NewMessageRecord;
+    use crate::triage::TriagePersistenceUpdate;
+
+    let svc = TuulikService::new_in_memory().expect("service");
+    svc.add_account(&NewAccount {
+        id: "acc-gm".to_owned(),
+        email: "alice@gmail.com".to_owned(),
+        display_name: "Alice".to_owned(),
+        provider_id: "gmail".to_owned(),
+        auth_mode: AuthMode::Oauth2Pkce,
+        credential_ref: "tuulik.mail:acc-gm".to_owned(),
+        imap_host: "imap.gmail.com".to_owned(),
+        imap_port: 993,
+        smtp_host: "smtp.gmail.com".to_owned(),
+        smtp_port: 465,
+        sync_status: SyncStatus::Idle,
+        last_sync_at: None,
+        created_at: 1_700_000_000,
+    })
+    .expect("add account");
+
+    let msg_id_archive = "msg-orig-gm-1".to_owned();
+    let rec_archive = NewMessageRecord {
+        id: msg_id_archive.clone(),
+        account_id: "acc-gm".to_owned(),
+        remote_uid: 10,
+        thread_id: "th-1".to_owned(),
+        rfc_message_id: Some("<gm9001@mail.gmail.com>".to_owned()),
+        remote_msg_id: Some("9001".to_owned()),
+        reply_to_email: None,
+        in_reply_to: None,
+        references_header: None,
+        from_name: Some("Sender".to_owned()),
+        from_email: "sender@example.com".to_owned(),
+        from_domain: "example.com".to_owned(),
+        to_emails: vec!["alice@gmail.com".to_owned()],
+        cc_emails: Vec::new(),
+        subject: "All Mail First".to_owned(),
+        snippet: "Original snippet".to_owned(),
+        body_text: "Original body 123456".to_owned(),
+        body_html: None,
+        attachments: Vec::new(),
+        list_id: None,
+        list_unsubscribe: None,
+        list_unsub_post: None,
+        folder_role: Some(FolderRole::Archive),
+        body_truncated: false,
+        is_read: false,
+        is_starred: false,
+        category_id: "work".to_owned(),
+        urgency: Urgency::Digest,
+        triage_source: TriageSource::Fallback,
+        received_at: 1_700_000_100,
+    };
+    svc.apply_synced_folder_batch(
+        "acc-gm",
+        false,
+        &[rec_archive],
+        &SyncCheckpointRecord {
+            account_id: "acc-gm".to_owned(),
+            folder: "[Gmail]/All Mail".to_owned(),
+            uid_validity: Some(1),
+            highest_modseq: None,
+            last_seen_uid: 10,
+            updated_at: 1_700_000_100,
+            initial_sync_completed: true,
+            backfill_oldest_uid: Some(10),
+            backfill_target_uid: Some(0),
+        },
+    )
+    .expect("all mail batch");
+
+    svc.apply_triage_result(&TriagePersistenceUpdate {
+        message_id: msg_id_archive.clone(),
+        account_id: "acc-gm".to_owned(),
+        from_email: "sender@example.com".to_owned(),
+        from_domain: "example.com".to_owned(),
+        subject_fingerprint: "all mail first".to_owned(),
+        category_id: "work".to_owned(),
+        urgency: Urgency::Instant,
+        merge_eligible: false,
+        source: TriageSource::L0Rule,
+        rule_id: None,
+        confidence: 0.99,
+        extracted_otp: Some("123456".to_owned()),
+        ai_summary: None,
+        model_id: None,
+        latency_ms: 1,
+        prompt_tokens: 0,
+        completion_tokens: 0,
+        created_at: 1_700_000_101,
+    })
+    .expect("apply triage");
+    assert_eq!(
+        svc.count_analysis_records_for_message(&msg_id_archive)
+            .expect("count"),
+        1
+    );
+
+    // Sync same `remote_msg_id = 9001` from `INBOX`: updates IN-PLACE keeping `msg-orig-gm-1` and child rows.
+    let mut rec_inbox = NewMessageRecord {
+        id: "msg-new-uuid-should-not-replace-id".to_owned(),
+        account_id: "acc-gm".to_owned(),
+        remote_uid: 55,
+        thread_id: "th-1".to_owned(),
+        rfc_message_id: Some("<gm9001@mail.gmail.com>".to_owned()),
+        remote_msg_id: Some("9001".to_owned()),
+        reply_to_email: None,
+        in_reply_to: None,
+        references_header: None,
+        from_name: Some("Sender".to_owned()),
+        from_email: "sender@example.com".to_owned(),
+        from_domain: "example.com".to_owned(),
+        to_emails: vec!["alice@gmail.com".to_owned()],
+        cc_emails: Vec::new(),
+        subject: "All Mail First".to_owned(),
+        snippet: "Updated from INBOX".to_owned(),
+        body_text: "Updated from INBOX 123456".to_owned(),
+        body_html: None,
+        attachments: Vec::new(),
+        list_id: None,
+        list_unsubscribe: None,
+        list_unsub_post: None,
+        folder_role: Some(FolderRole::Inbox),
+        body_truncated: false,
+        is_read: true,
+        is_starred: false,
+        category_id: "work".to_owned(),
+        urgency: Urgency::Digest,
+        triage_source: TriageSource::Fallback,
+        received_at: 1_700_000_100,
+    };
+    svc.apply_synced_folder_batch(
+        "acc-gm",
+        false,
+        std::slice::from_ref(&rec_inbox),
+        &SyncCheckpointRecord {
+            account_id: "acc-gm".to_owned(),
+            folder: "INBOX".to_owned(),
+            uid_validity: Some(1),
+            highest_modseq: None,
+            last_seen_uid: 55,
+            updated_at: 1_700_000_200,
+            initial_sync_completed: true,
+            backfill_oldest_uid: Some(55),
+            backfill_target_uid: Some(0),
+        },
+    )
+    .expect("inbox batch");
+
+    let all_rows = svc
+        .list_messages(&ListMessagesRequest {
+            account_id: Some("acc-gm".to_owned()),
+            folder_role: Some("all".to_owned()),
+            ..ListMessagesRequest::default()
+        })
+        .expect("list all");
+    assert_eq!(all_rows.items.len(), 1);
+    assert_eq!(all_rows.items[0].id, msg_id_archive);
+    assert_eq!(all_rows.items[0].folder_role, "inbox");
+    assert_eq!(
+        svc.count_analysis_records_for_message(&msg_id_archive)
+            .expect("count after update"),
+        1,
+        "ON DELETE CASCADE must never fire on cross-folder update"
+    );
+
+    // Syncing [Gmail]/All Mail again MUST NOT downgrade named `inbox` back to `archive`.
+    let rec_all_again = NewMessageRecord {
+        id: "msg-all-again".to_owned(),
+        remote_uid: 10,
+        folder_role: Some(FolderRole::Archive),
+        ..rec_inbox.clone()
+    };
+    svc.apply_synced_folder_batch(
+        "acc-gm",
+        false,
+        &[rec_all_again],
+        &SyncCheckpointRecord {
+            account_id: "acc-gm".to_owned(),
+            folder: "[Gmail]/All Mail".to_owned(),
+            uid_validity: Some(1),
+            highest_modseq: None,
+            last_seen_uid: 10,
+            updated_at: 1_700_000_250,
+            initial_sync_completed: true,
+            backfill_oldest_uid: Some(10),
+            backfill_target_uid: Some(0),
+        },
+    )
+    .expect("all mail lower priority");
+    let loc = svc
+        .get_message_remote_location(&msg_id_archive)
+        .expect("loc")
+        .expect("some");
+    assert_eq!(loc.0, "INBOX");
+    assert_eq!(loc.1, 55);
+
+    // v10 collision test: an old row without remote_msg_id occupies ("Trash", 77).
+    svc.apply_synced_folder_batch(
+        "acc-gm",
+        false,
+        &[NewMessageRecord {
+            id: "v10-legacy-row".to_owned(),
+            remote_uid: 77,
+            remote_msg_id: None,
+            rfc_message_id: None,
+            folder_role: Some(FolderRole::Trash),
+            ..rec_inbox.clone()
+        }],
+        &SyncCheckpointRecord {
+            account_id: "acc-gm".to_owned(),
+            folder: "Trash".to_owned(),
+            uid_validity: Some(1),
+            highest_modseq: None,
+            last_seen_uid: 77,
+            updated_at: 1_700_000_260,
+            initial_sync_completed: true,
+            backfill_oldest_uid: Some(77),
+            backfill_target_uid: Some(0),
+        },
+    )
+    .expect("v10 legacy");
+
+    rec_inbox.remote_uid = 77;
+    rec_inbox.folder_role = Some(FolderRole::Trash);
+    svc.apply_synced_folder_batch(
+        "acc-gm",
+        false,
+        &[rec_inbox],
+        &SyncCheckpointRecord {
+            account_id: "acc-gm".to_owned(),
+            folder: "Trash".to_owned(),
+            uid_validity: Some(1),
+            highest_modseq: None,
+            last_seen_uid: 77,
+            updated_at: 1_700_000_300,
+            initial_sync_completed: true,
+            backfill_oldest_uid: Some(77),
+            backfill_target_uid: Some(0),
+        },
+    )
+    .expect("in-place move over v10 legacy row without UNIQUE failure");
+
+    let loc2 = svc
+        .get_message_remote_location(&msg_id_archive)
+        .expect("loc2")
+        .expect("some");
+    assert_eq!(loc2.0, "Trash");
+    assert_eq!(loc2.1, 77);
+    assert_eq!(
+        svc.count_analysis_records_for_message(&msg_id_archive)
+            .expect("children survive"),
+        1
+    );
+}
+
+#[test]
+fn jso452_local_sent_merge_and_ownership_priority_with_self_heal() {
+    use crate::MutationAction;
+    use crate::domain::TriageSource;
+    use crate::dto::NewMessageRecord;
+
+    let svc = TuulikService::new_in_memory().expect("service");
+    svc.add_account(&NewAccount {
+        id: "acc-own".to_owned(),
+        email: "alice@example.com".to_owned(),
+        display_name: "Alice".to_owned(),
+        provider_id: "gmail".to_owned(),
+        auth_mode: AuthMode::AppPassword,
+        credential_ref: "tuulik.mail:acc-own".to_owned(),
+        imap_host: "imap.example.com".to_owned(),
+        imap_port: 993,
+        smtp_host: "smtp.example.com".to_owned(),
+        smtp_port: 465,
+        sync_status: SyncStatus::Idle,
+        last_sync_at: None,
+        created_at: 1_700_000_000,
+    })
+    .expect("add account");
+
+    // 1. Create a parent message to reply to so finalize_quick_reply_send inserts LOCAL_SENT.
+    svc.apply_synced_folder_batch(
+        "acc-own",
+        false,
+        &[NewMessageRecord {
+            id: "orig-parent".to_owned(),
+            account_id: "acc-own".to_owned(),
+            remote_uid: 1,
+            thread_id: "th-s".to_owned(),
+            rfc_message_id: Some("<parent@example.com>".to_owned()),
+            remote_msg_id: Some("parent-gm-1".to_owned()),
+            reply_to_email: None,
+            in_reply_to: None,
+            references_header: None,
+            from_name: None,
+            from_email: "bob@example.com".to_owned(),
+            from_domain: "example.com".to_owned(),
+            to_emails: vec!["alice@example.com".to_owned()],
+            cc_emails: Vec::new(),
+            subject: "Question".to_owned(),
+            snippet: "Hi".to_owned(),
+            body_text: "Hi".to_owned(),
+            body_html: None,
+            attachments: Vec::new(),
+            list_id: None,
+            list_unsubscribe: None,
+            list_unsub_post: None,
+            folder_role: Some(FolderRole::Inbox),
+            body_truncated: false,
+            is_read: false,
+            is_starred: false,
+            category_id: "work".to_owned(),
+            urgency: Urgency::Digest,
+            triage_source: TriageSource::Fallback,
+            received_at: 1_700_000_100,
+        }],
+        &SyncCheckpointRecord {
+            account_id: "acc-own".to_owned(),
+            folder: "INBOX".to_owned(),
+            uid_validity: Some(1),
+            highest_modseq: None,
+            last_seen_uid: 1,
+            updated_at: 1_700_000_100,
+            initial_sync_completed: true,
+            backfill_oldest_uid: Some(1),
+            backfill_target_uid: Some(0),
+        },
+    )
+    .expect("seed parent");
+
+    let prepared = svc
+        .prepare_quick_reply_send(&SendQuickReplyRequest {
+            parent_message_id: "orig-parent".to_owned(),
+            body_text: "Got it!".to_owned(),
+            idempotency_key: Some("idemp-sent-1".to_owned()),
+        })
+        .expect("prepare");
+    let prepared_reply = match prepared {
+        PrepareQuickReplyOutcome::Ready(r) => r,
+        other @ PrepareQuickReplyOutcome::IdempotentExisting(_) => {
+            panic!("unexpected: {other:?}")
+        }
+    };
+    let prepared_rfc_id = prepared_reply.rfc_message_id.clone();
+    let finalized = svc
+        .finalize_quick_reply_send(
+            &prepared_reply,
+            &FinalizeQuickReplyInput::Sent {
+                smtp_response: "250 2.0.0 OK".to_owned(),
+                sent_at: 1_700_000_160,
+                snippet: "Got it!".to_owned(),
+                final_references_header: None,
+            },
+        )
+        .expect("finalize");
+    let local_sent_msg_id =
+        finalized.sent_message_id.expect("local sent msg id");
+
+    // Sent folder sync discovers UID 88 with same RFC Message-ID -> merges in-place into local_sent_msg_id.
+    svc.apply_synced_folder_batch(
+        "acc-own",
+        false,
+        &[NewMessageRecord {
+            id: "imap-sent-new-uuid".to_owned(),
+            account_id: "acc-own".to_owned(),
+            remote_uid: 88,
+            thread_id: "th-s".to_owned(),
+            rfc_message_id: Some(prepared_rfc_id),
+            remote_msg_id: Some("8800".to_owned()),
+            reply_to_email: None,
+            in_reply_to: Some("<parent@example.com>".to_owned()),
+            references_header: None,
+            from_name: None,
+            from_email: "alice@example.com".to_owned(),
+            from_domain: "example.com".to_owned(),
+            to_emails: vec!["bob@example.com".to_owned()],
+            cc_emails: Vec::new(),
+            subject: "Re: Question".to_owned(),
+            snippet: "Got it!".to_owned(),
+            body_text: "Got it!".to_owned(),
+            body_html: None,
+            attachments: Vec::new(),
+            list_id: None,
+            list_unsubscribe: None,
+            list_unsub_post: None,
+            folder_role: Some(FolderRole::Sent),
+            body_truncated: false,
+            is_read: true,
+            is_starred: false,
+            category_id: "work".to_owned(),
+            urgency: Urgency::Digest,
+            triage_source: TriageSource::Fallback,
+            received_at: 1_700_000_160,
+        }],
+        &SyncCheckpointRecord {
+            account_id: "acc-own".to_owned(),
+            folder: "Sent".to_owned(),
+            uid_validity: Some(2),
+            highest_modseq: None,
+            last_seen_uid: 88,
+            updated_at: 1_700_000_200,
+            initial_sync_completed: true,
+            backfill_oldest_uid: Some(88),
+            backfill_target_uid: Some(0),
+        },
+    )
+    .expect("merge sent");
+
+    let sent_list = svc
+        .list_messages(&ListMessagesRequest {
+            account_id: Some("acc-own".to_owned()),
+            folder_role: Some("sent".to_owned()),
+            ..ListMessagesRequest::default()
+        })
+        .expect("list sent");
+    assert_eq!(sent_list.items.len(), 1);
+    assert_eq!(sent_list.items[0].id, local_sent_msg_id);
+    let sent_loc = svc
+        .get_message_remote_location(&local_sent_msg_id)
+        .expect("get loc")
+        .expect("some");
+    assert_eq!(sent_loc.0, "Sent");
+    assert_eq!(sent_loc.1, 88);
+    assert!(sent_loc.2);
+
+    // 2. Local report_spam sets folder_role='spam' and remote_uid_valid=0.
+    svc.report_spam(&ReportSpamRequest {
+        message_ids: vec!["orig-parent".to_owned()],
+    })
+    .expect("report spam");
+    let spam_loc = svc
+        .get_message_remote_location("orig-parent")
+        .expect("loc")
+        .expect("some");
+    assert!(!spam_loc.2, "report_spam must set remote_uid_valid = 0");
+
+    // INBOX sync sees orig-parent while queue is empty but source role (inbox) != target (spam):
+    // must preserve local `spam` role and keep remote_uid_valid = 0.
+    svc.apply_synced_folder_batch(
+        "acc-own",
+        false,
+        &[NewMessageRecord {
+            id: "orig-parent-again".to_owned(),
+            account_id: "acc-own".to_owned(),
+            remote_uid: 1,
+            thread_id: "th-s".to_owned(),
+            rfc_message_id: Some("<parent@example.com>".to_owned()),
+            remote_msg_id: None,
+            reply_to_email: None,
+            in_reply_to: None,
+            references_header: None,
+            from_name: None,
+            from_email: "bob@example.com".to_owned(),
+            from_domain: "example.com".to_owned(),
+            to_emails: vec!["alice@example.com".to_owned()],
+            cc_emails: Vec::new(),
+            subject: "Question".to_owned(),
+            snippet: "Hi".to_owned(),
+            body_text: "Hi".to_owned(),
+            body_html: None,
+            attachments: Vec::new(),
+            list_id: None,
+            list_unsubscribe: None,
+            list_unsub_post: None,
+            folder_role: Some(FolderRole::Inbox),
+            body_truncated: false,
+            is_read: false,
+            is_starred: false,
+            category_id: "work".to_owned(),
+            urgency: Urgency::Digest,
+            triage_source: TriageSource::Fallback,
+            received_at: 1_700_000_100,
+        }],
+        &SyncCheckpointRecord {
+            account_id: "acc-own".to_owned(),
+            folder: "INBOX".to_owned(),
+            uid_validity: Some(1),
+            highest_modseq: None,
+            last_seen_uid: 1,
+            updated_at: 1_700_000_350,
+            initial_sync_completed: true,
+            backfill_oldest_uid: Some(1),
+            backfill_target_uid: Some(0),
+        },
+    )
+    .expect("inbox must not clobber local spam");
+    assert_eq!(
+        svc.get_message_detail("orig-parent")
+            .expect("detail")
+            .folder_role,
+        "spam"
+    );
+
+    // Spam sync with matching role and empty mutation_queue self-heals remote_uid_valid = 1!
+    svc.apply_synced_folder_batch(
+        "acc-own",
+        false,
+        &[NewMessageRecord {
+            id: "orig-parent-in-spam".to_owned(),
+            account_id: "acc-own".to_owned(),
+            remote_uid: 501,
+            thread_id: "th-s".to_owned(),
+            rfc_message_id: Some("<parent@example.com>".to_owned()),
+            remote_msg_id: Some("parent-gm-1".to_owned()),
+            reply_to_email: None,
+            in_reply_to: None,
+            references_header: None,
+            from_name: None,
+            from_email: "bob@example.com".to_owned(),
+            from_domain: "example.com".to_owned(),
+            to_emails: vec!["alice@example.com".to_owned()],
+            cc_emails: Vec::new(),
+            subject: "Question".to_owned(),
+            snippet: "Hi".to_owned(),
+            body_text: "Hi".to_owned(),
+            body_html: None,
+            attachments: Vec::new(),
+            list_id: None,
+            list_unsubscribe: None,
+            list_unsub_post: None,
+            folder_role: Some(FolderRole::Spam),
+            body_truncated: false,
+            is_read: false,
+            is_starred: false,
+            category_id: "work".to_owned(),
+            urgency: Urgency::Digest,
+            triage_source: TriageSource::Fallback,
+            received_at: 1_700_000_100,
+        }],
+        &SyncCheckpointRecord {
+            account_id: "acc-own".to_owned(),
+            folder: "Spam".to_owned(),
+            uid_validity: Some(3),
+            highest_modseq: None,
+            last_seen_uid: 501,
+            updated_at: 1_700_000_400,
+            initial_sync_completed: true,
+            backfill_oldest_uid: Some(501),
+            backfill_target_uid: Some(0),
+        },
+    )
+    .expect("spam sync self-heals");
+    let healed = svc
+        .get_message_remote_location("orig-parent")
+        .expect("healed loc")
+        .expect("some");
+    assert_eq!(healed.0, "Spam");
+    assert_eq!(healed.1, 501);
+    assert!(
+        healed.2,
+        "empty queue + matching Spam role must self-heal remote_uid_valid = 1"
+    );
+
+    // 3. When a pending mutation exists in mutation_queue, even matching role keeps remote_uid_valid = 0.
+    svc.mark_not_spam(&MarkNotSpamRequest {
+        message_ids: vec!["orig-parent".to_owned()],
+    })
+    .expect("mark not spam");
+    let _ = svc
+        .enqueue_mutation_idempotent(
+            "idemp-mut-lock-1",
+            "acc-own",
+            "Spam",
+            MutationAction::Archive,
+            &["orig-parent".to_owned()],
+            &[501],
+            None,
+        )
+        .expect("enqueue pending");
+    svc.apply_synced_folder_batch(
+        "acc-own",
+        false,
+        &[NewMessageRecord {
+            id: "orig-parent-locked".to_owned(),
+            account_id: "acc-own".to_owned(),
+            remote_uid: 1,
+            thread_id: "th-s".to_owned(),
+            rfc_message_id: Some("<parent@example.com>".to_owned()),
+            remote_msg_id: Some("parent-gm-1".to_owned()),
+            reply_to_email: None,
+            in_reply_to: None,
+            references_header: None,
+            from_name: None,
+            from_email: "bob@example.com".to_owned(),
+            from_domain: "example.com".to_owned(),
+            to_emails: vec!["alice@example.com".to_owned()],
+            cc_emails: Vec::new(),
+            subject: "Question".to_owned(),
+            snippet: "Hi".to_owned(),
+            body_text: "Hi".to_owned(),
+            body_html: None,
+            attachments: Vec::new(),
+            list_id: None,
+            list_unsubscribe: None,
+            list_unsub_post: None,
+            folder_role: Some(FolderRole::Inbox),
+            body_truncated: false,
+            is_read: false,
+            is_starred: false,
+            category_id: "work".to_owned(),
+            urgency: Urgency::Digest,
+            triage_source: TriageSource::Fallback,
+            received_at: 1_700_000_100,
+        }],
+        &SyncCheckpointRecord {
+            account_id: "acc-own".to_owned(),
+            folder: "INBOX".to_owned(),
+            uid_validity: Some(1),
+            highest_modseq: None,
+            last_seen_uid: 1,
+            updated_at: 1_700_000_420,
+            initial_sync_completed: true,
+            backfill_oldest_uid: Some(1),
+            backfill_target_uid: Some(0),
+        },
+    )
+    .expect("locked update");
+    let locked_loc = svc
+        .get_message_remote_location("orig-parent")
+        .expect("locked loc")
+        .expect("some");
+    assert!(
+        !locked_loc.2,
+        "pending mutation must prevent resetting remote_uid_valid to 1"
+    );
+
+    // 4. Stale syncing recovery & legacy Chinese error sanitization.
+    svc.update_account_sync_status("acc-own", SyncStatus::Syncing, None, None)
+        .expect("set syncing");
+    assert_eq!(svc.recover_stale_syncing_accounts().expect("recover"), 1);
+    let accs = svc.list_accounts().expect("list");
+    assert_eq!(accs[0].sync_status, SyncStatus::Idle);
+
+    // Verify legacy DB protocol noise is translated to concise Chinese on read.
+    svc.update_account_sync_status(
+        "acc-own",
+        SyncStatus::Error,
+        None,
+        Some("IPC TimedOut io_kind=TimedOut IMAP SQLite Daemon stage=tls_handshake"),
+    )
+    .expect("set legacy error");
+    let err_txt = svc.list_accounts().expect("list")[0]
+        .last_error
+        .clone()
+        .expect("some error");
+    for forbidden in [
+        "IPC", "TimedOut", "io_kind", "IMAP", "SQLite", "Daemon", "stage=",
+    ] {
+        assert!(
+            !err_txt.contains(forbidden),
+            "leaked `{forbidden}` in `{err_txt}`"
+        );
+    }
+    assert!(
+        err_txt
+            .chars()
+            .any(|c| ('\u{4E00}'..='\u{9FFF}').contains(&c))
+    );
 }

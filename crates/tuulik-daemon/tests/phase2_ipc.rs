@@ -33,6 +33,7 @@ impl AccountSyncExecutor for DeterministicSyncExecutor {
                 uid_validity: Some(2026),
                 highest_modseq: Some(42),
                 last_seen_uid: 2,
+                ..SyncCheckpoint::default()
             },
             messages: vec![
                 FetchedEnvelope {
@@ -66,6 +67,7 @@ impl AccountSyncExecutor for DeterministicSyncExecutor {
                     is_read: false,
                     is_starred: true,
                     received_at: 1_700_001_000,
+                    ..FetchedEnvelope::default()
                 },
                 FetchedEnvelope {
                     remote_uid: 2,
@@ -90,10 +92,12 @@ impl AccountSyncExecutor for DeterministicSyncExecutor {
                     is_read: true,
                     is_starred: false,
                     received_at: 1_700_002_000,
+                    ..FetchedEnvelope::default()
                 },
             ],
             expunged_uids: Vec::new(),
             uid_validity_reset: false,
+            is_backfill: false,
         })
     }
 }

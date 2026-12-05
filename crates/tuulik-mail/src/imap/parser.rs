@@ -1,6 +1,8 @@
 //! Parsers for IMAP `SELECT`, `LIST`, `FETCH`, UID windowing, and RFC 5322
 //! message envelopes.
 
+use std::borrow::Cow;
+
 use mail_parser::{Address, MessageParser, MimeHeaders};
 
 use crate::imap::wire::{
@@ -27,6 +29,7 @@ pub fn parse_rfc5322_message(
         return FetchedEnvelope {
             remote_uid: 0,
             message_id: None,
+            remote_msg_id: None,
             reply_to_email: None,
             in_reply_to: None,
             references_header: None,
@@ -46,6 +49,8 @@ pub fn parse_rfc5322_message(
             list_unsub_post,
             is_read: false,
             is_starred: false,
+            body_truncated: false,
+            internal_date_epoch: None,
             received_at: 0,
         };
     };
@@ -101,6 +106,7 @@ pub fn parse_rfc5322_message(
     FetchedEnvelope {
         remote_uid: 0,
         message_id,
+        remote_msg_id: None,
         reply_to_email,
         in_reply_to,
         references_header,
@@ -120,6 +126,8 @@ pub fn parse_rfc5322_message(
         list_unsub_post,
         is_read: false,
         is_starred: false,
+        body_truncated: false,
+        internal_date_epoch: None,
         received_at,
     }
 }
@@ -417,6 +425,111 @@ pub(crate) fn parse_list_line(
     })
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ProbedMessageMeta {
+    pub(crate) uid: u32,
+    pub(crate) rfc822_size: u64,
+    pub(crate) internal_date_epoch: Option<i64>,
+    pub(crate) gmail_labels: Vec<String>,
+    pub(crate) remote_msg_id: Option<String>,
+}
+
+pub(crate) fn parse_uid_from_fetch_item(
+    item: &ImapResponseItem,
+) -> Option<u32> {
+    let upper = item.header.to_ascii_uppercase();
+    if !upper.starts_with("* ") || !upper.contains(" FETCH (") {
+        return None;
+    }
+    extract_u32_field(&item.header, "UID")
+}
+
+pub(crate) fn parse_probe_metadata_item(
+    item: &ImapResponseItem,
+) -> Option<ProbedMessageMeta> {
+    let upper = item.header.to_ascii_uppercase();
+    if !upper.starts_with("* ") || !upper.contains(" FETCH (") {
+        return None;
+    }
+    let uid = extract_u32_field(&item.header, "UID")?;
+    let rfc822_size =
+        extract_u64_field(&item.header, "RFC822.SIZE").unwrap_or(0);
+    let internal_date_epoch = extract_internal_date(&item.header);
+    let remote_msg_id =
+        extract_u64_field(&item.header, "X-GM-MSGID").map(|id| id.to_string());
+    let gmail_labels = extract_parenthesized_after(&item.header, "X-GM-LABELS")
+        .map(|raw| {
+            parse_imap_list_tokens(raw)
+                .into_iter()
+                .map(|tok| resolve_literal_token(&tok, &item.literals))
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+
+    Some(ProbedMessageMeta {
+        uid,
+        rfc822_size,
+        internal_date_epoch,
+        gmail_labels,
+        remote_msg_id,
+    })
+}
+
+pub(crate) fn assemble_fetch_body_bytes(
+    literals: &[ImapLiteral],
+) -> (Cow<'_, [u8]>, bool) {
+    let full_lit = literals.iter().find(|lit| {
+        let upper = lit.attr_context.to_ascii_uppercase();
+        upper == "BODY[]" || upper.starts_with("BODY[]<") || upper == "RFC822"
+    });
+    if let Some(lit) = full_lit {
+        let truncated = lit.attr_context.contains("]<");
+        return (Cow::Borrowed(lit.bytes.as_slice()), truncated);
+    }
+
+    let header_lit = literals.iter().find(|lit| {
+        let upper = lit.attr_context.to_ascii_uppercase();
+        upper.starts_with("BODY[HEADER")
+    });
+    let text_lit = literals.iter().find(|lit| {
+        let upper = lit.attr_context.to_ascii_uppercase();
+        upper.starts_with("BODY[TEXT]")
+    });
+
+    if header_lit.is_some() || text_lit.is_some() {
+        let header_bytes =
+            header_lit.map_or(&b""[..], |lit| lit.bytes.as_slice());
+        let text_bytes = text_lit.map_or(&b""[..], |lit| lit.bytes.as_slice());
+        let mut combined =
+            Vec::with_capacity(header_bytes.len() + text_bytes.len() + 4);
+        combined.extend_from_slice(header_bytes);
+        if !text_bytes.is_empty() {
+            if combined.ends_with(b"\r\n\r\n") || combined.ends_with(b"\n\n") {
+                // Header separator already present.
+            } else if combined.ends_with(b"\r\n") || combined.ends_with(b"\n") {
+                combined.extend_from_slice(b"\r\n");
+            } else if !combined.is_empty() {
+                combined.extend_from_slice(b"\r\n\r\n");
+            }
+            combined.extend_from_slice(text_bytes);
+        }
+        let truncated = text_lit
+            .is_some_and(|lit| lit.attr_context.contains("]<"))
+            || header_lit.is_some_and(|lit| lit.attr_context.contains("]<"));
+        return (Cow::Owned(combined), truncated);
+    }
+
+    if let Some(lit) = literals
+        .iter()
+        .find(|lit| lit.attr_context.to_ascii_uppercase().starts_with("BODY["))
+    {
+        let truncated = lit.attr_context.contains("]<");
+        return (Cow::Borrowed(lit.bytes.as_slice()), truncated);
+    }
+
+    (Cow::Borrowed(&b""[..]), false)
+}
+
 pub(crate) fn parse_fetch_item(
     item: &ImapResponseItem,
     fallback_charset: Option<&str>,
@@ -442,6 +555,9 @@ pub(crate) fn parse_fetch_item(
         .any(|f| f.eq_ignore_ascii_case("\\Flagged"));
 
     let gm_thrid = extract_u64_field(&item.header, "X-GM-THRID");
+    let remote_msg_id =
+        extract_u64_field(&item.header, "X-GM-MSGID").map(|id| id.to_string());
+    let internal_date_epoch = extract_internal_date(&item.header);
     let gm_labels = extract_parenthesized_after(&item.header, "X-GM-LABELS")
         .map(|raw| {
             parse_imap_list_tokens(raw)
@@ -451,21 +567,24 @@ pub(crate) fn parse_fetch_item(
         })
         .unwrap_or_default();
 
-    let raw_body = item
-        .literals
-        .iter()
-        .find(|lit| {
-            lit.attr_context.starts_with("BODY[")
-                || lit.attr_context == "RFC822"
-        })
-        .map_or(&b""[..], |lit| lit.bytes.as_slice());
+    let (raw_body, body_truncated) = assemble_fetch_body_bytes(&item.literals);
     let mut env = match raw_decoder {
-        Some(decoder) => decoder(raw_body, fallback_charset),
-        None => parse_rfc5322_message(raw_body, fallback_charset),
+        Some(decoder) => decoder(raw_body.as_ref(), fallback_charset),
+        None => parse_rfc5322_message(raw_body.as_ref(), fallback_charset),
     };
     env.remote_uid = uid;
     env.is_read = is_read;
     env.is_starred = is_starred;
+    if env.remote_msg_id.is_none() {
+        env.remote_msg_id = remote_msg_id;
+    }
+    env.body_truncated |= body_truncated;
+    env.internal_date_epoch = internal_date_epoch;
+    if env.received_at == 0
+        && let Some(ts) = internal_date_epoch
+    {
+        env.received_at = ts;
+    }
     if let Some(thrid) = gm_thrid {
         env.thread_id = Some(format!("gm-{thrid}"));
     } else if env.thread_id.is_none() {
@@ -572,14 +691,125 @@ fn role_from_imap_flags(flags: &[String]) -> Option<CanonicalFolderRole> {
         match flag.as_str() {
             "\\inbox" => return Some(CanonicalFolderRole::Inbox),
             "\\sent" => return Some(CanonicalFolderRole::Sent),
-            "\\drafts" => return Some(CanonicalFolderRole::Drafts),
+            "\\drafts" | "\\draft" => return Some(CanonicalFolderRole::Drafts),
             "\\trash" => return Some(CanonicalFolderRole::Trash),
-            "\\junk" => return Some(CanonicalFolderRole::Spam),
+            "\\junk" | "\\spam" => return Some(CanonicalFolderRole::Spam),
             "\\archive" | "\\all" => return Some(CanonicalFolderRole::Archive),
             _ => {}
         }
     }
     None
+}
+
+pub(crate) fn extract_internal_date(line: &str) -> Option<i64> {
+    let upper = line.to_ascii_uppercase();
+    let needle = "INTERNALDATE \"";
+    let mut search_from = 0_usize;
+    while let Some(rel) = upper.get(search_from..)?.find(needle) {
+        let abs = search_from + rel;
+        let boundary_ok = abs == 0
+            || matches!(upper.as_bytes().get(abs - 1), Some(b' ' | b'('));
+        if boundary_ok {
+            let val_start = abs + needle.len();
+            let rest = line.get(val_start..)?;
+            let end = rest.find('"')?;
+            if let Some(epoch) = parse_imap_internal_date(rest.get(..end)?) {
+                return Some(epoch);
+            }
+        }
+        search_from = abs + needle.len();
+    }
+    None
+}
+
+pub(crate) fn parse_imap_internal_date(raw: &str) -> Option<i64> {
+    // Format: " 5-Dec-2026 10:20:30 +0800" or "05-Dec-2026 10:20:30 -0500"
+    let trimmed = raw.trim();
+    let mut parts = trimmed.split_whitespace();
+    let date_part = parts.next()?;
+    let time_part = parts.next()?;
+    let tz_part = parts.next()?;
+
+    let mut date_segs = date_part.split('-');
+    let day: i64 = date_segs.next()?.parse().ok()?;
+    let month_str = date_segs.next()?;
+    let year: i64 = date_segs.next()?.parse().ok()?;
+    if date_segs.next().is_some() {
+        return None;
+    }
+
+    let month: i64 = match month_str.to_ascii_lowercase().as_str() {
+        "jan" => 1,
+        "feb" => 2,
+        "mar" => 3,
+        "apr" => 4,
+        "may" => 5,
+        "jun" => 6,
+        "jul" => 7,
+        "aug" => 8,
+        "sep" => 9,
+        "oct" => 10,
+        "nov" => 11,
+        "dec" => 12,
+        _ => return None,
+    };
+
+    let mut time_segs = time_part.split(':');
+    let hour: i64 = time_segs.next()?.parse().ok()?;
+    let minute: i64 = time_segs.next()?.parse().ok()?;
+    let second: i64 = time_segs.next()?.parse().ok()?;
+    if time_segs.next().is_some() {
+        return None;
+    }
+
+    if !(1..=31).contains(&day)
+        || !(0..=23).contains(&hour)
+        || !(0..=59).contains(&minute)
+        || !(0..=60).contains(&second)
+    {
+        return None;
+    }
+
+    let tz_offset_secs = parse_tz_offset_seconds(tz_part)?;
+    let days = days_from_civil(year, month, day);
+    let utc_secs =
+        days * 86_400 + hour * 3_600 + minute * 60 + second - tz_offset_secs;
+    Some(utc_secs)
+}
+
+fn parse_tz_offset_seconds(tz: &str) -> Option<i64> {
+    if tz.eq_ignore_ascii_case("GMT")
+        || tz.eq_ignore_ascii_case("UTC")
+        || tz == "Z"
+    {
+        return Some(0);
+    }
+    let bytes = tz.as_bytes();
+    if bytes.len() != 5 {
+        return None;
+    }
+    let sign: i64 = match bytes[0] {
+        b'+' => 1,
+        b'-' => -1,
+        _ => return None,
+    };
+    let hh: i64 = tz.get(1..3)?.parse().ok()?;
+    let mm: i64 = tz.get(3..5)?.parse().ok()?;
+    if hh > 23 || mm > 59 {
+        return None;
+    }
+    Some(sign * (hh * 3_600 + mm * 60))
+}
+
+fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
+    // Howard Hinnant's civil-to-days algorithm (Unix epoch 1970-01-01 = 0).
+    let y = year - i64::from(month <= 2);
+    let era = y.div_euclid(400);
+    let yoe = y.rem_euclid(400);
+    let doy =
+        (153 * (month + if month > 2 { -3 } else { 9 }) + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
 }
 
 fn parse_quoted_string_tail(input: &str) -> Option<(String, &str)> {

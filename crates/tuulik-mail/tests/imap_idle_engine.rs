@@ -154,6 +154,14 @@ async fn imap_idle_handles_exists_expunge_recent_push_and_produces_new_mail_even
                             )
                             .await;
                     }
+                } else if upper.starts_with("FETCH ") && upper.contains("(UID)")
+                {
+                    let resp = if msg_pushed {
+                        format!("* 1 FETCH (UID 101)\r\n{tag} OK FETCH ok\r\n")
+                    } else {
+                        format!("{tag} OK FETCH ok\r\n")
+                    };
+                    let _ = reader.get_mut().write_all(resp.as_bytes()).await;
                 } else if upper.starts_with("UID SEARCH ") {
                     let search = if msg_pushed {
                         "* SEARCH 101\r\n"
@@ -246,6 +254,8 @@ async fn imap_idle_handles_exists_expunge_recent_push_and_produces_new_mail_even
                 uid_validity: Some(555),
                 highest_modseq: None,
                 last_seen_uid: 100,
+                initial_sync_completed: true,
+                ..SyncCheckpoint::default()
             },
             None,
         )
@@ -644,6 +654,7 @@ async fn qq_concurrency_cap_coordinates_idle_and_concurrent_syncs_without_deadlo
                     uid_validity: None,
                     highest_modseq: None,
                     last_seen_uid: 0,
+                    ..SyncCheckpoint::default()
                 },
                 None,
             )

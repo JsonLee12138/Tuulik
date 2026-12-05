@@ -21,7 +21,7 @@ use rusqlite::Connection;
 
 pub use self::accounts::{
     AccountSyncRecord, MailEventRecord, SyncCheckpointRecord,
-    sanitize_account_error_message,
+    sanitize_account_error_message, sanitize_account_sync_error_for_display,
 };
 pub use self::analytics::AiWindowStats;
 pub use self::approvals::ApprovalRecord;

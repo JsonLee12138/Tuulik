@@ -132,9 +132,11 @@ pub fn normalize_cn_folder_role(folder_name: &str) -> CanonicalFolderRole {
         "已发送" | "已发送邮件" | "Sent" | "Sent Messages" | "Sent Items"
         | "发件箱" => CanonicalFolderRole::Sent,
         "草稿箱" | "草稿" | "Drafts" => CanonicalFolderRole::Drafts,
-        "已删除" | "已删除邮件" | "垃圾箱" | "Trash" | "Deleted Messages"
-        | "Deleted Items" | "废纸篓" => CanonicalFolderRole::Trash,
-        "垃圾邮件" | "广告邮件" | "Junk" | "Spam" => {
+        "已删除" | "已删除邮件" | "垃圾箱" | "回收站" | "Trash"
+        | "Deleted Messages" | "Deleted Items" | "废纸篓" => {
+            CanonicalFolderRole::Trash
+        }
+        "垃圾邮件" | "垃圾信箱" | "广告邮件" | "Junk" | "Spam" => {
             CanonicalFolderRole::Spam
         }
         "归档" | "所有邮件" | "Archive" => CanonicalFolderRole::Archive,

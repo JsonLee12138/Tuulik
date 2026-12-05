@@ -142,8 +142,13 @@ impl TriagePipeline {
         }
         let service = self.service.clone();
         let account_id = event.account_id.clone();
+        let folder = event.folder.clone();
         let messages = match tokio::task::spawn_blocking(move || {
-            service.list_messages_for_triage_by_uids(&account_id, &uids)
+            service.list_messages_for_triage_by_folder_uids(
+                &account_id,
+                &folder,
+                &uids,
+            )
         })
         .await
         {
@@ -167,8 +172,12 @@ impl TriagePipeline {
         };
 
         let mut outcomes = Vec::with_capacity(messages.len());
+        let is_backfill = event.is_backfill;
         for msg in &messages {
-            match self.triage_message_async(msg, false).await {
+            match self
+                .triage_message_async_with_options(msg, false, is_backfill)
+                .await
+            {
                 Ok(outcome) => outcomes.push(outcome),
                 Err(err) => {
                     tracing::warn!(
@@ -220,6 +229,19 @@ impl TriagePipeline {
         &self,
         msg: &TriageMessageSnapshot,
         needs_summary: bool,
+    ) -> Result<TriageOutcome, tuulik_core::CoreError> {
+        self.triage_message_async_with_options(msg, needs_summary, false)
+            .await
+    }
+
+    /// Run triage with explicit `is_backfill` flag: backfill & secondary
+    /// folder pulls execute L0 rules + OTP persistence at zero AI cost and skip
+    /// `BellRuntimeSink` OS notifications / digest enqueues.
+    pub async fn triage_message_async_with_options(
+        &self,
+        msg: &TriageMessageSnapshot,
+        needs_summary: bool,
+        is_backfill: bool,
     ) -> Result<TriageOutcome, tuulik_core::CoreError> {
         let started = Instant::now();
         let subject_fingerprint = compute_subject_fingerprint(&msg.subject);
@@ -293,6 +315,21 @@ impl TriagePipeline {
                 0_u32,
                 elapsed,
             )
+        } else if is_backfill {
+            let elapsed =
+                u32::try_from(started.elapsed().as_millis()).unwrap_or(0);
+            (
+                "work".to_owned(),
+                Urgency::Digest,
+                TriageSource::Fallback,
+                None,
+                None,
+                0.0_f64,
+                None,
+                0_u32,
+                0_u32,
+                elapsed,
+            )
         } else {
             self.run_l1_and_l2_or_fallback(msg, needs_summary, otp.as_ref())
                 .await
@@ -323,16 +360,18 @@ impl TriagePipeline {
 
         let persist_service = self.service.clone();
         let update_clone = update.clone();
+        let need_category_name = !is_backfill;
         let (analysis_record_id, category_name) =
             tokio::task::spawn_blocking(move || {
                 let anl_id =
                     persist_service.apply_triage_result(&update_clone)?;
-                let cat_name = persist_service
-                    .get_category_meta(&update_clone.category_id)?
-                    .map_or_else(
-                        || update_clone.category_id.clone(),
-                        |(name, _)| name,
-                    );
+                let cat_name = if need_category_name {
+                    persist_service
+                        .get_category_meta(&update_clone.category_id)?
+                        .map_or(update_clone.category_id, |(name, _)| name)
+                } else {
+                    update_clone.category_id
+                };
                 Ok::<_, tuulik_core::CoreError>((anl_id, cat_name))
             })
             .await
@@ -342,30 +381,32 @@ impl TriagePipeline {
                 ))
             })??;
 
-        let bell_dispatch = TriagedBellDispatch {
-            message_id: msg.id.clone(),
-            account_id: msg.account_id.clone(),
-            account_email: msg.account_email.clone(),
-            from_email: msg.from_email.clone(),
-            reply_to_email: msg.reply_to_email.clone(),
-            has_list_headers: msg.list_id.is_some()
-                || msg.list_unsubscribe.is_some(),
-            subject: msg.subject.clone(),
-            category_id: category_id.clone(),
-            category_name,
-            urgency,
-            ai_summary: ai_summary.clone(),
-            extracted_otp: extracted_otp.clone(),
-            otp_confidence: otp.as_ref().map_or(0.0, |o| o.confidence),
-            otp_action_hint: otp.as_ref().map(|o| o.action_hint.clone()),
-            matched_pinned_silent_rule,
-            received_at: msg.received_at,
-        };
-        let bell_sink = self.bell_sink.clone();
-        let _ = tokio::task::spawn_blocking(move || {
-            bell_sink.on_triaged(&bell_dispatch);
-        })
-        .await;
+        if !is_backfill {
+            let bell_dispatch = TriagedBellDispatch {
+                message_id: msg.id.clone(),
+                account_id: msg.account_id.clone(),
+                account_email: msg.account_email.clone(),
+                from_email: msg.from_email.clone(),
+                reply_to_email: msg.reply_to_email.clone(),
+                has_list_headers: msg.list_id.is_some()
+                    || msg.list_unsubscribe.is_some(),
+                subject: msg.subject.clone(),
+                category_id: category_id.clone(),
+                category_name,
+                urgency,
+                ai_summary: ai_summary.clone(),
+                extracted_otp: extracted_otp.clone(),
+                otp_confidence: otp.as_ref().map_or(0.0, |o| o.confidence),
+                otp_action_hint: otp.as_ref().map(|o| o.action_hint.clone()),
+                matched_pinned_silent_rule,
+                received_at: msg.received_at,
+            };
+            let bell_sink = self.bell_sink.clone();
+            let _ = tokio::task::spawn_blocking(move || {
+                bell_sink.on_triaged(&bell_dispatch);
+            })
+            .await;
+        }
 
         Ok(TriageOutcome {
             message_id: msg.id.clone(),

@@ -199,6 +199,50 @@ impl Storage {
             .map_err(CoreError::from)
     }
 
+    /// Load messages for an account matching `(remote_folder, remote_uids)`
+    /// arrived in a sync batch (prevents cross-folder UID collisions).
+    pub fn list_messages_for_triage_by_folder_uids(
+        &self,
+        account_id: &str,
+        remote_folder: &str,
+        remote_uids: &[u32],
+    ) -> Result<Vec<TriageMessageSnapshot>, CoreError> {
+        if remote_uids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let folder = if remote_folder.trim().is_empty() {
+            "INBOX"
+        } else {
+            remote_folder.trim()
+        };
+        let mut out = Vec::with_capacity(remote_uids.len());
+        let mut stmt = self.conn.prepare(
+            "SELECT
+                m.id, m.account_id, m.remote_uid, m.from_email, m.from_domain,
+                m.list_id, m.subject, m.body_text, m.category_id, m.urgency,
+                m.triage_source, m.received_at,
+                a.email, m.reply_to_email, m.list_unsubscribe
+             FROM messages m
+             LEFT JOIN accounts a ON a.id = m.account_id
+             WHERE m.account_id = ?1
+               AND m.remote_folder = ?2
+               AND m.remote_uid = ?3
+               AND m.is_deleted_local = 0",
+        )?;
+        for &uid in remote_uids {
+            if let Some(msg) = stmt
+                .query_row(
+                    params![account_id, folder, i64::from(uid)],
+                    map_triage_snapshot_row,
+                )
+                .optional()?
+            {
+                out.push(msg);
+            }
+        }
+        Ok(out)
+    }
+
     /// Load messages for an account matching any of `remote_uids` (used by
     /// daemon triage pipeline when handling [`NewMailEvent`]).
     pub fn list_messages_for_triage_by_uids(

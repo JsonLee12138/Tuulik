@@ -285,7 +285,7 @@ impl Storage {
                         last_sync_at: row.get(6)?,
                         last_error: raw_error
                             .as_deref()
-                            .and_then(sanitize_account_error_message),
+                            .and_then(sanitize_account_sync_error_for_display),
                     })
                 },
             )
@@ -330,7 +330,7 @@ impl Storage {
                 last_sync_at: row.get(6)?,
                 last_error: raw_error
                     .as_deref()
-                    .and_then(sanitize_account_error_message),
+                    .and_then(sanitize_account_sync_error_for_display),
             })
         })?;
         rows.collect::<Result<Vec<_>, _>>().map_err(CoreError::from)
@@ -387,7 +387,7 @@ impl Storage {
         updated_at: i64,
     ) -> Result<bool, CoreError> {
         let sanitized_error =
-            last_error.and_then(sanitize_account_error_message);
+            last_error.and_then(sanitize_account_sync_error_for_display);
         let affected = self.conn.execute(
             "UPDATE accounts
              SET sync_status = ?2,
@@ -404,6 +404,22 @@ impl Storage {
             ],
         )?;
         Ok(affected > 0)
+    }
+
+    /// Clear crash-leftover `syncing` status to `idle` on daemon startup so
+    /// restarting after an unclean exit never leaves ghosts in the UI.
+    pub fn recover_stale_syncing_accounts(
+        &self,
+        updated_at: i64,
+    ) -> Result<usize, CoreError> {
+        let affected = self.conn.execute(
+            "UPDATE accounts
+             SET sync_status = 'idle',
+                 updated_at = ?1
+             WHERE sync_status = 'syncing'",
+            params![updated_at],
+        )?;
+        Ok(affected)
     }
 
     /// Fetch persisted sync checkpoint for `(account_id, folder)`.
@@ -724,6 +740,114 @@ pub fn sanitize_account_error_message(raw: &str) -> Option<String> {
     (!final_str.is_empty()).then_some(final_str)
 }
 
+/// Sanitize and translate legacy or protocol-heavy account sync errors into
+/// concise, user-safe Chinese for persistence and UI read paths.
+///
+/// Never exposes `IPC`, `TimedOut`, `io_kind`, `IMAP`, `SQLite`, `Daemon`,
+/// `stage=`, or `[REDACTED]` markers.
+pub fn sanitize_account_sync_error_for_display(raw: &str) -> Option<String> {
+    let sanitized = sanitize_account_error_message(raw)?;
+    let lower = sanitized.to_ascii_lowercase();
+    let has_forbidden_marker = [
+        "ipc",
+        "timedout",
+        "io_kind",
+        "imap",
+        "sqlite",
+        "daemon",
+        "stage=",
+        "[redacted]",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle));
+
+    let has_cjk = sanitized
+        .chars()
+        .any(|c| ('\u{4E00}'..='\u{9FFF}').contains(&c));
+
+    if has_cjk && !has_forbidden_marker {
+        return Some(sanitized);
+    }
+
+    let translated = if contains_any(
+        &lower,
+        &[
+            "authentication",
+            "auth expired",
+            "authexpired",
+            "xoauth2",
+            "oauth",
+            "unauthorized",
+            "invalid credentials",
+            "401",
+            "过期",
+            "失效",
+            "认证",
+            "授权",
+        ],
+    ) {
+        "账号登录凭据已失效，请重新授权或更新密码"
+    } else if contains_any(
+        &lower,
+        &["timedout", "timed out", "timeout", "超时"],
+    ) {
+        "连接邮箱服务器超时，请检查网络或代理设置后重试"
+    } else if contains_any(
+        &lower,
+        &["tls", "ssl", "cert", "handshake", "证书", "加密"],
+    ) {
+        "安全加密连接失败，请检查网络环境或代理配置后重试"
+    } else if contains_any(&lower, &["proxy", "socks", "代理"]) {
+        "代理服务器连接失败，请检查代理配置后重试"
+    } else if contains_any(&lower, &["sqlite", "database", "db ", "存储"]) {
+        "本地邮件数据读写异常，请稍后重试"
+    } else if contains_any(&lower, &["ipc", "daemon", "pipe", "socket", "服务"])
+    {
+        "本地同步引擎通信异常，请稍后重试"
+    } else if contains_any(
+        &lower,
+        &[
+            "rate limit",
+            "too many",
+            "throttle",
+            "busy",
+            "try again",
+            "频繁",
+            "限流",
+        ],
+    ) {
+        "邮箱服务器当前繁忙或请求过多，系统将稍后自动重试"
+    } else if contains_any(
+        &lower,
+        &[
+            "connection",
+            "eof",
+            "refused",
+            "reset",
+            "unreachable",
+            "dns",
+            "network",
+            "连接",
+            "网络",
+        ],
+    ) {
+        "邮箱服务器连接中断，请检查网络状态后重试"
+    } else if contains_any(
+        &lower,
+        &["auth", "login", "credential", "password", "token"],
+    ) {
+        "账号登录凭据已失效，请重新授权或更新密码"
+    } else {
+        "邮箱同步遇到临时异常，请检查网络设置后重试"
+    };
+
+    Some(translated.to_owned())
+}
+
+fn contains_any(haystack_lower: &str, needles: &[&str]) -> bool {
+    needles.iter().any(|needle| haystack_lower.contains(needle))
+}
+
 fn redact_url_userinfo(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     let mut rest = input;
@@ -881,24 +1005,35 @@ fn map_checkpoint_folder_to_role(folder: &str) -> Option<FolderRole> {
     if let Some(role) = FolderRole::from_db(trimmed) {
         return Some(role);
     }
-    let lower = trimmed.to_ascii_lowercase();
-    match lower.as_str() {
-        "inbox" | "收件箱" => Some(FolderRole::Inbox),
-        "sent" | "sent items" | "sent messages" | "[gmail]/sent mail"
-        | "已发送" | "已发送邮件" => Some(FolderRole::Sent),
-        "drafts" | "[gmail]/drafts" | "草稿箱" | "草稿" => {
-            Some(FolderRole::Drafts)
+    let leaf = trimmed.rsplit(['/', '.']).next().map_or(trimmed, str::trim);
+    for candidate in [trimmed, leaf] {
+        let lower = candidate.to_ascii_lowercase();
+        match lower.as_str() {
+            "inbox" | "收件箱" => return Some(FolderRole::Inbox),
+            "sent" | "sent items" | "sent messages" | "sent mail"
+            | "[gmail]/sent mail" | "已发送" | "已发送邮件" | "发件箱" =>
+            {
+                return Some(FolderRole::Sent);
+            }
+            "draft" | "drafts" | "[gmail]/drafts" | "草稿箱" | "草稿" => {
+                return Some(FolderRole::Drafts);
+            }
+            "trash" | "deleted" | "deleted items" | "deleted messages"
+            | "bin" | "[gmail]/trash" | "已删除" | "已删除邮件" | "垃圾箱"
+            | "回收站" | "废纸篓" => return Some(FolderRole::Trash),
+            "spam" | "junk" | "junk email" | "junk e-mail" | "bulk"
+            | "bulk mail" | "[gmail]/spam" | "垃圾邮件" | "垃圾信箱"
+            | "广告邮件" => return Some(FolderRole::Spam),
+            "archive"
+            | "all mail"
+            | "[gmail]/all mail"
+            | "[google mail]/all mail"
+            | "归档"
+            | "所有邮件" => {
+                return Some(FolderRole::Archive);
+            }
+            _ => {}
         }
-        "trash" | "deleted" | "deleted items" | "deleted messages"
-        | "[gmail]/trash" | "已删除" | "垃圾箱" | "废纸篓" => {
-            Some(FolderRole::Trash)
-        }
-        "spam" | "junk" | "[gmail]/spam" | "垃圾邮件" => {
-            Some(FolderRole::Spam)
-        }
-        "archive" | "[gmail]/all mail" | "归档" | "所有邮件" => {
-            Some(FolderRole::Archive)
-        }
-        _ => None,
     }
+    None
 }

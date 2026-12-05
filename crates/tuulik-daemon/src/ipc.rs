@@ -84,9 +84,7 @@ use crate::quick_reply::{QuickReplyExecutor, SmtpQuickReplyTransport};
 use crate::sync_runner::{
     AccountSyncExecutor, LiveImapSyncExecutor, run_account_sync,
 };
-use crate::sync_supervisor::{
-    DEFAULT_MANUAL_SYNC_TIMEOUT, DaemonEventBus, SyncSupervisorHandle,
-};
+use crate::sync_supervisor::{DaemonEventBus, SyncSupervisorHandle};
 use crate::tray::{
     summarize_persisted_accounts, summarize_supervisor_snapshot,
 };
@@ -762,7 +760,11 @@ impl IpcDispatcher {
     }
 
     pub fn list_accounts(&self) -> Result<Vec<AccountSummaryDto>, CoreError> {
-        self.service.list_accounts()
+        let mut accounts = self.service.list_accounts()?;
+        if let Some(sup) = &self.supervisor {
+            sup.overlay_accounts(&mut accounts);
+        }
+        Ok(accounts)
     }
 
     pub fn list_categories(
@@ -842,15 +844,17 @@ impl IpcDispatcher {
             Some(&overrides),
         )
         .map_err(|err| IpcError::InvalidParams(err.to_string()))?;
-        let summary =
+        let mut summary =
             self.service.create_account_with_secret(req, &resolved)?;
-        if let Some(sup) = &self.supervisor
-            && let Ok(records) =
+        if let Some(sup) = &self.supervisor {
+            if let Ok(records) =
                 self.service.list_account_sync_records(Some(&summary.id))
-        {
-            for rec in records {
-                sup.ensure_account_worker(rec);
+            {
+                for rec in records {
+                    sup.ensure_account_worker(rec);
+                }
             }
+            sup.overlay_accounts(std::slice::from_mut(&mut summary));
         }
         Ok(summary)
     }
@@ -860,7 +864,10 @@ impl IpcDispatcher {
         account_id: &str,
     ) -> Result<DeleteAccountResponseDto, CoreError> {
         if let Some(sup) = &self.supervisor {
-            sup.remove_account_worker(account_id);
+            sup.remove_account_worker_blocking(
+                account_id,
+                Duration::from_millis(1500),
+            );
         }
         self.service.delete_account(account_id)
     }
@@ -870,7 +877,7 @@ impl IpcDispatcher {
         account_id: Option<&str>,
     ) -> Result<TriggerSyncResponseDto, CoreError> {
         if let Some(sup) = &self.supervisor {
-            sup.request_sync_blocking(account_id, DEFAULT_MANUAL_SYNC_TIMEOUT)
+            sup.request_sync_async(account_id, None, false)
         } else {
             run_account_sync(
                 &self.service,
@@ -884,7 +891,19 @@ impl IpcDispatcher {
         &self,
         req: &TriggerAccountSyncRequest,
     ) -> Result<TriggerSyncResponseDto, CoreError> {
-        self.trigger_account_sync(req.account_id.as_deref())
+        if let Some(sup) = &self.supervisor {
+            sup.request_sync_async(
+                req.account_id.as_deref(),
+                req.folder_role,
+                req.fetch_older,
+            )
+        } else {
+            run_account_sync(
+                &self.service,
+                self.sync_executor.as_ref(),
+                req.account_id.as_deref(),
+            )
+        }
     }
 
     pub fn list_folder_sync_states(

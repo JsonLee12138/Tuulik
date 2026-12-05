@@ -124,10 +124,12 @@ pub(crate) const DEFAULT_CN_ALIASES: &[(&str, CanonicalFolderRole)] = &[
     ("Drafts", CanonicalFolderRole::Drafts),
     ("已删除", CanonicalFolderRole::Trash),
     ("垃圾箱", CanonicalFolderRole::Trash),
+    ("回收站", CanonicalFolderRole::Trash),
     ("Trash", CanonicalFolderRole::Trash),
     ("Deleted Messages", CanonicalFolderRole::Trash),
     ("Deleted Items", CanonicalFolderRole::Trash),
     ("垃圾邮件", CanonicalFolderRole::Spam),
+    ("垃圾信箱", CanonicalFolderRole::Spam),
     ("Junk", CanonicalFolderRole::Spam),
     ("Spam", CanonicalFolderRole::Spam),
     ("归档", CanonicalFolderRole::Archive),
@@ -778,12 +780,14 @@ pub fn map_generic_folder_role(folder_name: &str) -> CanonicalFolderRole {
                 return CanonicalFolderRole::Drafts;
             }
             "trash" | "deleted" | "deleted messages" | "deleted items"
-            | "bin" | "已删除" | "已删除邮件" | "垃圾箱" | "废纸篓" =>
-            {
+            | "bin" | "已删除" | "已删除邮件" | "垃圾箱" | "废纸篓"
+            | "回收站" => {
                 return CanonicalFolderRole::Trash;
             }
             "junk" | "junk email" | "spam" | "bulk" | "bulk mail"
-            | "垃圾邮件" => return CanonicalFolderRole::Spam,
+            | "垃圾邮件" | "垃圾信箱" => {
+                return CanonicalFolderRole::Spam;
+            }
             "archive" | "all mail" | "归档" | "所有邮件" => {
                 return CanonicalFolderRole::Archive;
             }

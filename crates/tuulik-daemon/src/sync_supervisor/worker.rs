@@ -1,24 +1,30 @@
 //! Per-account async `IMAP IDLE` worker loop and wall-clock jump watcher for
 //! [`super::SyncSupervisor`].
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::pin::pin;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, RwLock as StdRwLock};
 use std::time::{Duration, Instant, SystemTime};
 
-use tokio::sync::{broadcast, mpsc, oneshot};
+use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tuulik_core::{
-    AccountSyncRecord, MailEventRecord, SyncStatus, TuulikService,
+    AccountSyncRecord, FolderRole, MailEventRecord, SyncErrorKind, SyncStatus,
+    TuulikService,
 };
 use tuulik_mail::{
-    DEFAULT_IMAP_HANDSHAKE_BUDGET, FetchedEnvelope, IdleEngineConfig,
-    IdleInterrupt, IdleWaitOutcome, ImapSession, MailError, NewMailEvent,
-    SyncCheckpoint, imap_limiter_key, open_imap_session_with_timeout,
-    parse_cn_tolerant_message,
+    BACKFILL_WINDOW_SECS, CanonicalFolderRole, DEFAULT_IMAP_HANDSHAKE_BUDGET,
+    FIRST_SCREEN_UID_LIMIT, FetchSlicePlan, FetchedEnvelope,
+    INITIAL_TAIL_UID_LIMIT, IdleEngineConfig, IdleInterrupt, IdleWaitOutcome,
+    ImapCredentials, ImapSession, MailError, NewMailEvent, ProbedUidInfo,
+    ProviderProfile, SECONDARY_PAGE_SIZE, SyncBatch, SyncCheckpoint,
+    decode_mutf7_lossy, imap_limiter_key, is_gmail_all_mail_excluded_by_labels,
+    is_literal_budget_exceeded, open_imap_session_with_timeout,
+    parse_cn_tolerant_message, parse_raw_fetch_batch, plan_byte_packed_slices,
 };
 use uuid::Uuid;
 
+use super::notifier::{SyncErrorNotifier, classify_mail_error_zh};
 use super::{
     AccountRuntimeStatus, DaemonEvent, DaemonEventBus, NetworkProbe,
     SupervisorConfig, SupervisorSignal,
@@ -28,8 +34,8 @@ use crate::idle_fsm::{
     WallClockJumpDetector,
 };
 use crate::sync_runner::{
-    LiveImapSyncExecutor, persist_sync_batch, resolve_provider_profile,
-    unix_now_secs,
+    AsyncImapStream, LiveImapSyncExecutor, persist_sync_batch_with_role,
+    resolve_provider_profile, unix_now_secs,
 };
 
 /// Tight timeout for best-effort `LOGOUT` on error / `IdleUnsupported` paths so
@@ -48,6 +54,16 @@ pub(super) struct AccountSyncReport {
 pub(super) type PendingManualSyncs =
     Arc<StdMutex<HashMap<String, Vec<oneshot::Sender<AccountSyncReport>>>>>;
 
+/// High-priority sync request queued by `request_sync_async` (wakes IDLE/backfill).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct PrioritySyncRequest {
+    pub folder_role: Option<FolderRole>,
+    pub fetch_older: bool,
+}
+
+pub(super) type PendingPrioritySyncs =
+    Arc<StdMutex<HashMap<String, VecDeque<PrioritySyncRequest>>>>;
+
 pub(super) struct WorkerContext {
     pub service: Arc<TuulikService>,
     pub executor: Arc<LiveImapSyncExecutor>,
@@ -57,10 +73,36 @@ pub(super) struct WorkerContext {
     pub event_bus: DaemonEventBus,
     pub statuses: Arc<StdRwLock<HashMap<String, AccountRuntimeStatus>>>,
     pub pending_manual_syncs: PendingManualSyncs,
+    pub pending_priority_syncs: PendingPrioritySyncs,
+    pub manual_triggered_in_cycle: Arc<AtomicBool>,
+    pub notifier: Arc<SyncErrorNotifier>,
+    pub removed: Arc<AtomicBool>,
+    pub cancel_rx: watch::Receiver<bool>,
     pub jitter_counter: Arc<AtomicU64>,
 }
 
 impl WorkerContext {
+    pub(super) fn is_removed(&self) -> bool {
+        self.removed.load(Ordering::SeqCst) || *self.cancel_rx.borrow()
+    }
+
+    pub(super) fn has_priority_request(&self, account_id: &str) -> bool {
+        self.pending_priority_syncs
+            .lock()
+            .ok()
+            .and_then(|map| map.get(account_id).map(|q| !q.is_empty()))
+            .unwrap_or(false)
+    }
+
+    pub(super) fn pop_priority_request(
+        &self,
+        account_id: &str,
+    ) -> Option<PrioritySyncRequest> {
+        self.pending_priority_syncs.lock().ok().and_then(|mut map| {
+            map.get_mut(account_id).and_then(VecDeque::pop_front)
+        })
+    }
+
     pub(super) fn next_jitter_seed(&self, account_id: &str) -> u64 {
         let seq = self.jitter_counter.fetch_add(1, Ordering::Relaxed);
         let mut h: u64 =
@@ -126,19 +168,13 @@ impl WorkerContext {
         last_error: Option<String>,
         consecutive_failures: u32,
     ) {
+        if self.is_removed() {
+            return;
+        }
         let updated_sync_ts = if let Ok(mut map) = self.statuses.write() {
-            let entry = map.entry(account.id.clone()).or_insert_with(|| {
-                AccountRuntimeStatus {
-                    account_id: account.id.clone(),
-                    email: account.email.clone(),
-                    provider_id: account.provider_id.clone(),
-                    state,
-                    sync_status,
-                    last_sync_at: account.last_sync_at.clone(),
-                    last_error: None,
-                    consecutive_failures: 0,
-                }
-            });
+            let Some(entry) = map.get_mut(&account.id) else {
+                return;
+            };
             entry.state = state;
             entry.sync_status = sync_status;
             if let Some(ts) = last_sync_at {
@@ -148,9 +184,12 @@ impl WorkerContext {
             entry.consecutive_failures = consecutive_failures;
             entry.last_sync_at.clone()
         } else {
-            last_sync_at
+            return;
         };
 
+        if self.is_removed() {
+            return;
+        }
         self.event_bus.publish(DaemonEvent::AccountStateChanged {
             account_id: account.id.clone(),
             email: account.email.clone(),
@@ -174,9 +213,16 @@ impl WorkerContext {
         last_sync_at: Option<String>,
         last_error: Option<String>,
     ) {
+        if self.is_removed() {
+            return;
+        }
         let service = self.service.clone();
         let id = account_id.to_owned();
+        let removed_flag = self.removed.clone();
         let _ = tokio::task::spawn_blocking(move || {
+            if removed_flag.load(Ordering::SeqCst) {
+                return;
+            }
             let _ = service.update_account_sync_status(
                 &id,
                 status,
@@ -228,7 +274,8 @@ pub(super) async fn run_account_worker(
     let mut next_action = if account.sync_status == SyncStatus::AuthExpired {
         fsm.apply(
             IdleFsmEvent::AuthExpired {
-                reason: "account requires re-authorization".to_owned(),
+                reason: "账号授权已过期或凭据无效，请重新登录后继续同步"
+                    .to_owned(),
             },
             0,
         )
@@ -237,6 +284,14 @@ pub(super) async fn run_account_worker(
     };
 
     loop {
+        if ctx.is_removed() {
+            ctx.resolve_all_pending_manual_syncs(
+                &account.id,
+                0,
+                Some("账号已删除，同步任务已中止"),
+            );
+            break;
+        }
         match next_action {
             IdleFsmAction::Stop => {
                 ctx.resolve_all_pending_manual_syncs(
@@ -396,19 +451,55 @@ async fn drive_connected_session(
     let secret = match secret_res {
         Ok(Ok(Some(secret))) => secret,
         Ok(Ok(None)) => {
-            let reason = "encrypted mail credentials not configured".to_owned();
+            let reason =
+                "账号未配置有效的登录凭据，请重新登录后继续同步".to_owned();
+            let is_manual =
+                ctx.manual_triggered_in_cycle.swap(false, Ordering::SeqCst);
+            ctx.notifier.notify_failure(
+                &ctx.service,
+                &ctx.event_bus,
+                &account.id,
+                &account.email,
+                SyncErrorKind::AuthExpired,
+                &reason,
+                is_manual,
+            );
             ctx.resolve_all_pending_manual_syncs(&account.id, 0, Some(&reason));
             let seed = ctx.next_jitter_seed(&account.id);
             return fsm.apply(IdleFsmEvent::AuthExpired { reason }, seed);
         }
         Ok(Err(err)) => {
-            let reason = format!("failed to load credentials: {err}");
+            let (_, reason) =
+                crate::sync_supervisor::sanitize_raw_error_zh(&err.to_string());
+            let is_manual =
+                ctx.manual_triggered_in_cycle.swap(false, Ordering::SeqCst);
+            ctx.notifier.notify_failure(
+                &ctx.service,
+                &ctx.event_bus,
+                &account.id,
+                &account.email,
+                SyncErrorKind::Unknown,
+                &reason,
+                is_manual,
+            );
             ctx.resolve_all_pending_manual_syncs(&account.id, 0, Some(&reason));
             let seed = ctx.next_jitter_seed(&account.id);
             return fsm.apply(IdleFsmEvent::TransientFailure { reason }, seed);
         }
         Err(err) => {
-            let reason = format!("credential load task failed: {err}");
+            let _ = err;
+            let reason = "读取账号凭据时出现异常，请稍后重试".to_owned();
+            let is_manual =
+                ctx.manual_triggered_in_cycle.swap(false, Ordering::SeqCst);
+            ctx.notifier.notify_failure(
+                &ctx.service,
+                &ctx.event_bus,
+                &account.id,
+                &account.email,
+                SyncErrorKind::Unknown,
+                &reason,
+                is_manual,
+            );
             ctx.resolve_all_pending_manual_syncs(&account.id, 0, Some(&reason));
             let seed = ctx.next_jitter_seed(&account.id);
             return fsm.apply(IdleFsmEvent::TransientFailure { reason }, seed);
@@ -423,13 +514,36 @@ async fn drive_connected_session(
     {
         Ok(pair) => pair,
         Err(MailError::AuthExpired(_)) => {
-            let reason = "OAuth2 refresh token expired or revoked".to_owned();
+            let reason =
+                "账号授权已过期或凭据无效，请重新登录后继续同步".to_owned();
+            let is_manual =
+                ctx.manual_triggered_in_cycle.swap(false, Ordering::SeqCst);
+            ctx.notifier.notify_failure(
+                &ctx.service,
+                &ctx.event_bus,
+                &account.id,
+                &account.email,
+                SyncErrorKind::AuthExpired,
+                &reason,
+                is_manual,
+            );
             ctx.resolve_all_pending_manual_syncs(&account.id, 0, Some(&reason));
             let seed = ctx.next_jitter_seed(&account.id);
             return fsm.apply(IdleFsmEvent::AuthExpired { reason }, seed);
         }
         Err(err) => {
-            let reason = err.to_string();
+            let (kind, reason) = classify_mail_error_zh(&err);
+            let is_manual =
+                ctx.manual_triggered_in_cycle.swap(false, Ordering::SeqCst);
+            ctx.notifier.notify_failure(
+                &ctx.service,
+                &ctx.event_bus,
+                &account.id,
+                &account.email,
+                kind,
+                &reason,
+                is_manual,
+            );
             ctx.resolve_all_pending_manual_syncs(&account.id, 0, Some(&reason));
             let seed = ctx.next_jitter_seed(&account.id);
             return fsm.apply(IdleFsmEvent::TransientFailure { reason }, seed);
@@ -443,7 +557,18 @@ async fn drive_connected_session(
     {
         Ok(permit) => permit,
         Err(err) => {
-            let reason = err.to_string();
+            let (kind, reason) = classify_mail_error_zh(&err);
+            let is_manual =
+                ctx.manual_triggered_in_cycle.swap(false, Ordering::SeqCst);
+            ctx.notifier.notify_failure(
+                &ctx.service,
+                &ctx.event_bus,
+                &account.id,
+                &account.email,
+                kind,
+                &reason,
+                is_manual,
+            );
             ctx.resolve_all_pending_manual_syncs(&account.id, 0, Some(&reason));
             let seed = ctx.next_jitter_seed(&account.id);
             return fsm.apply(IdleFsmEvent::TransientFailure { reason }, seed);
@@ -452,10 +577,8 @@ async fn drive_connected_session(
 
     // Connect + authenticate (with single reactive OAuth2 force-refresh retry
     // if server rejects a non-expired access token).
-    let mut session = match connect_and_auth_session(
-        account, profile, &creds, ctx,
-    )
-    .await
+    let session = match connect_and_auth_session(account, profile, &creds, ctx)
+        .await
     {
         Ok(session) => session,
         Err(MailError::AuthExpired(_)) => {
@@ -476,8 +599,20 @@ async fn drive_connected_session(
                         {
                             Ok(session) => session,
                             Err(MailError::AuthExpired(_)) => {
-                                let reason = "IMAP authentication rejected after token refresh"
+                                let reason = "账号授权已过期或凭据无效，请重新登录后继续同步"
                                     .to_owned();
+                                let is_manual = ctx
+                                    .manual_triggered_in_cycle
+                                    .swap(false, Ordering::SeqCst);
+                                ctx.notifier.notify_failure(
+                                    &ctx.service,
+                                    &ctx.event_bus,
+                                    &account.id,
+                                    &account.email,
+                                    SyncErrorKind::AuthExpired,
+                                    &reason,
+                                    is_manual,
+                                );
                                 ctx.resolve_all_pending_manual_syncs(
                                     &account.id,
                                     0,
@@ -490,7 +625,20 @@ async fn drive_connected_session(
                                 );
                             }
                             Err(err) => {
-                                let reason = err.to_string();
+                                let (kind, reason) =
+                                    classify_mail_error_zh(&err);
+                                let is_manual = ctx
+                                    .manual_triggered_in_cycle
+                                    .swap(false, Ordering::SeqCst);
+                                ctx.notifier.notify_failure(
+                                    &ctx.service,
+                                    &ctx.event_bus,
+                                    &account.id,
+                                    &account.email,
+                                    kind,
+                                    &reason,
+                                    is_manual,
+                                );
                                 ctx.resolve_all_pending_manual_syncs(
                                     &account.id,
                                     0,
@@ -506,7 +654,20 @@ async fn drive_connected_session(
                     }
                     Err(MailError::AuthExpired(_)) => {
                         let reason =
-                            "OAuth2 token revoked or expired".to_owned();
+                            "账号授权已过期或凭据无效，请重新登录后继续同步"
+                                .to_owned();
+                        let is_manual = ctx
+                            .manual_triggered_in_cycle
+                            .swap(false, Ordering::SeqCst);
+                        ctx.notifier.notify_failure(
+                            &ctx.service,
+                            &ctx.event_bus,
+                            &account.id,
+                            &account.email,
+                            SyncErrorKind::AuthExpired,
+                            &reason,
+                            is_manual,
+                        );
                         ctx.resolve_all_pending_manual_syncs(
                             &account.id,
                             0,
@@ -517,7 +678,19 @@ async fn drive_connected_session(
                             .apply(IdleFsmEvent::AuthExpired { reason }, seed);
                     }
                     Err(err) => {
-                        let reason = err.to_string();
+                        let (kind, reason) = classify_mail_error_zh(&err);
+                        let is_manual = ctx
+                            .manual_triggered_in_cycle
+                            .swap(false, Ordering::SeqCst);
+                        ctx.notifier.notify_failure(
+                            &ctx.service,
+                            &ctx.event_bus,
+                            &account.id,
+                            &account.email,
+                            kind,
+                            &reason,
+                            is_manual,
+                        );
                         ctx.resolve_all_pending_manual_syncs(
                             &account.id,
                             0,
@@ -531,7 +704,19 @@ async fn drive_connected_session(
                     }
                 }
             } else {
-                let reason = "IMAP credentials rejected".to_owned();
+                let reason =
+                    "邮箱账号或授权码验证失败，请核对账号凭据后重试".to_owned();
+                let is_manual =
+                    ctx.manual_triggered_in_cycle.swap(false, Ordering::SeqCst);
+                ctx.notifier.notify_failure(
+                    &ctx.service,
+                    &ctx.event_bus,
+                    &account.id,
+                    &account.email,
+                    SyncErrorKind::AuthExpired,
+                    &reason,
+                    is_manual,
+                );
                 ctx.resolve_all_pending_manual_syncs(
                     &account.id,
                     0,
@@ -542,12 +727,24 @@ async fn drive_connected_session(
             }
         }
         Err(err) => {
-            let reason = err.to_string();
+            let (kind, reason) = classify_mail_error_zh(&err);
+            let is_manual =
+                ctx.manual_triggered_in_cycle.swap(false, Ordering::SeqCst);
+            ctx.notifier.notify_failure(
+                &ctx.service,
+                &ctx.event_bus,
+                &account.id,
+                &account.email,
+                kind,
+                &reason,
+                is_manual,
+            );
             ctx.resolve_all_pending_manual_syncs(&account.id, 0, Some(&reason));
             let seed = ctx.next_jitter_seed(&account.id);
             return fsm.apply(IdleFsmEvent::TransientFailure { reason }, seed);
         }
     };
+    let mut session_opt = Some(session);
 
     let seed = ctx.next_jitter_seed(&account.id);
     fsm.apply(IdleFsmEvent::Connected, seed);
@@ -560,12 +757,23 @@ async fn drive_connected_session(
         idle_cfg = idle_cfg.with_heartbeat_interval(hb);
     }
 
-    // Connected loop: incremental sync -> IDLE wait -> repeat on push/manual
-    // sync/heartbeat without dropping the connection or acquiring a 2nd permit.
+    // Connected loop: service priority secondary-folder pulls or progressive
+    // INBOX sync (+ interruptible Phase 2 backfill) -> IDLE wait -> repeat
+    // without dropping the connection or acquiring a 2nd permit.
     loop {
+        if ctx.is_removed() {
+            ctx.resolve_all_pending_manual_syncs(
+                &account.id,
+                0,
+                Some("账号已删除，同步任务已中止"),
+            );
+            return fsm.apply(IdleFsmEvent::Shutdown, 0);
+        }
+
         // Claim manual-sync waiters registered BEFORE this sync pass begins so
         // any request arriving mid-sync triggers a fresh pass right after.
         let in_flight_waiters = ctx.take_pending_manual_syncs(&account.id);
+        let priority_req = ctx.pop_priority_request(&account.id);
 
         ctx.update_status(
             account,
@@ -583,16 +791,62 @@ async fn drive_connected_session(
         )
         .await;
 
-        let sync_res = run_incremental_sync_on_session(
-            &mut session,
-            account,
-            profile,
-            ctx,
-        )
-        .await;
+        let sync_res: Result<(u32, String, Option<IdleFsmAction>), MailError> =
+            if let Some(req) = priority_req
+                && let Some(role) = req.folder_role
+                && matches!(
+                    role,
+                    FolderRole::Spam | FolderRole::Archive | FolderRole::Trash
+                )
+            {
+                let page_res = run_secondary_folder_page(
+                    &mut session_opt,
+                    account,
+                    profile,
+                    &creds,
+                    role,
+                    req.fetch_older,
+                    ctx,
+                )
+                .await;
+                match page_res {
+                    Ok((ingested, sync_ts)) => {
+                        // Switch back to INBOX and check watermark before IDLE.
+                        match ensure_inbox_watermark_after_switch(
+                            &mut session_opt,
+                            account,
+                            profile,
+                            &creds,
+                            ctx,
+                        )
+                        .await
+                        {
+                            Ok((extra_ingested, extra_ts)) => Ok((
+                                ingested.saturating_add(extra_ingested),
+                                extra_ts.unwrap_or(sync_ts),
+                                None,
+                            )),
+                            Err(err) => Err(err),
+                        }
+                    }
+                    Err(err) => Err(err),
+                }
+            } else {
+                run_inbox_sync_and_backfill(
+                    &mut session_opt,
+                    account,
+                    profile,
+                    &creds,
+                    fsm,
+                    ctx,
+                )
+                .await
+            };
 
         match sync_res {
-            Ok((ingested, sync_ts)) => {
+            Ok((ingested, sync_ts, preempt_action)) => {
+                ctx.manual_triggered_in_cycle.store(false, Ordering::SeqCst);
+                ctx.notifier.on_sync_completed(&account.id);
                 ctx.persist_account_sync_status(
                     &account.id,
                     SyncStatus::Idle,
@@ -620,9 +874,29 @@ async fn drive_connected_session(
                     ingested,
                     None,
                 );
+                if let Some(action) = preempt_action {
+                    if let Some(mut s) = session_opt.take() {
+                        let _ = s
+                            .logout_with_timeout(BEST_EFFORT_LOGOUT_TIMEOUT)
+                            .await;
+                    }
+                    return action;
+                }
             }
             Err(MailError::AuthExpired(_)) => {
-                let reason = "authentication expired during sync".to_owned();
+                let reason =
+                    "账号授权已过期或凭据无效，请重新登录后继续同步".to_owned();
+                let is_manual =
+                    ctx.manual_triggered_in_cycle.swap(false, Ordering::SeqCst);
+                ctx.notifier.notify_failure(
+                    &ctx.service,
+                    &ctx.event_bus,
+                    &account.id,
+                    &account.email,
+                    SyncErrorKind::AuthExpired,
+                    &reason,
+                    is_manual,
+                );
                 WorkerContext::resolve_waiters(
                     in_flight_waiters,
                     0,
@@ -633,14 +907,26 @@ async fn drive_connected_session(
                     0,
                     Some(&reason),
                 );
-                let _ = session
-                    .logout_with_timeout(BEST_EFFORT_LOGOUT_TIMEOUT)
-                    .await;
+                if let Some(mut s) = session_opt.take() {
+                    let _ =
+                        s.logout_with_timeout(BEST_EFFORT_LOGOUT_TIMEOUT).await;
+                }
                 let seed = ctx.next_jitter_seed(&account.id);
                 return fsm.apply(IdleFsmEvent::AuthExpired { reason }, seed);
             }
             Err(err) => {
-                let reason = err.to_string();
+                let (kind, reason) = classify_mail_error_zh(&err);
+                let is_manual =
+                    ctx.manual_triggered_in_cycle.swap(false, Ordering::SeqCst);
+                ctx.notifier.notify_failure(
+                    &ctx.service,
+                    &ctx.event_bus,
+                    &account.id,
+                    &account.email,
+                    kind,
+                    &reason,
+                    is_manual,
+                );
                 WorkerContext::resolve_waiters(
                     in_flight_waiters,
                     0,
@@ -651,18 +937,21 @@ async fn drive_connected_session(
                     0,
                     Some(&reason),
                 );
-                let _ = session
-                    .logout_with_timeout(BEST_EFFORT_LOGOUT_TIMEOUT)
-                    .await;
+                if let Some(mut s) = session_opt.take() {
+                    let _ =
+                        s.logout_with_timeout(BEST_EFFORT_LOGOUT_TIMEOUT).await;
+                }
                 let seed = ctx.next_jitter_seed(&account.id);
                 return fsm
                     .apply(IdleFsmEvent::TransientFailure { reason }, seed);
             }
         }
 
-        // If a manual sync request arrived while the previous pass was running,
-        // execute a fresh incremental sync immediately before entering IDLE.
-        if ctx.has_pending_manual_sync(&account.id) {
+        // If a manual/priority sync request arrived while the previous pass
+        // was running, execute a fresh pass immediately before entering IDLE.
+        if ctx.has_pending_manual_sync(&account.id)
+            || ctx.has_priority_request(&account.id)
+        {
             let seed = ctx.next_jitter_seed(&account.id);
             fsm.apply(IdleFsmEvent::ManualSyncRequested, seed);
             continue;
@@ -671,19 +960,29 @@ async fn drive_connected_session(
         // Inner IDLE + HeartbeatRenew loop until push, manual sync, interrupt,
         // or connection loss.
         loop {
-            if ctx.has_pending_manual_sync(&account.id) {
+            if ctx.is_removed() {
+                return fsm.apply(IdleFsmEvent::Shutdown, 0);
+            }
+            if ctx.has_pending_manual_sync(&account.id)
+                || ctx.has_priority_request(&account.id)
+            {
                 let seed = ctx.next_jitter_seed(&account.id);
                 fsm.apply(IdleFsmEvent::ManualSyncRequested, seed);
                 break;
             }
 
-            let idle_res = wait_idle_with_signals(
-                &mut session,
-                &idle_cfg,
-                &account.id,
-                ctx,
-            )
-            .await;
+            let Some(session) = session_opt.as_mut() else {
+                let seed = ctx.next_jitter_seed(&account.id);
+                return fsm.apply(
+                    IdleFsmEvent::TransientFailure {
+                        reason: "邮箱连接已断开，准备重新连接".to_owned(),
+                    },
+                    seed,
+                );
+            };
+            let idle_res =
+                wait_idle_with_signals(session, &idle_cfg, &account.id, ctx)
+                    .await;
 
             match idle_res {
                 Ok(IdleWaitOutcome::MailboxChanged(_)) => {
@@ -692,9 +991,6 @@ async fn drive_connected_session(
                     break; // Run incremental sync on the same session.
                 }
                 Ok(IdleWaitOutcome::HeartbeatRenewed) => {
-                    // `idle_once` executes the full `DONE -> NOOP` renewal
-                    // internally; mirror the `Idling -> HeartbeatRenew ->
-                    // Idling` transitions so FSM failure counters stay reset.
                     let seed = ctx.next_jitter_seed(&account.id);
                     fsm.apply(IdleFsmEvent::HeartbeatDue, seed);
                     fsm.apply(IdleFsmEvent::HeartbeatRenewed, seed);
@@ -711,17 +1007,20 @@ async fn drive_connected_session(
                     // Server ended IDLE cleanly; re-enter IDLE immediately.
                 }
                 Ok(IdleWaitOutcome::IdleUnsupported) => {
-                    let _ = session
-                        .logout_with_timeout(BEST_EFFORT_LOGOUT_TIMEOUT)
-                        .await;
+                    if let Some(mut s) = session_opt.take() {
+                        let _ = s
+                            .logout_with_timeout(BEST_EFFORT_LOGOUT_TIMEOUT)
+                            .await;
+                    }
                     let seed = ctx.next_jitter_seed(&account.id);
                     return fsm.apply(IdleFsmEvent::IdleUnsupported, seed);
                 }
-                Ok(IdleWaitOutcome::ServerBye(reason)) => {
+                Ok(IdleWaitOutcome::ServerBye(_)) => {
                     let seed = ctx.next_jitter_seed(&account.id);
                     return fsm.apply(
                         IdleFsmEvent::TransientFailure {
-                            reason: format!("server BYE: {reason}"),
+                            reason: "邮箱服务器主动断开连接，正在重试"
+                                .to_owned(),
                         },
                         seed,
                     );
@@ -732,31 +1031,23 @@ async fn drive_connected_session(
                     break; // Sync immediately on the same session.
                 }
                 Ok(IdleWaitOutcome::Interrupted(IdleInterrupt::Suspend)) => {
-                    // Skip blocking `LOGOUT` on Suspend so half-open sockets
-                    // cannot delay OS sleep teardown; dropping `session` closes
-                    // the TCP stream cleanly.
                     let seed = ctx.next_jitter_seed(&account.id);
                     return fsm.apply(IdleFsmEvent::SystemSleep, seed);
                 }
                 Ok(IdleWaitOutcome::Interrupted(
                     IdleInterrupt::Wake | IdleInterrupt::NetworkChanged,
                 )) => {
-                    // Drop potentially half-open socket and reconnect
-                    // immediately to catch up all missed mail.
                     let seed = ctx.next_jitter_seed(&account.id);
                     return fsm.apply(IdleFsmEvent::SystemWake, seed);
                 }
                 Ok(IdleWaitOutcome::Interrupted(IdleInterrupt::Shutdown)) => {
-                    // Skip blocking `LOGOUT` on Shutdown; dropping `session`
-                    // closes the TCP stream cleanly within milliseconds.
                     return fsm.apply(IdleFsmEvent::Shutdown, 0);
                 }
                 Err(err) => {
+                    let (_, reason) = classify_mail_error_zh(&err);
                     let seed = ctx.next_jitter_seed(&account.id);
                     return fsm.apply(
-                        IdleFsmEvent::TransientFailure {
-                            reason: err.to_string(),
-                        },
+                        IdleFsmEvent::TransientFailure { reason },
                         seed,
                     );
                 }
@@ -795,66 +1086,255 @@ async fn connect_and_auth_session(
     Ok(session)
 }
 
-async fn run_incremental_sync_on_session<S>(
-    session: &mut ImapSession<S>,
+const fn canonical_role_from_core(role: FolderRole) -> CanonicalFolderRole {
+    match role {
+        FolderRole::Inbox => CanonicalFolderRole::Inbox,
+        FolderRole::Sent => CanonicalFolderRole::Sent,
+        FolderRole::Drafts => CanonicalFolderRole::Drafts,
+        FolderRole::Trash => CanonicalFolderRole::Trash,
+        FolderRole::Spam => CanonicalFolderRole::Spam,
+        FolderRole::Archive => CanonicalFolderRole::Archive,
+    }
+}
+
+fn is_gmail_all_mail_folder(folder: &str) -> bool {
+    let lower = folder.trim().to_ascii_lowercase();
+    matches!(
+        lower.as_str(),
+        "[gmail]/all mail" | "[google mail]/all mail" | "all mail" | "所有邮件"
+    )
+}
+
+async fn ensure_connected_and_selected(
+    session_opt: &mut Option<ImapSession<Box<dyn AsyncImapStream>>>,
+    folder: &str,
     account: &AccountSyncRecord,
-    profile: &'static tuulik_mail::ProviderProfile,
+    profile: &'static ProviderProfile,
+    creds: &ImapCredentials,
     ctx: &WorkerContext,
-) -> Result<(u32, String), MailError>
-where
-    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send,
-{
-    let cp_service = ctx.service.clone();
-    let cp_acc_id = account.id.clone();
-    let cp_folder = ctx.config.folder.clone();
-    let saved_cp = tokio::task::spawn_blocking(move || {
-        cp_service.get_sync_checkpoint(&cp_acc_id, &cp_folder)
-    })
-    .await
-    .map_err(|err| {
-        MailError::Transport(format!("checkpoint query task failed: {err}"))
-    })?
-    .map_err(MailError::from)?;
+) -> Result<tuulik_mail::SelectedMailbox, MailError> {
+    if session_opt.is_none() {
+        let s = connect_and_auth_session(account, profile, creds, ctx).await?;
+        *session_opt = Some(s);
+    }
+    let session = session_opt.as_mut().ok_or_else(|| {
+        MailError::Transport("IMAP session unavailable".to_owned())
+    })?;
+    session.select_folder(folder, false).await
+}
 
-    let checkpoint = saved_cp.map_or_else(
-        || SyncCheckpoint {
-            folder: ctx.config.folder.clone(),
-            uid_validity: None,
-            highest_modseq: None,
-            last_seen_uid: 0,
-        },
-        |cp| SyncCheckpoint {
-            folder: cp.folder,
-            uid_validity: cp.uid_validity,
-            highest_modseq: cp.highest_modseq,
-            last_seen_uid: cp.last_seen_uid,
-        },
-    );
-    let prev_last_seen_uid = checkpoint.last_seen_uid;
+fn poll_nonblocking_interrupt(
+    account_id: &str,
+    fsm: &mut IdleStateMachine,
+    ctx: &mut WorkerContext,
+) -> Option<IdleFsmAction> {
+    if ctx.is_removed() {
+        return Some(fsm.apply(IdleFsmEvent::Shutdown, 0));
+    }
+    if ctx.has_priority_request(account_id)
+        || ctx.has_pending_manual_sync(account_id)
+    {
+        return None;
+    }
+    loop {
+        match ctx.signal_rx.try_recv() {
+            Ok(SupervisorSignal::Shutdown)
+            | Err(broadcast::error::TryRecvError::Closed) => {
+                return Some(fsm.apply(IdleFsmEvent::Shutdown, 0));
+            }
+            Ok(
+                SupervisorSignal::SystemSleep | SupervisorSignal::NetworkDown,
+            ) => {
+                let seed = ctx.next_jitter_seed(account_id);
+                return Some(fsm.apply(IdleFsmEvent::SystemSleep, seed));
+            }
+            Ok(SupervisorSignal::SystemWake) => {
+                let seed = ctx.next_jitter_seed(account_id);
+                return Some(fsm.apply(IdleFsmEvent::SystemWake, seed));
+            }
+            Ok(_) => {}
+            Err(
+                broadcast::error::TryRecvError::Empty
+                | broadcast::error::TryRecvError::Lagged(_),
+            ) => return None,
+        }
+    }
+}
 
-    let batch = session
-        .sync_folder(profile, &checkpoint, Some(parse_cn_tolerant_message))
-        .await?;
+#[allow(clippy::too_many_arguments)]
+async fn fetch_slice_with_recovery(
+    session_opt: &mut Option<ImapSession<Box<dyn AsyncImapStream>>>,
+    folder: &str,
+    initial_uids: Vec<u32>,
+    initial_degraded: bool,
+    use_gmail: bool,
+    initial_modseq: Option<u64>,
+    since_modseq: Option<u64>,
+    account: &AccountSyncRecord,
+    profile: &'static ProviderProfile,
+    creds: &ImapCredentials,
+    ctx: &WorkerContext,
+) -> Result<(Vec<FetchedEnvelope>, Option<u64>), MailError> {
+    let mut stack: Vec<(Vec<u32>, bool)> =
+        vec![(initial_uids, initial_degraded)];
+    let mut all_envelopes = Vec::new();
+    let mut max_modseq = initial_modseq;
 
-    // Separate truly newly arrived envelopes from `CONDSTORE` flag updates on
-    // previously ingested UIDs so `NewMailEvent.new_count` stays exact.
-    let newly_arrived: Vec<FetchedEnvelope> = batch
-        .messages
-        .iter()
-        .filter(|m| {
-            batch.uid_validity_reset || m.remote_uid > prev_last_seen_uid
-        })
-        .cloned()
-        .collect();
-    let expunged_count = batch.expunged_uids.len() as u32;
-    let uid_validity_reset = batch.uid_validity_reset;
-    let folder_name = batch.next_checkpoint.folder.clone();
+    while let Some((uids, degraded)) = stack.pop() {
+        if ctx.is_removed() {
+            return Err(MailError::Transport("账号已删除".to_owned()));
+        }
+        if uids.is_empty() {
+            continue;
+        }
+        if degraded {
+            for uid in uids {
+                if session_opt.is_none() {
+                    let _ = ensure_connected_and_selected(
+                        session_opt,
+                        folder,
+                        account,
+                        profile,
+                        creds,
+                        ctx,
+                    )
+                    .await?;
+                }
+                let raw = session_opt
+                    .as_mut()
+                    .expect("session")
+                    .fetch_degraded_raw_uid(uid, use_gmail, max_modseq)
+                    .await?;
+                let charset = profile.fallback_charset;
+                let (envs, next_mod) = tokio::task::spawn_blocking(move || {
+                    parse_raw_fetch_batch(
+                        &raw,
+                        charset,
+                        Some(parse_cn_tolerant_message),
+                        true,
+                    )
+                })
+                .await
+                .map_err(|e| {
+                    MailError::Transport(format!("parse task failed: {e}"))
+                })?;
+                if let Some(m) = next_mod {
+                    max_modseq = Some(max_modseq.map_or(m, |p| p.max(m)));
+                }
+                all_envelopes.extend(envs);
+            }
+            continue;
+        }
 
+        if session_opt.is_none() {
+            let _ = ensure_connected_and_selected(
+                session_opt,
+                folder,
+                account,
+                profile,
+                creds,
+                ctx,
+            )
+            .await?;
+        }
+        let session = session_opt.as_mut().expect("session");
+        match session
+            .fetch_raw_slice(&uids, use_gmail, max_modseq, since_modseq)
+            .await
+        {
+            Ok(raw) => {
+                let charset = profile.fallback_charset;
+                let (envs, next_mod) = tokio::task::spawn_blocking(move || {
+                    parse_raw_fetch_batch(
+                        &raw,
+                        charset,
+                        Some(parse_cn_tolerant_message),
+                        false,
+                    )
+                })
+                .await
+                .map_err(|e| {
+                    MailError::Transport(format!("parse task failed: {e}"))
+                })?;
+                if let Some(m) = next_mod {
+                    max_modseq = Some(max_modseq.map_or(m, |p| p.max(m)));
+                }
+                all_envelopes.extend(envs);
+            }
+            Err(err) if is_literal_budget_exceeded(&err) => {
+                // Stream framing is tainted once literal pre-allocation aborts;
+                // drop the socket cleanly, reconnect under the same permit, and
+                // bisect (or degrade single UID).
+                drop(session_opt.take());
+                let _ = ensure_connected_and_selected(
+                    session_opt,
+                    folder,
+                    account,
+                    profile,
+                    creds,
+                    ctx,
+                )
+                .await?;
+                if uids.len() > 1 {
+                    let mid = uids.len() / 2;
+                    let (left, right) = uids.split_at(mid);
+                    // Push right first so LIFO pop preserves descending order.
+                    stack.push((right.to_vec(), false));
+                    stack.push((left.to_vec(), false));
+                } else {
+                    stack.push((uids, true));
+                }
+            }
+            Err(err) => return Err(err),
+        }
+    }
+
+    Ok((all_envelopes, max_modseq))
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn persist_and_publish_slice(
+    account: &AccountSyncRecord,
+    folder_name: &str,
+    explicit_role: Option<FolderRole>,
+    uid_validity: Option<u32>,
+    uid_validity_reset: bool,
+    highest_modseq: Option<u64>,
+    last_seen_uid: u32,
+    initial_sync_completed: bool,
+    backfill_oldest_uid: Option<u32>,
+    backfill_target_uid: Option<u32>,
+    is_backfill: bool,
+    newly_arrived: &[FetchedEnvelope],
+    all_envelopes: Vec<FetchedEnvelope>,
+    ctx: &WorkerContext,
+) -> Result<(u32, String), MailError> {
     let now_secs = unix_now_secs();
+    let batch = SyncBatch {
+        next_checkpoint: SyncCheckpoint {
+            folder: folder_name.to_owned(),
+            uid_validity,
+            highest_modseq,
+            last_seen_uid,
+            initial_sync_completed,
+            backfill_oldest_uid,
+            backfill_target_uid,
+        },
+        messages: all_envelopes,
+        expunged_uids: Vec::new(),
+        uid_validity_reset,
+        is_backfill,
+    };
+
     let persist_service = ctx.service.clone();
     let persist_acc_id = account.id.clone();
     let (ingested, sync_ts) = tokio::task::spawn_blocking(move || {
-        persist_sync_batch(&persist_service, &persist_acc_id, &batch)
+        persist_sync_batch_with_role(
+            &persist_service,
+            &persist_acc_id,
+            &batch,
+            explicit_role,
+        )
     })
     .await
     .map_err(|err| {
@@ -862,15 +1342,16 @@ where
     })?
     .map_err(MailError::from)?;
 
-    if !newly_arrived.is_empty() || expunged_count > 0 || uid_validity_reset {
-        let event = NewMailEvent::from_new_envelopes(
+    if !newly_arrived.is_empty() || uid_validity_reset {
+        let mut event = NewMailEvent::from_new_envelopes(
             &account.id,
             folder_name,
-            &newly_arrived,
-            expunged_count,
+            newly_arrived,
+            0,
             uid_validity_reset,
             now_secs,
         );
+        event.is_backfill = is_backfill;
         let payload_json =
             serde_json::to_string(&event).unwrap_or_else(|_| "{}".to_owned());
         let record = MailEventRecord {
@@ -885,32 +1366,1000 @@ where
             consumed_at: None,
         };
         let evt_service = ctx.service.clone();
-        let evt_acc_id = account.id.clone();
-        let record_res = tokio::task::spawn_blocking(move || {
-            evt_service.record_mail_event(&record)
+        let _ = tokio::task::spawn_blocking(move || {
+            let _ = evt_service.record_mail_event(&record);
         })
         .await;
-        match record_res {
-            Ok(Ok(())) => {}
-            Ok(Err(err)) => {
-                tracing::warn!(
-                    account_id = %evt_acc_id,
-                    error = %err,
-                    "failed to persist mail arrival event"
-                );
-            }
-            Err(err) => {
-                tracing::warn!(
-                    account_id = %evt_acc_id,
-                    error = %err,
-                    "mail arrival persistence task failed"
-                );
-            }
-        }
         ctx.event_bus.publish(DaemonEvent::MailArrived(event));
     }
 
     Ok((ingested, sync_ts))
+}
+
+#[allow(clippy::too_many_arguments, clippy::fn_params_excessive_bools)]
+async fn execute_planned_slices(
+    session_opt: &mut Option<ImapSession<Box<dyn AsyncImapStream>>>,
+    folder: &str,
+    explicit_role: Option<FolderRole>,
+    probed_desc: &[ProbedUidInfo],
+    use_gmail: bool,
+    uid_validity: Option<u32>,
+    initial_uid_validity_reset: bool,
+    mut max_modseq: Option<u64>,
+    since_modseq: Option<u64>,
+    mut max_uid: u32,
+    mut oldest_uid: Option<u32>,
+    target_uid_anchor: Option<u32>,
+    mark_completed_on_last: bool,
+    is_backfill: bool,
+    filter_gt_uid: Option<u32>,
+    notify_gt_uid: Option<u32>,
+    account: &AccountSyncRecord,
+    profile: &'static ProviderProfile,
+    creds: &ImapCredentials,
+    mut fsm_opt: Option<&mut IdleStateMachine>,
+    ctx: &mut WorkerContext,
+) -> Result<
+    (
+        u32,
+        Option<String>,
+        Option<IdleFsmAction>,
+        u32,
+        Option<u32>,
+        Option<u64>,
+    ),
+    MailError,
+> {
+    let plans = plan_byte_packed_slices(probed_desc);
+    let total_plans = plans.len();
+    let mut total_ingested = 0_u32;
+    let mut last_sync_ts = None;
+    let mut reset_pending = initial_uid_validity_reset;
+
+    for (idx, plan) in plans.into_iter().enumerate() {
+        if let Some(fsm) = fsm_opt.as_deref_mut()
+            && is_backfill
+        {
+            tokio::task::yield_now().await;
+            if let Some(action) =
+                poll_nonblocking_interrupt(&account.id, fsm, ctx)
+            {
+                return Ok((
+                    total_ingested,
+                    last_sync_ts,
+                    Some(action),
+                    max_uid,
+                    oldest_uid,
+                    max_modseq,
+                ));
+            }
+            if ctx.has_priority_request(&account.id)
+                || ctx.has_pending_manual_sync(&account.id)
+            {
+                return Ok((
+                    total_ingested,
+                    last_sync_ts,
+                    None,
+                    max_uid,
+                    oldest_uid,
+                    max_modseq,
+                ));
+            }
+        }
+
+        let (slice_uids, degraded) = match plan {
+            FetchSlicePlan::Packed(u) => (u, false),
+            FetchSlicePlan::Degraded(u) => (vec![u], true),
+        };
+        let slice_min_uid = slice_uids.iter().copied().min();
+        let (mut envelopes, next_mod) = fetch_slice_with_recovery(
+            session_opt,
+            folder,
+            slice_uids,
+            degraded,
+            use_gmail,
+            max_modseq,
+            since_modseq,
+            account,
+            profile,
+            creds,
+            ctx,
+        )
+        .await?;
+        max_modseq = next_mod;
+
+        if let Some(floor_exclusive) = filter_gt_uid
+            && !reset_pending
+        {
+            envelopes.retain(|e| e.remote_uid > floor_exclusive);
+        }
+
+        let newly_arrived: Vec<FetchedEnvelope> = envelopes
+            .iter()
+            .filter(|e| {
+                reset_pending
+                    || notify_gt_uid.is_none_or(|prev| e.remote_uid > prev)
+            })
+            .cloned()
+            .collect();
+
+        for env in &envelopes {
+            max_uid = max_uid.max(env.remote_uid);
+        }
+        if let Some(min_u) = slice_min_uid {
+            oldest_uid = Some(oldest_uid.map_or(min_u, |prev| prev.min(min_u)));
+        }
+
+        let is_last = idx + 1 == total_plans;
+        let init_done = mark_completed_on_last && is_last;
+        let slice_target = if init_done
+            && is_backfill
+            && explicit_role == Some(FolderRole::Inbox)
+        {
+            Some(0)
+        } else {
+            target_uid_anchor
+        };
+        let (ingested, sync_ts) = persist_and_publish_slice(
+            account,
+            folder,
+            explicit_role,
+            uid_validity,
+            reset_pending,
+            max_modseq,
+            max_uid,
+            init_done,
+            oldest_uid,
+            slice_target,
+            is_backfill,
+            &newly_arrived,
+            envelopes,
+            ctx,
+        )
+        .await?;
+        reset_pending = false;
+        total_ingested = total_ingested.saturating_add(ingested);
+        last_sync_ts = Some(sync_ts);
+    }
+
+    Ok((
+        total_ingested,
+        last_sync_ts,
+        None,
+        max_uid,
+        oldest_uid,
+        max_modseq,
+    ))
+}
+
+async fn run_inbox_sync_and_backfill(
+    session_opt: &mut Option<ImapSession<Box<dyn AsyncImapStream>>>,
+    account: &AccountSyncRecord,
+    profile: &'static ProviderProfile,
+    creds: &ImapCredentials,
+    fsm: &mut IdleStateMachine,
+    ctx: &mut WorkerContext,
+) -> Result<(u32, String, Option<IdleFsmAction>), MailError> {
+    let folder = ctx.config.folder.clone();
+    let selected = {
+        let session = session_opt.as_mut().ok_or_else(|| {
+            MailError::Transport("IMAP session unavailable".to_owned())
+        })?;
+        session.select_folder(&folder, false).await?
+    };
+
+    let cp_service = ctx.service.clone();
+    let cp_acc_id = account.id.clone();
+    let cp_folder = folder.clone();
+    let saved_cp = tokio::task::spawn_blocking(move || {
+        cp_service.get_sync_checkpoint(&cp_acc_id, &cp_folder)
+    })
+    .await
+    .map_err(|err| {
+        MailError::Transport(format!("checkpoint query task failed: {err}"))
+    })?
+    .map_err(MailError::from)?;
+
+    let uid_validity_reset = matches!(
+        (
+            saved_cp.as_ref().and_then(|c| c.uid_validity),
+            selected.uid_validity
+        ),
+        (Some(old), Some(new)) if old != new
+    );
+    let initial_completed = !uid_validity_reset
+        && saved_cp.as_ref().is_some_and(|c| c.initial_sync_completed);
+    let effective_last_uid = if uid_validity_reset {
+        0
+    } else {
+        saved_cp.as_ref().map_or(0, |c| c.last_seen_uid)
+    };
+    let effective_modseq = if uid_validity_reset {
+        None
+    } else {
+        saved_cp.as_ref().and_then(|c| c.highest_modseq)
+    };
+    let mut oldest_uid = if uid_validity_reset {
+        None
+    } else {
+        saved_cp.as_ref().and_then(|c| c.backfill_oldest_uid)
+    };
+    let mut target_uid_anchor = if uid_validity_reset {
+        None
+    } else {
+        saved_cp.as_ref().and_then(|c| c.backfill_target_uid)
+    };
+
+    let session = session_opt.as_mut().expect("session");
+    let use_condstore =
+        session.has_capability("CONDSTORE") && effective_modseq.is_some();
+    let use_gmail =
+        profile.use_gmail_extensions && session.has_capability("X-GM-EXT-1");
+    let uid_validity = selected
+        .uid_validity
+        .or_else(|| saved_cp.as_ref().and_then(|c| c.uid_validity));
+
+    // `already_caught_up` MUST require `initial_sync_completed == true` when
+    // `selected.exists > 0` so disconnect/resume never short-circuits!
+    let already_caught_up = if selected.exists == 0 {
+        true
+    } else if !initial_completed || effective_last_uid == 0 {
+        false
+    } else if use_condstore {
+        selected.highest_modseq.is_some()
+            && selected.highest_modseq == effective_modseq
+            && selected.uid_next.is_some_and(|next| {
+                next <= effective_last_uid.saturating_add(1)
+            })
+    } else {
+        selected
+            .uid_next
+            .is_some_and(|next| next <= effective_last_uid.saturating_add(1))
+    };
+
+    if selected.exists == 0 {
+        let (_, sync_ts) = persist_and_publish_slice(
+            account,
+            &folder,
+            Some(FolderRole::Inbox),
+            uid_validity,
+            uid_validity_reset,
+            selected.highest_modseq.or(effective_modseq),
+            0,
+            true,
+            None,
+            Some(0),
+            false,
+            &[],
+            Vec::new(),
+            ctx,
+        )
+        .await?;
+        return Ok((0, sync_ts, None));
+    }
+
+    let mut total_ingested = 0_u32;
+    let mut max_uid = effective_last_uid;
+    let mut max_modseq = selected.highest_modseq.or(effective_modseq);
+    let mut last_sync_ts = None;
+
+    if already_caught_up {
+        let (_, sync_ts) = persist_and_publish_slice(
+            account,
+            &folder,
+            Some(FolderRole::Inbox),
+            uid_validity,
+            uid_validity_reset,
+            max_modseq,
+            max_uid,
+            true,
+            oldest_uid,
+            target_uid_anchor,
+            false,
+            &[],
+            Vec::new(),
+            ctx,
+        )
+        .await?;
+        return Ok((0, sync_ts, None));
+    }
+
+    if initial_completed && effective_last_uid > 0 {
+        // Incremental catch-up on INBOX.
+        let range_start = if use_condstore {
+            1
+        } else {
+            effective_last_uid.saturating_add(1)
+        };
+        let search_uids = {
+            let s = session_opt.as_mut().expect("session");
+            if let (true, Some(modseq)) = (use_condstore, effective_modseq) {
+                s.uid_search_modseq(modseq.saturating_add(1)).await?
+            } else {
+                s.uid_search_from(range_start).await?
+            }
+        };
+        let delta_uids: Vec<u32> = if let Some(mut uids) = search_uids {
+            if !use_condstore {
+                uids.retain(|&u| u > effective_last_uid);
+            }
+            uids
+        } else {
+            // Bounded tail check when UID SEARCH unsupported/oversized.
+            let mut uids = session_opt
+                .as_mut()
+                .expect("session")
+                .discover_tail_uids(selected.exists, INITIAL_TAIL_UID_LIMIT)
+                .await?;
+            uids.retain(|&u| u > effective_last_uid);
+            uids
+        };
+
+        if !delta_uids.is_empty() {
+            let mut probed = session_opt
+                .as_mut()
+                .expect("session")
+                .probe_uids_metadata(&delta_uids, use_gmail)
+                .await?;
+            if probed.is_empty() {
+                probed = delta_uids
+                    .iter()
+                    .map(|&uid| ProbedUidInfo {
+                        uid,
+                        rfc822_size: 0,
+                        internal_date_epoch: None,
+                        gmail_labels: Vec::new(),
+                        remote_msg_id: None,
+                    })
+                    .collect();
+            }
+            probed.sort_by_key(|item| std::cmp::Reverse(item.uid));
+            let since_modseq = if use_condstore {
+                effective_modseq
+            } else {
+                None
+            };
+            let filter_gt = if use_condstore {
+                None
+            } else {
+                Some(effective_last_uid)
+            };
+            let notify_gt = Some(effective_last_uid);
+            let (ing, ts_opt, _act, _nxt_max, _nxt_old, _nxt_mod) =
+                execute_planned_slices(
+                    session_opt,
+                    &folder,
+                    Some(FolderRole::Inbox),
+                    &probed,
+                    use_gmail,
+                    uid_validity,
+                    uid_validity_reset,
+                    max_modseq,
+                    since_modseq,
+                    max_uid,
+                    oldest_uid,
+                    target_uid_anchor,
+                    true,
+                    false,
+                    filter_gt,
+                    notify_gt,
+                    account,
+                    profile,
+                    creds,
+                    None,
+                    ctx,
+                )
+                .await?;
+            total_ingested = total_ingested.saturating_add(ing);
+            last_sync_ts = ts_opt;
+        }
+    } else {
+        // Phase 1: bounded tail `FETCH <max(1, exists - 299)>:* (UID)` + first 50 descending.
+        let tail_uids = session_opt
+            .as_mut()
+            .expect("session")
+            .discover_tail_uids(selected.exists, INITIAL_TAIL_UID_LIMIT)
+            .await?;
+
+        if tail_uids.is_empty() {
+            let (_, sync_ts) = persist_and_publish_slice(
+                account,
+                &folder,
+                Some(FolderRole::Inbox),
+                uid_validity,
+                uid_validity_reset,
+                max_modseq,
+                max_uid,
+                true,
+                oldest_uid,
+                Some(0),
+                false,
+                &[],
+                Vec::new(),
+                ctx,
+            )
+            .await?;
+            return Ok((0, sync_ts, None));
+        }
+
+        let mut tail_desc = tail_uids.clone();
+        tail_desc.sort_unstable_by(|a, b| b.cmp(a));
+        tail_desc.dedup();
+
+        let tail_start_uid = *tail_uids.first().expect("non-empty tail");
+        let computed_target = if tail_desc.len() <= FIRST_SCREEN_UID_LIMIT {
+            0
+        } else {
+            tail_start_uid
+        };
+        target_uid_anchor = Some(computed_target);
+
+        let first_screen_all: Vec<u32> = tail_desc
+            .iter()
+            .copied()
+            .take(FIRST_SCREEN_UID_LIMIT)
+            .collect();
+        // On resume, avoid redundant re-fetch of UIDs strictly between
+        // oldest_uid..=effective_last_uid while still catching any new arrivals
+        // above effective_last_uid or older missing tail UIDs.
+        let first_screen_pending: Vec<u32> = first_screen_all
+            .iter()
+            .copied()
+            .filter(|&u| {
+                effective_last_uid == 0
+                    || u > effective_last_uid
+                    || oldest_uid.is_some_and(|old| u < old)
+            })
+            .collect();
+
+        if !first_screen_pending.is_empty() {
+            let mut probed = session_opt
+                .as_mut()
+                .expect("session")
+                .probe_uids_metadata(&first_screen_pending, use_gmail)
+                .await?;
+            if probed.is_empty() {
+                probed = first_screen_pending
+                    .iter()
+                    .map(|&uid| ProbedUidInfo {
+                        uid,
+                        rfc822_size: 0,
+                        internal_date_epoch: None,
+                        gmail_labels: Vec::new(),
+                        remote_msg_id: None,
+                    })
+                    .collect();
+            }
+            probed.sort_by_key(|item| std::cmp::Reverse(item.uid));
+            let no_phase2 = computed_target == 0;
+            let (ing, ts_opt, _act, nxt_max, nxt_old, nxt_mod) =
+                execute_planned_slices(
+                    session_opt,
+                    &folder,
+                    Some(FolderRole::Inbox),
+                    &probed,
+                    use_gmail,
+                    uid_validity,
+                    uid_validity_reset,
+                    max_modseq,
+                    None,
+                    max_uid,
+                    oldest_uid,
+                    target_uid_anchor,
+                    no_phase2,
+                    false,
+                    None,
+                    None,
+                    account,
+                    profile,
+                    creds,
+                    None,
+                    ctx,
+                )
+                .await?;
+            total_ingested = total_ingested.saturating_add(ing);
+            last_sync_ts = ts_opt;
+            max_uid = nxt_max;
+            oldest_uid = nxt_old;
+            max_modseq = nxt_mod;
+        }
+
+        // Phase 2: background 30d bounded backfill (`backfill_target_uid .. backfill_oldest_uid - 1`).
+        if let (Some(target), Some(oldest)) = (target_uid_anchor, oldest_uid)
+            && target > 0
+            && oldest > 1
+            && target < oldest
+        {
+            if let Some(action) =
+                poll_nonblocking_interrupt(&account.id, fsm, ctx)
+            {
+                return Ok((
+                    total_ingested,
+                    last_sync_ts.unwrap_or_else(|| {
+                        crate::sync_runner::format_unix_rfc3339(unix_now_secs())
+                    }),
+                    Some(action),
+                ));
+            }
+            if !ctx.has_priority_request(&account.id)
+                && !ctx.has_pending_manual_sync(&account.id)
+            {
+                let range_end = oldest - 1;
+                let mut bf_probed = session_opt
+                    .as_mut()
+                    .expect("session")
+                    .probe_uid_colon_range_metadata(
+                        target, range_end, use_gmail,
+                    )
+                    .await?;
+                if bf_probed.is_empty() {
+                    bf_probed = (target..=range_end)
+                        .filter(|u| tail_uids.binary_search(u).is_ok())
+                        .map(|uid| ProbedUidInfo {
+                            uid,
+                            rfc822_size: 0,
+                            internal_date_epoch: None,
+                            gmail_labels: Vec::new(),
+                            remote_msg_id: None,
+                        })
+                        .collect();
+                }
+                bf_probed.sort_by_key(|item| std::cmp::Reverse(item.uid));
+                let cutoff_epoch = unix_now_secs() - BACKFILL_WINDOW_SECS;
+                let mut within_window = Vec::new();
+                for item in bf_probed {
+                    if let Some(ep) = item.internal_date_epoch
+                        && ep < cutoff_epoch
+                    {
+                        break;
+                    }
+                    within_window.push(item);
+                }
+
+                if within_window.is_empty() {
+                    let (_, ts) = persist_and_publish_slice(
+                        account,
+                        &folder,
+                        Some(FolderRole::Inbox),
+                        uid_validity,
+                        false,
+                        max_modseq,
+                        max_uid,
+                        true,
+                        oldest_uid,
+                        Some(0),
+                        true,
+                        &[],
+                        Vec::new(),
+                        ctx,
+                    )
+                    .await?;
+                    last_sync_ts = Some(ts);
+                } else {
+                    let (
+                        ing,
+                        ts_opt,
+                        preempt_action,
+                        _nxt_max,
+                        _nxt_old,
+                        _nxt_mod,
+                    ) = execute_planned_slices(
+                        session_opt,
+                        &folder,
+                        Some(FolderRole::Inbox),
+                        &within_window,
+                        use_gmail,
+                        uid_validity,
+                        false,
+                        max_modseq,
+                        None,
+                        max_uid,
+                        oldest_uid,
+                        Some(target),
+                        true,
+                        true,
+                        None,
+                        None,
+                        account,
+                        profile,
+                        creds,
+                        Some(fsm),
+                        ctx,
+                    )
+                    .await?;
+                    total_ingested = total_ingested.saturating_add(ing);
+                    if ts_opt.is_some() {
+                        last_sync_ts = ts_opt;
+                    }
+                    if let Some(action) = preempt_action {
+                        return Ok((
+                            total_ingested,
+                            last_sync_ts.unwrap_or_else(|| {
+                                crate::sync_runner::format_unix_rfc3339(
+                                    unix_now_secs(),
+                                )
+                            }),
+                            Some(action),
+                        ));
+                    }
+                }
+            }
+        } else {
+            // <= 50 messages or already reached anchor -> ensure initial_sync_completed = true
+            let (_, ts) = persist_and_publish_slice(
+                account,
+                &folder,
+                Some(FolderRole::Inbox),
+                uid_validity,
+                false,
+                max_modseq,
+                max_uid,
+                true,
+                oldest_uid,
+                Some(0),
+                false,
+                &[],
+                Vec::new(),
+                ctx,
+            )
+            .await?;
+            if last_sync_ts.is_none() {
+                last_sync_ts = Some(ts);
+            }
+        }
+    }
+
+    let sync_ts = last_sync_ts.unwrap_or_else(|| {
+        crate::sync_runner::format_unix_rfc3339(unix_now_secs())
+    });
+    Ok((total_ingested, sync_ts, None))
+}
+
+async fn run_secondary_folder_page(
+    session_opt: &mut Option<ImapSession<Box<dyn AsyncImapStream>>>,
+    account: &AccountSyncRecord,
+    profile: &'static ProviderProfile,
+    creds: &ImapCredentials,
+    target_role: FolderRole,
+    fetch_older: bool,
+    ctx: &mut WorkerContext,
+) -> Result<(u32, String), MailError> {
+    let want_canonical = canonical_role_from_core(target_role);
+    let folders = session_opt
+        .as_mut()
+        .ok_or_else(|| {
+            MailError::Transport("IMAP session unavailable".to_owned())
+        })?
+        .list_folders(profile, decode_mutf7_lossy)
+        .await?;
+
+    let Some(remote_folder) = folders
+        .into_iter()
+        .filter(|f| f.selectable && f.role == want_canonical)
+        .map(|f| f.remote_name_raw)
+        .next()
+    else {
+        return Ok((
+            0,
+            crate::sync_runner::format_unix_rfc3339(unix_now_secs()),
+        ));
+    };
+
+    let selected = session_opt
+        .as_mut()
+        .expect("session")
+        .select_folder(&remote_folder, false)
+        .await?;
+
+    let cp_service = ctx.service.clone();
+    let cp_acc = account.id.clone();
+    let cp_fld = remote_folder.clone();
+    let saved_cp = tokio::task::spawn_blocking(move || {
+        cp_service.get_sync_checkpoint(&cp_acc, &cp_fld)
+    })
+    .await
+    .map_err(|err| {
+        MailError::Transport(format!("checkpoint query task failed: {err}"))
+    })?
+    .map_err(MailError::from)?;
+
+    let uid_validity_reset = matches!(
+        (
+            saved_cp.as_ref().and_then(|c| c.uid_validity),
+            selected.uid_validity
+        ),
+        (Some(old), Some(new)) if old != new
+    );
+    let uid_validity = selected
+        .uid_validity
+        .or_else(|| saved_cp.as_ref().and_then(|c| c.uid_validity));
+    let mut max_uid = if uid_validity_reset {
+        0
+    } else {
+        saved_cp.as_ref().map_or(0, |c| c.last_seen_uid)
+    };
+    let mut oldest_uid = if uid_validity_reset {
+        None
+    } else {
+        saved_cp.as_ref().and_then(|c| c.backfill_oldest_uid)
+    };
+    let initial_completed = !uid_validity_reset
+        && saved_cp.as_ref().is_some_and(|c| c.initial_sync_completed);
+
+    let session = session_opt.as_mut().expect("session");
+    let use_gmail =
+        profile.use_gmail_extensions && session.has_capability("X-GM-EXT-1");
+    let is_all_mail = use_gmail && is_gmail_all_mail_folder(&remote_folder);
+
+    if selected.exists == 0 {
+        return persist_and_publish_slice(
+            account,
+            &remote_folder,
+            Some(target_role),
+            uid_validity,
+            uid_validity_reset,
+            selected.highest_modseq,
+            max_uid,
+            true,
+            None,
+            Some(0),
+            true,
+            &[],
+            Vec::new(),
+            ctx,
+        )
+        .await;
+    }
+
+    let (page_uids, has_more_possible): (Vec<u32>, bool) = if !initial_completed
+        || uid_validity_reset
+    {
+        let mut tail = session
+            .discover_tail_uids(selected.exists, INITIAL_TAIL_UID_LIMIT)
+            .await?;
+        tail.sort_unstable_by(|a, b| b.cmp(a));
+        tail.dedup();
+        let more = selected.exists as usize > SECONDARY_PAGE_SIZE
+            || tail.len() > SECONDARY_PAGE_SIZE;
+        tail.truncate(SECONDARY_PAGE_SIZE);
+        (tail, more)
+    } else if fetch_older {
+        let before = oldest_uid.unwrap_or(0);
+        if before <= 1 {
+            return persist_and_publish_slice(
+                account,
+                &remote_folder,
+                Some(target_role),
+                uid_validity,
+                false,
+                selected.highest_modseq,
+                max_uid,
+                true,
+                oldest_uid,
+                Some(0),
+                true,
+                &[],
+                Vec::new(),
+                ctx,
+            )
+            .await;
+        }
+        let mut older = session
+            .discover_uids_before(before, 1, SECONDARY_PAGE_SIZE + 1)
+            .await?;
+        older.sort_unstable_by(|a, b| b.cmp(a));
+        older.dedup();
+        let more = older.len() > SECONDARY_PAGE_SIZE
+            || older.last().copied().unwrap_or(0) > 1;
+        older.truncate(SECONDARY_PAGE_SIZE);
+        (older, more)
+    } else {
+        let start = max_uid.saturating_add(1);
+        let mut newer = if let Some(mut u) =
+            session.uid_search_from(start).await?
+        {
+            u.retain(|&id| id > max_uid);
+            u
+        } else {
+            let mut u = session
+                .discover_tail_uids(selected.exists, SECONDARY_PAGE_SIZE as u32)
+                .await?;
+            u.retain(|&id| id > max_uid);
+            u
+        };
+        newer.sort_unstable_by(|a, b| b.cmp(a));
+        newer.truncate(SECONDARY_PAGE_SIZE);
+        let prev_target = saved_cp
+            .as_ref()
+            .and_then(|c| c.backfill_target_uid)
+            .unwrap_or(0);
+        (newer, prev_target != 0)
+    };
+
+    if page_uids.is_empty() {
+        let target_anchor = if has_more_possible { Some(1) } else { Some(0) };
+        return persist_and_publish_slice(
+            account,
+            &remote_folder,
+            Some(target_role),
+            uid_validity,
+            uid_validity_reset,
+            selected.highest_modseq,
+            max_uid,
+            true,
+            oldest_uid,
+            target_anchor,
+            true,
+            &[],
+            Vec::new(),
+            ctx,
+        )
+        .await;
+    }
+
+    for &u in &page_uids {
+        max_uid = max_uid.max(u);
+        oldest_uid = Some(oldest_uid.map_or(u, |prev| prev.min(u)));
+    }
+
+    let mut probed = session_opt
+        .as_mut()
+        .expect("session")
+        .probe_uids_metadata(&page_uids, use_gmail)
+        .await?;
+    if probed.is_empty() {
+        probed = page_uids
+            .iter()
+            .map(|&uid| ProbedUidInfo {
+                uid,
+                rfc822_size: 0,
+                internal_date_epoch: None,
+                gmail_labels: Vec::new(),
+                remote_msg_id: None,
+            })
+            .collect();
+    }
+    if is_all_mail {
+        probed
+            .retain(|p| !is_gmail_all_mail_excluded_by_labels(&p.gmail_labels));
+    }
+    probed.sort_by_key(|item| std::cmp::Reverse(item.uid));
+
+    let target_anchor =
+        if has_more_possible && oldest_uid.is_some_and(|o| o > 1) {
+            Some(1)
+        } else {
+            Some(0)
+        };
+
+    if probed.is_empty() {
+        return persist_and_publish_slice(
+            account,
+            &remote_folder,
+            Some(target_role),
+            uid_validity,
+            uid_validity_reset,
+            selected.highest_modseq,
+            max_uid,
+            true,
+            oldest_uid,
+            target_anchor,
+            true,
+            &[],
+            Vec::new(),
+            ctx,
+        )
+        .await;
+    }
+
+    let (ingested, sync_ts, _, _, _, _) = execute_planned_slices(
+        session_opt,
+        &remote_folder,
+        Some(target_role),
+        &probed,
+        use_gmail,
+        uid_validity,
+        uid_validity_reset,
+        selected.highest_modseq,
+        None,
+        max_uid,
+        oldest_uid,
+        target_anchor,
+        true,
+        true,
+        None,
+        None,
+        account,
+        profile,
+        creds,
+        None,
+        ctx,
+    )
+    .await?;
+
+    Ok((
+        ingested,
+        sync_ts.unwrap_or_else(|| {
+            crate::sync_runner::format_unix_rfc3339(unix_now_secs())
+        }),
+    ))
+}
+
+async fn ensure_inbox_watermark_after_switch(
+    session_opt: &mut Option<ImapSession<Box<dyn AsyncImapStream>>>,
+    account: &AccountSyncRecord,
+    profile: &'static ProviderProfile,
+    creds: &ImapCredentials,
+    ctx: &mut WorkerContext,
+) -> Result<(u32, Option<String>), MailError> {
+    let inbox = ctx.config.folder.clone();
+    let selected = {
+        let session = session_opt.as_mut().ok_or_else(|| {
+            MailError::Transport("IMAP session unavailable".to_owned())
+        })?;
+        session.select_folder(&inbox, false).await?
+    };
+
+    let cp_service = ctx.service.clone();
+    let cp_acc = account.id.clone();
+    let cp_fld = inbox.clone();
+    let saved_cp = tokio::task::spawn_blocking(move || {
+        cp_service.get_sync_checkpoint(&cp_acc, &cp_fld)
+    })
+    .await
+    .map_err(|err| {
+        MailError::Transport(format!("checkpoint query task failed: {err}"))
+    })?
+    .map_err(MailError::from)?;
+
+    let (uidv_changed, modseq_changed, uidnext_changed, missing_watermarks) =
+        if let Some(cp) = saved_cp {
+            let uidv = matches!(
+                (cp.uid_validity, selected.uid_validity),
+                (Some(old), Some(new)) if old != new
+            );
+            let modseq = selected
+                .highest_modseq
+                .zip(cp.highest_modseq)
+                .is_some_and(|(cur, prev)| cur > prev);
+            let uidnext = selected
+                .uid_next
+                .is_some_and(|next| next > cp.last_seen_uid.saturating_add(1));
+            let legacy_no_wm = selected.uid_next.is_none()
+                && selected.highest_modseq.is_none();
+            (uidv, modseq, uidnext, legacy_no_wm)
+        } else {
+            (true, false, false, true)
+        };
+
+    if uidv_changed || modseq_changed || uidnext_changed || missing_watermarks {
+        let mut dummy_fsm = IdleStateMachine::new(ctx.config.backoff);
+        let (ingested, sync_ts, _) = run_inbox_sync_and_backfill(
+            session_opt,
+            account,
+            profile,
+            creds,
+            &mut dummy_fsm,
+            ctx,
+        )
+        .await?;
+        return Ok((ingested, Some(sync_ts)));
+    }
+
+    Ok((0, None))
+}
+
+#[allow(dead_code)]
+async fn _unused_compat_sync<
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send,
+>(
+    session: &mut ImapSession<S>,
+    profile: &'static ProviderProfile,
+    checkpoint: &SyncCheckpoint,
+) -> Result<SyncBatch, MailError> {
+    session
+        .sync_folder(profile, checkpoint, Some(parse_cn_tolerant_message))
+        .await
 }
 
 async fn wait_idle_with_signals<S>(
@@ -924,11 +2373,20 @@ where
 {
     let (int_tx, mut int_rx) = mpsc::channel::<IdleInterrupt>(4);
     let mut idle_fut = pin!(session.idle_once(idle_cfg, &mut int_rx));
+    let mut cancel_rx = ctx.cancel_rx.clone();
 
     loop {
+        if ctx.is_removed() {
+            let _ = int_tx.try_send(IdleInterrupt::Shutdown);
+        }
         tokio::select! {
             biased;
             res = &mut idle_fut => return res,
+            _ = cancel_rx.changed() => {
+                if *cancel_rx.borrow() {
+                    let _ = int_tx.try_send(IdleInterrupt::Shutdown);
+                }
+            }
             sig = ctx.signal_rx.recv() => {
                 if let Ok(SupervisorSignal::AccountReauthorized {
                     account_id: ref target,
@@ -981,16 +2439,27 @@ async fn wait_interruptible_delay(
     fsm: &mut IdleStateMachine,
     ctx: &mut WorkerContext,
 ) -> IdleFsmAction {
-    if ctx.has_pending_manual_sync(account_id) {
+    if ctx.is_removed() {
+        return fsm.apply(IdleFsmEvent::Shutdown, 0);
+    }
+    if ctx.has_pending_manual_sync(account_id)
+        || ctx.has_priority_request(account_id)
+    {
         return fsm.apply(IdleFsmEvent::ManualSyncRequested, 0);
     }
 
     let sleep = tokio::time::sleep(delay);
     tokio::pin!(sleep);
+    let mut cancel_rx = ctx.cancel_rx.clone();
 
     loop {
         tokio::select! {
             biased;
+            _ = cancel_rx.changed() => {
+                if *cancel_rx.borrow() {
+                    return fsm.apply(IdleFsmEvent::Shutdown, 0);
+                }
+            }
             sig = ctx.signal_rx.recv() => {
                 match sig {
                     Ok(SupervisorSignal::Shutdown)
@@ -1037,31 +2506,45 @@ async fn wait_while_suspended(
     fsm: &mut IdleStateMachine,
     ctx: &mut WorkerContext,
 ) -> IdleFsmAction {
+    let mut cancel_rx = ctx.cancel_rx.clone();
     loop {
-        match ctx.signal_rx.recv().await {
-            Ok(SupervisorSignal::Shutdown)
-            | Err(broadcast::error::RecvError::Closed) => {
-                return fsm.apply(IdleFsmEvent::Shutdown, 0);
+        if ctx.is_removed() {
+            return fsm.apply(IdleFsmEvent::Shutdown, 0);
+        }
+        tokio::select! {
+            biased;
+            _ = cancel_rx.changed() => {
+                if *cancel_rx.borrow() {
+                    return fsm.apply(IdleFsmEvent::Shutdown, 0);
+                }
             }
-            Ok(SupervisorSignal::SystemWake)
-            | Err(broadcast::error::RecvError::Lagged(_)) => {
-                return fsm.apply(IdleFsmEvent::SystemWake, 0);
+            sig = ctx.signal_rx.recv() => {
+                match sig {
+                    Ok(SupervisorSignal::Shutdown)
+                    | Err(broadcast::error::RecvError::Closed) => {
+                        return fsm.apply(IdleFsmEvent::Shutdown, 0);
+                    }
+                    Ok(SupervisorSignal::SystemWake)
+                    | Err(broadcast::error::RecvError::Lagged(_)) => {
+                        return fsm.apply(IdleFsmEvent::SystemWake, 0);
+                    }
+                    Ok(SupervisorSignal::NetworkUp) => {
+                        return fsm.apply(IdleFsmEvent::NetworkUp, 0);
+                    }
+                    Ok(SupervisorSignal::ManualSync { account_id: target })
+                        if target.as_deref().is_none_or(|id| id == account_id) =>
+                    {
+                        return fsm.apply(IdleFsmEvent::ManualSyncRequested, 0);
+                    }
+                    Ok(SupervisorSignal::AccountReauthorized {
+                        account_id: target,
+                    }) if target == account_id => {
+                        ctx.clear_refresher_expired(account_id).await;
+                        return fsm.apply(IdleFsmEvent::ManualSyncRequested, 0);
+                    }
+                    _ => {}
+                }
             }
-            Ok(SupervisorSignal::NetworkUp) => {
-                return fsm.apply(IdleFsmEvent::NetworkUp, 0);
-            }
-            Ok(SupervisorSignal::ManualSync { account_id: target })
-                if target.as_deref().is_none_or(|id| id == account_id) =>
-            {
-                return fsm.apply(IdleFsmEvent::ManualSyncRequested, 0);
-            }
-            Ok(SupervisorSignal::AccountReauthorized {
-                account_id: target,
-            }) if target == account_id => {
-                ctx.clear_refresher_expired(account_id).await;
-                return fsm.apply(IdleFsmEvent::ManualSyncRequested, 0);
-            }
-            _ => {}
         }
     }
 }
@@ -1071,19 +2554,33 @@ async fn wait_until_reauthorized_or_shutdown(
     fsm: &mut IdleStateMachine,
     ctx: &mut WorkerContext,
 ) -> IdleFsmAction {
+    let mut cancel_rx = ctx.cancel_rx.clone();
     loop {
-        match ctx.signal_rx.recv().await {
-            Ok(SupervisorSignal::Shutdown)
-            | Err(broadcast::error::RecvError::Closed) => {
-                return fsm.apply(IdleFsmEvent::Shutdown, 0);
+        if ctx.is_removed() {
+            return fsm.apply(IdleFsmEvent::Shutdown, 0);
+        }
+        tokio::select! {
+            biased;
+            _ = cancel_rx.changed() => {
+                if *cancel_rx.borrow() {
+                    return fsm.apply(IdleFsmEvent::Shutdown, 0);
+                }
             }
-            Ok(SupervisorSignal::AccountReauthorized {
-                account_id: target,
-            }) if target == account_id => {
-                ctx.clear_refresher_expired(account_id).await;
-                return fsm.apply(IdleFsmEvent::Reauthorized, 0);
+            sig = ctx.signal_rx.recv() => {
+                match sig {
+                    Ok(SupervisorSignal::Shutdown)
+                    | Err(broadcast::error::RecvError::Closed) => {
+                        return fsm.apply(IdleFsmEvent::Shutdown, 0);
+                    }
+                    Ok(SupervisorSignal::AccountReauthorized {
+                        account_id: target,
+                    }) if target == account_id => {
+                        ctx.clear_refresher_expired(account_id).await;
+                        return fsm.apply(IdleFsmEvent::Reauthorized, 0);
+                    }
+                    _ => {}
+                }
             }
-            _ => {}
         }
     }
 }
