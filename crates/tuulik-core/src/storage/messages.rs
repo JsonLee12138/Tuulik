@@ -320,7 +320,7 @@ impl Storage {
     /// Fetch full detail for a single message including recipients,
     /// attachments, remote image counts, and the `tuulik-mail://` sandbox URL.
     ///
-    /// Projects only `has_otp` (`extracted_otp IS NOT NULL AND extracted_otp != ''`);
+    /// Projects only `has_otp` (`extracted_otp IS NOT NULL AND TRIM(extracted_otp) != ''`);
     /// never exposes plaintext OTP codes inside [`MessageDetailDto`].
     pub fn get_message_detail(
         &self,
@@ -334,7 +334,7 @@ impl Storage {
                     is_read, is_starred, received_at, body_text,
                     has_remote_images, remote_image_count, attachments_json,
                     folder_role,
-                    (extracted_otp IS NOT NULL AND extracted_otp != '') AS has_otp,
+                    (extracted_otp IS NOT NULL AND TRIM(extracted_otp) != '') AS has_otp,
                     body_truncated
                  FROM messages
                  WHERE id = ?1 AND is_deleted_local = 0",
@@ -905,12 +905,49 @@ impl Storage {
                     continue;
                 }
             }
+            let Some(current_uid) = tx
+                .query_row(
+                    "SELECT remote_uid
+                     FROM messages
+                     WHERE id = ?1 AND account_id = ?2",
+                    params![msg_id, account_id],
+                    |r| r.get::<_, i64>(0),
+                )
+                .optional()?
+            else {
+                continue;
+            };
+            let fallback_collision: Option<i64> = tx
+                .query_row(
+                    "SELECT 1
+                     FROM messages
+                     WHERE account_id = ?1
+                       AND remote_folder = ?2
+                       AND remote_uid = ?3
+                       AND id != ?4
+                     LIMIT 1",
+                    params![account_id, dest, current_uid, msg_id],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            let next_uid = if fallback_collision.is_some() {
+                tx.query_row(
+                    "SELECT MIN(0, COALESCE(MIN(remote_uid), 0)) - 1
+                     FROM messages
+                     WHERE account_id = ?1 AND remote_folder = ?2",
+                    params![account_id, dest],
+                    |r| r.get::<_, i64>(0),
+                )?
+            } else {
+                current_uid
+            };
             let affected = tx.execute(
                 "UPDATE messages
                  SET remote_folder = ?2,
+                     remote_uid = ?3,
                      remote_uid_valid = 0
-                 WHERE id = ?1 AND account_id = ?3",
-                params![msg_id, dest, account_id],
+                 WHERE id = ?1 AND account_id = ?4",
+                params![msg_id, dest, next_uid, account_id],
             )?;
             updated = updated.saturating_add(affected);
         }

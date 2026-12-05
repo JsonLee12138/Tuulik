@@ -752,6 +752,21 @@ pub(crate) fn persist_sync_batch(
         })
         .collect();
 
+    let (initial_sync_completed, backfill_oldest_uid, backfill_target_uid) =
+        if batch.uid_validity_reset {
+            (false, None, None)
+        } else {
+            service
+                .get_sync_checkpoint(account_id, &batch.next_checkpoint.folder)?
+                .map_or((false, None, None), |cp| {
+                    (
+                        cp.initial_sync_completed,
+                        cp.backfill_oldest_uid,
+                        cp.backfill_target_uid,
+                    )
+                })
+        };
+
     let checkpoint_record = SyncCheckpointRecord {
         account_id: account_id.to_owned(),
         folder: batch.next_checkpoint.folder.clone(),
@@ -759,9 +774,9 @@ pub(crate) fn persist_sync_batch(
         highest_modseq: batch.next_checkpoint.highest_modseq,
         last_seen_uid: batch.next_checkpoint.last_seen_uid,
         updated_at: now_secs,
-        initial_sync_completed: false,
-        backfill_oldest_uid: None,
-        backfill_target_uid: None,
+        initial_sync_completed,
+        backfill_oldest_uid,
+        backfill_target_uid,
     };
     let ingested = service.apply_synced_folder_batch(
         account_id,

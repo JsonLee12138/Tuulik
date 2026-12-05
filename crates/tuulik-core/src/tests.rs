@@ -4090,6 +4090,178 @@ fn jso451_schema_v11_migrates_checkpoints_messages_fts_and_enforces_foreign_keys
 }
 
 #[test]
+fn jso451_record_remote_folder_move_avoids_unique_collision_without_copyuid() {
+    use std::collections::BTreeMap;
+
+    use crate::{FolderRole, NewMessageRecord};
+
+    let mut storage = Storage::open_in_memory().expect("open memory");
+    storage
+        .insert_account(&NewAccount {
+            id: "acc-move".to_owned(),
+            email: "move@tuulik.test".to_owned(),
+            display_name: "Move User".to_owned(),
+            provider_id: "gmail".to_owned(),
+            auth_mode: AuthMode::AppPassword,
+            credential_ref: "tuulik.mail:acc-move".to_owned(),
+            imap_host: "imap.gmail.com".to_owned(),
+            imap_port: 993,
+            smtp_host: "smtp.gmail.com".to_owned(),
+            smtp_port: 465,
+            sync_status: SyncStatus::Idle,
+            last_sync_at: None,
+            created_at: 1_700_000_000,
+        })
+        .expect("insert account");
+
+    let make_msg = |id: &str, folder_role: Option<FolderRole>, uid: i64| {
+        NewMessageRecord {
+            id: id.to_owned(),
+            account_id: "acc-move".to_owned(),
+            remote_uid: uid,
+            thread_id: format!("thr-{id}"),
+            rfc_message_id: None,
+            reply_to_email: None,
+            in_reply_to: None,
+            references_header: None,
+            from_name: None,
+            from_email: "sender@tuulik.test".to_owned(),
+            from_domain: "tuulik.test".to_owned(),
+            to_emails: vec!["move@tuulik.test".to_owned()],
+            cc_emails: Vec::new(),
+            subject: format!("Subject {id}"),
+            snippet: "Snippet".to_owned(),
+            body_text: "Body".to_owned(),
+            body_html: None,
+            attachments: Vec::new(),
+            list_id: None,
+            list_unsubscribe: None,
+            list_unsub_post: None,
+            folder_role,
+            remote_msg_id: None,
+            body_truncated: false,
+            category_id: "work".to_owned(),
+            urgency: Urgency::Digest,
+            triage_source: TriageSource::Fallback,
+            is_read: false,
+            is_starred: false,
+            received_at: 1_700_000_000,
+        }
+    };
+
+    // Seed UID 10 in INBOX and UID 10 already in Trash.
+    storage
+        .apply_synced_folder_batch(
+            "acc-move",
+            false,
+            &[make_msg("msg-inbox-10", Some(FolderRole::Inbox), 10)],
+            &crate::SyncCheckpointRecord {
+                account_id: "acc-move".to_owned(),
+                folder: "INBOX".to_owned(),
+                ..crate::SyncCheckpointRecord::default()
+            },
+        )
+        .expect("seed inbox uid 10");
+    storage
+        .apply_synced_folder_batch(
+            "acc-move",
+            false,
+            &[
+                make_msg("msg-trash-10", Some(FolderRole::Trash), 10),
+                make_msg("msg-trash-20", Some(FolderRole::Trash), 20),
+            ],
+            &crate::SyncCheckpointRecord {
+                account_id: "acc-move".to_owned(),
+                folder: "Trash".to_owned(),
+                ..crate::SyncCheckpointRecord::default()
+            },
+        )
+        .expect("seed trash uid 10 & 20");
+
+    // Also seed whitespace-only extracted_otp and ensure has_otp stays false.
+    storage
+        .execute_raw_sql(
+            "UPDATE messages SET extracted_otp = '   ' WHERE id = 'msg-trash-10';",
+        )
+        .expect("set whitespace otp");
+    let trash_detail = storage
+        .get_message_detail("msg-trash-10")
+        .expect("detail")
+        .expect("exists");
+    assert!(!trash_detail.has_otp);
+    assert!(
+        storage
+            .get_message_otp_secret("msg-trash-10")
+            .expect("secret")
+            .is_none()
+    );
+
+    // 1. Empty COPYUID when Trash already has remote_uid = 10 must allocate
+    //    a negative placeholder UID without violating UNIQUE(account_id, remote_folder, remote_uid).
+    let moved_empty = storage
+        .record_remote_folder_move(
+            "acc-move",
+            &["msg-inbox-10".to_owned()],
+            &[10],
+            "Trash",
+            &BTreeMap::new(),
+        )
+        .expect("move without copyuid must avoid unique constraint collision");
+    assert_eq!(moved_empty, 1);
+
+    let (moved_folder, moved_uid, uid_valid): (String, i64, i64) = storage
+        .conn
+        .query_row(
+            "SELECT remote_folder, remote_uid, remote_uid_valid
+             FROM messages WHERE id = 'msg-inbox-10'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .expect("query moved row");
+    assert_eq!(moved_folder, "Trash");
+    assert_eq!(moved_uid, -1);
+    assert_eq!(uid_valid, 0);
+
+    // 2. Also verify colliding COPYUID falls back cleanly with second negative UID.
+    storage
+        .apply_synced_folder_batch(
+            "acc-move",
+            false,
+            &[make_msg("msg-inbox-20", Some(FolderRole::Inbox), 20)],
+            &crate::SyncCheckpointRecord {
+                account_id: "acc-move".to_owned(),
+                folder: "INBOX".to_owned(),
+                ..crate::SyncCheckpointRecord::default()
+            },
+        )
+        .expect("seed inbox uid 20");
+    let mut colliding_copyuid = BTreeMap::new();
+    colliding_copyuid.insert(20_u32, 10_u32);
+    let moved_colliding = storage
+        .record_remote_folder_move(
+            "acc-move",
+            &["msg-inbox-20".to_owned()],
+            &[20],
+            "Trash",
+            &colliding_copyuid,
+        )
+        .expect("colliding copyuid fallback must allocate -2");
+    assert_eq!(moved_colliding, 1);
+
+    let (moved_uid2, uid_valid2): (i64, i64) = storage
+        .conn
+        .query_row(
+            "SELECT remote_uid, remote_uid_valid
+             FROM messages WHERE id = 'msg-inbox-20'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .expect("query moved row 2");
+    assert_eq!(moved_uid2, -2);
+    assert_eq!(uid_valid2, 0);
+}
+
+#[test]
 fn jso451_service_contracts_otp_folder_sync_states_and_system_notifications() {
     use std::sync::{Arc, Condvar, Mutex};
     use std::thread;
