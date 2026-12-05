@@ -5,6 +5,7 @@ import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { AppProviders } from "@/components/providers";
+import { toast } from "@/components/ui/toast";
 import {
   BrowserMockTransport,
   DEFAULT_MOCK_CATEGORIES,
@@ -211,5 +212,120 @@ describe("ReadingPane (Phase 2 Sandboxed Reader)", () => {
     // Toggle read button calls callback
     await user.click(screen.getByRole("button", { name: "标为已读" }));
     expect(onToggleRead).toHaveBeenCalledWith("msg-collab-github-02", true);
+    expect(screen.queryByRole("button", { name: "复制验证码" })).not.toBeInTheDocument();
+  });
+
+  it("renders OTP copy button only when hasOtp=true and shows 3s sanitized fallback toast without plaintext OTP", async () => {
+    const user = userEvent.setup();
+    const transport = createTauriMockTransport();
+    const copySpy = vi.spyOn(transport, "copyMessageOtp");
+    const toastSpy = vi.spyOn(toast, "add");
+    const queryClient = createTestQueryClient();
+
+    try {
+      // 1. Fallback toast path when native OS notice is unavailable
+      copySpy.mockResolvedValueOnce({
+        copied: true,
+        nativeNoticeSent: false,
+        fallbackToastRequired: true,
+      });
+
+      render(
+        <AppProviders
+          queryClient={queryClient}
+          transport={transport}
+          defaultThemePreference="light"
+          defaultLanguage="zh-CN"
+        >
+          <ReadingPane
+            messageId="msg-otp-aliyun-01"
+            categoriesById={CATEGORIES_BY_ID}
+            onToggleRead={vi.fn()}
+          />
+        </AppProviders>,
+      );
+
+      const copyButton = await screen.findByRole("button", { name: "复制验证码" });
+      await user.click(copyButton);
+
+      expect(copySpy).toHaveBeenCalledWith({ messageId: "msg-otp-aliyun-01" });
+      expect(toastSpy).toHaveBeenCalledWith({
+        id: "tuulik-otp-copied-fallback-toast",
+        type: "success",
+        title: "已复制验证码",
+        description: "验证码已复制到剪贴板，可直接粘贴",
+        timeout: 3_000,
+      });
+      const fallbackToastTitle = await screen.findByText("已复制验证码");
+      const toastContainer = fallbackToastTitle.closest("[data-slot='toast']");
+      expect(toastContainer).not.toBeNull();
+      expect(toastContainer?.textContent).not.toContain("849216");
+
+      // 2. Native OS notice delivered -> skips redundant in-app fallback toast
+      toastSpy.mockClear();
+      copySpy.mockResolvedValueOnce({
+        copied: true,
+        nativeNoticeSent: true,
+        fallbackToastRequired: false,
+      });
+      await user.click(copyButton);
+      expect(toastSpy).not.toHaveBeenCalled();
+
+      // 3. No OTP secret available -> info toast
+      copySpy.mockResolvedValueOnce({
+        copied: false,
+        nativeNoticeSent: false,
+        fallbackToastRequired: false,
+      });
+      await user.click(copyButton);
+      expect(toastSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          id: "tuulik-otp-copied-fallback-toast",
+          type: "info",
+          title: "未找到可复制的验证码",
+          timeout: 3_000,
+        }),
+      );
+
+      // 4. Transport error -> error toast
+      copySpy.mockRejectedValueOnce(new Error("clipboard locked"));
+      await user.click(copyButton);
+      expect(toastSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          id: "tuulik-otp-copied-fallback-toast",
+          type: "error",
+          title: "复制验证码失败",
+          timeout: 3_000,
+        }),
+      );
+    } finally {
+      toastSpy.mockRestore();
+    }
+  });
+
+  it("renders English OTP copy action label when locale is en", async () => {
+    const transport = new BrowserMockTransport({
+      messages: createDefaultMockMessages(),
+    });
+    const queryClient = createTestQueryClient();
+
+    render(
+      <AppProviders
+        queryClient={queryClient}
+        transport={transport}
+        defaultThemePreference="light"
+        defaultLanguage="en"
+      >
+        <ReadingPane
+          messageId="msg-otp-aliyun-01"
+          categoriesById={CATEGORIES_BY_ID}
+          onToggleRead={vi.fn()}
+        />
+      </AppProviders>,
+    );
+
+    expect(
+      await screen.findByRole("button", { name: "Copy code" }),
+    ).toBeInTheDocument();
   });
 });

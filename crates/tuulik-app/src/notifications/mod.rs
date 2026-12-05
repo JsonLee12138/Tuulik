@@ -1,6 +1,7 @@
 //! Tri-platform GUI system notification sink with bounded route tracking,
 //! zero-`WebView` safe activation/reconstruction, and graceful headless fallback.
 
+mod ephemeral;
 mod icon_sync;
 #[cfg(target_os = "linux")]
 mod linux;
@@ -13,6 +14,11 @@ mod win_toast;
 #[cfg(target_os = "windows")]
 mod windows;
 
+pub(crate) use self::otp_cache::ClipboardWriter;
+pub use ephemeral::{
+    DEFAULT_EPHEMERAL_DISMISS_DURATION, DEFAULT_EPHEMERAL_DISMISS_MS,
+    EphemeralDismissTracker, EphemeralNoticeSpec, OTP_COPIED_SLOT_KEY,
+};
 pub use icon_sync::sync_notification_icon;
 
 use std::collections::{HashMap, VecDeque};
@@ -23,16 +29,15 @@ use std::time::Instant;
 use serde::{Deserialize, Serialize};
 use tauri::{Emitter, Manager};
 use tuulik_core::{
-    CoreError, DigestBatchPayload, DigestDeliveryMode,
-    NotificationActionIntent, NotificationPayload, NotificationSink,
-    NotificationTarget, NotificationTargetKind, Urgency,
+    CopyMessageOtpResponseDto, CoreError, DigestBatchPayload,
+    DigestDeliveryMode, NotificationActionIntent, NotificationPayload,
+    NotificationSink, NotificationTarget, NotificationTargetKind, Urgency,
 };
 use tuulik_daemon::platform::DesktopEnv;
 use tuulik_daemon::{DaemonEvent, DesktopNotificationSink};
+use zeroize::Zeroizing;
 
-use self::otp_cache::{
-    BoundedOtpCache, ClipboardWriter, OtpCopyLookup, SystemClipboardWriter,
-};
+use self::otp_cache::{BoundedOtpCache, OtpCopyLookup, SystemClipboardWriter};
 
 use crate::ipc_client::DaemonBridge;
 use crate::lifecycle::MAIN_WINDOW_LABEL;
@@ -152,12 +157,24 @@ pub fn os_notifications_disabled() -> bool {
 trait NativeDeliverer: Send + Sync + fmt::Debug {
     fn can_deliver_native(&self, sink: &GuiNotificationSink) -> bool;
 
+    fn can_deliver_ephemeral(&self, sink: &GuiNotificationSink) -> bool {
+        self.can_deliver_native(sink)
+    }
+
     fn deliver(
         &self,
         sink: &GuiNotificationSink,
         notification_id: &str,
         payload: &NotificationPayload,
     ) -> Result<(), String>;
+
+    fn deliver_ephemeral(
+        &self,
+        _sink: &GuiNotificationSink,
+        _spec: &EphemeralNoticeSpec,
+    ) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -166,6 +183,20 @@ struct OsNativeDeliverer;
 impl NativeDeliverer for OsNativeDeliverer {
     fn can_deliver_native(&self, sink: &GuiNotificationSink) -> bool {
         sink.app_handle.get().is_some() && has_native_notification_identity()
+    }
+
+    fn can_deliver_ephemeral(&self, sink: &GuiNotificationSink) -> bool {
+        if !self.can_deliver_native(sink) {
+            return false;
+        }
+        #[cfg(target_os = "macos")]
+        {
+            macos::has_ephemeral_permission_sync()
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            true
+        }
     }
 
     fn deliver(
@@ -216,6 +247,53 @@ impl NativeDeliverer for OsNativeDeliverer {
             Err("unsupported desktop platform".to_owned())
         }
     }
+
+    fn deliver_ephemeral(
+        &self,
+        sink: &GuiNotificationSink,
+        spec: &EphemeralNoticeSpec,
+    ) -> Result<(), String> {
+        #[cfg(target_os = "macos")]
+        {
+            macos::deliver_ephemeral_notice(spec, &sink.ephemeral_tracker)
+        }
+        #[cfg(target_os = "linux")]
+        {
+            let host = sink
+                .platform_host
+                .lock()
+                .ok()
+                .and_then(|guard| guard.linux.clone());
+            linux::deliver_ephemeral_notice(
+                host.as_ref(),
+                spec,
+                &sink.ephemeral_tracker,
+            )
+        }
+        #[cfg(target_os = "windows")]
+        {
+            let weak_sink = sink.self_weak.get().cloned().unwrap_or_default();
+            windows::deliver_ephemeral_notice(
+                weak_sink,
+                spec,
+                &sink.ephemeral_tracker,
+            )
+            .map(|toast| {
+                if let Ok(mut slot) = sink.platform_host.lock() {
+                    slot.windows.retain_ephemeral_toast(toast);
+                }
+            })
+        }
+        #[cfg(not(any(
+            target_os = "macos",
+            target_os = "linux",
+            target_os = "windows"
+        )))]
+        {
+            let _ = (sink, spec);
+            Err("unsupported desktop platform".to_owned())
+        }
+    }
 }
 
 /// Outcome returned by [`GuiNotificationSink::handle_copy_otp`].
@@ -238,6 +316,7 @@ pub struct GuiNotificationSink {
     pending_target: Mutex<Option<NotificationNavigationEvent>>,
     routes: Mutex<BoundedRouteMap>,
     otp_cache: Mutex<BoundedOtpCache>,
+    ephemeral_tracker: Arc<Mutex<EphemeralDismissTracker>>,
     clipboard: Arc<dyn ClipboardWriter>,
     native_deliverer: Arc<dyn NativeDeliverer>,
     fallback: Arc<dyn NotificationSink>,
@@ -276,6 +355,17 @@ impl GuiNotificationSink {
         )
     }
 
+    #[cfg(test)]
+    pub(crate) fn with_test_clipboard(
+        clipboard: Arc<dyn ClipboardWriter>,
+    ) -> Arc<Self> {
+        Self::with_components(
+            Arc::new(DesktopNotificationSink::new(DesktopEnv::current())),
+            clipboard,
+            Arc::new(OsNativeDeliverer),
+        )
+    }
+
     fn with_components(
         fallback: Arc<dyn NotificationSink>,
         clipboard: Arc<dyn ClipboardWriter>,
@@ -288,6 +378,9 @@ impl GuiNotificationSink {
             pending_target: Mutex::new(None),
             routes: Mutex::new(BoundedRouteMap::default()),
             otp_cache: Mutex::new(BoundedOtpCache::default()),
+            ephemeral_tracker: Arc::new(Mutex::new(
+                EphemeralDismissTracker::default(),
+            )),
             clipboard,
             native_deliverer,
             fallback,
@@ -528,11 +621,15 @@ impl GuiNotificationSink {
 
         match lookup {
             OtpCopyLookup::Hit { code, target } => {
-                match self
+                let write_res = self
                     .clipboard
-                    .write_concealed_text(self.app_handle.get(), code.as_str())
-                {
-                    Ok(()) => OtpCopyOutcome::CopiedSilently,
+                    .write_concealed_text(self.app_handle.get(), code.as_str());
+                drop(code);
+                match write_res {
+                    Ok(()) => {
+                        let _ = self.send_ephemeral_otp_copied_notice();
+                        OtpCopyOutcome::CopiedSilently
+                    }
                     Err(err) => {
                         tracing::warn!(
                             notification_id = %notification_id,
@@ -561,6 +658,58 @@ impl GuiNotificationSink {
                 "验证码快捷复制已过期，已为你打开原邮件",
             ),
         }
+    }
+
+    /// Dispatch a sanitized 3-second auto-dismiss confirmation notice after
+    /// an OTP code is copied to the system clipboard.
+    ///
+    /// Returns `true` when native OS notification delivery succeeded or was
+    /// scheduled; returns `false` when OS notifications are disabled, lack
+    /// native bundle/host identity, or delivery fails.
+    pub fn send_ephemeral_otp_copied_notice(&self) -> bool {
+        if os_notifications_disabled()
+            || !self.native_deliverer.can_deliver_native(self)
+        {
+            return false;
+        }
+        let spec = EphemeralNoticeSpec::otp_copied();
+        if let Err(reason) =
+            self.native_deliverer.deliver_ephemeral(self, &spec)
+        {
+            tracing::warn!(
+                error = %reason,
+                "ephemeral OTP copied notification unavailable"
+            );
+            return false;
+        }
+        true
+    }
+
+    /// Write an in-process `Zeroizing<String>` OTP secret to the concealed OS
+    /// clipboard, immediately drop the plaintext buffer, and dispatch the
+    /// sanitized 3-second native confirmation notice when available.
+    ///
+    /// Returns [`CopyMessageOtpResponseDto`] carrying only boolean status flags
+    /// (zero plaintext OTP ever leaves this boundary).
+    pub fn copy_otp_secret_to_clipboard_and_notify(
+        &self,
+        secret: Zeroizing<String>,
+    ) -> Result<CopyMessageOtpResponseDto, String> {
+        let write_res = self
+            .clipboard
+            .write_concealed_text(self.app_handle.get(), secret.as_str());
+        drop(secret);
+        write_res?;
+
+        let native_notice_sent = !os_notifications_disabled()
+            && self.native_deliverer.can_deliver_ephemeral(self)
+            && self.send_ephemeral_otp_copied_notice();
+
+        Ok(CopyMessageOtpResponseDto {
+            copied: true,
+            native_notice_sent,
+            fallback_toast_required: !native_notice_sent,
+        })
     }
 
     fn activate_otp_fallback(
@@ -1879,6 +2028,7 @@ mod tests {
         #[derive(Debug, Default)]
         struct RecordingDeliverer {
             delivered: Mutex<Vec<(String, NotificationPayload)>>,
+            ephemeral: Mutex<Vec<super::EphemeralNoticeSpec>>,
         }
 
         impl super::NativeDeliverer for RecordingDeliverer {
@@ -1896,6 +2046,15 @@ mod tests {
                     .lock()
                     .expect("lock")
                     .push((notification_id.to_owned(), payload.clone()));
+                Ok(())
+            }
+
+            fn deliver_ephemeral(
+                &self,
+                _sink: &GuiNotificationSink,
+                spec: &super::EphemeralNoticeSpec,
+            ) -> Result<(), String> {
+                self.ephemeral.lock().expect("lock").push(*spec);
                 Ok(())
             }
         }
@@ -1934,15 +2093,24 @@ mod tests {
 
         let notif_id = deliverer.delivered.lock().expect("lock")[0].0.clone();
 
-        // First copy succeeds silently without queuing pending_target.
+        // First copy succeeds silently without queuing pending_target, and emits
+        // one sanitized 3-second ephemeral confirmation notice.
         assert_eq!(
             sink.handle_copy_otp(&notif_id, None),
             OtpCopyOutcome::CopiedSilently
         );
         assert_eq!(*clipboard.copied.lock().expect("lock"), vec!["482910"]);
         assert!(sink.consume_pending_target().is_none());
+        {
+            let ephemeral = deliverer.ephemeral.lock().expect("lock").clone();
+            assert_eq!(ephemeral.len(), 1);
+            assert_eq!(ephemeral[0].title, "已复制验证码");
+            assert!(!ephemeral[0].title.contains("482910"));
+            assert!(!ephemeral[0].body.contains("482910"));
+        }
 
-        // Second copy (already consumed) degrades to opening original message.
+        // Second copy (already consumed) degrades to opening original message and
+        // does not emit another OTP copied confirmation notice.
         let second = sink.handle_copy_otp(&notif_id, Some(target));
         match second {
             OtpCopyOutcome::FallbackActivated(nav) => {
@@ -1953,6 +2121,7 @@ mod tests {
             }
         }
         assert!(sink.consume_pending_target().is_some());
+        assert_eq!(deliverer.ephemeral.lock().expect("lock").len(), 1);
     }
 
     #[test]
@@ -2192,5 +2361,169 @@ mod tests {
         for (_, args) in wayland {
             assert!(!args.contains(&"654321"));
         }
+    }
+
+    #[test]
+    fn windows_1601_epoch_ephemeral_toast_xml_and_linux_ephemeral_plan() {
+        use super::EphemeralNoticeSpec;
+        use super::linux_plan::{
+            LINUX_EPHEMERAL_EXPIRE_TIMEOUT_MS, build_linux_ephemeral_actions,
+            linux_ephemeral_bool_hints, next_ephemeral_replaces_id,
+        };
+        use super::win_toast::{
+            ToastActivationAction, WINDOWS_EPHEMERAL_TOAST_GROUP,
+            WINDOWS_EPHEMERAL_TOAST_TAG, parse_toast_activation_args,
+            render_ephemeral_toast_xml,
+            unix_timestamp_to_windows_universal_time,
+        };
+
+        assert_eq!(
+            unix_timestamp_to_windows_universal_time(0, 0),
+            Some(116_444_736_000_000_000)
+        );
+        assert_eq!(
+            unix_timestamp_to_windows_universal_time(
+                1_700_000_000,
+                123_456_700
+            ),
+            Some((1_700_000_000 + 11_644_473_600) * 10_000_000 + 1_234_567)
+        );
+
+        let spec = EphemeralNoticeSpec::otp_copied();
+        let xml = render_ephemeral_toast_xml(spec.title, spec.body);
+        assert!(xml.contains("activationType=\"background\""));
+        assert!(xml.contains("launch=\"action=noop\""));
+        assert!(xml.contains("duration=\"short\""));
+        assert!(xml.contains("<audio silent=\"true\"/>"));
+        assert!(!xml.contains("<actions>"));
+        assert!(xml.contains("已复制验证码"));
+
+        assert_eq!(WINDOWS_EPHEMERAL_TOAST_TAG, "otp-copied");
+        assert_eq!(WINDOWS_EPHEMERAL_TOAST_GROUP, "tuulik-ephemeral");
+        assert_eq!(
+            parse_toast_activation_args("action=noop"),
+            ToastActivationAction::Noop
+        );
+
+        assert_eq!(LINUX_EPHEMERAL_EXPIRE_TIMEOUT_MS, 3_000);
+        assert!(build_linux_ephemeral_actions().is_empty());
+        assert_eq!(next_ephemeral_replaces_id(None), 0);
+        assert_eq!(next_ephemeral_replaces_id(Some(77)), 77);
+        assert_eq!(
+            linux_ephemeral_bool_hints(),
+            [("transient", true), ("suppress-sound", true)]
+        );
+    }
+
+    #[test]
+    fn gui_sink_testing_helpers_cover_copy_otp_secret_native_and_fallback() {
+        use zeroize::Zeroizing;
+
+        #[derive(Debug, Default)]
+        struct TestClipboard {
+            values: Mutex<Vec<String>>,
+        }
+
+        impl super::otp_cache::ClipboardWriter for TestClipboard {
+            fn write_concealed_text(
+                &self,
+                _app_handle: Option<&tauri::AppHandle>,
+                text: &str,
+            ) -> Result<(), String> {
+                self.values.lock().expect("lock").push(text.to_owned());
+                Ok(())
+            }
+        }
+
+        #[derive(Debug)]
+        struct ConfigurableDeliverer {
+            can_deliver: bool,
+            ephemeral_specs: Mutex<Vec<super::EphemeralNoticeSpec>>,
+        }
+
+        impl super::NativeDeliverer for ConfigurableDeliverer {
+            fn can_deliver_native(&self, _sink: &GuiNotificationSink) -> bool {
+                self.can_deliver
+            }
+
+            fn deliver(
+                &self,
+                _sink: &GuiNotificationSink,
+                _notification_id: &str,
+                _payload: &NotificationPayload,
+            ) -> Result<(), String> {
+                Ok(())
+            }
+
+            fn deliver_ephemeral(
+                &self,
+                _sink: &GuiNotificationSink,
+                spec: &super::EphemeralNoticeSpec,
+            ) -> Result<(), String> {
+                self.ephemeral_specs.lock().expect("lock").push(*spec);
+                Ok(())
+            }
+        }
+
+        let clipboard_native = Arc::new(TestClipboard::default());
+        let deliverer_native = Arc::new(ConfigurableDeliverer {
+            can_deliver: true,
+            ephemeral_specs: Mutex::new(Vec::new()),
+        });
+        let sink_native = GuiNotificationSink::with_components(
+            Arc::new(CaptureSink::default()),
+            clipboard_native.clone(),
+            deliverer_native.clone(),
+        );
+        let native_dto = sink_native
+            .copy_otp_secret_to_clipboard_and_notify(Zeroizing::new(
+                "314159".to_owned(),
+            ))
+            .expect("native copy");
+        assert!(native_dto.copied);
+        assert!(native_dto.native_notice_sent);
+        assert!(!native_dto.fallback_toast_required);
+        assert_eq!(
+            *clipboard_native.values.lock().expect("lock"),
+            vec!["314159"]
+        );
+        assert_eq!(
+            deliverer_native.ephemeral_specs.lock().expect("lock").len(),
+            1
+        );
+        let native_json = serde_json::to_string(&native_dto).expect("json");
+        assert!(!native_json.contains("314159"));
+
+        let clipboard_fallback = Arc::new(TestClipboard::default());
+        let deliverer_fallback = Arc::new(ConfigurableDeliverer {
+            can_deliver: false,
+            ephemeral_specs: Mutex::new(Vec::new()),
+        });
+        let sink_fallback = GuiNotificationSink::with_components(
+            Arc::new(CaptureSink::default()),
+            clipboard_fallback.clone(),
+            deliverer_fallback.clone(),
+        );
+        let fallback_dto = sink_fallback
+            .copy_otp_secret_to_clipboard_and_notify(Zeroizing::new(
+                "271828".to_owned(),
+            ))
+            .expect("fallback copy");
+        assert!(fallback_dto.copied);
+        assert!(!fallback_dto.native_notice_sent);
+        assert!(fallback_dto.fallback_toast_required);
+        assert_eq!(
+            *clipboard_fallback.values.lock().expect("lock"),
+            vec!["271828"]
+        );
+        assert!(
+            deliverer_fallback
+                .ephemeral_specs
+                .lock()
+                .expect("lock")
+                .is_empty()
+        );
+        let fallback_json = serde_json::to_string(&fallback_dto).expect("json");
+        assert!(!fallback_json.contains("271828"));
     }
 }

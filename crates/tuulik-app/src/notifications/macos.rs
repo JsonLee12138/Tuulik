@@ -48,6 +48,7 @@ use tuulik_core::{
 use tuulik_daemon::sanitize_notification_text;
 use zeroize::Zeroizing;
 
+use super::ephemeral::{EphemeralDismissTracker, EphemeralNoticeSpec};
 use super::quick_reply::{
     TUULIK_ACT_QUICK_REPLY, TUULIK_CAT_REPLY, supports_inline_quick_reply,
 };
@@ -61,6 +62,10 @@ const CLIPBOARD_WRITE_TIMEOUT: Duration = Duration::from_secs(2);
 pub(super) const MAX_PENDING_AUTH_REQUESTS: usize = 8;
 pub(super) const TUULIK_CAT_OTP: &str = "TUULIK_CAT_OTP";
 pub(super) const TUULIK_ACT_COPY_OTP: &str = "TUULIK_ACT_COPY_OTP";
+pub(super) const MACOS_EPHEMERAL_OTP_COPIED_ID: &str =
+    "tuulik-ephemeral-otp-copied-ack";
+pub(super) const USER_INFO_KEY_EPHEMERAL: &str = "tuulik_ephemeral";
+pub(super) const USER_INFO_KEY_NO_ACTIVATE: &str = "tuulik_no_activate";
 
 #[derive(Debug, Default)]
 pub(super) struct PendingAuthQueue {
@@ -141,8 +146,15 @@ define_class!(
                 dyn Fn(UNNotificationPresentationOptions),
             >,
         ) {
-            let level = notification.request().content().interruptionLevel();
-            let options = presentation_options_for_interruption_level(level);
+            let content = notification.request().content();
+            let level = content.interruptionLevel();
+            let user_info = content.userInfo();
+            let is_ephemeral = user_info_flag_is_one(
+                &user_info,
+                ns_string!(USER_INFO_KEY_EPHEMERAL),
+            );
+            let options =
+                presentation_options_for_notification(level, is_ephemeral);
             completion_handler.call((options,));
         }
 
@@ -165,6 +177,28 @@ define_class!(
             }
 
             let request = response.notification().request();
+            let request_identifier = request.identifier().to_string();
+            let user_info = request.content().userInfo();
+            let is_ephemeral = user_info_flag_is_one(
+                &user_info,
+                ns_string!(USER_INFO_KEY_EPHEMERAL),
+            );
+            let no_activate = user_info_flag_is_one(
+                &user_info,
+                ns_string!(USER_INFO_KEY_NO_ACTIVATE),
+            );
+            if should_ignore_activation_for_flags(
+                is_ephemeral,
+                no_activate,
+                request_identifier == MACOS_EPHEMERAL_OTP_COPIED_ID,
+            ) {
+                let center =
+                    UNUserNotificationCenter::currentNotificationCenter();
+                remove_notification_by_identifier(&center, &request_identifier);
+                completion_handler.call(());
+                return;
+            }
+
             let notification_id = extract_notification_id(&request);
             let fallback_target = extract_notification_target(&request);
 
@@ -239,6 +273,42 @@ pub(super) const fn presentation_options_for_interruption_level(
                 | UNNotificationPresentationOptions::Sound.bits(),
         )
     }
+}
+
+pub(super) const fn presentation_options_for_notification(
+    level: UNNotificationInterruptionLevel,
+    is_ephemeral: bool,
+) -> UNNotificationPresentationOptions {
+    if is_ephemeral {
+        UNNotificationPresentationOptions::Banner
+    } else {
+        presentation_options_for_interruption_level(level)
+    }
+}
+
+pub(super) const fn should_deliver_ephemeral_for_auth_status(
+    status: UNAuthorizationStatus,
+) -> bool {
+    matches!(
+        status,
+        UNAuthorizationStatus::Authorized | UNAuthorizationStatus::Provisional
+    )
+}
+
+pub(super) const fn should_ignore_activation_for_flags(
+    is_ephemeral: bool,
+    no_activate: bool,
+    is_ephemeral_id: bool,
+) -> bool {
+    is_ephemeral || no_activate || is_ephemeral_id
+}
+
+pub(super) const fn ephemeral_user_info_pairs()
+-> [(&'static str, &'static str); 2] {
+    [
+        (USER_INFO_KEY_EPHEMERAL, "1"),
+        (USER_INFO_KEY_NO_ACTIVATE, "1"),
+    ]
 }
 
 fn build_notification_categories() -> Retained<NSSet<UNNotificationCategory>> {
@@ -621,11 +691,182 @@ pub(super) fn deliver_native_notification(
     Ok(())
 }
 
+pub(super) fn has_ephemeral_permission_sync() -> bool {
+    if guard_sync_wait_off_main_thread(
+        MainThreadMarker::new().is_some(),
+        has_bundle_identifier(),
+    )
+    .is_some()
+    {
+        return false;
+    }
+    let center = UNUserNotificationCenter::currentNotificationCenter();
+    let (tx, rx) = mpsc::sync_channel(1);
+    let handler =
+        RcBlock::new(move |settings: NonNull<UNNotificationSettings>| {
+            // SAFETY: `UNUserNotificationCenter` passes a valid non-null
+            // `UNNotificationSettings` object for the duration of this handler.
+            let status = unsafe { settings.as_ref().authorizationStatus() };
+            let _ = tx.send(should_deliver_ephemeral_for_auth_status(status));
+        });
+    center.getNotificationSettingsWithCompletionHandler(&handler);
+    rx.recv_timeout(NOTIFICATION_SETTINGS_TIMEOUT)
+        .unwrap_or(false)
+}
+
+fn build_ephemeral_notification_request(
+    spec: &EphemeralNoticeSpec,
+) -> Retained<UNNotificationRequest> {
+    let content = UNMutableNotificationContent::new();
+    let title = sanitize_notification_text(spec.title, 160);
+    let body = sanitize_notification_text(spec.body, 400);
+    content.setTitle(&NSString::from_str(&title));
+    content.setBody(&NSString::from_str(&body));
+    content.setSound(None);
+    content.setInterruptionLevel(UNNotificationInterruptionLevel::Active);
+
+    let pairs = ephemeral_user_info_pairs();
+    let keys: Vec<Retained<NSString>> =
+        pairs.iter().map(|(k, _)| NSString::from_str(k)).collect();
+    let key_refs: Vec<&NSString> = keys.iter().map(|k| &**k).collect();
+    let values: Vec<Retained<NSString>> =
+        pairs.iter().map(|(_, v)| NSString::from_str(v)).collect();
+    let val_refs: Vec<&AnyObject> =
+        values.iter().map(|v| -> &AnyObject { v }).collect();
+    let user_info = NSDictionary::from_slices(&key_refs, &val_refs);
+    // SAFETY: keys and values are valid `NSString` instances, and `userInfo`
+    // accepts an untyped `NSDictionary`.
+    unsafe {
+        let untyped_user_info =
+            Retained::cast_unchecked::<NSDictionary>(user_info);
+        content.setUserInfo(&untyped_user_info);
+    }
+
+    UNNotificationRequest::requestWithIdentifier_content_trigger(
+        ns_string!(MACOS_EPHEMERAL_OTP_COPIED_ID),
+        &content,
+        None,
+    )
+}
+
+fn remove_notification_by_identifier(
+    center: &UNUserNotificationCenter,
+    identifier: &str,
+) {
+    let id_ns = NSString::from_str(identifier);
+    let ids = NSArray::from_slice(&[&*id_ns]);
+    center.removeDeliveredNotificationsWithIdentifiers(&ids);
+    center.removePendingNotificationRequestsWithIdentifiers(&ids);
+}
+
+pub(super) fn deliver_ephemeral_notice(
+    spec: &EphemeralNoticeSpec,
+    tracker: &Arc<Mutex<EphemeralDismissTracker>>,
+) -> Result<(), String> {
+    let Some(bundle_id) = current_bundle_identifier() else {
+        return Err("macOS bundle identifier missing".to_owned());
+    };
+
+    let generation = tracker
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .begin_generation(spec.slot_key);
+    let spec_owned = *spec;
+    let tracker_for_settings = Arc::clone(tracker);
+    let center = UNUserNotificationCenter::currentNotificationCenter();
+
+    let settings_handler = RcBlock::new(
+        move |settings: NonNull<UNNotificationSettings>| {
+            // SAFETY: `UNUserNotificationCenter` passes a valid non-null
+            // `UNNotificationSettings` object for the duration of this handler.
+            let status = unsafe { settings.as_ref().authorizationStatus() };
+            if !should_deliver_ephemeral_for_auth_status(status) {
+                tracing::debug!(
+                    bundle_id = %bundle_id,
+                    status = ?status,
+                    "skipping macOS ephemeral notice because authorization is not Authorized/Provisional"
+                );
+                return;
+            }
+            if !tracker_for_settings
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .is_current(spec_owned.slot_key, generation)
+            {
+                return;
+            }
+
+            let cb_center =
+                UNUserNotificationCenter::currentNotificationCenter();
+            let request = build_ephemeral_notification_request(&spec_owned);
+            let bundle_id_for_add = bundle_id.clone();
+            let tracker_for_add = Arc::clone(&tracker_for_settings);
+
+            let add_handler = RcBlock::new(move |err: *mut NSError| {
+                if !err.is_null() {
+                    // SAFETY: non-null NSError pointer provided by UserNotifications.
+                    let desc = unsafe { (&*err).localizedDescription() };
+                    tracing::warn!(
+                        bundle_id = %bundle_id_for_add,
+                        error = %desc,
+                        "macOS ephemeral notification delivery failed"
+                    );
+                    return;
+                }
+                let is_still_current = tracker_for_add
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .is_current(spec_owned.slot_key, generation);
+                if !is_still_current {
+                    return;
+                }
+
+                let tracker_for_timer = Arc::clone(&tracker_for_add);
+                let slot_key = spec_owned.slot_key;
+                let dismiss_after = spec_owned.dismiss_after;
+                let join_handle = tauri::async_runtime::spawn(async move {
+                    tokio::time::sleep(dismiss_after).await;
+                    let should_remove = tracker_for_timer
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .complete_generation(slot_key, generation);
+                    if should_remove && has_bundle_identifier() {
+                        let rm_center =
+                            UNUserNotificationCenter::currentNotificationCenter(
+                            );
+                        remove_notification_by_identifier(
+                            &rm_center,
+                            MACOS_EPHEMERAL_OTP_COPIED_ID,
+                        );
+                    }
+                });
+                let abort_handle = join_handle.inner().abort_handle();
+                let _ = tracker_for_add
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .register_dismiss_task(slot_key, generation, abort_handle);
+            });
+
+            cb_center.addNotificationRequest_withCompletionHandler(
+                &request,
+                Some(&add_handler),
+            );
+        },
+    );
+
+    center.getNotificationSettingsWithCompletionHandler(&settings_handler);
+    Ok(())
+}
+
 fn user_info_str(user_info: &NSDictionary, key: &NSString) -> Option<String> {
     // SAFETY: `objectForKey_unchecked` is a standard Objective-C lookup with
     // an `NSString` key on a valid immutable `NSDictionary`.
     let obj = unsafe { user_info.objectForKey_unchecked(key) }?;
     obj.downcast_ref::<NSString>().map(ToString::to_string)
+}
+
+fn user_info_flag_is_one(user_info: &NSDictionary, key: &NSString) -> bool {
+    user_info_str(user_info, key).as_deref() == Some("1")
 }
 
 fn extract_notification_id(request: &UNNotificationRequest) -> String {
@@ -912,5 +1153,75 @@ mod tests {
         assert!(entries.iter().any(|(k, v)| {
             k.to_string() == "digestBatchId" && v == "digbatch-77"
         }));
+    }
+
+    #[test]
+    fn ephemeral_notice_requires_authorized_or_provisional_and_presents_banner_only()
+     {
+        assert!(should_deliver_ephemeral_for_auth_status(
+            UNAuthorizationStatus::Authorized
+        ));
+        assert!(should_deliver_ephemeral_for_auth_status(
+            UNAuthorizationStatus::Provisional
+        ));
+        assert!(!should_deliver_ephemeral_for_auth_status(
+            UNAuthorizationStatus::NotDetermined
+        ));
+        assert!(!should_deliver_ephemeral_for_auth_status(
+            UNAuthorizationStatus::Denied
+        ));
+        assert!(!should_deliver_ephemeral_for_auth_status(
+            UNAuthorizationStatus::Ephemeral
+        ));
+
+        let banner_only = presentation_options_for_notification(
+            UNNotificationInterruptionLevel::Active,
+            true,
+        );
+        assert_eq!(banner_only, UNNotificationPresentationOptions::Banner);
+        assert!(!banner_only.contains(UNNotificationPresentationOptions::List));
+        assert!(
+            !banner_only.contains(UNNotificationPresentationOptions::Sound)
+        );
+
+        assert!(should_ignore_activation_for_flags(true, false, false));
+        assert!(should_ignore_activation_for_flags(false, true, false));
+        assert!(should_ignore_activation_for_flags(false, false, true));
+        assert!(!should_ignore_activation_for_flags(false, false, false));
+
+        assert_eq!(
+            ephemeral_user_info_pairs(),
+            [("tuulik_ephemeral", "1"), ("tuulik_no_activate", "1")]
+        );
+
+        let spec = EphemeralNoticeSpec::otp_copied();
+        let req = build_ephemeral_notification_request(&spec);
+        assert_eq!(req.identifier().to_string(), MACOS_EPHEMERAL_OTP_COPIED_ID);
+        let content = req.content();
+        assert_eq!(content.title().to_string(), "已复制验证码");
+        assert_eq!(
+            content.body().to_string(),
+            "验证码已复制到剪贴板，可直接粘贴"
+        );
+        assert!(content.sound().is_none());
+        assert_eq!(
+            content.interruptionLevel(),
+            UNNotificationInterruptionLevel::Active
+        );
+        let user_info = content.userInfo();
+        assert_eq!(
+            user_info_str(&user_info, ns_string!(USER_INFO_KEY_EPHEMERAL))
+                .as_deref(),
+            Some("1")
+        );
+        assert_eq!(
+            user_info_str(&user_info, ns_string!(USER_INFO_KEY_NO_ACTIVATE))
+                .as_deref(),
+            Some("1")
+        );
+        assert!(
+            user_info_str(&user_info, ns_string!("messageId")).is_none(),
+            "ephemeral userInfo must carry no navigation target"
+        );
     }
 }
