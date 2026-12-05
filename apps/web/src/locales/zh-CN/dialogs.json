@@ -278,7 +278,7 @@
     "enterBatch": "进入批量选择模式",
     "emptyAll": "未找到与「{{query}}」匹配的邮件或命令",
     "commands": {
-      "unified": "切换到合并收件箱",
+      "unified": "切换到全部邮件",
       "addAccount": "添加邮箱账号",
       "syncNow": "立即同步所有邮箱账号",
       "approvals": "打开待审批提案队列",

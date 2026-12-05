@@ -18,8 +18,9 @@ use crate::dto::{
 };
 use crate::dto_phase3b_4a::MessageUnsubscribeInfo;
 use crate::dto_polish::{
-    BatchItemErrorDto, FolderCountsDto, MessageBatchActionStatus,
-    MessageFolderActionResponseDto, SetMessageStarredResponseDto,
+    AccountFolderCountsDto, BatchItemErrorDto, FolderCountsDto,
+    MessageBatchActionStatus, MessageFolderActionResponseDto,
+    SetMessageStarredResponseDto,
 };
 use crate::error::CoreError;
 use crate::sanitizer::sanitize_email_html;
@@ -417,51 +418,75 @@ impl Storage {
     }
 
     /// Count active messages across system folder roles, optionally scoped to
-    /// `account_id`.
+    /// `account_id`, returning both aggregate totals and per-account buckets
+    /// from a single `GROUP BY account_id` query.
     pub fn get_folder_counts(
         &self,
         account_id: Option<&str>,
     ) -> Result<FolderCountsDto, CoreError> {
         let scoped_account = normalize_optional_account_id(account_id);
-        self.conn
-            .query_row(
-                "SELECT
-                    COALESCE(SUM(CASE
-                        WHEN folder_role = 'inbox' AND is_read = 0
-                        THEN 1 ELSE 0 END), 0),
-                    COALESCE(SUM(CASE
-                        WHEN folder_role = 'inbox'
-                        THEN 1 ELSE 0 END), 0),
-                    COALESCE(SUM(CASE
-                        WHEN is_starred = 1
-                             AND folder_role NOT IN ('trash', 'spam', 'expunged')
-                        THEN 1 ELSE 0 END), 0),
-                    COALESCE(SUM(CASE
-                        WHEN folder_role = 'archive'
-                        THEN 1 ELSE 0 END), 0),
-                    COALESCE(SUM(CASE
-                        WHEN folder_role = 'spam'
-                        THEN 1 ELSE 0 END), 0),
-                    COALESCE(SUM(CASE
-                        WHEN folder_role = 'trash'
-                        THEN 1 ELSE 0 END), 0)
-                 FROM messages
-                 WHERE is_deleted_local = 0
-                   AND folder_role != 'expunged'
-                   AND (?1 IS NULL OR account_id = ?1)",
-                params![scoped_account],
-                |row| {
-                    Ok(FolderCountsDto {
-                        inbox_unread: row.get::<_, i64>(0)?.max(0) as u64,
-                        inbox_total: row.get::<_, i64>(1)?.max(0) as u64,
-                        starred_total: row.get::<_, i64>(2)?.max(0) as u64,
-                        archive_total: row.get::<_, i64>(3)?.max(0) as u64,
-                        spam_total: row.get::<_, i64>(4)?.max(0) as u64,
-                        trash_total: row.get::<_, i64>(5)?.max(0) as u64,
-                    })
-                },
-            )
-            .map_err(CoreError::from)
+        let mut stmt = self.conn.prepare(
+            "SELECT
+                account_id,
+                COALESCE(SUM(CASE
+                    WHEN folder_role = 'inbox' AND is_read = 0
+                    THEN 1 ELSE 0 END), 0),
+                COALESCE(SUM(CASE
+                    WHEN folder_role = 'inbox'
+                    THEN 1 ELSE 0 END), 0),
+                COALESCE(SUM(CASE
+                    WHEN is_starred = 1
+                         AND folder_role NOT IN ('trash', 'spam', 'expunged')
+                    THEN 1 ELSE 0 END), 0),
+                COALESCE(SUM(CASE
+                    WHEN folder_role = 'archive'
+                    THEN 1 ELSE 0 END), 0),
+                COALESCE(SUM(CASE
+                    WHEN folder_role = 'spam'
+                    THEN 1 ELSE 0 END), 0),
+                COALESCE(SUM(CASE
+                    WHEN folder_role = 'trash'
+                    THEN 1 ELSE 0 END), 0)
+             FROM messages
+             WHERE is_deleted_local = 0
+               AND folder_role != 'expunged'
+               AND (?1 IS NULL OR account_id = ?1)
+             GROUP BY account_id",
+        )?;
+
+        let rows = stmt.query_map(params![scoped_account], |row| {
+            let acct_id: String = row.get(0)?;
+            let counts = AccountFolderCountsDto {
+                inbox_unread: row.get::<_, i64>(1)?.max(0) as u64,
+                inbox_total: row.get::<_, i64>(2)?.max(0) as u64,
+                starred_total: row.get::<_, i64>(3)?.max(0) as u64,
+                archive_total: row.get::<_, i64>(4)?.max(0) as u64,
+                spam_total: row.get::<_, i64>(5)?.max(0) as u64,
+                trash_total: row.get::<_, i64>(6)?.max(0) as u64,
+            };
+            Ok((acct_id, counts))
+        })?;
+
+        let mut summary = FolderCountsDto::default();
+        let mut by_account = BTreeMap::new();
+        for row in rows {
+            let (acct_id, counts) = row?;
+            summary.inbox_unread =
+                summary.inbox_unread.saturating_add(counts.inbox_unread);
+            summary.inbox_total =
+                summary.inbox_total.saturating_add(counts.inbox_total);
+            summary.starred_total =
+                summary.starred_total.saturating_add(counts.starred_total);
+            summary.archive_total =
+                summary.archive_total.saturating_add(counts.archive_total);
+            summary.spam_total =
+                summary.spam_total.saturating_add(counts.spam_total);
+            summary.trash_total =
+                summary.trash_total.saturating_add(counts.trash_total);
+            by_account.insert(acct_id, counts);
+        }
+        summary.by_account = by_account;
+        Ok(summary)
     }
 
     /// Batch-toggle `is_starred` on non-deleted messages and record an audit
@@ -1163,7 +1188,7 @@ fn folder_role_sql_clause(
         Some("spam") => Ok("m.folder_role = 'spam'"),
         Some("sent") => Ok("m.folder_role = 'sent'"),
         Some("drafts") => Ok("m.folder_role = 'drafts'"),
-        Some("all") => Ok("1 = 1"),
+        Some("all") => Ok("m.folder_role NOT IN ('trash', 'spam', 'expunged')"),
         Some(other) => Err(CoreError::InvalidInput(format!(
             "unsupported folderRole `{other}`"
         ))),

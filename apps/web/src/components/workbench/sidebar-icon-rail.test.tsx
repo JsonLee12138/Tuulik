@@ -87,14 +87,21 @@ describe("SidebarNav desktop collapsible icon rail vs mobile offcanvas drawer", 
 
     const nav = screen.getByRole("navigation", { name: "Tuulik 导航栏" });
 
-    // Primary labels stay in the accessibility tree via sr-only
+    // Primary labels stay in the accessibility tree via sr-only for all 5 root folders + add account
     expect(
-      within(nav).getByRole("button", { name: /合并收件箱/ }),
+      within(nav).getByRole("button", { name: /^全部邮件/ }),
     ).toBeInTheDocument();
-    expect(within(nav).getByRole("button", { name: /已归档/ })).toBeInTheDocument();
+    expect(within(nav).getByRole("button", { name: /^已加星标/ })).toBeInTheDocument();
+    expect(within(nav).getByRole("button", { name: /^已归档/ })).toBeInTheDocument();
+    expect(within(nav).getByRole("button", { name: /^垃圾信箱/ })).toBeInTheDocument();
+    expect(within(nav).getByRole("button", { name: /^回收站/ })).toBeInTheDocument();
     expect(
       within(nav).getByRole("button", { name: /添加账号/ }),
     ).toBeInTheDocument();
+
+    // Collapsed icon rail hides sub-menus and accordion chevron toggles
+    expect(nav.querySelector("[data-folder-sub]")).toBeNull();
+    expect(nav.querySelector("[data-folder-toggle]")).toBeNull();
     expect(
       within(nav).getByRole("button", { name: /配置风铃通知策略/ }),
     ).toBeInTheDocument();
@@ -114,7 +121,7 @@ describe("SidebarNav desktop collapsible icon rail vs mobile offcanvas drawer", 
     expect(screen.queryByText("Review")).not.toBeInTheDocument();
 
     // Clicking collapsed icon-rail folder switches active folder
-    await user.click(within(nav).getByRole("button", { name: /已归档/ }));
+    await user.click(within(nav).getByRole("button", { name: /^已归档/ }));
     expect(
       await screen.findByRole("heading", { level: 1, name: "已归档" }),
     ).toBeInTheDocument();
@@ -161,7 +168,7 @@ describe("SidebarNav desktop collapsible icon rail vs mobile offcanvas drawer", 
       return el as HTMLElement;
     });
     expect(
-      within(mobileSheet).getByRole("button", { name: /系统文件夹|已加星标/ }),
+      within(mobileSheet).getByRole("button", { name: /^已加星标/ }),
     ).toBeInTheDocument();
   });
 

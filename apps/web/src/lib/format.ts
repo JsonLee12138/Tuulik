@@ -820,7 +820,7 @@ export interface FolderMeta {
 export const SYSTEM_FOLDER_LIST: readonly FolderMeta[] = [
   {
     role: "inbox",
-    label: "收件箱",
+    label: "全部邮件",
     emptyTitle: "收件箱暂时为空",
     emptyDescription:
       "当前筛选条件下没有可展示的邮件；可以清除过滤条件或同步全部账号。",

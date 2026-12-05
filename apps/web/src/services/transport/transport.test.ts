@@ -1324,7 +1324,7 @@ describe("Tuulik Transport Layer", () => {
     expect(qqMeta.oauthSupported).toBe(false);
     expect(qqMeta.setupHint).toContain("而非 QQ 登录密码");
 
-    // 2. Folder isolation + counts + star + archive/restore + spam/not-spam
+    // 2. Folder isolation + counts (including O(1) byAccount) + star + archive/restore + spam/not-spam
     const initialCounts = await transport.getFolderCounts();
     expect(initialCounts).toEqual({
       inboxUnread: 9,
@@ -1333,7 +1333,53 @@ describe("Tuulik Transport Layer", () => {
       archiveTotal: 2,
       spamTotal: 2,
       trashTotal: 4,
+      byAccount: {
+        "acc-163-billing": {
+          inboxUnread: 2,
+          inboxTotal: 3,
+          starredTotal: 0,
+          archiveTotal: 0,
+          spamTotal: 1,
+          trashTotal: 0,
+        },
+        "acc-feishu-work": {
+          inboxUnread: 3,
+          inboxTotal: 5,
+          starredTotal: 2,
+          archiveTotal: 1,
+          spamTotal: 0,
+          trashTotal: 1,
+        },
+        "acc-gmail-personal": {
+          inboxUnread: 3,
+          inboxTotal: 4,
+          starredTotal: 1,
+          archiveTotal: 1,
+          spamTotal: 0,
+          trashTotal: 2,
+        },
+        "acc-qq-archive": {
+          inboxUnread: 1,
+          inboxTotal: 2,
+          starredTotal: 0,
+          archiveTotal: 0,
+          spamTotal: 1,
+          trashTotal: 1,
+        },
+      },
     });
+
+    // Gmail "All Mail" semantics: folderRole "all" excludes spam and trash
+    const allMailList = await transport.listMessages({
+      folderRole: "all",
+      limit: 50,
+    });
+    expect(allMailList.total).toBe(16);
+    expect(
+      allMailList.items.every(
+        (item) => item.folderRole !== "spam" && item.folderRole !== "trash",
+      ),
+    ).toBe(true);
 
     const inboxList = await transport.listMessages({ limit: 50 });
     expect(inboxList.items.every((item) => item.folderRole === "inbox")).toBe(true);

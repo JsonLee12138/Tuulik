@@ -39,8 +39,7 @@ describe("CommandPalette (Phase 2 FTS5 Real-Time Search)", () => {
           categories={DEFAULT_MOCK_CATEGORIES}
           pendingApprovalCount={3}
           batchMode={false}
-          onSelectUnifiedInbox={vi.fn()}
-          onSelectAccount={vi.fn()}
+          onSelectFolderScope={vi.fn()}
           onSelectCategory={vi.fn()}
           onSelectSearchHit={onSelectSearchHit}
           onOpenAddAccount={vi.fn()}
@@ -108,8 +107,7 @@ describe("CommandPalette (Phase 2 FTS5 Real-Time Search)", () => {
           categories={DEFAULT_MOCK_CATEGORIES}
           pendingApprovalCount={0}
           batchMode={false}
-          onSelectUnifiedInbox={vi.fn()}
-          onSelectAccount={vi.fn()}
+          onSelectFolderScope={vi.fn()}
           onSelectCategory={vi.fn()}
           onSelectSearchHit={vi.fn()}
           onOpenAddAccount={vi.fn()}
@@ -135,5 +133,42 @@ describe("CommandPalette (Phase 2 FTS5 Real-Time Search)", () => {
     expect(
       await screen.findByText("未找到包含「broken-query」的邮件"),
     ).toBeInTheDocument();
+  });
+
+  it("uses All Mail terminology and dispatches atomic onSelectFolderScope callbacks", async () => {
+    const user = userEvent.setup();
+    const onSelectFolderScope = vi.fn();
+
+    render(
+      <AppProviders
+        queryClient={createTestQueryClient()}
+        transport={new BrowserMockTransport()}
+        defaultThemePreference="light"
+      >
+        <CommandPalette
+          open
+          onOpenChange={vi.fn()}
+          accounts={DEFAULT_MOCK_ACCOUNTS}
+          categories={DEFAULT_MOCK_CATEGORIES}
+          pendingApprovalCount={0}
+          batchMode={false}
+          onSelectFolderScope={onSelectFolderScope}
+          onSelectCategory={vi.fn()}
+          onSelectSearchHit={vi.fn()}
+          onOpenAddAccount={vi.fn()}
+          onTriggerSync={vi.fn()}
+          onOpenApprovals={vi.fn()}
+          onOpenAiRouting={vi.fn()}
+          onOpenSettings={vi.fn()}
+          onToggleBatchMode={vi.fn()}
+        />
+      </AppProviders>,
+    );
+
+    expect(screen.queryByText(/合并收件箱/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Unified Inbox/i)).not.toBeInTheDocument();
+
+    await user.click(screen.getByText("切换到全部邮件"));
+    expect(onSelectFolderScope).toHaveBeenCalledWith("inbox", null);
   });
 });

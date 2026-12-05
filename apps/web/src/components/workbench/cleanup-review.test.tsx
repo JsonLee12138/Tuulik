@@ -433,7 +433,7 @@ describe("Phase 4A Mark-and-Review Unified Bulk Cleanup", () => {
     ).not.toBeInTheDocument();
 
     // Selecting messages in batch mode reveals CategoryCleanupBar; clearing hides it
-    await user.click(within(nav).getByRole("button", { name: /合并收件箱/ }));
+    await user.click(within(nav).getByRole("button", { name: /^全部邮件/ }));
     await user.click(screen.getByRole("button", { name: "批量选择" }));
     const batchBar = screen.getByRole("region", { name: "批量操作栏" });
     await user.click(

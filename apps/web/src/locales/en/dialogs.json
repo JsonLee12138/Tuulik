@@ -278,7 +278,7 @@
     "enterBatch": "Enter batch selection mode",
     "emptyAll": "No messages or commands matching \"{{query}}\"",
     "commands": {
-      "unified": "Switch to Unified Inbox",
+      "unified": "Switch to All Mail",
       "addAccount": "Add Mail Account",
       "syncNow": "Sync All Mail Accounts Now",
       "approvals": "Open Pending Approvals Queue",

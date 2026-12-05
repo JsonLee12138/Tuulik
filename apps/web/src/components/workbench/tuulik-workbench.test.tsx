@@ -66,7 +66,7 @@ function renderWorkbench(
   );
 }
 
-describe("TuulikWorkbench Phase 2 Unified Inbox & Sandbox", () => {
+describe("TuulikWorkbench Phase 2 All Mail & Sandbox", () => {
   const originalInnerWidth = window.innerWidth;
 
   beforeEach(() => {
@@ -163,10 +163,10 @@ describe("TuulikWorkbench Phase 2 Unified Inbox & Sandbox", () => {
       ).toBeInTheDocument();
     });
 
-    // Clear filters -> returns to unified inbox
+    // Clear filters -> returns to All Mail (all accounts inbox)
     await user.click(screen.getByRole("button", { name: "清除筛选" }));
     expect(
-      await screen.findByRole("heading", { level: 1, name: "合并收件箱" }),
+      await screen.findByRole("heading", { level: 1, name: "全部邮件" }),
     ).toBeInTheDocument();
   });
 
@@ -322,8 +322,8 @@ describe("TuulikWorkbench Phase 2 Unified Inbox & Sandbox", () => {
     await user.type(searchInput, "nomatch-xyz-999", { skipClick: true });
     expect(await screen.findByText("当前筛选下没有匹配的邮件")).toBeInTheDocument();
 
-    await user.click(screen.getByRole("button", { name: "返回合并收件箱" }));
-    expect(await screen.findByRole("heading", { level: 1, name: "合并收件箱" })).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "返回全部邮件" }));
+    expect(await screen.findByRole("heading", { level: 1, name: "全部邮件" })).toBeInTheDocument();
   });
 
   it("opens Pending Approvals sheet and navigates to /settings tabs from sidebar and status bar", async () => {
@@ -1497,7 +1497,7 @@ describe("TuulikWorkbench Phase 2 Unified Inbox & Sandbox", () => {
     const nav = screen.getByRole("navigation", { name: "Tuulik 导航栏" });
 
     // Entering Spam with !initialSyncCompleted triggers one lazy pull
-    await user.click(within(nav).getByRole("button", { name: /垃圾信箱/ }));
+    await user.click(within(nav).getByRole("button", { name: /^垃圾信箱/ }));
     await waitFor(() => {
       expect(syncSpy).toHaveBeenCalledWith({
         folderRole: "spam",
@@ -1507,12 +1507,15 @@ describe("TuulikWorkbench Phase 2 Unified Inbox & Sandbox", () => {
 
     // Re-visiting Spam does not duplicate initial pull, and Trash with hasMoreRemote shows Load Older button
     syncSpy.mockClear();
-    await user.click(within(nav).getByRole("button", { name: /^收件箱/ }));
-    await user.click(within(nav).getByRole("button", { name: /垃圾信箱/ }));
+    await user.click(within(nav).getByRole("button", { name: /^全部邮件/ }));
+    await user.click(within(nav).getByRole("button", { name: /^垃圾信箱/ }));
     expect(syncSpy).not.toHaveBeenCalled();
 
-    await user.click(within(nav).getByRole("button", { name: /个人主邮箱/ }));
-    await user.click(within(nav).getByRole("button", { name: /回收站/ }));
+    await user.click(within(nav).getByRole("button", { name: "展开 回收站 账号列表" }));
+    const trashSub = nav.querySelector('[data-folder-sub="trash"]') as HTMLElement;
+    await user.click(
+      trashSub.querySelector('[data-account-id="acc-gmail-personal"]') as HTMLElement,
+    );
     const loadOlderBtn = await screen.findByRole("button", { name: "加载更早邮件" });
     await user.click(loadOlderBtn);
     await waitFor(() => {
@@ -1528,9 +1531,9 @@ describe("TuulikWorkbench Phase 2 Unified Inbox & Sandbox", () => {
       await i18n.changeLanguage("en");
     });
     expect(
-      await within(nav).findByRole("button", { name: /Trash/ }),
+      await within(nav).findByRole("button", { name: /^Trash/ }),
     ).toBeInTheDocument();
-    expect(within(nav).getByRole("button", { name: /Spam/ })).toBeInTheDocument();
+    expect(within(nav).getByRole("button", { name: /^Spam/ })).toBeInTheDocument();
     expect(
       within(nav).getByRole("button", { name: /Verification/ }),
     ).toBeInTheDocument();
@@ -1598,7 +1601,7 @@ describe("TuulikWorkbench Phase 2 Unified Inbox & Sandbox", () => {
 
     renderWorkbench(transport);
     const nav = screen.getByRole("navigation", { name: "Tuulik 导航栏" });
-    await user.click(within(nav).getByRole("button", { name: /垃圾信箱/ }));
+    await user.click(within(nav).getByRole("button", { name: /^垃圾信箱/ }));
     expect(
       await screen.findByRole("heading", { level: 1, name: "垃圾信箱" }),
     ).toBeInTheDocument();
@@ -1712,6 +1715,134 @@ describe("TuulikWorkbench Phase 2 Unified Inbox & Sandbox", () => {
       expect(batchBar.className).toContain("min-w-0");
     } finally {
       globalThis.ResizeObserver = originalResizeObserver;
+    }
+  });
+
+  it("renders 5 single-open accordion folder trees with default All Mail expansion, ProviderIcon, and O(1) per-account counts", async () => {
+    const user = userEvent.setup();
+    const transport = new BrowserMockTransport();
+    const folderCountsSpy = vi.spyOn(transport, "getFolderCounts");
+    renderWorkbench(transport);
+
+    const nav = screen.getByRole("navigation", { name: "Tuulik 导航栏" });
+    await within(nav).findByText("个人主邮箱");
+    await screen.findByRole("list", { name: "邮件会话列表" });
+
+    // No duplicate "合并收件箱" or "Unified Inbox" copy in navigation or list header chrome
+    expect(within(nav).queryByText(/合并收件箱/)).not.toBeInTheDocument();
+    expect(within(nav).queryByText(/Unified Inbox/i)).not.toBeInTheDocument();
+    const listHeader = screen
+      .getByRole("region", { name: "邮件列表" })
+      .querySelector("header") as HTMLElement;
+    expect(within(listHeader).queryByText(/合并收件箱/)).not.toBeInTheDocument();
+    expect(within(listHeader).queryByText(/Unified Inbox/i)).not.toBeInTheDocument();
+
+    // Exactly 5 folder trees; only "inbox" ("全部邮件") is expanded initially
+    const rootButtons = nav.querySelectorAll('[data-slot="sidebar-menu-button"][data-folder-role]');
+    expect(Array.from(rootButtons).map((el) => el.getAttribute("data-folder-role"))).toEqual([
+      "inbox",
+      "starred",
+      "archive",
+      "spam",
+      "trash",
+    ]);
+
+    const inboxToggle = within(nav).getByRole("button", { name: "收起 全部邮件 账号列表" });
+    const archiveToggle = within(nav).getByRole("button", { name: "展开 已归档 账号列表" });
+    expect(inboxToggle).toHaveAttribute("aria-expanded", "true");
+    expect(archiveToggle).toHaveAttribute("aria-expanded", "false");
+    expect(nav.querySelector('[data-folder-sub="inbox"]')).not.toBeNull();
+    expect(nav.querySelector('[data-folder-sub="archive"]')).toBeNull();
+
+    // ProviderIcon SVG and per-account counts under expanded "全部邮件"
+    const inboxSub = nav.querySelector('[data-folder-sub="inbox"]') as HTMLElement;
+    expect(inboxSub.querySelector('[data-provider-icon="gmail"]')).not.toBeNull();
+    expect(inboxSub.querySelector('[data-provider-icon="feishu"]')).not.toBeNull();
+    expect(inboxSub.querySelector('[data-provider-icon="netease_163"]')).not.toBeNull();
+    expect(inboxSub.querySelector('[data-provider-icon="qq"]')).not.toBeNull();
+
+    const gmailInboxItem = inboxSub.querySelector('[data-account-id="acc-gmail-personal"]') as HTMLElement;
+    expect(gmailInboxItem.querySelector('[data-account-folder-count]')).toHaveTextContent("3");
+    const qqInboxItem = inboxSub.querySelector('[data-account-id="acc-qq-archive"]') as HTMLElement;
+    expect(qqInboxItem.querySelector('[data-account-folder-count]')).toHaveTextContent("1");
+
+    // Clicking Archive chevron expands Archive and automatically collapses Inbox (single-open accordion)
+    // without switching the active folder selection
+    await user.click(archiveToggle);
+    expect(within(nav).getByRole("button", { name: "展开 全部邮件 账号列表" })).toHaveAttribute(
+      "aria-expanded",
+      "false",
+    );
+    expect(within(nav).getByRole("button", { name: "收起 已归档 账号列表" })).toHaveAttribute(
+      "aria-expanded",
+      "true",
+    );
+    expect(nav.querySelector('[data-folder-sub="inbox"]')).toBeNull();
+    const archiveSub = nav.querySelector('[data-folder-sub="archive"]') as HTMLElement;
+    expect(archiveSub).not.toBeNull();
+
+    // Active heading is still 全部邮件 until user clicks Archive root or sub-account
+    expect(
+      screen.getByRole("heading", { level: 1, name: "全部邮件" }),
+    ).toBeInTheDocument();
+
+    // Archive per-account counts from O(1) byAccount (gmail: 1, feishu: 1, 163: 0, qq: 0)
+    expect(
+      (archiveSub.querySelector('[data-account-id="acc-gmail-personal"]') as HTMLElement)
+        .querySelector('[data-account-folder-count]'),
+    ).toHaveTextContent("1");
+    expect(
+      (archiveSub.querySelector('[data-account-id="acc-qq-archive"]') as HTMLElement)
+        .querySelector('[data-account-folder-count]'),
+    ).toHaveTextContent("0");
+
+    // Clicking sub-account under Archive filters to (archive, acc-gmail-personal)
+    await user.click(
+      archiveSub.querySelector('[data-account-id="acc-gmail-personal"]') as HTMLElement,
+    );
+    const listRegion = screen.getByRole("region", { name: "邮件列表" });
+    expect(
+      await within(listRegion).findByRole("heading", { level: 1, name: "个人主邮箱 · 已归档" }),
+    ).toBeInTheDocument();
+    expect(
+      await within(listRegion).findByText("Apple Developer Program Annual Renewal Receipt"),
+    ).toBeInTheDocument();
+
+    // Switching to an AI category then clicking 全部邮件 root clears both selectedAccountId and selectedCategoryId
+    await user.click(within(nav).getByRole("button", { name: /营销推广/ }));
+    expect(
+      await within(listRegion).findByRole("heading", { level: 1, name: "营销推广" }),
+    ).toBeInTheDocument();
+
+    await user.click(within(nav).getByRole("button", { name: /^全部邮件/ }));
+    expect(
+      await within(listRegion).findByRole("heading", { level: 1, name: "全部邮件" }),
+    ).toBeInTheDocument();
+    expect(
+      await within(listRegion).findByText("登录校验验证码 849216（5 分钟内有效）"),
+    ).toBeInTheDocument();
+
+    // O(1) guarantee: getFolderCounts is never called N*M times across account switches
+    expect(folderCountsSpy).toHaveBeenCalledTimes(1);
+    expect(folderCountsSpy).toHaveBeenCalledWith({});
+  });
+
+  it("displays All Mail instead of Unified Inbox in English locale", async () => {
+    await act(async () => {
+      await i18n.changeLanguage("en");
+    });
+    try {
+      renderWorkbench();
+      expect(
+        await screen.findByRole("heading", { level: 1, name: "All Mail" }),
+      ).toBeInTheDocument();
+      const nav = screen.getByRole("navigation", { name: "Tuulik navigation" });
+      expect(within(nav).getByRole("button", { name: /^All Mail/ })).toBeInTheDocument();
+      expect(screen.queryByText(/Unified Inbox/i)).not.toBeInTheDocument();
+    } finally {
+      await act(async () => {
+        await i18n.changeLanguage("zh-CN");
+      });
     }
   });
 });

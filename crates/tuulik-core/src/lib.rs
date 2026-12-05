@@ -125,10 +125,11 @@ pub use dto_phase3b_4a::{
     WhitelistEntryDto, WhitelistMatchType,
 };
 pub use dto_polish::{
-    BatchItemErrorDto, DeleteAccountRequest, DeleteAccountResponseDto,
-    FolderCountsDto, GetFolderCountsRequest, MarkNotSpamRequest,
-    MessageBatchActionStatus, MessageFolderActionResponseDto, OAuthLoginStatus,
-    ReportSpamRequest, RestoreMessagesRequest, SetMessageStarredRequest,
+    AccountFolderCountsDto, BatchItemErrorDto, DeleteAccountRequest,
+    DeleteAccountResponseDto, FolderCountsDto, GetFolderCountsRequest,
+    MarkNotSpamRequest, MessageBatchActionStatus,
+    MessageFolderActionResponseDto, OAuthLoginStatus, ReportSpamRequest,
+    RestoreMessagesRequest, SetMessageStarredRequest,
     SetMessageStarredResponseDto, StartOAuthLoginRequest,
     StartOAuthLoginResponseDto, TestAccountConnectionRequest,
     TestAccountConnectionResponseDto,

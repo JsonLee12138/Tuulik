@@ -1999,7 +1999,11 @@ fn polish_folder_filtering_counts_starred_restore_spam_and_delete_account() {
             ..ListMessagesRequest::default()
         })
         .expect("all");
-    assert_eq!(all.total, 6);
+    // Gmail "All Mail" semantics exclude trash, spam, and expunged messages.
+    assert_eq!(all.total, 4);
+    let all_ids: Vec<&str> = all.items.iter().map(|m| m.id.as_str()).collect();
+    assert!(!all_ids.contains(&"m-trash"));
+    assert!(!all_ids.contains(&"m-spam"));
 
     assert!(
         service
@@ -2011,7 +2015,7 @@ fn polish_folder_filtering_counts_starred_restore_spam_and_delete_account() {
         "unsupported folderRole must fail closed"
     );
 
-    // Folder counts match list_messages queries (all accounts + scoped).
+    // Folder counts match list_messages queries (all accounts + per-account O(1) buckets).
     let counts_all = service.get_folder_counts(None).expect("counts all");
     assert_eq!(counts_all.inbox_unread, 2);
     assert_eq!(counts_all.inbox_total, 3);
@@ -2019,6 +2023,21 @@ fn polish_folder_filtering_counts_starred_restore_spam_and_delete_account() {
     assert_eq!(counts_all.archive_total, 1);
     assert_eq!(counts_all.spam_total, 1);
     assert_eq!(counts_all.trash_total, 1);
+    assert_eq!(counts_all.by_account.len(), 2);
+    let acc1_bucket = counts_all.by_account.get(&acc1.id).expect("acc1 bucket");
+    assert_eq!(acc1_bucket.inbox_unread, 1);
+    assert_eq!(acc1_bucket.inbox_total, 2);
+    assert_eq!(acc1_bucket.starred_total, 2);
+    assert_eq!(acc1_bucket.archive_total, 1);
+    assert_eq!(acc1_bucket.spam_total, 1);
+    assert_eq!(acc1_bucket.trash_total, 1);
+    let acc2_bucket = counts_all.by_account.get(&acc2.id).expect("acc2 bucket");
+    assert_eq!(acc2_bucket.inbox_unread, 1);
+    assert_eq!(acc2_bucket.inbox_total, 1);
+    assert_eq!(acc2_bucket.starred_total, 0);
+    assert_eq!(acc2_bucket.archive_total, 0);
+    assert_eq!(acc2_bucket.spam_total, 0);
+    assert_eq!(acc2_bucket.trash_total, 0);
 
     let counts_acc1 = service
         .get_folder_counts(Some(&acc1.id))
@@ -2026,6 +2045,9 @@ fn polish_folder_filtering_counts_starred_restore_spam_and_delete_account() {
     assert_eq!(counts_acc1.inbox_unread, 1);
     assert_eq!(counts_acc1.inbox_total, 2);
     assert_eq!(counts_acc1.starred_total, 2);
+    assert_eq!(counts_acc1.by_account.len(), 1);
+    assert!(counts_acc1.by_account.contains_key(&acc1.id));
+    assert!(!counts_acc1.by_account.contains_key(&acc2.id));
 
     // Accounts & categories unread counts only count inbox items.
     let accts = service.list_accounts().expect("list accounts");
