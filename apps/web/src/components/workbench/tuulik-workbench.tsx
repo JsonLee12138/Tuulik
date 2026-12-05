@@ -51,6 +51,7 @@ import {
   type NotificationTarget,
   type SyncFolderRole,
   type TriggerAccountSyncInput,
+  type TriggerAccountSyncResult,
 } from "@/services/transport";
 import { useTuulikTransport } from "@/services/transport/context";
 import { AddAccountDialog } from "./add-account-dialog";
@@ -218,6 +219,12 @@ function applyFolderSyncEventToMap(
       continue;
     }
 
+    // Ignore events for accounts not tracked by this scope (e.g., excluded authExpired
+    // accounts when an "all" sync runs across remaining healthy accounts).
+    if (!entry.pendingAccountIds.includes(event.accountId)) {
+      continue;
+    }
+
     const settledAccountIds = entry.settledAccountIds.includes(event.accountId)
       ? entry.settledAccountIds
       : [...entry.settledAccountIds, event.accountId];
@@ -253,60 +260,85 @@ function applyFolderSyncEventToMap(
   return next ?? prev;
 }
 
+function filterRelevantSyncErrors(
+  errors: TriggerAccountSyncResult["errors"],
+  trackedAccountIds: readonly string[],
+  acceptedAccounts?: string[],
+): TriggerAccountSyncResult["errors"] {
+  if (!acceptedAccounts || acceptedAccounts.length === 0) {
+    return errors;
+  }
+  const trackedSet = new Set([...trackedAccountIds, ...acceptedAccounts]);
+  return errors.filter((err) => trackedSet.has(err.accountId));
+}
+
 function reconcileAcceptedAccountsInMap(
   prev: Record<string, FolderSyncScopeState>,
   scopeKey: string,
   generation: number,
-  acceptedAccounts: string[] | undefined,
-  errors: Array<{ accountId: string; message: string }>,
+  result: Pick<
+    TriggerAccountSyncResult,
+    "syncedAccounts" | "acceptedAccounts" | "errors"
+  >,
   timers: Map<string, ReturnType<typeof setTimeout>>,
 ): Record<string, FolderSyncScopeState> {
   const entry = prev[scopeKey];
   if (!entry || entry.generation !== generation || entry.phase !== "loading") {
     return prev;
   }
+  const { syncedAccounts, acceptedAccounts, errors } = result;
+  const relevantErrors = filterRelevantSyncErrors(
+    errors,
+    entry.pendingAccountIds,
+    acceptedAccounts,
+  );
   const firstErrMsg =
-    errors.length > 0 ? formatUserFacingSyncError(errors[0]?.message) : undefined;
-  if (acceptedAccounts && acceptedAccounts.length === 0) {
+    relevantErrors.length > 0
+      ? formatUserFacingSyncError(relevantErrors[0]?.message)
+      : undefined;
+
+  // Synchronous transport completion (e.g. non-evented BrowserMockTransport or legacy
+  // mocks returning syncedAccounts > 0 / no acceptedAccounts) must settle immediately
+  // instead of waiting 25s for a daemon event that will never arrive.
+  if (!acceptedAccounts || acceptedAccounts.length === 0 || syncedAccounts > 0) {
+    clearScopeTimer(timers, scopeKey);
+    const mergedError = entry.failedError ?? firstErrMsg;
+    return {
+      ...prev,
+      [scopeKey]: {
+        ...entry,
+        phase: mergedError ? "failed" : "settled",
+        error: mergedError,
+        pendingAccountIds: [],
+        failedError: mergedError,
+      },
+    };
+  }
+
+  const settledSet = new Set(entry.settledAccountIds);
+  const remaining = acceptedAccounts.filter((id) => !settledSet.has(id));
+  const mergedError = entry.failedError ?? firstErrMsg;
+  if (remaining.length === 0) {
     clearScopeTimer(timers, scopeKey);
     return {
       ...prev,
       [scopeKey]: {
         ...entry,
-        phase: firstErrMsg ? "failed" : "settled",
-        error: firstErrMsg,
+        phase: mergedError ? "failed" : "settled",
+        error: mergedError,
         pendingAccountIds: [],
-        failedError: firstErrMsg,
-      },
-    };
-  }
-  if (acceptedAccounts && acceptedAccounts.length > 0) {
-    const settledSet = new Set(entry.settledAccountIds);
-    const remaining = acceptedAccounts.filter((id) => !settledSet.has(id));
-    const mergedError = entry.failedError ?? firstErrMsg;
-    if (remaining.length === 0) {
-      clearScopeTimer(timers, scopeKey);
-      return {
-        ...prev,
-        [scopeKey]: {
-          ...entry,
-          phase: mergedError ? "failed" : "settled",
-          error: mergedError,
-          pendingAccountIds: [],
-          failedError: mergedError,
-        },
-      };
-    }
-    return {
-      ...prev,
-      [scopeKey]: {
-        ...entry,
-        pendingAccountIds: remaining,
         failedError: mergedError,
       },
     };
   }
-  return prev;
+  return {
+    ...prev,
+    [scopeKey]: {
+      ...entry,
+      pendingAccountIds: remaining,
+      failedError: mergedError,
+    },
+  };
 }
 
 function failScopeInMap(
@@ -654,8 +686,7 @@ export function TuulikWorkbench({
               prev,
               scopeKey,
               generation,
-              result.acceptedAccounts,
-              result.errors,
+              result,
               lazySyncTimersRef.current,
             ),
           );
@@ -1380,16 +1411,21 @@ export function TuulikWorkbench({
           fetchOlder: true,
         })
         .then((result) => {
-          if (result.errors.length > 0) {
+          const relevantErrors = filterRelevantSyncErrors(
+            result.errors,
+            pendingIds,
+            result.acceptedAccounts,
+          );
+          if (relevantErrors.length > 0) {
             const firstMessage = formatUserFacingSyncError(
-              result.errors[0]?.message,
+              relevantErrors[0]?.message,
               t("sync:pagination.loadOlderError"),
             );
             toast.add({
               id: "sync-status-toast",
               type: "warning",
               title: t("sync:toast.syncWarningTitle", {
-                count: result.errors.length,
+                count: relevantErrors.length,
               }),
               description: firstMessage,
             });
@@ -1399,8 +1435,7 @@ export function TuulikWorkbench({
               prev,
               scopeKey,
               generation,
-              result.acceptedAccounts,
-              result.errors,
+              result,
               fetchOlderTimersRef.current,
             ),
           );

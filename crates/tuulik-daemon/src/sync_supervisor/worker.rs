@@ -874,13 +874,13 @@ async fn drive_connected_session(
         let active_folder_role =
             priority_req.as_ref().and_then(|req| req.folder_role);
         let sync_res: Result<(u32, String, Option<IdleFsmAction>), MailError> =
-            if let Some(role) = active_folder_role
+            if let Some(ref req) = priority_req
+                && let Some(role) = req.folder_role
                 && matches!(
                     role,
                     FolderRole::Spam | FolderRole::Archive | FolderRole::Trash
                 )
             {
-                let req = priority_req.expect("role comes from priority_req");
                 let page_res = run_secondary_folder_page(
                     &mut session_opt,
                     account,

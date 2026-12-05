@@ -2565,4 +2565,160 @@ describe("TuulikWorkbench Phase 2 All Mail & Sandbox", () => {
       expect(screen.queryByText("正在从服务器加载更早邮件...")).not.toBeInTheDocument();
     });
   });
+
+  it("JSO-467: ignores excluded authExpired account errors in multi-account all-scope lazy sync", async () => {
+    const user = userEvent.setup();
+    const accounts = [
+      { ...DEFAULT_MOCK_ACCOUNTS[0]!, syncStatus: "idle" as const },
+      { ...DEFAULT_MOCK_ACCOUNTS[1]!, syncStatus: "idle" as const },
+      { ...DEFAULT_MOCK_ACCOUNTS[2]!, syncStatus: "authExpired" as const },
+    ];
+    const completedSet = new Set<string>();
+    const transport = new BrowserMockTransport({
+      accounts,
+      spamMessages: [],
+      folderSyncStates: accounts.map((acc) => ({
+        accountId: acc.id,
+        folderRole: "spam" as const,
+        initialSyncCompleted: false,
+        hasMoreRemote: false,
+        backfillOldestUid: null,
+      })),
+    });
+    vi.spyOn(transport, "listFolderSyncStates").mockImplementation(async () => ({
+      states: accounts.map((acc) => ({
+        accountId: acc.id,
+        folderRole: "spam" as const,
+        initialSyncCompleted: completedSet.has(acc.id),
+        hasMoreRemote: false,
+        backfillOldestUid: null,
+      })),
+    }));
+
+    let emitDaemon!: (evt: { payload: DaemonEventPayload }) => void;
+    const mockListenDaemon: DaemonEventListener = vi.fn(async (_name, handler) => {
+      emitDaemon = handler;
+      return () => {};
+    });
+
+    vi.spyOn(transport, "triggerAccountSync").mockImplementation(async () => {
+      emitDaemon({
+        payload: {
+          event: "folderSyncStateChanged",
+          accountId: "acc-163-personal",
+          folderRole: "spam",
+          phase: "failed",
+          error: "账号授权已过期或凭据无效，请重新登录后继续同步",
+        },
+      });
+      return {
+        syncedAccounts: 0,
+        fetchedMessages: 0,
+        errors: [
+          {
+            accountId: "acc-163-personal",
+            message: "账号授权已过期或凭据无效，请重新登录后继续同步",
+          },
+        ],
+        acceptedAccounts: ["acc-gmail-personal", "acc-feishu-work"],
+        inProgressAccounts: [],
+      };
+    });
+
+    function Harness() {
+      useDaemonEvents({ enabled: true, listenFn: mockListenDaemon });
+      return <TuulikWorkbench />;
+    }
+
+    render(
+      <AppProviders
+        queryClient={createTestQueryClient()}
+        transport={transport}
+        defaultThemePreference="light"
+      >
+        <Harness />
+      </AppProviders>,
+    );
+
+    const nav = screen.getByRole("navigation", { name: "Tuulik 导航栏" });
+    await within(nav).findByText("个人主邮箱");
+    await waitFor(() => {
+      expect(mockListenDaemon).toHaveBeenCalledTimes(1);
+    });
+
+    await user.click(within(nav).getByRole("button", { name: /^垃圾信箱/ }));
+    expect(await screen.findByTestId("folder-lazy-sync-loading")).toBeInTheDocument();
+
+    completedSet.add("acc-gmail-personal");
+    completedSet.add("acc-feishu-work");
+    act(() => {
+      emitDaemon({
+        payload: {
+          event: "folderSyncStateChanged",
+          accountId: "acc-gmail-personal",
+          folderRole: "spam",
+          phase: "completed",
+          error: null,
+        },
+      });
+      emitDaemon({
+        payload: {
+          event: "folderSyncStateChanged",
+          accountId: "acc-feishu-work",
+          folderRole: "spam",
+          phase: "completed",
+          error: null,
+        },
+      });
+    });
+
+    expect(await screen.findByText("垃圾信箱暂无邮件")).toBeInTheDocument();
+    expect(screen.queryByText("云端邮件拉取失败")).not.toBeInTheDocument();
+  });
+
+  it("JSO-467: settles synchronous triggerAccountSync completions immediately without waiting for 25s timeout", async () => {
+    const user = userEvent.setup();
+    let spamSynced = false;
+    const transport = new BrowserMockTransport({
+      accounts: [{ ...DEFAULT_MOCK_ACCOUNTS[0]!, syncStatus: "idle" as const }],
+      spamMessages: [],
+      folderSyncStates: [
+        {
+          accountId: "acc-gmail-personal",
+          folderRole: "spam",
+          initialSyncCompleted: false,
+          hasMoreRemote: false,
+          backfillOldestUid: null,
+        },
+      ],
+    });
+    vi.spyOn(transport, "listFolderSyncStates").mockImplementation(async () => ({
+      states: [
+        {
+          accountId: "acc-gmail-personal",
+          folderRole: "spam",
+          initialSyncCompleted: spamSynced,
+          hasMoreRemote: false,
+          backfillOldestUid: null,
+        },
+      ],
+    }));
+    vi.spyOn(transport, "triggerAccountSync").mockImplementation(async () => {
+      spamSynced = true;
+      return {
+        syncedAccounts: 1,
+        fetchedMessages: 0,
+        errors: [],
+      };
+    });
+
+    renderWorkbench(transport);
+
+    const nav = screen.getByRole("navigation", { name: "Tuulik 导航栏" });
+    await within(nav).findByText("个人主邮箱");
+    await user.click(within(nav).getByRole("button", { name: /^垃圾信箱/ }));
+
+    expect(await screen.findByText("垃圾信箱暂无邮件")).toBeInTheDocument();
+    expect(screen.queryByTestId("folder-lazy-sync-loading")).not.toBeInTheDocument();
+  });
 });
