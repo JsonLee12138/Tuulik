@@ -2,12 +2,14 @@ import { describe, expect, it } from "vitest";
 import {
   formatApprovalWindow,
   formatBytes,
+  formatDaemonNotificationDescription,
   formatDateTimeLabel,
   formatHitRate,
   formatRelativeTime,
   formatScheduleLabel,
   formatSenderName,
   formatTokenCount,
+  formatUserFacingSyncError,
   getApprovalKindLabel,
   getApprovalResolutionMeta,
   getApprovalSourceLabel,
@@ -15,12 +17,14 @@ import {
   getCredentialKindLabel,
   getDistillationStatusMeta,
   getDistillationTierMeta,
+  getFolderMeta,
   getProviderLabel,
   getSyncStatusMeta,
   getUrgencyMeta,
   hitRateToPercent,
   isDestructiveApprovalKind,
 } from "./format";
+import { i18n } from "./i18n";
 
 describe("Presentation format helpers", () => {
   it("formats RSS byte counts cleanly", () => {
@@ -135,5 +139,83 @@ describe("Presentation format helpers", () => {
     expect(formatDateTimeLabel(secs2026)).toMatch(/^2026-12-/);
     expect(formatDateTimeLabel(String(secs2026))).toMatch(/^2026-12-/);
     expect(formatRelativeTime(secs2026 - 300, secs2026 * 1000)).toBe("5 分钟前");
+  });
+
+  it("sanitizes sync errors into zero-jargon user copy and renames trash to 回收站", async () => {
+    expect(getFolderMeta("trash").label).toBe("回收站");
+    expect(getFolderMeta("spam").label).toBe("垃圾信箱");
+    expect(getCleanupActionMeta("trash").label).toBe("移至回收站");
+
+    const forbidden =
+      /(?:ipc|timedout|io_kind|imap|sqlite|daemon|stage=)/i;
+
+    const samples = [
+      "IMAP login failed: 535 Authentication failed token=ghp_supersecret",
+      "Daemon IPC TimedOut stage=fetch_headers",
+      "io_kind=ConnectionRefused socket error on smtp",
+      "429 Too many requests / SQLite locked",
+      "Mailbox folder archive not found",
+      "IMAP SQLite Daemon stage=unknown failure",
+    ];
+
+    for (const raw of samples) {
+      const formatted = formatUserFacingSyncError(raw);
+      expect(formatted).not.toMatch(forbidden);
+      expect(formatted).not.toContain("ghp_supersecret");
+    }
+
+    expect(formatUserFacingSyncError(samples[0])).toBe(
+      "邮箱登录凭证已失效，请在设置中重新授权或更新密码",
+    );
+    expect(formatUserFacingSyncError(samples[1])).toBe(
+      "连接邮局服务器超时，请检查网络后重试",
+    );
+    expect(formatUserFacingSyncError(samples[2])).toBe(
+      "网络连接异常，无法连接到邮局服务器，请稍后重试",
+    );
+    expect(formatUserFacingSyncError(samples[3])).toBe(
+      "请求过于频繁或邮箱服务繁忙，请稍后再试",
+    );
+    expect(formatUserFacingSyncError(samples[4])).toBe(
+      "目标邮箱文件夹暂不可用，请稍后刷新重试",
+    );
+
+    await i18n.changeLanguage("en");
+    expect(formatUserFacingSyncError(samples[1])).toBe(
+      "Connection to the mail server timed out. Please check your network and try again.",
+    );
+    expect(formatUserFacingSyncError("未知中文报错")).toBe(
+      "Mail sync is temporarily unavailable. Please check your network or account settings.",
+    );
+    await i18n.changeLanguage("zh-CN");
+
+    // Untrusted fallback must never bypass sanitization or expose jargon/secrets
+    const rawDanger = "Rust panic in tokio worker api_key=sk-live1234567890";
+    const safeErr = formatUserFacingSyncError(rawDanger, rawDanger);
+    expect(safeErr).toBe("邮件同步暂时不可用，请检查网络或邮箱设置后重试");
+    expect(safeErr).not.toContain("sk-live");
+    expect(safeErr).not.toContain("Rust");
+    expect(safeErr).not.toContain("tokio");
+
+    // Info/success daemon notifications preserve benign words ("Connected", "folder")
+    expect(
+      formatDaemonNotificationDescription("info", "Connected to Gmail folder"),
+    ).toBe("Connected to Gmail folder");
+    expect(
+      formatDaemonNotificationDescription("error", "Connected to Gmail folder"),
+    ).toBe("网络连接异常，无法连接到邮局服务器，请稍后重试");
+    expect(
+      formatDaemonNotificationDescription("info", rawDanger),
+    ).toBe("同步状态已更新");
+
+    await i18n.changeLanguage("en");
+    try {
+      expect(formatScheduleLabel(null)).toBe("Unscheduled");
+      expect(formatApprovalWindow(null)).toBe("Pending review window");
+      const { sanitizeCredentialError } = await import("@/services/queries/credentials");
+      expect(sanitizeCredentialError(null)).toBe("Operation failed. Please try again later.");
+    } finally {
+      await i18n.changeLanguage("zh-CN");
+    }
   });
 });

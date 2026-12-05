@@ -1,4 +1,5 @@
 import { AlertTriangleIcon, CpuIcon, ShieldAlertIcon } from "lucide-react";
+import { useTranslation } from "react-i18next";
 import { Separator } from "@/components/ui/separator";
 import { formatHitRate, formatScheduleLabel } from "@/lib/format";
 import type { AiRoutingStatus, DaemonStatus } from "@/services/transport";
@@ -24,13 +25,14 @@ export function StatusBar({
   onOpenApprovals,
   onOpenAiRouting,
 }: StatusBarProps) {
+  const { t } = useTranslation("sync");
   const hasSyncServiceError =
     Boolean(daemonError) ||
     (!daemonLoading && Boolean(daemonStatus) && !daemonStatus?.connected);
 
   return (
     <footer
-      aria-label="工作台状态条"
+      aria-label={t("statusBar.label")}
       className="flex h-(--status-bar-height) shrink-0 items-center justify-between gap-3 border-t border-border bg-sidebar px-3 text-[11px] text-muted-foreground select-none"
     >
       {/* Left: Only surface sync service issue when abnormal; keep healthy state quiet */}
@@ -42,7 +44,9 @@ export function StatusBar({
           >
             <AlertTriangleIcon className="size-3 shrink-0" aria-hidden="true" />
             <span>
-              {daemonError ? "后台同步服务暂时不可用" : "后台同步服务未连接"}
+              {daemonError
+                ? t("statusBar.serviceUnavailable")
+                : t("statusBar.serviceDisconnected")}
             </span>
           </span>
         )}
@@ -54,7 +58,9 @@ export function StatusBar({
             </span>
             <Separator orientation="vertical" className="hidden h-3 md:block" />
             <span className="hidden truncate tabular-nums md:inline">
-              下次规则整理 {formatScheduleLabel(daemonStatus.nextDistillationAt)}
+              {t("statusBar.nextDistillation", {
+                time: formatScheduleLabel(daemonStatus.nextDistillationAt),
+              })}
             </span>
           </>
         )}
@@ -70,7 +76,9 @@ export function StatusBar({
           >
             <ShieldAlertIcon className="size-3" aria-hidden="true" />
             <span className="tabular-nums">
-              待审批 {daemonStatus.pendingApprovalCount}
+              {t("statusBar.pendingApprovals", {
+                count: daemonStatus.pendingApprovalCount,
+              })}
             </span>
           </button>
         )}
@@ -82,9 +90,9 @@ export function StatusBar({
         >
           <CpuIcon className="size-3 shrink-0" aria-hidden="true" />
           {aiLoading ? (
-            <span>AI 状态检测中...</span>
+            <span>{t("statusBar.aiChecking")}</span>
           ) : aiError ? (
-            <span>AI 服务异常</span>
+            <span>{t("statusBar.aiError")}</span>
           ) : aiRoutingStatus ? (
             <span className="flex items-center gap-2 tabular-nums">
               <span className="hidden max-w-44 truncate lg:inline">
@@ -97,11 +105,11 @@ export function StatusBar({
                 L0 {formatHitRate(aiRoutingStatus.l0HitRate30d)}
               </span>
               <span className="hidden sm:inline">
-                · {aiRoutingStatus.aiCalls30d} 次调用
+                {t("statusBar.aiCalls", { count: aiRoutingStatus.aiCalls30d })}
               </span>
             </span>
           ) : (
-            <span>AI 分类暂不可用</span>
+            <span>{t("statusBar.aiUnavailable")}</span>
           )}
         </button>
       </div>

@@ -256,7 +256,6 @@ describe("MarkTriagePopover & Entry Points (Phase 3A)", () => {
             isLoading={false}
             isSyncing={false}
             error={null}
-            syncError={null}
             onSearchChange={vi.fn()}
             onToggleUnreadOnly={vi.fn()}
             onSelectMessage={onSelectMessage}

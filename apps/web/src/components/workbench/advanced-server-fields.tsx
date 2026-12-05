@@ -1,6 +1,6 @@
 import { ChevronDownIcon, ChevronRightIcon } from "lucide-react";
+import { useTranslation } from "react-i18next";
 import { Input } from "@/components/ui/input";
-import { getAuthModeLabel } from "@/lib/format";
 import type { AccountAuthMode } from "@/services/transport";
 
 export interface AdvancedServerFieldsProps {
@@ -45,6 +45,19 @@ export function AdvancedServerFields({
   onSelectAuthMode,
   onChangeField,
 }: AdvancedServerFieldsProps) {
+  const { t } = useTranslation("dialogs");
+
+  const getAuthModeOptionLabel = (mode: AccountAuthMode) => {
+    switch (mode) {
+      case "oauth2Pkce":
+        return t("addAccount.advanced.authModes.oauth2Pkce");
+      case "appPassword":
+        return t("addAccount.advanced.authModes.appPassword");
+      case "basicTls":
+        return t("addAccount.advanced.authModes.basicTls");
+    }
+  };
+
   return (
     <div className="rounded-lg border border-border/80">
       <button
@@ -53,7 +66,7 @@ export function AdvancedServerFields({
         onClick={onToggleOpen}
         className="flex w-full items-center justify-between px-3 py-2 text-left text-xs font-medium text-foreground hover:bg-muted/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
       >
-        <span>高级配置（认证模式与自定义 IMAP / SMTP）</span>
+        <span>{t("addAccount.advanced.toggle")}</span>
         {open ? (
           <ChevronDownIcon className="size-3.5 text-muted-foreground" aria-hidden="true" />
         ) : (
@@ -68,7 +81,7 @@ export function AdvancedServerFields({
               htmlFor={fieldIds.authMode}
               className="block text-xs font-medium text-foreground"
             >
-              认证方式
+              {t("addAccount.advanced.authModeLabel")}
             </label>
             <div className="relative">
               <select
@@ -83,7 +96,7 @@ export function AdvancedServerFields({
               >
                 {supportedAuthModes.map((mode) => (
                   <option key={mode} value={mode}>
-                    {getAuthModeLabel(mode)}
+                    {getAuthModeOptionLabel(mode)}
                   </option>
                 ))}
               </select>
@@ -100,14 +113,14 @@ export function AdvancedServerFields({
                 htmlFor={fieldIds.imapHost}
                 className="block text-xs font-medium text-foreground"
               >
-                IMAP 主机
+                {t("addAccount.advanced.imapHostLabel")}
               </label>
               <Input
                 id={fieldIds.imapHost}
                 name="imapHost"
                 value={imapHost}
                 onChange={(event) => onChangeField("imapHost", event.target.value)}
-                placeholder="例如 imap.163.com"
+                placeholder={t("addAccount.advanced.imapHostPlaceholder")}
                 disabled={disabled}
                 spellCheck={false}
                 className="h-8 text-xs"
@@ -118,7 +131,7 @@ export function AdvancedServerFields({
                 htmlFor={fieldIds.imapPort}
                 className="block text-xs font-medium text-foreground"
               >
-                IMAP 端口
+                {t("addAccount.advanced.imapPortLabel")}
               </label>
               <Input
                 id={fieldIds.imapPort}
@@ -150,14 +163,14 @@ export function AdvancedServerFields({
                 htmlFor={fieldIds.smtpHost}
                 className="block text-xs font-medium text-foreground"
               >
-                SMTP 主机
+                {t("addAccount.advanced.smtpHostLabel")}
               </label>
               <Input
                 id={fieldIds.smtpHost}
                 name="smtpHost"
                 value={smtpHost}
                 onChange={(event) => onChangeField("smtpHost", event.target.value)}
-                placeholder="例如 smtp.163.com"
+                placeholder={t("addAccount.advanced.smtpHostPlaceholder")}
                 disabled={disabled}
                 spellCheck={false}
                 className="h-8 text-xs"
@@ -168,7 +181,7 @@ export function AdvancedServerFields({
                 htmlFor={fieldIds.smtpPort}
                 className="block text-xs font-medium text-foreground"
               >
-                SMTP 端口
+                {t("addAccount.advanced.smtpPortLabel")}
               </label>
               <Input
                 id={fieldIds.smtpPort}

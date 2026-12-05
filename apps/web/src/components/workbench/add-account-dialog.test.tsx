@@ -92,7 +92,7 @@ describe("AddAccountDialog (Phase 2)", () => {
     expect(screen.getByLabelText("SMTP 主机")).toHaveValue("smtp.my-selfhosted.org");
   });
 
-  it("creates account, clears secret immediately, leaks zero storage, refreshes accounts, and triggers initial sync", async () => {
+  it("creates account, clears secret immediately, leaks zero storage, and refreshes accounts without redundant frontend sync", async () => {
     const user = userEvent.setup();
     const base = new BrowserMockTransport();
     const triggerSyncSpy = vi.spyOn(base, "triggerAccountSync");
@@ -138,13 +138,9 @@ describe("AddAccountDialog (Phase 2)", () => {
     const mutations = queryClient.getMutationCache().getAll();
     expect(JSON.stringify(mutations.map((m) => m.state))).not.toContain(secretCode);
 
-    // Refreshes accounts list and triggers initial account sync for created account
+    // Refreshes accounts list without invoking redundant frontend triggerAccountSync (backend initiates sync directly)
     expect(invalidateSpy).toHaveBeenCalled();
-    await waitFor(() => {
-      expect(triggerSyncSpy).toHaveBeenCalledWith({
-        accountId: expect.stringContaining("demo-163"),
-      });
-    });
+    expect(triggerSyncSpy).not.toHaveBeenCalled();
   });
 
   it("sanitizes create_account failures so plaintext secret is never echoed in UI or MutationCache", async () => {
@@ -799,5 +795,29 @@ describe("AddAccountDialog (Phase 2)", () => {
     expect(
       screen.getByText(/Microsoft 公共客户端请保持 Client Secret 留空/),
     ).toBeInTheDocument();
+  });
+
+  it("localizes provider presets, auth mode choices, and secret field guidance in en locale", async () => {
+    const user = userEvent.setup();
+    const { setAppLanguage } = await import("@/lib/i18n");
+    try {
+      setAppLanguage("en");
+      const transport = new BrowserMockTransport();
+      renderDialog(transport);
+
+      const grid = screen.getByLabelText("Popular mail provider presets");
+      const qqBtn = within(grid).getByRole("button", { name: /QQ Mail/ });
+      expect(qqBtn).toBeInTheDocument();
+
+      await user.click(qqBtn);
+      expect(screen.getByLabelText("Display name")).toHaveValue("QQ Mail");
+      expect(screen.getByLabelText("Client auth code")).toBeInTheDocument();
+      expect(screen.getByText("QQ Mail authorization code")).toBeInTheDocument();
+      expect(
+        screen.getByRole("button", { name: "Auth code / App password" }),
+      ).toBeInTheDocument();
+    } finally {
+      setAppLanguage("zh-CN");
+    }
   });
 });

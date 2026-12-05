@@ -18,6 +18,7 @@ import {
   TagIcon,
   Trash2Icon,
 } from "lucide-react";
+import { useTranslation } from "react-i18next";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -34,12 +35,13 @@ import { useDebouncedValue } from "@/hooks/use-debounced-value";
 import {
   formatRelativeTime,
   formatSenderName,
+  formatUserFacingSyncError,
   getProviderLabel,
   getUrgencyMeta,
 } from "@/lib/format";
+import { getLocalizedCategoryName } from "@/lib/i18n-labels";
 import { useTheme } from "@/lib/theme";
 import { cn } from "@/lib/utils";
-import { sanitizeCredentialError } from "@/services/queries/credentials";
 import { useSearchMessages } from "@/services/queries/messages";
 import type {
   AccountSummary,
@@ -99,6 +101,7 @@ export function CommandPalette({
   onOpenSettings,
   onToggleBatchMode,
 }: CommandPaletteProps) {
+  const { t } = useTranslation(["dialogs", "categories"]);
   const { resolvedTheme, toggleTheme } = useTheme();
   const [searchValue, setSearchValue] = useState("");
   const debouncedQuery = useDebouncedValue(searchValue, 200);
@@ -151,145 +154,123 @@ export function CommandPalette({
     handleOpenChange(false);
   };
 
-  const quickCommands = useMemo(
-    () =>
-      [
-        {
-          id: "unified",
-          label: "切换到合并收件箱",
-          keywords: "合并收件箱 unified inbox all",
-          shortcut: "Unified",
-          icon: InboxIcon,
-          onSelect: onSelectUnifiedInbox,
-        },
-        {
-          id: "add-account",
-          label: "添加邮箱账号",
-          keywords: "添加邮箱账号 新增账号 add account imap 163 qq gmail outlook",
-          shortcut: "Account",
-          icon: PlusIcon,
-          onSelect: onOpenAddAccount,
-        },
-        {
-          id: "sync-now",
-          label: "立即同步所有邮箱账号",
-          keywords: "同步 刷新 sync refresh imap",
-          shortcut: "Sync",
-          icon: RefreshCwIcon,
-          onSelect: onTriggerSync,
-        },
-        {
-          id: "approvals",
-          label: "打开待审批提案队列",
-          keywords: "待审批 提案 清理 approvals review",
-          shortcut: `${pendingApprovalCount} 条`,
-          icon: ShieldAlertIcon,
-          onSelect: onOpenApprovals,
-        },
-        ...(onOpenTrashCleanup
-          ? [
-              {
-                id: "trash-cleanup",
-                label: "清理垃圾箱",
-                keywords: "清理 垃圾箱 批量删除 trash cleanup expunge",
-                shortcut: "Cleanup",
-                icon: Trash2Icon,
-                onSelect: onOpenTrashCleanup,
-              },
-            ]
-          : []),
-        {
-          id: "ai-routing",
-          label: "打开 AI 引擎与规则蒸馏设置",
-          keywords: "ai 引擎 规则蒸馏 laya routing 测速",
-          shortcut: "L0/L1/L2",
-          icon: CpuIcon,
-          onSelect: onOpenAiRouting,
-        },
-        ...(onOpenAnalytics
-          ? [
-              {
-                id: "analytics-distillation",
-                label: "查看分析台账与蒸馏面板",
-                keywords: "分析 台账 成本 节省 token 蒸馏 回滚 画像 analytics distillation",
-                shortcut: "Analytics",
-                icon: BarChart3Icon,
-                onSelect: onOpenAnalytics,
-              },
-            ]
-          : []),
-        ...(onOpenNotifications
-          ? [
-              {
-                id: "notifications-policy",
-                label: "打开风铃通知策略",
-                keywords: "风铃 通知 摘要 免打扰 digest quiet notifications",
-                shortcut: "Notify",
-                icon: BellRingIcon,
-                onSelect: onOpenNotifications,
-              },
-            ]
-          : []),
-        ...(onOpenRules
-          ? [
-              {
-                id: "rules-memory",
-                label: "管理 L0 规则与 AI 记忆",
-                keywords: "规则 硬规则 纠错 记忆 rules memory",
-                shortcut: "Rules",
-                icon: LayersIcon,
-                onSelect: onOpenRules,
-              },
-            ]
-          : []),
-        {
-          id: "settings",
-          label: "打开设置与凭据管理",
-          keywords: "设置 凭据管理 密钥 settings credentials",
-          shortcut: "Settings",
-          icon: KeyRoundIcon,
-          onSelect: onOpenSettings,
-        },
-      ].filter((item) =>
-        matchesKeyword(`${item.label} ${item.keywords}`, normalizedKeyword),
-      ),
-    [
+  const quickCommands = [
+    {
+      id: "unified",
+      label: t("dialogs:commandPalette.commands.unified"),
+      keywords: "合并收件箱 unified inbox all",
+      shortcut: "Unified",
+      icon: InboxIcon,
+      onSelect: onSelectUnifiedInbox,
+    },
+    {
+      id: "add-account",
+      label: t("dialogs:commandPalette.commands.addAccount"),
+      keywords: "添加邮箱账号 新增账号 add account imap 163 qq gmail outlook",
+      shortcut: "Account",
+      icon: PlusIcon,
+      onSelect: onOpenAddAccount,
+    },
+    {
+      id: "sync-now",
+      label: t("dialogs:commandPalette.commands.syncNow"),
+      keywords: "同步 刷新 sync refresh imap",
+      shortcut: "Sync",
+      icon: RefreshCwIcon,
+      onSelect: onTriggerSync,
+    },
+    {
+      id: "approvals",
+      label: t("dialogs:commandPalette.commands.approvals"),
+      keywords: "待审批 提案 清理 approvals review",
+      shortcut: t("dialogs:commandPalette.commands.approvalsShortcut", {
+        count: pendingApprovalCount,
+      }),
+      icon: ShieldAlertIcon,
+      onSelect: onOpenApprovals,
+    },
+    ...(onOpenTrashCleanup
+      ? [
+          {
+            id: "trash-cleanup",
+            label: t("dialogs:commandPalette.commands.trashCleanup"),
+            keywords: "清理 回收站 垃圾箱 批量删除 trash cleanup expunge",
+            shortcut: "Cleanup",
+            icon: Trash2Icon,
+            onSelect: onOpenTrashCleanup,
+          },
+        ]
+      : []),
+    {
+      id: "ai-routing",
+      label: t("dialogs:commandPalette.commands.aiRouting"),
+      keywords: "ai 引擎 规则蒸馏 laya routing 测速",
+      shortcut: "L0/L1/L2",
+      icon: CpuIcon,
+      onSelect: onOpenAiRouting,
+    },
+    ...(onOpenAnalytics
+      ? [
+          {
+            id: "analytics-distillation",
+            label: t("dialogs:commandPalette.commands.analytics"),
+            keywords: "分析 台账 成本 节省 token 蒸馏 回滚 画像 analytics distillation",
+            shortcut: "Analytics",
+            icon: BarChart3Icon,
+            onSelect: onOpenAnalytics,
+          },
+        ]
+      : []),
+    ...(onOpenNotifications
+      ? [
+          {
+            id: "notifications-policy",
+            label: t("dialogs:commandPalette.commands.notifications"),
+            keywords: "风铃 通知 摘要 免打扰 digest quiet notifications",
+            shortcut: "Notify",
+            icon: BellRingIcon,
+            onSelect: onOpenNotifications,
+          },
+        ]
+      : []),
+    ...(onOpenRules
+      ? [
+          {
+            id: "rules-memory",
+            label: t("dialogs:commandPalette.commands.rules"),
+            keywords: "规则 硬规则 纠错 记忆 rules memory",
+            shortcut: "Rules",
+            icon: LayersIcon,
+            onSelect: onOpenRules,
+          },
+        ]
+      : []),
+    {
+      id: "settings",
+      label: t("dialogs:commandPalette.commands.settings"),
+      keywords: "设置 凭据管理 密钥 settings credentials",
+      shortcut: "Settings",
+      icon: KeyRoundIcon,
+      onSelect: onOpenSettings,
+    },
+  ].filter((item) =>
+    matchesKeyword(`${item.label} ${item.keywords}`, normalizedKeyword),
+  );
+
+  const filteredAccounts = accounts.filter((account) =>
+    matchesKeyword(
+      `${account.displayName} ${account.email} ${getProviderLabel(account.providerId)}`,
       normalizedKeyword,
-      onOpenAddAccount,
-      onOpenAiRouting,
-      onOpenAnalytics,
-      onOpenApprovals,
-      onOpenNotifications,
-      onOpenRules,
-      onOpenSettings,
-      onOpenTrashCleanup,
-      onSelectUnifiedInbox,
-      onTriggerSync,
-      pendingApprovalCount,
-    ],
+    ),
   );
 
-  const filteredAccounts = useMemo(
-    () =>
-      accounts.filter((account) =>
-        matchesKeyword(
-          `${account.displayName} ${account.email} ${getProviderLabel(account.providerId)}`,
-          normalizedKeyword,
-        ),
-      ),
-    [accounts, normalizedKeyword],
-  );
-
-  const filteredCategories = useMemo(
-    () =>
-      categories.filter((category) =>
-        matchesKeyword(
-          `${category.name} ${category.defaultUrgency}`,
-          normalizedKeyword,
-        ),
-      ),
-    [categories, normalizedKeyword],
-  );
+  const filteredCategories = categories.filter((category) => {
+    const localized = getLocalizedCategoryName(category.id, category.name);
+    return matchesKeyword(
+      `${localized} ${category.name} ${category.defaultUrgency}`,
+      normalizedKeyword,
+    );
+  });
 
   const showThemeCommand = matchesKeyword(
     "切换为浅色主题 切换为深色主题 主题 明暗 theme dark light",
@@ -321,19 +302,19 @@ export function CommandPalette({
     <CommandDialog
       open={open}
       onOpenChange={handleOpenChange}
-      title="Tuulik 命令面板与全文检索"
-      description="输入中英文关键词实时全文检索邮件，或快速切换账号、分类、添加账号与审阅中心"
+      title={t("dialogs:commandPalette.title")}
+      description={t("dialogs:commandPalette.description")}
       className="sm:max-w-lg"
     >
       <Command shouldFilter={false}>
         <CommandInput
           value={searchValue}
           onValueChange={setSearchValue}
-          placeholder="输入关键词全文检索邮件，或输入命令、账号、分类..."
+          placeholder={t("dialogs:commandPalette.placeholder")}
         />
         <CommandList className="max-h-96">
           {trimmedInput.length > 0 && (
-            <CommandGroup heading="邮件全文检索">
+            <CommandGroup heading={t("dialogs:commandPalette.searchGroup")}>
               {isSearching ? (
                 <div
                   role="status"
@@ -341,7 +322,9 @@ export function CommandPalette({
                   className="flex items-center gap-2 px-2 py-4 text-xs text-muted-foreground"
                 >
                   <Loader2Icon className="size-3.5 animate-spin" aria-hidden="true" />
-                  <span>正在检索「{trimmedInput}」...</span>
+                  <span>
+                    {t("dialogs:commandPalette.searching", { query: trimmedInput })}
+                  </span>
                 </div>
               ) : searchQuery.error ? (
                 <div
@@ -349,10 +332,9 @@ export function CommandPalette({
                   className="flex items-center justify-between gap-2 rounded-md border border-destructive/30 bg-destructive/5 px-2.5 py-2 text-xs text-destructive"
                 >
                   <span className="truncate">
-                    {sanitizeCredentialError(
+                    {formatUserFacingSyncError(
                       searchQuery.error,
-                      undefined,
-                      "邮件全文检索失败，请稍后重试",
+                      t("dialogs:commandPalette.searchErrorFallback"),
                     )}
                   </span>
                   <Button
@@ -362,12 +344,16 @@ export function CommandPalette({
                     onClick={() => void searchQuery.refetch()}
                     className="h-6 shrink-0 px-2 text-destructive hover:text-destructive"
                   >
-                    重试
+                    {t("dialogs:common.retry")}
                   </Button>
                 </div>
               ) : searchHits.length > 0 ? (
                 searchHits.map((hit) => {
                   const category = categoriesById.get(hit.categoryId);
+                  const categoryLabel = getLocalizedCategoryName(
+                    hit.categoryId,
+                    category?.name,
+                  );
                   const urgency = getUrgencyMeta(hit.urgency);
                   return (
                     <CommandItem
@@ -379,7 +365,7 @@ export function CommandPalette({
                       <span className="mt-1 flex shrink-0 items-center">
                         {!hit.isRead ? (
                           <span
-                            aria-label="未读"
+                            aria-label={t("dialogs:commandPalette.unreadDotLabel")}
                             className="size-1.5 rounded-full bg-foreground"
                           />
                         ) : (
@@ -407,7 +393,7 @@ export function CommandPalette({
                         </div>
                         <div className="mt-0.5 flex items-center gap-1.5">
                           <span className="text-[10px] text-muted-foreground">
-                            {category?.name ?? hit.categoryId}
+                            {categoryLabel}
                           </span>
                           <Badge
                             variant="outline"
@@ -425,7 +411,7 @@ export function CommandPalette({
                 })
               ) : (
                 <div className="px-2 py-3 text-center text-xs text-muted-foreground">
-                  未找到包含「{trimmedInput}」的邮件
+                  {t("dialogs:commandPalette.noSearchHits", { query: trimmedInput })}
                 </div>
               )}
             </CommandGroup>
@@ -434,7 +420,7 @@ export function CommandPalette({
           {trimmedInput.length > 0 && hasAnyStaticMatches && <CommandSeparator />}
 
           {quickCommands.length > 0 && (
-            <CommandGroup heading="工作台与快捷操作">
+            <CommandGroup heading={t("dialogs:commandPalette.quickGroup")}>
               {quickCommands.map((cmd) => {
                 const Icon = cmd.icon;
                 return (
@@ -455,7 +441,7 @@ export function CommandPalette({
           {filteredAccounts.length > 0 && (
             <>
               <CommandSeparator />
-              <CommandGroup heading="切换邮箱账号">
+              <CommandGroup heading={t("dialogs:commandPalette.accountsGroup")}>
                 {filteredAccounts.map((account) => (
                   <CommandItem
                     key={account.id}
@@ -467,7 +453,11 @@ export function CommandPalette({
                     <span className="truncate text-xs text-muted-foreground">
                       {account.email}
                     </span>
-                    <CommandShortcut>{account.unreadCount} 未读</CommandShortcut>
+                    <CommandShortcut>
+                      {t("dialogs:commandPalette.accountUnread", {
+                        count: account.unreadCount,
+                      })}
+                    </CommandShortcut>
                   </CommandItem>
                 ))}
               </CommandGroup>
@@ -477,7 +467,7 @@ export function CommandPalette({
           {filteredCategories.length > 0 && (
             <>
               <CommandSeparator />
-              <CommandGroup heading="按 AI 分类筛选">
+              <CommandGroup heading={t("dialogs:commandPalette.categoriesGroup")}>
                 {filteredCategories.map((category) => (
                   <CommandItem
                     key={category.id}
@@ -485,7 +475,9 @@ export function CommandPalette({
                     onSelect={() => runAndClose(() => onSelectCategory(category.id))}
                   >
                     <TagIcon aria-hidden="true" />
-                    <span>{category.name}</span>
+                    <span>
+                      {getLocalizedCategoryName(category.id, category.name)}
+                    </span>
                     <CommandShortcut>
                       {getUrgencyMeta(category.defaultUrgency).shortLabel}
                     </CommandShortcut>
@@ -498,7 +490,7 @@ export function CommandPalette({
           {(showThemeCommand || showBatchCommand) && (
             <>
               <CommandSeparator />
-              <CommandGroup heading="外观与交互">
+              <CommandGroup heading={t("dialogs:commandPalette.appearanceGroup")}>
                 {showThemeCommand && (
                   <CommandItem
                     value="toggle-theme"
@@ -510,7 +502,9 @@ export function CommandPalette({
                       <MoonIcon aria-hidden="true" />
                     )}
                     <span>
-                      {resolvedTheme === "dark" ? "切换为浅色主题" : "切换为深色主题"}
+                      {resolvedTheme === "dark"
+                        ? t("dialogs:commandPalette.switchLight")
+                        : t("dialogs:commandPalette.switchDark")}
                     </span>
                     <CommandShortcut>Theme</CommandShortcut>
                   </CommandItem>
@@ -521,7 +515,11 @@ export function CommandPalette({
                     onSelect={() => runAndClose(onToggleBatchMode)}
                   >
                     <CheckSquareIcon aria-hidden="true" />
-                    <span>{batchMode ? "退出批量选择模式" : "进入批量选择模式"}</span>
+                    <span>
+                      {batchMode
+                        ? t("dialogs:commandPalette.exitBatch")
+                        : t("dialogs:commandPalette.enterBatch")}
+                    </span>
                     <CommandShortcut>Batch</CommandShortcut>
                   </CommandItem>
                 )}
@@ -531,7 +529,7 @@ export function CommandPalette({
 
           {showEmptyAll && (
             <div className="py-6 text-center text-xs text-muted-foreground">
-              未找到与「{trimmedInput}」匹配的邮件或命令
+              {t("dialogs:commandPalette.emptyAll", { query: trimmedInput })}
             </div>
           )}
         </CommandList>

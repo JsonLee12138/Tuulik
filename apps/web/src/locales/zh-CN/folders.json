@@ -1,0 +1,70 @@
+{
+  "labels": {
+    "inbox": "收件箱",
+    "starred": "已加星标",
+    "archive": "已归档",
+    "spam": "垃圾信箱",
+    "trash": "回收站",
+    "sent": "已发送",
+    "drafts": "草稿箱",
+    "all": "全部邮件"
+  },
+  "empty": {
+    "inbox": {
+      "title": "收件箱暂时为空",
+      "description": "当前筛选条件下没有可展示的邮件；可以清除过滤条件或同步全部账号。"
+    },
+    "starred": {
+      "title": "暂无已加星标邮件",
+      "description": "在邮件列表或阅读窗格点击星标按钮，即可在此集中查看重要邮件。"
+    },
+    "archive": {
+      "title": "暂无已归档邮件",
+      "description": "使用快捷键 e 或归档操作整理过的邮件会保存在这里。"
+    },
+    "spam": {
+      "title": "垃圾信箱暂无邮件",
+      "description": "标记为垃圾邮件的来信会进入这里；如有误判可一键恢复到收件箱。"
+    },
+    "trash": {
+      "title": "回收站为空",
+      "description": "移至回收站的邮件可随时恢复到收件箱，或经审阅后彻底清理。"
+    },
+    "all": {
+      "title": "暂无邮件",
+      "description": "当前筛选条件下没有可展示的邮件。"
+    }
+  },
+  "sidebar": {
+    "tagline": "风铃",
+    "switchLight": "切换为浅色主题",
+    "switchDark": "切换为深色主题",
+    "switchLightTooltip": "切换浅色主题",
+    "switchDarkTooltip": "切换深色主题",
+    "commandPalette": "命令面板与快捷跳转",
+    "commandPaletteTooltip": "命令面板与快捷跳转 (⌘K)",
+    "navLabel": "Tuulik 导航栏",
+    "accountsGroup": "收件箱与多账号",
+    "addAccount": "添加账号",
+    "unifiedInbox": "合并收件箱",
+    "unifiedInboxTooltipUnread": "合并收件箱 ({{count}} 未读)",
+    "accountsLoading": "账号列表加载中",
+    "foldersGroup": "系统文件夹",
+    "folderTooltipCount": "{{label}} ({{count}})",
+    "categoriesGroup": "AI 分类与风铃策略",
+    "notificationsButtonAria": "配置风铃通知策略",
+    "notificationsShort": "策略",
+    "categoriesLoading": "分类列表加载中",
+    "categoryTooltip": "{{name}} · {{urgency}} ({{count}} 未读)",
+    "categoryUnreadAria": "{{name}} 未读 {{count}}",
+    "trashCleanup": "清理回收站",
+    "trashCleanupTooltip": "清理回收站 (Review)",
+    "approvals": "待审批提案队列",
+    "approvalsTooltipCount": "待审批提案队列 ({{count}})",
+    "aiRouting": "AI 引擎与规则蒸馏",
+    "aiRoutingTooltipRate": "AI 引擎与规则蒸馏 (L0 {{rate}})",
+    "rulesMemory": "规则与 AI 记忆",
+    "settings": "设置",
+    "settingsHint": "凭据 · 策略"
+  }
+}

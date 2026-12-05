@@ -1,4 +1,7 @@
 {
+  "app": {
+    "title": "Tuulik Mail"
+  },
   "language": {
     "cardTitle": "Interface Language",
     "cardDescription": "Choose the display language for Tuulik. Changes apply immediately and are saved automatically.",

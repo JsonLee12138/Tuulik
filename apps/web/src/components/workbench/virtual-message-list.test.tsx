@@ -112,7 +112,6 @@ function PaneHarness({
               isLoading={false}
               isSyncing={false}
               error={null}
-              syncError={null}
               onSearchChange={setSearchQuery}
               onToggleUnreadOnly={setUnreadOnly}
               onSelectMessage={(msg) => setSelectedId(msg.id)}

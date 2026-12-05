@@ -1,0 +1,123 @@
+import type { FolderFilterRole, MessageFolderRole } from "@/services/transport";
+import { i18n } from "@/lib/i18n";
+
+export interface LocalizedFolderMeta {
+  role: FolderFilterRole;
+  label: string;
+  emptyTitle: string;
+  emptyDescription: string;
+}
+
+/**
+ * Resolves the localized display name for Tuulik's 8 built-in categories
+ * using static `switch` cases so `@x18n/cli` tracks every key cleanly.
+ * Custom category names pass through untouched as fallback.
+ */
+export function getLocalizedCategoryName(
+  categoryId: string,
+  fallbackName?: string | null,
+): string {
+  switch (categoryId) {
+    case "verification":
+      return i18n.t("categories:builtIn.verification");
+    case "work":
+      return i18n.t("categories:builtIn.work");
+    case "finance":
+      return i18n.t("categories:builtIn.finance");
+    case "collab":
+      return i18n.t("categories:builtIn.collab");
+    case "order":
+      return i18n.t("categories:builtIn.order");
+    case "newsletter":
+      return i18n.t("categories:builtIn.newsletter");
+    case "promo":
+      return i18n.t("categories:builtIn.promo");
+    case "spam":
+      return i18n.t("categories:builtIn.spam");
+    default: {
+      const trimmed = fallbackName?.trim();
+      return trimmed && trimmed.length > 0 ? trimmed : categoryId;
+    }
+  }
+}
+
+/**
+ * Resolves the localized display name for system mailbox folders (`trash` = 回收站,
+ * `spam` = 垃圾信箱) using static `switch` cases.
+ */
+export function getLocalizedFolderLabel(
+  role: FolderFilterRole | MessageFolderRole | (string & {}),
+): string {
+  switch (role) {
+    case "inbox":
+      return i18n.t("folders:labels.inbox");
+    case "starred":
+      return i18n.t("folders:labels.starred");
+    case "archive":
+      return i18n.t("folders:labels.archive");
+    case "spam":
+      return i18n.t("folders:labels.spam");
+    case "trash":
+      return i18n.t("folders:labels.trash");
+    case "sent":
+      return i18n.t("folders:labels.sent");
+    case "drafts":
+      return i18n.t("folders:labels.drafts");
+    case "all":
+      return i18n.t("folders:labels.all");
+    default:
+      return role;
+  }
+}
+
+/**
+ * Resolves localized folder label and empty-state copy for workbench folder views.
+ */
+export function getLocalizedFolderMeta(
+  role: FolderFilterRole,
+): LocalizedFolderMeta {
+  switch (role) {
+    case "inbox":
+      return {
+        role: "inbox",
+        label: i18n.t("folders:labels.inbox"),
+        emptyTitle: i18n.t("folders:empty.inbox.title"),
+        emptyDescription: i18n.t("folders:empty.inbox.description"),
+      };
+    case "starred":
+      return {
+        role: "starred",
+        label: i18n.t("folders:labels.starred"),
+        emptyTitle: i18n.t("folders:empty.starred.title"),
+        emptyDescription: i18n.t("folders:empty.starred.description"),
+      };
+    case "archive":
+      return {
+        role: "archive",
+        label: i18n.t("folders:labels.archive"),
+        emptyTitle: i18n.t("folders:empty.archive.title"),
+        emptyDescription: i18n.t("folders:empty.archive.description"),
+      };
+    case "spam":
+      return {
+        role: "spam",
+        label: i18n.t("folders:labels.spam"),
+        emptyTitle: i18n.t("folders:empty.spam.title"),
+        emptyDescription: i18n.t("folders:empty.spam.description"),
+      };
+    case "trash":
+      return {
+        role: "trash",
+        label: i18n.t("folders:labels.trash"),
+        emptyTitle: i18n.t("folders:empty.trash.title"),
+        emptyDescription: i18n.t("folders:empty.trash.description"),
+      };
+    case "all":
+      return {
+        role: "all",
+        label: i18n.t("folders:labels.all"),
+        emptyTitle: i18n.t("folders:empty.all.title"),
+        emptyDescription: i18n.t("folders:empty.all.description"),
+      };
+  }
+}

@@ -3,6 +3,7 @@ import { HeadContent, Outlet, Scripts, createRootRoute } from "@tanstack/react-r
 import { AppProviders } from "@/components/providers";
 import { NotificationNavigationProvider } from "@/contexts/notification-navigation";
 import { useDaemonEvents } from "@/hooks/use-daemon-events";
+import { i18n } from "@/lib/i18n";
 import appCss from "@/styles/globals.css?url";
 
 export const Route = createRootRoute({
@@ -10,7 +11,7 @@ export const Route = createRootRoute({
     meta: [
       { charSet: "utf-8" },
       { name: "viewport", content: "width=device-width, initial-scale=1" },
-      { title: "Tuulik · 风铃" },
+      { title: i18n.t("common:app.title") },
     ],
     links: [
       { rel: "icon", type: "image/svg+xml", href: "/favicon.svg" },

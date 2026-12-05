@@ -11,6 +11,7 @@ import {
   PULL_MAX_DISTANCE,
   PULL_MIN_DISPLAY_MS,
   PULL_REST_HEIGHT,
+  PULL_SYNC_SAFETY_TIMEOUT_MS,
   PULL_TRIGGER_THRESHOLD,
   WHEEL_INERTIA_COOLDOWN_MS,
   WHEEL_RELEASE_TIMEOUT_MS,
@@ -662,5 +663,89 @@ describe("BreezePullRefresh (SVG D1 + desktop wheel gesture)", () => {
     expect(onRefresh).toHaveBeenCalledTimes(2);
     expect(audioCtorSpy).not.toHaveBeenCalled();
     expect(startSpy).not.toHaveBeenCalled();
+  });
+
+  it("holds refreshing phase until isSyncing transitions true -> false and resets on safety timeout", async () => {
+    const onRefresh = vi.fn().mockResolvedValue(2);
+    const { rerender } = render(
+      <PullRefreshHarness isSyncing={false} onRefresh={onRefresh} />,
+    );
+
+    const container = screen.getByTestId("scroll-container");
+    setScrollMetrics(container, {
+      scrollTop: 0,
+      scrollHeight: 800,
+      clientHeight: 200,
+    });
+
+    for (let i = 0; i < 4; i += 1) {
+      act(() => {
+        container.dispatchEvent(
+          new WheelEvent("wheel", {
+            deltaY: -90,
+            bubbles: true,
+            cancelable: true,
+          }),
+        );
+      });
+    }
+    await act(async () => {
+      vi.advanceTimersByTime(WHEEL_RELEASE_TIMEOUT_MS);
+    });
+    expect(onRefresh).toHaveBeenCalledTimes(1);
+
+    // Sync enters active state -> stays refreshing even past PULL_MIN_DISPLAY_MS
+    rerender(<PullRefreshHarness isSyncing={true} onRefresh={onRefresh} />);
+    await act(async () => {
+      vi.advanceTimersByTime(PULL_MIN_DISPLAY_MS + 100);
+    });
+    expect(screen.getByTestId("breeze-pull-refresh")).toHaveAttribute(
+      "data-phase",
+      "refreshing",
+    );
+
+    // Transition true -> false finishes cleanly to done (+2 封) then idle
+    rerender(<PullRefreshHarness isSyncing={false} onRefresh={onRefresh} />);
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(screen.getByTestId("breeze-pull-refresh")).toHaveAttribute(
+      "data-phase",
+      "done",
+    );
+    expect(screen.getByText("+2 封")).toBeInTheDocument();
+
+    await act(async () => {
+      vi.advanceTimersByTime(PULL_DONE_HOLD_MS + 20);
+    });
+    expect(screen.getByTestId("breeze-pull-refresh")).toHaveAttribute(
+      "data-phase",
+      "idle",
+    );
+
+    // Safety timeout fallback resets stuck refreshing state cleanly to idle even if isSyncing stays true
+    for (let i = 0; i < 4; i += 1) {
+      act(() => {
+        container.dispatchEvent(
+          new WheelEvent("wheel", {
+            deltaY: -90,
+            bubbles: true,
+            cancelable: true,
+          }),
+        );
+      });
+    }
+    await act(async () => {
+      vi.advanceTimersByTime(WHEEL_RELEASE_TIMEOUT_MS);
+    });
+    rerender(<PullRefreshHarness isSyncing={true} onRefresh={onRefresh} />);
+
+    await act(async () => {
+      vi.advanceTimersByTime(PULL_SYNC_SAFETY_TIMEOUT_MS + 50);
+    });
+    expect(screen.getByTestId("breeze-pull-refresh")).toHaveAttribute(
+      "data-phase",
+      "idle",
+    );
   });
 });

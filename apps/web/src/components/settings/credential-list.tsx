@@ -1,4 +1,5 @@
 import { useId } from "react";
+import { useTranslation } from "react-i18next";
 import {
   KeyRoundIcon,
   PencilIcon,
@@ -19,10 +20,10 @@ import {
   EmptyTitle,
 } from "@/components/ui/empty";
 import { Skeleton } from "@/components/ui/skeleton";
-import { formatScheduleLabel, getCredentialKindLabel } from "@/lib/format";
+import { formatScheduleLabel } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import { sanitizeCredentialError } from "@/services/queries/credentials";
-import type { CredentialSummary } from "@/services/transport";
+import type { CredentialKind, CredentialSummary } from "@/services/transport";
 
 export interface CredentialListProps {
   credentials: CredentialSummary[];
@@ -47,8 +48,22 @@ export function CredentialList({
   onEdit,
   onDelete,
 }: CredentialListProps) {
+  const { t } = useTranslation("settings");
   const headingId = useId();
   const HeadingTag = headingLevel === 2 ? "h2" : "h3";
+
+  const getKindLabel = (kind: CredentialKind) => {
+    switch (kind) {
+      case "mailPassword":
+        return t("credentials.kinds.mailPassword");
+      case "mailOauthToken":
+        return t("credentials.kinds.mailOauthToken");
+      case "aiApiKey":
+        return t("credentials.kinds.aiApiKey");
+      case "custom":
+        return t("credentials.kinds.custom");
+    }
+  };
 
   return (
     <section aria-labelledby={headingId} className="space-y-3">
@@ -58,7 +73,7 @@ export function CredentialList({
             id={headingId}
             className="text-sm font-semibold tracking-tight text-foreground"
           >
-            已配置凭据
+            {t("credentials.list.title")}
           </HeadingTag>
           {!isLoading && !error && (
             <Badge
@@ -82,23 +97,33 @@ export function CredentialList({
             className={cn("size-3", isFetching && "animate-spin")}
             aria-hidden="true"
           />
-          刷新
+          {t("common.refresh")}
         </Button>
       </div>
 
       {isLoading ? (
-        <div className="space-y-2.5" role="status" aria-label="凭据列表加载中">
+        <div
+          className="space-y-2.5"
+          role="status"
+          aria-label={t("credentials.list.loadingLabel")}
+        >
           <Skeleton className="h-24 w-full rounded-xl" />
           <Skeleton className="h-24 w-full rounded-xl" />
         </div>
       ) : error ? (
         <Alert variant="destructive">
-          <AlertTitle>凭据列表加载失败</AlertTitle>
+          <AlertTitle>{t("credentials.list.loadErrorTitle")}</AlertTitle>
           <AlertDescription className="mt-1 space-y-2">
-            <p>{sanitizeCredentialError(error, undefined, "无法连接后端凭据服务")}</p>
+            <p>
+              {sanitizeCredentialError(
+                error,
+                undefined,
+                t("credentials.list.loadErrorFallback"),
+              )}
+            </p>
             <Button type="button" variant="outline" size="sm" onClick={onRefresh}>
               <RefreshCwIcon className="size-3.5" aria-hidden="true" />
-              重新加载
+              {t("common.reload")}
             </Button>
           </AlertDescription>
         </Alert>
@@ -108,14 +133,16 @@ export function CredentialList({
             <EmptyMedia variant="icon">
               <KeyRoundIcon className="size-5" aria-hidden="true" />
             </EmptyMedia>
-            <EmptyTitle className="text-sm">尚未配置任何加密凭据</EmptyTitle>
+            <EmptyTitle className="text-sm">
+              {t("credentials.list.emptyTitle")}
+            </EmptyTitle>
             <EmptyDescription className="text-xs">
-              在下方表单添加邮箱应用密码、OAuth 令牌或 AI Provider API Key，保存后将以脱敏状态展示。
+              {t("credentials.list.emptyDescription")}
             </EmptyDescription>
           </EmptyHeader>
         </Empty>
       ) : (
-        <ul aria-label="已配置凭据列表" className="space-y-2.5">
+        <ul aria-label={t("credentials.list.listAriaLabel")} className="space-y-2.5">
           {credentials.map((credential) => {
             const isBeingEdited = editingCredentialId === credential.id;
             return (
@@ -147,13 +174,15 @@ export function CredentialList({
                             ) : (
                               <ShieldAlertIcon className="size-3" aria-hidden="true" />
                             )}
-                            {credential.configured ? "已安全加密" : "未配置"}
+                            {credential.configured
+                              ? t("credentials.list.encryptedBadge")
+                              : t("credentials.list.unconfiguredBadge")}
                           </Badge>
                           <Badge
                             variant="secondary"
                             className="h-5 rounded-sm px-1.5 text-[10px]"
                           >
-                            {getCredentialKindLabel(credential.kind)}
+                            {getKindLabel(credential.kind)}
                           </Badge>
                         </div>
                         <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
@@ -171,31 +200,37 @@ export function CredentialList({
                           type="button"
                           variant="outline"
                           size="xs"
-                          aria-label={`更新凭据 ${credential.label}`}
+                          aria-label={t("credentials.list.updateAria", {
+                            label: credential.label,
+                          })}
                           onClick={() => onEdit(credential)}
                         >
                           <PencilIcon className="size-3" aria-hidden="true" />
-                          更新
+                          {t("credentials.list.updateButton")}
                         </Button>
                         <Button
                           type="button"
                           variant="ghost"
                           size="xs"
-                          aria-label={`删除凭据 ${credential.label}`}
+                          aria-label={t("credentials.list.deleteAria", {
+                            label: credential.label,
+                          })}
                           onClick={() => onDelete(credential)}
                           className="text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
                         >
                           <Trash2Icon className="size-3" aria-hidden="true" />
-                          删除
+                          {t("common.delete")}
                         </Button>
                       </div>
                     </div>
                   </CardHeader>
 
                   <CardContent className="flex flex-wrap items-center justify-between gap-2 border-t border-border/60 px-4 pt-2 pb-0 text-[11px] text-muted-foreground">
-                    <span>明文已脱敏（仅后端持有密文）</span>
+                    <span>{t("credentials.list.redactedNote")}</span>
                     <span className="tabular-nums">
-                      更新于 {formatScheduleLabel(credential.updatedAt)}
+                      {t("credentials.list.updatedAt", {
+                        time: formatScheduleLabel(credential.updatedAt),
+                      })}
                     </span>
                   </CardContent>
                 </Card>

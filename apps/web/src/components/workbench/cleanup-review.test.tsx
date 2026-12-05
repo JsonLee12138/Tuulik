@@ -39,7 +39,7 @@ describe("Phase 4A Mark-and-Review Unified Bulk Cleanup", () => {
     renderWorkbench(transport);
 
     const trashBtn = await screen.findByRole("button", {
-      name: /清理垃圾箱/,
+      name: /清理回收站/,
     });
     await user.click(trashBtn);
 
@@ -140,7 +140,7 @@ describe("Phase 4A Mark-and-Review Unified Bulk Cleanup", () => {
     await screen.findByRole("list", { name: "邮件会话列表" });
 
     // Empty trash -> eligibleCount === 0 -> submit disabled
-    await user.click(screen.getByRole("button", { name: /清理垃圾箱/ }));
+    await user.click(screen.getByRole("button", { name: /清理回收站/ }));
     const emptyDialog = await screen.findByRole("dialog");
     expect(
       await within(emptyDialog).findByText("当前没有可执行清理的邮件"),
@@ -162,7 +162,7 @@ describe("Phase 4A Mark-and-Review Unified Bulk Cleanup", () => {
     const partialDialog = await screen.findByRole("dialog");
     await user.click(
       await within(partialDialog).findByRole("button", {
-        name: /确认执行移至垃圾箱 \(2\)/,
+        name: /确认执行移至回收站 \(2\)/,
       }),
     );
 
@@ -274,7 +274,7 @@ describe("Phase 4A Mark-and-Review Unified Bulk Cleanup", () => {
 
     renderWorkbench(transport);
 
-    await user.click(await screen.findByRole("button", { name: /清理垃圾箱/ }));
+    await user.click(await screen.findByRole("button", { name: /清理回收站/ }));
     await waitFor(() => {
       expect(planSpy).toHaveBeenCalledTimes(1);
     });

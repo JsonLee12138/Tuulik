@@ -8,7 +8,6 @@ import {
   type KeyboardEvent,
 } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { useTranslation } from "react-i18next";
 import {
   ArrowUpIcon,
   CheckSquareIcon,
@@ -19,7 +18,7 @@ import {
   SearchIcon,
   XIcon,
 } from "lucide-react";
-import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { useTranslation } from "react-i18next";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -34,9 +33,17 @@ import { Input } from "@/components/ui/input";
 import { SidebarTrigger } from "@/components/ui/sidebar";
 import { Skeleton } from "@/components/ui/skeleton";
 import { toast } from "@/components/ui/toast";
-import { getUrgencyMeta } from "@/lib/format";
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from "@/components/ui/tooltip";
+import { formatUserFacingSyncError, getUrgencyMeta } from "@/lib/format";
+import {
+  getLocalizedCategoryName,
+  getLocalizedFolderMeta,
+} from "@/lib/i18n-labels";
 import { cn } from "@/lib/utils";
-import { sanitizeCredentialError } from "@/services/queries/credentials";
 import type {
   AccountSummary,
   CategorySummary,
@@ -62,7 +69,10 @@ export interface MessageListPaneProps {
   messages: MessageSummary[];
   totalCount: number;
   hasMore: boolean;
+  hasMoreRemote?: boolean;
   isFetchingNextPage: boolean;
+  isFetchingOlderRemote?: boolean;
+  fetchOlderError?: unknown;
   selectedMessageId: string | null;
   activeFolder?: FolderFilterRole;
   activeAccount: AccountSummary | null;
@@ -77,7 +87,6 @@ export interface MessageListPaneProps {
   isSyncing: boolean;
   error: unknown;
   nextPageError?: unknown;
-  syncError: string | null;
   onSearchChange: (value: string) => void;
   onToggleUnreadOnly: (next: boolean) => void;
   onSelectMessage: (message: MessageSummary) => void;
@@ -90,6 +99,7 @@ export interface MessageListPaneProps {
   onMarkNotSpam?: (messageIds: string[]) => void;
   onBatchMarkRead?: (messageIds: string[], nextIsRead: boolean) => void;
   onLoadMore: () => void;
+  onFetchOlderRemote?: (manual?: boolean) => void;
   onSync: () => Promise<BreezePullRefreshResult> | BreezePullRefreshResult;
   onToggleBatchMode: () => void;
   onToggleMessageSelection: (messageId: string, checked: boolean) => void;
@@ -105,7 +115,10 @@ export function MessageListPane({
   messages,
   totalCount,
   hasMore,
+  hasMoreRemote = false,
   isFetchingNextPage,
+  isFetchingOlderRemote = false,
+  fetchOlderError = null,
   selectedMessageId,
   activeFolder = "inbox",
   activeAccount,
@@ -120,7 +133,6 @@ export function MessageListPane({
   isSyncing,
   error,
   nextPageError = null,
-  syncError,
   onSearchChange,
   onToggleUnreadOnly,
   onSelectMessage,
@@ -133,6 +145,7 @@ export function MessageListPane({
   onMarkNotSpam,
   onBatchMarkRead,
   onLoadMore,
+  onFetchOlderRemote,
   onSync,
   onToggleBatchMode,
   onToggleMessageSelection,
@@ -143,68 +156,20 @@ export function MessageListPane({
   onOpenAddAccount,
   onRequestCleanup,
 }: MessageListPaneProps) {
-  const { t } = useTranslation("list");
-  const folderLabel = (() => {
-    switch (activeFolder) {
-      case "inbox":
-        return t("folderLabels.inbox");
-      case "starred":
-        return t("folderLabels.starred");
-      case "archive":
-        return t("folderLabels.archive");
-      case "spam":
-        return t("folderLabels.spam");
-      case "trash":
-        return t("folderLabels.trash");
-      case "all":
-        return t("folderLabels.all");
-    }
-  })();
-  const folderEmptyMeta = (() => {
-    switch (activeFolder) {
-      case "starred":
-        return {
-          title: t("folderEmpty.starredTitle"),
-          description: t("folderEmpty.starredDescription"),
-        };
-      case "archive":
-        return {
-          title: t("folderEmpty.archiveTitle"),
-          description: t("folderEmpty.archiveDescription"),
-        };
-      case "spam":
-        return {
-          title: t("folderEmpty.spamTitle"),
-          description: t("folderEmpty.spamDescription"),
-        };
-      case "trash":
-        return {
-          title: t("folderEmpty.trashTitle"),
-          description: t("folderEmpty.trashDescription"),
-        };
-      case "all":
-        return {
-          title: t("folderEmpty.allTitle"),
-          description: t("folderEmpty.allDescription"),
-        };
-      case "inbox":
-      default:
-        return {
-          title: t("pane.emptyInboxTitle"),
-          description: t("pane.emptyInboxDescription"),
-        };
-    }
-  })();
-
-  const scopeTitle = activeCategory
-    ? activeCategory.name
+  const { t } = useTranslation(["list", "sync", "categories", "folders"]);
+  const folderMeta = getLocalizedFolderMeta(activeFolder);
+  const localizedCategoryName = activeCategory
+    ? getLocalizedCategoryName(activeCategory.id, activeCategory.name)
+    : null;
+  const scopeTitle = localizedCategoryName
+    ? localizedCategoryName
     : activeFolder !== "inbox"
       ? activeAccount
         ? t("pane.accountFolderTitle", {
             account: activeAccount.displayName,
-            folder: folderLabel,
+            folder: folderMeta.label,
           })
-        : folderLabel
+        : folderMeta.label
       : activeAccount
         ? activeAccount.displayName
         : t("pane.unifiedInboxTitle");
@@ -232,9 +197,9 @@ export function MessageListPane({
       ? activeAccount
         ? t("pane.accountFolderShortcutsSubtitle", {
             accountEmail: activeAccount.email,
-            folder: folderLabel,
+            folder: folderMeta.label,
           })
-        : t("pane.folderShortcutsSubtitle", { folder: folderLabel })
+        : t("pane.folderShortcutsSubtitle", { folder: folderMeta.label })
       : activeAccount
         ? activeAccount.email
         : t("pane.unifiedInboxSubtitle");
@@ -322,27 +287,44 @@ export function MessageListPane({
   const virtualItems = virtualizer.getVirtualItems();
   const lastVirtualIndex = virtualItems[virtualItems.length - 1]?.index ?? -1;
 
-  // Auto-load next cursor page when approaching the bottom 6 virtual rows.
+  // Auto-load next cursor page (or remote older mail backfill) when approaching the bottom 6 virtual rows.
   useEffect(() => {
     if (
-      lastVirtualIndex >= 0 &&
-      lastVirtualIndex >= messages.length - LOAD_MORE_LOOKAHEAD &&
-      hasMore &&
-      !isFetchingNextPage &&
-      !isLoading &&
-      !isSearchActive &&
-      !nextPageError
+      lastVirtualIndex < 0 ||
+      lastVirtualIndex < messages.length - LOAD_MORE_LOOKAHEAD ||
+      isLoading ||
+      isSearchActive
     ) {
+      return;
+    }
+    if (hasMore && !isFetchingNextPage && !nextPageError) {
       onLoadMore();
+      return;
+    }
+    if (
+      !hasMore &&
+      hasMoreRemote &&
+      !isFetchingOlderRemote &&
+      !isSyncing &&
+      !fetchOlderError &&
+      onFetchOlderRemote &&
+      (scrollRef.current?.scrollTop ?? 0) > 0
+    ) {
+      onFetchOlderRemote(false);
     }
   }, [
+    fetchOlderError,
     hasMore,
+    hasMoreRemote,
     isFetchingNextPage,
+    isFetchingOlderRemote,
     isLoading,
     isSearchActive,
+    isSyncing,
     lastVirtualIndex,
     messages.length,
     nextPageError,
+    onFetchOlderRemote,
     onLoadMore,
   ]);
 
@@ -587,21 +569,41 @@ export function MessageListPane({
           </div>
 
           <div className="flex min-w-0 shrink-0 flex-wrap items-center gap-1">
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              disabled={isSyncing}
-              onClick={onSync}
-              aria-label={isSyncing ? "正在同步邮件" : "同步邮件"}
-              className="h-7 gap-1.5 px-2 text-xs"
-            >
-              <RefreshCwIcon
-                className={cn("size-3.5", isSyncing && "animate-spin")}
-                aria-hidden="true"
-              />
-              <span>{isSyncing ? "同步中" : "同步"}</span>
-            </Button>
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon-sm"
+                    aria-disabled={isSyncing}
+                    aria-busy={isSyncing}
+                    aria-label={
+                      isSyncing
+                        ? t("sync:toolbar.syncingLabel")
+                        : t("sync:toolbar.syncLabel")
+                    }
+                    onClick={() => {
+                      if (isSyncing) {
+                        return;
+                      }
+                      void onSync();
+                    }}
+                    className={cn(isSyncing && "cursor-default opacity-70")}
+                  />
+                }
+              >
+                <RefreshCwIcon
+                  className={cn("size-3.5", isSyncing && "animate-spin")}
+                  aria-hidden="true"
+                />
+              </TooltipTrigger>
+              <TooltipContent side="bottom">
+                {isSyncing
+                  ? t("sync:toolbar.syncingTooltip")
+                  : t("sync:toolbar.syncTooltip")}
+              </TooltipContent>
+            </Tooltip>
 
             <Button
               type="button"
@@ -682,7 +684,7 @@ export function MessageListPane({
           <div className="flex min-w-0 flex-wrap items-center gap-1.5">
             {activeFolder !== "inbox" && (
               <Badge variant="secondary" className="h-5 gap-1 rounded-md px-1.5 text-[11px]">
-                {t("pane.filterFolder", { label: folderLabel })}
+                {t("pane.filterFolder", { label: folderMeta.label })}
               </Badge>
             )}
             {activeAccount && (
@@ -690,9 +692,9 @@ export function MessageListPane({
                 {t("pane.filterAccount", { name: activeAccount.displayName })}
               </Badge>
             )}
-            {activeCategory && (
+            {localizedCategoryName && (
               <Badge variant="secondary" className="h-5 gap-1 rounded-md px-1.5 text-[11px]">
-                {t("pane.filterCategory", { name: activeCategory.name })}
+                {t("pane.filterCategory", { name: localizedCategoryName })}
               </Badge>
             )}
             {unreadOnly && (
@@ -710,13 +712,6 @@ export function MessageListPane({
               {t("pane.clearFilters")}
             </Button>
           </div>
-        )}
-
-        {syncError && (
-          <Alert variant="destructive" className="py-2">
-            <AlertTitle className="text-xs">同步存在异常</AlertTitle>
-            <AlertDescription className="text-xs">{syncError}</AlertDescription>
-          </Alert>
         )}
       </header>
 
@@ -798,25 +793,29 @@ export function MessageListPane({
                 </div>
               ))}
             </div>
-          ) : error ? (
-            <div className="p-4">
-              <Alert variant="destructive">
-                <AlertTitle>{t("pane.loadErrorTitle")}</AlertTitle>
-                <AlertDescription className="mt-1 space-y-2">
-                  <p>
-                    {sanitizeCredentialError(
-                      error,
-                      undefined,
-                      t("pane.loadErrorFallback"),
-                    )}
-                  </p>
-                  <Button type="button" variant="outline" size="sm" onClick={onRetry}>
-                    <RefreshCwIcon className="size-3.5" aria-hidden="true" />
-                    {t("pane.retryConnection")}
-                  </Button>
-                </AlertDescription>
-              </Alert>
-            </div>
+          ) : error && messages.length === 0 ? (
+            <Empty className="min-h-72 border-0 py-12">
+              <EmptyHeader>
+                <EmptyMedia variant="icon">
+                  <InboxIcon className="size-5 text-muted-foreground" aria-hidden="true" />
+                </EmptyMedia>
+                <EmptyTitle className="text-sm">
+                  {t("sync:listError.emptyTitle")}
+                </EmptyTitle>
+                <EmptyDescription className="text-xs">
+                  {formatUserFacingSyncError(
+                    error,
+                    t("sync:listError.emptyDescription"),
+                  )}
+                </EmptyDescription>
+              </EmptyHeader>
+              <EmptyContent>
+                <Button type="button" variant="outline" size="sm" onClick={onRetry}>
+                  <RefreshCwIcon className="size-3.5" aria-hidden="true" />
+                  {t("sync:listError.retry")}
+                </Button>
+              </EmptyContent>
+            </Empty>
           ) : messages.length === 0 ? (
             <Empty className="min-h-72 border-0 py-12">
               <EmptyHeader>
@@ -827,14 +826,14 @@ export function MessageListPane({
                   {hasSecondaryFilters
                     ? t("pane.emptyFilteredTitle")
                     : activeFolder !== "inbox"
-                      ? folderEmptyMeta.title
+                      ? folderMeta.emptyTitle
                       : t("pane.emptyInboxTitle")}
                 </EmptyTitle>
                 <EmptyDescription className="text-xs">
                   {hasSecondaryFilters
                     ? t("pane.emptyFilteredDescription")
                     : activeFolder !== "inbox"
-                      ? folderEmptyMeta.description
+                      ? folderMeta.emptyDescription
                       : t("pane.emptyInboxDescription")}
                 </EmptyDescription>
               </EmptyHeader>
@@ -905,7 +904,7 @@ export function MessageListPane({
                 })}
               </ul>
 
-              {(hasMore || Boolean(nextPageError)) && !isSearchActive && (
+              {(hasMore || hasMoreRemote || Boolean(nextPageError)) && !isSearchActive && (
                 <div
                   data-testid="list-pagination-sentinel"
                   className="flex flex-col items-center gap-1.5 border-t border-border/60 px-3 py-3"
@@ -918,11 +917,10 @@ export function MessageListPane({
                   </span>
                   {nextPageError ? (
                     <div className="flex flex-col items-center gap-1.5">
-                      <span className="text-xs text-destructive">
-                        {sanitizeCredentialError(
+                      <span className="text-xs text-muted-foreground">
+                        {formatUserFacingSyncError(
                           nextPageError,
-                          undefined,
-                          t("pane.nextPageErrorFallback"),
+                          t("sync:pagination.loadMoreError"),
                         )}
                       </span>
                       <Button
@@ -941,7 +939,7 @@ export function MessageListPane({
                       <Loader2Icon className="size-3.5 animate-spin" aria-hidden="true" />
                       <span>{t("pane.loadingMore")}</span>
                     </div>
-                  ) : (
+                  ) : hasMore ? (
                     <Button
                       type="button"
                       variant="outline"
@@ -951,7 +949,41 @@ export function MessageListPane({
                     >
                       {t("pane.loadMore")}
                     </Button>
-                  )}
+                  ) : isFetchingOlderRemote ? (
+                    <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
+                      <Loader2Icon className="size-3.5 animate-spin" aria-hidden="true" />
+                      <span>{t("sync:pagination.fetchingOlder")}</span>
+                    </div>
+                  ) : fetchOlderError && hasMoreRemote && onFetchOlderRemote ? (
+                    <div className="flex flex-col items-center gap-1.5">
+                      <span className="text-xs text-muted-foreground">
+                        {formatUserFacingSyncError(
+                          fetchOlderError,
+                          t("sync:pagination.loadOlderError"),
+                        )}
+                      </span>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        onClick={() => onFetchOlderRemote(true)}
+                        className="h-7 gap-1.5 px-3 text-xs"
+                      >
+                        <RefreshCwIcon className="size-3" aria-hidden="true" />
+                        {t("sync:pagination.retryOlder")}
+                      </Button>
+                    </div>
+                  ) : hasMoreRemote && onFetchOlderRemote ? (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={() => onFetchOlderRemote(true)}
+                      className="h-7 gap-1.5 px-3 text-xs"
+                    >
+                      {t("sync:pagination.loadOlder")}
+                    </Button>
+                  ) : null}
                 </div>
               )}
             </>

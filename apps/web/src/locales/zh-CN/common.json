@@ -1,4 +1,7 @@
 {
+  "app": {
+    "title": "Tuulik · 风铃"
+  },
   "language": {
     "cardTitle": "界面语言",
     "cardDescription": "选择 Tuulik 的界面显示语言，切换后立即生效并自动保存。",

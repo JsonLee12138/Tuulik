@@ -1,4 +1,5 @@
 import { AlertTriangleIcon, CheckCircle2Icon } from "lucide-react";
+import { useTranslation } from "react-i18next";
 import { Badge } from "@/components/ui/badge";
 import { formatLatencyMs } from "@/lib/format";
 import { cn } from "@/lib/utils";
@@ -13,6 +14,7 @@ export function ConnectionTestBanner({
   connectionResult,
   connectionError,
 }: ConnectionTestBannerProps) {
+  const { t } = useTranslation("dialogs");
   if (!connectionResult && !connectionError) {
     return null;
   }
@@ -23,7 +25,7 @@ export function ConnectionTestBanner({
     <div
       role="status"
       aria-live="polite"
-      aria-label="连接测试结果"
+      aria-label={t("addAccount.connectionTest.ariaLabel")}
       className={cn(
         "space-y-2 rounded-lg border p-3 text-xs",
         failed
@@ -38,7 +40,11 @@ export function ConnectionTestBanner({
           ) : (
             <CheckCircle2Icon className="size-3.5 shrink-0" aria-hidden="true" />
           )}
-          <span>{failed ? "连接测试未通过" : "IMAP / SMTP 连接测试通过"}</span>
+          <span>
+            {failed
+              ? t("addAccount.connectionTest.failedTitle")
+              : t("addAccount.connectionTest.passedTitle")}
+          </span>
         </span>
 
         {connectionResult?.imapLatencyMs != null && (

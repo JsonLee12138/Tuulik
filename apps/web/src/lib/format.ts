@@ -1,3 +1,5 @@
+import { i18n } from "@/lib/i18n";
+import { sanitizeCredentialError } from "@/services/queries/credentials";
 import type {
   AccountAuthMode,
   AccountSyncStatus,
@@ -18,6 +20,160 @@ import type {
   TriageMarkScope,
   UrgencyLevel,
 } from "@/services/transport";
+
+const CJK_PATTERN = /[\u4e00-\u9fff]/;
+const FORBIDDEN_SYNC_INTERNAL_PATTERN =
+  /(?:ipc|timedout|timed\s*out|io_kind|imap|smtp|sqlite|fts5|daemon|tauri|rust|webview|nsbundle|osascript|tokio|reqwest|hyper|uidvalidity|auth_failed|stage=)/i;
+
+function resolveTrustedSyncFallback(fallback?: string): string {
+  const generic = i18n.t("sync:errors.generic");
+  if (!fallback) {
+    return generic;
+  }
+  const trimmed = fallback.trim();
+  if (trimmed.length === 0 || FORBIDDEN_SYNC_INTERNAL_PATTERN.test(trimmed)) {
+    return generic;
+  }
+  const scrubbed = sanitizeCredentialError(trimmed, undefined, "");
+  if (scrubbed.trim() !== trimmed || scrubbed.includes("[已脱敏]")) {
+    return generic;
+  }
+  if (!i18n.language.startsWith("zh") && CJK_PATTERN.test(trimmed)) {
+    return generic;
+  }
+  return trimmed;
+}
+
+/**
+ * Sanitizes sync, list, and account errors into natural user-facing copy,
+ * stripping credentials and preventing internal technical terms (`IPC`,
+ * `TimedOut`, `io_kind`, `IMAP`, `SQLite`, `Daemon`, `stage=`, etc.) from
+ * reaching end users.
+ */
+export function formatUserFacingSyncError(
+  raw: unknown,
+  fallback?: string,
+): string {
+  const defaultFallback = resolveTrustedSyncFallback(fallback);
+  const sanitized = sanitizeCredentialError(raw, undefined, "").trim();
+  if (sanitized.length === 0) {
+    return defaultFallback;
+  }
+  const normalized = sanitized.toLowerCase();
+
+  if (
+    /\b53[05]\b/.test(normalized) ||
+    normalized.includes("authexpired") ||
+    normalized.includes("auth_expired") ||
+    normalized.includes("auth failed") ||
+    normalized.includes("auth_failed") ||
+    normalized.includes("authentication") ||
+    normalized.includes("unauthorized") ||
+    normalized.includes("invalid credentials") ||
+    normalized.includes("login failed") ||
+    normalized.includes("oauth") ||
+    normalized.includes("token") ||
+    normalized.includes("password") ||
+    normalized.includes("credential") ||
+    sanitized.includes("授权过期") ||
+    sanitized.includes("重新授权") ||
+    sanitized.includes("认证失败") ||
+    sanitized.includes("凭证")
+  ) {
+    return i18n.t("sync:errors.authExpired");
+  }
+
+  if (
+    normalized.includes("timedout") ||
+    normalized.includes("timed out") ||
+    normalized.includes("timeout") ||
+    normalized.includes("deadline") ||
+    sanitized.includes("超时")
+  ) {
+    return i18n.t("sync:errors.timeout");
+  }
+
+  if (
+    normalized.includes("io_kind") ||
+    normalized.includes("socket") ||
+    normalized.includes("connect") ||
+    normalized.includes("network") ||
+    normalized.includes("unreachable") ||
+    normalized.includes("refused") ||
+    normalized.includes("reset") ||
+    normalized.includes("eof") ||
+    normalized.includes("tls") ||
+    normalized.includes("ssl") ||
+    normalized.includes("dns") ||
+    normalized.includes("proxy") ||
+    sanitized.includes("网络") ||
+    sanitized.includes("连接")
+  ) {
+    return i18n.t("sync:errors.network");
+  }
+
+  if (
+    normalized.includes("429") ||
+    normalized.includes("rate") ||
+    normalized.includes("throttl") ||
+    normalized.includes("too many") ||
+    normalized.includes("busy") ||
+    normalized.includes("lock") ||
+    sanitized.includes("频繁") ||
+    sanitized.includes("繁忙")
+  ) {
+    return i18n.t("sync:errors.rateLimited");
+  }
+
+  if (
+    normalized.includes("not found") ||
+    normalized.includes("not_found") ||
+    normalized.includes("mailbox") ||
+    normalized.includes("folder")
+  ) {
+    return i18n.t("sync:errors.folderUnavailable");
+  }
+
+  if (
+    FORBIDDEN_SYNC_INTERNAL_PATTERN.test(sanitized) ||
+    sanitized.includes("[已脱敏]")
+  ) {
+    return defaultFallback;
+  }
+
+  if (i18n.language.startsWith("zh")) {
+    return CJK_PATTERN.test(sanitized) ? sanitized : defaultFallback;
+  }
+  return CJK_PATTERN.test(sanitized) ? defaultFallback : sanitized;
+}
+
+/**
+ * Formats daemon `notificationToast` descriptions by toast severity:
+ * - `error` / `warning`: full sync error normalization + zero-jargon fallback;
+ * - `info` / `success`: scrubs secrets and internal terms without misclassifying
+ *   benign wording (e.g. "Connected to Gmail", "folder") as connection errors.
+ */
+export function formatDaemonNotificationDescription(
+  toastType: "info" | "success" | "warning" | "error",
+  description: string | null | undefined,
+): string | undefined {
+  const trimmed = description?.trim() ?? "";
+  if (trimmed.length === 0) {
+    return undefined;
+  }
+  if (toastType === "error" || toastType === "warning") {
+    return formatUserFacingSyncError(trimmed);
+  }
+  const scrubbed = sanitizeCredentialError(trimmed, undefined, "").trim();
+  if (
+    scrubbed.length === 0 ||
+    scrubbed.includes("[已脱敏]") ||
+    FORBIDDEN_SYNC_INTERNAL_PATTERN.test(scrubbed)
+  ) {
+    return i18n.t("sync:toast.safeInfoFallback");
+  }
+  return scrubbed;
+}
 
 export function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) {
@@ -52,11 +208,11 @@ export function formatHitRate(ratio: number): string {
 
 export function formatScheduleLabel(value: string | null): string {
   if (!value) {
-    return "未计划";
+    return i18n.t("sync:schedule.unscheduled");
   }
   const trimmed = value.trim();
   if (!trimmed) {
-    return "未计划";
+    return i18n.t("sync:schedule.unscheduled");
   }
   const parsed = new Date(trimmed);
   if (Number.isNaN(parsed.getTime())) {
@@ -71,7 +227,7 @@ export function formatScheduleLabel(value: string | null): string {
 
 export function formatApprovalWindow(value: string | null): string {
   if (!value || value.trim().length === 0) {
-    return "待分配审阅窗口";
+    return i18n.t("sync:schedule.pendingApprovalWindow");
   }
   return formatScheduleLabel(value.trim());
 }
@@ -242,6 +398,21 @@ const FALLBACK_SYNC_STATUS_META: SyncStatusMeta = {
 export function getSyncStatusMeta(status: string): SyncStatusMeta {
   return (SYNC_STATUS_META as Record<string, SyncStatusMeta | undefined>)[status] ??
     FALLBACK_SYNC_STATUS_META;
+}
+
+export function getLocalizedSyncStatusMeta(status: string): SyncStatusMeta {
+  switch (status) {
+    case "idle":
+      return { label: i18n.t("sync:status.idle"), dotClass: "bg-emerald-500" };
+    case "syncing":
+      return { label: i18n.t("sync:status.syncing"), dotClass: "bg-sky-500" };
+    case "error":
+      return { label: i18n.t("sync:status.error"), dotClass: "bg-destructive" };
+    case "authExpired":
+      return { label: i18n.t("sync:status.authExpired"), dotClass: "bg-amber-500" };
+    default:
+      return { label: i18n.t("sync:status.unknown"), dotClass: "bg-neutral-400" };
+  }
 }
 
 export interface UrgencyMeta {
@@ -487,9 +658,9 @@ export const CLEANUP_ACTION_META: Record<CleanupAction, CleanupActionMeta> = {
   },
   trash: {
     value: "trash",
-    label: "移至垃圾箱",
-    shortLabel: "移至垃圾箱",
-    description: "可逆移入垃圾箱，不直接销毁原文；受星标与白名单护栏自动保护。",
+    label: "移至回收站",
+    shortLabel: "移至回收站",
+    description: "可逆移入回收站，不直接销毁原文；受星标与白名单护栏自动保护。",
     isDestructive: false,
   },
   expunge: {
@@ -660,15 +831,15 @@ export const SYSTEM_FOLDER_LIST: readonly FolderMeta[] = [
   },
   {
     role: "spam",
-    label: "垃圾邮件",
-    emptyTitle: "暂无垃圾邮件",
+    label: "垃圾信箱",
+    emptyTitle: "垃圾信箱暂无邮件",
     emptyDescription: "标记为垃圾邮件的来信会进入这里；如有误判可一键恢复到收件箱。",
   },
   {
     role: "trash",
-    label: "垃圾箱",
-    emptyTitle: "垃圾箱为空",
-    emptyDescription: "移至垃圾箱的邮件可随时恢复到收件箱，或经审阅后彻底清理。",
+    label: "回收站",
+    emptyTitle: "回收站为空",
+    emptyDescription: "移至回收站的邮件可随时恢复到收件箱，或经审阅后彻底清理。",
   },
 ] as const;
 

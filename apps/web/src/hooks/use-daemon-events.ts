@@ -2,9 +2,14 @@ import { useEffect, useRef } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { toast } from "@/components/ui/toast";
+import { formatDaemonNotificationDescription } from "@/lib/format";
 import { getQuickReplyToastContent } from "@/lib/quick-reply-copy";
 import { tuulikQueryKeys } from "@/services/queries/workbench";
-import { isTauriRuntime, type DaemonEventPayload } from "@/services/transport";
+import {
+  isTauriRuntime,
+  type AccountSummary,
+  type DaemonEventPayload,
+} from "@/services/transport";
 import { useTuulikTransport } from "@/services/transport/context";
 
 export const DAEMON_EVENT_NAME = "tuulik://daemon-event";
@@ -20,6 +25,7 @@ interface PendingInvalidations {
   accounts: boolean;
   categories: boolean;
   folderCounts: boolean;
+  folderSyncStates: boolean;
   daemonStatus: boolean;
   messages: boolean;
 }
@@ -29,6 +35,7 @@ const EMPTY_PENDING: PendingInvalidations = {
   accounts: false,
   categories: false,
   folderCounts: false,
+  folderSyncStates: false,
   daemonStatus: false,
   messages: false,
 };
@@ -91,6 +98,13 @@ export function useDaemonEvents(options: UseDaemonEventsOptions = {}): void {
           }),
         );
       }
+      if (pending.folderSyncStates) {
+        tasks.push(
+          queryClient.invalidateQueries({
+            queryKey: tuulikQueryKeys.folderSyncStatesAll(),
+          }),
+        );
+      }
       if (pending.daemonStatus) {
         tasks.push(
           queryClient.invalidateQueries({
@@ -123,9 +137,61 @@ export function useDaemonEvents(options: UseDaemonEventsOptions = {}): void {
           pendingRef.current.folderCounts = true;
           pendingRef.current.daemonStatus = true;
           pendingRef.current.messages = true;
+          if (payload.folder.trim().toUpperCase() !== "INBOX") {
+            pendingRef.current.folderSyncStates = true;
+          }
           break;
         case "accountStateChanged":
+          queryClient.setQueryData<AccountSummary[]>(
+            tuulikQueryKeys.accounts(),
+            (previous) => {
+              if (!previous) {
+                return previous;
+              }
+              let changed = false;
+              const next = previous.map((account) => {
+                if (account.id !== payload.accountId) {
+                  return account;
+                }
+                changed = true;
+                return {
+                  ...account,
+                  syncStatus: payload.syncStatus,
+                  lastSyncAt: payload.lastSyncAt ?? account.lastSyncAt,
+                  lastError: payload.lastError,
+                };
+              });
+              return changed ? next : previous;
+            },
+          );
+          pendingRef.current.accounts = true;
+          pendingRef.current.daemonStatus = true;
+          if (payload.syncStatus !== "syncing") {
+            pendingRef.current.folderSyncStates = true;
+          }
+          break;
         case "authExpired":
+          queryClient.setQueryData<AccountSummary[]>(
+            tuulikQueryKeys.accounts(),
+            (previous) => {
+              if (!previous) {
+                return previous;
+              }
+              let changed = false;
+              const next = previous.map((account) => {
+                if (account.id !== payload.accountId) {
+                  return account;
+                }
+                changed = true;
+                return {
+                  ...account,
+                  syncStatus: "authExpired" as const,
+                  lastError: payload.reason,
+                };
+              });
+              return changed ? next : previous;
+            },
+          );
           pendingRef.current.accounts = true;
           pendingRef.current.daemonStatus = true;
           break;
@@ -144,13 +210,18 @@ export function useDaemonEvents(options: UseDaemonEventsOptions = {}): void {
             }),
           });
           break;
-        case "notificationToast":
+        case "notificationToast": {
+          const toastType = normalizeDaemonToastType(payload.kind);
           toast.add({
-            type: normalizeDaemonToastType(payload.kind),
+            type: toastType,
             title: payload.title,
-            description: payload.description,
+            description: formatDaemonNotificationDescription(
+              toastType,
+              payload.description,
+            ),
           });
           return;
+        }
       }
       scheduleFlush();
     };

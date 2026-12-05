@@ -1,0 +1,12 @@
+{
+  "builtIn": {
+    "verification": "Verification & Security",
+    "work": "Work & Priority",
+    "finance": "Finance & Billing",
+    "collab": "Collaboration",
+    "order": "Orders & Shipping",
+    "newsletter": "Newsletters",
+    "promo": "Promotions",
+    "spam": "Spam & Junk"
+  }
+}

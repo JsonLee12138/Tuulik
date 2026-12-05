@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { ChevronDownIcon, Loader2Icon } from "lucide-react";
+import { useTranslation } from "react-i18next";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader } from "@/components/ui/card";
@@ -49,22 +50,25 @@ function buildInitialState(credential: CredentialSummary | null): CredentialForm
   };
 }
 
-function validateCredentialForm(state: CredentialFormState): CredentialFormErrors {
+function validateCredentialForm(
+  state: CredentialFormState,
+  t: (key: string) => string,
+): CredentialFormErrors {
   const errors: CredentialFormErrors = {};
   if (state.id.trim().length === 0) {
-    errors.id = "请输入凭据标识（ID）";
+    errors.id = t("settings:credentials.form.idRequired");
   }
   if (state.label.trim().length === 0) {
-    errors.label = "请输入凭据显示名称";
+    errors.label = t("settings:credentials.form.labelRequired");
   }
   if (!VALID_CREDENTIAL_KINDS.has(state.kind)) {
-    errors.kind = "请选择有效的凭据类型";
+    errors.kind = t("settings:credentials.form.kindRequired");
   }
   if (state.accountOrProvider.trim().length === 0) {
-    errors.accountOrProvider = "请输入关联邮箱账号或 AI Provider";
+    errors.accountOrProvider = t("settings:credentials.form.providerRequired");
   }
   if (state.secret.trim().length === 0) {
-    errors.secret = "请输入密钥内容";
+    errors.secret = t("settings:credentials.form.secretRequired");
   }
   return errors;
 }
@@ -84,6 +88,7 @@ export function CredentialForm({
   onCancelEdit,
   onSaved,
 }: CredentialFormProps) {
+  const { t } = useTranslation("settings");
   const baseId = useId();
   const { saveCredential, isPending: isSaving } = useSaveCredential();
 
@@ -179,7 +184,7 @@ export function CredentialForm({
       return;
     }
 
-    const errors = validateCredentialForm(formState);
+    const errors = validateCredentialForm(formState, t);
     if (Object.keys(errors).length > 0) {
       setFieldErrors(errors);
       focusFirstInvalidField(errors);
@@ -208,12 +213,21 @@ export function CredentialForm({
 
       toast.add({
         type: "success",
-        title: wasEditing ? "凭据密钥已更新" : "凭据已安全保存",
-        description: `「${saved.label}」（${saved.id}）已安全加密保存。`,
+        title: wasEditing
+          ? t("credentials.form.toastUpdatedTitle")
+          : t("credentials.form.toastSavedTitle"),
+        description: t("credentials.form.toastDescription", {
+          label: saved.label,
+          id: saved.id,
+        }),
       });
     } catch (error) {
       setSubmitError(
-        sanitizeCredentialError(error, submittedSecret, "凭据保存失败，请稍后重试"),
+        sanitizeCredentialError(
+          error,
+          submittedSecret,
+          t("credentials.form.saveErrorFallback"),
+        ),
       );
     } finally {
       submittingRef.current = false;
@@ -229,7 +243,9 @@ export function CredentialForm({
               id={formHeadingId}
               className="text-sm font-semibold leading-snug text-card-foreground"
             >
-              {isEditing ? "更新加密凭据" : "新增加密凭据"}
+              {isEditing
+                ? t("credentials.form.editTitle")
+                : t("credentials.form.createTitle")}
             </HeadingTag>
             {isEditing && (
               <Button
@@ -239,14 +255,17 @@ export function CredentialForm({
                 onClick={onCancelEdit}
                 disabled={isSaving}
               >
-                取消更新
+                {t("credentials.form.cancelEdit")}
               </Button>
             )}
           </div>
           <CardDescription className="text-xs">
             {isEditing
-              ? `正在覆盖更新凭据「${formState.label || initialCredential.id}」（${initialCredential.id}），请输入新的密钥内容。旧密钥不会回显。`
-              : "填写凭据标识与密钥内容，提交后将立即加密保存并清空输入框。"}
+              ? t("credentials.form.editDescription", {
+                  label: formState.label || initialCredential.id,
+                  id: initialCredential.id,
+                })
+              : t("credentials.form.createDescription")}
           </CardDescription>
         </CardHeader>
 
@@ -254,7 +273,7 @@ export function CredentialForm({
           <form onSubmit={handleSubmit} noValidate className="space-y-3.5">
             {submitError && (
               <Alert variant="destructive">
-                <AlertTitle>保存凭据失败</AlertTitle>
+                <AlertTitle>{t("credentials.form.saveErrorTitle")}</AlertTitle>
                 <AlertDescription>{submitError}</AlertDescription>
               </Alert>
             )}
@@ -265,7 +284,7 @@ export function CredentialForm({
                   htmlFor={fieldIds.id}
                   className="block text-xs font-medium text-foreground"
                 >
-                  凭据标识（ID）
+                  {t("credentials.form.idLabel")}
                 </label>
                 <Input
                   ref={idInputRef}
@@ -273,7 +292,7 @@ export function CredentialForm({
                   name="credentialId"
                   value={formState.id}
                   onChange={(event) => updateField("id", event.target.value)}
-                  placeholder="例如 mail.gmail.primary"
+                  placeholder={t("credentials.form.idPlaceholder")}
                   readOnly={isEditing}
                   disabled={isSaving}
                   spellCheck={false}
@@ -294,7 +313,7 @@ export function CredentialForm({
                   htmlFor={fieldIds.label}
                   className="block text-xs font-medium text-foreground"
                 >
-                  显示名称
+                  {t("credentials.form.labelField")}
                 </label>
                 <Input
                   ref={labelInputRef}
@@ -302,7 +321,7 @@ export function CredentialForm({
                   name="credentialLabel"
                   value={formState.label}
                   onChange={(event) => updateField("label", event.target.value)}
-                  placeholder="例如 个人 Gmail 应用密码"
+                  placeholder={t("credentials.form.labelPlaceholder")}
                   disabled={isSaving}
                   autoComplete="off"
                   aria-invalid={Boolean(fieldErrors.label)}
@@ -326,7 +345,7 @@ export function CredentialForm({
                   htmlFor={fieldIds.kind}
                   className="block text-xs font-medium text-foreground"
                 >
-                  凭据类型
+                  {t("credentials.form.kindLabel")}
                 </label>
                 <div className="relative">
                   <select
@@ -342,11 +361,28 @@ export function CredentialForm({
                     aria-describedby={fieldErrors.kind ? errorIds.kind : undefined}
                     className="h-8 w-full min-w-0 appearance-none rounded-lg border border-input bg-transparent py-1 pr-8 pl-2.5 text-sm text-foreground transition-colors outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 disabled:pointer-events-none disabled:cursor-not-allowed disabled:bg-input/50 disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-3 aria-invalid:ring-destructive/20 dark:bg-input/30 dark:disabled:bg-input/80"
                   >
-                    {CREDENTIAL_KIND_OPTIONS.map((option) => (
-                      <option key={option.value} value={option.value}>
-                        {option.label}
-                      </option>
-                    ))}
+                    {CREDENTIAL_KIND_OPTIONS.map((option) => {
+                      let kindLabel = option.label;
+                      switch (option.value) {
+                        case "mailPassword":
+                          kindLabel = t("credentials.kinds.mailPassword");
+                          break;
+                        case "mailOauthToken":
+                          kindLabel = t("credentials.kinds.mailOauthToken");
+                          break;
+                        case "aiApiKey":
+                          kindLabel = t("credentials.kinds.aiApiKey");
+                          break;
+                        case "custom":
+                          kindLabel = t("credentials.kinds.custom");
+                          break;
+                      }
+                      return (
+                        <option key={option.value} value={option.value}>
+                          {kindLabel}
+                        </option>
+                      );
+                    })}
                   </select>
                   <ChevronDownIcon
                     className="pointer-events-none absolute top-1/2 right-2.5 size-3.5 -translate-y-1/2 text-muted-foreground"
@@ -365,7 +401,7 @@ export function CredentialForm({
                   htmlFor={fieldIds.accountOrProvider}
                   className="block text-xs font-medium text-foreground"
                 >
-                  关联账号或 AI Provider
+                  {t("credentials.form.providerLabel")}
                 </label>
                 <Input
                   ref={providerInputRef}
@@ -375,7 +411,7 @@ export function CredentialForm({
                   onChange={(event) =>
                     updateField("accountOrProvider", event.target.value)
                   }
-                  placeholder="例如 alex.chen@gmail.com / OpenAI"
+                  placeholder={t("credentials.form.providerPlaceholder")}
                   disabled={isSaving}
                   autoComplete="off"
                   aria-invalid={Boolean(fieldErrors.accountOrProvider)}
@@ -402,7 +438,7 @@ export function CredentialForm({
                 htmlFor={fieldIds.secret}
                 className="block text-xs font-medium text-foreground"
               >
-                密钥内容
+                {t("credentials.form.secretLabel")}
               </label>
               <Input
                 key={secretInputKey}
@@ -414,8 +450,8 @@ export function CredentialForm({
                 onChange={(event) => updateField("secret", event.target.value)}
                 placeholder={
                   isEditing
-                    ? "输入新密钥以覆盖旧凭据（提交后立即清空）"
-                    : "输入密码、授权码、OAuth Token 或 API Key"
+                    ? t("credentials.form.secretPlaceholderEdit")
+                    : t("credentials.form.secretPlaceholderCreate")
                 }
                 disabled={isSaving}
                 autoComplete="new-password"
@@ -441,19 +477,19 @@ export function CredentialForm({
                   onClick={onCancelEdit}
                   disabled={isSaving}
                 >
-                  取消
+                  {t("common.cancel")}
                 </Button>
               )}
               <Button type="submit" size="sm" disabled={isSaving}>
                 {isSaving ? (
                   <>
                     <Loader2Icon className="size-3.5 animate-spin" aria-hidden="true" />
-                    正在安全保存...
+                    {t("credentials.form.saving")}
                   </>
                 ) : isEditing ? (
-                  "覆盖更新凭据"
+                  t("credentials.form.submitEdit")
                 ) : (
-                  "保存加密凭据"
+                  t("credentials.form.submitCreate")
                 )}
               </Button>
             </div>

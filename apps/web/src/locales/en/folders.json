@@ -1,0 +1,70 @@
+{
+  "labels": {
+    "inbox": "Inbox",
+    "starred": "Starred",
+    "archive": "Archive",
+    "spam": "Spam",
+    "trash": "Trash",
+    "sent": "Sent",
+    "drafts": "Drafts",
+    "all": "All Mail"
+  },
+  "empty": {
+    "inbox": {
+      "title": "Your inbox is empty",
+      "description": "No messages match the current filters. Clear filters or sync all accounts."
+    },
+    "starred": {
+      "title": "No starred messages",
+      "description": "Star important messages in the list or reading pane to find them here."
+    },
+    "archive": {
+      "title": "No archived messages",
+      "description": "Messages archived with e or the archive action are stored here."
+    },
+    "spam": {
+      "title": "Spam folder is empty",
+      "description": "Messages marked as spam appear here and can be restored to your inbox anytime."
+    },
+    "trash": {
+      "title": "Trash is empty",
+      "description": "Messages moved to Trash can be restored to your inbox or permanently cleaned up after review."
+    },
+    "all": {
+      "title": "No messages",
+      "description": "No messages match the current filters."
+    }
+  },
+  "sidebar": {
+    "tagline": "Breeze",
+    "switchLight": "Switch to light theme",
+    "switchDark": "Switch to dark theme",
+    "switchLightTooltip": "Light theme",
+    "switchDarkTooltip": "Dark theme",
+    "commandPalette": "Command palette & search",
+    "commandPaletteTooltip": "Command palette & search (⌘K)",
+    "navLabel": "Tuulik navigation",
+    "accountsGroup": "Inbox & Accounts",
+    "addAccount": "Add account",
+    "unifiedInbox": "Unified Inbox",
+    "unifiedInboxTooltipUnread": "Unified Inbox ({{count}} unread)",
+    "accountsLoading": "Loading accounts",
+    "foldersGroup": "Folders",
+    "folderTooltipCount": "{{label}} ({{count}})",
+    "categoriesGroup": "AI Categories & Breeze",
+    "notificationsButtonAria": "Configure Breeze notification policy",
+    "notificationsShort": "Policy",
+    "categoriesLoading": "Loading categories",
+    "categoryTooltip": "{{name}} · {{urgency}} ({{count}} unread)",
+    "categoryUnreadAria": "{{name}} {{count}} unread",
+    "trashCleanup": "Clean up Trash",
+    "trashCleanupTooltip": "Clean up Trash (Review)",
+    "approvals": "Pending Approvals",
+    "approvalsTooltipCount": "Pending Approvals ({{count}})",
+    "aiRouting": "AI Engine & Distillation",
+    "aiRoutingTooltipRate": "AI Engine & Distillation (L0 {{rate}})",
+    "rulesMemory": "Rules & AI Memory",
+    "settings": "Settings",
+    "settingsHint": "Vault · Policy"
+  }
+}

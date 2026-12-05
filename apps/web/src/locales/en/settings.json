@@ -1,0 +1,510 @@
+{
+  "common": {
+    "refresh": "Refresh",
+    "reload": "Reload",
+    "resetChanges": "Reset changes",
+    "saving": "Saving...",
+    "unsavedChanges": "Unsaved changes",
+    "cancel": "Cancel",
+    "delete": "Delete"
+  },
+  "accounts": {
+    "title": "Connected Mail Accounts",
+    "countBadge": "{{count}}",
+    "syncAll": "Sync all",
+    "addNew": "Add account",
+    "description": "Supports Gmail / Outlook browser OAuth2 login, QQ / NetEase 163 auth codes, iCloud app passwords, and custom mail servers.",
+    "loadingLabel": "Loading connected mail accounts",
+    "loadErrorTitle": "Failed to load mail accounts",
+    "loadErrorFallback": "Unable to load connected mail accounts. Please try again shortly.",
+    "retryLoad": "Retry",
+    "emptyTitle": "No mail accounts connected yet",
+    "emptyDescription": "Add your first personal or work email account to enable local encrypted sync and smart triage.",
+    "addFirst": "Add first account",
+    "listAriaLabel": "Connected mail accounts list",
+    "unreadCount": "{{count}} unread",
+    "lastSyncAt": "Last synced {{relative}} ({{absolute}})",
+    "neverSynced": "Initial sync pending",
+    "syncNow": "Sync now",
+    "syncNowAria": "Sync now: {{email}}",
+    "deleteAccount": "Delete account",
+    "deleteAccountAria": "Delete account: {{email}}",
+    "authBadge": {
+      "oauth": "OAuth2 (PKCE)",
+      "appPasswordOrCode": "Auth code / Password",
+      "oauthOrAppPassword": "OAuth2 / App password",
+      "appAuthCode": "Client auth code",
+      "imapTls": "IMAP TLS credential"
+    }
+  },
+  "general": {
+    "autostart": {
+      "title": "Launch at Login & Background Sync",
+      "unsupported": "Unsupported on this platform",
+      "enabled": "Enabled",
+      "disabled": "Disabled",
+      "description": "Automatically keep multi-account sync running in the background after login, even when the window is closed.",
+      "loadingLabel": "Loading autostart status",
+      "loadErrorTitle": "Unable to read autostart status",
+      "loadErrorFallback": "Unable to query system login item status. Please try again shortly.",
+      "retryRead": "Retry",
+      "toggleTitle": "Start Tuulik background sync automatically at login",
+      "applyingLabel": "Applying autostart setting",
+      "toggleSupportedDesc": "Starts background mail sync and smart triage automatically on sign-in.",
+      "toggleUnsupportedDesc": "This environment does not support registering login items.",
+      "switchAria": "Launch at login",
+      "saveErrorTitle": "Failed to update launch at login",
+      "saveErrorFallback": "Unable to update system login item. Check system permissions and try again.",
+      "approvalTitle": "System login item approval required",
+      "approvalDescription": "Your operating system requires explicit permission for background login items. Open System Settings (e.g. macOS Settings → General → Login Items) to allow Tuulik.",
+      "platformLabel": "Platform",
+      "methodLabel": "Mechanism",
+      "targetLabel": "Target path",
+      "unknownPlatform": "Unknown platform",
+      "unspecifiedMethod": "Unspecified",
+      "toastEnabled": "Launch at login enabled",
+      "toastDisabled": "Launch at login disabled",
+      "toastApprovalDesc": "Please approve the background login item in System Settings for autostart to take effect.",
+      "toastSyncedDesc": "Updated {{platform}} system login item setting.",
+      "toastErrorDesc": "Unable to update launch at login setting. Please try again."
+    },
+    "interaction": {
+      "title": "Interaction & Audio Feedback",
+      "description": "Configure wind-chime sound feedback when pulling to refresh the message list.",
+      "breezeSoundTitle": "Pull-to-refresh wind-chime sound",
+      "breezeSoundDescription": "Play a soft wind-chime tone when triggering sync via pull-to-refresh."
+    },
+    "theme": {
+      "title": "Appearance & Theme",
+      "description": "Choose your desktop color mode or follow the operating system automatically.",
+      "options": {
+        "system": {
+          "label": "System",
+          "description": "Follow macOS / Linux / Windows appearance automatically"
+        },
+        "light": {
+          "label": "Light",
+          "description": "Bright high-contrast workspace for daytime reading"
+        },
+        "dark": {
+          "label": "Dark",
+          "description": "Low-glare dark workspace for night or dim environments"
+        }
+      }
+    }
+  },
+  "credentials": {
+    "securityNotice": "All secrets are encrypted locally. Only redacted metadata is shown here—no plaintext is ever stored in browser storage, caches, or logs.",
+    "select": {
+      "label": "Linked credential (ID reference only)",
+      "manage": "Manage credentials",
+      "configuredRef": "{{id}} (configured reference)"
+    },
+    "kinds": {
+      "mailPassword": "Mail Password",
+      "mailOauthToken": "Mail OAuth Token",
+      "aiApiKey": "AI API Key",
+      "custom": "Custom"
+    },
+    "list": {
+      "title": "Configured Credentials",
+      "loadingLabel": "Loading credentials",
+      "loadErrorTitle": "Failed to load credentials",
+      "loadErrorFallback": "Unable to reach the local credential service",
+      "emptyTitle": "No encrypted credentials configured",
+      "emptyDescription": "Add a mail app password, OAuth token, or AI provider API key below. Saved secrets are always shown redacted.",
+      "listAriaLabel": "Configured credentials list",
+      "encryptedBadge": "Encrypted",
+      "unconfiguredBadge": "Not configured",
+      "updateAria": "Update credential {{label}}",
+      "updateButton": "Update",
+      "deleteAria": "Delete credential {{label}}",
+      "redactedNote": "Plaintext redacted (ciphertext stored locally only)",
+      "updatedAt": "Updated {{time}}"
+    },
+    "form": {
+      "editTitle": "Update Encrypted Credential",
+      "createTitle": "Add Encrypted Credential",
+      "cancelEdit": "Cancel update",
+      "editDescription": "Updating \"{{label}}\" ({{id}}). Enter a new secret below; previous values are never echoed.",
+      "createDescription": "Enter a credential ID and secret. Submitting encrypts and saves it immediately and clears the input.",
+      "saveErrorTitle": "Failed to save credential",
+      "saveErrorFallback": "Failed to save credential. Please try again shortly.",
+      "idLabel": "Credential ID",
+      "idPlaceholder": "e.g. mail.gmail.primary",
+      "idRequired": "Please enter a credential ID",
+      "labelField": "Display name",
+      "labelPlaceholder": "e.g. Personal Gmail App Password",
+      "labelRequired": "Please enter a display name",
+      "kindLabel": "Credential type",
+      "kindRequired": "Please select a valid credential type",
+      "providerLabel": "Account or AI Provider",
+      "providerPlaceholder": "e.g. alex.chen@gmail.com / OpenAI",
+      "providerRequired": "Please enter the linked account or AI provider",
+      "secretLabel": "Secret",
+      "secretPlaceholderEdit": "Enter new secret to overwrite (cleared immediately on submit)",
+      "secretPlaceholderCreate": "Enter password, auth code, OAuth token, or API key",
+      "secretRequired": "Please enter the secret value",
+      "saving": "Encrypting & saving...",
+      "submitEdit": "Overwrite Credential",
+      "submitCreate": "Save Encrypted Credential",
+      "toastUpdatedTitle": "Credential updated",
+      "toastSavedTitle": "Credential saved",
+      "toastDescription": "\"{{label}}\" ({{id}}) has been encrypted and saved."
+    }
+  },
+  "ai": {
+    "loadingLabel": "Loading AI engine config",
+    "loadErrorTitle": "Failed to load AI engine config",
+    "loadErrorFallback": "Unable to load AI engine config. Please try again shortly.",
+    "hitRateTitle": "30-Day L0 Local Rule Hit Rate",
+    "hitRateSummary": "{{rate}} · {{calls}} AI calls",
+    "activeRoute": "Active route: {{decision}} / {{generative}}",
+    "saveErrorTitle": "Failed to save config",
+    "saveErrorFallback": "Failed to save AI engine config. Please try again.",
+    "probeErrorFallback": "Slot connectivity probe failed. Please check settings and retry.",
+    "toastSavedTitle": "AI engine config saved",
+    "toastSavedDescription": "AI engine parameters and global preferences have been saved.",
+    "globalCardTitle": "Global Preference Prompt & Safety Guards",
+    "globalCardDescription": "Preferences entered here directly guide email categorization and urgency decisions.",
+    "globalPromptLabel": "Global categorization & notification preferences",
+    "globalPromptCountAria": "Global preference prompt character count",
+    "globalPromptPlaceholder": "e.g. Route bank statements to Finance; keep core PR reviews on Digest; silence promotional newsletters.",
+    "otpBypassLabel": "OTP bypass for silent policy",
+    "otpBypassDescription": "Always deliver login and security verification codes immediately even if the sender or category is set to silent.",
+    "savedStatus": "All changes saved",
+    "saveButton": "Save AI Config",
+    "decision": {
+      "title": "L1 DecisionSlot · System 1 Fast Decision",
+      "description": "Millisecond structured classification, urgency scoring, and confidence gating; email content stays local in Laya mode.",
+      "enabled": "Enabled",
+      "disabled": "Disabled",
+      "switchAria": "Enable System 1 fast decision slot",
+      "providerLabel": "Decision provider",
+      "providerAria": "System 1 decision provider",
+      "credentialAria": "System 1 credential",
+      "credentialEmpty": "None (local keyless)",
+      "endpointLabel": "Endpoint",
+      "endpointAria": "System 1 endpoint",
+      "modelLabel": "Model identifier",
+      "modelAria": "System 1 model identifier",
+      "thresholdLabel": "Confidence threshold (escalates below this to System 2)",
+      "thresholdSliderAria": "System 1 confidence threshold slider",
+      "thresholdNumberAria": "System 1 confidence threshold value",
+      "probeButtonAria": "Test System 1 connection & latency",
+      "providers": {
+        "layaLocal": "Laya Local Sidecar",
+        "jevApi": "Jev API",
+        "disabled": "Disabled"
+      }
+    },
+    "generative": {
+      "title": "L2 GenerativeSlot · System 2 Generative Model",
+      "description": "Handles low-confidence deep triage, semantic corrections, and distillation summaries via direct API, Ollama, or local AI CLI.",
+      "cliBadge": "Desktop CLI",
+      "apiBadge": "Direct API",
+      "providerLabel": "Generative provider",
+      "providerAria": "System 2 generative provider",
+      "cliPresetLabel": "CLI preset",
+      "cliPresetAria": "AI CLI preset",
+      "credentialAria": "System 2 credential",
+      "credentialEmpty": "None (Ollama / local keyless)",
+      "cliCommandLabel": "CLI command path or binary",
+      "cliCommandAria": "AI CLI command path",
+      "cliCommandPlaceholder": "e.g. agy / codex / /usr/local/bin/my-ai-cli",
+      "cliExtraArgsLabel": "Extra CLI arguments (passed directly without shell interpolation)",
+      "cliExtraArgAria": "Add CLI extra argument",
+      "cliExtraArgPlaceholder": "e.g. --model or --json, press Enter to add",
+      "addArgButton": "Add arg",
+      "removeArgAria": "Remove argument {{arg}}",
+      "noExtraArgs": "No extra arguments configured.",
+      "endpointLabel": "API endpoint",
+      "endpointAria": "System 2 API endpoint",
+      "modelLabel": "Model identifier",
+      "modelAria": "System 2 model identifier",
+      "probeButtonAria": "Test System 2 connection & latency",
+      "providers": {
+        "openai": "OpenAI",
+        "anthropic": "Anthropic",
+        "openaiCompatible": "OpenAI Compatible",
+        "ollama": "Ollama Local",
+        "aiCli": "Local AI CLI"
+      },
+      "cliPresets": {
+        "custom": "Custom command"
+      }
+    },
+    "probe": {
+      "title": "Connectivity Probe & Latency Check",
+      "probingButton": "Probing...",
+      "probeButton": "Test connection & latency",
+      "unsavedNotice": "Unsaved slot changes detected. Save AI configuration before probing.",
+      "probingStatus": "Testing {{slot}} slot connectivity and latency...",
+      "errorFallback": "Probe failed",
+      "okLabel": "Connected",
+      "unavailableLabel": "Unavailable",
+      "discoveredModels": "Available models detected (click to select):",
+      "discoveredCliTargets": "Available CLI targets detected:"
+    }
+  },
+  "notifications": {
+    "loadingLabel": "Loading Breeze notification policy",
+    "loadErrorTitle": "Failed to load notification policy",
+    "loadErrorFallback": "Unable to load notification policy. Please try again shortly.",
+    "saveErrorTitle": "Failed to save notification policy",
+    "saveErrorFallback": "Failed to save Breeze notification policy. Please try again.",
+    "toastSavedTitle": "Notification policy saved",
+    "toastSavedDescription": "Digest cadence, quiet hours, and OTP bypass rules are now active.",
+    "intervalError": "Digest interval must be an integer between 1 and 1440 minutes",
+    "fixedTimeFormatError": "Use 24-hour HH:mm format (e.g. 09:00 or 18:30)",
+    "fixedTimeLimitError": "Up to {{max}} fixed delivery times are supported",
+    "quietHoursError": "Please enter valid quiet hours start and end times (24h HH:mm)",
+    "osPermission": {
+      "title": "OS Notification Permission & Click-to-Open",
+      "grantedBadge": "Allowed",
+      "deniedBadge": "Blocked in System Settings",
+      "unsupportedBadge": "Not running from app bundle",
+      "pendingBadge": "Permission needed",
+      "grantedDesc": "Desktop notifications appear for instant mail or Breeze digests; clicking opens the target message directly.",
+      "deniedDesc": "Notifications are currently blocked by the OS. Allow Tuulik in System Settings → Notifications to enable desktop alerts.",
+      "unsupportedDesc": "Not launched from the desktop app bundle; only basic reminders are available.",
+      "pendingDesc": "Request OS notification permission below so clicking desktop notifications opens the corresponding message.",
+      "unsupportedAlertTitle": "System notification icons and click-to-open are unavailable",
+      "unsupportedAlertDesc": "Tuulik is not running inside a desktop app bundle. Launch from the installed Tuulik app for full OS notification support.",
+      "requesting": "Requesting...",
+      "allowButton": "Allow Notifications"
+    },
+    "digest": {
+      "title": "Digest Summary Cadence",
+      "description": "Non-instant messages are batched at intervals or fixed times into a calm summary notification.",
+      "intervalLabel": "Digest interval (minutes)",
+      "presetMinutes": "{{minutes}} min",
+      "customIntervalAria": "Custom digest interval (minutes)",
+      "minutesUnit": "min",
+      "deliveryModeLabel": "Digest delivery mode",
+      "deliveryModeDescription": "Choose how grouped non-instant notifications appear on your desktop.",
+      "modes": {
+        "nativeThreadStack": {
+          "label": "Grouped Thread Stack",
+          "description": "Stacks up to 5 recent messages per account so you can open or quick-reply individually, plus an overflow summary."
+        },
+        "singleSummaryCard": {
+          "label": "Single Summary Drawer",
+          "description": "Sends one combined alert per batch; clicking opens the in-app digest drawer for all messages."
+        }
+      },
+      "fixedTimesLabel": "Fixed digest delivery times (24-hour HH:mm)",
+      "fixedTimesInputAria": "Add fixed delivery time",
+      "fixedTimesPlaceholder": "e.g. 20:30",
+      "addTimeButton": "Add time",
+      "fixedTimesListAria": "Configured fixed delivery times",
+      "removeTimeAria": "Remove delivery time {{time}}",
+      "noFixedTimes": "No fixed times configured; digests will follow the interval above."
+    },
+    "quietHours": {
+      "title": "Quiet Hours",
+      "description": "Pause routine desktop notifications during night or focus hours and deliver a catch-up digest afterward.",
+      "switchAria": "Enable quiet hours",
+      "startLabel": "Start time",
+      "startAria": "Quiet hours start time",
+      "endLabel": "End time",
+      "endAria": "Quiet hours end time"
+    },
+    "otp": {
+      "title": "Verification Code Bypass",
+      "bypassQuietLabel": "Bypass quiet hours for OTPs",
+      "bypassQuietDescription": "Deliver login and security verification codes immediately even during quiet hours.",
+      "bypassSilentLabel": "Bypass silent policy for OTPs",
+      "bypassSilentDescription": "Keep one-time verification codes on Instant delivery even if the sender or category is silenced."
+    },
+    "savedStatus": "Policy is active and synced",
+    "saveButton": "Save Policy"
+  },
+  "rules": {
+    "loadingLabel": "Loading rules & AI memory",
+    "loadErrorTitle": "Failed to load rules & AI memory",
+    "loadErrorFallback": "Unable to load rules and AI memory. Please try again shortly.",
+    "hardRulesTitle": "L0 Local Hard Rules",
+    "hardRulesEmptyTitle": "No L0 local hard rules yet",
+    "hardRulesEmptyDescription": "In the reading pane, adjust triage and pin by sender or domain to create zero-token instant local rules.",
+    "disabledBadge": "Disabled",
+    "followCategoryDefault": "Category default",
+    "hitCount": "{{count}} hits",
+    "createdAt": "Created {{time}}",
+    "revokeRuleAria": "Revoke rule: {{value}}",
+    "revokeButton": "Revoke",
+    "memoriesTitle": "AI Semantic Correction Memories",
+    "memoriesEmptyTitle": "No semantic correction memories yet",
+    "memoriesEmptyDescription": "For multi-purpose senders (e.g. platform alerts), choose \"Teach AI this semantic pattern\" in the triage popover.",
+    "uncategorized": "Uncategorized",
+    "revokeMemoryAria": "Revoke semantic memory: {{pattern}}",
+    "scheduleTitle": "Multi-Tier Distillation Schedule",
+    "nextSchedule": "Next run: {{time}}",
+    "scheduleDescription": "Daily 03:00 promotes high-frequency sender rules · Weekly Sun 04:00 prunes stale rules · Monthly 1st 04:30 refreshes user preference profile.",
+    "toastRuleDeletedTitle": "L0 local rule revoked",
+    "toastRuleDeletedDescription": "Removed \"{{type}}: {{value}}\".",
+    "toastRuleMissingTitle": "Rule no longer exists",
+    "toastRuleMissingDescription": "This rule may have already been removed; list refreshed.",
+    "toastRuleDeleteErrorTitle": "Failed to revoke rule",
+    "toastRuleDeleteErrorFallback": "Unable to revoke rule. Please try again.",
+    "toastMemoryDeletedTitle": "Semantic memory revoked",
+    "toastMemoryDeletedDescription": "Removed \"{{domain}} · {{pattern}}\".",
+    "toastMemoryMissingTitle": "Memory no longer exists",
+    "toastMemoryMissingDescription": "This semantic memory may have already been removed; list refreshed.",
+    "toastMemoryDeleteErrorTitle": "Failed to revoke semantic memory",
+    "toastMemoryDeleteErrorFallback": "Unable to revoke semantic memory. Please try again.",
+    "matchTypes": {
+      "sender": "Sender",
+      "domain": "Domain",
+      "listId": "Mailing List",
+      "subjectKeyword": "Subject Keyword"
+    },
+    "sources": {
+      "userMark": "User Mark",
+      "dailyDistill": "Daily Distill",
+      "weeklyDistill": "Weekly Distill",
+      "monthlyDistill": "Monthly Distill",
+      "mcpClient": "MCP Client"
+    }
+  },
+  "analytics": {
+    "windows": {
+      "days7": "Last 7 days",
+      "days30": "Last 30 days",
+      "days90": "Last 90 days"
+    },
+    "triggers": {
+      "daily": "Run Daily Distill",
+      "weekly": "Run Weekly Distill",
+      "monthly": "Run Monthly Distill"
+    },
+    "tiers": {
+      "daily": "Daily Distill",
+      "weekly": "Weekly Distill",
+      "monthly": "Monthly Distill"
+    },
+    "statuses": {
+      "running": "Running",
+      "completed": "Completed",
+      "failed": "Failed"
+    },
+    "toastTierCompleted": "{{tier}} completed",
+    "triggerErrorFallback": "Failed to run {{tier}}. Please try again.",
+    "ledgerTitle": "Analytics & Cost Ledger",
+    "windowAriaLabel": "Analytics time window",
+    "statsLoadingLabel": "Loading analytics stats",
+    "statsErrorTitle": "Failed to load analytics ledger",
+    "statsErrorFallback": "Unable to load analytics stats. Please try again shortly.",
+    "l0HitRateWindow": "L0 Local Rule Interception ({{days}}d)",
+    "l0HitRateAria": "L0 local rule hit rate",
+    "layeredShareAria": "L0 L1 L2 layered call breakdown",
+    "l0ShareTooltip": "L0 Hard Rules {{share}}%",
+    "l1ShareTooltip": "L1 Decision {{share}}%",
+    "l2ShareTooltip": "L2 LLM {{share}}%",
+    "l0Label": "L0 Hard Rules",
+    "l1Label": "L1 Fast Decision",
+    "l2Label": "L2 LLM Inference",
+    "tokensSavedTitle": "Estimated Tokens Saved",
+    "tokenBreakdown": "Actual Prompt {{prompt}} · Completion {{completion}}",
+    "throughputTitle": "Triage Throughput & Feedback",
+    "throughputValue": "{{analyzed}} msgs · {{latency}}",
+    "feedbackBreakdown": "{{marks}} user marks · {{corrected}} AI corrections",
+    "profileTitle": "Active Monthly User Preference Profile",
+    "profileErrorTitle": "Failed to load user profile",
+    "profileErrorFallback": "Unable to load distillation runs and user profile.",
+    "profileEmptyTitle": "No monthly user profile generated yet",
+    "profileEmptyDescription": "Running monthly distillation summarizes semantic memories and reading behavior into a <=500-token global profile.",
+    "profileCompliant": "· Within budget",
+    "profileExceeded": "· Over limit",
+    "profileUpdatedAt": "Updated {{time}}",
+    "profileSourceRun": "Source batch: ",
+    "profileManualInit": "Manual initialization",
+    "runsSectionAria": "Distillation runs review and rollback",
+    "runsTitle": "Distillation Execution History",
+    "runningButton": "Running...",
+    "triggerErrorTitle": "Manual distillation failed",
+    "rollbackSuccessTitle": "Rolled back batch {{runId}}",
+    "rollbackSuccessDescription": "Restored {{count}} rule(s){{profileNote}}.",
+    "rollbackProfileNote": " · Profile restored to v{{version}}",
+    "runsLoadingLabel": "Loading distillation runs",
+    "runsErrorTitle": "Failed to load distillation history",
+    "runsErrorFallback": "Unable to load distillation history. Please try again shortly.",
+    "runsEmptyTitle": "No distillation runs recorded",
+    "runsEmptyDescription": "Click any tier button above to run daily, weekly, or monthly distillation now.",
+    "rolledBackBadge": "Rolled back · {{time}}",
+    "runAnalyzed": "{{count}} analyzed",
+    "runRulesCreated": "{{count}} rules added",
+    "runRulesDisabled": "{{count}} rules disabled",
+    "runProposalsQueued": "{{count}} proposals queued",
+    "rollbackAria": "Roll back batch: {{id}}",
+    "rollbackButton": "Roll back"
+  },
+  "page": {
+    "returnToInbox": "Back to Inbox",
+    "headerTitle": "Tuulik Settings · {{label}}",
+    "switchLightTheme": "Switch to light theme",
+    "switchDarkTheme": "Switch to dark theme",
+    "sidebarAriaLabel": "Settings navigation",
+    "menuAriaLabel": "Settings menu",
+    "eyebrow": "Preferences & Control Plane"
+  },
+  "tabs": {
+    "general": {
+      "label": "General & Theme",
+      "shortLabel": "General",
+      "description": "Manage OS autostart, background daemon behavior, and light or dark themes"
+    },
+    "accounts": {
+      "label": "Mail Accounts",
+      "shortLabel": "Accounts",
+      "description": "Check connected mailbox statuses, trigger sync, add new accounts, or disconnect local links"
+    },
+    "credentials": {
+      "label": "Credentials",
+      "shortLabel": "Credentials",
+      "description": "Manage locally encrypted mailbox tokens and AI service API keys"
+    },
+    "ai": {
+      "label": "AI Engine",
+      "shortLabel": "AI Engine",
+      "description": "Configure dual-slot routing for L1 DecisionSlot (Laya/Jev) and L2 GenerativeSlot"
+    },
+    "notifications": {
+      "label": "Notification Policy",
+      "shortLabel": "Alerts",
+      "description": "Configure digest cadence, quiet hours, and instant verification code bypass guardrails"
+    },
+    "rules": {
+      "label": "Rules & AI Memory",
+      "shortLabel": "Rules",
+      "description": "Review or revoke zero-token L0 hard rules and AI semantic correction memories"
+    },
+    "analytics": {
+      "label": "Analytics & Distillation",
+      "shortLabel": "Analytics",
+      "description": "Inspect L0 hit rates and token savings, and run or roll back daily, weekly, or monthly distillation"
+    }
+  },
+  "queryErrors": {
+    "operationFailed": "Operation failed. Please try again later.",
+    "credentialSaveFailed": "Failed to save credential. Please try again later.",
+    "credentialSaveInFlight": "Credential save is already in progress. Please avoid duplicate submissions.",
+    "credentialDeleteFailed": "Failed to delete credential. Please try again later.",
+    "accountAddFailed": "Failed to add mail account. Check your settings and credentials, then try again.",
+    "accountAddInFlight": "Adding mail account is already in progress. Please avoid duplicate submissions.",
+    "connectionTestFailed": "Connection test failed. Please check server settings and credentials.",
+    "oauthAbnormal": "Unexpected browser OAuth2 authorization state.",
+    "oauthFailed": "Browser OAuth2 authorization failed. Retry or use an app password instead.",
+    "accountDeleteFailed": "Failed to delete account. Please try again later.",
+    "autostartUpdateFailed": "Failed to update launch-at-login setting. Please try again later.",
+    "aiConfigSaveFailed": "Failed to save AI engine configuration. Please try again later.",
+    "aiSlotTestFailed": "AI slot connection test failed. Please check the endpoint and credentials.",
+    "ruleRevokeFailed": "Failed to revoke rule. Please try again later.",
+    "notificationPolicySaveFailed": "Failed to save notification policy. Please try again later.",
+    "triageAdjustFailed": "Failed to adjust category and alert mode. Please try again later.",
+    "analyticsStatsLoadFailed": "Failed to load analytics statistics. Please try again later.",
+    "distillationRunsLoadFailed": "Failed to load rule distillation runs. Please try again later.",
+    "distillationTriggerFailed": "Failed to trigger rule distillation. Please try again later.",
+    "distillationRollbackFailed": "Failed to roll back distillation batch. Please try again later."
+  }
+}

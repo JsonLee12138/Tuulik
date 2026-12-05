@@ -21,6 +21,7 @@ import {
   type DaemonEventListener,
 } from "@/hooks/use-daemon-events";
 import { THEME_STORAGE_KEY } from "@/lib/theme";
+import { i18n } from "@/lib/i18n";
 import { useCreateAccount } from "@/services/queries/accounts";
 import { tuulikQueryKeys } from "@/services/queries/workbench";
 import {
@@ -171,7 +172,12 @@ describe("TuulikWorkbench Phase 2 Unified Inbox & Sandbox", () => {
 
   it("auto-marks unread message as read on selection and supports manual read/unread toggle & manual sync", async () => {
     const user = userEvent.setup();
-    const transport = new BrowserMockTransport();
+    const transport = new BrowserMockTransport({
+      accounts: DEFAULT_MOCK_ACCOUNTS.map((account) => ({
+        ...account,
+        syncStatus: "idle" as const,
+      })),
+    });
     const markReadSpy = vi.spyOn(transport, "markMessageRead");
     const syncSpy = vi.spyOn(transport, "triggerAccountSync");
 
@@ -199,12 +205,12 @@ describe("TuulikWorkbench Phase 2 Unified Inbox & Sandbox", () => {
       });
     });
 
-    // Trigger manual sync from toolbar
+    // Trigger manual sync from icon-only toolbar button (no fake completion toast before daemon event)
     await user.click(screen.getByRole("button", { name: "同步邮件" }));
     await waitFor(() => {
       expect(syncSpy).toHaveBeenCalledWith({});
     });
-    expect(await screen.findByText("邮件同步完成")).toBeInTheDocument();
+    expect(screen.queryByText("邮件同步完成")).not.toBeInTheDocument();
   });
 
   it("opens Cmd/Ctrl+K search, finds a message via FTS5, and opens it in ReadingPane", async () => {
@@ -252,7 +258,9 @@ describe("TuulikWorkbench Phase 2 Unified Inbox & Sandbox", () => {
     await user.click(within(nav).getByRole("button", { name: "添加账号" }));
     const emailInput = await screen.findByLabelText("邮箱地址");
     await user.type(emailInput, "demo@163.com");
-    expect(await screen.findByText("RFC 2971 ID 兼容")).toBeInTheDocument();
+    expect(
+      await screen.findByText("RFC 2971 ID 兼容", undefined, { timeout: 4000 }),
+    ).toBeInTheDocument();
 
     await user.type(screen.getByLabelText("客户端授权码"), "AUTH163CODE9988");
     await user.click(screen.getByRole("button", { name: "确认添加并同步" }));
@@ -503,8 +511,15 @@ describe("TuulikWorkbench Phase 2 Unified Inbox & Sandbox", () => {
 
     renderWorkbench(failingTransport);
 
-    expect(await screen.findByText("邮件列表加载失败")).toBeInTheDocument();
-    expect(screen.getByText("IPC socket timeout")).toBeInTheDocument();
+    expect(await screen.findByText("暂时无法读取邮件列表")).toBeInTheDocument();
+    expect(
+      screen.getByText("连接邮局服务器超时，请检查网络后重试"),
+    ).toBeInTheDocument();
+    expect(document.body.textContent).not.toContain("IPC");
+    expect(document.body.textContent).not.toContain("TimedOut");
+    expect(
+      screen.getByRole("region", { name: "邮件列表" }).querySelector('[data-slot="alert"]'),
+    ).toBeNull();
 
     const statusBar = screen.getByLabelText("工作台状态条");
     expect(within(statusBar).getByText("后台同步服务暂时不可用")).toBeInTheDocument();
@@ -649,11 +664,13 @@ describe("TuulikWorkbench Phase 2 Unified Inbox & Sandbox", () => {
 
     renderWorkbench(transport);
 
-    expect(await screen.findByText("邮件列表加载失败")).toBeInTheDocument();
+    expect(await screen.findByText("暂时无法读取邮件列表")).toBeInTheDocument();
     expect(
-      screen.getByText("IPC daemon auth failed: token=[已脱敏] on socket"),
+      screen.getByText("邮箱登录凭证已失效，请在设置中重新授权或更新密码"),
     ).toBeInTheDocument();
     expect(document.body.textContent).not.toContain(rawSecret);
+    expect(document.body.textContent).not.toContain("IPC");
+    expect(document.body.textContent).not.toContain("daemon");
   });
 
   it("Nit #2: moves DOM focus on ArrowDown/ArrowUp in message list while ignoring row action buttons", async () => {
@@ -1258,6 +1275,375 @@ describe("TuulikWorkbench Phase 2 Unified Inbox & Sandbox", () => {
         name: "双十二云主机限时 1.5 折，新老同享续费礼包",
       }),
     ).toBeInTheDocument();
+  });
+
+  it("JSO-453: renders icon-only toolbar sync button, computes scope-aware isSyncing, guards clicks, and updates via accountStateChanged immediately", async () => {
+    const user = userEvent.setup();
+    const transport = new BrowserMockTransport();
+    const syncSpy = vi.spyOn(transport, "triggerAccountSync");
+
+    let emitDaemon!: (evt: { payload: DaemonEventPayload }) => void;
+    const mockListenDaemon: DaemonEventListener = vi.fn(
+      async (_name, handler) => {
+        emitDaemon = handler;
+        return () => {};
+      },
+    );
+
+    function WorkbenchWithEvents() {
+      useDaemonEvents({
+        enabled: true,
+        listenFn: mockListenDaemon,
+      });
+      return <TuulikWorkbench />;
+    }
+
+    const queryClient = createTestQueryClient();
+    const rootRoute = createRootRoute({
+      component: () => (
+        <NotificationNavigationProvider enableEventListener={false}>
+          <Outlet />
+        </NotificationNavigationProvider>
+      ),
+    });
+    const indexRoute = createRoute({
+      getParentRoute: () => rootRoute,
+      path: "/",
+      component: () => <WorkbenchWithEvents />,
+    });
+    const router = createRouter({
+      routeTree: rootRoute.addChildren([indexRoute]),
+      history: createMemoryHistory({ initialEntries: ["/"] }),
+    });
+
+    render(
+      <AppProviders
+        queryClient={queryClient}
+        transport={transport}
+        defaultThemePreference="light"
+      >
+        <RouterProvider router={router} />
+      </AppProviders>,
+    );
+
+    await waitFor(() => {
+      expect(mockListenDaemon).toHaveBeenCalledTimes(1);
+    });
+
+    // Unified inbox includes acc-feishu-work (syncing) -> icon-only button is busy & aria-disabled, no visible text span
+    const syncingBtn = await screen.findByRole("button", { name: "正在同步邮件" });
+    expect(syncingBtn).toHaveAttribute("aria-busy", "true");
+    expect(syncingBtn).toHaveAttribute("aria-disabled", "true");
+    expect(syncingBtn.textContent).toBe("");
+    await user.click(syncingBtn);
+    expect(syncSpy).not.toHaveBeenCalled();
+
+    // Switching to idle account acc-gmail-personal makes scoped isSyncing false
+    const nav = screen.getByRole("navigation", { name: "Tuulik 导航栏" });
+    await user.click(within(nav).getByRole("button", { name: /个人主邮箱/ }));
+    const idleBtn = await screen.findByRole("button", { name: "同步邮件" });
+    expect(idleBtn).toHaveAttribute("aria-busy", "false");
+    expect(idleBtn).toHaveAttribute("aria-disabled", "false");
+    expect(idleBtn.textContent).toBe("");
+
+    // Emit accountStateChanged -> immediately sets acc-gmail-personal to syncing via setQueryData
+    act(() => {
+      emitDaemon({
+        payload: {
+          event: "accountStateChanged",
+          accountId: "acc-gmail-personal",
+          email: "alex.chen@gmail.com",
+          state: "syncing",
+          syncStatus: "syncing",
+          lastSyncAt: "2026-12-03T15:00:00+08:00",
+          lastError: null,
+        },
+      });
+    });
+
+    const liveSyncingBtn = await screen.findByRole("button", {
+      name: "正在同步邮件",
+    });
+    expect(liveSyncingBtn).toHaveAttribute("aria-busy", "true");
+    expect(liveSyncingBtn).toHaveAttribute("aria-disabled", "true");
+
+    // Emit completion + notificationToast with raw technical jargon -> returns idle cleanly & sanitizes toast
+    act(() => {
+      emitDaemon({
+        payload: {
+          event: "accountStateChanged",
+          accountId: "acc-gmail-personal",
+          email: "alex.chen@gmail.com",
+          state: "idle",
+          syncStatus: "idle",
+          lastSyncAt: "2026-12-03T15:01:00+08:00",
+          lastError: null,
+        },
+      });
+      emitDaemon({
+        payload: {
+          event: "notificationToast",
+          kind: "warning",
+          title: "同步状态提醒",
+          description: "Daemon IPC TimedOut stage=fetch",
+        },
+      });
+      emitDaemon({
+        payload: {
+          event: "notificationToast",
+          kind: "error",
+          title: "未捕获通道异常",
+          description: "Rust panic in tokio worker api_key=sk-live999",
+        },
+      });
+      emitDaemon({
+        payload: {
+          event: "notificationToast",
+          kind: "info",
+          title: "常规通知",
+          description: "Connected to Gmail folder",
+        },
+      });
+    });
+
+    const idleAgainBtn = await screen.findByRole("button", { name: "同步邮件" });
+    expect(idleAgainBtn).toHaveAttribute("aria-busy", "false");
+    expect(
+      await screen.findByText("连接邮局服务器超时，请检查网络后重试"),
+    ).toBeInTheDocument();
+    expect(
+      await screen.findByText("邮件同步暂时不可用，请检查网络或邮箱设置后重试"),
+    ).toBeInTheDocument();
+    expect(
+      await screen.findByText("Connected to Gmail folder"),
+    ).toBeInTheDocument();
+    expect(document.body.textContent).not.toContain("tokio");
+    expect(document.body.textContent).not.toContain("sk-live999");
+  });
+
+  it("JSO-453: keeps cached list visible on background query error and renders zero inline sidebar error bars", async () => {
+    const user = userEvent.setup();
+    const transport = new BrowserMockTransport({
+      accounts: DEFAULT_MOCK_ACCOUNTS.map((account, index) =>
+        index === 0
+          ? {
+              ...account,
+              syncStatus: "error" as const,
+              lastError: "Daemon IPC TimedOut stage=imap_fetch",
+            }
+          : { ...account, syncStatus: "idle" as const },
+      ),
+    });
+
+    const baseListMessages = transport.listMessages.bind(transport);
+    let failRefetch = false;
+    vi.spyOn(transport, "listMessages").mockImplementation(async (input) => {
+      if (failRefetch) {
+        throw new Error("Daemon IPC TimedOut on socket");
+      }
+      return baseListMessages(input);
+    });
+
+    renderWorkbench(transport);
+
+    const listRegion = await screen.findByRole("region", { name: "邮件列表" });
+    expect(
+      await within(listRegion).findByText("登录校验验证码 849216（5 分钟内有效）"),
+    ).toBeInTheDocument();
+
+    // Sidebar displays concise status badge instead of raw technical lastError banner
+    const nav = screen.getByRole("navigation", { name: "Tuulik 导航栏" });
+    expect(within(nav).getByText("连接异常")).toBeInTheDocument();
+    expect(nav.textContent).not.toContain("IPC");
+    expect(nav.textContent).not.toContain("TimedOut");
+    expect(nav.querySelector('[role="alert"]')).toBeNull();
+
+    // Even if refresh list query rejects while cached rows exist, cached rows remain rendered without destructive error block
+    failRefetch = true;
+    await user.click(screen.getByRole("button", { name: "仅未读" }));
+    expect(
+      within(listRegion).queryByRole("heading", { name: "暂时无法读取邮件列表" }),
+    ).not.toBeInTheDocument();
+    expect(listRegion.querySelector('[data-slot="alert"]')).toBeNull();
+  });
+
+  it("JSO-453: lazy-pulls secondary folders once per scope, paginates older remote mail, and supports en locale switching", async () => {
+    const user = userEvent.setup();
+    const transport = new BrowserMockTransport({
+      accounts: DEFAULT_MOCK_ACCOUNTS.map((a) => ({
+        ...a,
+        syncStatus: "idle" as const,
+      })),
+      folderSyncStates: [
+        {
+          accountId: "acc-gmail-personal",
+          folderRole: "spam",
+          initialSyncCompleted: false,
+          hasMoreRemote: true,
+          backfillOldestUid: null,
+        },
+        {
+          accountId: "acc-gmail-personal",
+          folderRole: "trash",
+          initialSyncCompleted: true,
+          hasMoreRemote: true,
+          backfillOldestUid: 1200,
+        },
+      ],
+    });
+    const syncSpy = vi.spyOn(transport, "triggerAccountSync");
+
+    renderWorkbench(transport);
+    const nav = screen.getByRole("navigation", { name: "Tuulik 导航栏" });
+
+    // Entering Spam with !initialSyncCompleted triggers one lazy pull
+    await user.click(within(nav).getByRole("button", { name: /垃圾信箱/ }));
+    await waitFor(() => {
+      expect(syncSpy).toHaveBeenCalledWith({
+        folderRole: "spam",
+        fetchOlder: false,
+      });
+    });
+
+    // Re-visiting Spam does not duplicate initial pull, and Trash with hasMoreRemote shows Load Older button
+    syncSpy.mockClear();
+    await user.click(within(nav).getByRole("button", { name: /^收件箱/ }));
+    await user.click(within(nav).getByRole("button", { name: /垃圾信箱/ }));
+    expect(syncSpy).not.toHaveBeenCalled();
+
+    await user.click(within(nav).getByRole("button", { name: /个人主邮箱/ }));
+    await user.click(within(nav).getByRole("button", { name: /回收站/ }));
+    const loadOlderBtn = await screen.findByRole("button", { name: "加载更早邮件" });
+    await user.click(loadOlderBtn);
+    await waitFor(() => {
+      expect(syncSpy).toHaveBeenCalledWith({
+        accountId: "acc-gmail-personal",
+        folderRole: "trash",
+        fetchOlder: true,
+      });
+    });
+
+    // Dynamic x18n switching to English updates folders, categories, and toolbar sync aria-label
+    await act(async () => {
+      await i18n.changeLanguage("en");
+    });
+    expect(
+      await within(nav).findByRole("button", { name: /Trash/ }),
+    ).toBeInTheDocument();
+    expect(within(nav).getByRole("button", { name: /Spam/ })).toBeInTheDocument();
+    expect(
+      within(nav).getByRole("button", { name: /Verification/ }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Sync mail" }),
+    ).toBeInTheDocument();
+
+    await act(async () => {
+      await i18n.changeLanguage("zh-CN");
+    });
+  });
+
+  it("JSO-453: passes folderRole on manual secondary folder sync and guards failed fetchOlder against scroll retry loops", async () => {
+    const user = userEvent.setup();
+    const spamMessages = Array.from({ length: 18 }, (_, index) => ({
+      id: `msg-spam-${index + 1}`,
+      accountId: "acc-gmail-personal",
+      threadId: `thread-spam-${index + 1}`,
+      categoryId: "spam",
+      fromName: "Bulk Sender",
+      fromEmail: `spam-${index + 1}@example.invalid`,
+      toEmails: ["alex.chen@gmail.com"],
+      ccEmails: [],
+      subject: `垃圾邮件测试条目 ${index + 1}`,
+      bodyText: "正文内容",
+      sanitizedHtmlUrl: "about:blank",
+      hasRemoteImages: false,
+      remoteImageCount: 0,
+      attachments: [],
+      receivedAt: `2026-12-03T10:${String(59 - index).padStart(2, "0")}:00+08:00`,
+      urgency: "silent" as const,
+      isRead: true,
+      folderRole: "spam" as const,
+      isStarred: false,
+    }));
+
+    const transport = new BrowserMockTransport({
+      accounts: DEFAULT_MOCK_ACCOUNTS.map((a) => ({
+        ...a,
+        syncStatus: "idle" as const,
+      })),
+      spamMessages,
+      folderSyncStates: [
+        {
+          accountId: "acc-gmail-personal",
+          folderRole: "spam",
+          initialSyncCompleted: true,
+          hasMoreRemote: true,
+          backfillOldestUid: 500,
+        },
+      ],
+    });
+
+    const baseTrigger = transport.triggerAccountSync.bind(transport);
+    let failOlderOnce = true;
+    const syncSpy = vi
+      .spyOn(transport, "triggerAccountSync")
+      .mockImplementation(async (input = {}) => {
+        if (input.fetchOlder && failOlderOnce) {
+          failOlderOnce = false;
+          throw new Error("Daemon IPC TimedOut stage=fetch_older");
+        }
+        return baseTrigger(input);
+      });
+
+    renderWorkbench(transport);
+    const nav = screen.getByRole("navigation", { name: "Tuulik 导航栏" });
+    await user.click(within(nav).getByRole("button", { name: /垃圾信箱/ }));
+    expect(
+      await screen.findByRole("heading", { level: 1, name: "垃圾信箱" }),
+    ).toBeInTheDocument();
+
+    // Clicking top-bar sync in secondary folder passes folderRole: "spam", fetchOlder: false
+    await user.click(screen.getByRole("button", { name: "同步邮件" }));
+    await waitFor(() => {
+      expect(syncSpy).toHaveBeenCalledWith({
+        folderRole: "spam",
+        fetchOlder: false,
+      });
+    });
+
+    // Scroll to bottom -> auto fetchOlder fails once and NEVER enters an infinite retry loop
+    syncSpy.mockClear();
+    const scroller = screen.getByTestId("message-list-scroll");
+    act(() => {
+      Object.defineProperty(scroller, "scrollTop", {
+        value: 1400,
+        writable: true,
+        configurable: true,
+      });
+      fireEvent.scroll(scroller);
+    });
+
+    const retryOlderBtn = await screen.findByRole("button", {
+      name: "重试加载更早邮件",
+    });
+    expect(retryOlderBtn).toBeInTheDocument();
+
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 80));
+    });
+    expect(syncSpy).toHaveBeenCalledTimes(1);
+    expect(syncSpy).toHaveBeenCalledWith({
+      accountId: "acc-gmail-personal",
+      folderRole: "spam",
+      fetchOlder: true,
+    });
+
+    // Manual retry succeeds cleanly
+    await user.click(retryOlderBtn);
+    await waitFor(() => {
+      expect(syncSpy).toHaveBeenCalledTimes(2);
+    });
   });
 
   it("prevents fixed shrink-0 list column overflow on narrow desktop split and caps cleanup/batch bar heights", async () => {

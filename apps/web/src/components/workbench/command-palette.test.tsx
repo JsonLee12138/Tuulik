@@ -126,7 +126,10 @@ describe("CommandPalette (Phase 2 FTS5 Real-Time Search)", () => {
       "输入关键词全文检索邮件，或输入命令、账号、分类...",
     );
     await user.type(input, "broken-query");
-    expect(await screen.findByText("FTS5 index locked")).toBeInTheDocument();
+    expect(
+      await screen.findByText("请求过于频繁或邮箱服务繁忙，请稍后再试"),
+    ).toBeInTheDocument();
+    expect(document.body.textContent).not.toContain("FTS5");
 
     await user.click(screen.getByRole("button", { name: "重试" }));
     expect(

@@ -1,4 +1,5 @@
 import { ExternalLinkIcon, ShieldCheckIcon } from "lucide-react";
+import { useTranslation } from "react-i18next";
 import { Input } from "@/components/ui/input";
 import type { SecretFieldCopy } from "./provider-presets";
 
@@ -21,6 +22,7 @@ export function PasswordCredentialSection({
   disabled,
   onChangeSecret,
 }: PasswordCredentialSectionProps) {
+  const { t } = useTranslation("dialogs");
   return (
     <div className="space-y-2.5">
       <div className="rounded-lg border border-border/80 bg-muted/30 px-3 py-2.5 text-xs">
@@ -35,7 +37,7 @@ export function PasswordCredentialSection({
               rel="noopener noreferrer"
               className="inline-flex items-center gap-1 text-[11px] font-medium text-primary underline-offset-4 hover:underline"
             >
-              <span>获取授权码指引</span>
+              <span>{t("addAccount.passwordSection.helpLink")}</span>
               <ExternalLinkIcon className="size-3" aria-hidden="true" />
             </a>
           )}
@@ -78,7 +80,7 @@ export function PasswordCredentialSection({
         )}
         <p className="flex items-center gap-1 text-[11px] text-muted-foreground">
           <ShieldCheckIcon className="size-3 shrink-0" aria-hidden="true" />
-          零明文留存：提交成功后立即清空输入框，前端不写入任何本地存储。
+          {t("addAccount.passwordSection.zeroPlaintextNote")}
         </p>
       </div>
     </div>

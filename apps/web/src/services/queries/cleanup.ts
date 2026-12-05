@@ -19,6 +19,7 @@ import type {
   UnsubscribeSenderResult,
 } from "@/services/transport";
 import { useTuulikTransport } from "@/services/transport/context";
+import { i18n } from "@/lib/i18n";
 import { sanitizeCredentialError } from "./credentials";
 import type { MessageListInfiniteData } from "./messages";
 import { tuulikQueryKeys } from "./workbench";
@@ -35,7 +36,11 @@ export function cleanupPlanQueryOptions(
         return await transport.planCleanup(input);
       } catch (error) {
         throw new Error(
-          sanitizeCredentialError(error, undefined, "生成清理预览失败，请稍后重试"),
+          sanitizeCredentialError(
+            error,
+            undefined,
+            i18n.t("dialogs:queryErrors.cleanupPreviewFailed"),
+          ),
         );
       }
     },
@@ -57,7 +62,11 @@ export function useExecuteCleanup() {
         return await transport.executeCleanup(input);
       } catch (error) {
         throw new Error(
-          sanitizeCredentialError(error, undefined, "执行批量清理失败，请稍后重试"),
+          sanitizeCredentialError(
+            error,
+            undefined,
+            i18n.t("dialogs:queryErrors.cleanupExecuteFailed"),
+          ),
         );
       }
     },
@@ -196,7 +205,11 @@ export function useResolveApprovalBatch() {
         return await transport.resolveApprovalBatch(input);
       } catch (error) {
         throw new Error(
-          sanitizeCredentialError(error, undefined, "批量提交审批决定失败，请稍后重试"),
+          sanitizeCredentialError(
+            error,
+            undefined,
+            i18n.t("dialogs:queryErrors.approvalsBatchFailed"),
+          ),
         );
       }
     },
@@ -225,7 +238,11 @@ export function useUnsubscribeSender() {
         return await transport.unsubscribeSender(input);
       } catch (error) {
         throw new Error(
-          sanitizeCredentialError(error, undefined, "退订请求执行失败，请稍后重试"),
+          sanitizeCredentialError(
+            error,
+            undefined,
+            i18n.t("dialogs:queryErrors.unsubscribeFailed"),
+          ),
         );
       }
     },

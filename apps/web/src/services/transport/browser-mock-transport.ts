@@ -129,6 +129,7 @@ export interface BrowserMockTransportOptions {
   oauthResultByProvider?: Record<string, StartOAuthLoginResult>;
   testConnectionResultOverride?: TestAccountConnectionResult;
   outboundReplies?: FailedReplyDraftDto[];
+  folderSyncStates?: FolderSyncState[];
   failMethods?: Partial<Record<string, Error | string>>;
 }
 
@@ -564,7 +565,7 @@ export function createDefaultMockTrashedMessages(): MessageDetail[] {
       isRead: true,
       isStarred: false,
       receivedAt: minutesAgoIso(144_000),
-      bodyText: "黑五促销通知，已移入垃圾箱超过 90 天。",
+      bodyText: "黑五促销通知，已移入回收站超过 90 天。",
       sanitizedHtmlUrl: "tuulik-mail://localhost/messages/msg-trash-promo-101",
       hasRemoteImages: false,
       remoteImageCount: 0,
@@ -585,7 +586,7 @@ export function createDefaultMockTrashedMessages(): MessageDetail[] {
       isRead: true,
       isStarred: false,
       receivedAt: minutesAgoIso(57_600),
-      bodyText: "会员积分过期提醒，已移入垃圾箱超过 30 天。",
+      bodyText: "会员积分过期提醒，已移入回收站超过 30 天。",
       sanitizedHtmlUrl: "tuulik-mail://localhost/messages/msg-trash-promo-102",
       hasRemoteImages: false,
       remoteImageCount: 0,
@@ -1585,6 +1586,7 @@ export class BrowserMockTransport implements TuulikTransport {
   private proposalSeq = 1;
   private distillSeq = 1;
   private readonly failMethods: Partial<Record<string, Error | string>>;
+  private folderSyncStates: FolderSyncState[];
 
   constructor(options: BrowserMockTransportOptions = {}) {
     this.delayMs = options.delayMs ?? 0;
@@ -1719,6 +1721,17 @@ export class BrowserMockTransport implements TuulikTransport {
       ]),
     );
     this.failMethods = { ...(options.failMethods ?? {}) };
+    this.folderSyncStates = options.folderSyncStates
+      ? options.folderSyncStates.map((state) => ({ ...state }))
+      : this.accounts.flatMap((account) =>
+          (["inbox", "archive", "spam", "trash"] as const).map((folderRole) => ({
+            accountId: account.id,
+            folderRole,
+            initialSyncCompleted: true,
+            hasMoreRemote: false,
+            backfillOldestUid: null,
+          })),
+        );
   }
 
   private maybeThrow(method: keyof TuulikTransport): void {
@@ -1948,6 +1961,32 @@ export class BrowserMockTransport implements TuulikTransport {
         ? { ...account, syncStatus: "idle", lastSyncAt: nowIso, lastError: null }
         : account,
     );
+
+    if (input.folderRole) {
+      const targetRole = input.folderRole;
+      for (const account of targetAccounts) {
+        const existingIdx = this.folderSyncStates.findIndex(
+          (state) =>
+            state.accountId === account.id && state.folderRole === targetRole,
+        );
+        if (existingIdx >= 0) {
+          const existing = this.folderSyncStates[existingIdx]!;
+          this.folderSyncStates[existingIdx] = {
+            ...existing,
+            initialSyncCompleted: true,
+            hasMoreRemote: input.fetchOlder ? false : existing.hasMoreRemote,
+          };
+        } else {
+          this.folderSyncStates.push({
+            accountId: account.id,
+            folderRole: targetRole,
+            initialSyncCompleted: true,
+            hasMoreRemote: false,
+            backfillOldestUid: null,
+          });
+        }
+      }
+    }
 
     if (fetchedMessages > 0) {
       this.recalculateUnreadCounts();
@@ -3667,15 +3706,9 @@ export class BrowserMockTransport implements TuulikTransport {
     await wait(this.delayMs);
     this.maybeThrow("listFolderSyncStates");
     const scoped = normalizeMockAccountId(input.accountId);
-    const states: FolderSyncState[] = this.accounts
-      .filter((account) => !scoped || account.id === scoped)
-      .map((account) => ({
-        accountId: account.id,
-        folderRole: "inbox",
-        initialSyncCompleted: true,
-        hasMoreRemote: false,
-        backfillOldestUid: null,
-      }));
+    const states = this.folderSyncStates
+      .filter((state) => !scoped || state.accountId === scoped)
+      .map((state) => ({ ...state }));
     return { states };
   }
 

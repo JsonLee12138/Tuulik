@@ -12,6 +12,7 @@ export const PULL_TRIGGER_THRESHOLD = 56;
 export const PULL_MAX_DISTANCE = 76;
 export const PULL_MIN_DISPLAY_MS = 400;
 export const PULL_DONE_HOLD_MS = 220;
+export const PULL_SYNC_SAFETY_TIMEOUT_MS = 1500;
 export const WHEEL_INERTIA_COOLDOWN_MS = 180;
 export const WHEEL_RELEASE_TIMEOUT_MS = 140;
 
@@ -126,8 +127,11 @@ export function useBreezePullRefresh({
   const releaseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const minDisplayTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const doneTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const safetyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const refreshStartedAtRef = useRef(0);
   const reusingRunningSyncRef = useRef(false);
+  const pendingCompletionRef = useRef<{ count: number | null } | null>(null);
+  const minDisplayPendingCountRef = useRef<number | null>(null);
   const touchStartYRef = useRef(0);
   const touchActiveRef = useRef(false);
   const isMountedRef = useRef(true);
@@ -168,15 +172,33 @@ export function useBreezePullRefresh({
       clearTimeout(doneTimerRef.current);
       doneTimerRef.current = null;
     }
+    if (safetyTimerRef.current !== null) {
+      clearTimeout(safetyTimerRef.current);
+      safetyTimerRef.current = null;
+    }
   }, []);
 
   const resetToIdle = useCallback(() => {
+    clearCompletionTimers();
     accumRef.current = 0;
     reusingRunningSyncRef.current = false;
+    pendingCompletionRef.current = null;
     updateDistance(0);
     updatePhase("idle");
     setFetchedCount(null);
-  }, [updateDistance, updatePhase]);
+  }, [clearCompletionTimers, updateDistance, updatePhase]);
+
+  const armSafetyFallbackTimer = useCallback(() => {
+    if (safetyTimerRef.current !== null) {
+      clearTimeout(safetyTimerRef.current);
+    }
+    safetyTimerRef.current = setTimeout(() => {
+      safetyTimerRef.current = null;
+      if (isMountedRef.current && phaseRef.current === "refreshing") {
+        resetToIdle();
+      }
+    }, PULL_SYNC_SAFETY_TIMEOUT_MS);
+  }, [resetToIdle]);
 
   const finishRefresh = useCallback(
     (count: number | null, succeeded: boolean) => {
@@ -187,6 +209,7 @@ export function useBreezePullRefresh({
       const waitMinMs = Math.max(0, PULL_MIN_DISPLAY_MS - elapsed);
 
       const complete = () => {
+        minDisplayPendingCountRef.current = null;
         if (!isMountedRef.current) {
           return;
         }
@@ -206,6 +229,7 @@ export function useBreezePullRefresh({
       if (waitMinMs === 0) {
         complete();
       } else {
+        minDisplayPendingCountRef.current = succeeded ? count : null;
         minDisplayTimerRef.current = setTimeout(complete, waitMinMs);
       }
     },
@@ -216,6 +240,7 @@ export function useBreezePullRefresh({
     clearReleaseTimer();
     clearCompletionTimers();
     accumRef.current = 0;
+    pendingCompletionRef.current = null;
     setFetchedCount(null);
     updateDistance(PULL_REST_HEIGHT);
     updatePhase("refreshing");
@@ -224,6 +249,7 @@ export function useBreezePullRefresh({
 
     if (isSyncingRef.current) {
       reusingRunningSyncRef.current = true;
+      armSafetyFallbackTimer();
       return;
     }
 
@@ -235,23 +261,30 @@ export function useBreezePullRefresh({
           finishRefresh(null, false);
           return;
         }
+        let nextCount: number | null = null;
         if (typeof result === "object" && result !== null) {
           if (!result.ok) {
             finishRefresh(null, false);
             return;
           }
-          finishRefresh(
-            typeof result.fetchedCount === "number" ? result.fetchedCount : null,
-            true,
-          );
+          nextCount =
+            typeof result.fetchedCount === "number" ? result.fetchedCount : null;
+        } else if (typeof result === "number") {
+          nextCount = result;
+        }
+
+        if (isSyncingRef.current) {
+          pendingCompletionRef.current = { count: nextCount };
+          armSafetyFallbackTimer();
           return;
         }
-        finishRefresh(typeof result === "number" ? result : null, true);
+        finishRefresh(nextCount, true);
       })
       .catch(() => {
         finishRefresh(null, false);
       });
   }, [
+    armSafetyFallbackTimer,
     clearCompletionTimers,
     clearReleaseTimer,
     finishRefresh,
@@ -290,15 +323,41 @@ export function useBreezePullRefresh({
   }, [clearReleaseTimer, disabled, resetToIdle]);
 
   useEffect(() => {
-    if (
-      reusingRunningSyncRef.current &&
-      phase === "refreshing" &&
-      !isSyncing
-    ) {
-      reusingRunningSyncRef.current = false;
-      finishRefresh(null, true);
+    if (phase !== "refreshing") {
+      return;
     }
-  }, [finishRefresh, isSyncing, phase]);
+    if (isSyncing) {
+      if (minDisplayTimerRef.current !== null) {
+        clearTimeout(minDisplayTimerRef.current);
+        minDisplayTimerRef.current = null;
+        if (pendingCompletionRef.current === null) {
+          pendingCompletionRef.current = {
+            count: minDisplayPendingCountRef.current,
+          };
+        }
+        minDisplayPendingCountRef.current = null;
+        reusingRunningSyncRef.current = true;
+        armSafetyFallbackTimer();
+      } else if (
+        (reusingRunningSyncRef.current || pendingCompletionRef.current !== null) &&
+        safetyTimerRef.current === null
+      ) {
+        armSafetyFallbackTimer();
+      }
+      return;
+    }
+
+    if (reusingRunningSyncRef.current || pendingCompletionRef.current !== null) {
+      if (safetyTimerRef.current !== null) {
+        clearTimeout(safetyTimerRef.current);
+        safetyTimerRef.current = null;
+      }
+      const pendingCount = pendingCompletionRef.current?.count ?? null;
+      reusingRunningSyncRef.current = false;
+      pendingCompletionRef.current = null;
+      finishRefresh(pendingCount, true);
+    }
+  }, [armSafetyFallbackTimer, finishRefresh, isSyncing, phase]);
 
   useEffect(() => {
     isMountedRef.current = true;

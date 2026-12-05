@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { Loader2Icon, Trash2Icon } from "lucide-react";
+import { useTranslation } from "react-i18next";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import {
@@ -27,6 +28,7 @@ export function DeleteAccountDialog({
   onClose,
   onDeleted,
 }: DeleteAccountDialogProps) {
+  const { t } = useTranslation("dialogs");
   const deleteMutation = useDeleteAccount();
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const [prevTargetId, setPrevTargetId] = useState<string | null>(target?.id ?? null);
@@ -62,19 +64,25 @@ export function DeleteAccountDialog({
       if (result.deleted) {
         toast.add({
           type: "success",
-          title: `已移除邮箱账号：${currentTarget.displayName}`,
-          description: `已解除 ${currentTarget.email} 的本地同步绑定与缓存（云端服务器原始邮件不受影响）。`,
+          title: t("deleteAccount.toastDeletedTitle", {
+            name: currentTarget.displayName,
+          }),
+          description: t("deleteAccount.toastDeletedDescription", {
+            email: currentTarget.email,
+          }),
         });
       } else {
         toast.add({
           type: "info",
-          title: "账号已不存在，列表已同步",
-          description: `${currentTarget.email} 已不在本地账号列表中。`,
+          title: t("deleteAccount.toastNotFoundTitle"),
+          description: t("deleteAccount.toastNotFoundDescription", {
+            email: currentTarget.email,
+          }),
         });
       }
     } catch (error) {
       setDeleteError(
-        sanitizeCredentialError(error, undefined, "移除邮箱账号失败，请稍后重试"),
+        sanitizeCredentialError(error, undefined, t("deleteAccount.errorFallback")),
       );
     }
   };
@@ -89,20 +97,22 @@ export function DeleteAccountDialog({
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <Trash2Icon className="size-4 text-destructive" aria-hidden="true" />
-            确认删除邮箱账号
+            {t("deleteAccount.title")}
           </DialogTitle>
           <DialogDescription>
             {target ? (
               <>
-                确定要从 Tuulik 移除账号{" "}
+                {t("deleteAccount.descriptionPrefix")}{" "}
                 <span className="font-medium text-foreground">
                   「{target.displayName}」
                 </span>
-                （{getProviderLabel(target.providerId)} ·{" "}
+                {t("deleteAccount.descriptionMiddle", {
+                  provider: getProviderLabel(target.providerId),
+                })}
                 <code className="break-all rounded bg-muted px-1 py-0.5 font-mono text-xs text-foreground">
                   {target.email}
                 </code>
-                ）吗？此操作会清除该账号的本地缓存与关联凭据引用，不会删除邮局服务器上的邮件。
+                {t("deleteAccount.descriptionSuffix")}
               </>
             ) : null}
           </DialogDescription>
@@ -110,7 +120,7 @@ export function DeleteAccountDialog({
 
         {deleteError && (
           <Alert variant="destructive">
-            <AlertTitle>删除账号失败</AlertTitle>
+            <AlertTitle>{t("deleteAccount.errorTitle")}</AlertTitle>
             <AlertDescription>{deleteError}</AlertDescription>
           </Alert>
         )}
@@ -123,7 +133,7 @@ export function DeleteAccountDialog({
             onClick={() => handleOpenChange(false)}
             disabled={deleteMutation.isPending}
           >
-            取消
+            {t("common.cancel")}
           </Button>
           <Button
             type="button"
@@ -135,10 +145,10 @@ export function DeleteAccountDialog({
             {deleteMutation.isPending ? (
               <>
                 <Loader2Icon className="size-3.5 animate-spin" aria-hidden="true" />
-                正在删除...
+                {t("common.deleting")}
               </>
             ) : (
-              "确认删除账号"
+              t("deleteAccount.confirmButton")
             )}
           </Button>
         </DialogFooter>

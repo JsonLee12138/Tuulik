@@ -1,3 +1,4 @@
+import { useTranslation } from "react-i18next";
 import { cn } from "@/lib/utils";
 import {
   PULL_MAX_DISTANCE,
@@ -19,6 +20,7 @@ export function BreezePullRefreshHeader({
   fetchedCount,
   reducedMotion,
 }: BreezePullRefreshHeaderProps) {
+  const { t } = useTranslation("sync");
   const isVisible = phase !== "idle" || pullDistance > 0.5;
   const height =
     phase === "refreshing" || phase === "done"
@@ -34,13 +36,13 @@ export function BreezePullRefreshHeader({
   const statusLabel =
     phase === "done"
       ? fetchedCount && fetchedCount > 0
-        ? `+${fetchedCount} 封`
-        : "已更新"
+        ? t("pullRefresh.newCount", { count: fetchedCount })
+        : t("pullRefresh.updated")
       : phase === "refreshing"
-        ? "同步中..."
+        ? t("pullRefresh.refreshing")
         : phase === "ready"
-          ? "松手同步"
-          : "轻拉微风同步";
+          ? t("pullRefresh.releaseHint")
+          : t("pullRefresh.pullHint");
 
   const isAnimated =
     !reducedMotion && (phase === "refreshing" || phase === "ready");

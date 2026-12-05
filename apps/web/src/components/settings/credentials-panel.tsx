@@ -1,5 +1,6 @@
 import { useCallback, useState } from "react";
 import { LockKeyholeIcon } from "lucide-react";
+import { useTranslation } from "react-i18next";
 import { Separator } from "@/components/ui/separator";
 import { useCredentials } from "@/services/queries/credentials";
 import type { CredentialSummary } from "@/services/transport";
@@ -20,6 +21,7 @@ export interface CredentialsPanelProps {
 }
 
 export function CredentialsPanel({ headingLevel = 2 }: CredentialsPanelProps) {
+  const { t } = useTranslation("settings");
   const credentialsQuery = useCredentials();
   const [editSession, setEditSession] = useState<EditSessionState>({
     credential: null,
@@ -67,7 +69,7 @@ export function CredentialsPanel({ headingLevel = 2 }: CredentialsPanelProps) {
           aria-hidden="true"
         />
         <p className="min-w-0 leading-relaxed">
-          所有密钥均在本地安全加密存储，界面仅展示脱敏信息，不在浏览器存储、缓存或日志中保留任何明文。
+          {t("credentials.securityNotice")}
         </p>
       </div>
 

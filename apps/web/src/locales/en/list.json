@@ -21,9 +21,6 @@
     "clearFilters": "Clear filters",
     "newTopBanner": "{{count}} new · Back to top",
     "loadingLabel": "Loading message list",
-    "loadErrorTitle": "Failed to load messages",
-    "loadErrorFallback": "Unable to load message list right now. Please try again later.",
-    "retryConnection": "Retry",
     "emptyFilteredTitle": "No messages match the current filters",
     "emptyFilteredDescription": "Try clearing your search query, turning off Unread Only, or returning to Unified Inbox.",
     "emptyInboxTitle": "Your inbox is empty",
@@ -32,7 +29,6 @@
     "addAccount": "Add Mail Account",
     "threadListLabel": "Message threads",
     "loadedCount": "Loaded {{loaded}} of {{total}} messages",
-    "nextPageErrorFallback": "Failed to load next page, please retry",
     "retryLoadMore": "Retry loading more",
     "loadingMore": "Loading more...",
     "loadMore": "Load more messages",
@@ -40,26 +36,6 @@
     "expungeScopeLabel": "Delete permanently: {{subject}}",
     "previewToastTitle": "Batch action previewed: {{action}}",
     "previewToastDescription": "Selected {{count}} messages."
-  },
-  "folderLabels": {
-    "inbox": "Inbox",
-    "starred": "Starred",
-    "archive": "Archive",
-    "spam": "Spam",
-    "trash": "Trash",
-    "all": "All Mail"
-  },
-  "folderEmpty": {
-    "starredTitle": "No starred messages",
-    "starredDescription": "Star important messages from the list or reading pane to find them here.",
-    "archiveTitle": "No archived messages",
-    "archiveDescription": "Messages organized with shortcut e or Archive appear here.",
-    "spamTitle": "No spam messages",
-    "spamDescription": "Messages marked as spam appear here and can be restored to Inbox anytime.",
-    "trashTitle": "Trash is empty",
-    "trashDescription": "Messages moved to Trash can be restored to Inbox or permanently deleted after review.",
-    "allTitle": "No messages",
-    "allDescription": "No messages match the current filters."
   },
   "urgencyZh": {
     "instant": "Immediate",

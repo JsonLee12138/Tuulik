@@ -5,6 +5,7 @@ import type {
   TuulikTransport,
 } from "@/services/transport";
 import { useTuulikTransport } from "@/services/transport/context";
+import { i18n } from "@/lib/i18n";
 import { sanitizeCredentialError } from "./credentials";
 import { tuulikQueryKeys } from "./workbench";
 
@@ -31,7 +32,11 @@ export function useSetAutostartEnabled() {
         return await transport.setAutostartEnabled(input);
       } catch (error) {
         throw new Error(
-          sanitizeCredentialError(error, undefined, "更新开机自启动设置失败，请稍后重试"),
+          sanitizeCredentialError(
+            error,
+            undefined,
+            i18n.t("settings:queryErrors.autostartUpdateFailed"),
+          ),
         );
       }
     },

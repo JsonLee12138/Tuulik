@@ -9,6 +9,7 @@ import type {
   TuulikTransport,
 } from "@/services/transport";
 import { useTuulikTransport } from "@/services/transport/context";
+import { i18n } from "@/lib/i18n";
 import { tuulikQueryKeys } from "./workbench";
 
 interface CredentialSaveMetadata {
@@ -44,15 +45,16 @@ const OPENAI_KEY_PATTERN = /\bsk-[A-Za-z0-9_-]{8,}\b/g;
 export function sanitizeCredentialError(
   error: unknown,
   secret?: string,
-  fallback = "操作失败，请稍后重试",
+  fallback?: string,
 ): string {
+  const resolvedFallback = fallback ?? i18n.t("settings:queryErrors.operationFailed");
   let raw: string;
   if (typeof error === "string" && error.trim().length > 0) {
     raw = error.trim();
   } else if (error instanceof Error && error.message.trim().length > 0) {
     raw = error.message.trim();
   } else {
-    raw = fallback;
+    raw = resolvedFallback;
   }
 
   let sanitized = raw;
@@ -122,7 +124,11 @@ export function useSaveCredential() {
         });
       } catch (error) {
         throw new Error(
-          sanitizeCredentialError(error, secret, "凭据保存失败，请稍后重试"),
+          sanitizeCredentialError(
+            error,
+            secret,
+            i18n.t("settings:queryErrors.credentialSaveFailed"),
+          ),
         );
       }
     },
@@ -138,7 +144,7 @@ export function useSaveCredential() {
   const saveCredential = useCallback(
     async (input: SaveCredentialInput): Promise<CredentialSummary> => {
       if (inFlightRef.current) {
-        throw new Error("凭据保存正在进行中，请勿重复提交");
+        throw new Error(i18n.t("settings:queryErrors.credentialSaveInFlight"));
       }
 
       const metadata: CredentialSaveMetadata = {
@@ -178,7 +184,11 @@ export function useDeleteCredential() {
         return await transport.deleteCredential(input);
       } catch (error) {
         throw new Error(
-          sanitizeCredentialError(error, undefined, "删除凭据失败，请稍后重试"),
+          sanitizeCredentialError(
+            error,
+            undefined,
+            i18n.t("settings:queryErrors.credentialDeleteFailed"),
+          ),
         );
       }
     },

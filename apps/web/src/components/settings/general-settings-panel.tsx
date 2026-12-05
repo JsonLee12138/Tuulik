@@ -41,33 +41,10 @@ import {
 } from "@/services/queries/autostart";
 import { sanitizeCredentialError } from "@/services/queries/credentials";
 
-const THEME_OPTIONS: ReadonlyArray<{
-  value: ThemePreference;
-  label: string;
-  description: string;
-  icon: typeof MonitorIcon;
-}> = [
-  {
-    value: "system",
-    label: "跟随系统",
-    description: "随 macOS / Linux / Windows 外观自动切换",
-    icon: MonitorIcon,
-  },
-  {
-    value: "light",
-    label: "浅色外观",
-    description: "明亮高对比阅读界面，适合日间处理邮件",
-    icon: SunIcon,
-  },
-  {
-    value: "dark",
-    label: "深色外观",
-    description: "低眩光暗色桌面工作台，适合夜间或暗光环境阅读",
-    icon: MoonIcon,
-  },
-];
-
-function getPlatformDisplayName(platform: string): string {
+function getPlatformDisplayName(
+  platform: string,
+  unknownLabel: string,
+): string {
   const normalized = platform.trim().toLowerCase();
   switch (normalized) {
     case "macos":
@@ -78,14 +55,39 @@ function getPlatformDisplayName(platform: string): string {
     case "windows":
       return "Windows";
     default:
-      return platform || "未知平台";
+      return platform || unknownLabel;
   }
 }
 
 export function GeneralSettingsPanel() {
-  const { t, i18n } = useTranslation("common");
+  const { t, i18n } = useTranslation(["common", "settings"]);
   const { preference, setPreference } = useTheme();
   const currentLocale = normalizeSupportedLocale(i18n.resolvedLanguage ?? i18n.language);
+  const themeOptions: ReadonlyArray<{
+    value: ThemePreference;
+    label: string;
+    description: string;
+    icon: typeof MonitorIcon;
+  }> = [
+    {
+      value: "system",
+      label: t("settings:general.theme.options.system.label"),
+      description: t("settings:general.theme.options.system.description"),
+      icon: MonitorIcon,
+    },
+    {
+      value: "light",
+      label: t("settings:general.theme.options.light.label"),
+      description: t("settings:general.theme.options.light.description"),
+      icon: SunIcon,
+    },
+    {
+      value: "dark",
+      label: t("settings:general.theme.options.dark.label"),
+      description: t("settings:general.theme.options.dark.description"),
+      icon: MoonIcon,
+    },
+  ];
   const languageOptions: ReadonlyArray<{
     value: SupportedLocale;
     label: string;
@@ -93,13 +95,13 @@ export function GeneralSettingsPanel() {
   }> = [
     {
       value: "zh-CN",
-      label: t("language.options.zhCN.label"),
-      description: t("language.options.zhCN.description"),
+      label: t("common:language.options.zhCN.label"),
+      description: t("common:language.options.zhCN.description"),
     },
     {
       value: "en",
-      label: t("language.options.en.label"),
-      description: t("language.options.en.description"),
+      label: t("common:language.options.en.label"),
+      description: t("common:language.options.en.description"),
     },
   ];
   const [breezeSoundEnabled, setBreezeSoundEnabled] =
@@ -117,19 +119,26 @@ export function GeneralSettingsPanel() {
       const updated = await setAutostartMutation.mutateAsync({ enabled: nextEnabled });
       toast.add({
         type: updated.requiresApproval ? "warning" : "success",
-        title: updated.enabled ? "已开启开机自启动" : "已关闭开机自启动",
+        title: updated.enabled
+          ? t("settings:general.autostart.toastEnabled")
+          : t("settings:general.autostart.toastDisabled"),
         description: updated.requiresApproval
-          ? "请在系统设置中批准后台登录项授权，以确保自启动生效。"
-          : `已同步更新 ${getPlatformDisplayName(updated.platform)} 系统登录项配置。`,
+          ? t("settings:general.autostart.toastApprovalDesc")
+          : t("settings:general.autostart.toastSyncedDesc", {
+              platform: getPlatformDisplayName(
+                updated.platform,
+                t("settings:general.autostart.unknownPlatform"),
+              ),
+            }),
       });
     } catch (error) {
       toast.add({
         type: "error",
-        title: "更新开机自启动失败",
+        title: t("settings:general.autostart.saveErrorTitle"),
         description: sanitizeCredentialError(
           error,
           undefined,
-          "无法更新系统开机自启动配置，请稍后重试。",
+          t("settings:general.autostart.toastErrorDesc"),
         ),
       });
     }
@@ -143,7 +152,9 @@ export function GeneralSettingsPanel() {
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <PowerIcon className="size-4 text-foreground" aria-hidden="true" />
-              <CardTitle className="text-sm font-semibold">开机自启动与后台同步</CardTitle>
+              <CardTitle className="text-sm font-semibold">
+                {t("settings:general.autostart.title")}
+              </CardTitle>
             </div>
             {status && (
               <Badge
@@ -151,15 +162,15 @@ export function GeneralSettingsPanel() {
                 className="h-5 rounded-sm px-1.5 text-[11px]"
               >
                 {!status.supported
-                  ? "当前平台不支持"
+                  ? t("settings:general.autostart.unsupported")
                   : status.enabled
-                    ? "已开启"
-                    : "未开启"}
+                    ? t("settings:general.autostart.enabled")
+                    : t("settings:general.autostart.disabled")}
               </Badge>
             )}
           </div>
           <CardDescription className="text-xs">
-            开机自动在后台保持多邮箱实时同步，关闭桌面窗口后仍可及时接收新邮件。
+            {t("settings:general.autostart.description")}
           </CardDescription>
         </CardHeader>
 
@@ -168,7 +179,7 @@ export function GeneralSettingsPanel() {
             <div
               className="space-y-2.5"
               role="status"
-              aria-label="正在读取开机自启动状态"
+              aria-label={t("settings:general.autostart.loadingLabel")}
             >
               <Skeleton className="h-12 w-full rounded-lg" />
               <Skeleton className="h-16 w-full rounded-lg" />
@@ -177,14 +188,14 @@ export function GeneralSettingsPanel() {
             <Alert variant="destructive">
               <AlertTriangleIcon className="size-4" aria-hidden="true" />
               <AlertTitle className="text-xs font-semibold">
-                无法读取开机自启动状态
+                {t("settings:general.autostart.loadErrorTitle")}
               </AlertTitle>
               <AlertDescription className="mt-1 space-y-2 text-xs">
                 <p>
                   {sanitizeCredentialError(
                     autostartQuery.error,
                     undefined,
-                    "暂时无法查询系统登录项状态，请稍后重试。",
+                    t("settings:general.autostart.loadErrorFallback"),
                   )}
                 </p>
                 <Button
@@ -194,7 +205,7 @@ export function GeneralSettingsPanel() {
                   onClick={() => void autostartQuery.refetch()}
                 >
                   <RefreshCwIcon className="size-3" aria-hidden="true" />
-                  重试读取
+                  {t("settings:general.autostart.retryRead")}
                 </Button>
               </AlertDescription>
             </Alert>
@@ -204,24 +215,24 @@ export function GeneralSettingsPanel() {
                 <div className="min-w-0 space-y-0.5">
                   <div className="flex items-center gap-2">
                     <span className="text-xs font-medium text-foreground">
-                      开机自动启动 Tuulik 后台同步服务
+                      {t("settings:general.autostart.toggleTitle")}
                     </span>
                     {setAutostartMutation.isPending && (
                       <Loader2Icon
                         className="size-3.5 animate-spin text-muted-foreground"
-                        aria-label="正在应用自启动设置"
+                        aria-label={t("settings:general.autostart.applyingLabel")}
                       />
                     )}
                   </div>
                   <p className="text-[11px] text-muted-foreground">
                     {status.supported
-                      ? "开启后系统登录时自动启动后台邮件同步与智能整理。"
-                      : "当前运行环境不支持自动注册系统登录项。"}
+                      ? t("settings:general.autostart.toggleSupportedDesc")
+                      : t("settings:general.autostart.toggleUnsupportedDesc")}
                   </p>
                 </div>
 
                 <Switch
-                  aria-label="开机自启动"
+                  aria-label={t("settings:general.autostart.switchAria")}
                   checked={status.enabled}
                   disabled={!status.supported || setAutostartMutation.isPending}
                   onCheckedChange={(checked) => void handleToggleAutostart(Boolean(checked))}
@@ -232,13 +243,13 @@ export function GeneralSettingsPanel() {
                 <Alert variant="destructive" className="py-2.5">
                   <AlertTriangleIcon className="size-4" aria-hidden="true" />
                   <AlertTitle className="text-xs font-semibold">
-                    更新开机自启动失败
+                    {t("settings:general.autostart.saveErrorTitle")}
                   </AlertTitle>
                   <AlertDescription className="text-xs">
                     {sanitizeCredentialError(
                       setAutostartMutation.error,
                       undefined,
-                      "无法更新系统登录项，请检查系统权限后重试。",
+                      t("settings:general.autostart.saveErrorFallback"),
                     )}
                   </AlertDescription>
                 </Alert>
@@ -251,10 +262,10 @@ export function GeneralSettingsPanel() {
                     aria-hidden="true"
                   />
                   <AlertTitle className="text-xs font-semibold">
-                    需要操作系统登录项审批
+                    {t("settings:general.autostart.approvalTitle")}
                   </AlertTitle>
                   <AlertDescription className="text-xs text-amber-900/90 dark:text-amber-100/90">
-                    操作系统要求用户显式允许后台登录项运行。请前往系统设置（例如 macOS「系统设置 → 通用 → 登录项与扩展」）确认允许 Tuulik。
+                    {t("settings:general.autostart.approvalDescription")}
                   </AlertDescription>
                 </Alert>
               )}
@@ -263,20 +274,27 @@ export function GeneralSettingsPanel() {
                 <div className="space-y-0.5">
                   <dt className="flex items-center gap-1 text-[11px] text-muted-foreground">
                     <LaptopIcon className="size-3" aria-hidden="true" />
-                    当前平台
+                    {t("settings:general.autostart.platformLabel")}
                   </dt>
                   <dd className="font-medium text-foreground">
-                    {getPlatformDisplayName(status.platform)}
+                    {getPlatformDisplayName(
+                      status.platform,
+                      t("settings:general.autostart.unknownPlatform"),
+                    )}
                   </dd>
                 </div>
                 <div className="space-y-0.5">
-                  <dt className="text-[11px] text-muted-foreground">注册机制</dt>
+                  <dt className="text-[11px] text-muted-foreground">
+                    {t("settings:general.autostart.methodLabel")}
+                  </dt>
                   <dd className="font-medium text-foreground">
-                    {status.method || "未指定"}
+                    {status.method || t("settings:general.autostart.unspecifiedMethod")}
                   </dd>
                 </div>
                 <div className="space-y-0.5">
-                  <dt className="text-[11px] text-muted-foreground">配置目标路径</dt>
+                  <dt className="text-[11px] text-muted-foreground">
+                    {t("settings:general.autostart.targetLabel")}
+                  </dt>
                   <dd className="min-w-0 truncate">
                     <code
                       title={status.target}
@@ -297,10 +315,12 @@ export function GeneralSettingsPanel() {
         <CardHeader className="px-4 py-0 sm:px-5">
           <div className="flex items-center gap-2">
             <BellIcon className="size-4 text-foreground" aria-hidden="true" />
-            <CardTitle className="text-sm font-semibold">交互与体验反馈</CardTitle>
+            <CardTitle className="text-sm font-semibold">
+              {t("settings:general.interaction.title")}
+            </CardTitle>
           </div>
           <CardDescription className="text-xs">
-            调整列表下拉刷新时的风铃轻响与日常交互提示反馈。
+            {t("settings:general.interaction.description")}
           </CardDescription>
         </CardHeader>
         <CardContent className="px-4 py-0 sm:px-5">
@@ -316,15 +336,15 @@ export function GeneralSettingsPanel() {
                   />
                 )}
                 <span className="text-xs font-medium text-foreground">
-                  下拉刷新风铃声效
+                  {t("settings:general.interaction.breezeSoundTitle")}
                 </span>
               </div>
               <p className="text-[11px] text-muted-foreground">
-                在邮件列表下拉触发同步时播放轻柔的风铃提示音。
+                {t("settings:general.interaction.breezeSoundDescription")}
               </p>
             </div>
             <Switch
-              aria-label="下拉刷新风铃声效"
+              aria-label={t("settings:general.interaction.breezeSoundTitle")}
               checked={breezeSoundEnabled}
               onCheckedChange={(checked) => setBreezeSoundEnabled(Boolean(checked))}
             />
@@ -335,13 +355,15 @@ export function GeneralSettingsPanel() {
       {/* Appearance & Theme */}
       <Card className="gap-4 py-4 shadow-none">
         <CardHeader className="px-4 py-0 sm:px-5">
-          <CardTitle className="text-sm font-semibold">界面主题与外观</CardTitle>
+          <CardTitle className="text-sm font-semibold">
+            {t("settings:general.theme.title")}
+          </CardTitle>
           <CardDescription className="text-xs">
-            选择适合您的桌面外观模式，支持跟随系统浅色与深色自动切换。
+            {t("settings:general.theme.description")}
           </CardDescription>
         </CardHeader>
         <CardContent className="grid grid-cols-1 gap-2.5 px-4 py-0 sm:grid-cols-3 sm:px-5">
-          {THEME_OPTIONS.map((option) => {
+          {themeOptions.map((option) => {
             const Icon = option.icon;
             const isActive = preference === option.value;
             return (
@@ -381,11 +403,11 @@ export function GeneralSettingsPanel() {
           <div className="flex items-center gap-2">
             <LanguagesIcon className="size-4 text-foreground" aria-hidden="true" />
             <CardTitle className="text-sm font-semibold">
-              {t("language.cardTitle")}
+              {t("common:language.cardTitle")}
             </CardTitle>
           </div>
           <CardDescription className="text-xs">
-            {t("language.cardDescription")}
+            {t("common:language.cardDescription")}
           </CardDescription>
         </CardHeader>
         <CardContent className="grid grid-cols-1 gap-2.5 px-4 py-0 sm:grid-cols-2 sm:px-5">

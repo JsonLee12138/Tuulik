@@ -1,5 +1,5 @@
 import { ChevronDownIcon, KeyRoundIcon } from "lucide-react";
-import { getCredentialKindLabel } from "@/lib/format";
+import { useTranslation } from "react-i18next";
 import type { CredentialSummary } from "@/services/transport";
 
 export interface CredentialReferenceSelectProps {
@@ -23,6 +23,21 @@ export function CredentialReferenceSelect({
   onChange,
   onOpenCredentialsTab,
 }: CredentialReferenceSelectProps) {
+  const { t } = useTranslation("settings");
+  const getKindLabel = (kind: string) => {
+    switch (kind) {
+      case "mailPassword":
+        return t("credentials.kinds.mailPassword");
+      case "mailOauthToken":
+        return t("credentials.kinds.mailOauthToken");
+      case "aiApiKey":
+        return t("credentials.kinds.aiApiKey");
+      case "custom":
+        return t("credentials.kinds.custom");
+      default:
+        return kind;
+    }
+  };
   const hasUnlistedSavedRef =
     Boolean(value) && !credentials.some((cred) => cred.id === value);
 
@@ -30,7 +45,7 @@ export function CredentialReferenceSelect({
     <div className="space-y-1.5">
       <div className="flex items-center justify-between gap-2">
         <label htmlFor={id} className="block text-xs font-medium text-foreground">
-          关联凭据（仅引用 ID）
+          {t("credentials.select.label")}
         </label>
         {onOpenCredentialsTab && (
           <button
@@ -39,7 +54,7 @@ export function CredentialReferenceSelect({
             className="inline-flex items-center gap-1 text-[11px] text-muted-foreground underline-offset-2 hover:text-foreground hover:underline"
           >
             <KeyRoundIcon className="size-3" aria-hidden="true" />
-            管理凭据
+            {t("credentials.select.manage")}
           </button>
         )}
       </div>
@@ -54,11 +69,13 @@ export function CredentialReferenceSelect({
         >
           <option value="">{emptyOptionLabel}</option>
           {hasUnlistedSavedRef && value && (
-            <option value={value}>{value}（已配置引用）</option>
+            <option value={value}>
+              {t("credentials.select.configuredRef", { id: value })}
+            </option>
           )}
           {credentials.map((cred) => (
             <option key={cred.id} value={cred.id}>
-              {cred.label} · {getCredentialKindLabel(cred.kind)} ({cred.id})
+              {cred.label} · {getKindLabel(cred.kind)} ({cred.id})
             </option>
           ))}
         </select>

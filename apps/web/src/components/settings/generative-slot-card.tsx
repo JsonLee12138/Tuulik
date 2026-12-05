@@ -6,6 +6,7 @@ import {
   TerminalIcon,
   XIcon,
 } from "lucide-react";
+import { useTranslation } from "react-i18next";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -50,8 +51,24 @@ export function GenerativeSlotCard({
   onProbe,
   onOpenCredentialsTab,
 }: GenerativeSlotCardProps) {
+  const { t } = useTranslation("settings");
   const [newCliArg, setNewCliArg] = useState("");
   const isAiCli = slot.provider === "aiCli";
+
+  const getProviderLabel = (provider: GenerativeProvider) => {
+    switch (provider) {
+      case "openai":
+        return t("ai.generative.providers.openai");
+      case "anthropic":
+        return t("ai.generative.providers.anthropic");
+      case "openaiCompatible":
+        return t("ai.generative.providers.openaiCompatible");
+      case "ollama":
+        return t("ai.generative.providers.ollama");
+      case "aiCli":
+        return t("ai.generative.providers.aiCli");
+    }
+  };
 
   const ids = {
     provider: `${baseId}-gen-provider`,
@@ -142,14 +159,14 @@ export function GenerativeSlotCard({
                 className="size-4 text-muted-foreground"
                 aria-hidden="true"
               />
-              L2 GenerativeSlot · System 2 生成式模型
+              {t("ai.generative.title")}
             </CardTitle>
             <CardDescription className="text-xs">
-              负责低置信度深度研判、语义纠错与蒸馏摘要；支持直连 API、Ollama 与桌面本地 AI CLI。
+              {t("ai.generative.description")}
             </CardDescription>
           </div>
           <Badge variant="outline" className="rounded-sm text-[11px]">
-            {isAiCli ? "桌面 CLI 轨" : "直连 API 轨"}
+            {isAiCli ? t("ai.generative.cliBadge") : t("ai.generative.apiBadge")}
           </Badge>
         </div>
       </CardHeader>
@@ -161,12 +178,12 @@ export function GenerativeSlotCard({
               htmlFor={ids.provider}
               className="block text-xs font-medium text-foreground"
             >
-              生成式提供方
+              {t("ai.generative.providerLabel")}
             </label>
             <div className="relative">
               <select
                 id={ids.provider}
-                aria-label="System 2 生成式提供方"
+                aria-label={t("ai.generative.providerAria")}
                 value={slot.provider}
                 onChange={(event) =>
                   handleProviderChange(event.target.value as GenerativeProvider)
@@ -175,7 +192,7 @@ export function GenerativeSlotCard({
               >
                 {GENERATIVE_PROVIDER_OPTIONS.map((option) => (
                   <option key={option.value} value={option.value}>
-                    {option.label}
+                    {getProviderLabel(option.value)}
                   </option>
                 ))}
               </select>
@@ -192,12 +209,12 @@ export function GenerativeSlotCard({
                 htmlFor={ids.cliPreset}
                 className="block text-xs font-medium text-foreground"
               >
-                CLI 工具预设
+                {t("ai.generative.cliPresetLabel")}
               </label>
               <div className="relative">
                 <select
                   id={ids.cliPreset}
-                  aria-label="AI CLI 预设"
+                  aria-label={t("ai.generative.cliPresetAria")}
                   value={slot.cliPreset ?? "custom"}
                   onChange={(event) =>
                     handleCliPresetChange(event.target.value as AiCliPreset)
@@ -206,7 +223,9 @@ export function GenerativeSlotCard({
                 >
                   {AI_CLI_PRESET_OPTIONS.map((option) => (
                     <option key={option.value} value={option.value}>
-                      {option.label}
+                      {option.value === "custom"
+                        ? t("ai.generative.cliPresets.custom")
+                        : option.label}
                     </option>
                   ))}
                 </select>
@@ -219,9 +238,9 @@ export function GenerativeSlotCard({
           ) : (
             <CredentialReferenceSelect
               id={ids.credential}
-              ariaLabel="System 2 关联凭据"
+              ariaLabel={t("ai.generative.credentialAria")}
               value={slot.credentialId}
-              emptyOptionLabel="不关联凭据（Ollama / 本地免密钥）"
+              emptyOptionLabel={t("ai.generative.credentialEmpty")}
               credentials={credentials}
               onChange={(nextCredentialId) =>
                 onChange({ ...slot, credentialId: nextCredentialId }, true)
@@ -238,11 +257,11 @@ export function GenerativeSlotCard({
                 htmlFor={ids.cliCommand}
                 className="block text-xs font-medium text-foreground"
               >
-                CLI 命令路径或名称
+                {t("ai.generative.cliCommandLabel")}
               </label>
               <Input
                 id={ids.cliCommand}
-                aria-label="AI CLI 命令路径"
+                aria-label={t("ai.generative.cliCommandAria")}
                 value={slot.cliCommand ?? ""}
                 onChange={(event) =>
                   onChange(
@@ -250,7 +269,7 @@ export function GenerativeSlotCard({
                     true,
                   )
                 }
-                placeholder="例如 agy / codex / /usr/local/bin/my-ai-cli"
+                placeholder={t("ai.generative.cliCommandPlaceholder")}
                 spellCheck={false}
                 className="font-mono text-xs"
               />
@@ -265,16 +284,16 @@ export function GenerativeSlotCard({
                   className="size-3.5 text-muted-foreground"
                   aria-hidden="true"
                 />
-                附加命令行参数（按参数逐项传入，避免 Shell 拼接）
+                {t("ai.generative.cliExtraArgsLabel")}
               </label>
               <div className="flex items-center gap-2">
                 <Input
                   id={ids.cliArgInput}
-                  aria-label="新增 CLI 附加参数"
+                  aria-label={t("ai.generative.cliExtraArgAria")}
                   value={newCliArg}
                   onChange={(event) => setNewCliArg(event.target.value)}
                   onKeyDown={handleCliArgKeyDown}
-                  placeholder="例如 --model 或 --json，按回车添加"
+                  placeholder={t("ai.generative.cliExtraArgPlaceholder")}
                   spellCheck={false}
                   className="font-mono text-xs"
                 />
@@ -287,7 +306,7 @@ export function GenerativeSlotCard({
                   className="h-8 shrink-0 gap-1 px-2.5 text-xs"
                 >
                   <PlusIcon className="size-3.5" aria-hidden="true" />
-                  添加参数
+                  {t("ai.generative.addArgButton")}
                 </Button>
               </div>
 
@@ -302,7 +321,7 @@ export function GenerativeSlotCard({
                       <span>{arg}</span>
                       <button
                         type="button"
-                        aria-label={`移除参数 ${arg}`}
+                        aria-label={t("ai.generative.removeArgAria", { arg })}
                         onClick={() => handleRemoveCliArg(index)}
                         className="rounded-xs text-muted-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
                       >
@@ -313,7 +332,7 @@ export function GenerativeSlotCard({
                 </div>
               ) : (
                 <p className="text-[11px] text-muted-foreground">
-                  当前无附加参数。
+                  {t("ai.generative.noExtraArgs")}
                 </p>
               )}
             </div>
@@ -325,11 +344,11 @@ export function GenerativeSlotCard({
                 htmlFor={ids.endpoint}
                 className="block text-xs font-medium text-foreground"
               >
-                API 端点
+                {t("ai.generative.endpointLabel")}
               </label>
               <Input
                 id={ids.endpoint}
-                aria-label="System 2 API 端点"
+                aria-label={t("ai.generative.endpointAria")}
                 value={slot.endpoint}
                 onChange={(event) =>
                   onChange({ ...slot, endpoint: event.target.value }, true)
@@ -349,11 +368,11 @@ export function GenerativeSlotCard({
                 htmlFor={ids.model}
                 className="block text-xs font-medium text-foreground"
               >
-                模型标识
+                {t("ai.generative.modelLabel")}
               </label>
               <Input
                 id={ids.model}
-                aria-label="System 2 模型标识"
+                aria-label={t("ai.generative.modelAria")}
                 value={slot.model}
                 onChange={(event) =>
                   onChange({ ...slot, model: event.target.value }, false)
@@ -368,7 +387,7 @@ export function GenerativeSlotCard({
 
         <SlotProbeBar
           slot="generative"
-          buttonAriaLabel="测试 System 2 连接与测速"
+          buttonAriaLabel={t("ai.generative.probeButtonAria")}
           probe={probe}
           selectedModel={slot.model}
           hasUnsavedSlotChanges={hasUnsavedSlotChanges}

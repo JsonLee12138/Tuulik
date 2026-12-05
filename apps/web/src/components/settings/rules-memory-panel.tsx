@@ -8,6 +8,7 @@ import {
   RefreshCwIcon,
   Trash2Icon,
 } from "lucide-react";
+import { useTranslation } from "react-i18next";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -32,10 +33,9 @@ import {
   formatDateTimeLabel,
   formatScheduleLabel,
   getCategoryDotClass,
-  getHardRuleMatchTypeLabel,
-  getHardRuleSourceLabel,
   getUrgencyMeta,
 } from "@/lib/format";
+import { getLocalizedCategoryName } from "@/lib/i18n-labels";
 import { cn } from "@/lib/utils";
 import { useDeleteRule, useRules } from "@/services/queries/ai-settings";
 import { sanitizeCredentialError } from "@/services/queries/credentials";
@@ -51,10 +51,43 @@ export interface RulesMemoryPanelProps {
 }
 
 export function RulesMemoryPanel({ daemonStatus }: RulesMemoryPanelProps) {
+  const { t } = useTranslation("settings");
   const rulesQuery = useRules();
   const categoriesQuery = useCategories();
   const deleteRuleMutation = useDeleteRule();
   const [deletingArtifactId, setDeletingArtifactId] = useState<string | null>(null);
+
+  const getMatchTypeLabel = (matchType: string) => {
+    switch (matchType) {
+      case "sender":
+        return t("rules.matchTypes.sender");
+      case "domain":
+        return t("rules.matchTypes.domain");
+      case "listId":
+        return t("rules.matchTypes.listId");
+      case "subjectKeyword":
+        return t("rules.matchTypes.subjectKeyword");
+      default:
+        return matchType;
+    }
+  };
+
+  const getSourceLabel = (source: string) => {
+    switch (source) {
+      case "userMark":
+        return t("rules.sources.userMark");
+      case "dailyDistill":
+        return t("rules.sources.dailyDistill");
+      case "weeklyDistill":
+        return t("rules.sources.weeklyDistill");
+      case "monthlyDistill":
+        return t("rules.sources.monthlyDistill");
+      case "mcpClient":
+        return t("rules.sources.mcpClient");
+      default:
+        return source;
+    }
+  };
 
   const categoriesById = useMemo(
     () => new Map((categoriesQuery.data ?? []).map((cat) => [cat.id, cat])),
@@ -71,24 +104,27 @@ export function RulesMemoryPanel({ daemonStatus }: RulesMemoryPanelProps) {
       if (result.deleted) {
         toast.add({
           type: "success",
-          title: "已撤销 L0 本地硬规则",
-          description: `已移除「${getHardRuleMatchTypeLabel(rule.matchType)}：${rule.matchValue}」。`,
+          title: t("rules.toastRuleDeletedTitle"),
+          description: t("rules.toastRuleDeletedDescription", {
+            type: getMatchTypeLabel(rule.matchType),
+            value: rule.matchValue,
+          }),
         });
       } else {
         toast.add({
           type: "info",
-          title: "规则已不存在",
-          description: "该规则可能已被移除，列表已刷新。",
+          title: t("rules.toastRuleMissingTitle"),
+          description: t("rules.toastRuleMissingDescription"),
         });
       }
     } catch (error) {
       toast.add({
         type: "error",
-        title: "撤销规则失败",
+        title: t("rules.toastRuleDeleteErrorTitle"),
         description: sanitizeCredentialError(
           error,
           undefined,
-          "无法撤销该规则，请稍后重试。",
+          t("rules.toastRuleDeleteErrorFallback"),
         ),
       });
     } finally {
@@ -106,24 +142,27 @@ export function RulesMemoryPanel({ daemonStatus }: RulesMemoryPanelProps) {
       if (result.deleted) {
         toast.add({
           type: "success",
-          title: "已撤销 AI 语义纠错记忆",
-          description: `已移除「${memory.senderDomain} · ${memory.subjectPattern}」。`,
+          title: t("rules.toastMemoryDeletedTitle"),
+          description: t("rules.toastMemoryDeletedDescription", {
+            domain: memory.senderDomain,
+            pattern: memory.subjectPattern,
+          }),
         });
       } else {
         toast.add({
           type: "info",
-          title: "语义记忆已不存在",
-          description: "该语义记忆可能已被移除，列表已刷新。",
+          title: t("rules.toastMemoryMissingTitle"),
+          description: t("rules.toastMemoryMissingDescription"),
         });
       }
     } catch (error) {
       toast.add({
         type: "error",
-        title: "撤销语义记忆失败",
+        title: t("rules.toastMemoryDeleteErrorTitle"),
         description: sanitizeCredentialError(
           error,
           undefined,
-          "无法撤销该语义纠错记忆，请稍后重试。",
+          t("rules.toastMemoryDeleteErrorFallback"),
         ),
       });
     } finally {
@@ -133,7 +172,7 @@ export function RulesMemoryPanel({ daemonStatus }: RulesMemoryPanelProps) {
 
   if (rulesQuery.isLoading) {
     return (
-      <div className="space-y-4" role="status" aria-label="规则与 AI 记忆加载中">
+      <div className="space-y-4" role="status" aria-label={t("rules.loadingLabel")}>
         <Skeleton className="h-28 w-full rounded-xl" />
         <Skeleton className="h-28 w-full rounded-xl" />
         <Skeleton className="h-28 w-full rounded-xl" />
@@ -144,13 +183,13 @@ export function RulesMemoryPanel({ daemonStatus }: RulesMemoryPanelProps) {
   if (rulesQuery.error || !rulesQuery.data) {
     return (
       <Alert variant="destructive">
-        <AlertTitle>规则与 AI 记忆读取失败</AlertTitle>
+        <AlertTitle>{t("rules.loadErrorTitle")}</AlertTitle>
         <AlertDescription className="mt-1 space-y-2">
           <p>
             {sanitizeCredentialError(
               rulesQuery.error,
               undefined,
-              "无法读取规则与 AI 记忆，请稍后重试。",
+              t("rules.loadErrorFallback"),
             )}
           </p>
           <Button
@@ -160,7 +199,7 @@ export function RulesMemoryPanel({ daemonStatus }: RulesMemoryPanelProps) {
             onClick={() => void rulesQuery.refetch()}
           >
             <RefreshCwIcon className="size-3.5" aria-hidden="true" />
-            重新加载
+            {t("common.reload")}
           </Button>
         </AlertDescription>
       </Alert>
@@ -172,12 +211,12 @@ export function RulesMemoryPanel({ daemonStatus }: RulesMemoryPanelProps) {
   return (
     <div className="space-y-5">
       {/* L0 Local Hard Rules */}
-      <section aria-label="L0 本地硬规则" className="space-y-3">
+      <section aria-label={t("rules.hardRulesTitle")} className="space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <LayersIcon className="size-4 text-muted-foreground" aria-hidden="true" />
             <h3 className="text-sm font-semibold text-foreground">
-              L0 本地硬规则
+              {t("rules.hardRulesTitle")}
             </h3>
             <Badge variant="secondary" className="h-5 rounded-full px-2 text-[11px] tabular-nums">
               {hardRules.length}
@@ -196,7 +235,7 @@ export function RulesMemoryPanel({ daemonStatus }: RulesMemoryPanelProps) {
               className={cn("size-3", rulesQuery.isFetching && "animate-spin")}
               aria-hidden="true"
             />
-            刷新
+            {t("common.refresh")}
           </Button>
         </div>
 
@@ -206,9 +245,11 @@ export function RulesMemoryPanel({ daemonStatus }: RulesMemoryPanelProps) {
               <EmptyMedia variant="icon">
                 <LayersIcon className="size-4" aria-hidden="true" />
               </EmptyMedia>
-              <EmptyTitle className="text-xs">暂无 L0 本地硬规则</EmptyTitle>
+              <EmptyTitle className="text-xs">
+                {t("rules.hardRulesEmptyTitle")}
+              </EmptyTitle>
               <EmptyDescription className="text-xs">
-                在阅读邮件时点击「调整分类 / 提醒方式」并选择按发件人或域名固定，即可生成 0 Token 本地极速规则。
+                {t("rules.hardRulesEmptyDescription")}
               </EmptyDescription>
             </EmptyHeader>
           </Empty>
@@ -233,7 +274,7 @@ export function RulesMemoryPanel({ daemonStatus }: RulesMemoryPanelProps) {
                           variant="outline"
                           className="h-5 rounded-sm px-1.5 text-[10px]"
                         >
-                          {getHardRuleMatchTypeLabel(rule.matchType)}
+                          {getMatchTypeLabel(rule.matchType)}
                         </Badge>
                         <code className="max-w-full truncate rounded bg-muted px-1.5 py-0.5 font-mono text-xs text-foreground">
                           {rule.matchValue}
@@ -243,7 +284,7 @@ export function RulesMemoryPanel({ daemonStatus }: RulesMemoryPanelProps) {
                             variant="secondary"
                             className="h-5 rounded-sm px-1.5 text-[10px] text-muted-foreground"
                           >
-                            已停用
+                            {t("rules.disabledBadge")}
                           </Badge>
                         )}
                       </div>
@@ -257,7 +298,9 @@ export function RulesMemoryPanel({ daemonStatus }: RulesMemoryPanelProps) {
                               getCategoryDotClass(category?.colorToken ?? "slate"),
                             )}
                           />
-                          {category?.name ?? rule.targetCategoryId}
+                          {category
+                            ? getLocalizedCategoryName(category.id, category.name)
+                            : rule.targetCategoryId}
                         </span>
 
                         {urgencyMeta ? (
@@ -275,7 +318,7 @@ export function RulesMemoryPanel({ daemonStatus }: RulesMemoryPanelProps) {
                             variant="outline"
                             className="h-4.5 rounded-sm px-1.5 text-[10px] text-muted-foreground"
                           >
-                            跟随分类默认
+                            {t("rules.followCategoryDefault")}
                           </Badge>
                         )}
 
@@ -283,13 +326,17 @@ export function RulesMemoryPanel({ daemonStatus }: RulesMemoryPanelProps) {
                           variant="secondary"
                           className="h-4.5 rounded-sm px-1.5 text-[10px]"
                         >
-                          {getHardRuleSourceLabel(rule.source)}
+                          {getSourceLabel(rule.source)}
                         </Badge>
                       </div>
 
                       <div className="flex flex-wrap items-center gap-3 text-[11px] text-muted-foreground tabular-nums">
-                        <span>命中 {rule.hitCount} 次</span>
-                        <span>创建于 {formatDateTimeLabel(rule.createdAt)}</span>
+                        <span>{t("rules.hitCount", { count: rule.hitCount })}</span>
+                        <span>
+                          {t("rules.createdAt", {
+                            time: formatDateTimeLabel(rule.createdAt),
+                          })}
+                        </span>
                       </div>
                     </div>
 
@@ -299,7 +346,9 @@ export function RulesMemoryPanel({ daemonStatus }: RulesMemoryPanelProps) {
                       size="xs"
                       disabled={isDeleting || deletingArtifactId !== null}
                       onClick={() => void handleDeleteRule(rule)}
-                      aria-label={`撤销规则：${rule.matchValue}`}
+                      aria-label={t("rules.revokeRuleAria", {
+                        value: rule.matchValue,
+                      })}
                       className="h-7 shrink-0 gap-1 border-destructive/30 px-2 text-xs text-destructive hover:bg-destructive/10 hover:text-destructive"
                     >
                       {isDeleting ? (
@@ -307,7 +356,7 @@ export function RulesMemoryPanel({ daemonStatus }: RulesMemoryPanelProps) {
                       ) : (
                         <Trash2Icon className="size-3" aria-hidden="true" />
                       )}
-                      撤销删除
+                      {t("rules.revokeButton")}
                     </Button>
                   </div>
                 </li>
@@ -320,14 +369,14 @@ export function RulesMemoryPanel({ daemonStatus }: RulesMemoryPanelProps) {
       <Separator />
 
       {/* AI Semantic Correction Memories */}
-      <section aria-label="AI 语义纠错记忆" className="space-y-3">
+      <section aria-label={t("rules.memoriesTitle")} className="space-y-3">
         <div className="flex items-center gap-2">
           <BrainCircuitIcon
             className="size-4 text-muted-foreground"
             aria-hidden="true"
           />
           <h3 className="text-sm font-semibold text-foreground">
-            AI 语义纠错记忆
+            {t("rules.memoriesTitle")}
           </h3>
           <Badge variant="secondary" className="h-5 rounded-full px-2 text-[11px] tabular-nums">
             {correctionMemories.length}
@@ -340,19 +389,25 @@ export function RulesMemoryPanel({ daemonStatus }: RulesMemoryPanelProps) {
               <EmptyMedia variant="icon">
                 <BrainCircuitIcon className="size-4" aria-hidden="true" />
               </EmptyMedia>
-              <EmptyTitle className="text-xs">暂无 AI 语义纠错记忆</EmptyTitle>
+              <EmptyTitle className="text-xs">
+                {t("rules.memoriesEmptyTitle")}
+              </EmptyTitle>
               <EmptyDescription className="text-xs">
-                针对多用途发件人（如平台通知），在分类标记浮层中选择「教给 AI 记住此类语义」即可让模型按主题内容精准区分。
+                {t("rules.memoriesEmptyDescription")}
               </EmptyDescription>
             </EmptyHeader>
           </Empty>
         ) : (
           <ul className="space-y-2.5">
             {correctionMemories.map((memory) => {
+              const originalCat = memory.originalCategoryId
+                ? categoriesById.get(memory.originalCategoryId)
+                : undefined;
               const originalCategoryLabel = memory.originalCategoryId
-                ? (categoriesById.get(memory.originalCategoryId)?.name ??
-                  memory.originalCategoryId)
-                : "未分类";
+                ? (originalCat
+                    ? getLocalizedCategoryName(originalCat.id, originalCat.name)
+                    : memory.originalCategoryId)
+                : t("rules.uncategorized");
               const correctedCat = categoriesById.get(memory.correctedCategoryId);
               const urgencyMeta = memory.correctedUrgency
                 ? getUrgencyMeta(memory.correctedUrgency)
@@ -399,7 +454,12 @@ export function RulesMemoryPanel({ daemonStatus }: RulesMemoryPanelProps) {
                               getCategoryDotClass(correctedCat?.colorToken ?? "slate"),
                             )}
                           />
-                          {correctedCat?.name ?? memory.correctedCategoryId}
+                          {correctedCat
+                            ? getLocalizedCategoryName(
+                                correctedCat.id,
+                                correctedCat.name,
+                              )
+                            : memory.correctedCategoryId}
                         </span>
                         {urgencyMeta ? (
                           <Badge
@@ -416,7 +476,7 @@ export function RulesMemoryPanel({ daemonStatus }: RulesMemoryPanelProps) {
                             variant="outline"
                             className="h-4.5 rounded-sm px-1.5 text-[10px] text-muted-foreground"
                           >
-                            跟随分类默认
+                            {t("rules.followCategoryDefault")}
                           </Badge>
                         )}
                       </div>
@@ -434,7 +494,9 @@ export function RulesMemoryPanel({ daemonStatus }: RulesMemoryPanelProps) {
                       size="xs"
                       disabled={isDeleting || deletingArtifactId !== null}
                       onClick={() => void handleDeleteMemory(memory)}
-                      aria-label={`撤销语义记忆：${memory.subjectPattern}`}
+                      aria-label={t("rules.revokeMemoryAria", {
+                        pattern: memory.subjectPattern,
+                      })}
                       className="h-7 shrink-0 gap-1 border-destructive/30 px-2 text-xs text-destructive hover:bg-destructive/10 hover:text-destructive"
                     >
                       {isDeleting ? (
@@ -442,7 +504,7 @@ export function RulesMemoryPanel({ daemonStatus }: RulesMemoryPanelProps) {
                       ) : (
                         <Trash2Icon className="size-3" aria-hidden="true" />
                       )}
-                      撤销删除
+                      {t("rules.revokeButton")}
                     </Button>
                   </div>
                 </li>
@@ -461,14 +523,16 @@ export function RulesMemoryPanel({ daemonStatus }: RulesMemoryPanelProps) {
                 className="size-3.5 text-muted-foreground"
                 aria-hidden="true"
               />
-              多层次规则蒸馏调度
+              {t("rules.scheduleTitle")}
             </CardTitle>
             <span className="text-xs font-medium tabular-nums text-foreground">
-              下次调度：{formatScheduleLabel(daemonStatus?.nextDistillationAt ?? null)}
+              {t("rules.nextSchedule", {
+                time: formatScheduleLabel(daemonStatus?.nextDistillationAt ?? null),
+              })}
             </span>
           </div>
           <CardDescription className="text-[11px]">
-            每日 03:00 自动统计并固化高频发件人规则 · 每周日 04:00 清理低效规则 · 每月 1 日 04:30 更新分类偏好画像。
+            {t("rules.scheduleDescription")}
           </CardDescription>
         </CardHeader>
         <CardContent className="px-4 py-0" />

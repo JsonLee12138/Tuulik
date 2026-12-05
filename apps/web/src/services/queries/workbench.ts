@@ -14,6 +14,10 @@ export const tuulikQueryKeys = {
   folderCountsAll: () => [...tuulikQueryKeys.all, "folder-counts"] as const,
   folderCounts: (accountId?: string) =>
     [...tuulikQueryKeys.folderCountsAll(), accountId ?? "all"] as const,
+  folderSyncStatesAll: () =>
+    [...tuulikQueryKeys.all, "folder-sync-states"] as const,
+  folderSyncStates: (accountId?: string) =>
+    [...tuulikQueryKeys.folderSyncStatesAll(), accountId ?? "all"] as const,
   autostartStatus: () => [...tuulikQueryKeys.all, "autostart-status"] as const,
   pendingApprovals: () => [...tuulikQueryKeys.all, "pending-approvals"] as const,
   aiRoutingStatus: () => [...tuulikQueryKeys.all, "ai-routing-status"] as const,
@@ -93,6 +97,18 @@ export function folderCountsQueryOptions(
   });
 }
 
+export function folderSyncStatesQueryOptions(
+  transport: TuulikTransport,
+  accountId?: string,
+) {
+  return queryOptions({
+    queryKey: tuulikQueryKeys.folderSyncStates(accountId),
+    queryFn: () =>
+      transport.listFolderSyncStates(accountId ? { accountId } : {}),
+    staleTime: 15_000,
+  });
+}
+
 export function useDaemonStatus(options?: { enabled?: boolean }) {
   const transport = useTuulikTransport();
   return useQuery({
@@ -127,6 +143,17 @@ export function useAiRoutingStatus(options?: { enabled?: boolean }) {
 export function useFolderCounts(accountId?: string) {
   const transport = useTuulikTransport();
   return useQuery(folderCountsQueryOptions(transport, accountId));
+}
+
+export function useFolderSyncStates(
+  accountId?: string,
+  options?: { enabled?: boolean },
+) {
+  const transport = useTuulikTransport();
+  return useQuery({
+    ...folderSyncStatesQueryOptions(transport, accountId),
+    enabled: options?.enabled ?? true,
+  });
 }
 
 export function useDigestBatchMessages(

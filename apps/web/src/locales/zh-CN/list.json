@@ -21,9 +21,6 @@
     "clearFilters": "清除筛选",
     "newTopBanner": "新增 {{count}} 封 · 回到顶部",
     "loadingLabel": "邮件列表加载中",
-    "loadErrorTitle": "邮件列表加载失败",
-    "loadErrorFallback": "暂时无法读取邮件列表，请稍后重试。",
-    "retryConnection": "重试连接",
     "emptyFilteredTitle": "当前筛选下没有匹配的邮件",
     "emptyFilteredDescription": "尝试清除搜索关键词、取消「仅未读」筛选，或切换回合并收件箱。",
     "emptyInboxTitle": "收件箱暂时为空",
@@ -32,7 +29,6 @@
     "addAccount": "添加邮箱账号",
     "threadListLabel": "邮件会话列表",
     "loadedCount": "已加载 {{loaded}} / {{total}} 封邮件",
-    "nextPageErrorFallback": "加载下一页邮件失败，请重试",
     "retryLoadMore": "重试加载更多",
     "loadingMore": "正在加载更多...",
     "loadMore": "加载更多邮件",
@@ -40,26 +36,6 @@
     "expungeScopeLabel": "彻底删除：{{subject}}",
     "previewToastTitle": "已预览批量动作：{{action}}",
     "previewToastDescription": "已圈选 {{count}} 封邮件。"
-  },
-  "folderLabels": {
-    "inbox": "收件箱",
-    "starred": "已加星标",
-    "archive": "已归档",
-    "spam": "垃圾信箱",
-    "trash": "回收站",
-    "all": "全部邮件"
-  },
-  "folderEmpty": {
-    "starredTitle": "暂无已加星标邮件",
-    "starredDescription": "在邮件列表或阅读窗格点击星标按钮，即可在此集中查看重要邮件。",
-    "archiveTitle": "暂无已归档邮件",
-    "archiveDescription": "使用快捷键 e 或归档操作整理过的邮件会保存在这里。",
-    "spamTitle": "暂无垃圾信箱邮件",
-    "spamDescription": "标记为垃圾信箱的来信会进入这里；如有误判可一键恢复到收件箱。",
-    "trashTitle": "回收站为空",
-    "trashDescription": "移至回收站的邮件可随时恢复到收件箱，或经审阅后彻底清理。",
-    "allTitle": "暂无邮件",
-    "allDescription": "当前筛选条件下没有可展示的邮件。"
   },
   "urgencyZh": {
     "instant": "秒达",

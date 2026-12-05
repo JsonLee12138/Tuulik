@@ -13,6 +13,7 @@ import type {
   TestAccountConnectionResult,
 } from "@/services/transport";
 import { useTuulikTransport } from "@/services/transport/context";
+import { i18n } from "@/lib/i18n";
 import { sanitizeCredentialError } from "./credentials";
 import { tuulikQueryKeys } from "./workbench";
 
@@ -90,7 +91,11 @@ export function useCreateAccount() {
         });
       } catch (error) {
         throw new Error(
-          sanitizeCredentialError(error, secret, "添加邮箱账号失败，请检查配置与凭据后重试"),
+          sanitizeCredentialError(
+            error,
+            secret,
+            i18n.t("settings:queryErrors.accountAddFailed"),
+          ),
         );
       }
     },
@@ -111,7 +116,7 @@ export function useCreateAccount() {
   const createAccount = useCallback(
     async (input: CreateAccountInput): Promise<AccountSummary> => {
       if (inFlightRef.current) {
-        throw new Error("正在添加邮箱账号，请勿重复提交");
+        throw new Error(i18n.t("settings:queryErrors.accountAddInFlight"));
       }
 
       const metadata: CreateAccountMetadata = {
@@ -168,7 +173,11 @@ export function useTestAccountConnection() {
         });
       } catch (error) {
         throw new Error(
-          sanitizeCredentialError(error, secret, "连接测试失败，请检查服务器参数与凭据"),
+          sanitizeCredentialError(
+            error,
+            secret,
+            i18n.t("settings:queryErrors.connectionTestFailed"),
+          ),
         );
       }
     },
@@ -251,7 +260,7 @@ export function useStartOAuthLogin() {
             message: sanitizeCredentialError(
               rawResult.message,
               clientSecretOverride,
-              "浏览器 OAuth2 授权状态异常",
+              i18n.t("settings:queryErrors.oauthAbnormal"),
             ),
           };
         } catch (error) {
@@ -260,7 +269,7 @@ export function useStartOAuthLogin() {
             sanitizeCredentialError(
               error,
               clientSecretOverride,
-              "浏览器 OAuth2 授权失败，请重试或改用应用专用密码",
+              i18n.t("settings:queryErrors.oauthFailed"),
             ),
           );
         }
@@ -310,7 +319,11 @@ export function useDeleteAccount() {
         return await transport.deleteAccount(input);
       } catch (error) {
         throw new Error(
-          sanitizeCredentialError(error, undefined, "删除账号失败，请稍后重试"),
+          sanitizeCredentialError(
+            error,
+            undefined,
+            i18n.t("settings:queryErrors.accountDeleteFailed"),
+          ),
         );
       }
     },

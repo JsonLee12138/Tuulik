@@ -5,6 +5,7 @@ import {
   XCircleIcon,
   ZapIcon,
 } from "lucide-react";
+import { useTranslation } from "react-i18next";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { formatLatencyMs } from "@/lib/format";
@@ -37,12 +38,13 @@ export function SlotProbeBar({
   onProbe,
   onSelectModel,
 }: SlotProbeBarProps) {
+  const { t } = useTranslation("settings");
   const isProbing = probe.status === "probing";
 
   return (
     <div className="space-y-2 rounded-lg border border-border bg-muted/25 p-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <span className="text-xs text-muted-foreground">连通性探针与延迟测速</span>
+        <span className="text-xs text-muted-foreground">{t("ai.probe.title")}</span>
         <Button
           type="button"
           variant="outline"
@@ -55,12 +57,12 @@ export function SlotProbeBar({
           {isProbing ? (
             <>
               <Loader2Icon className="size-3 animate-spin" aria-hidden="true" />
-              测速中...
+              {t("ai.probe.probingButton")}
             </>
           ) : (
             <>
               <ZapIcon className="size-3" aria-hidden="true" />
-              测试连接与测速
+              {t("ai.probe.probeButton")}
             </>
           )}
         </Button>
@@ -72,7 +74,7 @@ export function SlotProbeBar({
           className="flex items-center gap-1.5 rounded-md border border-amber-500/35 bg-amber-500/10 px-2.5 py-1.5 text-[11px] text-amber-900 dark:border-amber-400/30 dark:bg-amber-400/10 dark:text-amber-200"
         >
           <InfoIcon className="size-3.5 shrink-0" aria-hidden="true" />
-          <span>检测到未保存的槽位配置变更，请先保存 AI 配置后再测速。</span>
+          <span>{t("ai.probe.unsavedNotice")}</span>
         </p>
       )}
 
@@ -84,7 +86,9 @@ export function SlotProbeBar({
         >
           <Loader2Icon className="size-3.5 animate-spin" aria-hidden="true" />
           <span>
-            正在检测 {slot === "decision" ? "System 1" : "System 2"} 槽位连通性与延迟...
+            {t("ai.probe.probingStatus", {
+              slot: slot === "decision" ? "System 1" : "System 2",
+            })}
           </span>
         </div>
       )}
@@ -95,7 +99,7 @@ export function SlotProbeBar({
           className="flex items-start gap-2 rounded-md border border-destructive/30 bg-destructive/5 px-2.5 py-2 text-xs text-destructive"
         >
           <XCircleIcon className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
-          <span>{probe.error ?? "测速失败"}</span>
+          <span>{probe.error ?? t("ai.probe.errorFallback")}</span>
         </div>
       )}
 
@@ -116,7 +120,11 @@ export function SlotProbeBar({
               ) : (
                 <XCircleIcon className="size-3.5 shrink-0" aria-hidden="true" />
               )}
-              <span>{probe.result.ok ? "连接正常" : "连接不可用"}</span>
+              <span>
+                {probe.result.ok
+                  ? t("ai.probe.okLabel")
+                  : t("ai.probe.unavailableLabel")}
+              </span>
               {probe.result.model && (
                 <span className="font-mono text-[11px] opacity-80">
                   ({probe.result.model})
@@ -139,8 +147,8 @@ export function SlotProbeBar({
             <div className="space-y-1 pt-0.5">
               <span className="block text-[11px] font-medium opacity-80">
                 {allowModelSelection
-                  ? "探测到可用模型（点击快速选用）："
-                  : "探测到可用 CLI 目标："}
+                  ? t("ai.probe.discoveredModels")
+                  : t("ai.probe.discoveredCliTargets")}
               </span>
               <div className="flex flex-wrap items-center gap-1.5">
                 {probe.result.availableModels.map((modelName) => {

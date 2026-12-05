@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { Loader2Icon } from "lucide-react";
+import { useTranslation } from "react-i18next";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import {
@@ -28,6 +29,7 @@ export function DeleteCredentialDialog({
   onClose,
   onDeleted,
 }: DeleteCredentialDialogProps) {
+  const { t } = useTranslation("dialogs");
   const deleteMutation = useDeleteCredential();
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const [prevTargetId, setPrevTargetId] = useState<string | null>(target?.id ?? null);
@@ -61,19 +63,29 @@ export function DeleteCredentialDialog({
       if (result.deleted) {
         toast.add({
           type: "success",
-          title: "凭据已删除",
-          description: `已从本地加密库移除「${currentTarget.label}」（${currentTarget.id}）。`,
+          title: t("deleteCredential.toastDeletedTitle"),
+          description: t("deleteCredential.toastDeletedDescription", {
+            label: currentTarget.label,
+            id: currentTarget.id,
+          }),
         });
       } else {
         toast.add({
           type: "info",
-          title: "凭据已不存在，列表已同步",
-          description: `「${currentTarget.label}」（${currentTarget.id}）已不在本地加密库中。`,
+          title: t("deleteCredential.toastNotFoundTitle"),
+          description: t("deleteCredential.toastNotFoundDescription", {
+            label: currentTarget.label,
+            id: currentTarget.id,
+          }),
         });
       }
     } catch (error) {
       setDeleteError(
-        sanitizeCredentialError(error, undefined, "删除凭据失败，请稍后重试"),
+        sanitizeCredentialError(
+          error,
+          undefined,
+          t("deleteCredential.errorFallback"),
+        ),
       );
     }
   };
@@ -86,17 +98,17 @@ export function DeleteCredentialDialog({
         className="sm:max-w-md"
       >
         <DialogHeader>
-          <DialogTitle>确认删除凭据</DialogTitle>
+          <DialogTitle>{t("deleteCredential.title")}</DialogTitle>
           <DialogDescription>
             {target ? (
               <>
-                确定要从本地加密库删除凭据{" "}
+                {t("deleteCredential.descriptionPrefix")}{" "}
                 <span className="font-medium text-foreground">「{target.label}」</span>
-                （
+                {t("deleteCredential.descriptionMiddle")}
                 <code className="break-all rounded bg-muted px-1 py-0.5 font-mono text-xs text-foreground">
                   {target.id}
                 </code>
-                ）吗？删除后，依赖此凭据的邮箱同步或 AI 通道将需要重新配置。
+                {t("deleteCredential.descriptionSuffix")}
               </>
             ) : null}
           </DialogDescription>
@@ -104,7 +116,7 @@ export function DeleteCredentialDialog({
 
         {deleteError && (
           <Alert variant="destructive">
-            <AlertTitle>删除失败</AlertTitle>
+            <AlertTitle>{t("deleteCredential.errorTitle")}</AlertTitle>
             <AlertDescription>{deleteError}</AlertDescription>
           </Alert>
         )}
@@ -117,7 +129,7 @@ export function DeleteCredentialDialog({
             onClick={() => handleOpenChange(false)}
             disabled={deleteMutation.isPending}
           >
-            取消
+            {t("common.cancel")}
           </Button>
           <Button
             type="button"
@@ -129,10 +141,10 @@ export function DeleteCredentialDialog({
             {deleteMutation.isPending ? (
               <>
                 <Loader2Icon className="size-3.5 animate-spin" aria-hidden="true" />
-                正在删除...
+                {t("common.deleting")}
               </>
             ) : (
-              "确认删除"
+              t("common.confirmDelete")
             )}
           </Button>
         </DialogFooter>
