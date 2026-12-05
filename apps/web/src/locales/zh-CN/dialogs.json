@@ -28,12 +28,6 @@
     "oauthMissingToken": "浏览器授权未返回有效令牌负载，请重新授权或改用客户端授权码。",
     "oauthFailed": "浏览器 OAuth2 授权未能完成，请重试或改用应用专用密码。",
     "testConnectionFailed": "连接测试未能完成，请检查网络、端口与授权凭据。",
-    "detectionAriaLabel": "邮局自动识别结果",
-    "detecting": "正在识别邮局配置与协议兼容项...",
-    "detectionFailed": "邮局自动识别失败，可展开高级配置手动填写 IMAP/SMTP 参数。",
-    "recommendedAuth": "推荐：{{mode}}",
-    "rfc2971Badge": "RFC 2971 ID 兼容",
-    "customHost": "自定义",
     "authModeLegend": "登录认证方式",
     "testingConnection": "正在测活...",
     "testConnection": "测试连接",
@@ -147,8 +141,10 @@
     },
     "connectionTest": {
       "ariaLabel": "连接测试结果",
-      "failedTitle": "连接测试未通过",
-      "passedTitle": "IMAP / SMTP 连接测试通过"
+      "failedTitle": "连接失败",
+      "failedFallback": "无法连接到邮箱服务器，请检查邮箱地址、授权码或网络设置",
+      "passedTitle": "连接成功",
+      "passedDescription": "邮箱验证通过，可以添加账号"
     },
     "passwordSection": {
       "helpLink": "获取授权码指引",

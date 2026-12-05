@@ -154,7 +154,6 @@ export function OAuthLoginSection({
             <CheckCircle2Icon className="size-3.5 shrink-0" aria-hidden="true" />
             <span>{t("addAccount.oauth.authorizedTitle")}</span>
           </div>
-          <p className="text-[11px] opacity-90">{oauthState.message}</p>
           <p className="font-mono text-[11px] opacity-85">
             {t("addAccount.oauth.authorizedAccount", {
               account: oauthState.email ?? emailFallback,

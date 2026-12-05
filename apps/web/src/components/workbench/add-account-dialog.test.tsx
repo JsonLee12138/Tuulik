@@ -47,43 +47,55 @@ describe("AddAccountDialog (Phase 2)", () => {
     vi.restoreAllMocks();
   });
 
-  it("debounces provider detection for 163 (RFC 2971), QQ, Gmail, and custom domains", async () => {
+  it("silently detects 163, QQ, Gmail, and custom domains to auto-fill defaults without rendering detection card", async () => {
     const user = userEvent.setup();
     renderDialog();
 
     const emailInput = screen.getByLabelText("邮箱地址");
+    const displayNameInput = screen.getByLabelText("账号显示名称");
 
-    // 163.com -> China + RFC 2971 ID badge + appPassword hint
+    // 163.com -> silently auto-fills displayName, appPassword mode & IMAP/SMTP hosts without card
     await user.type(emailInput, "demo@163.com");
-    const neteaseCard = await screen.findByLabelText("邮局自动识别结果");
-    expect(await within(neteaseCard).findByText("网易 163 邮箱")).toBeInTheDocument();
-    expect(within(neteaseCard).getByText("国内邮局")).toBeInTheDocument();
-    expect(within(neteaseCard).getByText("RFC 2971 ID 兼容")).toBeInTheDocument();
-    expect(within(neteaseCard).getByText(/16 位客户端授权码/)).toBeInTheDocument();
+    await waitFor(() => {
+      expect(displayNameInput).toHaveValue("网易 163 邮箱");
+    });
+    expect(screen.queryByLabelText("邮局自动识别结果")).not.toBeInTheDocument();
+    expect(screen.queryByText("国内邮局")).not.toBeInTheDocument();
+    expect(screen.queryByText("RFC 2971 ID 兼容")).not.toBeInTheDocument();
+    expect(screen.getByLabelText("客户端授权码")).toBeInTheDocument();
 
-    // qq.com -> China + QQ IMAP hint
+    // qq.com -> silently switches displayName & QQ secret copy
     await user.clear(emailInput);
     await user.type(emailInput, "123456@qq.com");
-    const qqCard = await screen.findByLabelText("邮局自动识别结果");
-    expect(await within(qqCard).findByText("QQ 邮箱")).toBeInTheDocument();
-    expect(within(qqCard).getByText(/QQ 邮箱「设置/)).toBeInTheDocument();
+    await waitFor(() => {
+      expect(displayNameInput).toHaveValue("QQ 邮箱");
+    });
+    expect(screen.queryByLabelText("邮局自动识别结果")).not.toBeInTheDocument();
+    expect(
+      screen.getByText(/请填写 16 位邮箱授权码，而非 QQ 登录密码/),
+    ).toBeInTheDocument();
 
-    // gmail.com -> Overseas + OAuth2 PKCE
+    // gmail.com -> silently selects OAuth2 PKCE without rendering overseas/IMAP-SMTP hint card
     await user.clear(emailInput);
     await user.type(emailInput, "alice@gmail.com");
-    const gmailCard = await screen.findByLabelText("邮局自动识别结果");
-    expect(await within(gmailCard).findByText("Gmail")).toBeInTheDocument();
-    expect(within(gmailCard).getByText("海外邮局")).toBeInTheDocument();
-    expect(within(gmailCard).getByText(/Google OAuth2/)).toBeInTheDocument();
+    await waitFor(() => {
+      expect(displayNameInput).toHaveValue("Gmail");
+    });
+    expect(screen.queryByLabelText("邮局自动识别结果")).not.toBeInTheDocument();
+    expect(screen.queryByText("海外邮局")).not.toBeInTheDocument();
+    expect(screen.queryByText(/imap\.gmail\.com:993/)).not.toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "使用浏览器授权登录" }),
+    ).toBeInTheDocument();
 
-    // Custom domain -> custom fallback + expandable IMAP/SMTP inputs
+    // Custom domain -> silently fills custom IMAP/SMTP inputs in Advanced
     await user.clear(emailInput);
     await user.type(emailInput, "ops@my-selfhosted.org");
-    const customCard = await screen.findByLabelText("邮局自动识别结果");
-    expect(
-      await within(customCard).findByText("自定义邮局 (my-selfhosted.org)"),
-    ).toBeInTheDocument();
-    expect(within(customCard).getByText("自定义邮局")).toBeInTheDocument();
+    await waitFor(() => {
+      expect(displayNameInput).toHaveValue("自定义邮局 (my-selfhosted.org)");
+    });
+    expect(screen.queryByLabelText("邮局自动识别结果")).not.toBeInTheDocument();
+    expect(screen.queryByText("自定义邮局")).not.toBeInTheDocument();
 
     await user.click(
       screen.getByRole("button", { name: /高级配置（认证模式与自定义 IMAP \/ SMTP）/ }),
@@ -103,7 +115,9 @@ describe("AddAccountDialog (Phase 2)", () => {
     const invalidateSpy = vi.spyOn(queryClient, "invalidateQueries");
 
     await user.type(screen.getByLabelText("邮箱地址"), "demo@163.com");
-    await screen.findByText("RFC 2971 ID 兼容");
+    await waitFor(() => {
+      expect(screen.getByLabelText("账号显示名称")).toHaveValue("网易 163 邮箱");
+    });
 
     const secretInput = screen.getByLabelText("客户端授权码");
     expect(secretInput).toHaveAttribute("type", "password");
@@ -154,7 +168,9 @@ describe("AddAccountDialog (Phase 2)", () => {
     const { queryClient } = renderDialog(base);
 
     await user.type(screen.getByLabelText("邮箱地址"), "fail@163.com");
-    await screen.findByText("网易 163 邮箱");
+    await waitFor(() => {
+      expect(screen.getByLabelText("账号显示名称")).toHaveValue("网易 163 邮箱");
+    });
     await user.type(screen.getByLabelText("客户端授权码"), leakedSecret);
     await user.click(screen.getByRole("button", { name: "确认添加并同步" }));
 
@@ -177,7 +193,6 @@ describe("AddAccountDialog (Phase 2)", () => {
     const displayNameInput = screen.getByLabelText("账号显示名称");
 
     await user.type(emailInput, "demo@163.com");
-    await screen.findByText("RFC 2971 ID 兼容");
     await waitFor(() => {
       expect(displayNameInput).toHaveValue("网易 163 邮箱");
     });
@@ -185,7 +200,6 @@ describe("AddAccountDialog (Phase 2)", () => {
     // Switch email to QQ without manually editing displayName -> displayName updates to QQ
     await user.clear(emailInput);
     await user.type(emailInput, "123456@qq.com");
-    await screen.findByText("QQ 邮箱");
     await waitFor(() => {
       expect(displayNameInput).toHaveValue("QQ 邮箱");
     });
@@ -211,7 +225,9 @@ describe("AddAccountDialog (Phase 2)", () => {
 
     const emailInput = screen.getByLabelText("邮箱地址");
     await user.type(emailInput, "demo@163.com");
-    await screen.findByText("RFC 2971 ID 兼容");
+    await waitFor(() => {
+      expect(screen.getByLabelText("账号显示名称")).toHaveValue("网易 163 邮箱");
+    });
 
     await user.type(screen.getByLabelText("客户端授权码"), "QQ-AUTH-CODE-123456");
 
@@ -288,7 +304,9 @@ describe("AddAccountDialog (Phase 2)", () => {
     const invalidateSpy = vi.spyOn(queryClient, "invalidateQueries");
 
     await user.type(screen.getByLabelText("邮箱地址"), "demo@163.com");
-    await screen.findByText("RFC 2971 ID 兼容");
+    await waitFor(() => {
+      expect(screen.getByLabelText("账号显示名称")).toHaveValue("网易 163 邮箱");
+    });
     await user.type(screen.getByLabelText("客户端授权码"), "AUTH-PORT-TEST-1122");
 
     // Open advanced config and enter invalid port
@@ -378,6 +396,8 @@ describe("AddAccountDialog (Phase 2)", () => {
     await user.click(screen.getByRole("button", { name: "使用浏览器授权登录" }));
 
     expect(await screen.findByText("浏览器授权已就绪")).toBeInTheDocument();
+    expect(screen.getByText(/授权账号：alex\.new@gmail\.com/)).toBeInTheDocument();
+    expect(document.body.textContent).not.toContain("OAuth2 authorization completed");
     expect(screen.getByLabelText("邮箱地址")).toHaveValue("alex.new@gmail.com");
 
     // Verify Query MutationCache has zero OAuth2 tokens before account creation/unmount
@@ -509,7 +529,9 @@ describe("AddAccountDialog (Phase 2)", () => {
     // Scenario A: Type demo@163.com first, then click "企业邮 & 其他 IMAP" preset card
     const first = renderDialog(transport);
     await user.type(screen.getByLabelText("邮箱地址"), "demo@163.com");
-    await screen.findByText("RFC 2971 ID 兼容");
+    await waitFor(() => {
+      expect(screen.getByLabelText("账号显示名称")).toHaveValue("网易 163 邮箱");
+    });
 
     const presetGrid = screen.getByLabelText("主流服务商快捷卡片");
     await user.click(
@@ -569,7 +591,7 @@ describe("AddAccountDialog (Phase 2)", () => {
     expect(screen.getByLabelText("IMAP 端口")).toHaveValue("1993");
   });
 
-  it("runs pre-save connection test showing latency, capabilities, and sanitized errors without echoing secrets", async () => {
+  it("runs pre-save connection test showing concise localized status without raw capabilities or secrets", async () => {
     const user = userEvent.setup();
     const transport = new BrowserMockTransport();
     const testSpy = vi.spyOn(transport, "testAccountConnection");
@@ -577,9 +599,11 @@ describe("AddAccountDialog (Phase 2)", () => {
     renderDialog(transport);
 
     await user.type(screen.getByLabelText("邮箱地址"), "demo@163.com");
-    await screen.findByLabelText("邮局自动识别结果");
+    await waitFor(() => {
+      expect(screen.getByLabelText("账号显示名称")).toHaveValue("网易 163 邮箱");
+    });
 
-    // Failed connection test with leaked secret sanitization
+    // Failed connection test with leaked secret sanitization & user-friendly error
     const badSecret = "INVALID-SECRET-3344";
     testSpy.mockRejectedValueOnce(
       new Error(`IMAP auth rejected with secret ${badSecret}`),
@@ -588,23 +612,44 @@ describe("AddAccountDialog (Phase 2)", () => {
     await user.click(screen.getByRole("button", { name: "测试连接" }));
 
     const failedStatus = await screen.findByLabelText("连接测试结果");
-    expect(failedStatus).toHaveTextContent("连接测试未通过");
-    expect(failedStatus).toHaveTextContent("[已脱敏]");
+    expect(failedStatus).toHaveTextContent("连接失败");
+    expect(failedStatus).toHaveTextContent(
+      "无法连接到邮箱服务器，请检查邮箱地址、授权码或网络设置",
+    );
+    expect(failedStatus.textContent).not.toContain("IMAP auth rejected");
     expect(document.body.textContent).not.toContain(badSecret);
 
-    // Fix secret -> succeeds with latencyMs and capability badges
+    // Fix secret -> succeeds with concise title, latency badge, and human-friendly message (no capabilities)
     const goodSecret = "VALID-163-CODE-5566";
     await user.clear(screen.getByLabelText("客户端授权码"));
     expect(screen.queryByLabelText("连接测试结果")).not.toBeInTheDocument();
+
+    testSpy.mockResolvedValueOnce({
+      ok: true,
+      imapLatencyMs: 42,
+      detectedCapabilities: [
+        "IMAP4REV1",
+        "APPENDLIMIT=52428800",
+        "CONDSTORE",
+        "ID (RFC 2971)",
+        "IDLE",
+      ],
+      message: "Connected and authenticated to imap.gmail.com:993 via IMAP",
+    });
 
     await user.type(screen.getByLabelText("客户端授权码"), goodSecret);
     await user.click(screen.getByRole("button", { name: "测试连接" }));
 
     const okStatus = await screen.findByLabelText("连接测试结果");
-    expect(okStatus).toHaveTextContent("IMAP / SMTP 连接测试通过");
+    expect(okStatus).toHaveTextContent("连接成功");
     expect(okStatus).toHaveTextContent("42 ms");
-    expect(okStatus).toHaveTextContent("ID (RFC 2971)");
-    expect(okStatus).toHaveTextContent("IDLE");
+    expect(okStatus).toHaveTextContent("邮箱验证通过，可以添加账号");
+    expect(okStatus.textContent).not.toContain("Connected and authenticated");
+    expect(okStatus.textContent).not.toContain("IMAP4REV1");
+    expect(okStatus.textContent).not.toContain("APPENDLIMIT");
+    expect(okStatus.textContent).not.toContain("CONDSTORE");
+    expect(okStatus.textContent).not.toContain("ID (RFC 2971)");
+    expect(okStatus.textContent).not.toContain("IDLE");
     expect(JSON.stringify(okStatus.textContent)).not.toContain(goodSecret);
   });
 
@@ -816,6 +861,13 @@ describe("AddAccountDialog (Phase 2)", () => {
       expect(
         screen.getByRole("button", { name: "Auth code / App password" }),
       ).toBeInTheDocument();
+
+      await user.type(screen.getByLabelText("Email address"), "demo@qq.com");
+      await user.type(screen.getByLabelText("Client auth code"), "EN-TEST-AUTH-1234");
+      await user.click(screen.getByRole("button", { name: "Test connection" }));
+      const enStatus = await screen.findByLabelText("Connection test result");
+      expect(enStatus).toHaveTextContent("Connection successful");
+      expect(enStatus).toHaveTextContent("Verified and ready to add.");
     } finally {
       setAppLanguage("zh-CN");
     }

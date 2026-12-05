@@ -390,28 +390,51 @@ export function SidebarNav({
                         }
                         render={(props) => <SidebarMenuItem {...props} />}
                       >
-                        <div className="flex w-full min-w-0 items-center gap-0.5 group-data-[collapsible=icon]:justify-center">
-                          <SidebarMenuButton
-                            isActive={isRootActive}
-                            data-folder-role={folder.role}
-                            tooltip={tooltipLabel}
-                            onClick={() => onSelectFolderScope(folder.role, null)}
-                            className="h-8 min-w-0 flex-1 px-2.5 group-data-[collapsible=icon]:flex-none group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:gap-0"
-                          >
-                            {renderFolderIcon(folder.role)}
-                            <span className="min-w-0 flex-1 truncate font-medium group-data-[collapsible=icon]:sr-only">
-                              {folderLabel}
-                            </span>
-                            {!isCollapsed && typeof count === "number" && count > 0 && (
-                              <div className="ml-auto shrink-0 text-xs tabular-nums text-muted-foreground">
-                                {count}
-                              </div>
+                        {isCollapsed ? (
+                          <div className="flex w-full min-w-0 items-center justify-center">
+                            <SidebarMenuButton
+                              isActive={isRootActive}
+                              data-folder-role={folder.role}
+                              tooltip={tooltipLabel}
+                              onClick={() => onSelectFolderScope(folder.role, null)}
+                              className="h-8 flex-none justify-center gap-0 px-2.5"
+                            >
+                              {renderFolderIcon(folder.role)}
+                              <span className="sr-only">{folderLabel}</span>
+                            </SidebarMenuButton>
+                          </div>
+                        ) : (
+                          <div
+                            data-folder-row={folder.role}
+                            data-active={isRootActive}
+                            className={cn(
+                              "group/folder-row flex h-8 w-full min-w-0 items-center rounded-md px-2 text-sm transition-colors hover:bg-sidebar-accent hover:text-sidebar-accent-foreground focus-within:ring-2 focus-within:ring-sidebar-ring",
+                              isRootActive &&
+                                "bg-sidebar-accent font-medium text-sidebar-accent-foreground",
                             )}
-                          </SidebarMenuButton>
-                          {!isCollapsed && (
+                          >
+                            <button
+                              type="button"
+                              data-slot="sidebar-menu-button"
+                              data-folder-role={folder.role}
+                              data-active={isRootActive}
+                              onClick={() => onSelectFolderScope(folder.role, null)}
+                              className="flex h-full min-w-0 flex-1 items-center gap-2 bg-transparent text-left outline-hidden"
+                            >
+                              {renderFolderIcon(folder.role)}
+                              <span className="min-w-0 flex-1 truncate font-medium">
+                                {folderLabel}
+                              </span>
+                              {typeof count === "number" && count > 0 && (
+                                <div className="ml-auto shrink-0 text-xs tabular-nums text-muted-foreground">
+                                  {count}
+                                </div>
+                              )}
+                            </button>
                             <Collapsible.Trigger
                               type="button"
                               data-folder-toggle={folder.role}
+                              onClick={(event) => event.stopPropagation()}
                               aria-label={
                                 isExpanded
                                   ? t("folders:sidebar.collapseFolderAria", {
@@ -421,7 +444,7 @@ export function SidebarNav({
                                       label: folderLabel,
                                     })
                               }
-                              className="flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-sidebar-ring focus-visible:outline-hidden group-data-[collapsible=icon]:hidden"
+                              className="ml-1 flex size-5 shrink-0 items-center justify-center rounded-sm bg-transparent text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-hidden focus-visible:ring-1 focus-visible:ring-sidebar-ring"
                             >
                               <ChevronRightIcon
                                 aria-hidden="true"
@@ -431,8 +454,8 @@ export function SidebarNav({
                                 )}
                               />
                             </Collapsible.Trigger>
-                          )}
-                        </div>
+                          </div>
+                        )}
 
                         {!isCollapsed && (
                           <Collapsible.Panel>
