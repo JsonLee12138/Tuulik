@@ -15,5 +15,32 @@
         "description": "使用英文显示工作台与设置界面。"
       }
     }
+  },
+  "time": {
+    "justNow": "刚刚",
+    "minutesAgo": "{{count}} 分钟前",
+    "hoursAgo": "{{count}} 小时前",
+    "yesterday": "昨天"
+  },
+  "providerRegion": {
+    "china": "国内邮局",
+    "overseas": "海外邮局",
+    "custom": "自定义邮局"
+  },
+  "authModes": {
+    "oauth2Pkce": "OAuth2 (PKCE) / 应用密码",
+    "appPassword": "客户端授权码",
+    "basicTls": "基础 TLS 密码"
+  },
+  "providers": {
+    "netease_163": "网易 163",
+    "netease_126": "网易 126",
+    "netease_yeah": "网易 Yeah",
+    "qq": "QQ 邮箱",
+    "exmail": "腾讯企业邮",
+    "alimail": "阿里邮箱",
+    "feishu": "飞书邮箱",
+    "sina": "新浪邮箱",
+    "custom": "自建邮局"
   }
 }

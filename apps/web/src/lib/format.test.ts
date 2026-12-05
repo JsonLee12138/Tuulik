@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import {
   formatApprovalWindow,
   formatBytes,
@@ -13,12 +13,14 @@ import {
   getApprovalKindLabel,
   getApprovalResolutionMeta,
   getApprovalSourceLabel,
+  getAuthModeLabel,
   getCleanupActionMeta,
   getCredentialKindLabel,
   getDistillationStatusMeta,
   getDistillationTierMeta,
   getFolderMeta,
   getProviderLabel,
+  getProviderRegionLabel,
   getSyncStatusMeta,
   getUrgencyMeta,
   hitRateToPercent,
@@ -27,6 +29,9 @@ import {
 import { i18n } from "./i18n";
 
 describe("Presentation format helpers", () => {
+  afterEach(async () => {
+    await i18n.changeLanguage("zh-CN");
+  });
   it("formats RSS byte counts cleanly", () => {
     expect(formatBytes(0)).toBe("0 B");
     expect(formatBytes(-12)).toBe("0 B");
@@ -112,6 +117,55 @@ describe("Presentation format helpers", () => {
     expect(formatRelativeTime(futureIso, now)).toBe(formatDateTimeLabel(futureIso));
     expect(formatRelativeTime("2026-12-03T11:59:30Z", now)).toBe("刚刚");
     expect(formatRelativeTime("2026-12-03T11:55:00Z", now)).toBe("5 分钟前");
+  });
+
+  it("localizes relative time, provider, region, and auth mode labels between zh-CN and en", async () => {
+    const now = new Date(2026, 11, 3, 12, 0, 0).getTime();
+    const justNow = new Date(2026, 11, 3, 11, 59, 30).getTime();
+    const fiveMinAgo = new Date(2026, 11, 3, 11, 55, 0).getTime();
+    const threeHoursAgo = new Date(2026, 11, 3, 9, 0, 0).getTime();
+    const yesterday = new Date(2026, 11, 2, 10, 0, 0).getTime();
+
+    expect(formatRelativeTime(justNow, now)).toBe("刚刚");
+    expect(formatRelativeTime(fiveMinAgo, now)).toBe("5 分钟前");
+    expect(formatRelativeTime(threeHoursAgo, now)).toBe("3 小时前");
+    expect(formatRelativeTime(yesterday, now)).toBe("昨天");
+    expect(getProviderLabel("netease_163")).toBe("网易 163");
+    expect(getProviderLabel("qq")).toBe("QQ 邮箱");
+    expect(getProviderLabel("exmail")).toBe("腾讯企业邮");
+    expect(getProviderLabel("custom")).toBe("自建邮局");
+    expect(getProviderRegionLabel("china")).toBe("国内邮局");
+    expect(getProviderRegionLabel("overseas")).toBe("海外邮局");
+    expect(getProviderRegionLabel("custom")).toBe("自定义邮局");
+    expect(getAuthModeLabel("oauth2Pkce")).toBe("OAuth2 (PKCE) / 应用密码");
+    expect(getAuthModeLabel("appPassword")).toBe("客户端授权码");
+    expect(getAuthModeLabel("basicTls")).toBe("基础 TLS 密码");
+
+    await i18n.changeLanguage("en");
+
+    expect(formatRelativeTime(justNow, now)).toBe("Just now");
+    expect(formatRelativeTime(fiveMinAgo, now)).toBe("5m ago");
+    expect(formatRelativeTime(threeHoursAgo, now)).toBe("3h ago");
+    expect(formatRelativeTime(yesterday, now)).toBe("Yesterday");
+    expect(getProviderLabel("gmail")).toBe("Gmail");
+    expect(getProviderLabel("outlook")).toBe("Outlook");
+    expect(getProviderLabel("icloud")).toBe("iCloud");
+    expect(getProviderLabel("fastmail")).toBe("Fastmail");
+    expect(getProviderLabel("netease_163")).toBe("NetEase 163");
+    expect(getProviderLabel("netease_126")).toBe("NetEase 126");
+    expect(getProviderLabel("netease_yeah")).toBe("NetEase Yeah");
+    expect(getProviderLabel("qq")).toBe("QQ Mail");
+    expect(getProviderLabel("exmail")).toBe("Tencent Exmail");
+    expect(getProviderLabel("alimail")).toBe("Alibaba Mail");
+    expect(getProviderLabel("feishu")).toBe("Feishu Mail");
+    expect(getProviderLabel("sina")).toBe("Sina Mail");
+    expect(getProviderLabel("custom")).toBe("Custom Mail");
+    expect(getProviderRegionLabel("china")).toBe("China");
+    expect(getProviderRegionLabel("overseas")).toBe("Overseas");
+    expect(getProviderRegionLabel("custom")).toBe("Custom");
+    expect(getAuthModeLabel("oauth2Pkce")).toBe("OAuth2 (PKCE) / App Password");
+    expect(getAuthModeLabel("appPassword")).toBe("App-Specific Auth Code");
+    expect(getAuthModeLabel("basicTls")).toBe("Basic TLS Password");
   });
 
   it("formats token counts and Phase 3B/4A enum metadata cleanly", () => {
