@@ -1,0 +1,68 @@
+{
+  "regionLabel": "邮件阅读区",
+  "loadingLabel": "邮件阅读区加载中",
+  "emptyTitle": "选择一封邮件开始阅读",
+  "emptyDescription": "可在右侧查看邮件正文、附件与发件人信息。",
+  "loadErrorTitle": "邮件详情加载失败",
+  "loadErrorFallback": "无法加载邮件详情，请稍后重试。",
+  "backToList": "返回列表",
+  "reload": "重新加载",
+  "urgencyZh": {
+    "instant": "秒达",
+    "digest": "摘要",
+    "silent": "静默",
+    "fallback": "默认"
+  },
+  "viewMode": {
+    "groupLabel": "正文阅读模式",
+    "html": "HTML 视图",
+    "plain": "纯文本"
+  },
+  "actions": {
+    "markUnread": "标为未读",
+    "markRead": "标为已读",
+    "markTriage": "调整分类 / 提醒方式",
+    "unsubscribe": "退订发件人",
+    "unstar": "取消星标",
+    "star": "加星标",
+    "unstarTooltip": "取消星标 (s)",
+    "starTooltip": "加星标 (s)",
+    "unarchive": "取消归档",
+    "restoreToInbox": "恢复到收件箱",
+    "unarchiveTooltip": "取消归档并移回收件箱",
+    "restoreToInboxTooltip": "恢复此邮件至收件箱",
+    "notSpam": "不是垃圾信箱",
+    "notSpamTooltip": "移出垃圾信箱并恢复到收件箱",
+    "archiveAria": "归档此邮件",
+    "archiveScopeLabel": "单封归档：{{sender}}",
+    "archivePreviewTitle": "归档预览",
+    "archivePreviewDescription": "请在工作台上下文中发起批量归档确认。",
+    "archiveTooltip": "归档 (e)",
+    "reportSpam": "举报垃圾信箱",
+    "reportSpamTooltip": "举报垃圾信箱 (!)",
+    "trash": "移至回收站",
+    "trashScopeLabel": "移至回收站：{{sender}}",
+    "trashPreviewTitle": "可逆移至回收站",
+    "trashPreviewDescription": "请在工作台上下文中发起批量清理确认。",
+    "trashTooltip": "移至回收站 (#)",
+    "expunge": "彻底删除",
+    "expungeScopeLabel": "彻底删除：{{sender}}",
+    "expungePreviewTitle": "彻底删除确认",
+    "expungePreviewDescription": "请在工作台上下文中发起彻底删除审批。",
+    "expungeTooltip": "永久彻底删除（需审批确认）"
+  },
+  "header": {
+    "to": "收件人：{{list}}",
+    "cc": "抄送：{{list}}",
+    "attachmentsAria": "邮件附件列表",
+    "attachmentsCount": "附件 ({{count}})"
+  },
+  "remoteImages": {
+    "regionLabel": "远程图片防追踪提示",
+    "allowed": "已仅对当前邮件临时允许加载 {{count}} 张远程图片",
+    "blocked": "已阻断 {{count}} 张远程图片（防追踪）",
+    "reblock": "重新阻断远程图片",
+    "load": "加载远程图片"
+  },
+  "iframeTitle": "邮件正文：{{subject}}"
+}

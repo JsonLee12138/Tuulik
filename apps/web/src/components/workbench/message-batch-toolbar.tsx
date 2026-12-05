@@ -1,3 +1,4 @@
+import { useTranslation } from "react-i18next";
 import {
   AlertTriangleIcon,
   ArchiveIcon,
@@ -55,6 +56,7 @@ export function MessageBatchToolbar({
   onTriggerSelectedCleanup,
   onOpenApprovals,
 }: MessageBatchToolbarProps) {
+  const { t } = useTranslation("list");
   const selectedList = Array.from(selectedIds);
   const singleSelectedId =
     selectedIds.size === 1 ? (selectedList[0] ?? null) : null;
@@ -87,18 +89,20 @@ export function MessageBatchToolbar({
   return (
     <div
       role="region"
-      aria-label="批量操作栏"
-      className="flex shrink-0 flex-col gap-2 border-b border-border bg-muted/50 px-3 py-2 text-xs"
+      aria-label={t("batchToolbar.regionLabel")}
+      className="flex max-h-[24svh] min-w-0 shrink-0 flex-col gap-2 overflow-y-auto border-b border-border bg-muted/50 px-3 py-2 text-xs"
     >
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-2">
+      <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
           <label className="flex cursor-pointer items-center gap-2 font-medium text-foreground">
             <Checkbox
               checked={allVisibleSelected}
               onCheckedChange={(checked) => onToggleSelectAllVisible(Boolean(checked))}
-              aria-label="全选当前列表邮件"
+              aria-label={t("batchToolbar.selectAllAria")}
             />
-            <span className="tabular-nums">已选 {selectedIds.size} 封</span>
+            <span className="tabular-nums">
+              {t("batchToolbar.selectedCount", { count: selectedIds.size })}
+            </span>
           </label>
           {selectedIds.size > 0 && (
             <Button
@@ -108,12 +112,12 @@ export function MessageBatchToolbar({
               onClick={() => onToggleSelectAllVisible(false)}
               className="h-6 px-1.5 text-[11px] text-muted-foreground hover:text-foreground"
             >
-              清空选择
+              {t("batchToolbar.clearSelection")}
             </Button>
           )}
         </div>
 
-        <div className="flex flex-wrap items-center gap-1">
+        <div className="flex min-w-0 flex-wrap items-center gap-1">
           {(activeFolder === "inbox" || isMixedView) && (
             <Button
               type="button"
@@ -123,12 +127,12 @@ export function MessageBatchToolbar({
               onClick={() =>
                 onArchiveMessages
                   ? onArchiveMessages(archivableIds)
-                  : onTriggerSelectedCleanup("archive", "归档")
+                  : onTriggerSelectedCleanup("archive", t("batchToolbar.archive"))
               }
               className="h-6.5 gap-1 px-2 text-[11px]"
             >
               <ArchiveIcon className="size-3" aria-hidden="true" />
-              归档
+              {t("batchToolbar.archive")}
             </Button>
           )}
 
@@ -144,7 +148,7 @@ export function MessageBatchToolbar({
                 className="h-6.5 gap-1 px-2 text-[11px]"
               >
                 <Undo2Icon className="size-3" aria-hidden="true" />
-                取消归档
+                {t("batchToolbar.unarchive")}
               </Button>
             )}
 
@@ -158,7 +162,7 @@ export function MessageBatchToolbar({
               className="h-6.5 gap-1 px-2 text-[11px]"
             >
               <Undo2Icon className="size-3" aria-hidden="true" />
-              恢复到收件箱
+              {t("batchToolbar.restoreToInbox")}
             </Button>
           )}
 
@@ -172,7 +176,7 @@ export function MessageBatchToolbar({
               className="h-6.5 gap-1 px-2 text-[11px]"
             >
               <ShieldCheckIcon className="size-3" aria-hidden="true" />
-              不是垃圾邮件
+              {t("batchToolbar.notSpam")}
             </Button>
           )}
 
@@ -188,7 +192,7 @@ export function MessageBatchToolbar({
                 className="h-6.5 gap-1 px-2 text-[11px]"
               >
                 <AlertTriangleIcon className="size-3" aria-hidden="true" />
-                举报垃圾邮件
+                {t("batchToolbar.reportSpam")}
               </Button>
             )}
 
@@ -201,12 +205,12 @@ export function MessageBatchToolbar({
               onClick={() =>
                 onTrashMessages
                   ? onTrashMessages(selectedList)
-                  : onTriggerSelectedCleanup("trash", "移至垃圾箱")
+                  : onTriggerSelectedCleanup("trash", t("batchToolbar.trash"))
               }
               className="h-6.5 gap-1 px-2 text-[11px]"
             >
               <Trash2Icon className="size-3" aria-hidden="true" />
-              移至垃圾箱
+              {t("batchToolbar.trash")}
             </Button>
           )}
 
@@ -220,7 +224,9 @@ export function MessageBatchToolbar({
               className="h-6.5 gap-1 px-2 text-[11px]"
             >
               <StarIcon className="size-3" aria-hidden="true" />
-              {shouldStarSelection ? "加星标" : "取消星标"}
+              {shouldStarSelection
+                ? t("batchToolbar.star")
+                : t("batchToolbar.unstar")}
             </Button>
           )}
 
@@ -235,7 +241,7 @@ export function MessageBatchToolbar({
                 className="h-6.5 gap-1 px-2 text-[11px]"
               >
                 <MailOpenIcon className="size-3" aria-hidden="true" />
-                标为已读
+                {t("batchToolbar.markRead")}
               </Button>
               <Button
                 type="button"
@@ -246,7 +252,7 @@ export function MessageBatchToolbar({
                 className="h-6.5 gap-1 px-2 text-[11px]"
               >
                 <MailIcon className="size-3" aria-hidden="true" />
-                标为未读
+                {t("batchToolbar.markUnread")}
               </Button>
             </>
           )}
@@ -256,11 +262,13 @@ export function MessageBatchToolbar({
             variant="outline"
             size="xs"
             disabled={selectedIds.size === 0}
-            onClick={() => onTriggerSelectedCleanup("expunge", "彻底删除")}
+            onClick={() =>
+              onTriggerSelectedCleanup("expunge", t("batchToolbar.expunge"))
+            }
             className="h-6.5 gap-1 border-destructive/30 px-2 text-[11px] text-destructive hover:bg-destructive/10 hover:text-destructive"
           >
             <ShieldAlertIcon className="size-3" aria-hidden="true" />
-            彻底删除
+            {t("batchToolbar.expunge")}
           </Button>
           {singleSelectedId && (
             <Button
@@ -276,7 +284,7 @@ export function MessageBatchToolbar({
               ) : (
                 <BellOffIcon className="size-3" aria-hidden="true" />
               )}
-              退订发件人
+              {t("batchToolbar.unsubscribeSender")}
             </Button>
           )}
           <Button
@@ -287,7 +295,7 @@ export function MessageBatchToolbar({
             className="h-6.5 gap-1 px-2 text-[11px]"
           >
             <ShieldCheckIcon className="size-3" aria-hidden="true" />
-            审批队列
+            {t("batchToolbar.approvalsQueue")}
           </Button>
         </div>
       </div>

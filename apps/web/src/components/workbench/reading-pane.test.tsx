@@ -212,4 +212,45 @@ describe("ReadingPane (Phase 2 Sandboxed Reader)", () => {
     await user.click(screen.getByRole("button", { name: "标为已读" }));
     expect(onToggleRead).toHaveBeenCalledWith("msg-collab-github-02", true);
   });
+
+  it("caps metadata header height, wraps top action bar, and switches copy to English when locale is en", async () => {
+    const transport = new BrowserMockTransport({
+      messages: createDefaultMockMessages(),
+    });
+    const queryClient = createTestQueryClient();
+
+    const { container } = render(
+      <AppProviders
+        queryClient={queryClient}
+        transport={transport}
+        defaultThemePreference="light"
+        defaultLanguage="en"
+      >
+        <ReadingPane
+          messageId="msg-collab-github-02"
+          categoriesById={CATEGORIES_BY_ID}
+          onToggleRead={vi.fn()}
+        />
+      </AppProviders>,
+    );
+
+    expect(
+      await screen.findByRole("button", { name: "Plain Text" }),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Move to Trash" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Mark Read" })).toBeInTheDocument();
+
+    const header = container.querySelector("header");
+    expect(header).not.toBeNull();
+    expect(header!.className).toContain("max-h-[28svh]");
+    expect(header!.className).toContain("shrink-0");
+    expect(header!.className).toContain("overflow-y-auto");
+
+    const plainTextBtn = screen.getByRole("button", { name: "Plain Text" });
+    const actionBar = plainTextBtn.closest('[role="group"]')?.parentElement;
+    expect(actionBar).not.toBeNull();
+    expect(actionBar!.className).toContain("flex-wrap");
+    expect(actionBar!.className).toContain("min-w-0");
+    expect(actionBar!.className).toContain("max-w-full");
+  });
 });

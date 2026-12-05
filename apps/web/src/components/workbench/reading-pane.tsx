@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { useTranslation } from "react-i18next";
 import {
   AlertTriangleIcon,
   ArchiveIcon,
@@ -108,6 +109,7 @@ export function ReadingPane({
   showBackButton = false,
   onBackToList,
 }: ReadingPaneProps) {
+  const { t } = useTranslation("reading");
   const transport = useTuulikTransport();
   const { resolvedTheme } = useTheme();
   const detailQuery = useMessageDetail(messageId);
@@ -192,7 +194,7 @@ export function ReadingPane({
   if (!messageId) {
     return (
       <section
-        aria-label="邮件阅读区"
+        aria-label={t("regionLabel")}
         className="flex h-full min-h-0 flex-col items-center justify-center bg-background p-6"
       >
         <Empty className="border-0">
@@ -200,9 +202,9 @@ export function ReadingPane({
             <EmptyMedia variant="icon">
               <MailOpenIcon className="size-5" aria-hidden="true" />
             </EmptyMedia>
-            <EmptyTitle className="text-sm">选择一封邮件开始阅读</EmptyTitle>
+            <EmptyTitle className="text-sm">{t("emptyTitle")}</EmptyTitle>
             <EmptyDescription className="text-xs">
-              可在右侧查看邮件正文、附件与发件人信息。
+              {t("emptyDescription")}
             </EmptyDescription>
           </EmptyHeader>
         </Empty>
@@ -213,7 +215,7 @@ export function ReadingPane({
   if (detailQuery.isLoading || (detailQuery.isPending && !detailQuery.error)) {
     return (
       <section
-        aria-label="邮件阅读区加载中"
+        aria-label={t("loadingLabel")}
         role="status"
         className="flex h-full min-h-0 flex-col bg-background p-5"
       >
@@ -246,11 +248,11 @@ export function ReadingPane({
     const errorMessage = sanitizeCredentialError(
       detailQuery.error,
       undefined,
-      "无法加载邮件详情，请稍后重试。",
+      t("loadErrorFallback"),
     );
     return (
       <section
-        aria-label="邮件阅读区"
+        aria-label={t("regionLabel")}
         className="flex h-full min-h-0 flex-col bg-background p-5"
       >
         {showBackButton && onBackToList && (
@@ -263,12 +265,12 @@ export function ReadingPane({
               className="h-7 gap-1 px-2 text-xs"
             >
               <ArrowLeftIcon className="size-3.5" aria-hidden="true" />
-              返回列表
+              {t("backToList")}
             </Button>
           </div>
         )}
         <Alert variant="destructive">
-          <AlertTitle>邮件详情加载失败</AlertTitle>
+          <AlertTitle>{t("loadErrorTitle")}</AlertTitle>
           <AlertDescription className="mt-1 space-y-2">
             <p>{errorMessage}</p>
             <Button
@@ -278,7 +280,7 @@ export function ReadingPane({
               onClick={() => void detailQuery.refetch()}
             >
               <RefreshCwIcon className="size-3.5" aria-hidden="true" />
-              重新加载
+              {t("reload")}
             </Button>
           </AlertDescription>
         </Alert>
@@ -287,6 +289,18 @@ export function ReadingPane({
   }
 
   const urgency = getUrgencyMeta(detail.urgency);
+  const urgencyLabel = (() => {
+    switch (detail.urgency) {
+      case "instant":
+        return t("urgencyZh.instant");
+      case "digest":
+        return t("urgencyZh.digest");
+      case "silent":
+        return t("urgencyZh.silent");
+      default:
+        return t("urgencyZh.fallback");
+    }
+  })();
   const categoryMeta = categoriesById.get(detail.categoryId);
   const senderDisplayName = formatSenderName(detail.fromName, detail.fromEmail);
   const senderInitial = senderDisplayName.slice(0, 1).toUpperCase();
@@ -301,7 +315,7 @@ export function ReadingPane({
 
   return (
     <section
-      aria-label="邮件阅读区"
+      aria-label={t("regionLabel")}
       className="flex h-full min-h-0 flex-col bg-background"
     >
       {/* Top Action Bar */}
@@ -316,26 +330,26 @@ export function ReadingPane({
               className="h-7 gap-1 px-2 text-xs"
             >
               <ArrowLeftIcon className="size-3.5" aria-hidden="true" />
-              返回列表
+              {t("backToList")}
             </Button>
           )}
           <Badge
             variant="outline"
             className={cn("h-5 rounded-sm px-1.5 text-[11px]", urgency.badgeClass)}
           >
-            {urgency.shortLabel} · {urgency.zhLabel}
+            {urgency.shortLabel} · {urgencyLabel}
           </Badge>
           <span className="truncate text-xs text-muted-foreground">
             {categoryMeta?.name ?? detail.categoryId}
           </span>
         </div>
 
-        <div className="flex shrink-0 items-center gap-1">
+        <div className="flex min-w-0 max-w-full flex-wrap items-center justify-end gap-1">
           {/* HTML Sandbox vs Plain Text View Switcher */}
           <div
             role="group"
-            aria-label="正文阅读模式"
-            className="mr-1 inline-flex items-center rounded-md border border-border bg-muted/40 p-0.5"
+            aria-label={t("viewMode.groupLabel")}
+            className="mr-1 inline-flex shrink-0 items-center rounded-md border border-border bg-muted/40 p-0.5"
           >
             <Button
               type="button"
@@ -346,7 +360,7 @@ export function ReadingPane({
               className="h-6 gap-1 px-2 text-[11px]"
             >
               <Code2Icon className="size-3" aria-hidden="true" />
-              HTML 视图
+              {t("viewMode.html")}
             </Button>
             <Button
               type="button"
@@ -357,7 +371,7 @@ export function ReadingPane({
               className="h-6 gap-1 px-2 text-[11px]"
             >
               <FileTextIcon className="size-3" aria-hidden="true" />
-              纯文本
+              {t("viewMode.plain")}
             </Button>
           </div>
 
@@ -371,12 +385,12 @@ export function ReadingPane({
             {detail.isRead ? (
               <>
                 <MailIcon className="size-3" aria-hidden="true" />
-                标为未读
+                {t("actions.markUnread")}
               </>
             ) : (
               <>
                 <MailOpenIcon className="size-3" aria-hidden="true" />
-                标为已读
+                {t("actions.markRead")}
               </>
             )}
           </Button>
@@ -397,12 +411,12 @@ export function ReadingPane({
                 type="button"
                 variant="outline"
                 size="xs"
-                aria-label="调整分类 / 提醒方式"
-                title="调整分类 / 提醒方式"
+                aria-label={t("actions.markTriage")}
+                title={t("actions.markTriage")}
                 className="h-7 gap-1 px-2 text-[11px]"
               >
                 <TagIcon className="size-3" aria-hidden="true" />
-                <span className="hidden sm:inline">调整分类 / 提醒方式</span>
+                <span className="hidden sm:inline">{t("actions.markTriage")}</span>
               </Button>
             }
           />
@@ -413,7 +427,7 @@ export function ReadingPane({
             size="xs"
             disabled={isUnsubscribing}
             onClick={() => void handleUnsubscribeSender()}
-            aria-label="退订发件人"
+            aria-label={t("actions.unsubscribe")}
             className="h-7 gap-1 px-2 text-[11px]"
           >
             {isUnsubscribing ? (
@@ -421,7 +435,7 @@ export function ReadingPane({
             ) : (
               <BellOffIcon className="size-3" aria-hidden="true" />
             )}
-            <span className="hidden sm:inline">退订发件人</span>
+            <span className="hidden sm:inline">{t("actions.unsubscribe")}</span>
           </Button>
 
           {onToggleStar && (
@@ -433,7 +447,9 @@ export function ReadingPane({
                     variant="ghost"
                     size="icon-sm"
                     aria-pressed={detail.isStarred}
-                    aria-label={detail.isStarred ? "取消星标" : "加星标"}
+                    aria-label={
+                      detail.isStarred ? t("actions.unstar") : t("actions.star")
+                    }
                     onClick={() => onToggleStar(detail.id, !detail.isStarred)}
                   />
                 }
@@ -449,7 +465,9 @@ export function ReadingPane({
                 />
               </TooltipTrigger>
               <TooltipContent>
-                {detail.isStarred ? "取消星标 (s)" : "加星标 (s)"}
+                {detail.isStarred
+                  ? t("actions.unstarTooltip")
+                  : t("actions.starTooltip")}
               </TooltipContent>
             </Tooltip>
           )}
@@ -473,8 +491,8 @@ export function ReadingPane({
                             size="xs"
                             aria-label={
                               effectiveFolder === "archive"
-                                ? "取消归档"
-                                : "恢复到收件箱"
+                                ? t("actions.unarchive")
+                                : t("actions.restoreToInbox")
                             }
                             onClick={() =>
                               onRestoreMessage(detail.id, effectiveFolder)
@@ -486,14 +504,14 @@ export function ReadingPane({
                         <Undo2Icon className="size-3.5" aria-hidden="true" />
                         <span>
                           {effectiveFolder === "archive"
-                            ? "取消归档"
-                            : "恢复到收件箱"}
+                            ? t("actions.unarchive")
+                            : t("actions.restoreToInbox")}
                         </span>
                       </TooltipTrigger>
                       <TooltipContent>
                         {effectiveFolder === "archive"
-                          ? "取消归档并移回收件箱"
-                          : "恢复此邮件至收件箱"}
+                          ? t("actions.unarchiveTooltip")
+                          : t("actions.restoreToInboxTooltip")}
                       </TooltipContent>
                     </Tooltip>
                   )}
@@ -506,16 +524,16 @@ export function ReadingPane({
                           type="button"
                           variant="outline"
                           size="xs"
-                          aria-label="不是垃圾邮件"
+                          aria-label={t("actions.notSpam")}
                           onClick={() => onMarkNotSpam(detail.id)}
                           className="h-7 gap-1 px-2 text-[11px]"
                         />
                       }
                     >
                       <ShieldCheckIcon className="size-3.5" aria-hidden="true" />
-                      <span>不是垃圾邮件</span>
+                      <span>{t("actions.notSpam")}</span>
                     </TooltipTrigger>
-                    <TooltipContent>移出垃圾邮件并恢复到收件箱</TooltipContent>
+                    <TooltipContent>{t("actions.notSpamTooltip")}</TooltipContent>
                   </Tooltip>
                 )}
 
@@ -529,7 +547,7 @@ export function ReadingPane({
                             type="button"
                             variant="ghost"
                             size="icon-sm"
-                            aria-label="归档此邮件"
+                            aria-label={t("actions.archiveAria")}
                             onClick={() => {
                               if (onArchiveMessage) {
                                 onArchiveMessage(detail.id);
@@ -540,12 +558,14 @@ export function ReadingPane({
                                   categoryId: detail.categoryId,
                                   messageIds: [detail.id],
                                   action: "archive",
-                                  scopeLabel: `单封归档：${senderDisplayName}`,
+                                  scopeLabel: t("actions.archiveScopeLabel", {
+                                    sender: senderDisplayName,
+                                  }),
                                 });
                               } else {
                                 notifyUpcomingAction(
-                                  "归档预览",
-                                  "请在工作台上下文中发起批量归档确认。",
+                                  t("actions.archivePreviewTitle"),
+                                  t("actions.archivePreviewDescription"),
                                 );
                               }
                             }}
@@ -554,7 +574,7 @@ export function ReadingPane({
                       >
                         <ArchiveIcon className="size-3.5" aria-hidden="true" />
                       </TooltipTrigger>
-                      <TooltipContent>归档 (e)</TooltipContent>
+                      <TooltipContent>{t("actions.archiveTooltip")}</TooltipContent>
                     </Tooltip>
                   )}
 
@@ -568,14 +588,14 @@ export function ReadingPane({
                             type="button"
                             variant="ghost"
                             size="icon-sm"
-                            aria-label="举报垃圾邮件"
+                            aria-label={t("actions.reportSpam")}
                             onClick={() => onReportSpam(detail.id)}
                           />
                         }
                       >
                         <AlertTriangleIcon className="size-3.5" aria-hidden="true" />
                       </TooltipTrigger>
-                      <TooltipContent>举报垃圾邮件 (!)</TooltipContent>
+                      <TooltipContent>{t("actions.reportSpamTooltip")}</TooltipContent>
                     </Tooltip>
                   )}
 
@@ -587,7 +607,7 @@ export function ReadingPane({
                           type="button"
                           variant="ghost"
                           size="icon-sm"
-                          aria-label="移至垃圾箱"
+                          aria-label={t("actions.trash")}
                           onClick={() => {
                             if (onTrashMessage) {
                               onTrashMessage(detail.id);
@@ -598,12 +618,14 @@ export function ReadingPane({
                                 categoryId: detail.categoryId,
                                 messageIds: [detail.id],
                                 action: "trash",
-                                scopeLabel: `移至垃圾箱：${senderDisplayName}`,
+                                scopeLabel: t("actions.trashScopeLabel", {
+                                  sender: senderDisplayName,
+                                }),
                               });
                             } else {
                               notifyUpcomingAction(
-                                "可逆移至垃圾箱",
-                                "请在工作台上下文中发起批量清理确认。",
+                                t("actions.trashPreviewTitle"),
+                                t("actions.trashPreviewDescription"),
                               );
                             }
                           }}
@@ -612,7 +634,7 @@ export function ReadingPane({
                     >
                       <Trash2Icon className="size-3.5" aria-hidden="true" />
                     </TooltipTrigger>
-                    <TooltipContent>移至垃圾箱 (#)</TooltipContent>
+                    <TooltipContent>{t("actions.trashTooltip")}</TooltipContent>
                   </Tooltip>
                 ) : (
                   <Tooltip>
@@ -622,7 +644,7 @@ export function ReadingPane({
                           type="button"
                           variant="outline"
                           size="xs"
-                          aria-label="彻底删除"
+                          aria-label={t("actions.expunge")}
                           onClick={() => {
                             if (onRequestCleanup) {
                               onRequestCleanup({
@@ -631,12 +653,14 @@ export function ReadingPane({
                                 categoryId: detail.categoryId,
                                 messageIds: [detail.id],
                                 action: "expunge",
-                                scopeLabel: `彻底删除：${senderDisplayName}`,
+                                scopeLabel: t("actions.expungeScopeLabel", {
+                                  sender: senderDisplayName,
+                                }),
                               });
                             } else {
                               notifyUpcomingAction(
-                                "彻底删除确认",
-                                "请在工作台上下文中发起彻底删除审批。",
+                                t("actions.expungePreviewTitle"),
+                                t("actions.expungePreviewDescription"),
                               );
                             }
                           }}
@@ -645,9 +669,9 @@ export function ReadingPane({
                       }
                     >
                       <ShieldAlertIcon className="size-3.5" aria-hidden="true" />
-                      <span>彻底删除</span>
+                      <span>{t("actions.expunge")}</span>
                     </TooltipTrigger>
-                    <TooltipContent>永久彻底删除（需审批确认）</TooltipContent>
+                    <TooltipContent>{t("actions.expungeTooltip")}</TooltipContent>
                   </Tooltip>
                 )}
               </>
@@ -657,13 +681,13 @@ export function ReadingPane({
       </div>
 
       {/* Message Metadata Header */}
-      <header className="shrink-0 space-y-2.5 border-b border-border px-5 py-3.5">
-        <h2 className="text-base font-semibold leading-snug tracking-tight text-foreground">
+      <header className="max-h-[28svh] shrink-0 space-y-2.5 overflow-y-auto border-b border-border px-5 py-3.5">
+        <h2 className="break-words text-base font-semibold leading-snug tracking-tight text-foreground">
           {detail.subject}
         </h2>
 
         <div className="flex flex-wrap items-start justify-between gap-2">
-          <div className="flex min-w-0 items-start gap-2.5">
+          <div className="flex min-w-0 flex-1 items-start gap-2.5">
             <span
               aria-hidden="true"
               className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-full border border-border bg-muted text-xs font-semibold text-foreground"
@@ -681,12 +705,12 @@ export function ReadingPane({
               </div>
               {detail.toEmails.length > 0 && (
                 <p className="truncate text-xs text-muted-foreground">
-                  收件人：{detail.toEmails.join(", ")}
+                  {t("header.to", { list: detail.toEmails.join(", ") })}
                 </p>
               )}
               {detail.ccEmails.length > 0 && (
                 <p className="truncate text-xs text-muted-foreground">
-                  抄送：{detail.ccEmails.join(", ")}
+                  {t("header.cc", { list: detail.ccEmails.join(", ") })}
                 </p>
               )}
             </div>
@@ -704,12 +728,12 @@ export function ReadingPane({
         {/* Attachments list */}
         {detail.attachments.length > 0 && (
           <div
-            aria-label="邮件附件列表"
+            aria-label={t("header.attachmentsAria")}
             className="flex flex-wrap items-center gap-1.5 pt-1"
           >
             <span className="inline-flex items-center gap-1 text-[11px] font-medium text-muted-foreground">
               <PaperclipIcon className="size-3" aria-hidden="true" />
-              附件 ({detail.attachments.length})
+              {t("header.attachmentsCount", { count: detail.attachments.length })}
             </span>
             {detail.attachments.map((attachment) => (
               <span
@@ -743,7 +767,7 @@ export function ReadingPane({
         <div
           role="status"
           aria-live="polite"
-          aria-label="远程图片防追踪提示"
+          aria-label={t("remoteImages.regionLabel")}
           className={cn(
             "flex shrink-0 flex-wrap items-center justify-between gap-2 border-b px-4 py-2 text-xs",
             allowRemoteImages
@@ -759,8 +783,8 @@ export function ReadingPane({
             )}
             <span className="truncate">
               {allowRemoteImages
-                ? `已仅对当前邮件临时允许加载 ${detail.remoteImageCount} 张远程图片`
-                : `已阻断 ${detail.remoteImageCount} 张远程图片（防追踪）`}
+                ? t("remoteImages.allowed", { count: detail.remoteImageCount })
+                : t("remoteImages.blocked", { count: detail.remoteImageCount })}
             </span>
           </div>
 
@@ -773,7 +797,7 @@ export function ReadingPane({
                 onClick={() => setRemoteImagesForCurrentMessage(false)}
                 className="h-6 bg-background/80 px-2 text-[11px]"
               >
-                重新阻断远程图片
+                {t("remoteImages.reblock")}
               </Button>
             ) : (
               <Button
@@ -783,7 +807,7 @@ export function ReadingPane({
                 onClick={() => setRemoteImagesForCurrentMessage(true)}
                 className="h-6 border-amber-600/30 bg-background/80 px-2 text-[11px] text-amber-950 hover:bg-background dark:border-amber-400/30 dark:text-amber-100"
               >
-                加载远程图片
+                {t("remoteImages.load")}
               </Button>
             )}
           </div>
@@ -807,7 +831,7 @@ export function ReadingPane({
               sandbox=""
               referrerPolicy="no-referrer"
               src={resolvedHtmlUrl}
-              title={`邮件正文：${detail.subject}`}
+              title={t("iframeTitle", { subject: detail.subject })}
               className="h-full w-full flex-1 border-0 bg-background"
             />
           ) : (
@@ -817,7 +841,7 @@ export function ReadingPane({
               referrerPolicy="no-referrer"
               srcDoc={fallbackSrcDoc}
               data-resolved-html-url={resolvedHtmlUrl ?? undefined}
-              title={`邮件正文：${detail.subject}`}
+              title={t("iframeTitle", { subject: detail.subject })}
               className="h-full w-full flex-1 border-0 bg-background"
             />
           )}

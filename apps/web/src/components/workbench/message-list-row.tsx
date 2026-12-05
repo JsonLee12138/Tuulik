@@ -1,4 +1,5 @@
 import { memo, useMemo, type CSSProperties } from "react";
+import { useTranslation } from "react-i18next";
 import {
   AlertTriangleIcon,
   ArchiveIcon,
@@ -77,6 +78,7 @@ export const MessageListRow = memo(function MessageListRow({
   dataIndex,
   measureRef,
 }: MessageListRowProps) {
+  const { t } = useTranslation("list");
   const isUnread = !message.isRead;
   const urgency = getUrgencyMeta(message.urgency);
   const effectiveFolder = resolveEffectiveMessageFolder(
@@ -120,7 +122,7 @@ export const MessageListRow = memo(function MessageListRow({
           onCheckedChange={(checked) =>
             onToggleMessageSelection(message.id, Boolean(checked))
           }
-          aria-label={`选择邮件：${message.subject}`}
+          aria-label={t("row.selectMessage", { subject: message.subject })}
         />
       </div>
 
@@ -136,7 +138,7 @@ export const MessageListRow = memo(function MessageListRow({
           <span className="flex min-w-0 items-center gap-1.5">
             {isUnread && (
               <span
-                aria-label="未读"
+                aria-label={t("row.unread")}
                 className="size-1.5 shrink-0 rounded-full bg-foreground"
               />
             )}
@@ -156,7 +158,7 @@ export const MessageListRow = memo(function MessageListRow({
             )}
             {message.hasAttachments && (
               <PaperclipIcon
-                aria-label="含附件"
+                aria-label={t("row.hasAttachments")}
                 className="size-3 shrink-0 text-muted-foreground"
               />
             )}
@@ -204,26 +206,28 @@ export const MessageListRow = memo(function MessageListRow({
       </button>
 
       <div
-        data-testid="message-row-actions-overlay"
-        className={cn(
-          "pointer-events-none absolute inset-y-0 right-0 z-10 flex items-start justify-end pt-1.5 pr-2 pl-8 opacity-0 transition-opacity duration-150",
-          "bg-gradient-to-l to-transparent",
-          isSelected
-            ? "from-accent/95 via-accent/75"
-            : "from-background/90 via-background/65 group-hover:from-muted/90 group-hover:via-muted/65",
-          "group-hover:opacity-100 group-focus-within:opacity-100 focus-within:opacity-100",
-          "has-[[data-popup-open]]:opacity-100 has-[[aria-expanded='true']]:opacity-100",
-        )}
+        data-testid="message-row-actions-container"
+        className="relative flex shrink-0 items-center gap-0.5 pt-0.5"
       >
         <div
-          data-testid="message-row-actions-pill"
+          data-testid="message-row-actions-overlay"
           className={cn(
-            "pointer-events-none flex items-center gap-0.5 rounded-md border border-border/70 px-1 py-0.5 shadow-sm backdrop-blur-md",
-            isSelected ? "bg-accent/85" : "bg-background/80 dark:bg-card/85",
-            "group-hover:pointer-events-auto group-focus-within:pointer-events-auto focus-within:pointer-events-auto",
-            "has-[[data-popup-open]]:pointer-events-auto has-[[aria-expanded='true']]:pointer-events-auto",
+            "pointer-events-none absolute inset-y-0 right-full z-10 flex items-center gap-0.5 pt-0.5 pr-0.5 pl-8 opacity-0 transition-opacity duration-150",
+            "group-hover:pointer-events-auto group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:opacity-100 focus-within:pointer-events-auto focus-within:opacity-100",
+            "has-[[data-popup-open]]:pointer-events-auto has-[[data-popup-open]]:opacity-100 has-[[aria-expanded='true']]:pointer-events-auto has-[[aria-expanded='true']]:opacity-100",
           )}
         >
+          <span
+            aria-hidden="true"
+            data-testid="message-row-actions-backdrop"
+            className={cn(
+              "pointer-events-none absolute inset-0 backdrop-blur-sm [mask-image:linear-gradient(to_left,black_70%,transparent)]",
+              isSelected
+                ? "bg-accent/90"
+                : "bg-background/85 group-hover:bg-muted/85",
+            )}
+          />
+
           {onToggleStar && (
             <Button
               type="button"
@@ -233,15 +237,20 @@ export const MessageListRow = memo(function MessageListRow({
               aria-pressed={message.isStarred}
               aria-label={
                 message.isStarred
-                  ? `取消星标：${message.subject}`
-                  : `加星标：${message.subject}`
+                  ? t("row.unstar", { subject: message.subject })
+                  : t("row.star", { subject: message.subject })
               }
-              title={message.isStarred ? "取消星标 (s)" : "加星标 (s)"}
+              title={
+                message.isStarred
+                  ? t("row.unstarShortcut")
+                  : t("row.starShortcut")
+              }
               onClick={(event) => {
                 event.stopPropagation();
                 onToggleStar([message.id], !message.isStarred);
               }}
               className={cn(
+                "relative z-10",
                 message.isStarred
                   ? "text-amber-500 hover:text-amber-600"
                   : "text-muted-foreground hover:text-foreground",
@@ -266,13 +275,13 @@ export const MessageListRow = memo(function MessageListRow({
                 variant="ghost"
                 size="icon-xs"
                 data-row-action="archive"
-                aria-label={`归档：${message.subject}`}
-                title="归档 (e)"
+                aria-label={t("row.archive", { subject: message.subject })}
+                title={t("row.archiveShortcut")}
                 onClick={(event) => {
                   event.stopPropagation();
                   onArchiveMessages([message.id]);
                 }}
-                className="text-muted-foreground hover:text-foreground"
+                className="relative z-10 text-muted-foreground hover:text-foreground"
               >
                 <ArchiveIcon className="size-3.5" aria-hidden="true" />
               </Button>
@@ -287,15 +296,19 @@ export const MessageListRow = memo(function MessageListRow({
                 data-row-action="restore"
                 aria-label={
                   effectiveFolder === "archive"
-                    ? `取消归档：${message.subject}`
-                    : `恢复到收件箱：${message.subject}`
+                    ? t("row.unarchive", { subject: message.subject })
+                    : t("row.restoreToInbox", { subject: message.subject })
                 }
-                title={effectiveFolder === "archive" ? "取消归档" : "恢复到收件箱"}
+                title={
+                  effectiveFolder === "archive"
+                    ? t("row.unarchiveLabel")
+                    : t("row.restoreToInboxLabel")
+                }
                 onClick={(event) => {
                   event.stopPropagation();
                   onRestoreMessages([message.id], effectiveFolder);
                 }}
-                className="text-muted-foreground hover:text-foreground"
+                className="relative z-10 text-muted-foreground hover:text-foreground"
               >
                 <Undo2Icon className="size-3.5" aria-hidden="true" />
               </Button>
@@ -307,13 +320,13 @@ export const MessageListRow = memo(function MessageListRow({
               variant="ghost"
               size="icon-xs"
               data-row-action="not-spam"
-              aria-label={`不是垃圾邮件：${message.subject}`}
-              title="不是垃圾邮件"
+              aria-label={t("row.notSpam", { subject: message.subject })}
+              title={t("row.notSpamLabel")}
               onClick={(event) => {
                 event.stopPropagation();
                 onMarkNotSpam([message.id]);
               }}
-              className="text-muted-foreground hover:text-foreground"
+              className="relative z-10 text-muted-foreground hover:text-foreground"
             >
               <ShieldCheckIcon className="size-3.5" aria-hidden="true" />
             </Button>
@@ -327,13 +340,13 @@ export const MessageListRow = memo(function MessageListRow({
                 variant="ghost"
                 size="icon-xs"
                 data-row-action="report-spam"
-                aria-label={`举报垃圾邮件：${message.subject}`}
-                title="举报垃圾邮件 (!)"
+                aria-label={t("row.reportSpam", { subject: message.subject })}
+                title={t("row.reportSpamShortcut")}
                 onClick={(event) => {
                   event.stopPropagation();
                   onReportSpam([message.id]);
                 }}
-                className="text-muted-foreground hover:text-foreground"
+                className="relative z-10 text-muted-foreground hover:text-foreground"
               >
                 <AlertTriangleIcon className="size-3.5" aria-hidden="true" />
               </Button>
@@ -345,13 +358,13 @@ export const MessageListRow = memo(function MessageListRow({
               variant="ghost"
               size="icon-xs"
               data-row-action="trash"
-              aria-label={`移至垃圾箱：${message.subject}`}
-              title="移至垃圾箱 (#)"
+              aria-label={t("row.trash", { subject: message.subject })}
+              title={t("row.trashShortcut")}
               onClick={(event) => {
                 event.stopPropagation();
                 onTrashMessages([message.id]);
               }}
-              className="text-muted-foreground hover:text-destructive"
+              className="relative z-10 text-muted-foreground hover:text-destructive"
             >
               <Trash2Icon className="size-3.5" aria-hidden="true" />
             </Button>
@@ -363,68 +376,70 @@ export const MessageListRow = memo(function MessageListRow({
               variant="ghost"
               size="icon-xs"
               data-row-action="expunge"
-              aria-label={`彻底删除：${message.subject}`}
-              title="彻底删除"
+              aria-label={t("row.expunge", { subject: message.subject })}
+              title={t("row.expungeLabel")}
               onClick={(event) => {
                 event.stopPropagation();
                 onExpungeMessage(message);
               }}
-              className="text-destructive/80 hover:text-destructive"
+              className="relative z-10 text-destructive/80 hover:text-destructive"
             >
               <ShieldAlertIcon className="size-3.5" aria-hidden="true" />
             </Button>
           )}
-
-          <MarkTriagePopover
-            message={{
-              id: message.id,
-              subject: message.subject,
-              fromName: message.fromName,
-              fromEmail: message.fromEmail,
-              categoryId: message.categoryId,
-              urgency: message.urgency,
-            }}
-            categories={categoryList}
-            align="end"
-            trigger={
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon-xs"
-                data-row-action="mark-triage"
-                aria-label={`调整分类 / 提醒方式：${message.subject}`}
-                title="调整分类 / 提醒方式"
-                onClick={(event) => event.stopPropagation()}
-                className="text-muted-foreground hover:text-foreground"
-              >
-                <TagIcon className="size-3.5" aria-hidden="true" />
-              </Button>
-            }
-          />
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon-xs"
-            data-row-action="toggle-read"
-            aria-label={
-              message.isRead
-                ? `标为未读：${message.subject}`
-                : `标为已读：${message.subject}`
-            }
-            title={message.isRead ? "标为未读" : "标为已读"}
-            onClick={(event) => {
-              event.stopPropagation();
-              onToggleMessageRead(message.id, !message.isRead);
-            }}
-            className="text-muted-foreground hover:text-foreground"
-          >
-            {message.isRead ? (
-              <MailIcon className="size-3.5" aria-hidden="true" />
-            ) : (
-              <MailOpenIcon className="size-3.5" aria-hidden="true" />
-            )}
-          </Button>
         </div>
+
+        <MarkTriagePopover
+          message={{
+            id: message.id,
+            subject: message.subject,
+            fromName: message.fromName,
+            fromEmail: message.fromEmail,
+            categoryId: message.categoryId,
+            urgency: message.urgency,
+          }}
+          categories={categoryList}
+          align="end"
+          trigger={
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-xs"
+              data-row-action="mark-triage"
+              aria-label={t("row.markTriage", { subject: message.subject })}
+              title={t("row.markTriageLabel")}
+              onClick={(event) => event.stopPropagation()}
+              className="text-muted-foreground opacity-70 transition-opacity hover:text-foreground focus-visible:opacity-100 group-hover:opacity-100 group-focus-within:opacity-100"
+            >
+              <TagIcon className="size-3.5" aria-hidden="true" />
+            </Button>
+          }
+        />
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon-xs"
+          data-row-action="toggle-read"
+          aria-label={
+            message.isRead
+              ? t("row.markUnread", { subject: message.subject })
+              : t("row.markRead", { subject: message.subject })
+          }
+          title={
+            message.isRead ? t("row.markUnreadLabel") : t("row.markReadLabel")
+          }
+          onClick={(event) => {
+            event.stopPropagation();
+            onToggleMessageRead(message.id, !message.isRead);
+          }}
+          className="text-muted-foreground opacity-70 transition-opacity hover:text-foreground focus-visible:opacity-100 group-hover:opacity-100"
+        >
+          {message.isRead ? (
+            <MailIcon className="size-3.5" aria-hidden="true" />
+          ) : (
+            <MailOpenIcon className="size-3.5" aria-hidden="true" />
+          )}
+        </Button>
       </div>
     </li>
   );

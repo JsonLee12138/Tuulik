@@ -398,4 +398,45 @@ describe("QuickReplyComposer & quick-reply flow", () => {
       expect(textarea).toHaveFocus();
     });
   });
+
+  it("enforces max-h-[35svh] container, single-layer textarea scroll, shrink-0 footer, and en localization", async () => {
+    const user = userEvent.setup();
+    const transport = new BrowserMockTransport();
+
+    render(
+      <AppProviders
+        queryClient={createTestQueryClient()}
+        transport={transport}
+        defaultThemePreference="light"
+        defaultLanguage="en"
+      >
+        <ReadingPane
+          messageId="msg-work-contract-03"
+          categoriesById={CATEGORIES_BY_ID}
+          onToggleRead={vi.fn()}
+        />
+      </AppProviders>,
+    );
+
+    const trigger = await screen.findByRole("button", {
+      name: /Quick reply to/,
+    });
+    await user.click(trigger);
+
+    const composerSection = screen.getByRole("region", {
+      name: "Quick reply composer",
+    });
+    expect(composerSection.className).toContain("max-h-[35svh]");
+    expect(composerSection.className).toContain("shrink-0");
+    expect(composerSection.className).toContain("overflow-hidden");
+
+    const textarea = screen.getByLabelText("Quick reply body");
+    expect(textarea.className).toContain("min-h-12");
+    expect(textarea.className).toContain("flex-1");
+    expect(textarea.className).toContain("resize-none");
+    expect(textarea.className).toContain("overflow-y-auto");
+
+    const sendBtn = screen.getByRole("button", { name: "Send Reply" });
+    expect(sendBtn.parentElement?.className).toContain("shrink-0");
+  });
 });

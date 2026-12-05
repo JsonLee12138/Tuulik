@@ -1,0 +1,85 @@
+{
+  "trashScope": {
+    "account": "{{account}} · Trash",
+    "all": "All Accounts Trash"
+  },
+  "deepLinkMissing": {
+    "title": "Notification message no longer exists",
+    "description": "This message may have been moved or permanently deleted. Opened the target mailbox list instead."
+  },
+  "osNotificationPermission": {
+    "title": "System notification permission disabled",
+    "notDeterminedDescription": "To show desktop alerts and jump straight to messages on click, allow notifications in System Settings → Notifications → Tuulik.",
+    "deniedDescription": "Enable notifications in System Settings → Notifications → Tuulik to open messages directly from desktop alerts."
+  },
+  "unsupportedBanner": {
+    "regionLabel": "System notification environment notice",
+    "title": "System notification badges and click-to-open are unavailable",
+    "description": "You are not running inside the packaged desktop app. Launch from the installed Tuulik app or dev bundle for full notifications.",
+    "openSettings": "Notification Settings",
+    "dismiss": "Dismiss notification banner"
+  },
+  "splitHandle": {
+    "ariaLabel": "Resize message list width"
+  },
+  "digestSheet": {
+    "justNow": "Just now",
+    "title": "Unread Mail Summary",
+    "description": "Summary of messages included in this bundled alert. Click to read in full or open and reply.",
+    "loadingLabel": "Loading mail summary",
+    "errorTitle": "Failed to load mail summary",
+    "errorFallback": "Unable to load this batch of bundled messages. Please try again later.",
+    "retry": "Reload",
+    "emptyTitle": "No messages to display",
+    "emptyDescription": "Messages in this notification batch may have been moved, archived, or cleaned up.",
+    "noSubject": "(No subject)",
+    "openMessage": "View Message",
+    "quickReply": "View & Reply"
+  },
+  "settingsPage": {
+    "backToInbox": "Back to Inbox",
+    "title": "Tuulik Settings · {{tab}}",
+    "switchToLight": "Switch to light theme",
+    "switchToDark": "Switch to dark theme",
+    "navRegionLabel": "Settings category navigation",
+    "navMenuLabel": "Settings menu",
+    "eyebrow": "Preferences & Control Plane",
+    "tabs": {
+      "general": {
+        "label": "General & Appearance",
+        "shortLabel": "General",
+        "description": "Manage OS launch at login, background daemon behavior, and light/dark appearance"
+      },
+      "accounts": {
+        "label": "Mail Accounts",
+        "shortLabel": "Accounts",
+        "description": "Inspect connected account status, trigger sync, connect a new mailbox, or unlink local bindings"
+      },
+      "credentials": {
+        "label": "Credentials",
+        "shortLabel": "Credentials",
+        "description": "Manage locally encrypted mailbox tokens and AI service keys"
+      },
+      "ai": {
+        "label": "AI Engine",
+        "shortLabel": "AI Engine",
+        "description": "Configure dual-slot routing for L1 DecisionSlot (Laya/Jev) and L2 GenerativeSlot"
+      },
+      "notifications": {
+        "label": "Notification Policy",
+        "shortLabel": "Notifications",
+        "description": "Configure bundled summary cadence, quiet hours, and instant verification-code passthrough"
+      },
+      "rules": {
+        "label": "Rules & AI Memory",
+        "shortLabel": "Rules",
+        "description": "Review or revoke zero-token L0 hard rules and semantic correction memories"
+      },
+      "analytics": {
+        "label": "Analytics & Distillation",
+        "shortLabel": "Analytics",
+        "description": "Inspect L0 hit rate and token savings ledger, and run or roll back daily/weekly/monthly distillation"
+      }
+    }
+  }
+}

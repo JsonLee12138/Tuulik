@@ -1,8 +1,9 @@
 import { QueryClient } from "@tanstack/react-query";
-import { render, screen } from "@testing-library/react";
+import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { AppProviders } from "@/components/providers";
+import type { SupportedLocale } from "@/lib/i18n";
 import {
   BrowserMockTransport,
   type CategorySummary,
@@ -10,7 +11,7 @@ import {
 } from "@/services/transport";
 import { MessageListRow } from "./message-list-row";
 
-function renderRow(ui: React.ReactElement) {
+function renderRow(ui: React.ReactElement, defaultLanguage: SupportedLocale = "zh-CN") {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, gcTime: 0 } },
   });
@@ -19,6 +20,7 @@ function renderRow(ui: React.ReactElement) {
       queryClient={queryClient}
       transport={new BrowserMockTransport()}
       defaultThemePreference="light"
+      defaultLanguage={defaultLanguage}
     >
       <ul>{ui}</ul>
     </AppProviders>,
@@ -51,11 +53,11 @@ const SAMPLE_MESSAGE: MessageSummary = {
   receivedAt: new Date(Date.now() - 5 * 60_000).toISOString(),
 };
 
-describe("MessageListRow layout & frosted-glass hover overlay", () => {
-  it("keeps left checkbox column and lets message content fill full right width without static action spacer", () => {
+describe("MessageListRow v1 two-static-button layout & borderless frosted-glass hover overlay", () => {
+  it("keeps v1 two static in-flow actions (mark-triage, toggle-read) and renders borderless/shadowless right-full frosted-glass hover overlay", () => {
     const { container } = renderRow(
       <MessageListRow
-        message={SAMPLE_MESSAGE}
+        message={{ ...SAMPLE_MESSAGE, isStarred: true }}
         activeFolder="inbox"
         isSelected={false}
         isChecked={false}
@@ -74,37 +76,65 @@ describe("MessageListRow layout & frosted-glass hover overlay", () => {
 
     const row = container.querySelector("li");
     expect(row).not.toBeNull();
-    // Direct children of <li>: checkbox wrapper, main message button (flex-1), and absolute overlay
     const checkboxWrapper = row!.children[0] as HTMLElement;
     const messageButton = screen.getByRole("button", {
       name: /Alice Lin/,
     });
+    const actionsContainer = screen.getByTestId("message-row-actions-container");
     const overlay = screen.getByTestId("message-row-actions-overlay");
+    const backdrop = screen.getByTestId("message-row-actions-backdrop");
 
     expect(checkboxWrapper).toBeInTheDocument();
     expect(messageButton.className).toContain("flex-1");
     expect(messageButton.className).toContain("min-w-0");
 
-    // Overlay is absolutely positioned, right-aligned, hidden with pointer-events-none when idle
+    // Static in-flow core actions remain strictly the 2 v1 buttons even when starred
+    const directActionButtons = Array.from(actionsContainer.children).filter(
+      (el) => el.getAttribute("data-testid") !== "message-row-actions-overlay",
+    );
+    expect(directActionButtons).toHaveLength(2);
+    expect(directActionButtons[0]?.getAttribute("data-row-action")).toBe("mark-triage");
+    expect(directActionButtons[1]?.getAttribute("data-row-action")).toBe("toggle-read");
+
+    // Secondary actions (including toggle-star, archive, report-spam, trash) sit inside right-full overlay
+    const starBtn = within(overlay).getByRole("button", {
+      name: `取消星标：${SAMPLE_MESSAGE.subject}`,
+    });
+    expect(overlay.contains(starBtn)).toBe(true);
+    expect(
+      within(overlay).getByRole("button", { name: `移至回收站：${SAMPLE_MESSAGE.subject}` }),
+    ).toBeInTheDocument();
+    expect(
+      within(overlay).getByRole("button", { name: `举报垃圾信箱：${SAMPLE_MESSAGE.subject}` }),
+    ).toBeInTheDocument();
+
+    // Overlay is right-full anchored, hidden with pointer-events-none when idle, and has NO border/rounded-md/shadow-sm pill box
     expect(overlay.className).toContain("absolute");
-    expect(overlay.className).toContain("right-0");
+    expect(overlay.className).toContain("right-full");
     expect(overlay.className).toContain("pointer-events-none");
     expect(overlay.className).toContain("opacity-0");
     expect(overlay.className).toContain("group-hover:opacity-100");
+    expect(overlay.className).toContain("group-hover:pointer-events-auto");
     expect(overlay.className).toContain("group-focus-within:opacity-100");
+    expect(overlay.className).toContain("group-focus-within:pointer-events-auto");
     expect(overlay.className).toContain("has-[[data-popup-open]]:opacity-100");
     expect(overlay.className).toContain("has-[[aria-expanded='true']]:opacity-100");
+    expect(overlay.className).not.toContain("border");
+    expect(overlay.className).not.toContain("rounded-md");
+    expect(overlay.className).not.toContain("shadow-sm");
+    expect(screen.queryByTestId("message-row-actions-pill")).not.toBeInTheDocument();
 
-    // Frosted-glass pill with backdrop blur and interactive pointer-events on hover/focus/open-popup
-    const pill = screen.getByTestId("message-row-actions-pill");
-    expect(pill.className).toContain("backdrop-blur-md");
-    expect(pill.className).toContain("group-hover:pointer-events-auto");
-    expect(pill.className).toContain("group-focus-within:pointer-events-auto");
-    expect(pill.className).toContain("has-[[data-popup-open]]:pointer-events-auto");
-    expect(pill.className).toContain("has-[[aria-expanded='true']]:pointer-events-auto");
+    // Independent feathered frosted-glass backdrop layer
+    expect(backdrop.className).toContain("backdrop-blur-sm");
+    expect(backdrop.className).toContain(
+      "[mask-image:linear-gradient(to_left,black_70%,transparent)]",
+    );
+    expect(backdrop.className).not.toContain("border");
+    expect(backdrop.className).not.toContain("rounded-md");
+    expect(backdrop.className).not.toContain("shadow-sm");
   });
 
-  it("keeps overlay visible & interactive via popup-open state when MarkTriagePopover portal is open", async () => {
+  it("keeps MarkTriagePopover trigger directly accessible in static flow without hover", async () => {
     const user = userEvent.setup();
     renderRow(
       <MessageListRow
@@ -126,7 +156,6 @@ describe("MessageListRow layout & frosted-glass hover overlay", () => {
     });
     await user.click(triageTrigger);
 
-    // Popover renders in a portal outside <li>, while trigger retains popup-open/aria-expanded inside pill
     expect(
       await screen.findByRole("radiogroup", { name: "选择目标分类" }),
     ).toBeInTheDocument();
@@ -134,8 +163,8 @@ describe("MessageListRow layout & frosted-glass hover overlay", () => {
       triageTrigger.hasAttribute("data-popup-open") ||
         triageTrigger.getAttribute("aria-expanded") === "true",
     ).toBe(true);
-    const pill = screen.getByTestId("message-row-actions-pill");
-    expect(pill.contains(triageTrigger)).toBe(true);
+    const actionsContainer = screen.getByTestId("message-row-actions-container");
+    expect(actionsContainer.contains(triageTrigger)).toBe(true);
   });
 
   it("triggers quick action buttons via hover/focus-within without triggering row selection", async () => {
@@ -186,5 +215,37 @@ describe("MessageListRow layout & frosted-glass hover overlay", () => {
     );
     expect(onToggleMessageRead).toHaveBeenCalledWith(SAMPLE_MESSAGE.id, true);
     expect(onSelectMessage).not.toHaveBeenCalled();
+  });
+
+  it("renders English action labels when app locale is en", async () => {
+    renderRow(
+      <MessageListRow
+        message={SAMPLE_MESSAGE}
+        activeFolder="inbox"
+        isSelected={false}
+        isChecked={false}
+        forceShowCheckbox={false}
+        categoryMeta={SAMPLE_CATEGORY}
+        categoryList={[SAMPLE_CATEGORY]}
+        onSelectMessage={vi.fn()}
+        onToggleMessageSelection={vi.fn()}
+        onToggleMessageRead={vi.fn()}
+        onToggleStar={vi.fn()}
+        onArchiveMessages={vi.fn()}
+        onTrashMessages={vi.fn()}
+        onReportSpam={vi.fn()}
+      />,
+      "en",
+    );
+
+    expect(
+      await screen.findByRole("button", { name: `Mark as read: ${SAMPLE_MESSAGE.subject}` }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: `Move to Trash: ${SAMPLE_MESSAGE.subject}` }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: `Report spam: ${SAMPLE_MESSAGE.subject}` }),
+    ).toBeInTheDocument();
   });
 });

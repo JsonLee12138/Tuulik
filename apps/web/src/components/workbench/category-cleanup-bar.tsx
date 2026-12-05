@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { useTranslation } from "react-i18next";
 import {
   ArchiveIcon,
   BellOffIcon,
@@ -26,24 +27,12 @@ import { useTargetUnsubscribe } from "./use-target-unsubscribe";
 
 type ReadFilterState = "all" | "unread" | "read";
 
-const OLDER_THAN_OPTIONS: ReadonlyArray<{
-  value: number | null;
-  label: string;
-}> = [
-  { value: null, label: "全部时间" },
-  { value: 7, label: "7 天前" },
-  { value: 30, label: "30 天前" },
-  { value: 90, label: "90 天前" },
-];
+const OLDER_THAN_VALUES: ReadonlyArray<number | null> = [null, 7, 30, 90];
 
-const READ_FILTER_OPTIONS: ReadonlyArray<{
-  value: ReadFilterState;
-  label: string;
-  ariaLabel: string;
-}> = [
-  { value: "all", label: "全部", ariaLabel: "清理筛选：全部状态" },
-  { value: "unread", label: "仅未读", ariaLabel: "清理筛选：仅未读" },
-  { value: "read", label: "仅已读", ariaLabel: "清理筛选：仅已读" },
+const READ_FILTER_VALUES: ReadonlyArray<ReadFilterState> = [
+  "all",
+  "unread",
+  "read",
 ];
 
 export interface CategoryCleanupBarProps {
@@ -61,6 +50,7 @@ export function CategoryCleanupBar({
   activeMessageId,
   onRequestCleanup,
 }: CategoryCleanupBarProps) {
+  const { t } = useTranslation("list");
   const scopeResetKey = `${activeAccount?.id ?? "all"}:${activeCategory?.id ?? "all"}`;
   const [prevScopeKey, setPrevScopeKey] = useState(scopeResetKey);
   const [expanded, setExpanded] = useState(false);
@@ -94,11 +84,41 @@ export function CategoryCleanupBar({
     olderThanDays !== null || readFilter !== "all" || trimmedSender.length > 0,
   );
 
+  const olderThanOptions = OLDER_THAN_VALUES.map((value) => ({
+    value,
+    label:
+      value === null
+        ? t("cleanupBar.allTime")
+        : t("cleanupBar.daysAgo", { days: value }),
+  }));
+
+  const readFilterOptions: ReadonlyArray<{
+    value: ReadFilterState;
+    label: string;
+    ariaLabel: string;
+  }> = [
+    {
+      value: "all",
+      label: t("cleanupBar.readAll"),
+      ariaLabel: t("cleanupBar.readAllAria"),
+    },
+    {
+      value: "unread",
+      label: t("cleanupBar.readUnread"),
+      ariaLabel: t("cleanupBar.readUnreadAria"),
+    },
+    {
+      value: "read",
+      label: t("cleanupBar.readRead"),
+      ariaLabel: t("cleanupBar.readReadAria"),
+    },
+  ];
+
   const scopeTitle = activeCategory
     ? activeCategory.name
     : activeAccount
       ? activeAccount.displayName
-      : "合并收件箱";
+      : t("cleanupBar.unifiedInbox");
 
   const triggerCleanup = (action: CleanupAction) => {
     if (selectedIds.size > 0) {
@@ -108,7 +128,9 @@ export function CategoryCleanupBar({
         categoryId: activeCategory?.id ?? null,
         messageIds: Array.from(selectedIds),
         action,
-        scopeLabel: `已手动勾选 ${selectedIds.size} 封邮件`,
+        scopeLabel: t("cleanupBar.selectedScopeLabel", {
+          count: selectedIds.size,
+        }),
       });
       return;
     }
@@ -122,7 +144,7 @@ export function CategoryCleanupBar({
       unreadOnly: readFilter === "unread" ? true : null,
       readOnly: readFilter === "read" ? true : null,
       action,
-      scopeLabel: `${scopeTitle}${hasCleanupFilters ? "（已筛选）" : ""}`,
+      scopeLabel: `${scopeTitle}${hasCleanupFilters ? t("cleanupBar.filteredSuffix") : ""}`,
     });
   };
 
@@ -135,10 +157,10 @@ export function CategoryCleanupBar({
   return (
     <div
       role="region"
-      aria-label="分类批量清理工具栏"
-      className="shrink-0 border-b border-border bg-muted/25 px-3 py-1.5"
+      aria-label={t("cleanupBar.regionLabel")}
+      className="min-w-0 shrink-0 border-b border-border bg-muted/25 px-3 py-1.5"
     >
-      <div className="flex flex-wrap items-center justify-between gap-1.5">
+      <div className="flex min-w-0 flex-wrap items-center justify-between gap-1.5">
         <div className="flex min-w-0 flex-wrap items-center gap-1.5">
           <Button
             type="button"
@@ -149,7 +171,7 @@ export function CategoryCleanupBar({
             className="h-6.5 gap-1 px-2 text-[11px] font-medium"
           >
             <FilterIcon className="size-3 shrink-0" aria-hidden="true" />
-            <span>批量清理与退订</span>
+            <span>{t("cleanupBar.toggleButton")}</span>
             {expanded ? (
               <ChevronUpIcon className="size-3 shrink-0" aria-hidden="true" />
             ) : (
@@ -159,22 +181,24 @@ export function CategoryCleanupBar({
 
           {selectedIds.size > 0 && (
             <Badge variant="secondary" className="h-5 rounded-sm px-1.5 text-[10px] tabular-nums">
-              已勾选 {selectedIds.size} 封
+              {t("cleanupBar.selectedCountBadge", { count: selectedIds.size })}
             </Badge>
           )}
           {olderThanDays !== null && (
             <Badge variant="outline" className="h-5 rounded-sm px-1.5 text-[10px]">
-              {olderThanDays} 天前
+              {t("cleanupBar.daysAgo", { days: olderThanDays })}
             </Badge>
           )}
           {readFilter !== "all" && (
             <Badge variant="outline" className="h-5 rounded-sm px-1.5 text-[10px]">
-              {readFilter === "unread" ? "仅未读" : "仅已读"}
+              {readFilter === "unread"
+                ? t("cleanupBar.readUnread")
+                : t("cleanupBar.readRead")}
             </Badge>
           )}
           {trimmedSender.length > 0 && (
             <Badge variant="outline" className="h-5 max-w-36 truncate rounded-sm px-1.5 text-[10px]">
-              发件人：{trimmedSender}
+              {t("cleanupBar.senderBadge", { sender: trimmedSender })}
             </Badge>
           )}
         </div>
@@ -188,19 +212,21 @@ export function CategoryCleanupBar({
             className="h-6.5 gap-1 px-2 text-[11px]"
           >
             <Trash2Icon className="size-3" aria-hidden="true" />
-            <span>清理预览</span>
+            <span>{t("cleanupBar.previewCleanup")}</span>
           </Button>
         </div>
       </div>
 
       {expanded && (
-        <div className="mt-2 space-y-2 border-t border-border/70 pt-2">
+        <div className="mt-2 max-h-[34svh] space-y-2 overflow-y-auto border-t border-border/70 pt-2">
           {hasManualSelection && (
             <p
               role="status"
               className="rounded-md border border-border bg-muted/60 px-2.5 py-1.5 text-[11px] font-medium text-foreground"
             >
-              已勾选邮件，将以手动勾选范围为准（共 {selectedIds.size} 封），以下条件筛选已禁用。
+              {t("cleanupBar.manualSelectionNotice", {
+                count: selectedIds.size,
+              })}
             </p>
           )}
 
@@ -215,29 +241,28 @@ export function CategoryCleanupBar({
             <div className="flex flex-wrap items-center gap-2">
               <div
                 role="radiogroup"
-                aria-label="清理时间范围"
+                aria-label={t("cleanupBar.timeRangeAria")}
                 onKeyDown={(event) => {
                   if (hasManualSelection) {
                     return;
                   }
-                  const values = OLDER_THAN_OPTIONS.map((opt) => opt.value);
                   handleRadioGroupKeyDown(
                     event,
-                    values,
-                    values.indexOf(olderThanDays),
+                    OLDER_THAN_VALUES,
+                    OLDER_THAN_VALUES.indexOf(olderThanDays),
                     setOlderThanDays,
                   );
                 }}
                 className="flex flex-wrap items-center gap-1"
               >
-                {OLDER_THAN_OPTIONS.map((opt, index) => {
+                {olderThanOptions.map((opt, index) => {
                   const isSelected = olderThanDays === opt.value;
-                  const activeIndex = OLDER_THAN_OPTIONS.findIndex(
+                  const activeIndex = olderThanOptions.findIndex(
                     (item) => item.value === olderThanDays,
                   );
                   return (
                     <button
-                      key={opt.label}
+                      key={String(opt.value)}
                       type="button"
                       role="radio"
                       aria-checked={isSelected}
@@ -265,24 +290,23 @@ export function CategoryCleanupBar({
 
               <div
                 role="radiogroup"
-                aria-label="清理已读状态"
+                aria-label={t("cleanupBar.readFilterAria")}
                 onKeyDown={(event) => {
                   if (hasManualSelection) {
                     return;
                   }
-                  const values = READ_FILTER_OPTIONS.map((opt) => opt.value);
                   handleRadioGroupKeyDown(
                     event,
-                    values,
-                    values.indexOf(readFilter),
+                    READ_FILTER_VALUES,
+                    READ_FILTER_VALUES.indexOf(readFilter),
                     setReadFilter,
                   );
                 }}
                 className="flex flex-wrap items-center gap-1"
               >
-                {READ_FILTER_OPTIONS.map((opt, index) => {
+                {readFilterOptions.map((opt, index) => {
                   const isSelected = readFilter === opt.value;
-                  const activeIndex = READ_FILTER_OPTIONS.findIndex(
+                  const activeIndex = readFilterOptions.findIndex(
                     (item) => item.value === readFilter,
                   );
                   return (
@@ -316,15 +340,15 @@ export function CategoryCleanupBar({
             </div>
 
             {/* Sender filter + reset */}
-            <div className="flex flex-wrap items-center gap-1.5">
-              <div className="relative min-w-40 flex-1">
+            <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+              <div className="relative min-w-0 flex-1">
                 <Input
                   type="text"
                   value={senderEmail}
                   disabled={hasManualSelection}
                   onChange={(event) => setSenderEmail(event.currentTarget.value)}
-                  aria-label="按发件人邮箱筛选"
-                  placeholder="按发件人邮箱筛选（如 promo@）"
+                  aria-label={t("cleanupBar.senderAria")}
+                  placeholder={t("cleanupBar.senderPlaceholder")}
                   className="h-7 bg-background pr-7 text-xs"
                 />
                 {senderEmail && (
@@ -333,7 +357,7 @@ export function CategoryCleanupBar({
                     variant="ghost"
                     size="icon-xs"
                     disabled={hasManualSelection}
-                    aria-label="清空发件人筛选"
+                    aria-label={t("cleanupBar.clearSender")}
                     onClick={() => setSenderEmail("")}
                     className="absolute top-1/2 right-1 -translate-y-1/2"
                   >
@@ -351,21 +375,21 @@ export function CategoryCleanupBar({
                   onClick={resetFilters}
                   className="h-7 px-2 text-[11px] text-muted-foreground hover:text-foreground"
                 >
-                  重置条件
+                  {t("cleanupBar.resetFilters")}
                 </Button>
               )}
             </div>
           </fieldset>
 
           {/* Cleanup action buttons */}
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="text-[11px] text-muted-foreground">
+          <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+            <span className="min-w-0 truncate text-[11px] text-muted-foreground">
               {selectedIds.size > 0
-                ? `作用范围：已勾选 ${selectedIds.size} 封（selectedMessages）`
-                : `作用范围：${scopeTitle}`}
+                ? t("cleanupBar.scopeSelected", { count: selectedIds.size })
+                : t("cleanupBar.scopeTitle", { title: scopeTitle })}
             </span>
 
-            <div className="flex flex-wrap items-center gap-1">
+            <div className="flex min-w-0 flex-wrap items-center gap-1">
               <Button
                 type="button"
                 variant="outline"
@@ -374,7 +398,7 @@ export function CategoryCleanupBar({
                 className="h-7 gap-1 px-2 text-[11px]"
               >
                 <ArchiveIcon className="size-3" aria-hidden="true" />
-                <span>批量归档</span>
+                <span>{t("cleanupBar.batchArchive")}</span>
               </Button>
               <Button
                 type="button"
@@ -384,7 +408,7 @@ export function CategoryCleanupBar({
                 className="h-7 gap-1 px-2 text-[11px]"
               >
                 <Trash2Icon className="size-3" aria-hidden="true" />
-                <span>批量移至垃圾箱</span>
+                <span>{t("cleanupBar.batchTrash")}</span>
               </Button>
               <Button
                 type="button"
@@ -394,7 +418,7 @@ export function CategoryCleanupBar({
                 className="h-7 gap-1 border-destructive/30 px-2 text-[11px] text-destructive hover:bg-destructive/10 hover:text-destructive"
               >
                 <ShieldAlertIcon className="size-3" aria-hidden="true" />
-                <span>批量彻底删除</span>
+                <span>{t("cleanupBar.batchExpunge")}</span>
               </Button>
               <Button
                 type="button"
@@ -409,7 +433,7 @@ export function CategoryCleanupBar({
                 ) : (
                   <BellOffIcon className="size-3" aria-hidden="true" />
                 )}
-                <span>快捷退订</span>
+                <span>{t("cleanupBar.quickUnsubscribe")}</span>
               </Button>
             </div>
           </div>

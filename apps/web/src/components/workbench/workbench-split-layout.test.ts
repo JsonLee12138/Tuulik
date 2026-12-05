@@ -64,4 +64,18 @@ describe("workbench-split-layout", () => {
     window.localStorage.setItem(MESSAGE_LIST_WIDTH_STORAGE_KEY, "not-a-number");
     expect(readStoredMessageListWidth()).toBe(MESSAGE_LIST_DEFAULT_WIDTH_PX);
   });
+
+  it("yields message-list width proportionally on narrow desktop viewports with expanded sidebar so reading pane stays usable", () => {
+    // 768px desktop window with 264px expanded sidebar => 504px container
+    const narrow = computeSplitWidths({
+      viewportWidthPx: 768,
+      sidebarWidthPx: 264,
+      preferredListWidthPx: 420,
+    });
+
+    expect(narrow.containerWidthPx).toBe(504);
+    expect(narrow.messageListWidthPx).toBeLessThan(MESSAGE_LIST_MIN_WIDTH_PX);
+    expect(narrow.messageListWidthPx).toBeGreaterThanOrEqual(200);
+    expect(narrow.readingPaneWidthPx).toBeGreaterThanOrEqual(280);
+  });
 });
