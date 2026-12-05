@@ -5271,23 +5271,63 @@ fn jso452_mutf7_and_localized_special_use_folder_sync_states_and_gmail_all_mail_
         "localized Gmail All Mail must NOT overwrite INBOX role/folder"
     );
 
-    // Seed MUTF-7 Spam (`&V4NXPpCuTvY-`) and arbitrary localized SPECIAL-USE folder backed by messages.
-    for (fld, role, msg_id, uid) in [
-        ("&V4NXPpCuTvY-", FolderRole::Spam, "msg-spam-1", 12_u32),
-        ("&XfJSIJZk-", FolderRole::Trash, "msg-trash-1", 15_u32),
+    // Seed MUTF-7 Spam (`&V4NXPpCuTvY-`) and MUTF-7 Trash (`&XfJSIJZk-`) on acc_id,
+    // plus arbitrary localized SPECIAL-USE Trash (`Custom/MyLocalizedBin`) on both
+    // a dedicated second account and acc_id to verify BTreeMap deduplication.
+    let acc_id_2 = "acc-gm-mutf7-custom";
+    svc.add_account(&NewAccount {
+        id: acc_id_2.to_owned(),
+        email: "gm2@gmail.com".to_owned(),
+        display_name: "GM2".to_owned(),
+        provider_id: "gmail".to_owned(),
+        auth_mode: AuthMode::AppPassword,
+        credential_ref: "tuulik.mail:acc-gm-mutf7-custom".to_owned(),
+        imap_host: "imap.gmail.com".to_owned(),
+        imap_port: 993,
+        smtp_host: "smtp.gmail.com".to_owned(),
+        smtp_port: 465,
+        sync_status: SyncStatus::Idle,
+        last_sync_at: None,
+        created_at: 1_700_000_000,
+    })
+    .expect("create second account");
+
+    for (target_acc, fld, role, msg_id, uid) in [
         (
+            acc_id,
+            "&V4NXPpCuTvY-",
+            FolderRole::Spam,
+            "msg-spam-1",
+            12_u32,
+        ),
+        (
+            acc_id,
+            "&XfJSIJZk-",
+            FolderRole::Trash,
+            "msg-trash-1",
+            15_u32,
+        ),
+        (
+            acc_id,
             "Custom/MyLocalizedBin",
             FolderRole::Trash,
             "msg-custom-bin-1",
             18_u32,
         ),
+        (
+            acc_id_2,
+            "Custom/MyLocalizedBin",
+            FolderRole::Trash,
+            "msg-custom-bin-2",
+            21_u32,
+        ),
     ] {
         svc.apply_synced_folder_batch(
-            acc_id,
+            target_acc,
             false,
             &[NewMessageRecord {
                 id: msg_id.to_owned(),
-                account_id: acc_id.to_owned(),
+                account_id: target_acc.to_owned(),
                 remote_uid: i64::from(uid),
                 thread_id: format!("th-{msg_id}"),
                 rfc_message_id: Some(format!("<{msg_id}@example.com>")),
@@ -5318,7 +5358,7 @@ fn jso452_mutf7_and_localized_special_use_folder_sync_states_and_gmail_all_mail_
                 received_at: 1_700_000_150,
             }],
             &SyncCheckpointRecord {
-                account_id: acc_id.to_owned(),
+                account_id: target_acc.to_owned(),
                 folder: fld.to_owned(),
                 uid_validity: Some(5),
                 highest_modseq: None,
@@ -5355,7 +5395,139 @@ fn jso452_mutf7_and_localized_special_use_folder_sync_states_and_gmail_all_mail_
         .filter(|s| s.folder_role == FolderRole::Trash && s.has_more_remote)
         .count();
     assert_eq!(
-        trash_count, 2,
-        "MUTF-7 Trash (&XfJSIJZk-) and arbitrary SPECIAL-USE Custom/MyLocalizedBin must both resolve"
+        trash_count, 1,
+        "BTreeMap must deduplicate (account_id, Trash) into one authoritative state"
+    );
+    let custom_states = svc
+        .list_folder_sync_states(&ListFolderSyncStatesRequest {
+            account_id: Some(acc_id_2.to_owned()),
+        })
+        .expect("custom states")
+        .states;
+    assert!(
+        custom_states
+            .iter()
+            .any(|s| s.folder_role == FolderRole::Trash && s.has_more_remote),
+        "arbitrary SPECIAL-USE Custom/MyLocalizedBin must resolve to Trash"
+    );
+}
+
+#[test]
+fn jso467_absent_sentinel_dedup_and_transactional_cleanup() {
+    use crate::dto::ListFolderSyncStatesRequest;
+
+    let svc = TuulikService::new(
+        Storage::open_in_memory().expect("db"),
+        PlatformAdapters::headless_default(),
+        BatchedApprovalPolicy::default(),
+        ServiceRuntimeInfo::default(),
+    );
+    let acc_id = "acc-jso467-sentinel";
+    svc.add_account(&NewAccount {
+        id: acc_id.to_owned(),
+        email: "s@example.com".to_owned(),
+        display_name: "Sentinel".to_owned(),
+        provider_id: "custom".to_owned(),
+        auth_mode: AuthMode::AppPassword,
+        credential_ref: "tuulik.mail:acc-jso467-sentinel".to_owned(),
+        imap_host: "imap.example.com".to_owned(),
+        imap_port: 993,
+        smtp_host: "smtp.example.com".to_owned(),
+        smtp_port: 465,
+        sync_status: SyncStatus::Idle,
+        last_sync_at: None,
+        created_at: 1_700_000_000,
+    })
+    .expect("create account");
+
+    // 1. Write __absent__:spam sentinel checkpoint -> initial_sync_completed=true, has_more_remote=false.
+    svc.apply_synced_folder_batch_with_role(
+        acc_id,
+        false,
+        &[],
+        &SyncCheckpointRecord {
+            account_id: acc_id.to_owned(),
+            folder: "__absent__:spam".to_owned(),
+            uid_validity: None,
+            highest_modseq: None,
+            last_seen_uid: 0,
+            updated_at: 1_700_000_100,
+            initial_sync_completed: true,
+            backfill_oldest_uid: None,
+            backfill_target_uid: Some(0),
+        },
+        Some(FolderRole::Spam),
+    )
+    .expect("persist sentinel");
+
+    let sentinel_states = svc
+        .list_folder_sync_states(&ListFolderSyncStatesRequest {
+            account_id: Some(acc_id.to_owned()),
+        })
+        .expect("states")
+        .states;
+    assert_eq!(sentinel_states.len(), 1);
+    assert_eq!(sentinel_states[0].folder_role, FolderRole::Spam);
+    assert!(sentinel_states[0].initial_sync_completed);
+    assert!(!sentinel_states[0].has_more_remote);
+
+    // 2. If both a real folder ("Junk") and "__absent__:spam" coexist in DB,
+    //    BTreeMap deduplication must strictly prefer the real remote folder.
+    svc.upsert_sync_checkpoint(&SyncCheckpointRecord {
+        account_id: acc_id.to_owned(),
+        folder: "Junk".to_owned(),
+        uid_validity: Some(9),
+        highest_modseq: None,
+        last_seen_uid: 120,
+        updated_at: 1_700_000_200,
+        initial_sync_completed: true,
+        backfill_oldest_uid: Some(42),
+        backfill_target_uid: Some(1),
+    })
+    .expect("upsert real Junk");
+
+    let merged_states = svc
+        .list_folder_sync_states(&ListFolderSyncStatesRequest {
+            account_id: Some(acc_id.to_owned()),
+        })
+        .expect("merged states")
+        .states;
+    assert_eq!(merged_states.len(), 1);
+    assert_eq!(merged_states[0].folder_role, FolderRole::Spam);
+    assert!(merged_states[0].initial_sync_completed);
+    assert!(merged_states[0].has_more_remote);
+    assert_eq!(merged_states[0].backfill_oldest_uid, Some(42));
+
+    // 3. When a real folder slice is persisted via apply_synced_folder_batch_with_role
+    //    (even an empty custom SPECIAL-USE folder), "__absent__:spam" is purged atomically.
+    svc.apply_synced_folder_batch_with_role(
+        acc_id,
+        false,
+        &[],
+        &SyncCheckpointRecord {
+            account_id: acc_id.to_owned(),
+            folder: "CustomJunkFolder".to_owned(),
+            uid_validity: Some(10),
+            highest_modseq: None,
+            last_seen_uid: 0,
+            updated_at: 1_700_000_300,
+            initial_sync_completed: true,
+            backfill_oldest_uid: None,
+            backfill_target_uid: Some(0),
+        },
+        Some(FolderRole::Spam),
+    )
+    .expect("persist real folder slice");
+
+    assert!(
+        svc.get_sync_checkpoint(acc_id, "__absent__:spam")
+            .expect("query sentinel")
+            .is_none(),
+        "real folder sync batch must purge __absent__:<role> in the same transaction"
+    );
+    assert!(
+        svc.get_sync_checkpoint(acc_id, "CustomJunkFolder")
+            .expect("query real")
+            .is_some()
     );
 }

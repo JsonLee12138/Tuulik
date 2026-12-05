@@ -1868,4 +1868,701 @@ describe("TuulikWorkbench Phase 2 All Mail & Sandbox", () => {
     ).toHaveAttribute("aria-expanded", "false");
     expect(remountedNav.querySelector("[data-folder-sub]")).toBeNull();
   });
+
+  it("JSO-467: shows skeleton without Empty flash on unsynced secondary folder, preserves loading across switches, bypasses 250ms throttle, and waits for active refetch before settling", async () => {
+    const user = userEvent.setup();
+    const accounts = [
+      {
+        ...DEFAULT_MOCK_ACCOUNTS[0]!,
+        syncStatus: "idle" as const,
+      },
+    ];
+    let spamCompleted = false;
+    let spamItems: NonNullable<
+      NonNullable<ConstructorParameters<typeof BrowserMockTransport>[0]>["spamMessages"]
+    > = [];
+    let deferRefetch = false;
+    let resolveListRefetch: (() => void) | null = null;
+    let resolveStatesRefetch: (() => void) | null = null;
+
+    const transport = new BrowserMockTransport({
+      accounts,
+      spamMessages: [],
+      folderSyncStates: [
+        {
+          accountId: "acc-gmail-personal",
+          folderRole: "spam",
+          initialSyncCompleted: false,
+          hasMoreRemote: false,
+          backfillOldestUid: null,
+        },
+      ],
+    });
+    const baseListMessages = transport.listMessages.bind(transport);
+    vi.spyOn(transport, "listMessages").mockImplementation(async (input = {}) => {
+      if (input.folderRole === "spam") {
+        if (deferRefetch) {
+          await new Promise<void>((resolve) => {
+            resolveListRefetch = resolve;
+          });
+        }
+        return {
+          items: spamItems.map((m) => ({
+            id: m.id,
+            accountId: m.accountId,
+            threadId: m.threadId,
+            fromName: m.fromName,
+            fromEmail: m.fromEmail,
+            subject: m.subject,
+            snippet: m.bodyText,
+            categoryId: m.categoryId,
+            urgency: m.urgency,
+            folderRole: m.folderRole,
+            isRead: m.isRead,
+            isStarred: m.isStarred,
+            hasAttachments: false,
+            receivedAt: m.receivedAt,
+          })),
+          total: spamItems.length,
+          hasMore: false,
+          nextCursor: null,
+        };
+      }
+      return baseListMessages(input);
+    });
+    vi.spyOn(transport, "listFolderSyncStates").mockImplementation(async () => {
+      if (deferRefetch) {
+        await new Promise<void>((resolve) => {
+          resolveStatesRefetch = resolve;
+        });
+      }
+      return {
+        states: [
+          {
+            accountId: "acc-gmail-personal",
+            folderRole: "spam",
+            initialSyncCompleted: spamCompleted,
+            hasMoreRemote: false,
+            backfillOldestUid: null,
+          },
+        ],
+      };
+    });
+    const syncSpy = vi.spyOn(transport, "triggerAccountSync").mockResolvedValue({
+      syncedAccounts: 0,
+      fetchedMessages: 0,
+      errors: [],
+      acceptedAccounts: ["acc-gmail-personal"],
+      inProgressAccounts: [],
+    });
+
+    let emitDaemon!: (evt: { payload: DaemonEventPayload }) => void;
+    const mockListenDaemon: DaemonEventListener = vi.fn(async (_name, handler) => {
+      emitDaemon = handler;
+      return () => {};
+    });
+
+    function Harness() {
+      useDaemonEvents({
+        enabled: true,
+        throttleMs: 250,
+        listenFn: mockListenDaemon,
+      });
+      return <TuulikWorkbench />;
+    }
+
+    render(
+      <AppProviders
+        queryClient={createTestQueryClient()}
+        transport={transport}
+        defaultThemePreference="light"
+      >
+        <Harness />
+      </AppProviders>,
+    );
+
+    const nav = screen.getByRole("navigation", { name: "Tuulik 导航栏" });
+    await within(nav).findByText("个人主邮箱");
+    await waitFor(() => {
+      expect(mockListenDaemon).toHaveBeenCalledTimes(1);
+    });
+
+    // Enter unsynced Spam -> shows cloud-sync loading skeleton, NEVER Empty
+    await user.click(within(nav).getByRole("button", { name: /^垃圾信箱/ }));
+    await waitFor(() => {
+      expect(syncSpy).toHaveBeenCalledWith({
+        accountId: "acc-gmail-personal",
+        folderRole: "spam",
+        fetchOlder: false,
+      });
+    });
+    expect(await screen.findByTestId("folder-lazy-sync-loading")).toBeInTheDocument();
+    expect(screen.getByText("正在从云端同步该文件夹邮件…")).toBeInTheDocument();
+    expect(screen.queryByText("垃圾信箱暂无邮件")).not.toBeInTheDocument();
+
+    await act(async () => {
+      await i18n.changeLanguage("en");
+    });
+    expect(
+      screen.getByText("Syncing messages for this folder from the cloud…"),
+    ).toBeInTheDocument();
+    await act(async () => {
+      await i18n.changeLanguage("zh-CN");
+    });
+
+    // Switch away to All Mail and back -> preserves in-flight loading without re-triggering
+    syncSpy.mockClear();
+    await user.click(within(nav).getByRole("button", { name: /^全部邮件/ }));
+    await user.click(within(nav).getByRole("button", { name: /^垃圾信箱/ }));
+    expect(syncSpy).not.toHaveBeenCalled();
+    expect(screen.getByTestId("folder-lazy-sync-loading")).toBeInTheDocument();
+
+    // Emit Completed while active refetch Promises are still deferred -> loading MUST stay visible (no Empty flash)
+    spamCompleted = true;
+    spamItems = [
+      {
+        id: "msg-spam-lazy-1",
+        accountId: "acc-gmail-personal",
+        threadId: "thr-spam-lazy-1",
+        categoryId: "spam",
+        fromName: "Promo",
+        fromEmail: "promo@example.invalid",
+        toEmails: ["alex.chen@gmail.com"],
+        ccEmails: [],
+        subject: "云端懒加载垃圾邮件",
+        bodyText: "正文",
+        sanitizedHtmlUrl: "about:blank",
+        hasRemoteImages: false,
+        remoteImageCount: 0,
+        attachments: [],
+        receivedAt: "2026-12-05T10:00:00+08:00",
+        urgency: "silent",
+        isRead: true,
+        folderRole: "spam",
+        isStarred: false,
+      },
+    ];
+    deferRefetch = true;
+    act(() => {
+      emitDaemon({
+        payload: {
+          event: "folderSyncStateChanged",
+          accountId: "acc-gmail-personal",
+          folderRole: "spam",
+          phase: "completed",
+          error: null,
+        },
+      });
+    });
+
+    // Immediate invalidation bypassed 250ms throttle and triggered active refetch
+    await waitFor(() => {
+      expect(resolveListRefetch).not.toBeNull();
+      expect(resolveStatesRefetch).not.toBeNull();
+    });
+    expect(screen.getByTestId("folder-lazy-sync-loading")).toBeInTheDocument();
+    expect(screen.queryByText("垃圾信箱暂无邮件")).not.toBeInTheDocument();
+
+    // Resolve active refetches -> loading exits cleanly and displays the newly fetched message
+    deferRefetch = false;
+    await act(async () => {
+      resolveListRefetch?.();
+      resolveStatesRefetch?.();
+    });
+    expect(await screen.findByText("云端懒加载垃圾邮件")).toBeInTheDocument();
+    expect(screen.queryByTestId("folder-lazy-sync-loading")).not.toBeInTheDocument();
+  });
+
+  it("JSO-467: renders true Empty when settled with 0 messages, sanitized retryable error on Failed (zh-CN & en), and multi-account partial loading banner", async () => {
+    const user = userEvent.setup();
+    const accounts = [
+      { ...DEFAULT_MOCK_ACCOUNTS[0]!, syncStatus: "idle" as const },
+      { ...DEFAULT_MOCK_ACCOUNTS[1]!, syncStatus: "idle" as const },
+    ];
+    let archiveItems: NonNullable<
+      NonNullable<ConstructorParameters<typeof BrowserMockTransport>[0]>["archivedMessages"]
+    > = [];
+    const completedSet = new Set<string>();
+
+    const transport = new BrowserMockTransport({
+      accounts,
+      archivedMessages: [],
+      spamMessages: [],
+      folderSyncStates: [
+        {
+          accountId: "acc-gmail-personal",
+          folderRole: "archive",
+          initialSyncCompleted: false,
+          hasMoreRemote: false,
+          backfillOldestUid: null,
+        },
+        {
+          accountId: "acc-feishu-work",
+          folderRole: "archive",
+          initialSyncCompleted: false,
+          hasMoreRemote: false,
+          backfillOldestUid: null,
+        },
+        {
+          accountId: "acc-gmail-personal",
+          folderRole: "spam",
+          initialSyncCompleted: false,
+          hasMoreRemote: false,
+          backfillOldestUid: null,
+        },
+        {
+          accountId: "acc-feishu-work",
+          folderRole: "spam",
+          initialSyncCompleted: false,
+          hasMoreRemote: false,
+          backfillOldestUid: null,
+        },
+      ],
+    });
+    const baseListMessages = transport.listMessages.bind(transport);
+    vi.spyOn(transport, "listMessages").mockImplementation(async (input = {}) => {
+      if (input.folderRole === "archive") {
+        return {
+          items: archiveItems.map((m) => ({
+            id: m.id,
+            accountId: m.accountId,
+            threadId: m.threadId,
+            fromName: m.fromName,
+            fromEmail: m.fromEmail,
+            subject: m.subject,
+            snippet: m.bodyText,
+            categoryId: m.categoryId,
+            urgency: m.urgency,
+            folderRole: m.folderRole,
+            isRead: m.isRead,
+            isStarred: m.isStarred,
+            hasAttachments: false,
+            receivedAt: m.receivedAt,
+          })),
+          total: archiveItems.length,
+          hasMore: false,
+          nextCursor: null,
+        };
+      }
+      if (input.folderRole === "spam") {
+        return { items: [], total: 0, hasMore: false, nextCursor: null };
+      }
+      return baseListMessages(input);
+    });
+    vi.spyOn(transport, "listFolderSyncStates").mockImplementation(async () => ({
+      states: [
+        {
+          accountId: "acc-gmail-personal",
+          folderRole: "archive",
+          initialSyncCompleted: completedSet.has("acc-gmail-personal:archive"),
+          hasMoreRemote: false,
+          backfillOldestUid: null,
+        },
+        {
+          accountId: "acc-feishu-work",
+          folderRole: "archive",
+          initialSyncCompleted: completedSet.has("acc-feishu-work:archive"),
+          hasMoreRemote: false,
+          backfillOldestUid: null,
+        },
+        {
+          accountId: "acc-gmail-personal",
+          folderRole: "spam",
+          initialSyncCompleted: completedSet.has("acc-gmail-personal:spam"),
+          hasMoreRemote: false,
+          backfillOldestUid: null,
+        },
+        {
+          accountId: "acc-feishu-work",
+          folderRole: "spam",
+          initialSyncCompleted: completedSet.has("acc-feishu-work:spam"),
+          hasMoreRemote: false,
+          backfillOldestUid: null,
+        },
+      ],
+    }));
+    const syncSpy = vi.spyOn(transport, "triggerAccountSync").mockResolvedValue({
+      syncedAccounts: 0,
+      fetchedMessages: 0,
+      errors: [],
+      acceptedAccounts: ["acc-gmail-personal", "acc-feishu-work"],
+      inProgressAccounts: [],
+    });
+
+    let emitDaemon!: (evt: { payload: DaemonEventPayload }) => void;
+    const mockListenDaemon: DaemonEventListener = vi.fn(async (_name, handler) => {
+      emitDaemon = handler;
+      return () => {};
+    });
+
+    function Harness() {
+      useDaemonEvents({ enabled: true, listenFn: mockListenDaemon });
+      return <TuulikWorkbench />;
+    }
+
+    render(
+      <AppProviders
+        queryClient={createTestQueryClient()}
+        transport={transport}
+        defaultThemePreference="light"
+      >
+        <Harness />
+      </AppProviders>,
+    );
+
+    const nav = screen.getByRole("navigation", { name: "Tuulik 导航栏" });
+    await within(nav).findByText("个人主邮箱");
+    await waitFor(() => {
+      expect(mockListenDaemon).toHaveBeenCalledTimes(1);
+    });
+
+    // 1. Multi-account Archive: acc-gmail-personal finishes with 1 message while acc-feishu-work is still loading
+    await user.click(within(nav).getByRole("button", { name: /^已归档/ }));
+    expect(await screen.findByTestId("folder-lazy-sync-loading")).toBeInTheDocument();
+
+    completedSet.add("acc-gmail-personal:archive");
+    archiveItems = [
+      {
+        id: "msg-arch-partial-1",
+        accountId: "acc-gmail-personal",
+        threadId: "thr-arch-1",
+        categoryId: "work",
+        fromName: "Receipt",
+        fromEmail: "receipt@example.com",
+        toEmails: ["alex.chen@gmail.com"],
+        ccEmails: [],
+        subject: "首账号已就绪归档邮件",
+        bodyText: "正文",
+        sanitizedHtmlUrl: "about:blank",
+        hasRemoteImages: false,
+        remoteImageCount: 0,
+        attachments: [],
+        receivedAt: "2026-12-05T09:00:00+08:00",
+        urgency: "digest",
+        isRead: true,
+        folderRole: "archive",
+        isStarred: false,
+      },
+    ];
+    act(() => {
+      emitDaemon({
+        payload: {
+          event: "folderSyncStateChanged",
+          accountId: "acc-gmail-personal",
+          folderRole: "archive",
+          phase: "completed",
+          error: null,
+        },
+      });
+    });
+
+    expect(await screen.findByText("首账号已就绪归档邮件")).toBeInTheDocument();
+    expect(screen.getByTestId("folder-lazy-sync-banner")).toHaveTextContent(
+      "部分账号仍在从云端加载该文件夹邮件…",
+    );
+
+    // Verify English partial-loading banner copy
+    await act(async () => {
+      await i18n.changeLanguage("en");
+    });
+    expect(screen.getByTestId("folder-lazy-sync-banner")).toHaveTextContent(
+      "Some accounts are still syncing this folder from the cloud…",
+    );
+    await act(async () => {
+      await i18n.changeLanguage("zh-CN");
+    });
+
+    // Remaining account completes -> top loading banner disappears
+    completedSet.add("acc-feishu-work:archive");
+    act(() => {
+      emitDaemon({
+        payload: {
+          event: "folderSyncStateChanged",
+          accountId: "acc-feishu-work",
+          folderRole: "archive",
+          phase: "completed",
+          error: null,
+        },
+      });
+    });
+    await waitFor(() => {
+      expect(screen.queryByTestId("folder-lazy-sync-banner")).not.toBeInTheDocument();
+    });
+
+    // 2. Spam failure -> sanitized Chinese/English error + retry button (no raw stack/credentials)
+    syncSpy.mockClear();
+    await user.click(within(nav).getByRole("button", { name: /^垃圾信箱/ }));
+    expect(await screen.findByTestId("folder-lazy-sync-loading")).toBeInTheDocument();
+
+    act(() => {
+      emitDaemon({
+        payload: {
+          event: "folderSyncStateChanged",
+          accountId: "acc-gmail-personal",
+          folderRole: "spam",
+          phase: "failed",
+          error: "IMAP TimedOut tokio worker secret=hunter2",
+        },
+      });
+      emitDaemon({
+        payload: {
+          event: "folderSyncStateChanged",
+          accountId: "acc-feishu-work",
+          folderRole: "spam",
+          phase: "completed",
+          error: null,
+        },
+      });
+    });
+
+    expect(await screen.findByText("云端邮件拉取失败")).toBeInTheDocument();
+    expect(document.body.textContent).not.toContain("tokio");
+    expect(document.body.textContent).not.toContain("hunter2");
+    expect(document.body.textContent).not.toContain("IMAP");
+
+    // Verify English error + retry copy
+    await act(async () => {
+      await i18n.changeLanguage("en");
+    });
+    expect(screen.getByText("Unable to load folder messages")).toBeInTheDocument();
+    const retryBtnEn = screen.getByRole("button", { name: "Retry loading" });
+    await act(async () => {
+      await i18n.changeLanguage("zh-CN");
+    });
+
+    // Click Retry -> re-triggers sync & enters loading, then settles into true Empty when 0 messages
+    await user.click(screen.getByRole("button", { name: "重试加载" }));
+    expect(retryBtnEn).not.toBeInTheDocument();
+    expect(syncSpy).toHaveBeenCalledTimes(2);
+    expect(await screen.findByTestId("folder-lazy-sync-loading")).toBeInTheDocument();
+
+    completedSet.add("acc-gmail-personal:spam");
+    completedSet.add("acc-feishu-work:spam");
+    act(() => {
+      emitDaemon({
+        payload: {
+          event: "folderSyncStateChanged",
+          accountId: "acc-gmail-personal",
+          folderRole: "spam",
+          phase: "completed",
+          error: null,
+        },
+      });
+      emitDaemon({
+        payload: {
+          event: "folderSyncStateChanged",
+          accountId: "acc-feishu-work",
+          folderRole: "spam",
+          phase: "completed",
+          error: null,
+        },
+      });
+    });
+
+    expect(await screen.findByText("垃圾信箱暂无邮件")).toBeInTheDocument();
+  });
+
+  it("JSO-467: releases loading via 25s safety timeout and clears timers on unmount", async () => {
+    vi.useFakeTimers();
+    try {
+      const transport = new BrowserMockTransport({
+        accounts: [{ ...DEFAULT_MOCK_ACCOUNTS[0]!, syncStatus: "idle" as const }],
+        archivedMessages: [],
+        folderSyncStates: [
+          {
+            accountId: "acc-gmail-personal",
+            folderRole: "archive",
+            initialSyncCompleted: false,
+            hasMoreRemote: false,
+            backfillOldestUid: null,
+          },
+        ],
+      });
+      vi.spyOn(transport, "triggerAccountSync").mockResolvedValue({
+        syncedAccounts: 0,
+        fetchedMessages: 0,
+        errors: [],
+        acceptedAccounts: ["acc-gmail-personal"],
+        inProgressAccounts: [],
+      });
+
+      const { unmount } = renderWorkbench(transport);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(20);
+      });
+
+      const nav = screen.getByRole("navigation", { name: "Tuulik 导航栏" });
+      fireEvent.click(within(nav).getByRole("button", { name: /^已归档/ }));
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(20);
+      });
+
+      expect(screen.getByTestId("folder-lazy-sync-loading")).toBeInTheDocument();
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(24_900);
+      });
+      expect(screen.getByTestId("folder-lazy-sync-loading")).toBeInTheDocument();
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(200);
+      });
+      expect(screen.queryByTestId("folder-lazy-sync-loading")).not.toBeInTheDocument();
+      expect(screen.getByText("暂无已归档邮件")).toBeInTheDocument();
+
+      unmount();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("JSO-467: keeps fetchOlder spinner active until FolderSyncStateChanged completed + active refetch finishes, and supports BrowserMockTransport async folder sync", async () => {
+    const user = userEvent.setup();
+    const trashMessages = Array.from({ length: 18 }, (_, index) => ({
+      id: `msg-trash-page1-${index + 1}`,
+      accountId: "acc-gmail-personal",
+      threadId: `thr-trash-p1-${index + 1}`,
+      categoryId: "work",
+      fromName: "System",
+      fromEmail: "sys@example.com",
+      toEmails: ["alex.chen@gmail.com"],
+      ccEmails: [],
+      subject: `回收站分页邮件 ${index + 1}`,
+      bodyText: "正文",
+      sanitizedHtmlUrl: "about:blank",
+      hasRemoteImages: false,
+      remoteImageCount: 0,
+      attachments: [],
+      receivedAt: `2026-12-03T10:${String(59 - index).padStart(2, "0")}:00+08:00`,
+      urgency: "silent" as const,
+      isRead: true,
+      folderRole: "trash" as const,
+      isStarred: false,
+    }));
+
+    const transport = new BrowserMockTransport({
+      accounts: [{ ...DEFAULT_MOCK_ACCOUNTS[0]!, syncStatus: "idle" as const }],
+      trashedMessages: trashMessages,
+      folderSyncStates: [
+        {
+          accountId: "acc-gmail-personal",
+          folderRole: "spam",
+          initialSyncCompleted: false,
+          hasMoreRemote: false,
+          backfillOldestUid: null,
+        },
+        {
+          accountId: "acc-gmail-personal",
+          folderRole: "trash",
+          initialSyncCompleted: true,
+          hasMoreRemote: true,
+          backfillOldestUid: 500,
+        },
+      ],
+      folderSyncDelayMs: 25,
+      folderSyncLazyMessages: {
+        "acc-gmail-personal:spam": [
+          {
+            id: "msg-mock-async-spam-1",
+            accountId: "acc-gmail-personal",
+            threadId: "thr-mock-spam-1",
+            categoryId: "spam",
+            fromName: "Mock Cloud",
+            fromEmail: "cloud@example.invalid",
+            toEmails: ["alex.chen@gmail.com"],
+            ccEmails: [],
+            subject: "BrowserMock 异步懒加载邮件",
+            bodyText: "内容",
+            sanitizedHtmlUrl: "about:blank",
+            hasRemoteImages: false,
+            remoteImageCount: 0,
+            attachments: [],
+            receivedAt: "2026-12-05T11:00:00+08:00",
+            urgency: "silent",
+            isRead: true,
+            folderRole: "spam",
+            isStarred: false,
+          },
+        ],
+      },
+    });
+
+    function MockDaemonHarness() {
+      useDaemonEvents();
+      return <TuulikWorkbench />;
+    }
+
+    render(
+      <AppProviders
+        queryClient={createTestQueryClient()}
+        transport={transport}
+        defaultThemePreference="light"
+      >
+        <MockDaemonHarness />
+      </AppProviders>,
+    );
+
+    const nav = screen.getByRole("navigation", { name: "Tuulik 导航栏" });
+    await within(nav).findByText("个人主邮箱");
+
+    // 1. BrowserMockTransport async folder sync emits Started -> Completed and delivers lazy message
+    await user.click(within(nav).getByRole("button", { name: /^垃圾信箱/ }));
+    const listRegion = screen.getByRole("region", { name: "邮件列表" });
+    expect(
+      await within(listRegion).findByText("BrowserMock 异步懒加载邮件"),
+    ).toBeInTheDocument();
+
+    // 2. Switch to Trash and defer completion for fetchOlder -> spinner stays visible until Completed
+    const baseTrigger = transport.triggerAccountSync.bind(transport);
+    vi.spyOn(transport, "triggerAccountSync").mockImplementation(async (input = {}) => {
+      if (input.fetchOlder) {
+        transport.emitDaemonEvent({
+          event: "folderSyncStateChanged",
+          accountId: "acc-gmail-personal",
+          folderRole: "trash",
+          phase: "started",
+          error: null,
+        });
+        return {
+          syncedAccounts: 0,
+          fetchedMessages: 0,
+          errors: [],
+          acceptedAccounts: ["acc-gmail-personal"],
+          inProgressAccounts: [],
+        };
+      }
+      return baseTrigger(input);
+    });
+
+    await user.click(within(nav).getByRole("button", { name: /^回收站/ }));
+    const loadOlderBtn = await screen.findByRole("button", { name: "加载更早邮件" });
+    await user.click(loadOlderBtn);
+
+    // Trigger resolved, yet spinner MUST stay visible while waiting for FolderSyncStateChanged(completed)
+    expect(await screen.findByText("正在从服务器加载更早邮件...")).toBeInTheDocument();
+
+    // Check en copy while spinner is visible
+    await act(async () => {
+      await i18n.changeLanguage("en");
+    });
+    expect(screen.getByText("Loading earlier messages from server...")).toBeInTheDocument();
+    await act(async () => {
+      await i18n.changeLanguage("zh-CN");
+    });
+
+    // Emit Completed -> active refetch runs and spinner collapses cleanly
+    act(() => {
+      transport.emitDaemonEvent({
+        event: "folderSyncStateChanged",
+        accountId: "acc-gmail-personal",
+        folderRole: "trash",
+        phase: "completed",
+        error: null,
+      });
+    });
+
+    await waitFor(() => {
+      expect(screen.queryByText("正在从服务器加载更早邮件...")).not.toBeInTheDocument();
+    });
+  });
 });

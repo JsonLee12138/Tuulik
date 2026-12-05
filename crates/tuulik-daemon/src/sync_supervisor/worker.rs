@@ -24,10 +24,12 @@ use tuulik_mail::{
 };
 use uuid::Uuid;
 
-use super::notifier::{SyncErrorNotifier, classify_mail_error_zh};
+use super::notifier::{
+    SyncErrorNotifier, classify_mail_error_zh, sanitize_raw_error_zh,
+};
 use super::{
-    AccountRuntimeStatus, DaemonEvent, DaemonEventBus, NetworkProbe,
-    SupervisorConfig, SupervisorSignal,
+    AccountRuntimeStatus, DaemonEvent, DaemonEventBus, FolderSyncPhase,
+    NetworkProbe, SupervisorConfig, SupervisorSignal,
 };
 use crate::idle_fsm::{
     IdleFsmAction, IdleFsmEvent, IdleFsmState, IdleStateMachine,
@@ -146,6 +148,53 @@ impl WorkerContext {
                 fetched_messages,
                 error: error.map(str::to_owned),
             });
+        }
+    }
+
+    pub(super) fn publish_folder_sync_event(
+        &self,
+        account_id: &str,
+        role: FolderRole,
+        phase: FolderSyncPhase,
+        error: Option<String>,
+    ) {
+        let sanitized_error = error.map(|raw| {
+            let (_, clean) = sanitize_raw_error_zh(&raw);
+            clean
+        });
+        self.event_bus.publish(DaemonEvent::FolderSyncStateChanged {
+            account_id: account_id.to_owned(),
+            folder_role: role.as_str().to_owned(),
+            phase,
+            error: sanitized_error,
+        });
+    }
+
+    pub(super) fn fail_pending_priority_syncs(
+        &self,
+        account_id: &str,
+        raw_error: &str,
+    ) {
+        let drained = self
+            .pending_priority_syncs
+            .lock()
+            .ok()
+            .and_then(|mut map| map.remove(account_id));
+        let Some(reqs) = drained else {
+            return;
+        };
+        let mut seen_roles = std::collections::HashSet::new();
+        for req in reqs {
+            if let Some(role) = req.folder_role
+                && seen_roles.insert(role)
+            {
+                self.publish_folder_sync_event(
+                    account_id,
+                    role,
+                    FolderSyncPhase::Failed,
+                    Some(raw_error.to_owned()),
+                );
+            }
         }
     }
 
@@ -290,6 +339,10 @@ pub(super) async fn run_account_worker(
                 0,
                 Some("账号已删除，同步任务已中止"),
             );
+            ctx.fail_pending_priority_syncs(
+                &account.id,
+                "账号已删除，同步任务已中止",
+            );
             break;
         }
         match next_action {
@@ -298,6 +351,10 @@ pub(super) async fn run_account_worker(
                     &account.id,
                     0,
                     Some("sync supervisor shutting down"),
+                );
+                ctx.fail_pending_priority_syncs(
+                    &account.id,
+                    "sync supervisor shutting down",
                 );
                 ctx.update_status(
                     &account,
@@ -315,6 +372,7 @@ pub(super) async fn run_account_worker(
                     0,
                     Some(&reason),
                 );
+                ctx.fail_pending_priority_syncs(&account.id, &reason);
                 ctx.persist_account_sync_status(
                     &account.id,
                     SyncStatus::AuthExpired,
@@ -347,6 +405,10 @@ pub(super) async fn run_account_worker(
                     &account.id,
                     0,
                     Some("account sync suspended (offline or sleeping)"),
+                );
+                ctx.fail_pending_priority_syncs(
+                    &account.id,
+                    "account sync suspended (offline or sleeping)",
                 );
                 ctx.update_status(
                     &account,
@@ -465,6 +527,7 @@ async fn drive_connected_session(
                 is_manual,
             );
             ctx.resolve_all_pending_manual_syncs(&account.id, 0, Some(&reason));
+            ctx.fail_pending_priority_syncs(&account.id, &reason);
             let seed = ctx.next_jitter_seed(&account.id);
             return fsm.apply(IdleFsmEvent::AuthExpired { reason }, seed);
         }
@@ -483,6 +546,7 @@ async fn drive_connected_session(
                 is_manual,
             );
             ctx.resolve_all_pending_manual_syncs(&account.id, 0, Some(&reason));
+            ctx.fail_pending_priority_syncs(&account.id, &reason);
             let seed = ctx.next_jitter_seed(&account.id);
             return fsm.apply(IdleFsmEvent::TransientFailure { reason }, seed);
         }
@@ -501,6 +565,7 @@ async fn drive_connected_session(
                 is_manual,
             );
             ctx.resolve_all_pending_manual_syncs(&account.id, 0, Some(&reason));
+            ctx.fail_pending_priority_syncs(&account.id, &reason);
             let seed = ctx.next_jitter_seed(&account.id);
             return fsm.apply(IdleFsmEvent::TransientFailure { reason }, seed);
         }
@@ -528,6 +593,7 @@ async fn drive_connected_session(
                 is_manual,
             );
             ctx.resolve_all_pending_manual_syncs(&account.id, 0, Some(&reason));
+            ctx.fail_pending_priority_syncs(&account.id, &reason);
             let seed = ctx.next_jitter_seed(&account.id);
             return fsm.apply(IdleFsmEvent::AuthExpired { reason }, seed);
         }
@@ -545,6 +611,7 @@ async fn drive_connected_session(
                 is_manual,
             );
             ctx.resolve_all_pending_manual_syncs(&account.id, 0, Some(&reason));
+            ctx.fail_pending_priority_syncs(&account.id, &reason);
             let seed = ctx.next_jitter_seed(&account.id);
             return fsm.apply(IdleFsmEvent::TransientFailure { reason }, seed);
         }
@@ -570,6 +637,7 @@ async fn drive_connected_session(
                 is_manual,
             );
             ctx.resolve_all_pending_manual_syncs(&account.id, 0, Some(&reason));
+            ctx.fail_pending_priority_syncs(&account.id, &reason);
             let seed = ctx.next_jitter_seed(&account.id);
             return fsm.apply(IdleFsmEvent::TransientFailure { reason }, seed);
         }
@@ -618,6 +686,10 @@ async fn drive_connected_session(
                                     0,
                                     Some(&reason),
                                 );
+                                ctx.fail_pending_priority_syncs(
+                                    &account.id,
+                                    &reason,
+                                );
                                 let seed = ctx.next_jitter_seed(&account.id);
                                 return fsm.apply(
                                     IdleFsmEvent::AuthExpired { reason },
@@ -643,6 +715,10 @@ async fn drive_connected_session(
                                     &account.id,
                                     0,
                                     Some(&reason),
+                                );
+                                ctx.fail_pending_priority_syncs(
+                                    &account.id,
+                                    &reason,
                                 );
                                 let seed = ctx.next_jitter_seed(&account.id);
                                 return fsm.apply(
@@ -673,6 +749,7 @@ async fn drive_connected_session(
                             0,
                             Some(&reason),
                         );
+                        ctx.fail_pending_priority_syncs(&account.id, &reason);
                         let seed = ctx.next_jitter_seed(&account.id);
                         return fsm
                             .apply(IdleFsmEvent::AuthExpired { reason }, seed);
@@ -696,6 +773,7 @@ async fn drive_connected_session(
                             0,
                             Some(&reason),
                         );
+                        ctx.fail_pending_priority_syncs(&account.id, &reason);
                         let seed = ctx.next_jitter_seed(&account.id);
                         return fsm.apply(
                             IdleFsmEvent::TransientFailure { reason },
@@ -722,6 +800,7 @@ async fn drive_connected_session(
                     0,
                     Some(&reason),
                 );
+                ctx.fail_pending_priority_syncs(&account.id, &reason);
                 let seed = ctx.next_jitter_seed(&account.id);
                 return fsm.apply(IdleFsmEvent::AuthExpired { reason }, seed);
             }
@@ -740,6 +819,7 @@ async fn drive_connected_session(
                 is_manual,
             );
             ctx.resolve_all_pending_manual_syncs(&account.id, 0, Some(&reason));
+            ctx.fail_pending_priority_syncs(&account.id, &reason);
             let seed = ctx.next_jitter_seed(&account.id);
             return fsm.apply(IdleFsmEvent::TransientFailure { reason }, seed);
         }
@@ -791,14 +871,16 @@ async fn drive_connected_session(
         )
         .await;
 
+        let active_folder_role =
+            priority_req.as_ref().and_then(|req| req.folder_role);
         let sync_res: Result<(u32, String, Option<IdleFsmAction>), MailError> =
-            if let Some(req) = priority_req
-                && let Some(role) = req.folder_role
+            if let Some(role) = active_folder_role
                 && matches!(
                     role,
                     FolderRole::Spam | FolderRole::Archive | FolderRole::Trash
                 )
             {
+                let req = priority_req.expect("role comes from priority_req");
                 let page_res = run_secondary_folder_page(
                     &mut session_opt,
                     account,
@@ -811,6 +893,12 @@ async fn drive_connected_session(
                 .await;
                 match page_res {
                     Ok((ingested, sync_ts)) => {
+                        ctx.publish_folder_sync_event(
+                            &account.id,
+                            role,
+                            FolderSyncPhase::Completed,
+                            None,
+                        );
                         // Switch back to INBOX and check watermark before IDLE.
                         match ensure_inbox_watermark_after_switch(
                             &mut session_opt,
@@ -832,10 +920,19 @@ async fn drive_connected_session(
                             Err(err) => Err(err),
                         }
                     }
-                    Err(err) => Err(err),
+                    Err(err) => {
+                        let (_, reason) = classify_mail_error_zh(&err);
+                        ctx.publish_folder_sync_event(
+                            &account.id,
+                            role,
+                            FolderSyncPhase::Failed,
+                            Some(reason),
+                        );
+                        Err(err)
+                    }
                 }
             } else {
-                run_inbox_sync_and_backfill(
+                let res = run_inbox_sync_and_backfill(
                     &mut session_opt,
                     account,
                     profile,
@@ -843,7 +940,37 @@ async fn drive_connected_session(
                     fsm,
                     ctx,
                 )
-                .await
+                .await;
+                if let Some(role) = active_folder_role {
+                    match &res {
+                        Ok((_, _, None)) => {
+                            ctx.publish_folder_sync_event(
+                                &account.id,
+                                role,
+                                FolderSyncPhase::Completed,
+                                None,
+                            );
+                        }
+                        Ok((_, _, Some(_))) => {
+                            ctx.publish_folder_sync_event(
+                                &account.id,
+                                role,
+                                FolderSyncPhase::Failed,
+                                Some("邮箱同步已暂停，请稍后重试".to_owned()),
+                            );
+                        }
+                        Err(err) => {
+                            let (_, reason) = classify_mail_error_zh(err);
+                            ctx.publish_folder_sync_event(
+                                &account.id,
+                                role,
+                                FolderSyncPhase::Failed,
+                                Some(reason),
+                            );
+                        }
+                    }
+                }
+                res
             };
 
         match sync_res {
@@ -903,6 +1030,7 @@ async fn drive_connected_session(
                         0,
                         Some("账号已删除"),
                     );
+                    ctx.fail_pending_priority_syncs(&account.id, "账号已删除");
                     let seed = ctx.next_jitter_seed(&account.id);
                     return fsm.apply(IdleFsmEvent::Shutdown, seed);
                 }
@@ -929,6 +1057,7 @@ async fn drive_connected_session(
                     0,
                     Some(&reason),
                 );
+                ctx.fail_pending_priority_syncs(&account.id, &reason);
                 if let Some(mut s) = session_opt.take() {
                     let _ =
                         s.logout_with_timeout(BEST_EFFORT_LOGOUT_TIMEOUT).await;
@@ -953,6 +1082,7 @@ async fn drive_connected_session(
                         0,
                         Some("账号已删除"),
                     );
+                    ctx.fail_pending_priority_syncs(&account.id, "账号已删除");
                     let seed = ctx.next_jitter_seed(&account.id);
                     return fsm.apply(IdleFsmEvent::Shutdown, seed);
                 }
@@ -2146,10 +2276,24 @@ async fn run_secondary_folder_page(
         .into_iter()
         .find(|f| f.selectable && f.role == want_canonical)
     else {
-        return Ok((
+        let sentinel_folder = format!("__absent__:{}", target_role.as_str());
+        return persist_and_publish_slice(
+            account,
+            &sentinel_folder,
+            Some(target_role),
+            None,
+            false,
+            None,
             0,
-            crate::sync_runner::format_unix_rfc3339(unix_now_secs()),
-        ));
+            true,
+            None,
+            Some(0),
+            false,
+            &[],
+            Vec::new(),
+            ctx,
+        )
+        .await;
     };
     let remote_folder = discovered.remote_name_raw;
 

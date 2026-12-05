@@ -3272,5 +3272,257 @@ async fn jso452_localized_gmail_all_mail_mutf7_and_mid_page_error_checkpoint() {
         "after reaching UID 1 with no older UIDs, has_more_remote must be false"
     );
 
+    // 5. Missing remote folder (Spam) must persist `__absent__:spam` sentinel
+    //    and emit FolderSyncStateChanged Started -> Completed so lazy sync converges.
+    let mut folder_events = handle.event_bus().subscribe();
+    let _ =
+        handle.request_sync_async(Some(&acc.id), Some(FolderRole::Spam), false);
+    let mut saw_started = false;
+    let mut saw_completed = false;
+    timeout(Duration::from_secs(3), async {
+        while !(saw_started && saw_completed) {
+            if let Ok(DaemonEvent::FolderSyncStateChanged {
+                account_id,
+                folder_role,
+                phase,
+                error,
+            }) = folder_events.recv().await
+                && account_id == acc.id
+                && folder_role == "spam"
+            {
+                match phase {
+                    tuulik_daemon::FolderSyncPhase::Started => saw_started = true,
+                    tuulik_daemon::FolderSyncPhase::Completed => {
+                        assert!(error.is_none());
+                        saw_completed = true;
+                    }
+                    tuulik_daemon::FolderSyncPhase::Failed => {
+                        panic!("unexpected Failed for absent spam folder: {error:?}");
+                    }
+                }
+            }
+        }
+    })
+    .await
+    .expect("absent spam folder events");
+
+    let spam_cp = service
+        .get_sync_checkpoint(&acc.id, "__absent__:spam")
+        .expect("query spam sentinel")
+        .expect("absent spam sentinel must be persisted");
+    assert!(spam_cp.initial_sync_completed);
+    let spam_state = service
+        .list_folder_sync_states(&ListFolderSyncStatesRequest {
+            account_id: Some(acc.id.clone()),
+        })
+        .expect("states")
+        .states
+        .into_iter()
+        .find(|s| s.folder_role == FolderRole::Spam)
+        .expect("spam state");
+    assert!(spam_state.initial_sync_completed);
+    assert!(!spam_state.has_more_remote);
+
+    supervisor.shutdown_and_wait(Duration::from_secs(1)).await;
+}
+
+#[tokio::test]
+async fn folder_sync_state_changed_emits_sanitized_failed_on_secondary_folder_error()
+ {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    use tokio::net::TcpListener;
+    use tuulik_daemon::FolderSyncPhase;
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            tokio::spawn(async move {
+                let mut reader = BufReader::new(stream);
+                let _ = reader
+                    .get_mut()
+                    .write_all(b"* OK [CAPABILITY IMAP4rev1 IDLE] ready\r\n")
+                    .await;
+                let mut cur = "INBOX".to_owned();
+                let mut line = String::new();
+                while let Ok(n) = reader.read_line(&mut line).await {
+                    if n == 0 {
+                        break;
+                    }
+                    let trimmed = line.trim().to_owned();
+                    line.clear();
+                    let mut parts = trimmed.splitn(2, ' ');
+                    let tag = parts.next().unwrap_or("T0").to_owned();
+                    let cmd = parts.next().unwrap_or("");
+                    let upper = cmd.to_ascii_uppercase();
+                    if upper.starts_with("CAPABILITY") {
+                        let _ = reader
+                            .get_mut()
+                            .write_all(
+                                format!("* CAPABILITY IMAP4rev1 IDLE\r\n{tag} OK\r\n")
+                                    .as_bytes(),
+                            )
+                            .await;
+                    } else if upper.starts_with("LIST ") {
+                        // Drop/fail LIST when searching secondary folders after initial INBOX sync.
+                        if cur == "INBOX_DONE" {
+                            let _ = reader
+                                .get_mut()
+                                .write_all(
+                                    format!(
+                                        "{tag} NO [SERVERBUG] secret_password=hunter2 internal tokio stack\r\n"
+                                    )
+                                    .as_bytes(),
+                                )
+                                .await;
+                        } else {
+                            let _ = reader
+                                .get_mut()
+                                .write_all(
+                                    format!(
+                                        "* LIST (\\HasNoChildren) \"/\" \"INBOX\"\r\n{tag} OK\r\n"
+                                    )
+                                    .as_bytes(),
+                                )
+                                .await;
+                        }
+                    } else if upper.starts_with("SELECT ") {
+                        let _ = reader
+                            .get_mut()
+                            .write_all(
+                                format!(
+                                    "* 0 EXISTS\r\n* OK [UIDVALIDITY 1]\r\n* OK [UIDNEXT 1]\r\n{tag} OK\r\n"
+                                )
+                                .as_bytes(),
+                            )
+                            .await;
+                        cur = "INBOX_DONE".to_owned();
+                    } else if upper.starts_with("IDLE") {
+                        let _ =
+                            reader.get_mut().write_all(b"+ idling\r\n").await;
+                        let mut done = String::new();
+                        let _ = reader.read_line(&mut done).await;
+                        let _ = reader
+                            .get_mut()
+                            .write_all(format!("{tag} OK IDLE\r\n").as_bytes())
+                            .await;
+                    } else {
+                        let _ = reader
+                            .get_mut()
+                            .write_all(format!("{tag} OK\r\n").as_bytes())
+                            .await;
+                    }
+                }
+            });
+        }
+    });
+
+    let dir = TempDir::new().expect("tempdir");
+    let storage = Storage::open(&dir.path().join("tuulik.db")).expect("db");
+    let ks =
+        Arc::new(FileRootKeyStore::new(dir.path().join(ROOT_KEY_FILE_NAME)));
+    let cs = Arc::new(LazyCredentialStore::new(
+        dir.path().join(CREDENTIALS_FILE_NAME),
+        "e2e-jso467-fail".to_owned(),
+        ks,
+    ));
+    let service = TuulikService::new(
+        storage,
+        PlatformAdapters::headless_default(),
+        BatchedApprovalPolicy::default(),
+        ServiceRuntimeInfo::default(),
+    )
+    .with_credential_store(cs)
+    .into_shared();
+    let detected = ProviderRegistry::detect_provider_dto("fail@example.com")
+        .expect("detect");
+    let acc = service
+        .create_account_with_secret(
+            &CreateAccountRequest {
+                email: "fail@example.com".to_owned(),
+                display_name: "Fail".to_owned(),
+                provider_id: Some("custom".to_owned()),
+                auth_mode: AuthMode::AppPassword,
+                imap_host: Some("127.0.0.1".to_owned()),
+                imap_port: Some(addr.port()),
+                smtp_host: None,
+                smtp_port: None,
+                secret: "hunter2".to_owned(),
+            },
+            &detected,
+        )
+        .expect("create");
+    let executor = Arc::new(
+        LiveImapSyncExecutor::new()
+            .with_connector(Arc::new(LoopbackConnector { addr })),
+    );
+    let supervisor = SyncSupervisor::start(
+        service.clone(),
+        executor,
+        SupervisorConfig::default(),
+        Arc::new(AlwaysReachableProbe),
+    );
+    let handle = supervisor.handle().clone();
+
+    timeout(Duration::from_secs(3), async {
+        loop {
+            if let Ok(Some(cp)) = service.get_sync_checkpoint(&acc.id, "INBOX")
+                && cp.initial_sync_completed
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+    })
+    .await
+    .expect("inbox synced");
+
+    let mut events = handle.event_bus().subscribe();
+    let _ = handle.request_sync_async(
+        Some(&acc.id),
+        Some(tuulik_core::FolderRole::Archive),
+        false,
+    );
+
+    let mut saw_started = false;
+    let mut failed_error: Option<String> = None;
+    timeout(Duration::from_secs(3), async {
+        while !(saw_started && failed_error.is_some()) {
+            if let Ok(DaemonEvent::FolderSyncStateChanged {
+                account_id,
+                folder_role,
+                phase,
+                error,
+            }) = events.recv().await
+                && account_id == acc.id
+                && folder_role == "archive"
+            {
+                match phase {
+                    FolderSyncPhase::Started => saw_started = true,
+                    FolderSyncPhase::Failed => failed_error = error,
+                    FolderSyncPhase::Completed => {
+                        panic!("expected Failed when LIST errors");
+                    }
+                }
+            }
+        }
+    })
+    .await
+    .expect("failed event");
+
+    let msg = failed_error.expect("sanitized error message");
+    assert!(
+        !msg.contains("hunter2"),
+        "must never leak credentials: {msg}"
+    );
+    assert!(
+        !msg.contains("tokio"),
+        "must never leak internal stack: {msg}"
+    );
+    assert!(
+        msg.chars().any(|c| ('\u{4E00}'..='\u{9FFF}').contains(&c)),
+        "must emit concise Chinese user error: {msg}"
+    );
+
     supervisor.shutdown_and_wait(Duration::from_secs(1)).await;
 }

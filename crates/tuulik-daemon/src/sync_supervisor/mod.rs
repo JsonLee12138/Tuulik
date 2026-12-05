@@ -93,6 +93,17 @@ pub enum SupervisorSignal {
     Shutdown,
 }
 
+/// Lifecycle phase for per-folder sync & pagination (`FolderSyncStateChanged`).
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize,
+)]
+#[serde(rename_all = "camelCase")]
+pub enum FolderSyncPhase {
+    Started,
+    Completed,
+    Failed,
+}
+
 /// Structured daemon runtime event published on [`DaemonEventBus`] for IPC,
 /// tray updates, and Phase 3 notification engine subscriptions.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -132,6 +143,13 @@ pub enum DaemonEvent {
         kind: String,
         title: String,
         description: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    FolderSyncStateChanged {
+        account_id: String,
+        folder_role: String,
+        phase: FolderSyncPhase,
+        error: Option<String>,
     },
 }
 
@@ -472,10 +490,21 @@ impl SyncSupervisorHandle {
                     state == IdleFsmState::AuthExpired
                 });
             if is_auth_expired {
+                let reason =
+                    "账号授权已过期或凭据无效，请重新登录后继续同步".to_owned();
+                if let Some(role) = folder_role {
+                    self.event_bus.publish(
+                        DaemonEvent::FolderSyncStateChanged {
+                            account_id: acc.id.clone(),
+                            folder_role: role.as_str().to_owned(),
+                            phase: FolderSyncPhase::Failed,
+                            error: Some(reason.clone()),
+                        },
+                    );
+                }
                 errors.push(AccountSyncErrorDto {
                     account_id: acc.id,
-                    message: "账号授权已过期或凭据无效，请重新登录后继续同步"
-                        .to_owned(),
+                    message: reason,
                 });
                 continue;
             }
@@ -497,6 +526,7 @@ impl SyncSupervisorHandle {
                 in_progress_accounts.push(acc.id.clone());
             } else {
                 accepted_accounts.push(acc.id.clone());
+                let mut newly_queued = false;
                 if let Ok(mut pq) = self.pending_priority_syncs.lock() {
                     let req = PrioritySyncRequest {
                         folder_role,
@@ -505,7 +535,18 @@ impl SyncSupervisorHandle {
                     let queue = pq.entry(acc.id.clone()).or_default();
                     if !queue.contains(&req) {
                         queue.push_back(req);
+                        newly_queued = true;
                     }
+                }
+                if newly_queued && let Some(role) = folder_role {
+                    self.event_bus.publish(
+                        DaemonEvent::FolderSyncStateChanged {
+                            account_id: acc.id.clone(),
+                            folder_role: role.as_str().to_owned(),
+                            phase: FolderSyncPhase::Started,
+                            error: None,
+                        },
+                    );
                 }
             }
 
@@ -709,8 +750,26 @@ impl SyncSupervisorHandle {
         if let Ok(mut pending) = self.pending_manual_syncs.lock() {
             pending.remove(account_id);
         }
-        if let Ok(mut pq) = self.pending_priority_syncs.lock() {
-            pq.remove(account_id);
+        if let Ok(mut pq) = self.pending_priority_syncs.lock()
+            && let Some(removed_reqs) = pq.remove(account_id)
+        {
+            let mut seen_roles = std::collections::HashSet::new();
+            for req in removed_reqs {
+                if let Some(role) = req.folder_role
+                    && seen_roles.insert(role)
+                {
+                    self.event_bus.publish(
+                        DaemonEvent::FolderSyncStateChanged {
+                            account_id: account_id.to_owned(),
+                            folder_role: role.as_str().to_owned(),
+                            phase: FolderSyncPhase::Failed,
+                            error: Some(
+                                "账号已删除，同步任务已中止".to_owned(),
+                            ),
+                        },
+                    );
+                }
+            }
         }
         if let Ok(mut flags) = self.manual_flags.write() {
             flags.remove(account_id);

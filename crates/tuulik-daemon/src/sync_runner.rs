@@ -831,11 +831,12 @@ pub(crate) fn persist_sync_batch_with_role(
         backfill_oldest_uid,
         backfill_target_uid,
     };
-    let ingested = service.apply_synced_folder_batch(
+    let ingested = service.apply_synced_folder_batch_with_role(
         account_id,
         batch.uid_validity_reset,
         &records,
         &checkpoint_record,
+        Some(folder_role),
     )?;
 
     Ok((ingested, format_unix_rfc3339(now_secs)))
