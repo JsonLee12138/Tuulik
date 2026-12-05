@@ -1482,6 +1482,7 @@ fn daemon_event_serializes_all_variant_fields_in_camel_case() {
             received_at: 1_796_363_333,
         }],
         synced_at_epoch: 1_796_363_340,
+        is_backfill: false,
     });
     let mail_json = serde_json::to_value(&mail_evt).expect("json");
     assert_eq!(mail_json["event"], "mailArrived");
@@ -2364,6 +2365,9 @@ fn quick_reply_executor_oauth_scope_isolation_uncertain_and_ipc_roundtrip() {
         list_id: None,
         list_unsubscribe: None,
         list_unsub_post: None,
+        folder_role: None,
+        remote_msg_id: None,
+        body_truncated: false,
         category_id: "work".to_owned(),
         urgency: Urgency::Instant,
         triage_source: TriageSource::Fallback,
@@ -2462,6 +2466,9 @@ fn quick_reply_executor_oauth_scope_isolation_uncertain_and_ipc_roundtrip() {
         list_id: None,
         list_unsubscribe: None,
         list_unsub_post: None,
+        folder_role: None,
+        remote_msg_id: None,
+        body_truncated: false,
         category_id: "work".to_owned(),
         urgency: Urgency::Instant,
         triage_source: TriageSource::Fallback,

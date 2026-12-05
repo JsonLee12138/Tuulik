@@ -13,13 +13,15 @@ use tuulik_core::{
     AccountSummaryDto, AiEngineConfigDto, AiRoutingStatusDto, AiSlotKind,
     AnalysisStatsDto, ApprovalDecisionDto, ApprovalProposalSummaryDto,
     AuthMode, AutostartStatusDto, CategorySummaryDto, CleanupAction,
-    CleanupPlanDto, CleanupScope, CreateAccountRequest, CredentialKind,
-    CredentialSummaryDto, DaemonStatusDto, DecisionSlotConfigDto,
-    DeleteAccountResponseDto, DeleteCredentialResponse, DeleteRuleResponseDto,
-    DigestDeliveryMode, DistillationRunSummaryDto, DistillationTier,
-    ExecuteCleanupRequest, ExecuteCleanupResponseDto, FailedReplyDraftDto,
-    FolderCountsDto, GenerativeSlotConfigDto, ListDigestBatchResponseDto,
-    ListDistillationRunsResponseDto, ListMessagesRequest,
+    CleanupPlanDto, CleanupScope, CopyMessageOtpResponseDto,
+    CreateAccountRequest, CredentialKind, CredentialSummaryDto,
+    DaemonStatusDto, DecisionSlotConfigDto, DeleteAccountResponseDto,
+    DeleteCredentialResponse, DeleteRuleResponseDto, DigestDeliveryMode,
+    DistillationRunSummaryDto, DistillationTier, ExecuteCleanupRequest,
+    ExecuteCleanupResponseDto, FailedReplyDraftDto, FolderCountsDto,
+    FolderRole, GenerativeSlotConfigDto, ListDigestBatchResponseDto,
+    ListDistillationRunsResponseDto, ListFolderSyncStatesRequest,
+    ListFolderSyncStatesResponseDto, ListMessagesRequest,
     MarkMessageReadResponseDto, MarkMessageTriageRequest,
     MarkMessageTriageResponseDto, MarkNotSpamRequest, MessageBehaviorAction,
     MessageDetailDto, MessageFolderActionResponseDto, MessageListResponseDto,
@@ -34,7 +36,8 @@ use tuulik_core::{
     SetMessageStarredResponseDto, StartOAuthLoginRequest,
     StartOAuthLoginResponseDto, TestAccountConnectionRequest,
     TestAccountConnectionResponseDto, TraySyncSummaryDto, TriageMarkScope,
-    TriggerSyncResponseDto, UnsubscribeSenderResponseDto, Urgency,
+    TriggerAccountSyncRequest, TriggerSyncResponseDto,
+    UnsubscribeSenderResponseDto, Urgency,
 };
 
 use crate::ipc_client::DaemonBridge;
@@ -571,7 +574,7 @@ pub async fn create_account(
 
 /// Phase 2 Contract #3: `trigger_account_sync`.
 ///
-/// Matches frontend `invoke('trigger_account_sync', { accountId? })`.
+/// Matches frontend `invoke('trigger_account_sync', { accountId?, folderRole?, fetchOlder? })`.
 #[tauri::command]
 #[allow(
     clippy::needless_pass_by_value,
@@ -580,12 +583,34 @@ pub async fn create_account(
 pub async fn trigger_account_sync(
     state: State<'_, AppState>,
     account_id: Option<String>,
+    folder_role: Option<FolderRole>,
+    fetch_older: Option<bool>,
 ) -> Result<TriggerSyncResponseDto, String> {
+    let req = TriggerAccountSyncRequest {
+        account_id,
+        folder_role,
+        fetch_older: fetch_older.unwrap_or(false),
+    };
     let bridge = state.bridge.clone();
-    run_blocking_ipc(bridge, move |b| {
-        b.trigger_account_sync(account_id.as_deref())
-    })
-    .await
+    run_blocking_ipc(bridge, move |b| b.trigger_account_sync_request(&req))
+        .await
+}
+
+/// PR 0 contract entry: `list_folder_sync_states`.
+///
+/// Matches frontend `invoke('list_folder_sync_states', { accountId? })`.
+#[tauri::command]
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "Tauri command macro injects arguments and tauri::State by value"
+)]
+pub async fn list_folder_sync_states(
+    state: State<'_, AppState>,
+    account_id: Option<String>,
+) -> Result<ListFolderSyncStatesResponseDto, String> {
+    let req = ListFolderSyncStatesRequest { account_id };
+    let bridge = state.bridge.clone();
+    run_blocking_ipc(bridge, move |b| b.list_folder_sync_states(&req)).await
 }
 
 /// Phase 2 Contract #4: `list_messages`.
@@ -1347,4 +1372,23 @@ pub async fn get_outbound_reply(
 ) -> Result<Option<FailedReplyDraftDto>, String> {
     let bridge = state.bridge.clone();
     run_blocking_ipc(bridge, move |b| b.get_outbound_reply(&reply_id)).await
+}
+
+/// PR 0 contract entry: `copy_message_otp` (`JSO-451` / `JSO-455`).
+///
+/// Full clipboard write and 3-second ephemeral OS notification are scheduled
+/// for PR 4 (`JSO-455`); PR 0 registers the typed command boundary and fails
+/// clearly until wired.
+#[tauri::command]
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "Tauri command macro injects arguments and tauri::State by value"
+)]
+pub async fn copy_message_otp(
+    _state: State<'_, AppState>,
+    message_id: String,
+) -> Result<CopyMessageOtpResponseDto, String> {
+    tuulik_core::validate_message_id(&message_id)
+        .map_err(|err| err.to_string())?;
+    Err("copy_message_otp is not yet implemented".to_owned())
 }

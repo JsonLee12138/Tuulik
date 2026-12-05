@@ -43,7 +43,8 @@ use tuulik_core::{
     FolderCountsDto, GetAnalysisStatsRequest, GetFolderCountsRequest,
     GetMessageDetailRequest, GetOutboundReplyRequest, ListDigestBatchRequest,
     ListDigestBatchResponseDto, ListDistillationRunsRequest,
-    ListDistillationRunsResponseDto, ListMessagesRequest,
+    ListDistillationRunsResponseDto, ListFolderSyncStatesRequest,
+    ListFolderSyncStatesResponseDto, ListMessagesRequest,
     MarkMessageReadRequest, MarkMessageReadResponseDto,
     MarkMessageTriageRequest, MarkMessageTriageResponseDto, MarkNotSpamRequest,
     MessageDetailDto, MessageFolderActionResponseDto, MessageListResponseDto,
@@ -879,6 +880,20 @@ impl IpcDispatcher {
         }
     }
 
+    pub fn trigger_account_sync_request(
+        &self,
+        req: &TriggerAccountSyncRequest,
+    ) -> Result<TriggerSyncResponseDto, CoreError> {
+        self.trigger_account_sync(req.account_id.as_deref())
+    }
+
+    pub fn list_folder_sync_states(
+        &self,
+        req: &ListFolderSyncStatesRequest,
+    ) -> Result<ListFolderSyncStatesResponseDto, CoreError> {
+        self.service.list_folder_sync_states(req)
+    }
+
     pub fn list_messages(
         &self,
         req: &ListMessagesRequest,
@@ -1313,8 +1328,13 @@ impl IpcDispatcher {
                 let payload: TriggerAccountSyncRequest =
                     parse_ipc_optional_params(params)?;
                 serde_json::to_value(
-                    self.trigger_account_sync(payload.account_id.as_deref())?,
+                    self.trigger_account_sync_request(&payload)?,
                 )?
+            }
+            "list_folder_sync_states" | "account.folder_sync_states" => {
+                let payload: ListFolderSyncStatesRequest =
+                    parse_ipc_optional_params(params)?;
+                serde_json::to_value(self.list_folder_sync_states(&payload)?)?
             }
             "list_messages" | "mail.list_unified" => {
                 let payload: ListMessagesRequest =
@@ -1770,8 +1790,26 @@ impl IpcClient {
     ) -> Result<TriggerSyncResponseDto, IpcError> {
         let params = serde_json::to_value(TriggerAccountSyncRequest {
             account_id: account_id.map(str::to_owned),
+            folder_role: None,
+            fetch_older: false,
         })?;
         self.call("trigger_account_sync", params)
+    }
+
+    pub fn trigger_account_sync_request(
+        &mut self,
+        req: &TriggerAccountSyncRequest,
+    ) -> Result<TriggerSyncResponseDto, IpcError> {
+        let params = serde_json::to_value(req)?;
+        self.call("trigger_account_sync", params)
+    }
+
+    pub fn list_folder_sync_states(
+        &mut self,
+        req: &ListFolderSyncStatesRequest,
+    ) -> Result<ListFolderSyncStatesResponseDto, IpcError> {
+        let params = serde_json::to_value(req)?;
+        self.call("list_folder_sync_states", params)
     }
 
     pub fn list_messages(

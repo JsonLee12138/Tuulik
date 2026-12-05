@@ -18,7 +18,8 @@ use tuulik_core::{
     DeleteRuleResponseDto, DistillationRunSummaryDto, ExecuteCleanupRequest,
     ExecuteCleanupResponseDto, FailedReplyDraftDto, FolderCountsDto,
     ListDigestBatchRequest, ListDigestBatchResponseDto,
-    ListDistillationRunsResponseDto, ListMessagesRequest,
+    ListDistillationRunsResponseDto, ListFolderSyncStatesRequest,
+    ListFolderSyncStatesResponseDto, ListMessagesRequest,
     MarkMessageReadResponseDto, MarkMessageTriageRequest,
     MarkMessageTriageResponseDto, MarkNotSpamRequest, MessageDetailDto,
     MessageFolderActionResponseDto, MessageListResponseDto,
@@ -34,12 +35,14 @@ use tuulik_core::{
     SetMessageStarredResponseDto, StartOAuthLoginRequest,
     StartOAuthLoginResponseDto, TestAccountConnectionRequest,
     TestAccountConnectionResponseDto, TraySyncSummaryDto,
-    TriggerSyncResponseDto, TuulikService, UnsubscribeSenderResponseDto,
+    TriggerAccountSyncRequest, TriggerSyncResponseDto, TuulikService,
+    UnsubscribeSenderResponseDto,
 };
 use tuulik_daemon::{
     DaemonConfig, DaemonEvent, DaemonEventBus, DaemonServer,
     DaemonServerHandle, IpcDispatcher, IpcEndpoint, IpcError,
 };
+use zeroize::Zeroizing;
 
 use crate::daemon_launcher::DaemonLaunchConfig;
 use crate::ipc_client::DaemonBridge;
@@ -245,6 +248,24 @@ impl DaemonBridge for EmbeddedDaemonBridge {
     ) -> Result<TriggerSyncResponseDto, String> {
         self.dispatcher
             .trigger_account_sync(account_id)
+            .map_err(|err| err.to_string())
+    }
+
+    fn trigger_account_sync_request(
+        &self,
+        req: &TriggerAccountSyncRequest,
+    ) -> Result<TriggerSyncResponseDto, String> {
+        self.dispatcher
+            .trigger_account_sync_request(req)
+            .map_err(|err| err.to_string())
+    }
+
+    fn list_folder_sync_states(
+        &self,
+        req: &ListFolderSyncStatesRequest,
+    ) -> Result<ListFolderSyncStatesResponseDto, String> {
+        self.dispatcher
+            .list_folder_sync_states(req)
             .map_err(|err| err.to_string())
     }
 
@@ -552,6 +573,15 @@ impl DaemonBridge for EmbeddedDaemonBridge {
     ) -> Result<Option<FailedReplyDraftDto>, String> {
         self.dispatcher
             .get_outbound_reply(reply_id)
+            .map_err(|err| err.to_string())
+    }
+
+    fn get_message_otp_secret(
+        &self,
+        message_id: &str,
+    ) -> Result<Option<Zeroizing<String>>, String> {
+        self.service()
+            .get_message_otp_secret(message_id)
             .map_err(|err| err.to_string())
     }
 

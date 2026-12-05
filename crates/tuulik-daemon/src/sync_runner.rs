@@ -565,6 +565,8 @@ pub fn run_account_sync(
                 account_id: requested_id.to_owned(),
                 message: format!("account `{requested_id}` not found"),
             }],
+            accepted_accounts: Vec::new(),
+            in_progress_accounts: Vec::new(),
         });
     }
 
@@ -676,6 +678,8 @@ pub fn run_account_sync(
         synced_accounts,
         fetched_messages,
         errors,
+        accepted_accounts: Vec::new(),
+        in_progress_accounts: Vec::new(),
     })
 }
 
@@ -731,6 +735,9 @@ pub(crate) fn persist_sync_batch(
                 list_id: env.list_id.clone(),
                 list_unsubscribe: env.list_unsubscribe.clone(),
                 list_unsub_post: env.list_unsub_post.clone(),
+                folder_role: None,
+                remote_msg_id: None,
+                body_truncated: false,
                 category_id: "work".to_owned(),
                 urgency: Urgency::Digest,
                 triage_source: TriageSource::Fallback,
@@ -752,6 +759,9 @@ pub(crate) fn persist_sync_batch(
         highest_modseq: batch.next_checkpoint.highest_modseq,
         last_seen_uid: batch.next_checkpoint.last_seen_uid,
         updated_at: now_secs,
+        initial_sync_completed: false,
+        backfill_oldest_uid: None,
+        backfill_target_uid: None,
     };
     let ingested = service.apply_synced_folder_batch(
         account_id,

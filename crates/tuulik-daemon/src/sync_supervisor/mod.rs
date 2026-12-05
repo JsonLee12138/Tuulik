@@ -302,6 +302,8 @@ impl SyncSupervisorHandle {
                     account_id: requested_id.to_owned(),
                     message: format!("account `{requested_id}` not found"),
                 }],
+                accepted_accounts: Vec::new(),
+                in_progress_accounts: Vec::new(),
             });
         }
 
@@ -310,6 +312,8 @@ impl SyncSupervisorHandle {
                 synced_accounts: 0,
                 fetched_messages: 0,
                 errors: Vec::new(),
+                accepted_accounts: Vec::new(),
+                in_progress_accounts: Vec::new(),
             });
         }
 
@@ -400,6 +404,8 @@ impl SyncSupervisorHandle {
             synced_accounts,
             fetched_messages,
             errors,
+            accepted_accounts: Vec::new(),
+            in_progress_accounts: Vec::new(),
         })
     }
 

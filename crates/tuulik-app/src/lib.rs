@@ -26,14 +26,15 @@ use tokio::sync::broadcast::error::RecvError;
 use tuulik_daemon::DaemonEvent;
 
 use crate::commands::{
-    AppState, consume_pending_notification_target, create_account,
-    delete_account, delete_credential, delete_rule, detect_mail_provider,
-    execute_cleanup, get_ai_config, get_ai_routing_status, get_analysis_stats,
-    get_autostart_status, get_daemon_status, get_folder_counts,
-    get_message_detail, get_notification_policy,
-    get_os_notification_permission_status, get_outbound_reply, list_accounts,
-    list_categories, list_credentials, list_digest_batch_messages,
-    list_distillation_runs, list_messages, list_pending_approvals, list_rules,
+    AppState, consume_pending_notification_target, copy_message_otp,
+    create_account, delete_account, delete_credential, delete_rule,
+    detect_mail_provider, execute_cleanup, get_ai_config,
+    get_ai_routing_status, get_analysis_stats, get_autostart_status,
+    get_daemon_status, get_folder_counts, get_message_detail,
+    get_notification_policy, get_os_notification_permission_status,
+    get_outbound_reply, list_accounts, list_categories, list_credentials,
+    list_digest_batch_messages, list_distillation_runs,
+    list_folder_sync_states, list_messages, list_pending_approvals, list_rules,
     mark_message_read, mark_message_triage, mark_not_spam, plan_cleanup,
     probe_ai_slot, record_message_behavior, report_spam,
     request_os_notification_permission, resolve_approval_batch,
@@ -177,6 +178,8 @@ pub fn build_tauri_app(state: AppState) -> tauri::Builder<tauri::Wry> {
             send_quick_reply,
             list_digest_batch_messages,
             get_outbound_reply,
+            list_folder_sync_states,
+            copy_message_otp,
         ])
 }
 
