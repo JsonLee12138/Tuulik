@@ -11,13 +11,37 @@ export const MESSAGE_LIST_WIDTH_STORAGE_KEY =
   "tuulik.workbench.messageListWidthPx";
 export const MESSAGE_LIST_DEFAULT_WIDTH_PX = 420;
 export const MESSAGE_LIST_MIN_WIDTH_PX = 280;
+export const MESSAGE_LIST_NARROW_MIN_WIDTH_PX = 200;
 export const MESSAGE_LIST_MAX_WIDTH_PX = 640;
 export const READING_PANE_MIN_WIDTH_PX = 340;
 export const SPLIT_HANDLE_WIDTH_PX = 1;
 
+export function isNarrowDesktopSplitWidth(containerWidthPx: number): boolean {
+  return (
+    Number.isFinite(containerWidthPx) &&
+    containerWidthPx > 0 &&
+    containerWidthPx <
+      MESSAGE_LIST_MIN_WIDTH_PX + READING_PANE_MIN_WIDTH_PX + SPLIT_HANDLE_WIDTH_PX
+  );
+}
+
+export function getMinMessageListWidth(containerWidthPx = 0): number {
+  if (!isNarrowDesktopSplitWidth(containerWidthPx)) {
+    return MESSAGE_LIST_MIN_WIDTH_PX;
+  }
+  const available = Math.max(0, containerWidthPx - SPLIT_HANDLE_WIDTH_PX);
+  return Math.min(
+    MESSAGE_LIST_MIN_WIDTH_PX,
+    Math.max(MESSAGE_LIST_NARROW_MIN_WIDTH_PX, Math.floor(available * 0.42)),
+  );
+}
+
 export function getMaxMessageListWidth(containerWidthPx: number): number {
   if (!Number.isFinite(containerWidthPx) || containerWidthPx <= 0) {
     return MESSAGE_LIST_MAX_WIDTH_PX;
+  }
+  if (isNarrowDesktopSplitWidth(containerWidthPx)) {
+    return getMinMessageListWidth(containerWidthPx);
   }
   const availableMax = Math.floor(
     containerWidthPx - READING_PANE_MIN_WIDTH_PX - SPLIT_HANDLE_WIDTH_PX,
@@ -35,10 +59,11 @@ export function clampMessageListWidth(
   if (!Number.isFinite(requestedPx)) {
     return MESSAGE_LIST_DEFAULT_WIDTH_PX;
   }
+  const minAllowed = getMinMessageListWidth(containerWidthPx);
   const maxAllowed = getMaxMessageListWidth(containerWidthPx);
   return Math.min(
     maxAllowed,
-    Math.max(MESSAGE_LIST_MIN_WIDTH_PX, Math.round(requestedPx)),
+    Math.max(minAllowed, Math.round(requestedPx)),
   );
 }
 
@@ -117,7 +142,9 @@ export function useWorkbenchSplitLayout(isMobile: boolean) {
     preferredListWidthPx,
     splitContainerWidthPx,
   );
+  const minListWidthPx = getMinMessageListWidth(splitContainerWidthPx);
   const maxListWidthPx = getMaxMessageListWidth(splitContainerWidthPx);
+  const isNarrowDesktopSplit = isNarrowDesktopSplitWidth(splitContainerWidthPx);
 
   useEffect(() => {
     const el = splitContainerRef.current;
@@ -181,6 +208,9 @@ export function useWorkbenchSplitLayout(isMobile: boolean) {
       setIsDraggingSplit(true);
 
       const onPointerMove = (moveEvent: PointerEvent) => {
+        if (isNarrowDesktopSplitWidth(containerWidth)) {
+          return;
+        }
         const nextWidth = clampMessageListWidth(
           startWidth + (moveEvent.clientX - startX),
           containerWidth,
@@ -191,7 +221,9 @@ export function useWorkbenchSplitLayout(isMobile: boolean) {
 
       const finishDrag = () => {
         cleanup();
-        saveStoredMessageListWidth(latestWidth);
+        if (!isNarrowDesktopSplitWidth(containerWidth)) {
+          saveStoredMessageListWidth(latestWidth);
+        }
       };
 
       const cleanup = () => {
@@ -236,32 +268,45 @@ export function useWorkbenchSplitLayout(isMobile: boolean) {
           splitContainerWidthPx,
         );
       } else if (event.key === "Home") {
-        nextWidth = MESSAGE_LIST_MIN_WIDTH_PX;
+        nextWidth = minListWidthPx;
       } else if (event.key === "End") {
         nextWidth = maxListWidthPx;
       }
       if (nextWidth !== null) {
         event.preventDefault();
-        setPreferredListWidthPx(nextWidth);
-        saveStoredMessageListWidth(nextWidth);
+        if (!isNarrowDesktopSplit) {
+          setPreferredListWidthPx(nextWidth);
+          saveStoredMessageListWidth(nextWidth);
+        }
       }
     },
-    [effectiveListWidthPx, maxListWidthPx, splitContainerWidthPx],
+    [
+      effectiveListWidthPx,
+      isNarrowDesktopSplit,
+      maxListWidthPx,
+      minListWidthPx,
+      splitContainerWidthPx,
+    ],
   );
 
   const handleSplitDoubleClick = useCallback(() => {
+    if (isNarrowDesktopSplit) {
+      return;
+    }
     const resetWidth = clampMessageListWidth(
       MESSAGE_LIST_DEFAULT_WIDTH_PX,
       splitContainerWidthPx,
     );
     setPreferredListWidthPx(resetWidth);
     saveStoredMessageListWidth(resetWidth);
-  }, [splitContainerWidthPx]);
+  }, [isNarrowDesktopSplit, splitContainerWidthPx]);
 
   return {
     splitContainerRef,
     effectiveListWidthPx,
+    minListWidthPx,
     maxListWidthPx,
+    isNarrowDesktopSplit,
     isDraggingSplit,
     handleSplitPointerDown,
     handleSplitKeyDown,

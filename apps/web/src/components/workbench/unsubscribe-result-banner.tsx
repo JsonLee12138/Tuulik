@@ -1,3 +1,4 @@
+import { useTranslation } from "react-i18next";
 import {
   AlertTriangleIcon,
   CheckCircle2Icon,
@@ -28,6 +29,8 @@ export function UnsubscribeResultBanner({
   onRetry,
   onDismiss,
 }: UnsubscribeResultBannerProps) {
+  const { t } = useTranslation("reading");
+
   if (!result && !error) {
     return null;
   }
@@ -37,7 +40,7 @@ export function UnsubscribeResultBanner({
       type="button"
       variant="ghost"
       size="icon-xs"
-      aria-label="关闭退订提示"
+      aria-label={t("unsubscribe.dismissAria")}
       onClick={onDismiss}
       className="shrink-0 text-current/70 hover:text-current"
     >
@@ -55,7 +58,9 @@ export function UnsubscribeResultBanner({
         <div className="flex min-w-0 flex-1 items-start gap-2">
           <AlertTriangleIcon className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
           <div className="min-w-0 flex-1 space-y-1.5">
-            <AlertTitle className="text-xs font-semibold">退订请求失败</AlertTitle>
+            <AlertTitle className="text-xs font-semibold">
+              {t("unsubscribe.errorTitle")}
+            </AlertTitle>
             <AlertDescription className="text-xs">{error}</AlertDescription>
             {onRetry && (
               <Button
@@ -67,7 +72,7 @@ export function UnsubscribeResultBanner({
                 className="h-6.5 gap-1 px-2 text-[11px]"
               >
                 <RefreshCwIcon className="size-3" aria-hidden="true" />
-                重试退订
+                {t("unsubscribe.retry")}
               </Button>
             )}
           </div>
@@ -97,8 +102,8 @@ export function UnsubscribeResultBanner({
             <div className="flex flex-wrap items-center gap-1.5">
               <AlertTitle className="text-xs font-semibold">
                 {result.method === "rfc8058OneClick"
-                  ? "已通过 RFC 8058 一键退订"
-                  : "已提交退订"}
+                  ? t("unsubscribe.rfc8058Title")
+                  : t("unsubscribe.submittedTitle")}
               </AlertTitle>
               <Badge
                 variant="outline"
@@ -133,13 +138,13 @@ export function UnsubscribeResultBanner({
           <div className="min-w-0 flex-1 space-y-2">
             <div className="flex flex-wrap items-center gap-1.5">
               <AlertTitle className="text-xs font-semibold">
-                需通过邮件客户端发送退订确认
+                {t("unsubscribe.mailtoTitle")}
               </AlertTitle>
               <Badge
                 variant="outline"
                 className="h-4.5 rounded-sm border-amber-500/30 px-1.5 text-[10px] text-amber-900 dark:text-amber-200"
               >
-                mailto 降级
+                {t("unsubscribe.mailtoBadge")}
               </Badge>
             </div>
             <AlertDescription className="text-xs text-amber-900/90 dark:text-amber-100/90">
@@ -153,7 +158,7 @@ export function UnsubscribeResultBanner({
                   className="inline-flex h-7 items-center gap-1.5 rounded-md border border-amber-600/30 bg-background px-2.5 text-xs font-medium text-amber-950 shadow-xs transition-colors hover:bg-muted dark:border-amber-400/30 dark:text-amber-100"
                 >
                   <MailIcon className="size-3.5" aria-hidden="true" />
-                  打开邮件客户端退订
+                  {t("unsubscribe.openMailto")}
                 </a>
                 <code className="max-w-full truncate rounded bg-background/70 px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
                   {safeMailtoHref}
@@ -162,7 +167,7 @@ export function UnsubscribeResultBanner({
             ) : (
               <div className="flex items-center gap-1.5 rounded-md border border-destructive/30 bg-destructive/10 px-2.5 py-1.5 text-xs text-destructive">
                 <ShieldAlertIcon className="size-3.5 shrink-0" aria-hidden="true" />
-                <span>已拦截不安全的退订协议或无效地址（仅允许 mailto:）</span>
+                <span>{t("unsubscribe.unsafeMailto")}</span>
               </div>
             )}
           </div>
@@ -182,7 +187,9 @@ export function UnsubscribeResultBanner({
         <div className="flex min-w-0 flex-1 items-start gap-2">
           <InfoIcon className="mt-0.5 size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
           <div className="min-w-0 flex-1 space-y-1">
-            <AlertTitle className="text-xs font-semibold">不支持自动退订</AlertTitle>
+            <AlertTitle className="text-xs font-semibold">
+              {t("unsubscribe.unsupportedTitle")}
+            </AlertTitle>
             <AlertDescription className="text-xs">{result.message}</AlertDescription>
           </div>
         </div>
@@ -200,7 +207,9 @@ export function UnsubscribeResultBanner({
       <div className="flex min-w-0 flex-1 items-start gap-2">
         <AlertTriangleIcon className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
         <div className="min-w-0 flex-1 space-y-1.5">
-          <AlertTitle className="text-xs font-semibold">退订未能完成</AlertTitle>
+          <AlertTitle className="text-xs font-semibold">
+            {t("unsubscribe.failedTitle")}
+          </AlertTitle>
           <AlertDescription className="text-xs">{result.message}</AlertDescription>
           {onRetry && (
             <Button
@@ -212,7 +221,7 @@ export function UnsubscribeResultBanner({
               className="h-6.5 gap-1 px-2 text-[11px]"
             >
               <RefreshCwIcon className="size-3" aria-hidden="true" />
-              重试退订
+              {t("unsubscribe.retry")}
             </Button>
           )}
         </div>

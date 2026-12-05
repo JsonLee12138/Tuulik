@@ -1,0 +1,89 @@
+{
+  "regionLabel": "邮件阅读区",
+  "loadingLabel": "邮件阅读区加载中",
+  "emptyTitle": "选择一封邮件开始阅读",
+  "emptyDescription": "可在右侧查看邮件正文、附件与发件人信息。",
+  "loadErrorTitle": "邮件详情加载失败",
+  "loadErrorFallback": "无法加载邮件详情，请稍后重试。",
+  "backToList": "返回列表",
+  "reload": "重新加载",
+  "urgencyZh": {
+    "instant": "秒达",
+    "digest": "摘要",
+    "silent": "静默",
+    "fallback": "默认"
+  },
+  "viewMode": {
+    "groupLabel": "正文阅读模式",
+    "html": "HTML 视图",
+    "plain": "纯文本"
+  },
+  "actions": {
+    "markUnread": "标为未读",
+    "markRead": "标为已读",
+    "markTriage": "调整分类 / 提醒方式",
+    "unsubscribe": "退订发件人",
+    "unstar": "取消星标",
+    "star": "加星标",
+    "unstarTooltip": "取消星标 (s)",
+    "starTooltip": "加星标 (s)",
+    "unarchive": "取消归档",
+    "restoreToInbox": "恢复到收件箱",
+    "unarchiveTooltip": "取消归档并移回收件箱",
+    "restoreToInboxTooltip": "恢复此邮件至收件箱",
+    "notSpam": "不是垃圾信箱",
+    "notSpamTooltip": "移出垃圾信箱并恢复到收件箱",
+    "archiveAria": "归档此邮件",
+    "archiveScopeLabel": "单封归档：{{sender}}",
+    "archivePreviewTitle": "归档预览",
+    "archivePreviewDescription": "请在工作台上下文中发起批量归档确认。",
+    "archiveTooltip": "归档 (e)",
+    "reportSpam": "举报垃圾信箱",
+    "reportSpamTooltip": "举报垃圾信箱 (!)",
+    "trash": "移至回收站",
+    "trashScopeLabel": "移至回收站：{{sender}}",
+    "trashPreviewTitle": "可逆移至回收站",
+    "trashPreviewDescription": "请在工作台上下文中发起批量清理确认。",
+    "trashTooltip": "移至回收站 (#)",
+    "expunge": "彻底删除",
+    "expungeScopeLabel": "彻底删除：{{sender}}",
+    "expungePreviewTitle": "彻底删除确认",
+    "expungePreviewDescription": "请在工作台上下文中发起彻底删除审批。",
+    "expungeTooltip": "永久彻底删除（需审批确认）"
+  },
+  "header": {
+    "to": "收件人：{{list}}",
+    "cc": "抄送：{{list}}",
+    "attachmentsAria": "邮件附件列表",
+    "attachmentsCount": "附件 ({{count}})"
+  },
+  "remoteImages": {
+    "regionLabel": "远程图片防追踪提示",
+    "allowed": "已仅对当前邮件临时允许加载 {{count}} 张远程图片",
+    "blocked": "已阻断 {{count}} 张远程图片（防追踪）",
+    "reblock": "重新阻断远程图片",
+    "load": "加载远程图片"
+  },
+  "iframeTitle": "邮件正文：{{subject}}",
+  "unsubscribe": {
+    "dismissAria": "关闭退订提示",
+    "errorTitle": "退订请求失败",
+    "retry": "重试退订",
+    "requestFallback": "退订请求执行失败，请稍后重试",
+    "rfc8058Title": "已通过 RFC 8058 一键退订",
+    "submittedTitle": "已提交退订",
+    "mailtoTitle": "需通过邮件客户端发送退订确认",
+    "mailtoBadge": "mailto 降级",
+    "openMailto": "打开邮件客户端退订",
+    "unsafeMailto": "已拦截不安全的退订协议或无效地址（仅允许 mailto:）",
+    "unsupportedTitle": "不支持自动退订",
+    "failedTitle": "退订未能完成"
+  },
+  "previewDoc": {
+    "detectedOtp": "检测到的验证码",
+    "remoteImagesAllowed": "远程图片状态：已仅对本封邮件开启按需加载（{{count}} 张外部图片已放行，脚本仍严格禁用）",
+    "remoteImagesBlocked": "远程图片状态：已阻断 {{count}} 张远程图片与潜在追踪像素",
+    "noRemoteImages": "本封邮件不含远程外部图片资源",
+    "emptyBody": "（空正文）"
+  }
+}

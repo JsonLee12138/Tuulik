@@ -507,4 +507,30 @@ describe("Phase 3B/4A RFC 8058 Unsubscribe & Silent Behavior Telemetry", () => {
     });
     expect(screen.queryByText("STALE_LIST_A_ERROR")).not.toBeInTheDocument();
   });
+
+  it("renders UnsubscribeResultBanner in English when locale is en", async () => {
+    const { UnsubscribeResultBanner } = await import("./unsubscribe-result-banner");
+    render(
+      <AppProviders
+        queryClient={createTestQueryClient()}
+        transport={new BrowserMockTransport()}
+        defaultThemePreference="light"
+        defaultLanguage="en"
+      >
+        <UnsubscribeResultBanner
+          result={{
+            status: "unsubscribed",
+            method: "rfc8058OneClick",
+            target: null,
+            message: "Unsubscribed cleanly",
+          }}
+          error={null}
+          onDismiss={vi.fn()}
+        />
+      </AppProviders>,
+    );
+    expect(
+      await screen.findByText("Unsubscribed via RFC 8058 One-Click"),
+    ).toBeInTheDocument();
+  });
 });

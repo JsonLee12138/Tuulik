@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { useTranslation } from "react-i18next";
 import {
   AlertCircleIcon,
   AlertTriangleIcon,
@@ -50,6 +51,7 @@ export function QuickReplyComposer({
   quickReplyIntent = null,
   onConsumeQuickReplyIntent,
 }: QuickReplyComposerProps) {
+  const { t } = useTranslation("composer");
   const transport = useTuulikTransport();
   const sendMutation = useSendQuickReply();
 
@@ -110,7 +112,7 @@ export function QuickReplyComposer({
               setConfirmationNeeded(true);
               setNotice({
                 tone: "warning",
-                text: "回复可能已发出，建议核对已发送邮件后再决定是否重发",
+                text: t("errors.uncertainNotice"),
               });
             } else {
               setConfirmationNeeded(false);
@@ -118,7 +120,7 @@ export function QuickReplyComposer({
                 tone: "error",
                 text: formatQuickReplyError(
                   draft.errorMessage,
-                  "上次回复未能发出，请核对草稿后重试",
+                  t("errors.retryDraftFallback"),
                 ),
               });
             }
@@ -141,7 +143,7 @@ export function QuickReplyComposer({
           setResolvedDraftNonce(targetNonce);
           setNotice({
             tone: "error",
-            text: formatQuickReplyError(error, "读取失败草稿异常，请手动输入重发"),
+            text: formatQuickReplyError(error, t("errors.loadDraftFallback")),
           });
           onConsumeQuickReplyIntent?.(targetNonce);
         });
@@ -159,7 +161,7 @@ export function QuickReplyComposer({
     return () => {
       window.cancelAnimationFrame(frameId);
     };
-  }, [matchesIntent, onConsumeQuickReplyIntent, quickReplyIntent, transport]);
+  }, [matchesIntent, onConsumeQuickReplyIntent, quickReplyIntent, t, transport]);
 
   if (!canCompose) {
     return null;
@@ -183,14 +185,14 @@ export function QuickReplyComposer({
       return;
     }
     if (isEmpty) {
-      setNotice({ tone: "error", text: "请输入回复内容" });
+      setNotice({ tone: "error", text: t("errors.empty") });
       textareaRef.current?.focus();
       return;
     }
     if (isTooLong) {
       setNotice({
         tone: "error",
-        text: "回复内容过长，请控制在 4000 字以内",
+        text: t("errors.tooLong"),
       });
       return;
     }
@@ -226,7 +228,7 @@ export function QuickReplyComposer({
         setConfirmationNeeded(true);
         setNotice({
           tone: "warning",
-          text: "回复可能已发出，建议核对已发送邮件后再决定是否重发",
+          text: t("errors.uncertainNotice"),
         });
       } else {
         setConfirmationNeeded(false);
@@ -234,7 +236,7 @@ export function QuickReplyComposer({
           tone: "error",
           text: formatQuickReplyError(
             result.errorMessage,
-            "回复发送失败，请检查草稿后重试",
+            t("errors.sendFailedFallback"),
           ),
         });
       }
@@ -246,7 +248,7 @@ export function QuickReplyComposer({
       idempotencyKeyRef.current = null;
       setNotice({
         tone: "error",
-        text: formatQuickReplyError(error, "回复发送失败，请稍后重试"),
+        text: formatQuickReplyError(error, t("errors.sendRetryLater")),
       });
     }
   }
@@ -265,7 +267,9 @@ export function QuickReplyComposer({
           className="flex w-full items-center gap-2 rounded-lg border border-border/80 bg-background px-3 py-2 text-left text-xs text-muted-foreground transition-colors hover:border-primary/40 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
         >
           <ReplyIcon className="size-3.5 shrink-0" />
-          <span className="truncate">快速回复 {recipientLabel}…</span>
+          <span className="truncate">
+            {t("collapsedTrigger", { recipient: recipientLabel })}
+          </span>
         </button>
       </div>
     );
@@ -273,13 +277,14 @@ export function QuickReplyComposer({
 
   return (
     <section
-      aria-label="快速回复撰写区"
-      className="shrink-0 border-t border-border/80 bg-muted/15 px-5 py-3"
+      aria-label={t("sectionAriaLabel")}
+      className="flex max-h-[35svh] shrink-0 flex-col overflow-hidden border-t border-border/80 bg-muted/15 px-5 py-3"
     >
-      <div className="rounded-xl border border-border bg-background p-3 shadow-xs">
-        <div className="mb-2 flex items-center justify-between gap-2 text-xs text-muted-foreground">
+      <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-border bg-background p-3 shadow-xs">
+        <div className="mb-2 flex shrink-0 items-center justify-between gap-2 text-xs text-muted-foreground">
           <span className="min-w-0 truncate">
-            回复给：<span className="font-medium text-foreground">{recipientLabel}</span>
+            {t("replyTo")}
+            <span className="font-medium text-foreground">{recipientLabel}</span>
           </span>
           <button
             type="button"
@@ -291,10 +296,10 @@ export function QuickReplyComposer({
             }}
             disabled={isSending}
             className="inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-50"
-            aria-label="收起快速回复"
+            aria-label={t("collapseAriaLabel")}
           >
             <ChevronDownIcon className="size-3.5" />
-            <span>收起</span>
+            <span>{t("collapse")}</span>
           </button>
         </div>
 
@@ -302,7 +307,7 @@ export function QuickReplyComposer({
           <div
             role="alert"
             className={cn(
-              "mb-2 flex items-start gap-2 rounded-lg border px-2.5 py-2 text-xs leading-5",
+              "mb-2 flex shrink-0 items-start gap-2 rounded-lg border px-2.5 py-2 text-xs leading-5",
               notice.tone === "warning"
                 ? "border-amber-500/40 bg-amber-500/10 text-amber-800 dark:text-amber-300"
                 : "border-destructive/40 bg-destructive/10 text-destructive",
@@ -320,7 +325,7 @@ export function QuickReplyComposer({
         <textarea
           ref={textareaRef}
           autoFocus
-          aria-label="快速回复正文"
+          aria-label={t("textareaAriaLabel")}
           value={bodyText}
           onChange={(event) => handleBodyChange(event.target.value)}
           onKeyDown={(event) => {
@@ -331,18 +336,20 @@ export function QuickReplyComposer({
           }}
           disabled={isSending || loadingDraft}
           rows={3}
-          placeholder={loadingDraft ? "正在加载草稿…" : "输入快速回复内容（⌘/Ctrl + Enter 发送）"}
-          className="w-full resize-y rounded-lg border border-input bg-transparent px-3 py-2 text-sm text-foreground placeholder:text-muted-foreground focus-visible:border-ring focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40 disabled:cursor-not-allowed disabled:opacity-60"
+          placeholder={
+            loadingDraft ? t("loadingDraftPlaceholder") : t("placeholder")
+          }
+          className="min-h-12 w-full flex-1 resize-none overflow-y-auto rounded-lg border border-input bg-transparent px-3 py-2 text-sm text-foreground placeholder:text-muted-foreground focus-visible:border-ring focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40 disabled:cursor-not-allowed disabled:opacity-60"
         />
 
-        <div className="mt-2 flex items-center justify-between gap-2">
+        <div className="mt-2 flex shrink-0 flex-wrap items-center justify-between gap-2">
           <span
             className={cn(
               "text-[11px]",
               isTooLong ? "font-medium text-destructive" : "text-muted-foreground",
             )}
           >
-            {charCount} / {MAX_QUICK_REPLY_CHARS} 字
+            {t("charCount", { count: charCount, max: MAX_QUICK_REPLY_CHARS })}
           </span>
 
           <Button
@@ -355,12 +362,14 @@ export function QuickReplyComposer({
             {isSending ? (
               <>
                 <Loader2Icon className="size-3.5 animate-spin" />
-                <span>发送中…</span>
+                <span>{t("sending")}</span>
               </>
             ) : (
               <>
                 <SendIcon className="size-3.5" />
-                <span>{confirmationNeeded ? "确认后重发" : "发送回复"}</span>
+                <span>
+                  {confirmationNeeded ? t("confirmResend") : t("sendReply")}
+                </span>
               </>
             )}
           </Button>

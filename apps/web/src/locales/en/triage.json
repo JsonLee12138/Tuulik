@@ -1,0 +1,80 @@
+{
+  "title": "Adjust Category & Alert",
+  "closeAria": "Close category triage popover",
+  "warning": {
+    "title": "Multi-purpose sender safeguard",
+    "switchToSemantic": "Switch to \"Teach AI this semantic pattern\"",
+    "keepAndClose": "Keep & Close"
+  },
+  "submitErrorTitle": "Update failed",
+  "submitErrorFallback": "Failed to update category and alert settings. Please try again later",
+  "undoRuleDeleteFallback": "Failed to delete the newly created rule. Remove it manually in Rules & AI Memory",
+  "category": {
+    "legend": "Target Category",
+    "empty": "No categories available right now. Please try again later.",
+    "ariaLabel": "Select target category"
+  },
+  "urgency": {
+    "legend": "Alert Urgency (Independent)",
+    "defaultBadge": "Default {{label}}",
+    "ariaLabel": "Select alert urgency",
+    "followCategoryDefault": "Follow category default",
+    "followCategoryDefaultWithLabel": "Follow category default ({{label}})",
+    "followCategoryDefaultSub": "Use target category policy",
+    "display": "{{shortLabel}} · {{zhLabel}}",
+    "choices": {
+      "instantLabel": "Instant",
+      "instantSub": "Notify immediately",
+      "instantZh": "Immediate",
+      "digestLabel": "Digest",
+      "digestSub": "Bundled summary",
+      "digestZh": "Batched",
+      "silentLabel": "Silent",
+      "silentSub": "Completely muted",
+      "silentZh": "Muted",
+      "fallbackZh": "Default"
+    }
+  },
+  "scope": {
+    "legend": "Scope",
+    "ariaLabel": "Select scope",
+    "options": {
+      "singleMessage": {
+        "label": "This message only",
+        "description": "Adjust category and alert settings for this message only"
+      },
+      "senderRule": {
+        "label": "Pin L0 rule by sender",
+        "description": "Automatically route future emails from this sender address via L0 rule"
+      },
+      "domainRule": {
+        "label": "Pin L0 rule by domain",
+        "description": "Automatically route future emails from this sender domain via L0 rule"
+      },
+      "semanticMemory": {
+        "label": "Teach AI this semantic pattern",
+        "description": "Save a semantic correction memory to distinguish topics from the same platform"
+      }
+    }
+  },
+  "note": {
+    "label": "Semantic correction note (optional)",
+    "placeholder": "e.g., Route invoice receipts to Finance and shipping alerts to Logistics"
+  },
+  "actions": {
+    "cancel": "Cancel",
+    "submitting": "Applying...",
+    "submit": "Apply"
+  },
+  "toast": {
+    "updatedTitle": "Moved to \"{{category}}\"",
+    "updatedDescription": "Alert: {{urgency}} · Scope: {{scope}}",
+    "undo": "Undo",
+    "undoneTitle": "Reverted category & alert adjustment",
+    "undoneRule": "Removed the new L0 rule and restored the original message state.",
+    "undoneMemory": "Removed the new AI semantic memory and restored the original message state.",
+    "undoneMessage": "Restored the original category and alert settings.",
+    "undoErrorTitle": "Undo failed",
+    "undoErrorFallback": "Could not undo this adjustment. Please try again later."
+  }
+}

@@ -151,11 +151,11 @@ export function SettingsPage({
         {/* Desktop Sidebar Navigation */}
         <aside
           aria-label="设置分类导航"
-          className="shrink-0 border-b border-border bg-sidebar/50 md:w-56 md:border-r md:border-b-0 lg:w-64"
+          className="shrink-0 border-b border-border bg-sidebar/50 md:flex md:h-full md:min-h-0 md:w-56 md:flex-col md:overflow-hidden md:border-r md:border-b-0 lg:w-64"
         >
           <nav
             aria-label="设置菜单"
-            className="flex gap-1 overflow-x-auto px-3 py-2 md:flex-col md:overflow-x-visible md:overflow-y-auto md:p-3"
+            className="flex gap-1 overflow-x-auto px-3 py-2 md:min-h-0 md:flex-1 md:flex-col md:overflow-x-visible md:overflow-y-auto md:p-3"
           >
             {SETTINGS_TAB_ITEMS.map((item) => {
               const Icon = TAB_ICONS[item.id];

@@ -123,4 +123,37 @@ describe("buildSandboxedMessageSrcDoc", () => {
     const allowedDoc = buildSandboxedMessageSrcDoc(baseDetail, "light", true);
     expect(allowedDoc).toContain("已仅对本封邮件开启按需加载（3 张外部图片已放行");
   });
+
+  it("renders English doc lang and remote image notes when locale is en", async () => {
+    const { setAppLanguage } = await import("@/lib/i18n");
+    setAppLanguage("en");
+    const html = buildSandboxedMessageSrcDoc(
+      {
+        id: "msg-en",
+        accountId: "acc-1",
+        threadId: "thr-1",
+        fromName: "Sender",
+        fromEmail: "sender@example.com",
+        toEmails: ["me@example.com"],
+        ccEmails: [],
+        subject: "Code 123456",
+        categoryId: "verification",
+        urgency: "instant",
+        folderRole: "inbox",
+        isRead: false,
+        isStarred: false,
+        receivedAt: "2026-12-03T12:00:00Z",
+        bodyText: "Verification body",
+        sanitizedHtmlUrl: "tuulik-mail://localhost/messages/msg-en",
+        hasRemoteImages: true,
+        remoteImageCount: 2,
+        attachments: [],
+      },
+      "light",
+      false,
+    );
+    expect(html).toContain('<html lang="en">');
+    expect(html).toContain("Detected verification code");
+    expect(html).toContain("Remote images: blocked 2 remote images");
+  });
 });

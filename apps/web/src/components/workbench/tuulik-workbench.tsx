@@ -8,6 +8,7 @@ import {
 } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useRouter } from "@tanstack/react-router";
+import { useTranslation } from "react-i18next";
 import { XIcon } from "lucide-react";
 import type { SettingsTab } from "@/components/settings/settings-tabs";
 import { Button } from "@/components/ui/button";
@@ -62,7 +63,6 @@ import type { BreezePullRefreshResult } from "./use-breeze-pull-refresh";
 import { useGmailShortcuts } from "./use-gmail-shortcuts";
 import { useWorkbenchMessageActions } from "./use-workbench-message-actions";
 import {
-  MESSAGE_LIST_MIN_WIDTH_PX,
   useWorkbenchSplitLayout,
 } from "./workbench-split-layout";
 
@@ -129,6 +129,7 @@ function resolveDigestBatchTargetId(
 export function TuulikWorkbench({
   onNavigateToSettings,
 }: TuulikWorkbenchProps = {}) {
+  const { t } = useTranslation("workbench");
   const transport = useTuulikTransport();
   const queryClient = useQueryClient();
   const isMobile = useIsMobile();
@@ -201,7 +202,9 @@ export function TuulikWorkbench({
   const {
     splitContainerRef,
     effectiveListWidthPx,
+    minListWidthPx,
     maxListWidthPx,
+    isNarrowDesktopSplit,
     isDraggingSplit,
     handleSplitPointerDown,
     handleSplitKeyDown,
@@ -278,15 +281,15 @@ export function TuulikWorkbench({
 
   const openTrashCleanup = useCallback(() => {
     const accountLabel = activeAccount
-      ? `${activeAccount.displayName} · 垃圾箱`
-      : "全账号垃圾箱";
+      ? t("trashScope.account", { account: activeAccount.displayName })
+      : t("trashScope.all");
     openCleanupReview({
       scope: "trash",
       accountId: selectedAccountId ?? null,
       action: "expunge",
       scopeLabel: accountLabel,
     });
-  }, [activeAccount, openCleanupReview, selectedAccountId]);
+  }, [activeAccount, openCleanupReview, selectedAccountId, t]);
 
   const activeCategory = useMemo(
     () => categories.find((item) => item.id === selectedCategoryId) ?? null,
@@ -471,8 +474,8 @@ export function TuulikWorkbench({
       notifiedMissingDeepLinkRef.current = deepLinkMessageId;
       toast.add({
         type: "warning",
-        title: "通知对应的邮件已不存在",
-        description: "该邮件可能已被移动或彻底删除，已为您打开目标邮箱列表。",
+        title: t("deepLinkMissing.title"),
+        description: t("deepLinkMissing.description"),
       });
       const missingId = deepLinkMessageId;
       queueMicrotask(() => {
@@ -485,6 +488,7 @@ export function TuulikWorkbench({
     deepLinkDetailQuery.isFetching,
     deepLinkDetailQuery.isSuccess,
     deepLinkMessageId,
+    t,
   ]);
 
   useEffect(() => {
@@ -524,17 +528,15 @@ export function TuulikWorkbench({
           if (!cancelled && next === "denied") {
             toast.add({
               type: "info",
-              title: "系统通知权限未开启",
-              description:
-                "如需在收到邮件时弹出并点击直达邮件，可在「系统设置 → 通知 → Tuulik」中开启允许通知。",
+              title: t("osNotificationPermission.title"),
+              description: t("osNotificationPermission.notDeterminedDescription"),
             });
           }
         } else if (status === "denied") {
           toast.add({
             type: "info",
-            title: "系统通知权限未开启",
-            description:
-              "可前往「系统设置 → 通知 → Tuulik」允许通知，点击桌面通知即可直达对应邮件。",
+            title: t("osNotificationPermission.title"),
+            description: t("osNotificationPermission.deniedDescription"),
           });
         }
       })
@@ -545,7 +547,7 @@ export function TuulikWorkbench({
     return () => {
       cancelled = true;
     };
-  }, [transport]);
+  }, [t, transport]);
 
   const {
     handleCleanupApplied,
@@ -896,13 +898,13 @@ export function TuulikWorkbench({
       {osNotificationUnsupported && !unsupportedBannerDismissed && (
         <div
           role="status"
-          aria-label="系统通知运行环境提示"
+          aria-label={t("unsupportedBanner.regionLabel")}
           className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-amber-500/30 bg-amber-500/10 px-4 py-2 text-xs text-amber-950 dark:text-amber-100"
         >
           <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
-            <span className="font-semibold">系统通知图标与点击打开暂不可用</span>
+            <span className="font-semibold">{t("unsupportedBanner.title")}</span>
             <span className="text-amber-900/90 dark:text-amber-100/85">
-              当前未通过桌面应用包运行，请从桌面已安装的 Tuulik 应用或开发应用包启动以启用完整通知体验。
+              {t("unsupportedBanner.description")}
             </span>
           </div>
           <div className="flex shrink-0 items-center gap-1.5">
@@ -913,13 +915,13 @@ export function TuulikWorkbench({
               onClick={() => openSettingsAt("notifications")}
               className="h-6.5 border-amber-500/40 bg-background/80 px-2 text-[11px]"
             >
-              查看通知设置
+              {t("unsupportedBanner.openSettings")}
             </Button>
             <Button
               type="button"
               variant="ghost"
               size="xs"
-              aria-label="关闭系统通知提示"
+              aria-label={t("unsupportedBanner.dismiss")}
               onClick={() => setUnsupportedBannerDismissed(true)}
               className="h-6.5 px-1.5 text-[11px]"
             >
@@ -1001,12 +1003,17 @@ export function TuulikWorkbench({
             <div
               ref={splitContainerRef}
               data-testid="workbench-split-layout"
-              className="flex h-full min-h-0 w-full overflow-hidden"
+              className="flex h-full min-h-0 w-full min-w-0 overflow-hidden"
             >
               <div
                 data-testid="message-list-column"
                 style={{ width: `${effectiveListWidthPx}px` }}
-                className="h-full min-h-0 shrink-0 overflow-hidden"
+                className={cn(
+                  "h-full min-h-0 overflow-hidden",
+                  isNarrowDesktopSplit
+                    ? "min-w-[min(200px,45%)] shrink"
+                    : "shrink-0",
+                )}
               >
                 {messageListPane}
               </div>
@@ -1015,8 +1022,8 @@ export function TuulikWorkbench({
                 role="separator"
                 tabIndex={0}
                 aria-orientation="vertical"
-                aria-label="调整邮件列表宽度"
-                aria-valuemin={MESSAGE_LIST_MIN_WIDTH_PX}
+                aria-label={t("splitHandle.ariaLabel")}
+                aria-valuemin={minListWidthPx}
                 aria-valuemax={maxListWidthPx}
                 aria-valuenow={effectiveListWidthPx}
                 data-testid="workbench-split-handle"

@@ -1,3 +1,4 @@
+import { useTranslation } from "react-i18next";
 import {
   ClockIcon,
   InboxIcon,
@@ -43,12 +44,17 @@ export interface DigestBatchSheetProps {
   onQuickReplyMessage: (item: DigestBatchMessageDto) => void;
 }
 
-function formatEpochTime(epochSeconds: number): string {
+function formatEpochTime(
+  epochSeconds: number,
+  justNowLabel: string,
+  locale: string,
+): string {
   if (!Number.isFinite(epochSeconds) || epochSeconds <= 0) {
-    return "刚刚";
+    return justNowLabel;
   }
   const date = new Date(epochSeconds * 1000);
-  return date.toLocaleTimeString("zh-CN", {
+  const timeLocale = locale.startsWith("en") ? "en-US" : "zh-CN";
+  return date.toLocaleTimeString(timeLocale, {
     hour: "2-digit",
     minute: "2-digit",
     hour12: false,
@@ -66,6 +72,8 @@ export function DigestBatchSheet({
   onOpenMessage,
   onQuickReplyMessage,
 }: DigestBatchSheetProps) {
+  const { t, i18n } = useTranslation("workbench");
+  const currentLocale = i18n.resolvedLanguage ?? i18n.language ?? "zh-CN";
   const accountsById = new Map(accounts.map((acc) => [acc.id, acc]));
 
   return (
@@ -77,29 +85,33 @@ export function DigestBatchSheet({
         <SheetHeader className="border-b border-border px-5 py-4">
           <SheetTitle className="flex items-center gap-2 text-base font-semibold">
             <InboxIcon className="size-4 text-muted-foreground" aria-hidden="true" />
-            未读邮件速览
+            {t("digestSheet.title")}
           </SheetTitle>
           <SheetDescription className="text-xs">
-            本批合并提醒包含的邮件摘要，可点击阅读全文或直接查看并回复。
+            {t("digestSheet.description")}
           </SheetDescription>
         </SheetHeader>
 
         <ScrollArea className="min-h-0 flex-1 px-5 py-4">
           {isLoading ? (
-            <div className="space-y-3" role="status" aria-label="正在加载邮件速览">
+            <div
+              className="space-y-3"
+              role="status"
+              aria-label={t("digestSheet.loadingLabel")}
+            >
               <Skeleton className="h-24 w-full rounded-xl" />
               <Skeleton className="h-24 w-full rounded-xl" />
               <Skeleton className="h-24 w-full rounded-xl" />
             </div>
           ) : error ? (
             <Alert variant="destructive">
-              <AlertTitle>邮件速览加载失败</AlertTitle>
+              <AlertTitle>{t("digestSheet.errorTitle")}</AlertTitle>
               <AlertDescription className="mt-1 space-y-2">
                 <p>
                   {sanitizeCredentialError(
                     error,
                     undefined,
-                    "无法读取本批合并邮件，请稍后重试。",
+                    t("digestSheet.errorFallback"),
                   )}
                 </p>
                 <Button
@@ -110,7 +122,7 @@ export function DigestBatchSheet({
                   className="h-8 gap-1.5 text-xs"
                 >
                   <RefreshCwIcon className="size-3.5" aria-hidden="true" />
-                  重新加载
+                  {t("digestSheet.retry")}
                 </Button>
               </AlertDescription>
             </Alert>
@@ -120,9 +132,11 @@ export function DigestBatchSheet({
                 <EmptyMedia variant="icon">
                   <MailOpenIcon className="size-5" aria-hidden="true" />
                 </EmptyMedia>
-                <EmptyTitle className="text-sm">暂无可展示的邮件</EmptyTitle>
+                <EmptyTitle className="text-sm">
+                  {t("digestSheet.emptyTitle")}
+                </EmptyTitle>
                 <EmptyDescription className="text-xs">
-                  该批通知中的邮件可能已被移走、归档或清理。
+                  {t("digestSheet.emptyDescription")}
                 </EmptyDescription>
               </EmptyHeader>
             </Empty>
@@ -138,7 +152,7 @@ export function DigestBatchSheet({
                       <div className="flex items-start justify-between gap-2">
                         <div className="min-w-0 space-y-1">
                           <CardTitle className="truncate text-sm font-semibold">
-                            {item.subject || "（无主题）"}
+                            {item.subject || t("digestSheet.noSubject")}
                           </CardTitle>
                           <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
                             <span className="truncate font-medium text-foreground/85">
@@ -156,7 +170,11 @@ export function DigestBatchSheet({
                           )}
                           <span className="inline-flex items-center gap-1 text-[11px] tabular-nums text-muted-foreground">
                             <ClockIcon className="size-3" aria-hidden="true" />
-                            {formatEpochTime(item.enqueuedAt)}
+                            {formatEpochTime(
+                              item.enqueuedAt,
+                              t("digestSheet.justNow"),
+                              currentLocale,
+                            )}
                           </span>
                         </div>
                       </div>
@@ -177,7 +195,7 @@ export function DigestBatchSheet({
                           className="h-7 gap-1 text-xs"
                         >
                           <MailOpenIcon className="size-3.5" aria-hidden="true" />
-                          查看邮件
+                          {t("digestSheet.openMessage")}
                         </Button>
                         {item.replyCapable && (
                           <Button
@@ -187,7 +205,7 @@ export function DigestBatchSheet({
                             className="h-7 gap-1 text-xs"
                           >
                             <ReplyIcon className="size-3.5" aria-hidden="true" />
-                            查看并回复
+                            {t("digestSheet.quickReply")}
                           </Button>
                         )}
                       </div>

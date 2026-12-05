@@ -1,3 +1,4 @@
+import { i18n, normalizeSupportedLocale } from "@/lib/i18n";
 import type { ResolvedTheme } from "@/lib/theme";
 import type { MessageDetail } from "@/services/transport";
 
@@ -66,6 +67,7 @@ export function buildSanitizedMessageUrl(
 export function buildSandboxedPreviewSrcDoc(
   content: SandboxedPreviewContent,
   theme: ResolvedTheme,
+  locale?: string,
 ): string {
   const isDark = theme === "dark";
   const bg = isDark ? "#0d0d0d" : "#ffffff";
@@ -73,10 +75,13 @@ export function buildSandboxedPreviewSrcDoc(
   const muted = isDark ? "#a3a3a3" : "#525252";
   const surface = isDark ? "#171717" : "#fafafa";
   const border = isDark ? "rgba(255,255,255,0.10)" : "#e5e5e5";
+  const docLang = normalizeSupportedLocale(
+    locale ?? i18n.resolvedLanguage ?? i18n.language,
+  );
 
   const otpBlock = content.otpHint
     ? `<div style="margin:0 0 20px;padding:12px 16px;border-radius:8px;border:1px solid ${border};background:${surface};display:inline-flex;align-items:center;gap:12px;">
-        <span style="font-size:12px;color:${muted};">检测到的验证码</span>
+        <span style="font-size:12px;color:${muted};">${escapeHtml(i18n.t("reading:previewDoc.detectedOtp"))}</span>
         <strong style="font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:18px;letter-spacing:0.14em;color:${fg};">${escapeHtml(content.otpHint)}</strong>
       </div>`
     : "";
@@ -93,7 +98,7 @@ export function buildSandboxedPreviewSrcDoc(
     : "";
 
   return `<!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="${docLang}">
 <head>
   <meta charset="utf-8" />
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; style-src 'unsafe-inline'; img-src data:; script-src 'none';" />
@@ -133,6 +138,7 @@ export function buildSandboxedMessageSrcDoc(
   detail: MessageDetail,
   theme: ResolvedTheme,
   allowRemoteImages: boolean,
+  locale?: string,
 ): string {
   const paragraphs = detail.bodyText
     .split(/\r?\n\s*\r?\n/)
@@ -145,17 +151,25 @@ export function buildSandboxedMessageSrcDoc(
 
   const remoteImageNote = detail.hasRemoteImages
     ? allowRemoteImages
-      ? `远程图片状态：已仅对本封邮件开启按需加载（${detail.remoteImageCount} 张外部图片已放行，脚本仍严格禁用）`
-      : `远程图片状态：已阻断 ${detail.remoteImageCount} 张远程图片与潜在追踪像素`
-    : "本封邮件不含远程外部图片资源";
+      ? i18n.t("reading:previewDoc.remoteImagesAllowed", {
+          count: detail.remoteImageCount,
+        })
+      : i18n.t("reading:previewDoc.remoteImagesBlocked", {
+          count: detail.remoteImageCount,
+        })
+    : i18n.t("reading:previewDoc.noRemoteImages");
 
   return buildSandboxedPreviewSrcDoc(
     {
       subject: detail.subject,
       otpHint,
-      bodyParagraphs: paragraphs.length > 0 ? paragraphs : [detail.bodyText || "（空正文）"],
+      bodyParagraphs:
+        paragraphs.length > 0
+          ? paragraphs
+          : [detail.bodyText || i18n.t("reading:previewDoc.emptyBody")],
       bodyMetadataNote: remoteImageNote,
     },
     theme,
+    locale,
   );
 }

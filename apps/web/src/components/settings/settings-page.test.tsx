@@ -388,4 +388,37 @@ describe("Full-Page /settings Route & Panels (JSO-413)", () => {
       "true",
     );
   });
+
+  it("renders scrollable desktop settings sidebar container and overflow-safe dialog/sheet primitives", async () => {
+    renderSettingsRouter("/settings?tab=general");
+    const nav = await screen.findByRole("navigation", { name: "设置菜单" });
+    const aside = nav.closest("aside");
+    expect(aside).not.toBeNull();
+    expect(aside!.className).toContain("md:flex");
+    expect(aside!.className).toContain("md:h-full");
+    expect(aside!.className).toContain("md:min-h-0");
+    expect(aside!.className).toContain("md:flex-col");
+    expect(aside!.className).toContain("md:overflow-hidden");
+    expect(nav.className).toContain("md:min-h-0");
+    expect(nav.className).toContain("md:flex-1");
+    expect(nav.className).toContain("md:overflow-y-auto");
+
+    const { Dialog, DialogContent } = await import("@/components/ui/dialog");
+    const { Sheet, SheetContent } = await import("@/components/ui/sheet");
+    render(
+      <>
+        <Dialog open>
+          <DialogContent>Dialog body</DialogContent>
+        </Dialog>
+        <Sheet open>
+          <SheetContent>Sheet body</SheetContent>
+        </Sheet>
+      </>,
+    );
+    const dialogPopup = document.querySelector('[data-slot="dialog-content"]');
+    const sheetPopup = document.querySelector('[data-slot="sheet-content"]');
+    expect(dialogPopup?.className).toContain("max-h-[90svh]");
+    expect(dialogPopup?.className).toContain("overflow-y-auto");
+    expect(sheetPopup?.className).toContain("overflow-hidden");
+  });
 });

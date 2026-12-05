@@ -1,0 +1,80 @@
+{
+  "title": "调整分类与提醒方式",
+  "closeAria": "关闭分类标记浮层",
+  "warning": {
+    "title": "多用途发件人保护提醒",
+    "switchToSemantic": "改用「教给 AI 记住此类语义」",
+    "keepAndClose": "保留并关闭"
+  },
+  "submitErrorTitle": "提交失败",
+  "submitErrorFallback": "调整分类与提醒方式失败，请稍后重试",
+  "undoRuleDeleteFallback": "撤回刚创建的硬规则失败，请稍后在「规则与 AI 记忆」中手动删除",
+  "category": {
+    "legend": "目标分类",
+    "empty": "暂无可用分类，请稍后重试。",
+    "ariaLabel": "选择目标分类"
+  },
+  "urgency": {
+    "legend": "通知实时性（独立控制）",
+    "defaultBadge": "默认 {{label}}",
+    "ariaLabel": "选择通知实时性",
+    "followCategoryDefault": "跟随分类默认",
+    "followCategoryDefaultWithLabel": "跟随分类默认（{{label}}）",
+    "followCategoryDefaultSub": "使用目标分类策略",
+    "display": "{{shortLabel}} · {{zhLabel}}",
+    "choices": {
+      "instantLabel": "Instant",
+      "instantSub": "立刻通知",
+      "instantZh": "秒达",
+      "digestLabel": "Digest",
+      "digestSub": "合并摘要",
+      "digestZh": "摘要",
+      "silentLabel": "Silent",
+      "silentSub": "完全静默",
+      "silentZh": "静默",
+      "fallbackZh": "默认"
+    }
+  },
+  "scope": {
+    "legend": "生效范围",
+    "ariaLabel": "选择生效范围",
+    "options": {
+      "singleMessage": {
+        "label": "仅本封",
+        "description": "只调整当前这一封邮件的分类与提醒方式"
+      },
+      "senderRule": {
+        "label": "按发件人固定 L0 规则",
+        "description": "后续来自同一发件人地址的邮件自动命中 L0 规则"
+      },
+      "domainRule": {
+        "label": "按域名固定 L0 规则",
+        "description": "后续来自该发件域名的邮件自动命中 L0 规则"
+      },
+      "semanticMemory": {
+        "label": "教给 AI 记住此类语义",
+        "description": "写入语义纠错记忆，适合同一平台区分不同主题场景"
+      }
+    }
+  },
+  "note": {
+    "label": "语义纠错备注（可选）",
+    "placeholder": "例如：账单发票通知归入财务，发货提醒归入物流"
+  },
+  "actions": {
+    "cancel": "取消",
+    "submitting": "应用中...",
+    "submit": "确认调整"
+  },
+  "toast": {
+    "updatedTitle": "已调整为「{{category}}」",
+    "updatedDescription": "提醒方式：{{urgency}} · 范围：{{scope}}",
+    "undo": "撤销",
+    "undoneTitle": "已撤销分类与提醒调整",
+    "undoneRule": "已删除刚创建的 L0 规则并恢复原邮件状态。",
+    "undoneMemory": "已删除刚创建的 AI 语义纠错记忆并恢复原邮件状态。",
+    "undoneMessage": "已恢复原邮件分类与提醒方式。",
+    "undoErrorTitle": "撤销失败",
+    "undoErrorFallback": "无法撤销本次调整，请稍后重试。"
+  }
+}

@@ -1,0 +1,34 @@
+{
+  "collapsedTrigger": "快速回复 {{recipient}}…",
+  "sectionAriaLabel": "快速回复撰写区",
+  "replyTo": "回复给：",
+  "collapse": "收起",
+  "collapseAriaLabel": "收起快速回复",
+  "textareaAriaLabel": "快速回复正文",
+  "loadingDraftPlaceholder": "正在加载草稿…",
+  "placeholder": "输入快速回复内容（⌘/Ctrl + Enter 发送）",
+  "charCount": "{{count}} / {{max}} 字",
+  "sending": "发送中…",
+  "confirmResend": "确认后重发",
+  "sendReply": "发送回复",
+  "errors": {
+    "empty": "请输入回复内容",
+    "tooLong": "回复内容过长，请控制在 4000 字以内",
+    "uncertainNotice": "回复可能已发出，建议核对已发送邮件后再决定是否重发",
+    "retryDraftFallback": "上次回复未能发出，请核对草稿后重试",
+    "loadDraftFallback": "读取失败草稿异常，请手动输入重发",
+    "sendFailedFallback": "回复发送失败，请检查草稿后重试",
+    "sendRetryLater": "回复发送失败，请稍后重试",
+    "scopeInsufficient": "当前邮箱授权暂不支持发信，请更新授权或使用应用专用密码",
+    "authFailed": "邮箱身份验证失败，请更新授权或检查应用专用密码",
+    "selfReplyUnsupported": "不支持向当前发件邮箱自己发送快速回复",
+    "networkTimeout": "发送连接超时或网络异常，请检查网络后重试"
+  },
+  "toasts": {
+    "sentTitle": "快速回复已发送",
+    "sentDescriptionWithRecipient": "已回复至 {{recipient}}",
+    "sentDescriptionFallback": "回复已成功发出",
+    "uncertainTitle": "回复状态待确认",
+    "failedTitle": "快速回复发送失败"
+  }
+}
