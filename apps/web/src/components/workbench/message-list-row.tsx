@@ -23,6 +23,7 @@ import {
   getUrgencyMeta,
   resolveEffectiveMessageFolder,
 } from "@/lib/format";
+import { getLocalizedCategoryName } from "@/lib/i18n-labels";
 import { cn } from "@/lib/utils";
 import type {
   CategorySummary,
@@ -30,6 +31,9 @@ import type {
   MessageSummary,
 } from "@/services/transport";
 import { MarkTriagePopover } from "./mark-triage-popover";
+
+const OVERLAY_ACTION_BUTTON_CLASS =
+  "relative z-10 pointer-events-none group-hover:pointer-events-auto group-focus-within:pointer-events-auto focus-within:pointer-events-auto";
 
 export interface MessageListRowProps {
   message: MessageSummary;
@@ -191,7 +195,10 @@ export const MessageListRow = memo(function MessageListRow({
                 getCategoryDotClass(categoryMeta?.colorToken ?? "slate"),
               )}
             />
-            {categoryMeta?.name ?? message.categoryId}
+            {getLocalizedCategoryName(
+              categoryMeta?.id ?? message.categoryId,
+              categoryMeta?.name,
+            )}
           </span>
           <Badge
             variant="outline"
@@ -207,26 +214,15 @@ export const MessageListRow = memo(function MessageListRow({
 
       <div
         data-testid="message-row-actions-container"
-        className="relative flex shrink-0 items-center gap-0.5 pt-0.5"
+        className="relative z-10 flex shrink-0 items-center gap-0.5 pt-0.5"
       >
         <div
           data-testid="message-row-actions-overlay"
           className={cn(
             "pointer-events-none absolute inset-y-0 right-full z-10 flex items-center gap-0.5 pt-0.5 pr-0.5 pl-8 opacity-0 transition-opacity duration-150",
-            "group-hover:pointer-events-auto group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:opacity-100 focus-within:pointer-events-auto focus-within:opacity-100",
+            "group-hover:opacity-100 group-focus-within:opacity-100 focus-within:opacity-100",
           )}
         >
-          <span
-            aria-hidden="true"
-            data-testid="message-row-actions-backdrop"
-            className={cn(
-              "pointer-events-none absolute inset-0 backdrop-blur-sm [mask-image:linear-gradient(to_left,black_70%,transparent)]",
-              isSelected
-                ? "bg-accent/90"
-                : "bg-background/85 group-hover:bg-muted/85",
-            )}
-          />
-
           {onToggleStar && (
             <Button
               type="button"
@@ -249,7 +245,7 @@ export const MessageListRow = memo(function MessageListRow({
                 onToggleStar([message.id], !message.isStarred);
               }}
               className={cn(
-                "relative z-10",
+                OVERLAY_ACTION_BUTTON_CLASS,
                 message.isStarred
                   ? "text-amber-500 hover:text-amber-600"
                   : "text-muted-foreground hover:text-foreground",
@@ -280,7 +276,10 @@ export const MessageListRow = memo(function MessageListRow({
                   event.stopPropagation();
                   onArchiveMessages([message.id]);
                 }}
-                className="relative z-10 text-muted-foreground hover:text-foreground"
+                className={cn(
+                  OVERLAY_ACTION_BUTTON_CLASS,
+                  "text-muted-foreground hover:text-foreground",
+                )}
               >
                 <ArchiveIcon className="size-3.5" aria-hidden="true" />
               </Button>
@@ -307,7 +306,10 @@ export const MessageListRow = memo(function MessageListRow({
                   event.stopPropagation();
                   onRestoreMessages([message.id], effectiveFolder);
                 }}
-                className="relative z-10 text-muted-foreground hover:text-foreground"
+                className={cn(
+                  OVERLAY_ACTION_BUTTON_CLASS,
+                  "text-muted-foreground hover:text-foreground",
+                )}
               >
                 <Undo2Icon className="size-3.5" aria-hidden="true" />
               </Button>
@@ -325,7 +327,10 @@ export const MessageListRow = memo(function MessageListRow({
                 event.stopPropagation();
                 onMarkNotSpam([message.id]);
               }}
-              className="relative z-10 text-muted-foreground hover:text-foreground"
+              className={cn(
+                OVERLAY_ACTION_BUTTON_CLASS,
+                "text-muted-foreground hover:text-foreground",
+              )}
             >
               <ShieldCheckIcon className="size-3.5" aria-hidden="true" />
             </Button>
@@ -345,7 +350,10 @@ export const MessageListRow = memo(function MessageListRow({
                   event.stopPropagation();
                   onReportSpam([message.id]);
                 }}
-                className="relative z-10 text-muted-foreground hover:text-foreground"
+                className={cn(
+                  OVERLAY_ACTION_BUTTON_CLASS,
+                  "text-muted-foreground hover:text-foreground",
+                )}
               >
                 <AlertTriangleIcon className="size-3.5" aria-hidden="true" />
               </Button>
@@ -363,7 +371,10 @@ export const MessageListRow = memo(function MessageListRow({
                 event.stopPropagation();
                 onTrashMessages([message.id]);
               }}
-              className="relative z-10 text-muted-foreground hover:text-destructive"
+              className={cn(
+                OVERLAY_ACTION_BUTTON_CLASS,
+                "text-muted-foreground hover:text-destructive",
+              )}
             >
               <Trash2Icon className="size-3.5" aria-hidden="true" />
             </Button>
@@ -381,7 +392,10 @@ export const MessageListRow = memo(function MessageListRow({
                 event.stopPropagation();
                 onExpungeMessage(message);
               }}
-              className="relative z-10 text-destructive/80 hover:text-destructive"
+              className={cn(
+                OVERLAY_ACTION_BUTTON_CLASS,
+                "text-destructive/80 hover:text-destructive",
+              )}
             >
               <ShieldAlertIcon className="size-3.5" aria-hidden="true" />
             </Button>
@@ -408,7 +422,7 @@ export const MessageListRow = memo(function MessageListRow({
               aria-label={t("row.markTriage", { subject: message.subject })}
               title={t("row.markTriageLabel")}
               onClick={(event) => event.stopPropagation()}
-              className="text-muted-foreground opacity-70 transition-opacity hover:text-foreground focus-visible:opacity-100 group-hover:opacity-100 group-focus-within:opacity-100"
+              className="relative z-10 text-muted-foreground opacity-70 transition-opacity hover:text-foreground focus-visible:opacity-100 group-hover:opacity-100 group-focus-within:opacity-100"
             >
               <TagIcon className="size-3.5" aria-hidden="true" />
             </Button>
@@ -431,7 +445,7 @@ export const MessageListRow = memo(function MessageListRow({
             event.stopPropagation();
             onToggleMessageRead(message.id, !message.isRead);
           }}
-          className="text-muted-foreground opacity-70 transition-opacity hover:text-foreground focus-visible:opacity-100 group-hover:opacity-100 group-focus-within:opacity-100"
+          className="relative z-10 text-muted-foreground opacity-70 transition-opacity hover:text-foreground focus-visible:opacity-100 group-hover:opacity-100 group-focus-within:opacity-100"
         >
           {message.isRead ? (
             <MailIcon className="size-3.5" aria-hidden="true" />
@@ -440,6 +454,17 @@ export const MessageListRow = memo(function MessageListRow({
           )}
         </Button>
       </div>
+
+      <span
+        aria-hidden="true"
+        data-testid="message-row-actions-backdrop"
+        className={cn(
+          "pointer-events-none absolute inset-y-0 right-0 z-[5] w-56 opacity-0 backdrop-blur-sm transition-opacity duration-150",
+          "[-webkit-mask-image:linear-gradient(to_left,black_55%,transparent)] [mask-image:linear-gradient(to_left,black_55%,transparent)]",
+          "group-hover:opacity-100 group-focus-within:opacity-100",
+          isSelected ? "bg-accent" : "bg-muted/85",
+        )}
+      />
     </li>
   );
 });
