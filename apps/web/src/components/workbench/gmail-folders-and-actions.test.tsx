@@ -96,7 +96,7 @@ describe("Gmail system folders, reversible actions, shortcuts, and undo toasts",
     // Visit Spam folder -> verify spam fixture message
     await user.click(within(nav).getByRole("button", { name: /垃圾邮件/ }));
     expect(
-      await within(listRegion).findByRole("heading", { level: 1, name: "垃圾邮件" }),
+      await within(listRegion).findByRole("heading", { level: 1, name: "垃圾信箱" }),
     ).toBeInTheDocument();
     expect(
       await within(listRegion).findByText(
@@ -107,7 +107,7 @@ describe("Gmail system folders, reversible actions, shortcuts, and undo toasts",
     // Visit Trash folder -> verify trash fixture message
     await user.click(within(nav).getByRole("button", { name: /垃圾箱/ }));
     expect(
-      await within(listRegion).findByRole("heading", { level: 1, name: "垃圾箱" }),
+      await within(listRegion).findByRole("heading", { level: 1, name: "回收站" }),
     ).toBeInTheDocument();
     expect(
       await within(listRegion).findByText("【已过期】黑五云存储优惠券即将失效"),

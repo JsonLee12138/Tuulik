@@ -387,10 +387,6 @@ describe("Full-Page /settings Route & Panels (JSO-413)", () => {
       "aria-pressed",
       "true",
     );
-    expect(screen.getByRole("button", { name: /Back to Inbox/ })).toBeInTheDocument();
-    expect(
-      screen.getByRole("heading", { level: 1, name: /Tuulik Settings · General/ }),
-    ).toBeInTheDocument();
   });
 
   it("renders scrollable desktop settings sidebar container and overflow-safe dialog/sheet primitives", async () => {

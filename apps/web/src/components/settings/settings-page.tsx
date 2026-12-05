@@ -1,5 +1,4 @@
 import { useEffect } from "react";
-import { useTranslation } from "react-i18next";
 import {
   ArrowLeftIcon,
   BarChart3Icon,
@@ -22,6 +21,7 @@ import { NotificationPolicyPanel } from "@/components/settings/notification-poli
 import { RulesMemoryPanel } from "@/components/settings/rules-memory-panel";
 import {
   SETTINGS_TAB_ITEMS,
+  getSettingsTabMeta,
   type SettingsTab,
 } from "@/components/settings/settings-tabs";
 import { Button } from "@/components/ui/button";
@@ -55,52 +55,10 @@ export function SettingsPage({
   onTabChange,
   onReturnToInbox,
 }: SettingsPageProps) {
-  const { t } = useTranslation("workbench");
   const { resolvedTheme, toggleTheme } = useTheme();
   const aiRoutingQuery = useAiRoutingStatus({ enabled: activeTab === "ai" });
   const daemonQuery = useDaemonStatus({ enabled: activeTab === "rules" });
-
-  const tabMetaById: Record<
-    SettingsTab,
-    { label: string; shortLabel: string; description: string }
-  > = {
-    general: {
-      label: t("settingsPage.tabs.general.label"),
-      shortLabel: t("settingsPage.tabs.general.shortLabel"),
-      description: t("settingsPage.tabs.general.description"),
-    },
-    accounts: {
-      label: t("settingsPage.tabs.accounts.label"),
-      shortLabel: t("settingsPage.tabs.accounts.shortLabel"),
-      description: t("settingsPage.tabs.accounts.description"),
-    },
-    credentials: {
-      label: t("settingsPage.tabs.credentials.label"),
-      shortLabel: t("settingsPage.tabs.credentials.shortLabel"),
-      description: t("settingsPage.tabs.credentials.description"),
-    },
-    ai: {
-      label: t("settingsPage.tabs.ai.label"),
-      shortLabel: t("settingsPage.tabs.ai.shortLabel"),
-      description: t("settingsPage.tabs.ai.description"),
-    },
-    notifications: {
-      label: t("settingsPage.tabs.notifications.label"),
-      shortLabel: t("settingsPage.tabs.notifications.shortLabel"),
-      description: t("settingsPage.tabs.notifications.description"),
-    },
-    rules: {
-      label: t("settingsPage.tabs.rules.label"),
-      shortLabel: t("settingsPage.tabs.rules.shortLabel"),
-      description: t("settingsPage.tabs.rules.description"),
-    },
-    analytics: {
-      label: t("settingsPage.tabs.analytics.label"),
-      shortLabel: t("settingsPage.tabs.analytics.shortLabel"),
-      description: t("settingsPage.tabs.analytics.description"),
-    },
-  };
-  const activeMeta = tabMetaById[activeTab] ?? tabMetaById.general;
+  const activeMeta = getSettingsTabMeta(activeTab);
 
   useEffect(() => {
     let blockedOnCapture = false;
@@ -158,7 +116,7 @@ export function SettingsPage({
             className="h-8 shrink-0 gap-1.5 bg-background px-2.5 text-xs"
           >
             <ArrowLeftIcon className="size-3.5" aria-hidden="true" />
-            <span>{t("settingsPage.backToInbox")}</span>
+            <span>返回收件箱</span>
             <Kbd className="hidden h-4 px-1 text-[10px] sm:inline-flex">Esc</Kbd>
           </Button>
 
@@ -168,7 +126,7 @@ export function SettingsPage({
               aria-hidden="true"
             />
             <h1 className="truncate text-sm font-semibold tracking-tight text-foreground sm:text-base">
-              {t("settingsPage.title", { tab: activeMeta.label })}
+              Tuulik 设置 · {activeMeta.label}
             </h1>
           </div>
         </div>
@@ -177,11 +135,7 @@ export function SettingsPage({
           type="button"
           variant="ghost"
           size="icon-sm"
-          aria-label={
-            resolvedTheme === "dark"
-              ? t("settingsPage.switchToLight")
-              : t("settingsPage.switchToDark")
-          }
+          aria-label={resolvedTheme === "dark" ? "切换为浅色主题" : "切换为深色主题"}
           onClick={toggleTheme}
         >
           {resolvedTheme === "dark" ? (
@@ -196,17 +150,16 @@ export function SettingsPage({
       <div className="flex min-h-0 flex-1 flex-col overflow-hidden md:flex-row">
         {/* Desktop Sidebar Navigation */}
         <aside
-          aria-label={t("settingsPage.navRegionLabel")}
+          aria-label="设置分类导航"
           className="shrink-0 border-b border-border bg-sidebar/50 md:flex md:h-full md:min-h-0 md:w-56 md:flex-col md:overflow-hidden md:border-r md:border-b-0 lg:w-64"
         >
           <nav
-            aria-label={t("settingsPage.navMenuLabel")}
+            aria-label="设置菜单"
             className="flex gap-1 overflow-x-auto px-3 py-2 md:min-h-0 md:flex-1 md:flex-col md:overflow-x-visible md:overflow-y-auto md:p-3"
           >
             {SETTINGS_TAB_ITEMS.map((item) => {
               const Icon = TAB_ICONS[item.id];
               const isActive = activeTab === item.id;
-              const localizedTab = tabMetaById[item.id];
               return (
                 <button
                   key={item.id}
@@ -221,8 +174,8 @@ export function SettingsPage({
                   )}
                 >
                   <Icon className="size-4 shrink-0" aria-hidden="true" />
-                  <span className="truncate md:hidden">{localizedTab.shortLabel}</span>
-                  <span className="hidden truncate md:inline">{localizedTab.label}</span>
+                  <span className="truncate md:hidden">{item.shortLabel}</span>
+                  <span className="hidden truncate md:inline">{item.label}</span>
                 </button>
               );
             })}
@@ -234,7 +187,7 @@ export function SettingsPage({
           <div className="mx-auto w-full max-w-4xl space-y-5">
             <div className="space-y-1 border-b border-border pb-4">
               <p className="text-xs font-medium uppercase tracking-wider text-muted-foreground">
-                {t("settingsPage.eyebrow")}
+                Preferences & Control Plane
               </p>
               <p className="text-xs leading-relaxed text-muted-foreground">
                 {activeMeta.description}

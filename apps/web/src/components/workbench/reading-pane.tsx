@@ -109,7 +109,8 @@ export function ReadingPane({
   showBackButton = false,
   onBackToList,
 }: ReadingPaneProps) {
-  const { t } = useTranslation("reading");
+  const { t, i18n } = useTranslation("reading");
+  const currentLocale = i18n.resolvedLanguage ?? i18n.language;
   const transport = useTuulikTransport();
   const { resolvedTheme } = useTheme();
   const detailQuery = useMessageDetail(messageId);
@@ -173,8 +174,13 @@ export function ReadingPane({
     if (!detail || useDirectSanitizedSrc) {
       return "";
     }
-    return buildSandboxedMessageSrcDoc(detail, resolvedTheme, allowRemoteImages);
-  }, [detail, useDirectSanitizedSrc, resolvedTheme, allowRemoteImages]);
+    return buildSandboxedMessageSrcDoc(
+      detail,
+      resolvedTheme,
+      allowRemoteImages,
+      currentLocale,
+    );
+  }, [detail, useDirectSanitizedSrc, resolvedTheme, allowRemoteImages, currentLocale]);
 
   const setRemoteImagesForCurrentMessage = (allow: boolean) => {
     if (!detail) {

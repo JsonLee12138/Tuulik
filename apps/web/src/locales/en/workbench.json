@@ -35,51 +35,5 @@
     "noSubject": "(No subject)",
     "openMessage": "View Message",
     "quickReply": "View & Reply"
-  },
-  "settingsPage": {
-    "backToInbox": "Back to Inbox",
-    "title": "Tuulik Settings · {{tab}}",
-    "switchToLight": "Switch to light theme",
-    "switchToDark": "Switch to dark theme",
-    "navRegionLabel": "Settings category navigation",
-    "navMenuLabel": "Settings menu",
-    "eyebrow": "Preferences & Control Plane",
-    "tabs": {
-      "general": {
-        "label": "General & Appearance",
-        "shortLabel": "General",
-        "description": "Manage OS launch at login, background daemon behavior, and light/dark appearance"
-      },
-      "accounts": {
-        "label": "Mail Accounts",
-        "shortLabel": "Accounts",
-        "description": "Inspect connected account status, trigger sync, connect a new mailbox, or unlink local bindings"
-      },
-      "credentials": {
-        "label": "Credentials",
-        "shortLabel": "Credentials",
-        "description": "Manage locally encrypted mailbox tokens and AI service keys"
-      },
-      "ai": {
-        "label": "AI Engine",
-        "shortLabel": "AI Engine",
-        "description": "Configure dual-slot routing for L1 DecisionSlot (Laya/Jev) and L2 GenerativeSlot"
-      },
-      "notifications": {
-        "label": "Notification Policy",
-        "shortLabel": "Notifications",
-        "description": "Configure bundled summary cadence, quiet hours, and instant verification-code passthrough"
-      },
-      "rules": {
-        "label": "Rules & AI Memory",
-        "shortLabel": "Rules",
-        "description": "Review or revoke zero-token L0 hard rules and semantic correction memories"
-      },
-      "analytics": {
-        "label": "Analytics & Distillation",
-        "shortLabel": "Analytics",
-        "description": "Inspect L0 hit rate and token savings ledger, and run or roll back daily/weekly/monthly distillation"
-      }
-    }
   }
 }

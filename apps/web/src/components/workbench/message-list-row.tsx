@@ -214,7 +214,6 @@ export const MessageListRow = memo(function MessageListRow({
           className={cn(
             "pointer-events-none absolute inset-y-0 right-full z-10 flex items-center gap-0.5 pt-0.5 pr-0.5 pl-8 opacity-0 transition-opacity duration-150",
             "group-hover:pointer-events-auto group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:opacity-100 focus-within:pointer-events-auto focus-within:opacity-100",
-            "has-[[data-popup-open]]:pointer-events-auto has-[[data-popup-open]]:opacity-100 has-[[aria-expanded='true']]:pointer-events-auto has-[[aria-expanded='true']]:opacity-100",
           )}
         >
           <span
@@ -432,7 +431,7 @@ export const MessageListRow = memo(function MessageListRow({
             event.stopPropagation();
             onToggleMessageRead(message.id, !message.isRead);
           }}
-          className="text-muted-foreground opacity-70 transition-opacity hover:text-foreground focus-visible:opacity-100 group-hover:opacity-100"
+          className="text-muted-foreground opacity-70 transition-opacity hover:text-foreground focus-visible:opacity-100 group-hover:opacity-100 group-focus-within:opacity-100"
         >
           {message.isRead ? (
             <MailIcon className="size-3.5" aria-hidden="true" />

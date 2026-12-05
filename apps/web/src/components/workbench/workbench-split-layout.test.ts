@@ -78,4 +78,13 @@ describe("workbench-split-layout", () => {
     expect(narrow.messageListWidthPx).toBeGreaterThanOrEqual(200);
     expect(narrow.readingPaneWidthPx).toBeGreaterThanOrEqual(280);
   });
+
+  it("exposes isNarrowDesktopSplitWidth helper for containers below 621px", async () => {
+    const { isNarrowDesktopSplitWidth, getMinMessageListWidth } = await import(
+      "./workbench-split-layout"
+    );
+    expect(isNarrowDesktopSplitWidth(504)).toBe(true);
+    expect(isNarrowDesktopSplitWidth(621)).toBe(false);
+    expect(getMinMessageListWidth(504)).toBe(211);
+  });
 });

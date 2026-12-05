@@ -117,8 +117,6 @@ describe("MessageListRow v1 two-static-button layout & borderless frosted-glass 
     expect(overlay.className).toContain("group-hover:pointer-events-auto");
     expect(overlay.className).toContain("group-focus-within:opacity-100");
     expect(overlay.className).toContain("group-focus-within:pointer-events-auto");
-    expect(overlay.className).toContain("has-[[data-popup-open]]:opacity-100");
-    expect(overlay.className).toContain("has-[[aria-expanded='true']]:opacity-100");
     expect(overlay.className).not.toContain("border");
     expect(overlay.className).not.toContain("rounded-md");
     expect(overlay.className).not.toContain("shadow-sm");

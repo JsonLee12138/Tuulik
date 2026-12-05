@@ -208,6 +208,9 @@ export function useWorkbenchSplitLayout(isMobile: boolean) {
       setIsDraggingSplit(true);
 
       const onPointerMove = (moveEvent: PointerEvent) => {
+        if (isNarrowDesktopSplitWidth(containerWidth)) {
+          return;
+        }
         const nextWidth = clampMessageListWidth(
           startWidth + (moveEvent.clientX - startX),
           containerWidth,
@@ -218,7 +221,9 @@ export function useWorkbenchSplitLayout(isMobile: boolean) {
 
       const finishDrag = () => {
         cleanup();
-        saveStoredMessageListWidth(latestWidth);
+        if (!isNarrowDesktopSplitWidth(containerWidth)) {
+          saveStoredMessageListWidth(latestWidth);
+        }
       };
 
       const cleanup = () => {
@@ -269,21 +274,32 @@ export function useWorkbenchSplitLayout(isMobile: boolean) {
       }
       if (nextWidth !== null) {
         event.preventDefault();
-        setPreferredListWidthPx(nextWidth);
-        saveStoredMessageListWidth(nextWidth);
+        if (!isNarrowDesktopSplit) {
+          setPreferredListWidthPx(nextWidth);
+          saveStoredMessageListWidth(nextWidth);
+        }
       }
     },
-    [effectiveListWidthPx, maxListWidthPx, minListWidthPx, splitContainerWidthPx],
+    [
+      effectiveListWidthPx,
+      isNarrowDesktopSplit,
+      maxListWidthPx,
+      minListWidthPx,
+      splitContainerWidthPx,
+    ],
   );
 
   const handleSplitDoubleClick = useCallback(() => {
+    if (isNarrowDesktopSplit) {
+      return;
+    }
     const resetWidth = clampMessageListWidth(
       MESSAGE_LIST_DEFAULT_WIDTH_PX,
       splitContainerWidthPx,
     );
     setPreferredListWidthPx(resetWidth);
     saveStoredMessageListWidth(resetWidth);
-  }, [splitContainerWidthPx]);
+  }, [isNarrowDesktopSplit, splitContainerWidthPx]);
 
   return {
     splitContainerRef,

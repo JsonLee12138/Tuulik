@@ -64,5 +64,26 @@
     "reblock": "重新阻断远程图片",
     "load": "加载远程图片"
   },
-  "iframeTitle": "邮件正文：{{subject}}"
+  "iframeTitle": "邮件正文：{{subject}}",
+  "unsubscribe": {
+    "dismissAria": "关闭退订提示",
+    "errorTitle": "退订请求失败",
+    "retry": "重试退订",
+    "requestFallback": "退订请求执行失败，请稍后重试",
+    "rfc8058Title": "已通过 RFC 8058 一键退订",
+    "submittedTitle": "已提交退订",
+    "mailtoTitle": "需通过邮件客户端发送退订确认",
+    "mailtoBadge": "mailto 降级",
+    "openMailto": "打开邮件客户端退订",
+    "unsafeMailto": "已拦截不安全的退订协议或无效地址（仅允许 mailto:）",
+    "unsupportedTitle": "不支持自动退订",
+    "failedTitle": "退订未能完成"
+  },
+  "previewDoc": {
+    "detectedOtp": "检测到的验证码",
+    "remoteImagesAllowed": "远程图片状态：已仅对本封邮件开启按需加载（{{count}} 张外部图片已放行，脚本仍严格禁用）",
+    "remoteImagesBlocked": "远程图片状态：已阻断 {{count}} 张远程图片与潜在追踪像素",
+    "noRemoteImages": "本封邮件不含远程外部图片资源",
+    "emptyBody": "（空正文）"
+  }
 }

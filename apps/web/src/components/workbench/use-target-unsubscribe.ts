@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { i18n } from "@/lib/i18n";
 import { useUnsubscribeSender } from "@/services/queries/cleanup";
 import { sanitizeCredentialError } from "@/services/queries/credentials";
 import type { UnsubscribeSenderResult } from "@/services/transport";
@@ -82,7 +83,11 @@ export function useTargetUnsubscribe(
         seqRef.current === seq
       ) {
         setError(
-          sanitizeCredentialError(err, undefined, "退订请求执行失败，请稍后重试"),
+          sanitizeCredentialError(
+            err,
+            undefined,
+            i18n.t("reading:unsubscribe.requestFallback"),
+          ),
         );
       }
     } finally {
