@@ -408,7 +408,7 @@ export function SidebarNav({
                             data-folder-row={folder.role}
                             data-active={isRootActive}
                             className={cn(
-                              "group/folder-row flex h-8 w-full min-w-0 items-center rounded-md px-2 text-sm transition-colors hover:bg-sidebar-accent hover:text-sidebar-accent-foreground focus-within:ring-2 focus-within:ring-sidebar-ring",
+                              "group/folder-row flex h-8 w-full min-w-0 items-center rounded-md px-2.5 text-sm transition-colors hover:bg-sidebar-accent hover:text-sidebar-accent-foreground has-[[data-slot=sidebar-menu-button]:focus-visible]:ring-2 has-[[data-slot=sidebar-menu-button]:focus-visible]:ring-sidebar-ring",
                               isRootActive &&
                                 "bg-sidebar-accent font-medium text-sidebar-accent-foreground",
                             )}
@@ -444,7 +444,7 @@ export function SidebarNav({
                                       label: folderLabel,
                                     })
                               }
-                              className="ml-1 flex size-5 shrink-0 items-center justify-center rounded-sm bg-transparent text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-hidden focus-visible:ring-1 focus-visible:ring-sidebar-ring"
+                              className="ml-1 flex size-6 shrink-0 items-center justify-center rounded-sm bg-transparent text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-hidden focus-visible:ring-1 focus-visible:ring-sidebar-ring"
                             >
                               <ChevronRightIcon
                                 aria-hidden="true"

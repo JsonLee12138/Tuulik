@@ -651,6 +651,23 @@ describe("AddAccountDialog (Phase 2)", () => {
     expect(okStatus.textContent).not.toContain("ID (RFC 2971)");
     expect(okStatus.textContent).not.toContain("IDLE");
     expect(JSON.stringify(okStatus.textContent)).not.toContain(goodSecret);
+
+    // Non-throwing ok:false result also hides latency badge, capabilities, and raw server message
+    testSpy.mockResolvedValueOnce({
+      ok: false,
+      imapLatencyMs: 99,
+      detectedCapabilities: ["IMAP4REV1"],
+      message: "IMAP authentication failed for raw host",
+    });
+    await user.click(screen.getByRole("button", { name: "测试连接" }));
+    const resultFailedStatus = await screen.findByLabelText("连接测试结果");
+    expect(resultFailedStatus).toHaveTextContent("连接失败");
+    expect(resultFailedStatus).toHaveTextContent(
+      "邮箱登录凭证已失效，请在设置中重新授权或更新密码",
+    );
+    expect(resultFailedStatus.textContent).not.toContain("99 ms");
+    expect(resultFailedStatus.textContent).not.toContain("IMAP4REV1");
+    expect(resultFailedStatus.textContent).not.toContain("IMAP authentication failed");
   });
 
   it("sanitizes rawResult.message from startOAuthLogin before storing in MutationCache (JSO-414 #7)", async () => {
@@ -845,10 +862,12 @@ describe("AddAccountDialog (Phase 2)", () => {
   it("localizes provider presets, auth mode choices, and secret field guidance in en locale", async () => {
     const user = userEvent.setup();
     const { setAppLanguage } = await import("@/lib/i18n");
+    let unmountDialog: (() => void) | undefined;
     try {
       setAppLanguage("en");
       const transport = new BrowserMockTransport();
-      renderDialog(transport);
+      const rendered = renderDialog(transport);
+      unmountDialog = rendered.unmount;
 
       const grid = screen.getByLabelText("Popular mail provider presets");
       const qqBtn = within(grid).getByRole("button", { name: /QQ Mail/ });
@@ -869,6 +888,7 @@ describe("AddAccountDialog (Phase 2)", () => {
       expect(enStatus).toHaveTextContent("Connection successful");
       expect(enStatus).toHaveTextContent("Verified and ready to add.");
     } finally {
+      unmountDialog?.();
       setAppLanguage("zh-CN");
     }
   });
