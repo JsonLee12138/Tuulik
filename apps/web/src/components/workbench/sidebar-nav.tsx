@@ -1,12 +1,14 @@
+import { useState } from "react";
+import { Collapsible } from "@base-ui/react/collapsible";
 import {
   AlertTriangleIcon,
   ArchiveIcon,
   BellRingIcon,
   BookOpenCheckIcon,
+  ChevronRightIcon,
   CommandIcon,
   CpuIcon,
   InboxIcon,
-  MailIcon,
   MoonIcon,
   PlusIcon,
   SettingsIcon,
@@ -16,6 +18,7 @@ import {
   Trash2Icon,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
+import { ProviderIcon } from "@/components/icons/provider-icon";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Kbd } from "@/components/ui/kbd";
@@ -30,9 +33,11 @@ import {
   SidebarGroupLabel,
   SidebarHeader,
   SidebarMenu,
-  SidebarMenuBadge,
   SidebarMenuButton,
   SidebarMenuItem,
+  SidebarMenuSub,
+  SidebarMenuSubButton,
+  SidebarMenuSubItem,
   useSidebar,
 } from "@/components/ui/sidebar";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -42,7 +47,6 @@ import {
   formatHitRate,
   getCategoryDotClass,
   getLocalizedSyncStatusMeta,
-  getProviderLabel,
   getUrgencyMeta,
 } from "@/lib/format";
 import {
@@ -73,9 +77,7 @@ export interface SidebarNavProps {
   selectedCategoryId: string | null;
   selectedFolder?: FolderFilterRole;
   folderCounts?: FolderCounts;
-  onSelectUnifiedInbox: () => void;
-  onSelectFolder?: (folder: FolderFilterRole) => void;
-  onSelectAccount: (accountId: string) => void;
+  onSelectFolderScope: (folder: FolderFilterRole, accountId: string | null) => void;
   onSelectCategory: (categoryId: string) => void;
   onOpenCommandPalette: () => void;
   onOpenAddAccount: () => void;
@@ -109,6 +111,83 @@ function TuulikMark() {
   );
 }
 
+export const SIDEBAR_EXPANDED_FOLDER_STORAGE_KEY =
+  "tuulik.sidebarExpandedFolder";
+
+function readInitialExpandedFolder(): FolderFilterRole | null {
+  if (typeof window === "undefined") {
+    return "inbox";
+  }
+  try {
+    const stored = window.localStorage.getItem(
+      SIDEBAR_EXPANDED_FOLDER_STORAGE_KEY,
+    );
+    if (stored === "none") {
+      return null;
+    }
+    if (
+      stored === "inbox" ||
+      stored === "starred" ||
+      stored === "archive" ||
+      stored === "spam" ||
+      stored === "trash"
+    ) {
+      return stored;
+    }
+  } catch {
+    // Ignore storage read errors.
+  }
+  return "inbox";
+}
+
+function getFolderRootCount(
+  folderCounts: FolderCounts | undefined,
+  role: FolderFilterRole,
+): number | undefined {
+  if (!folderCounts) {
+    return undefined;
+  }
+  switch (role) {
+    case "inbox":
+      return folderCounts.inboxUnread;
+    case "starred":
+      return folderCounts.starredTotal;
+    case "archive":
+      return folderCounts.archiveTotal;
+    case "spam":
+      return folderCounts.spamTotal;
+    case "trash":
+      return folderCounts.trashTotal;
+    default:
+      return undefined;
+  }
+}
+
+function getAccountFolderCount(
+  folderCounts: FolderCounts | undefined,
+  accountId: string,
+  role: FolderFilterRole,
+): number | undefined {
+  if (!folderCounts?.byAccount) {
+    return undefined;
+  }
+  const bucket = folderCounts.byAccount[accountId];
+  switch (role) {
+    case "inbox":
+      return bucket?.inboxUnread ?? 0;
+    case "starred":
+      return bucket?.starredTotal ?? 0;
+    case "archive":
+      return bucket?.archiveTotal ?? 0;
+    case "spam":
+      return bucket?.spamTotal ?? 0;
+    case "trash":
+      return bucket?.trashTotal ?? 0;
+    default:
+      return undefined;
+  }
+}
+
 export function SidebarNav({
   accounts,
   accountsLoading,
@@ -122,9 +201,7 @@ export function SidebarNav({
   selectedCategoryId,
   selectedFolder = "inbox",
   folderCounts,
-  onSelectUnifiedInbox,
-  onSelectFolder,
-  onSelectAccount,
+  onSelectFolderScope,
   onSelectCategory,
   onOpenCommandPalette,
   onOpenAddAccount,
@@ -140,30 +217,21 @@ export function SidebarNav({
   const { resolvedTheme, toggleTheme } = useTheme();
   const { state, isMobile } = useSidebar();
   const isCollapsed = state === "collapsed" && !isMobile;
-  const isUnifiedActive =
-    selectedAccountId === null &&
-    selectedCategoryId === null &&
-    selectedFolder === "inbox";
-  const totalUnread = (accounts ?? []).reduce((sum, item) => sum + item.unreadCount, 0);
+  const [expandedFolder, setExpandedFolder] = useState<FolderFilterRole | null>(
+    () => readInitialExpandedFolder(),
+  );
   const pendingApprovalCount = daemonStatus?.pendingApprovalCount ?? 0;
 
-  const getFolderBadgeCount = (role: FolderFilterRole): number | undefined => {
-    if (!folderCounts) {
-      return undefined;
-    }
-    switch (role) {
-      case "inbox":
-        return folderCounts.inboxUnread;
-      case "starred":
-        return folderCounts.starredTotal;
-      case "archive":
-        return folderCounts.archiveTotal;
-      case "spam":
-        return folderCounts.spamTotal;
-      case "trash":
-        return folderCounts.trashTotal;
-      default:
-        return undefined;
+  const handleAccordionChange = (role: FolderFilterRole, nextOpen: boolean) => {
+    const nextValue = nextOpen ? role : null;
+    setExpandedFolder(nextValue);
+    try {
+      window.localStorage.setItem(
+        SIDEBAR_EXPANDED_FOLDER_STORAGE_KEY,
+        nextValue ?? "none",
+      );
+    } catch {
+      // Ignore storage write errors.
     }
   };
 
@@ -274,7 +342,7 @@ export function SidebarNav({
             aria-label={t("folders:sidebar.navLabel")}
             className="flex w-full min-w-0 flex-col gap-1 overflow-x-hidden py-1.5"
           >
-            {/* Unified Inbox & Accounts */}
+            {/* 5 Single-Open Accordion Mailbox Trees */}
             <SidebarGroup className="py-1 group-data-[collapsible=icon]:items-center">
               <SidebarGroupLabel className="flex items-center justify-between px-2.5 text-[11px] font-medium text-muted-foreground group-data-[collapsible=icon]:hidden">
                 <span>{t("folders:sidebar.accountsGroup")}</span>
@@ -293,86 +361,189 @@ export function SidebarNav({
               </SidebarGroupLabel>
               <SidebarGroupContent>
                 <SidebarMenu className="group-data-[collapsible=icon]:items-center">
-                  <SidebarMenuItem>
-                    <SidebarMenuButton
-                      isActive={isUnifiedActive}
-                      tooltip={
-                        totalUnread > 0
+                  {SYSTEM_FOLDER_LIST.map((folder) => {
+                    const isRootActive =
+                      selectedFolder === folder.role &&
+                      selectedAccountId === null &&
+                      selectedCategoryId === null;
+                    const isExpanded = !isCollapsed && expandedFolder === folder.role;
+                    const count = getFolderRootCount(folderCounts, folder.role);
+                    const folderLabel = getLocalizedFolderLabel(folder.role);
+                    const tooltipLabel =
+                      typeof count === "number" && count > 0
+                        ? folder.role === "inbox"
                           ? t("folders:sidebar.unifiedInboxTooltipUnread", {
-                              count: totalUnread,
+                              count,
                             })
-                          : t("folders:sidebar.unifiedInbox")
-                      }
-                      onClick={onSelectUnifiedInbox}
-                      className="h-8 px-2.5 group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:gap-0"
-                    >
-                      <InboxIcon className="size-4 shrink-0" aria-hidden="true" />
-                      <span className="truncate font-medium group-data-[collapsible=icon]:sr-only">
-                        {t("folders:sidebar.unifiedInbox")}
-                      </span>
-                    </SidebarMenuButton>
-                    {!isCollapsed && totalUnread > 0 && (
-                      <SidebarMenuBadge className="tabular-nums text-[11px]">
-                        {totalUnread}
-                      </SidebarMenuBadge>
-                    )}
-                  </SidebarMenuItem>
+                          : t("folders:sidebar.folderTooltipCount", {
+                              label: folderLabel,
+                              count,
+                            })
+                        : folderLabel;
 
-                  {accountsLoading && !isCollapsed && (
-                    <div
-                      className="space-y-1.5 px-2.5 py-1"
-                      aria-label={t("folders:sidebar.accountsLoading")}
-                    >
-                      <Skeleton className="h-7 w-full rounded-md" />
-                      <Skeleton className="h-7 w-5/6 rounded-md" />
-                    </div>
-                  )}
-
-                  {!accountsLoading &&
-                    !accountsError &&
-                    (accounts ?? []).map((account) => {
-                      const syncMeta = getLocalizedSyncStatusMeta(account.syncStatus);
-                      const isActive =
-                        selectedAccountId === account.id && selectedCategoryId === null;
-                      return (
-                        <SidebarMenuItem key={account.id}>
+                    return (
+                      <Collapsible.Root
+                        key={folder.role}
+                        open={isExpanded}
+                        onOpenChange={(nextOpen) =>
+                          handleAccordionChange(folder.role, nextOpen)
+                        }
+                        render={(props) => <SidebarMenuItem {...props} />}
+                      >
+                        <div className="flex w-full min-w-0 items-center gap-0.5 group-data-[collapsible=icon]:justify-center">
                           <SidebarMenuButton
-                            isActive={isActive}
-                            tooltip={`${account.displayName} (${account.email})`}
-                            onClick={() => onSelectAccount(account.id)}
-                            className="h-auto min-h-9 items-center px-2.5 py-1.5 group-data-[collapsible=icon]:min-h-0 group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:gap-0"
+                            isActive={isRootActive}
+                            data-folder-role={folder.role}
+                            tooltip={tooltipLabel}
+                            onClick={() => onSelectFolderScope(folder.role, null)}
+                            className="h-8 min-w-0 flex-1 px-2.5 group-data-[collapsible=icon]:flex-none group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:gap-0"
                           >
-                            <span className="relative flex size-4 shrink-0 items-center justify-center">
-                              <MailIcon className="size-3.5 text-muted-foreground" aria-hidden="true" />
-                              <span
+                            {renderFolderIcon(folder.role)}
+                            <span className="min-w-0 flex-1 truncate font-medium group-data-[collapsible=icon]:sr-only">
+                              {folderLabel}
+                            </span>
+                            {!isCollapsed && typeof count === "number" && count > 0 && (
+                              <div className="ml-auto shrink-0 text-xs tabular-nums text-muted-foreground">
+                                {count}
+                              </div>
+                            )}
+                          </SidebarMenuButton>
+                          {!isCollapsed && (
+                            <Collapsible.Trigger
+                              type="button"
+                              data-folder-toggle={folder.role}
+                              aria-label={
+                                isExpanded
+                                  ? t("folders:sidebar.collapseFolderAria", {
+                                      label: folderLabel,
+                                    })
+                                  : t("folders:sidebar.expandFolderAria", {
+                                      label: folderLabel,
+                                    })
+                              }
+                              className="flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-sidebar-ring focus-visible:outline-hidden group-data-[collapsible=icon]:hidden"
+                            >
+                              <ChevronRightIcon
                                 aria-hidden="true"
-                                title={syncMeta.label}
                                 className={cn(
-                                  "absolute -right-0.5 -bottom-0.5 size-1.5 rounded-full ring-2 ring-sidebar",
-                                  syncMeta.dotClass,
+                                  "size-3.5 transition-transform duration-150",
+                                  isExpanded && "rotate-90",
                                 )}
                               />
-                              <span className="sr-only">{syncMeta.label}</span>
-                            </span>
-                            <span className="flex min-w-0 flex-1 flex-col text-left leading-tight group-data-[collapsible=icon]:sr-only">
-                              <span className="truncate text-xs font-medium text-sidebar-foreground">
-                                {account.displayName}
-                              </span>
-                              {!isCollapsed && (
-                                <span className="truncate text-[11px] text-muted-foreground">
-                                  {getProviderLabel(account.providerId)} · {account.email}
-                                </span>
-                              )}
-                            </span>
-                          </SidebarMenuButton>
-                          {!isCollapsed && account.unreadCount > 0 && (
-                            <SidebarMenuBadge className="tabular-nums text-[11px]">
-                              {account.unreadCount}
-                            </SidebarMenuBadge>
+                            </Collapsible.Trigger>
                           )}
-                        </SidebarMenuItem>
-                      );
-                    })}
+                        </div>
+
+                        {!isCollapsed && (
+                          <Collapsible.Panel>
+                            <SidebarMenuSub
+                              data-folder-sub={folder.role}
+                              className="mr-0 pr-0"
+                            >
+                              {accountsLoading && (
+                                <div
+                                  className="space-y-1.5 py-1"
+                                  aria-label={t("folders:sidebar.accountsLoading")}
+                                >
+                                  <Skeleton className="h-7 w-full rounded-md" />
+                                  <Skeleton className="h-7 w-5/6 rounded-md" />
+                                </div>
+                              )}
+
+                              {!accountsLoading &&
+                                !accountsError &&
+                                (accounts ?? []).length === 0 && (
+                                  <div className="px-2 py-1 text-[11px] text-muted-foreground">
+                                    {t("folders:sidebar.emptyFolderAccounts")}
+                                  </div>
+                                )}
+
+                              {!accountsLoading &&
+                                !accountsError &&
+                                (accounts ?? []).map((account) => {
+                                  const syncMeta = getLocalizedSyncStatusMeta(
+                                    account.syncStatus,
+                                  );
+                                  const isSubActive =
+                                    selectedFolder === folder.role &&
+                                    selectedAccountId === account.id &&
+                                    selectedCategoryId === null;
+                                  const accountCount = getAccountFolderCount(
+                                    folderCounts,
+                                    account.id,
+                                    folder.role,
+                                  );
+                                  return (
+                                    <SidebarMenuSubItem key={account.id}>
+                                      <SidebarMenuSubButton
+                                        render={<button type="button" />}
+                                        size="sm"
+                                        isActive={isSubActive}
+                                        data-folder-role={folder.role}
+                                        data-account-id={account.id}
+                                        title={
+                                          typeof accountCount === "number"
+                                            ? t("folders:sidebar.folderAccountTooltip", {
+                                                account: account.displayName,
+                                                email: account.email,
+                                                label: folderLabel,
+                                                count: accountCount,
+                                              })
+                                            : `${account.displayName} (${account.email})`
+                                        }
+                                        onClick={() =>
+                                          onSelectFolderScope(folder.role, account.id)
+                                        }
+                                        className="h-auto min-h-8 w-full justify-start gap-2 px-2 py-1 text-left"
+                                      >
+                                        <span className="relative flex size-4 shrink-0 items-center justify-center">
+                                          <ProviderIcon
+                                            providerId={account.providerId}
+                                            size={14}
+                                          />
+                                          <span
+                                            aria-hidden="true"
+                                            title={syncMeta.label}
+                                            className={cn(
+                                              "absolute -right-0.5 -bottom-0.5 size-1.5 rounded-full ring-2 ring-sidebar",
+                                              syncMeta.dotClass,
+                                            )}
+                                          />
+                                          <span className="sr-only">
+                                            {syncMeta.label}
+                                          </span>
+                                        </span>
+                                        <div className="min-w-0 flex-1 leading-tight">
+                                          <span className="block truncate text-xs font-medium text-sidebar-foreground">
+                                            {account.displayName}
+                                          </span>
+                                          <span className="block truncate text-[10px] text-muted-foreground">
+                                            {account.email}
+                                          </span>
+                                        </div>
+                                        {typeof accountCount === "number" && (
+                                          <div
+                                            data-account-folder-count={accountCount}
+                                            className={cn(
+                                              "ml-auto shrink-0 text-xs tabular-nums",
+                                              accountCount > 0
+                                                ? "text-muted-foreground"
+                                                : "text-muted-foreground/60",
+                                            )}
+                                          >
+                                            {accountCount}
+                                          </div>
+                                        )}
+                                      </SidebarMenuSubButton>
+                                    </SidebarMenuSubItem>
+                                  );
+                                })}
+                            </SidebarMenuSub>
+                          </Collapsible.Panel>
+                        )}
+                      </Collapsible.Root>
+                    );
+                  })}
 
                   {isCollapsed && (
                     <SidebarMenuItem>
@@ -388,54 +559,6 @@ export function SidebarNav({
                       </SidebarMenuButton>
                     </SidebarMenuItem>
                   )}
-                </SidebarMenu>
-              </SidebarGroupContent>
-            </SidebarGroup>
-
-            <Separator className="mx-2.5 w-auto bg-sidebar-border group-data-[collapsible=icon]:mx-2" />
-
-            {/* System Folders */}
-            <SidebarGroup className="py-1 group-data-[collapsible=icon]:items-center">
-              <SidebarGroupLabel className="px-2.5 text-[11px] font-medium text-muted-foreground group-data-[collapsible=icon]:hidden">
-                <span>{t("folders:sidebar.foldersGroup")}</span>
-              </SidebarGroupLabel>
-              <SidebarGroupContent>
-                <SidebarMenu className="group-data-[collapsible=icon]:items-center">
-                  {SYSTEM_FOLDER_LIST.map((folder) => {
-                    const isActive =
-                      selectedFolder === folder.role &&
-                      selectedCategoryId === null;
-                    const count = getFolderBadgeCount(folder.role);
-                    const folderLabel = getLocalizedFolderLabel(folder.role);
-                    return (
-                      <SidebarMenuItem key={folder.role}>
-                        <SidebarMenuButton
-                          isActive={isActive}
-                          data-folder-role={folder.role}
-                          tooltip={
-                            typeof count === "number" && count > 0
-                              ? t("folders:sidebar.folderTooltipCount", {
-                                  label: folderLabel,
-                                  count,
-                                })
-                              : folderLabel
-                          }
-                          onClick={() => onSelectFolder?.(folder.role)}
-                          className="h-8 px-2.5 group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:gap-0"
-                        >
-                          {renderFolderIcon(folder.role)}
-                          <span className="truncate font-medium group-data-[collapsible=icon]:sr-only">
-                            {folderLabel}
-                          </span>
-                        </SidebarMenuButton>
-                        {!isCollapsed && typeof count === "number" && count > 0 && (
-                          <SidebarMenuBadge className="tabular-nums text-[11px]">
-                            {count}
-                          </SidebarMenuBadge>
-                        )}
-                      </SidebarMenuItem>
-                    );
-                  })}
                 </SidebarMenu>
               </SidebarGroupContent>
             </SidebarGroup>

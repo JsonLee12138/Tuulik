@@ -76,7 +76,7 @@ describe("Gmail system folders, reversible actions, shortcuts, and undo toasts",
     });
 
     // Visit Starred folder and confirm starred message is listed
-    await user.click(within(nav).getByRole("button", { name: /已加星标/ }));
+    await user.click(within(nav).getByRole("button", { name: /^已加星标/ }));
     expect(
       await within(listRegion).findByRole("heading", { level: 1, name: "已加星标" }),
     ).toBeInTheDocument();
@@ -85,7 +85,7 @@ describe("Gmail system folders, reversible actions, shortcuts, and undo toasts",
     ).toBeInTheDocument();
 
     // Visit Archive folder -> verify archived fixture message
-    await user.click(within(nav).getByRole("button", { name: /已归档/ }));
+    await user.click(within(nav).getByRole("button", { name: /^已归档/ }));
     expect(
       await within(listRegion).findByRole("heading", { level: 1, name: "已归档" }),
     ).toBeInTheDocument();
@@ -94,7 +94,7 @@ describe("Gmail system folders, reversible actions, shortcuts, and undo toasts",
     ).toBeInTheDocument();
 
     // Visit Spam folder -> verify spam fixture message
-    await user.click(within(nav).getByRole("button", { name: /垃圾信箱/ }));
+    await user.click(within(nav).getByRole("button", { name: /^垃圾信箱/ }));
     expect(
       await within(listRegion).findByRole("heading", { level: 1, name: "垃圾信箱" }),
     ).toBeInTheDocument();
@@ -105,7 +105,7 @@ describe("Gmail system folders, reversible actions, shortcuts, and undo toasts",
     ).toBeInTheDocument();
 
     // Visit Trash folder -> verify trash fixture message
-    await user.click(within(nav).getByRole("button", { name: /回收站/ }));
+    await user.click(within(nav).getByRole("button", { name: /^回收站/ }));
     expect(
       await within(listRegion).findByRole("heading", { level: 1, name: "回收站" }),
     ).toBeInTheDocument();
@@ -161,7 +161,7 @@ describe("Gmail system folders, reversible actions, shortcuts, and undo toasts",
       ).not.toBeInTheDocument();
     });
 
-    await user.click(within(nav).getByRole("button", { name: /已归档/ }));
+    await user.click(within(nav).getByRole("button", { name: /^已归档/ }));
     expect(
       await within(listRegion).findByText("登录校验验证码 849216（5 分钟内有效）"),
     ).toBeInTheDocument();
@@ -189,7 +189,7 @@ describe("Gmail system folders, reversible actions, shortcuts, and undo toasts",
     });
 
     // Switch to Trash -> Restore back to Inbox
-    await user.click(within(nav).getByRole("button", { name: /回收站/ }));
+    await user.click(within(nav).getByRole("button", { name: /^回收站/ }));
     expect(
       await within(listRegion).findByText("登录校验验证码 849216（5 分钟内有效）"),
     ).toBeInTheDocument();
@@ -205,7 +205,7 @@ describe("Gmail system folders, reversible actions, shortcuts, and undo toasts",
     });
 
     // Switch back to Inbox -> Report Spam on second message -> Mark Not Spam in Spam folder
-    await user.click(within(nav).getByRole("button", { name: /^收件箱/ }));
+    await user.click(within(nav).getByRole("button", { name: /^全部邮件/ }));
     expect(
       await within(listRegion).findByText("登录校验验证码 849216（5 分钟内有效）"),
     ).toBeInTheDocument();
@@ -221,7 +221,7 @@ describe("Gmail system folders, reversible actions, shortcuts, and undo toasts",
       ).not.toBeInTheDocument();
     });
 
-    await user.click(within(nav).getByRole("button", { name: /垃圾信箱/ }));
+    await user.click(within(nav).getByRole("button", { name: /^垃圾信箱/ }));
     expect(
       await within(listRegion).findByText("登录校验验证码 849216（5 分钟内有效）"),
     ).toBeInTheDocument();
@@ -237,7 +237,7 @@ describe("Gmail system folders, reversible actions, shortcuts, and undo toasts",
       ).not.toBeInTheDocument();
     });
 
-    await user.click(within(nav).getByRole("button", { name: /^收件箱/ }));
+    await user.click(within(nav).getByRole("button", { name: /^全部邮件/ }));
     expect(
       await within(listRegion).findByText("登录校验验证码 849216（5 分钟内有效）"),
     ).toBeInTheDocument();
@@ -348,7 +348,7 @@ describe("Gmail system folders, reversible actions, shortcuts, and undo toasts",
         name: "加星标：登录校验验证码 849216（5 分钟内有效）",
       }),
     );
-    await user.click(within(nav).getByRole("button", { name: /已加星标/ }));
+    await user.click(within(nav).getByRole("button", { name: /^已加星标/ }));
     await user.click(
       await within(listRegion).findByText("登录校验验证码 849216（5 分钟内有效）"),
     );
@@ -407,11 +407,11 @@ describe("Gmail system folders, reversible actions, shortcuts, and undo toasts",
     });
 
     // Verify archived message is back in Archive folder (and NOT back in Inbox)
-    await user.click(within(nav).getByRole("button", { name: /已归档/ }));
+    await user.click(within(nav).getByRole("button", { name: /^已归档/ }));
     expect(
       await within(listRegion).findByText("登录校验验证码 849216（5 分钟内有效）"),
     ).toBeInTheDocument();
-    await user.click(within(nav).getByRole("button", { name: /^收件箱/ }));
+    await user.click(within(nav).getByRole("button", { name: /^全部邮件/ }));
     expect(
       within(listRegion).queryByText("登录校验验证码 849216（5 分钟内有效）"),
     ).not.toBeInTheDocument();

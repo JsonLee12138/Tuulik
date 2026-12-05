@@ -5,7 +5,7 @@
 //! full account deletion. All external payloads enforce `camelCase` JSON and
 //! redact secret material from [`fmt::Debug`] with `zeroize` cleanup on drop.
 
-use std::fmt;
+use std::{collections::BTreeMap, fmt};
 
 use serde::{Deserialize, Serialize};
 use zeroize::{Zeroize, ZeroizeOnDrop};
@@ -20,10 +20,23 @@ pub struct GetFolderCountsRequest {
     pub account_id: Option<String>,
 }
 
-/// Polish Sprint Contract #1 response payload: `get_folder_counts`.
+/// Per-account system folder counts returned inside
+/// [`FolderCountsDto::by_account`].
 #[derive(
     Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize,
 )]
+#[serde(rename_all = "camelCase")]
+pub struct AccountFolderCountsDto {
+    pub inbox_unread: u64,
+    pub inbox_total: u64,
+    pub starred_total: u64,
+    pub archive_total: u64,
+    pub spam_total: u64,
+    pub trash_total: u64,
+}
+
+/// Polish Sprint Contract #1 response payload: `get_folder_counts`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FolderCountsDto {
     pub inbox_unread: u64,
@@ -32,6 +45,8 @@ pub struct FolderCountsDto {
     pub archive_total: u64,
     pub spam_total: u64,
     pub trash_total: u64,
+    #[serde(default)]
+    pub by_account: BTreeMap<String, AccountFolderCountsDto>,
 }
 
 /// Polish Sprint Contract #2 request payload: `set_message_starred`.

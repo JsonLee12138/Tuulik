@@ -178,7 +178,7 @@ export function TuulikWorkbench({
       ? (initialNav.target.categoryId ?? null)
       : null,
   );
-  const folderCountsQuery = useFolderCounts(selectedAccountId ?? undefined);
+  const folderCountsQuery = useFolderCounts();
   const folderSyncStatesQuery = useFolderSyncStates(selectedAccountId ?? undefined);
   const [unreadOnly, setUnreadOnly] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
@@ -703,30 +703,9 @@ export function TuulikWorkbench({
     setMobilePane,
   });
 
-  const handleSelectUnifiedInbox = useCallback(() => {
-    setSelectedFolder("inbox");
-    setSelectedAccountId(null);
-    setSelectedCategoryId(null);
-    setSelectedMessageId(null);
-    setQuickReplyIntent(null);
-    clearSelection();
-    setMobilePane("list");
-  }, [clearSelection]);
-
-  const handleSelectFolder = useCallback(
-    (folder: FolderFilterRole) => {
+  const handleSelectFolderScope = useCallback(
+    (folder: FolderFilterRole, accountId: string | null) => {
       setSelectedFolder(folder);
-      setSelectedCategoryId(null);
-      setSelectedMessageId(null);
-      setQuickReplyIntent(null);
-      clearSelection();
-      setMobilePane("list");
-    },
-    [clearSelection],
-  );
-
-  const handleSelectAccount = useCallback(
-    (accountId: string) => {
       setSelectedAccountId(accountId);
       setSelectedCategoryId(null);
       setSelectedMessageId(null);
@@ -1176,9 +1155,7 @@ export function TuulikWorkbench({
           selectedCategoryId={selectedCategoryId}
           selectedFolder={selectedFolder}
           folderCounts={folderCountsQuery.data}
-          onSelectUnifiedInbox={handleSelectUnifiedInbox}
-          onSelectFolder={handleSelectFolder}
-          onSelectAccount={handleSelectAccount}
+          onSelectFolderScope={handleSelectFolderScope}
           onSelectCategory={handleSelectCategory}
           onOpenCommandPalette={() => setCommandOpen(true)}
           onOpenAddAccount={() => setAddAccountOpen(true)}
@@ -1369,8 +1346,7 @@ export function TuulikWorkbench({
         categories={categories}
         pendingApprovalCount={daemonQuery.data?.pendingApprovalCount ?? 0}
         batchMode={batchMode}
-        onSelectUnifiedInbox={handleSelectUnifiedInbox}
-        onSelectAccount={handleSelectAccount}
+        onSelectFolderScope={handleSelectFolderScope}
         onSelectCategory={handleSelectCategory}
         onSelectSearchHit={handleSelectSearchHit}
         onOpenAddAccount={() => setAddAccountOpen(true)}

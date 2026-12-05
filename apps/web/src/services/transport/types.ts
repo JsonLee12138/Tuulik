@@ -698,6 +698,15 @@ export interface GetFolderCountsInput {
   accountId?: string;
 }
 
+export interface AccountFolderCounts {
+  inboxUnread: number;
+  inboxTotal: number;
+  starredTotal: number;
+  archiveTotal: number;
+  spamTotal: number;
+  trashTotal: number;
+}
+
 export interface FolderCounts {
   inboxUnread: number;
   inboxTotal: number;
@@ -705,6 +714,7 @@ export interface FolderCounts {
   archiveTotal: number;
   spamTotal: number;
   trashTotal: number;
+  byAccount?: Record<string, AccountFolderCounts>;
 }
 
 export interface SetMessageStarredInput {

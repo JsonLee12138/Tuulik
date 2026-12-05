@@ -46,6 +46,7 @@ import { useSearchMessages } from "@/services/queries/messages";
 import type {
   AccountSummary,
   CategorySummary,
+  FolderFilterRole,
   MessageSearchHit,
 } from "@/services/transport";
 
@@ -56,8 +57,7 @@ export interface CommandPaletteProps {
   categories: CategorySummary[];
   pendingApprovalCount: number;
   batchMode: boolean;
-  onSelectUnifiedInbox: () => void;
-  onSelectAccount: (accountId: string) => void;
+  onSelectFolderScope: (folder: FolderFilterRole, accountId: string | null) => void;
   onSelectCategory: (categoryId: string) => void;
   onSelectSearchHit: (hit: MessageSearchHit) => void;
   onOpenAddAccount: () => void;
@@ -86,8 +86,7 @@ export function CommandPalette({
   categories,
   pendingApprovalCount,
   batchMode,
-  onSelectUnifiedInbox,
-  onSelectAccount,
+  onSelectFolderScope,
   onSelectCategory,
   onSelectSearchHit,
   onOpenAddAccount,
@@ -158,10 +157,10 @@ export function CommandPalette({
     {
       id: "unified",
       label: t("dialogs:commandPalette.commands.unified"),
-      keywords: "合并收件箱 unified inbox all",
-      shortcut: "Unified",
+      keywords: "全部邮件 all mail inbox",
+      shortcut: "All Mail",
       icon: InboxIcon,
-      onSelect: onSelectUnifiedInbox,
+      onSelect: () => onSelectFolderScope("inbox", null),
     },
     {
       id: "add-account",
@@ -446,7 +445,9 @@ export function CommandPalette({
                   <CommandItem
                     key={account.id}
                     value={`account-${account.id}`}
-                    onSelect={() => runAndClose(() => onSelectAccount(account.id))}
+                    onSelect={() =>
+                      runAndClose(() => onSelectFolderScope("inbox", account.id))
+                    }
                   >
                     <MailIcon aria-hidden="true" />
                     <span className="truncate">{account.displayName}</span>

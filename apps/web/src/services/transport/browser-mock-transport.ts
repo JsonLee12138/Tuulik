@@ -1,5 +1,6 @@
 import type {
   AccountSummary,
+  AccountFolderCounts,
   AccountSyncError,
   AiEngineConfig,
   AiProbeResult,
@@ -2024,15 +2025,17 @@ export class BrowserMockTransport implements TuulikTransport {
               new Date(b.receivedAt).getTime() - new Date(a.receivedAt).getTime(),
           );
       case "all":
-        return [
-          ...this.messages,
-          ...this.archivedMessages,
-          ...this.spamMessages,
-          ...this.trashedMessages,
-        ].sort(
-          (a, b) =>
-            new Date(b.receivedAt).getTime() - new Date(a.receivedAt).getTime(),
-        );
+        return [...this.messages, ...this.archivedMessages]
+          .filter(
+            (message) =>
+              message.folderRole !== "trash" &&
+              message.folderRole !== "spam" &&
+              (message.folderRole as string) !== "expunged",
+          )
+          .sort(
+            (a, b) =>
+              new Date(b.receivedAt).getTime() - new Date(a.receivedAt).getTime(),
+          );
     }
   }
 
@@ -3210,10 +3213,57 @@ export class BrowserMockTransport implements TuulikTransport {
     const spamMessages = this.spamMessages.filter(matchesAccount);
     const trashedMessages = this.trashedMessages.filter(matchesAccount);
 
-    const inboxUnread = inboxMessages.filter((msg) => !msg.isRead).length;
-    const starredTotal = [...inboxMessages, ...archivedMessages].filter(
-      (msg) => msg.isStarred,
-    ).length;
+    const byAccount: Record<string, AccountFolderCounts> = {};
+    const ensureBucket = (id: string): AccountFolderCounts => {
+      let bucket = byAccount[id];
+      if (!bucket) {
+        bucket = {
+          inboxUnread: 0,
+          inboxTotal: 0,
+          starredTotal: 0,
+          archiveTotal: 0,
+          spamTotal: 0,
+          trashTotal: 0,
+        };
+        byAccount[id] = bucket;
+      }
+      return bucket;
+    };
+
+    let inboxUnread = 0;
+    let starredTotal = 0;
+
+    for (const msg of inboxMessages) {
+      const bucket = ensureBucket(msg.accountId);
+      bucket.inboxTotal += 1;
+      if (!msg.isRead) {
+        inboxUnread += 1;
+        bucket.inboxUnread += 1;
+      }
+      if (msg.isStarred) {
+        starredTotal += 1;
+        bucket.starredTotal += 1;
+      }
+    }
+
+    for (const msg of archivedMessages) {
+      const bucket = ensureBucket(msg.accountId);
+      bucket.archiveTotal += 1;
+      if (msg.isStarred) {
+        starredTotal += 1;
+        bucket.starredTotal += 1;
+      }
+    }
+
+    for (const msg of spamMessages) {
+      const bucket = ensureBucket(msg.accountId);
+      bucket.spamTotal += 1;
+    }
+
+    for (const msg of trashedMessages) {
+      const bucket = ensureBucket(msg.accountId);
+      bucket.trashTotal += 1;
+    }
 
     return {
       inboxUnread,
@@ -3222,6 +3272,7 @@ export class BrowserMockTransport implements TuulikTransport {
       archiveTotal: archivedMessages.length,
       spamTotal: spamMessages.length,
       trashTotal: trashedMessages.length,
+      byAccount,
     };
   }
 
