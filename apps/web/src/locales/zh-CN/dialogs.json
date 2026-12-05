@@ -230,6 +230,9 @@
     "approvalTitle": "将进入待审批列表",
     "approvalDescription": "提交后不会立刻销毁邮件，而是进入待审批列表，等待您通过系统身份验证后执行。",
     "warningTitle": "安全提示",
+    "permanentWarning": "永久删除不可恢复：确认后将提交至合并审批队列，需经系统身份验证后方可执行。",
+    "guardProtectionWarning": "CleanupGuard 保护规则已生效，星标与白名单保护邮件将被安全跳过。",
+    "emptyScopeWarning": "当前筛选条件下没有可执行的清理目标。",
     "topSendersLabel": "Top 发件人分布",
     "senderCount": "{{count}} 封",
     "emptyTitle": "当前没有可执行清理的邮件",
@@ -239,6 +242,7 @@
     "expungeConfirm": "我确认永久删除这 {{count}} 封邮件，此操作不可恢复",
     "executionErrorTitle": "执行清理失败",
     "executionErrorFallback": "执行批量清理失败，请稍后重试",
+    "itemErrorFallback": "该邮件暂时无法清理，请稍后重试",
     "resultAriaLabel": "清理执行结果",
     "queuedTitle": "已加入合并审批队列（pending_batch_review）",
     "queuedBadge": "待审 {{count}} 封",
@@ -430,6 +434,19 @@
       "rejected": "已驳回",
       "failed": "执行失败"
     }
+  },
+  "cleanupErrors": {
+    "categoryRequired": "请先选择一个 AI 分类或勾选要清理的邮件后再执行预览。",
+    "emptyTarget": "未指定可清理的目标邮件，请先勾选邮件或确认当前分类下存在可清理项目。",
+    "readFilterConflict": "不能同时筛选「仅未读」和「仅已读」邮件，请调整筛选条件后重试。",
+    "approvalRequired": "永久删除等高危清理操作需进入审批队列并完成系统身份验证后方可执行。",
+    "protectedByGuard": "该邮件受 CleanupGuard 星标或发件人白名单保护，已自动跳过清理。",
+    "messageNotFound": "目标邮件已不存在或已被彻底删除，请刷新列表后重试。",
+    "remoteSyncPending": "远端邮箱同步尚未完成或存在同步锁冲突，已保留原邮件，请先同步文件夹后重试。",
+    "invalidInput": "清理参数无效，请检查筛选条件与作用范围后重试。",
+    "authFailed": "邮箱账号授权已过期或认证失败，请前往设置重新授权后再试。",
+    "networkError": "网络连接超时或邮局服务暂不可达，请检查网络后重试。",
+    "serviceBusy": "本地队列或邮局服务正忙，请稍后重试。"
   },
   "queryErrors": {
     "cleanupPreviewFailed": "生成清理预览失败，请稍后重试",

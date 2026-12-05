@@ -75,7 +75,7 @@
   "cleanupBar": {
     "regionLabel": "Category bulk cleanup toolbar",
     "toggleButton": "Cleanup & Unsubscribe",
-    "unifiedInbox": "Unified Inbox",
+    "noCategorySelected": "No category selected",
     "selectedCountBadge": "{{count}} checked",
     "selectedScopeLabel": "{{count}} manually selected messages",
     "filteredSuffix": " (filtered)",
@@ -96,7 +96,7 @@
     "senderPlaceholder": "Filter by sender email (e.g. promo@)",
     "clearSender": "Clear sender filter",
     "resetFilters": "Reset filters",
-    "scopeSelected": "Scope: {{count}} selected messages",
+    "scopeSelected": "Scope: {{count}} selected message(s)",
     "scopeTitle": "Scope: {{title}}",
     "batchArchive": "Archive All",
     "batchTrash": "Move All to Trash",

@@ -75,7 +75,7 @@
   "cleanupBar": {
     "regionLabel": "分类批量清理工具栏",
     "toggleButton": "批量清理与退订",
-    "unifiedInbox": "合并收件箱",
+    "noCategorySelected": "未选择分类",
     "selectedCountBadge": "已勾选 {{count}} 封",
     "selectedScopeLabel": "已手动勾选 {{count}} 封邮件",
     "filteredSuffix": "（已筛选）",
@@ -96,7 +96,7 @@
     "senderPlaceholder": "按发件人邮箱筛选（如 promo@）",
     "clearSender": "清空发件人筛选",
     "resetFilters": "重置条件",
-    "scopeSelected": "作用范围：已勾选 {{count}} 封（selectedMessages）",
+    "scopeSelected": "作用范围：已勾选 {{count}} 封",
     "scopeTitle": "作用范围：{{title}}",
     "batchArchive": "批量归档",
     "batchTrash": "批量移至回收站",
