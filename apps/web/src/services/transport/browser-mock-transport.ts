@@ -2868,6 +2868,8 @@ export class BrowserMockTransport implements TuulikTransport {
       throw new Error("不能同时筛选「仅未读」与「仅已读」");
     }
 
+    const normalizedCategoryId = input.categoryId?.trim() ?? "";
+
     let pool: MessageDetail[];
     if (input.scope === "trash") {
       pool = this.trashedMessages;
@@ -2880,6 +2882,9 @@ export class BrowserMockTransport implements TuulikTransport {
         ...this.trashedMessages,
       ].filter((msg) => requestedIds.has(msg.id));
     } else {
+      if (!normalizedCategoryId) {
+        throw new Error("categoryId is required when scope is `category`");
+      }
       pool = this.messages;
     }
 
@@ -2888,7 +2893,7 @@ export class BrowserMockTransport implements TuulikTransport {
       if (input.accountId && msg.accountId !== input.accountId) {
         return false;
       }
-      if (input.categoryId && msg.categoryId !== input.categoryId) {
+      if (normalizedCategoryId && msg.categoryId !== normalizedCategoryId) {
         return false;
       }
       if (

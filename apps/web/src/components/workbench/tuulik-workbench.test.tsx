@@ -1691,6 +1691,14 @@ describe("TuulikWorkbench Phase 2 Unified Inbox & Sandbox", () => {
       expect(listCol.className).toContain("shrink");
       expect(listCol.style.width).toBe("211px");
 
+      // Cleanup bar is hidden in unified inbox; select an AI category first
+      expect(
+        screen.queryByRole("region", { name: "分类批量清理工具栏" }),
+      ).not.toBeInTheDocument();
+      const nav = screen.getByRole("navigation", { name: "Tuulik 导航栏" });
+      await user.click(within(nav).getByRole("button", { name: /营销推广/ }));
+      await screen.findByRole("heading", { level: 1, name: "营销推广" });
+
       const cleanupBar = screen.getByRole("region", { name: "分类批量清理工具栏" });
       await user.click(within(cleanupBar).getByRole("button", { name: "批量清理与退订" }));
       const expandedCleanup = cleanupBar.querySelector(".max-h-\\[34svh\\]");

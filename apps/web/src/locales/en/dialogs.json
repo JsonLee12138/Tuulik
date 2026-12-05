@@ -230,6 +230,9 @@
     "approvalTitle": "Will enter approval queue",
     "approvalDescription": "Messages will not be destroyed immediately. The batch enters the review queue awaiting your system authentication.",
     "warningTitle": "Safety notice",
+    "permanentWarning": "Permanent deletion cannot be undone. Confirmed items enter the review queue and require system authentication before execution.",
+    "guardProtectionWarning": "CleanupGuard protection rules are active; starred and whitelisted messages will be safely skipped.",
+    "emptyScopeWarning": "No eligible cleanup targets match the current filters.",
     "topSendersLabel": "Top senders",
     "senderCount": "{{count}} msg(s)",
     "emptyTitle": "No eligible messages to clean up",
@@ -239,6 +242,7 @@
     "expungeConfirm": "I confirm permanently deleting these {{count}} message(s); this cannot be undone",
     "executionErrorTitle": "Cleanup execution failed",
     "executionErrorFallback": "Failed to execute bulk cleanup. Please try again.",
+    "itemErrorFallback": "This message could not be cleaned up right now. Please try again later.",
     "resultAriaLabel": "Cleanup execution result",
     "queuedTitle": "Queued for review (pending_batch_review)",
     "queuedBadge": "{{count}} pending",
@@ -430,6 +434,19 @@
       "rejected": "Rejected",
       "failed": "Failed"
     }
+  },
+  "cleanupErrors": {
+    "categoryRequired": "Please select an AI category or check specific messages before previewing cleanup.",
+    "emptyTarget": "No target messages selected for cleanup. Select at least one message or verify the current category.",
+    "readFilterConflict": "Cannot filter by both unread-only and read-only at the same time. Adjust your filters and try again.",
+    "approvalRequired": "High-risk cleanup actions such as permanent deletion require approval queue review and system authentication.",
+    "protectedByGuard": "This message is protected by CleanupGuard (starred or whitelisted sender) and was skipped.",
+    "messageNotFound": "The target message no longer exists or has already been permanently deleted. Refresh the list and try again.",
+    "remoteSyncPending": "Remote mailbox sync is still pending or locked. The original message was preserved—please sync the folder and try again.",
+    "invalidInput": "Invalid cleanup parameters. Check your scope and filters, then try again.",
+    "authFailed": "Mailbox authorization expired or authentication failed. Re-authorize your account in Settings and try again.",
+    "networkError": "Network connection timed out or the mail server is unreachable. Check your connection and try again.",
+    "serviceBusy": "The local queue or mail server is busy. Please try again shortly."
   },
   "queryErrors": {
     "cleanupPreviewFailed": "Failed to generate cleanup preview. Please try again later.",

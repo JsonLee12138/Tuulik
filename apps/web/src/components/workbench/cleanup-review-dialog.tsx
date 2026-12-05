@@ -41,9 +41,9 @@ import { handleRadioGroupKeyDown } from "@/lib/radiogroup-key";
 import { cn } from "@/lib/utils";
 import {
   cleanupPlanQueryOptions,
+  formatCleanupError,
   useExecuteCleanup,
 } from "@/services/queries/cleanup";
-import { sanitizeCredentialError } from "@/services/queries/credentials";
 import type {
   CleanupAction,
   CleanupExecutionResult,
@@ -231,11 +231,7 @@ function CleanupReviewDialogBody({
       }
     } catch (error) {
       setExecutionError(
-        sanitizeCredentialError(
-          error,
-          undefined,
-          t("cleanupReview.executionErrorFallback"),
-        ),
+        formatCleanupError(error, t("cleanupReview.executionErrorFallback")),
       );
     } finally {
       inFlightRef.current = false;
@@ -408,9 +404,8 @@ function CleanupReviewDialogBody({
           <AlertTitle>{t("cleanupReview.planErrorTitle")}</AlertTitle>
           <AlertDescription className="mt-1 space-y-2 text-xs">
             <p>
-              {sanitizeCredentialError(
+              {formatCleanupError(
                 planQuery.error,
-                undefined,
                 t("cleanupReview.planErrorFallback"),
               )}
             </p>
@@ -504,7 +499,7 @@ function CleanupReviewDialogBody({
             </Alert>
           )}
 
-          {plan.warning && (
+          {(isExpunge || plan.requiresApprovalQueue || plan.warning) && (
             <Alert
               variant={isExpunge ? "destructive" : "default"}
               className="py-2.5"
@@ -513,7 +508,14 @@ function CleanupReviewDialogBody({
               <AlertTitle className="text-xs font-semibold">
                 {t("cleanupReview.warningTitle")}
               </AlertTitle>
-              <AlertDescription className="text-xs">{plan.warning}</AlertDescription>
+              <AlertDescription className="text-xs">
+                {isExpunge || plan.requiresApprovalQueue
+                  ? t("cleanupReview.permanentWarning")
+                  : plan.excludedStarredCount > 0 ||
+                      plan.excludedWhitelistCount > 0
+                    ? t("cleanupReview.guardProtectionWarning")
+                    : t("cleanupReview.emptyScopeWarning")}
+              </AlertDescription>
             </Alert>
           )}
 
@@ -728,7 +730,9 @@ function CleanupReviewDialogBody({
                         <code className="font-mono font-semibold">
                           {errItem.messageId}
                         </code>
-                        <span>：{errItem.message}</span>
+                        <span>
+                          ：{formatCleanupError(errItem.message, t("cleanupReview.itemErrorFallback"))}
+                        </span>
                       </li>
                     ))}
                   </ul>

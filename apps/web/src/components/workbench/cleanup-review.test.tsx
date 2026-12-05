@@ -3,7 +3,11 @@ import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { AppProviders } from "@/components/providers";
+import { i18n } from "@/lib/i18n";
+import { formatCleanupError } from "@/services/queries/cleanup";
 import { BrowserMockTransport, type TuulikTransport } from "@/services/transport";
+import { CategoryCleanupBar } from "./category-cleanup-bar";
+import { CleanupReviewDialog } from "./cleanup-review-dialog";
 import { TuulikWorkbench } from "./tuulik-workbench";
 
 function createTestQueryClient() {
@@ -174,7 +178,7 @@ describe("Phase 4A Mark-and-Review Unified Bulk Cleanup", () => {
     ).toBeInTheDocument();
     expect(within(partialResult).getByText("msg-promo-cloud-07")).toBeInTheDocument();
     expect(
-      within(partialResult).getByText(/远端 IMAP UID 同步锁冲突/),
+      within(partialResult).getByText(/远端邮箱同步尚未完成或存在同步锁冲突/),
     ).toBeInTheDocument();
   });
 
@@ -411,5 +415,322 @@ describe("Phase 4A Mark-and-Review Unified Bulk Cleanup", () => {
     expect(
       within(cleanupBar).getByLabelText("按发件人邮箱筛选"),
     ).toBeDisabled();
+  });
+
+  it("hides CategoryCleanupBar in unified inbox/account views and shows it only for category or manual selection", async () => {
+    const user = userEvent.setup();
+    renderWorkbench(new BrowserMockTransport());
+
+    await screen.findByRole("list", { name: "邮件会话列表" });
+    expect(
+      screen.queryByRole("region", { name: "分类批量清理工具栏" }),
+    ).not.toBeInTheDocument();
+
+    const nav = screen.getByRole("navigation", { name: "Tuulik 导航栏" });
+    await user.click(within(nav).getByRole("button", { name: /个人主邮箱/ }));
+    expect(
+      screen.queryByRole("region", { name: "分类批量清理工具栏" }),
+    ).not.toBeInTheDocument();
+
+    // Selecting messages in batch mode reveals CategoryCleanupBar; clearing hides it
+    await user.click(within(nav).getByRole("button", { name: /合并收件箱/ }));
+    await user.click(screen.getByRole("button", { name: "批量选择" }));
+    const batchBar = screen.getByRole("region", { name: "批量操作栏" });
+    await user.click(
+      within(batchBar).getByRole("checkbox", { name: "全选当前列表邮件" }),
+    );
+    expect(
+      screen.getByRole("region", { name: "分类批量清理工具栏" }),
+    ).toBeInTheDocument();
+
+    await user.click(within(batchBar).getByRole("button", { name: "清空选择" }));
+    expect(
+      screen.queryByRole("region", { name: "分类批量清理工具栏" }),
+    ).not.toBeInTheDocument();
+
+    // Selecting an AI category reveals CategoryCleanupBar
+    await user.click(within(nav).getByRole("button", { name: /营销推广/ }));
+    await screen.findByRole("heading", { level: 1, name: "营销推广" });
+    expect(
+      screen.getByRole("region", { name: "分类批量清理工具栏" }),
+    ).toBeInTheDocument();
+  });
+
+  it("localizes category names in CategoryCleanupBar and blocks category preview when activeCategory id is missing", async () => {
+    const user = userEvent.setup();
+    const requestSpy = vi.fn();
+    const transport = new BrowserMockTransport();
+
+    const view = render(
+      <AppProviders
+        queryClient={createTestQueryClient()}
+        transport={transport}
+        defaultThemePreference="light"
+      >
+        <CategoryCleanupBar
+          activeAccount={null}
+          activeCategory={null}
+          selectedIds={new Set()}
+          activeMessageId={null}
+          onRequestCleanup={requestSpy}
+        />
+      </AppProviders>,
+    );
+
+    await user.click(screen.getByRole("button", { name: "批量清理与退订" }));
+    expect(screen.getByRole("button", { name: "清理预览" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "批量归档" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "批量移至回收站" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "批量彻底删除" })).toBeDisabled();
+    expect(requestSpy).not.toHaveBeenCalled();
+
+    view.rerender(
+      <AppProviders
+        queryClient={createTestQueryClient()}
+        transport={transport}
+        defaultThemePreference="light"
+      >
+        <CategoryCleanupBar
+          activeAccount={null}
+          activeCategory={{
+            id: "promo",
+            name: "Promotions",
+            colorToken: "slate",
+            defaultUrgency: "silent",
+            unreadCount: 1,
+            totalCount: 10,
+          }}
+          selectedIds={new Set()}
+          activeMessageId={null}
+          onRequestCleanup={requestSpy}
+        />
+      </AppProviders>,
+    );
+
+    expect(screen.getByText("作用范围：营销推广")).toBeInTheDocument();
+    expect(screen.queryByText(/Promotions/)).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "批量归档" }));
+    expect(requestSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        scope: "category",
+        categoryId: "promo",
+        scopeLabel: "营销推广",
+      }),
+    );
+  });
+
+  it("rejects category scope planCleanup in BrowserMockTransport when categoryId is missing", async () => {
+    const transport = new BrowserMockTransport();
+    await expect(
+      transport.planCleanup({
+        scope: "category",
+        categoryId: null,
+        action: "trash",
+      }),
+    ).rejects.toThrow(/categoryId is required/);
+
+    await expect(
+      transport.planCleanup({
+        scope: "category",
+        categoryId: "   ",
+        action: "trash",
+      }),
+    ).rejects.toThrow(/categoryId is required/);
+  });
+
+  it("formats cleanup errors cleanly across zh-CN/en locales and redacts credentials", async () => {
+    try {
+      await i18n.changeLanguage("zh-CN");
+      expect(
+        formatCleanupError(new Error("categoryId is required when scope is `category`")),
+      ).toBe("请先选择一个 AI 分类或勾选要清理的邮件后再执行预览。");
+      expect(formatCleanupError(new Error("empty target"))).toBe(
+        "未指定可清理的目标邮件，请先勾选邮件或确认当前分类下存在可清理项目。",
+      );
+      expect(
+        formatCleanupError(
+          new Error("approval required with Bearer tok_live_secret_999"),
+        ),
+      ).toBe("永久删除等高危清理操作需进入审批队列并完成系统身份验证后方可执行。");
+      const rawTech = formatCleanupError(
+        new Error("sqlite3_step failed at cleanup/guard.rs:201 token=abc12345"),
+      );
+      expect(rawTech).toBe("生成清理预览失败，请稍后重试");
+      expect(rawTech).not.toContain("sqlite");
+      expect(rawTech).not.toContain("abc12345");
+
+      await i18n.changeLanguage("en");
+      expect(
+        formatCleanupError(new Error("categoryId is required when scope is `category`")),
+      ).toBe(
+        "Please select an AI category or check specific messages before previewing cleanup.",
+      );
+      expect(formatCleanupError(new Error("empty target"))).toBe(
+        "No target messages selected for cleanup. Select at least one message or verify the current category.",
+      );
+      expect(formatCleanupError(new Error("远端 IMAP UID 同步锁冲突"))).toBe(
+        "Remote mailbox sync is still pending or locked. The original message was preserved—please sync the folder and try again.",
+      );
+    } finally {
+      await i18n.changeLanguage("zh-CN");
+    }
+  });
+
+  it("localizes permanent warning banner, preview error, execution error, and partial item errors in CleanupReviewDialog", async () => {
+    const user = userEvent.setup();
+    const transport = new BrowserMockTransport();
+    const planSpy = vi.spyOn(transport, "planCleanup");
+
+    // 1. Preview error localization (no raw English leaked)
+    planSpy.mockRejectedValueOnce(
+      new Error("categoryId is required when scope is `category`"),
+    );
+
+    const dialogView = render(
+      <AppProviders
+        queryClient={createTestQueryClient()}
+        transport={transport}
+        defaultThemePreference="light"
+      >
+        <CleanupReviewDialog
+          open
+          sessionKey={1}
+          request={{
+            scope: "category",
+            categoryId: null,
+            action: "trash",
+          }}
+          onOpenChange={vi.fn()}
+          onOpenReviewCenter={vi.fn()}
+        />
+      </AppProviders>,
+    );
+
+    expect(
+      await screen.findByText(
+        "请先选择一个 AI 分类或勾选要清理的邮件后再执行预览。",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/categoryId is required/)).not.toBeInTheDocument();
+
+    // 2. English backend permanent warning + execution error localization + secret redaction
+    planSpy.mockResolvedValueOnce({
+      planId: "plan-expunge-test",
+      action: "expunge",
+      candidateCount: 1,
+      eligibleCount: 1,
+      excludedStarredCount: 0,
+      excludedWhitelistCount: 0,
+      eligibleMessageIds: ["msg-promo-cloud-07"],
+      topSenders: [{ senderEmail: "promo@example.com", count: 1 }],
+      requiresApprovalQueue: true,
+      warning:
+        "Permanent expunge is irreversible and requires batched approval plus OS authentication before execution.",
+    });
+    vi.spyOn(transport, "executeCleanup").mockRejectedValueOnce(
+      new Error("approval proposal failed with Bearer tok_secret_leak"),
+    );
+
+    dialogView.rerender(
+      <AppProviders
+        queryClient={createTestQueryClient()}
+        transport={transport}
+        defaultThemePreference="light"
+      >
+        <CleanupReviewDialog
+          open
+          sessionKey={2}
+          request={{
+            scope: "category",
+            categoryId: "promo",
+            action: "expunge",
+          }}
+          onOpenChange={vi.fn()}
+          onOpenReviewCenter={vi.fn()}
+        />
+      </AppProviders>,
+    );
+
+    expect(
+      await screen.findByText(
+        "永久删除不可恢复：确认后将提交至合并审批队列，需经系统身份验证后方可执行。",
+      ),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByText(/Permanent expunge is irreversible/),
+    ).not.toBeInTheDocument();
+
+    await user.click(
+      screen.getByRole("checkbox", {
+        name: /我确认永久删除这 1 封邮件，此操作不可恢复/,
+      }),
+    );
+    await user.click(
+      screen.getByRole("button", { name: /提交永久删除至审批队列/ }),
+    );
+
+    expect(
+      await screen.findByText(
+        "永久删除等高危清理操作需进入审批队列并完成系统身份验证后方可执行。",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/tok_secret_leak/)).not.toBeInTheDocument();
+
+    // 3. Partial execution error item localization
+    planSpy.mockResolvedValueOnce({
+      planId: "plan-partial-item-i18n",
+      action: "trash",
+      candidateCount: 2,
+      eligibleCount: 2,
+      excludedStarredCount: 0,
+      excludedWhitelistCount: 0,
+      eligibleMessageIds: ["msg-1", "msg-2"],
+      topSenders: [],
+      requiresApprovalQueue: false,
+      warning: null,
+    });
+    vi.spyOn(transport, "executeCleanup").mockResolvedValueOnce({
+      status: "partial",
+      affectedCount: 1,
+      queuedProposalId: null,
+      scheduledWindow: null,
+      auditId: "audit-partial-1",
+      errors: [
+        {
+          messageId: "msg-2",
+          message: "protected by CleanupGuard: message is starred",
+        },
+      ],
+    });
+
+    dialogView.rerender(
+      <AppProviders
+        queryClient={createTestQueryClient()}
+        transport={transport}
+        defaultThemePreference="light"
+      >
+        <CleanupReviewDialog
+          open
+          sessionKey={3}
+          request={{
+            scope: "category",
+            categoryId: "promo",
+            action: "trash",
+          }}
+          onOpenChange={vi.fn()}
+          onOpenReviewCenter={vi.fn()}
+        />
+      </AppProviders>,
+    );
+
+    await user.click(
+      await screen.findByRole("button", { name: /确认执行移至回收站 \(2\)/ }),
+    );
+    expect(
+      await screen.findByText(/该邮件受 CleanupGuard 星标或发件人白名单保护/),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByText(/protected by CleanupGuard: message is starred/),
+    ).not.toBeInTheDocument();
   });
 });

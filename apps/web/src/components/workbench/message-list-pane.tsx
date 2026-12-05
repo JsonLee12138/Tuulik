@@ -716,7 +716,7 @@ export function MessageListPane({
       </header>
 
       {/* Category & Inbox Cleanup Bar */}
-      {onRequestCleanup && (activeFolder === "inbox" || activeCategory !== null) && (
+      {onRequestCleanup && (activeCategory !== null || selectedIds.size > 0) && (
         <CategoryCleanupBar
           activeAccount={activeAccount}
           activeCategory={activeCategory}

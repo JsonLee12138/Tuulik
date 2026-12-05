@@ -24,6 +24,194 @@ import { sanitizeCredentialError } from "./credentials";
 import type { MessageListInfiniteData } from "./messages";
 import { tuulikQueryKeys } from "./workbench";
 
+const CJK_PATTERN = /[\u4e00-\u9fff]/;
+const FORBIDDEN_CLEANUP_INTERNAL_PATTERN =
+  /(?:ipc|tauri|rust|sqlite|rusqlite|sql|tokio|reqwest|hyper|imap|smtp|uidvalidity|\buid\b|coreerror|invalidinput|not_found|pending_batch_review|panic|stack|traceback|serde|\.rs:\d+)/i;
+const FORBIDDEN_ZH_ENGLISH_PHRASE_PATTERN =
+  /\b(?:failed|exception|invalid|required|cannot|unable|unexpected|backend|internal|error)\b/i;
+
+function resolveTrustedCleanupFallback(fallback?: string): string {
+  const generic = i18n.t("dialogs:queryErrors.cleanupPreviewFailed");
+  if (!fallback) {
+    return generic;
+  }
+  const trimmed = fallback.trim();
+  if (
+    trimmed.length === 0 ||
+    FORBIDDEN_CLEANUP_INTERNAL_PATTERN.test(trimmed)
+  ) {
+    return generic;
+  }
+  const scrubbed = sanitizeCredentialError(trimmed, undefined, "");
+  if (scrubbed.trim() !== trimmed || scrubbed.includes("[已脱敏]")) {
+    return generic;
+  }
+  if (!i18n.language.startsWith("zh") && CJK_PATTERN.test(trimmed)) {
+    return generic;
+  }
+  return trimmed;
+}
+
+/**
+ * Formats cleanup preview, execution, and per-message errors into natural
+ * localized copy (`zh-CN` / `en`) while redacting credentials and preventing
+ * raw backend/English validation strings from leaking to end users.
+ */
+export function formatCleanupError(err: unknown, fallback?: string): string {
+  const resolvedFallback = resolveTrustedCleanupFallback(fallback);
+  const sanitized = sanitizeCredentialError(err, undefined, "").trim();
+  if (sanitized.length === 0) {
+    return resolvedFallback;
+  }
+  const normalized = sanitized
+    .replace(
+      /\b(?:client_secret|access_token|refresh_token|id_token|code_verifier|auth[_-]?code|api[_-]?key|password|passwd|secret|token)\s*(?:=|:)\s*\[已脱敏\]/gi,
+      "[已脱敏]",
+    )
+    .toLowerCase();
+
+  if (
+    normalized.includes("categoryid is required") ||
+    normalized.includes("category_id") ||
+    normalized.includes("category is required") ||
+    normalized.includes("missing category") ||
+    sanitized.includes("未选择分类")
+  ) {
+    return i18n.t("dialogs:cleanupErrors.categoryRequired");
+  }
+
+  if (
+    normalized.includes("empty target") ||
+    normalized.includes("messageids is required") ||
+    normalized.includes("messageids must not be empty") ||
+    normalized.includes("message_ids") ||
+    normalized.includes("no target") ||
+    normalized.includes("no eligible") ||
+    normalized.includes("invalid message id") ||
+    normalized.includes("validate_message_id") ||
+    sanitized.includes("清理目标为空")
+  ) {
+    return i18n.t("dialogs:cleanupErrors.emptyTarget");
+  }
+
+  if (
+    normalized.includes("unreadonly and readonly") ||
+    normalized.includes("不能同时筛选")
+  ) {
+    return i18n.t("dialogs:cleanupErrors.readFilterConflict");
+  }
+
+  if (
+    normalized.includes("approval") ||
+    normalized.includes("pending_batch_review") ||
+    normalized.includes("os auth") ||
+    normalized.includes("os_auth") ||
+    normalized.includes("biometric") ||
+    normalized.includes("already resolved") ||
+    sanitized.includes("审批") ||
+    sanitized.includes("鉴权")
+  ) {
+    return i18n.t("dialogs:cleanupErrors.approvalRequired");
+  }
+
+  if (
+    normalized.includes("protected by cleanupguard") ||
+    normalized.includes("is starred") ||
+    normalized.includes("whitelisted") ||
+    sanitized.includes("白名单") ||
+    sanitized.includes("星标")
+  ) {
+    return i18n.t("dialogs:cleanupErrors.protectedByGuard");
+  }
+
+  if (
+    normalized.includes("not found or already expunged") ||
+    normalized.includes("already expunged") ||
+    normalized.includes("not found") ||
+    normalized.includes("not_found") ||
+    sanitized.includes("已彻底删除")
+  ) {
+    return i18n.t("dialogs:cleanupErrors.messageNotFound");
+  }
+
+  if (
+    normalized.includes("pending sync") ||
+    normalized.includes("sync folder before moving") ||
+    normalized.includes("sync lock") ||
+    sanitized.includes("同步锁冲突")
+  ) {
+    return i18n.t("dialogs:cleanupErrors.remoteSyncPending");
+  }
+
+  if (
+    normalized.includes("invalidinput") ||
+    normalized.includes("invalid input") ||
+    normalized.includes("invalid_input") ||
+    normalized.includes("invalid parameter")
+  ) {
+    return i18n.t("dialogs:cleanupErrors.invalidInput");
+  }
+
+  if (
+    /\b53[05]\b/.test(normalized) ||
+    normalized.includes("auth") ||
+    normalized.includes("unauthorized") ||
+    normalized.includes("credential") ||
+    normalized.includes("token") ||
+    normalized.includes("password") ||
+    normalized.includes("oauth") ||
+    sanitized.includes("授权过期") ||
+    sanitized.includes("认证失败")
+  ) {
+    return i18n.t("dialogs:cleanupErrors.authFailed");
+  }
+
+  if (
+    normalized.includes("timeout") ||
+    normalized.includes("timed out") ||
+    normalized.includes("timedout") ||
+    normalized.includes("network") ||
+    normalized.includes("socket") ||
+    normalized.includes("connect") ||
+    normalized.includes("tls") ||
+    normalized.includes("ssl") ||
+    normalized.includes("eof") ||
+    normalized.includes("dns") ||
+    normalized.includes("proxy") ||
+    sanitized.includes("超时") ||
+    sanitized.includes("网络")
+  ) {
+    return i18n.t("dialogs:cleanupErrors.networkError");
+  }
+
+  if (
+    normalized.includes("429") ||
+    normalized.includes("rate") ||
+    normalized.includes("throttl") ||
+    normalized.includes("too many") ||
+    normalized.includes("busy") ||
+    normalized.includes("locked") ||
+    sanitized.includes("繁忙")
+  ) {
+    return i18n.t("dialogs:cleanupErrors.serviceBusy");
+  }
+
+  if (
+    sanitized.includes("[已脱敏]") ||
+    FORBIDDEN_CLEANUP_INTERNAL_PATTERN.test(sanitized)
+  ) {
+    return resolvedFallback;
+  }
+
+  if (i18n.language.startsWith("zh")) {
+    if (!CJK_PATTERN.test(sanitized) || FORBIDDEN_ZH_ENGLISH_PHRASE_PATTERN.test(sanitized)) {
+      return resolvedFallback;
+    }
+    return sanitized;
+  }
+  return CJK_PATTERN.test(sanitized) ? resolvedFallback : sanitized;
+}
+
 export function cleanupPlanQueryOptions(
   transport: TuulikTransport,
   input: PlanCleanupInput,

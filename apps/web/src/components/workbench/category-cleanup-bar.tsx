@@ -14,6 +14,7 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { getLocalizedCategoryName } from "@/lib/i18n-labels";
 import { handleRadioGroupKeyDown } from "@/lib/radiogroup-key";
 import { cn } from "@/lib/utils";
 import type {
@@ -114,18 +115,22 @@ export function CategoryCleanupBar({
     },
   ];
 
-  const scopeTitle = activeCategory
-    ? activeCategory.name
-    : activeAccount
-      ? activeAccount.displayName
-      : t("cleanupBar.unifiedInbox");
+  const categoryId = activeCategory?.id?.trim() ?? "";
+  const canTriggerCleanup = selectedIds.size > 0 || categoryId.length > 0;
+  const localizedCategoryName = activeCategory
+    ? getLocalizedCategoryName(activeCategory.id, activeCategory.name)
+    : null;
+  const scopeTitle =
+    localizedCategoryName ??
+    activeAccount?.displayName ??
+    t("cleanupBar.noCategorySelected");
 
   const triggerCleanup = (action: CleanupAction) => {
     if (selectedIds.size > 0) {
       onRequestCleanup({
         scope: "selectedMessages",
         accountId: activeAccount?.id ?? null,
-        categoryId: activeCategory?.id ?? null,
+        categoryId: categoryId || null,
         messageIds: Array.from(selectedIds),
         action,
         scopeLabel: t("cleanupBar.selectedScopeLabel", {
@@ -135,10 +140,14 @@ export function CategoryCleanupBar({
       return;
     }
 
+    if (!categoryId) {
+      return;
+    }
+
     onRequestCleanup({
       scope: "category",
       accountId: activeAccount?.id ?? null,
-      categoryId: activeCategory?.id ?? null,
+      categoryId,
       olderThanDays,
       senderEmail: trimmedSender || null,
       unreadOnly: readFilter === "unread" ? true : null,
@@ -208,6 +217,7 @@ export function CategoryCleanupBar({
             type="button"
             variant="outline"
             size="xs"
+            disabled={!canTriggerCleanup}
             onClick={() => triggerCleanup("trash")}
             className="h-6.5 gap-1 px-2 text-[11px]"
           >
@@ -394,6 +404,7 @@ export function CategoryCleanupBar({
                 type="button"
                 variant="outline"
                 size="xs"
+                disabled={!canTriggerCleanup}
                 onClick={() => triggerCleanup("archive")}
                 className="h-7 gap-1 px-2 text-[11px]"
               >
@@ -404,6 +415,7 @@ export function CategoryCleanupBar({
                 type="button"
                 variant="outline"
                 size="xs"
+                disabled={!canTriggerCleanup}
                 onClick={() => triggerCleanup("trash")}
                 className="h-7 gap-1 px-2 text-[11px]"
               >
@@ -414,6 +426,7 @@ export function CategoryCleanupBar({
                 type="button"
                 variant="outline"
                 size="xs"
+                disabled={!canTriggerCleanup}
                 onClick={() => triggerCleanup("expunge")}
                 className="h-7 gap-1 border-destructive/30 px-2 text-[11px] text-destructive hover:bg-destructive/10 hover:text-destructive"
               >
