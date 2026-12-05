@@ -2,7 +2,7 @@ import { useEffect, useRef } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { toast } from "@/components/ui/toast";
-import { formatUserFacingSyncError } from "@/lib/format";
+import { formatDaemonNotificationDescription } from "@/lib/format";
 import { getQuickReplyToastContent } from "@/lib/quick-reply-copy";
 import { tuulikQueryKeys } from "@/services/queries/workbench";
 import {
@@ -210,15 +210,18 @@ export function useDaemonEvents(options: UseDaemonEventsOptions = {}): void {
             }),
           });
           break;
-        case "notificationToast":
+        case "notificationToast": {
+          const toastType = normalizeDaemonToastType(payload.kind);
           toast.add({
-            type: normalizeDaemonToastType(payload.kind),
+            type: toastType,
             title: payload.title,
-            description: payload.description
-              ? formatUserFacingSyncError(payload.description, payload.description)
-              : payload.description,
+            description: formatDaemonNotificationDescription(
+              toastType,
+              payload.description,
+            ),
           });
           return;
+        }
       }
       scheduleFlush();
     };

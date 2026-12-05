@@ -27,7 +27,9 @@
   "pagination": {
     "loadMoreError": "加载更多邮件失败，请稍后重试。",
     "fetchingOlder": "正在从服务器加载更早邮件...",
-    "loadOlder": "加载更早邮件"
+    "loadOlder": "加载更早邮件",
+    "loadOlderError": "无法加载更早邮件，请稍后重试。",
+    "retryOlder": "重试加载更早邮件"
   },
   "errors": {
     "authExpired": "邮箱登录凭证已失效，请在设置中重新授权或更新密码",
@@ -44,9 +46,7 @@
     "syncRequestFailedDescription": "同步请求未完成，请检查网络连接后重试。",
     "accountSyncWarningTitle": "{{name}} 同步存在异常",
     "allSyncWarningTitle": "同步存在异常",
-    "accountSyncSuccessTitle": "已同步 {{name}}",
-    "allSyncSuccessTitle": "全部邮箱账号同步完成",
-    "syncSuccessDescription": "共同步 {{accounts}} 个账号，新拉取 {{messages}} 封邮件。"
+    "safeInfoFallback": "同步状态已更新"
   },
   "statusBar": {
     "label": "工作台状态条",

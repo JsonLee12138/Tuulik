@@ -38,7 +38,99 @@
     "testingConnection": "正在测活...",
     "testConnection": "测试连接",
     "submitting": "正在加密添加...",
-    "submit": "确认添加并同步"
+    "submit": "确认添加并同步",
+    "presets": {
+      "legend": "选择主流服务商（或直接输入邮箱自动识别）",
+      "gridAriaLabel": "主流服务商快捷卡片",
+      "items": {
+        "gmail": {
+          "title": "Gmail",
+          "subtitle": "Google OAuth2 / 应用专用密码",
+          "badge": "OAuth2 推荐"
+        },
+        "outlook": {
+          "title": "Outlook",
+          "subtitle": "Microsoft 365 / Hotmail",
+          "badge": "OAuth2 推荐"
+        },
+        "qq": {
+          "title": "QQ 邮箱",
+          "subtitle": "QQ / Foxmail 客户端授权码",
+          "badge": "16 位授权码"
+        },
+        "netease_163": {
+          "title": "网易 163",
+          "subtitle": "163 / 126 / Yeah · RFC 2971",
+          "badge": "RFC 2971"
+        },
+        "icloud": {
+          "title": "iCloud",
+          "subtitle": "Apple App 专用密码",
+          "badge": "App 专用密码"
+        },
+        "custom": {
+          "title": "企业邮 & 其他 IMAP",
+          "subtitle": "自建 / 阿里 / 飞书 / 腾讯企业邮",
+          "badge": "自定义 TLS"
+        }
+      }
+    },
+    "advanced": {
+      "toggle": "高级配置（认证模式与自定义 IMAP / SMTP）",
+      "authModeLabel": "认证方式",
+      "authModes": {
+        "oauth2Pkce": "OAuth2 (PKCE) / 应用密码",
+        "appPassword": "客户端授权码",
+        "basicTls": "基础 TLS 密码"
+      },
+      "imapHostLabel": "IMAP 主机",
+      "imapHostPlaceholder": "例如 imap.163.com",
+      "imapPortLabel": "IMAP 端口",
+      "smtpHostLabel": "SMTP 主机",
+      "smtpHostPlaceholder": "例如 smtp.163.com",
+      "smtpPortLabel": "SMTP 端口"
+    },
+    "connectionTest": {
+      "ariaLabel": "连接测试结果",
+      "failedTitle": "连接测试未通过",
+      "passedTitle": "IMAP / SMTP 连接测试通过"
+    },
+    "passwordSection": {
+      "helpLink": "获取授权码指引",
+      "zeroPlaintextNote": "零明文留存：提交成功后立即清空输入框，前端不写入任何本地存储。"
+    },
+    "oauth": {
+      "secretLabelGmail": "OAuth2 Client Secret（Google 桌面端必填）",
+      "secretLabelOptional": "OAuth2 Client Secret（可选）",
+      "secretPlaceholderGmail": "请输入 Google Desktop App Client Secret（提交后清空）",
+      "secretPlaceholderOutlook": "Microsoft 公共客户端请保持留空",
+      "secretPlaceholderDefault": "仅桌面应用需要时填写（提交后清空）",
+      "secretHelperGmail": "Google 桌面端凭据必须填写 Client Secret；为避免明文留存，每次重试授权前需重新输入。",
+      "secretHelperOutlook": "Microsoft 公共客户端请保持 Client Secret 留空。",
+      "secretHelperDefault": "仅服务商要求机密客户端时填写；提交后会自动清空。",
+      "sectionTitle": "OAuth2 PKCE 浏览器安全授权",
+      "sectionDescription": "通过系统默认浏览器完成官方授权并由本地 127.0.0.1 临时回调接收令牌，无需输入账户主密码。",
+      "authorizingButton": "等待浏览器完成授权...",
+      "reauthorizeButton": "重新授权登录",
+      "authorizeButton": "使用浏览器授权登录",
+      "useCustomCredentials": "使用自备 OAuth2 凭据",
+      "errorTitle": "OAuth2 授权失败",
+      "statusAriaLabel": "OAuth2 授权状态",
+      "authorizedTitle": "浏览器授权已就绪",
+      "authorizedAccount": "授权账号：{{account}}",
+      "expiresSuffix": " · 令牌有效期至 {{time}}",
+      "cancelledTitle": "浏览器授权已取消",
+      "failedTitle": "OAuth2 授权未成功",
+      "fallbackAppPassword": "改用应用专用密码",
+      "customPanelAriaLabel": "需要自备 OAuth Client ID",
+      "clientIdRequiredTitle": "需要填写自备 OAuth2 Client ID",
+      "customCredentialsTitle": "自备 OAuth2 凭据",
+      "customCredentialsHint": "已保留当前 Client ID；为避免明文留存，Client Secret 每次提交后都会清空，重试前请按需重新填写。",
+      "clientIdLabel": "OAuth2 Client ID",
+      "clientIdPlaceholder": "例如 xxx.apps.googleusercontent.com",
+      "retryWithCustomButton": "使用自备凭据重试授权",
+      "resetCustomButton": "重置自备凭据"
+    }
   },
   "cleanupReview": {
     "title": "批量清理预览",
@@ -221,5 +313,67 @@
     "batchMarkReadUndoError": "撤销已读状态失败",
     "batchMarkReadError": "部分邮件状态更新失败",
     "batchMarkReadErrorDesc": "无法更新部分邮件的已读状态，请稍后重试。"
+  },
+  "approvalsSheet": {
+    "title": "待审批提案队列",
+    "pendingCount": "{{count}} 条待审",
+    "description": "高危操作与重要规则变更将汇总在此，支持批量勾选批准或驳回。",
+    "guardNote": "永久删除等高危操作须逐条勾选确认，并通过系统身份验证后方可执行。",
+    "toolbarAriaLabel": "合并审批批量操作栏",
+    "selectAll": "全选",
+    "invertSelection": "反选",
+    "clearSelection": "清空选择",
+    "selectedSummary": "已选 {{selected}} / {{total}}",
+    "approveAll": "全部设为批准",
+    "rejectAll": "全部设为驳回",
+    "submitErrorTitle": "批量提交失败",
+    "submitErrorFallback": "提交审批决定失败，请稍后重试。",
+    "resultsAriaLabel": "批量审阅结果",
+    "resultsTitle": "最近一次批量审阅执行结果",
+    "collapseResults": "收起结果",
+    "osAuthVerified": "系统生物/密码鉴权已验证",
+    "osAuthUnverified": "未通过系统身份验证",
+    "loadingLabel": "提案队列加载中",
+    "loadErrorTitle": "待审批队列加载失败",
+    "loadErrorFallback": "无法读取待审批列表，请稍后重试。",
+    "refetch": "重新获取",
+    "emptyTitle": "当前没有待审阅提案",
+    "emptyDescription": "当发起永久删除、批量清理或重要规则变更时，待确认的建议会汇总在此处等待您的审阅。",
+    "selectProposalAria": "选择提案：{{title}}",
+    "affectedCount": "影响 {{count}} 项",
+    "sourceLabel": "提案来源：",
+    "scheduledWindowLabel": "计划窗：",
+    "decisionGroupAria": "审阅决定：{{title}}",
+    "approve": "批准",
+    "reject": "驳回",
+    "createdAt": "创建于 {{time}}",
+    "noteAria": "审核备注：{{title}}",
+    "notePlaceholder": "审核备注（可选，将写入审计日志）",
+    "footerSummarySelected": "已勾选 {{total}} 项（批准 {{approve}} · 驳回 {{reject}}）",
+    "footerEmpty": "请先勾选要审阅的提案再提交决定",
+    "submitting": "正在提交审批...",
+    "submitButton": "批量提交决定",
+    "toastAllTitle": "合并审批决定已提交",
+    "toastAllDescription": "已处理 {{succeeded}} 条提案并同步更新邮箱与规则状态。",
+    "toastPartialTitle": "合并审批部分完成",
+    "toastPartialDescription": "成功 {{succeeded}} 条，失败 {{failed}} 条，请查看审阅结果详情。",
+    "kinds": {
+      "expungeMessages": "永久删除",
+      "bulkCrossCategoryDelete": "跨分类批量删除",
+      "highRiskUnsubscribe": "批量退订",
+      "highRiskRuleChange": "高风险规则变更"
+    },
+    "sources": {
+      "mcpClient": "MCP 客户端",
+      "daemonDistill": "自动蒸馏",
+      "bulkCleanup": "批量清理护栏",
+      "userWorkflow": "用户工作流"
+    },
+    "resolutions": {
+      "executed": "已执行",
+      "approved": "已批准",
+      "rejected": "已驳回",
+      "failed": "执行失败"
+    }
   }
 }

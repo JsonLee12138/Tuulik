@@ -95,9 +95,15 @@ export function AccountsSettingsPanel() {
     () => credentialsQuery.data ?? [],
     [credentialsQuery.data],
   );
+  const anyAccountSyncing = accounts.some((item) => item.syncStatus === "syncing");
+  const isAllSyncing =
+    (syncMutation.isPending && syncingAccountId === "__all__") || anyAccountSyncing;
 
   const handleSync = async (account?: AccountSummary) => {
     const targetId = account?.id;
+    if (syncMutation.isPending) {
+      return;
+    }
     setSyncingAccountId(targetId ?? "__all__");
     try {
       const result = await syncMutation.mutateAsync(
@@ -112,18 +118,7 @@ export function AccountsSettingsPanel() {
             : t("sync:toast.allSyncWarningTitle"),
           description: firstErr,
         });
-        return;
       }
-      toast.add({
-        type: "success",
-        title: account
-          ? t("sync:toast.accountSyncSuccessTitle", { name: account.displayName })
-          : t("sync:toast.allSyncSuccessTitle"),
-        description: t("sync:toast.syncSuccessDescription", {
-          accounts: result.syncedAccounts,
-          messages: result.fetchedMessages,
-        }),
-      });
     } catch (error) {
       toast.add({
         type: "error",
@@ -159,14 +154,14 @@ export function AccountsSettingsPanel() {
                   type="button"
                   variant="outline"
                   size="sm"
-                  disabled={syncMutation.isPending}
+                  disabled={syncMutation.isPending || anyAccountSyncing}
                   onClick={() => void handleSync()}
                   className="h-8 gap-1.5 text-xs"
                 >
                   <RefreshCwIcon
                     className={cn(
                       "size-3.5",
-                      syncingAccountId === "__all__" && "animate-spin",
+                      isAllSyncing && "animate-spin",
                     )}
                     aria-hidden="true"
                   />
@@ -263,7 +258,9 @@ export function AccountsSettingsPanel() {
                   imapTls: t("settings:accounts.authBadge.imapTls"),
                 });
                 const isSyncingThis =
-                  syncMutation.isPending && syncingAccountId === account.id;
+                  account.syncStatus === "syncing" ||
+                  (syncMutation.isPending &&
+                    (syncingAccountId === account.id || syncingAccountId === "__all__"));
 
                 return (
                   <li
@@ -318,7 +315,7 @@ export function AccountsSettingsPanel() {
                         type="button"
                         variant="outline"
                         size="xs"
-                        disabled={syncMutation.isPending}
+                        disabled={syncMutation.isPending || isSyncingThis}
                         onClick={() => void handleSync(account)}
                         aria-label={t("settings:accounts.syncNowAria", {
                           email: account.email,

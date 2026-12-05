@@ -38,7 +38,99 @@
     "testingConnection": "Testing...",
     "testConnection": "Test connection",
     "submitting": "Encrypting & saving...",
-    "submit": "Add & sync account"
+    "submit": "Add & sync account",
+    "presets": {
+      "legend": "Choose a provider (or enter email to auto-detect)",
+      "gridAriaLabel": "Popular mail provider presets",
+      "items": {
+        "gmail": {
+          "title": "Gmail",
+          "subtitle": "Google OAuth2 / App Password",
+          "badge": "OAuth2 Recommended"
+        },
+        "outlook": {
+          "title": "Outlook",
+          "subtitle": "Microsoft 365 / Hotmail",
+          "badge": "OAuth2 Recommended"
+        },
+        "qq": {
+          "title": "QQ Mail",
+          "subtitle": "QQ / Foxmail Client Auth Code",
+          "badge": "16-char Code"
+        },
+        "netease_163": {
+          "title": "NetEase 163",
+          "subtitle": "163 / 126 / Yeah · RFC 2971",
+          "badge": "RFC 2971"
+        },
+        "icloud": {
+          "title": "iCloud",
+          "subtitle": "Apple App-Specific Password",
+          "badge": "App Password"
+        },
+        "custom": {
+          "title": "Enterprise & Other IMAP",
+          "subtitle": "Self-hosted / Aliyun / Feishu / Tencent Exmail",
+          "badge": "Custom TLS"
+        }
+      }
+    },
+    "advanced": {
+      "toggle": "Advanced Settings (Auth mode & custom IMAP / SMTP)",
+      "authModeLabel": "Authentication method",
+      "authModes": {
+        "oauth2Pkce": "OAuth2 (PKCE) / App Password",
+        "appPassword": "Client Auth Code",
+        "basicTls": "Basic TLS Password"
+      },
+      "imapHostLabel": "IMAP Host",
+      "imapHostPlaceholder": "e.g. imap.163.com",
+      "imapPortLabel": "IMAP Port",
+      "smtpHostLabel": "SMTP Host",
+      "smtpHostPlaceholder": "e.g. smtp.163.com",
+      "smtpPortLabel": "SMTP Port"
+    },
+    "connectionTest": {
+      "ariaLabel": "Connection test result",
+      "failedTitle": "Connection test failed",
+      "passedTitle": "IMAP / SMTP connection test passed"
+    },
+    "passwordSection": {
+      "helpLink": "Auth code guide",
+      "zeroPlaintextNote": "Zero plaintext retention: input clears immediately after submission; nothing is written to local storage."
+    },
+    "oauth": {
+      "secretLabelGmail": "OAuth2 Client Secret (Required for Google Desktop)",
+      "secretLabelOptional": "OAuth2 Client Secret (Optional)",
+      "secretPlaceholderGmail": "Enter Google Desktop App Client Secret (cleared after submit)",
+      "secretPlaceholderOutlook": "Leave empty for Microsoft public clients",
+      "secretPlaceholderDefault": "Enter only if required by desktop app (cleared after submit)",
+      "secretHelperGmail": "Google Desktop credentials require a Client Secret; re-enter before retrying authorization.",
+      "secretHelperOutlook": "Leave Client Secret empty for Microsoft public clients.",
+      "secretHelperDefault": "Only required for confidential clients; cleared immediately after submission.",
+      "sectionTitle": "OAuth2 PKCE Browser Authorization",
+      "sectionDescription": "Sign in via your default browser with a local 127.0.0.1 callback; no primary account password required.",
+      "authorizingButton": "Waiting for browser authorization...",
+      "reauthorizeButton": "Re-authorize",
+      "authorizeButton": "Sign in with browser",
+      "useCustomCredentials": "Use custom OAuth2 credentials",
+      "errorTitle": "OAuth2 authorization failed",
+      "statusAriaLabel": "OAuth2 authorization status",
+      "authorizedTitle": "Browser authorization ready",
+      "authorizedAccount": "Authorized account: {{account}}",
+      "expiresSuffix": " · Token valid until {{time}}",
+      "cancelledTitle": "Browser authorization cancelled",
+      "failedTitle": "OAuth2 authorization failed",
+      "fallbackAppPassword": "Use app password instead",
+      "customPanelAriaLabel": "Custom OAuth Client ID required",
+      "clientIdRequiredTitle": "Custom OAuth2 Client ID Required",
+      "customCredentialsTitle": "Custom OAuth2 Credentials",
+      "customCredentialsHint": "Current Client ID is preserved; Client Secret clears after every submission and must be re-entered before retrying.",
+      "clientIdLabel": "OAuth2 Client ID",
+      "clientIdPlaceholder": "e.g. xxx.apps.googleusercontent.com",
+      "retryWithCustomButton": "Retry with custom credentials",
+      "resetCustomButton": "Reset custom credentials"
+    }
   },
   "cleanupReview": {
     "title": "Bulk Cleanup Preview",
@@ -221,5 +313,67 @@
     "batchMarkReadUndoError": "Failed to undo read state",
     "batchMarkReadError": "Some messages failed to update",
     "batchMarkReadErrorDesc": "Unable to update read state for some messages. Please try again."
+  },
+  "approvalsSheet": {
+    "title": "Pending Approval Queue",
+    "pendingCount": "{{count}} pending",
+    "description": "High-risk actions and major rule changes are grouped here for batch approval or rejection.",
+    "guardNote": "High-risk actions such as permanent deletion require explicit selection and system authentication.",
+    "toolbarAriaLabel": "Batch approval actions",
+    "selectAll": "Select all",
+    "invertSelection": "Invert",
+    "clearSelection": "Clear",
+    "selectedSummary": "Selected {{selected}} / {{total}}",
+    "approveAll": "Approve all",
+    "rejectAll": "Reject all",
+    "submitErrorTitle": "Batch submission failed",
+    "submitErrorFallback": "Failed to submit approval decisions. Please try again.",
+    "resultsAriaLabel": "Batch review results",
+    "resultsTitle": "Latest batch review execution results",
+    "collapseResults": "Collapse",
+    "osAuthVerified": "System biometric / password verified",
+    "osAuthUnverified": "Not verified by system auth",
+    "loadingLabel": "Loading approval queue",
+    "loadErrorTitle": "Failed to load approval queue",
+    "loadErrorFallback": "Unable to load pending approvals. Please try again.",
+    "refetch": "Reload",
+    "emptyTitle": "No pending proposals",
+    "emptyDescription": "Proposals for permanent deletion, bulk cleanup, or major rule changes appear here for your review.",
+    "selectProposalAria": "Select proposal: {{title}}",
+    "affectedCount": "{{count}} affected",
+    "sourceLabel": "Source: ",
+    "scheduledWindowLabel": "Window: ",
+    "decisionGroupAria": "Review decision: {{title}}",
+    "approve": "Approve",
+    "reject": "Reject",
+    "createdAt": "Created {{time}}",
+    "noteAria": "Reviewer note: {{title}}",
+    "notePlaceholder": "Reviewer note (optional, recorded in audit log)",
+    "footerSummarySelected": "Selected {{total}} item(s) (Approve {{approve}} · Reject {{reject}})",
+    "footerEmpty": "Select proposals above before submitting decisions",
+    "submitting": "Submitting decisions...",
+    "submitButton": "Submit batch decisions",
+    "toastAllTitle": "Batch approval decisions submitted",
+    "toastAllDescription": "Processed {{succeeded}} proposal(s) and updated mailbox and rule states.",
+    "toastPartialTitle": "Batch approval partially completed",
+    "toastPartialDescription": "{{succeeded}} succeeded, {{failed}} failed. Review the details below.",
+    "kinds": {
+      "expungeMessages": "Permanent deletion",
+      "bulkCrossCategoryDelete": "Bulk cross-category deletion",
+      "highRiskUnsubscribe": "Bulk unsubscribe",
+      "highRiskRuleChange": "High-risk rule change"
+    },
+    "sources": {
+      "mcpClient": "MCP Client",
+      "daemonDistill": "Auto Distillation",
+      "bulkCleanup": "Cleanup Guard",
+      "userWorkflow": "User Workflow"
+    },
+    "resolutions": {
+      "executed": "Executed",
+      "approved": "Approved",
+      "rejected": "Rejected",
+      "failed": "Failed"
+    }
   }
 }

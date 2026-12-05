@@ -46,6 +46,7 @@ import {
   type NotificationNavigationEvent,
   type NotificationTarget,
   type SyncFolderRole,
+  type TriggerAccountSyncInput,
 } from "@/services/transport";
 import { useTuulikTransport } from "@/services/transport/context";
 import { AddAccountDialog } from "./add-account-dialog";
@@ -198,6 +199,10 @@ export function TuulikWorkbench({
     initialNav?.target.messageId ? "reader" : "list",
   );
   const [isFetchingOlderRemote, setIsFetchingOlderRemote] = useState(false);
+  const [fetchOlderErrorState, setFetchOlderErrorState] = useState<{
+    scopeKey: string;
+    error: unknown;
+  } | null>(null);
   const [osNotificationUnsupported, setOsNotificationUnsupported] = useState(false);
   const [unsupportedBannerDismissed, setUnsupportedBannerDismissed] =
     useState(false);
@@ -205,6 +210,7 @@ export function TuulikWorkbench({
   const autoPulledFolderKeysRef = useRef<Set<string>>(new Set());
   const lazyPullInFlightRef = useRef(false);
   const fetchOlderInFlightRef = useRef<string | null>(null);
+  const autoFetchOlderAttemptedKeysRef = useRef<Set<string>>(new Set());
 
   const [commandOpen, setCommandOpen] = useState(false);
   const [addAccountOpen, setAddAccountOpen] = useState(false);
@@ -895,9 +901,14 @@ export function TuulikWorkbench({
 
   const handleTriggerSync = useCallback(async (): Promise<BreezePullRefreshResult> => {
     try {
-      const result = await syncMutation.mutateAsync(
-        selectedAccountId ? { accountId: selectedAccountId } : {},
-      );
+      const syncInput: TriggerAccountSyncInput = selectedAccountId
+        ? { accountId: selectedAccountId }
+        : {};
+      if (activeSyncFolderRole && activeSyncFolderRole !== "inbox") {
+        syncInput.folderRole = activeSyncFolderRole;
+        syncInput.fetchOlder = false;
+      }
+      const result = await syncMutation.mutateAsync(syncInput);
       if (result.errors.length > 0) {
         const firstErr = formatUserFacingSyncError(result.errors[0]?.message);
         toast.add({
@@ -923,7 +934,13 @@ export function TuulikWorkbench({
       });
       return { ok: false };
     }
-  }, [selectedAccountId, syncMutation, t]);
+  }, [activeSyncFolderRole, selectedAccountId, syncMutation, t]);
+
+  const remoteBackfillScopeKey = `${activeSyncFolderRole ?? "none"}:${selectedAccountId ?? "all"}`;
+  const activeFetchOlderError =
+    fetchOlderErrorState?.scopeKey === remoteBackfillScopeKey
+      ? fetchOlderErrorState.error
+      : null;
 
   const handleLoadMore = useCallback(() => {
     if (messagesQuery.hasNextPage && !messagesQuery.isFetchingNextPage) {
@@ -931,56 +948,102 @@ export function TuulikWorkbench({
     }
   }, [messagesQuery]);
 
-  const handleFetchOlderRemote = useCallback(() => {
-    if (!activeSyncFolderRole || !hasMoreRemote) {
-      return;
-    }
-    const uidSignature = scopedFolderStates
-      .filter((state) => state.hasMoreRemote)
-      .map((state) => `${state.accountId}:${state.backfillOldestUid ?? "none"}`)
-      .join("|");
-    const dedupKey = `${activeSyncFolderRole}:${selectedAccountId ?? "all"}:${uidSignature}`;
-    if (fetchOlderInFlightRef.current === dedupKey) {
-      return;
-    }
-    fetchOlderInFlightRef.current = dedupKey;
-    setIsFetchingOlderRemote(true);
+  const handleFetchOlderRemote = useCallback(
+    (manual = false) => {
+      if (!activeSyncFolderRole || !hasMoreRemote) {
+        return;
+      }
+      const uidSignature = scopedFolderStates
+        .filter((state) => state.initialSyncCompleted && state.hasMoreRemote)
+        .map((state) => `${state.accountId}:${state.backfillOldestUid ?? "none"}`)
+        .join("|");
+      const dedupKey = `${remoteBackfillScopeKey}:${uidSignature}`;
+      if (fetchOlderInFlightRef.current === dedupKey) {
+        return;
+      }
+      if (
+        !manual &&
+        (autoFetchOlderAttemptedKeysRef.current.has(dedupKey) ||
+          activeFetchOlderError !== null)
+      ) {
+        return;
+      }
+      autoFetchOlderAttemptedKeysRef.current.add(dedupKey);
+      fetchOlderInFlightRef.current = dedupKey;
+      if (manual) {
+        setFetchOlderErrorState((prev) =>
+          prev?.scopeKey === remoteBackfillScopeKey ? null : prev,
+        );
+      }
+      setIsFetchingOlderRemote(true);
 
-    const targetAccountId =
-      selectedAccountId ??
-      (() => {
-        const candidates = scopedFolderStates.filter((state) => state.hasMoreRemote);
-        return candidates.length === 1 ? candidates[0]?.accountId : undefined;
-      })();
+      const targetAccountId =
+        selectedAccountId ??
+        (() => {
+          const candidates = scopedFolderStates.filter(
+            (state) => state.initialSyncCompleted && state.hasMoreRemote,
+          );
+          return candidates.length === 1 ? candidates[0]?.accountId : undefined;
+        })();
 
-    void syncMutation
-      .mutateAsync({
-        ...(targetAccountId ? { accountId: targetAccountId } : {}),
-        folderRole: activeSyncFolderRole,
-        fetchOlder: true,
-      })
-      .catch((error: unknown) => {
-        toast.add({
-          id: "sync-status-toast",
-          type: "error",
-          title: t("sync:toast.syncFailedTitle"),
-          description: formatUserFacingSyncError(error),
+      void syncMutation
+        .mutateAsync({
+          ...(targetAccountId ? { accountId: targetAccountId } : {}),
+          folderRole: activeSyncFolderRole,
+          fetchOlder: true,
+        })
+        .then((result) => {
+          if (result.errors.length > 0) {
+            const firstMessage =
+              result.errors[0]?.message ?? t("sync:pagination.loadOlderError");
+            setFetchOlderErrorState({
+              scopeKey: remoteBackfillScopeKey,
+              error: new Error(firstMessage),
+            });
+            toast.add({
+              id: "sync-status-toast",
+              type: "warning",
+              title: t("sync:toast.syncWarningTitle", {
+                count: result.errors.length,
+              }),
+              description: formatUserFacingSyncError(firstMessage),
+            });
+            return;
+          }
+          setFetchOlderErrorState((prev) =>
+            prev?.scopeKey === remoteBackfillScopeKey ? null : prev,
+          );
+        })
+        .catch((error: unknown) => {
+          setFetchOlderErrorState({
+            scopeKey: remoteBackfillScopeKey,
+            error,
+          });
+          toast.add({
+            id: "sync-status-toast",
+            type: "error",
+            title: t("sync:toast.syncFailedTitle"),
+            description: formatUserFacingSyncError(error),
+          });
+        })
+        .finally(() => {
+          if (fetchOlderInFlightRef.current === dedupKey) {
+            fetchOlderInFlightRef.current = null;
+          }
+          setIsFetchingOlderRemote(false);
         });
-      })
-      .finally(() => {
-        if (fetchOlderInFlightRef.current === dedupKey) {
-          fetchOlderInFlightRef.current = null;
-        }
-        setIsFetchingOlderRemote(false);
-      });
-  }, [
-    activeSyncFolderRole,
-    hasMoreRemote,
-    scopedFolderStates,
-    selectedAccountId,
-    syncMutation,
-    t,
-  ]);
+    },
+    [
+      activeFetchOlderError,
+      activeSyncFolderRole,
+      hasMoreRemote,
+      remoteBackfillScopeKey,
+      scopedFolderStates,
+      selectedAccountId,
+      syncMutation,
+      t,
+    ],
+  );
 
   const handleRetryAll = useCallback(() => {
     void queryClient.invalidateQueries({ queryKey: tuulikQueryKeys.all });
@@ -1019,6 +1082,7 @@ export function TuulikWorkbench({
       hasMoreRemote={!isSearchActive && hasMoreRemote}
       isFetchingNextPage={messagesQuery.isFetchingNextPage}
       isFetchingOlderRemote={isFetchingOlderRemote}
+      fetchOlderError={activeFetchOlderError}
       selectedMessageId={activeMessageId}
       activeFolder={selectedFolder}
       activeAccount={activeAccount}

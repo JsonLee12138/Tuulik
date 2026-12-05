@@ -14,6 +14,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { AppProviders } from "@/components/providers";
 import {
   BrowserMockTransport,
+  DEFAULT_MOCK_ACCOUNTS,
   type TuulikTransport,
 } from "@/services/transport";
 import { SettingsPage } from "./settings-page";
@@ -387,5 +388,47 @@ describe("Full-Page /settings Route & Panels (JSO-413)", () => {
       "aria-pressed",
       "true",
     );
+  });
+
+  it("binds accounts sync buttons to live syncStatus and omits fake completion toast", async () => {
+    const user = userEvent.setup();
+    const transport = new BrowserMockTransport({
+      accounts: [
+        {
+          ...DEFAULT_MOCK_ACCOUNTS[0]!,
+          syncStatus: "idle",
+        },
+        {
+          ...DEFAULT_MOCK_ACCOUNTS[1]!,
+          syncStatus: "syncing",
+        },
+      ],
+    });
+    const syncSpy = vi.spyOn(transport, "triggerAccountSync");
+
+    renderSettingsRouter("/settings?tab=accounts", transport);
+
+    expect(await screen.findByText("已连接邮箱账号")).toBeInTheDocument();
+    const syncAllBtn = await screen.findByRole("button", { name: "全部同步" });
+    expect(syncAllBtn).toBeDisabled();
+
+    const syncingRowBtn = screen.getByRole("button", {
+      name: `立即同步：${DEFAULT_MOCK_ACCOUNTS[1]!.email}`,
+    });
+    expect(syncingRowBtn).toBeDisabled();
+
+    const idleRowBtn = screen.getByRole("button", {
+      name: `立即同步：${DEFAULT_MOCK_ACCOUNTS[0]!.email}`,
+    });
+    expect(idleRowBtn).not.toBeDisabled();
+    await user.click(idleRowBtn);
+
+    await waitFor(() => {
+      expect(syncSpy).toHaveBeenCalledWith({
+        accountId: DEFAULT_MOCK_ACCOUNTS[0]!.id,
+      });
+    });
+    expect(screen.queryByText(/同步完成/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/新拉取 0 封/)).not.toBeInTheDocument();
   });
 });

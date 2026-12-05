@@ -27,7 +27,9 @@
   "pagination": {
     "loadMoreError": "Failed to load more messages. Please try again.",
     "fetchingOlder": "Loading earlier messages from server...",
-    "loadOlder": "Load earlier messages"
+    "loadOlder": "Load earlier messages",
+    "loadOlderError": "Unable to load earlier messages. Please try again.",
+    "retryOlder": "Retry loading earlier"
   },
   "errors": {
     "authExpired": "Mailbox credentials have expired. Please re-authorize or update your password in Settings.",
@@ -44,9 +46,7 @@
     "syncRequestFailedDescription": "Sync request did not complete. Please check your network and try again.",
     "accountSyncWarningTitle": "{{name}} sync issue",
     "allSyncWarningTitle": "Sync issue",
-    "accountSyncSuccessTitle": "Synced {{name}}",
-    "allSyncSuccessTitle": "All accounts synced",
-    "syncSuccessDescription": "Synced {{accounts}} account(s), fetched {{messages}} new message(s)."
+    "safeInfoFallback": "Sync status updated"
   },
   "statusBar": {
     "label": "Workbench status bar",

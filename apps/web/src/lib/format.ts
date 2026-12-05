@@ -25,6 +25,25 @@ const CJK_PATTERN = /[\u4e00-\u9fff]/;
 const FORBIDDEN_SYNC_INTERNAL_PATTERN =
   /(?:ipc|timedout|timed\s*out|io_kind|imap|smtp|sqlite|fts5|daemon|tauri|rust|webview|nsbundle|osascript|tokio|reqwest|hyper|uidvalidity|auth_failed|stage=)/i;
 
+function resolveTrustedSyncFallback(fallback?: string): string {
+  const generic = i18n.t("sync:errors.generic");
+  if (!fallback) {
+    return generic;
+  }
+  const trimmed = fallback.trim();
+  if (trimmed.length === 0 || FORBIDDEN_SYNC_INTERNAL_PATTERN.test(trimmed)) {
+    return generic;
+  }
+  const scrubbed = sanitizeCredentialError(trimmed, undefined, "");
+  if (scrubbed.trim() !== trimmed || scrubbed.includes("[已脱敏]")) {
+    return generic;
+  }
+  if (!i18n.language.startsWith("zh") && CJK_PATTERN.test(trimmed)) {
+    return generic;
+  }
+  return trimmed;
+}
+
 /**
  * Sanitizes sync, list, and account errors into natural user-facing copy,
  * stripping credentials and preventing internal technical terms (`IPC`,
@@ -35,8 +54,11 @@ export function formatUserFacingSyncError(
   raw: unknown,
   fallback?: string,
 ): string {
-  const defaultFallback = fallback ?? i18n.t("sync:errors.generic");
-  const sanitized = sanitizeCredentialError(raw, undefined, defaultFallback).trim();
+  const defaultFallback = resolveTrustedSyncFallback(fallback);
+  const sanitized = sanitizeCredentialError(raw, undefined, "").trim();
+  if (sanitized.length === 0) {
+    return defaultFallback;
+  }
   const normalized = sanitized.toLowerCase();
 
   if (
@@ -112,11 +134,45 @@ export function formatUserFacingSyncError(
     return i18n.t("sync:errors.folderUnavailable");
   }
 
-  if (FORBIDDEN_SYNC_INTERNAL_PATTERN.test(sanitized)) {
+  if (
+    FORBIDDEN_SYNC_INTERNAL_PATTERN.test(sanitized) ||
+    sanitized.includes("[已脱敏]")
+  ) {
     return defaultFallback;
   }
 
-  return CJK_PATTERN.test(sanitized) ? sanitized : defaultFallback;
+  if (i18n.language.startsWith("zh")) {
+    return CJK_PATTERN.test(sanitized) ? sanitized : defaultFallback;
+  }
+  return CJK_PATTERN.test(sanitized) ? defaultFallback : sanitized;
+}
+
+/**
+ * Formats daemon `notificationToast` descriptions by toast severity:
+ * - `error` / `warning`: full sync error normalization + zero-jargon fallback;
+ * - `info` / `success`: scrubs secrets and internal terms without misclassifying
+ *   benign wording (e.g. "Connected to Gmail", "folder") as connection errors.
+ */
+export function formatDaemonNotificationDescription(
+  toastType: "info" | "success" | "warning" | "error",
+  description: string | null | undefined,
+): string | undefined {
+  const trimmed = description?.trim() ?? "";
+  if (trimmed.length === 0) {
+    return undefined;
+  }
+  if (toastType === "error" || toastType === "warning") {
+    return formatUserFacingSyncError(trimmed);
+  }
+  const scrubbed = sanitizeCredentialError(trimmed, undefined, "").trim();
+  if (
+    scrubbed.length === 0 ||
+    scrubbed.includes("[已脱敏]") ||
+    FORBIDDEN_SYNC_INTERNAL_PATTERN.test(scrubbed)
+  ) {
+    return i18n.t("sync:toast.safeInfoFallback");
+  }
+  return scrubbed;
 }
 
 export function formatBytes(bytes: number): string {
@@ -776,7 +832,7 @@ export const SYSTEM_FOLDER_LIST: readonly FolderMeta[] = [
   {
     role: "spam",
     label: "垃圾信箱",
-    emptyTitle: "暂无垃圾邮件",
+    emptyTitle: "垃圾信箱暂无邮件",
     emptyDescription: "标记为垃圾邮件的来信会进入这里；如有误判可一键恢复到收件箱。",
   },
   {

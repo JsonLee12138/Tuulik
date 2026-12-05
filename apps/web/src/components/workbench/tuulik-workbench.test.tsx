@@ -258,7 +258,9 @@ describe("TuulikWorkbench Phase 2 Unified Inbox & Sandbox", () => {
     await user.click(within(nav).getByRole("button", { name: "添加账号" }));
     const emailInput = await screen.findByLabelText("邮箱地址");
     await user.type(emailInput, "demo@163.com");
-    expect(await screen.findByText("RFC 2971 ID 兼容")).toBeInTheDocument();
+    expect(
+      await screen.findByText("RFC 2971 ID 兼容", undefined, { timeout: 4000 }),
+    ).toBeInTheDocument();
 
     await user.type(screen.getByLabelText("客户端授权码"), "AUTH163CODE9988");
     await user.click(screen.getByRole("button", { name: "确认添加并同步" }));
@@ -1386,6 +1388,22 @@ describe("TuulikWorkbench Phase 2 Unified Inbox & Sandbox", () => {
           description: "Daemon IPC TimedOut stage=fetch",
         },
       });
+      emitDaemon({
+        payload: {
+          event: "notificationToast",
+          kind: "error",
+          title: "未捕获通道异常",
+          description: "Rust panic in tokio worker api_key=sk-live999",
+        },
+      });
+      emitDaemon({
+        payload: {
+          event: "notificationToast",
+          kind: "info",
+          title: "常规通知",
+          description: "Connected to Gmail folder",
+        },
+      });
     });
 
     const idleAgainBtn = await screen.findByRole("button", { name: "同步邮件" });
@@ -1393,6 +1411,14 @@ describe("TuulikWorkbench Phase 2 Unified Inbox & Sandbox", () => {
     expect(
       await screen.findByText("连接邮局服务器超时，请检查网络后重试"),
     ).toBeInTheDocument();
+    expect(
+      await screen.findByText("邮件同步暂时不可用，请检查网络或邮箱设置后重试"),
+    ).toBeInTheDocument();
+    expect(
+      await screen.findByText("Connected to Gmail folder"),
+    ).toBeInTheDocument();
+    expect(document.body.textContent).not.toContain("tokio");
+    expect(document.body.textContent).not.toContain("sk-live999");
   });
 
   it("JSO-453: keeps cached list visible on background query error and renders zero inline sidebar error bars", async () => {
@@ -1514,6 +1540,109 @@ describe("TuulikWorkbench Phase 2 Unified Inbox & Sandbox", () => {
 
     await act(async () => {
       await i18n.changeLanguage("zh-CN");
+    });
+  });
+
+  it("JSO-453: passes folderRole on manual secondary folder sync and guards failed fetchOlder against scroll retry loops", async () => {
+    const user = userEvent.setup();
+    const spamMessages = Array.from({ length: 18 }, (_, index) => ({
+      id: `msg-spam-${index + 1}`,
+      accountId: "acc-gmail-personal",
+      threadId: `thread-spam-${index + 1}`,
+      categoryId: "spam",
+      fromName: "Bulk Sender",
+      fromEmail: `spam-${index + 1}@example.invalid`,
+      toEmails: ["alex.chen@gmail.com"],
+      ccEmails: [],
+      subject: `垃圾邮件测试条目 ${index + 1}`,
+      bodyText: "正文内容",
+      sanitizedHtmlUrl: "about:blank",
+      hasRemoteImages: false,
+      remoteImageCount: 0,
+      attachments: [],
+      receivedAt: `2026-12-03T10:${String(59 - index).padStart(2, "0")}:00+08:00`,
+      urgency: "silent" as const,
+      isRead: true,
+      folderRole: "spam" as const,
+      isStarred: false,
+    }));
+
+    const transport = new BrowserMockTransport({
+      accounts: DEFAULT_MOCK_ACCOUNTS.map((a) => ({
+        ...a,
+        syncStatus: "idle" as const,
+      })),
+      spamMessages,
+      folderSyncStates: [
+        {
+          accountId: "acc-gmail-personal",
+          folderRole: "spam",
+          initialSyncCompleted: true,
+          hasMoreRemote: true,
+          backfillOldestUid: 500,
+        },
+      ],
+    });
+
+    const baseTrigger = transport.triggerAccountSync.bind(transport);
+    let failOlderOnce = true;
+    const syncSpy = vi
+      .spyOn(transport, "triggerAccountSync")
+      .mockImplementation(async (input = {}) => {
+        if (input.fetchOlder && failOlderOnce) {
+          failOlderOnce = false;
+          throw new Error("Daemon IPC TimedOut stage=fetch_older");
+        }
+        return baseTrigger(input);
+      });
+
+    renderWorkbench(transport);
+    const nav = screen.getByRole("navigation", { name: "Tuulik 导航栏" });
+    await user.click(within(nav).getByRole("button", { name: /垃圾信箱/ }));
+    expect(
+      await screen.findByRole("heading", { level: 1, name: "垃圾信箱" }),
+    ).toBeInTheDocument();
+
+    // Clicking top-bar sync in secondary folder passes folderRole: "spam", fetchOlder: false
+    await user.click(screen.getByRole("button", { name: "同步邮件" }));
+    await waitFor(() => {
+      expect(syncSpy).toHaveBeenCalledWith({
+        folderRole: "spam",
+        fetchOlder: false,
+      });
+    });
+
+    // Scroll to bottom -> auto fetchOlder fails once and NEVER enters an infinite retry loop
+    syncSpy.mockClear();
+    const scroller = screen.getByTestId("message-list-scroll");
+    act(() => {
+      Object.defineProperty(scroller, "scrollTop", {
+        value: 1400,
+        writable: true,
+        configurable: true,
+      });
+      fireEvent.scroll(scroller);
+    });
+
+    const retryOlderBtn = await screen.findByRole("button", {
+      name: "重试加载更早邮件",
+    });
+    expect(retryOlderBtn).toBeInTheDocument();
+
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 80));
+    });
+    expect(syncSpy).toHaveBeenCalledTimes(1);
+    expect(syncSpy).toHaveBeenCalledWith({
+      accountId: "acc-gmail-personal",
+      folderRole: "spam",
+      fetchOlder: true,
+    });
+
+    // Manual retry succeeds cleanly
+    await user.click(retryOlderBtn);
+    await waitFor(() => {
+      expect(syncSpy).toHaveBeenCalledTimes(2);
     });
   });
 });

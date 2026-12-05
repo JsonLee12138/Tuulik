@@ -23,7 +23,7 @@
       "description": "Messages archived with e or the archive action are stored here."
     },
     "spam": {
-      "title": "No spam messages",
+      "title": "Spam folder is empty",
       "description": "Messages marked as spam appear here and can be restored to your inbox anytime."
     },
     "trash": {

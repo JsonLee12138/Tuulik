@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   formatApprovalWindow,
   formatBytes,
+  formatDaemonNotificationDescription,
   formatDateTimeLabel,
   formatHitRate,
   formatRelativeTime,
@@ -183,6 +184,28 @@ describe("Presentation format helpers", () => {
     expect(formatUserFacingSyncError(samples[1])).toBe(
       "Connection to the mail server timed out. Please check your network and try again.",
     );
+    expect(formatUserFacingSyncError("未知中文报错")).toBe(
+      "Mail sync is temporarily unavailable. Please check your network or account settings.",
+    );
     await i18n.changeLanguage("zh-CN");
+
+    // Untrusted fallback must never bypass sanitization or expose jargon/secrets
+    const rawDanger = "Rust panic in tokio worker api_key=sk-live1234567890";
+    const safeErr = formatUserFacingSyncError(rawDanger, rawDanger);
+    expect(safeErr).toBe("邮件同步暂时不可用，请检查网络或邮箱设置后重试");
+    expect(safeErr).not.toContain("sk-live");
+    expect(safeErr).not.toContain("Rust");
+    expect(safeErr).not.toContain("tokio");
+
+    // Info/success daemon notifications preserve benign words ("Connected", "folder")
+    expect(
+      formatDaemonNotificationDescription("info", "Connected to Gmail folder"),
+    ).toBe("Connected to Gmail folder");
+    expect(
+      formatDaemonNotificationDescription("error", "Connected to Gmail folder"),
+    ).toBe("网络连接异常，无法连接到邮局服务器，请稍后重试");
+    expect(
+      formatDaemonNotificationDescription("info", rawDanger),
+    ).toBe("同步状态已更新");
   });
 });

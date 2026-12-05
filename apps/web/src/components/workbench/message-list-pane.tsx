@@ -72,6 +72,7 @@ export interface MessageListPaneProps {
   hasMoreRemote?: boolean;
   isFetchingNextPage: boolean;
   isFetchingOlderRemote?: boolean;
+  fetchOlderError?: unknown;
   selectedMessageId: string | null;
   activeFolder?: FolderFilterRole;
   activeAccount: AccountSummary | null;
@@ -98,7 +99,7 @@ export interface MessageListPaneProps {
   onMarkNotSpam?: (messageIds: string[]) => void;
   onBatchMarkRead?: (messageIds: string[], nextIsRead: boolean) => void;
   onLoadMore: () => void;
-  onFetchOlderRemote?: () => void;
+  onFetchOlderRemote?: (manual?: boolean) => void;
   onSync: () => Promise<BreezePullRefreshResult> | BreezePullRefreshResult;
   onToggleBatchMode: () => void;
   onToggleMessageSelection: (messageId: string, checked: boolean) => void;
@@ -117,6 +118,7 @@ export function MessageListPane({
   hasMoreRemote = false,
   isFetchingNextPage,
   isFetchingOlderRemote = false,
+  fetchOlderError = null,
   selectedMessageId,
   activeFolder = "inbox",
   activeAccount,
@@ -282,12 +284,14 @@ export function MessageListPane({
       hasMoreRemote &&
       !isFetchingOlderRemote &&
       !isSyncing &&
+      !fetchOlderError &&
       onFetchOlderRemote &&
       (scrollRef.current?.scrollTop ?? 0) > 0
     ) {
-      onFetchOlderRemote();
+      onFetchOlderRemote(false);
     }
   }, [
+    fetchOlderError,
     hasMore,
     hasMoreRemote,
     isFetchingNextPage,
@@ -921,12 +925,31 @@ export function MessageListPane({
                       <Loader2Icon className="size-3.5 animate-spin" aria-hidden="true" />
                       <span>{t("sync:pagination.fetchingOlder")}</span>
                     </div>
+                  ) : fetchOlderError && hasMoreRemote && onFetchOlderRemote ? (
+                    <div className="flex flex-col items-center gap-1.5">
+                      <span className="text-xs text-muted-foreground">
+                        {formatUserFacingSyncError(
+                          fetchOlderError,
+                          t("sync:pagination.loadOlderError"),
+                        )}
+                      </span>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        onClick={() => onFetchOlderRemote(true)}
+                        className="h-7 gap-1.5 px-3 text-xs"
+                      >
+                        <RefreshCwIcon className="size-3" aria-hidden="true" />
+                        {t("sync:pagination.retryOlder")}
+                      </Button>
+                    </div>
                   ) : hasMoreRemote && onFetchOlderRemote ? (
                     <Button
                       type="button"
                       variant="outline"
                       size="sm"
-                      onClick={onFetchOlderRemote}
+                      onClick={() => onFetchOlderRemote(true)}
                       className="h-7 gap-1.5 px-3 text-xs"
                     >
                       {t("sync:pagination.loadOlder")}

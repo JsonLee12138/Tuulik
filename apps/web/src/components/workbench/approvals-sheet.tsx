@@ -1,4 +1,5 @@
 import { useMemo, useRef, useState } from "react";
+import { useTranslation } from "react-i18next";
 import {
   AlertTriangleIcon,
   CheckCircle2Icon,
@@ -37,9 +38,7 @@ import { toast } from "@/components/ui/toast";
 import {
   formatApprovalWindow,
   formatScheduleLabel,
-  getApprovalKindLabel,
   getApprovalResolutionMeta,
-  getApprovalSourceLabel,
   isDestructiveApprovalKind,
 } from "@/lib/format";
 import { handleRadioGroupKeyDown } from "@/lib/radiogroup-key";
@@ -73,8 +72,54 @@ export function ApprovalsSheet({
   error,
   onRetry,
 }: ApprovalsSheetProps) {
+  const { t } = useTranslation("dialogs");
   const resolveBatchMutation = useResolveApprovalBatch();
   const inFlightRef = useRef(false);
+
+  const getKindLabel = (kind: string) => {
+    switch (kind) {
+      case "expungeMessages":
+        return t("approvalsSheet.kinds.expungeMessages");
+      case "bulkCrossCategoryDelete":
+        return t("approvalsSheet.kinds.bulkCrossCategoryDelete");
+      case "highRiskUnsubscribe":
+        return t("approvalsSheet.kinds.highRiskUnsubscribe");
+      case "highRiskRuleChange":
+        return t("approvalsSheet.kinds.highRiskRuleChange");
+      default:
+        return kind;
+    }
+  };
+
+  const getSourceLabel = (source: string) => {
+    switch (source) {
+      case "mcpClient":
+        return t("approvalsSheet.sources.mcpClient");
+      case "daemonDistill":
+        return t("approvalsSheet.sources.daemonDistill");
+      case "bulkCleanup":
+        return t("approvalsSheet.sources.bulkCleanup");
+      case "userWorkflow":
+        return t("approvalsSheet.sources.userWorkflow");
+      default:
+        return source;
+    }
+  };
+
+  const getResolutionLabel = (status: string) => {
+    switch (status) {
+      case "executed":
+        return t("approvalsSheet.resolutions.executed");
+      case "approved":
+        return t("approvalsSheet.resolutions.approved");
+      case "rejected":
+        return t("approvalsSheet.resolutions.rejected");
+      case "failed":
+        return t("approvalsSheet.resolutions.failed");
+      default:
+        return status;
+    }
+  };
 
   const [prevOpen, setPrevOpen] = useState(open);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
@@ -247,14 +292,19 @@ export function ApprovalsSheet({
       if (failedCount === 0) {
         toast.add({
           type: "success",
-          title: "合并审批决定已提交",
-          description: `已处理 ${succeededCount} 条提案并同步更新邮箱与规则状态。`,
+          title: t("approvalsSheet.toastAllTitle"),
+          description: t("approvalsSheet.toastAllDescription", {
+            succeeded: succeededCount,
+          }),
         });
       } else {
         toast.add({
           type: "warning",
-          title: "合并审批部分完成",
-          description: `成功 ${succeededCount} 条，失败 ${failedCount} 条，请查看审阅结果详情。`,
+          title: t("approvalsSheet.toastPartialTitle"),
+          description: t("approvalsSheet.toastPartialDescription", {
+            succeeded: succeededCount,
+            failed: failedCount,
+          }),
         });
       }
     } catch (err) {
@@ -262,7 +312,7 @@ export function ApprovalsSheet({
         sanitizeCredentialError(
           err,
           undefined,
-          "提交审批决定失败，请稍后重试。",
+          t("approvalsSheet.submitErrorFallback"),
         ),
       );
     } finally {
@@ -290,25 +340,25 @@ export function ApprovalsSheet({
               className="size-4.5 text-amber-600 dark:text-amber-400"
               aria-hidden="true"
             />
-            <SheetTitle>待审批提案队列</SheetTitle>
+            <SheetTitle>{t("approvalsSheet.title")}</SheetTitle>
             <Badge variant="secondary" className="h-5 rounded-full px-2 text-[11px] tabular-nums">
-              {proposalList.length} 条待审
+              {t("approvalsSheet.pendingCount", { count: proposalList.length })}
             </Badge>
           </div>
           <SheetDescription>
-            高危操作与重要规则变更将汇总在此，支持批量勾选批准或驳回。
+            {t("approvalsSheet.description")}
           </SheetDescription>
         </SheetHeader>
 
         <div className="border-b border-border bg-muted/35 px-5 py-2.5 text-xs text-muted-foreground">
-          永久删除等高危操作须逐条勾选确认，并通过系统身份验证后方可执行。
+          {t("approvalsSheet.guardNote")}
         </div>
 
         {/* Batch selection & preset decision toolbar */}
         {!isLoading && !error && proposalList.length > 0 && (
           <div
             role="region"
-            aria-label="合并审批批量操作栏"
+            aria-label={t("approvalsSheet.toolbarAriaLabel")}
             className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-background px-5 py-2.5 text-xs"
           >
             <div className="flex flex-wrap items-center gap-1.5">
@@ -320,7 +370,7 @@ export function ApprovalsSheet({
                 onClick={handleSelectAll}
                 className="h-7 px-2 text-[11px]"
               >
-                全选
+                {t("approvalsSheet.selectAll")}
               </Button>
               <Button
                 type="button"
@@ -330,7 +380,7 @@ export function ApprovalsSheet({
                 onClick={handleInvertSelection}
                 className="h-7 px-2 text-[11px]"
               >
-                反选
+                {t("approvalsSheet.invertSelection")}
               </Button>
               <Button
                 type="button"
@@ -342,10 +392,13 @@ export function ApprovalsSheet({
                 onClick={handleClearSelection}
                 className="h-7 px-2 text-[11px] text-muted-foreground hover:text-foreground"
               >
-                清空选择
+                {t("approvalsSheet.clearSelection")}
               </Button>
               <span className="ml-1 text-[11px] tabular-nums text-muted-foreground">
-                已选 {visibleSelectedIds.size} / {proposalList.length}
+                {t("approvalsSheet.selectedSummary", {
+                  selected: visibleSelectedIds.size,
+                  total: proposalList.length,
+                })}
               </span>
             </div>
 
@@ -358,7 +411,7 @@ export function ApprovalsSheet({
                 onClick={() => handleSetAllDecisions(true)}
                 className="h-7 px-2 text-[11px]"
               >
-                全部设为批准
+                {t("approvalsSheet.approveAll")}
               </Button>
               <Button
                 type="button"
@@ -368,7 +421,7 @@ export function ApprovalsSheet({
                 onClick={() => handleSetAllDecisions(false)}
                 className="h-7 px-2 text-[11px]"
               >
-                全部设为驳回
+                {t("approvalsSheet.rejectAll")}
               </Button>
             </div>
           </div>
@@ -380,7 +433,7 @@ export function ApprovalsSheet({
               <Alert variant="destructive">
                 <AlertTriangleIcon className="size-4" aria-hidden="true" />
                 <AlertTitle className="text-xs font-semibold">
-                  批量提交失败
+                  {t("approvalsSheet.submitErrorTitle")}
                 </AlertTitle>
                 <AlertDescription className="text-xs">{submitError}</AlertDescription>
               </Alert>
@@ -388,12 +441,12 @@ export function ApprovalsSheet({
 
             {batchResults && batchResults.length > 0 && (
               <section
-                aria-label="批量审阅结果"
+                aria-label={t("approvalsSheet.resultsAriaLabel")}
                 className="space-y-2 rounded-xl border border-border bg-muted/25 p-3.5"
               >
                 <div className="flex items-center justify-between gap-2">
                   <h3 className="text-xs font-semibold text-foreground">
-                    最近一次批量审阅执行结果
+                    {t("approvalsSheet.resultsTitle")}
                   </h3>
                   <Button
                     type="button"
@@ -402,7 +455,7 @@ export function ApprovalsSheet({
                     onClick={() => setBatchResults(null)}
                     className="h-6 px-2 text-[11px] text-muted-foreground hover:text-foreground"
                   >
-                    收起结果
+                    {t("approvalsSheet.collapseResults")}
                   </Button>
                 </div>
                 <ul className="space-y-2">
@@ -425,7 +478,7 @@ export function ApprovalsSheet({
                                 statusMeta.badgeClass,
                               )}
                             >
-                              {statusMeta.label}
+                              {getResolutionLabel(item.status)}
                             </Badge>
                             {item.osAuthVerified ? (
                               <Badge
@@ -436,7 +489,7 @@ export function ApprovalsSheet({
                                   className="size-3"
                                   aria-hidden="true"
                                 />
-                                系统生物/密码鉴权已验证
+                                {t("approvalsSheet.osAuthVerified")}
                               </Badge>
                             ) : (
                               <Badge
@@ -447,7 +500,7 @@ export function ApprovalsSheet({
                                   className="size-3"
                                   aria-hidden="true"
                                 />
-                                未通过系统身份验证
+                                {t("approvalsSheet.osAuthUnverified")}
                               </Badge>
                             )}
                           </div>
@@ -465,24 +518,28 @@ export function ApprovalsSheet({
             )}
 
             {isLoading ? (
-              <div className="space-y-3" role="status" aria-label="提案队列加载中">
+              <div
+                className="space-y-3"
+                role="status"
+                aria-label={t("approvalsSheet.loadingLabel")}
+              >
                 <Skeleton className="h-32 w-full rounded-xl" />
                 <Skeleton className="h-32 w-full rounded-xl" />
               </div>
             ) : error ? (
               <Alert variant="destructive">
-                <AlertTitle>待审批队列加载失败</AlertTitle>
+                <AlertTitle>{t("approvalsSheet.loadErrorTitle")}</AlertTitle>
                 <AlertDescription className="mt-1 space-y-2">
                   <p>
                     {sanitizeCredentialError(
                       error,
                       undefined,
-                      "无法读取待审批列表，请稍后重试。",
+                      t("approvalsSheet.loadErrorFallback"),
                     )}
                   </p>
                   <Button type="button" variant="outline" size="sm" onClick={onRetry}>
                     <RefreshCwIcon className="size-3.5" aria-hidden="true" />
-                    重新获取
+                    {t("approvalsSheet.refetch")}
                   </Button>
                 </AlertDescription>
               </Alert>
@@ -492,9 +549,11 @@ export function ApprovalsSheet({
                   <EmptyMedia variant="icon">
                     <ShieldCheckIcon className="size-5" aria-hidden="true" />
                   </EmptyMedia>
-                  <EmptyTitle className="text-sm">当前没有待审阅提案</EmptyTitle>
+                  <EmptyTitle className="text-sm">
+                    {t("approvalsSheet.emptyTitle")}
+                  </EmptyTitle>
                   <EmptyDescription className="text-xs">
-                    当发起永久删除、批量清理或重要规则变更时，待确认的建议会汇总在此处等待您的审阅。
+                    {t("approvalsSheet.emptyDescription")}
                   </EmptyDescription>
                 </EmptyHeader>
               </Empty>
@@ -525,7 +584,9 @@ export function ApprovalsSheet({
                                 Boolean(checked),
                               )
                             }
-                            aria-label={`选择提案：${proposal.title}`}
+                            aria-label={t("approvalsSheet.selectProposalAria", {
+                              title: proposal.title,
+                            })}
                           />
                         </div>
 
@@ -535,10 +596,12 @@ export function ApprovalsSheet({
                               variant={isDestructive ? "destructive" : "secondary"}
                               className="rounded-sm text-[11px]"
                             >
-                              {getApprovalKindLabel(proposal.kind)}
+                              {getKindLabel(proposal.kind)}
                             </Badge>
                             <span className="text-xs font-medium tabular-nums text-foreground">
-                              影响 {proposal.affectedCount} 项
+                              {t("approvalsSheet.affectedCount", {
+                                count: proposal.affectedCount,
+                              })}
                             </span>
                           </div>
                           <CardTitle className="text-sm font-medium leading-snug">
@@ -551,15 +614,18 @@ export function ApprovalsSheet({
                     <CardContent className="space-y-3 px-4 py-0 text-xs text-muted-foreground">
                       <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
                         <div>
-                          <span className="text-foreground/70">提案来源：</span>
+                          <span className="text-foreground/70">
+                            {t("approvalsSheet.sourceLabel")}
+                          </span>
                           <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-[11px] text-foreground">
-                            {getApprovalSourceLabel(proposal.source)}
+                            {getSourceLabel(proposal.source)}
                           </code>
                         </div>
                         <div className="flex items-center gap-1">
                           <ClockIcon className="size-3 shrink-0" aria-hidden="true" />
                           <span>
-                            计划窗：{formatApprovalWindow(proposal.scheduledWindow)}
+                            {t("approvalsSheet.scheduledWindowLabel")}
+                            {formatApprovalWindow(proposal.scheduledWindow)}
                           </span>
                         </div>
                       </div>
@@ -569,7 +635,9 @@ export function ApprovalsSheet({
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <div
                             role="radiogroup"
-                            aria-label={`审阅决定：${proposal.title}`}
+                            aria-label={t("approvalsSheet.decisionGroupAria", {
+                              title: proposal.title,
+                            })}
                             onKeyDown={(event) => {
                               if (resolveBatchMutation.isPending) {
                                 return;
@@ -604,7 +672,7 @@ export function ApprovalsSheet({
                               )}
                             >
                               <CheckCircle2Icon className="size-3" aria-hidden="true" />
-                              批准
+                              {t("approvalsSheet.approve")}
                             </button>
                             <button
                               type="button"
@@ -623,12 +691,14 @@ export function ApprovalsSheet({
                               )}
                             >
                               <XCircleIcon className="size-3" aria-hidden="true" />
-                              驳回
+                              {t("approvalsSheet.reject")}
                             </button>
                           </div>
 
                           <span className="tabular-nums text-[11px]">
-                            创建于 {formatScheduleLabel(proposal.createdAt)}
+                            {t("approvalsSheet.createdAt", {
+                              time: formatScheduleLabel(proposal.createdAt),
+                            })}
                           </span>
                         </div>
 
@@ -642,8 +712,10 @@ export function ApprovalsSheet({
                               event.currentTarget.value,
                             )
                           }
-                          aria-label={`审核备注：${proposal.title}`}
-                          placeholder="审核备注（可选，将写入审计日志）"
+                          aria-label={t("approvalsSheet.noteAria", {
+                            title: proposal.title,
+                          })}
+                          placeholder={t("approvalsSheet.notePlaceholder")}
                           className="h-7.5 bg-background text-xs"
                         />
                       </div>
@@ -660,15 +732,14 @@ export function ApprovalsSheet({
           <div className="text-xs text-muted-foreground tabular-nums">
             {selectedSummary.total > 0 ? (
               <span>
-                已勾选{" "}
-                <strong className="font-semibold text-foreground">
-                  {selectedSummary.total}
-                </strong>{" "}
-                项（批准 {selectedSummary.approveCount} · 驳回{" "}
-                {selectedSummary.rejectCount}）
+                {t("approvalsSheet.footerSummarySelected", {
+                  total: selectedSummary.total,
+                  approve: selectedSummary.approveCount,
+                  reject: selectedSummary.rejectCount,
+                })}
               </span>
             ) : (
-              <span>请先勾选要审阅的提案再提交决定</span>
+              <span>{t("approvalsSheet.footerEmpty")}</span>
             )}
           </div>
 
@@ -680,7 +751,7 @@ export function ApprovalsSheet({
               disabled={resolveBatchMutation.isPending}
               onClick={() => handleSheetOpenChange(false)}
             >
-              关闭
+              {t("common.close")}
             </Button>
             <Button
               type="button"
@@ -697,10 +768,10 @@ export function ApprovalsSheet({
                     className="size-3.5 animate-spin"
                     aria-hidden="true"
                   />
-                  正在提交审批...
+                  {t("approvalsSheet.submitting")}
                 </>
               ) : (
-                "批量提交决定"
+                t("approvalsSheet.submitButton")
               )}
             </Button>
           </div>
