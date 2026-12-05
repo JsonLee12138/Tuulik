@@ -22,6 +22,7 @@ import type {
   CorrectionMemorySummary,
   CreateAccountInput,
   CredentialSummary,
+  DaemonEventPayload,
   DaemonStatus,
   DeleteAccountInput,
   DeleteAccountResult,
@@ -131,6 +132,10 @@ export interface BrowserMockTransportOptions {
   testConnectionResultOverride?: TestAccountConnectionResult;
   outboundReplies?: FailedReplyDraftDto[];
   folderSyncStates?: FolderSyncState[];
+  folderSyncDelayMs?: number;
+  folderSyncDeferred?: boolean;
+  folderSyncFailures?: Partial<Record<string, string>>;
+  folderSyncLazyMessages?: Partial<Record<string, MessageDetail[]>>;
   failMethods?: Partial<Record<string, Error | string>>;
 }
 
@@ -1588,6 +1593,14 @@ export class BrowserMockTransport implements TuulikTransport {
   private distillSeq = 1;
   private readonly failMethods: Partial<Record<string, Error | string>>;
   private folderSyncStates: FolderSyncState[];
+  private readonly folderSyncDelayMs: number;
+  private readonly folderSyncDeferred: boolean;
+  private readonly folderSyncFailures: Partial<Record<string, string>>;
+  private readonly folderSyncLazyMessages: Partial<Record<string, MessageDetail[]>>;
+  private readonly daemonEventListeners = new Set<
+    (event: { payload: DaemonEventPayload }) => void
+  >();
+  private readonly pendingFolderSyncTimers = new Set<ReturnType<typeof setTimeout>>();
 
   constructor(options: BrowserMockTransportOptions = {}) {
     this.delayMs = options.delayMs ?? 0;
@@ -1722,6 +1735,15 @@ export class BrowserMockTransport implements TuulikTransport {
       ]),
     );
     this.failMethods = { ...(options.failMethods ?? {}) };
+    this.folderSyncDelayMs = options.folderSyncDelayMs ?? 30;
+    this.folderSyncDeferred = options.folderSyncDeferred ?? false;
+    this.folderSyncFailures = { ...(options.folderSyncFailures ?? {}) };
+    this.folderSyncLazyMessages = Object.fromEntries(
+      Object.entries(options.folderSyncLazyMessages ?? {}).map(([key, items]) => [
+        key,
+        (items ?? []).map((item) => cloneMessageDetail(item)),
+      ]),
+    );
     this.folderSyncStates = options.folderSyncStates
       ? options.folderSyncStates.map((state) => ({ ...state }))
       : this.accounts.flatMap((account) =>
@@ -1963,39 +1985,64 @@ export class BrowserMockTransport implements TuulikTransport {
         : account,
     );
 
-    if (input.folderRole) {
-      const targetRole = input.folderRole;
-      for (const account of targetAccounts) {
-        const existingIdx = this.folderSyncStates.findIndex(
-          (state) =>
-            state.accountId === account.id && state.folderRole === targetRole,
-        );
-        if (existingIdx >= 0) {
-          const existing = this.folderSyncStates[existingIdx]!;
-          this.folderSyncStates[existingIdx] = {
-            ...existing,
-            initialSyncCompleted: true,
-            hasMoreRemote: input.fetchOlder ? false : existing.hasMoreRemote,
-          };
-        } else {
-          this.folderSyncStates.push({
-            accountId: account.id,
-            folderRole: targetRole,
-            initialSyncCompleted: true,
-            hasMoreRemote: false,
-            backfillOldestUid: null,
-          });
-        }
-      }
-    }
-
-    if (fetchedMessages > 0) {
-      this.recalculateUnreadCounts();
-    }
-
     const errors = targetAccountId
       ? this.syncErrors.filter((err) => err.accountId === targetAccountId)
       : this.syncErrors.map((err) => ({ ...err }));
+
+    if (input.folderRole && this.daemonEventListeners.size > 0) {
+      const targetRole = input.folderRole;
+      for (const account of targetAccounts) {
+        this.emitDaemonEvent({
+          event: "folderSyncStateChanged",
+          accountId: account.id,
+          folderRole: targetRole,
+          phase: "started",
+          error: null,
+        });
+        if (!this.folderSyncDeferred) {
+          const timer = setTimeout(() => {
+            this.pendingFolderSyncTimers.delete(timer);
+            const failure =
+              this.folderSyncFailures[`${account.id}:${targetRole}`] ??
+              this.folderSyncFailures[targetRole];
+            if (failure) {
+              this.emitDaemonEvent({
+                event: "folderSyncStateChanged",
+                accountId: account.id,
+                folderRole: targetRole,
+                phase: "failed",
+                error: failure,
+              });
+              return;
+            }
+            this.applyFolderSyncCompletion([account], targetRole, Boolean(input.fetchOlder));
+            this.emitDaemonEvent({
+              event: "folderSyncStateChanged",
+              accountId: account.id,
+              folderRole: targetRole,
+              phase: "completed",
+              error: null,
+            });
+          }, this.folderSyncDelayMs);
+          this.pendingFolderSyncTimers.add(timer);
+        }
+      }
+      return {
+        syncedAccounts: 0,
+        fetchedMessages: 0,
+        errors,
+        acceptedAccounts: targetAccounts.map((acc) => acc.id),
+        inProgressAccounts: [],
+      };
+    }
+
+    if (input.folderRole) {
+      this.applyFolderSyncCompletion(
+        targetAccounts,
+        input.folderRole,
+        Boolean(input.fetchOlder),
+      );
+    }
 
     return {
       syncedAccounts: targetAccounts.length,
@@ -2004,6 +2051,82 @@ export class BrowserMockTransport implements TuulikTransport {
       acceptedAccounts: targetAccounts.map((acc) => acc.id),
       inProgressAccounts: [],
     };
+  }
+
+  subscribeDaemonEvents(
+    handler: (event: { payload: DaemonEventPayload }) => void,
+  ): () => void {
+    this.daemonEventListeners.add(handler);
+    return () => {
+      this.daemonEventListeners.delete(handler);
+      if (this.daemonEventListeners.size === 0) {
+        for (const timer of this.pendingFolderSyncTimers) {
+          clearTimeout(timer);
+        }
+        this.pendingFolderSyncTimers.clear();
+      }
+    };
+  }
+
+  emitDaemonEvent(payload: DaemonEventPayload): void {
+    for (const handler of Array.from(this.daemonEventListeners)) {
+      handler({ payload });
+    }
+  }
+
+  private applyFolderSyncCompletion(
+    targetAccounts: AccountSummary[],
+    targetRole: NonNullable<TriggerAccountSyncInput["folderRole"]>,
+    fetchOlder: boolean,
+  ): void {
+    for (const account of targetAccounts) {
+      const existingIdx = this.folderSyncStates.findIndex(
+        (state) =>
+          state.accountId === account.id && state.folderRole === targetRole,
+      );
+      if (existingIdx >= 0) {
+        const existing = this.folderSyncStates[existingIdx]!;
+        this.folderSyncStates[existingIdx] = {
+          ...existing,
+          initialSyncCompleted: true,
+          hasMoreRemote: fetchOlder ? false : existing.hasMoreRemote,
+        };
+      } else {
+        this.folderSyncStates.push({
+          accountId: account.id,
+          folderRole: targetRole,
+          initialSyncCompleted: true,
+          hasMoreRemote: false,
+          backfillOldestUid: null,
+        });
+      }
+
+      const key = `${account.id}:${targetRole}`;
+      const lazyItems =
+        this.folderSyncLazyMessages[key] ??
+        this.folderSyncLazyMessages[targetRole] ??
+        [];
+      const matchingItems = lazyItems.filter((item) => item.accountId === account.id);
+      if (matchingItems.length > 0) {
+        const injectIntoPool = (pool: MessageDetail[]) => {
+          const existingIds = new Set(pool.map((item) => item.id));
+          const additions = matchingItems
+            .filter((item) => !existingIds.has(item.id))
+            .map((item) => cloneMessageDetail({ ...item, folderRole: targetRole }));
+          return additions.length > 0 ? [...additions, ...pool] : pool;
+        };
+        if (targetRole === "archive") {
+          this.archivedMessages = injectIntoPool(this.archivedMessages);
+        } else if (targetRole === "spam") {
+          this.spamMessages = injectIntoPool(this.spamMessages);
+        } else if (targetRole === "trash") {
+          this.trashedMessages = injectIntoPool(this.trashedMessages);
+        } else if (targetRole === "inbox") {
+          this.messages = injectIntoPool(this.messages);
+          this.recalculateUnreadCounts();
+        }
+      }
+    }
   }
 
   private getFolderMessagePool(folderRole: ListMessagesInput["folderRole"]): MessageDetail[] {

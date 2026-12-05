@@ -290,7 +290,14 @@ export function useTriggerAccountSync() {
         throw new Error(formatUserFacingSyncError(error));
       }
     },
-    onSuccess: async () => {
+    onSuccess: async (data, variables) => {
+      if (
+        variables?.folderRole &&
+        data.syncedAccounts === 0 &&
+        (data.acceptedAccounts?.length ?? 0) > 0
+      ) {
+        return;
+      }
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: tuulikQueryKeys.accounts() }),
         queryClient.invalidateQueries({ queryKey: tuulikQueryKeys.categories() }),

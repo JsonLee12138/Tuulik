@@ -31,6 +31,14 @@
     "loadOlderError": "无法加载更早邮件，请稍后重试。",
     "retryOlder": "重试加载更早邮件"
   },
+  "folderSync": {
+    "loadingAriaLabel": "正在从云端同步{{folder}}邮件",
+    "loadingBanner": "正在从云端同步该文件夹邮件…",
+    "partialLoadingBanner": "部分账号仍在从云端加载该文件夹邮件…",
+    "failedTitle": "云端邮件拉取失败",
+    "failedDescription": "暂时无法从云端拉取该文件夹邮件，请稍后重试。",
+    "retry": "重试加载"
+  },
   "errors": {
     "authExpired": "邮箱登录凭证已失效，请在设置中重新授权或更新密码",
     "timeout": "连接邮局服务器超时，请检查网络后重试",

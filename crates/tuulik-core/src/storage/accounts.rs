@@ -502,6 +502,9 @@ impl Storage {
 
     /// Query persisted folder sync/backfill states, optionally scoped to
     /// `account_id`.
+    ///
+    /// Deduplicates by `(account_id, folder_role)` via `BTreeMap`, giving real
+    /// remote folders strict precedence over `__absent__:<role>` sentinel rows.
     pub fn list_folder_sync_states(
         &self,
         account_id: Option<&str>,
@@ -529,7 +532,10 @@ impl Storage {
             ))
         })?;
 
-        let mut states = Vec::new();
+        let mut merged: std::collections::BTreeMap<
+            (String, &'static str),
+            (bool, FolderSyncStateDto),
+        > = std::collections::BTreeMap::new();
         for row in rows {
             let (
                 acc_id,
@@ -545,7 +551,8 @@ impl Storage {
             else {
                 continue;
             };
-            let has_more_remote =
+            let is_real = !folder.trim().starts_with("__absent__:");
+            let has_more_remote = if is_real {
                 match (backfill_oldest_uid, backfill_target_uid) {
                     (Some(oldest), Some(0)) => {
                         let _ = oldest;
@@ -554,16 +561,35 @@ impl Storage {
                     (Some(oldest), Some(target)) => oldest > target,
                     (Some(oldest), None) => oldest > 1,
                     (None, _) => false,
-                };
-            states.push(FolderSyncStateDto {
+                }
+            } else {
+                false
+            };
+            let key = (acc_id.clone(), folder_role.as_str());
+            let dto = FolderSyncStateDto {
                 account_id: acc_id,
                 folder_role,
                 initial_sync_completed,
                 has_more_remote,
                 backfill_oldest_uid,
-            });
+            };
+            match merged.entry(key) {
+                std::collections::btree_map::Entry::Vacant(slot) => {
+                    slot.insert((is_real, dto));
+                }
+                std::collections::btree_map::Entry::Occupied(mut slot) => {
+                    let (existing_real, existing_dto) = slot.get();
+                    let should_replace = (!*existing_real && is_real)
+                        || (*existing_real == is_real
+                            && !existing_dto.initial_sync_completed
+                            && dto.initial_sync_completed);
+                    if should_replace {
+                        slot.insert((is_real, dto));
+                    }
+                }
+            }
         }
-        Ok(states)
+        Ok(merged.into_values().map(|(_, state)| state).collect())
     }
 
     /// Count active configured accounts.
@@ -1026,8 +1052,11 @@ fn lookup_folder_role_in_messages(
     role_str.as_deref().and_then(FolderRole::from_db)
 }
 
-fn map_checkpoint_folder_to_role(folder: &str) -> Option<FolderRole> {
+pub fn map_checkpoint_folder_to_role(folder: &str) -> Option<FolderRole> {
     let trimmed = folder.trim();
+    if let Some(role_suffix) = trimmed.strip_prefix("__absent__:") {
+        return FolderRole::from_db(role_suffix);
+    }
     if let Some(role) = FolderRole::from_db(trimmed) {
         return Some(role);
     }

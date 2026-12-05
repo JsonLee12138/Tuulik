@@ -84,9 +84,12 @@ export interface MessageListPaneProps {
   batchMode: boolean;
   selectedIds: Set<string>;
   isLoading: boolean;
+  isFolderLazySyncing?: boolean;
+  folderLazySyncError?: string | null;
   isSyncing: boolean;
   error: unknown;
   nextPageError?: unknown;
+  onRetryFolderLazySync?: () => void;
   onSearchChange: (value: string) => void;
   onToggleUnreadOnly: (next: boolean) => void;
   onSelectMessage: (message: MessageSummary) => void;
@@ -130,9 +133,12 @@ export function MessageListPane({
   batchMode,
   selectedIds,
   isLoading,
+  isFolderLazySyncing = false,
+  folderLazySyncError = null,
   isSyncing,
   error,
   nextPageError = null,
+  onRetryFolderLazySync,
   onSearchChange,
   onToggleUnreadOnly,
   onSelectMessage,
@@ -777,8 +783,32 @@ export function MessageListPane({
           onScroll={handleScrollViewport}
           className="h-full min-h-0 overflow-y-auto overscroll-y-contain"
         >
-          {isLoading || (isSearchActive && isSearching && messages.length === 0) ? (
-            <div className="space-y-3 p-3" role="status" aria-label={t("pane.loadingLabel")}>
+          {isLoading ||
+          (isSearchActive && isSearching && messages.length === 0) ||
+          (!isSearchActive && isFolderLazySyncing && messages.length === 0) ? (
+            <div
+              className="space-y-3 p-3"
+              role="status"
+              aria-label={
+                !isSearchActive && isFolderLazySyncing
+                  ? t("sync:folderSync.loadingAriaLabel", {
+                      folder: folderMeta.label,
+                    })
+                  : t("pane.loadingLabel")
+              }
+            >
+              {!isSearchActive && isFolderLazySyncing && (
+                <div
+                  data-testid="folder-lazy-sync-loading"
+                  className="flex items-center justify-center gap-2 rounded-lg border border-border/60 bg-muted/35 px-3 py-2.5 text-xs text-muted-foreground"
+                >
+                  <Loader2Icon
+                    className="size-3.5 shrink-0 animate-spin text-primary"
+                    aria-hidden="true"
+                  />
+                  <span>{t("sync:folderSync.loadingBanner")}</span>
+                </div>
+              )}
               {Array.from({ length: 5 }).map((_, index) => (
                 <div
                   key={index}
@@ -793,6 +823,36 @@ export function MessageListPane({
                 </div>
               ))}
             </div>
+          ) : !isSearchActive && folderLazySyncError && messages.length === 0 ? (
+            <Empty className="min-h-72 border-0 py-12">
+              <EmptyHeader>
+                <EmptyMedia variant="icon">
+                  <InboxIcon className="size-5 text-muted-foreground" aria-hidden="true" />
+                </EmptyMedia>
+                <EmptyTitle className="text-sm">
+                  {t("sync:folderSync.failedTitle")}
+                </EmptyTitle>
+                <EmptyDescription className="text-xs">
+                  {formatUserFacingSyncError(
+                    folderLazySyncError,
+                    t("sync:folderSync.failedDescription"),
+                  )}
+                </EmptyDescription>
+              </EmptyHeader>
+              {onRetryFolderLazySync && (
+                <EmptyContent>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={onRetryFolderLazySync}
+                  >
+                    <RefreshCwIcon className="size-3.5" aria-hidden="true" />
+                    {t("sync:folderSync.retry")}
+                  </Button>
+                </EmptyContent>
+              )}
+            </Empty>
           ) : error && messages.length === 0 ? (
             <Empty className="min-h-72 border-0 py-12">
               <EmptyHeader>
@@ -863,6 +923,19 @@ export function MessageListPane({
             </Empty>
           ) : (
             <>
+              {!isSearchActive && isFolderLazySyncing && (
+                <div
+                  data-testid="folder-lazy-sync-banner"
+                  role="status"
+                  className="flex items-center gap-2 border-b border-border/60 bg-muted/40 px-3 py-2 text-xs text-muted-foreground"
+                >
+                  <Loader2Icon
+                    className="size-3.5 shrink-0 animate-spin text-primary"
+                    aria-hidden="true"
+                  />
+                  <span>{t("sync:folderSync.partialLoadingBanner")}</span>
+                </div>
+              )}
               <ul
                 aria-label={t("pane.threadListLabel")}
                 onKeyDown={handleListKeyDown}

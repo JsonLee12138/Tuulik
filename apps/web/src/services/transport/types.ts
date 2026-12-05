@@ -813,6 +813,8 @@ export interface SetAutostartEnabledInput {
   enabled: boolean;
 }
 
+export type FolderSyncPhase = "started" | "completed" | "failed";
+
 export type DaemonEventPayload =
   | {
       event: "mailArrived";
@@ -856,6 +858,13 @@ export type DaemonEventPayload =
       kind: string;
       title: string;
       description: string;
+    }
+  | {
+      event: "folderSyncStateChanged";
+      accountId: string;
+      folderRole: string;
+      phase: FolderSyncPhase;
+      error: string | null;
     };
 
 export type NotificationTargetKind = "message" | "digest" | "account";
@@ -1007,4 +1016,7 @@ export interface TuulikTransport {
     input?: ListFolderSyncStatesInput,
   ): Promise<ListFolderSyncStatesResult>;
   copyMessageOtp(input: CopyMessageOtpInput): Promise<CopyMessageOtpResult>;
+  subscribeDaemonEvents?(
+    handler: (event: { payload: DaemonEventPayload }) => void,
+  ): Promise<() => void> | (() => void);
 }

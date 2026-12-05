@@ -194,6 +194,26 @@ impl Storage {
         messages: &[NewMessageRecord],
         checkpoint: &SyncCheckpointRecord,
     ) -> Result<u32, CoreError> {
+        self.apply_synced_folder_batch_with_role(
+            account_id,
+            uid_validity_reset,
+            messages,
+            checkpoint,
+            None,
+        )
+    }
+
+    /// Atomically apply a synced folder batch with an optional explicit
+    /// [`FolderRole`], deleting any legacy `__absent__:<role>` sentinel row in
+    /// the same transaction when persisting a real remote folder slice.
+    pub fn apply_synced_folder_batch_with_role(
+        &mut self,
+        account_id: &str,
+        uid_validity_reset: bool,
+        messages: &[NewMessageRecord],
+        checkpoint: &SyncCheckpointRecord,
+        explicit_role: Option<FolderRole>,
+    ) -> Result<u32, CoreError> {
         let remote_folder = if checkpoint.folder.trim().is_empty() {
             "INBOX"
         } else {
@@ -242,6 +262,22 @@ impl Storage {
                 checkpoint.backfill_target_uid.map(i64::from),
             ],
         )?;
+        if !remote_folder.starts_with("__absent__:") {
+            let resolved_role = explicit_role
+                .or_else(|| messages.first().and_then(|m| m.folder_role))
+                .or_else(|| {
+                    super::accounts::map_checkpoint_folder_to_role(
+                        remote_folder,
+                    )
+                });
+            if let Some(role) = resolved_role {
+                let sentinel_folder = format!("__absent__:{}", role.as_str());
+                tx.execute(
+                    "DELETE FROM sync_checkpoints WHERE account_id = ?1 AND folder = ?2",
+                    params![checkpoint.account_id, sentinel_folder],
+                )?;
+            }
+        }
         tx.commit()?;
         Ok(ingested)
     }

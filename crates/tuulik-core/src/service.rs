@@ -30,8 +30,8 @@ use crate::credentials::{
     SecretString,
 };
 use crate::domain::{
-    ApprovalStatus, AuthMode, CredentialKind, DistillationTier, McpAccessMode,
-    SyncStatus, Urgency,
+    ApprovalStatus, AuthMode, CredentialKind, DistillationTier, FolderRole,
+    McpAccessMode, SyncStatus, Urgency,
 };
 use crate::dto::{
     AccountSummaryDto, AiRoutingStatusDto, ApprovalDecisionDto,
@@ -569,6 +569,25 @@ impl TuulikService {
             uid_validity_reset,
             messages,
             checkpoint,
+        )
+    }
+
+    /// Atomically apply a synced folder batch with an explicit [`FolderRole`]
+    /// so real-folder slices purge any prior `__absent__:<role>` sentinel.
+    pub fn apply_synced_folder_batch_with_role(
+        &self,
+        account_id: &str,
+        uid_validity_reset: bool,
+        messages: &[NewMessageRecord],
+        checkpoint: &SyncCheckpointRecord,
+        explicit_role: Option<FolderRole>,
+    ) -> Result<u32, CoreError> {
+        self.lock_storage()?.apply_synced_folder_batch_with_role(
+            account_id,
+            uid_validity_reset,
+            messages,
+            checkpoint,
+            explicit_role,
         )
     }
 

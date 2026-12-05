@@ -15,6 +15,10 @@ import { Button } from "@/components/ui/button";
 import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar";
 import { toast } from "@/components/ui/toast";
 import { useNotificationNavigation } from "@/contexts/notification-navigation-context";
+import {
+  subscribeFolderSyncSettled,
+  type FolderSyncEventNotification,
+} from "@/hooks/use-daemon-events";
 import { useDebouncedValue } from "@/hooks/use-debounced-value";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { formatUserFacingSyncError } from "@/lib/format";
@@ -47,6 +51,7 @@ import {
   type NotificationTarget,
   type SyncFolderRole,
   type TriggerAccountSyncInput,
+  type TriggerAccountSyncResult,
 } from "@/services/transport";
 import { useTuulikTransport } from "@/services/transport/context";
 import { AddAccountDialog } from "./add-account-dialog";
@@ -143,6 +148,223 @@ function resolveSyncFolderRole(
   }
 }
 
+export const FOLDER_SYNC_SAFETY_TIMEOUT_MS = 25_000;
+
+type FolderSyncScopePhase = "loading" | "failed" | "settled";
+
+interface FolderSyncScopeState {
+  phase: FolderSyncScopePhase;
+  generation: number;
+  startedAt: number;
+  error?: string;
+  attemptedSignature?: string;
+  pendingAccountIds: string[];
+  settledAccountIds: string[];
+  failedError?: string;
+}
+
+function isSecondarySyncFolder(
+  folder: FolderFilterRole,
+): folder is "archive" | "spam" | "trash" {
+  return folder === "archive" || folder === "spam" || folder === "trash";
+}
+
+function buildFolderScopeKey(
+  accountId: string | null | undefined,
+  folderRole: string,
+): string {
+  return `${accountId ?? "all"}:${folderRole}`;
+}
+
+function clearScopeTimer(
+  timers: Map<string, ReturnType<typeof setTimeout>>,
+  scopeKey: string,
+): void {
+  const existing = timers.get(scopeKey);
+  if (existing !== undefined) {
+    clearTimeout(existing);
+    timers.delete(scopeKey);
+  }
+}
+
+function applyFolderSyncEventToMap(
+  prev: Record<string, FolderSyncScopeState>,
+  event: FolderSyncEventNotification,
+  timers: Map<string, ReturnType<typeof setTimeout>>,
+): Record<string, FolderSyncScopeState> {
+  const candidateKeys = [
+    buildFolderScopeKey(event.accountId, event.folderRole),
+    buildFolderScopeKey(null, event.folderRole),
+  ];
+  let next: Record<string, FolderSyncScopeState> | null = null;
+
+  for (const key of candidateKeys) {
+    const entry = (next ?? prev)[key];
+    if (!entry || entry.phase !== "loading") {
+      continue;
+    }
+
+    if (event.phase === "started") {
+      if (
+        entry.pendingAccountIds.includes(event.accountId) ||
+        entry.settledAccountIds.includes(event.accountId)
+      ) {
+        continue;
+      }
+      next ??= { ...prev };
+      next[key] = {
+        ...entry,
+        pendingAccountIds: [...entry.pendingAccountIds, event.accountId],
+      };
+      continue;
+    }
+
+    // Ignore events for accounts not tracked by this scope (e.g., excluded authExpired
+    // accounts when an "all" sync runs across remaining healthy accounts).
+    if (!entry.pendingAccountIds.includes(event.accountId)) {
+      continue;
+    }
+
+    const settledAccountIds = entry.settledAccountIds.includes(event.accountId)
+      ? entry.settledAccountIds
+      : [...entry.settledAccountIds, event.accountId];
+    const pendingAccountIds = entry.pendingAccountIds.filter(
+      (id) => id !== event.accountId,
+    );
+    const nextFailedError =
+      event.phase === "failed"
+        ? (entry.failedError ?? formatUserFacingSyncError(event.error))
+        : entry.failedError;
+
+    next ??= { ...prev };
+    if (pendingAccountIds.length === 0) {
+      clearScopeTimer(timers, key);
+      next[key] = {
+        ...entry,
+        phase: nextFailedError ? "failed" : "settled",
+        error: nextFailedError,
+        pendingAccountIds: [],
+        settledAccountIds,
+        failedError: nextFailedError,
+      };
+    } else {
+      next[key] = {
+        ...entry,
+        pendingAccountIds,
+        settledAccountIds,
+        failedError: nextFailedError,
+      };
+    }
+  }
+
+  return next ?? prev;
+}
+
+function filterRelevantSyncErrors(
+  errors: TriggerAccountSyncResult["errors"],
+  trackedAccountIds: readonly string[],
+  acceptedAccounts?: string[],
+): TriggerAccountSyncResult["errors"] {
+  if (!acceptedAccounts || acceptedAccounts.length === 0) {
+    return errors;
+  }
+  const trackedSet = new Set([...trackedAccountIds, ...acceptedAccounts]);
+  return errors.filter((err) => trackedSet.has(err.accountId));
+}
+
+function reconcileAcceptedAccountsInMap(
+  prev: Record<string, FolderSyncScopeState>,
+  scopeKey: string,
+  generation: number,
+  result: Pick<
+    TriggerAccountSyncResult,
+    "syncedAccounts" | "acceptedAccounts" | "errors"
+  >,
+  timers: Map<string, ReturnType<typeof setTimeout>>,
+): Record<string, FolderSyncScopeState> {
+  const entry = prev[scopeKey];
+  if (!entry || entry.generation !== generation || entry.phase !== "loading") {
+    return prev;
+  }
+  const { syncedAccounts, acceptedAccounts, errors } = result;
+  const relevantErrors = filterRelevantSyncErrors(
+    errors,
+    entry.pendingAccountIds,
+    acceptedAccounts,
+  );
+  const firstErrMsg =
+    relevantErrors.length > 0
+      ? formatUserFacingSyncError(relevantErrors[0]?.message)
+      : undefined;
+
+  // Synchronous transport completion (e.g. non-evented BrowserMockTransport or legacy
+  // mocks returning syncedAccounts > 0 / no acceptedAccounts) must settle immediately
+  // instead of waiting 25s for a daemon event that will never arrive.
+  if (!acceptedAccounts || acceptedAccounts.length === 0 || syncedAccounts > 0) {
+    clearScopeTimer(timers, scopeKey);
+    const mergedError = entry.failedError ?? firstErrMsg;
+    return {
+      ...prev,
+      [scopeKey]: {
+        ...entry,
+        phase: mergedError ? "failed" : "settled",
+        error: mergedError,
+        pendingAccountIds: [],
+        failedError: mergedError,
+      },
+    };
+  }
+
+  const settledSet = new Set(entry.settledAccountIds);
+  const remaining = acceptedAccounts.filter((id) => !settledSet.has(id));
+  const mergedError = entry.failedError ?? firstErrMsg;
+  if (remaining.length === 0) {
+    clearScopeTimer(timers, scopeKey);
+    return {
+      ...prev,
+      [scopeKey]: {
+        ...entry,
+        phase: mergedError ? "failed" : "settled",
+        error: mergedError,
+        pendingAccountIds: [],
+        failedError: mergedError,
+      },
+    };
+  }
+  return {
+    ...prev,
+    [scopeKey]: {
+      ...entry,
+      pendingAccountIds: remaining,
+      failedError: mergedError,
+    },
+  };
+}
+
+function failScopeInMap(
+  prev: Record<string, FolderSyncScopeState>,
+  scopeKey: string,
+  generation: number,
+  errorMessage: string,
+  timers: Map<string, ReturnType<typeof setTimeout>>,
+): Record<string, FolderSyncScopeState> {
+  const entry = prev[scopeKey];
+  if (!entry || entry.generation !== generation) {
+    return prev;
+  }
+  clearScopeTimer(timers, scopeKey);
+  return {
+    ...prev,
+    [scopeKey]: {
+      ...entry,
+      phase: "failed",
+      error: errorMessage,
+      pendingAccountIds: [],
+      failedError: errorMessage,
+    },
+  };
+}
+
 export function TuulikWorkbench({
   onNavigateToSettings,
 }: TuulikWorkbenchProps = {}) {
@@ -197,18 +419,23 @@ export function TuulikWorkbench({
   const [mobilePane, setMobilePane] = useState<"list" | "reader">(() =>
     initialNav?.target.messageId ? "reader" : "list",
   );
-  const [isFetchingOlderRemote, setIsFetchingOlderRemote] = useState(false);
-  const [fetchOlderErrorState, setFetchOlderErrorState] = useState<{
-    scopeKey: string;
-    error: unknown;
-  } | null>(null);
+  const [folderLazySyncMap, setFolderLazySyncMap] = useState<
+    Record<string, FolderSyncScopeState>
+  >({});
+  const [fetchingOlderMap, setFetchingOlderMap] = useState<
+    Record<string, FolderSyncScopeState>
+  >({});
   const [osNotificationUnsupported, setOsNotificationUnsupported] = useState(false);
   const [unsupportedBannerDismissed, setUnsupportedBannerDismissed] =
     useState(false);
   const notifiedMissingDeepLinkRef = useRef<string | null>(null);
-  const autoPulledFolderKeysRef = useRef<Set<string>>(new Set());
-  const lazyPullInFlightRef = useRef(false);
-  const fetchOlderInFlightRef = useRef<string | null>(null);
+  const syncGenerationRef = useRef(0);
+  const lazySyncTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(
+    new Map(),
+  );
+  const fetchOlderTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(
+    new Map(),
+  );
   const autoFetchOlderAttemptedKeysRef = useRef<Set<string>>(new Set());
 
   const [commandOpen, setCommandOpen] = useState(false);
@@ -345,72 +572,245 @@ export function TuulikWorkbench({
   );
 
   useEffect(() => {
-    if (
-      selectedFolder !== "spam" &&
-      selectedFolder !== "archive" &&
-      selectedFolder !== "trash"
-    ) {
-      return;
-    }
-    if (!folderSyncStatesQuery.isSuccess || lazyPullInFlightRef.current) {
-      return;
-    }
+    const unsubscribe = subscribeFolderSyncSettled((event) => {
+      setFolderLazySyncMap((prev) =>
+        applyFolderSyncEventToMap(prev, event, lazySyncTimersRef.current),
+      );
+      setFetchingOlderMap((prev) =>
+        applyFolderSyncEventToMap(prev, event, fetchOlderTimersRef.current),
+      );
+    });
+    return unsubscribe;
+  }, []);
 
-    const activeAccounts = scopedAccounts.filter(
-      (account) => account.syncStatus !== "authExpired",
-    );
-    if (activeAccounts.length === 0) {
-      return;
-    }
+  useEffect(() => {
+    const lazyTimers = lazySyncTimersRef.current;
+    const olderTimers = fetchOlderTimersRef.current;
+    return () => {
+      for (const timer of lazyTimers.values()) {
+        clearTimeout(timer);
+      }
+      lazyTimers.clear();
+      for (const timer of olderTimers.values()) {
+        clearTimeout(timer);
+      }
+      olderTimers.clear();
+    };
+  }, []);
 
+  const activeLazyScopeKey = activeSyncFolderRole
+    ? buildFolderScopeKey(selectedAccountId, activeSyncFolderRole)
+    : null;
+  const activeLazySyncEntry = activeLazyScopeKey
+    ? folderLazySyncMap[activeLazyScopeKey]
+    : undefined;
+
+  const activeScopedAccounts = useMemo(
+    () => scopedAccounts.filter((account) => account.syncStatus !== "authExpired"),
+    [scopedAccounts],
+  );
+
+  const missingSecondaryAccountIds = useMemo(() => {
+    if (!isSecondarySyncFolder(selectedFolder) || !folderSyncStatesQuery.isSuccess) {
+      return [];
+    }
     const statesByAccount = new Map(
       scopedFolderStates.map((state) => [state.accountId, state]),
     );
-    const missingAccountIds = activeAccounts
+    return activeScopedAccounts
       .filter((account) => !statesByAccount.get(account.id)?.initialSyncCompleted)
       .map((account) => account.id);
+  }, [
+    activeScopedAccounts,
+    folderSyncStatesQuery.isSuccess,
+    scopedFolderStates,
+    selectedFolder,
+  ]);
 
-    if (missingAccountIds.length === 0) {
+  const startLazyPullForScope = useCallback(
+    (
+      scopeKey: string,
+      folderRole: "archive" | "spam" | "trash",
+      targetAccountId: string | undefined,
+      pendingIds: string[],
+    ) => {
+      const generation = ++syncGenerationRef.current;
+      const startedAt = Date.now();
+      const signature = pendingIds.join(",");
+      clearScopeTimer(lazySyncTimersRef.current, scopeKey);
+
+      const timer = setTimeout(() => {
+        lazySyncTimersRef.current.delete(scopeKey);
+        setFolderLazySyncMap((prev) => {
+          const current = prev[scopeKey];
+          if (
+            !current ||
+            current.generation !== generation ||
+            current.phase !== "loading"
+          ) {
+            return prev;
+          }
+          return {
+            ...prev,
+            [scopeKey]: {
+              ...current,
+              phase: "settled",
+              pendingAccountIds: [],
+            },
+          };
+        });
+      }, FOLDER_SYNC_SAFETY_TIMEOUT_MS);
+      lazySyncTimersRef.current.set(scopeKey, timer);
+
+      setFolderLazySyncMap((prev) => ({
+        ...prev,
+        [scopeKey]: {
+          phase: "loading",
+          generation,
+          startedAt,
+          attemptedSignature: signature,
+          pendingAccountIds: [...pendingIds],
+          settledAccountIds: [],
+        },
+      }));
+
+      void syncMutation
+        .mutateAsync({
+          ...(targetAccountId ? { accountId: targetAccountId } : {}),
+          folderRole,
+          fetchOlder: false,
+        })
+        .then((result) => {
+          setFolderLazySyncMap((prev) =>
+            reconcileAcceptedAccountsInMap(
+              prev,
+              scopeKey,
+              generation,
+              result,
+              lazySyncTimersRef.current,
+            ),
+          );
+        })
+        .catch((error: unknown) => {
+          const safeErr = formatUserFacingSyncError(
+            error,
+            t("sync:folderSync.failedDescription"),
+          );
+          setFolderLazySyncMap((prev) =>
+            failScopeInMap(
+              prev,
+              scopeKey,
+              generation,
+              safeErr,
+              lazySyncTimersRef.current,
+            ),
+          );
+          toast.add({
+            id: "sync-status-toast",
+            type: "error",
+            title: t("sync:toast.syncFailedTitle"),
+            description: safeErr,
+          });
+        });
+    },
+    [syncMutation, t],
+  );
+
+  useEffect(() => {
+    if (!isSecondarySyncFolder(selectedFolder)) {
+      return;
+    }
+    if (!folderSyncStatesQuery.isSuccess || missingSecondaryAccountIds.length === 0) {
       return;
     }
 
-    const dedupKey = `${selectedFolder}:${selectedAccountId ?? "all"}:${missingAccountIds.join(",")}`;
-    if (autoPulledFolderKeysRef.current.has(dedupKey)) {
+    const scopeKey = buildFolderScopeKey(selectedAccountId, selectedFolder);
+    const existing = folderLazySyncMap[scopeKey];
+    const signature = missingSecondaryAccountIds.join(",");
+    if (
+      existing &&
+      (existing.phase === "loading" ||
+        existing.phase === "failed" ||
+        existing.attemptedSignature === signature)
+    ) {
       return;
     }
-    autoPulledFolderKeysRef.current.add(dedupKey);
-    lazyPullInFlightRef.current = true;
 
     const targetAccountId =
       selectedAccountId ??
-      (missingAccountIds.length === 1 ? missingAccountIds[0] : undefined);
-
-    void syncMutation
-      .mutateAsync({
-        ...(targetAccountId ? { accountId: targetAccountId } : {}),
-        folderRole: selectedFolder,
-        fetchOlder: false,
-      })
-      .catch((error: unknown) => {
-        toast.add({
-          id: "sync-status-toast",
-          type: "error",
-          title: t("sync:toast.syncFailedTitle"),
-          description: formatUserFacingSyncError(error),
-        });
-      })
-      .finally(() => {
-        lazyPullInFlightRef.current = false;
-      });
+      (missingSecondaryAccountIds.length === 1
+        ? missingSecondaryAccountIds[0]
+        : undefined);
+    startLazyPullForScope(
+      scopeKey,
+      selectedFolder,
+      targetAccountId,
+      missingSecondaryAccountIds,
+    );
   }, [
+    folderLazySyncMap,
     folderSyncStatesQuery.isSuccess,
-    scopedAccounts,
-    scopedFolderStates,
+    missingSecondaryAccountIds,
     selectedAccountId,
     selectedFolder,
-    syncMutation,
-    t,
+    startLazyPullForScope,
   ]);
+
+  const handleRetryFolderLazySync = useCallback(() => {
+    if (!isSecondarySyncFolder(selectedFolder)) {
+      return;
+    }
+    const scopeKey = buildFolderScopeKey(selectedAccountId, selectedFolder);
+    const pendingIds =
+      missingSecondaryAccountIds.length > 0
+        ? missingSecondaryAccountIds
+        : activeScopedAccounts.map((account) => account.id);
+    if (pendingIds.length === 0) {
+      return;
+    }
+    const targetAccountId =
+      selectedAccountId ??
+      (pendingIds.length === 1 ? pendingIds[0] : undefined);
+    startLazyPullForScope(scopeKey, selectedFolder, targetAccountId, pendingIds);
+  }, [
+    activeScopedAccounts,
+    missingSecondaryAccountIds,
+    selectedAccountId,
+    selectedFolder,
+    startLazyPullForScope,
+  ]);
+
+  const isFolderLazySyncing = useMemo(() => {
+    if (!isSecondarySyncFolder(selectedFolder)) {
+      return false;
+    }
+    if (activeLazySyncEntry?.phase === "loading") {
+      return true;
+    }
+    if (folderSyncStatesQuery.isLoading && activeScopedAccounts.length > 0) {
+      return true;
+    }
+    if (
+      !activeLazySyncEntry &&
+      folderSyncStatesQuery.isSuccess &&
+      missingSecondaryAccountIds.length > 0
+    ) {
+      return true;
+    }
+    return false;
+  }, [
+    activeLazySyncEntry,
+    activeScopedAccounts.length,
+    folderSyncStatesQuery.isLoading,
+    folderSyncStatesQuery.isSuccess,
+    missingSecondaryAccountIds.length,
+    selectedFolder,
+  ]);
+
+  const folderLazySyncError =
+    isSecondarySyncFolder(selectedFolder) && activeLazySyncEntry?.phase === "failed"
+      ? (activeLazySyncEntry.error ?? t("sync:folderSync.failedDescription"))
+      : null;
 
   const openTrashCleanup = useCallback(() => {
     const accountLabel = activeAccount
@@ -915,10 +1315,17 @@ export function TuulikWorkbench({
     }
   }, [activeSyncFolderRole, selectedAccountId, syncMutation, t]);
 
-  const remoteBackfillScopeKey = `${activeSyncFolderRole ?? "none"}:${selectedAccountId ?? "all"}`;
+  const remoteBackfillScopeKey = buildFolderScopeKey(
+    selectedAccountId,
+    activeSyncFolderRole ?? "none",
+  );
+  const activeFetchOlderEntry = activeSyncFolderRole
+    ? fetchingOlderMap[remoteBackfillScopeKey]
+    : undefined;
+  const isFetchingOlderRemote = activeFetchOlderEntry?.phase === "loading";
   const activeFetchOlderError =
-    fetchOlderErrorState?.scopeKey === remoteBackfillScopeKey
-      ? fetchOlderErrorState.error
+    activeFetchOlderEntry?.phase === "failed"
+      ? (activeFetchOlderEntry.error ?? t("sync:pagination.loadOlderError"))
       : null;
 
   const handleLoadMore = useCallback(() => {
@@ -932,38 +1339,70 @@ export function TuulikWorkbench({
       if (!activeSyncFolderRole || !hasMoreRemote) {
         return;
       }
-      const uidSignature = scopedFolderStates
-        .filter((state) => state.initialSyncCompleted && state.hasMoreRemote)
+      const candidates = scopedFolderStates.filter(
+        (state) => state.initialSyncCompleted && state.hasMoreRemote,
+      );
+      const uidSignature = candidates
         .map((state) => `${state.accountId}:${state.backfillOldestUid ?? "none"}`)
         .join("|");
-      const dedupKey = `${remoteBackfillScopeKey}:${uidSignature}`;
-      if (fetchOlderInFlightRef.current === dedupKey) {
+      const scopeKey = buildFolderScopeKey(selectedAccountId, activeSyncFolderRole);
+      const existing = fetchingOlderMap[scopeKey];
+      if (existing?.phase === "loading") {
         return;
       }
+      const dedupKey = `${scopeKey}:${uidSignature}`;
       if (
         !manual &&
         (autoFetchOlderAttemptedKeysRef.current.has(dedupKey) ||
-          activeFetchOlderError !== null)
+          existing?.phase === "failed")
       ) {
         return;
       }
       autoFetchOlderAttemptedKeysRef.current.add(dedupKey);
-      fetchOlderInFlightRef.current = dedupKey;
-      if (manual) {
-        setFetchOlderErrorState((prev) =>
-          prev?.scopeKey === remoteBackfillScopeKey ? null : prev,
-        );
-      }
-      setIsFetchingOlderRemote(true);
 
       const targetAccountId =
         selectedAccountId ??
-        (() => {
-          const candidates = scopedFolderStates.filter(
-            (state) => state.initialSyncCompleted && state.hasMoreRemote,
-          );
-          return candidates.length === 1 ? candidates[0]?.accountId : undefined;
-        })();
+        (candidates.length === 1 ? candidates[0]?.accountId : undefined);
+      const pendingIds = targetAccountId
+        ? [targetAccountId]
+        : candidates.map((state) => state.accountId);
+      const generation = ++syncGenerationRef.current;
+      const startedAt = Date.now();
+      clearScopeTimer(fetchOlderTimersRef.current, scopeKey);
+
+      const timer = setTimeout(() => {
+        fetchOlderTimersRef.current.delete(scopeKey);
+        setFetchingOlderMap((prev) => {
+          const current = prev[scopeKey];
+          if (
+            !current ||
+            current.generation !== generation ||
+            current.phase !== "loading"
+          ) {
+            return prev;
+          }
+          return {
+            ...prev,
+            [scopeKey]: {
+              ...current,
+              phase: "settled",
+              pendingAccountIds: [],
+            },
+          };
+        });
+      }, FOLDER_SYNC_SAFETY_TIMEOUT_MS);
+      fetchOlderTimersRef.current.set(scopeKey, timer);
+
+      setFetchingOlderMap((prev) => ({
+        ...prev,
+        [scopeKey]: {
+          phase: "loading",
+          generation,
+          startedAt,
+          pendingAccountIds: pendingIds,
+          settledAccountIds: [],
+        },
+      }));
 
       void syncMutation
         .mutateAsync({
@@ -972,51 +1411,61 @@ export function TuulikWorkbench({
           fetchOlder: true,
         })
         .then((result) => {
-          if (result.errors.length > 0) {
-            const firstMessage =
-              result.errors[0]?.message ?? t("sync:pagination.loadOlderError");
-            setFetchOlderErrorState({
-              scopeKey: remoteBackfillScopeKey,
-              error: new Error(firstMessage),
-            });
+          const relevantErrors = filterRelevantSyncErrors(
+            result.errors,
+            pendingIds,
+            result.acceptedAccounts,
+          );
+          if (relevantErrors.length > 0) {
+            const firstMessage = formatUserFacingSyncError(
+              relevantErrors[0]?.message,
+              t("sync:pagination.loadOlderError"),
+            );
             toast.add({
               id: "sync-status-toast",
               type: "warning",
               title: t("sync:toast.syncWarningTitle", {
-                count: result.errors.length,
+                count: relevantErrors.length,
               }),
-              description: formatUserFacingSyncError(firstMessage),
+              description: firstMessage,
             });
-            return;
           }
-          setFetchOlderErrorState((prev) =>
-            prev?.scopeKey === remoteBackfillScopeKey ? null : prev,
+          setFetchingOlderMap((prev) =>
+            reconcileAcceptedAccountsInMap(
+              prev,
+              scopeKey,
+              generation,
+              result,
+              fetchOlderTimersRef.current,
+            ),
           );
         })
         .catch((error: unknown) => {
-          setFetchOlderErrorState({
-            scopeKey: remoteBackfillScopeKey,
+          const safeErr = formatUserFacingSyncError(
             error,
-          });
+            t("sync:pagination.loadOlderError"),
+          );
+          setFetchingOlderMap((prev) =>
+            failScopeInMap(
+              prev,
+              scopeKey,
+              generation,
+              safeErr,
+              fetchOlderTimersRef.current,
+            ),
+          );
           toast.add({
             id: "sync-status-toast",
             type: "error",
             title: t("sync:toast.syncFailedTitle"),
-            description: formatUserFacingSyncError(error),
+            description: safeErr,
           });
-        })
-        .finally(() => {
-          if (fetchOlderInFlightRef.current === dedupKey) {
-            fetchOlderInFlightRef.current = null;
-          }
-          setIsFetchingOlderRemote(false);
         });
     },
     [
-      activeFetchOlderError,
       activeSyncFolderRole,
+      fetchingOlderMap,
       hasMoreRemote,
-      remoteBackfillScopeKey,
       scopedFolderStates,
       selectedAccountId,
       syncMutation,
@@ -1073,6 +1522,9 @@ export function TuulikWorkbench({
       batchMode={batchMode}
       selectedIds={visibleSelectedIds}
       isLoading={listLoading}
+      isFolderLazySyncing={isFolderLazySyncing}
+      folderLazySyncError={folderLazySyncError}
+      onRetryFolderLazySync={handleRetryFolderLazySync}
       isSyncing={isSyncing}
       error={listError}
       nextPageError={nextPageError}

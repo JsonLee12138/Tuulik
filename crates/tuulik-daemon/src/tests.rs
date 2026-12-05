@@ -1528,6 +1528,23 @@ fn daemon_event_serializes_all_variant_fields_in_camel_case() {
     let resync_json = serde_json::to_value(&resync_evt).expect("json");
     assert_eq!(resync_json["event"], "resyncRequired");
     assert_eq!(resync_json["lagged"], 7);
+
+    let folder_evt = DaemonEvent::FolderSyncStateChanged {
+        account_id: "acc-3".to_owned(),
+        folder_role: "spam".to_owned(),
+        phase: crate::FolderSyncPhase::Failed,
+        error: Some(
+            "连接邮箱服务器超时，请检查网络或代理设置后重试".to_owned(),
+        ),
+    };
+    let folder_json = serde_json::to_value(&folder_evt).expect("json");
+    assert_eq!(folder_json["event"], "folderSyncStateChanged");
+    assert_eq!(folder_json["accountId"], "acc-3");
+    assert_eq!(folder_json["folderRole"], "spam");
+    assert_eq!(folder_json["phase"], "failed");
+    assert!(folder_json["error"].is_string());
+    assert!(folder_json.get("account_id").is_none());
+    assert!(folder_json.get("folder_role").is_none());
 }
 
 #[tokio::test]

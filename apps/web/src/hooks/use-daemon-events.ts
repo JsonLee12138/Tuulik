@@ -9,6 +9,7 @@ import {
   isTauriRuntime,
   type AccountSummary,
   type DaemonEventPayload,
+  type FolderSyncPhase,
 } from "@/services/transport";
 import { useTuulikTransport } from "@/services/transport/context";
 
@@ -19,6 +20,39 @@ export type DaemonEventListener = (
   eventName: string,
   handler: (event: { payload: DaemonEventPayload }) => void,
 ) => Promise<UnlistenFn>;
+
+export interface FolderSyncEventNotification {
+  accountId: string;
+  folderRole: string;
+  phase: FolderSyncPhase;
+  error: string | null;
+}
+
+export type FolderSyncSettledListener = (
+  event: FolderSyncEventNotification,
+) => void;
+
+const folderSyncListeners = new Set<FolderSyncSettledListener>();
+
+/**
+ * Subscribe to folder-level sync lifecycle events (`started`, `completed` after
+ * active query invalidations finish, or `failed`) bridged from the singleton
+ * daemon listener without opening duplicate Tauri event channels.
+ */
+export function subscribeFolderSyncSettled(
+  listener: FolderSyncSettledListener,
+): () => void {
+  folderSyncListeners.add(listener);
+  return () => {
+    folderSyncListeners.delete(listener);
+  };
+}
+
+function notifyFolderSyncListeners(event: FolderSyncEventNotification): void {
+  for (const listener of Array.from(folderSyncListeners)) {
+    listener(event);
+  }
+}
 
 interface PendingInvalidations {
   all: boolean;
@@ -54,10 +88,12 @@ export interface UseDaemonEventsOptions {
 export function useDaemonEvents(options: UseDaemonEventsOptions = {}): void {
   const transport = useTuulikTransport();
   const queryClient = useQueryClient();
+  const hasMockSubscriber = typeof transport.subscribeDaemonEvents === "function";
   const enabled =
-    options.enabled ?? (transport.mode === "tauri" || isTauriRuntime());
+    options.enabled ??
+    (transport.mode === "tauri" || isTauriRuntime() || hasMockSubscriber);
   const throttleMs = options.throttleMs ?? DAEMON_EVENT_THROTTLE_MS;
-  const listenFn = options.listenFn ?? listen;
+  const customListenFn = options.listenFn;
 
   const pendingRef = useRef<PendingInvalidations>({ ...EMPTY_PENDING });
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -69,6 +105,16 @@ export function useDaemonEvents(options: UseDaemonEventsOptions = {}): void {
 
     let disposed = false;
     let unlisten: UnlistenFn | null = null;
+    const listenFn: DaemonEventListener =
+      customListenFn ??
+      (transport.mode === "tauri" || isTauriRuntime()
+        ? listen
+        : async (_eventName, handler) => {
+            if (!transport.subscribeDaemonEvents) {
+              return () => {};
+            }
+            return await transport.subscribeDaemonEvents(handler);
+          });
 
     const flushInvalidations = () => {
       timerRef.current = null;
@@ -222,11 +268,52 @@ export function useDaemonEvents(options: UseDaemonEventsOptions = {}): void {
           });
           return;
         }
+        case "folderSyncStateChanged": {
+          const eventNotification: FolderSyncEventNotification = {
+            accountId: payload.accountId,
+            folderRole: payload.folderRole,
+            phase: payload.phase,
+            error: payload.error,
+          };
+          if (payload.phase === "started") {
+            notifyFolderSyncListeners(eventNotification);
+            return;
+          }
+          if (payload.phase === "failed") {
+            notifyFolderSyncListeners(eventNotification);
+            return;
+          }
+          // Bypass the 250ms throttle and wait until all active caches finish
+          // refetching so callers never drop loading before fresh rows render.
+          void (async () => {
+            try {
+              await Promise.all([
+                queryClient.invalidateQueries({
+                  queryKey: tuulikQueryKeys.messages(),
+                  refetchType: "active",
+                }),
+                queryClient.invalidateQueries({
+                  queryKey: tuulikQueryKeys.folderSyncStatesAll(),
+                  refetchType: "active",
+                }),
+                queryClient.invalidateQueries({
+                  queryKey: tuulikQueryKeys.folderCountsAll(),
+                  refetchType: "active",
+                }),
+              ]);
+            } finally {
+              if (!disposed) {
+                notifyFolderSyncListeners(eventNotification);
+              }
+            }
+          })();
+          return;
+        }
       }
       scheduleFlush();
     };
 
-    void listenFn<DaemonEventPayload>(DAEMON_EVENT_NAME, (event) => {
+    void listenFn(DAEMON_EVENT_NAME, (event) => {
       if (disposed || !event?.payload) {
         return;
       }
@@ -254,7 +341,7 @@ export function useDaemonEvents(options: UseDaemonEventsOptions = {}): void {
         unlisten();
       }
     };
-  }, [enabled, listenFn, queryClient, throttleMs]);
+  }, [customListenFn, enabled, queryClient, throttleMs, transport]);
 }
 
 function normalizeDaemonToastType(

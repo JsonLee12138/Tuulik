@@ -94,9 +94,10 @@ pub use crate::sync_supervisor::{
     AccountRuntimeStatus, AlwaysReachableProbe, BACKGROUND_ERROR_COOLDOWN,
     DEFAULT_EVENT_BUS_CAPACITY, DEFAULT_MANUAL_SYNC_TIMEOUT,
     DEFAULT_POLL_FALLBACK_INTERVAL, DEFAULT_WAKE_CHECK_INTERVAL, DaemonEvent,
-    DaemonEventBus, MANUAL_OS_DEBOUNCE, NetworkProbe, SupervisorConfig,
-    SupervisorSignal, SupervisorSnapshot, SyncErrorNotifier, SyncSupervisor,
-    SyncSupervisorHandle, classify_mail_error_zh, sanitize_raw_error_zh,
+    DaemonEventBus, FolderSyncPhase, MANUAL_OS_DEBOUNCE, NetworkProbe,
+    SupervisorConfig, SupervisorSignal, SupervisorSnapshot, SyncErrorNotifier,
+    SyncSupervisor, SyncSupervisorHandle, classify_mail_error_zh,
+    sanitize_raw_error_zh,
 };
 pub use crate::tray::{
     TRAY_ITEM_AUTOSTART, TRAY_ITEM_OPEN_MAIN, TRAY_ITEM_QUIT, TRAY_ITEM_STATUS,
