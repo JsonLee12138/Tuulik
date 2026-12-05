@@ -133,8 +133,12 @@ export interface CreateAccountInput {
   secret: string;
 }
 
+export type SyncFolderRole = MessageFolderRole;
+
 export interface TriggerAccountSyncInput {
   accountId?: string;
+  folderRole?: SyncFolderRole;
+  fetchOlder?: boolean;
 }
 
 export interface AccountSyncError {
@@ -146,6 +150,34 @@ export interface TriggerAccountSyncResult {
   syncedAccounts: number;
   fetchedMessages: number;
   errors: AccountSyncError[];
+  acceptedAccounts?: string[];
+  inProgressAccounts?: string[];
+}
+
+export interface FolderSyncState {
+  accountId: string;
+  folderRole: SyncFolderRole;
+  initialSyncCompleted: boolean;
+  hasMoreRemote: boolean;
+  backfillOldestUid: number | null;
+}
+
+export interface ListFolderSyncStatesInput {
+  accountId?: string;
+}
+
+export interface ListFolderSyncStatesResult {
+  states: FolderSyncState[];
+}
+
+export interface CopyMessageOtpInput {
+  messageId: string;
+}
+
+export interface CopyMessageOtpResult {
+  copied: boolean;
+  nativeNoticeSent: boolean;
+  fallbackToastRequired: boolean;
 }
 
 export type FolderFilterRole =
@@ -250,6 +282,8 @@ export interface MessageDetail {
   hasRemoteImages: boolean;
   remoteImageCount: number;
   attachments: MessageAttachment[];
+  hasOtp?: boolean;
+  bodyTruncated?: boolean;
 }
 
 export interface MarkMessageReadInput {
@@ -887,6 +921,8 @@ export const TUULIK_COMMANDS = {
   sendQuickReply: "send_quick_reply",
   listDigestBatchMessages: "list_digest_batch_messages",
   getOutboundReply: "get_outbound_reply",
+  listFolderSyncStates: "list_folder_sync_states",
+  copyMessageOtp: "copy_message_otp",
 } as const;
 
 export type TuulikCommandName = (typeof TUULIK_COMMANDS)[keyof typeof TUULIK_COMMANDS];
@@ -957,4 +993,8 @@ export interface TuulikTransport {
   getOutboundReply(
     input: GetOutboundReplyInput,
   ): Promise<FailedReplyDraftDto | null>;
+  listFolderSyncStates(
+    input?: ListFolderSyncStatesInput,
+  ): Promise<ListFolderSyncStatesResult>;
+  copyMessageOtp(input: CopyMessageOtpInput): Promise<CopyMessageOtpResult>;
 }

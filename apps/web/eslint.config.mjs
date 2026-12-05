@@ -70,7 +70,7 @@ export default tseslint.config(
     },
   },
   {
-    files: ["scripts/**/*.mjs", "vite.config.ts", "vitest.config.ts", "eslint.config.mjs"],
+    files: ["scripts/**/*.mjs", "vite.config.ts", "vitest.config.ts", "eslint.config.mjs", "x18n.config.ts"],
     languageOptions: {
       ecmaVersion: 2022,
       globals: {

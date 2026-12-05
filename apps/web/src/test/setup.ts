@@ -2,11 +2,16 @@ import "@testing-library/jest-dom/vitest";
 import { cleanup } from "@testing-library/react";
 import { MotionGlobalConfig } from "motion/react";
 import { afterEach, vi } from "vitest";
+import { applyDocumentLanguage, DEFAULT_LOCALE, i18n } from "@/lib/i18n";
 
 MotionGlobalConfig.skipAnimations = true;
 
 afterEach(() => {
   cleanup();
+  applyDocumentLanguage(DEFAULT_LOCALE);
+  if (i18n.language !== DEFAULT_LOCALE) {
+    void i18n.changeLanguage(DEFAULT_LOCALE);
+  }
 });
 
 if (typeof window !== "undefined" && !window.matchMedia) {

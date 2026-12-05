@@ -1,0 +1,16 @@
+{
+  "language": {
+    "cardTitle": "界面语言",
+    "cardDescription": "选择 Tuulik 的界面显示语言，切换后立即生效并自动保存。",
+    "options": {
+      "zhCN": {
+        "label": "简体中文",
+        "description": "使用简体中文显示工作台与设置界面。"
+      },
+      "en": {
+        "label": "English",
+        "description": "使用英文显示工作台与设置界面。"
+      }
+    }
+  }
+}

@@ -357,4 +357,35 @@ describe("Full-Page /settings Route & Panels (JSO-413)", () => {
     });
     expect(remountedSwitch).toHaveAttribute("aria-checked", "false");
   });
+
+  it("switches interface language between zh-CN and en, persists to localStorage, and updates document lang", async () => {
+    const user = userEvent.setup();
+    const firstRender = renderSettingsRouter("/settings?tab=general");
+
+    expect(await screen.findByText("界面语言")).toBeInTheDocument();
+    const zhButton = screen.getByRole("button", { name: /简体中文/ });
+    const enButton = screen.getByRole("button", { name: /English/ });
+    expect(zhButton).toHaveAttribute("aria-pressed", "true");
+    expect(enButton).toHaveAttribute("aria-pressed", "false");
+    expect(document.documentElement.lang).toBe("zh-CN");
+
+    await user.click(enButton);
+    expect(await screen.findByText("Interface Language")).toBeInTheDocument();
+    expect(enButton).toHaveAttribute("aria-pressed", "true");
+    expect(zhButton).toHaveAttribute("aria-pressed", "false");
+    expect(window.localStorage.getItem("tuulik.locale")).toBe("en");
+    expect(document.documentElement.lang).toBe("en");
+
+    firstRender.unmount();
+    const { setAppLanguage, readStoredLanguage } = await import("@/lib/i18n");
+    expect(readStoredLanguage()).toBe("en");
+    setAppLanguage(readStoredLanguage());
+
+    renderSettingsRouter("/settings?tab=general");
+    expect(await screen.findByText("Interface Language")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /English/ })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+  });
 });
