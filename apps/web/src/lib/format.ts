@@ -1,7 +1,6 @@
 import { i18n } from "@/lib/i18n";
 import { sanitizeCredentialError } from "@/services/queries/credentials";
 import type {
-  AccountAuthMode,
   AccountSyncStatus,
   AiCliPreset,
   ApprovalProposalKind,
@@ -16,7 +15,6 @@ import type {
   HardRuleMatchType,
   HardRuleSource,
   MessageFolderRole,
-  ProviderRegion,
   TriageMarkScope,
   UrgencyLevel,
 } from "@/services/transport";
@@ -282,11 +280,11 @@ export function formatRelativeTime(
     return formatDateTimeLabel(isoValue);
   }
   if (diffMs < 60_000) {
-    return "刚刚";
+    return i18n.t("common:time.justNow");
   }
   const diffMinutes = Math.floor(diffMs / 60_000);
   if (diffMinutes < 60) {
-    return `${diffMinutes} 分钟前`;
+    return i18n.t("common:time.minutesAgo", { count: diffMinutes });
   }
   const diffHours = Math.floor(diffMinutes / 60);
   const nowDate = new Date(nowMs);
@@ -295,7 +293,7 @@ export function formatRelativeTime(
     parsed.getMonth() === nowDate.getMonth() &&
     parsed.getDate() === nowDate.getDate();
   if (isSameDay && diffHours < 24) {
-    return `${diffHours} 小时前`;
+    return i18n.t("common:time.hoursAgo", { count: diffHours });
   }
 
   const yesterday = new Date(nowDate);
@@ -305,7 +303,7 @@ export function formatRelativeTime(
     parsed.getMonth() === yesterday.getMonth() &&
     parsed.getDate() === yesterday.getDate();
   if (isYesterday) {
-    return "昨天";
+    return i18n.t("common:time.yesterday");
   }
 
   const month = String(parsed.getMonth() + 1).padStart(2, "0");
@@ -329,53 +327,63 @@ export function formatDateTimeLabel(isoValue: string | number): string {
   return `${year}-${month}-${day} ${hours}:${minutes}`;
 }
 
-const PROVIDER_REGION_LABELS: Record<ProviderRegion, string> = {
-  china: "国内邮局",
-  overseas: "海外邮局",
-  custom: "自定义邮局",
-};
-
 export function getProviderRegionLabel(region: string): string {
-  return (PROVIDER_REGION_LABELS as Record<string, string | undefined>)[region] ?? region;
+  switch (region) {
+    case "china":
+      return i18n.t("common:providerRegion.china");
+    case "overseas":
+      return i18n.t("common:providerRegion.overseas");
+    case "custom":
+      return i18n.t("common:providerRegion.custom");
+    default:
+      return region;
+  }
 }
-
-export const ACCOUNT_AUTH_MODE_LABELS: Record<AccountAuthMode, string> = {
-  oauth2Pkce: "OAuth2 (PKCE) / 应用密码",
-  appPassword: "客户端授权码",
-  basicTls: "基础 TLS 密码",
-};
-
-export const ACCOUNT_AUTH_MODE_OPTIONS: ReadonlyArray<{
-  value: AccountAuthMode;
-  label: string;
-}> = [
-  { value: "appPassword", label: ACCOUNT_AUTH_MODE_LABELS.appPassword },
-  { value: "oauth2Pkce", label: ACCOUNT_AUTH_MODE_LABELS.oauth2Pkce },
-  { value: "basicTls", label: ACCOUNT_AUTH_MODE_LABELS.basicTls },
-];
 
 export function getAuthModeLabel(mode: string): string {
-  return (ACCOUNT_AUTH_MODE_LABELS as Record<string, string | undefined>)[mode] ?? mode;
+  switch (mode) {
+    case "oauth2Pkce":
+      return i18n.t("common:authModes.oauth2Pkce");
+    case "appPassword":
+      return i18n.t("common:authModes.appPassword");
+    case "basicTls":
+      return i18n.t("common:authModes.basicTls");
+    default:
+      return mode;
+  }
 }
 
-const PROVIDER_LABELS: Record<string, string> = {
-  gmail: "Gmail",
-  outlook: "Outlook",
-  icloud: "iCloud",
-  fastmail: "Fastmail",
-  netease_163: "网易 163",
-  netease_126: "网易 126",
-  netease_yeah: "网易 Yeah",
-  qq: "QQ 邮箱",
-  exmail: "腾讯企业邮",
-  alimail: "阿里邮箱",
-  feishu: "飞书邮箱",
-  sina: "新浪邮箱",
-  custom: "自建邮局",
-};
-
 export function getProviderLabel(providerId: string): string {
-  return PROVIDER_LABELS[providerId] ?? providerId;
+  switch (providerId) {
+    case "gmail":
+      return "Gmail";
+    case "outlook":
+      return "Outlook";
+    case "icloud":
+      return "iCloud";
+    case "fastmail":
+      return "Fastmail";
+    case "netease_163":
+      return i18n.t("common:providers.netease_163");
+    case "netease_126":
+      return i18n.t("common:providers.netease_126");
+    case "netease_yeah":
+      return i18n.t("common:providers.netease_yeah");
+    case "qq":
+      return i18n.t("common:providers.qq");
+    case "exmail":
+      return i18n.t("common:providers.exmail");
+    case "alimail":
+      return i18n.t("common:providers.alimail");
+    case "feishu":
+      return i18n.t("common:providers.feishu");
+    case "sina":
+      return i18n.t("common:providers.sina");
+    case "custom":
+      return i18n.t("common:providers.custom");
+    default:
+      return providerId;
+  }
 }
 
 export interface SyncStatusMeta {

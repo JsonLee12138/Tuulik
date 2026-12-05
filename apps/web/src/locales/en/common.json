@@ -15,5 +15,32 @@
         "description": "Display the workspace and settings in English."
       }
     }
+  },
+  "time": {
+    "justNow": "Just now",
+    "minutesAgo": "{{count}}m ago",
+    "hoursAgo": "{{count}}h ago",
+    "yesterday": "Yesterday"
+  },
+  "providerRegion": {
+    "china": "China",
+    "overseas": "Overseas",
+    "custom": "Custom"
+  },
+  "authModes": {
+    "oauth2Pkce": "OAuth2 (PKCE) / App Password",
+    "appPassword": "App-Specific Auth Code",
+    "basicTls": "Basic TLS Password"
+  },
+  "providers": {
+    "netease_163": "NetEase 163",
+    "netease_126": "NetEase 126",
+    "netease_yeah": "NetEase Yeah",
+    "qq": "QQ Mail",
+    "exmail": "Tencent Exmail",
+    "alimail": "Alibaba Mail",
+    "feishu": "Feishu Mail",
+    "sina": "Sina Mail",
+    "custom": "Custom Mail"
   }
 }
