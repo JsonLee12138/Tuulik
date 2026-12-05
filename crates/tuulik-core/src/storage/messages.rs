@@ -6,10 +6,11 @@ use std::collections::BTreeMap;
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use rusqlite::{OptionalExtension, params, params_from_iter};
+use zeroize::Zeroizing;
 
 use super::accounts::SyncCheckpointRecord;
 use super::{Storage, parse_db_enum};
-use crate::domain::Urgency;
+use crate::domain::{FolderRole, Urgency};
 use crate::dto::{
     CategorySummaryDto, ListMessagesRequest, MessageAttachmentDto,
     MessageDetailDto, MessageListResponseDto, MessageSummaryDto, NewAuditLog,
@@ -171,9 +172,9 @@ impl Storage {
     /// `allow_remote_images = false` so untrusted XSS/tracking pixels are
     /// stripped prior to persistence.
     ///
-    /// On conflict for `(account_id, remote_uid)`, preserves existing local
-    /// `category_id` and `urgency` so CONDSTORE re-syncs never clobber user or
-    /// AI triage classifications.
+    /// On conflict for `(account_id, remote_folder, remote_uid)`, preserves
+    /// existing local `category_id`, `urgency`, and `folder_role` so CONDSTORE
+    /// re-syncs never clobber user or AI triage classifications.
     pub fn upsert_message_record(
         &self,
         msg: &NewMessageRecord,
@@ -215,13 +216,17 @@ impl Storage {
         tx.execute(
             "INSERT INTO sync_checkpoints (
                 account_id, folder, uid_validity, highest_modseq,
-                last_seen_uid, updated_at
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                last_seen_uid, updated_at, initial_sync_completed,
+                backfill_oldest_uid, backfill_target_uid
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
              ON CONFLICT(account_id, folder) DO UPDATE SET
                 uid_validity = excluded.uid_validity,
                 highest_modseq = excluded.highest_modseq,
                 last_seen_uid = excluded.last_seen_uid,
-                updated_at = excluded.updated_at",
+                updated_at = excluded.updated_at,
+                initial_sync_completed = excluded.initial_sync_completed,
+                backfill_oldest_uid = excluded.backfill_oldest_uid,
+                backfill_target_uid = excluded.backfill_target_uid",
             params![
                 checkpoint.account_id,
                 checkpoint.folder,
@@ -231,6 +236,9 @@ impl Storage {
                     .map(|v| i64::try_from(v).unwrap_or(i64::MAX)),
                 i64::from(checkpoint.last_seen_uid),
                 checkpoint.updated_at,
+                i32::from(checkpoint.initial_sync_completed),
+                checkpoint.backfill_oldest_uid.map(i64::from),
+                checkpoint.backfill_target_uid.map(i64::from),
             ],
         )?;
         tx.commit()?;
@@ -311,6 +319,9 @@ impl Storage {
 
     /// Fetch full detail for a single message including recipients,
     /// attachments, remote image counts, and the `tuulik-mail://` sandbox URL.
+    ///
+    /// Projects only `has_otp` (`extracted_otp IS NOT NULL AND extracted_otp != ''`);
+    /// never exposes plaintext OTP codes inside [`MessageDetailDto`].
     pub fn get_message_detail(
         &self,
         message_id: &str,
@@ -322,7 +333,9 @@ impl Storage {
                     to_json, cc_json, subject, category_id, urgency,
                     is_read, is_starred, received_at, body_text,
                     has_remote_images, remote_image_count, attachments_json,
-                    folder_role
+                    folder_role,
+                    (extracted_otp IS NOT NULL AND extracted_otp != '') AS has_otp,
+                    body_truncated
                  FROM messages
                  WHERE id = ?1 AND is_deleted_local = 0",
                 params![message_id],
@@ -336,6 +349,8 @@ impl Storage {
                     let has_remote_int: i64 = row.get(14)?;
                     let remote_count_i64: i64 = row.get(15)?;
                     let att_raw: String = row.get(16)?;
+                    let has_otp_int: i64 = row.get(18)?;
+                    let body_truncated_int: i64 = row.get(19)?;
 
                     let to_emails: Vec<String> =
                         serde_json::from_str(&to_raw).unwrap_or_default();
@@ -370,11 +385,35 @@ impl Storage {
                         has_remote_images: has_remote_int != 0,
                         remote_image_count: remote_count_i64.max(0) as usize,
                         attachments,
+                        has_otp: has_otp_int != 0,
+                        body_truncated: body_truncated_int != 0,
                     })
                 },
             )
             .optional()
             .map_err(CoreError::from)
+    }
+
+    /// Load the stored plaintext OTP secret for `message_id` inside a
+    /// zeroizing buffer (strictly restricted to in-process desktop runtime).
+    pub fn get_message_otp_secret(
+        &self,
+        message_id: &str,
+    ) -> Result<Option<Zeroizing<String>>, CoreError> {
+        let raw: Option<Option<String>> = self
+            .conn
+            .query_row(
+                "SELECT extracted_otp
+                 FROM messages
+                 WHERE id = ?1 AND is_deleted_local = 0",
+                params![message_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(raw
+            .flatten()
+            .filter(|code| !code.trim().is_empty())
+            .map(Zeroizing::new))
     }
 
     /// Count active messages across system folder roles, optionally scoped to
@@ -844,9 +883,12 @@ impl Storage {
                     .query_row(
                         "SELECT 1
                          FROM messages
-                         WHERE account_id = ?1 AND remote_uid = ?2 AND id != ?3
+                         WHERE account_id = ?1
+                           AND remote_folder = ?2
+                           AND remote_uid = ?3
+                           AND id != ?4
                          LIMIT 1",
-                        params![account_id, i64::from(new_uid), msg_id],
+                        params![account_id, dest, i64::from(new_uid), msg_id],
                         |r| r.get(0),
                     )
                     .optional()?;
@@ -1139,6 +1181,7 @@ fn upsert_message_on_conn(
     let cc_json = serde_json::to_string(&msg.cc_emails)?;
     let attachments_json = serde_json::to_string(&msg.attachments)?;
     let subject_fingerprint = compute_subject_fingerprint(&msg.subject);
+    let folder_role = msg.folder_role.unwrap_or(FolderRole::Inbox).as_str();
 
     conn.execute(
         "INSERT INTO messages (
@@ -1148,15 +1191,14 @@ fn upsert_message_on_conn(
             cc_json, subject, subject_fingerprint, snippet, body_text,
             body_html_sanitized, has_remote_images, remote_image_count,
             attachments_json, list_id, list_unsubscribe, list_unsub_post,
-            is_read, is_starred, category_id, urgency, triage_source,
-            received_at, created_at
+            folder_role, remote_msg_id, body_truncated, is_read, is_starred,
+            category_id, urgency, triage_source, received_at, created_at
         ) VALUES (
             ?1, ?2, ?3, ?4, 1, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14,
             ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27,
-            ?28, ?29, ?30, ?31, ?31
+            ?28, ?29, ?30, ?31, ?32, ?33, ?34, ?34
         )
-        ON CONFLICT(account_id, remote_uid) DO UPDATE SET
-            remote_folder = excluded.remote_folder,
+        ON CONFLICT(account_id, remote_folder, remote_uid) DO UPDATE SET
             remote_uid_valid = 1,
             thread_id = excluded.thread_id,
             rfc_message_id = COALESCE(excluded.rfc_message_id, messages.rfc_message_id),
@@ -1179,6 +1221,8 @@ fn upsert_message_on_conn(
             list_id = COALESCE(excluded.list_id, messages.list_id),
             list_unsubscribe = COALESCE(excluded.list_unsubscribe, messages.list_unsubscribe),
             list_unsub_post = COALESCE(excluded.list_unsub_post, messages.list_unsub_post),
+            remote_msg_id = COALESCE(excluded.remote_msg_id, messages.remote_msg_id),
+            body_truncated = excluded.body_truncated,
             is_read = excluded.is_read,
             is_starred = excluded.is_starred,
             received_at = excluded.received_at",
@@ -1208,6 +1252,9 @@ fn upsert_message_on_conn(
             msg.list_id,
             msg.list_unsubscribe,
             msg.list_unsub_post,
+            folder_role,
+            msg.remote_msg_id,
+            i32::from(msg.body_truncated),
             i32::from(msg.is_read),
             i32::from(msg.is_starred),
             msg.category_id,

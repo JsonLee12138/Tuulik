@@ -311,7 +311,8 @@ impl Storage {
                 let next_neg_uid: i64 = tx.query_row(
                     "SELECT MIN(0, COALESCE(MIN(remote_uid), 0)) - 1
                      FROM messages
-                     WHERE account_id = ?1",
+                     WHERE account_id = ?1
+                       AND remote_folder = 'LOCAL_SENT'",
                     params![prepared.account.id],
                     |row| row.get(0),
                 )?;

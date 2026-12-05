@@ -429,3 +429,70 @@ impl CredentialKind {
         }
     }
 }
+
+/// Canonical mailbox folder role shared across storage, sync, and IPC DTOs.
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize,
+)]
+#[serde(rename_all = "camelCase")]
+pub enum FolderRole {
+    #[default]
+    Inbox,
+    Sent,
+    Drafts,
+    Trash,
+    Spam,
+    Archive,
+}
+
+impl FolderRole {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Inbox => "inbox",
+            Self::Sent => "sent",
+            Self::Drafts => "drafts",
+            Self::Trash => "trash",
+            Self::Spam => "spam",
+            Self::Archive => "archive",
+        }
+    }
+
+    pub fn from_db(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "inbox" => Some(Self::Inbox),
+            "sent" => Some(Self::Sent),
+            "drafts" => Some(Self::Drafts),
+            "trash" => Some(Self::Trash),
+            "spam" => Some(Self::Spam),
+            "archive" => Some(Self::Archive),
+            _ => None,
+        }
+    }
+}
+
+/// Classified synchronization error category for notification cooldowns and
+/// user-facing error sanitization (ADR-001).
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize,
+)]
+#[serde(rename_all = "camelCase")]
+pub enum SyncErrorKind {
+    Timeout,
+    AuthExpired,
+    TlsOrNetwork,
+    ProtocolOrServer,
+    #[default]
+    Unknown,
+}
+
+impl SyncErrorKind {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Timeout => "timeout",
+            Self::AuthExpired => "auth_expired",
+            Self::TlsOrNetwork => "tls_or_network",
+            Self::ProtocolOrServer => "protocol_or_server",
+            Self::Unknown => "unknown",
+        }
+    }
+}

@@ -4,8 +4,10 @@ use rusqlite::{OptionalExtension, params};
 
 use super::credentials::CredentialMetadataRecord;
 use super::{Storage, parse_db_enum};
-use crate::domain::{AuthMode, SyncStatus};
-use crate::dto::{AccountSummaryDto, NewAccount, NewAuditLog};
+use crate::domain::{AuthMode, FolderRole, SyncStatus};
+use crate::dto::{
+    AccountSummaryDto, FolderSyncStateDto, NewAccount, NewAuditLog,
+};
 use crate::error::CoreError;
 
 /// Internal account record including server connection metadata (never
@@ -28,7 +30,7 @@ pub struct AccountSyncRecord {
 }
 
 /// Persisted incremental sync checkpoint for `(account_id, folder)`.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SyncCheckpointRecord {
     pub account_id: String,
     pub folder: String,
@@ -36,6 +38,9 @@ pub struct SyncCheckpointRecord {
     pub highest_modseq: Option<u64>,
     pub last_seen_uid: u32,
     pub updated_at: i64,
+    pub initial_sync_completed: bool,
+    pub backfill_oldest_uid: Option<u32>,
+    pub backfill_target_uid: Option<u32>,
 }
 
 /// Persisted mail arrival / sync notification event for Phase 3 notification
@@ -410,7 +415,8 @@ impl Storage {
         self.conn
             .query_row(
                 "SELECT account_id, folder, uid_validity, highest_modseq,
-                        last_seen_uid, updated_at
+                        last_seen_uid, updated_at, initial_sync_completed,
+                        backfill_oldest_uid, backfill_target_uid
                  FROM sync_checkpoints
                  WHERE account_id = ?1 AND folder = ?2",
                 params![account_id, folder],
@@ -418,6 +424,9 @@ impl Storage {
                     let uid_val: Option<i64> = row.get(2)?;
                     let modseq: Option<i64> = row.get(3)?;
                     let last_uid: i64 = row.get(4)?;
+                    let initial_sync_completed_int: i64 = row.get(6)?;
+                    let backfill_oldest: Option<i64> = row.get(7)?;
+                    let backfill_target: Option<i64> = row.get(8)?;
                     Ok(SyncCheckpointRecord {
                         account_id: row.get(0)?,
                         folder: row.get(1)?,
@@ -427,6 +436,11 @@ impl Storage {
                             .and_then(|v| u64::try_from(v).ok()),
                         last_seen_uid: last_uid.max(0) as u32,
                         updated_at: row.get(5)?,
+                        initial_sync_completed: initial_sync_completed_int != 0,
+                        backfill_oldest_uid: backfill_oldest
+                            .and_then(|v| u32::try_from(v).ok()),
+                        backfill_target_uid: backfill_target
+                            .and_then(|v| u32::try_from(v).ok()),
                     })
                 },
             )
@@ -442,13 +456,17 @@ impl Storage {
         self.conn.execute(
             "INSERT INTO sync_checkpoints (
                 account_id, folder, uid_validity, highest_modseq,
-                last_seen_uid, updated_at
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                last_seen_uid, updated_at, initial_sync_completed,
+                backfill_oldest_uid, backfill_target_uid
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
              ON CONFLICT(account_id, folder) DO UPDATE SET
                 uid_validity = excluded.uid_validity,
                 highest_modseq = excluded.highest_modseq,
                 last_seen_uid = excluded.last_seen_uid,
-                updated_at = excluded.updated_at",
+                updated_at = excluded.updated_at,
+                initial_sync_completed = excluded.initial_sync_completed,
+                backfill_oldest_uid = excluded.backfill_oldest_uid,
+                backfill_target_uid = excluded.backfill_target_uid",
             params![
                 checkpoint.account_id,
                 checkpoint.folder,
@@ -458,9 +476,75 @@ impl Storage {
                     .map(|v| i64::try_from(v).unwrap_or(i64::MAX)),
                 i64::from(checkpoint.last_seen_uid),
                 checkpoint.updated_at,
+                i32::from(checkpoint.initial_sync_completed),
+                checkpoint.backfill_oldest_uid.map(i64::from),
+                checkpoint.backfill_target_uid.map(i64::from),
             ],
         )?;
         Ok(())
+    }
+
+    /// Query persisted folder sync/backfill states, optionally scoped to
+    /// `account_id`.
+    pub fn list_folder_sync_states(
+        &self,
+        account_id: Option<&str>,
+    ) -> Result<Vec<FolderSyncStateDto>, CoreError> {
+        let scoped = super::messages::normalize_optional_account_id(account_id);
+        let mut stmt = self.conn.prepare(
+            "SELECT account_id, folder, initial_sync_completed,
+                    backfill_oldest_uid, backfill_target_uid
+             FROM sync_checkpoints
+             WHERE (?1 IS NULL OR account_id = ?1)
+             ORDER BY account_id ASC, folder ASC",
+        )?;
+        let rows = stmt.query_map(params![scoped], |row| {
+            let account_id: String = row.get(0)?;
+            let folder: String = row.get(1)?;
+            let initial_sync_completed_int: i64 = row.get(2)?;
+            let backfill_oldest: Option<i64> = row.get(3)?;
+            let backfill_target: Option<i64> = row.get(4)?;
+            Ok((
+                account_id,
+                folder,
+                initial_sync_completed_int != 0,
+                backfill_oldest.and_then(|v| u32::try_from(v).ok()),
+                backfill_target.and_then(|v| u32::try_from(v).ok()),
+            ))
+        })?;
+
+        let mut states = Vec::new();
+        for row in rows {
+            let (
+                acc_id,
+                folder,
+                initial_sync_completed,
+                backfill_oldest_uid,
+                backfill_target_uid,
+            ) = row?;
+            let Some(folder_role) = map_checkpoint_folder_to_role(&folder)
+            else {
+                continue;
+            };
+            let has_more_remote =
+                match (backfill_oldest_uid, backfill_target_uid) {
+                    (Some(oldest), Some(0)) => {
+                        let _ = oldest;
+                        false
+                    }
+                    (Some(oldest), Some(target)) => oldest > target,
+                    (Some(oldest), None) => oldest > 1,
+                    (None, _) => false,
+                };
+            states.push(FolderSyncStateDto {
+                account_id: acc_id,
+                folder_role,
+                initial_sync_completed,
+                has_more_remote,
+                backfill_oldest_uid,
+            });
+        }
+        Ok(states)
     }
 
     /// Count active configured accounts.
@@ -790,4 +874,31 @@ fn truncate_chars(input: &str, max_chars: usize) -> String {
         }
     }
     input.to_owned()
+}
+
+fn map_checkpoint_folder_to_role(folder: &str) -> Option<FolderRole> {
+    let trimmed = folder.trim();
+    if let Some(role) = FolderRole::from_db(trimmed) {
+        return Some(role);
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    match lower.as_str() {
+        "inbox" | "收件箱" => Some(FolderRole::Inbox),
+        "sent" | "sent items" | "sent messages" | "[gmail]/sent mail"
+        | "已发送" | "已发送邮件" => Some(FolderRole::Sent),
+        "drafts" | "[gmail]/drafts" | "草稿箱" | "草稿" => {
+            Some(FolderRole::Drafts)
+        }
+        "trash" | "deleted" | "deleted items" | "deleted messages"
+        | "[gmail]/trash" | "已删除" | "垃圾箱" | "废纸篓" => {
+            Some(FolderRole::Trash)
+        }
+        "spam" | "junk" | "[gmail]/spam" | "垃圾邮件" => {
+            Some(FolderRole::Spam)
+        }
+        "archive" | "[gmail]/all mail" | "归档" | "所有邮件" => {
+            Some(FolderRole::Archive)
+        }
+        _ => None,
+    }
 }

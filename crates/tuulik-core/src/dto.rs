@@ -11,8 +11,8 @@ use zeroize::{Zeroize, ZeroizeOnDrop};
 
 use crate::domain::{
     ApprovalKind, ApprovalSource, ApprovalStatus, AuthMode, CredentialKind,
-    DistillationStatus, DistillationTier, ProviderRegion, RuleMatchType,
-    RuleSource, SyncStatus, TriageSource, Urgency,
+    DistillationStatus, DistillationTier, FolderRole, ProviderRegion,
+    RuleMatchType, RuleSource, SyncStatus, TriageSource, Urgency,
 };
 
 /// Monotonic schema version for cross-platform DTO compatibility checks.
@@ -510,6 +510,10 @@ pub struct MessageDetailDto {
     pub has_remote_images: bool,
     pub remote_image_count: usize,
     pub attachments: Vec<MessageAttachmentDto>,
+    #[serde(default)]
+    pub has_otp: bool,
+    #[serde(default)]
+    pub body_truncated: bool,
 }
 
 /// Phase 2 Contract #7 request payload: `mark_message_read`.
@@ -583,7 +587,14 @@ impl fmt::Debug for CreateAccountRequest {
 #[serde(rename_all = "camelCase")]
 pub struct TriggerAccountSyncRequest {
     pub account_id: Option<String>,
+    #[serde(default)]
+    pub folder_role: Option<FolderRole>,
+    #[serde(default)]
+    pub fetch_older: bool,
 }
+
+/// Type alias matching PR 0 contract documentation (`TriggerSyncRequest`).
+pub type TriggerSyncRequest = TriggerAccountSyncRequest;
 
 /// Per-account error detail inside [`TriggerSyncResponseDto`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -594,12 +605,58 @@ pub struct AccountSyncErrorDto {
 }
 
 /// Phase 2 Contract #3 response: `trigger_account_sync`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TriggerSyncResponseDto {
     pub synced_accounts: u32,
     pub fetched_messages: u32,
     pub errors: Vec<AccountSyncErrorDto>,
+    #[serde(default)]
+    pub accepted_accounts: Vec<String>,
+    #[serde(default)]
+    pub in_progress_accounts: Vec<String>,
+}
+
+/// Sync/backfill checkpoint state for a single `(account_id, folder_role)`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FolderSyncStateDto {
+    pub account_id: String,
+    pub folder_role: FolderRole,
+    pub initial_sync_completed: bool,
+    pub has_more_remote: bool,
+    pub backfill_oldest_uid: Option<u32>,
+}
+
+/// Request payload for `list_folder_sync_states`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ListFolderSyncStatesRequest {
+    #[serde(default)]
+    pub account_id: Option<String>,
+}
+
+/// Response payload for `list_folder_sync_states`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ListFolderSyncStatesResponseDto {
+    pub states: Vec<FolderSyncStateDto>,
+}
+
+/// Response payload for `copy_message_otp`.
+///
+/// Strictly contains status flags and never carries plaintext OTP secrets over
+/// IPC JSON or into `WebView` DOM.
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize,
+)]
+#[serde(rename_all = "camelCase")]
+pub struct CopyMessageOtpResponseDto {
+    pub copied: bool,
+    #[serde(default)]
+    pub native_notice_sent: bool,
+    #[serde(default)]
+    pub fallback_toast_required: bool,
 }
 
 /// Internal IPC request for rendering sanitized email HTML via `tuulik-mail://`.
@@ -652,6 +709,12 @@ pub struct NewMessageRecord {
     pub list_unsubscribe: Option<String>,
     #[serde(default)]
     pub list_unsub_post: Option<String>,
+    #[serde(default)]
+    pub folder_role: Option<FolderRole>,
+    #[serde(default)]
+    pub remote_msg_id: Option<String>,
+    #[serde(default)]
+    pub body_truncated: bool,
     pub category_id: String,
     pub urgency: Urgency,
     pub triage_source: TriageSource,
