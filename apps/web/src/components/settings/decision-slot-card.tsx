@@ -1,4 +1,5 @@
 import { ActivityIcon, ChevronDownIcon } from "lucide-react";
+import { useTranslation } from "react-i18next";
 import {
   Card,
   CardContent,
@@ -45,7 +46,19 @@ export function DecisionSlotCard({
   onProbe,
   onOpenCredentialsTab,
 }: DecisionSlotCardProps) {
+  const { t } = useTranslation("settings");
   const isDecisionActive = slot.enabled && slot.provider !== "disabled";
+
+  const getProviderLabel = (provider: DecisionProvider) => {
+    switch (provider) {
+      case "layaLocal":
+        return t("ai.decision.providers.layaLocal");
+      case "jevApi":
+        return t("ai.decision.providers.jevApi");
+      case "disabled":
+        return t("ai.decision.providers.disabled");
+    }
+  };
 
   const ids = {
     enabled: `${baseId}-decision-enabled`,
@@ -67,19 +80,19 @@ export function DecisionSlotCard({
                 className="size-4 text-muted-foreground"
                 aria-hidden="true"
               />
-              L1 DecisionSlot · System 1 快速决策
+              {t("ai.decision.title")}
             </CardTitle>
             <CardDescription className="text-xs">
-              毫秒级结构化分类、实时性研判与置信度评分；本地 Laya 模式下正文不出本机。
+              {t("ai.decision.description")}
             </CardDescription>
           </div>
           <div className="flex items-center gap-2">
             <label htmlFor={ids.enabled} className="text-xs text-muted-foreground">
-              {isDecisionActive ? "已启用" : "已关闭"}
+              {isDecisionActive ? t("ai.decision.enabled") : t("ai.decision.disabled")}
             </label>
             <Switch
               id={ids.enabled}
-              aria-label="启用 System 1 快速决策槽位"
+              aria-label={t("ai.decision.switchAria")}
               checked={isDecisionActive}
               onCheckedChange={(checked) =>
                 onChange(
@@ -106,12 +119,12 @@ export function DecisionSlotCard({
               htmlFor={ids.provider}
               className="block text-xs font-medium text-foreground"
             >
-              决策提供方
+              {t("ai.decision.providerLabel")}
             </label>
             <div className="relative">
               <select
                 id={ids.provider}
-                aria-label="System 1 决策提供方"
+                aria-label={t("ai.decision.providerAria")}
                 value={slot.provider}
                 onChange={(event) => {
                   const provider = event.target.value as DecisionProvider;
@@ -128,7 +141,7 @@ export function DecisionSlotCard({
               >
                 {DECISION_PROVIDER_OPTIONS.map((option) => (
                   <option key={option.value} value={option.value}>
-                    {option.label}
+                    {getProviderLabel(option.value)}
                   </option>
                 ))}
               </select>
@@ -141,10 +154,10 @@ export function DecisionSlotCard({
 
           <CredentialReferenceSelect
             id={ids.credential}
-            ariaLabel="System 1 关联凭据"
+            ariaLabel={t("ai.decision.credentialAria")}
             value={slot.credentialId}
             disabled={!isDecisionActive}
-            emptyOptionLabel="不关联凭据（本地免密钥）"
+            emptyOptionLabel={t("ai.decision.credentialEmpty")}
             credentials={credentials}
             onChange={(nextCredentialId) =>
               onChange({ ...slot, credentialId: nextCredentialId }, true)
@@ -159,11 +172,11 @@ export function DecisionSlotCard({
               htmlFor={ids.endpoint}
               className="block text-xs font-medium text-foreground"
             >
-              服务端点
+              {t("ai.decision.endpointLabel")}
             </label>
             <Input
               id={ids.endpoint}
-              aria-label="System 1 服务端点"
+              aria-label={t("ai.decision.endpointAria")}
               value={slot.endpoint}
               disabled={!isDecisionActive}
               onChange={(event) =>
@@ -180,11 +193,11 @@ export function DecisionSlotCard({
               htmlFor={ids.model}
               className="block text-xs font-medium text-foreground"
             >
-              模型标识
+              {t("ai.decision.modelLabel")}
             </label>
             <Input
               id={ids.model}
-              aria-label="System 1 模型标识"
+              aria-label={t("ai.decision.modelAria")}
               value={slot.model}
               disabled={!isDecisionActive}
               onChange={(event) =>
@@ -203,7 +216,7 @@ export function DecisionSlotCard({
               htmlFor={ids.thresholdNumber}
               className="text-xs font-medium text-foreground"
             >
-              置信度阈值（低于该值自动升级至 System 2）
+              {t("ai.decision.thresholdLabel")}
             </label>
             <span className="text-xs font-semibold tabular-nums text-foreground">
               {slot.confidenceThreshold.toFixed(2)}
@@ -217,7 +230,7 @@ export function DecisionSlotCard({
               max={1}
               step={0.05}
               disabled={!isDecisionActive}
-              aria-label="System 1 置信度阈值滑块"
+              aria-label={t("ai.decision.thresholdSliderAria")}
               value={slot.confidenceThreshold}
               onChange={(event) =>
                 onChange(
@@ -237,7 +250,7 @@ export function DecisionSlotCard({
               max={1}
               step={0.05}
               disabled={!isDecisionActive}
-              aria-label="System 1 置信度阈值数值"
+              aria-label={t("ai.decision.thresholdNumberAria")}
               value={slot.confidenceThreshold}
               onChange={(event) => {
                 const parsed = Number(event.target.value);
@@ -255,7 +268,7 @@ export function DecisionSlotCard({
 
         <SlotProbeBar
           slot="decision"
-          buttonAriaLabel="测试 System 1 连接与测速"
+          buttonAriaLabel={t("ai.decision.probeButtonAria")}
           probe={probe}
           selectedModel={slot.model}
           hasUnsavedSlotChanges={hasUnsavedSlotChanges}

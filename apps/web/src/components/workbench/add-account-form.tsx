@@ -14,6 +14,7 @@ import {
   Loader2Icon,
   PlugZapIcon,
 } from "lucide-react";
+import { useTranslation } from "react-i18next";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -31,7 +32,6 @@ import {
   useTestAccountConnection,
 } from "@/services/queries/accounts";
 import { sanitizeCredentialError } from "@/services/queries/credentials";
-import { useTriggerAccountSync } from "@/services/queries/messages";
 import type {
   AccountAuthMode,
   AccountSummary,
@@ -105,13 +105,13 @@ export function AddAccountForm({
   onClose,
   onAccountCreated,
 }: AddAccountFormProps) {
+  const { t } = useTranslation("dialogs");
   const baseId = useId();
   const { createAccount, isPending: isCreating } = useCreateAccount();
   const { testConnection, isPending: isTestingConnection } =
     useTestAccountConnection();
   const { startOAuthLogin, isPending: isAuthorizingOAuth } =
     useStartOAuthLogin();
-  const syncMutation = useTriggerAccountSync();
 
   const [formState, setFormState] = useState<AccountFormState>(INITIAL_ACCOUNT_FORM);
   const [selectedPresetId, setSelectedPresetId] = useState<string | null>(null);
@@ -412,27 +412,26 @@ export function AddAccountForm({
   const validateForAction = (requireDisplayName: boolean): AccountFormErrors => {
     const errors: AccountFormErrors = {};
     if (!isDetectableEmail(formState.email)) {
-      errors.email = "请输入有效的邮箱地址（例如 demo@163.com）";
+      errors.email = t("addAccount.emailInvalid");
     }
     if (requireDisplayName && formState.displayName.trim().length === 0) {
-      errors.displayName = "请输入账号显示名称";
+      errors.displayName = t("addAccount.displayNameRequired");
     }
     if (effectiveAuthMode === "oauth2Pkce") {
       if (resolveEffectiveSecret().trim().length === 0) {
-        errors.secret =
-          "请先点击「使用浏览器授权登录」完成 OAuth2 授权，或切换为应用专用密码";
+        errors.secret = t("addAccount.secretRequiredOauth");
       }
     } else if (formState.secret.trim().length === 0) {
-      errors.secret = `请输入${secretCopy.label}`;
+      errors.secret = t("addAccount.secretRequired", { label: secretCopy.label });
     }
 
     const imapPort = parseOptionalPort(formState.imapPort);
     if (imapPort !== undefined && Number.isNaN(imapPort)) {
-      errors.imapPort = "IMAP 端口需为 1–65535 的整数";
+      errors.imapPort = t("addAccount.imapPortInvalid");
     }
     const smtpPort = parseOptionalPort(formState.smtpPort);
     if (smtpPort !== undefined && Number.isNaN(smtpPort)) {
-      errors.smtpPort = "SMTP 端口需为 1–65535 的整数";
+      errors.smtpPort = t("addAccount.smtpPortInvalid");
     }
     return errors;
   };
@@ -452,14 +451,12 @@ export function AddAccountForm({
 
     if (isCustomCredentialMode) {
       if (trimmedClientId.length === 0) {
-        setOauthError("请填写自备 OAuth2 Client ID 后再发起浏览器授权。");
+        setOauthError(t("addAccount.oauthClientIdRequired"));
         oauthClientIdInputRef.current?.focus();
         return;
       }
       if (targetProviderId === "gmail" && trimmedClientSecret.length === 0) {
-        setOauthError(
-          "Google 桌面端自备凭据授权必须填写 OAuth2 Client Secret（每次重试前需重新输入）。",
-        );
+        setOauthError(t("addAccount.oauthClientSecretRequired"));
         oauthClientSecretInputRef.current?.focus();
         return;
       }
@@ -492,9 +489,7 @@ export function AddAccountForm({
         if (tokenValue.length === 0) {
           oauthTokenPayloadRef.current = null;
           setOauthState(null);
-          setOauthError(
-            "浏览器授权未返回有效令牌负载，请重新授权或改用客户端授权码。",
-          );
+          setOauthError(t("addAccount.oauthMissingToken"));
           return;
         }
 
@@ -553,7 +548,7 @@ export function AddAccountForm({
         sanitizeCredentialError(
           error,
           enteredClientSecret,
-          "浏览器 OAuth2 授权未能完成，请重试或改用应用专用密码。",
+          t("addAccount.oauthFailed"),
         ),
       );
     } finally {
@@ -620,7 +615,7 @@ export function AddAccountForm({
         sanitizeCredentialError(
           error,
           activeSecret,
-          "连接测试未能完成，请检查网络、端口与授权凭据。",
+          t("addAccount.testConnectionFailed"),
         ),
       );
     }
@@ -665,49 +660,15 @@ export function AddAccountForm({
 
       toast.add({
         type: "success",
-        title: `已添加邮箱账号：${created.displayName}`,
-        description: `${created.email} 的凭据已交由后端主密钥加密存储，正在触发首次同步。`,
+        title: t("addAccount.toastTitle", { name: created.displayName }),
+        description: t("addAccount.toastDescription", { email: created.email }),
       });
-
-      void syncMutation
-        .mutateAsync({ accountId: created.id })
-        .then((syncResult) => {
-          if (syncResult.errors.length > 0) {
-            const firstErr = syncResult.errors[0]?.message ?? "部分同步异常";
-            toast.add({
-              type: "warning",
-              title: `${created.displayName} 首次同步存在告警`,
-              description: sanitizeCredentialError(
-                firstErr,
-                undefined,
-                "首次同步存在告警，请稍后手动重试",
-              ),
-            });
-          } else {
-            toast.add({
-              type: "info",
-              title: `${created.displayName} 首次同步完成`,
-              description: `已拉取 ${syncResult.fetchedMessages} 封邮件。`,
-            });
-          }
-        })
-        .catch((syncError: unknown) => {
-          toast.add({
-            type: "error",
-            title: `${created.displayName} 首次同步失败`,
-            description: sanitizeCredentialError(
-              syncError,
-              undefined,
-              "首次同步失败，可稍后点击顶部「同步」重试",
-            ),
-          });
-        });
     } catch (error) {
       setSubmitError(
         sanitizeCredentialError(
           error,
           submittedSecret,
-          "添加邮箱账号失败，请检查配置与凭据后重试",
+          t("addAccount.submitErrorFallback"),
         ),
       );
     } finally {
@@ -741,7 +702,7 @@ export function AddAccountForm({
     <form onSubmit={handleSubmit} noValidate className="space-y-4">
       {submitError && (
         <Alert variant="destructive">
-          <AlertTitle>添加账号失败</AlertTitle>
+          <AlertTitle>{t("addAccount.submitErrorTitle")}</AlertTitle>
           <AlertDescription>{submitError}</AlertDescription>
         </Alert>
       )}
@@ -760,7 +721,7 @@ export function AddAccountForm({
           htmlFor={fieldIds.email}
           className="block text-xs font-medium text-foreground"
         >
-          邮箱地址
+          {t("addAccount.emailLabel")}
         </label>
         <Input
           id={fieldIds.email}
@@ -770,7 +731,7 @@ export function AddAccountForm({
           onChange={(event) => updateField("email", event.target.value)}
           placeholder={
             selectedPreset?.defaultEmailPlaceholder ??
-            "例如 demo@163.com / name@qq.com / user@gmail.com"
+            t("addAccount.emailPlaceholder")
           }
           disabled={isCreating}
           autoComplete="off"
@@ -790,20 +751,20 @@ export function AddAccountForm({
         <div
           role="status"
           aria-live="polite"
-          aria-label="邮局自动识别结果"
+          aria-label={t("addAccount.detectionAriaLabel")}
           className="rounded-lg border border-border bg-muted/40 p-3 text-xs"
         >
           {isDetectingNow ? (
             <div className="flex items-center gap-2 text-muted-foreground">
               <Loader2Icon className="size-3.5 animate-spin" aria-hidden="true" />
-              <span>正在识别邮局配置与协议兼容项...</span>
+              <span>{t("addAccount.detecting")}</span>
             </div>
           ) : detectionQuery.error ? (
             <p className="text-destructive">
               {sanitizeCredentialError(
                 detectionQuery.error,
                 undefined,
-                "邮局自动识别失败，可展开高级配置手动填写 IMAP/SMTP 参数。",
+                t("addAccount.detectionFailed"),
               )}
             </p>
           ) : currentDetection ? (
@@ -820,14 +781,16 @@ export function AddAccountForm({
                   {getProviderRegionLabel(currentDetection.region)}
                 </Badge>
                 <Badge variant="outline" className="h-4.5 px-1.5 text-[10px]">
-                  推荐：{getAuthModeLabel(currentDetection.recommendedAuth)}
+                  {t("addAccount.recommendedAuth", {
+                    mode: getAuthModeLabel(currentDetection.recommendedAuth),
+                  })}
                 </Badge>
                 {currentDetection.requiresRfc2971Id && (
                   <Badge
                     variant="outline"
                     className="h-4.5 border-amber-500/35 bg-amber-500/10 px-1.5 text-[10px] text-amber-800 dark:text-amber-300"
                   >
-                    RFC 2971 ID 兼容
+                    {t("addAccount.rfc2971Badge")}
                   </Badge>
                 )}
               </div>
@@ -835,8 +798,8 @@ export function AddAccountForm({
                 {currentDetection.setupHint}
               </p>
               <p className="font-mono text-[11px] text-muted-foreground">
-                IMAP {currentDetection.imapHost || "自定义"}:{currentDetection.imapPort} · SMTP{" "}
-                {currentDetection.smtpHost || "自定义"}:{currentDetection.smtpPort}
+                IMAP {currentDetection.imapHost || t("addAccount.customHost")}:{currentDetection.imapPort} · SMTP{" "}
+                {currentDetection.smtpHost || t("addAccount.customHost")}:{currentDetection.smtpPort}
               </p>
             </div>
           ) : null}
@@ -845,7 +808,9 @@ export function AddAccountForm({
 
       {/* Dynamic Supported Auth Mode Selector (WCAG 2.1 AA toggle group) */}
       <fieldset className="space-y-1.5">
-        <legend className="text-xs font-medium text-foreground">登录认证方式</legend>
+        <legend className="text-xs font-medium text-foreground">
+          {t("addAccount.authModeLegend")}
+        </legend>
         <div className="flex flex-wrap gap-1.5">
           {supportedAuthModes.map((mode) => {
             const isSelected = effectiveAuthMode === mode;
@@ -878,14 +843,14 @@ export function AddAccountForm({
           htmlFor={fieldIds.displayName}
           className="block text-xs font-medium text-foreground"
         >
-          账号显示名称
+          {t("addAccount.displayNameLabel")}
         </label>
         <Input
           id={fieldIds.displayName}
           name="accountDisplayName"
           value={formState.displayName}
           onChange={(event) => updateField("displayName", event.target.value)}
-          placeholder="例如 网易工作邮箱 / 个人主邮箱"
+          placeholder={t("addAccount.displayNamePlaceholder")}
           disabled={isCreating}
           autoComplete="off"
           aria-invalid={Boolean(fieldErrors.displayName)}
@@ -974,12 +939,12 @@ export function AddAccountForm({
           {isTestingConnection ? (
             <>
               <Loader2Icon className="size-3.5 animate-spin" aria-hidden="true" />
-              正在测活...
+              {t("addAccount.testingConnection")}
             </>
           ) : (
             <>
               <PlugZapIcon className="size-3.5" aria-hidden="true" />
-              测试连接
+              {t("addAccount.testConnection")}
             </>
           )}
         </Button>
@@ -992,7 +957,7 @@ export function AddAccountForm({
             disabled={isCreating}
             onClick={onClose}
           >
-            取消
+            {t("common.cancel")}
           </Button>
           <Button
             type="submit"
@@ -1002,10 +967,10 @@ export function AddAccountForm({
             {isCreating ? (
               <>
                 <Loader2Icon className="size-3.5 animate-spin" aria-hidden="true" />
-                正在加密添加...
+                {t("addAccount.submitting")}
               </>
             ) : (
-              "确认添加并同步"
+              t("addAccount.submit")
             )}
           </Button>
         </div>

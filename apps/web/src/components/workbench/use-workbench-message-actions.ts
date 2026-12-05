@@ -1,9 +1,12 @@
 import { useCallback, type Dispatch, type SetStateAction } from "react";
 import { useQueryClient } from "@tanstack/react-query";
+import { useTranslation } from "react-i18next";
 import { toast } from "@/components/ui/toast";
-import { resolveEffectiveMessageFolder } from "@/lib/format";
+import {
+  formatUserFacingSyncError,
+  resolveEffectiveMessageFolder,
+} from "@/lib/format";
 import { useExecuteCleanup } from "@/services/queries/cleanup";
-import { sanitizeCredentialError } from "@/services/queries/credentials";
 import {
   useMarkMessageRead,
   useMarkNotSpam,
@@ -52,6 +55,7 @@ export function useWorkbenchMessageActions({
   setSelectedMessageId,
   setMobilePane,
 }: UseWorkbenchMessageActionsOptions) {
+  const { t } = useTranslation("dialogs");
   const queryClient = useQueryClient();
   const markReadMutation = useMarkMessageRead();
   const executeCleanupMutation = useExecuteCleanup();
@@ -115,7 +119,7 @@ export function useWorkbenchMessageActions({
         title: options.title,
         description: options.description,
         actionProps: {
-          children: "撤销",
+          children: t("messageActions.undo"),
           onClick: () => {
             if (undone) {
               return;
@@ -128,10 +132,9 @@ export function useWorkbenchMessageActions({
               toast.add({
                 type: "error",
                 title: options.undoErrorTitle,
-                description: sanitizeCredentialError(
+                description: formatUserFacingSyncError(
                   error,
-                  undefined,
-                  "撤销操作失败，请稍后重试。",
+                  t("messageActions.undoFallback"),
                 ),
               });
             });
@@ -139,7 +142,7 @@ export function useWorkbenchMessageActions({
         },
       });
     },
-    [],
+    [t],
   );
 
   const resolveMessageSummaryOrDetail = useCallback(
@@ -183,15 +186,14 @@ export function useWorkbenchMessageActions({
         toast.add({
           type: "warning",
           title: options.errorTitle,
-          description: sanitizeCredentialError(
+          description: formatUserFacingSyncError(
             result.errors[0]?.message,
-            undefined,
-            "部分邮件处理失败，请稍后重试。",
+            t("messageActions.partialFallback"),
           ),
         });
       }
     },
-    [clearAffectedSelection, showUndoToast],
+    [clearAffectedSelection, showUndoToast, t],
   );
 
   const handleCleanupApplied = useCallback(
@@ -222,9 +224,9 @@ export function useWorkbenchMessageActions({
           messageIds: archivableIds,
         });
         applyBatchResult(archivableIds, result, {
-          errorTitle: "部分邮件归档失败",
-          successTitle: (count) => `已归档 ${count} 封邮件`,
-          undoErrorTitle: "撤销归档失败",
+          errorTitle: t("messageActions.archivePartialError"),
+          successTitle: (count) => t("messageActions.archiveSuccess", { count }),
+          undoErrorTitle: t("messageActions.archiveUndoError"),
           preserveReaderFocus: inPlaceFolder,
           onUndo: async (appliedIds) => {
             await restoreMessagesMutation.mutateAsync({
@@ -236,11 +238,10 @@ export function useWorkbenchMessageActions({
       } catch (error) {
         toast.add({
           type: "error",
-          title: "归档失败",
-          description: sanitizeCredentialError(
+          title: t("messageActions.archiveError"),
+          description: formatUserFacingSyncError(
             error,
-            undefined,
-            "无法归档所选邮件，请稍后重试。",
+            t("messageActions.archiveErrorDesc"),
           ),
         });
       }
@@ -251,6 +252,7 @@ export function useWorkbenchMessageActions({
       resolveMessageSummaryOrDetail,
       restoreMessagesMutation,
       selectedFolder,
+      t,
     ],
   );
 
@@ -275,9 +277,9 @@ export function useWorkbenchMessageActions({
           messageIds,
         });
         applyBatchResult(messageIds, result, {
-          errorTitle: "部分邮件移至垃圾箱失败",
-          successTitle: (count) => `已将 ${count} 封邮件移至垃圾箱`,
-          undoErrorTitle: "恢复邮件失败",
+          errorTitle: t("messageActions.trashPartialError"),
+          successTitle: (count) => t("messageActions.trashSuccess", { count }),
+          undoErrorTitle: t("messageActions.trashUndoError"),
           onUndo: async (appliedIds) => {
             const grouped = new Map<RestorableOriginFolder, string[]>();
             for (const id of appliedIds) {
@@ -299,11 +301,10 @@ export function useWorkbenchMessageActions({
       } catch (error) {
         toast.add({
           type: "error",
-          title: "移至垃圾箱失败",
-          description: sanitizeCredentialError(
+          title: t("messageActions.trashError"),
+          description: formatUserFacingSyncError(
             error,
-            undefined,
-            "无法移至垃圾箱，请稍后重试。",
+            t("messageActions.trashErrorDesc"),
           ),
         });
       }
@@ -314,6 +315,7 @@ export function useWorkbenchMessageActions({
       resolveMessageSummaryOrDetail,
       restoreMessagesMutation,
       selectedFolder,
+      t,
     ],
   );
 
@@ -325,9 +327,9 @@ export function useWorkbenchMessageActions({
       try {
         const result = await reportSpamMutation.mutateAsync({ messageIds });
         applyBatchResult(messageIds, result, {
-          errorTitle: "部分邮件举报失败",
-          successTitle: (count) => `已将 ${count} 封邮件移入垃圾邮件`,
-          undoErrorTitle: "撤销垃圾邮件标记失败",
+          errorTitle: t("messageActions.spamPartialError"),
+          successTitle: (count) => t("messageActions.spamSuccess", { count }),
+          undoErrorTitle: t("messageActions.spamUndoError"),
           onUndo: async (appliedIds) => {
             await markNotSpamMutation.mutateAsync({ messageIds: appliedIds });
           },
@@ -335,16 +337,15 @@ export function useWorkbenchMessageActions({
       } catch (error) {
         toast.add({
           type: "error",
-          title: "举报垃圾邮件失败",
-          description: sanitizeCredentialError(
+          title: t("messageActions.spamError"),
+          description: formatUserFacingSyncError(
             error,
-            undefined,
-            "无法标记为垃圾邮件，请稍后重试。",
+            t("messageActions.spamErrorDesc"),
           ),
         });
       }
     },
-    [applyBatchResult, markNotSpamMutation, reportSpamMutation],
+    [applyBatchResult, markNotSpamMutation, reportSpamMutation, t],
   );
 
   const handleMarkNotSpam = useCallback(
@@ -355,9 +356,9 @@ export function useWorkbenchMessageActions({
       try {
         const result = await markNotSpamMutation.mutateAsync({ messageIds });
         applyBatchResult(messageIds, result, {
-          errorTitle: "部分邮件移出垃圾邮件失败",
-          successTitle: (count) => `已将 ${count} 封邮件恢复至收件箱`,
-          undoErrorTitle: "撤销移出失败",
+          errorTitle: t("messageActions.notSpamPartialError"),
+          successTitle: (count) => t("messageActions.notSpamSuccess", { count }),
+          undoErrorTitle: t("messageActions.notSpamUndoError"),
           preserveReaderFocus:
             selectedFolder === "starred" || selectedFolder === "all",
           onUndo: async (appliedIds) => {
@@ -367,11 +368,10 @@ export function useWorkbenchMessageActions({
       } catch (error) {
         toast.add({
           type: "error",
-          title: "移出垃圾邮件失败",
-          description: sanitizeCredentialError(
+          title: t("messageActions.notSpamError"),
+          description: formatUserFacingSyncError(
             error,
-            undefined,
-            "无法移出垃圾邮件，请稍后重试。",
+            t("messageActions.notSpamErrorDesc"),
           ),
         });
       }
@@ -381,6 +381,7 @@ export function useWorkbenchMessageActions({
       markNotSpamMutation,
       reportSpamMutation,
       selectedFolder,
+      t,
     ],
   );
 
@@ -397,12 +398,12 @@ export function useWorkbenchMessageActions({
           targetFolder: "inbox",
         });
         applyBatchResult(messageIds, result, {
-          errorTitle: "部分邮件恢复失败",
+          errorTitle: t("messageActions.restorePartialError"),
           successTitle: (count) =>
             fromFolder === "archive"
-              ? `已将 ${count} 封邮件移回收件箱`
-              : `已从垃圾箱恢复 ${count} 封邮件`,
-          undoErrorTitle: "撤销恢复失败",
+              ? t("messageActions.restoreFromArchiveSuccess", { count })
+              : t("messageActions.restoreFromTrashSuccess", { count }),
+          undoErrorTitle: t("messageActions.restoreUndoError"),
           preserveReaderFocus: inPlaceFolder,
           onUndo: async (appliedIds) => {
             if (fromFolder === "archive") {
@@ -421,11 +422,10 @@ export function useWorkbenchMessageActions({
       } catch (error) {
         toast.add({
           type: "error",
-          title: "恢复邮件失败",
-          description: sanitizeCredentialError(
+          title: t("messageActions.restoreError"),
+          description: formatUserFacingSyncError(
             error,
-            undefined,
-            "无法恢复邮件至收件箱，请稍后重试。",
+            t("messageActions.restoreErrorDesc"),
           ),
         });
       }
@@ -435,6 +435,7 @@ export function useWorkbenchMessageActions({
       executeCleanupMutation,
       restoreMessagesMutation,
       selectedFolder,
+      t,
     ],
   );
 
@@ -451,8 +452,8 @@ export function useWorkbenchMessageActions({
         if (selectedFolder === "starred" && !nextStarred) {
           clearAffectedSelection(messageIds);
           showUndoToast({
-            title: `已取消 ${messageIds.length} 封邮件星标`,
-            undoErrorTitle: "恢复星标失败",
+            title: t("messageActions.unstarSuccess", { count: messageIds.length }),
+            undoErrorTitle: t("messageActions.unstarUndoError"),
             onUndo: async () => {
               await setStarredMutation.mutateAsync({
                 messageIds,
@@ -464,11 +465,10 @@ export function useWorkbenchMessageActions({
       } catch (error) {
         toast.add({
           type: "error",
-          title: "更新星标失败",
-          description: sanitizeCredentialError(
+          title: t("messageActions.starError"),
+          description: formatUserFacingSyncError(
             error,
-            undefined,
-            "无法更新星标状态，请稍后重试。",
+            t("messageActions.starErrorDesc"),
           ),
         });
       }
@@ -478,6 +478,7 @@ export function useWorkbenchMessageActions({
       selectedFolder,
       setStarredMutation,
       showUndoToast,
+      t,
     ],
   );
 
@@ -489,18 +490,17 @@ export function useWorkbenchMessageActions({
           onError: (error) => {
             toast.add({
               type: "error",
-              title: "更新已读状态失败",
-              description: sanitizeCredentialError(
+              title: t("messageActions.markReadError"),
+              description: formatUserFacingSyncError(
                 error,
-                undefined,
-                "无法更新邮件已读状态，请稍后重试。",
+                t("messageActions.markReadErrorDesc"),
               ),
             });
           },
         },
       );
     },
-    [markReadMutation],
+    [markReadMutation, t],
   );
 
   const handleBatchMarkRead = useCallback(
@@ -527,9 +527,9 @@ export function useWorkbenchMessageActions({
       if (succeededIds.length > 0) {
         showUndoToast({
           title: nextIsRead
-            ? `已将 ${succeededIds.length} 封邮件标为已读`
-            : `已将 ${succeededIds.length} 封邮件标为未读`,
-          undoErrorTitle: "撤销已读状态失败",
+            ? t("messageActions.batchMarkReadSuccess", { count: succeededIds.length })
+            : t("messageActions.batchMarkUnreadSuccess", { count: succeededIds.length }),
+          undoErrorTitle: t("messageActions.batchMarkReadUndoError"),
           onUndo: async () => {
             await Promise.all(
               succeededIds.map((messageId) =>
@@ -545,12 +545,12 @@ export function useWorkbenchMessageActions({
       if (succeededIds.length < targetIds.length) {
         toast.add({
           type: "error",
-          title: "部分邮件状态更新失败",
-          description: "无法更新部分邮件的已读状态，请稍后重试。",
+          title: t("messageActions.batchMarkReadError"),
+          description: t("messageActions.batchMarkReadErrorDesc"),
         });
       }
     },
-    [markReadMutation, resolveMessageSummaryOrDetail, showUndoToast],
+    [markReadMutation, resolveMessageSummaryOrDetail, showUndoToast, t],
   );
 
   return {

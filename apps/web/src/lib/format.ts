@@ -1,3 +1,5 @@
+import { i18n } from "@/lib/i18n";
+import { sanitizeCredentialError } from "@/services/queries/credentials";
 import type {
   AccountAuthMode,
   AccountSyncStatus,
@@ -18,6 +20,104 @@ import type {
   TriageMarkScope,
   UrgencyLevel,
 } from "@/services/transport";
+
+const CJK_PATTERN = /[\u4e00-\u9fff]/;
+const FORBIDDEN_SYNC_INTERNAL_PATTERN =
+  /(?:ipc|timedout|timed\s*out|io_kind|imap|smtp|sqlite|fts5|daemon|tauri|rust|webview|nsbundle|osascript|tokio|reqwest|hyper|uidvalidity|auth_failed|stage=)/i;
+
+/**
+ * Sanitizes sync, list, and account errors into natural user-facing copy,
+ * stripping credentials and preventing internal technical terms (`IPC`,
+ * `TimedOut`, `io_kind`, `IMAP`, `SQLite`, `Daemon`, `stage=`, etc.) from
+ * reaching end users.
+ */
+export function formatUserFacingSyncError(
+  raw: unknown,
+  fallback?: string,
+): string {
+  const defaultFallback = fallback ?? i18n.t("sync:errors.generic");
+  const sanitized = sanitizeCredentialError(raw, undefined, defaultFallback).trim();
+  const normalized = sanitized.toLowerCase();
+
+  if (
+    /\b53[05]\b/.test(normalized) ||
+    normalized.includes("authexpired") ||
+    normalized.includes("auth_expired") ||
+    normalized.includes("auth failed") ||
+    normalized.includes("auth_failed") ||
+    normalized.includes("authentication") ||
+    normalized.includes("unauthorized") ||
+    normalized.includes("invalid credentials") ||
+    normalized.includes("login failed") ||
+    normalized.includes("oauth") ||
+    normalized.includes("token") ||
+    normalized.includes("password") ||
+    normalized.includes("credential") ||
+    sanitized.includes("授权过期") ||
+    sanitized.includes("重新授权") ||
+    sanitized.includes("认证失败") ||
+    sanitized.includes("凭证")
+  ) {
+    return i18n.t("sync:errors.authExpired");
+  }
+
+  if (
+    normalized.includes("timedout") ||
+    normalized.includes("timed out") ||
+    normalized.includes("timeout") ||
+    normalized.includes("deadline") ||
+    sanitized.includes("超时")
+  ) {
+    return i18n.t("sync:errors.timeout");
+  }
+
+  if (
+    normalized.includes("io_kind") ||
+    normalized.includes("socket") ||
+    normalized.includes("connect") ||
+    normalized.includes("network") ||
+    normalized.includes("unreachable") ||
+    normalized.includes("refused") ||
+    normalized.includes("reset") ||
+    normalized.includes("eof") ||
+    normalized.includes("tls") ||
+    normalized.includes("ssl") ||
+    normalized.includes("dns") ||
+    normalized.includes("proxy") ||
+    sanitized.includes("网络") ||
+    sanitized.includes("连接")
+  ) {
+    return i18n.t("sync:errors.network");
+  }
+
+  if (
+    normalized.includes("429") ||
+    normalized.includes("rate") ||
+    normalized.includes("throttl") ||
+    normalized.includes("too many") ||
+    normalized.includes("busy") ||
+    normalized.includes("lock") ||
+    sanitized.includes("频繁") ||
+    sanitized.includes("繁忙")
+  ) {
+    return i18n.t("sync:errors.rateLimited");
+  }
+
+  if (
+    normalized.includes("not found") ||
+    normalized.includes("not_found") ||
+    normalized.includes("mailbox") ||
+    normalized.includes("folder")
+  ) {
+    return i18n.t("sync:errors.folderUnavailable");
+  }
+
+  if (FORBIDDEN_SYNC_INTERNAL_PATTERN.test(sanitized)) {
+    return defaultFallback;
+  }
+
+  return CJK_PATTERN.test(sanitized) ? sanitized : defaultFallback;
+}
 
 export function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) {
@@ -242,6 +342,21 @@ const FALLBACK_SYNC_STATUS_META: SyncStatusMeta = {
 export function getSyncStatusMeta(status: string): SyncStatusMeta {
   return (SYNC_STATUS_META as Record<string, SyncStatusMeta | undefined>)[status] ??
     FALLBACK_SYNC_STATUS_META;
+}
+
+export function getLocalizedSyncStatusMeta(status: string): SyncStatusMeta {
+  switch (status) {
+    case "idle":
+      return { label: i18n.t("sync:status.idle"), dotClass: "bg-emerald-500" };
+    case "syncing":
+      return { label: i18n.t("sync:status.syncing"), dotClass: "bg-sky-500" };
+    case "error":
+      return { label: i18n.t("sync:status.error"), dotClass: "bg-destructive" };
+    case "authExpired":
+      return { label: i18n.t("sync:status.authExpired"), dotClass: "bg-amber-500" };
+    default:
+      return { label: i18n.t("sync:status.unknown"), dotClass: "bg-neutral-400" };
+  }
 }
 
 export interface UrgencyMeta {
@@ -487,9 +602,9 @@ export const CLEANUP_ACTION_META: Record<CleanupAction, CleanupActionMeta> = {
   },
   trash: {
     value: "trash",
-    label: "移至垃圾箱",
-    shortLabel: "移至垃圾箱",
-    description: "可逆移入垃圾箱，不直接销毁原文；受星标与白名单护栏自动保护。",
+    label: "移至回收站",
+    shortLabel: "移至回收站",
+    description: "可逆移入回收站，不直接销毁原文；受星标与白名单护栏自动保护。",
     isDestructive: false,
   },
   expunge: {
@@ -660,15 +775,15 @@ export const SYSTEM_FOLDER_LIST: readonly FolderMeta[] = [
   },
   {
     role: "spam",
-    label: "垃圾邮件",
+    label: "垃圾信箱",
     emptyTitle: "暂无垃圾邮件",
     emptyDescription: "标记为垃圾邮件的来信会进入这里；如有误判可一键恢复到收件箱。",
   },
   {
     role: "trash",
-    label: "垃圾箱",
-    emptyTitle: "垃圾箱为空",
-    emptyDescription: "移至垃圾箱的邮件可随时恢复到收件箱，或经审阅后彻底清理。",
+    label: "回收站",
+    emptyTitle: "回收站为空",
+    emptyDescription: "移至回收站的邮件可随时恢复到收件箱，或经审阅后彻底清理。",
   },
 ] as const;
 

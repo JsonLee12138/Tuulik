@@ -92,7 +92,7 @@ describe("AddAccountDialog (Phase 2)", () => {
     expect(screen.getByLabelText("SMTP 主机")).toHaveValue("smtp.my-selfhosted.org");
   });
 
-  it("creates account, clears secret immediately, leaks zero storage, refreshes accounts, and triggers initial sync", async () => {
+  it("creates account, clears secret immediately, leaks zero storage, and refreshes accounts without redundant frontend sync", async () => {
     const user = userEvent.setup();
     const base = new BrowserMockTransport();
     const triggerSyncSpy = vi.spyOn(base, "triggerAccountSync");
@@ -138,13 +138,9 @@ describe("AddAccountDialog (Phase 2)", () => {
     const mutations = queryClient.getMutationCache().getAll();
     expect(JSON.stringify(mutations.map((m) => m.state))).not.toContain(secretCode);
 
-    // Refreshes accounts list and triggers initial account sync for created account
+    // Refreshes accounts list without invoking redundant frontend triggerAccountSync (backend initiates sync directly)
     expect(invalidateSpy).toHaveBeenCalled();
-    await waitFor(() => {
-      expect(triggerSyncSpy).toHaveBeenCalledWith({
-        accountId: expect.stringContaining("demo-163"),
-      });
-    });
+    expect(triggerSyncSpy).not.toHaveBeenCalled();
   });
 
   it("sanitizes create_account failures so plaintext secret is never echoed in UI or MutationCache", async () => {

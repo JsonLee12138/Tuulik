@@ -1,0 +1,12 @@
+{
+  "builtIn": {
+    "verification": "验证码与安全告警",
+    "work": "核心工作往来",
+    "finance": "账单与云资源",
+    "collab": "代码与协作动态",
+    "order": "订单与物流",
+    "newsletter": "订阅与技术周刊",
+    "promo": "营销推广",
+    "spam": "垃圾邮件"
+  }
+}

@@ -94,9 +94,9 @@ describe("Gmail system folders, reversible actions, shortcuts, and undo toasts",
     ).toBeInTheDocument();
 
     // Visit Spam folder -> verify spam fixture message
-    await user.click(within(nav).getByRole("button", { name: /垃圾邮件/ }));
+    await user.click(within(nav).getByRole("button", { name: /垃圾信箱/ }));
     expect(
-      await within(listRegion).findByRole("heading", { level: 1, name: "垃圾邮件" }),
+      await within(listRegion).findByRole("heading", { level: 1, name: "垃圾信箱" }),
     ).toBeInTheDocument();
     expect(
       await within(listRegion).findByText(
@@ -105,9 +105,9 @@ describe("Gmail system folders, reversible actions, shortcuts, and undo toasts",
     ).toBeInTheDocument();
 
     // Visit Trash folder -> verify trash fixture message
-    await user.click(within(nav).getByRole("button", { name: /垃圾箱/ }));
+    await user.click(within(nav).getByRole("button", { name: /回收站/ }));
     expect(
-      await within(listRegion).findByRole("heading", { level: 1, name: "垃圾箱" }),
+      await within(listRegion).findByRole("heading", { level: 1, name: "回收站" }),
     ).toBeInTheDocument();
     expect(
       await within(listRegion).findByText("【已过期】黑五云存储优惠券即将失效"),
@@ -189,7 +189,7 @@ describe("Gmail system folders, reversible actions, shortcuts, and undo toasts",
     });
 
     // Switch to Trash -> Restore back to Inbox
-    await user.click(within(nav).getByRole("button", { name: /垃圾箱/ }));
+    await user.click(within(nav).getByRole("button", { name: /回收站/ }));
     expect(
       await within(listRegion).findByText("登录校验验证码 849216（5 分钟内有效）"),
     ).toBeInTheDocument();
@@ -221,7 +221,7 @@ describe("Gmail system folders, reversible actions, shortcuts, and undo toasts",
       ).not.toBeInTheDocument();
     });
 
-    await user.click(within(nav).getByRole("button", { name: /垃圾邮件/ }));
+    await user.click(within(nav).getByRole("button", { name: /垃圾信箱/ }));
     expect(
       await within(listRegion).findByText("登录校验验证码 849216（5 分钟内有效）"),
     ).toBeInTheDocument();
@@ -390,7 +390,7 @@ describe("Gmail system folders, reversible actions, shortcuts, and undo toasts",
     const batchBar = await screen.findByRole("region", { name: "批量操作栏" });
     await user.click(within(batchBar).getByRole("button", { name: "移至垃圾箱" }));
 
-    const trashToastTitle = await screen.findByText("已将 2 封邮件移至垃圾箱");
+    const trashToastTitle = await screen.findByText("已将 2 封邮件移至回收站");
     const toastCard = trashToastTitle.closest('[data-slot="toast"]') as HTMLElement;
     restoreSpy.mockClear();
     await user.click(within(toastCard).getByRole("button", { name: "撤销" }));

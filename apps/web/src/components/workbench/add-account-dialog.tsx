@@ -1,4 +1,5 @@
 import { MailPlusIcon } from "lucide-react";
+import { useTranslation } from "react-i18next";
 import {
   Dialog,
   DialogContent,
@@ -20,6 +21,7 @@ export function AddAccountDialog({
   onOpenChange,
   onAccountCreated,
 }: AddAccountDialogProps) {
+  const { t } = useTranslation("dialogs");
   // Unmount synchronously when closed so AnimatePresence never retains a password input in the DOM during exit transitions.
   if (!open) {
     return null;
@@ -31,11 +33,9 @@ export function AddAccountDialog({
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <MailPlusIcon className="size-4 text-muted-foreground" aria-hidden="true" />
-            添加邮箱账号
+            {t("addAccount.title")}
           </DialogTitle>
-          <DialogDescription>
-            选择主流邮局模板或直接输入邮箱地址，支持 OAuth2 浏览器授权、应用专用密码与客户端授权码，支持保存前实时测活。
-          </DialogDescription>
+          <DialogDescription>{t("addAccount.description")}</DialogDescription>
         </DialogHeader>
 
         <AddAccountForm

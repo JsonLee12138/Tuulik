@@ -9,6 +9,7 @@ import {
   ShieldCheckIcon,
   Trash2Icon,
 } from "lucide-react";
+import { useTranslation } from "react-i18next";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -33,11 +34,12 @@ import { AddAccountDialog } from "@/components/workbench/add-account-dialog";
 import {
   formatDateTimeLabel,
   formatRelativeTime,
+  formatUserFacingSyncError,
+  getLocalizedSyncStatusMeta,
   getProviderLabel,
-  getSyncStatusMeta,
 } from "@/lib/format";
 import { cn } from "@/lib/utils";
-import { sanitizeCredentialError, useCredentials } from "@/services/queries/credentials";
+import { useCredentials } from "@/services/queries/credentials";
 import { useTriggerAccountSync } from "@/services/queries/messages";
 import { useAccounts } from "@/services/queries/workbench";
 import type { AccountSummary, CredentialSummary } from "@/services/transport";
@@ -46,6 +48,13 @@ import { DeleteAccountDialog } from "./delete-account-dialog";
 function resolveAuthMethodBadge(
   account: AccountSummary,
   credentials: CredentialSummary[],
+  labels: {
+    oauth: string;
+    appPasswordOrCode: string;
+    oauthOrAppPassword: string;
+    appAuthCode: string;
+    imapTls: string;
+  },
 ): string {
   const emailLower = account.email.trim().toLowerCase();
   const matchedCredential = credentials.find(
@@ -53,25 +62,26 @@ function resolveAuthMethodBadge(
   );
   if (matchedCredential) {
     return matchedCredential.kind === "mailOauthToken"
-      ? "OAuth2 (PKCE)"
-      : "客户端授权码 / 密码";
+      ? labels.oauth
+      : labels.appPasswordOrCode;
   }
   switch (account.providerId) {
     case "gmail":
     case "outlook":
-      return "OAuth2 / 应用密码";
+      return labels.oauthOrAppPassword;
     case "netease_163":
     case "netease_126":
     case "netease_yeah":
     case "qq":
     case "icloud":
-      return "客户端授权码";
+      return labels.appAuthCode;
     default:
-      return "IMAP TLS 凭据";
+      return labels.imapTls;
   }
 }
 
 export function AccountsSettingsPanel() {
+  const { t } = useTranslation(["settings", "sync"]);
   const accountsQuery = useAccounts();
   const credentialsQuery = useCredentials();
   const syncMutation = useTriggerAccountSync();
@@ -94,31 +104,33 @@ export function AccountsSettingsPanel() {
         targetId ? { accountId: targetId } : {},
       );
       if (result.errors.length > 0) {
-        const firstErr = sanitizeCredentialError(
-          result.errors[0]?.message,
-          undefined,
-          "部分账号同步异常",
-        );
+        const firstErr = formatUserFacingSyncError(result.errors[0]?.message);
         toast.add({
           type: "warning",
-          title: account ? `${account.displayName} 同步存在异常` : "同步存在异常",
+          title: account
+            ? t("sync:toast.accountSyncWarningTitle", { name: account.displayName })
+            : t("sync:toast.allSyncWarningTitle"),
           description: firstErr,
         });
         return;
       }
       toast.add({
         type: "success",
-        title: account ? `已同步 ${account.displayName}` : "全部邮箱账号同步完成",
-        description: `共同步 ${result.syncedAccounts} 个账号，新拉取 ${result.fetchedMessages} 封邮件。`,
+        title: account
+          ? t("sync:toast.accountSyncSuccessTitle", { name: account.displayName })
+          : t("sync:toast.allSyncSuccessTitle"),
+        description: t("sync:toast.syncSuccessDescription", {
+          accounts: result.syncedAccounts,
+          messages: result.fetchedMessages,
+        }),
       });
     } catch (error) {
       toast.add({
         type: "error",
-        title: "同步邮箱账号失败",
-        description: sanitizeCredentialError(
+        title: t("sync:toast.syncRequestFailedTitle"),
+        description: formatUserFacingSyncError(
           error,
-          undefined,
-          "同步请求未完成，请检查网络连接后重试。",
+          t("sync:toast.syncRequestFailedDescription"),
         ),
       });
     } finally {
@@ -133,9 +145,11 @@ export function AccountsSettingsPanel() {
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex min-w-0 items-center gap-2">
               <MailIcon className="size-4 shrink-0 text-foreground" aria-hidden="true" />
-              <CardTitle className="text-sm font-semibold">已连接邮箱账号</CardTitle>
+              <CardTitle className="text-sm font-semibold">
+                {t("settings:accounts.title")}
+              </CardTitle>
               <Badge variant="secondary" className="h-5 rounded-sm px-1.5 text-[11px] tabular-nums">
-                {accounts.length} 个
+                {t("settings:accounts.countBadge", { count: accounts.length })}
               </Badge>
             </div>
 
@@ -156,7 +170,7 @@ export function AccountsSettingsPanel() {
                     )}
                     aria-hidden="true"
                   />
-                  <span>全部同步</span>
+                  <span>{t("settings:accounts.syncAll")}</span>
                 </Button>
               )}
               <Button
@@ -166,12 +180,12 @@ export function AccountsSettingsPanel() {
                 className="h-8 gap-1.5 text-xs"
               >
                 <PlusIcon className="size-3.5" aria-hidden="true" />
-                <span>添加新账号</span>
+                <span>{t("settings:accounts.addNew")}</span>
               </Button>
             </div>
           </div>
           <CardDescription className="text-xs">
-            支持 Gmail / Outlook OAuth2 浏览器授权、QQ / 网易 163 授权码、iCloud 应用专用密码及自定义企业邮局。
+            {t("settings:accounts.description")}
           </CardDescription>
         </CardHeader>
 
@@ -180,7 +194,7 @@ export function AccountsSettingsPanel() {
             <div
               className="space-y-2.5"
               role="status"
-              aria-label="正在加载已连接邮箱账号"
+              aria-label={t("settings:accounts.loadingLabel")}
             >
               <Skeleton className="h-20 w-full rounded-lg" />
               <Skeleton className="h-20 w-full rounded-lg" />
@@ -189,14 +203,13 @@ export function AccountsSettingsPanel() {
             <Alert variant="destructive">
               <AlertTriangleIcon className="size-4" aria-hidden="true" />
               <AlertTitle className="text-xs font-semibold">
-                读取邮箱账号列表失败
+                {t("settings:accounts.loadErrorTitle")}
               </AlertTitle>
               <AlertDescription className="mt-1 space-y-2 text-xs">
                 <p>
-                  {sanitizeCredentialError(
+                  {formatUserFacingSyncError(
                     accountsQuery.error,
-                    undefined,
-                    "无法读取已连接邮箱账号，请稍后重试。",
+                    t("settings:accounts.loadErrorFallback"),
                   )}
                 </p>
                 <Button
@@ -206,7 +219,7 @@ export function AccountsSettingsPanel() {
                   onClick={() => void accountsQuery.refetch()}
                 >
                   <RefreshCwIcon className="size-3" aria-hidden="true" />
-                  重试加载
+                  {t("settings:accounts.retryLoad")}
                 </Button>
               </AlertDescription>
             </Alert>
@@ -216,9 +229,11 @@ export function AccountsSettingsPanel() {
                 <EmptyMedia variant="icon">
                   <MailPlusIcon className="size-5" aria-hidden="true" />
                 </EmptyMedia>
-                <EmptyTitle className="text-sm">暂未连接任何邮箱账号</EmptyTitle>
+                <EmptyTitle className="text-sm">
+                  {t("settings:accounts.emptyTitle")}
+                </EmptyTitle>
                 <EmptyDescription className="text-xs">
-                  添加您的首个个人或工作邮箱账号，开启本地加密同步与智能分拣。
+                  {t("settings:accounts.emptyDescription")}
                 </EmptyDescription>
               </EmptyHeader>
               <EmptyContent>
@@ -229,18 +244,24 @@ export function AccountsSettingsPanel() {
                   className="gap-1.5"
                 >
                   <PlusIcon className="size-3.5" aria-hidden="true" />
-                  添加首个邮箱账号
+                  {t("settings:accounts.addFirst")}
                 </Button>
               </EmptyContent>
             </Empty>
           ) : (
             <ul
-              aria-label="已连接邮箱账号列表"
+              aria-label={t("settings:accounts.listAriaLabel")}
               className="space-y-2.5"
             >
               {accounts.map((account) => {
-                const syncMeta = getSyncStatusMeta(account.syncStatus);
-                const authLabel = resolveAuthMethodBadge(account, credentials);
+                const syncMeta = getLocalizedSyncStatusMeta(account.syncStatus);
+                const authLabel = resolveAuthMethodBadge(account, credentials, {
+                  oauth: t("settings:accounts.authBadge.oauth"),
+                  appPasswordOrCode: t("settings:accounts.authBadge.appPasswordOrCode"),
+                  oauthOrAppPassword: t("settings:accounts.authBadge.oauthOrAppPassword"),
+                  appAuthCode: t("settings:accounts.authBadge.appAuthCode"),
+                  imapTls: t("settings:accounts.authBadge.imapTls"),
+                });
                 const isSyncingThis =
                   syncMutation.isPending && syncingAccountId === account.id;
 
@@ -275,27 +296,21 @@ export function AccountsSettingsPanel() {
                           {account.email}
                         </code>
                         <span aria-hidden="true">·</span>
-                        <span className="tabular-nums">未读 {account.unreadCount} 封</span>
+                        <span className="tabular-nums">
+                          {t("settings:accounts.unreadCount", {
+                            count: account.unreadCount,
+                          })}
+                        </span>
                         <span aria-hidden="true">·</span>
                         <span>
                           {account.lastSyncAt
-                            ? `最近同步 ${formatRelativeTime(account.lastSyncAt)}（${formatDateTimeLabel(account.lastSyncAt)}）`
-                            : "尚未完成首次同步"}
+                            ? t("settings:accounts.lastSyncAt", {
+                                relative: formatRelativeTime(account.lastSyncAt),
+                                absolute: formatDateTimeLabel(account.lastSyncAt),
+                              })
+                            : t("settings:accounts.neverSynced")}
                         </span>
                       </div>
-
-                      {account.lastError && (
-                        <p
-                          role="alert"
-                          className="rounded border border-destructive/30 bg-destructive/8 px-2.5 py-1.5 text-[11px] text-destructive"
-                        >
-                          {sanitizeCredentialError(
-                            account.lastError,
-                            undefined,
-                            "连接异常，请重新测试或更新授权凭据",
-                          )}
-                        </p>
-                      )}
                     </div>
 
                     <div className="flex shrink-0 items-center gap-1.5">
@@ -305,7 +320,9 @@ export function AccountsSettingsPanel() {
                         size="xs"
                         disabled={syncMutation.isPending}
                         onClick={() => void handleSync(account)}
-                        aria-label={`立即同步：${account.email}`}
+                        aria-label={t("settings:accounts.syncNowAria", {
+                          email: account.email,
+                        })}
                         className="h-7 gap-1 px-2.5 text-[11px]"
                       >
                         {isSyncingThis ? (
@@ -313,7 +330,7 @@ export function AccountsSettingsPanel() {
                         ) : (
                           <RefreshCwIcon className="size-3" aria-hidden="true" />
                         )}
-                        <span>立即同步</span>
+                        <span>{t("settings:accounts.syncNow")}</span>
                       </Button>
 
                       <Button
@@ -321,11 +338,13 @@ export function AccountsSettingsPanel() {
                         variant="ghost"
                         size="xs"
                         onClick={() => setDeleteTarget(account)}
-                        aria-label={`删除账号：${account.email}`}
+                        aria-label={t("settings:accounts.deleteAccountAria", {
+                          email: account.email,
+                        })}
                         className="h-7 gap-1 px-2 text-[11px] text-destructive hover:bg-destructive/10 hover:text-destructive"
                       >
                         <Trash2Icon className="size-3" aria-hidden="true" />
-                        <span>删除账号</span>
+                        <span>{t("settings:accounts.deleteAccount")}</span>
                       </Button>
                     </div>
                   </li>

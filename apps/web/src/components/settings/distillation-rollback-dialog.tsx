@@ -1,5 +1,6 @@
 import { useRef, useState } from "react";
 import { Loader2Icon, RotateCcwIcon } from "lucide-react";
+import { useTranslation } from "react-i18next";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -12,7 +13,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { toast } from "@/components/ui/toast";
-import { formatDateTimeLabel, getDistillationTierMeta } from "@/lib/format";
+import { formatDateTimeLabel } from "@/lib/format";
 import { useRollbackDistillationRun } from "@/services/queries/analytics";
 import { sanitizeCredentialError } from "@/services/queries/credentials";
 import type {
@@ -34,6 +35,7 @@ export function DistillationRollbackDialog({
   onClose,
   onRolledBack,
 }: DistillationRollbackDialogProps) {
+  const { t } = useTranslation(["dialogs", "settings"]);
   const rollbackMutation = useRollbackDistillationRun();
   const inFlightRef = useRef(false);
   const [rollbackError, setRollbackError] = useState<string | null>(null);
@@ -73,18 +75,23 @@ export function DistillationRollbackDialog({
       if (result.rolledBack) {
         const profileNote =
           result.restoredProfileVersion !== null
-            ? `，用户偏好画像恢复至 v${result.restoredProfileVersion}`
+            ? t("distillationRollback.toastRolledBackProfile", {
+                version: result.restoredProfileVersion,
+              })
             : "";
         toast.add({
           type: "success",
-          title: "已回滚蒸馏批次",
-          description: `已恢复 ${result.restoredRulesCount} 条规则状态${profileNote}。`,
+          title: t("distillationRollback.toastRolledBackTitle"),
+          description: t("distillationRollback.toastRolledBackDescription", {
+            count: result.restoredRulesCount,
+            profileNote,
+          }),
         });
       } else {
         toast.add({
           type: "info",
-          title: "该批次暂不可回滚",
-          description: "可能已在其他会话回滚，列表已刷新。",
+          title: t("distillationRollback.toastUnavailableTitle"),
+          description: t("distillationRollback.toastUnavailableDescription"),
         });
       }
     } catch (error) {
@@ -92,7 +99,7 @@ export function DistillationRollbackDialog({
         sanitizeCredentialError(
           error,
           undefined,
-          "回滚规则蒸馏批次失败，请稍后重试",
+          t("distillationRollback.errorFallback"),
         ),
       );
     } finally {
@@ -100,7 +107,19 @@ export function DistillationRollbackDialog({
     }
   };
 
-  const tierMeta = target ? getDistillationTierMeta(target.tier) : null;
+  const getTierLabel = (tier: string) => {
+    switch (tier) {
+      case "daily":
+        return t("settings:analytics.tiers.daily");
+      case "weekly":
+        return t("settings:analytics.tiers.weekly");
+      case "monthly":
+        return t("settings:analytics.tiers.monthly");
+      default:
+        return tier;
+    }
+  };
+  const tierLabel = target ? getTierLabel(target.tier) : null;
 
   return (
     <Dialog open={target !== null} onOpenChange={handleOpenChange}>
@@ -115,22 +134,24 @@ export function DistillationRollbackDialog({
               className="size-4 text-amber-600 dark:text-amber-400"
               aria-hidden="true"
             />
-            <span>确认回滚规则蒸馏批次</span>
+            <span>{t("distillationRollback.title")}</span>
           </DialogTitle>
           <DialogDescription>
-            {target && tierMeta ? (
+            {target && tierLabel ? (
               <>
-                确定要回滚该{" "}
+                {t("distillationRollback.descriptionPrefix")}{" "}
                 <Badge variant="outline" className="mx-0.5 text-[10px]">
-                  {tierMeta.label}
+                  {tierLabel}
                 </Badge>{" "}
-                批次（
+                {t("distillationRollback.descriptionMiddle")}
                 <code className="break-all rounded bg-muted px-1 py-0.5 font-mono text-xs text-foreground">
                   {target.id}
                 </code>
-                ，执行于 {formatDateTimeLabel(target.createdAt)}）吗？系统将恢复该批次变更的
-                L0 规则（涉及新增 {target.rulesCreated} 条 / 停用{" "}
-                {target.rulesDisabled} 条）及对应的月度用户偏好画像版本。
+                {t("distillationRollback.descriptionMiddle2", {
+                  time: formatDateTimeLabel(target.createdAt),
+                  created: target.rulesCreated,
+                  disabled: target.rulesDisabled,
+                })}
               </>
             ) : null}
           </DialogDescription>
@@ -138,7 +159,7 @@ export function DistillationRollbackDialog({
 
         {rollbackError && (
           <Alert variant="destructive">
-            <AlertTitle>回滚失败</AlertTitle>
+            <AlertTitle>{t("distillationRollback.errorTitle")}</AlertTitle>
             <AlertDescription>{rollbackError}</AlertDescription>
           </Alert>
         )}
@@ -151,7 +172,7 @@ export function DistillationRollbackDialog({
             onClick={() => handleOpenChange(false)}
             disabled={rollbackMutation.isPending}
           >
-            取消
+            {t("common.cancel")}
           </Button>
           <Button
             type="button"
@@ -166,10 +187,10 @@ export function DistillationRollbackDialog({
                   className="size-3.5 animate-spin"
                   aria-hidden="true"
                 />
-                正在回滚...
+                {t("distillationRollback.rollingBack")}
               </>
             ) : (
-              "确认回滚"
+              t("distillationRollback.confirmButton")
             )}
           </Button>
         </DialogFooter>

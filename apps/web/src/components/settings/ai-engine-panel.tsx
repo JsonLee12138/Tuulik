@@ -6,6 +6,7 @@ import {
   RotateCcwIcon,
   ShieldAlertIcon,
 } from "lucide-react";
+import { useTranslation } from "react-i18next";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -123,6 +124,7 @@ export function AiEnginePanel({
   aiRoutingStatus,
   onOpenCredentialsTab,
 }: AiEnginePanelProps) {
+  const { t, i18n } = useTranslation("settings");
   const baseId = useId();
   const aiConfigQuery = useAiConfig();
   const credentialsQuery = useCredentials();
@@ -168,9 +170,9 @@ export function AiEnginePanel({
       if (a.kind !== "aiApiKey" && b.kind === "aiApiKey") {
         return 1;
       }
-      return a.label.localeCompare(b.label, "zh-CN");
+      return a.label.localeCompare(b.label, i18n.language);
     });
-  }, [credentialsQuery.data]);
+  }, [credentialsQuery.data, i18n.language]);
 
   const invalidateSlotProbe = (slot: AiSlotKind) => {
     if (slot === "decision") {
@@ -240,7 +242,7 @@ export function AiEnginePanel({
         error: sanitizeCredentialError(
           error,
           undefined,
-          "槽位连通性测试失败，请检查配置后重试",
+          t("ai.probeErrorFallback"),
         ),
       });
     }
@@ -283,19 +285,19 @@ export function AiEnginePanel({
       setDraft(null);
       toast.add({
         type: "success",
-        title: "AI 引擎配置已保存",
-        description: "AI 引擎参数与全局偏好已保存。",
+        title: t("ai.toastSavedTitle"),
+        description: t("ai.toastSavedDescription"),
       });
     } catch (error) {
       setSaveError(
-        sanitizeCredentialError(error, undefined, "保存 AI 引擎配置失败，请稍后重试"),
+        sanitizeCredentialError(error, undefined, t("ai.saveErrorFallback")),
       );
     }
   };
 
   if (aiConfigQuery.isLoading) {
     return (
-      <div className="space-y-4" role="status" aria-label="AI 引擎配置加载中">
+      <div className="space-y-4" role="status" aria-label={t("ai.loadingLabel")}>
         <Skeleton className="h-20 w-full rounded-xl" />
         <Skeleton className="h-56 w-full rounded-xl" />
         <Skeleton className="h-56 w-full rounded-xl" />
@@ -306,13 +308,13 @@ export function AiEnginePanel({
   if (aiConfigQuery.error || !activeConfig) {
     return (
       <Alert variant="destructive">
-        <AlertTitle>AI 引擎配置读取失败</AlertTitle>
+        <AlertTitle>{t("ai.loadErrorTitle")}</AlertTitle>
         <AlertDescription className="mt-1 space-y-2">
           <p>
             {sanitizeCredentialError(
               aiConfigQuery.error,
               undefined,
-              "无法读取 AI 引擎配置，请稍后重试。",
+              t("ai.loadErrorFallback"),
             )}
           </p>
           <Button
@@ -322,7 +324,7 @@ export function AiEnginePanel({
             onClick={() => void aiConfigQuery.refetch()}
           >
             <RefreshCwIcon className="size-3.5" aria-hidden="true" />
-            重新加载
+            {t("common.reload")}
           </Button>
         </AlertDescription>
       </Alert>
@@ -346,22 +348,26 @@ export function AiEnginePanel({
                   className="size-3.5 text-muted-foreground"
                   aria-hidden="true"
                 />
-                近 30 天 L0 本地规则拦截率
+                {t("ai.hitRateTitle")}
               </CardTitle>
               <span className="text-xs font-semibold tabular-nums text-foreground">
-                {formatHitRate(aiRoutingStatus.l0HitRate30d)} · AI 调用{" "}
-                {aiRoutingStatus.aiCalls30d} 次
+                {t("ai.hitRateSummary", {
+                  rate: formatHitRate(aiRoutingStatus.l0HitRate30d),
+                  calls: aiRoutingStatus.aiCalls30d,
+                })}
               </span>
             </div>
           </CardHeader>
           <CardContent className="space-y-1.5 px-4 py-0">
             <Progress
               value={hitRatePercent}
-              aria-label="近 30 天 L0 本地规则拦截率"
+              aria-label={t("ai.hitRateTitle")}
             />
             <p className="text-[11px] text-muted-foreground">
-              当前生效路由：{aiRoutingStatus.decisionProvider} /{" "}
-              {aiRoutingStatus.generativeProvider}
+              {t("ai.activeRoute", {
+                decision: aiRoutingStatus.decisionProvider,
+                generative: aiRoutingStatus.generativeProvider,
+              })}
             </p>
           </CardContent>
         </Card>
@@ -369,7 +375,7 @@ export function AiEnginePanel({
 
       {saveError && (
         <Alert variant="destructive">
-          <AlertTitle>保存配置失败</AlertTitle>
+          <AlertTitle>{t("ai.saveErrorTitle")}</AlertTitle>
           <AlertDescription>{saveError}</AlertDescription>
         </Alert>
       )}
@@ -409,10 +415,10 @@ export function AiEnginePanel({
       <Card className="gap-3.5 py-4 shadow-none">
         <CardHeader className="px-4 py-0">
           <CardTitle className="text-sm font-semibold">
-            全局偏好提示词与安全护栏
+            {t("ai.globalCardTitle")}
           </CardTitle>
           <CardDescription className="text-xs">
-            输入的分类与提醒偏好将直接用于邮件智能分拣与提醒判断。
+            {t("ai.globalCardDescription")}
           </CardDescription>
         </CardHeader>
 
@@ -423,10 +429,10 @@ export function AiEnginePanel({
                 htmlFor={globalPromptId}
                 className="block text-xs font-medium text-foreground"
               >
-                全局分类与提醒偏好说明
+                {t("ai.globalPromptLabel")}
               </label>
               <span
-                aria-label="全局偏好提示词字数"
+                aria-label={t("ai.globalPromptCountAria")}
                 className="text-[11px] tabular-nums text-muted-foreground"
               >
                 {activeConfig.globalPreferencePrompt.length} /{" "}
@@ -435,7 +441,7 @@ export function AiEnginePanel({
             </div>
             <Textarea
               id={globalPromptId}
-              aria-label="全局分类与提醒偏好说明"
+              aria-label={t("ai.globalPromptLabel")}
               maxLength={MAX_GLOBAL_PREFERENCE_PROMPT_CHARS}
               value={activeConfig.globalPreferencePrompt}
               onChange={(event) => {
@@ -446,7 +452,7 @@ export function AiEnginePanel({
                 }));
               }}
               rows={3}
-              placeholder="例如：银行账单与发票统一归入财务；来自核心团队的 PR 评审保持 Digest 摘要；促销推广默认静默。"
+              placeholder={t("ai.globalPromptPlaceholder")}
               className="text-xs leading-relaxed"
             />
           </div>
@@ -463,15 +469,15 @@ export function AiEnginePanel({
                   className="size-3.5 text-rose-600 dark:text-rose-400"
                   aria-hidden="true"
                 />
-                一次性验证码穿透静默策略
+                {t("ai.otpBypassLabel")}
               </label>
               <p className="text-[11px] leading-relaxed text-muted-foreground">
-                开启后，即使来源发件人或目标分类设为静默，登录与安全验证码仍保持 Instant 秒达提醒。
+                {t("ai.otpBypassDescription")}
               </p>
             </div>
             <Switch
               id={otpBypassSilentId}
-              aria-label="一次性验证码穿透静默策略"
+              aria-label={t("ai.otpBypassLabel")}
               checked={activeConfig.otpBypassSilent}
               onCheckedChange={(checked) =>
                 updateDraft((prev) => ({
@@ -491,10 +497,10 @@ export function AiEnginePanel({
               variant="outline"
               className="border-amber-500/40 bg-amber-500/10 text-amber-800 dark:border-amber-400/35 dark:text-amber-200"
             >
-              有未保存更改
+              {t("common.unsavedChanges")}
             </Badge>
           ) : (
-            <span className="text-muted-foreground">当前配置已保存</span>
+            <span className="text-muted-foreground">{t("ai.savedStatus")}</span>
           )}
         </div>
         <div className="flex items-center gap-2">
@@ -507,7 +513,7 @@ export function AiEnginePanel({
             className="h-8 gap-1.5 text-xs"
           >
             <RotateCcwIcon className="size-3.5" aria-hidden="true" />
-            重置更改
+            {t("common.resetChanges")}
           </Button>
           <Button
             type="submit"
@@ -518,10 +524,10 @@ export function AiEnginePanel({
             {saveAiConfigMutation.isPending ? (
               <>
                 <Loader2Icon className="size-3.5 animate-spin" aria-hidden="true" />
-                正在保存...
+                {t("common.saving")}
               </>
             ) : (
-              "保存 AI 配置"
+              t("ai.saveButton")
             )}
           </Button>
         </div>

@@ -13,6 +13,7 @@ import {
   StarIcon,
   Trash2Icon,
 } from "lucide-react";
+import { useTranslation } from "react-i18next";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -35,7 +36,7 @@ import {
 import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import { toast } from "@/components/ui/toast";
-import { CLEANUP_ACTION_META, getCleanupActionMeta } from "@/lib/format";
+import { formatScheduleLabel } from "@/lib/format";
 import { handleRadioGroupKeyDown } from "@/lib/radiogroup-key";
 import { cn } from "@/lib/utils";
 import {
@@ -96,10 +97,34 @@ function CleanupReviewDialogBody({
   onOpenReviewCenter,
   onCleanupApplied,
 }: CleanupReviewDialogBodyProps) {
+  const { t } = useTranslation("dialogs");
   const baseId = useId();
   const transport = useTuulikTransport();
   const executeMutation = useExecuteCleanup();
   const inFlightRef = useRef(false);
+
+  const getLocalizedCleanupAction = (action: CleanupAction) => {
+    switch (action) {
+      case "archive":
+        return {
+          label: t("cleanupReview.actions.archive.label"),
+          shortLabel: t("cleanupReview.actions.archive.shortLabel"),
+          description: t("cleanupReview.actions.archive.description"),
+        };
+      case "trash":
+        return {
+          label: t("cleanupReview.actions.trash.label"),
+          shortLabel: t("cleanupReview.actions.trash.shortLabel"),
+          description: t("cleanupReview.actions.trash.description"),
+        };
+      case "expunge":
+        return {
+          label: t("cleanupReview.actions.expunge.label"),
+          shortLabel: t("cleanupReview.actions.expunge.shortLabel"),
+          description: t("cleanupReview.actions.expunge.description"),
+        };
+    }
+  };
 
   const [activeAction, setActiveAction] = useState<CleanupAction>(request.action);
   const [refreshNonce, setRefreshNonce] = useState(0);
@@ -135,7 +160,7 @@ function CleanupReviewDialogBody({
   );
 
   const plan = planQuery.data ?? null;
-  const actionMeta = getCleanupActionMeta(activeAction);
+  const actionMeta = getLocalizedCleanupAction(activeAction);
   const isExpunge = activeAction === "expunge";
   const expungeConfirmed = Boolean(
     plan && expungeConfirmedPlanId === plan.planId,
@@ -180,15 +205,25 @@ function CleanupReviewDialogBody({
       if (result.status === "completed") {
         toast.add({
           type: "success",
-          title: `已完成${actionMeta.shortLabel}`,
-          description: `共处理 ${result.affectedCount} 封邮件（审计单号：${result.auditId}）。`,
+          title: t("cleanupReview.toastCompletedTitle", {
+            action: actionMeta.shortLabel,
+          }),
+          description: t("cleanupReview.toastCompletedDescription", {
+            count: result.affectedCount,
+            auditId: result.auditId,
+          }),
         });
         onCleanupApplied?.(result, appliedIds);
       } else if (result.status === "partial") {
         toast.add({
           type: "warning",
-          title: `${actionMeta.shortLabel}部分完成`,
-          description: `成功 ${result.affectedCount} 封，失败 ${result.errors.length} 封。`,
+          title: t("cleanupReview.toastPartialTitle", {
+            action: actionMeta.shortLabel,
+          }),
+          description: t("cleanupReview.toastPartialDescription", {
+            succeeded: result.affectedCount,
+            failed: result.errors.length,
+          }),
         });
         onCleanupApplied?.(result, appliedIds);
       } else {
@@ -196,7 +231,11 @@ function CleanupReviewDialogBody({
       }
     } catch (error) {
       setExecutionError(
-        sanitizeCredentialError(error, undefined, "执行批量清理失败，请稍后重试"),
+        sanitizeCredentialError(
+          error,
+          undefined,
+          t("cleanupReview.executionErrorFallback"),
+        ),
       );
     } finally {
       inFlightRef.current = false;
@@ -221,19 +260,24 @@ function CleanupReviewDialogBody({
   const scopeBadgeText =
     request.scopeLabel ??
     (request.scope === "trash"
-      ? "垃圾箱清理"
+      ? t("cleanupReview.scopeTrash")
       : request.scope === "selectedMessages"
-        ? `手动勾选 ${request.messageIds?.length ?? 0} 封`
-        : "分类批量清理");
+        ? t("cleanupReview.scopeSelected", {
+            count: request.messageIds?.length ?? 0,
+          })
+        : t("cleanupReview.scopeCategory"));
 
   const activeActionIndex = ACTION_OPTIONS.indexOf(activeAction);
   const submitLabel = plan?.requiresApprovalQueue
     ? isExpunge
-      ? `提交永久删除至审批队列 (${plan.eligibleCount})`
-      : `提交至合并审批队列 (${plan.eligibleCount})`
+      ? t("cleanupReview.submitQueueExpunge", { count: plan.eligibleCount })
+      : t("cleanupReview.submitQueue", { count: plan.eligibleCount })
     : isExpunge
-      ? `确认永久删除 (${plan?.eligibleCount ?? 0})`
-      : `确认执行${actionMeta.shortLabel} (${plan?.eligibleCount ?? 0})`;
+      ? t("cleanupReview.submitDirectExpunge", { count: plan?.eligibleCount ?? 0 })
+      : t("cleanupReview.submitDirect", {
+          action: actionMeta.shortLabel,
+          count: plan?.eligibleCount ?? 0,
+        });
 
   return (
     <Dialog open onOpenChange={handleDialogOpenChange}>
@@ -256,7 +300,7 @@ function CleanupReviewDialogBody({
                   aria-hidden="true"
                 />
               )}
-              <span>批量清理预览</span>
+              <span>{t("cleanupReview.title")}</span>
             </DialogTitle>
             <Badge variant="secondary" className="h-5 rounded-sm px-1.5 text-[11px]">
               {scopeBadgeText}
@@ -267,7 +311,7 @@ function CleanupReviewDialogBody({
             type="button"
             variant="ghost"
             size="xs"
-            aria-label="刷新清理预览"
+            aria-label={t("cleanupReview.refreshLabel")}
             disabled={
               planQuery.isFetching ||
               executeMutation.isPending ||
@@ -280,20 +324,20 @@ function CleanupReviewDialogBody({
               className={cn("size-3", planQuery.isFetching && "animate-spin")}
               aria-hidden="true"
             />
-            <span>刷新清理预览</span>
+            <span>{t("cleanupReview.refreshLabel")}</span>
           </Button>
         </div>
-        <DialogDescription>
-          先预览命中范围、Top 发件人与 CleanupGuard 自动排除项，确认后再提交执行或落入合并审批队列。
-        </DialogDescription>
+        <DialogDescription>{t("cleanupReview.description")}</DialogDescription>
       </DialogHeader>
 
       {/* Action switcher */}
       <fieldset className="space-y-1.5">
-        <legend className="text-xs font-medium text-foreground">清理动作</legend>
+        <legend className="text-xs font-medium text-foreground">
+          {t("cleanupReview.actionLegend")}
+        </legend>
         <div
           role="radiogroup"
-          aria-label="选择清理动作"
+          aria-label={t("cleanupReview.actionRadioGroupLabel")}
           onKeyDown={(event) => {
             if (executeMutation.isPending || executionResult) {
               return;
@@ -308,7 +352,7 @@ function CleanupReviewDialogBody({
           className="grid grid-cols-1 gap-1.5 sm:grid-cols-3"
         >
           {ACTION_OPTIONS.map((opt, index) => {
-            const meta = CLEANUP_ACTION_META[opt];
+            const meta = getLocalizedCleanupAction(opt);
             const isSelected = activeAction === opt;
             const Icon =
               opt === "archive"
@@ -322,6 +366,7 @@ function CleanupReviewDialogBody({
                 type="button"
                 role="radio"
                 aria-checked={isSelected}
+                aria-label={meta.shortLabel}
                 tabIndex={index === (activeActionIndex >= 0 ? activeActionIndex : 0) ? 0 : -1}
                 disabled={executeMutation.isPending || Boolean(executionResult)}
                 onClick={() => handleActionChange(opt)}
@@ -335,7 +380,7 @@ function CleanupReviewDialogBody({
                 )}
               >
                 <Icon className="size-3.5 shrink-0" aria-hidden="true" />
-                <span className="truncate">{meta.shortLabel}</span>
+                <span className="truncate">{meta.label}</span>
               </button>
             );
           })}
@@ -348,7 +393,7 @@ function CleanupReviewDialogBody({
         <div
           className="space-y-3 py-2"
           role="status"
-          aria-label="正在生成清理预览计划"
+          aria-label={t("cleanupReview.loadingLabel")}
         >
           <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
             <Skeleton className="h-16 rounded-lg" />
@@ -360,13 +405,13 @@ function CleanupReviewDialogBody({
         </div>
       ) : planQuery.error || !plan ? (
         <Alert variant="destructive">
-          <AlertTitle>清理预览生成失败</AlertTitle>
+          <AlertTitle>{t("cleanupReview.planErrorTitle")}</AlertTitle>
           <AlertDescription className="mt-1 space-y-2 text-xs">
             <p>
               {sanitizeCredentialError(
                 planQuery.error,
                 undefined,
-                "无法计算清理范围，请稍后重试。",
+                t("cleanupReview.planErrorFallback"),
               )}
             </p>
             <Button
@@ -377,7 +422,7 @@ function CleanupReviewDialogBody({
               onClick={() => setRefreshNonce((prev) => prev + 1)}
             >
               <RefreshCwIcon className="size-3" aria-hidden="true" />
-              重新预览
+              {t("cleanupReview.repreview")}
             </Button>
           </AlertDescription>
         </Alert>
@@ -385,17 +430,21 @@ function CleanupReviewDialogBody({
         <div className="space-y-3.5">
           {/* Summary KPI Grid */}
           <div
-            aria-label="清理影响统计"
+            aria-label={t("cleanupReview.statsAriaLabel")}
             className="grid grid-cols-2 gap-2 sm:grid-cols-4"
           >
             <div className="rounded-lg border border-border bg-muted/25 p-2.5">
-              <p className="text-[11px] text-muted-foreground">候选总数</p>
+              <p className="text-[11px] text-muted-foreground">
+                {t("cleanupReview.candidateCount")}
+              </p>
               <p className="mt-0.5 text-lg font-semibold tabular-nums text-foreground">
                 {plan.candidateCount}
               </p>
             </div>
             <div className="rounded-lg border border-border bg-muted/25 p-2.5">
-              <p className="text-[11px] text-muted-foreground">实际可执行数</p>
+              <p className="text-[11px] text-muted-foreground">
+                {t("cleanupReview.eligibleCount")}
+              </p>
               <p className="mt-0.5 text-lg font-semibold tabular-nums text-foreground">
                 {plan.eligibleCount}
               </p>
@@ -403,7 +452,7 @@ function CleanupReviewDialogBody({
             <div className="rounded-lg border border-amber-500/30 bg-amber-500/8 p-2.5">
               <p className="flex items-center gap-1 text-[11px] text-amber-800 dark:text-amber-300">
                 <StarIcon className="size-3 shrink-0" aria-hidden="true" />
-                星标排除
+                {t("cleanupReview.starredExcluded")}
               </p>
               <p className="mt-0.5 text-lg font-semibold tabular-nums text-amber-950 dark:text-amber-100">
                 {plan.excludedStarredCount}
@@ -412,7 +461,7 @@ function CleanupReviewDialogBody({
             <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/8 p-2.5">
               <p className="flex items-center gap-1 text-[11px] text-emerald-800 dark:text-emerald-300">
                 <ShieldCheckIcon className="size-3 shrink-0" aria-hidden="true" />
-                白名单排除
+                {t("cleanupReview.whitelistExcluded")}
               </p>
               <p className="mt-0.5 text-lg font-semibold tabular-nums text-emerald-950 dark:text-emerald-100">
                 {plan.excludedWhitelistCount}
@@ -431,15 +480,10 @@ function CleanupReviewDialogBody({
                 aria-hidden="true"
               />
               <p>
-                CleanupGuard 自动保护已生效：已跳过{" "}
-                <strong className="font-semibold tabular-nums">
-                  {plan.excludedStarredCount}
-                </strong>{" "}
-                封星标邮件与{" "}
-                <strong className="font-semibold tabular-nums">
-                  {plan.excludedWhitelistCount}
-                </strong>{" "}
-                封白名单保护发件人邮件，不会对其执行任何清理动作。
+                {t("cleanupReview.guardNotice", {
+                  starred: plan.excludedStarredCount,
+                  whitelist: plan.excludedWhitelistCount,
+                })}
               </p>
             </div>
           )}
@@ -452,10 +496,10 @@ function CleanupReviewDialogBody({
                 aria-hidden="true"
               />
               <AlertTitle className="text-xs font-semibold">
-                将进入待审批列表
+                {t("cleanupReview.approvalTitle")}
               </AlertTitle>
               <AlertDescription className="text-xs text-amber-900/90 dark:text-amber-100/90">
-                提交后不会立刻销毁邮件，而是进入待审批列表，等待您通过系统身份验证后执行。
+                {t("cleanupReview.approvalDescription")}
               </AlertDescription>
             </Alert>
           )}
@@ -466,16 +510,18 @@ function CleanupReviewDialogBody({
               className="py-2.5"
             >
               <AlertTriangleIcon className="size-4" aria-hidden="true" />
-              <AlertTitle className="text-xs font-semibold">安全提示</AlertTitle>
+              <AlertTitle className="text-xs font-semibold">
+                {t("cleanupReview.warningTitle")}
+              </AlertTitle>
               <AlertDescription className="text-xs">{plan.warning}</AlertDescription>
             </Alert>
           )}
 
           {/* Top Senders Distribution */}
           {plan.topSenders.length > 0 && (
-            <section aria-label="Top 发件人分布" className="space-y-2">
+            <section aria-label={t("cleanupReview.topSendersLabel")} className="space-y-2">
               <h3 className="text-xs font-semibold text-foreground">
-                Top 发件人分布
+                {t("cleanupReview.topSendersLabel")}
               </h3>
               <ul className="space-y-1.5 rounded-lg border border-border bg-card p-3">
                 {plan.topSenders.map((bucket) => {
@@ -493,7 +539,7 @@ function CleanupReviewDialogBody({
                           variant="secondary"
                           className="h-4.5 shrink-0 rounded-sm px-1.5 text-[10px] tabular-nums"
                         >
-                          {bucket.count} 封
+                          {t("cleanupReview.senderCount", { count: bucket.count })}
                         </Badge>
                       </div>
                       <div
@@ -522,9 +568,11 @@ function CleanupReviewDialogBody({
                 <EmptyMedia variant="icon">
                   <InboxIcon className="size-4" aria-hidden="true" />
                 </EmptyMedia>
-                <EmptyTitle className="text-xs">当前没有可执行清理的邮件</EmptyTitle>
+                <EmptyTitle className="text-xs">
+                  {t("cleanupReview.emptyTitle")}
+                </EmptyTitle>
                 <EmptyDescription className="text-xs">
-                  所有候选邮件已被星标/白名单护栏保护，或筛选条件下暂无匹配邮件。
+                  {t("cleanupReview.emptyDescription")}
                 </EmptyDescription>
               </EmptyHeader>
             </Empty>
@@ -536,14 +584,14 @@ function CleanupReviewDialogBody({
                     htmlFor={reasonInputId}
                     className="block text-xs font-medium text-foreground"
                   >
-                    清理原因 / 审计备注（可选）
+                    {t("cleanupReview.reasonLabel")}
                   </label>
                   <Input
                     id={reasonInputId}
                     value={reason}
                     onChange={(event) => setReason(event.currentTarget.value)}
                     disabled={executeMutation.isPending}
-                    placeholder="例如：清理 90 天前过期促销邮件"
+                    placeholder={t("cleanupReview.reasonPlaceholder")}
                     className="h-8 text-xs"
                   />
                 </div>
@@ -566,7 +614,9 @@ function CleanupReviewDialogBody({
                         className="mt-0.5"
                       />
                       <span className="font-medium leading-relaxed">
-                        我确认永久删除这 {plan.eligibleCount} 封邮件，此操作不可恢复
+                        {t("cleanupReview.expungeConfirm", {
+                          count: plan.eligibleCount,
+                        })}
                       </span>
                     </label>
                   </div>
@@ -579,7 +629,9 @@ function CleanupReviewDialogBody({
           {executionError && (
             <Alert variant="destructive" className="py-2.5">
               <AlertTriangleIcon className="size-4" aria-hidden="true" />
-              <AlertTitle className="text-xs font-semibold">执行清理失败</AlertTitle>
+              <AlertTitle className="text-xs font-semibold">
+                {t("cleanupReview.executionErrorTitle")}
+              </AlertTitle>
               <AlertDescription className="text-xs">{executionError}</AlertDescription>
             </Alert>
           )}
@@ -588,7 +640,7 @@ function CleanupReviewDialogBody({
           {executionResult && (
             <div
               role="region"
-              aria-label="清理执行结果"
+              aria-label={t("cleanupReview.resultAriaLabel")}
               className="space-y-2.5 rounded-xl border border-border bg-card p-3.5"
             >
               {executionResult.status === "queuedForReview" ? (
@@ -596,25 +648,29 @@ function CleanupReviewDialogBody({
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="flex items-center gap-1.5 text-xs font-semibold text-amber-800 dark:text-amber-300">
                       <ClockIcon className="size-4" aria-hidden="true" />
-                      已加入合并审批队列（pending_batch_review）
+                      {t("cleanupReview.queuedTitle")}
                     </span>
                     <Badge variant="outline" className="text-[10px] tabular-nums">
-                      待审 {executionResult.affectedCount} 封
+                      {t("cleanupReview.queuedBadge", {
+                        count: executionResult.affectedCount,
+                      })}
                     </Badge>
                   </div>
                   <div className="space-y-1 text-xs text-muted-foreground">
                     <p>
-                      预计审阅窗口：
+                      {t("cleanupReview.scheduledWindow")}
                       <span className="font-medium text-foreground">
-                        {executionResult.scheduledWindow ?? "待分配审阅窗口"}
+                        {executionResult.scheduledWindow ??
+                          formatScheduleLabel(null)}
                       </span>
                     </p>
                     <p>
-                      提案 ID：
+                      {t("cleanupReview.proposalId")}
                       <code className="rounded bg-muted px-1 py-0.5 font-mono text-[11px] text-foreground">
                         {executionResult.queuedProposalId ?? "-"}
                       </code>
-                      {" · "}审计单号：
+                      {" · "}
+                      {t("cleanupReview.auditId")}
                       <code className="rounded bg-muted px-1 py-0.5 font-mono text-[11px] text-foreground">
                         {executionResult.auditId}
                       </code>
@@ -630,17 +686,19 @@ function CleanupReviewDialogBody({
                     className="h-8 gap-1.5 text-xs"
                   >
                     <ShieldAlertIcon className="size-3.5" aria-hidden="true" />
-                    前往合并审批中心（Review Center）
+                    {t("cleanupReview.goToReviewCenter")}
                   </Button>
                 </div>
               ) : executionResult.status === "completed" ? (
                 <div className="space-y-1.5 text-xs">
                   <div className="flex items-center gap-1.5 font-semibold text-emerald-700 dark:text-emerald-300">
                     <CheckCircle2Icon className="size-4" aria-hidden="true" />
-                    已完成清理（处理 {executionResult.affectedCount} 封邮件）
+                    {t("cleanupReview.completedTitle", {
+                      count: executionResult.affectedCount,
+                    })}
                   </div>
                   <p className="text-muted-foreground">
-                    审计单号：
+                    {t("cleanupReview.auditId")}
                     <code className="rounded bg-muted px-1 py-0.5 font-mono text-[11px] text-foreground">
                       {executionResult.auditId}
                     </code>
@@ -650,11 +708,13 @@ function CleanupReviewDialogBody({
                 <div className="space-y-2 text-xs">
                   <div className="flex items-center gap-1.5 font-semibold text-amber-800 dark:text-amber-300">
                     <AlertTriangleIcon className="size-4" aria-hidden="true" />
-                    部分邮件处理完成（成功 {executionResult.affectedCount} 封，失败{" "}
-                    {executionResult.errors.length} 封）
+                    {t("cleanupReview.partialTitle", {
+                      succeeded: executionResult.affectedCount,
+                      failed: executionResult.errors.length,
+                    })}
                   </div>
                   <p className="text-muted-foreground">
-                    审计单号：
+                    {t("cleanupReview.auditId")}
                     <code className="rounded bg-muted px-1 py-0.5 font-mono text-[11px] text-foreground">
                       {executionResult.auditId}
                     </code>
@@ -687,7 +747,7 @@ function CleanupReviewDialogBody({
           disabled={executeMutation.isPending}
           onClick={closeDialog}
         >
-          {executionResult ? "关闭" : "取消"}
+          {executionResult ? t("common.close") : t("common.cancel")}
         </Button>
 
         {!executionResult && (
@@ -701,7 +761,7 @@ function CleanupReviewDialogBody({
             {executeMutation.isPending ? (
               <>
                 <Loader2Icon className="size-3.5 animate-spin" aria-hidden="true" />
-                提交中...
+                {t("cleanupReview.submitting")}
               </>
             ) : (
               submitLabel

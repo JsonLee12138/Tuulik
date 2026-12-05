@@ -8,6 +8,7 @@ import {
   formatScheduleLabel,
   formatSenderName,
   formatTokenCount,
+  formatUserFacingSyncError,
   getApprovalKindLabel,
   getApprovalResolutionMeta,
   getApprovalSourceLabel,
@@ -15,12 +16,14 @@ import {
   getCredentialKindLabel,
   getDistillationStatusMeta,
   getDistillationTierMeta,
+  getFolderMeta,
   getProviderLabel,
   getSyncStatusMeta,
   getUrgencyMeta,
   hitRateToPercent,
   isDestructiveApprovalKind,
 } from "./format";
+import { i18n } from "./i18n";
 
 describe("Presentation format helpers", () => {
   it("formats RSS byte counts cleanly", () => {
@@ -135,5 +138,51 @@ describe("Presentation format helpers", () => {
     expect(formatDateTimeLabel(secs2026)).toMatch(/^2026-12-/);
     expect(formatDateTimeLabel(String(secs2026))).toMatch(/^2026-12-/);
     expect(formatRelativeTime(secs2026 - 300, secs2026 * 1000)).toBe("5 分钟前");
+  });
+
+  it("sanitizes sync errors into zero-jargon user copy and renames trash to 回收站", async () => {
+    expect(getFolderMeta("trash").label).toBe("回收站");
+    expect(getFolderMeta("spam").label).toBe("垃圾信箱");
+    expect(getCleanupActionMeta("trash").label).toBe("移至回收站");
+
+    const forbidden =
+      /(?:ipc|timedout|io_kind|imap|sqlite|daemon|stage=)/i;
+
+    const samples = [
+      "IMAP login failed: 535 Authentication failed token=ghp_supersecret",
+      "Daemon IPC TimedOut stage=fetch_headers",
+      "io_kind=ConnectionRefused socket error on smtp",
+      "429 Too many requests / SQLite locked",
+      "Mailbox folder archive not found",
+      "IMAP SQLite Daemon stage=unknown failure",
+    ];
+
+    for (const raw of samples) {
+      const formatted = formatUserFacingSyncError(raw);
+      expect(formatted).not.toMatch(forbidden);
+      expect(formatted).not.toContain("ghp_supersecret");
+    }
+
+    expect(formatUserFacingSyncError(samples[0])).toBe(
+      "邮箱登录凭证已失效，请在设置中重新授权或更新密码",
+    );
+    expect(formatUserFacingSyncError(samples[1])).toBe(
+      "连接邮局服务器超时，请检查网络后重试",
+    );
+    expect(formatUserFacingSyncError(samples[2])).toBe(
+      "网络连接异常，无法连接到邮局服务器，请稍后重试",
+    );
+    expect(formatUserFacingSyncError(samples[3])).toBe(
+      "请求过于频繁或邮箱服务繁忙，请稍后再试",
+    );
+    expect(formatUserFacingSyncError(samples[4])).toBe(
+      "目标邮箱文件夹暂不可用，请稍后刷新重试",
+    );
+
+    await i18n.changeLanguage("en");
+    expect(formatUserFacingSyncError(samples[1])).toBe(
+      "Connection to the mail server timed out. Please check your network and try again.",
+    );
+    await i18n.changeLanguage("zh-CN");
   });
 });

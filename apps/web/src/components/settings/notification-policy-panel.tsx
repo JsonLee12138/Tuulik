@@ -11,6 +11,7 @@ import {
   ShieldCheckIcon,
   XIcon,
 } from "lucide-react";
+import { useTranslation } from "react-i18next";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -40,23 +41,9 @@ import type {
 } from "@/services/transport";
 import { useTuulikTransport } from "@/services/transport/context";
 
-const DIGEST_DELIVERY_MODE_OPTIONS: ReadonlyArray<{
-  value: DigestDeliveryMode;
-  label: string;
-  description: string;
-}> = [
-  {
-    value: "nativeThreadStack",
-    label: "系统分组展开",
-    description:
-      "按邮箱账号分组叠放最近 5 封邮件，可逐封点击查看或快速回复；超出时附带汇总卡片。",
-  },
-  {
-    value: "singleSummaryCard",
-    label: "单条摘要抽屉",
-    description:
-      "每次仅发送一条合并提醒，点击后在应用内速览抽屉中查看全部邮件。",
-  },
+const DIGEST_DELIVERY_MODE_VALUES: readonly DigestDeliveryMode[] = [
+  "nativeThreadStack",
+  "singleSummaryCard",
 ];
 
 const INTERVAL_PRESETS = [15, 30, 60, 120] as const;
@@ -97,6 +84,7 @@ function parseIntervalInput(raw: string): number | null {
 }
 
 export function NotificationPolicyPanel() {
+  const { t } = useTranslation("settings");
   const baseId = useId();
   const transport = useTuulikTransport();
   const queryClient = useQueryClient();
@@ -167,12 +155,12 @@ export function NotificationPolicyPanel() {
     setIntervalInput(raw);
     setSaveError(null);
     if (raw.trim().length === 0) {
-      setIntervalError("合并摘要间隔需为 1 至 1440 之间的整数分钟");
+      setIntervalError(t("notifications.intervalError"));
       return;
     }
     const parsed = parseIntervalInput(raw);
     if (parsed === null) {
-      setIntervalError("合并摘要间隔需为 1 至 1440 之间的整数分钟");
+      setIntervalError(t("notifications.intervalError"));
       return;
     }
     setIntervalError(null);
@@ -188,14 +176,16 @@ export function NotificationPolicyPanel() {
     }
     const trimmed = newFixedTime.trim();
     if (!isValidTime24h(trimmed)) {
-      setFixedTimeError("请使用 24 小时制 HH:mm 格式（例如 09:00 或 18:30）");
+      setFixedTimeError(t("notifications.fixedTimeFormatError"));
       return;
     }
     if (
       !activePolicy.digestFixedTimes.includes(trimmed) &&
       activePolicy.digestFixedTimes.length >= MAX_FIXED_TIMES_COUNT
     ) {
-      setFixedTimeError(`固定推送时间点最多支持 ${MAX_FIXED_TIMES_COUNT} 个`);
+      setFixedTimeError(
+        t("notifications.fixedTimeLimitError", { max: MAX_FIXED_TIMES_COUNT }),
+      );
       return;
     }
     setFixedTimeError(null);
@@ -233,17 +223,19 @@ export function NotificationPolicyPanel() {
     let hasError = false;
     const parsedInterval = parseIntervalInput(displayedInterval);
     if (parsedInterval === null) {
-      setIntervalError("合并摘要间隔需为 1 至 1440 之间的整数分钟");
+      setIntervalError(t("notifications.intervalError"));
       hasError = true;
     } else {
       setIntervalError(null);
     }
 
     const normalizedTimes = Array.from(
-      new Set(activePolicy.digestFixedTimes.map((t) => t.trim()).filter(Boolean)),
+      new Set(activePolicy.digestFixedTimes.map((item) => item.trim()).filter(Boolean)),
     ).sort();
     if (normalizedTimes.length > MAX_FIXED_TIMES_COUNT) {
-      setFixedTimeError(`固定推送时间点最多支持 ${MAX_FIXED_TIMES_COUNT} 个`);
+      setFixedTimeError(
+        t("notifications.fixedTimeLimitError", { max: MAX_FIXED_TIMES_COUNT }),
+      );
       hasError = true;
     }
 
@@ -252,7 +244,7 @@ export function NotificationPolicyPanel() {
       !isValidTime24h(activePolicy.quietHoursStart) ||
       !isValidTime24h(activePolicy.quietHoursEnd)
     ) {
-      setQuietHoursError("请填写有效的免打扰起止时间（24 小时制 HH:mm）");
+      setQuietHoursError(t("notifications.quietHoursError"));
       hasError = true;
     } else {
       setQuietHoursError(null);
@@ -278,15 +270,15 @@ export function NotificationPolicyPanel() {
       setIntervalInput(null);
       toast.add({
         type: "success",
-        title: "风铃通知策略已保存",
-        description: "合并摘要周期、免打扰时段与验证码穿透规则已生效。",
+        title: t("notifications.toastSavedTitle"),
+        description: t("notifications.toastSavedDescription"),
       });
     } catch (error) {
       setSaveError(
         sanitizeCredentialError(
           error,
           undefined,
-          "保存风铃通知策略失败，请稍后重试",
+          t("notifications.saveErrorFallback"),
         ),
       );
     }
@@ -294,7 +286,11 @@ export function NotificationPolicyPanel() {
 
   if (policyQuery.isLoading) {
     return (
-      <div className="space-y-4" role="status" aria-label="风铃通知策略加载中">
+      <div
+        className="space-y-4"
+        role="status"
+        aria-label={t("notifications.loadingLabel")}
+      >
         <Skeleton className="h-44 w-full rounded-xl" />
         <Skeleton className="h-36 w-full rounded-xl" />
         <Skeleton className="h-32 w-full rounded-xl" />
@@ -305,13 +301,13 @@ export function NotificationPolicyPanel() {
   if (policyQuery.error || !activePolicy) {
     return (
       <Alert variant="destructive">
-        <AlertTitle>风铃通知策略读取失败</AlertTitle>
+        <AlertTitle>{t("notifications.loadErrorTitle")}</AlertTitle>
         <AlertDescription className="mt-1 space-y-2">
           <p>
             {sanitizeCredentialError(
               policyQuery.error,
               undefined,
-              "无法读取通知策略，请稍后重试。",
+              t("notifications.loadErrorFallback"),
             )}
           </p>
           <Button
@@ -321,7 +317,7 @@ export function NotificationPolicyPanel() {
             onClick={() => void policyQuery.refetch()}
           >
             <RefreshCwIcon className="size-3.5" aria-hidden="true" />
-            重新加载
+            {t("common.reload")}
           </Button>
         </AlertDescription>
       </Alert>
@@ -345,7 +341,7 @@ export function NotificationPolicyPanel() {
     <form onSubmit={handleSubmit} noValidate className="space-y-4">
       {saveError && (
         <Alert variant="destructive">
-          <AlertTitle>保存通知策略失败</AlertTitle>
+          <AlertTitle>{t("notifications.saveErrorTitle")}</AlertTitle>
           <AlertDescription>{saveError}</AlertDescription>
         </Alert>
       )}
@@ -360,7 +356,7 @@ export function NotificationPolicyPanel() {
                   className="size-4 text-muted-foreground"
                   aria-hidden="true"
                 />
-                系统通知权限与点击直达
+                {t("notifications.osPermission.title")}
               </CardTitle>
               <Badge
                 variant="outline"
@@ -375,33 +371,32 @@ export function NotificationPolicyPanel() {
                 )}
               >
                 {permissionStatusQuery.data === "granted"
-                  ? "已开启"
+                  ? t("notifications.osPermission.grantedBadge")
                   : permissionStatusQuery.data === "denied"
-                    ? "系统设置中未允许"
+                    ? t("notifications.osPermission.deniedBadge")
                     : permissionStatusQuery.data === "unsupported"
-                      ? "未通过应用包运行"
-                      : "待授权"}
+                      ? t("notifications.osPermission.unsupportedBadge")
+                      : t("notifications.osPermission.pendingBadge")}
               </Badge>
             </div>
             <CardDescription className="text-xs">
               {permissionStatusQuery.data === "granted"
-                ? "收到即时邮件或风铃摘要时将弹出桌面通知，点击通知即可置前主窗口并直达目标邮件。"
+                ? t("notifications.osPermission.grantedDesc")
                 : permissionStatusQuery.data === "denied"
-                  ? "当前系统已拦截 Tuulik 通知。请前往「系统设置 → 通知 → Tuulik」允许通知，拒绝后不会重复弹窗打扰。"
+                  ? t("notifications.osPermission.deniedDesc")
                   : permissionStatusQuery.data === "unsupported"
-                    ? "当前未通过桌面应用包运行，仅提供基础提醒。"
-                    : "首次使用可点击下方按钮请求系统通知权限；点击系统通知可直达对应邮箱与邮件。"}
+                    ? t("notifications.osPermission.unsupportedDesc")
+                    : t("notifications.osPermission.pendingDesc")}
             </CardDescription>
           </CardHeader>
           {permissionStatusQuery.data === "unsupported" && (
             <CardContent className="px-4 py-0">
               <Alert className="border-amber-500/35 bg-amber-500/10 py-2.5 text-amber-950 dark:text-amber-100">
                 <AlertTitle className="text-xs font-semibold">
-                  系统通知图标与点击打开暂不可用
+                  {t("notifications.osPermission.unsupportedAlertTitle")}
                 </AlertTitle>
                 <AlertDescription className="text-xs text-amber-900/90 dark:text-amber-100/85">
-                  当前未通过桌面应用包运行，系统通知图标展示与点击通知打开窗口暂不可用。请从桌面已安装的
-                  Tuulik 应用或开发应用包启动。
+                  {t("notifications.osPermission.unsupportedAlertDesc")}
                 </AlertDescription>
               </Alert>
             </CardContent>
@@ -416,7 +411,9 @@ export function NotificationPolicyPanel() {
                 onClick={() => void requestPermissionMutation.mutateAsync()}
                 className="h-8 gap-1.5 text-xs"
               >
-                {requestPermissionMutation.isPending ? "请求中..." : "允许系统通知"}
+                {requestPermissionMutation.isPending
+                  ? t("notifications.osPermission.requesting")
+                  : t("notifications.osPermission.allowButton")}
               </Button>
             </CardContent>
           )}
@@ -428,10 +425,10 @@ export function NotificationPolicyPanel() {
         <CardHeader className="px-4 py-0">
           <CardTitle className="flex items-center gap-2 text-sm font-semibold">
             <BellRingIcon className="size-4 text-muted-foreground" aria-hidden="true" />
-            Digest 合并摘要节奏
+            {t("notifications.digest.title")}
           </CardTitle>
           <CardDescription className="text-xs">
-            非秒达邮件将按间隔或固定时间点汇总为一条克制的摘要提醒，减少打断。
+            {t("notifications.digest.description")}
           </CardDescription>
         </CardHeader>
 
@@ -441,7 +438,7 @@ export function NotificationPolicyPanel() {
               htmlFor={ids.interval}
               className="block text-xs font-medium text-foreground"
             >
-              合并摘要间隔（分钟）
+              {t("notifications.digest.intervalLabel")}
             </label>
             <div className="flex flex-wrap items-center gap-2">
               <div className="flex flex-wrap items-center gap-1.5">
@@ -460,7 +457,7 @@ export function NotificationPolicyPanel() {
                         isActive && "border-foreground/50 font-semibold",
                       )}
                     >
-                      {minutes} 分钟
+                      {t("notifications.digest.presetMinutes", { minutes })}
                     </Button>
                   );
                 })}
@@ -473,14 +470,16 @@ export function NotificationPolicyPanel() {
                   min={MIN_DIGEST_INTERVAL_MINUTES}
                   max={MAX_DIGEST_INTERVAL_MINUTES}
                   step={1}
-                  aria-label="自定义合并摘要间隔（分钟）"
+                  aria-label={t("notifications.digest.customIntervalAria")}
                   aria-invalid={Boolean(intervalError)}
                   aria-describedby={intervalError ? ids.intervalErr : undefined}
                   value={displayedInterval}
                   onChange={(event) => handleIntervalTextChange(event.target.value)}
                   className="h-7.5 w-24 text-right text-xs tabular-nums"
                 />
-                <span className="text-xs text-muted-foreground">分钟</span>
+                <span className="text-xs text-muted-foreground">
+                  {t("notifications.digest.minutesUnit")}
+                </span>
               </div>
             </div>
             {intervalError && (
@@ -496,29 +495,37 @@ export function NotificationPolicyPanel() {
           <div className="space-y-2">
             <div className="space-y-0.5">
               <span className="block text-xs font-medium text-foreground">
-                合并通知展示方式
+                {t("notifications.digest.deliveryModeLabel")}
               </span>
               <p className="text-[11px] leading-relaxed text-muted-foreground">
-                选择收到多封非即时邮件时系统通知的呈现形式。
+                {t("notifications.digest.deliveryModeDescription")}
               </p>
             </div>
             <div
               role="radiogroup"
-              aria-label="合并通知展示方式"
+              aria-label={t("notifications.digest.deliveryModeLabel")}
               className="grid grid-cols-1 gap-2 sm:grid-cols-2"
             >
-              {DIGEST_DELIVERY_MODE_OPTIONS.map((option) => {
-                const selected = activePolicy.digestDeliveryMode === option.value;
+              {DIGEST_DELIVERY_MODE_VALUES.map((mode) => {
+                const selected = activePolicy.digestDeliveryMode === mode;
+                const modeLabel =
+                  mode === "nativeThreadStack"
+                    ? t("notifications.digest.modes.nativeThreadStack.label")
+                    : t("notifications.digest.modes.singleSummaryCard.label");
+                const modeDescription =
+                  mode === "nativeThreadStack"
+                    ? t("notifications.digest.modes.nativeThreadStack.description")
+                    : t("notifications.digest.modes.singleSummaryCard.description");
                 return (
                   <button
-                    key={option.value}
+                    key={mode}
                     type="button"
                     role="radio"
                     aria-checked={selected}
                     onClick={() =>
                       updateDraft((prev) => ({
                         ...prev,
-                        digestDeliveryMode: option.value,
+                        digestDeliveryMode: mode,
                       }))
                     }
                     className={cn(
@@ -529,10 +536,10 @@ export function NotificationPolicyPanel() {
                     )}
                   >
                     <span className="text-xs font-medium text-foreground">
-                      {option.label}
+                      {modeLabel}
                     </span>
                     <span className="text-[11px] leading-relaxed text-muted-foreground">
-                      {option.description}
+                      {modeDescription}
                     </span>
                   </button>
                 );
@@ -550,7 +557,7 @@ export function NotificationPolicyPanel() {
                 className="flex items-center gap-1.5 text-xs font-medium text-foreground"
               >
                 <ClockIcon className="size-3.5 text-muted-foreground" aria-hidden="true" />
-                固定摘要推送时间点（24 小时制 HH:mm）
+                {t("notifications.digest.fixedTimesLabel")}
               </label>
               <span className="text-[11px] tabular-nums text-muted-foreground">
                 {activePolicy.digestFixedTimes.length} / {MAX_FIXED_TIMES_COUNT}
@@ -561,7 +568,7 @@ export function NotificationPolicyPanel() {
                 id={ids.fixedTime}
                 type="text"
                 inputMode="numeric"
-                aria-label="新增固定推送时间点"
+                aria-label={t("notifications.digest.fixedTimesInputAria")}
                 aria-invalid={Boolean(fixedTimeError)}
                 aria-describedby={fixedTimeError ? ids.fixedTimeErr : undefined}
                 value={newFixedTime}
@@ -572,7 +579,7 @@ export function NotificationPolicyPanel() {
                   }
                 }}
                 onKeyDown={handleFixedTimeKeyDown}
-                placeholder="例如 20:30"
+                placeholder={t("notifications.digest.fixedTimesPlaceholder")}
                 className="h-8 max-w-44 font-mono text-xs tabular-nums"
               />
               <Button
@@ -584,7 +591,7 @@ export function NotificationPolicyPanel() {
                 className="h-8 gap-1 px-2.5 text-xs"
               >
                 <PlusIcon className="size-3.5" aria-hidden="true" />
-                添加时间点
+                {t("notifications.digest.addTimeButton")}
               </Button>
             </div>
 
@@ -596,7 +603,7 @@ export function NotificationPolicyPanel() {
 
             {activePolicy.digestFixedTimes.length > 0 ? (
               <div
-                aria-label="已配置的固定推送时间点"
+                aria-label={t("notifications.digest.fixedTimesListAria")}
                 className="flex flex-wrap items-center gap-1.5 pt-1"
               >
                 {activePolicy.digestFixedTimes.map((timeStr) => (
@@ -608,7 +615,9 @@ export function NotificationPolicyPanel() {
                     <span>{timeStr}</span>
                     <button
                       type="button"
-                      aria-label={`移除推送时间 ${timeStr}`}
+                      aria-label={t("notifications.digest.removeTimeAria", {
+                        time: timeStr,
+                      })}
                       onClick={() => handleRemoveFixedTime(timeStr)}
                       className="rounded-xs text-muted-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
                     >
@@ -619,7 +628,7 @@ export function NotificationPolicyPanel() {
               </div>
             ) : (
               <p className="rounded-md border border-dashed border-border px-3 py-2 text-xs text-muted-foreground">
-                暂未设置固定时间点，将完全按上方合并间隔周期推送摘要。
+                {t("notifications.digest.noFixedTimes")}
               </p>
             )}
           </div>
@@ -633,15 +642,15 @@ export function NotificationPolicyPanel() {
             <div className="space-y-0.5">
               <CardTitle className="flex items-center gap-2 text-sm font-semibold">
                 <MoonIcon className="size-4 text-muted-foreground" aria-hidden="true" />
-                免打扰时段
+                {t("notifications.quietHours.title")}
               </CardTitle>
               <CardDescription className="text-xs">
-                夜间或专注时段暂缓所有常规桌面通知，结束后自动补发汇总摘要。
+                {t("notifications.quietHours.description")}
               </CardDescription>
             </div>
             <Switch
               id={ids.quietEnabled}
-              aria-label="启用免打扰时段"
+              aria-label={t("notifications.quietHours.switchAria")}
               checked={activePolicy.quietHoursEnabled}
               onCheckedChange={(checked) => {
                 setQuietHoursError(null);
@@ -661,12 +670,12 @@ export function NotificationPolicyPanel() {
                 htmlFor={ids.quietStart}
                 className="block text-xs font-medium text-foreground"
               >
-                开始时间
+                {t("notifications.quietHours.startLabel")}
               </label>
               <Input
                 id={ids.quietStart}
                 type="time"
-                aria-label="免打扰开始时间"
+                aria-label={t("notifications.quietHours.startAria")}
                 aria-invalid={Boolean(quietHoursError)}
                 aria-describedby={quietHoursError ? ids.quietHoursErr : undefined}
                 disabled={!activePolicy.quietHoursEnabled}
@@ -688,12 +697,12 @@ export function NotificationPolicyPanel() {
                 htmlFor={ids.quietEnd}
                 className="block text-xs font-medium text-foreground"
               >
-                结束时间
+                {t("notifications.quietHours.endLabel")}
               </label>
               <Input
                 id={ids.quietEnd}
                 type="time"
-                aria-label="免打扰结束时间"
+                aria-label={t("notifications.quietHours.endAria")}
                 aria-invalid={Boolean(quietHoursError)}
                 aria-describedby={quietHoursError ? ids.quietHoursErr : undefined}
                 disabled={!activePolicy.quietHoursEnabled}
@@ -727,7 +736,7 @@ export function NotificationPolicyPanel() {
               className="size-4 text-muted-foreground"
               aria-hidden="true"
             />
-            验证码穿透保护
+            {t("notifications.otp.title")}
           </CardTitle>
         </CardHeader>
 
@@ -738,15 +747,15 @@ export function NotificationPolicyPanel() {
                 htmlFor={ids.otpQuiet}
                 className="block text-xs font-medium text-foreground"
               >
-                验证码穿透免打扰时段
+                {t("notifications.otp.bypassQuietLabel")}
               </label>
               <p className="text-[11px] leading-relaxed text-muted-foreground">
-                在免打扰时段内，登录校验码与金融风控验证码仍立刻触发系统通知。
+                {t("notifications.otp.bypassQuietDescription")}
               </p>
             </div>
             <Switch
               id={ids.otpQuiet}
-              aria-label="验证码穿透免打扰时段"
+              aria-label={t("notifications.otp.bypassQuietLabel")}
               checked={activePolicy.otpBypassQuietHours}
               onCheckedChange={(checked) =>
                 updateDraft((prev) => ({
@@ -765,15 +774,15 @@ export function NotificationPolicyPanel() {
                 htmlFor={ids.otpSilent}
                 className="block text-xs font-medium text-foreground"
               >
-                验证码穿透静默策略
+                {t("notifications.otp.bypassSilentLabel")}
               </label>
               <p className="text-[11px] leading-relaxed text-muted-foreground">
-                即使发件人或目标分类默认设为静默，一次性验证码仍强制保持 Instant 秒达。
+                {t("notifications.otp.bypassSilentDescription")}
               </p>
             </div>
             <Switch
               id={ids.otpSilent}
-              aria-label="验证码穿透静默策略"
+              aria-label={t("notifications.otp.bypassSilentLabel")}
               checked={activePolicy.otpBypassSilent}
               onCheckedChange={(checked) =>
                 updateDraft((prev) => ({
@@ -794,10 +803,12 @@ export function NotificationPolicyPanel() {
               variant="outline"
               className="border-amber-500/40 bg-amber-500/10 text-amber-800 dark:border-amber-400/35 dark:text-amber-200"
             >
-              有未保存更改
+              {t("common.unsavedChanges")}
             </Badge>
           ) : (
-            <span className="text-muted-foreground">通知策略已同步生效</span>
+            <span className="text-muted-foreground">
+              {t("notifications.savedStatus")}
+            </span>
           )}
         </div>
         <div className="flex items-center gap-2">
@@ -810,7 +821,7 @@ export function NotificationPolicyPanel() {
             className="h-8 gap-1.5 text-xs"
           >
             <RotateCcwIcon className="size-3.5" aria-hidden="true" />
-            重置更改
+            {t("common.resetChanges")}
           </Button>
           <Button
             type="submit"
@@ -821,10 +832,10 @@ export function NotificationPolicyPanel() {
             {savePolicyMutation.isPending ? (
               <>
                 <Loader2Icon className="size-3.5 animate-spin" aria-hidden="true" />
-                正在保存...
+                {t("common.saving")}
               </>
             ) : (
-              "保存通知策略"
+              t("notifications.saveButton")
             )}
           </Button>
         </div>

@@ -26,6 +26,7 @@ import type {
   TriggerAccountSyncResult,
 } from "@/services/transport";
 import { useTuulikTransport } from "@/services/transport/context";
+import { formatUserFacingSyncError } from "@/lib/format";
 import { formatQuickReplyError } from "@/lib/quick-reply-copy";
 import { sanitizeCredentialError } from "./credentials";
 import { tuulikQueryKeys } from "./workbench";
@@ -281,9 +282,7 @@ export function useTriggerAccountSync() {
       try {
         return await transport.triggerAccountSync(input);
       } catch (error) {
-        throw new Error(
-          sanitizeCredentialError(error, undefined, "同步邮件失败，请检查网络连接后重试"),
-        );
+        throw new Error(formatUserFacingSyncError(error));
       }
     },
     onSuccess: async () => {
@@ -291,6 +290,9 @@ export function useTriggerAccountSync() {
         queryClient.invalidateQueries({ queryKey: tuulikQueryKeys.accounts() }),
         queryClient.invalidateQueries({ queryKey: tuulikQueryKeys.categories() }),
         queryClient.invalidateQueries({ queryKey: tuulikQueryKeys.folderCountsAll() }),
+        queryClient.invalidateQueries({
+          queryKey: tuulikQueryKeys.folderSyncStatesAll(),
+        }),
         queryClient.invalidateQueries({ queryKey: tuulikQueryKeys.messages() }),
         queryClient.invalidateQueries({ queryKey: tuulikQueryKeys.daemonStatus() }),
       ]);

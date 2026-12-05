@@ -1,0 +1,62 @@
+{
+  "toolbar": {
+    "syncLabel": "同步邮件",
+    "syncingLabel": "正在同步邮件",
+    "syncTooltip": "同步最新邮件",
+    "syncingTooltip": "正在同步邮件..."
+  },
+  "pullRefresh": {
+    "pullHint": "轻拉微风同步",
+    "releaseHint": "松手同步",
+    "refreshing": "同步中...",
+    "updated": "已更新",
+    "newCount": "+{{count}} 封"
+  },
+  "status": {
+    "idle": "已连接",
+    "syncing": "同步中",
+    "error": "连接异常",
+    "authExpired": "需重新授权",
+    "unknown": "状态未知"
+  },
+  "listError": {
+    "emptyTitle": "暂时无法读取邮件列表",
+    "emptyDescription": "暂时无法读取邮件列表，请稍后重试。",
+    "retry": "重试连接"
+  },
+  "pagination": {
+    "loadMoreError": "加载更多邮件失败，请稍后重试。",
+    "fetchingOlder": "正在从服务器加载更早邮件...",
+    "loadOlder": "加载更早邮件"
+  },
+  "errors": {
+    "authExpired": "邮箱登录凭证已失效，请在设置中重新授权或更新密码",
+    "timeout": "连接邮局服务器超时，请检查网络后重试",
+    "network": "网络连接异常，无法连接到邮局服务器，请稍后重试",
+    "rateLimited": "请求过于频繁或邮箱服务繁忙，请稍后再试",
+    "folderUnavailable": "目标邮箱文件夹暂不可用，请稍后刷新重试",
+    "generic": "邮件同步暂时不可用，请检查网络或邮箱设置后重试"
+  },
+  "toast": {
+    "syncFailedTitle": "邮件同步失败",
+    "syncWarningTitle": "同步完成（{{count}} 个账号存在异常）",
+    "syncRequestFailedTitle": "同步邮箱账号失败",
+    "syncRequestFailedDescription": "同步请求未完成，请检查网络连接后重试。",
+    "accountSyncWarningTitle": "{{name}} 同步存在异常",
+    "allSyncWarningTitle": "同步存在异常",
+    "accountSyncSuccessTitle": "已同步 {{name}}",
+    "allSyncSuccessTitle": "全部邮箱账号同步完成",
+    "syncSuccessDescription": "共同步 {{accounts}} 个账号，新拉取 {{messages}} 封邮件。"
+  },
+  "statusBar": {
+    "label": "工作台状态条",
+    "serviceUnavailable": "后台同步服务暂时不可用",
+    "serviceDisconnected": "后台同步服务未连接",
+    "nextDistillation": "下次规则整理 {{time}}",
+    "pendingApprovals": "待审批 {{count}}",
+    "aiChecking": "AI 状态检测中...",
+    "aiError": "AI 服务异常",
+    "aiUnavailable": "AI 分类暂不可用",
+    "aiCalls": "· {{count}} 次调用"
+  }
+}
