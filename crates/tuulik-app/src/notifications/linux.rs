@@ -15,9 +15,12 @@ use tuulik_daemon::{escape_xml_text, sanitize_notification_text};
 use zbus::zvariant::Value;
 use zbus::{Connection, MatchRule, MessageStream};
 
+use super::ephemeral::{EphemeralDismissTracker, EphemeralNoticeSpec};
 use super::linux_plan::{
-    LINUX_ACT_QUICK_REPLY, build_linux_notify_actions_with_reply,
-    linux_clipboard_command_candidates,
+    LINUX_ACT_QUICK_REPLY, LINUX_EPHEMERAL_EXPIRE_TIMEOUT_MS,
+    build_linux_ephemeral_actions, build_linux_notify_actions_with_reply,
+    linux_clipboard_command_candidates, linux_ephemeral_bool_hints,
+    next_ephemeral_replaces_id,
 };
 use super::quick_reply::supports_inline_quick_reply;
 use super::{GuiNotificationSink, MAX_BOUNDED_ROUTE_ENTRIES};
@@ -61,6 +64,7 @@ impl BoundedDbusIdMap {
 pub(super) struct LinuxNotificationHost {
     connection: Connection,
     dbus_id_map: Arc<Mutex<BoundedDbusIdMap>>,
+    ephemeral_dbus_id: Arc<tokio::sync::Mutex<Option<u32>>>,
     supports_actions: bool,
 }
 
@@ -141,6 +145,7 @@ pub(super) fn start_dbus_host(
     Some(LinuxNotificationHost {
         connection: conn,
         dbus_id_map,
+        ephemeral_dbus_id: Arc::new(tokio::sync::Mutex::new(None)),
         supports_actions,
     })
 }
@@ -235,6 +240,120 @@ pub(super) fn deliver_native_notification(
     if let Ok(mut map) = dbus_id_map.lock() {
         map.insert(reply, notif_id_owned);
     }
+
+    Ok(())
+}
+
+pub(super) fn deliver_ephemeral_notice(
+    host: Option<&LinuxNotificationHost>,
+    spec: &EphemeralNoticeSpec,
+    tracker: &Arc<Mutex<EphemeralDismissTracker>>,
+) -> Result<(), String> {
+    let Some(host) = host else {
+        return Err("D-Bus notification host not initialized".to_owned());
+    };
+
+    let generation = tracker
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .begin_generation(spec.slot_key);
+
+    let title = sanitize_notification_text(spec.title, 160);
+    let body = escape_xml_text(&sanitize_notification_text(spec.body, 400));
+    let conn = host.connection.clone();
+    let ephemeral_dbus_id = host.ephemeral_dbus_id.clone();
+    let tracker_for_task = Arc::clone(tracker);
+    let slot_key = spec.slot_key;
+    let dismiss_after = spec.dismiss_after;
+
+    // Run Notify + 3s sleep + CloseNotification inside a single async task
+    // with zero `block_on` calls so calling from an async context never panics,
+    // and NEVER insert ephemeral IDs into `dbus_id_map`.
+    let join_handle = tauri::async_runtime::spawn(async move {
+        let mut id_guard = ephemeral_dbus_id.lock().await;
+        let replaces_id = next_ephemeral_replaces_id(*id_guard);
+
+        let mut hints: HashMap<&str, Value<'_>> = HashMap::new();
+        hints.insert("urgency", Value::U8(1));
+        hints.insert("desktop-entry", Value::from("tuulik"));
+        for (hint_key, hint_val) in linux_ephemeral_bool_hints() {
+            hints.insert(hint_key, Value::Bool(hint_val));
+        }
+        let actions = build_linux_ephemeral_actions();
+
+        let notify_res = tokio::time::timeout(
+            DBUS_CALL_TIMEOUT,
+            conn.call_method(
+                Some(DBUS_DEST),
+                DBUS_PATH,
+                Some(DBUS_IFACE),
+                "Notify",
+                &(
+                    "Tuulik",
+                    replaces_id,
+                    "tuulik",
+                    title,
+                    body,
+                    actions,
+                    hints,
+                    LINUX_EPHEMERAL_EXPIRE_TIMEOUT_MS,
+                ),
+            ),
+        )
+        .await;
+
+        let Ok(Ok(msg)) = notify_res else {
+            return;
+        };
+        let Ok(dbus_id) = msg.body().deserialize::<u32>() else {
+            return;
+        };
+        *id_guard = Some(dbus_id);
+        drop(id_guard);
+
+        let is_still_current = tracker_for_task
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_current(slot_key, generation);
+        if !is_still_current {
+            return;
+        }
+
+        tokio::time::sleep(dismiss_after).await;
+
+        let should_close = tracker_for_task
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .complete_generation(slot_key, generation);
+        if !should_close {
+            return;
+        }
+
+        {
+            let mut id_guard = ephemeral_dbus_id.lock().await;
+            if *id_guard == Some(dbus_id) {
+                *id_guard = None;
+            }
+        }
+
+        let _ = tokio::time::timeout(
+            DBUS_CALL_TIMEOUT,
+            conn.call_method(
+                Some(DBUS_DEST),
+                DBUS_PATH,
+                Some(DBUS_IFACE),
+                "CloseNotification",
+                &(dbus_id,),
+            ),
+        )
+        .await;
+    });
+
+    let abort_handle = join_handle.inner().abort_handle();
+    let _ = tracker
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .register_dismiss_task(slot_key, generation, abort_handle);
 
     Ok(())
 }

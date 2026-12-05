@@ -1,0 +1,14 @@
+{
+  "copyAction": {
+    "label": "复制验证码",
+    "copying": "复制中..."
+  },
+  "copyToast": {
+    "successTitle": "已复制验证码",
+    "successDescription": "验证码已复制到剪贴板，可直接粘贴",
+    "unavailableTitle": "未找到可复制的验证码",
+    "unavailableDescription": "请直接在邮件正文中查看验证码",
+    "errorTitle": "复制验证码失败",
+    "errorDescription": "无法写入系统剪贴板，请稍后重试"
+  }
+}

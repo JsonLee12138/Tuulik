@@ -1,0 +1,14 @@
+{
+  "copyAction": {
+    "label": "Copy code",
+    "copying": "Copying..."
+  },
+  "copyToast": {
+    "successTitle": "Verification code copied",
+    "successDescription": "The verification code has been copied to your clipboard.",
+    "unavailableTitle": "No verification code available",
+    "unavailableDescription": "Please view the verification code directly in the email body.",
+    "errorTitle": "Failed to copy verification code",
+    "errorDescription": "Could not write to the system clipboard. Please try again."
+  }
+}

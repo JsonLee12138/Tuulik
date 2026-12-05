@@ -12,6 +12,29 @@
 /// Linux D-Bus `org.freedesktop.Notifications` action key for quick reply.
 pub const LINUX_ACT_QUICK_REPLY: &str = "quick_reply";
 
+/// Default auto-dismiss timeout (ms) for Linux D-Bus ephemeral notifications.
+pub const LINUX_EPHEMERAL_EXPIRE_TIMEOUT_MS: i32 = 3_000;
+
+/// Empty action slice used by ephemeral OTP copied D-Bus notifications so no
+/// interactive buttons or window activation triggers appear.
+pub const fn build_linux_ephemeral_actions() -> Vec<&'static str> {
+    Vec::new()
+}
+
+/// Resolve `replaces_id` for Linux D-Bus `Notify` from the local ephemeral
+/// slot (returns `0` when no prior ephemeral notification ID is active).
+pub const fn next_ephemeral_replaces_id(current_id: Option<u32>) -> u32 {
+    match current_id {
+        Some(id) => id,
+        None => 0,
+    }
+}
+
+/// D-Bus boolean hints attached to Linux ephemeral OTP copied notices.
+pub const fn linux_ephemeral_bool_hints() -> [(&'static str, bool); 2] {
+    [("transient", true), ("suppress-sound", true)]
+}
+
 /// Construct `org.freedesktop.Notifications.Notify` action pairs based on
 /// `GetCapabilities` `"actions"` support and whether the notification carries
 /// an OTP code.

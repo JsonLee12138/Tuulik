@@ -1,10 +1,12 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { useTranslation } from "react-i18next";
 import {
   AlertTriangleIcon,
   ArchiveIcon,
   ArrowLeftIcon,
   BellOffIcon,
   Code2Icon,
+  CopyIcon,
   FileTextIcon,
   ImageIcon,
   ImageOffIcon,
@@ -331,6 +333,9 @@ export function ReadingPane({
         </div>
 
         <div className="flex shrink-0 items-center gap-1">
+          {detail.hasOtp === true && (
+            <CopyOtpButton key={detail.id} messageId={detail.id} />
+          )}
           {/* HTML Sandbox vs Plain Text View Switcher */}
           <div
             role="group"
@@ -830,5 +835,91 @@ export function ReadingPane({
         onConsumeQuickReplyIntent={onConsumeQuickReplyIntent}
       />
     </section>
+  );
+}
+
+const OTP_FALLBACK_TOAST_ID = "tuulik-otp-copied-fallback-toast";
+const OTP_FALLBACK_TOAST_TIMEOUT_MS = 3_000;
+
+function CopyOtpButton({ messageId }: { messageId: string }) {
+  const { t } = useTranslation("otp");
+  const transport = useTuulikTransport();
+  const [copyingMessageId, setCopyingMessageId] = useState<string | null>(null);
+  const latestMessageIdRef = useRef(messageId);
+  const isCopying = copyingMessageId === messageId;
+
+  useEffect(() => {
+    latestMessageIdRef.current = messageId;
+  }, [messageId]);
+
+  const handleCopy = async () => {
+    if (isCopying) {
+      return;
+    }
+    const targetMessageId = messageId;
+    setCopyingMessageId(targetMessageId);
+    try {
+      const result = await transport.copyMessageOtp({ messageId: targetMessageId });
+      if (latestMessageIdRef.current !== targetMessageId) {
+        return;
+      }
+      if (!result.copied) {
+        toast.add({
+          id: OTP_FALLBACK_TOAST_ID,
+          type: "info",
+          title: t("copyToast.unavailableTitle"),
+          description: t("copyToast.unavailableDescription"),
+          timeout: OTP_FALLBACK_TOAST_TIMEOUT_MS,
+        });
+        return;
+      }
+      if (result.fallbackToastRequired || !result.nativeNoticeSent) {
+        toast.add({
+          id: OTP_FALLBACK_TOAST_ID,
+          type: "success",
+          title: t("copyToast.successTitle"),
+          description: t("copyToast.successDescription"),
+          timeout: OTP_FALLBACK_TOAST_TIMEOUT_MS,
+        });
+      }
+    } catch (error) {
+      if (latestMessageIdRef.current !== targetMessageId) {
+        return;
+      }
+      toast.add({
+        id: OTP_FALLBACK_TOAST_ID,
+        type: "error",
+        title: t("copyToast.errorTitle"),
+        description: sanitizeCredentialError(
+          error,
+          undefined,
+          t("copyToast.errorDescription"),
+        ),
+        timeout: OTP_FALLBACK_TOAST_TIMEOUT_MS,
+      });
+    } finally {
+      setCopyingMessageId((current) =>
+        current === targetMessageId ? null : current,
+      );
+    }
+  };
+
+  return (
+    <Button
+      type="button"
+      variant="outline"
+      size="xs"
+      disabled={isCopying}
+      onClick={() => void handleCopy()}
+      aria-label={t("copyAction.label")}
+      className="h-7 gap-1 px-2 text-[11px]"
+    >
+      {isCopying ? (
+        <Loader2Icon className="size-3 animate-spin" aria-hidden="true" />
+      ) : (
+        <CopyIcon className="size-3" aria-hidden="true" />
+      )}
+      <span>{isCopying ? t("copyAction.copying") : t("copyAction.label")}</span>
+    </Button>
   );
 }
