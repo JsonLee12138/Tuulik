@@ -18,6 +18,7 @@ import type {
   TuulikTransport,
 } from "@/services/transport";
 import { useTuulikTransport } from "@/services/transport/context";
+import { i18n } from "@/lib/i18n";
 import { sanitizeCredentialError } from "./credentials";
 import { tuulikQueryKeys } from "./workbench";
 
@@ -60,7 +61,11 @@ export function useSaveAiConfig() {
         return await transport.saveAiConfig(input);
       } catch (error) {
         throw new Error(
-          sanitizeCredentialError(error, undefined, "保存 AI 引擎配置失败，请稍后重试"),
+          sanitizeCredentialError(
+            error,
+            undefined,
+            i18n.t("settings:queryErrors.aiConfigSaveFailed"),
+          ),
         );
       }
     },
@@ -84,7 +89,11 @@ export function useProbeAiSlot() {
         return await transport.probeAiSlot(input);
       } catch (error) {
         throw new Error(
-          sanitizeCredentialError(error, undefined, "AI 槽位连接测试失败，请检查端点与凭据"),
+          sanitizeCredentialError(
+            error,
+            undefined,
+            i18n.t("settings:queryErrors.aiSlotTestFailed"),
+          ),
         );
       }
     },
@@ -106,7 +115,11 @@ export function useDeleteRule() {
         return await transport.deleteRule(input);
       } catch (error) {
         throw new Error(
-          sanitizeCredentialError(error, undefined, "撤销规则失败，请稍后重试"),
+          sanitizeCredentialError(
+            error,
+            undefined,
+            i18n.t("settings:queryErrors.ruleRevokeFailed"),
+          ),
         );
       }
     },
@@ -134,7 +147,11 @@ export function useSaveNotificationPolicy() {
         return await transport.saveNotificationPolicy(input);
       } catch (error) {
         throw new Error(
-          sanitizeCredentialError(error, undefined, "保存风铃通知策略失败，请稍后重试"),
+          sanitizeCredentialError(
+            error,
+            undefined,
+            i18n.t("settings:queryErrors.notificationPolicySaveFailed"),
+          ),
         );
       }
     },
@@ -158,7 +175,11 @@ export function useMarkMessageTriage() {
         return await transport.markMessageTriage(input);
       } catch (error) {
         throw new Error(
-          sanitizeCredentialError(error, undefined, "调整分类与提醒方式失败，请稍后重试"),
+          sanitizeCredentialError(
+            error,
+            undefined,
+            i18n.t("settings:queryErrors.triageAdjustFailed"),
+          ),
         );
       }
     },

@@ -796,4 +796,28 @@ describe("AddAccountDialog (Phase 2)", () => {
       screen.getByText(/Microsoft 公共客户端请保持 Client Secret 留空/),
     ).toBeInTheDocument();
   });
+
+  it("localizes provider presets, auth mode choices, and secret field guidance in en locale", async () => {
+    const user = userEvent.setup();
+    const { setAppLanguage } = await import("@/lib/i18n");
+    try {
+      setAppLanguage("en");
+      const transport = new BrowserMockTransport();
+      renderDialog(transport);
+
+      const grid = screen.getByLabelText("Popular mail provider presets");
+      const qqBtn = within(grid).getByRole("button", { name: /QQ Mail/ });
+      expect(qqBtn).toBeInTheDocument();
+
+      await user.click(qqBtn);
+      expect(screen.getByLabelText("Display name")).toHaveValue("QQ Mail");
+      expect(screen.getByLabelText("Client auth code")).toBeInTheDocument();
+      expect(screen.getByText("QQ Mail authorization code")).toBeInTheDocument();
+      expect(
+        screen.getByRole("button", { name: "Auth code / App password" }),
+      ).toBeInTheDocument();
+    } finally {
+      setAppLanguage("zh-CN");
+    }
+  });
 });

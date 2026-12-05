@@ -1,0 +1,39 @@
+{
+  "trashScope": {
+    "account": "{{account}} · 回收站",
+    "all": "全账号回收站"
+  },
+  "deepLinkMissing": {
+    "title": "通知对应的邮件已不存在",
+    "description": "该邮件可能已被移动或彻底删除，已为您打开目标邮箱列表。"
+  },
+  "osNotificationPermission": {
+    "title": "系统通知权限未开启",
+    "notDeterminedDescription": "如需在收到邮件时弹出并点击直达邮件，可在「系统设置 → 通知 → Tuulik」中开启允许通知。",
+    "deniedDescription": "可前往「系统设置 → 通知 → Tuulik」允许通知，点击桌面通知即可直达对应邮件。"
+  },
+  "unsupportedBanner": {
+    "regionLabel": "系统通知运行环境提示",
+    "title": "系统通知图标与点击打开暂不可用",
+    "description": "当前未通过桌面应用包运行，请从桌面已安装的 Tuulik 应用或开发应用包启动以启用完整通知体验。",
+    "openSettings": "查看通知设置",
+    "dismiss": "关闭系统通知提示"
+  },
+  "splitHandle": {
+    "ariaLabel": "调整邮件列表宽度"
+  },
+  "digestSheet": {
+    "justNow": "刚刚",
+    "title": "未读邮件速览",
+    "description": "本批合并提醒包含的邮件摘要，可点击阅读全文或直接查看并回复。",
+    "loadingLabel": "正在加载邮件速览",
+    "errorTitle": "邮件速览加载失败",
+    "errorFallback": "无法读取本批合并邮件，请稍后重试。",
+    "retry": "重新加载",
+    "emptyTitle": "暂无可展示的邮件",
+    "emptyDescription": "该批通知中的邮件可能已被移走、归档或清理。",
+    "noSubject": "（无主题）",
+    "openMessage": "查看邮件",
+    "quickReply": "查看并回复"
+  }
+}

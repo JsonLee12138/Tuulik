@@ -1,7 +1,11 @@
 import { useTranslation } from "react-i18next";
 import { Badge } from "@/components/ui/badge";
 import { cn } from "@/lib/utils";
-import { PROVIDER_QUICK_PRESETS, type ProviderPreset } from "./provider-presets";
+import {
+  getLocalizedProviderPresetCopy,
+  PROVIDER_QUICK_PRESETS,
+  type ProviderPreset,
+} from "./provider-presets";
 
 export interface ProviderPresetGridProps {
   selectedPresetId: string | null;
@@ -20,53 +24,6 @@ export function ProviderPresetGrid({
 }: ProviderPresetGridProps) {
   const { t } = useTranslation("dialogs");
 
-  const getPresetCopy = (preset: ProviderPreset) => {
-    switch (preset.providerId) {
-      case "gmail":
-        return {
-          title: t("addAccount.presets.items.gmail.title"),
-          subtitle: t("addAccount.presets.items.gmail.subtitle"),
-          badge: t("addAccount.presets.items.gmail.badge"),
-        };
-      case "outlook":
-        return {
-          title: t("addAccount.presets.items.outlook.title"),
-          subtitle: t("addAccount.presets.items.outlook.subtitle"),
-          badge: t("addAccount.presets.items.outlook.badge"),
-        };
-      case "qq":
-        return {
-          title: t("addAccount.presets.items.qq.title"),
-          subtitle: t("addAccount.presets.items.qq.subtitle"),
-          badge: t("addAccount.presets.items.qq.badge"),
-        };
-      case "netease_163":
-        return {
-          title: t("addAccount.presets.items.netease_163.title"),
-          subtitle: t("addAccount.presets.items.netease_163.subtitle"),
-          badge: t("addAccount.presets.items.netease_163.badge"),
-        };
-      case "icloud":
-        return {
-          title: t("addAccount.presets.items.icloud.title"),
-          subtitle: t("addAccount.presets.items.icloud.subtitle"),
-          badge: t("addAccount.presets.items.icloud.badge"),
-        };
-      case "custom":
-        return {
-          title: t("addAccount.presets.items.custom.title"),
-          subtitle: t("addAccount.presets.items.custom.subtitle"),
-          badge: t("addAccount.presets.items.custom.badge"),
-        };
-      default:
-        return {
-          title: preset.title,
-          subtitle: preset.subtitle,
-          badge: preset.badgeText,
-        };
-    }
-  };
-
   return (
     <fieldset className="space-y-1.5">
       <legend className="text-xs font-medium text-foreground">
@@ -83,7 +40,7 @@ export function ProviderPresetGrid({
               detectedProviderId === preset.providerId ||
               (preset.providerId === "netease_163" &&
                 Boolean(detectedProviderId?.startsWith("netease_")));
-          const copy = getPresetCopy(preset);
+          const copy = getLocalizedProviderPresetCopy(preset.providerId);
           return (
             <button
               key={preset.providerId}
@@ -103,7 +60,7 @@ export function ProviderPresetGrid({
                   {copy.title}
                 </span>
                 <Badge variant="outline" className="h-4 shrink-0 px-1 text-[9px]">
-                  {copy.badge}
+                  {copy.badgeText}
                 </Badge>
               </div>
               <span className="line-clamp-1 text-[10px] text-muted-foreground">

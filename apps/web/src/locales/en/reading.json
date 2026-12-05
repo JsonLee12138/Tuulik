@@ -1,0 +1,89 @@
+{
+  "regionLabel": "Message reading pane",
+  "loadingLabel": "Loading message details",
+  "emptyTitle": "Select a message to read",
+  "emptyDescription": "View message content, attachments, and sender details here.",
+  "loadErrorTitle": "Failed to load message",
+  "loadErrorFallback": "Unable to load message details. Please try again later.",
+  "backToList": "Back to list",
+  "reload": "Reload",
+  "urgencyZh": {
+    "instant": "Immediate",
+    "digest": "Batched",
+    "silent": "Muted",
+    "fallback": "Default"
+  },
+  "viewMode": {
+    "groupLabel": "Reading view mode",
+    "html": "HTML View",
+    "plain": "Plain Text"
+  },
+  "actions": {
+    "markUnread": "Mark Unread",
+    "markRead": "Mark Read",
+    "markTriage": "Category & Alert",
+    "unsubscribe": "Unsubscribe",
+    "unstar": "Remove star",
+    "star": "Add star",
+    "unstarTooltip": "Remove star (s)",
+    "starTooltip": "Add star (s)",
+    "unarchive": "Unarchive",
+    "restoreToInbox": "Restore to Inbox",
+    "unarchiveTooltip": "Unarchive and return to Inbox",
+    "restoreToInboxTooltip": "Restore this message to Inbox",
+    "notSpam": "Not Spam",
+    "notSpamTooltip": "Remove from Spam and restore to Inbox",
+    "archiveAria": "Archive message",
+    "archiveScopeLabel": "Archive single message: {{sender}}",
+    "archivePreviewTitle": "Archive preview",
+    "archivePreviewDescription": "Start batch archive confirmation from the workbench context.",
+    "archiveTooltip": "Archive (e)",
+    "reportSpam": "Report Spam",
+    "reportSpamTooltip": "Report spam (!)",
+    "trash": "Move to Trash",
+    "trashScopeLabel": "Move to Trash: {{sender}}",
+    "trashPreviewTitle": "Reversible move to Trash",
+    "trashPreviewDescription": "Start batch cleanup confirmation from the workbench context.",
+    "trashTooltip": "Move to Trash (#)",
+    "expunge": "Delete Permanently",
+    "expungeScopeLabel": "Delete permanently: {{sender}}",
+    "expungePreviewTitle": "Confirm permanent deletion",
+    "expungePreviewDescription": "Submit permanent deletion for approval in the workbench context.",
+    "expungeTooltip": "Delete permanently (requires approval)"
+  },
+  "header": {
+    "to": "To: {{list}}",
+    "cc": "Cc: {{list}}",
+    "attachmentsAria": "Message attachments",
+    "attachmentsCount": "Attachments ({{count}})"
+  },
+  "remoteImages": {
+    "regionLabel": "Remote image tracker protection notice",
+    "allowed": "Temporarily allowed {{count}} remote images for this message only",
+    "blocked": "Blocked {{count}} remote images (tracker protection)",
+    "reblock": "Block remote images",
+    "load": "Load remote images"
+  },
+  "iframeTitle": "Message body: {{subject}}",
+  "unsubscribe": {
+    "dismissAria": "Dismiss unsubscribe notice",
+    "errorTitle": "Unsubscribe request failed",
+    "retry": "Retry Unsubscribe",
+    "requestFallback": "Failed to execute unsubscribe request. Please try again later",
+    "rfc8058Title": "Unsubscribed via RFC 8058 One-Click",
+    "submittedTitle": "Unsubscribe submitted",
+    "mailtoTitle": "Confirm unsubscribe via mail client",
+    "mailtoBadge": "mailto fallback",
+    "openMailto": "Open Mail Client to Unsubscribe",
+    "unsafeMailto": "Blocked unsafe unsubscribe protocol or invalid address (only mailto: is allowed)",
+    "unsupportedTitle": "Automatic unsubscribe not supported",
+    "failedTitle": "Unsubscribe could not be completed"
+  },
+  "previewDoc": {
+    "detectedOtp": "Detected verification code",
+    "remoteImagesAllowed": "Remote images: temporarily allowed for this message only ({{count}} external images allowed, scripts strictly disabled)",
+    "remoteImagesBlocked": "Remote images: blocked {{count}} remote images and potential tracking pixels",
+    "noRemoteImages": "This message contains no external remote image resources",
+    "emptyBody": "(Empty body)"
+  }
+}

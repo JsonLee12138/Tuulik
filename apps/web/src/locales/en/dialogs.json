@@ -46,33 +46,88 @@
         "gmail": {
           "title": "Gmail",
           "subtitle": "Google OAuth2 / App Password",
-          "badge": "OAuth2 Recommended"
+          "badge": "OAuth2 Recommended",
+          "setupHint": "Sign in securely via Google OAuth2 (PKCE) in your browser, or enable 2-Step Verification and create a 16-character App Password."
         },
         "outlook": {
           "title": "Outlook",
           "subtitle": "Microsoft 365 / Hotmail",
-          "badge": "OAuth2 Recommended"
+          "badge": "OAuth2 Recommended",
+          "setupHint": "Supports Microsoft OAuth2 (PKCE) browser sign-in or App Passwords; preconfigured with Office365 IMAP/STARTTLS ports."
         },
         "qq": {
           "title": "QQ Mail",
           "subtitle": "QQ / Foxmail Client Auth Code",
-          "badge": "16-char Code"
+          "badge": "16-char Code",
+          "setupHint": "Enable IMAP/SMTP in QQ Mail (Settings → Account → POP3/IMAP/SMTP) and enter the 16-character mailbox authorization code, not your QQ login password."
         },
         "netease_163": {
           "title": "NetEase 163",
           "subtitle": "163 / 126 / Yeah · RFC 2971",
-          "badge": "RFC 2971"
+          "badge": "RFC 2971",
+          "setupHint": "RFC 2971 IMAP ID compatibility is enabled automatically; enable IMAP in NetEase webmail settings and enter the 16-character client authorization code (not your login password)."
         },
         "icloud": {
           "title": "iCloud",
           "subtitle": "Apple App-Specific Password",
-          "badge": "App Password"
+          "badge": "App Password",
+          "setupHint": "Enable Two-Factor Authentication on account.apple.com and generate an App-Specific Password; do not enter your Apple ID password directly."
         },
         "custom": {
           "title": "Enterprise & Other IMAP",
           "subtitle": "Self-hosted / Aliyun / Feishu / Tencent Exmail",
-          "badge": "Custom TLS"
+          "badge": "Custom TLS",
+          "setupHint": "Supports any standard IMAP/SMTP TLS server or enterprise mailbox. Enter your full email address and verify hostnames and ports below."
         }
+      }
+    },
+    "authChoices": {
+      "oauth2Pkce": "OAuth2 Browser Sign-in",
+      "appPassword": "Auth code / App password",
+      "basicTls": "Mail password (TLS)"
+    },
+    "secretFields": {
+      "basicTls": {
+        "label": "Mail password",
+        "placeholder": "Enter mailbox or enterprise password (cleared immediately after submit)",
+        "guidanceTitle": "TLS credential guidance",
+        "guidanceText": "If your enterprise mail enforces secure login or 2FA, confirm whether a client-specific password is required."
+      },
+      "qq": {
+        "label": "Client auth code",
+        "placeholder": "Enter 16-char QQ Mail auth code (cleared immediately after submit)",
+        "guidanceTitle": "QQ Mail authorization code",
+        "guidanceText": "Enter the 16-character authorization code rather than your QQ password. Generate it in QQ Mail web Settings → Account → POP3/IMAP/SMTP."
+      },
+      "netease": {
+        "label": "Client auth code",
+        "placeholder": "Enter 16-char NetEase client auth code (cleared immediately after submit)",
+        "guidanceTitle": "NetEase client authorization code",
+        "guidanceText": "Enter the 16-character client authorization code (not your web login password). Tuulik enables RFC 2971 IMAP ID automatically."
+      },
+      "icloud": {
+        "label": "App-specific password",
+        "placeholder": "Enter Apple App password in xxxx-xxxx-xxxx-xxxx format",
+        "guidanceTitle": "iCloud App-Specific Password",
+        "guidanceText": "Generate a dedicated password under Apple Account → Sign-In and Security → App-Specific Passwords; do not use your Apple ID password."
+      },
+      "gmail": {
+        "label": "App password",
+        "placeholder": "Enter 16-char App Password (cleared immediately after submit)",
+        "guidanceTitle": "Gmail App Password",
+        "guidanceText": "Enable 2-Step Verification in account security settings and generate a 16-character App Password."
+      },
+      "outlook": {
+        "label": "App password",
+        "placeholder": "Enter 16-char App Password (cleared immediately after submit)",
+        "guidanceTitle": "Outlook App Password",
+        "guidanceText": "Enable 2-Step Verification in account security settings and generate a 16-character App Password."
+      },
+      "default": {
+        "label": "Client auth code",
+        "placeholder": "Enter 16-char IMAP/SMTP auth code (cleared immediately after submit)",
+        "guidanceTitle": "Client authorization code",
+        "guidanceText": "Enable IMAP/SMTP in your webmail settings and enter the generated client auth code or app-specific password."
       }
     },
     "advanced": {
@@ -375,5 +430,11 @@
       "rejected": "Rejected",
       "failed": "Failed"
     }
+  },
+  "queryErrors": {
+    "cleanupPreviewFailed": "Failed to generate cleanup preview. Please try again later.",
+    "cleanupExecuteFailed": "Failed to execute bulk cleanup. Please try again later.",
+    "approvalsBatchFailed": "Failed to submit batch approval decisions. Please try again later.",
+    "unsubscribeFailed": "Failed to execute unsubscribe request. Please try again later."
   }
 }

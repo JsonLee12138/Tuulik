@@ -1,0 +1,39 @@
+{
+  "trashScope": {
+    "account": "{{account}} · Trash",
+    "all": "All Accounts Trash"
+  },
+  "deepLinkMissing": {
+    "title": "Notification message no longer exists",
+    "description": "This message may have been moved or permanently deleted. Opened the target mailbox list instead."
+  },
+  "osNotificationPermission": {
+    "title": "System notification permission disabled",
+    "notDeterminedDescription": "To show desktop alerts and jump straight to messages on click, allow notifications in System Settings → Notifications → Tuulik.",
+    "deniedDescription": "Enable notifications in System Settings → Notifications → Tuulik to open messages directly from desktop alerts."
+  },
+  "unsupportedBanner": {
+    "regionLabel": "System notification environment notice",
+    "title": "System notification badges and click-to-open are unavailable",
+    "description": "You are not running inside the packaged desktop app. Launch from the installed Tuulik app or dev bundle for full notifications.",
+    "openSettings": "Notification Settings",
+    "dismiss": "Dismiss notification banner"
+  },
+  "splitHandle": {
+    "ariaLabel": "Resize message list width"
+  },
+  "digestSheet": {
+    "justNow": "Just now",
+    "title": "Unread Mail Summary",
+    "description": "Summary of messages included in this bundled alert. Click to read in full or open and reply.",
+    "loadingLabel": "Loading mail summary",
+    "errorTitle": "Failed to load mail summary",
+    "errorFallback": "Unable to load this batch of bundled messages. Please try again later.",
+    "retry": "Reload",
+    "emptyTitle": "No messages to display",
+    "emptyDescription": "Messages in this notification batch may have been moved, archived, or cleaned up.",
+    "noSubject": "(No subject)",
+    "openMessage": "View Message",
+    "quickReply": "View & Reply"
+  }
+}

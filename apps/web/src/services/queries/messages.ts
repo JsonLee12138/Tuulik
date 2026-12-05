@@ -27,6 +27,7 @@ import type {
 } from "@/services/transport";
 import { useTuulikTransport } from "@/services/transport/context";
 import { formatUserFacingSyncError } from "@/lib/format";
+import { i18n } from "@/lib/i18n";
 import { formatQuickReplyError } from "@/lib/quick-reply-copy";
 import { sanitizeCredentialError } from "./credentials";
 import { tuulikQueryKeys } from "./workbench";
@@ -87,7 +88,7 @@ export function useMessageDetail(messageId: string | null) {
     queryKey: tuulikQueryKeys.messageDetail(messageId ?? ""),
     queryFn: () => {
       if (!messageId) {
-        throw new Error("未指定邮件 ID");
+        throw new Error(i18n.t("sync:queryErrors.missingMessageId"));
       }
       return transport.getMessageDetail({ messageId });
     },
@@ -189,7 +190,11 @@ export function useMarkMessageRead() {
         return await transport.markMessageRead(input);
       } catch (error) {
         throw new Error(
-          sanitizeCredentialError(error, undefined, "更新已读状态失败，请稍后重试"),
+          sanitizeCredentialError(
+            error,
+            undefined,
+            i18n.t("sync:queryErrors.markReadFailed"),
+          ),
         );
       }
     },
@@ -461,7 +466,11 @@ export function useSetMessageStarred() {
         return await transport.setMessageStarred(input);
       } catch (error) {
         throw new Error(
-          sanitizeCredentialError(error, undefined, "更新星标状态失败，请稍后重试"),
+          sanitizeCredentialError(
+            error,
+            undefined,
+            i18n.t("sync:queryErrors.toggleStarFailed"),
+          ),
         );
       }
     },
@@ -565,7 +574,11 @@ export function useRestoreMessages() {
         return await transport.restoreMessages(input);
       } catch (error) {
         throw new Error(
-          sanitizeCredentialError(error, undefined, "恢复邮件失败，请稍后重试"),
+          sanitizeCredentialError(
+            error,
+            undefined,
+            i18n.t("sync:queryErrors.restoreMessagesFailed"),
+          ),
         );
       }
     },
@@ -598,7 +611,11 @@ export function useReportSpam() {
         return await transport.reportSpam(input);
       } catch (error) {
         throw new Error(
-          sanitizeCredentialError(error, undefined, "举报垃圾邮件失败，请稍后重试"),
+          sanitizeCredentialError(
+            error,
+            undefined,
+            i18n.t("sync:queryErrors.reportSpamFailed"),
+          ),
         );
       }
     },
@@ -629,7 +646,11 @@ export function useMarkNotSpam() {
         return await transport.markNotSpam(input);
       } catch (error) {
         throw new Error(
-          sanitizeCredentialError(error, undefined, "移出垃圾邮件失败，请稍后重试"),
+          sanitizeCredentialError(
+            error,
+            undefined,
+            i18n.t("sync:queryErrors.markNotSpamFailed"),
+          ),
         );
       }
     },
@@ -660,7 +681,7 @@ export function useSendQuickReply() {
         return await transport.sendQuickReply(input);
       } catch (error) {
         throw new Error(
-          formatQuickReplyError(error, "回复发送失败，请稍后重试"),
+          formatQuickReplyError(error, i18n.t("sync:queryErrors.quickReplyFailed")),
         );
       }
     },

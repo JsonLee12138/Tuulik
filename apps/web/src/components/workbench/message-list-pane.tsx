@@ -156,7 +156,7 @@ export function MessageListPane({
   onOpenAddAccount,
   onRequestCleanup,
 }: MessageListPaneProps) {
-  const { t } = useTranslation(["sync", "categories", "folders"]);
+  const { t } = useTranslation(["list", "sync", "categories", "folders"]);
   const folderMeta = getLocalizedFolderMeta(activeFolder);
   const localizedCategoryName = activeCategory
     ? getLocalizedCategoryName(activeCategory.id, activeCategory.name)
@@ -165,22 +165,44 @@ export function MessageListPane({
     ? localizedCategoryName
     : activeFolder !== "inbox"
       ? activeAccount
-        ? `${activeAccount.displayName} · ${folderMeta.label}`
+        ? t("pane.accountFolderTitle", {
+            account: activeAccount.displayName,
+            folder: folderMeta.label,
+          })
         : folderMeta.label
       : activeAccount
         ? activeAccount.displayName
-        : "合并收件箱";
+        : t("pane.unifiedInboxTitle");
 
   const activeCategoryUrgency = activeCategory
     ? getUrgencyMeta(activeCategory.defaultUrgency)
     : null;
+  const activeCategoryUrgencyLabel = activeCategory
+    ? (() => {
+        switch (activeCategory.defaultUrgency) {
+          case "instant":
+            return t("urgencyZh.instant");
+          case "digest":
+            return t("urgencyZh.digest");
+          case "silent":
+            return t("urgencyZh.silent");
+          default:
+            return t("urgencyZh.fallback");
+        }
+      })()
+    : "";
   const scopeSubtitle = activeCategoryUrgency
-    ? `${activeCategoryUrgency.shortLabel} · ${activeCategoryUrgency.zhLabel}`
+    ? `${activeCategoryUrgency.shortLabel} · ${activeCategoryUrgencyLabel}`
     : activeFolder !== "inbox"
-      ? `${activeAccount ? `${activeAccount.email} · ` : ""}${folderMeta.label} · 快捷键 s / e / # / !`
+      ? activeAccount
+        ? t("pane.accountFolderShortcutsSubtitle", {
+            accountEmail: activeAccount.email,
+            folder: folderMeta.label,
+          })
+        : t("pane.folderShortcutsSubtitle", { folder: folderMeta.label })
       : activeAccount
         ? activeAccount.email
-        : "全账号合并收件箱";
+        : t("pane.unifiedInboxSubtitle");
 
   const hasSecondaryFilters = Boolean(
     activeAccount || activeCategory || unreadOnly || searchQuery.trim().length > 0,
@@ -484,17 +506,21 @@ export function MessageListPane({
           categoryId: activeCategory?.id ?? null,
           messageIds: selectedList,
           action,
-          scopeLabel: `已选 ${selectedList.length} 封邮件`,
+          scopeLabel: t("pane.selectedScopeLabel", {
+            count: selectedList.length,
+          }),
         });
         return;
       }
       toast.add({
         type: "info",
-        title: `已预览批量动作：${actionLabel}`,
-        description: `已圈选 ${selectedIds.size} 封邮件。`,
+        title: t("pane.previewToastTitle", { action: actionLabel }),
+        description: t("pane.previewToastDescription", {
+          count: selectedIds.size,
+        }),
       });
     },
-    [activeAccount?.id, activeCategory?.id, onRequestCleanup, selectedIds],
+    [activeAccount?.id, activeCategory?.id, onRequestCleanup, selectedIds, t],
   );
 
   const handleExpungeRowMessage = useCallback(
@@ -505,10 +531,10 @@ export function MessageListPane({
         categoryId: activeCategory?.id ?? null,
         messageIds: [message.id],
         action: "expunge",
-        scopeLabel: `彻底删除：${message.subject}`,
+        scopeLabel: t("pane.expungeScopeLabel", { subject: message.subject }),
       });
     },
-    [activeAccount?.id, activeCategory?.id, onRequestCleanup],
+    [activeAccount?.id, activeCategory?.id, onRequestCleanup, t],
   );
 
   const categoryList = useMemo(
@@ -518,22 +544,22 @@ export function MessageListPane({
 
   return (
     <section
-      aria-label="邮件列表"
-      className="flex h-full min-h-0 flex-col bg-background"
+      aria-label={t("pane.regionLabel")}
+      className="flex h-full min-h-0 min-w-0 flex-col bg-background"
     >
       {/* Header */}
-      <header className="flex shrink-0 flex-col gap-2 border-b border-border px-3 py-2.5">
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex min-w-0 items-center gap-2">
-            <SidebarTrigger className="shrink-0" aria-label="展开或折叠侧边栏" />
+      <header className="flex min-w-0 shrink-0 flex-col gap-2 border-b border-border px-3 py-2.5">
+        <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+          <div className="flex min-w-0 flex-1 items-center gap-2">
+            <SidebarTrigger className="shrink-0" aria-label={t("pane.toggleSidebar")} />
             <div className="min-w-0">
               <div className="flex items-center gap-2">
                 <h1 className="truncate text-sm font-semibold tracking-tight text-foreground">
                   {scopeTitle}
                 </h1>
                 <span
-                  aria-label={`共 ${totalCount} 封邮件`}
-                  className="text-xs tabular-nums text-muted-foreground"
+                  aria-label={t("pane.totalCountLabel", { count: totalCount })}
+                  className="shrink-0 text-xs tabular-nums text-muted-foreground"
                 >
                   {totalCount}
                 </span>
@@ -542,7 +568,7 @@ export function MessageListPane({
             </div>
           </div>
 
-          <div className="flex shrink-0 items-center gap-1">
+          <div className="flex min-w-0 shrink-0 flex-wrap items-center gap-1">
             <Tooltip>
               <TooltipTrigger
                 render={
@@ -589,15 +615,15 @@ export function MessageListPane({
             >
               <CheckSquareIcon className="size-3.5" aria-hidden="true" />
               <span className="hidden sm:inline">
-                {batchMode ? "退出批量" : "批量选择"}
+                {batchMode ? t("pane.exitBatch") : t("pane.enterBatch")}
               </span>
             </Button>
           </div>
         </div>
 
         {/* Search input & Unread-only toggle */}
-        <div className="flex items-center gap-1.5">
-          <div className="relative min-w-0 flex-1">
+        <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+          <div className="relative min-w-36 flex-1">
             <SearchIcon
               aria-hidden="true"
               className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground"
@@ -606,8 +632,8 @@ export function MessageListPane({
               type="search"
               value={searchQuery}
               onChange={(event) => onSearchChange(event.currentTarget.value)}
-              placeholder="搜索发件人、主题或正文"
-              aria-label="搜索邮件列表"
+              placeholder={t("pane.searchPlaceholder")}
+              aria-label={t("pane.searchAriaLabel")}
               className="h-8 bg-muted/40 pl-8 pr-8 text-xs shadow-none [&::-webkit-search-cancel-button]:hidden [&::-webkit-search-decoration]:hidden"
             />
             {isSearching ? (
@@ -621,7 +647,7 @@ export function MessageListPane({
                   type="button"
                   variant="ghost"
                   size="icon-xs"
-                  aria-label="清空搜索"
+                  aria-label={t("pane.clearSearch")}
                   onClick={() => onSearchChange("")}
                   className="absolute top-1/2 right-1 -translate-y-1/2"
                 >
@@ -646,7 +672,7 @@ export function MessageListPane({
                 unreadOnly ? "bg-primary" : "bg-muted-foreground/50",
               )}
             />
-            <span>仅未读</span>
+            <span>{t("pane.unreadOnly")}</span>
           </Button>
         </div>
 
@@ -655,25 +681,25 @@ export function MessageListPane({
           activeAccount ||
           activeCategory ||
           unreadOnly) && (
-          <div className="flex flex-wrap items-center gap-1.5">
+          <div className="flex min-w-0 flex-wrap items-center gap-1.5">
             {activeFolder !== "inbox" && (
               <Badge variant="secondary" className="h-5 gap-1 rounded-md px-1.5 text-[11px]">
-                文件夹：{folderMeta.label}
+                {t("pane.filterFolder", { label: folderMeta.label })}
               </Badge>
             )}
             {activeAccount && (
               <Badge variant="secondary" className="h-5 gap-1 rounded-md px-1.5 text-[11px]">
-                账号：{activeAccount.displayName}
+                {t("pane.filterAccount", { name: activeAccount.displayName })}
               </Badge>
             )}
             {localizedCategoryName && (
               <Badge variant="secondary" className="h-5 gap-1 rounded-md px-1.5 text-[11px]">
-                分类：{localizedCategoryName}
+                {t("pane.filterCategory", { name: localizedCategoryName })}
               </Badge>
             )}
             {unreadOnly && (
               <Badge variant="secondary" className="h-5 gap-1 rounded-md px-1.5 text-[11px]">
-                状态：仅未读
+                {t("pane.filterUnread")}
               </Badge>
             )}
             <Button
@@ -683,7 +709,7 @@ export function MessageListPane({
               onClick={onClearFilters}
               className="h-5 px-1 text-[11px] text-muted-foreground hover:text-foreground"
             >
-              清除筛选
+              {t("pane.clearFilters")}
             </Button>
           </div>
         )}
@@ -740,7 +766,7 @@ export function MessageListPane({
               className="pointer-events-auto h-7 gap-1 rounded-full border border-border/80 bg-background/95 px-3 text-[11px] font-medium shadow-sm backdrop-blur-sm hover:bg-accent"
             >
               <ArrowUpIcon className="size-3" aria-hidden="true" />
-              <span>新增 {newTopCount} 封 · 回到顶部</span>
+              <span>{t("pane.newTopBanner", { count: newTopCount })}</span>
             </Button>
           </div>
         )}
@@ -752,7 +778,7 @@ export function MessageListPane({
           className="h-full min-h-0 overflow-y-auto overscroll-y-contain"
         >
           {isLoading || (isSearchActive && isSearching && messages.length === 0) ? (
-            <div className="space-y-3 p-3" role="status" aria-label="邮件列表加载中">
+            <div className="space-y-3 p-3" role="status" aria-label={t("pane.loadingLabel")}>
               {Array.from({ length: 5 }).map((_, index) => (
                 <div
                   key={index}
@@ -798,17 +824,17 @@ export function MessageListPane({
                 </EmptyMedia>
                 <EmptyTitle className="text-sm">
                   {hasSecondaryFilters
-                    ? "当前筛选下没有匹配的邮件"
+                    ? t("pane.emptyFilteredTitle")
                     : activeFolder !== "inbox"
                       ? folderMeta.emptyTitle
-                      : "收件箱暂时为空"}
+                      : t("pane.emptyInboxTitle")}
                 </EmptyTitle>
                 <EmptyDescription className="text-xs">
                   {hasSecondaryFilters
-                    ? "尝试清除搜索关键词、取消「仅未读」筛选，或切换回合并收件箱。"
+                    ? t("pane.emptyFilteredDescription")
                     : activeFolder !== "inbox"
                       ? folderMeta.emptyDescription
-                      : "连接您的首个邮箱账号或点击同步以拉取最新邮件。"}
+                      : t("pane.emptyInboxDescription")}
                 </EmptyDescription>
               </EmptyHeader>
               <EmptyContent>
@@ -820,7 +846,7 @@ export function MessageListPane({
                       size="sm"
                       onClick={onClearFilters}
                     >
-                      返回合并收件箱
+                      {t("pane.backToUnifiedInbox")}
                     </Button>
                   )}
                   <Button
@@ -830,7 +856,7 @@ export function MessageListPane({
                     onClick={onOpenAddAccount}
                   >
                     <PlusIcon className="size-3.5" aria-hidden="true" />
-                    添加邮箱账号
+                    {t("pane.addAccount")}
                   </Button>
                 </div>
               </EmptyContent>
@@ -838,7 +864,7 @@ export function MessageListPane({
           ) : (
             <>
               <ul
-                aria-label="邮件会话列表"
+                aria-label={t("pane.threadListLabel")}
                 onKeyDown={handleListKeyDown}
                 style={{ height: `${virtualizer.getTotalSize()}px` }}
                 className="relative w-full"
@@ -884,7 +910,10 @@ export function MessageListPane({
                   className="flex flex-col items-center gap-1.5 border-t border-border/60 px-3 py-3"
                 >
                   <span className="text-[11px] tabular-nums text-muted-foreground">
-                    已加载 {messages.length} / {totalCount} 封邮件
+                    {t("pane.loadedCount", {
+                      loaded: messages.length,
+                      total: totalCount,
+                    })}
                   </span>
                   {nextPageError ? (
                     <div className="flex flex-col items-center gap-1.5">
@@ -902,13 +931,13 @@ export function MessageListPane({
                         className="h-7 gap-1.5 px-3 text-xs"
                       >
                         <RefreshCwIcon className="size-3" aria-hidden="true" />
-                        重试加载更多
+                        {t("pane.retryLoadMore")}
                       </Button>
                     </div>
                   ) : isFetchingNextPage ? (
                     <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
                       <Loader2Icon className="size-3.5 animate-spin" aria-hidden="true" />
-                      <span>正在加载更多...</span>
+                      <span>{t("pane.loadingMore")}</span>
                     </div>
                   ) : hasMore ? (
                     <Button
@@ -918,7 +947,7 @@ export function MessageListPane({
                       onClick={onLoadMore}
                       className="h-7 gap-1.5 px-3 text-xs"
                     >
-                      加载更多邮件
+                      {t("pane.loadMore")}
                     </Button>
                   ) : isFetchingOlderRemote ? (
                     <div className="flex items-center gap-1.5 text-xs text-muted-foreground">

@@ -208,11 +208,11 @@ export function formatHitRate(ratio: number): string {
 
 export function formatScheduleLabel(value: string | null): string {
   if (!value) {
-    return "未计划";
+    return i18n.t("sync:schedule.unscheduled");
   }
   const trimmed = value.trim();
   if (!trimmed) {
-    return "未计划";
+    return i18n.t("sync:schedule.unscheduled");
   }
   const parsed = new Date(trimmed);
   if (Number.isNaN(parsed.getTime())) {
@@ -227,7 +227,7 @@ export function formatScheduleLabel(value: string | null): string {
 
 export function formatApprovalWindow(value: string | null): string {
   if (!value || value.trim().length === 0) {
-    return "待分配审阅窗口";
+    return i18n.t("sync:schedule.pendingApprovalWindow");
   }
   return formatScheduleLabel(value.trim());
 }

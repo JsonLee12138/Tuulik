@@ -438,5 +438,73 @@
     "runProposalsQueued": "{{count}} proposals queued",
     "rollbackAria": "Roll back batch: {{id}}",
     "rollbackButton": "Roll back"
+  },
+  "page": {
+    "returnToInbox": "Back to Inbox",
+    "headerTitle": "Tuulik Settings · {{label}}",
+    "switchLightTheme": "Switch to light theme",
+    "switchDarkTheme": "Switch to dark theme",
+    "sidebarAriaLabel": "Settings navigation",
+    "menuAriaLabel": "Settings menu",
+    "eyebrow": "Preferences & Control Plane"
+  },
+  "tabs": {
+    "general": {
+      "label": "General & Theme",
+      "shortLabel": "General",
+      "description": "Manage OS autostart, background daemon behavior, and light or dark themes"
+    },
+    "accounts": {
+      "label": "Mail Accounts",
+      "shortLabel": "Accounts",
+      "description": "Check connected mailbox statuses, trigger sync, add new accounts, or disconnect local links"
+    },
+    "credentials": {
+      "label": "Credentials",
+      "shortLabel": "Credentials",
+      "description": "Manage locally encrypted mailbox tokens and AI service API keys"
+    },
+    "ai": {
+      "label": "AI Engine",
+      "shortLabel": "AI Engine",
+      "description": "Configure dual-slot routing for L1 DecisionSlot (Laya/Jev) and L2 GenerativeSlot"
+    },
+    "notifications": {
+      "label": "Notification Policy",
+      "shortLabel": "Alerts",
+      "description": "Configure digest cadence, quiet hours, and instant verification code bypass guardrails"
+    },
+    "rules": {
+      "label": "Rules & AI Memory",
+      "shortLabel": "Rules",
+      "description": "Review or revoke zero-token L0 hard rules and AI semantic correction memories"
+    },
+    "analytics": {
+      "label": "Analytics & Distillation",
+      "shortLabel": "Analytics",
+      "description": "Inspect L0 hit rates and token savings, and run or roll back daily, weekly, or monthly distillation"
+    }
+  },
+  "queryErrors": {
+    "operationFailed": "Operation failed. Please try again later.",
+    "credentialSaveFailed": "Failed to save credential. Please try again later.",
+    "credentialSaveInFlight": "Credential save is already in progress. Please avoid duplicate submissions.",
+    "credentialDeleteFailed": "Failed to delete credential. Please try again later.",
+    "accountAddFailed": "Failed to add mail account. Check your settings and credentials, then try again.",
+    "accountAddInFlight": "Adding mail account is already in progress. Please avoid duplicate submissions.",
+    "connectionTestFailed": "Connection test failed. Please check server settings and credentials.",
+    "oauthAbnormal": "Unexpected browser OAuth2 authorization state.",
+    "oauthFailed": "Browser OAuth2 authorization failed. Retry or use an app password instead.",
+    "accountDeleteFailed": "Failed to delete account. Please try again later.",
+    "autostartUpdateFailed": "Failed to update launch-at-login setting. Please try again later.",
+    "aiConfigSaveFailed": "Failed to save AI engine configuration. Please try again later.",
+    "aiSlotTestFailed": "AI slot connection test failed. Please check the endpoint and credentials.",
+    "ruleRevokeFailed": "Failed to revoke rule. Please try again later.",
+    "notificationPolicySaveFailed": "Failed to save notification policy. Please try again later.",
+    "triageAdjustFailed": "Failed to adjust category and alert mode. Please try again later.",
+    "analyticsStatsLoadFailed": "Failed to load analytics statistics. Please try again later.",
+    "distillationRunsLoadFailed": "Failed to load rule distillation runs. Please try again later.",
+    "distillationTriggerFailed": "Failed to trigger rule distillation. Please try again later.",
+    "distillationRollbackFailed": "Failed to roll back distillation batch. Please try again later."
   }
 }

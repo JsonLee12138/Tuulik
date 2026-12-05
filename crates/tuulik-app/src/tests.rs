@@ -2060,4 +2060,66 @@ fn jso451_otp_secret_restricted_to_embedded_bridge_and_copy_stub_fails_closed()
         .get_message_otp_secret("msg-app-otp")
         .expect_err("LiveDaemonBridge must never expose OTP secret");
     assert!(live_err.contains("restricted to embedded"));
+
+    // End-to-end `copy_message_otp_with_state` against EmbeddedDaemonBridge:
+    // - writes secret via ClipboardWriter
+    // - returns fallback_toast_required=true without AppHandle/native identity
+    // - never leaks plaintext OTP in returned DTO/JSON
+    // - returns copied=false for messages without an OTP
+    let clipboard = Arc::new(TestOtpClipboard::default());
+    let sink = crate::notifications::GuiNotificationSink::with_test_clipboard(
+        clipboard.clone(),
+    );
+    let state = AppState::with_notification_sink(Arc::new(embedded), sink);
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("tokio rt");
+    rt.block_on(async {
+        let ok_res = crate::commands::copy_message_otp_with_state(
+            &state,
+            "msg-app-otp".to_owned(),
+        )
+        .await
+        .expect("copy_message_otp_with_state");
+        assert!(ok_res.copied);
+        assert!(!ok_res.native_notice_sent);
+        assert!(ok_res.fallback_toast_required);
+        let ok_json = serde_json::to_string(&ok_res).expect("json");
+        assert!(!ok_json.contains("918273"));
+        assert_eq!(*clipboard.copied.lock().expect("lock"), vec!["918273"]);
+
+        let missing_res = crate::commands::copy_message_otp_with_state(
+            &state,
+            "msg-no-such-otp".to_owned(),
+        )
+        .await
+        .expect("missing otp returns copied=false");
+        assert!(!missing_res.copied);
+        assert!(!missing_res.native_notice_sent);
+        assert!(!missing_res.fallback_toast_required);
+
+        let invalid_err =
+            crate::commands::copy_message_otp_with_state(&state, String::new())
+                .await
+                .expect_err("empty message_id must fail validation");
+        assert!(!invalid_err.is_empty());
+    });
+}
+
+#[derive(Debug, Default)]
+struct TestOtpClipboard {
+    copied: Mutex<Vec<String>>,
+}
+
+impl crate::notifications::ClipboardWriter for TestOtpClipboard {
+    fn write_concealed_text(
+        &self,
+        _app_handle: Option<&tauri::AppHandle>,
+        text: &str,
+    ) -> Result<(), String> {
+        self.copied.lock().expect("lock").push(text.to_owned());
+        Ok(())
+    }
 }

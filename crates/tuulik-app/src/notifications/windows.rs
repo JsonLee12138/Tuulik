@@ -11,11 +11,14 @@
 
 use std::collections::VecDeque;
 use std::fmt;
-use std::sync::Weak;
+use std::sync::{Arc, Mutex, Weak};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use tuulik_core::NotificationPayload;
 use windows::Data::Xml::Dom::XmlDocument;
-use windows::Foundation::{IPropertyValue, TypedEventHandler};
+use windows::Foundation::{
+    DateTime, IPropertyValue, IReference, PropertyValue, TypedEventHandler,
+};
 use windows::UI::Notifications::{
     ToastActivatedEventArgs, ToastNotification, ToastNotificationManager,
 };
@@ -37,16 +40,22 @@ use windows::Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID;
 use windows::core::{HSTRING, IInspectable, Interface as _, w};
 use zeroize::Zeroizing;
 
+use super::ephemeral::{EphemeralDismissTracker, EphemeralNoticeSpec};
 use super::win_toast::{
-    ToastActivationAction, parse_toast_activation_args,
-    render_interactive_toast_xml, truncate_windows_toast_group,
+    ToastActivationAction, WINDOWS_EPHEMERAL_TOAST_GROUP,
+    WINDOWS_EPHEMERAL_TOAST_TAG, parse_toast_activation_args,
+    render_ephemeral_toast_xml, render_interactive_toast_xml,
+    truncate_windows_toast_group, unix_timestamp_to_windows_universal_time,
 };
 use super::{GuiNotificationSink, MAX_BOUNDED_ROUTE_ENTRIES, TUULIK_APP_ID};
+
+const MAX_EPHEMERAL_TOASTS: usize = 8;
 
 #[derive(Default)]
 pub(super) struct WindowsNotificationHost {
     pub(super) ready: bool,
     active_toasts: VecDeque<ToastNotification>,
+    pub(super) ephemeral_toasts: VecDeque<ToastNotification>,
 }
 
 impl fmt::Debug for WindowsNotificationHost {
@@ -54,6 +63,7 @@ impl fmt::Debug for WindowsNotificationHost {
         f.debug_struct("WindowsNotificationHost")
             .field("ready", &self.ready)
             .field("active_toasts", &self.active_toasts.len())
+            .field("ephemeral_toasts", &self.ephemeral_toasts.len())
             .finish()
     }
 }
@@ -64,6 +74,13 @@ impl WindowsNotificationHost {
             let _ = self.active_toasts.pop_front();
         }
         self.active_toasts.push_back(toast);
+    }
+
+    pub(super) fn retain_ephemeral_toast(&mut self, toast: ToastNotification) {
+        while self.ephemeral_toasts.len() >= MAX_EPHEMERAL_TOASTS {
+            let _ = self.ephemeral_toasts.pop_front();
+        }
+        self.ephemeral_toasts.push_back(toast);
     }
 }
 
@@ -164,6 +181,7 @@ pub(super) fn deliver_native_notification(
                             );
                         }
                     }
+                    ToastActivationAction::Noop => {}
                     ToastActivationAction::Activate => {
                         let _ = sink_arc
                             .handle_notification_activated(&notif_id_owned);
@@ -181,6 +199,113 @@ pub(super) fn deliver_native_notification(
     .map_err(|err| err.to_string())?;
     notifier.Show(&toast).map_err(|err| err.to_string())?;
     Ok(toast)
+}
+
+pub(super) fn deliver_ephemeral_notice(
+    weak_sink: Weak<GuiNotificationSink>,
+    spec: &EphemeralNoticeSpec,
+    tracker: &Arc<Mutex<EphemeralDismissTracker>>,
+) -> Result<ToastNotification, String> {
+    // SAFETY: initializes COM on the calling thread as MTA; `RPC_E_CHANGED_MODE`
+    // indicates COM is already initialized under another apartment model and
+    // must not be paired with `CoUninitialize`.
+    let com_hr = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+    if com_hr.is_err() && com_hr != RPC_E_CHANGED_MODE {
+        return Err(format!("CoInitializeEx failed: {com_hr:?}"));
+    }
+    let _com_guard = ComApartmentGuard {
+        should_uninit: com_hr.is_ok(),
+    };
+
+    let generation = tracker
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .begin_generation(spec.slot_key);
+
+    let xml = render_ephemeral_toast_xml(spec.title, spec.body);
+    let doc = XmlDocument::new().map_err(|err| err.to_string())?;
+    doc.LoadXml(&HSTRING::from(xml))
+        .map_err(|err| err.to_string())?;
+
+    let toast = ToastNotification::CreateToastNotification(&doc)
+        .map_err(|err| err.to_string())?;
+    let _ = toast.SetTag(&HSTRING::from(WINDOWS_EPHEMERAL_TOAST_TAG));
+    let _ = toast.SetGroup(&HSTRING::from(WINDOWS_EPHEMERAL_TOAST_GROUP));
+
+    if let Ok(elapsed) =
+        (SystemTime::now() + spec.dismiss_after).duration_since(UNIX_EPOCH)
+        && let Ok(expire_secs) = i64::try_from(elapsed.as_secs())
+        && let Some(universal_time) = unix_timestamp_to_windows_universal_time(
+            expire_secs,
+            elapsed.subsec_nanos(),
+        )
+        && let Ok(prop) = PropertyValue::CreateDateTime(DateTime {
+            UniversalTime: universal_time,
+        })
+        && let Ok(exp_ref) = prop.cast::<IReference<DateTime>>()
+    {
+        let _ = toast.SetExpirationTime(&exp_ref);
+    }
+
+    // Explicitly do NOT call `SetSuppressPopup(true)` so the ephemeral banner
+    // renders silently without activating or stealing focus.
+    let handler = TypedEventHandler::<ToastNotification, IInspectable>::new(
+        move |_sender, args| {
+            let _ = (&weak_sink, &args);
+            Ok(())
+        },
+    );
+    let _ = toast.Activated(&handler);
+
+    let notifier = ToastNotificationManager::CreateToastNotifierWithId(
+        &HSTRING::from(TUULIK_APP_ID),
+    )
+    .map_err(|err| err.to_string())?;
+    notifier.Show(&toast).map_err(|err| err.to_string())?;
+
+    let tracker_for_timer = Arc::clone(tracker);
+    let slot_key = spec.slot_key;
+    let dismiss_after = spec.dismiss_after;
+    let join_handle = tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(dismiss_after).await;
+        let should_remove = tracker_for_timer
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .complete_generation(slot_key, generation);
+        if should_remove {
+            let _ = tauri::async_runtime::spawn_blocking(
+                remove_ephemeral_toast_from_history,
+            )
+            .await;
+        }
+    });
+    let abort_handle = join_handle.inner().abort_handle();
+    let _ = tracker
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .register_dismiss_task(slot_key, generation, abort_handle);
+
+    Ok(toast)
+}
+
+fn remove_ephemeral_toast_from_history() {
+    // SAFETY: initializes COM on the `spawn_blocking` worker thread as MTA;
+    // `ComApartmentGuard` balances `CoUninitialize` when `com_hr.is_ok()`.
+    let com_hr = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+    if com_hr.is_err() && com_hr != RPC_E_CHANGED_MODE {
+        return;
+    }
+    let _com_guard = ComApartmentGuard {
+        should_uninit: com_hr.is_ok(),
+    };
+
+    if let Ok(history) = ToastNotificationManager::History() {
+        let _ = history.RemoveGroupedTagWithId(
+            &HSTRING::from(WINDOWS_EPHEMERAL_TOAST_TAG),
+            &HSTRING::from(WINDOWS_EPHEMERAL_TOAST_GROUP),
+            &HSTRING::from(TUULIK_APP_ID),
+        );
+    }
 }
 
 struct ClipboardLockGuard;

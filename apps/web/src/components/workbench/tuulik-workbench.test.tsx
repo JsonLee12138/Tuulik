@@ -1645,4 +1645,65 @@ describe("TuulikWorkbench Phase 2 Unified Inbox & Sandbox", () => {
       expect(syncSpy).toHaveBeenCalledTimes(2);
     });
   });
+
+  it("prevents fixed shrink-0 list column overflow on narrow desktop split and caps cleanup/batch bar heights", async () => {
+    const user = userEvent.setup();
+    const originalResizeObserver = globalThis.ResizeObserver;
+    const resizeCallbacks: ResizeObserverCallback[] = [];
+    globalThis.ResizeObserver = class MockResizeObserver {
+      constructor(cb: ResizeObserverCallback) {
+        resizeCallbacks.push(cb);
+      }
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    };
+
+    try {
+      renderWorkbench();
+
+      await screen.findByRole("list", { name: "邮件会话列表" });
+      const splitContainer = screen.getByTestId("workbench-split-layout");
+      const listCol = screen.getByTestId("message-list-column");
+      const readerCol = screen.getByTestId("reading-pane-column");
+
+      // Normal desktop keeps shrink-0 on list column and min-w-0 flex-1 on reading pane
+      expect(listCol.className).toContain("shrink-0");
+      expect(readerCol.className).toContain("min-w-0");
+      expect(readerCol.className).toContain("flex-1");
+
+      // Simulate narrow desktop split (e.g. 768px window with 264px expanded sidebar => 504px)
+      act(() => {
+        for (const cb of resizeCallbacks) {
+          cb(
+            [
+              {
+                target: splitContainer,
+                contentRect: { width: 504, height: 700 } as DOMRectReadOnly,
+              } as unknown as ResizeObserverEntry,
+            ],
+            {} as ResizeObserver,
+          );
+        }
+      });
+
+      expect(listCol.className).not.toContain("shrink-0");
+      expect(listCol.className).toContain("shrink");
+      expect(listCol.style.width).toBe("211px");
+
+      const cleanupBar = screen.getByRole("region", { name: "分类批量清理工具栏" });
+      await user.click(within(cleanupBar).getByRole("button", { name: "批量清理与退订" }));
+      const expandedCleanup = cleanupBar.querySelector(".max-h-\\[34svh\\]");
+      expect(expandedCleanup).not.toBeNull();
+      expect(expandedCleanup!.className).toContain("overflow-y-auto");
+
+      await user.click(screen.getByRole("button", { name: "批量选择" }));
+      const batchBar = screen.getByRole("region", { name: "批量操作栏" });
+      expect(batchBar.className).toContain("max-h-[24svh]");
+      expect(batchBar.className).toContain("overflow-y-auto");
+      expect(batchBar.className).toContain("min-w-0");
+    } finally {
+      globalThis.ResizeObserver = originalResizeObserver;
+    }
+  });
 });

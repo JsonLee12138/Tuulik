@@ -7,6 +7,7 @@ import {
   type KeyboardEvent,
   type ReactElement,
 } from "react";
+import { useTranslation } from "react-i18next";
 import {
   AlertTriangleIcon,
   BellIcon,
@@ -32,7 +33,6 @@ import {
 import { Textarea } from "@/components/ui/textarea";
 import { toast } from "@/components/ui/toast";
 import {
-  TRIAGE_SCOPE_OPTIONS,
   getCategoryDotClass,
   getUrgencyMeta,
   isUrgencyLevel,
@@ -77,52 +77,19 @@ interface TriageBaseline {
   urgency: UrgencyLevel | null;
 }
 
-const URGENCY_CHOICES: ReadonlyArray<{
-  value: UrgencyLevel | null;
-  label: string;
-  subLabel: string;
-  icon: typeof BellRingIcon;
-}> = [
-  {
-    value: "instant",
-    label: "Instant",
-    subLabel: "立刻通知",
-    icon: BellRingIcon,
-  },
-  {
-    value: "digest",
-    label: "Digest",
-    subLabel: "合并摘要",
-    icon: BellIcon,
-  },
-  {
-    value: "silent",
-    label: "Silent",
-    subLabel: "完全静默",
-    icon: BellOffIcon,
-  },
-  {
-    value: null,
-    label: "跟随分类默认",
-    subLabel: "使用目标分类策略",
-    icon: TagIcon,
-  },
+const URGENCY_CHOICE_VALUES: ReadonlyArray<UrgencyLevel | null> = [
+  "instant",
+  "digest",
+  "silent",
+  null,
 ];
 
-function formatUrgencyDisplay(
-  urgency: UrgencyLevel | null,
-  categoryDefault?: UrgencyLevel,
-): string {
-  if (urgency === null) {
-    if (categoryDefault) {
-      const meta = getUrgencyMeta(categoryDefault);
-      return `跟随分类默认（${meta.shortLabel}）`;
-    }
-    return "跟随分类默认";
-  }
-  const meta = getUrgencyMeta(urgency);
-  return `${meta.shortLabel} · ${meta.zhLabel}`;
-}
+const TRIAGE_SCOPE_VALUES: ReadonlyArray<TriageMarkScope> = [
+  "singleMessage",
+  "senderRule",
+  "domainRule",
+  "semanticMemory",
+];
 
 function handleRadioGroupKeyDown<T>(
   event: KeyboardEvent<HTMLDivElement>,
@@ -175,9 +142,102 @@ export function MarkTriagePopover({
   align = "end",
   side = "bottom",
 }: MarkTriagePopoverProps) {
+  const { t } = useTranslation("triage");
   const baseId = useId();
   const markTriageMutation = useMarkMessageTriage();
   const deleteRuleMutation = useDeleteRule();
+
+  const urgencyChoices: ReadonlyArray<{
+    value: UrgencyLevel | null;
+    label: string;
+    subLabel: string;
+    icon: typeof BellRingIcon;
+  }> = [
+    {
+      value: "instant",
+      label: t("urgency.choices.instantLabel"),
+      subLabel: t("urgency.choices.instantSub"),
+      icon: BellRingIcon,
+    },
+    {
+      value: "digest",
+      label: t("urgency.choices.digestLabel"),
+      subLabel: t("urgency.choices.digestSub"),
+      icon: BellIcon,
+    },
+    {
+      value: "silent",
+      label: t("urgency.choices.silentLabel"),
+      subLabel: t("urgency.choices.silentSub"),
+      icon: BellOffIcon,
+    },
+    {
+      value: null,
+      label: t("urgency.followCategoryDefault"),
+      subLabel: t("urgency.followCategoryDefaultSub"),
+      icon: TagIcon,
+    },
+  ];
+
+  const scopeOptions: ReadonlyArray<{
+    value: TriageMarkScope;
+    label: string;
+    description: string;
+  }> = [
+    {
+      value: "singleMessage",
+      label: t("scope.options.singleMessage.label"),
+      description: t("scope.options.singleMessage.description"),
+    },
+    {
+      value: "senderRule",
+      label: t("scope.options.senderRule.label"),
+      description: t("scope.options.senderRule.description"),
+    },
+    {
+      value: "domainRule",
+      label: t("scope.options.domainRule.label"),
+      description: t("scope.options.domainRule.description"),
+    },
+    {
+      value: "semanticMemory",
+      label: t("scope.options.semanticMemory.label"),
+      description: t("scope.options.semanticMemory.description"),
+    },
+  ];
+
+  const getUrgencySubText = (level: string) => {
+    switch (level) {
+      case "instant":
+        return t("urgency.choices.instantZh");
+      case "digest":
+        return t("urgency.choices.digestZh");
+      case "silent":
+        return t("urgency.choices.silentZh");
+      default:
+        return t("urgency.choices.fallbackZh");
+    }
+  };
+
+  const formatUrgencyDisplay = (
+    urgencyValue: UrgencyLevel | null,
+    categoryDefault?: UrgencyLevel,
+  ): string => {
+    if (urgencyValue === null) {
+      if (categoryDefault) {
+        const meta = getUrgencyMeta(categoryDefault);
+        return t("urgency.followCategoryDefaultWithLabel", {
+          label: meta.shortLabel,
+        });
+      }
+      return t("urgency.followCategoryDefault");
+    }
+    const meta = getUrgencyMeta(urgencyValue);
+    return t("urgency.display", {
+      shortLabel: meta.shortLabel,
+      zhLabel: getUrgencySubText(urgencyValue),
+    });
+  };
 
   const initialUrgency = isUrgencyLevel(message.urgency) ? message.urgency : null;
 
@@ -288,7 +348,7 @@ export function MarkTriagePopover({
         sanitizeCredentialError(
           error,
           undefined,
-          "撤回刚创建的硬规则失败，请稍后在「规则与 AI 记忆」中手动删除",
+          t("undoRuleDeleteFallback"),
         ),
       );
     } finally {
@@ -336,18 +396,21 @@ export function MarkTriagePopover({
         targetCat?.defaultUrgency,
       );
       const scopeLabel =
-        TRIAGE_SCOPE_OPTIONS.find((item) => item.value === result.scope)?.label ??
+        scopeOptions.find((item) => item.value === result.scope)?.label ??
         result.scope;
 
       const createdArtifactId = result.createdRuleId ?? result.createdMemoryId;
       let undone = false;
       const toastId = toast.add({
         type: "success",
-        title: `已调整为「${targetCatName}」`,
-        description: `提醒方式：${urgencyText} · 范围：${scopeLabel}`,
+        title: t("toast.updatedTitle", { category: targetCatName }),
+        description: t("toast.updatedDescription", {
+          urgency: urgencyText,
+          scope: scopeLabel,
+        }),
         timeout: 8000,
         actionProps: {
-          children: "撤销",
+          children: t("toast.undo"),
           onClick: () => {
             if (undone) {
               return;
@@ -370,21 +433,21 @@ export function MarkTriagePopover({
                 });
                 toast.add({
                   type: "info",
-                  title: "已撤销分类与提醒调整",
+                  title: t("toast.undoneTitle"),
                   description: result.createdRuleId
-                    ? "已删除刚创建的 L0 规则并恢复原邮件状态。"
+                    ? t("toast.undoneRule")
                     : result.createdMemoryId
-                      ? "已删除刚创建的 AI 语义纠错记忆并恢复原邮件状态。"
-                      : "已恢复原邮件分类与提醒方式。",
+                      ? t("toast.undoneMemory")
+                      : t("toast.undoneMessage"),
                 });
               } catch (undoError) {
                 toast.add({
                   type: "error",
-                  title: "撤销失败",
+                  title: t("toast.undoErrorTitle"),
                   description: sanitizeCredentialError(
                     undoError,
                     undefined,
-                    "无法撤销本次调整，请稍后重试。",
+                    t("toast.undoErrorFallback"),
                   ),
                 });
               }
@@ -416,7 +479,7 @@ export function MarkTriagePopover({
         return;
       }
       setSubmitError(
-        sanitizeCredentialError(error, undefined, "调整分类与提醒方式失败，请稍后重试"),
+        sanitizeCredentialError(error, undefined, t("submitErrorFallback")),
       );
     }
   };
@@ -427,11 +490,11 @@ export function MarkTriagePopover({
   const selectedCategoryIdx = categoryValues.indexOf(categoryId);
   const focusableCategoryIdx = selectedCategoryIdx >= 0 ? selectedCategoryIdx : 0;
 
-  const urgencyValues = URGENCY_CHOICES.map((choice) => choice.value);
+  const urgencyValues = URGENCY_CHOICE_VALUES;
   const selectedUrgencyIdx = urgencyValues.indexOf(urgency);
   const focusableUrgencyIdx = selectedUrgencyIdx >= 0 ? selectedUrgencyIdx : 0;
 
-  const scopeValues = TRIAGE_SCOPE_OPTIONS.map((option) => option.value);
+  const scopeValues = TRIAGE_SCOPE_VALUES;
   const selectedScopeIdx = scopeValues.indexOf(scope);
   const focusableScopeIdx = selectedScopeIdx >= 0 ? selectedScopeIdx : 0;
 
@@ -448,7 +511,7 @@ export function MarkTriagePopover({
         <PopoverHeader className="pr-6">
           <div className="flex items-center gap-1.5">
             <TagIcon className="size-3.5 text-foreground" aria-hidden="true" />
-            <PopoverTitle>调整分类与提醒方式</PopoverTitle>
+            <PopoverTitle>{t("title")}</PopoverTitle>
           </div>
           <PopoverDescription className="truncate">
             {message.fromName?.trim()
@@ -461,7 +524,7 @@ export function MarkTriagePopover({
           type="button"
           variant="ghost"
           size="icon-xs"
-          aria-label="关闭分类标记浮层"
+          aria-label={t("closeAria")}
           onClick={() => handleOpenChange(false)}
           className="absolute top-3 right-3 text-muted-foreground hover:text-foreground"
         >
@@ -475,7 +538,7 @@ export function MarkTriagePopover({
           >
             <AlertTriangleIcon className="size-4 text-amber-600 dark:text-amber-300" />
             <AlertTitle className="text-xs font-semibold">
-              多用途发件人保护提醒
+              {t("warning.title")}
             </AlertTitle>
             <AlertDescription className="mt-1 space-y-2.5 text-xs leading-relaxed text-amber-900/90 dark:text-amber-100/90">
               <p>{warningState.warning}</p>
@@ -493,7 +556,7 @@ export function MarkTriagePopover({
                   ) : (
                     <SparklesIcon className="size-3" aria-hidden="true" />
                   )}
-                  改用「教给 AI 记住此类语义」
+                  {t("warning.switchToSemantic")}
                 </Button>
                 <Button
                   type="button"
@@ -503,7 +566,7 @@ export function MarkTriagePopover({
                   onClick={() => handleOpenChange(false)}
                   className="h-7 bg-background/80 px-2 text-[11px]"
                 >
-                  保留并关闭
+                  {t("warning.keepAndClose")}
                 </Button>
               </div>
             </AlertDescription>
@@ -512,7 +575,7 @@ export function MarkTriagePopover({
 
         {submitError && (
           <Alert variant="destructive" className="py-2.5">
-            <AlertTitle className="text-xs">提交失败</AlertTitle>
+            <AlertTitle className="text-xs">{t("submitErrorTitle")}</AlertTitle>
             <AlertDescription className="text-xs">{submitError}</AlertDescription>
           </Alert>
         )}
@@ -521,16 +584,16 @@ export function MarkTriagePopover({
           {/* 1. Target Category */}
           <fieldset className="space-y-1.5">
             <legend className="text-xs font-medium text-foreground">
-              目标分类
+              {t("category.legend")}
             </legend>
             {categories.length === 0 ? (
               <p className="rounded-md border border-dashed border-border px-2.5 py-2 text-xs text-muted-foreground">
-                暂无可用分类，请稍后重试。
+                {t("category.empty")}
               </p>
             ) : (
               <div
                 role="radiogroup"
-                aria-label="选择目标分类"
+                aria-label={t("category.ariaLabel")}
                 onKeyDown={(event) =>
                   handleRadioGroupKeyDown(
                     event,
@@ -581,7 +644,7 @@ export function MarkTriagePopover({
           {/* 2. Independent Notification Urgency */}
           <fieldset className="space-y-1.5">
             <legend className="flex items-center justify-between text-xs font-medium text-foreground">
-              <span>通知实时性（独立控制）</span>
+              <span>{t("urgency.legend")}</span>
               {selectedCategory && urgency === null && (
                 <Badge
                   variant="outline"
@@ -590,13 +653,15 @@ export function MarkTriagePopover({
                     getUrgencyMeta(selectedCategory.defaultUrgency).badgeClass,
                   )}
                 >
-                  默认 {getUrgencyMeta(selectedCategory.defaultUrgency).shortLabel}
+                  {t("urgency.defaultBadge", {
+                    label: getUrgencyMeta(selectedCategory.defaultUrgency).shortLabel,
+                  })}
                 </Badge>
               )}
             </legend>
             <div
               role="radiogroup"
-              aria-label="选择通知实时性"
+              aria-label={t("urgency.ariaLabel")}
               onKeyDown={(event) =>
                 handleRadioGroupKeyDown(
                   event,
@@ -607,7 +672,7 @@ export function MarkTriagePopover({
               }
               className="grid grid-cols-2 gap-1.5"
             >
-              {URGENCY_CHOICES.map((choice, index) => {
+              {urgencyChoices.map((choice, index) => {
                 const Icon = choice.icon;
                 const isSelected = urgency === choice.value;
                 return (
@@ -641,11 +706,11 @@ export function MarkTriagePopover({
           {/* 3. Scope */}
           <fieldset className="space-y-1.5">
             <legend className="text-xs font-medium text-foreground">
-              生效范围
+              {t("scope.legend")}
             </legend>
             <div
               role="radiogroup"
-              aria-label="选择生效范围"
+              aria-label={t("scope.ariaLabel")}
               onKeyDown={(event) =>
                 handleRadioGroupKeyDown(
                   event,
@@ -656,7 +721,7 @@ export function MarkTriagePopover({
               }
               className="space-y-1.5"
             >
-              {TRIAGE_SCOPE_OPTIONS.map((option, index) => {
+              {scopeOptions.map((option, index) => {
                 const isSelected = scope === option.value;
                 return (
                   <button
@@ -705,7 +770,7 @@ export function MarkTriagePopover({
                 htmlFor={noteFieldId}
                 className="block text-xs font-medium text-foreground"
               >
-                语义纠错备注（可选）
+                {t("note.label")}
               </label>
               <Textarea
                 ref={noteTextareaRef}
@@ -713,7 +778,7 @@ export function MarkTriagePopover({
                 value={userNote}
                 onChange={(event) => setUserNote(event.currentTarget.value)}
                 rows={2}
-                placeholder="例如：账单发票通知归入财务，发货提醒归入物流"
+                placeholder={t("note.placeholder")}
                 className="min-h-14 resize-none text-xs"
               />
             </div>
@@ -728,7 +793,7 @@ export function MarkTriagePopover({
               onClick={() => handleOpenChange(false)}
               className="h-7.5 px-2.5 text-xs"
             >
-              取消
+              {t("actions.cancel")}
             </Button>
             <Button
               type="submit"
@@ -739,10 +804,10 @@ export function MarkTriagePopover({
               {markTriageMutation.isPending ? (
                 <>
                   <Loader2Icon className="size-3.5 animate-spin" aria-hidden="true" />
-                  应用中...
+                  {t("actions.submitting")}
                 </>
               ) : (
-                "确认调整"
+                t("actions.submit")
               )}
             </Button>
           </div>

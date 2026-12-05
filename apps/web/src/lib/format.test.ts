@@ -207,5 +207,15 @@ describe("Presentation format helpers", () => {
     expect(
       formatDaemonNotificationDescription("info", rawDanger),
     ).toBe("同步状态已更新");
+
+    await i18n.changeLanguage("en");
+    try {
+      expect(formatScheduleLabel(null)).toBe("Unscheduled");
+      expect(formatApprovalWindow(null)).toBe("Pending review window");
+      const { sanitizeCredentialError } = await import("@/services/queries/credentials");
+      expect(sanitizeCredentialError(null)).toBe("Operation failed. Please try again later.");
+    } finally {
+      await i18n.changeLanguage("zh-CN");
+    }
   });
 });

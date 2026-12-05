@@ -1,3 +1,4 @@
+import { i18n } from "@/lib/i18n";
 import { sanitizeCredentialError } from "@/services/queries/credentials";
 
 export const MAX_QUICK_REPLY_CHARS = 4_000;
@@ -13,9 +14,10 @@ export function countQuickReplyChars(text: string): number {
 
 export function formatQuickReplyError(
   raw: unknown,
-  fallback = "回复发送失败，请检查草稿后重试",
+  fallback?: string,
 ): string {
-  const sanitized = sanitizeCredentialError(raw, undefined, fallback).trim();
+  const resolvedFallback = fallback ?? i18n.t("composer:errors.sendFailedFallback");
+  const sanitized = sanitizeCredentialError(raw, undefined, resolvedFallback).trim();
   const normalized = sanitized.toLowerCase();
 
   if (
@@ -26,7 +28,7 @@ export function formatQuickReplyError(
     sanitized.includes("暂不支持发信") ||
     sanitized.includes("发信权限")
   ) {
-    return "当前邮箱授权暂不支持发信，请更新授权或使用应用专用密码";
+    return i18n.t("composer:errors.scopeInsufficient");
   }
 
   if (
@@ -34,7 +36,7 @@ export function formatQuickReplyError(
     normalized.includes("uncertain") ||
     sanitized.includes("可能已发出")
   ) {
-    return "回复可能已发出，建议核对已发送邮件后再决定是否重发";
+    return i18n.t("composer:errors.uncertainNotice");
   }
 
   if (
@@ -48,7 +50,7 @@ export function formatQuickReplyError(
     sanitized.includes("授权过期") ||
     sanitized.includes("应用专用密码")
   ) {
-    return "邮箱身份验证失败，请更新授权或检查应用专用密码";
+    return i18n.t("composer:errors.authFailed");
   }
 
   if (
@@ -56,7 +58,7 @@ export function formatQuickReplyError(
     sanitized.includes("向自己") ||
     sanitized.includes("同一邮箱")
   ) {
-    return "不支持向当前发件邮箱自己发送快速回复";
+    return i18n.t("composer:errors.selfReplyUnsupported");
   }
 
   if (
@@ -64,7 +66,7 @@ export function formatQuickReplyError(
     sanitized.includes("不能为空") ||
     sanitized.includes("请输入回复内容")
   ) {
-    return "请输入回复内容";
+    return i18n.t("composer:errors.empty");
   }
 
   if (
@@ -73,7 +75,7 @@ export function formatQuickReplyError(
     sanitized.includes("过长") ||
     sanitized.includes("字以内")
   ) {
-    return "回复内容过长，请控制在 4000 字以内";
+    return i18n.t("composer:errors.tooLong");
   }
 
   if (
@@ -88,14 +90,14 @@ export function formatQuickReplyError(
     sanitized.includes("网络") ||
     sanitized.includes("连接")
   ) {
-    return "发送连接超时或网络异常，请检查网络后重试";
+    return i18n.t("composer:errors.networkTimeout");
   }
 
   if (FORBIDDEN_INTERNAL_PATTERN.test(sanitized)) {
-    return fallback;
+    return resolvedFallback;
   }
 
-  return CJK_PATTERN.test(sanitized) ? sanitized : fallback;
+  return CJK_PATTERN.test(sanitized) ? sanitized : resolvedFallback;
 }
 
 export interface QuickReplyToastContent {
@@ -113,25 +115,27 @@ export function getQuickReplyToastContent(payload: {
     const recipient = payload.recipientEmail?.trim();
     return {
       type: "success",
-      title: "快速回复已发送",
-      description: recipient ? `已回复至 ${recipient}` : "回复已成功发出",
+      title: i18n.t("composer:toasts.sentTitle"),
+      description: recipient
+        ? i18n.t("composer:toasts.sentDescriptionWithRecipient", { recipient })
+        : i18n.t("composer:toasts.sentDescriptionFallback"),
     };
   }
 
   if (payload.status === "uncertain") {
     return {
       type: "warning",
-      title: "回复状态待确认",
-      description: "回复可能已发出，建议核对已发送邮件后再决定是否重发",
+      title: i18n.t("composer:toasts.uncertainTitle"),
+      description: i18n.t("composer:errors.uncertainNotice"),
     };
   }
 
   return {
     type: "error",
-    title: "快速回复发送失败",
+    title: i18n.t("composer:toasts.failedTitle"),
     description: formatQuickReplyError(
       payload.errorMessage,
-      "回复发送失败，请检查草稿后重试",
+      i18n.t("composer:errors.sendFailedFallback"),
     ),
   };
 }

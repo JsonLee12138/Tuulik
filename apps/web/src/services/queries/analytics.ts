@@ -14,6 +14,7 @@ import type {
   TuulikTransport,
 } from "@/services/transport";
 import { useTuulikTransport } from "@/services/transport/context";
+import { i18n } from "@/lib/i18n";
 import { sanitizeCredentialError } from "./credentials";
 import { tuulikQueryKeys } from "./workbench";
 
@@ -28,7 +29,11 @@ export function analysisStatsQueryOptions(
         return await transport.getAnalysisStats({ windowDays });
       } catch (error) {
         throw new Error(
-          sanitizeCredentialError(error, undefined, "读取分析台账统计失败，请稍后重试"),
+          sanitizeCredentialError(
+            error,
+            undefined,
+            i18n.t("settings:queryErrors.analyticsStatsLoadFailed"),
+          ),
         );
       }
     },
@@ -52,7 +57,11 @@ export function distillationRunsQueryOptions(
         return await transport.listDistillationRuns({ limit });
       } catch (error) {
         throw new Error(
-          sanitizeCredentialError(error, undefined, "读取规则蒸馏记录失败，请稍后重试"),
+          sanitizeCredentialError(
+            error,
+            undefined,
+            i18n.t("settings:queryErrors.distillationRunsLoadFailed"),
+          ),
         );
       }
     },
@@ -75,7 +84,11 @@ export function useRunDistillation() {
         return await transport.runDistillation(input);
       } catch (error) {
         throw new Error(
-          sanitizeCredentialError(error, undefined, "手动执行规则蒸馏失败，请稍后重试"),
+          sanitizeCredentialError(
+            error,
+            undefined,
+            i18n.t("settings:queryErrors.distillationTriggerFailed"),
+          ),
         );
       }
     },
@@ -106,7 +119,11 @@ export function useRollbackDistillationRun() {
         return await transport.rollbackDistillationRun(input);
       } catch (error) {
         throw new Error(
-          sanitizeCredentialError(error, undefined, "回滚规则蒸馏批次失败，请稍后重试"),
+          sanitizeCredentialError(
+            error,
+            undefined,
+            i18n.t("settings:queryErrors.distillationRollbackFailed"),
+          ),
         );
       }
     },

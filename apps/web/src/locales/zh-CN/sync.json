@@ -58,5 +58,18 @@
     "aiError": "AI 服务异常",
     "aiUnavailable": "AI 分类暂不可用",
     "aiCalls": "· {{count}} 次调用"
+  },
+  "schedule": {
+    "unscheduled": "未计划",
+    "pendingApprovalWindow": "待分配审阅窗口"
+  },
+  "queryErrors": {
+    "missingMessageId": "未指定邮件 ID",
+    "markReadFailed": "更新已读状态失败，请稍后重试",
+    "toggleStarFailed": "更新星标状态失败，请稍后重试",
+    "restoreMessagesFailed": "恢复邮件失败，请稍后重试",
+    "reportSpamFailed": "举报垃圾信箱失败，请稍后重试",
+    "markNotSpamFailed": "移出垃圾信箱失败，请稍后重试",
+    "quickReplyFailed": "回复发送失败，请稍后重试"
   }
 }

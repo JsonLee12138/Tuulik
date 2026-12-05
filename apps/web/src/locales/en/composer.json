@@ -1,0 +1,34 @@
+{
+  "collapsedTrigger": "Quick reply to {{recipient}}…",
+  "sectionAriaLabel": "Quick reply composer",
+  "replyTo": "Reply to: ",
+  "collapse": "Collapse",
+  "collapseAriaLabel": "Collapse quick reply",
+  "textareaAriaLabel": "Quick reply body",
+  "loadingDraftPlaceholder": "Loading draft…",
+  "placeholder": "Write a quick reply (⌘/Ctrl + Enter to send)",
+  "charCount": "{{count}} / {{max}} chars",
+  "sending": "Sending…",
+  "confirmResend": "Confirm & Resend",
+  "sendReply": "Send Reply",
+  "errors": {
+    "empty": "Please enter a reply message",
+    "tooLong": "Reply is too long. Please keep it within 4,000 characters",
+    "uncertainNotice": "Your reply may have already been sent. Check Sent mail before resending",
+    "retryDraftFallback": "The previous reply could not be sent. Review the draft and try again",
+    "loadDraftFallback": "Failed to load the failed draft. Please type your reply manually",
+    "sendFailedFallback": "Failed to send reply. Check your draft and try again",
+    "sendRetryLater": "Failed to send reply. Please try again later",
+    "scopeInsufficient": "Current mailbox authorization cannot send mail. Re-authorize or use an app password",
+    "authFailed": "Mailbox authentication failed. Update authorization or check your app password",
+    "selfReplyUnsupported": "Quick reply cannot be sent to the sender's own address",
+    "networkTimeout": "Connection timed out or network error. Check your network and try again"
+  },
+  "toasts": {
+    "sentTitle": "Quick reply sent",
+    "sentDescriptionWithRecipient": "Replied to {{recipient}}",
+    "sentDescriptionFallback": "Reply sent successfully",
+    "uncertainTitle": "Reply status uncertain",
+    "failedTitle": "Quick reply failed"
+  }
+}

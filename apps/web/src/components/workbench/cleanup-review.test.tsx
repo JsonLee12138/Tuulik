@@ -157,7 +157,7 @@ describe("Phase 4A Mark-and-Review Unified Bulk Cleanup", () => {
 
     const cleanupBar = screen.getByRole("region", { name: "分类批量清理工具栏" });
     await user.click(within(cleanupBar).getByRole("button", { name: "批量清理与退订" }));
-    await user.click(within(cleanupBar).getByRole("button", { name: "批量移至垃圾箱" }));
+    await user.click(within(cleanupBar).getByRole("button", { name: "批量移至回收站" }));
 
     const partialDialog = await screen.findByRole("dialog");
     await user.click(
@@ -367,7 +367,7 @@ describe("Phase 4A Mark-and-Review Unified Bulk Cleanup", () => {
 
     detailSpy.mockClear();
     await user.click(
-      within(readerRegion).getByRole("button", { name: "移至垃圾箱" }),
+      within(readerRegion).getByRole("button", { name: "移至回收站" }),
     );
 
     await waitFor(() => {

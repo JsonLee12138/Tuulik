@@ -58,5 +58,18 @@
     "aiError": "AI service issue",
     "aiUnavailable": "AI triage unavailable",
     "aiCalls": "· {{count}} calls"
+  },
+  "schedule": {
+    "unscheduled": "Unscheduled",
+    "pendingApprovalWindow": "Pending review window"
+  },
+  "queryErrors": {
+    "missingMessageId": "Message ID is required",
+    "markReadFailed": "Failed to update read status. Please try again later.",
+    "toggleStarFailed": "Failed to update star status. Please try again later.",
+    "restoreMessagesFailed": "Failed to restore messages. Please try again later.",
+    "reportSpamFailed": "Failed to move messages to Spam. Please try again later.",
+    "markNotSpamFailed": "Failed to remove messages from Spam. Please try again later.",
+    "quickReplyFailed": "Failed to send reply. Please try again later."
   }
 }

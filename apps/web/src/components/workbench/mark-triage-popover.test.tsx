@@ -515,4 +515,30 @@ describe("MarkTriagePopover & Entry Points (Phase 3A)", () => {
     expect(document.activeElement).toBe(lastScopeRadio);
     expect(screen.getByLabelText("语义纠错备注（可选）")).toBeInTheDocument();
   });
+
+  it("switches triage popover labels to English when locale is en", async () => {
+    const user = userEvent.setup();
+    const transport = new BrowserMockTransport();
+    const msg = createDefaultMockMessages()[0]!;
+
+    render(
+      <AppProviders
+        queryClient={createTestQueryClient()}
+        transport={transport}
+        defaultThemePreference="light"
+        defaultLanguage="en"
+      >
+        <MarkTriagePopover
+          message={msg}
+          categories={DEFAULT_MOCK_CATEGORIES}
+          trigger={<button type="button">Category & Alert</button>}
+        />
+      </AppProviders>,
+    );
+
+    await user.click(screen.getByRole("button", { name: "Category & Alert" }));
+    expect(await screen.findByText("Adjust Category & Alert")).toBeInTheDocument();
+    expect(screen.getByRole("radiogroup", { name: "Select target category" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Apply" })).toBeInTheDocument();
+  });
 });

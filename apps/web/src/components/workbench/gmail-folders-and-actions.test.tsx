@@ -212,7 +212,7 @@ describe("Gmail system folders, reversible actions, shortcuts, and undo toasts",
 
     await user.click(
       within(listRegion).getByRole("button", {
-        name: "举报垃圾邮件：登录校验验证码 849216（5 分钟内有效）",
+        name: "举报垃圾信箱：登录校验验证码 849216（5 分钟内有效）",
       }),
     );
     await waitFor(() => {
@@ -228,7 +228,7 @@ describe("Gmail system folders, reversible actions, shortcuts, and undo toasts",
 
     await user.click(
       within(listRegion).getByRole("button", {
-        name: "不是垃圾邮件：登录校验验证码 849216（5 分钟内有效）",
+        name: "不是垃圾信箱：登录校验验证码 849216（5 分钟内有效）",
       }),
     );
     await waitFor(() => {
@@ -388,7 +388,7 @@ describe("Gmail system folders, reversible actions, shortcuts, and undo toasts",
       }),
     );
     const batchBar = await screen.findByRole("region", { name: "批量操作栏" });
-    await user.click(within(batchBar).getByRole("button", { name: "移至垃圾箱" }));
+    await user.click(within(batchBar).getByRole("button", { name: "移至回收站" }));
 
     const trashToastTitle = await screen.findByText("已将 2 封邮件移至回收站");
     const toastCard = trashToastTitle.closest('[data-slot="toast"]') as HTMLElement;

@@ -46,6 +46,7 @@ import { ProviderPresetGrid } from "./provider-preset-grid";
 import {
   doesPresetMatchEmail,
   getAuthModeChoiceLabel,
+  getLocalizedProviderPresetCopy,
   getProviderPresetById,
   getSafeHelpUrl,
   getSecretFieldCopy,
@@ -235,10 +236,13 @@ export function AddAccountForm({
     ? selectedPreset
     : matchingSelectedPreset;
 
+  const activePresetCopy = activePresetFallback
+    ? getLocalizedProviderPresetCopy(activePresetFallback.providerId)
+    : null;
   const effectiveProviderId =
     effectiveDetection?.providerId ?? activePresetFallback?.providerId;
   const effectiveSetupHint =
-    effectiveDetection?.setupHint ?? activePresetFallback?.setupHint;
+    effectiveDetection?.setupHint ?? activePresetCopy?.setupHint;
   const effectiveHelpUrl = getSafeHelpUrl(
     effectiveDetection?.authHelpUrl ?? activePresetFallback?.authHelpUrl ?? null,
   );
@@ -316,11 +320,12 @@ export function AddAccountForm({
       setAdvancedOpen(true);
     }
 
+    const presetCopy = getLocalizedProviderPresetCopy(preset.providerId);
     setFormState((prev) => ({
       ...prev,
       displayName: userCustomizedDisplayNameRef.current
         ? prev.displayName
-        : preset.title,
+        : presetCopy.title,
       authMode: preset.recommendedAuth,
       imapHost: preset.imapHost,
       imapPort: String(preset.imapPort),
@@ -518,7 +523,9 @@ export function AddAccountForm({
             displayName: prev.displayName.trim()
               ? prev.displayName
               : (currentDetection?.displayName ??
-                selectedPreset?.title ??
+                (selectedPreset
+                  ? getLocalizedProviderPresetCopy(selectedPreset.providerId).title
+                  : undefined) ??
                 targetProviderId),
           }));
         }

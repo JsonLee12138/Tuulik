@@ -1,4 +1,5 @@
 import { useEffect } from "react";
+import { useTranslation } from "react-i18next";
 import {
   ArrowLeftIcon,
   BarChart3Icon,
@@ -20,7 +21,7 @@ import { GeneralSettingsPanel } from "@/components/settings/general-settings-pan
 import { NotificationPolicyPanel } from "@/components/settings/notification-policy-panel";
 import { RulesMemoryPanel } from "@/components/settings/rules-memory-panel";
 import {
-  SETTINGS_TAB_ITEMS,
+  getSettingsTabItems,
   getSettingsTabMeta,
   type SettingsTab,
 } from "@/components/settings/settings-tabs";
@@ -55,9 +56,11 @@ export function SettingsPage({
   onTabChange,
   onReturnToInbox,
 }: SettingsPageProps) {
+  const { t } = useTranslation("settings");
   const { resolvedTheme, toggleTheme } = useTheme();
   const aiRoutingQuery = useAiRoutingStatus({ enabled: activeTab === "ai" });
   const daemonQuery = useDaemonStatus({ enabled: activeTab === "rules" });
+  const tabItems = getSettingsTabItems();
   const activeMeta = getSettingsTabMeta(activeTab);
 
   useEffect(() => {
@@ -116,7 +119,7 @@ export function SettingsPage({
             className="h-8 shrink-0 gap-1.5 bg-background px-2.5 text-xs"
           >
             <ArrowLeftIcon className="size-3.5" aria-hidden="true" />
-            <span>返回收件箱</span>
+            <span>{t("page.returnToInbox")}</span>
             <Kbd className="hidden h-4 px-1 text-[10px] sm:inline-flex">Esc</Kbd>
           </Button>
 
@@ -126,7 +129,7 @@ export function SettingsPage({
               aria-hidden="true"
             />
             <h1 className="truncate text-sm font-semibold tracking-tight text-foreground sm:text-base">
-              Tuulik 设置 · {activeMeta.label}
+              {t("page.headerTitle", { label: activeMeta.label })}
             </h1>
           </div>
         </div>
@@ -135,7 +138,11 @@ export function SettingsPage({
           type="button"
           variant="ghost"
           size="icon-sm"
-          aria-label={resolvedTheme === "dark" ? "切换为浅色主题" : "切换为深色主题"}
+          aria-label={
+            resolvedTheme === "dark"
+              ? t("page.switchLightTheme")
+              : t("page.switchDarkTheme")
+          }
           onClick={toggleTheme}
         >
           {resolvedTheme === "dark" ? (
@@ -150,14 +157,14 @@ export function SettingsPage({
       <div className="flex min-h-0 flex-1 flex-col overflow-hidden md:flex-row">
         {/* Desktop Sidebar Navigation */}
         <aside
-          aria-label="设置分类导航"
-          className="shrink-0 border-b border-border bg-sidebar/50 md:w-56 md:border-r md:border-b-0 lg:w-64"
+          aria-label={t("page.sidebarAriaLabel")}
+          className="shrink-0 border-b border-border bg-sidebar/50 md:flex md:h-full md:min-h-0 md:w-56 md:flex-col md:overflow-hidden md:border-r md:border-b-0 lg:w-64"
         >
           <nav
-            aria-label="设置菜单"
-            className="flex gap-1 overflow-x-auto px-3 py-2 md:flex-col md:overflow-x-visible md:overflow-y-auto md:p-3"
+            aria-label={t("page.menuAriaLabel")}
+            className="flex gap-1 overflow-x-auto px-3 py-2 md:min-h-0 md:flex-1 md:flex-col md:overflow-x-visible md:overflow-y-auto md:p-3"
           >
-            {SETTINGS_TAB_ITEMS.map((item) => {
+            {tabItems.map((item) => {
               const Icon = TAB_ICONS[item.id];
               const isActive = activeTab === item.id;
               return (
@@ -187,7 +194,7 @@ export function SettingsPage({
           <div className="mx-auto w-full max-w-4xl space-y-5">
             <div className="space-y-1 border-b border-border pb-4">
               <p className="text-xs font-medium uppercase tracking-wider text-muted-foreground">
-                Preferences & Control Plane
+                {t("page.eyebrow")}
               </p>
               <p className="text-xs leading-relaxed text-muted-foreground">
                 {activeMeta.description}

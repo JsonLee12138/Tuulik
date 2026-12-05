@@ -438,5 +438,73 @@
     "runProposalsQueued": "入队提案 {{count}}",
     "rollbackAria": "一键回滚批次：{{id}}",
     "rollbackButton": "一键回滚"
+  },
+  "page": {
+    "returnToInbox": "返回收件箱",
+    "headerTitle": "Tuulik 设置 · {{label}}",
+    "switchLightTheme": "切换为浅色主题",
+    "switchDarkTheme": "切换为深色主题",
+    "sidebarAriaLabel": "设置分类导航",
+    "menuAriaLabel": "设置菜单",
+    "eyebrow": "偏好与控制面板"
+  },
+  "tabs": {
+    "general": {
+      "label": "通用与外观",
+      "shortLabel": "通用",
+      "description": "管理操作系统开机自启动、后台驻留方式与深浅色界面主题"
+    },
+    "accounts": {
+      "label": "邮箱账号",
+      "shortLabel": "账号",
+      "description": "查看已连接邮箱账号状态、触发同步、接入新邮箱或解除本地绑定"
+    },
+    "credentials": {
+      "label": "凭据管理",
+      "shortLabel": "凭据",
+      "description": "管理本地安全加密保存的邮箱令牌与 AI 服务密钥"
+    },
+    "ai": {
+      "label": "AI 引擎",
+      "shortLabel": "AI 引擎",
+      "description": "配置 L1 DecisionSlot（Laya/Jev）与 L2 GenerativeSlot 双槽位路由"
+    },
+    "notifications": {
+      "label": "风铃通知策略",
+      "shortLabel": "通知策略",
+      "description": "配置 Digest 合并摘要节奏、免打扰时段与验证码实时穿透护栏"
+    },
+    "rules": {
+      "label": "规则与 AI 记忆",
+      "shortLabel": "规则记忆",
+      "description": "审阅或撤销 L0 零 Token 本地硬规则与语义纠错记忆"
+    },
+    "analytics": {
+      "label": "分析与蒸馏",
+      "shortLabel": "分析蒸馏",
+      "description": "查看 L0 拦截率与 Token 节省台账，执行或回滚日/周/月规则蒸馏"
+    }
+  },
+  "queryErrors": {
+    "operationFailed": "操作失败，请稍后重试",
+    "credentialSaveFailed": "凭据保存失败，请稍后重试",
+    "credentialSaveInFlight": "凭据保存正在进行中，请勿重复提交",
+    "credentialDeleteFailed": "删除凭据失败，请稍后重试",
+    "accountAddFailed": "添加邮箱账号失败，请检查配置与凭据后重试",
+    "accountAddInFlight": "正在添加邮箱账号，请勿重复提交",
+    "connectionTestFailed": "连接测试失败，请检查服务器参数与凭据",
+    "oauthAbnormal": "浏览器 OAuth2 授权状态异常",
+    "oauthFailed": "浏览器 OAuth2 授权失败，请重试或改用应用专用密码",
+    "accountDeleteFailed": "删除账号失败，请稍后重试",
+    "autostartUpdateFailed": "更新开机自启动设置失败，请稍后重试",
+    "aiConfigSaveFailed": "保存 AI 引擎配置失败，请稍后重试",
+    "aiSlotTestFailed": "AI 槽位连接测试失败，请检查端点与凭据",
+    "ruleRevokeFailed": "撤销规则失败，请稍后重试",
+    "notificationPolicySaveFailed": "保存风铃通知策略失败，请稍后重试",
+    "triageAdjustFailed": "调整分类与提醒方式失败，请稍后重试",
+    "analyticsStatsLoadFailed": "读取分析台账统计失败，请稍后重试",
+    "distillationRunsLoadFailed": "读取规则蒸馏记录失败，请稍后重试",
+    "distillationTriggerFailed": "手动执行规则蒸馏失败，请稍后重试",
+    "distillationRollbackFailed": "回滚规则蒸馏批次失败，请稍后重试"
   }
 }
