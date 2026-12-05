@@ -475,3 +475,67 @@ async fn offline_fallback_persists_safely_and_event_bus_drives_triage_e2e() {
         .expect("pre-signaled triage consumer must exit immediately")
         .expect("join ok");
 }
+
+#[tokio::test]
+async fn jso452_backfill_runs_l0_and_persists_otp_without_ai_or_bell() {
+    let service = TuulikService::new_in_memory().expect("svc").into_shared();
+    seed_account_and_msg(
+        &service,
+        "msg-bf-otp",
+        88,
+        "noreply@service.example",
+        "service.example",
+        "登录验证码",
+        "您的验证码是 849201，5分钟内有效。",
+    );
+
+    let l1_spy = Arc::new(StubDecisionSlot {
+        result: Err("must not be called".to_owned()),
+        calls: AtomicUsize::new(0),
+    });
+    let gen_spy = Arc::new(CapturingGenerativeSlot::new(false));
+    let bell = Arc::new(RecordingBellSink::default());
+    let pipeline = Arc::new(
+        TriagePipeline::new(service.clone(), bell.clone()).with_router(
+            Arc::new(AiRouter::new(
+                Some(l1_spy.clone()),
+                gen_spy.clone(),
+                0.85,
+            )),
+        ),
+    );
+
+    let outcomes = pipeline
+        .process_new_mail_event(&NewMailEvent {
+            account_id: "acc-1".to_owned(),
+            folder: "INBOX".to_owned(),
+            new_count: 1,
+            expunged_count: 0,
+            uid_validity_reset: false,
+            messages: vec![NewMailSummary {
+                remote_uid: 88,
+                from_email: "noreply@service.example".to_owned(),
+                from_name: None,
+                subject: "登录验证码".to_owned(),
+                snippet: "849201".to_owned(),
+                received_at: 1_700_000_188,
+            }],
+            synced_at_epoch: 1_700_000_200,
+            is_backfill: true,
+        })
+        .await;
+
+    assert_eq!(outcomes.len(), 1);
+    assert_eq!(outcomes[0].extracted_otp.as_deref(), Some("849201"));
+    assert_eq!(
+        l1_spy.calls.load(Ordering::SeqCst),
+        0,
+        "backfill must skip L1"
+    );
+    assert!(
+        bell.items().is_empty(),
+        "backfill must suppress BellDispatchSink notifications"
+    );
+    let detail = service.get_message_detail("msg-bf-otp").expect("detail");
+    assert!(detail.has_otp);
+}

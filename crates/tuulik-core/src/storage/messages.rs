@@ -644,6 +644,7 @@ impl Storage {
                 tx.execute(
                     "UPDATE messages
                      SET folder_role = ?2,
+                         remote_uid_valid = 0,
                          is_deleted_local = 0,
                          cleaned_at = COALESCE(cleaned_at, ?3)
                      WHERE id = ?1",
@@ -653,6 +654,7 @@ impl Storage {
                 tx.execute(
                     "UPDATE messages
                      SET folder_role = ?2,
+                         remote_uid_valid = 0,
                          is_deleted_local = 0,
                          cleaned_at = NULL
                      WHERE id = ?1",
@@ -1197,6 +1199,192 @@ fn validate_and_dedupe_ids(
     Ok(deduped)
 }
 
+#[derive(Clone, Debug)]
+struct ExistingMessageRow {
+    id: String,
+    remote_folder: String,
+    remote_uid_valid: i64,
+    folder_role: String,
+    remote_msg_id: Option<String>,
+}
+
+fn is_all_mail_folder_name(folder: &str) -> bool {
+    let decoded = super::decode_imap_mutf7_lossy(folder.trim());
+    let decoded_lower = decoded.trim().to_ascii_lowercase();
+    let leaf = decoded_lower
+        .rsplit(['/', '.'])
+        .next()
+        .map_or(decoded_lower.as_str(), str::trim);
+    matches!(
+        decoded_lower.as_str(),
+        "[gmail]/all mail"
+            | "[google mail]/all mail"
+            | "[gmail]/所有邮件"
+            | "[google mail]/所有邮件"
+            | "all mail"
+            | "所有邮件"
+            | "所有郵件"
+    ) || matches!(
+        leaf,
+        "all mail"
+            | "所有邮件"
+            | "所有郵件"
+            | "alle nachrichten"
+            | "tous les messages"
+            | "tutti i messaggi"
+            | "todos"
+    )
+}
+
+fn map_existing_message_row(
+    row: &rusqlite::Row<'_>,
+) -> rusqlite::Result<ExistingMessageRow> {
+    Ok(ExistingMessageRow {
+        id: row.get(0)?,
+        remote_folder: row.get(1)?,
+        remote_uid_valid: row.get(2)?,
+        folder_role: row.get(3)?,
+        remote_msg_id: row.get(4)?,
+    })
+}
+
+fn find_existing_at_coords(
+    conn: &rusqlite::Connection,
+    account_id: &str,
+    remote_folder: &str,
+    remote_uid: u32,
+) -> Result<Option<ExistingMessageRow>, CoreError> {
+    conn.query_row(
+        "SELECT id, remote_folder, remote_uid_valid, folder_role, remote_msg_id
+         FROM messages
+         WHERE account_id = ?1
+           AND remote_folder = ?2
+           AND remote_uid = ?3
+         LIMIT 1",
+        params![account_id, remote_folder, i64::from(remote_uid)],
+        map_existing_message_row,
+    )
+    .optional()
+    .map_err(CoreError::from)
+}
+
+fn find_existing_by_dedup(
+    conn: &rusqlite::Connection,
+    account_id: &str,
+    remote_folder: &str,
+    incoming_role: &str,
+    remote_msg_id: Option<&str>,
+    rfc_message_id: Option<&str>,
+) -> Result<Option<ExistingMessageRow>, CoreError> {
+    if let Some(rmid) = remote_msg_id
+        && let Some(found) = conn
+            .query_row(
+                "SELECT id, remote_folder, remote_uid_valid, folder_role, remote_msg_id
+                 FROM messages
+                 WHERE account_id = ?1
+                   AND remote_msg_id = ?2
+                   AND folder_role != 'expunged'
+                 ORDER BY
+                    (folder_role = 'archive' AND (
+                        remote_msg_id IS NOT NULL
+                        OR lower(remote_folder) IN (
+                            '[gmail]/all mail', '[google mail]/all mail', 'all mail'
+                        )
+                        OR lower(remote_folder) LIKE '[gmail]/%'
+                        OR lower(remote_folder) LIKE '[google mail]/%'
+                        OR remote_folder = '所有邮件'
+                    )) ASC,
+                    (remote_folder = ?3) DESC,
+                    created_at ASC,
+                    id ASC
+                 LIMIT 1",
+                params![account_id, rmid, remote_folder],
+                map_existing_message_row,
+            )
+            .optional()?
+    {
+        return Ok(Some(found));
+    }
+
+    if incoming_role == "sent"
+        && let Some(rfc_id) = rfc_message_id
+        && let Some(found) = conn
+            .query_row(
+                "SELECT id, remote_folder, remote_uid_valid, folder_role, remote_msg_id
+                 FROM messages
+                 WHERE account_id = ?1
+                   AND remote_folder = 'LOCAL_SENT'
+                   AND rfc_message_id = ?2
+                 ORDER BY created_at ASC, id ASC
+                 LIMIT 1",
+                params![account_id, rfc_id],
+                map_existing_message_row,
+            )
+            .optional()?
+    {
+        return Ok(Some(found));
+    }
+
+    Ok(None)
+}
+
+fn has_active_mutation_for_message(
+    conn: &rusqlite::Connection,
+    account_id: &str,
+    message_id: &str,
+) -> Result<bool, CoreError> {
+    let mut stmt = conn.prepare(
+        "SELECT message_ids_json
+         FROM mutation_queue
+         WHERE account_id = ?1
+           AND status IN ('pending', 'in_flight')",
+    )?;
+    let rows =
+        stmt.query_map(params![account_id], |row| row.get::<_, String>(0))?;
+    for json_res in rows {
+        let json = json_res?;
+        if let Ok(ids) = serde_json::from_str::<Vec<String>>(&json)
+            && ids.iter().any(|id| id == message_id)
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn vacate_colliding_coordinate_row(
+    conn: &rusqlite::Connection,
+    occupant: &ExistingMessageRow,
+    incoming_remote_msg_id: Option<&str>,
+) -> Result<(), CoreError> {
+    // In-place UPDATE only (NEVER DELETE) so SQLite `ON DELETE CASCADE` never
+    // removes child `analysis_records` or audit/reply rows.
+    let parked_folder = format!("__UID_PARKED__:{}", occupant.id);
+    let is_legacy_duplicate = occupant.remote_msg_id.is_none()
+        || (incoming_remote_msg_id.is_some()
+            && occupant.remote_msg_id.as_deref() == incoming_remote_msg_id);
+    if is_legacy_duplicate {
+        conn.execute(
+            "UPDATE messages
+             SET remote_folder = ?2,
+                 remote_uid_valid = 0,
+                 is_deleted_local = 1,
+                 folder_role = 'expunged'
+             WHERE id = ?1",
+            params![occupant.id, parked_folder],
+        )?;
+    } else {
+        conn.execute(
+            "UPDATE messages
+             SET remote_folder = ?2,
+                 remote_uid_valid = 0
+             WHERE id = ?1",
+            params![occupant.id, parked_folder],
+        )?;
+    }
+    Ok(())
+}
+
 fn upsert_message_on_conn(
     conn: &rusqlite::Connection,
     msg: &NewMessageRecord,
@@ -1219,55 +1407,190 @@ fn upsert_message_on_conn(
     let attachments_json = serde_json::to_string(&msg.attachments)?;
     let subject_fingerprint = compute_subject_fingerprint(&msg.subject);
     let folder_role = msg.folder_role.unwrap_or(FolderRole::Inbox).as_str();
+    let incoming_remote_msg_id = msg
+        .remote_msg_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let incoming_rfc_id = msg
+        .rfc_message_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    let row_by_coords = find_existing_at_coords(
+        conn,
+        &msg.account_id,
+        remote_folder,
+        u32::try_from(msg.remote_uid).unwrap_or(0),
+    )?;
+    let row_by_dedup = find_existing_by_dedup(
+        conn,
+        &msg.account_id,
+        remote_folder,
+        folder_role,
+        incoming_remote_msg_id,
+        incoming_rfc_id,
+    )?;
+
+    let (target_opt, occupant_opt) = match (row_by_dedup, row_by_coords) {
+        (Some(dedup), Some(coords)) if dedup.id != coords.id => {
+            (Some(dedup), Some(coords))
+        }
+        (Some(dedup), _) => (Some(dedup), None),
+        (None, Some(coords)) => (Some(coords), None),
+        (None, None) => (None, None),
+    };
+
+    let Some(target) = target_opt else {
+        conn.execute(
+            "INSERT INTO messages (
+                id, account_id, remote_folder, remote_uid, remote_uid_valid,
+                thread_id, rfc_message_id, reply_to_email, in_reply_to,
+                references_header, from_name, from_email, from_domain, to_json,
+                cc_json, subject, subject_fingerprint, snippet, body_text,
+                body_html_sanitized, has_remote_images, remote_image_count,
+                attachments_json, list_id, list_unsubscribe, list_unsub_post,
+                folder_role, remote_msg_id, body_truncated, is_read, is_starred,
+                category_id, urgency, triage_source, received_at, created_at
+            ) VALUES (
+                ?1, ?2, ?3, ?4, 1, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14,
+                ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27,
+                ?28, ?29, ?30, ?31, ?32, ?33, ?34, ?34
+            )",
+            params![
+                msg.id,
+                msg.account_id,
+                remote_folder,
+                msg.remote_uid,
+                msg.thread_id,
+                msg.rfc_message_id,
+                msg.reply_to_email,
+                msg.in_reply_to,
+                msg.references_header,
+                msg.from_name,
+                msg.from_email,
+                msg.from_domain,
+                to_json,
+                cc_json,
+                msg.subject,
+                subject_fingerprint,
+                msg.snippet,
+                msg.body_text,
+                sanitized_html,
+                i32::from(has_remote_images),
+                i64::try_from(remote_image_count).unwrap_or(i64::MAX),
+                attachments_json,
+                msg.list_id,
+                msg.list_unsubscribe,
+                msg.list_unsub_post,
+                folder_role,
+                incoming_remote_msg_id,
+                i32::from(msg.body_truncated),
+                i32::from(msg.is_read),
+                i32::from(msg.is_starred),
+                msg.category_id,
+                msg.urgency.as_str(),
+                msg.triage_source.as_str(),
+                msg.received_at,
+            ],
+        )?;
+        return Ok(());
+    };
+
+    let has_active_mutation =
+        has_active_mutation_for_message(conn, &msg.account_id, &target.id)?;
+    let incoming_is_all_mail = folder_role == "archive"
+        && (is_all_mail_folder_name(remote_folder)
+            || incoming_remote_msg_id.is_some());
+    let existing_is_all_mail = target.folder_role == "archive"
+        && (is_all_mail_folder_name(&target.remote_folder)
+            || target.remote_msg_id.is_some());
+
+    // Ownership priority:
+    // 1. Local unplayed mutations (`pending`/`in_flight` or `remote_uid_valid == 0`)
+    //    win over server state; if queue is empty AND sync source matches local
+    //    `folder_role`, allow self-healing `remote_uid_valid = 1`.
+    // 2. Named folders win over `[Gmail]/All Mail` pure archive.
+    let can_self_heal = !has_active_mutation
+        && target.remote_uid_valid == 0
+        && target.folder_role == folder_role;
+    let locked_by_local =
+        has_active_mutation || (target.remote_uid_valid == 0 && !can_self_heal);
+    let suppressed_by_named_folder =
+        incoming_is_all_mail && !existing_is_all_mail;
+
+    if locked_by_local || suppressed_by_named_folder {
+        if let Some(occupant) = occupant_opt
+            && !has_active_mutation_for_message(
+                conn,
+                &msg.account_id,
+                &occupant.id,
+            )?
+            && suppressed_by_named_folder
+        {
+            vacate_colliding_coordinate_row(
+                conn,
+                &occupant,
+                incoming_remote_msg_id,
+            )?;
+        }
+        conn.execute(
+            "UPDATE messages
+             SET remote_msg_id = COALESCE(messages.remote_msg_id, ?2),
+                 rfc_message_id = COALESCE(messages.rfc_message_id, ?3)
+             WHERE id = ?1",
+            params![target.id, incoming_remote_msg_id, msg.rfc_message_id],
+        )?;
+        return Ok(());
+    }
+
+    if let Some(occupant) = occupant_opt {
+        vacate_colliding_coordinate_row(
+            conn,
+            &occupant,
+            incoming_remote_msg_id,
+        )?;
+    }
 
     conn.execute(
-        "INSERT INTO messages (
-            id, account_id, remote_folder, remote_uid, remote_uid_valid,
-            thread_id, rfc_message_id, reply_to_email, in_reply_to,
-            references_header, from_name, from_email, from_domain, to_json,
-            cc_json, subject, subject_fingerprint, snippet, body_text,
-            body_html_sanitized, has_remote_images, remote_image_count,
-            attachments_json, list_id, list_unsubscribe, list_unsub_post,
-            folder_role, remote_msg_id, body_truncated, is_read, is_starred,
-            category_id, urgency, triage_source, received_at, created_at
-        ) VALUES (
-            ?1, ?2, ?3, ?4, 1, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14,
-            ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27,
-            ?28, ?29, ?30, ?31, ?32, ?33, ?34, ?34
-        )
-        ON CONFLICT(account_id, remote_folder, remote_uid) DO UPDATE SET
-            remote_uid_valid = 1,
-            thread_id = excluded.thread_id,
-            rfc_message_id = COALESCE(excluded.rfc_message_id, messages.rfc_message_id),
-            reply_to_email = COALESCE(excluded.reply_to_email, messages.reply_to_email),
-            in_reply_to = COALESCE(excluded.in_reply_to, messages.in_reply_to),
-            references_header = COALESCE(excluded.references_header, messages.references_header),
-            from_name = excluded.from_name,
-            from_email = excluded.from_email,
-            from_domain = excluded.from_domain,
-            to_json = excluded.to_json,
-            cc_json = excluded.cc_json,
-            subject = excluded.subject,
-            subject_fingerprint = excluded.subject_fingerprint,
-            snippet = excluded.snippet,
-            body_text = excluded.body_text,
-            body_html_sanitized = excluded.body_html_sanitized,
-            has_remote_images = excluded.has_remote_images,
-            remote_image_count = excluded.remote_image_count,
-            attachments_json = excluded.attachments_json,
-            list_id = COALESCE(excluded.list_id, messages.list_id),
-            list_unsubscribe = COALESCE(excluded.list_unsubscribe, messages.list_unsubscribe),
-            list_unsub_post = COALESCE(excluded.list_unsub_post, messages.list_unsub_post),
-            remote_msg_id = COALESCE(excluded.remote_msg_id, messages.remote_msg_id),
-            body_truncated = excluded.body_truncated,
-            is_read = excluded.is_read,
-            is_starred = excluded.is_starred,
-            received_at = excluded.received_at",
+        "UPDATE messages
+         SET remote_folder = ?2,
+             remote_uid = ?3,
+             remote_uid_valid = 1,
+             folder_role = ?4,
+             thread_id = ?5,
+             rfc_message_id = COALESCE(?6, messages.rfc_message_id),
+             reply_to_email = COALESCE(?7, messages.reply_to_email),
+             in_reply_to = COALESCE(?8, messages.in_reply_to),
+             references_header = COALESCE(?9, messages.references_header),
+             from_name = ?10,
+             from_email = ?11,
+             from_domain = ?12,
+             to_json = ?13,
+             cc_json = ?14,
+             subject = ?15,
+             subject_fingerprint = ?16,
+             snippet = ?17,
+             body_text = ?18,
+             body_html_sanitized = ?19,
+             has_remote_images = ?20,
+             remote_image_count = ?21,
+             attachments_json = ?22,
+             list_id = COALESCE(?23, messages.list_id),
+             list_unsubscribe = COALESCE(?24, messages.list_unsubscribe),
+             list_unsub_post = COALESCE(?25, messages.list_unsub_post),
+             remote_msg_id = COALESCE(?26, messages.remote_msg_id),
+             body_truncated = ?27,
+             is_read = ?28,
+             is_starred = ?29,
+             received_at = ?30
+         WHERE id = ?1",
         params![
-            msg.id,
-            msg.account_id,
+            target.id,
             remote_folder,
             msg.remote_uid,
+            folder_role,
             msg.thread_id,
             msg.rfc_message_id,
             msg.reply_to_email,
@@ -1289,14 +1612,10 @@ fn upsert_message_on_conn(
             msg.list_id,
             msg.list_unsubscribe,
             msg.list_unsub_post,
-            folder_role,
-            msg.remote_msg_id,
+            incoming_remote_msg_id,
             i32::from(msg.body_truncated),
             i32::from(msg.is_read),
             i32::from(msg.is_starred),
-            msg.category_id,
-            msg.urgency.as_str(),
-            msg.triage_source.as_str(),
             msg.received_at,
         ],
     )?;

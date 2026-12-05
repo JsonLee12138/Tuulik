@@ -652,6 +652,7 @@ async fn live_imap_sync_executor_single_flight_oauth_refresh_and_revocation() {
         uid_validity: None,
         highest_modseq: None,
         last_seen_uid: 0,
+        ..SyncCheckpoint::default()
     };
 
     // 1. Five concurrent syncs coalesce into ONE single-flight refresh, write
@@ -2577,10 +2578,12 @@ fn jso451_persist_sync_batch_preserves_backfill_progress_until_uidvalidity_reset
             uid_validity: Some(42),
             highest_modseq: Some(105),
             last_seen_uid: 510,
+            ..SyncCheckpoint::default()
         },
         messages: Vec::new(),
         expunged_uids: Vec::new(),
         uid_validity_reset: false,
+        is_backfill: false,
     };
     crate::sync_runner::persist_sync_batch(&svc, "acc-daemon-cp", &batch_inc)
         .expect("persist incremental sync");
@@ -2601,10 +2604,12 @@ fn jso451_persist_sync_batch_preserves_backfill_progress_until_uidvalidity_reset
             uid_validity: Some(99),
             highest_modseq: Some(1),
             last_seen_uid: 10,
+            ..SyncCheckpoint::default()
         },
         messages: Vec::new(),
         expunged_uids: Vec::new(),
         uid_validity_reset: true,
+        is_backfill: false,
     };
     crate::sync_runner::persist_sync_batch(&svc, "acc-daemon-cp", &batch_reset)
         .expect("persist uidvalidity reset sync");

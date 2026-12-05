@@ -3128,6 +3128,7 @@ pub(crate) mod tests {
                 uid_validity: None,
                 highest_modseq: None,
                 last_seen_uid: 0,
+                ..SyncCheckpoint::default()
             },
             None,
         )

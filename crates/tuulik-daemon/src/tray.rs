@@ -15,9 +15,7 @@ use tuulik_core::{
 };
 
 use crate::sync_runner::{AccountSyncExecutor, run_account_sync};
-use crate::sync_supervisor::{
-    DEFAULT_MANUAL_SYNC_TIMEOUT, SupervisorSnapshot, SyncSupervisorHandle,
-};
+use crate::sync_supervisor::{SupervisorSnapshot, SyncSupervisorHandle};
 
 /// Stable tray menu item IDs shared between `tuulik-daemon` and `tuulik-app`.
 pub const TRAY_ITEM_STATUS: &str = "sync_status";
@@ -230,10 +228,8 @@ impl TrayActionDispatcher {
             TrayAction::OpenMainWindow => Ok(TrayActionResult::OpenMainWindow),
             TrayAction::SyncAllNow => {
                 if let Some(sup) = &self.supervisor {
-                    let sync_response = sup.request_sync_blocking(
-                        None,
-                        DEFAULT_MANUAL_SYNC_TIMEOUT,
-                    )?;
+                    let sync_response =
+                        sup.request_sync_async(None, None, false)?;
                     return Ok(TrayActionResult::SyncTriggered {
                         supervisor_notified: true,
                         sync_response: Some(sync_response),

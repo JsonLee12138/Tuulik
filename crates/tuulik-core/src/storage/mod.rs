@@ -21,7 +21,7 @@ use rusqlite::Connection;
 
 pub use self::accounts::{
     AccountSyncRecord, MailEventRecord, SyncCheckpointRecord,
-    sanitize_account_error_message,
+    sanitize_account_error_message, sanitize_account_sync_error_for_display,
 };
 pub use self::analytics::AiWindowStats;
 pub use self::approvals::ApprovalRecord;
@@ -116,4 +116,71 @@ pub(super) fn parse_db_enum<T>(
             format!("unrecognized database enum value `{raw}`").into(),
         )
     })
+}
+
+/// Lossy RFC 3501 §5.1.3 Modified UTF-7 decoder for IMAP folder name matching
+/// inside `tuulik-core` without introducing a crate dependency on `tuulik-mail`.
+pub(super) fn decode_imap_mutf7_lossy(raw: &str) -> String {
+    fn decode_mod_b64(slice: &[u8]) -> Option<Vec<u16>> {
+        let mut out_bytes = Vec::new();
+        let mut acc = 0_u32;
+        let mut bits = 0_u8;
+        for &b in slice {
+            let val = match b {
+                b'A'..=b'Z' => u32::from(b - b'A'),
+                b'a'..=b'z' => u32::from(b - b'a') + 26,
+                b'0'..=b'9' => u32::from(b - b'0') + 52,
+                b'+' => 62,
+                b',' => 63,
+                _ => return None,
+            };
+            acc = (acc << 6) | val;
+            bits += 6;
+            if bits >= 8 {
+                bits -= 8;
+                out_bytes.push(((acc >> bits) & 0xFF) as u8);
+            }
+        }
+        if out_bytes.is_empty() || out_bytes.len() % 2 != 0 {
+            return None;
+        }
+        Some(
+            out_bytes
+                .chunks_exact(2)
+                .map(|c| u16::from_be_bytes([c[0], c[1]]))
+                .collect(),
+        )
+    }
+
+    if !raw.contains('&') {
+        return raw.to_owned();
+    }
+    let bytes = raw.as_bytes();
+    let mut out = String::with_capacity(raw.len());
+    let mut i = 0_usize;
+    while i < bytes.len() {
+        if bytes[i] != b'&' {
+            let start = i;
+            while i < bytes.len() && bytes[i] != b'&' {
+                i += 1;
+            }
+            out.push_str(&String::from_utf8_lossy(&bytes[start..i]));
+            continue;
+        }
+        let Some(rel_end) = bytes[i + 1..].iter().position(|&b| b == b'-')
+        else {
+            out.push_str(&String::from_utf8_lossy(&bytes[i..]));
+            break;
+        };
+        let end = i + 1 + rel_end;
+        if end == i + 1 {
+            out.push('&');
+        } else if let Some(units) = decode_mod_b64(&bytes[i + 1..end]) {
+            out.push_str(&String::from_utf16_lossy(&units));
+        } else {
+            out.push_str(&String::from_utf8_lossy(&bytes[i..=end]));
+        }
+        i = end + 1;
+    }
+    out
 }

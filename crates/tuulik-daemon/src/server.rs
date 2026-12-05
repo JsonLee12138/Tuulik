@@ -591,6 +591,8 @@ impl DaemonServer {
         let mutation_executor_override =
             config.mutation_executor_override.clone();
 
+        let _ = service.recover_stale_syncing_accounts();
+
         let should_start_supervisor = config
             .enable_supervisor
             .unwrap_or_else(|| config.sync_executor_override.is_none());

@@ -481,6 +481,12 @@ impl TuulikService {
         )
     }
 
+    /// Clear crash-leftover `syncing` status to `idle` on daemon startup.
+    pub fn recover_stale_syncing_accounts(&self) -> Result<usize, CoreError> {
+        self.lock_storage()?
+            .recover_stale_syncing_accounts(unix_now_secs())
+    }
+
     /// Fetch persisted sync checkpoint for `(account_id, folder)`.
     pub fn get_sync_checkpoint(
         &self,
@@ -1543,6 +1549,22 @@ impl TuulikService {
         message_id: &str,
     ) -> Result<Option<TriageMessageSnapshot>, CoreError> {
         self.lock_storage()?.get_message_for_triage(message_id)
+    }
+
+    /// Load message snapshots for `(account_id, remote_folder, remote_uids)`
+    /// arrived in a sync batch.
+    pub fn list_messages_for_triage_by_folder_uids(
+        &self,
+        account_id: &str,
+        remote_folder: &str,
+        remote_uids: &[u32],
+    ) -> Result<Vec<TriageMessageSnapshot>, CoreError> {
+        self.lock_storage()?
+            .list_messages_for_triage_by_folder_uids(
+                account_id,
+                remote_folder,
+                remote_uids,
+            )
     }
 
     /// Load message snapshots for `(account_id, remote_uids)` arrived in a sync

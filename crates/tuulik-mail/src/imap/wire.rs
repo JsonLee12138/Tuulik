@@ -19,6 +19,11 @@ pub(crate) const MAX_IMAP_LITERALS_PER_ITEM: usize = 32;
 /// (`64 MiB`).
 pub(crate) const MAX_IMAP_BATCH_BYTES: usize = 64 << 20;
 
+/// Maximum cumulative literal bytes buffered across a single byte-packed IMAP
+/// fetch slice (`16 MiB`), providing hard protection when a server under-reports
+/// `RFC822.SIZE`.
+pub(crate) const MAX_IMAP_SLICE_BYTES: usize = 16 << 20;
+
 /// Maximum untagged response items allowed in a single IMAP command or sync
 /// batch to prevent unbounded memory growth from malicious/broken servers.
 pub(crate) const MAX_IMAP_UNTAGGED_ITEMS: usize = 65_536;
@@ -29,6 +34,7 @@ pub(crate) const MAX_IMAP_UNTAGGED_ITEMS: usize = 65_536;
 pub(crate) struct ReadBudget {
     pub(crate) remaining_literal_bytes: usize,
     pub(crate) remaining_untagged_items: usize,
+    pub(crate) limit_bytes: usize,
 }
 
 impl ReadBudget {
@@ -36,6 +42,15 @@ impl ReadBudget {
         Self {
             remaining_literal_bytes: MAX_IMAP_BATCH_BYTES,
             remaining_untagged_items: MAX_IMAP_UNTAGGED_ITEMS,
+            limit_bytes: MAX_IMAP_BATCH_BYTES,
+        }
+    }
+
+    pub(crate) const fn slice_default() -> Self {
+        Self {
+            remaining_literal_bytes: MAX_IMAP_SLICE_BYTES,
+            remaining_untagged_items: MAX_IMAP_UNTAGGED_ITEMS,
+            limit_bytes: MAX_IMAP_SLICE_BYTES,
         }
     }
 
@@ -60,7 +75,8 @@ impl ReadBudget {
         }
         if len > self.remaining_literal_bytes {
             return Err(MailError::Protocol(format!(
-                "IMAP sync batch exceeded {MAX_IMAP_BATCH_BYTES} byte ceiling"
+                "IMAP sync batch exceeded {} byte ceiling",
+                self.limit_bytes
             )));
         }
         self.remaining_literal_bytes -= len;
@@ -68,20 +84,28 @@ impl ReadBudget {
     }
 }
 
+pub fn is_literal_budget_exceeded(err: &MailError) -> bool {
+    matches!(
+        err,
+        MailError::Protocol(msg)
+            if msg.contains("byte ceiling") || msg.contains("exceeds ceiling")
+    )
+}
+
 /// Single IMAP literal paired with the attribute context that preceded `{N}`
 /// (e.g. `BODY[]`, `RFC822`, `X-GM-LABELS`).
 #[derive(Debug, Clone)]
-pub(crate) struct ImapLiteral {
-    pub(crate) attr_context: String,
-    pub(crate) bytes: Vec<u8>,
+pub struct ImapLiteral {
+    pub attr_context: String,
+    pub bytes: Vec<u8>,
 }
 
 /// One logical IMAP response item: either an untagged line/fetch with optional
 /// embedded literals or a tagged completion line.
 #[derive(Debug, Clone)]
-pub(crate) struct ImapResponseItem {
-    pub(crate) header: String,
-    pub(crate) literals: Vec<ImapLiteral>,
+pub struct ImapResponseItem {
+    pub header: String,
+    pub literals: Vec<ImapLiteral>,
 }
 
 #[derive(Debug)]

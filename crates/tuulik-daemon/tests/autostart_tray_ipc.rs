@@ -92,6 +92,7 @@ impl AccountSyncExecutor for CountingSyncExecutor {
             messages: Vec::new(),
             expunged_uids: Vec::new(),
             uid_validity_reset: false,
+            is_backfill: false,
         })
     }
 }

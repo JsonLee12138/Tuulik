@@ -145,7 +145,7 @@ pub use storage::{
     FinalizeQuickReplyInput, LOCAL_SENT_REMOTE_FOLDER, MAX_QUICK_REPLY_CHARS,
     MailEventRecord, PrepareQuickReplyOutcome, PreparedQuickReply, Storage,
     StoredMessageHtml, SyncCheckpointRecord, build_sanitized_html_url,
-    sanitize_account_error_message,
+    sanitize_account_error_message, sanitize_account_sync_error_for_display,
 };
 pub use triage::{
     CategoryPromptRecord, CorrectionMemoryRecord, EnabledHardRule,

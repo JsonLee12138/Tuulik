@@ -726,6 +726,7 @@ impl AccountSyncExecutor for StaticSyncExecutor {
                 uid_validity: Some(500),
                 highest_modseq: Some(10),
                 last_seen_uid: 1,
+                ..tuulik_mail::SyncCheckpoint::default()
             },
             messages: vec![tuulik_mail::FetchedEnvelope {
                 remote_uid: 1,
@@ -753,9 +754,11 @@ impl AccountSyncExecutor for StaticSyncExecutor {
                 is_read: false,
                 is_starred: false,
                 received_at: 1_700_000_999,
+                ..tuulik_mail::FetchedEnvelope::default()
             }],
             expunged_uids: Vec::new(),
             uid_validity_reset: false,
+            is_backfill: false,
         })
     }
 }
@@ -926,6 +929,7 @@ fn ipc_reconnect_excludes_timeouts_and_slow_sync_does_not_block_ui_reads() {
                 messages: Vec::new(),
                 expunged_uids: Vec::new(),
                 uid_validity_reset: false,
+                is_backfill: false,
             })
         }
     }

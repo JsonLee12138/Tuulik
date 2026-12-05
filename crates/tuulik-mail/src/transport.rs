@@ -46,6 +46,12 @@ pub struct SyncCheckpoint {
     pub uid_validity: Option<u32>,
     pub highest_modseq: Option<u64>,
     pub last_seen_uid: u32,
+    #[serde(default)]
+    pub initial_sync_completed: bool,
+    #[serde(default)]
+    pub backfill_oldest_uid: Option<u32>,
+    #[serde(default)]
+    pub backfill_target_uid: Option<u32>,
 }
 
 /// Discovered remote folder returned by `LIST`.
@@ -71,11 +77,13 @@ pub struct FetchedAttachmentMeta {
 
 /// Fetched message envelope & parsed body returned by [`MailTransport`] or
 /// async IMAP sync.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FetchedEnvelope {
     pub remote_uid: u32,
     pub message_id: Option<String>,
+    #[serde(default)]
+    pub remote_msg_id: Option<String>,
     #[serde(default)]
     pub reply_to_email: Option<String>,
     #[serde(default)]
@@ -111,11 +119,15 @@ pub struct FetchedEnvelope {
     pub is_read: bool,
     #[serde(default)]
     pub is_starred: bool,
+    #[serde(default)]
+    pub body_truncated: bool,
+    #[serde(default)]
+    pub internal_date_epoch: Option<i64>,
     pub received_at: i64,
 }
 
 /// Output of one incremental sync step.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SyncBatch {
     pub next_checkpoint: SyncCheckpoint,
@@ -125,6 +137,10 @@ pub struct SyncBatch {
     /// must be rebuilt from scratch.
     #[serde(default)]
     pub uid_validity_reset: bool,
+    /// True when this batch belongs to background historical backfill or lazy
+    /// secondary-folder pagination (zero AI L1/L2 & zero notification sounds).
+    #[serde(default)]
+    pub is_backfill: bool,
 }
 
 /// Outbound SMTP/JMAP message payload.
@@ -353,10 +369,14 @@ impl MailTransport for MockMailTransport {
                 uid_validity: checkpoint.uid_validity.or(Some(1)),
                 highest_modseq: checkpoint.highest_modseq.map(|m| m + 1),
                 last_seen_uid: next_uid,
+                initial_sync_completed: true,
+                backfill_oldest_uid: checkpoint.backfill_oldest_uid,
+                backfill_target_uid: checkpoint.backfill_target_uid,
             },
             messages: new_msgs,
             expunged_uids: Vec::new(),
             uid_validity_reset: false,
+            is_backfill: false,
         })
     }
 

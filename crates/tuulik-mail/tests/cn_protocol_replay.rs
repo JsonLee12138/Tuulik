@@ -107,6 +107,14 @@ async fn spawn_netease_mock_imap(
                                 .write_all(resp.as_bytes())
                                 .await;
                         }
+                    } else if upper.starts_with("FETCH ")
+                        && upper.contains("(UID)")
+                    {
+                        let resp = format!(
+                            "* 1 FETCH (UID 1)\r\n{tag} OK FETCH completed\r\n"
+                        );
+                        let _ =
+                            reader.get_mut().write_all(resp.as_bytes()).await;
                     } else if upper.starts_with("UID FETCH ") {
                         let head = format!(
                             "* 1 FETCH (UID 1 FLAGS () BODY[] {{{}}}\r\n",
@@ -193,6 +201,7 @@ async fn replay_1_netease_rejects_without_rfc2971_id_and_succeeds_with_policy()
             uid_validity: None,
             highest_modseq: None,
             last_seen_uid: 0,
+            ..SyncCheckpoint::default()
         },
         &limiter,
     )
