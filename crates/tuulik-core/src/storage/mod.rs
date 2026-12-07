@@ -7,6 +7,7 @@
 mod accounts;
 mod analytics;
 mod approvals;
+mod categories;
 mod config;
 mod credentials;
 mod messages;
@@ -26,6 +27,10 @@ pub use self::accounts::{
 pub use self::analytics::AiWindowStats;
 pub use self::approvals::ApprovalRecord;
 pub(crate) use self::approvals::get_approval_policy_on_conn;
+pub(crate) use self::categories::{
+    apply_category_delete_tx, apply_category_update_tx,
+    resolve_fallback_category_tx,
+};
 pub use self::credentials::CredentialMetadataRecord;
 #[cfg(test)]
 pub(crate) use self::messages::build_list_messages_query_sql;

@@ -68,11 +68,6 @@ pub const MCP_TOOL_CATALOG: &[McpToolSpec] = &[
         description: "Create a custom email category",
     },
     McpToolSpec {
-        name: "update_category",
-        tier: McpToolTier::L2ReversibleWrite,
-        description: "Update category prompt or default urgency",
-    },
-    McpToolSpec {
         name: "classify_messages",
         tier: McpToolTier::L2ReversibleWrite,
         description: "Reclassify messages with audit trail",
@@ -92,7 +87,17 @@ pub const MCP_TOOL_CATALOG: &[McpToolSpec] = &[
         tier: McpToolTier::L2ReversibleWrite,
         description: "Reversibly move non-protected messages to trash",
     },
-    // L3: High-risk irreversible operations (batched approval_queue)
+    // L3: High-risk or confirmation-required operations (approval_queue)
+    McpToolSpec {
+        name: "update_category",
+        tier: McpToolTier::L3HighRiskApproval,
+        description: "Queue category update for human confirmation",
+    },
+    McpToolSpec {
+        name: "delete_category",
+        tier: McpToolTier::L3HighRiskApproval,
+        description: "Queue category deletion for human confirmation",
+    },
     McpToolSpec {
         name: "expunge_messages",
         tier: McpToolTier::L3HighRiskApproval,

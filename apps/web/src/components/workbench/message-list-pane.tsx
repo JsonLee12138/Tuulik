@@ -557,7 +557,17 @@ export function MessageListPane({
       <header className="flex min-w-0 shrink-0 flex-col gap-2 border-b border-border px-3 py-2.5">
         <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
           <div className="flex min-w-0 flex-1 items-center gap-2">
-            <SidebarTrigger className="shrink-0" aria-label={t("pane.toggleSidebar")} />
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <SidebarTrigger
+                    className="shrink-0"
+                    aria-label={t("pane.toggleSidebar")}
+                  />
+                }
+              />
+              <TooltipContent side="bottom">{t("pane.toggleSidebar")}</TooltipContent>
+            </Tooltip>
             <div className="min-w-0">
               <div className="flex items-center gap-2">
                 <h1 className="truncate text-sm font-semibold tracking-tight text-foreground">
@@ -649,16 +659,23 @@ export function MessageListPane({
               />
             ) : (
               searchQuery && (
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon-xs"
-                  aria-label={t("pane.clearSearch")}
-                  onClick={() => onSearchChange("")}
-                  className="absolute top-1/2 right-1 -translate-y-1/2"
-                >
-                  <XIcon className="size-3" aria-hidden="true" />
-                </Button>
+                <Tooltip>
+                  <TooltipTrigger
+                    render={
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon-xs"
+                        aria-label={t("pane.clearSearch")}
+                        onClick={() => onSearchChange("")}
+                        className="absolute top-1/2 right-1 -translate-y-1/2"
+                      />
+                    }
+                  >
+                    <XIcon className="size-3" aria-hidden="true" />
+                  </TooltipTrigger>
+                  <TooltipContent side="bottom">{t("pane.clearSearch")}</TooltipContent>
+                </Tooltip>
               )
             )}
           </div>

@@ -11,8 +11,8 @@ use std::time::{Duration, Instant};
 use tuulik_core::{
     AI_CREDENTIAL_SERVICE, AiEngineConfigDto, AiSlotKind,
     CUSTOM_CREDENTIAL_SERVICE, DecisionSlotProvider, GenerativeSlotProvider,
-    LazyCredentialStore, ProbeAiSlotRequest, ProbeAiSlotResponseDto,
-    SecretString,
+    LazyCredentialStore, ListAiModelsRequest, ListAiModelsResponseDto,
+    ProbeAiSlotRequest, ProbeAiSlotResponseDto, SecretString,
 };
 
 use crate::decision::{
@@ -689,6 +689,138 @@ async fn probe_ai_cli_slot(
             available_models,
         },
     }
+}
+
+/// Fetch available models for either AI slot using the caller-provided
+/// endpoint + provider + unsaved inline `apiKey` (falling back to the saved
+/// `credentialId` secret resolved in process).
+pub fn list_ai_models_sync_with_secret(
+    request: &ListAiModelsRequest,
+    stored_secret: Option<SecretString>,
+    cancel: &CancelToken,
+    timeout: Duration,
+) -> Result<ListAiModelsResponseDto, AiError> {
+    let owned_req = request.clone();
+    let tok = cancel.clone();
+    let inline = request
+        .api_key
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(SecretString::new);
+    let effective_secret = inline.or(stored_secret);
+    run_async_blocking(async move {
+        list_ai_models_with_secret(
+            &owned_req,
+            effective_secret.as_ref(),
+            &tok,
+            timeout,
+        )
+        .await
+    })
+}
+
+/// Async model catalog fetch (`list_ai_models`) using explicit endpoint and
+/// inline or stored secret.
+pub async fn list_ai_models_with_secret(
+    request: &ListAiModelsRequest,
+    secret: Option<&SecretString>,
+    cancel: &CancelToken,
+    timeout: Duration,
+) -> Result<ListAiModelsResponseDto, AiError> {
+    let started = Instant::now();
+    let timeout_ms = u64::try_from(timeout.as_millis()).unwrap_or(10_000);
+    let provider = request.provider.trim();
+    let endpoint = request.endpoint.trim();
+
+    let api_key = secret.map_or("", SecretString::expose);
+    if matches!(request.slot, AiSlotKind::Decision) {
+        return match provider {
+            "jevApi" => {
+                let cfg =
+                    JevApiConfig::new(endpoint.to_owned(), "default", api_key)?
+                        .with_timeout_ms(timeout_ms);
+                let slot = JevApiSlot::new(cfg);
+                let (_health, models) = tokio::time::timeout(
+                    timeout,
+                    slot.probe_models_async(cancel),
+                )
+                .await
+                .map_err(|_| AiError::Timeout { timeout_ms })?
+                .map_err(|err| AiError::Unavailable {
+                    provider: "jevApi".to_owned(),
+                    reason: redact_secret(&err.to_string(), Some(api_key)),
+                })?;
+                Ok(ListAiModelsResponseDto {
+                    models,
+                    latency_ms: u64::try_from(started.elapsed().as_millis())
+                        .unwrap_or(u64::MAX),
+                })
+            }
+            "layaLocal" => {
+                let slot = LayaSidecarSlot::new(LayaSidecarConfig {
+                    endpoint_url: endpoint.to_owned(),
+                    model_name: "default".to_owned(),
+                    timeout_ms,
+                })?;
+                let (_health, models) = tokio::time::timeout(
+                    timeout,
+                    slot.probe_models_async(cancel),
+                )
+                .await
+                .map_err(|_| AiError::Timeout { timeout_ms })??;
+                Ok(ListAiModelsResponseDto {
+                    models,
+                    latency_ms: u64::try_from(started.elapsed().as_millis())
+                        .unwrap_or(u64::MAX),
+                })
+            }
+            _ => Ok(ListAiModelsResponseDto {
+                models: Vec::new(),
+                latency_ms: 0,
+            }),
+        };
+    }
+
+    let protocol = match provider {
+        "openai" => DirectApiProtocol::OpenAi,
+        "anthropic" => DirectApiProtocol::Anthropic,
+        "openaiCompatible" => DirectApiProtocol::OpenAiCompatible,
+        "ollama" => DirectApiProtocol::Ollama,
+        _ => {
+            return Ok(ListAiModelsResponseDto {
+                models: Vec::new(),
+                latency_ms: 0,
+            });
+        }
+    };
+    let direct_cfg = DirectApiConfig::new(
+        protocol,
+        endpoint.to_owned(),
+        "placeholder-probe-model",
+        api_key,
+    )?
+    .with_timeout_ms(timeout_ms);
+    let slot = DirectApiSlot::new(direct_cfg);
+    let models = tokio::time::timeout(timeout, slot.list_models_async(cancel))
+        .await
+        .map_err(|_| AiError::Timeout { timeout_ms })?
+        .map_err(|err| AiError::Unavailable {
+            provider: provider.to_owned(),
+            reason: redact_secret(&err.to_string(), Some(api_key)),
+        })?;
+    let mut ids = models
+        .into_iter()
+        .map(|m| m.id)
+        .filter(|id| id != "placeholder-probe-model")
+        .collect::<Vec<_>>();
+    ids.sort();
+    ids.dedup();
+    Ok(ListAiModelsResponseDto {
+        models: ids,
+        latency_ms: u64::try_from(started.elapsed().as_millis())
+            .unwrap_or(u64::MAX),
+    })
 }
 
 #[cfg(not(feature = "ai-cli"))]

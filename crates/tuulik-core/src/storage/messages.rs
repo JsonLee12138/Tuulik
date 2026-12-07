@@ -95,7 +95,9 @@ impl Storage {
             "SELECT
                 c.id,
                 c.name,
+                c.description_prompt,
                 c.default_urgency,
+                c.default_merge,
                 COALESCE(SUM(CASE
                     WHEN m.id IS NOT NULL
                          AND m.folder_role = 'inbox'
@@ -107,27 +109,35 @@ impl Storage {
                          AND m.folder_role = 'inbox'
                          AND m.is_deleted_local = 0
                     THEN 1 ELSE 0 END), 0) AS total_count,
-                c.color_token
+                c.color_token,
+                c.is_builtin,
+                c.sort_order
              FROM categories c
              LEFT JOIN messages m ON m.category_id = c.id
              GROUP BY c.id
              ORDER BY c.sort_order ASC, c.name ASC",
         )?;
         let rows = stmt.query_map([], |row| {
-            let urgency_raw: String = row.get(2)?;
-            let unread_i64: i64 = row.get(3)?;
-            let total_i64: i64 = row.get(4)?;
+            let urgency_raw: String = row.get(3)?;
+            let merge_int: i64 = row.get(4)?;
+            let unread_i64: i64 = row.get(5)?;
+            let total_i64: i64 = row.get(6)?;
+            let builtin_int: i64 = row.get(8)?;
             Ok(CategorySummaryDto {
                 id: row.get(0)?,
                 name: row.get(1)?,
+                description_prompt: row.get(2)?,
                 default_urgency: parse_db_enum(
-                    2,
+                    3,
                     &urgency_raw,
                     Urgency::from_db,
                 )?,
+                default_merge: merge_int != 0,
                 unread_count: unread_i64.max(0) as u32,
                 total_count: total_i64.max(0) as u32,
-                color_token: row.get(5)?,
+                color_token: row.get(7)?,
+                is_builtin: builtin_int != 0,
+                sort_order: row.get(9)?,
             })
         })?;
         rows.collect::<Result<Vec<_>, _>>().map_err(CoreError::from)

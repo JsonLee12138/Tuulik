@@ -48,6 +48,32 @@ const KDF_INFO: &[u8] = b"tuulik:device-credentials:v1";
 
 static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
+/// Compute a safe, non-reversible masked preview for display in the UI.
+///
+/// - JSON-structured OAuth payloads return `"OAuth ••••"`.
+/// - Length >= 12 reveals first 4 and last 4 characters (`sk-p••••9f2a`).
+/// - Length 8..=11 reveals first 2 and last 2 characters.
+/// - Shorter secrets return `"••••"`.
+pub fn mask_secret_preview(secret: &str) -> String {
+    let trimmed = secret.trim();
+    if trimmed.starts_with('{') && trimmed.ends_with('}') {
+        return "OAuth ••••".to_owned();
+    }
+    let chars: Vec<char> = trimmed.chars().collect();
+    let len = chars.len();
+    if len >= 12 {
+        let prefix: String = chars[..4].iter().collect();
+        let suffix: String = chars[len - 4..].iter().collect();
+        format!("{prefix}••••{suffix}")
+    } else if len >= 8 {
+        let prefix: String = chars[..2].iter().collect();
+        let suffix: String = chars[len - 2..].iter().collect();
+        format!("{prefix}••••{suffix}")
+    } else {
+        "••••".to_owned()
+    }
+}
+
 /// Wrapper around sensitive credential material that redacts [`fmt::Debug`]
 /// and zeroizes memory on drop.
 #[derive(Clone, PartialEq, Eq)]
@@ -232,6 +258,33 @@ impl LazyCredentialStore {
             }
         }
         Ok(keys)
+    }
+
+    /// Return masked previews for configured `(service, account)` pairs
+    /// without exposing plaintext secret values.
+    ///
+    /// Short-circuits with zero `KeyStore` calls when the encrypted file does
+    /// not exist yet.
+    pub fn list_configured_previews(
+        &self,
+    ) -> Result<BTreeMap<(String, String), String>, CoreError> {
+        let _guard =
+            self.io_lock.lock().map_err(|_| CoreError::LockPoisoned)?;
+        if !self.file_path.exists() {
+            return Ok(BTreeMap::new());
+        }
+        let subkey = self.derive_subkey()?;
+        let bundle = self.load_bundle_with_key(&subkey)?;
+        let mut previews = BTreeMap::new();
+        for (composite, secret) in &bundle.entries {
+            if let Some((service, account)) = composite.split_once('\0') {
+                previews.insert(
+                    (service.to_owned(), account.to_owned()),
+                    mask_secret_preview(secret),
+                );
+            }
+        }
+        Ok(previews)
     }
 
     fn derive_subkey(&self) -> Result<Zeroizing<[u8; 32]>, CoreError> {

@@ -11,6 +11,7 @@ import {
   type TuulikTransport,
 } from "@/services/transport";
 import { AiEnginePanel } from "./ai-engine-panel";
+import { GeneralSettingsPanel } from "./general-settings-panel";
 import { NotificationPolicyPanel } from "./notification-policy-panel";
 import { RulesMemoryPanel } from "./rules-memory-panel";
 
@@ -46,7 +47,7 @@ function renderWithProviders(
 
 describe("Phase 3A Settings Panels", () => {
   describe("AiEnginePanel", () => {
-    it("renders dual slots with zero v2 ACP options and zero plaintext API key inputs", async () => {
+    it("renders dual slots with zero ACP options and write-only API key input", async () => {
       renderWithProviders(
         <AiEnginePanel aiRoutingStatus={DEFAULT_MOCK_AI_ROUTING} />,
       );
@@ -58,22 +59,29 @@ describe("Phase 3A Settings Panels", () => {
         screen.getByText("L2 GenerativeSlot · System 2 生成式模型"),
       ).toBeInTheDocument();
 
-      // Strictly zero v2 ACP option anywhere
-      const genSelect = screen.getByLabelText(
-        "System 2 生成式提供方",
-      ) as HTMLSelectElement;
-      const optionValues = Array.from(genSelect.options).map((opt) => opt.value);
-      expect(optionValues).toEqual([
-        "openai",
-        "anthropic",
-        "openaiCompatible",
-        "ollama",
-        "aiCli",
+      // Zero ACP option in generative slot dropdown
+      const genSelect = screen.getByRole("combobox", {
+        name: "System 2 生成式提供方",
+      });
+      await userEvent.click(genSelect);
+      const genListbox = await screen.findByRole("listbox");
+      const optionLabels = within(genListbox)
+        .getAllByRole("option")
+        .map((opt) => opt.textContent?.trim());
+      expect(optionLabels).toEqual([
+        "OpenAI",
+        "Anthropic",
+        "OpenAI 兼容",
+        "Ollama 本地",
+        "本地 AI CLI",
       ]);
+      await userEvent.keyboard("{Escape}");
       expect(document.body.textContent?.toLowerCase()).not.toContain("acp");
 
-      // Zero plaintext secret / password inputs in AI config form
-      expect(document.querySelectorAll('input[type="password"]')).toHaveLength(0);
+      // API key input stays masked (password) and empty (never echoes stored secrets)
+      const passwordInputs = document.querySelectorAll('input[type="password"]');
+      expect(passwordInputs).toHaveLength(1);
+      expect((passwordInputs[0] as HTMLInputElement).value).toBe("");
 
       // Global preference prompt enforces 4000-char limit & live counter
       const promptArea = screen.getByLabelText("全局分类与提醒偏好说明");
@@ -83,15 +91,18 @@ describe("Phase 3A Settings Panels", () => {
       );
 
       // Credential dropdown lists configured credentials by ID reference
-      const genCredSelect = screen.getByLabelText(
-        "System 2 关联凭据",
-      ) as HTMLSelectElement;
-      expect(genCredSelect.value).toBe("ai.openai.generative");
+      const genCredTrigger = screen.getByRole("combobox", {
+        name: "System 2 关联凭据",
+      });
+      expect(genCredTrigger).toHaveTextContent(/ai\.openai\.generative/);
+      await userEvent.click(genCredTrigger);
+      const credListbox = await screen.findByRole("listbox");
       expect(
-        Array.from(genCredSelect.options).some(
-          (opt) => opt.value === "ai.openai.generative",
-        ),
-      ).toBe(true);
+        within(credListbox).getByRole("option", {
+          name: /ai\.openai\.generative/,
+        }),
+      ).toBeInTheDocument();
+      await userEvent.keyboard("{Escape}");
     });
 
     it("probes both slots, displays latencyMs and availableModels, and guards against stale probe races", async () => {
@@ -109,7 +120,7 @@ describe("Phase 3A Settings Panels", () => {
         );
 
       renderWithProviders(<AiEnginePanel />, transport);
-      await screen.findByLabelText("System 1 决策提供方");
+      await screen.findByRole("combobox", { name: "System 1 决策提供方" });
 
       // Trigger first slow probe on System 1
       await user.click(
@@ -121,7 +132,10 @@ describe("Phase 3A Settings Panels", () => {
       });
 
       // Switch provider before first probe resolves -> must invalidate stale response
-      await user.selectOptions(screen.getByLabelText("System 1 决策提供方"), "jevApi");
+      await user.click(
+        screen.getByRole("combobox", { name: "System 1 决策提供方" }),
+      );
+      await user.click(await screen.findByRole("option", { name: "Jev API" }));
 
       resolveStaleProbe({
         ok: true,
@@ -159,15 +173,23 @@ describe("Phase 3A Settings Panels", () => {
       const saveSpy = vi.spyOn(transport, "saveAiConfig");
 
       renderWithProviders(<AiEnginePanel />, transport);
-      await screen.findByLabelText("System 2 生成式提供方");
+      await screen.findByRole("combobox", { name: "System 2 生成式提供方" });
 
       // Switch System 2 to aiCli
-      await user.selectOptions(screen.getByLabelText("System 2 生成式提供方"), "aiCli");
-      expect(screen.getByLabelText("AI CLI 预设")).toHaveValue("agy");
+      await user.click(
+        screen.getByRole("combobox", { name: "System 2 生成式提供方" }),
+      );
+      await user.click(
+        await screen.findByRole("option", { name: "本地 AI CLI" }),
+      );
+      expect(
+        screen.getByRole("combobox", { name: "AI CLI 预设" }),
+      ).toHaveTextContent("agy (Antigravity CLI)");
       expect(screen.getByLabelText("AI CLI 命令路径")).toHaveValue("agy");
 
       // Switch preset to codex & add extra CLI args
-      await user.selectOptions(screen.getByLabelText("AI CLI 预设"), "codex");
+      await user.click(screen.getByRole("combobox", { name: "AI CLI 预设" }));
+      await user.click(await screen.findByRole("option", { name: "codex" }));
       expect(screen.getByLabelText("AI CLI 命令路径")).toHaveValue("codex");
 
       const argInput = screen.getByLabelText("新增 CLI 附加参数");
@@ -216,12 +238,13 @@ describe("Phase 3A Settings Panels", () => {
       const probeSpy = vi.spyOn(transport, "probeAiSlot");
 
       renderWithProviders(<AiEnginePanel />, transport);
-      await screen.findByLabelText("System 1 决策提供方");
+      await screen.findByRole("combobox", { name: "System 1 决策提供方" });
 
       // 1. Editing ONLY model keeps probe enabled and passes modelOverride
       const decisionModelInput = screen.getByLabelText("System 1 模型标识");
       await user.clear(decisionModelInput);
       await user.type(decisionModelInput, "laya-triage-3b-mlx");
+      await user.keyboard("{Escape}");
       const decisionProbeBtn = screen.getByRole("button", {
         name: "测试 System 1 连接与测速",
       });
@@ -234,9 +257,11 @@ describe("Phase 3A Settings Panels", () => {
       });
 
       // 2. Changing System 1 credentialId invalidates previous probe result and disables probing until saved
-      await user.selectOptions(
-        screen.getByLabelText("System 1 关联凭据"),
-        "ai.openai.generative",
+      await user.click(
+        screen.getByRole("combobox", { name: "System 1 关联凭据" }),
+      );
+      await user.click(
+        await screen.findByRole("option", { name: /ai\.openai\.generative/ }),
       );
       expect(screen.queryByText("18 ms")).not.toBeInTheDocument();
       expect(decisionProbeBtn).toBeDisabled();
@@ -251,12 +276,24 @@ describe("Phase 3A Settings Panels", () => {
       await user.click(genProbeBtn);
       expect(await screen.findByText("142 ms")).toBeInTheDocument();
 
-      await user.selectOptions(screen.getByLabelText("System 2 关联凭据"), "");
+      await user.click(
+        screen.getByRole("combobox", { name: "System 2 关联凭据" }),
+      );
+      await user.click(
+        await screen.findByRole("option", {
+          name: "不关联凭据（Ollama / 本地免密钥）",
+        }),
+      );
       expect(screen.queryByText("142 ms")).not.toBeInTheDocument();
       expect(genProbeBtn).toBeDisabled();
 
       // 4. Switch System 2 to aiCli, save config, then probe -> must pass modelOverride: null and render read-only target badge
-      await user.selectOptions(screen.getByLabelText("System 2 生成式提供方"), "aiCli");
+      await user.click(
+        screen.getByRole("combobox", { name: "System 2 生成式提供方" }),
+      );
+      await user.click(
+        await screen.findByRole("option", { name: "本地 AI CLI" }),
+      );
       await user.click(screen.getByRole("button", { name: "保存 AI 配置" }));
       expect(await screen.findByText("AI 引擎配置已保存")).toBeInTheDocument();
 
@@ -276,6 +313,48 @@ describe("Phase 3A Settings Panels", () => {
       await user.click(screen.getByRole("button", { name: "添加参数" }));
       expect(screen.queryByText("92 ms")).not.toBeInTheDocument();
       expect(genProbeBtn).toBeDisabled();
+    });
+
+    it("fetches remote model catalog from configured endpoint/key and lets user pick from combobox", async () => {
+      const user = userEvent.setup();
+      const transport = new BrowserMockTransport();
+      const listModelsSpy = vi
+        .spyOn(transport, "listAiModels")
+        .mockResolvedValue({
+          models: ["mimo-v2.6-flash", "gpt-4.1-mini"],
+          latencyMs: 24,
+        });
+
+      renderWithProviders(<AiEnginePanel />, transport);
+      await screen.findByRole("combobox", { name: "System 2 生成式提供方" });
+
+      const refreshButtons = screen.getAllByRole("button", {
+        name: "根据当前 API Key 和端点拉取可用模型列表",
+      });
+      await user.click(refreshButtons[1]!);
+
+      await waitFor(() => {
+        expect(listModelsSpy).toHaveBeenCalledWith(
+          expect.objectContaining({
+            slot: "generative",
+            provider: "openai",
+          }),
+        );
+      });
+      const catalogHints = await screen.findAllByText(
+        "已获取 2 个可选模型，可直接点选或手动输入。",
+      );
+      expect(catalogHints.length).toBeGreaterThanOrEqual(1);
+
+      const genModelCombo = screen.getByRole("combobox", {
+        name: "System 2 模型标识",
+      });
+      await user.click(genModelCombo);
+      const listbox = await screen.findByRole("listbox");
+      await user.click(
+        within(listbox).getByRole("option", { name: "mimo-v2.6-flash" }),
+      );
+      expect(genModelCombo).toHaveValue("mimo-v2.6-flash");
     });
   });
 
@@ -643,6 +722,55 @@ describe("Phase 3A Settings Panels", () => {
         expect(undoSpy).toHaveBeenCalledWith({ undoToken: "undo-tok-123" });
       });
       expect(await screen.findByText("操作已安全撤销")).toBeInTheDocument();
+    });
+
+    it("saves an inline generative API key directly into encrypted credentials and binds its credentialId", async () => {
+      const user = userEvent.setup();
+      const transport = new BrowserMockTransport();
+      const saveCredSpy = vi.spyOn(transport, "saveCredential");
+      const saveAiSpy = vi.spyOn(transport, "saveAiConfig");
+
+      renderWithProviders(<AiEnginePanel />, transport);
+
+      const inlineInput = await screen.findByLabelText("直接输入 System 2 API Key");
+      await user.type(inlineInput, "sk-inline-new-key-987654");
+
+      const saveBtn = screen.getByRole("button", { name: "保存 AI 配置" });
+      expect(saveBtn).toBeEnabled();
+      await user.click(saveBtn);
+
+      await waitFor(() => {
+        expect(saveCredSpy).toHaveBeenCalledWith(
+          expect.objectContaining({
+            kind: "aiApiKey",
+            secret: "sk-inline-new-key-987654",
+          }),
+        );
+        expect(saveAiSpy).toHaveBeenCalled();
+      });
+      expect(inlineInput).toHaveValue("");
+    });
+
+    it("defaults to 'Follow System' and supports switching back after manual locale selection in GeneralSettingsPanel", async () => {
+      const user = userEvent.setup();
+      window.localStorage.removeItem("tuulik.locale");
+
+      renderWithProviders(<GeneralSettingsPanel />);
+
+      const followSystemLangBtn = await screen.findByRole("button", {
+        name: /跟随系统.*自动匹配当前操作系统首选语言/,
+      });
+      expect(followSystemLangBtn).toHaveAttribute("aria-pressed", "true");
+
+      await user.click(screen.getByRole("button", { name: /English/ }));
+      expect(window.localStorage.getItem("tuulik.locale")).toBe("en");
+
+      await user.click(
+        screen.getByRole("button", {
+          name: /Follow system|跟随系统.*自动匹配/i,
+        }),
+      );
+      expect(window.localStorage.getItem("tuulik.locale")).toBe("system");
     });
   });
 });

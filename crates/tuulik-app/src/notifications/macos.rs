@@ -1015,6 +1015,14 @@ const fn map_auth_status(
     }
 }
 
+pub(super) fn open_notification_settings() -> Result<bool, String> {
+    std::process::Command::new("open")
+        .arg("x-apple.systempreferences:com.apple.Notifications-Settings.extension")
+        .status()
+        .map(|s| s.success())
+        .map_err(|err| format!("failed launching macOS notification settings: {err}"))
+}
+
 #[cfg(test)]
 mod tests {
     use tuulik_core::{NotificationPayload, Urgency};

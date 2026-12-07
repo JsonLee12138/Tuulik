@@ -121,6 +121,12 @@ describe("Full-Page /settings Route & Panels (JSO-413)", () => {
       await screen.findByText("L1 DecisionSlot · System 1 快速决策"),
     ).toBeInTheDocument();
 
+    await user.click(within(nav).getByRole("button", { name: /ACP 智能体/ }));
+    expect(router.state.location.search).toEqual({ tab: "acp" });
+    expect(
+      await screen.findByText("ACP 外部智能体桥接 (Agent Client Protocol)"),
+    ).toBeInTheDocument();
+
     await user.click(within(nav).getByRole("button", { name: /风铃通知策略/ }));
     expect(router.state.location.search).toEqual({ tab: "notifications" });
     expect(await screen.findByText("Digest 合并摘要节奏")).toBeInTheDocument();
@@ -466,9 +472,13 @@ describe("Full-Page /settings Route & Panels (JSO-413)", () => {
     const firstRender = renderSettingsRouter("/settings?tab=general");
 
     expect(await screen.findByText("界面语言")).toBeInTheDocument();
+    const systemButton = screen.getByRole("button", {
+      name: /跟随系统.*自动匹配当前操作系统首选语言/,
+    });
     const zhButton = screen.getByRole("button", { name: /简体中文/ });
     const enButton = screen.getByRole("button", { name: /English/ });
-    expect(zhButton).toHaveAttribute("aria-pressed", "true");
+    expect(systemButton).toHaveAttribute("aria-pressed", "true");
+    expect(zhButton).toHaveAttribute("aria-pressed", "false");
     expect(enButton).toHaveAttribute("aria-pressed", "false");
     expect(document.documentElement.lang).toBe("zh-CN");
 

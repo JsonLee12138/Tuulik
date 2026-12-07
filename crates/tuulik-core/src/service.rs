@@ -11,6 +11,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
+use crate::acp::AcpConfigDto;
 use crate::adapters::{NotificationPayload, OsAuthChallenge, PlatformAdapters};
 use crate::analytics::{
     DEFAULT_LEDGER_RETENTION_DAYS, DEFAULT_STATS_WINDOW_DAYS,
@@ -31,7 +32,7 @@ use crate::cleanup::approval_exec::{
 };
 use crate::credentials::{
     AI_CREDENTIAL_SERVICE, LazyCredentialStore, MAIL_CREDENTIAL_SERVICE,
-    SecretString,
+    SecretString, mask_secret_preview,
 };
 use crate::domain::{
     ApprovalStatus, AuthMode, CredentialKind, DistillationTier, FolderRole,
@@ -40,14 +41,15 @@ use crate::domain::{
 use crate::dto::{
     AccountSummaryDto, AiRoutingStatusDto, ApprovalDecisionDto,
     ApprovalProposalSummaryDto, ApprovalResolutionDto, AutostartStatusDto,
-    CategorySummaryDto, CreateAccountRequest, CredentialSummaryDto,
-    DaemonStatusDto, DeleteCredentialResponse, ListFolderSyncStatesRequest,
-    ListFolderSyncStatesResponseDto, ListMessagesRequest,
-    MarkMessageReadResponseDto, MessageDetailDto, MessageListResponseDto,
-    MessageSearchHitDto, NewAccount, NewAnalysisRecord, NewApprovalProposal,
-    NewAuditLog, NewCategory, NewMessage, NewMessageRecord, NewRule,
-    ProviderDetectionDto, RenderedMessageHtmlDto, SaveCredentialRequest,
-    SearchMessagesRequest,
+    CategorySummaryDto, CreateAccountRequest, CreateCategoryRequest,
+    CredentialSummaryDto, DaemonStatusDto, DeleteCategoryRequest,
+    DeleteCategoryResponseDto, DeleteCredentialResponse,
+    ListFolderSyncStatesRequest, ListFolderSyncStatesResponseDto,
+    ListMessagesRequest, MarkMessageReadResponseDto, MessageDetailDto,
+    MessageListResponseDto, MessageSearchHitDto, NewAccount, NewAnalysisRecord,
+    NewApprovalProposal, NewAuditLog, NewCategory, NewMessage,
+    NewMessageRecord, NewRule, ProviderDetectionDto, RenderedMessageHtmlDto,
+    SaveCredentialRequest, SearchMessagesRequest, UpdateCategoryRequest,
 };
 use crate::dto_phase3::{
     AiEngineConfigDto, DecisionSlotProvider, DeleteRuleResponseDto,
@@ -301,6 +303,43 @@ impl TuulikService {
         self.lock_storage()?.list_categories()
     }
 
+    /// Create a new user-defined category directly from the UI.
+    pub fn create_category(
+        &self,
+        req: &CreateCategoryRequest,
+    ) -> Result<CategorySummaryDto, CoreError> {
+        self.lock_storage()?.create_category_direct(
+            req,
+            "gui_user",
+            unix_now_secs(),
+        )
+    }
+
+    /// Update an existing category directly from the UI after user confirmation.
+    pub fn update_category(
+        &self,
+        req: &UpdateCategoryRequest,
+    ) -> Result<CategorySummaryDto, CoreError> {
+        self.lock_storage()?.update_category_direct(
+            req,
+            "gui_user",
+            unix_now_secs(),
+        )
+    }
+
+    /// Delete an existing category and reassign its messages to a fallback
+    /// category.
+    pub fn delete_category(
+        &self,
+        req: &DeleteCategoryRequest,
+    ) -> Result<DeleteCategoryResponseDto, CoreError> {
+        self.lock_storage()?.delete_category_direct(
+            req,
+            "gui_user",
+            unix_now_secs(),
+        )
+    }
+
     /// Day-1 Contract #4: `list_pending_approvals`.
     pub fn list_pending_approvals(
         &self,
@@ -446,6 +485,7 @@ impl TuulikService {
             account_or_provider: email.clone(),
             service_namespace: MAIL_CREDENTIAL_SERVICE.to_owned(),
             credential_ref: credential_ref.clone(),
+            masked_preview: Some(mask_secret_preview(req.secret.as_str())),
             updated_at: updated_at.clone(),
             created_at: updated_at,
         };
@@ -1069,12 +1109,31 @@ impl TuulikService {
             Some(store) => store.list_configured_keys()?,
             None => std::collections::BTreeSet::new(),
         };
+        let needs_fallback_previews = records.iter().any(|rec| {
+            rec.masked_preview.is_none()
+                && configured_keys
+                    .contains(&(rec.service_namespace.clone(), rec.id.clone()))
+        });
+        let fallback_previews = if needs_fallback_previews {
+            match &self.credential_store {
+                Some(store) => store.list_configured_previews()?,
+                None => std::collections::BTreeMap::new(),
+            }
+        } else {
+            std::collections::BTreeMap::new()
+        };
 
         Ok(records
             .into_iter()
             .map(|rec| {
-                let configured = configured_keys
-                    .contains(&(rec.service_namespace.clone(), rec.id.clone()));
+                let key = (rec.service_namespace.clone(), rec.id.clone());
+                let configured = configured_keys.contains(&key);
+                let masked_preview = if configured {
+                    rec.masked_preview
+                        .or_else(|| fallback_previews.get(&key).cloned())
+                } else {
+                    None
+                };
                 CredentialSummaryDto {
                     id: rec.id,
                     label: rec.label,
@@ -1082,6 +1141,7 @@ impl TuulikService {
                     account_or_provider: rec.account_or_provider,
                     updated_at: rec.updated_at,
                     configured,
+                    masked_preview,
                 }
             })
             .collect())
@@ -1135,6 +1195,7 @@ impl TuulikService {
         let created_at = existing
             .as_ref()
             .map_or_else(|| updated_at.clone(), |r| r.created_at.clone());
+        let masked_preview = Some(mask_secret_preview(req.secret.as_str()));
         let record = CredentialMetadataRecord {
             id: id.to_owned(),
             label: label.clone(),
@@ -1142,6 +1203,7 @@ impl TuulikService {
             account_or_provider: account_or_provider.clone(),
             service_namespace: service_namespace.to_owned(),
             credential_ref: credential_ref.clone(),
+            masked_preview: masked_preview.clone(),
             updated_at: updated_at.clone(),
             created_at,
         };
@@ -1194,7 +1256,47 @@ impl TuulikService {
             account_or_provider,
             updated_at,
             configured: true,
+            masked_preview,
         })
+    }
+
+    /// Read a decrypted credential secret solely for Rust-side clipboard copy
+    /// (`copy_credential_secret`), writing a sanitized audit entry and never
+    /// returning plaintext across the `WebView` boundary.
+    pub fn get_credential_secret_for_copy(
+        &self,
+        id: &str,
+    ) -> Result<Option<(SecretString, Option<String>)>, CoreError> {
+        let id = validate_credential_id(id)?;
+        let Some(store) = &self.credential_store else {
+            return Ok(None);
+        };
+        let _cred_guard = self.lock_credential_ops()?;
+        let meta = self.lock_storage()?.get_credential_metadata(id)?;
+        let Some(meta) = meta else {
+            return Ok(None);
+        };
+        let Some(secret) = store.get(&meta.service_namespace, id)? else {
+            return Ok(None);
+        };
+        let preview = meta
+            .masked_preview
+            .or_else(|| Some(mask_secret_preview(secret.expose())));
+        let audit = NewAuditLog {
+            id: Uuid::new_v4().to_string(),
+            actor: "gui_user".to_owned(),
+            action: "credential.copy".to_owned(),
+            affected_count: 1,
+            os_auth_verified: false,
+            detail_json: serde_json::json!({
+                "credentialId": id,
+                "kind": meta.kind,
+            })
+            .to_string(),
+            created_at: unix_now_secs(),
+        };
+        self.lock_storage()?.insert_audit_log(&audit)?;
+        Ok(Some((secret, preview)))
     }
 
     /// Day-2 Credentials Contract: `delete_credential`.
@@ -1317,6 +1419,20 @@ impl TuulikService {
     /// fallback to `ai_config.global_preference_prompt`).
     pub fn get_active_preference_prompt(&self) -> Result<String, CoreError> {
         self.lock_storage()?.get_active_preference_prompt()
+    }
+
+    /// Load persisted ACP forwarding configuration.
+    pub fn get_acp_config(&self) -> Result<AcpConfigDto, CoreError> {
+        self.lock_storage()?.get_acp_config()
+    }
+
+    /// Validate and persist ACP forwarding configuration.
+    pub fn save_acp_config(
+        &self,
+        config: &AcpConfigDto,
+    ) -> Result<AcpConfigDto, CoreError> {
+        self.lock_storage()?
+            .save_acp_config(config, unix_now_secs())
     }
 
     /// Phase 3A Contract #7: `get_notification_policy`.
@@ -2245,15 +2361,17 @@ impl TuulikService {
         arguments: serde_json::Value,
         daemon_connected: bool,
     ) -> Result<serde_json::Value, crate::mcp::McpToolError> {
-        let needs_gui_probe = matches!(
-            name,
-            "expunge_messages"
-                | "bulk_cross_category_delete"
-                | "high_risk_unsubscribe"
-        ) && arguments
-            .get("urgentInteractive")
-            .and_then(serde_json::Value::as_bool)
-            .unwrap_or(false);
+        let needs_gui_probe =
+            matches!(name, "update_category" | "delete_category")
+                || (matches!(
+                    name,
+                    "expunge_messages"
+                        | "bulk_cross_category_delete"
+                        | "high_risk_unsubscribe"
+                ) && arguments
+                    .get("urgentInteractive")
+                    .and_then(serde_json::Value::as_bool)
+                    .unwrap_or(false));
         let gui_session_available = needs_gui_probe
             && self.adapters.approval_prompter.has_gui_session();
 

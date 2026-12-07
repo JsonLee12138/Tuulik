@@ -5,6 +5,7 @@ import { Dialog as DialogPrimitive } from "@animate-ui/react/primitives/base-ui/
 import { cn } from "@/lib/utils";
 
 import { Button } from "@/components/ui/button";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { XIcon } from "lucide-react";
 
 function Dialog({ ...props }: DialogPrimitive.Root.Props) {
@@ -57,13 +58,20 @@ function DialogContent({
       >
         {children}
         {showCloseButton && (
-          <DialogPrimitive.Close
-            data-slot="dialog-close"
-            render={<Button variant="ghost" className="absolute top-2 right-2" size="icon-sm" />}
-          >
-            <XIcon />
-            <span className="sr-only">Close</span>
-          </DialogPrimitive.Close>
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <DialogPrimitive.Close
+                  data-slot="dialog-close"
+                  render={<Button variant="ghost" className="absolute top-2 right-2" size="icon-sm" />}
+                />
+              }
+            >
+              <XIcon />
+              <span className="sr-only">Close</span>
+            </TooltipTrigger>
+            <TooltipContent side="left">Close</TooltipContent>
+          </Tooltip>
         )}
       </DialogPrimitive.Popup>
     </DialogPortal>

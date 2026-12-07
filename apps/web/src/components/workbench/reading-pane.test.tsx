@@ -6,6 +6,7 @@ import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { AppProviders } from "@/components/providers";
 import { toast } from "@/components/ui/toast";
+import { setAutoLoadRemoteImages } from "@/lib/remote-images-preference";
 import {
   BrowserMockTransport,
   DEFAULT_MOCK_CATEGORIES,
@@ -33,11 +34,15 @@ function createTauriMockTransport(): TuulikTransport {
     getDaemonStatus: () => mock.getDaemonStatus(),
     listAccounts: () => mock.listAccounts(),
     listCategories: () => mock.listCategories(),
+    createCategory: (input) => mock.createCategory(input),
+    updateCategory: (input) => mock.updateCategory(input),
+    deleteCategory: (input) => mock.deleteCategory(input),
     listPendingApprovals: () => mock.listPendingApprovals(),
     getAiRoutingStatus: () => mock.getAiRoutingStatus(),
     listCredentials: () => mock.listCredentials(),
     saveCredential: (input) => mock.saveCredential(input),
     deleteCredential: (input) => mock.deleteCredential(input),
+    copyCredentialSecret: (input) => mock.copyCredentialSecret(input),
     detectMailProvider: (input) => mock.detectMailProvider(input),
     createAccount: (input) => mock.createAccount(input),
     triggerAccountSync: (input) => mock.triggerAccountSync(input),
@@ -48,6 +53,11 @@ function createTauriMockTransport(): TuulikTransport {
     getAiConfig: () => mock.getAiConfig(),
     saveAiConfig: (input) => mock.saveAiConfig(input),
     probeAiSlot: (input) => mock.probeAiSlot(input),
+    listAiModels: (input) => mock.listAiModels(input),
+    getAcpConfig: () => mock.getAcpConfig(),
+    saveAcpConfig: (input) => mock.saveAcpConfig(input),
+    probeAcpConnection: (input) => mock.probeAcpConnection(input),
+    authenticateAcpAgent: (input) => mock.authenticateAcpAgent(input),
     listRules: () => mock.listRules(),
     markMessageTriage: (input) => mock.markMessageTriage(input),
     deleteRule: (input) => mock.deleteRule(input),
@@ -78,6 +88,7 @@ function createTauriMockTransport(): TuulikTransport {
       mock.getOsNotificationPermissionStatus(),
     requestOsNotificationPermission: () =>
       mock.requestOsNotificationPermission(),
+    openOsNotificationSettings: () => mock.openOsNotificationSettings(),
     sendQuickReply: (input) => mock.sendQuickReply(input),
     listDigestBatchMessages: (input) => mock.listDigestBatchMessages(input),
     getOutboundReply: (input) => mock.getOutboundReply(input),
@@ -101,15 +112,40 @@ describe("ReadingPane (Phase 2 Sandboxed Reader)", () => {
     expect(source).not.toContain("dangerouslySetInnerHTML");
   });
 
-  it("renders strict sandbox iframe with src and toggles remoteImages=1 per message in Tauri mode", async () => {
+  it("loads remote images by default and allows per-message toggling when global auto-load is disabled", async () => {
     const user = userEvent.setup();
     const transport = createTauriMockTransport();
     const queryClient = createTestQueryClient();
     const onToggleRead = vi.fn();
 
-    const { rerender } = render(
+    window.localStorage.clear();
+    const { rerender, unmount } = render(
       <AppProviders
         queryClient={queryClient}
+        transport={transport}
+        defaultThemePreference="light"
+      >
+        <ReadingPane
+          messageId="msg-otp-aliyun-01"
+          categoriesById={CATEGORIES_BY_ID}
+          onToggleRead={onToggleRead}
+        />
+      </AppProviders>,
+    );
+
+    const defaultIframe = await screen.findByTitle(/邮件正文：登录校验验证码 849216/);
+    expect(defaultIframe.getAttribute("src")).toBe(
+      "tuulik-mail://localhost/messages/msg-otp-aliyun-01?theme=auto&remoteImages=1",
+    );
+    expect(screen.queryByLabelText("远程图片防追踪提示")).not.toBeInTheDocument();
+
+    unmount();
+
+    // When user explicitly disables default auto-load in settings:
+    setAutoLoadRemoteImages(false);
+    const { rerender: rerenderBlocked } = render(
+      <AppProviders
+        queryClient={createTestQueryClient()}
         transport={transport}
         defaultThemePreference="light"
       >
@@ -142,9 +178,9 @@ describe("ReadingPane (Phase 2 Sandboxed Reader)", () => {
     );
 
     // Switching to another message must isolate consent (remains blocked by default)
-    rerender(
+    rerenderBlocked(
       <AppProviders
-        queryClient={queryClient}
+        queryClient={createTestQueryClient()}
         transport={transport}
         defaultThemePreference="light"
       >
@@ -155,6 +191,7 @@ describe("ReadingPane (Phase 2 Sandboxed Reader)", () => {
         />
       </AppProviders>,
     );
+    void rerender;
 
     const secondBanner = await screen.findByLabelText("远程图片防追踪提示");
     expect(secondBanner).toHaveTextContent("已阻断 3 张远程图片（防追踪）");
@@ -166,6 +203,7 @@ describe("ReadingPane (Phase 2 Sandboxed Reader)", () => {
     expect(document.body.textContent).not.toMatch(
       /sandbox=|no-referrer|tuulik-mail:\/\/|清洗流|零脚本渲染|守护进程/,
     );
+    window.localStorage.clear();
   });
 
   it("renders attachments, recipients, plain-text toggle, and safe srcDoc fallback in browser-mock mode", async () => {

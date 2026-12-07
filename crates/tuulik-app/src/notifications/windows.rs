@@ -381,3 +381,16 @@ fn set_clipboard_bytes(format_id: u32, bytes: &[u8]) -> Result<(), String> {
     }
     Ok(())
 }
+
+pub(super) fn open_notification_settings() -> Result<bool, String> {
+    use std::os::windows::process::CommandExt;
+
+    std::process::Command::new("cmd")
+        .creation_flags(0x0800_0000)
+        .args(["/C", "start", "", "ms-settings:notifications"])
+        .status()
+        .map(|s| s.success())
+        .map_err(|err| {
+            format!("failed launching Windows notification settings: {err}")
+        })
+}

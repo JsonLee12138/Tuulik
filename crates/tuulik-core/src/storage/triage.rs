@@ -289,14 +289,35 @@ impl Storage {
         update: &TriagePersistenceUpdate,
     ) -> Result<String, CoreError> {
         let tx = self.conn.transaction()?;
-        let valid_category = tx
+        let valid_category = match tx
             .query_row(
                 "SELECT id FROM categories WHERE id = ?1",
                 params![update.category_id],
                 |r| r.get::<_, String>(0),
             )
             .optional()?
-            .unwrap_or_else(|| "work".to_owned());
+        {
+            Some(id) => id,
+            None => {
+                if let Some(work_id) = tx
+                    .query_row(
+                        "SELECT id FROM categories WHERE id = 'work'",
+                        [],
+                        |r| r.get::<_, String>(0),
+                    )
+                    .optional()?
+                {
+                    work_id
+                } else {
+                    tx.query_row(
+                        "SELECT id FROM categories
+                         ORDER BY sort_order ASC, id ASC LIMIT 1",
+                        [],
+                        |r| r.get::<_, String>(0),
+                    )?
+                }
+            }
+        };
 
         let msg_list_id: Option<String> = tx
             .query_row(

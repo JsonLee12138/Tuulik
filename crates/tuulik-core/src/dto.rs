@@ -299,10 +299,77 @@ pub struct AccountSummaryDto {
 pub struct CategorySummaryDto {
     pub id: String,
     pub name: String,
+    #[serde(default)]
+    pub description_prompt: String,
     pub default_urgency: Urgency,
+    #[serde(default = "default_true")]
+    pub default_merge: bool,
     pub unread_count: u32,
     pub total_count: u32,
     pub color_token: String,
+    #[serde(default)]
+    pub is_builtin: bool,
+    #[serde(default)]
+    pub sort_order: i32,
+}
+
+const fn default_true() -> bool {
+    true
+}
+
+/// Request payload for UI `create_category`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateCategoryRequest {
+    #[serde(default)]
+    pub id: Option<String>,
+    pub name: String,
+    pub description_prompt: String,
+    pub default_urgency: Urgency,
+    #[serde(default)]
+    pub default_merge: Option<bool>,
+    #[serde(default)]
+    pub color_token: Option<String>,
+    #[serde(default)]
+    pub sort_order: Option<i32>,
+}
+
+/// Request payload for UI `update_category`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateCategoryRequest {
+    pub category_id: String,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub description_prompt: Option<String>,
+    #[serde(default)]
+    pub default_urgency: Option<Urgency>,
+    #[serde(default)]
+    pub default_merge: Option<bool>,
+    #[serde(default)]
+    pub color_token: Option<String>,
+    #[serde(default)]
+    pub sort_order: Option<i32>,
+}
+
+/// Request payload for UI `delete_category`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeleteCategoryRequest {
+    pub category_id: String,
+    #[serde(default)]
+    pub fallback_category_id: Option<String>,
+}
+
+/// Response payload for `delete_category`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeleteCategoryResponseDto {
+    pub deleted: bool,
+    pub category_id: String,
+    pub fallback_category_id: String,
+    pub reassigned_message_count: u64,
 }
 
 /// Day-1 Contract #4: `list_pending_approvals` element.
@@ -341,6 +408,17 @@ pub struct CredentialSummaryDto {
     pub account_or_provider: String,
     pub updated_at: String,
     pub configured: bool,
+    #[serde(default)]
+    pub masked_preview: Option<String>,
+}
+
+/// Response payload for `copy_credential_secret` (never returns plaintext).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CopyCredentialSecretResponseDto {
+    pub copied: bool,
+    #[serde(default)]
+    pub masked_preview: Option<String>,
 }
 
 /// Day-2 Credentials Contract: request payload for `save_credential`.

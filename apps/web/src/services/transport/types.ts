@@ -6,7 +6,9 @@ export type ApprovalProposalKind =
   | "expungeMessages"
   | "bulkCrossCategoryDelete"
   | "highRiskUnsubscribe"
-  | "highRiskRuleChange";
+  | "highRiskRuleChange"
+  | "updateCategory"
+  | "deleteCategory";
 
 export type ApprovalProposalSource =
   | "mcpClient"
@@ -38,10 +40,46 @@ export interface AccountSummary {
 export interface CategorySummary {
   id: string;
   name: string;
+  descriptionPrompt?: string;
   defaultUrgency: UrgencyLevel;
+  defaultMerge?: boolean;
+  colorToken: string;
+  isBuiltin?: boolean;
+  sortOrder?: number;
   unreadCount: number;
   totalCount: number;
-  colorToken: string;
+}
+
+export interface CreateCategoryInput {
+  id?: string | null;
+  name: string;
+  descriptionPrompt: string;
+  defaultUrgency: UrgencyLevel;
+  defaultMerge?: boolean | null;
+  colorToken?: string | null;
+  sortOrder?: number | null;
+}
+
+export interface UpdateCategoryInput {
+  categoryId: string;
+  name?: string | null;
+  descriptionPrompt?: string | null;
+  defaultUrgency?: UrgencyLevel | null;
+  defaultMerge?: boolean | null;
+  colorToken?: string | null;
+  sortOrder?: number | null;
+}
+
+export interface DeleteCategoryInput {
+  categoryId: string;
+  fallbackCategoryId?: string | null;
+}
+
+export interface DeleteCategoryResult {
+  deleted: boolean;
+  categoryId: string;
+  fallbackCategoryId: string;
+  reassignedMessageCount: number;
 }
 
 export interface ApprovalProposalSummary {
@@ -78,6 +116,16 @@ export interface CredentialSummary {
   accountOrProvider: string;
   updatedAt: string;
   configured: boolean;
+  maskedPreview?: string | null;
+}
+
+export interface CopyCredentialSecretInput {
+  id: string;
+}
+
+export interface CopyCredentialSecretResult {
+  copied: boolean;
+  maskedPreview?: string | null;
 }
 
 export interface SaveCredentialInput {
@@ -349,6 +397,73 @@ export interface AiProbeResult {
   latencyMs: number;
   message: string;
   availableModels: string[];
+}
+
+export type AcpAgentPreset = "agy" | "codex" | "claude" | "grok" | "custom";
+
+export interface AcpConfig {
+  enabled: boolean;
+  agentPreset: AcpAgentPreset;
+  command: string;
+  args: string[];
+  workingDir: string | null;
+  systemPrompt: string;
+  forwardAnalyzedNotifications: boolean;
+  forwardEveryMessageUpdate: boolean;
+  allowVerificationCodes: boolean;
+}
+
+export type SaveAcpConfigInput = AcpConfig;
+
+export interface ProbeAcpConnectionInput {
+  config?: AcpConfig | null;
+}
+
+export interface AcpAuthMethod {
+  id: string;
+  name: string;
+  description?: string | null;
+}
+
+export interface ProbeAcpConnectionResult {
+  ok: boolean;
+  agentName: string | null;
+  agentVersion: string | null;
+  protocolVersion: string | null;
+  latencyMs: number;
+  message: string;
+  authenticated: boolean;
+  authMethods: AcpAuthMethod[];
+  resolvedCommand?: string | null;
+}
+
+export interface ListAiModelsInput {
+  slot: AiSlotKind;
+  provider: string;
+  endpoint: string;
+  credentialId?: string | null;
+  apiKey?: string | null;
+}
+
+export interface ListAiModelsResult {
+  models: string[];
+  latencyMs: number;
+}
+
+export interface AuthenticateAcpInput {
+  methodId: string;
+  config?: AcpConfig | null;
+}
+
+export interface AuthenticateAcpResult {
+  ok: boolean;
+  authenticated: boolean;
+  methodId: string;
+  message: string;
+}
+
+export interface OpenOsNotificationSettingsResult {
+  opened: boolean;
 }
 
 export type HardRuleMatchType = "sender" | "domain" | "listId" | "subjectKeyword";
@@ -989,11 +1104,15 @@ export const TUULIK_COMMANDS = {
   getDaemonStatus: "get_daemon_status",
   listAccounts: "list_accounts",
   listCategories: "list_categories",
+  createCategory: "create_category",
+  updateCategory: "update_category",
+  deleteCategory: "delete_category",
   listPendingApprovals: "list_pending_approvals",
   getAiRoutingStatus: "get_ai_routing_status",
   listCredentials: "list_credentials",
   saveCredential: "save_credential",
   deleteCredential: "delete_credential",
+  copyCredentialSecret: "copy_credential_secret",
   detectMailProvider: "detect_mail_provider",
   createAccount: "create_account",
   triggerAccountSync: "trigger_account_sync",
@@ -1004,6 +1123,11 @@ export const TUULIK_COMMANDS = {
   getAiConfig: "get_ai_config",
   saveAiConfig: "save_ai_config",
   probeAiSlot: "probe_ai_slot",
+  listAiModels: "list_ai_models",
+  getAcpConfig: "get_acp_config",
+  saveAcpConfig: "save_acp_config",
+  probeAcpConnection: "probe_acp_connection",
+  authenticateAcpAgent: "authenticate_acp_agent",
   listRules: "list_rules",
   markMessageTriage: "mark_message_triage",
   deleteRule: "delete_rule",
@@ -1031,6 +1155,7 @@ export const TUULIK_COMMANDS = {
   consumePendingNotificationTarget: "consume_pending_notification_target",
   getOsNotificationPermissionStatus: "get_os_notification_permission_status",
   requestOsNotificationPermission: "request_os_notification_permission",
+  openOsNotificationSettings: "open_os_notification_settings",
   sendQuickReply: "send_quick_reply",
   listDigestBatchMessages: "list_digest_batch_messages",
   getOutboundReply: "get_outbound_reply",
@@ -1055,11 +1180,17 @@ export interface TuulikTransport {
   getDaemonStatus(): Promise<DaemonStatus>;
   listAccounts(): Promise<AccountSummary[]>;
   listCategories(): Promise<CategorySummary[]>;
+  createCategory(input: CreateCategoryInput): Promise<CategorySummary>;
+  updateCategory(input: UpdateCategoryInput): Promise<CategorySummary>;
+  deleteCategory(input: DeleteCategoryInput): Promise<DeleteCategoryResult>;
   listPendingApprovals(): Promise<ApprovalProposalSummary[]>;
   getAiRoutingStatus(): Promise<AiRoutingStatus>;
   listCredentials(): Promise<CredentialSummary[]>;
   saveCredential(input: SaveCredentialInput): Promise<CredentialSummary>;
   deleteCredential(input: DeleteCredentialInput): Promise<DeleteCredentialResult>;
+  copyCredentialSecret(
+    input: CopyCredentialSecretInput,
+  ): Promise<CopyCredentialSecretResult>;
   detectMailProvider(input: DetectMailProviderInput): Promise<ProviderDetection>;
   createAccount(input: CreateAccountInput): Promise<AccountSummary>;
   triggerAccountSync(input?: TriggerAccountSyncInput): Promise<TriggerAccountSyncResult>;
@@ -1070,6 +1201,11 @@ export interface TuulikTransport {
   getAiConfig(): Promise<AiEngineConfig>;
   saveAiConfig(input: SaveAiConfigInput): Promise<AiEngineConfig>;
   probeAiSlot(input: ProbeAiSlotInput): Promise<AiProbeResult>;
+  listAiModels(input: ListAiModelsInput): Promise<ListAiModelsResult>;
+  getAcpConfig(): Promise<AcpConfig>;
+  saveAcpConfig(input: SaveAcpConfigInput): Promise<AcpConfig>;
+  probeAcpConnection(input?: ProbeAcpConnectionInput): Promise<ProbeAcpConnectionResult>;
+  authenticateAcpAgent(input: AuthenticateAcpInput): Promise<AuthenticateAcpResult>;
   listRules(): Promise<RuleListResponse>;
   markMessageTriage(input: MarkMessageTriageInput): Promise<TriageMarkResult>;
   deleteRule(input: DeleteRuleInput): Promise<DeleteRuleResult>;
@@ -1107,6 +1243,7 @@ export interface TuulikTransport {
   consumePendingNotificationTarget(): Promise<NotificationNavigationEvent | null>;
   getOsNotificationPermissionStatus(): Promise<OsNotificationPermissionStatus>;
   requestOsNotificationPermission(): Promise<OsNotificationPermissionStatus>;
+  openOsNotificationSettings(): Promise<OpenOsNotificationSettingsResult>;
   sendQuickReply(input: SendQuickReplyInput): Promise<SendQuickReplyResult>;
   listDigestBatchMessages(
     input: ListDigestBatchInput,

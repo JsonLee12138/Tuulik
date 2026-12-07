@@ -1,9 +1,19 @@
-import { queryOptions, useQuery } from "@tanstack/react-query";
+import {
+  queryOptions,
+  useMutation,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
 import { useTuulikTransport } from "@/services/transport/context";
 import type {
+  CategorySummary,
+  CreateCategoryInput,
+  DeleteCategoryInput,
+  DeleteCategoryResult,
   ListMessagesInput,
   SearchMessagesInput,
   TuulikTransport,
+  UpdateCategoryInput,
 } from "@/services/transport";
 
 export const tuulikQueryKeys = {
@@ -23,6 +33,7 @@ export const tuulikQueryKeys = {
   pendingApprovals: () => [...tuulikQueryKeys.all, "pending-approvals"] as const,
   aiRoutingStatus: () => [...tuulikQueryKeys.all, "ai-routing-status"] as const,
   aiConfig: () => [...tuulikQueryKeys.all, "ai-config"] as const,
+  acpConfig: () => [...tuulikQueryKeys.all, "acp-config"] as const,
   rules: () => [...tuulikQueryKeys.all, "rules"] as const,
   notificationPolicy: () => [...tuulikQueryKeys.all, "notification-policy"] as const,
   approvalPolicy: () => [...tuulikQueryKeys.all, "approval-policy"] as const,
@@ -130,6 +141,51 @@ export function useAccounts() {
 export function useCategories() {
   const transport = useTuulikTransport();
   return useQuery(categoriesQueryOptions(transport));
+}
+
+export function useCreateCategory() {
+  const transport = useTuulikTransport();
+  const queryClient = useQueryClient();
+
+  return useMutation<CategorySummary, Error, CreateCategoryInput>({
+    mutationFn: (input) => transport.createCategory(input),
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({
+        queryKey: tuulikQueryKeys.categories(),
+      });
+    },
+  });
+}
+
+export function useUpdateCategory() {
+  const transport = useTuulikTransport();
+  const queryClient = useQueryClient();
+
+  return useMutation<CategorySummary, Error, UpdateCategoryInput>({
+    mutationFn: (input) => transport.updateCategory(input),
+    onSuccess: async () => {
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: tuulikQueryKeys.categories() }),
+        queryClient.invalidateQueries({ queryKey: tuulikQueryKeys.messages() }),
+      ]);
+    },
+  });
+}
+
+export function useDeleteCategory() {
+  const transport = useTuulikTransport();
+  const queryClient = useQueryClient();
+
+  return useMutation<DeleteCategoryResult, Error, DeleteCategoryInput>({
+    mutationFn: (input) => transport.deleteCategory(input),
+    onSuccess: async () => {
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: tuulikQueryKeys.categories() }),
+        queryClient.invalidateQueries({ queryKey: tuulikQueryKeys.messages() }),
+        queryClient.invalidateQueries({ queryKey: tuulikQueryKeys.folderCountsAll() }),
+      ]);
+    },
+  });
 }
 
 export function usePendingApprovals() {

@@ -14,6 +14,7 @@ import type { SettingsTab } from "@/components/settings/settings-tabs";
 import { Button } from "@/components/ui/button";
 import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar";
 import { toast } from "@/components/ui/toast";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useNotificationNavigation } from "@/contexts/notification-navigation-context";
 import {
   consumePendingApprovalReviewWake,
@@ -45,6 +46,7 @@ import {
 } from "@/services/queries/workbench";
 import {
   isTauriRuntime,
+  type CategorySummary,
   type DigestBatchMessageDto,
   type FolderFilterRole,
   type MessageSearchHit,
@@ -58,6 +60,10 @@ import {
 import { useTuulikTransport } from "@/services/transport/context";
 import { AddAccountDialog } from "./add-account-dialog";
 import { ApprovalsSheet } from "./approvals-sheet";
+import {
+  CategoryEditorDialog,
+  DeleteCategoryDialog,
+} from "./category-editor-dialog";
 import {
   CleanupReviewDialog,
   type CleanupPlanRequest,
@@ -405,6 +411,13 @@ export function TuulikWorkbench({
   const folderCountsQuery = useFolderCounts();
   const folderSyncStatesQuery = useFolderSyncStates(selectedAccountId ?? undefined);
   const [unreadOnly, setUnreadOnly] = useState(false);
+  const [categoryEditorMode, setCategoryEditorMode] = useState<
+    "create" | "edit" | null
+  >(null);
+  const [categoryEditorTarget, setCategoryEditorTarget] =
+    useState<CategorySummary | null>(null);
+  const [deleteCategoryTarget, setDeleteCategoryTarget] =
+    useState<CategorySummary | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
   const [batchMode, setBatchMode] = useState(false);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
@@ -1083,21 +1096,37 @@ export function TuulikWorkbench({
         } catch {
           // Ignore storage write errors.
         }
-        if (status === "notDetermined") {
-          const next = await transport.requestOsNotificationPermission();
-          if (!cancelled && next === "denied") {
-            toast.add({
-              type: "info",
-              title: t("osNotificationPermission.title"),
-              description: t("osNotificationPermission.notDeterminedDescription"),
-            });
-          }
-        } else if (status === "denied") {
+        const showPermissionToast = (description: string) => {
           toast.add({
             type: "info",
             title: t("osNotificationPermission.title"),
-            description: t("osNotificationPermission.deniedDescription"),
+            description,
+            actionProps: {
+              children: t("osNotificationPermission.openSettings"),
+              onClick: () => {
+                void transport
+                  .openOsNotificationSettings()
+                  .then((res) => {
+                    if (!res.opened) {
+                      openSettingsAt("notifications");
+                    }
+                  })
+                  .catch(() => {
+                    openSettingsAt("notifications");
+                  });
+              },
+            },
           });
+        };
+        if (status === "notDetermined") {
+          const next = await transport.requestOsNotificationPermission();
+          if (!cancelled && next === "denied") {
+            showPermissionToast(
+              t("osNotificationPermission.notDeterminedDescription"),
+            );
+          }
+        } else if (status === "denied") {
+          showPermissionToast(t("osNotificationPermission.deniedDescription"));
         }
       })
       .catch(() => {
@@ -1107,7 +1136,7 @@ export function TuulikWorkbench({
     return () => {
       cancelled = true;
     };
-  }, [t, transport]);
+  }, [openSettingsAt, t, transport]);
 
   const {
     handleCleanupApplied,
@@ -1604,22 +1633,29 @@ export function TuulikWorkbench({
             >
               {t("unsupportedBanner.openSettings")}
             </Button>
-            <Button
-              type="button"
-              variant="ghost"
-              size="xs"
-              aria-label={t("unsupportedBanner.dismiss")}
-              onClick={() => setUnsupportedBannerDismissed(true)}
-              className="h-6.5 px-1.5 text-[11px]"
-            >
-              <XIcon className="size-3.5" aria-hidden="true" />
-            </Button>
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="xs"
+                    aria-label={t("unsupportedBanner.dismiss")}
+                    onClick={() => setUnsupportedBannerDismissed(true)}
+                    className="h-6.5 px-1.5 text-[11px]"
+                  />
+                }
+              >
+                <XIcon className="size-3.5" aria-hidden="true" />
+              </TooltipTrigger>
+              <TooltipContent>{t("unsupportedBanner.dismiss")}</TooltipContent>
+            </Tooltip>
           </div>
         </div>
       )}
       <SidebarProvider
         className="min-h-0 flex-1 overflow-hidden"
-        style={{ "--sidebar-width": "16.5rem" } as CSSProperties}
+        style={{ "--sidebar-width": "15.25rem" } as CSSProperties}
       >
         <SidebarNav
           accounts={accountsQuery.data}
@@ -1640,8 +1676,17 @@ export function TuulikWorkbench({
           onOpenAddAccount={() => setAddAccountOpen(true)}
           onOpenApprovals={openReviewCenter}
           onOpenTrashCleanup={openTrashCleanup}
-          onOpenAiRouting={() => openSettingsAt("ai")}
-          onOpenRules={() => openSettingsAt("rules")}
+          onCreateCategory={() => {
+            setCategoryEditorTarget(null);
+            setCategoryEditorMode("create");
+          }}
+          onEditCategory={(cat) => {
+            setCategoryEditorTarget(cat);
+            setCategoryEditorMode("edit");
+          }}
+          onDeleteCategory={(cat) => {
+            setDeleteCategoryTarget(cat);
+          }}
           onOpenNotifications={() => openSettingsAt("notifications")}
           onOpenSettings={() => openSettingsAt("general")}
           onRetryLoad={handleRetryAll}
@@ -1816,6 +1861,26 @@ export function TuulikWorkbench({
       <AddAccountDialog
         open={addAccountOpen}
         onOpenChange={setAddAccountOpen}
+      />
+
+      <CategoryEditorDialog
+        mode={categoryEditorMode}
+        target={categoryEditorTarget}
+        onClose={() => {
+          setCategoryEditorMode(null);
+          setCategoryEditorTarget(null);
+        }}
+      />
+
+      <DeleteCategoryDialog
+        target={deleteCategoryTarget}
+        categories={categories}
+        onClose={() => setDeleteCategoryTarget(null)}
+        onDeleted={(deletedId) => {
+          if (selectedCategoryId === deletedId) {
+            setSelectedCategoryId(null);
+          }
+        }}
       />
 
       <CommandPalette

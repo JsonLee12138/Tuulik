@@ -791,3 +791,131 @@ fn confirm_cleanup_launch_plan_covers_all_three_platforms() {
     assert_eq!(linux.creation_flags, None);
     assert_eq!(linux.args, vec!["--confirm-cleanup"]);
 }
+
+#[test]
+fn mcp_category_update_and_delete_immediately_wake_gui_without_os_auth() {
+    let dir = TempDir::new().expect("tempdir");
+    let verifier = Arc::new(ToggleOsAuthVerifier::new(false));
+    let mut cfg = DaemonConfig::for_data_dir(dir.path().to_path_buf())
+        .with_file_root_key()
+        .with_supervisor_enabled(false)
+        .with_os_auth_verifier(verifier.clone());
+    cfg.env = DesktopEnv::for_test(DesktopOs::current(), AppChannel::Dev)
+        .with_gui_session_probe(Arc::new(StaticGuiProbe(true)));
+    let handle = DaemonServer::start(cfg).expect("start daemon");
+
+    let mut client = IpcClient::connect_from_data_dir(
+        handle.endpoint(),
+        dir.path(),
+        "test-cat-mcp",
+    )
+    .expect("connect");
+
+    // Seed a custom category via direct RPC first.
+    let created = client
+        .create_category(&tuulik_core::CreateCategoryRequest {
+            id: Some("cat-mcp".to_owned()),
+            name: "MCP Test".to_owned(),
+            description_prompt: "Test".to_owned(),
+            default_urgency: Urgency::Digest,
+            default_merge: Some(false),
+            color_token: Some("#3366ff".to_owned()),
+            sort_order: Some(10),
+        })
+        .expect("create category");
+    assert_eq!(created.id, "cat-mcp");
+
+    // Attach active GUI subscriber.
+    let mut rx = handle.approval_scheduler().event_bus().subscribe_gui();
+
+    // Calling MCP update_category must enqueue L3 proposal AND publish immediate urgent wake.
+    let upd_res = client
+        .call_mcp_tool(&tuulik_daemon::IpcMcpCallRequest {
+            name: "update_category".to_owned(),
+            arguments: json!({
+                "categoryId": "cat-mcp",
+                "name": "MCP Updated"
+            }),
+            read_only: false,
+        })
+        .expect("mcp update_category");
+    assert!(upd_res.ok, "unexpected error: {:?}", upd_res.error);
+    let upd_val = upd_res.result.expect("result");
+    assert_eq!(upd_val["status"], "urgentReviewPrompted");
+    let upd_id = upd_val["proposalId"]
+        .as_str()
+        .expect("proposalId")
+        .to_owned();
+
+    let evt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("rt")
+        .block_on(rx.recv())
+        .expect("urgent event");
+    assert!(matches!(
+        evt,
+        DaemonEvent::ApprovalReviewRequested {
+            trigger: ApprovalReviewTrigger::UrgentInteractive,
+            urgent: true,
+            ..
+        }
+    ));
+
+    // Approving UpdateCategory must succeed even when ToggleOsAuthVerifier refuses OS auth!
+    let batch = client
+        .resolve_approval_batch(&ResolveApprovalBatchRequest {
+            decisions: vec![ApprovalDecisionDto {
+                proposal_id: upd_id,
+                approved: true,
+                reviewer_note: None,
+            }],
+        })
+        .expect("resolve update");
+    assert_eq!(batch.results[0].status, BatchApprovalResultStatus::Executed);
+    assert_eq!(
+        verifier.calls(),
+        0,
+        "category approval must not invoke OS auth"
+    );
+
+    // Verify category updated, then MCP delete_category also wakes & resolves without OS auth.
+    let del_res = client
+        .call_mcp_tool(&tuulik_daemon::IpcMcpCallRequest {
+            name: "delete_category".to_owned(),
+            arguments: json!({
+                "categoryId": "cat-mcp",
+                "fallbackCategoryId": "work"
+            }),
+            read_only: false,
+        })
+        .expect("mcp delete_category");
+    assert!(del_res.ok, "unexpected error: {:?}", del_res.error);
+    let del_val = del_res.result.expect("del result");
+    assert_eq!(del_val["status"], "urgentReviewPrompted");
+    let del_id = del_val["proposalId"]
+        .as_str()
+        .expect("del proposalId")
+        .to_owned();
+
+    let batch_del = client
+        .resolve_approval_batch(&ResolveApprovalBatchRequest {
+            decisions: vec![ApprovalDecisionDto {
+                proposal_id: del_id,
+                approved: true,
+                reviewer_note: None,
+            }],
+        })
+        .expect("resolve delete");
+    assert_eq!(
+        batch_del.results[0].status,
+        BatchApprovalResultStatus::Executed
+    );
+    assert_eq!(
+        verifier.calls(),
+        0,
+        "category delete must not invoke OS auth"
+    );
+
+    handle.shutdown();
+}

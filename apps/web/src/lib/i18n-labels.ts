@@ -8,15 +8,31 @@ export interface LocalizedFolderMeta {
   emptyDescription: string;
 }
 
+const KNOWN_BUILTIN_CATEGORY_NAMES: Record<string, ReadonlySet<string>> = {
+  verification: new Set(["验证码与安全告警", "Verification & Security"]),
+  work: new Set(["核心工作往来", "核心工作", "Work & Priority"]),
+  finance: new Set(["账单与云资源", "Finance & Billing"]),
+  collab: new Set(["代码与协作动态", "Collaboration"]),
+  order: new Set(["订单与物流", "Orders & Shipping"]),
+  newsletter: new Set(["订阅与技术周刊", "Newsletters"]),
+  promo: new Set(["营销推广", "Promotions"]),
+  spam: new Set(["垃圾与欺诈", "垃圾邮件", "Spam & Junk"]),
+};
+
 /**
  * Resolves the localized display name for Tuulik's 8 built-in categories
  * using static `switch` cases so `@x18n/cli` tracks every key cleanly.
- * Custom category names pass through untouched as fallback.
+ * Customized or user-created category names pass through untouched.
  */
 export function getLocalizedCategoryName(
   categoryId: string,
   fallbackName?: string | null,
 ): string {
+  const trimmed = fallbackName?.trim();
+  const knownNames = KNOWN_BUILTIN_CATEGORY_NAMES[categoryId];
+  if (knownNames && trimmed && !knownNames.has(trimmed)) {
+    return trimmed;
+  }
   switch (categoryId) {
     case "verification":
       return i18n.t("categories:builtIn.verification");
@@ -35,7 +51,6 @@ export function getLocalizedCategoryName(
     case "spam":
       return i18n.t("categories:builtIn.spam");
     default: {
-      const trimmed = fallbackName?.trim();
       return trimmed && trimmed.length > 0 ? trimmed : categoryId;
     }
   }

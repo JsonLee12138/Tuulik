@@ -125,6 +125,15 @@
           "description": "Low-glare dark workspace for night or dim environments"
         }
       }
+    },
+    "remoteImages": {
+      "title": "Remote Images in Reader",
+      "enabledBadge": "Load by default",
+      "disabledBadge": "Blocked by default",
+      "description": "Control whether external tracking/content images load automatically when opening messages.",
+      "toggleTitle": "Load remote images by default",
+      "toggleDescription": "When disabled, messages with external images show a privacy banner with one-click per-message allow.",
+      "switchAria": "Load remote images by default toggle"
     }
   },
   "credentials": {
@@ -153,6 +162,15 @@
       "updateAria": "Update credential {{label}}",
       "updateButton": "Update",
       "deleteAria": "Delete credential {{label}}",
+      "maskedPreviewAria": "Masked preview for credential {{label}}",
+      "copyAria": "Copy credential {{label}}",
+      "copyButton": "Copy",
+      "copiedButton": "Copied",
+      "copyUnavailableTitle": "No secret stored for this credential",
+      "copySuccessTitle": "Copied to clipboard",
+      "copySuccessDesc": "Secret for \"{{label}}\" copied securely to the clipboard.",
+      "copySuccessDescWithPreview": "Copied \"{{label}}\" ({{preview}}) to the clipboard.",
+      "copyErrorTitle": "Failed to copy credential",
       "redactedNote": "Plaintext redacted (ciphertext stored locally only)",
       "updatedAt": "Updated {{time}}"
     },
@@ -218,6 +236,7 @@
       "providerAria": "System 1 decision provider",
       "credentialAria": "System 1 credential",
       "credentialEmpty": "None (local keyless)",
+      "inlineApiKeyAria": "Enter System 1 API key inline",
       "endpointLabel": "Endpoint",
       "endpointAria": "System 1 endpoint",
       "modelLabel": "Model identifier",
@@ -243,6 +262,7 @@
       "cliPresetAria": "AI CLI preset",
       "credentialAria": "System 2 credential",
       "credentialEmpty": "None (Ollama / local keyless)",
+      "inlineApiKeyAria": "Enter System 2 API key inline",
       "cliCommandLabel": "CLI command path or binary",
       "cliCommandAria": "AI CLI command path",
       "cliCommandPlaceholder": "e.g. agy / codex / /usr/local/bin/my-ai-cli",
@@ -279,7 +299,77 @@
       "unavailableLabel": "Unavailable",
       "discoveredModels": "Available models detected (click to select):",
       "discoveredCliTargets": "Available CLI targets detected:"
+    },
+    "inlineApiKey": {
+      "label": "Enter or rotate API key inline (auto-saved encrypted on Save)",
+      "enterPlaceholder": "Enter API key (e.g. sk-...)",
+      "rotatePlaceholder": "Enter a new API key to replace the linked credential"
+    },
+    "models": {
+      "refreshTooltip": "Fetch available models using current API key and endpoint",
+      "loadingLabel": "Fetching available models...",
+      "emptyHint": "No remote model catalog yet — enter a custom model ID directly.",
+      "countHint": "Loaded {{count}} models; choose one or type a custom ID."
     }
+  },
+  "acp": {
+    "title": "ACP Agent Bridge (Agent Client Protocol)",
+    "description": "Forward analyzed Wind Chime notifications and message updates to local AI coding/assistant agents (AGY, Codex, Claude, Grok) over standard ACP stdio JSON-RPC 2.0.",
+    "enabled": "Enabled",
+    "disabled": "Disabled",
+    "loadingLabel": "Loading ACP settings",
+    "loadErrorTitle": "Failed to load ACP settings",
+    "loadErrorFallback": "Unable to load ACP settings. Please try again shortly.",
+    "saveErrorTitle": "Failed to save ACP settings",
+    "saveErrorFallback": "Failed to save ACP settings. Check your command parameters and try again.",
+    "probeErrorFallback": "ACP handshake probe failed. Ensure the configured CLI is installed and runnable.",
+    "toastSavedTitle": "ACP settings saved",
+    "toastSavedDescription": "External agent forwarding rules and verification-code privacy guardrails are active.",
+    "enableSwitchTitle": "Enable ACP agent forwarding",
+    "enableSwitchDescription": "When enabled, the background daemon pushes structured mail events to your configured ACP agent.",
+    "enableSwitchAria": "Enable ACP agent forwarding",
+    "presetLabel": "Agent preset",
+    "presetAria": "Select ACP agent preset",
+    "presets": {
+      "agy": "AGY (agy acp)",
+      "codex": "Codex (codex-acp)",
+      "claude": "Claude Code (claude-code-acp)",
+      "grok": "Grok (grok --acp)",
+      "custom": "Custom command"
+    },
+    "commandLabel": "Executable command",
+    "commandAria": "ACP executable command",
+    "argsLabel": "Arguments (space-separated)",
+    "argsAria": "ACP CLI arguments",
+    "workingDirLabel": "Working directory (optional)",
+    "workingDirAria": "ACP working directory",
+    "workingDirPlaceholder": "Leave empty to use default working directory",
+    "systemPromptLabel": "ACP system prompt",
+    "systemPromptAria": "ACP system prompt",
+    "systemPromptPlaceholder": "Enter instructions prepended to every ACP event turn (up to 4,000 characters)",
+    "probeButton": "Test ACP Connection",
+    "probing": "Probing...",
+    "resolvedCommandLabel": "Resolved executable path",
+    "authenticatedBadge": "Signed in",
+    "unauthenticatedBadge": "Sign-in required",
+    "authMethodLabel": "Authentication method",
+    "authMethodAria": "Select ACP authentication method",
+    "loginButton": "Sign in ACP Agent",
+    "loggingIn": "Signing in...",
+    "loginSuccessTitle": "ACP sign-in succeeded",
+    "loginErrorTitle": "ACP sign-in failed",
+    "eventsTitle": "Event Scope & Privacy Guardrails",
+    "eventsDescription": "Control which notifications and message updates are pushed to ACP (historical backfill never forwards).",
+    "forwardNotificationsLabel": "Forward analyzed Wind Chime notifications",
+    "forwardNotificationsDesc": "Push triaged instant alerts and flushed digest summaries to the ACP agent.",
+    "forwardUpdatesLabel": "Forward every message update",
+    "forwardUpdatesDesc": "Push newly triaged arrivals plus read, star, triage, and cleanup state updates.",
+    "allowOtpLabel": "Allow forwarding verification code emails",
+    "allowOtpDesc": "Off by default to protect one-time passwords and account security; enable only for trusted agents.",
+    "otpWarningTitle": "Verification code forwarding enabled",
+    "otpWarningDesc": "Emails containing OTP codes or security alerts will be included in ACP prompts.",
+    "savedStatus": "ACP settings synced with local daemon",
+    "saveButton": "Save ACP Settings"
   },
   "notifications": {
     "loadingLabel": "Loading Breeze notification policy",
@@ -588,8 +678,6 @@
   "page": {
     "returnToInbox": "Back to Inbox",
     "headerTitle": "Tuulik Settings · {{label}}",
-    "switchLightTheme": "Switch to light theme",
-    "switchDarkTheme": "Switch to dark theme",
     "sidebarAriaLabel": "Settings navigation",
     "menuAriaLabel": "Settings menu",
     "eyebrow": "Preferences & Control Plane"
@@ -615,6 +703,11 @@
       "shortLabel": "AI Engine",
       "description": "Configure dual-slot routing for L1 DecisionSlot (Laya/Jev) and L2 GenerativeSlot"
     },
+    "acp": {
+      "label": "ACP Agent",
+      "shortLabel": "ACP",
+      "description": "Configure Agent Client Protocol (AGY / Codex / Claude / Grok) forwarding & OTP privacy"
+    },
     "notifications": {
       "label": "Notification Policy",
       "shortLabel": "Alerts",
@@ -636,6 +729,9 @@
     "credentialSaveFailed": "Failed to save credential. Please try again later.",
     "credentialSaveInFlight": "Credential save is already in progress. Please avoid duplicate submissions.",
     "credentialDeleteFailed": "Failed to delete credential. Please try again later.",
+    "credentialCopyFailed": "Failed to copy credential. Please try again later.",
+    "acpConfigSaveFailed": "Failed to save ACP configuration. Please try again later.",
+    "acpProbeFailed": "Failed to probe ACP connection. Please check your command and try again.",
     "accountAddFailed": "Failed to add mail account. Check your settings and credentials, then try again.",
     "accountAddInFlight": "Adding mail account is already in progress. Please avoid duplicate submissions.",
     "connectionTestFailed": "Connection test failed. Please check server settings and credentials.",

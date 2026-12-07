@@ -374,6 +374,9 @@
     "pendingCount": "{{count}} pending",
     "description": "High-risk actions and major rule changes are grouped here for batch approval or rejection.",
     "guardNote": "High-risk actions such as permanent deletion require explicit selection and system authentication.",
+    "categoryConfirmNote": "Category updates and deletions only require explicit confirmation here—no system biometric check is needed.",
+    "quickConfirm": "Confirm",
+    "quickCancel": "Cancel",
     "toolbarAriaLabel": "Batch approval actions",
     "selectAll": "Select all",
     "invertSelection": "Invert",
@@ -416,7 +419,9 @@
       "expungeMessages": "Permanent deletion",
       "bulkCrossCategoryDelete": "Bulk cross-category deletion",
       "highRiskUnsubscribe": "Bulk unsubscribe",
-      "highRiskRuleChange": "High-risk rule change"
+      "highRiskRuleChange": "High-risk rule change",
+      "updateCategory": "Update AI category",
+      "deleteCategory": "Delete AI category"
     },
     "sources": {
       "mcpClient": "External Assistant",
@@ -430,6 +435,48 @@
       "rejected": "Rejected",
       "failed": "Failed"
     }
+  },
+  "categoryEditor": {
+    "createTitle": "New AI Category",
+    "editTitle": "Edit AI Category",
+    "createDescription": "Configure the category name, triage prompt, and default Wind Chime urgency.",
+    "editDescription": "Updating an existing category requires explicit confirmation before applying changes.",
+    "nameLabel": "Category name",
+    "namePlaceholder": "e.g. Incident Alerts / Travel",
+    "nameRequired": "Category name is required",
+    "promptLabel": "Triage description prompt",
+    "promptPlaceholder": "Describe which emails belong to this category",
+    "urgencyLabel": "Default Wind Chime urgency",
+    "urgencyOptions": {
+      "instant": "Instant",
+      "digest": "Digest",
+      "silent": "Silent"
+    },
+    "colorLabel": "Color dot",
+    "defaultMergeLabel": "Merge into digest by default",
+    "defaultMergeDesc": "Combine matching messages into scheduled digest batches when not urgent.",
+    "reviewEditButton": "Review changes",
+    "createSubmitButton": "Create category",
+    "confirmEditTitle": "Confirm category update?",
+    "confirmEditDescription": "Apply the updated name, triage prompt, and notification defaults for \"{{name}}\".",
+    "backToEdit": "Back",
+    "confirmEditSubmit": "Confirm save",
+    "saveErrorTitle": "Failed to save category",
+    "saveErrorFallback": "Failed to save category. Please try again later.",
+    "toastCreatedTitle": "Category created",
+    "toastCreatedDesc": "Added AI category \"{{name}}\".",
+    "toastUpdatedTitle": "Category updated",
+    "toastUpdatedDesc": "Updated AI category \"{{name}}\"."
+  },
+  "deleteCategory": {
+    "title": "Delete AI Category",
+    "description": "Delete category \"{{name}}\"? Existing emails remain intact and will be reassigned to the fallback category below.",
+    "fallbackLabel": "Reassign existing messages to",
+    "confirmButton": "Confirm delete",
+    "errorTitle": "Failed to delete category",
+    "errorFallback": "Failed to delete category. Please try again later.",
+    "toastDeletedTitle": "Category deleted",
+    "toastDeletedDesc": "Deleted \"{{name}}\" and reassigned {{count}} message(s)."
   },
   "cleanupErrors": {
     "categoryRequired": "Please select an AI category or check specific messages before previewing cleanup.",

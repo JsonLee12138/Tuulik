@@ -1105,3 +1105,86 @@ async fn probe_ai_slot_enforces_shared_deadline_across_models_and_benchmark() {
         started.elapsed()
     );
 }
+
+#[tokio::test]
+async fn probe_ai_slot_accepts_reasoning_model_and_list_models_uses_inline_key()
+{
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind reasoning probe listener");
+    let addr = listener.local_addr().expect("addr");
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                break;
+            };
+            tokio::spawn(async move {
+                let mut buf = [0_u8; 4096];
+                let Ok(n) = socket.read(&mut buf).await else {
+                    return;
+                };
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let body = if req.starts_with("GET /v1/models") {
+                    r#"{"data":[{"id":"mimo-v2.6-flash"},{"id":"gpt-4.1-mini"}]}"#
+                } else {
+                    // Simulate reasoning model returning `reasoning_content` + empty `content`
+                    r#"{"choices":[{"message":{"role":"assistant","content":"","reasoning_content":"Thinking process: connectivity is healthy."}}],"usage":{"prompt_tokens":12,"completion_tokens":32}}"#
+                };
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = socket.write_all(resp.as_bytes()).await;
+            });
+        }
+    });
+
+    let cfg = AiEngineConfigDto {
+        decision_slot: DecisionSlotConfigDto::default(),
+        generative_slot: GenerativeSlotConfigDto {
+            provider: GenerativeSlotProvider::OpenAiCompatible,
+            endpoint: format!("http://{addr}/v1"),
+            model: "mimo-v2.6-flash".to_owned(),
+            credential_id: None,
+            cli_preset: None,
+            cli_command: None,
+            cli_extra_args: Vec::new(),
+        },
+        global_preference_prompt: String::new(),
+        otp_bypass_silent: true,
+    };
+    let secret = tuulik_core::SecretString::new("sk-inline-secret");
+    let probe = tuulik_ai::probe_ai_slot_with_secret(
+        &cfg,
+        Some(&secret),
+        &ProbeAiSlotRequest {
+            slot: AiSlotKind::Generative,
+            model_override: Some("mimo-v2.6-flash".to_owned()),
+        },
+        &CancelToken::new(),
+        Duration::from_secs(2),
+    )
+    .await;
+    assert!(probe.ok, "reasoning model probe failed: {}", probe.message);
+    assert_eq!(probe.model, "mimo-v2.6-flash");
+    assert_eq!(
+        probe.available_models,
+        vec!["mimo-v2.6-flash", "gpt-4.1-mini"]
+    );
+
+    let listed = tuulik_ai::list_ai_models_with_secret(
+        &tuulik_core::ListAiModelsRequest {
+            slot: AiSlotKind::Generative,
+            provider: "openaiCompatible".to_owned(),
+            endpoint: format!("http://{addr}/v1"),
+            credential_id: None,
+            api_key: Some("sk-inline-secret".to_owned()),
+        },
+        Some(&secret),
+        &CancelToken::new(),
+        Duration::from_secs(2),
+    )
+    .await
+    .expect("list_ai_models_with_secret");
+    assert_eq!(listed.models, vec!["gpt-4.1-mini", "mimo-v2.6-flash"]);
+}

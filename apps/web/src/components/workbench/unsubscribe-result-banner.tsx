@@ -11,6 +11,7 @@ import {
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { getSafeMailtoHref } from "@/lib/safe-mailto";
 import type { UnsubscribeSenderResult } from "@/services/transport";
 
@@ -36,16 +37,25 @@ export function UnsubscribeResultBanner({
   }
 
   const dismissButton = onDismiss ? (
-    <Button
-      type="button"
-      variant="ghost"
-      size="icon-xs"
-      aria-label={t("unsubscribe.dismissAria")}
-      onClick={onDismiss}
-      className="shrink-0 text-current/70 hover:text-current"
-    >
-      <XIcon className="size-3.5" aria-hidden="true" />
-    </Button>
+    <Tooltip>
+      <TooltipTrigger
+        render={
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-xs"
+            aria-label={t("unsubscribe.dismissAria")}
+            onClick={onDismiss}
+            className="shrink-0 text-current/70 hover:text-current"
+          />
+        }
+      >
+        <XIcon className="size-3.5" aria-hidden="true" />
+      </TooltipTrigger>
+      <TooltipContent side="bottom">
+        {t("unsubscribe.dismissAria")}
+      </TooltipContent>
+    </Tooltip>
   ) : null;
 
   if (error) {

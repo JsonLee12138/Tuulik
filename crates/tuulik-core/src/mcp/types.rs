@@ -327,7 +327,7 @@ pub struct McpCreateCategoryRequest {
     pub sort_order: Option<i32>,
 }
 
-/// Request for L2 `update_category`.
+/// Request for L3 `update_category` (queued for human confirmation).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct McpUpdateCategoryRequest {
@@ -344,9 +344,26 @@ pub struct McpUpdateCategoryRequest {
     pub color_token: Option<String>,
     #[serde(default)]
     pub sort_order: Option<i32>,
+    #[serde(default)]
+    pub reason: Option<String>,
+    #[serde(default)]
+    pub urgent_interactive: Option<bool>,
 }
 
-/// Response for L2 `create_category` / `update_category`.
+/// Request for L3 `delete_category` (queued for human confirmation).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpDeleteCategoryRequest {
+    pub category_id: String,
+    #[serde(default)]
+    pub fallback_category_id: Option<String>,
+    #[serde(default)]
+    pub reason: Option<String>,
+    #[serde(default)]
+    pub urgent_interactive: Option<bool>,
+}
+
+/// Response for L2 `create_category`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct McpCategoryWriteResponseDto {

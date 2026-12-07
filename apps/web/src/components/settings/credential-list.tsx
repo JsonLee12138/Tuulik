@@ -1,7 +1,10 @@
-import { useId } from "react";
+import { useId, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
+  CheckIcon,
+  CopyIcon,
   KeyRoundIcon,
+  Loader2Icon,
   PencilIcon,
   RefreshCwIcon,
   ShieldAlertIcon,
@@ -20,9 +23,13 @@ import {
   EmptyTitle,
 } from "@/components/ui/empty";
 import { Skeleton } from "@/components/ui/skeleton";
+import { toast } from "@/components/ui/toast";
 import { formatScheduleLabel } from "@/lib/format";
 import { cn } from "@/lib/utils";
-import { sanitizeCredentialError } from "@/services/queries/credentials";
+import {
+  sanitizeCredentialError,
+  useCopyCredentialSecret,
+} from "@/services/queries/credentials";
 import type { CredentialKind, CredentialSummary } from "@/services/transport";
 
 export interface CredentialListProps {
@@ -51,6 +58,48 @@ export function CredentialList({
   const { t } = useTranslation("settings");
   const headingId = useId();
   const HeadingTag = headingLevel === 2 ? "h2" : "h3";
+  const copySecretMutation = useCopyCredentialSecret();
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+
+  const handleCopySecret = async (credential: CredentialSummary) => {
+    if (!credential.configured || copySecretMutation.isPending) {
+      return;
+    }
+    try {
+      const result = await copySecretMutation.mutateAsync({ id: credential.id });
+      if (!result.copied) {
+        toast.add({
+          type: "info",
+          title: t("credentials.list.copyUnavailableTitle"),
+        });
+        return;
+      }
+      setCopiedId(credential.id);
+      toast.add({
+        type: "success",
+        title: t("credentials.list.copySuccessTitle"),
+        description: result.maskedPreview
+          ? t("credentials.list.copySuccessDescWithPreview", {
+              label: credential.label,
+              preview: result.maskedPreview,
+            })
+          : t("credentials.list.copySuccessDesc", { label: credential.label }),
+      });
+      setTimeout(() => {
+        setCopiedId((prev) => (prev === credential.id ? null : prev));
+      }, 2000);
+    } catch (error) {
+      toast.add({
+        type: "error",
+        title: t("credentials.list.copyErrorTitle"),
+        description: sanitizeCredentialError(
+          error,
+          undefined,
+          t("queryErrors.credentialCopyFailed"),
+        ),
+      });
+    }
+  };
 
   const getKindLabel = (kind: CredentialKind) => {
     switch (kind) {
@@ -189,6 +238,16 @@ export function CredentialList({
                           <code className="break-all rounded bg-muted px-1.5 py-0.5 font-mono text-[11px] text-foreground/90">
                             {credential.id}
                           </code>
+                          {credential.configured && credential.maskedPreview && (
+                            <code
+                              aria-label={t("credentials.list.maskedPreviewAria", {
+                                label: credential.label,
+                              })}
+                              className="rounded border border-border/70 bg-background px-1.5 py-0.5 font-mono text-[11px] tracking-wider text-foreground"
+                            >
+                              {credential.maskedPreview}
+                            </code>
+                          )}
                           <span className="min-w-0 truncate">
                             {credential.accountOrProvider}
                           </span>
@@ -196,6 +255,35 @@ export function CredentialList({
                       </div>
 
                       <div className="flex shrink-0 items-center gap-1">
+                        {credential.configured && (
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="xs"
+                            disabled={copySecretMutation.isPending}
+                            aria-label={t("credentials.list.copyAria", {
+                              label: credential.label,
+                            })}
+                            onClick={() => void handleCopySecret(credential)}
+                          >
+                            {copySecretMutation.isPending ? (
+                              <Loader2Icon
+                                className="size-3 animate-spin"
+                                aria-hidden="true"
+                              />
+                            ) : copiedId === credential.id ? (
+                              <CheckIcon
+                                className="size-3 text-emerald-600 dark:text-emerald-400"
+                                aria-hidden="true"
+                              />
+                            ) : (
+                              <CopyIcon className="size-3" aria-hidden="true" />
+                            )}
+                            {copiedId === credential.id
+                              ? t("credentials.list.copiedButton")
+                              : t("credentials.list.copyButton")}
+                          </Button>
+                        )}
                         <Button
                           type="button"
                           variant="outline"

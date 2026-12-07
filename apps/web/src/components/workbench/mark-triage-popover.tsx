@@ -261,6 +261,7 @@ export function MarkTriagePopover({
   const [switchingToSemantic, setSwitchingToSemantic] = useState(false);
 
   const noteTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const popoverContentRef = useRef<HTMLDivElement | null>(null);
   const activeMessageIdRef = useRef(message.id);
   const submitSeqRef = useRef(0);
   const sessionBaselineRef = useRef<TriageBaseline>({
@@ -526,6 +527,8 @@ export function MarkTriagePopover({
         <PopoverTrigger render={trigger} />
       )}
       <PopoverContent
+        ref={popoverContentRef}
+        initialFocus={popoverContentRef}
         align={align}
         side={side}
         onClick={(event) => event.stopPropagation()}
@@ -544,16 +547,23 @@ export function MarkTriagePopover({
           </PopoverDescription>
         </PopoverHeader>
 
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon-xs"
-          aria-label={t("closeAria")}
-          onClick={() => handleOpenChange(false)}
-          className="absolute top-3 right-3 text-muted-foreground hover:text-foreground"
-        >
-          <XIcon className="size-3.5" aria-hidden="true" />
-        </Button>
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-xs"
+                aria-label={t("closeAria")}
+                onClick={() => handleOpenChange(false)}
+                className="absolute top-3 right-3 text-muted-foreground hover:text-foreground"
+              />
+            }
+          >
+            <XIcon className="size-3.5" aria-hidden="true" />
+          </TooltipTrigger>
+          <TooltipContent side="left">{t("closeAria")}</TooltipContent>
+        </Tooltip>
 
         {warningState && (
           <Alert

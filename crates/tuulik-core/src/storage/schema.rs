@@ -18,6 +18,25 @@ const SCHEMA_VERSION_9: i64 = 9;
 const SCHEMA_VERSION_10: i64 = 10;
 const SCHEMA_VERSION_11: i64 = 11;
 const SCHEMA_VERSION_12: i64 = 12;
+const SCHEMA_VERSION_13: i64 = 13;
+
+const MIGRATION_V13_SQL: &str = r#"
+CREATE TABLE IF NOT EXISTS acp_config (
+    id                             INTEGER PRIMARY KEY CHECK (id = 1),
+    enabled                        INTEGER NOT NULL DEFAULT 0,
+    agent_preset                   TEXT NOT NULL DEFAULT 'agy',
+    command                        TEXT NOT NULL DEFAULT 'agy',
+    args_json                      TEXT NOT NULL DEFAULT '["acp"]',
+    working_dir                    TEXT,
+    system_prompt                  TEXT NOT NULL DEFAULT '',
+    forward_analyzed_notifications INTEGER NOT NULL DEFAULT 1,
+    forward_every_message_update   INTEGER NOT NULL DEFAULT 0,
+    allow_verification_codes       INTEGER NOT NULL DEFAULT 0,
+    updated_at                     INTEGER NOT NULL DEFAULT 0
+);
+
+INSERT OR IGNORE INTO acp_config (id) VALUES (1);
+"#;
 
 const MIGRATION_V12_COLUMNS: &[(&str, &str, &str)] = &[
     (
@@ -974,6 +993,23 @@ impl Storage {
                 "INSERT OR IGNORE INTO schema_migrations (version, applied_at)
                  VALUES (?1, strftime('%s', 'now'))",
                 params![SCHEMA_VERSION_12],
+            )?;
+            tx.commit()?;
+        }
+
+        if current_version < SCHEMA_VERSION_13 {
+            let tx = self.conn.transaction()?;
+            if !table_has_column(&tx, "credential_metadata", "masked_preview")?
+            {
+                tx.execute_batch(
+                    "ALTER TABLE credential_metadata ADD COLUMN masked_preview TEXT;",
+                )?;
+            }
+            tx.execute_batch(MIGRATION_V13_SQL)?;
+            tx.execute(
+                "INSERT OR IGNORE INTO schema_migrations (version, applied_at)
+                 VALUES (?1, strftime('%s', 'now'))",
+                params![SCHEMA_VERSION_13],
             )?;
             tx.commit()?;
         }

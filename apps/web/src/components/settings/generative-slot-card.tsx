@@ -1,6 +1,5 @@
 import { useState, type KeyboardEvent } from "react";
 import {
-  ChevronDownIcon,
   PlusIcon,
   SparklesIcon,
   TerminalIcon,
@@ -18,6 +17,14 @@ import {
 } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import {
   AI_CLI_PRESET_OPTIONS,
   GENERATIVE_PROVIDER_OPTIONS,
 } from "@/lib/format";
@@ -27,6 +34,7 @@ import type {
   GenerativeProvider,
   GenerativeSlotConfig,
 } from "@/services/transport";
+import { AiModelCombobox } from "./ai-model-combobox";
 import { CredentialReferenceSelect } from "./credential-reference-select";
 import { SlotProbeBar, type SlotProbeState } from "./slot-probe-bar";
 
@@ -36,6 +44,8 @@ export interface GenerativeSlotCardProps {
   credentials: CredentialSummary[];
   probe: SlotProbeState;
   hasUnsavedSlotChanges: boolean;
+  inlineApiKey?: string;
+  onInlineApiKeyChange?: (value: string) => void;
   onChange: (next: GenerativeSlotConfig, invalidateProbe?: boolean) => void;
   onProbe: () => void;
   onOpenCredentialsTab?: () => void;
@@ -47,6 +57,8 @@ export function GenerativeSlotCard({
   credentials,
   probe,
   hasUnsavedSlotChanges,
+  inlineApiKey = "",
+  onInlineApiKeyChange,
   onChange,
   onProbe,
   onOpenCredentialsTab,
@@ -54,6 +66,10 @@ export function GenerativeSlotCard({
   const { t } = useTranslation("settings");
   const [newCliArg, setNewCliArg] = useState("");
   const isAiCli = slot.provider === "aiCli";
+  const selectedCredential = credentials.find(
+    (item) => item.id === slot.credentialId,
+  );
+  const supportsInlineApiKey = !isAiCli && slot.provider !== "ollama";
 
   const getProviderLabel = (provider: GenerativeProvider) => {
     switch (provider) {
@@ -75,6 +91,7 @@ export function GenerativeSlotCard({
     endpoint: `${baseId}-gen-endpoint`,
     model: `${baseId}-gen-model`,
     credential: `${baseId}-gen-credential`,
+    inlineApiKey: `${baseId}-gen-inline-key`,
     cliPreset: `${baseId}-gen-cli-preset`,
     cliCommand: `${baseId}-gen-cli-command`,
     cliArgInput: `${baseId}-gen-cli-arg`,
@@ -180,27 +197,29 @@ export function GenerativeSlotCard({
             >
               {t("ai.generative.providerLabel")}
             </label>
-            <div className="relative">
-              <select
+            <Select
+              value={slot.provider}
+              onValueChange={(nextValue) => {
+                if (nextValue) {
+                  handleProviderChange(nextValue as GenerativeProvider);
+                }
+              }}
+            >
+              <SelectTrigger
                 id={ids.provider}
                 aria-label={t("ai.generative.providerAria")}
-                value={slot.provider}
-                onChange={(event) =>
-                  handleProviderChange(event.target.value as GenerativeProvider)
-                }
-                className="h-8 w-full min-w-0 appearance-none rounded-lg border border-input bg-transparent py-1 pr-8 pl-2.5 text-xs text-foreground transition-colors outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 dark:bg-input/30"
+                className="h-8 w-full min-w-0 text-xs"
               >
+                <SelectValue>{getProviderLabel(slot.provider)}</SelectValue>
+              </SelectTrigger>
+              <SelectContent>
                 {GENERATIVE_PROVIDER_OPTIONS.map((option) => (
-                  <option key={option.value} value={option.value}>
+                  <SelectItem key={option.value} value={option.value}>
                     {getProviderLabel(option.value)}
-                  </option>
+                  </SelectItem>
                 ))}
-              </select>
-              <ChevronDownIcon
-                className="pointer-events-none absolute top-1/2 right-2.5 size-3.5 -translate-y-1/2 text-muted-foreground"
-                aria-hidden="true"
-              />
-            </div>
+              </SelectContent>
+            </Select>
           </div>
 
           {isAiCli ? (
@@ -211,29 +230,37 @@ export function GenerativeSlotCard({
               >
                 {t("ai.generative.cliPresetLabel")}
               </label>
-              <div className="relative">
-                <select
+              <Select
+                value={slot.cliPreset ?? "custom"}
+                onValueChange={(nextValue) => {
+                  if (nextValue) {
+                    handleCliPresetChange(nextValue as AiCliPreset);
+                  }
+                }}
+              >
+                <SelectTrigger
                   id={ids.cliPreset}
                   aria-label={t("ai.generative.cliPresetAria")}
-                  value={slot.cliPreset ?? "custom"}
-                  onChange={(event) =>
-                    handleCliPresetChange(event.target.value as AiCliPreset)
-                  }
-                  className="h-8 w-full min-w-0 appearance-none rounded-lg border border-input bg-transparent py-1 pr-8 pl-2.5 text-xs text-foreground transition-colors outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 dark:bg-input/30"
+                  className="h-8 w-full min-w-0 text-xs"
                 >
+                  <SelectValue>
+                    {(slot.cliPreset ?? "custom") === "custom"
+                      ? t("ai.generative.cliPresets.custom")
+                      : AI_CLI_PRESET_OPTIONS.find(
+                          (option) => option.value === (slot.cliPreset ?? "custom"),
+                        )?.label ?? slot.cliPreset}
+                  </SelectValue>
+                </SelectTrigger>
+                <SelectContent>
                   {AI_CLI_PRESET_OPTIONS.map((option) => (
-                    <option key={option.value} value={option.value}>
+                    <SelectItem key={option.value} value={option.value}>
                       {option.value === "custom"
                         ? t("ai.generative.cliPresets.custom")
                         : option.label}
-                    </option>
+                    </SelectItem>
                   ))}
-                </select>
-                <ChevronDownIcon
-                  className="pointer-events-none absolute top-1/2 right-2.5 size-3.5 -translate-y-1/2 text-muted-foreground"
-                  aria-hidden="true"
-                />
-              </div>
+                </SelectContent>
+              </Select>
             </div>
           ) : (
             <CredentialReferenceSelect
@@ -249,6 +276,38 @@ export function GenerativeSlotCard({
             />
           )}
         </div>
+
+        {supportsInlineApiKey && onInlineApiKeyChange && (
+          <div className="space-y-1.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <label
+                htmlFor={ids.inlineApiKey}
+                className="block text-xs font-medium text-foreground"
+              >
+                {t("ai.inlineApiKey.label")}
+              </label>
+              {selectedCredential?.maskedPreview && (
+                <code className="rounded border border-border/70 bg-muted/40 px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
+                  {selectedCredential.maskedPreview}
+                </code>
+              )}
+            </div>
+            <Input
+              id={ids.inlineApiKey}
+              type="password"
+              aria-label={t("ai.generative.inlineApiKeyAria")}
+              value={inlineApiKey}
+              autoComplete="off"
+              onChange={(event) => onInlineApiKeyChange(event.currentTarget.value)}
+              placeholder={
+                selectedCredential?.configured
+                  ? t("ai.inlineApiKey.rotatePlaceholder")
+                  : t("ai.inlineApiKey.enterPlaceholder")
+              }
+              className="h-8 font-mono text-xs"
+            />
+          </div>
+        )}
 
         {isAiCli ? (
           <div className="space-y-3">
@@ -319,14 +378,23 @@ export function GenerativeSlotCard({
                       className="h-6 gap-1 rounded-md px-2 font-mono text-[11px]"
                     >
                       <span>{arg}</span>
-                      <button
-                        type="button"
-                        aria-label={t("ai.generative.removeArgAria", { arg })}
-                        onClick={() => handleRemoveCliArg(index)}
-                        className="rounded-xs text-muted-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-                      >
-                        <XIcon className="size-3" aria-hidden="true" />
-                      </button>
+                      <Tooltip>
+                        <TooltipTrigger
+                          render={
+                            <button
+                              type="button"
+                              aria-label={t("ai.generative.removeArgAria", { arg })}
+                              onClick={() => handleRemoveCliArg(index)}
+                              className="rounded-xs text-muted-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                            />
+                          }
+                        >
+                          <XIcon className="size-3" aria-hidden="true" />
+                        </TooltipTrigger>
+                        <TooltipContent>
+                          {t("ai.generative.removeArgAria", { arg })}
+                        </TooltipContent>
+                      </Tooltip>
                     </Badge>
                   ))}
                 </div>
@@ -370,16 +438,17 @@ export function GenerativeSlotCard({
               >
                 {t("ai.generative.modelLabel")}
               </label>
-              <Input
+              <AiModelCombobox
                 id={ids.model}
-                aria-label={t("ai.generative.modelAria")}
+                ariaLabel={t("ai.generative.modelAria")}
+                slot="generative"
+                provider={slot.provider}
+                endpoint={slot.endpoint}
+                credentialId={slot.credentialId}
+                inlineApiKey={inlineApiKey}
                 value={slot.model}
-                onChange={(event) =>
-                  onChange({ ...slot, model: event.target.value }, false)
-                }
                 placeholder="gpt-4.1-mini"
-                spellCheck={false}
-                className="text-xs"
+                onChange={(model) => onChange({ ...slot, model }, false)}
               />
             </div>
           </div>

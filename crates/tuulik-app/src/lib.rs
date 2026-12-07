@@ -16,7 +16,9 @@ use std::sync::{Arc, mpsc};
 use std::thread;
 use std::time::Duration;
 
-use tauri::menu::{MenuBuilder, MenuItemBuilder};
+use tauri::menu::{
+    MenuBuilder, MenuItemBuilder, PredefinedMenuItem, SubmenuBuilder,
+};
 use tauri::tray::{
     MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent,
 };
@@ -28,25 +30,28 @@ use tuulik_core::ApprovalReviewTrigger;
 use tuulik_daemon::{DaemonEvent, IpcClient, OpenApprovalReviewResponseDto};
 
 use crate::commands::{
-    AppState, ApprovalReviewWakePayload, consume_pending_approval_review,
-    consume_pending_notification_target, copy_message_otp, create_account,
-    delete_account, delete_credential, delete_rule, detect_mail_provider,
-    execute_cleanup, get_ai_config, get_ai_routing_status, get_analysis_stats,
-    get_approval_policy, get_autostart_status, get_cli_install_status,
-    get_daemon_status, get_folder_counts, get_message_detail,
-    get_notification_policy, get_os_notification_permission_status,
-    get_outbound_reply, install_cli_command, list_accounts, list_audit_logs,
+    AppState, ApprovalReviewWakePayload, authenticate_acp_agent,
+    consume_pending_approval_review, consume_pending_notification_target,
+    copy_credential_secret, copy_message_otp, create_account, create_category,
+    delete_account, delete_category, delete_credential, delete_rule,
+    detect_mail_provider, execute_cleanup, get_acp_config, get_ai_config,
+    get_ai_routing_status, get_analysis_stats, get_approval_policy,
+    get_autostart_status, get_cli_install_status, get_daemon_status,
+    get_folder_counts, get_message_detail, get_notification_policy,
+    get_os_notification_permission_status, get_outbound_reply,
+    install_cli_command, list_accounts, list_ai_models, list_audit_logs,
     list_categories, list_credentials, list_digest_batch_messages,
     list_distillation_runs, list_folder_sync_states, list_messages,
     list_pending_approvals, list_rules, mark_message_read, mark_message_triage,
-    mark_not_spam, plan_cleanup, probe_ai_slot, record_message_behavior,
-    report_spam, request_os_notification_permission, resolve_approval_batch,
+    mark_not_spam, open_os_notification_settings, plan_cleanup,
+    probe_acp_connection, probe_ai_slot, record_message_behavior, report_spam,
+    request_os_notification_permission, resolve_approval_batch,
     restore_messages, rollback_distillation_run, run_distillation,
-    save_ai_config, save_approval_policy, save_credential,
+    save_acp_config, save_ai_config, save_approval_policy, save_credential,
     save_notification_policy, search_messages, send_quick_reply,
     set_autostart_enabled, set_message_starred, start_oauth_login,
     test_account_connection, trigger_account_sync, undo_audit_action,
-    uninstall_cli_command, unsubscribe_sender,
+    uninstall_cli_command, unsubscribe_sender, update_category,
 };
 use crate::daemon_launcher::{DaemonLaunchConfig, DaemonLauncher};
 use crate::embedded_runtime::{EmbeddedDaemonBridge, EmbeddedDaemonError};
@@ -62,6 +67,13 @@ use crate::notifications::{EVENT_DAEMON_EVENT, GuiNotificationSink};
 
 static TRAY_REFRESH_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
 static TRAY_REFRESH_PENDING: AtomicBool = AtomicBool::new(false);
+
+/// Tauri application menu item ID & emitted frontend event for `CmdOrCtrl+K`
+/// so opening the Command Palette works even when child inputs or `iframe`s
+/// hold focus inside the `WebView`.
+pub const APP_MENU_COMMAND_PALETTE: &str = "app.command_palette";
+pub const EVENT_TOGGLE_COMMAND_PALETTE: &str =
+    "tuulik://toggle-command-palette";
 
 /// Upper bound waited on tray "退出" for best-effort graceful daemon shutdown
 /// so a hung daemon can never freeze GUI exit.
@@ -96,6 +108,7 @@ pub fn build_tauri_app(state: AppState) -> tauri::Builder<tauri::Wry> {
             state
                 .notification_sink
                 .attach_runtime(app.handle().clone(), state.bridge.clone());
+            setup_app_menu(app)?;
             setup_system_tray(app)?;
             if !cfg!(test) && !crate::notifications::os_notifications_disabled()
             {
@@ -118,6 +131,12 @@ pub fn build_tauri_app(state: AppState) -> tauri::Builder<tauri::Wry> {
             );
             Ok(())
         })
+        .on_menu_event(|app, event| {
+            if event.id().as_ref() == APP_MENU_COMMAND_PALETTE {
+                let _ = open_or_recreate_main_window(app);
+                let _ = app.emit(EVENT_TOGGLE_COMMAND_PALETTE, ());
+            }
+        })
         .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event {
                 let state = window.state::<AppState>();
@@ -138,11 +157,15 @@ pub fn build_tauri_app(state: AppState) -> tauri::Builder<tauri::Wry> {
             get_daemon_status,
             list_accounts,
             list_categories,
+            create_category,
+            update_category,
+            delete_category,
             list_pending_approvals,
             get_ai_routing_status,
             list_credentials,
             save_credential,
             delete_credential,
+            copy_credential_secret,
             detect_mail_provider,
             create_account,
             trigger_account_sync,
@@ -155,6 +178,11 @@ pub fn build_tauri_app(state: AppState) -> tauri::Builder<tauri::Wry> {
             get_ai_config,
             save_ai_config,
             probe_ai_slot,
+            list_ai_models,
+            get_acp_config,
+            save_acp_config,
+            probe_acp_connection,
+            authenticate_acp_agent,
             list_rules,
             mark_message_triage,
             delete_rule,
@@ -180,6 +208,7 @@ pub fn build_tauri_app(state: AppState) -> tauri::Builder<tauri::Wry> {
             consume_pending_notification_target,
             get_os_notification_permission_status,
             request_os_notification_permission,
+            open_os_notification_settings,
             send_quick_reply,
             list_digest_batch_messages,
             get_outbound_reply,
@@ -391,6 +420,63 @@ pub fn shutdown_daemon_with_bound(
             Err("daemon shutdown helper exited unexpectedly".to_owned())
         }
     }
+}
+
+fn setup_app_menu(app: &tauri::App) -> tauri::Result<()> {
+    let command_palette_item = MenuItemBuilder::with_id(
+        APP_MENU_COMMAND_PALETTE,
+        "命令面板与快捷跳转",
+    )
+    .accelerator("CmdOrCtrl+K")
+    .build(app)?;
+
+    let edit_submenu = SubmenuBuilder::new(app, "Edit")
+        .undo()
+        .redo()
+        .separator()
+        .cut()
+        .copy()
+        .paste()
+        .select_all()
+        .build()?;
+
+    let navigate_submenu = SubmenuBuilder::new(app, "Navigate")
+        .item(&command_palette_item)
+        .build()?;
+
+    let window_submenu = SubmenuBuilder::new(app, "Window")
+        .minimize()
+        .item(&PredefinedMenuItem::close_window(app, None)?)
+        .build()?;
+
+    #[cfg(target_os = "macos")]
+    let menu = {
+        let app_submenu = SubmenuBuilder::new(app, "Tuulik")
+            .about(None)
+            .separator()
+            .hide()
+            .hide_others()
+            .show_all()
+            .separator()
+            .quit()
+            .build()?;
+        MenuBuilder::new(app)
+            .items(&[
+                &app_submenu,
+                &edit_submenu,
+                &navigate_submenu,
+                &window_submenu,
+            ])
+            .build()?
+    };
+
+    #[cfg(not(target_os = "macos"))]
+    let menu = MenuBuilder::new(app)
+        .items(&[&edit_submenu, &navigate_submenu, &window_submenu])
+        .build()?;
+
+    app.set_menu(menu)?;
+    Ok(())
 }
 
 fn setup_system_tray(app: &tauri::App) -> tauri::Result<()> {

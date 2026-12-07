@@ -8,13 +8,14 @@ import {
 import { playBreezeChimeSound } from "@/lib/breeze-chime-sound";
 
 export const PULL_REST_HEIGHT = 44;
-export const PULL_TRIGGER_THRESHOLD = 56;
-export const PULL_MAX_DISTANCE = 76;
+export const PULL_TRIGGER_THRESHOLD = 88;
+export const PULL_MAX_DISTANCE = 112;
 export const PULL_MIN_DISPLAY_MS = 400;
 export const PULL_DONE_HOLD_MS = 220;
 export const PULL_SYNC_SAFETY_TIMEOUT_MS = 1500;
-export const WHEEL_INERTIA_COOLDOWN_MS = 180;
+export const WHEEL_INERTIA_COOLDOWN_MS = 450;
 export const WHEEL_RELEASE_TIMEOUT_MS = 140;
+export const WHEEL_PULL_DEADZONE = 48;
 
 export type BreezePullPhase =
   | "idle"
@@ -30,7 +31,7 @@ export function computePullDamping(
   if (accum <= 0 || maxPull <= 0) {
     return 0;
   }
-  return maxPull * (1 - Math.exp(-(accum * 0.45) / maxPull));
+  return maxPull * (1 - Math.exp(-(accum * 0.28) / maxPull));
 }
 
 export function hasUnscrolledNestedScrollable(
@@ -425,20 +426,24 @@ export function useBreezePullRefresh({
         if (now - lastReachedTopAtRef.current < WHEEL_INERTIA_COOLDOWN_MS) {
           return;
         }
-        accumRef.current = Math.min(420, accumRef.current + Math.abs(event.deltaY));
-        const nextY = computePullDamping(accumRef.current, PULL_MAX_DISTANCE);
+        accumRef.current = Math.min(960, accumRef.current + Math.abs(event.deltaY));
+        const effectiveAccum = Math.max(0, accumRef.current - WHEEL_PULL_DEADZONE);
+        const nextY = computePullDamping(effectiveAccum, PULL_MAX_DISTANCE);
         updateDistance(nextY);
-        updatePhase(nextY >= PULL_TRIGGER_THRESHOLD ? "ready" : "pulling");
-        if (nextY > 1) {
+        if (nextY <= 1) {
+          updatePhase("idle");
+        } else {
+          updatePhase(nextY >= PULL_TRIGGER_THRESHOLD ? "ready" : "pulling");
           event.preventDefault();
         }
         scheduleWheelRelease();
         return;
       }
 
-      if (event.deltaY > 0 && pullDistanceRef.current > 0) {
+      if (event.deltaY > 0 && (pullDistanceRef.current > 0 || accumRef.current > 0)) {
         accumRef.current = Math.max(0, accumRef.current - event.deltaY * 1.4);
-        const nextY = computePullDamping(accumRef.current, PULL_MAX_DISTANCE);
+        const effectiveAccum = Math.max(0, accumRef.current - WHEEL_PULL_DEADZONE);
+        const nextY = computePullDamping(effectiveAccum, PULL_MAX_DISTANCE);
         if (nextY <= 1) {
           clearReleaseTimer();
           resetToIdle();

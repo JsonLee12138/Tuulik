@@ -288,8 +288,11 @@ impl AiCliSlot {
         request: &StructuredPromptRequest,
         cancel: &CancelToken,
     ) -> Result<String, AiError> {
-        let mut cmd = tokio::process::Command::new(&plan.program);
+        let resolved =
+            super::exec_path::resolve_executable_and_path(&plan.program);
+        let mut cmd = tokio::process::Command::new(&resolved.program);
         cmd.args(&plan.args)
+            .env("PATH", &resolved.path_env)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())

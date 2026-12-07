@@ -50,6 +50,40 @@ pub struct McpHighRiskUnsubscribePayload {
     pub reason: Option<String>,
 }
 
+/// Payload persisted in `approval_queue.payload_json` for MCP
+/// `update_category` proposals requiring human confirmation.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CategoryUpdateApprovalPayload {
+    pub category_id: String,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub description_prompt: Option<String>,
+    #[serde(default)]
+    pub default_urgency: Option<crate::domain::Urgency>,
+    #[serde(default)]
+    pub default_merge: Option<bool>,
+    #[serde(default)]
+    pub color_token: Option<String>,
+    #[serde(default)]
+    pub sort_order: Option<i32>,
+    #[serde(default)]
+    pub reason: Option<String>,
+}
+
+/// Payload persisted in `approval_queue.payload_json` for MCP
+/// `delete_category` proposals requiring human confirmation.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CategoryDeleteApprovalPayload {
+    pub category_id: String,
+    #[serde(default)]
+    pub fallback_category_id: Option<String>,
+    #[serde(default)]
+    pub reason: Option<String>,
+}
+
 /// Parameters for idempotently enqueuing one remote mutation batch.
 #[derive(Clone, Copy, Debug)]
 pub struct NewMutationBatch<'a> {

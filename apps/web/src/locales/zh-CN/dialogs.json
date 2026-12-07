@@ -374,6 +374,9 @@
     "pendingCount": "{{count}} 条待审",
     "description": "高危操作与重要规则变更将汇总在此，支持批量勾选批准或驳回。",
     "guardNote": "永久删除等高危操作须逐条勾选确认，并通过系统身份验证后方可执行。",
+    "categoryConfirmNote": "分类变更无需系统生物识别校验，请直接点击确认或取消。",
+    "quickConfirm": "确认执行",
+    "quickCancel": "取消",
     "toolbarAriaLabel": "合并审批批量操作栏",
     "selectAll": "全选",
     "invertSelection": "反选",
@@ -416,7 +419,9 @@
       "expungeMessages": "永久删除",
       "bulkCrossCategoryDelete": "跨分类批量删除",
       "highRiskUnsubscribe": "批量退订",
-      "highRiskRuleChange": "高风险规则变更"
+      "highRiskRuleChange": "高风险规则变更",
+      "updateCategory": "修改 AI 分类",
+      "deleteCategory": "删除 AI 分类"
     },
     "sources": {
       "mcpClient": "外部智能助手",
@@ -430,6 +435,48 @@
       "rejected": "已驳回",
       "failed": "执行失败"
     }
+  },
+  "categoryEditor": {
+    "createTitle": "新增 AI 分类",
+    "editTitle": "编辑 AI 分类",
+    "createDescription": "配置分类名称、提示词描述与默认风铃提醒级别。",
+    "editDescription": "修改分类设置后需二次确认，确保邮件分流规则符合预期。",
+    "nameLabel": "分类名称",
+    "namePlaceholder": "例如 研发告警 / 差旅票据",
+    "nameRequired": "请填写分类名称",
+    "promptLabel": "分流提示词描述",
+    "promptPlaceholder": "描述属于该分类的邮件特征与判断标准",
+    "urgencyLabel": "默认风铃提醒级别",
+    "urgencyOptions": {
+      "instant": "即时通知 (Instant)",
+      "digest": "合并摘要 (Digest)",
+      "silent": "静默归档 (Silent)"
+    },
+    "colorLabel": "标识颜色",
+    "defaultMergeLabel": "默认并入摘要",
+    "defaultMergeDesc": "未命中即时条件时将同主题或同分类邮件合并展示。",
+    "reviewEditButton": "下一步：确认修改",
+    "createSubmitButton": "创建分类",
+    "confirmEditTitle": "确认保存分类修改？",
+    "confirmEditDescription": "确认将分类「{{name}}」的新名称、提示词与默认风铃设置写入本地数据库。",
+    "backToEdit": "返回修改",
+    "confirmEditSubmit": "确认保存",
+    "saveErrorTitle": "保存分类失败",
+    "saveErrorFallback": "保存分类失败，请稍后重试",
+    "toastCreatedTitle": "分类已创建",
+    "toastCreatedDesc": "已添加 AI 分类「{{name}}」。",
+    "toastUpdatedTitle": "分类已更新",
+    "toastUpdatedDesc": "已更新 AI 分类「{{name}}」。"
+  },
+  "deleteCategory": {
+    "title": "确认删除 AI 分类",
+    "description": "即将删除分类「{{name}}」。原属于该分类的邮件不会丢失，将自动转移到下方指定的替代分类。",
+    "fallbackLabel": "邮件迁移至替代分类",
+    "confirmButton": "确认删除",
+    "errorTitle": "删除分类失败",
+    "errorFallback": "删除分类失败，请稍后重试",
+    "toastDeletedTitle": "分类已删除",
+    "toastDeletedDesc": "已删除分类「{{name}}」并迁移 {{count}} 封邮件。"
   },
   "cleanupErrors": {
     "categoryRequired": "请先选择一个 AI 分类或勾选要清理的邮件后再执行预览。",

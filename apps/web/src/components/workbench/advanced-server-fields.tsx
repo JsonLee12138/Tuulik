@@ -1,6 +1,13 @@
 import { ChevronDownIcon, ChevronRightIcon } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { Input } from "@/components/ui/input";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import type { AccountAuthMode } from "@/services/transport";
 
 export interface AdvancedServerFieldsProps {
@@ -83,28 +90,30 @@ export function AdvancedServerFields({
             >
               {t("addAccount.advanced.authModeLabel")}
             </label>
-            <div className="relative">
-              <select
-                id={fieldIds.authMode}
-                name="accountAuthMode"
-                value={authMode}
-                onChange={(event) =>
-                  onSelectAuthMode(event.target.value as AccountAuthMode)
+            <Select
+              value={authMode}
+              onValueChange={(next) => {
+                if (next !== null) {
+                  onSelectAuthMode(next as AccountAuthMode);
                 }
-                disabled={disabled}
-                className="h-8 w-full min-w-0 appearance-none rounded-lg border border-input bg-transparent py-1 pr-8 pl-2.5 text-xs text-foreground outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 disabled:opacity-50 dark:bg-input/30"
+              }}
+              disabled={disabled}
+            >
+              <SelectTrigger
+                id={fieldIds.authMode}
+                aria-label={t("addAccount.advanced.authModeLabel")}
+                className="h-8 w-full min-w-0 text-xs"
               >
+                <SelectValue>{getAuthModeOptionLabel(authMode)}</SelectValue>
+              </SelectTrigger>
+              <SelectContent>
                 {supportedAuthModes.map((mode) => (
-                  <option key={mode} value={mode}>
+                  <SelectItem key={mode} value={mode}>
                     {getAuthModeOptionLabel(mode)}
-                  </option>
+                  </SelectItem>
                 ))}
-              </select>
-              <ChevronDownIcon
-                className="pointer-events-none absolute top-1/2 right-2.5 size-3.5 -translate-y-1/2 text-muted-foreground"
-                aria-hidden="true"
-              />
-            </div>
+              </SelectContent>
+            </Select>
           </div>
 
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">

@@ -34,6 +34,7 @@ use tuulik_core::{
 use crate::account_probe::{
     AccountConnectionTester, LiveAccountConnectionTester,
 };
+use crate::acp_dispatcher::{AcpDispatcher, spawn_acp_dispatcher_loop};
 use crate::approval_scheduler::{
     ApprovalClock, ApprovalGuiLauncher, ApprovalSchedulerHandle,
     DEFAULT_APPROVAL_POLL_INTERVAL, SiblingAppConfirmCleanupLauncher,
@@ -51,7 +52,8 @@ use crate::ipc::{
 };
 use crate::lock::{InstanceLock, ensure_private_dir};
 use crate::notification::{
-    BellRuntimeSink, DEFAULT_DIGEST_POLL_INTERVAL, spawn_digest_flush_loop,
+    BellRuntimeSink, DEFAULT_DIGEST_POLL_INTERVAL, SystemLocalClock,
+    spawn_digest_flush_loop_with_clock_and_acp,
 };
 use crate::oauth_login::OAuthLoginRunner;
 use crate::outbox_worker::{
@@ -652,151 +654,173 @@ impl DaemonServer {
         let should_start_supervisor = config
             .enable_supervisor
             .unwrap_or_else(|| config.sync_executor_override.is_none());
-        let (supervisor_handle, approval_scheduler, supervisor_thread) =
-            if should_start_supervisor {
-                let (handle_tx, handle_rx) = std::sync::mpsc::channel::<
-                    Result<
-                        (SyncSupervisorHandle, ApprovalSchedulerHandle),
-                        String,
-                    >,
-                >();
-                let sup_service = service.clone();
-                let sup_executor = live_executor;
-                let sup_distill = distill_scheduler.clone();
-                let sup_env = config.env.clone();
-                let sup_clock = approval_clock.clone();
-                let sup_gui_launcher = approval_gui_launcher.clone();
-                let sup_mutation_override = mutation_executor_override;
-                let sup_shutdown = shutdown_signal.clone();
-                let sup_thread = thread::Builder::new()
-                    .name("tuulik-sync-supervisor".to_owned())
-                    .spawn(move || {
-                        let rt =
-                            match tokio::runtime::Builder::new_current_thread()
-                                .enable_all()
-                                .build()
-                            {
-                                Ok(rt) => rt,
-                                Err(err) => {
-                                    let _ =
-                                        handle_tx.send(Err(err.to_string()));
-                                    return;
-                                }
-                            };
-                        rt.block_on(async move {
-                            let supervisor = SyncSupervisor::start(
+        let (
+            supervisor_handle,
+            approval_scheduler,
+            acp_dispatcher,
+            supervisor_thread,
+        ) = if should_start_supervisor {
+            let (handle_tx, handle_rx) = std::sync::mpsc::channel::<
+                Result<
+                    (
+                        SyncSupervisorHandle,
+                        ApprovalSchedulerHandle,
+                        AcpDispatcher,
+                    ),
+                    String,
+                >,
+            >();
+            let sup_service = service.clone();
+            let sup_executor = live_executor;
+            let sup_distill = distill_scheduler.clone();
+            let sup_env = config.env.clone();
+            let sup_clock = approval_clock.clone();
+            let sup_gui_launcher = approval_gui_launcher.clone();
+            let sup_mutation_override = mutation_executor_override;
+            let sup_shutdown = shutdown_signal.clone();
+            let sup_thread = thread::Builder::new()
+                .name("tuulik-sync-supervisor".to_owned())
+                .spawn(move || {
+                    let rt = match tokio::runtime::Builder::new_current_thread()
+                        .enable_all()
+                        .build()
+                    {
+                        Ok(rt) => rt,
+                        Err(err) => {
+                            let _ = handle_tx.send(Err(err.to_string()));
+                            return;
+                        }
+                    };
+                    rt.block_on(async move {
+                        let supervisor = SyncSupervisor::start(
+                            sup_service.clone(),
+                            sup_executor.clone(),
+                            SupervisorConfig::default(),
+                            Arc::new(AlwaysReachableProbe),
+                        );
+                        let handle = supervisor.handle().clone();
+                        let approval_sched =
+                            ApprovalSchedulerHandle::with_dependencies(
                                 sup_service.clone(),
-                                sup_executor.clone(),
-                                SupervisorConfig::default(),
-                                Arc::new(AlwaysReachableProbe),
+                                handle.event_bus().clone(),
+                                sup_env,
+                                sup_clock,
+                                sup_gui_launcher,
                             );
-                            let handle = supervisor.handle().clone();
-                            let approval_sched =
-                                ApprovalSchedulerHandle::with_dependencies(
-                                    sup_service.clone(),
-                                    handle.event_bus().clone(),
-                                    sup_env,
-                                    sup_clock,
-                                    sup_gui_launcher,
-                                );
-                            let (bg_shutdown_tx, bg_shutdown_rx) =
-                                tokio::sync::watch::channel(false);
-                            let bell_sink = Arc::new(BellRuntimeSink::new(
-                                sup_service.clone(),
-                            ));
-                            let triage_pipeline =
-                                Arc::new(TriagePipeline::new(
-                                    sup_service.clone(),
-                                    bell_sink,
-                                ));
-                            let triage_task = spawn_triage_event_consumer(
-                                handle.event_bus(),
-                                triage_pipeline,
-                                bg_shutdown_rx.clone(),
-                            );
-                            let digest_task = spawn_digest_flush_loop(
+                        let (bg_shutdown_tx, bg_shutdown_rx) =
+                            tokio::sync::watch::channel(false);
+                        let (acp_dispatcher, acp_rx) = AcpDispatcher::channel();
+                        let bell_sink = Arc::new(
+                            BellRuntimeSink::new(sup_service.clone())
+                                .with_acp_dispatcher(acp_dispatcher.clone()),
+                        );
+                        let triage_pipeline = Arc::new(
+                            TriagePipeline::new(sup_service.clone(), bell_sink)
+                                .with_acp_dispatcher(acp_dispatcher.clone()),
+                        );
+                        let triage_task = spawn_triage_event_consumer(
+                            handle.event_bus(),
+                            triage_pipeline,
+                            bg_shutdown_rx.clone(),
+                        );
+                        let digest_task =
+                            spawn_digest_flush_loop_with_clock_and_acp(
                                 sup_service.clone(),
                                 DEFAULT_DIGEST_POLL_INTERVAL,
+                                Arc::new(SystemLocalClock),
+                                Some(acp_dispatcher.clone()),
                                 bg_shutdown_rx.clone(),
                             );
-                            let distill_task = spawn_distill_scheduler_loop(
-                                sup_distill,
-                                DEFAULT_DISTILL_POLL_INTERVAL,
-                                bg_shutdown_rx.clone(),
-                            );
-                            let approval_task = spawn_approval_scheduler_loop(
-                                approval_sched.clone(),
-                                DEFAULT_APPROVAL_POLL_INTERVAL,
-                                bg_shutdown_rx.clone(),
-                            );
-                            let mutation_exec: Arc<dyn RemoteMutationExecutor> =
-                                sup_mutation_override.unwrap_or_else(|| {
-                                    Arc::new(LiveImapMutationExecutor::new(
-                                        sup_executor,
-                                    ))
-                                });
-                            let outbox_worker = Arc::new(OutboxWorker::new(
-                                sup_service,
-                                mutation_exec,
-                            ));
-                            let outbox_task = spawn_outbox_worker_loop(
-                                outbox_worker,
-                                DEFAULT_OUTBOX_POLL_INTERVAL,
-                                bg_shutdown_rx,
-                            );
-                            let _ =
-                                handle_tx.send(Ok((handle, approval_sched)));
-                            // Wait cleanly on Notify with zero idle CPU polling.
-                            sup_shutdown.wait_async().await;
-                            let _ = bg_shutdown_tx.send(true);
-                            let _ = tokio::time::timeout(
-                                Duration::from_millis(800),
-                                async {
-                                    let _ = tokio::join!(
-                                        triage_task,
-                                        digest_task,
-                                        distill_task,
-                                        approval_task,
-                                        outbox_task
-                                    );
-                                },
-                            )
-                            .await;
-                            supervisor
-                                .shutdown_and_wait(Duration::from_secs(2))
-                                .await;
-                        });
-                    })?;
-                match handle_rx.recv() {
-                    Ok(Ok((handle, approval_sched))) => {
-                        (Some(handle), approval_sched, Some(sup_thread))
-                    }
-                    Ok(Err(err)) => {
-                        let _ = sup_thread.join();
-                        return Err(IpcError::Protocol(format!(
-                            "failed to start sync supervisor: {err}"
-                        )));
-                    }
-                    Err(_) => {
-                        let _ = sup_thread.join();
-                        return Err(IpcError::Protocol(
-                            "sync supervisor exited during startup".to_owned(),
+                        let distill_task = spawn_distill_scheduler_loop(
+                            sup_distill,
+                            DEFAULT_DISTILL_POLL_INTERVAL,
+                            bg_shutdown_rx.clone(),
+                        );
+                        let approval_task = spawn_approval_scheduler_loop(
+                            approval_sched.clone(),
+                            DEFAULT_APPROVAL_POLL_INTERVAL,
+                            bg_shutdown_rx.clone(),
+                        );
+                        let acp_task = spawn_acp_dispatcher_loop(
+                            sup_service.clone(),
+                            acp_rx,
+                            bg_shutdown_rx.clone(),
+                        );
+                        let mutation_exec: Arc<dyn RemoteMutationExecutor> =
+                            sup_mutation_override.unwrap_or_else(|| {
+                                Arc::new(LiveImapMutationExecutor::new(
+                                    sup_executor,
+                                ))
+                            });
+                        let outbox_worker = Arc::new(OutboxWorker::new(
+                            sup_service,
+                            mutation_exec,
                         ));
-                    }
+                        let outbox_task = spawn_outbox_worker_loop(
+                            outbox_worker,
+                            DEFAULT_OUTBOX_POLL_INTERVAL,
+                            bg_shutdown_rx,
+                        );
+                        let _ = handle_tx.send(Ok((
+                            handle,
+                            approval_sched,
+                            acp_dispatcher,
+                        )));
+                        // Wait cleanly on Notify with zero idle CPU polling.
+                        sup_shutdown.wait_async().await;
+                        let _ = bg_shutdown_tx.send(true);
+                        let _ = tokio::time::timeout(
+                            Duration::from_millis(800),
+                            async {
+                                let _ = tokio::join!(
+                                    triage_task,
+                                    digest_task,
+                                    distill_task,
+                                    approval_task,
+                                    acp_task,
+                                    outbox_task
+                                );
+                            },
+                        )
+                        .await;
+                        supervisor
+                            .shutdown_and_wait(Duration::from_secs(2))
+                            .await;
+                    });
+                })?;
+            match handle_rx.recv() {
+                Ok(Ok((handle, approval_sched, acp_dispatcher))) => (
+                    Some(handle),
+                    approval_sched,
+                    Some(acp_dispatcher),
+                    Some(sup_thread),
+                ),
+                Ok(Err(err)) => {
+                    let _ = sup_thread.join();
+                    return Err(IpcError::Protocol(format!(
+                        "failed to start sync supervisor: {err}"
+                    )));
                 }
-            } else {
-                let bus = DaemonEventBus::new(
-                    crate::sync_supervisor::DEFAULT_EVENT_BUS_CAPACITY,
-                );
-                let approval_sched = ApprovalSchedulerHandle::with_dependencies(
-                    service.clone(),
-                    bus,
-                    config.env.clone(),
-                    approval_clock,
-                    approval_gui_launcher.clone(),
-                );
-                (None, approval_sched, None)
-            };
+                Err(_) => {
+                    let _ = sup_thread.join();
+                    return Err(IpcError::Protocol(
+                        "sync supervisor exited during startup".to_owned(),
+                    ));
+                }
+            }
+        } else {
+            let bus = DaemonEventBus::new(
+                crate::sync_supervisor::DEFAULT_EVENT_BUS_CAPACITY,
+            );
+            let approval_sched = ApprovalSchedulerHandle::with_dependencies(
+                service.clone(),
+                bus,
+                config.env.clone(),
+                approval_clock,
+                approval_gui_launcher.clone(),
+            );
+            (None, approval_sched, None, None)
+        };
 
         let mut raw_dispatcher = IpcDispatcher::with_shutdown_hook(
             service.clone(),
@@ -808,6 +832,9 @@ impl DaemonServer {
         .with_connection_tester(default_connection_tester)
         .with_distill_scheduler(distill_scheduler)
         .with_approval_gui_launcher(approval_gui_launcher);
+        if let Some(acp) = acp_dispatcher {
+            raw_dispatcher = raw_dispatcher.with_acp_dispatcher(acp);
+        }
         if let Some(sup) = supervisor_handle.clone() {
             raw_dispatcher = raw_dispatcher.with_supervisor(sup);
         } else {

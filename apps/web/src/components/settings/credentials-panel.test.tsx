@@ -35,11 +35,15 @@ function createTransportStub(overrides: Partial<TuulikTransport> = {}): TuulikTr
     getDaemonStatus: vi.fn().mockResolvedValue(DEFAULT_MOCK_DAEMON_STATUS),
     listAccounts: vi.fn().mockResolvedValue(DEFAULT_MOCK_ACCOUNTS),
     listCategories: vi.fn().mockResolvedValue(DEFAULT_MOCK_CATEGORIES),
+    createCategory: vi.fn((input) => mock.createCategory(input)),
+    updateCategory: vi.fn((input) => mock.updateCategory(input)),
+    deleteCategory: vi.fn((input) => mock.deleteCategory(input)),
     listPendingApprovals: vi.fn().mockResolvedValue(DEFAULT_MOCK_APPROVALS),
     getAiRoutingStatus: vi.fn().mockResolvedValue(DEFAULT_MOCK_AI_ROUTING),
     listCredentials: vi.fn().mockResolvedValue(DEFAULT_MOCK_CREDENTIALS),
     saveCredential: vi.fn().mockResolvedValue(DEFAULT_MOCK_CREDENTIALS[0]),
     deleteCredential: vi.fn().mockResolvedValue({ deleted: true }),
+    copyCredentialSecret: vi.fn((input) => mock.copyCredentialSecret(input)),
     detectMailProvider: vi.fn((input) => mock.detectMailProvider(input)),
     createAccount: vi.fn((input) => mock.createAccount(input)),
     triggerAccountSync: vi.fn((input) => mock.triggerAccountSync(input)),
@@ -50,6 +54,11 @@ function createTransportStub(overrides: Partial<TuulikTransport> = {}): TuulikTr
     getAiConfig: vi.fn(() => mock.getAiConfig()),
     saveAiConfig: vi.fn((input) => mock.saveAiConfig(input)),
     probeAiSlot: vi.fn((input) => mock.probeAiSlot(input)),
+    listAiModels: vi.fn((input) => mock.listAiModels(input)),
+    getAcpConfig: vi.fn(() => mock.getAcpConfig()),
+    saveAcpConfig: vi.fn((input) => mock.saveAcpConfig(input)),
+    probeAcpConnection: vi.fn((input) => mock.probeAcpConnection(input)),
+    authenticateAcpAgent: vi.fn((input) => mock.authenticateAcpAgent(input)),
     listRules: vi.fn(() => mock.listRules()),
     markMessageTriage: vi.fn((input) => mock.markMessageTriage(input)),
     deleteRule: vi.fn((input) => mock.deleteRule(input)),
@@ -83,6 +92,7 @@ function createTransportStub(overrides: Partial<TuulikTransport> = {}): TuulikTr
     requestOsNotificationPermission: vi.fn(() =>
       mock.requestOsNotificationPermission(),
     ),
+    openOsNotificationSettings: vi.fn(() => mock.openOsNotificationSettings()),
     sendQuickReply: vi.fn((input) => mock.sendQuickReply(input)),
     listDigestBatchMessages: vi.fn((input) =>
       mock.listDigestBatchMessages(input),
@@ -310,11 +320,15 @@ describe("CredentialsPanel (JSO-377)", () => {
       getDaemonStatus: () => baseTransport.getDaemonStatus(),
       listAccounts: () => baseTransport.listAccounts(),
       listCategories: () => baseTransport.listCategories(),
+      createCategory: (input) => baseTransport.createCategory(input),
+      updateCategory: (input) => baseTransport.updateCategory(input),
+      deleteCategory: (input) => baseTransport.deleteCategory(input),
       listPendingApprovals: () => baseTransport.listPendingApprovals(),
       getAiRoutingStatus: () => baseTransport.getAiRoutingStatus(),
       listCredentials: () => baseTransport.listCredentials(),
       saveCredential: saveSpy,
       deleteCredential: (input) => baseTransport.deleteCredential(input),
+      copyCredentialSecret: (input) => baseTransport.copyCredentialSecret(input),
       detectMailProvider: (input) => baseTransport.detectMailProvider(input),
       createAccount: (input) => baseTransport.createAccount(input),
       triggerAccountSync: (input) => baseTransport.triggerAccountSync(input),
@@ -325,6 +339,11 @@ describe("CredentialsPanel (JSO-377)", () => {
       getAiConfig: () => baseTransport.getAiConfig(),
       saveAiConfig: (input) => baseTransport.saveAiConfig(input),
       probeAiSlot: (input) => baseTransport.probeAiSlot(input),
+      listAiModels: (input) => baseTransport.listAiModels(input),
+      getAcpConfig: () => baseTransport.getAcpConfig(),
+      saveAcpConfig: (input) => baseTransport.saveAcpConfig(input),
+      probeAcpConnection: (input) => baseTransport.probeAcpConnection(input),
+      authenticateAcpAgent: (input) => baseTransport.authenticateAcpAgent(input),
       listRules: () => baseTransport.listRules(),
       markMessageTriage: (input) => baseTransport.markMessageTriage(input),
       deleteRule: (input) => baseTransport.deleteRule(input),
@@ -355,6 +374,8 @@ describe("CredentialsPanel (JSO-377)", () => {
         baseTransport.getOsNotificationPermissionStatus(),
       requestOsNotificationPermission: () =>
         baseTransport.requestOsNotificationPermission(),
+      openOsNotificationSettings: () =>
+        baseTransport.openOsNotificationSettings(),
       sendQuickReply: (input) => baseTransport.sendQuickReply(input),
       listDigestBatchMessages: (input) =>
         baseTransport.listDigestBatchMessages(input),
@@ -382,7 +403,8 @@ describe("CredentialsPanel (JSO-377)", () => {
 
     await user.type(screen.getByLabelText("凭据标识（ID）"), "ai.deepseek.chat");
     await user.type(screen.getByLabelText("显示名称"), "DeepSeek 对话密钥");
-    await user.selectOptions(screen.getByLabelText("凭据类型"), "aiApiKey");
+    await user.click(screen.getByRole("combobox", { name: "凭据类型" }));
+    await user.click(await screen.findByRole("option", { name: "AI API Key" }));
     await user.type(screen.getByLabelText("关联账号或 AI Provider"), "DeepSeek API");
     await user.type(secretInput, secretPlaintext);
 
@@ -638,5 +660,25 @@ describe("CredentialsPanel (JSO-377)", () => {
 
     expect(await within(dialog).findByText("删除失败")).toBeInTheDocument();
     expect(within(dialog).getByText("OS keychain locked")).toBeInTheDocument();
+  });
+
+  it("displays masked secret preview badge and triggers concealed copy without exposing plaintext", async () => {
+    const user = userEvent.setup();
+    const transport = new BrowserMockTransport();
+    const copySpy = vi.spyOn(transport, "copyCredentialSecret");
+
+    renderCredentialsPanel(transport);
+    const list = await screen.findByRole("list", { name: "已配置凭据列表" });
+    expect(within(list).getByText("sk-p••••4a9z")).toBeInTheDocument();
+
+    const copyBtn = within(list).getByRole("button", {
+      name: "复制凭据 OpenAI 直连 API Key",
+    });
+    await user.click(copyBtn);
+
+    await waitFor(() => {
+      expect(copySpy).toHaveBeenCalledWith({ id: "ai.openai.generative" });
+    });
+    expect(await screen.findByText("已复制到剪贴板")).toBeInTheDocument();
   });
 });

@@ -39,8 +39,10 @@
     "tagline": "Breeze",
     "switchLight": "Switch to light theme",
     "switchDark": "Switch to dark theme",
+    "switchSystem": "Follow system theme",
     "switchLightTooltip": "Light theme",
     "switchDarkTooltip": "Dark theme",
+    "switchSystemTooltip": "Follow system theme",
     "commandPalette": "Command palette & search",
     "commandPaletteTooltip": "Command palette & search (⌘K)",
     "navLabel": "Tuulik navigation",
@@ -53,7 +55,13 @@
     "collapseFolderAria": "Collapse {{label}} accounts",
     "folderAccountTooltip": "{{account}} ({{email}}) · {{label}} ({{count}})",
     "emptyFolderAccounts": "No connected accounts",
-    "categoriesGroup": "AI Categories & Breeze",
+    "categoriesGroup": "Categories",
+    "addCategoryAria": "Add AI category",
+    "addCategoryShort": "Add",
+    "editCategoryAria": "Edit category {{name}}",
+    "deleteCategoryAria": "Delete category {{name}}",
+    "editCategoryActionAria": "Edit category",
+    "deleteCategoryActionAria": "Delete category",
     "notificationsButtonAria": "Configure Breeze notification policy",
     "notificationsShort": "Policy",
     "categoriesLoading": "Loading categories",
@@ -63,10 +71,6 @@
     "trashCleanupTooltip": "Clean up Trash (Review)",
     "approvals": "Pending Approvals",
     "approvalsTooltipCount": "Pending Approvals ({{count}})",
-    "aiRouting": "AI Engine & Distillation",
-    "aiRoutingTooltipRate": "AI Engine & Distillation (L0 {{rate}})",
-    "rulesMemory": "Rules & AI Memory",
-    "settings": "Settings",
-    "settingsHint": "Vault · Policy"
+    "settings": "Settings"
   }
 }

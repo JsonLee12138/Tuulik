@@ -103,8 +103,14 @@ export function ThemeProvider({
   }, []);
 
   const toggleTheme = useCallback(() => {
-    setPreference(resolvedTheme === "dark" ? "light" : "dark");
-  }, [resolvedTheme, setPreference]);
+    const next: ThemePreference =
+      preference === "light"
+        ? "dark"
+        : preference === "dark"
+          ? "system"
+          : "light";
+    setPreference(next);
+  }, [preference, setPreference]);
 
   const value = useMemo<ThemeContextValue>(
     () => ({

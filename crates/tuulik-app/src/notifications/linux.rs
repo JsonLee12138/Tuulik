@@ -426,3 +426,23 @@ fn wait_child_with_timeout(
         }
     }
 }
+
+pub(super) fn open_notification_settings() -> Result<bool, String> {
+    for (bin, args) in [
+        ("gnome-control-center", &["notifications"][..]),
+        ("kcmshell6", &["kcm_notifications"][..]),
+        ("kcmshell5", &["kcm_notifications"][..]),
+    ] {
+        if let Ok(mut child) = Command::new(bin)
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+        {
+            let _ = child.try_wait();
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}

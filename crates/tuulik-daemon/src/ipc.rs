@@ -30,45 +30,50 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use thiserror::Error;
 use tuulik_ai::{
-    CancelToken, DEFAULT_PROBE_TIMEOUT, probe_ai_slot_sync_with_secret,
+    AcpAgentBackend, AcpClientConfig, CancelToken, DEFAULT_PROBE_TIMEOUT,
+    list_ai_models_sync_with_secret, probe_ai_slot_sync_with_secret,
 };
 use tuulik_core::{
-    AccountSummaryDto, AiEngineConfigDto, AiRoutingStatusDto, AnalysisStatsDto,
-    ApprovalDecisionDto, ApprovalPolicyDto, ApprovalProposalSummaryDto,
-    ApprovalReviewTrigger, AutostartStatusDto, BatchApprovalItemResultDto,
+    AccountSummaryDto, AcpConfigDto, AiEngineConfigDto, AiRoutingStatusDto,
+    AnalysisStatsDto, ApprovalDecisionDto, ApprovalPolicyDto,
+    ApprovalProposalSummaryDto, ApprovalReviewTrigger, AuthenticateAcpRequest,
+    AuthenticateAcpResponseDto, AutostartStatusDto, BatchApprovalItemResultDto,
     BatchApprovalResultStatus, CategorySummaryDto, CleanupPlanDto, CoreError,
-    CreateAccountRequest, CredentialKind, CredentialSummaryDto,
-    DaemonStatusDto, DeleteAccountRequest, DeleteAccountResponseDto,
+    CreateAccountRequest, CreateCategoryRequest, CredentialKind,
+    CredentialSummaryDto, DaemonStatusDto, DeleteAccountRequest,
+    DeleteAccountResponseDto, DeleteCategoryRequest, DeleteCategoryResponseDto,
     DeleteCredentialRequest, DeleteCredentialResponse, DeleteRuleRequest,
     DeleteRuleResponseDto, DetectMailProviderRequest,
     DistillationRunSummaryDto, DistillationTier, ExecuteCleanupRequest,
     ExecuteCleanupResponseDto, FailedReplyDraftDto, FolderCountsDto,
     GetAnalysisStatsRequest, GetFolderCountsRequest, GetMessageDetailRequest,
-    GetOutboundReplyRequest, ListAuditLogsRequest, ListAuditLogsResponseDto,
-    ListDigestBatchRequest, ListDigestBatchResponseDto,
-    ListDistillationRunsRequest, ListDistillationRunsResponseDto,
-    ListFolderSyncStatesRequest, ListFolderSyncStatesResponseDto,
-    ListMessagesRequest, MarkMessageReadRequest, MarkMessageReadResponseDto,
+    GetOutboundReplyRequest, ListAiModelsRequest, ListAiModelsResponseDto,
+    ListAuditLogsRequest, ListAuditLogsResponseDto, ListDigestBatchRequest,
+    ListDigestBatchResponseDto, ListDistillationRunsRequest,
+    ListDistillationRunsResponseDto, ListFolderSyncStatesRequest,
+    ListFolderSyncStatesResponseDto, ListMessagesRequest,
+    MarkMessageReadRequest, MarkMessageReadResponseDto,
     MarkMessageTriageRequest, MarkMessageTriageResponseDto, MarkNotSpamRequest,
     McpAccessMode, McpToolError, McpUnsubscribePrepareOutcome,
     MessageDetailDto, MessageFolderActionResponseDto, MessageListResponseDto,
     MessageSearchHitDto, MessageUnsubscribeInfo, NotificationPolicyDto,
-    OAuthLoginStatus, PlanCleanupRequest, ProbeAiSlotRequest,
-    ProbeAiSlotResponseDto, ProviderDetectionDto, RecordMessageBehaviorRequest,
-    RecordMessageBehaviorResponseDto, RenderMessageHtmlRequest,
-    RenderedMessageHtmlDto, ReportSpamRequest, ResolveApprovalBatchRequest,
-    ResolveApprovalBatchResponseDto, RestoreMessagesRequest,
-    RollbackDistillationRunRequest, RollbackDistillationRunResponseDto,
-    RulesListResponseDto, RunDistillationRequest, SaveApprovalPolicyRequest,
-    SaveCredentialRequest, SearchMessagesRequest, SendQuickReplyRequest,
-    SendQuickReplyResponseDto, SetAutostartEnabledRequest,
-    SetMessageStarredRequest, SetMessageStarredResponseDto,
-    StartOAuthLoginRequest, StartOAuthLoginResponseDto,
-    TestAccountConnectionRequest, TestAccountConnectionResponseDto,
-    TraySyncSummaryDto, TriggerAccountSyncRequest, TriggerSyncResponseDto,
-    TuulikService, UndoAuditActionRequest, UndoAuditActionResponseDto,
-    UnsubscribeMethod, UnsubscribeSenderRequest, UnsubscribeSenderResponseDto,
-    UnsubscribeStatus, write_atomic_private,
+    OAuthLoginStatus, PlanCleanupRequest, ProbeAcpConnectionResponseDto,
+    ProbeAiSlotRequest, ProbeAiSlotResponseDto, ProviderDetectionDto,
+    RecordMessageBehaviorRequest, RecordMessageBehaviorResponseDto,
+    RenderMessageHtmlRequest, RenderedMessageHtmlDto, ReportSpamRequest,
+    ResolveApprovalBatchRequest, ResolveApprovalBatchResponseDto,
+    RestoreMessagesRequest, RollbackDistillationRunRequest,
+    RollbackDistillationRunResponseDto, RulesListResponseDto,
+    RunDistillationRequest, SaveApprovalPolicyRequest, SaveCredentialRequest,
+    SearchMessagesRequest, SendQuickReplyRequest, SendQuickReplyResponseDto,
+    SetAutostartEnabledRequest, SetMessageStarredRequest,
+    SetMessageStarredResponseDto, StartOAuthLoginRequest,
+    StartOAuthLoginResponseDto, TestAccountConnectionRequest,
+    TestAccountConnectionResponseDto, TraySyncSummaryDto,
+    TriggerAccountSyncRequest, TriggerSyncResponseDto, TuulikService,
+    UndoAuditActionRequest, UndoAuditActionResponseDto, UnsubscribeMethod,
+    UnsubscribeSenderRequest, UnsubscribeSenderResponseDto, UnsubscribeStatus,
+    UpdateCategoryRequest, write_atomic_private,
 };
 use tuulik_mail::{
     DEFAULT_OAUTH_CALLBACK_TIMEOUT, DEFAULT_SMTP_SEND_TIMEOUT,
@@ -81,6 +86,7 @@ use crate::account_probe::{
     AccountConnectionTester, DEFAULT_CONNECTION_PROBE_TIMEOUT,
     LiveAccountConnectionTester,
 };
+use crate::acp_dispatcher::{AcpDispatchEvent, AcpDispatcher};
 use crate::approval_scheduler::ApprovalGuiLauncher;
 use crate::distill_scheduler::DistillSchedulerHandle;
 use crate::lock::ensure_private_dir;
@@ -569,6 +575,7 @@ pub struct IpcDispatcher {
     connection_tester: Arc<dyn AccountConnectionTester>,
     oauth_login_runner: Arc<dyn OAuthLoginRunner>,
     approval_gui_launcher: Option<Arc<dyn ApprovalGuiLauncher>>,
+    acp_dispatcher: Option<AcpDispatcher>,
     in_flight_unsubscribes: Arc<Mutex<HashSet<String>>>,
 }
 
@@ -629,6 +636,7 @@ impl IpcDispatcher {
             connection_tester: Arc::new(LiveAccountConnectionTester::new()),
             oauth_login_runner: Arc::new(LiveOAuthLoginRunner::new()),
             approval_gui_launcher: None,
+            acp_dispatcher: None,
             in_flight_unsubscribes: Arc::new(Mutex::new(HashSet::new())),
         }
     }
@@ -654,6 +662,7 @@ impl IpcDispatcher {
             connection_tester: Arc::new(LiveAccountConnectionTester::new()),
             oauth_login_runner: Arc::new(LiveOAuthLoginRunner::new()),
             approval_gui_launcher: None,
+            acp_dispatcher: None,
             in_flight_unsubscribes: Arc::new(Mutex::new(HashSet::new())),
         }
     }
@@ -756,6 +765,26 @@ impl IpcDispatcher {
     ) -> Self {
         self.approval_gui_launcher = Some(launcher);
         self
+    }
+
+    /// Attach an [`AcpDispatcher`] so IPC-triggered message mutations enqueue
+    /// ACP real-time updates when enabled.
+    #[must_use]
+    pub fn with_acp_dispatcher(mut self, acp: AcpDispatcher) -> Self {
+        self.acp_dispatcher = Some(acp);
+        self
+    }
+
+    fn emit_acp_mutation(&self, update_kind: &str, message_ids: Vec<String>) {
+        if message_ids.is_empty() {
+            return;
+        }
+        if let Some(acp) = &self.acp_dispatcher {
+            acp.try_enqueue(AcpDispatchEvent::MessageMutated {
+                update_kind: update_kind.to_owned(),
+                message_ids,
+            });
+        }
     }
 
     fn active_event_bus(&self) -> Option<&DaemonEventBus> {
@@ -875,6 +904,27 @@ impl IpcDispatcher {
         &self,
     ) -> Result<Vec<CategorySummaryDto>, CoreError> {
         self.service.list_categories()
+    }
+
+    pub fn create_category(
+        &self,
+        req: &CreateCategoryRequest,
+    ) -> Result<CategorySummaryDto, CoreError> {
+        self.service.create_category(req)
+    }
+
+    pub fn update_category(
+        &self,
+        req: &UpdateCategoryRequest,
+    ) -> Result<CategorySummaryDto, CoreError> {
+        self.service.update_category(req)
+    }
+
+    pub fn delete_category(
+        &self,
+        req: &DeleteCategoryRequest,
+    ) -> Result<DeleteCategoryResponseDto, CoreError> {
+        self.service.delete_category(req)
     }
 
     pub fn list_pending_approvals(
@@ -1043,7 +1093,9 @@ impl IpcDispatcher {
         message_id: &str,
         is_read: bool,
     ) -> Result<MarkMessageReadResponseDto, CoreError> {
-        self.service.mark_message_read(message_id, is_read)
+        let resp = self.service.mark_message_read(message_id, is_read)?;
+        self.emit_acp_mutation("readStateChanged", vec![message_id.to_owned()]);
+        Ok(resp)
     }
 
     pub fn render_message_html(
@@ -1066,28 +1118,44 @@ impl IpcDispatcher {
         &self,
         req: &SetMessageStarredRequest,
     ) -> Result<SetMessageStarredResponseDto, CoreError> {
-        self.service.set_message_starred(req)
+        let resp = self.service.set_message_starred(req)?;
+        if resp.updated_count > 0 {
+            self.emit_acp_mutation("starredChanged", req.message_ids.clone());
+        }
+        Ok(resp)
     }
 
     pub fn restore_messages(
         &self,
         req: &RestoreMessagesRequest,
     ) -> Result<MessageFolderActionResponseDto, CoreError> {
-        self.service.restore_messages(req)
+        let resp = self.service.restore_messages(req)?;
+        if resp.affected_count > 0 {
+            self.emit_acp_mutation("restored", req.message_ids.clone());
+        }
+        Ok(resp)
     }
 
     pub fn report_spam(
         &self,
         req: &ReportSpamRequest,
     ) -> Result<MessageFolderActionResponseDto, CoreError> {
-        self.service.report_spam(req)
+        let resp = self.service.report_spam(req)?;
+        if resp.affected_count > 0 {
+            self.emit_acp_mutation("reportedSpam", req.message_ids.clone());
+        }
+        Ok(resp)
     }
 
     pub fn mark_not_spam(
         &self,
         req: &MarkNotSpamRequest,
     ) -> Result<MessageFolderActionResponseDto, CoreError> {
-        self.service.mark_not_spam(req)
+        let resp = self.service.mark_not_spam(req)?;
+        if resp.affected_count > 0 {
+            self.emit_acp_mutation("markedNotSpam", req.message_ids.clone());
+        }
+        Ok(resp)
     }
 
     pub async fn test_account_connection_async(
@@ -1215,6 +1283,123 @@ impl IpcDispatcher {
         })
     }
 
+    pub fn list_ai_models(
+        &self,
+        req: &ListAiModelsRequest,
+    ) -> Result<ListAiModelsResponseDto, CoreError> {
+        let has_inline = req
+            .api_key
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|s| !s.is_empty());
+        let stored_secret = if has_inline {
+            None
+        } else if let Some(id) = req
+            .credential_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            self.service.get_ai_credential_secret(id)?
+        } else {
+            None
+        };
+        list_ai_models_sync_with_secret(
+            req,
+            stored_secret,
+            &CancelToken::new(),
+            DEFAULT_PROBE_TIMEOUT,
+        )
+        .map_err(|err| CoreError::InvalidInput(err.to_string()))
+    }
+
+    pub fn get_acp_config(&self) -> Result<AcpConfigDto, CoreError> {
+        self.service.get_acp_config()
+    }
+
+    pub fn save_acp_config(
+        &self,
+        config: &AcpConfigDto,
+    ) -> Result<AcpConfigDto, CoreError> {
+        self.service.save_acp_config(config)
+    }
+
+    pub fn probe_acp_connection(
+        &self,
+        config: Option<&AcpConfigDto>,
+    ) -> Result<ProbeAcpConnectionResponseDto, CoreError> {
+        let effective = match config {
+            Some(cfg) => cfg.clone(),
+            None => self.service.get_acp_config()?,
+        };
+        let client_cfg = match AcpClientConfig::from_acp_config(&effective) {
+            Ok(cfg) => cfg,
+            Err(err) => {
+                return Ok(ProbeAcpConnectionResponseDto {
+                    ok: false,
+                    agent_name: None,
+                    agent_version: None,
+                    protocol_version: None,
+                    latency_ms: 0,
+                    message: err.to_string(),
+                    authenticated: false,
+                    auth_methods: Vec::new(),
+                    resolved_command: None,
+                });
+            }
+        };
+        let backend = match AcpAgentBackend::new(client_cfg) {
+            Ok(backend) => backend,
+            Err(err) => {
+                return Ok(ProbeAcpConnectionResponseDto {
+                    ok: false,
+                    agent_name: None,
+                    agent_version: None,
+                    protocol_version: None,
+                    latency_ms: 0,
+                    message: err.to_string(),
+                    authenticated: false,
+                    auth_methods: Vec::new(),
+                    resolved_command: None,
+                });
+            }
+        };
+        Ok(backend.probe_connection())
+    }
+
+    pub fn authenticate_acp_agent(
+        &self,
+        req: &AuthenticateAcpRequest,
+    ) -> Result<AuthenticateAcpResponseDto, CoreError> {
+        let effective = match &req.config {
+            Some(cfg) => cfg.clone(),
+            None => self.service.get_acp_config()?,
+        };
+        let client_cfg = match AcpClientConfig::from_acp_config(&effective) {
+            Ok(cfg) => cfg,
+            Err(err) => {
+                return Ok(AuthenticateAcpResponseDto {
+                    ok: false,
+                    authenticated: false,
+                    method_id: req.method_id.clone(),
+                    message: err.to_string(),
+                });
+            }
+        };
+        let backend = match AcpAgentBackend::new(client_cfg) {
+            Ok(backend) => backend,
+            Err(err) => {
+                return Ok(AuthenticateAcpResponseDto {
+                    ok: false,
+                    authenticated: false,
+                    method_id: req.method_id.clone(),
+                    message: err.to_string(),
+                });
+            }
+        };
+        Ok(backend.authenticate(&req.method_id))
+    }
+
     pub fn list_rules(&self) -> Result<RulesListResponseDto, CoreError> {
         self.service.list_rules()
     }
@@ -1223,7 +1408,9 @@ impl IpcDispatcher {
         &self,
         req: &MarkMessageTriageRequest,
     ) -> Result<MarkMessageTriageResponseDto, CoreError> {
-        self.service.mark_message_triage(req)
+        let resp = self.service.mark_message_triage(req)?;
+        self.emit_acp_mutation("triageUpdated", vec![req.message_id.clone()]);
+        Ok(resp)
     }
 
     pub fn delete_rule(
@@ -1323,7 +1510,11 @@ impl IpcDispatcher {
         &self,
         req: &ExecuteCleanupRequest,
     ) -> Result<ExecuteCleanupResponseDto, CoreError> {
-        self.service.execute_cleanup(req)
+        let resp = self.service.execute_cleanup(req)?;
+        if resp.affected_count > 0 {
+            self.emit_acp_mutation("cleanupExecuted", req.message_ids.clone());
+        }
+        Ok(resp)
     }
 
     pub fn get_approval_policy(&self) -> Result<ApprovalPolicyDto, CoreError> {
@@ -1568,6 +1759,18 @@ impl IpcDispatcher {
             "list_categories" | "triage.list_categories" => {
                 serde_json::to_value(self.list_categories()?)?
             }
+            "create_category" | "triage.create_category" => {
+                let payload: CreateCategoryRequest = parse_ipc_params(params)?;
+                serde_json::to_value(self.create_category(&payload)?)?
+            }
+            "update_category" | "triage.update_category" => {
+                let payload: UpdateCategoryRequest = parse_ipc_params(params)?;
+                serde_json::to_value(self.update_category(&payload)?)?
+            }
+            "delete_category" | "triage.delete_category" => {
+                let payload: DeleteCategoryRequest = parse_ipc_params(params)?;
+                serde_json::to_value(self.delete_category(&payload)?)?
+            }
             "list_pending_approvals" | "approval.list_pending" => {
                 serde_json::to_value(self.list_pending_approvals()?)?
             }
@@ -1696,6 +1899,31 @@ impl IpcDispatcher {
             "probe_ai_slot" | "ai.probe_slot" | "ai.probe_and_benchmark" => {
                 let payload: ProbeAiSlotRequest = parse_ipc_params(params)?;
                 serde_json::to_value(self.probe_ai_slot(&payload)?)?
+            }
+            "list_ai_models" | "ai.list_models" => {
+                let payload: ListAiModelsRequest = parse_ipc_params(params)?;
+                serde_json::to_value(self.list_ai_models(&payload)?)?
+            }
+            "get_acp_config" | "acp.get_config" => {
+                serde_json::to_value(self.get_acp_config()?)?
+            }
+            "save_acp_config" | "acp.save_config" => {
+                let payload: AcpConfigDto = parse_ipc_params(params)?;
+                serde_json::to_value(self.save_acp_config(&payload)?)?
+            }
+            "probe_acp_connection" | "acp.probe_connection" => {
+                let payload: Option<AcpConfigDto> = if params.is_null() {
+                    None
+                } else {
+                    Some(parse_ipc_params(params)?)
+                };
+                serde_json::to_value(
+                    self.probe_acp_connection(payload.as_ref())?,
+                )?
+            }
+            "authenticate_acp_agent" | "acp.authenticate" => {
+                let payload: AuthenticateAcpRequest = parse_ipc_params(params)?;
+                serde_json::to_value(self.authenticate_acp_agent(&payload)?)?
             }
             "list_rules" | "triage.list_rules" => {
                 serde_json::to_value(self.list_rules()?)?
@@ -2046,6 +2274,30 @@ impl IpcClient {
         self.call("triage.list_categories", Value::Null)
     }
 
+    pub fn create_category(
+        &mut self,
+        req: &CreateCategoryRequest,
+    ) -> Result<CategorySummaryDto, IpcError> {
+        let params = serde_json::to_value(req)?;
+        self.call("create_category", params)
+    }
+
+    pub fn update_category(
+        &mut self,
+        req: &UpdateCategoryRequest,
+    ) -> Result<CategorySummaryDto, IpcError> {
+        let params = serde_json::to_value(req)?;
+        self.call("update_category", params)
+    }
+
+    pub fn delete_category(
+        &mut self,
+        req: &DeleteCategoryRequest,
+    ) -> Result<DeleteCategoryResponseDto, IpcError> {
+        let params = serde_json::to_value(req)?;
+        self.call("delete_category", params)
+    }
+
     pub fn list_pending_approvals(
         &mut self,
     ) -> Result<Vec<ApprovalProposalSummaryDto>, IpcError> {
@@ -2196,6 +2448,51 @@ impl IpcClient {
     ) -> Result<ProbeAiSlotResponseDto, IpcError> {
         let params = serde_json::to_value(req)?;
         self.call("probe_ai_slot", params)
+    }
+
+    pub fn list_ai_models(
+        &mut self,
+        req: &ListAiModelsRequest,
+    ) -> Result<ListAiModelsResponseDto, IpcError> {
+        let params = serde_json::to_value(req)?;
+        self.call("list_ai_models", params)
+    }
+
+    pub fn get_acp_config(&mut self) -> Result<AcpConfigDto, IpcError> {
+        self.call("get_acp_config", Value::Null)
+    }
+
+    pub fn save_acp_config(
+        &mut self,
+        config: &AcpConfigDto,
+    ) -> Result<AcpConfigDto, IpcError> {
+        let params = serde_json::to_value(config)?;
+        self.call("save_acp_config", params)
+    }
+
+    pub fn probe_acp_connection(
+        &mut self,
+        config: Option<&AcpConfigDto>,
+    ) -> Result<ProbeAcpConnectionResponseDto, IpcError> {
+        let params = match config {
+            Some(cfg) => serde_json::to_value(cfg)?,
+            None => Value::Null,
+        };
+        self.set_io_timeout(Some(DEFAULT_QUICK_REPLY_IPC_TIMEOUT))?;
+        let res = self.call("probe_acp_connection", params);
+        let _ = self.set_io_timeout(Some(DEFAULT_IPC_IO_TIMEOUT));
+        res
+    }
+
+    pub fn authenticate_acp_agent(
+        &mut self,
+        req: &AuthenticateAcpRequest,
+    ) -> Result<AuthenticateAcpResponseDto, IpcError> {
+        let params = serde_json::to_value(req)?;
+        self.set_io_timeout(Some(DEFAULT_OAUTH_IPC_TIMEOUT))?;
+        let res = self.call("authenticate_acp_agent", params);
+        let _ = self.set_io_timeout(Some(DEFAULT_IPC_IO_TIMEOUT));
+        res
     }
 
     pub fn list_rules(&mut self) -> Result<RulesListResponseDto, IpcError> {

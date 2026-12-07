@@ -5,13 +5,21 @@ import {
   useQueryClient,
 } from "@tanstack/react-query";
 import type {
+  AcpConfig,
   AiEngineConfig,
   AiProbeResult,
+  AuthenticateAcpInput,
+  AuthenticateAcpResult,
   DeleteRuleInput,
   DeleteRuleResult,
+  ListAiModelsInput,
+  ListAiModelsResult,
   MarkMessageTriageInput,
   NotificationPolicy,
+  ProbeAcpConnectionInput,
+  ProbeAcpConnectionResult,
   ProbeAiSlotInput,
+  SaveAcpConfigInput,
   SaveAiConfigInput,
   SaveNotificationPolicyInput,
   TriageMarkResult,
@@ -42,6 +50,14 @@ export function notificationPolicyQueryOptions(transport: TuulikTransport) {
   return queryOptions({
     queryKey: tuulikQueryKeys.notificationPolicy(),
     queryFn: () => transport.getNotificationPolicy(),
+    staleTime: 30_000,
+  });
+}
+
+export function acpConfigQueryOptions(transport: TuulikTransport) {
+  return queryOptions({
+    queryKey: tuulikQueryKeys.acpConfig(),
+    queryFn: () => transport.getAcpConfig(),
     staleTime: 30_000,
   });
 }
@@ -199,6 +215,98 @@ export function useMarkMessageTriage() {
         queryClient.invalidateQueries({ queryKey: tuulikQueryKeys.rules() }),
         queryClient.invalidateQueries({ queryKey: tuulikQueryKeys.aiRoutingStatus() }),
       ]);
+    },
+  });
+}
+
+export function useAcpConfig() {
+  const transport = useTuulikTransport();
+  return useQuery(acpConfigQueryOptions(transport));
+}
+
+export function useSaveAcpConfig() {
+  const transport = useTuulikTransport();
+  const queryClient = useQueryClient();
+
+  return useMutation<AcpConfig, Error, SaveAcpConfigInput>({
+    mutationFn: async (input) => {
+      try {
+        return await transport.saveAcpConfig(input);
+      } catch (error) {
+        throw new Error(
+          sanitizeCredentialError(
+            error,
+            undefined,
+            i18n.t("settings:queryErrors.acpConfigSaveFailed"),
+          ),
+        );
+      }
+    },
+    onSuccess: async (saved) => {
+      queryClient.setQueryData(tuulikQueryKeys.acpConfig(), saved);
+      await queryClient.invalidateQueries({
+        queryKey: tuulikQueryKeys.acpConfig(),
+      });
+    },
+  });
+}
+
+export function useProbeAcpConnection() {
+  const transport = useTuulikTransport();
+
+  return useMutation<ProbeAcpConnectionResult, Error, ProbeAcpConnectionInput | void>({
+    mutationFn: async (input) => {
+      try {
+        return await transport.probeAcpConnection(input ?? undefined);
+      } catch (error) {
+        throw new Error(
+          sanitizeCredentialError(
+            error,
+            undefined,
+            i18n.t("settings:queryErrors.acpProbeFailed"),
+          ),
+        );
+      }
+    },
+  });
+}
+
+export function useListAiModels() {
+  const transport = useTuulikTransport();
+
+  return useMutation<ListAiModelsResult, Error, ListAiModelsInput>({
+    mutationFn: async (input) => {
+      try {
+        return await transport.listAiModels(input);
+      } catch (error) {
+        throw new Error(
+          sanitizeCredentialError(
+            error,
+            undefined,
+            i18n.t("settings:queryErrors.aiSlotTestFailed"),
+          ),
+        );
+      }
+    },
+  });
+}
+
+export function useAuthenticateAcpAgent() {
+  const transport = useTuulikTransport();
+
+  return useMutation<AuthenticateAcpResult, Error, AuthenticateAcpInput>({
+    mutationFn: async (input) => {
+      try {
+        return await transport.authenticateAcpAgent(input);
+      } catch (error) {
+        throw new Error(
+          sanitizeCredentialError(
+            error,
+            undefined,
+            i18n.t("settings:queryErrors.acpProbeFailed"),
+          ),
+        );
+      }
     },
   });
 }

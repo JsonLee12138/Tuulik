@@ -1,10 +1,17 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
-import { ChevronDownIcon, Loader2Icon } from "lucide-react";
+import { Loader2Icon } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { toast } from "@/components/ui/toast";
 import { CREDENTIAL_KIND_OPTIONS } from "@/lib/format";
 import { cn } from "@/lib/utils";
@@ -103,7 +110,7 @@ export function CredentialForm({
   const focusRafRef = useRef<number | null>(null);
   const idInputRef = useRef<HTMLInputElement | null>(null);
   const labelInputRef = useRef<HTMLInputElement | null>(null);
-  const kindSelectRef = useRef<HTMLSelectElement | null>(null);
+  const kindSelectRef = useRef<HTMLButtonElement | null>(null);
   const providerInputRef = useRef<HTMLInputElement | null>(null);
   const secretInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -347,20 +354,41 @@ export function CredentialForm({
                 >
                   {t("credentials.form.kindLabel")}
                 </label>
-                <div className="relative">
-                  <select
+                <Select
+                  value={formState.kind}
+                  onValueChange={(next) => {
+                    if (next !== null) {
+                      updateField("kind", next as CredentialKind);
+                    }
+                  }}
+                  disabled={isSaving}
+                >
+                  <SelectTrigger
                     ref={kindSelectRef}
                     id={fieldIds.kind}
-                    name="credentialKind"
-                    value={formState.kind}
-                    onChange={(event) =>
-                      updateField("kind", event.target.value as CredentialKind)
-                    }
-                    disabled={isSaving}
+                    aria-label={t("credentials.form.kindLabel")}
                     aria-invalid={Boolean(fieldErrors.kind)}
                     aria-describedby={fieldErrors.kind ? errorIds.kind : undefined}
-                    className="h-8 w-full min-w-0 appearance-none rounded-lg border border-input bg-transparent py-1 pr-8 pl-2.5 text-sm text-foreground transition-colors outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 disabled:pointer-events-none disabled:cursor-not-allowed disabled:bg-input/50 disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-3 aria-invalid:ring-destructive/20 dark:bg-input/30 dark:disabled:bg-input/80"
+                    className="h-8 w-full min-w-0 text-sm"
                   >
+                    <SelectValue>
+                      {(() => {
+                        switch (formState.kind) {
+                          case "mailPassword":
+                            return t("credentials.kinds.mailPassword");
+                          case "mailOauthToken":
+                            return t("credentials.kinds.mailOauthToken");
+                          case "aiApiKey":
+                            return t("credentials.kinds.aiApiKey");
+                          case "custom":
+                            return t("credentials.kinds.custom");
+                          default:
+                            return formState.kind;
+                        }
+                      })()}
+                    </SelectValue>
+                  </SelectTrigger>
+                  <SelectContent>
                     {CREDENTIAL_KIND_OPTIONS.map((option) => {
                       let kindLabel = option.label;
                       switch (option.value) {
@@ -378,17 +406,13 @@ export function CredentialForm({
                           break;
                       }
                       return (
-                        <option key={option.value} value={option.value}>
+                        <SelectItem key={option.value} value={option.value}>
                           {kindLabel}
-                        </option>
+                        </SelectItem>
                       );
                     })}
-                  </select>
-                  <ChevronDownIcon
-                    className="pointer-events-none absolute top-1/2 right-2.5 size-3.5 -translate-y-1/2 text-muted-foreground"
-                    aria-hidden="true"
-                  />
-                </div>
+                  </SelectContent>
+                </Select>
                 {fieldErrors.kind && (
                   <p id={errorIds.kind} role="alert" className="text-xs text-destructive">
                     {fieldErrors.kind}

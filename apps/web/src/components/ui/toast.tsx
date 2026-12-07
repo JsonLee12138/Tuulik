@@ -5,6 +5,7 @@ import { Toast as ToastPrimitive } from "@animate-ui/react/primitives/base-ui/to
 import { cn } from "@/lib/utils";
 
 import { Button } from "@/components/ui/button";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import {
   XIcon,
   CircleCheckIcon,
@@ -110,18 +111,25 @@ function ToastClose({
   ...props
 }: ToastPrimitive.Close.Props) {
   return (
-    <ToastPrimitive.Close
-      data-slot="toast-close"
-      aria-label="Close toast"
-      render={render}
-      className={cn(
-        "relative shrink-0 text-muted-foreground after:absolute after:-inset-2 after:content-[''] hover:text-foreground",
-        className,
-      )}
-      {...props}
-    >
-      {children ?? <XIcon aria-hidden="true" />}
-    </ToastPrimitive.Close>
+    <Tooltip>
+      <TooltipTrigger
+        render={
+          <ToastPrimitive.Close
+            data-slot="toast-close"
+            aria-label="Close toast"
+            render={render}
+            className={cn(
+              "relative shrink-0 text-muted-foreground after:absolute after:-inset-2 after:content-[''] hover:text-foreground",
+              className,
+            )}
+            {...props}
+          />
+        }
+      >
+        {children ?? <XIcon aria-hidden="true" />}
+      </TooltipTrigger>
+      <TooltipContent side="left">Close</TooltipContent>
+    </Tooltip>
   );
 }
 

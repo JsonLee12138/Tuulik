@@ -271,6 +271,8 @@ pub enum ApprovalKind {
     BulkCrossCategoryDelete,
     HighRiskUnsubscribe,
     HighRiskRuleChange,
+    UpdateCategory,
+    DeleteCategory,
 }
 
 impl ApprovalKind {
@@ -280,6 +282,8 @@ impl ApprovalKind {
             Self::BulkCrossCategoryDelete => "bulk_cross_category_delete",
             Self::HighRiskUnsubscribe => "high_risk_unsubscribe",
             Self::HighRiskRuleChange => "high_risk_rule_change",
+            Self::UpdateCategory => "update_category",
+            Self::DeleteCategory => "delete_category",
         }
     }
 
@@ -289,6 +293,8 @@ impl ApprovalKind {
             "bulk_cross_category_delete" => Some(Self::BulkCrossCategoryDelete),
             "high_risk_unsubscribe" => Some(Self::HighRiskUnsubscribe),
             "high_risk_rule_change" => Some(Self::HighRiskRuleChange),
+            "update_category" => Some(Self::UpdateCategory),
+            "delete_category" => Some(Self::DeleteCategory),
             _ => None,
         }
     }

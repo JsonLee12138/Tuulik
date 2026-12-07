@@ -470,7 +470,18 @@ fn tool_input_schema(name: &str) -> Value {
                 "defaultUrgency": { "type": "string", "enum": ["instant", "digest", "silent"] },
                 "defaultMerge": { "type": "boolean" },
                 "colorToken": { "type": "string" },
-                "sortOrder": { "type": "integer" }
+                "sortOrder": { "type": "integer" },
+                "reason": { "type": "string" },
+                "urgentInteractive": { "type": "boolean" }
+            }),
+            &["categoryId"],
+        ),
+        "delete_category" => obj_schema(
+            &json!({
+                "categoryId": { "type": "string" },
+                "fallbackCategoryId": { "type": "string" },
+                "reason": { "type": "string" },
+                "urgentInteractive": { "type": "boolean" }
             }),
             &["categoryId"],
         ),

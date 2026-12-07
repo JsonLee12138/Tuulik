@@ -4,12 +4,12 @@ import {
   AlertTriangleIcon,
   ArchiveIcon,
   BellRingIcon,
-  BookOpenCheckIcon,
   ChevronRightIcon,
   CommandIcon,
-  CpuIcon,
   InboxIcon,
+  MonitorIcon,
   MoonIcon,
+  PencilIcon,
   PlusIcon,
   SettingsIcon,
   ShieldAlertIcon,
@@ -21,6 +21,12 @@ import { useTranslation } from "react-i18next";
 import { ProviderIcon } from "@/components/icons/provider-icon";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import {
+  ContextMenu,
+  ContextMenuContent,
+  ContextMenuItem,
+  ContextMenuTrigger,
+} from "@/components/ui/context-menu";
 import { Kbd } from "@/components/ui/kbd";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Separator } from "@/components/ui/separator";
@@ -44,7 +50,6 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import {
   SYSTEM_FOLDER_LIST,
-  formatHitRate,
   getCategoryDotClass,
   getLocalizedSyncStatusMeta,
   getUrgencyMeta,
@@ -83,8 +88,11 @@ export interface SidebarNavProps {
   onOpenAddAccount: () => void;
   onOpenApprovals: () => void;
   onOpenTrashCleanup?: () => void;
-  onOpenAiRouting: () => void;
+  onOpenAiRouting?: () => void;
   onOpenRules?: () => void;
+  onCreateCategory?: () => void;
+  onEditCategory?: (category: CategorySummary) => void;
+  onDeleteCategory?: (category: CategorySummary) => void;
   onOpenNotifications?: () => void;
   onOpenSettings: () => void;
   onRetryLoad: () => void;
@@ -196,7 +204,7 @@ export function SidebarNav({
   categoriesLoading,
   categoriesError,
   daemonStatus,
-  aiRoutingStatus,
+  aiRoutingStatus: _aiRoutingStatus,
   selectedAccountId,
   selectedCategoryId,
   selectedFolder = "inbox",
@@ -207,20 +215,35 @@ export function SidebarNav({
   onOpenAddAccount,
   onOpenApprovals,
   onOpenTrashCleanup,
-  onOpenAiRouting,
-  onOpenRules,
+  onOpenAiRouting: _onOpenAiRouting,
+  onOpenRules: _onOpenRules,
+  onCreateCategory,
+  onEditCategory,
+  onDeleteCategory,
   onOpenNotifications,
   onOpenSettings,
   onRetryLoad: _onRetryLoad,
 }: SidebarNavProps) {
   const { t } = useTranslation(["folders", "categories", "sync"]);
-  const { resolvedTheme, toggleTheme } = useTheme();
+  const { preference, toggleTheme } = useTheme();
   const { state, isMobile } = useSidebar();
   const isCollapsed = state === "collapsed" && !isMobile;
   const [expandedFolder, setExpandedFolder] = useState<FolderFilterRole | null>(
     () => readInitialExpandedFolder(),
   );
   const pendingApprovalCount = daemonStatus?.pendingApprovalCount ?? 0;
+  const nextThemeAria =
+    preference === "light"
+      ? t("folders:sidebar.switchDark")
+      : preference === "dark"
+        ? t("folders:sidebar.switchSystem")
+        : t("folders:sidebar.switchLight");
+  const nextThemeTooltip =
+    preference === "light"
+      ? t("folders:sidebar.switchDarkTooltip")
+      : preference === "dark"
+        ? t("folders:sidebar.switchSystemTooltip")
+        : t("folders:sidebar.switchLightTooltip");
 
   const handleAccordionChange = (role: FolderFilterRole, nextOpen: boolean) => {
     const nextValue = nextOpen ? role : null;
@@ -282,25 +305,21 @@ export function SidebarNav({
                     type="button"
                     variant="ghost"
                     size="icon-sm"
-                    aria-label={
-                      resolvedTheme === "dark"
-                        ? t("folders:sidebar.switchLight")
-                        : t("folders:sidebar.switchDark")
-                    }
+                    aria-label={nextThemeAria}
                     onClick={toggleTheme}
                   />
                 }
               >
-                {resolvedTheme === "dark" ? (
+                {preference === "light" ? (
                   <SunIcon className="size-3.5" aria-hidden="true" />
-                ) : (
+                ) : preference === "dark" ? (
                   <MoonIcon className="size-3.5" aria-hidden="true" />
+                ) : (
+                  <MonitorIcon className="size-3.5" aria-hidden="true" />
                 )}
               </TooltipTrigger>
               <TooltipContent side={isCollapsed ? "right" : "bottom"}>
-                {resolvedTheme === "dark"
-                  ? t("folders:sidebar.switchLightTooltip")
-                  : t("folders:sidebar.switchDarkTooltip")}
+                {nextThemeTooltip}
               </TooltipContent>
             </Tooltip>
           </div>
@@ -431,29 +450,44 @@ export function SidebarNav({
                                 </div>
                               )}
                             </button>
-                            <Collapsible.Trigger
-                              type="button"
-                              data-folder-toggle={folder.role}
-                              onClick={(event) => event.stopPropagation()}
-                              aria-label={
-                                isExpanded
+                            <Tooltip>
+                              <TooltipTrigger
+                                render={
+                                  <Collapsible.Trigger
+                                    type="button"
+                                    data-folder-toggle={folder.role}
+                                    onClick={(event) => event.stopPropagation()}
+                                    aria-label={
+                                      isExpanded
+                                        ? t("folders:sidebar.collapseFolderAria", {
+                                            label: folderLabel,
+                                          })
+                                        : t("folders:sidebar.expandFolderAria", {
+                                            label: folderLabel,
+                                          })
+                                    }
+                                    className="ml-1 flex size-6 shrink-0 items-center justify-center rounded-sm bg-transparent text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-hidden focus-visible:ring-1 focus-visible:ring-sidebar-ring"
+                                  />
+                                }
+                              >
+                                <ChevronRightIcon
+                                  aria-hidden="true"
+                                  className={cn(
+                                    "size-3.5 transition-transform duration-150",
+                                    isExpanded && "rotate-90",
+                                  )}
+                                />
+                              </TooltipTrigger>
+                              <TooltipContent side="right">
+                                {isExpanded
                                   ? t("folders:sidebar.collapseFolderAria", {
                                       label: folderLabel,
                                     })
                                   : t("folders:sidebar.expandFolderAria", {
                                       label: folderLabel,
-                                    })
-                              }
-                              className="ml-1 flex size-6 shrink-0 items-center justify-center rounded-sm bg-transparent text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-hidden focus-visible:ring-1 focus-visible:ring-sidebar-ring"
-                            >
-                              <ChevronRightIcon
-                                aria-hidden="true"
-                                className={cn(
-                                  "size-3.5 transition-transform duration-150",
-                                  isExpanded && "rotate-90",
-                                )}
-                              />
-                            </Collapsible.Trigger>
+                                    })}
+                              </TooltipContent>
+                            </Tooltip>
                           </div>
                         )}
 
@@ -592,21 +626,36 @@ export function SidebarNav({
             <SidebarGroup className="py-1 group-data-[collapsible=icon]:items-center">
               <SidebarGroupLabel className="flex items-center justify-between px-2.5 text-[11px] font-medium text-muted-foreground group-data-[collapsible=icon]:hidden">
                 <span>{t("folders:sidebar.categoriesGroup")}</span>
-                {onOpenNotifications && !isCollapsed ? (
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="xs"
-                    onClick={onOpenNotifications}
-                    aria-label={t("folders:sidebar.notificationsButtonAria")}
-                    className="h-5 gap-1 px-1.5 text-[11px] text-muted-foreground hover:text-foreground"
-                  >
-                    <BellRingIcon className="size-3" aria-hidden="true" />
-                    <span>{t("folders:sidebar.notificationsShort")}</span>
-                  </Button>
-                ) : (
-                  <BellRingIcon className="size-3 opacity-60" aria-hidden="true" />
-                )}
+                <div className="flex items-center gap-0.5">
+                  {onCreateCategory && !isCollapsed && (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="xs"
+                      onClick={onCreateCategory}
+                      aria-label={t("folders:sidebar.addCategoryAria")}
+                      className="h-5 gap-0.5 px-1.5 text-[11px] text-muted-foreground hover:text-foreground"
+                    >
+                      <PlusIcon className="size-3" aria-hidden="true" />
+                      <span>{t("folders:sidebar.addCategoryShort")}</span>
+                    </Button>
+                  )}
+                  {onOpenNotifications && !isCollapsed ? (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="xs"
+                      onClick={onOpenNotifications}
+                      aria-label={t("folders:sidebar.notificationsButtonAria")}
+                      className="h-5 gap-1 px-1.5 text-[11px] text-muted-foreground hover:text-foreground"
+                    >
+                      <BellRingIcon className="size-3" aria-hidden="true" />
+                      <span>{t("folders:sidebar.notificationsShort")}</span>
+                    </Button>
+                  ) : (
+                    <BellRingIcon className="size-3 opacity-60" aria-hidden="true" />
+                  )}
+                </div>
               </SidebarGroupLabel>
               <SidebarGroupContent>
                 <SidebarMenu className="group-data-[collapsible=icon]:items-center">
@@ -630,55 +679,160 @@ export function SidebarNav({
                         category.id,
                         category.name,
                       );
-                      return (
-                        <SidebarMenuItem key={category.id}>
-                          <SidebarMenuButton
-                            isActive={isActive}
-                            tooltip={t("folders:sidebar.categoryTooltip", {
-                              name: categoryLabel,
-                              urgency: urgency.shortLabel,
-                              count: category.unreadCount,
-                            })}
-                            onClick={() => onSelectCategory(category.id)}
-                            className="h-8.5 gap-2 px-2.5 pr-2 group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:gap-0"
+                      const canDeleteCategory = (categories?.length ?? 0) > 1;
+                      const categoryButton = (
+                        <SidebarMenuButton
+                          isActive={isActive}
+                          tooltip={t("folders:sidebar.categoryTooltip", {
+                            name: categoryLabel,
+                            urgency: urgency.shortLabel,
+                            count: category.unreadCount,
+                          })}
+                          onClick={() => onSelectCategory(category.id)}
+                          className={cn(
+                            "h-8.5 w-full gap-2 px-2.5 group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:gap-0",
+                            !isCollapsed &&
+                              (onEditCategory || onDeleteCategory) &&
+                              "pr-2 transition-[padding] duration-150 group-hover/cat-row:pr-13 group-focus-within/cat-row:pr-13",
+                          )}
+                        >
+                          <span
+                            aria-hidden="true"
+                            className="flex size-4 shrink-0 items-center justify-center"
                           >
                             <span
-                              aria-hidden="true"
-                              className="flex size-4 shrink-0 items-center justify-center"
-                            >
-                              <span
+                              className={cn(
+                                "size-2.5 rounded-full",
+                                getCategoryDotClass(category.colorToken),
+                              )}
+                            />
+                          </span>
+                          <span className="min-w-0 flex-1 truncate text-xs font-medium group-data-[collapsible=icon]:sr-only">
+                            {categoryLabel}
+                          </span>
+                          {!isCollapsed && (
+                            <>
+                              <Badge
+                                variant="outline"
                                 className={cn(
-                                  "size-2.5 rounded-full",
-                                  getCategoryDotClass(category.colorToken),
+                                  "h-4.5 shrink-0 rounded-sm px-1.5 text-[10px] font-medium leading-none",
+                                  urgency.badgeClass,
                                 )}
-                              />
-                            </span>
-                            <span className="min-w-0 flex-1 truncate text-xs font-medium group-data-[collapsible=icon]:sr-only">
-                              {categoryLabel}
-                            </span>
-                            {!isCollapsed && (
-                              <>
-                                <Badge
-                                  variant="outline"
-                                  className={cn(
-                                    "h-4.5 rounded-sm px-1.5 text-[10px] font-medium leading-none",
-                                    urgency.badgeClass,
+                              >
+                                {urgency.shortLabel}
+                              </Badge>
+                              <span
+                                aria-label={t("folders:sidebar.categoryUnreadAria", {
+                                  name: categoryLabel,
+                                  count: category.unreadCount,
+                                })}
+                                className="w-5 shrink-0 text-right text-[11px] tabular-nums text-muted-foreground"
+                              >
+                                {category.unreadCount}
+                              </span>
+                            </>
+                          )}
+                        </SidebarMenuButton>
+                      );
+
+                      return (
+                        <SidebarMenuItem key={category.id} className="group/cat-row">
+                          {isCollapsed && (onEditCategory || onDeleteCategory) ? (
+                            <ContextMenu>
+                              <ContextMenuTrigger
+                                render={
+                                  <div className="flex w-full items-center justify-center" />
+                                }
+                              >
+                                {categoryButton}
+                              </ContextMenuTrigger>
+                              <ContextMenuContent>
+                                {onEditCategory && (
+                                  <ContextMenuItem
+                                    onClick={() => onEditCategory(category)}
+                                  >
+                                    <PencilIcon aria-hidden="true" />
+                                    <span>
+                                      {t("folders:sidebar.editCategoryActionAria")}
+                                    </span>
+                                  </ContextMenuItem>
+                                )}
+                                {onDeleteCategory && (
+                                  <ContextMenuItem
+                                    variant="destructive"
+                                    disabled={!canDeleteCategory}
+                                    onClick={() => onDeleteCategory(category)}
+                                  >
+                                    <Trash2Icon aria-hidden="true" />
+                                    <span>
+                                      {t("folders:sidebar.deleteCategoryActionAria")}
+                                    </span>
+                                  </ContextMenuItem>
+                                )}
+                              </ContextMenuContent>
+                            </ContextMenu>
+                          ) : (
+                            <div className="relative flex w-full items-center">
+                              {categoryButton}
+                              {!isCollapsed && (onEditCategory || onDeleteCategory) && (
+                                <div className="pointer-events-none absolute top-1/2 right-1.5 flex -translate-y-1/2 items-center gap-0.5 opacity-0 transition-opacity group-hover/cat-row:pointer-events-auto group-hover/cat-row:opacity-100 group-focus-within/cat-row:pointer-events-auto group-focus-within/cat-row:opacity-100">
+                                  {onEditCategory && (
+                                    <Tooltip>
+                                      <TooltipTrigger
+                                        render={
+                                          <button
+                                            type="button"
+                                            aria-label={t(
+                                              "folders:sidebar.editCategoryActionAria",
+                                            )}
+                                            onClick={() => onEditCategory(category)}
+                                            className="flex size-5 items-center justify-center rounded text-muted-foreground hover:bg-sidebar-accent hover:text-foreground"
+                                          />
+                                        }
+                                      >
+                                        <PencilIcon
+                                          className="size-3"
+                                          aria-hidden="true"
+                                        />
+                                      </TooltipTrigger>
+                                      <TooltipContent side="top">
+                                        {t("folders:sidebar.editCategoryAria", {
+                                          name: categoryLabel,
+                                        })}
+                                      </TooltipContent>
+                                    </Tooltip>
                                   )}
-                                >
-                                  {urgency.shortLabel}
-                                </Badge>
-                                <span
-                                  aria-label={t("folders:sidebar.categoryUnreadAria", {
-                                    name: categoryLabel,
-                                    count: category.unreadCount,
-                                  })}
-                                  className="w-5 text-right text-[11px] tabular-nums text-muted-foreground"
-                                >
-                                  {category.unreadCount}
-                                </span>
-                              </>
-                            )}
-                          </SidebarMenuButton>
+                                  {onDeleteCategory && (
+                                    <Tooltip>
+                                      <TooltipTrigger
+                                        render={
+                                          <button
+                                            type="button"
+                                            disabled={!canDeleteCategory}
+                                            aria-label={t(
+                                              "folders:sidebar.deleteCategoryActionAria",
+                                            )}
+                                            onClick={() => onDeleteCategory(category)}
+                                            className="flex size-5 items-center justify-center rounded text-muted-foreground hover:bg-destructive/10 hover:text-destructive disabled:cursor-not-allowed disabled:opacity-35"
+                                          />
+                                        }
+                                      >
+                                        <Trash2Icon
+                                          className="size-3"
+                                          aria-hidden="true"
+                                        />
+                                      </TooltipTrigger>
+                                      <TooltipContent side="top">
+                                        {t("folders:sidebar.deleteCategoryAria", {
+                                          name: categoryLabel,
+                                        })}
+                                      </TooltipContent>
+                                    </Tooltip>
+                                  )}
+                                </div>
+                              )}
+                            </div>
+                          )}
                         </SidebarMenuItem>
                       );
                     })}
@@ -721,11 +875,6 @@ export function SidebarNav({
                 <span className="min-w-0 flex-1 truncate text-xs font-medium group-data-[collapsible=icon]:sr-only">
                   {t("folders:sidebar.trashCleanup")}
                 </span>
-                {!isCollapsed && (
-                  <span className="shrink-0 text-[11px] text-muted-foreground">
-                    Review
-                  </span>
-                )}
               </SidebarMenuButton>
             </SidebarMenuItem>
           )}
@@ -770,51 +919,6 @@ export function SidebarNav({
 
           <SidebarMenuItem>
             <SidebarMenuButton
-              tooltip={
-                aiRoutingStatus
-                  ? t("folders:sidebar.aiRoutingTooltipRate", {
-                      rate: formatHitRate(aiRoutingStatus.l0HitRate30d),
-                    })
-                  : t("folders:sidebar.aiRouting")
-              }
-              onClick={onOpenAiRouting}
-              className="h-8.5 justify-between px-2.5 group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:gap-0"
-            >
-              <CpuIcon
-                className="size-4 shrink-0 text-muted-foreground"
-                aria-hidden="true"
-              />
-              <span className="min-w-0 flex-1 truncate text-xs font-medium group-data-[collapsible=icon]:sr-only">
-                {t("folders:sidebar.aiRouting")}
-              </span>
-              {!isCollapsed && aiRoutingStatus && (
-                <span className="shrink-0 text-[11px] tabular-nums text-muted-foreground">
-                  L0 {formatHitRate(aiRoutingStatus.l0HitRate30d)}
-                </span>
-              )}
-            </SidebarMenuButton>
-          </SidebarMenuItem>
-
-          {onOpenRules && (
-            <SidebarMenuItem>
-              <SidebarMenuButton
-                tooltip={t("folders:sidebar.rulesMemory")}
-                onClick={onOpenRules}
-                className="h-8.5 justify-between px-2.5 group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:gap-0"
-              >
-                <BookOpenCheckIcon
-                  className="size-4 shrink-0 text-muted-foreground"
-                  aria-hidden="true"
-                />
-                <span className="min-w-0 flex-1 truncate text-xs font-medium group-data-[collapsible=icon]:sr-only">
-                  {t("folders:sidebar.rulesMemory")}
-                </span>
-              </SidebarMenuButton>
-            </SidebarMenuItem>
-          )}
-
-          <SidebarMenuItem>
-            <SidebarMenuButton
               tooltip={t("folders:sidebar.settings")}
               onClick={onOpenSettings}
               className="h-8.5 justify-between px-2.5 group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:gap-0"
@@ -826,11 +930,6 @@ export function SidebarNav({
               <span className="min-w-0 flex-1 truncate text-xs font-medium group-data-[collapsible=icon]:sr-only">
                 {t("folders:sidebar.settings")}
               </span>
-              {!isCollapsed && (
-                <span className="shrink-0 text-[11px] text-muted-foreground">
-                  {t("folders:sidebar.settingsHint")}
-                </span>
-              )}
             </SidebarMenuButton>
           </SidebarMenuItem>
         </SidebarMenu>

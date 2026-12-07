@@ -9,7 +9,7 @@ import {
 
 export const MESSAGE_LIST_WIDTH_STORAGE_KEY =
   "tuulik.workbench.messageListWidthPx";
-export const MESSAGE_LIST_DEFAULT_WIDTH_PX = 420;
+export const MESSAGE_LIST_DEFAULT_WIDTH_PX = 320;
 export const MESSAGE_LIST_MIN_WIDTH_PX = 280;
 export const MESSAGE_LIST_NARROW_MIN_WIDTH_PX = 200;
 export const MESSAGE_LIST_MAX_WIDTH_PX = 640;

@@ -39,8 +39,10 @@
     "tagline": "风铃",
     "switchLight": "切换为浅色主题",
     "switchDark": "切换为深色主题",
+    "switchSystem": "切换为跟随系统主题",
     "switchLightTooltip": "切换浅色主题",
     "switchDarkTooltip": "切换深色主题",
+    "switchSystemTooltip": "跟随系统主题",
     "commandPalette": "命令面板与快捷跳转",
     "commandPaletteTooltip": "命令面板与快捷跳转 (⌘K)",
     "navLabel": "Tuulik 导航栏",
@@ -53,7 +55,13 @@
     "collapseFolderAria": "收起 {{label}} 账号列表",
     "folderAccountTooltip": "{{account}} ({{email}}) · {{label}} ({{count}})",
     "emptyFolderAccounts": "暂无已连接账号",
-    "categoriesGroup": "AI 分类与风铃策略",
+    "categoriesGroup": "分类",
+    "addCategoryAria": "新增 AI 分类",
+    "addCategoryShort": "新增",
+    "editCategoryAria": "编辑分类 {{name}}",
+    "deleteCategoryAria": "删除分类 {{name}}",
+    "editCategoryActionAria": "编辑当前分类",
+    "deleteCategoryActionAria": "删除当前分类",
     "notificationsButtonAria": "配置风铃通知策略",
     "notificationsShort": "策略",
     "categoriesLoading": "分类列表加载中",
@@ -63,10 +71,6 @@
     "trashCleanupTooltip": "清理回收站 (Review)",
     "approvals": "待审批提案队列",
     "approvalsTooltipCount": "待审批提案队列 ({{count}})",
-    "aiRouting": "AI 引擎与规则蒸馏",
-    "aiRoutingTooltipRate": "AI 引擎与规则蒸馏 (L0 {{rate}})",
-    "rulesMemory": "规则与 AI 记忆",
-    "settings": "设置",
-    "settingsHint": "凭据 · 策略"
+    "settings": "设置"
   }
 }

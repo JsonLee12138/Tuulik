@@ -19,13 +19,14 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use tuulik_core::{
-    BellMailEvent, CoreError, DigestFlushOutcome, NotificationPayload,
-    NotificationSink, TuulikService, Urgency,
+    BellMailEvent, BellRouteOutcome, CoreError, DigestFlushOutcome,
+    NotificationPayload, NotificationSink, TuulikService, Urgency,
 };
 
 pub use self::linux::LinuxNotificationAdapter;
 pub use self::macos::{MACOS_OSASCRIPT_ARGV_BODY, MacOsNotificationAdapter};
 pub use self::windows::{WINDOWS_TOAST_PS_SCRIPT, WindowsNotificationAdapter};
+use crate::acp_dispatcher::{AcpDispatchEvent, AcpDispatcher};
 use crate::platform::{DesktopEnv, DesktopOs, WINDOWS_CREATE_NO_WINDOW};
 use crate::triage_pipeline::{BellDispatchSink, TriagedBellDispatch};
 
@@ -358,6 +359,7 @@ impl LocalClock for SystemLocalClock {
 pub struct BellRuntimeSink {
     service: Arc<TuulikService>,
     clock: Arc<dyn LocalClock>,
+    acp_dispatcher: Option<AcpDispatcher>,
 }
 
 impl BellRuntimeSink {
@@ -369,7 +371,17 @@ impl BellRuntimeSink {
         service: Arc<TuulikService>,
         clock: Arc<dyn LocalClock>,
     ) -> Self {
-        Self { service, clock }
+        Self {
+            service,
+            clock,
+            acp_dispatcher: None,
+        }
+    }
+
+    #[must_use]
+    pub fn with_acp_dispatcher(mut self, acp: AcpDispatcher) -> Self {
+        self.acp_dispatcher = Some(acp);
+        self
     }
 }
 
@@ -402,12 +414,31 @@ impl BellDispatchSink for BellRuntimeSink {
             ),
         };
         let (_, hhmm) = self.clock.now_local_date_and_hhmm();
-        if let Err(err) = self.service.route_bell_notification(&event, &hhmm) {
-            tracing::warn!(
-                message_id = %dispatch.message_id,
-                error = %err,
-                "failed to route Wind Chime bell notification"
-            );
+        match self.service.route_bell_notification(&event, &hhmm) {
+            Ok(BellRouteOutcome::SentInstant { .. }) => {
+                if let Some(acp) = &self.acp_dispatcher {
+                    acp.try_enqueue(AcpDispatchEvent::AnalyzedNotification {
+                        message_id: dispatch.message_id.clone(),
+                        account_id: dispatch.account_id.clone(),
+                        from_email: dispatch.from_email.clone(),
+                        subject: dispatch.subject.clone(),
+                        category_id: dispatch.category_id.clone(),
+                        category_name: dispatch.category_name.clone(),
+                        urgency: dispatch.urgency,
+                        ai_summary: dispatch.ai_summary.clone(),
+                        has_otp: dispatch.extracted_otp.is_some(),
+                        otp_code: dispatch.extracted_otp.clone(),
+                    });
+                }
+            }
+            Ok(_) => {}
+            Err(err) => {
+                tracing::warn!(
+                    message_id = %dispatch.message_id,
+                    error = %err,
+                    "failed to route Wind Chime bell notification"
+                );
+            }
         }
     }
 }
@@ -433,6 +464,24 @@ pub fn spawn_digest_flush_loop_with_clock(
     service: Arc<TuulikService>,
     poll_interval: Duration,
     clock: Arc<dyn LocalClock>,
+    shutdown_rx: watch::Receiver<bool>,
+) -> JoinHandle<()> {
+    spawn_digest_flush_loop_with_clock_and_acp(
+        service,
+        poll_interval,
+        clock,
+        None,
+        shutdown_rx,
+    )
+}
+
+/// Spawn the background Wind Chime digest flush loop with an injectable
+/// [`LocalClock`] and optional [`AcpDispatcher`].
+pub fn spawn_digest_flush_loop_with_clock_and_acp(
+    service: Arc<TuulikService>,
+    poll_interval: Duration,
+    clock: Arc<dyn LocalClock>,
+    acp_dispatcher: Option<AcpDispatcher>,
     mut shutdown_rx: watch::Receiver<bool>,
 ) -> JoinHandle<()> {
     let interval = poll_interval.max(Duration::from_millis(50));
@@ -483,11 +532,22 @@ pub fn spawn_digest_flush_loop_with_clock(
                     match tick {
                         Ok(Ok((in_quiet, outcome))) => {
                             was_in_quiet = in_quiet;
-                            if matches!(
-                                outcome,
-                                DigestFlushOutcome::Flushed { .. }
-                            ) {
+                            if let DigestFlushOutcome::Flushed {
+                                item_count,
+                                payload,
+                            } = outcome
+                            {
                                 last_fixed_key = Some(slot_key);
+                                if let Some(acp) = &acp_dispatcher {
+                                    acp.try_enqueue(
+                                        AcpDispatchEvent::DigestFlushed {
+                                            item_count,
+                                            title: payload.title,
+                                            body: payload.body,
+                                            batch_id: payload.digest_batch_id,
+                                        },
+                                    );
+                                }
                             }
                         }
                         Ok(Err(err)) => {

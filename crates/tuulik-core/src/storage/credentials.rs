@@ -19,6 +19,7 @@ pub struct CredentialMetadataRecord {
     pub account_or_provider: String,
     pub service_namespace: String,
     pub credential_ref: String,
+    pub masked_preview: Option<String>,
     pub updated_at: String,
     pub created_at: String,
 }
@@ -32,8 +33,8 @@ impl Storage {
         self.conn
             .query_row(
                 "SELECT id, label, kind, account_or_provider,
-                        service_namespace, credential_ref, updated_at,
-                        created_at
+                        service_namespace, credential_ref, masked_preview,
+                        updated_at, created_at
                  FROM credential_metadata
                  WHERE id = ?1",
                 params![id],
@@ -50,8 +51,9 @@ impl Storage {
                         account_or_provider: row.get(3)?,
                         service_namespace: row.get(4)?,
                         credential_ref: row.get(5)?,
-                        updated_at: row.get(6)?,
-                        created_at: row.get(7)?,
+                        masked_preview: row.get(6)?,
+                        updated_at: row.get(7)?,
+                        created_at: row.get(8)?,
                     })
                 },
             )
@@ -66,7 +68,7 @@ impl Storage {
     ) -> Result<Vec<CredentialMetadataRecord>, CoreError> {
         let mut stmt = self.conn.prepare(
             "SELECT id, label, kind, account_or_provider, service_namespace,
-                    credential_ref, updated_at, created_at
+                    credential_ref, masked_preview, updated_at, created_at
              FROM credential_metadata
              ORDER BY updated_at DESC, id ASC",
         )?;
@@ -79,8 +81,9 @@ impl Storage {
                 account_or_provider: row.get(3)?,
                 service_namespace: row.get(4)?,
                 credential_ref: row.get(5)?,
-                updated_at: row.get(6)?,
-                created_at: row.get(7)?,
+                masked_preview: row.get(6)?,
+                updated_at: row.get(7)?,
+                created_at: row.get(8)?,
             })
         })?;
         rows.collect::<Result<Vec<_>, _>>().map_err(CoreError::from)
@@ -97,14 +100,15 @@ impl Storage {
         tx.execute(
             "INSERT INTO credential_metadata (
                 id, label, kind, account_or_provider, service_namespace,
-                credential_ref, updated_at, created_at
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                credential_ref, masked_preview, updated_at, created_at
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
             ON CONFLICT(id) DO UPDATE SET
                 label = excluded.label,
                 kind = excluded.kind,
                 account_or_provider = excluded.account_or_provider,
                 service_namespace = excluded.service_namespace,
                 credential_ref = excluded.credential_ref,
+                masked_preview = excluded.masked_preview,
                 updated_at = excluded.updated_at",
             params![
                 record.id,
@@ -113,6 +117,7 @@ impl Storage {
                 record.account_or_provider,
                 record.service_namespace,
                 record.credential_ref,
+                record.masked_preview,
                 record.updated_at,
                 record.created_at,
             ],

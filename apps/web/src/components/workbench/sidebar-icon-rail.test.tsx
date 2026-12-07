@@ -108,15 +108,11 @@ describe("SidebarNav desktop collapsible icon rail vs mobile offcanvas drawer", 
     expect(
       screen.getByRole("button", { name: /待审批提案队列/ }),
     ).toBeInTheDocument();
-    expect(
-      screen.getByRole("button", { name: /AI 引擎与规则蒸馏/ }),
-    ).toBeInTheDocument();
-    expect(
-      screen.getByRole("button", { name: /规则与 AI 记忆/ }),
-    ).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /AI 引擎与规则蒸馏/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /规则与 AI 记忆/ })).toBeNull();
     expect(screen.getByRole("button", { name: /^设置$/ })).toBeInTheDocument();
 
-    // Expanded-only subtitle/badges are unmounted when collapsed
+    // Removed hints/badges stay absent whether collapsed or expanded
     expect(screen.queryByText("凭据 · 策略")).not.toBeInTheDocument();
     expect(screen.queryByText("Review")).not.toBeInTheDocument();
 
@@ -130,10 +126,14 @@ describe("SidebarNav desktop collapsible icon rail vs mobile offcanvas drawer", 
     await user.click(screen.getByRole("button", { name: /^设置$/ }));
     expect(onNavigateToSettings).toHaveBeenCalledWith("general");
 
-    // Expanding again restores expanded state and secondary badges
+    // Expanding again shows "+ 新增" category action while keeping removed footer labels absent
     await user.click(screen.getByRole("button", { name: "展开或折叠侧边栏" }));
     expect(sidebarSlot).toHaveAttribute("data-state", "expanded");
-    expect(screen.getByText("凭据 · 策略")).toBeInTheDocument();
+    expect(screen.queryByText("凭据 · 策略")).not.toBeInTheDocument();
+    expect(screen.queryByText("Review")).not.toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "新增 AI 分类" }),
+    ).toBeInTheDocument();
   });
 
   it("keeps mobile sidebar as an offcanvas Sheet drawer rather than desktop icon rail", async () => {
@@ -252,5 +252,44 @@ describe("SidebarNav desktop collapsible icon rail vs mobile offcanvas drawer", 
     expect(middleCol.style.width).toBe(`${MESSAGE_LIST_MIN_WIDTH_PX}px`);
     fireEvent.doubleClick(handle);
     expect(middleCol.style.width).toBe(`${MESSAGE_LIST_DEFAULT_WIDTH_PX}px`);
+  });
+
+  it("opens edit/delete context menu when right-clicking a collapsed sidebar category", async () => {
+    Object.defineProperty(window, "innerWidth", {
+      writable: true,
+      configurable: true,
+      value: 1440,
+    });
+    mockMatchMediaForWidth(1440);
+
+    const user = userEvent.setup();
+    render(
+      <AppProviders
+        queryClient={createTestQueryClient()}
+        transport={new BrowserMockTransport()}
+        defaultThemePreference="light"
+      >
+        <TuulikWorkbench />
+      </AppProviders>,
+    );
+
+    await user.click(screen.getByRole("button", { name: "展开或折叠侧边栏" }));
+    const nav = screen.getByRole("navigation", { name: "Tuulik 导航栏" });
+    const categoryBtn = await within(nav).findByRole("button", {
+      name: /核心工作往来/,
+    });
+
+    fireEvent.contextMenu(categoryBtn);
+    const editMenuItem = await screen.findByRole("menuitem", {
+      name: "编辑当前分类",
+    });
+    expect(
+      screen.getByRole("menuitem", { name: "删除当前分类" }),
+    ).toBeInTheDocument();
+
+    await user.click(editMenuItem);
+    expect(
+      await screen.findByRole("dialog", { name: /编辑 AI 分类/ }),
+    ).toBeInTheDocument();
   });
 });

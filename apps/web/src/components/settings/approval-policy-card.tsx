@@ -24,6 +24,7 @@ import { Separator } from "@/components/ui/separator";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Switch } from "@/components/ui/switch";
 import { toast } from "@/components/ui/toast";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import {
   useApprovalPolicy,
   useSaveApprovalPolicy,
@@ -396,17 +397,28 @@ export function ApprovalPolicyCard() {
                   <li key={win}>
                     <span className="inline-flex items-center gap-1 rounded-full border border-border bg-muted/50 py-0.5 pr-1 pl-2.5 text-xs font-medium tabular-nums">
                       {win}
-                      <button
-                        type="button"
-                        aria-label={t(
-                          "notifications.approvalPolicy.removeWindowAria",
-                          { time: win },
-                        )}
-                        onClick={() => handleRemoveWindow(win)}
-                        className="rounded-full p-0.5 text-muted-foreground transition-colors hover:bg-background hover:text-foreground"
-                      >
-                        <XIcon className="size-3" aria-hidden="true" />
-                      </button>
+                      <Tooltip>
+                        <TooltipTrigger
+                          render={
+                            <button
+                              type="button"
+                              aria-label={t(
+                                "notifications.approvalPolicy.removeWindowAria",
+                                { time: win },
+                              )}
+                              onClick={() => handleRemoveWindow(win)}
+                              className="rounded-full p-0.5 text-muted-foreground transition-colors hover:bg-background hover:text-foreground"
+                            />
+                          }
+                        >
+                          <XIcon className="size-3" aria-hidden="true" />
+                        </TooltipTrigger>
+                        <TooltipContent>
+                          {t("notifications.approvalPolicy.removeWindowAria", {
+                            time: win,
+                          })}
+                        </TooltipContent>
+                      </Tooltip>
                     </span>
                   </li>
                 ))}

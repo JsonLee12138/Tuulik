@@ -6,6 +6,7 @@
 //! specific OS dependencies so desktop and future Flutter mobile targets share
 //! the exact same business logic and DTO contract (ADR-001).
 
+pub mod acp;
 pub mod adapters;
 pub mod analytics;
 pub mod approval;
@@ -25,6 +26,11 @@ pub mod service;
 pub mod storage;
 pub mod triage;
 
+pub use acp::{
+    AcpAgentPreset, AcpAuthMethodDto, AcpConfigDto, AuthenticateAcpRequest,
+    AuthenticateAcpResponseDto, MAX_ACP_SYSTEM_PROMPT_CHARS,
+    ProbeAcpConnectionResponseDto, should_forward_to_acp, validate_acp_config,
+};
 pub use adapters::{
     ApprovalPrompter, AutostartManager, BackgroundScheduler,
     DigestBatchPayload, DigestDeliveryMode, KeyStore, NoopPlatformAdapter,
@@ -64,7 +70,7 @@ pub use cleanup::{
 pub use credentials::{
     AI_CREDENTIAL_SERVICE, CREDENTIALS_FILE_NAME, CUSTOM_CREDENTIAL_SERVICE,
     LazyCredentialStore, MAIL_CREDENTIAL_SERVICE, SecretString,
-    write_atomic_private,
+    mask_secret_preview, write_atomic_private,
 };
 pub use distillation::{
     DAILY_MIN_CONFIDENCE, DAILY_MIN_SAMPLES, DORMANT_MIN_CLEAN_OR_IGNORE_RATIO,
@@ -84,20 +90,22 @@ pub use domain::{
 pub use dto::{
     AccountSummaryDto, AccountSyncErrorDto, AiRoutingStatusDto,
     ApprovalDecisionDto, ApprovalProposalSummaryDto, ApprovalResolutionDto,
-    AutostartStatusDto, CategorySummaryDto, CopyMessageOtpResponseDto,
-    CreateAccountRequest, CredentialSummaryDto, DTO_SCHEMA_VERSION,
-    DaemonStatusDto, DeleteCredentialRequest, DeleteCredentialResponse,
-    DetectMailProviderRequest, FolderSyncStateDto, GetMessageDetailRequest,
-    ListFolderSyncStatesRequest, ListFolderSyncStatesResponseDto,
-    ListMessagesRequest, MarkMessageReadRequest, MarkMessageReadResponseDto,
-    MessageAttachmentDto, MessageDetailDto, MessageListResponseDto,
-    MessageSearchHitDto, MessageSummaryDto, NewAccount, NewAnalysisRecord,
-    NewApprovalProposal, NewAuditLog, NewCategory, NewCorrectionMemory,
-    NewDistillationRun, NewMessage, NewMessageRecord, NewRule,
-    NewUserProfilePrompt, ProviderDetectionDto, RenderMessageHtmlRequest,
-    RenderedMessageHtmlDto, SaveCredentialRequest, SearchMessagesRequest,
-    SetAutostartEnabledRequest, TraySyncSummaryDto, TriggerAccountSyncRequest,
-    TriggerSyncRequest, TriggerSyncResponseDto,
+    AutostartStatusDto, CategorySummaryDto, CopyCredentialSecretResponseDto,
+    CopyMessageOtpResponseDto, CreateAccountRequest, CreateCategoryRequest,
+    CredentialSummaryDto, DTO_SCHEMA_VERSION, DaemonStatusDto,
+    DeleteCategoryRequest, DeleteCategoryResponseDto, DeleteCredentialRequest,
+    DeleteCredentialResponse, DetectMailProviderRequest, FolderSyncStateDto,
+    GetMessageDetailRequest, ListFolderSyncStatesRequest,
+    ListFolderSyncStatesResponseDto, ListMessagesRequest,
+    MarkMessageReadRequest, MarkMessageReadResponseDto, MessageAttachmentDto,
+    MessageDetailDto, MessageListResponseDto, MessageSearchHitDto,
+    MessageSummaryDto, NewAccount, NewAnalysisRecord, NewApprovalProposal,
+    NewAuditLog, NewCategory, NewCorrectionMemory, NewDistillationRun,
+    NewMessage, NewMessageRecord, NewRule, NewUserProfilePrompt,
+    ProviderDetectionDto, RenderMessageHtmlRequest, RenderedMessageHtmlDto,
+    SaveCredentialRequest, SearchMessagesRequest, SetAutostartEnabledRequest,
+    TraySyncSummaryDto, TriggerAccountSyncRequest, TriggerSyncRequest,
+    TriggerSyncResponseDto, UpdateCategoryRequest,
 };
 pub use dto_phase3::{
     AiEngineConfigDto, AiSlotKind, CliPreset, CorrectionMemorySummaryDto,
@@ -106,14 +114,14 @@ pub use dto_phase3::{
     DecisionSlotConfigDto, DecisionSlotProvider, DeleteRuleRequest,
     DeleteRuleResponseDto, DigestBatchMessageDto, FailedReplyDraftDto,
     GenerativeSlotConfigDto, GenerativeSlotProvider, GetOutboundReplyRequest,
-    HardRuleMatchType, HardRuleSource, HardRuleSummaryDto,
-    ListDigestBatchRequest, ListDigestBatchResponseDto,
-    MarkMessageTriageRequest, MarkMessageTriageResponseDto,
-    NotificationPolicyDto, ProbeAiSlotRequest, ProbeAiSlotResponseDto,
-    RulesListResponseDto, SendQuickReplyRequest, SendQuickReplyResponseDto,
-    TriageMarkScope, parse_hhmm_minutes, validate_ai_engine_config,
-    validate_http_or_https_endpoint, validate_loopback_http_endpoint,
-    validate_notification_policy,
+    HardRuleMatchType, HardRuleSource, HardRuleSummaryDto, ListAiModelsRequest,
+    ListAiModelsResponseDto, ListDigestBatchRequest,
+    ListDigestBatchResponseDto, MarkMessageTriageRequest,
+    MarkMessageTriageResponseDto, NotificationPolicyDto, ProbeAiSlotRequest,
+    ProbeAiSlotResponseDto, RulesListResponseDto, SendQuickReplyRequest,
+    SendQuickReplyResponseDto, TriageMarkScope, parse_hhmm_minutes,
+    validate_ai_engine_config, validate_http_or_https_endpoint,
+    validate_loopback_http_endpoint, validate_notification_policy,
 };
 pub use dto_phase3b_4a::{
     AnalysisStatsDto, BatchApprovalItemResultDto, BatchApprovalResultStatus,
@@ -148,19 +156,20 @@ pub use mcp::{
     McpArchiveMessagesRequest, McpBackend, McpBulkCrossCategoryDeleteRequest,
     McpCategoryDto, McpCategoryWriteResponseDto, McpClassifyMessagesRequest,
     McpClassifyMessagesResponseDto, McpCreateCategoryRequest,
-    McpDigestCategoryGroupDto, McpDigestItemDto, McpDigestSummaryRequest,
-    McpDigestSummaryResponseDto, McpDistillationProposalDto,
-    McpExpungeMessagesRequest, McpGetMessageRequest,
-    McpHighRiskUnsubscribeRequest, McpListAccountsResponseDto,
-    McpListCategoriesResponseDto, McpListPendingApprovalsRequest,
-    McpListRulesRequest, McpMarkRuleRequest, McpMarkRuleResponseDto,
-    McpPendingApprovalsResponseDto, McpQueuedApprovalResponseDto,
-    McpReversibleCleanupResponseDto, McpRulesListResponseDto,
-    McpSearchMessagesRequest, McpSearchMessagesResponseDto, McpServer,
-    McpToolError, McpTrashMessagesRequest, McpUpdateCategoryRequest,
-    PROTOCOL_VERSION, ServiceMcpBackend, UndoAuditActionRequest,
-    UndoAuditActionResponseDto, UndoAuditStatus, dispatch_storage_l1_tool,
-    dispatch_storage_mcp_tool, dispatch_storage_mcp_tool_with_gui,
+    McpDeleteCategoryRequest, McpDigestCategoryGroupDto, McpDigestItemDto,
+    McpDigestSummaryRequest, McpDigestSummaryResponseDto,
+    McpDistillationProposalDto, McpExpungeMessagesRequest,
+    McpGetMessageRequest, McpHighRiskUnsubscribeRequest,
+    McpListAccountsResponseDto, McpListCategoriesResponseDto,
+    McpListPendingApprovalsRequest, McpListRulesRequest, McpMarkRuleRequest,
+    McpMarkRuleResponseDto, McpPendingApprovalsResponseDto,
+    McpQueuedApprovalResponseDto, McpReversibleCleanupResponseDto,
+    McpRulesListResponseDto, McpSearchMessagesRequest,
+    McpSearchMessagesResponseDto, McpServer, McpToolError,
+    McpTrashMessagesRequest, McpUpdateCategoryRequest, PROTOCOL_VERSION,
+    ServiceMcpBackend, UndoAuditActionRequest, UndoAuditActionResponseDto,
+    UndoAuditStatus, dispatch_storage_l1_tool, dispatch_storage_mcp_tool,
+    dispatch_storage_mcp_tool_with_gui,
 };
 pub use sanitizer::{
     SanitizedHtmlResult, render_plaintext_as_email_document,

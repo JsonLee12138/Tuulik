@@ -33,6 +33,8 @@ use tuulik_core::{
 };
 use tuulik_mail::NewMailEvent;
 
+use crate::acp_dispatcher::{AcpDispatchEvent, AcpDispatcher};
+
 use crate::sync_runner::unix_now_secs;
 use crate::sync_supervisor::{DaemonEvent, DaemonEventBus};
 
@@ -93,6 +95,7 @@ pub struct TriagePipeline {
     service: Arc<TuulikService>,
     router_override: Option<Arc<AiRouter>>,
     bell_sink: Arc<dyn BellDispatchSink>,
+    acp_dispatcher: Option<AcpDispatcher>,
 }
 
 impl fmt::Debug for TriagePipeline {
@@ -100,6 +103,7 @@ impl fmt::Debug for TriagePipeline {
         f.debug_struct("TriagePipeline")
             .field("has_router_override", &self.router_override.is_some())
             .field("bell_sink", &self.bell_sink)
+            .field("has_acp_dispatcher", &self.acp_dispatcher.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -115,6 +119,7 @@ impl TriagePipeline {
             service,
             router_override: None,
             bell_sink,
+            acp_dispatcher: None,
         }
     }
 
@@ -122,6 +127,13 @@ impl TriagePipeline {
     #[must_use]
     pub fn with_router(mut self, router: Arc<AiRouter>) -> Self {
         self.router_override = Some(router);
+        self
+    }
+
+    /// Attach an [`AcpDispatcher`] to forward newly triaged message updates.
+    #[must_use]
+    pub fn with_acp_dispatcher(mut self, acp: AcpDispatcher) -> Self {
+        self.acp_dispatcher = Some(acp);
         self
     }
 
@@ -382,6 +394,20 @@ impl TriagePipeline {
             })??;
 
         if !is_backfill {
+            if let Some(acp) = &self.acp_dispatcher {
+                acp.try_enqueue(AcpDispatchEvent::MessageTriaged {
+                    message_id: msg.id.clone(),
+                    account_id: msg.account_id.clone(),
+                    from_email: msg.from_email.clone(),
+                    subject: msg.subject.clone(),
+                    category_id: category_id.clone(),
+                    category_name: category_name.clone(),
+                    urgency,
+                    ai_summary: ai_summary.clone(),
+                    has_otp: extracted_otp.is_some(),
+                    otp_code: extracted_otp.clone(),
+                });
+            }
             let bell_dispatch = TriagedBellDispatch {
                 message_id: msg.id.clone(),
                 account_id: msg.account_id.clone(),

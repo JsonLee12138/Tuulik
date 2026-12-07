@@ -4,6 +4,7 @@
 use rusqlite::{OptionalExtension, params};
 
 use super::{Storage, parse_db_enum};
+use crate::acp::{AcpAgentPreset, AcpConfigDto, validate_acp_config};
 use crate::adapters::DigestDeliveryMode;
 use crate::dto_phase3::{
     AiEngineConfigDto, CliPreset, DecisionSlotConfigDto, DecisionSlotProvider,
@@ -301,5 +302,90 @@ impl Storage {
         )?;
         tx.commit()?;
         self.get_notification_policy()
+    }
+
+    /// Load persisted [`AcpConfigDto`] (falls back to defaults if row 1 is
+    /// missing).
+    pub fn get_acp_config(&self) -> Result<AcpConfigDto, CoreError> {
+        let row = self
+            .conn
+            .query_row(
+                "SELECT
+                    enabled, agent_preset, command, args_json, working_dir,
+                    system_prompt, forward_analyzed_notifications,
+                    forward_every_message_update, allow_verification_codes
+                 FROM acp_config
+                 WHERE id = 1",
+                [],
+                |r| {
+                    let enabled_i: i64 = r.get(0)?;
+                    let preset_raw: String = r.get(1)?;
+                    let args_json: String = r.get(3)?;
+                    let forward_notif: i64 = r.get(6)?;
+                    let forward_update: i64 = r.get(7)?;
+                    let allow_otp: i64 = r.get(8)?;
+                    let agent_preset =
+                        parse_db_enum(1, &preset_raw, AcpAgentPreset::from_db)?;
+                    let args: Vec<String> =
+                        serde_json::from_str(&args_json).unwrap_or_default();
+                    Ok(AcpConfigDto {
+                        enabled: enabled_i != 0,
+                        agent_preset,
+                        command: r.get(2)?,
+                        args,
+                        working_dir: r.get(4)?,
+                        system_prompt: r.get(5)?,
+                        forward_analyzed_notifications: forward_notif != 0,
+                        forward_every_message_update: forward_update != 0,
+                        allow_verification_codes: allow_otp != 0,
+                    })
+                },
+            )
+            .optional()?;
+        Ok(row.unwrap_or_default())
+    }
+
+    /// Validate and atomically persist [`AcpConfigDto`] in `acp_config`.
+    pub fn save_acp_config(
+        &mut self,
+        raw: &AcpConfigDto,
+        updated_at: i64,
+    ) -> Result<AcpConfigDto, CoreError> {
+        let config = validate_acp_config(raw)?;
+        let args_json = serde_json::to_string(&config.args)?;
+        self.conn.execute(
+            "INSERT INTO acp_config (
+                id, enabled, agent_preset, command, args_json, working_dir,
+                system_prompt, forward_analyzed_notifications,
+                forward_every_message_update, allow_verification_codes,
+                updated_at
+             ) VALUES (
+                1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10
+             )
+             ON CONFLICT(id) DO UPDATE SET
+                enabled = excluded.enabled,
+                agent_preset = excluded.agent_preset,
+                command = excluded.command,
+                args_json = excluded.args_json,
+                working_dir = excluded.working_dir,
+                system_prompt = excluded.system_prompt,
+                forward_analyzed_notifications = excluded.forward_analyzed_notifications,
+                forward_every_message_update = excluded.forward_every_message_update,
+                allow_verification_codes = excluded.allow_verification_codes,
+                updated_at = excluded.updated_at",
+            params![
+                i32::from(config.enabled),
+                config.agent_preset.as_str(),
+                config.command,
+                args_json,
+                config.working_dir,
+                config.system_prompt,
+                i32::from(config.forward_analyzed_notifications),
+                i32::from(config.forward_every_message_update),
+                i32::from(config.allow_verification_codes),
+                updated_at,
+            ],
+        )?;
+        self.get_acp_config()
     }
 }

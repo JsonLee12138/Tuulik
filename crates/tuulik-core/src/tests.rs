@@ -4,6 +4,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use tempfile::TempDir;
 use zeroize::Zeroizing;
 
+use crate::acp::{AcpAgentPreset, should_forward_to_acp};
 use crate::adapters::{
     ApprovalPrompter, KeyStore, OsAuthChallenge, OsAuthVerifier,
     PlatformAdapters,
@@ -12,6 +13,7 @@ use crate::approval::{BatchedApprovalPolicy, McpCallDecision};
 use crate::credentials::{
     AI_CREDENTIAL_SERVICE, CREDENTIALS_FILE_NAME, CUSTOM_CREDENTIAL_SERVICE,
     LazyCredentialStore, MAIL_CREDENTIAL_SERVICE, SecretString,
+    mask_secret_preview,
 };
 use crate::domain::{
     ApprovalKind, ApprovalSource, ApprovalStatus, AuthMode, CredentialKind,
@@ -30,7 +32,11 @@ use crate::storage::{
     FinalizeQuickReplyInput, PrepareQuickReplyOutcome, Storage,
     SyncCheckpointRecord, sanitize_account_error_message,
 };
-use crate::{MarkNotSpamRequest, ReportSpamRequest, SendQuickReplyRequest};
+use crate::{
+    CreateCategoryRequest, DeleteCategoryRequest, MarkNotSpamRequest,
+    ReportSpamRequest, SendQuickReplyRequest, TriagePersistenceUpdate,
+    UpdateCategoryRequest,
+};
 
 struct CountingKeyStore {
     secret: [u8; 32],
@@ -93,7 +99,7 @@ fn sqlite_migration_creates_all_ten_tables_and_fts5() {
     let db_path = dir.path().join("tuulik.db");
 
     let storage = Storage::open(&db_path).expect("open db");
-    assert_eq!(storage.schema_version().expect("version"), 12);
+    assert_eq!(storage.schema_version().expect("version"), 13);
 
     let tables = storage.list_table_names().expect("tables");
     for required in [
@@ -126,7 +132,7 @@ fn sqlite_migration_creates_all_ten_tables_and_fts5() {
     // Re-opening runs migration idempotently.
     drop(storage);
     let reopened = Storage::open(&db_path).expect("reopen db");
-    assert_eq!(reopened.schema_version().expect("version"), 12);
+    assert_eq!(reopened.schema_version().expect("version"), 13);
 
     // Verify auxiliary tables accept writes cleanly.
     reopened
@@ -2233,7 +2239,7 @@ fn migration_v8_clears_legacy_trash_deleted_local_flag() {
     drop(storage);
 
     let migrated = Storage::open(&db_path).expect("migrate v7 -> v8");
-    assert_eq!(migrated.schema_version().expect("version"), 12);
+    assert_eq!(migrated.schema_version().expect("version"), 13);
     let list = migrated
         .list_messages(&crate::dto::ListMessagesRequest {
             folder_role: Some("trash".to_owned()),
@@ -2594,7 +2600,7 @@ fn sqlite_v9_migration_adds_account_folder_and_starred_keyset_indexes() {
     drop(storage);
 
     let migrated = Storage::open(&db_path).expect("migrate v8 -> v9");
-    assert_eq!(migrated.schema_version().expect("version"), 12);
+    assert_eq!(migrated.schema_version().expect("version"), 13);
     let idx_count: i64 = migrated
         .conn
         .query_row(
@@ -2888,7 +2894,7 @@ fn sqlite_v10_migration_upgrades_v9_idempotently_and_enforces_constraints() {
     // Simulate a genuine V9 SQLite database without any V10 columns, table, or indexes.
     {
         let storage = Storage::open(&db_path).expect("open fresh v12");
-        assert_eq!(storage.schema_version().expect("v12"), 12);
+        assert_eq!(storage.schema_version().expect("v13"), 13);
     }
     {
         let conn = Connection::open(&db_path).expect("raw sqlite");
@@ -2917,7 +2923,7 @@ fn sqlite_v10_migration_upgrades_v9_idempotently_and_enforces_constraints() {
 
     // 1. Upgrade V9 -> V12 cleanly.
     let mut migrated = Storage::open(&db_path).expect("migrate v9 -> v12");
-    assert_eq!(migrated.schema_version().expect("version"), 12);
+    assert_eq!(migrated.schema_version().expect("version"), 13);
 
     let tables = migrated.list_table_names().expect("tables");
     assert!(
@@ -3045,7 +3051,7 @@ fn sqlite_v10_migration_upgrades_v9_idempotently_and_enforces_constraints() {
         .expect("drop v10+ markers");
     drop(migrated);
     let reopened = Storage::open(&db_path).expect("idempotent re-migration");
-    assert_eq!(reopened.schema_version().expect("version"), 12);
+    assert_eq!(reopened.schema_version().expect("version"), 13);
 }
 
 #[test]
@@ -3851,7 +3857,7 @@ fn jso451_schema_v11_migrates_checkpoints_messages_fts_and_enforces_foreign_keys
     //    messages (including OTP + FTS5 + child rows), then downgrade to v10.
     {
         let mut storage = Storage::open(&db_path).expect("open fresh");
-        assert_eq!(storage.schema_version().expect("v12"), 12);
+        assert_eq!(storage.schema_version().expect("v13"), 13);
 
         storage
             .insert_account(&NewAccount {
@@ -3974,7 +3980,7 @@ fn jso451_schema_v11_migrates_checkpoints_messages_fts_and_enforces_foreign_keys
 
     // 2. Upgrade v10 -> v12.
     let migrated = Storage::open(&db_path).expect("migrate v10 -> v12");
-    assert_eq!(migrated.schema_version().expect("version"), 12);
+    assert_eq!(migrated.schema_version().expect("version"), 13);
 
     // Verify PRAGMA foreign_keys = ON was restored unconditionally.
     let fk_enabled: i64 = migrated
@@ -4111,7 +4117,7 @@ fn jso451_schema_v11_migrates_checkpoints_messages_fts_and_enforces_foreign_keys
         .expect("drop v11 marker");
     drop(migrated);
     let reopened = Storage::open(&db_path).expect("idempotent v11 re-run");
-    assert_eq!(reopened.schema_version().expect("version"), 12);
+    assert_eq!(reopened.schema_version().expect("version"), 13);
     assert_eq!(
         reopened
             .get_message_otp_secret("msg-v10-fts")
@@ -5531,4 +5537,226 @@ fn jso467_absent_sentinel_dedup_and_transactional_cleanup() {
             .expect("query real")
             .is_some()
     );
+}
+
+#[test]
+fn credential_masked_preview_copy_and_legacy_fallback_work() {
+    assert_eq!(
+        mask_secret_preview("sk-proj-1234567890abcd"),
+        "sk-p••••abcd"
+    );
+    assert_eq!(mask_secret_preview("abcd1234"), "ab••••34");
+    assert_eq!(mask_secret_preview("short"), "••••");
+    assert_eq!(
+        mask_secret_preview(r#"{"access_token":"secret"}"#),
+        "OAuth ••••"
+    );
+
+    let dir = TempDir::new().expect("tempdir");
+    let db_path = dir.path().join("tuulik.db");
+    let cred_path = dir.path().join("device-credentials.enc");
+    let storage = Storage::open(&db_path).expect("open");
+    let key_store = Arc::new(CountingKeyStore::new(0x5A));
+    let cred_store =
+        Arc::new(LazyCredentialStore::new(cred_path, "test-aad", key_store));
+    let svc = TuulikService::new(
+        storage,
+        PlatformAdapters::headless_default(),
+        BatchedApprovalPolicy::default(),
+        ServiceRuntimeInfo::default(),
+    )
+    .with_credential_store(cred_store);
+
+    let saved = svc
+        .save_credential(&SaveCredentialRequest {
+            id: "openai-main".to_owned(),
+            label: "OpenAI Main".to_owned(),
+            kind: CredentialKind::AiApiKey,
+            account_or_provider: "openai".to_owned(),
+            secret: "sk-proj-9876543210xyzw".to_owned(),
+        })
+        .expect("save credential");
+    assert_eq!(saved.masked_preview.as_deref(), Some("sk-p••••xyzw"));
+
+    // Simulate a pre-V13 row with NULL masked_preview and verify list_credentials
+    // populates it from the encrypted store without exposing plaintext.
+    svc.execute_raw_sql_for_test(
+        "UPDATE credential_metadata SET masked_preview = NULL WHERE id = 'openai-main';",
+    )
+    .expect("clear masked_preview");
+    let listed = svc.list_credentials().expect("list credentials");
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].masked_preview.as_deref(), Some("sk-p••••xyzw"));
+
+    let (copied_secret, preview) = svc
+        .get_credential_secret_for_copy("openai-main")
+        .expect("get for copy")
+        .expect("present");
+    assert_eq!(copied_secret.expose(), "sk-proj-9876543210xyzw");
+    assert_eq!(preview.as_deref(), Some("sk-p••••xyzw"));
+}
+
+#[test]
+fn category_crud_allows_deleting_builtin_and_keeps_triage_fallback() {
+    let dir = TempDir::new().expect("tempdir");
+    let db_path = dir.path().join("tuulik.db");
+    let storage = Storage::open(&db_path).expect("open");
+    storage
+        .insert_account(&NewAccount {
+            id: "acc-cat".to_owned(),
+            email: "cat@example.com".to_owned(),
+            display_name: "Cat".to_owned(),
+            provider_id: "gmail".to_owned(),
+            auth_mode: AuthMode::AppPassword,
+            credential_ref: "ref".to_owned(),
+            imap_host: "imap.example.com".to_owned(),
+            imap_port: 993,
+            smtp_host: "smtp.example.com".to_owned(),
+            smtp_port: 465,
+            sync_status: SyncStatus::Idle,
+            last_sync_at: None,
+            created_at: 100,
+        })
+        .expect("add account");
+    storage
+        .insert_message(&NewMessage {
+            id: "msg-work-1".to_owned(),
+            account_id: "acc-cat".to_owned(),
+            remote_uid: 1,
+            thread_id: "thr-1".to_owned(),
+            from_name: None,
+            from_email: "boss@example.com".to_owned(),
+            from_domain: "example.com".to_owned(),
+            subject: "Update".to_owned(),
+            snippet: "Hi".to_owned(),
+            body_text: "Hi".to_owned(),
+            is_read: false,
+            is_starred: false,
+            category_id: "work".to_owned(),
+            urgency: Urgency::Instant,
+            triage_source: TriageSource::Fallback,
+            received_at: 200,
+        })
+        .expect("insert msg");
+    let svc = TuulikService::new(
+        storage,
+        PlatformAdapters::headless_default(),
+        BatchedApprovalPolicy::default(),
+        ServiceRuntimeInfo::default(),
+    );
+
+    let created = svc
+        .create_category(&CreateCategoryRequest {
+            id: Some("custom_ops".to_owned()),
+            name: "Ops".to_owned(),
+            description_prompt: "Operations".to_owned(),
+            default_urgency: Urgency::Instant,
+            default_merge: Some(false),
+            color_token: Some("emerald".to_owned()),
+            sort_order: Some(5),
+        })
+        .expect("create category");
+    assert_eq!(created.id, "custom_ops");
+
+    let updated = svc
+        .update_category(&UpdateCategoryRequest {
+            category_id: "work".to_owned(),
+            name: Some("Renamed Work".to_owned()),
+            description_prompt: None,
+            default_urgency: None,
+            default_merge: None,
+            color_token: None,
+            sort_order: None,
+        })
+        .expect("update work");
+    assert_eq!(updated.name, "Renamed Work");
+
+    // Delete built-in "work" category and reassign to "custom_ops".
+    let deleted = svc
+        .delete_category(&DeleteCategoryRequest {
+            category_id: "work".to_owned(),
+            fallback_category_id: Some("custom_ops".to_owned()),
+        })
+        .expect("delete work");
+    assert!(deleted.deleted);
+    assert_eq!(deleted.reassigned_message_count, 1);
+    assert_eq!(
+        svc.get_message_detail("msg-work-1")
+            .expect("detail")
+            .category_id,
+        "custom_ops"
+    );
+
+    // Triage persistence with missing categoryId falls back cleanly without "work".
+    svc.apply_triage_result(&TriagePersistenceUpdate {
+        message_id: "msg-work-1".to_owned(),
+        account_id: "acc-cat".to_owned(),
+        from_email: "boss@example.com".to_owned(),
+        from_domain: "example.com".to_owned(),
+        subject_fingerprint: "update".to_owned(),
+        category_id: "nonexistent-cat".to_owned(),
+        urgency: Urgency::Digest,
+        merge_eligible: true,
+        source: TriageSource::Fallback,
+        rule_id: None,
+        model_id: None,
+        confidence: 0.0,
+        ai_summary: None,
+        extracted_otp: None,
+        latency_ms: 1,
+        prompt_tokens: 0,
+        completion_tokens: 0,
+        created_at: 300,
+    })
+    .expect("apply triage fallback without work");
+}
+
+#[test]
+fn acp_config_roundtrip_and_otp_forwarding_guard() {
+    let dir = TempDir::new().expect("tempdir");
+    let db_path = dir.path().join("tuulik.db");
+    let storage = Storage::open(&db_path).expect("open");
+    let svc = TuulikService::new(
+        storage,
+        PlatformAdapters::headless_default(),
+        BatchedApprovalPolicy::default(),
+        ServiceRuntimeInfo::default(),
+    );
+
+    let initial = svc.get_acp_config().expect("default acp config");
+    assert!(!initial.enabled);
+    assert_eq!(initial.agent_preset, AcpAgentPreset::Agy);
+    assert!(!initial.allow_verification_codes);
+
+    let mut cfg = initial;
+    cfg.enabled = true;
+    cfg.agent_preset = AcpAgentPreset::Claude;
+    cfg.command = "claude-code-acp".to_owned();
+    cfg.args = vec!["--stdio".to_owned()];
+    cfg.system_prompt = "Summarize urgent emails".to_owned();
+    cfg.forward_every_message_update = true;
+    let saved = svc.save_acp_config(&cfg).expect("save acp config");
+    assert!(saved.enabled);
+    assert_eq!(saved.agent_preset, AcpAgentPreset::Claude);
+
+    // Strict OTP guard: blocks verification category or extracted OTP when false.
+    assert!(!should_forward_to_acp(
+        &saved,
+        "verification",
+        false,
+        true,
+        false
+    ));
+    assert!(!should_forward_to_acp(&saved, "work", true, true, true));
+    assert!(should_forward_to_acp(&saved, "work", false, true, false));
+
+    let mut allow_otp = saved;
+    allow_otp.allow_verification_codes = true;
+    assert!(should_forward_to_acp(
+        &allow_otp,
+        "verification",
+        true,
+        true,
+        false
+    ));
 }

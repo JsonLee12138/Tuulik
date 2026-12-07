@@ -32,6 +32,7 @@ import {
 import {
   sanitizeCredentialError,
   useCredentials,
+  useSaveCredential,
 } from "@/services/queries/credentials";
 import type {
   AiEngineConfig,
@@ -128,10 +129,13 @@ export function AiEnginePanel({
   const baseId = useId();
   const aiConfigQuery = useAiConfig();
   const credentialsQuery = useCredentials();
+  const { saveCredential, isPending: isSavingCredential } = useSaveCredential();
   const saveAiConfigMutation = useSaveAiConfig();
   const probeAiSlotMutation = useProbeAiSlot();
 
   const [draft, setDraft] = useState<AiEngineConfig | null>(null);
+  const [decisionInlineApiKey, setDecisionInlineApiKey] = useState("");
+  const [generativeInlineApiKey, setGenerativeInlineApiKey] = useState("");
   const [saveError, setSaveError] = useState<string | null>(null);
 
   const [decisionProbe, setDecisionProbe] = useState<SlotProbeState>(IDLE_PROBE_STATE);
@@ -142,8 +146,12 @@ export function AiEnginePanel({
 
   const serverConfig = aiConfigQuery.data;
   const activeConfig = draft ?? serverConfig ?? null;
+  const hasInlineKeyChanges =
+    decisionInlineApiKey.trim().length > 0 ||
+    generativeInlineApiKey.trim().length > 0;
   const isDirty = Boolean(
-    draft && serverConfig && !areConfigsEqual(draft, serverConfig),
+    hasInlineKeyChanges ||
+      (draft && serverConfig && !areConfigsEqual(draft, serverConfig)),
   );
 
   const hasUnsavedDecisionProbeConfig = Boolean(
@@ -194,6 +202,8 @@ export function AiEnginePanel({
 
   const handleReset = () => {
     setDraft(null);
+    setDecisionInlineApiKey("");
+    setGenerativeInlineApiKey("");
     setSaveError(null);
     invalidateSlotProbe("decision");
     invalidateSlotProbe("generative");
@@ -250,18 +260,61 @@ export function AiEnginePanel({
 
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (!activeConfig || saveAiConfigMutation.isPending) {
+    if (!activeConfig || saveAiConfigMutation.isPending || isSavingCredential) {
       return;
     }
 
     setSaveError(null);
     try {
+      let decisionCredId = activeConfig.decisionSlot.credentialId || null;
+      const trimmedDecisionKey = decisionInlineApiKey.trim();
+      if (trimmedDecisionKey.length > 0 && activeConfig.decisionSlot.provider === "jevApi") {
+        const existingCred = decisionCredId
+          ? (credentialsQuery.data ?? []).find((c) => c.id === decisionCredId)
+          : undefined;
+        const targetId =
+          existingCred?.id ?? `ai.decision.${activeConfig.decisionSlot.provider}`;
+        const savedCred = await saveCredential({
+          id: targetId,
+          label: existingCred?.label ?? `Decision · ${activeConfig.decisionSlot.provider}`,
+          kind: "aiApiKey",
+          accountOrProvider: activeConfig.decisionSlot.provider,
+          secret: trimmedDecisionKey,
+        });
+        decisionCredId = savedCred.id;
+      }
+
+      let generativeCredId = activeConfig.generativeSlot.credentialId || null;
+      const trimmedGenerativeKey = generativeInlineApiKey.trim();
+      if (
+        trimmedGenerativeKey.length > 0 &&
+        activeConfig.generativeSlot.provider !== "aiCli" &&
+        activeConfig.generativeSlot.provider !== "ollama"
+      ) {
+        const existingGenCred = generativeCredId
+          ? (credentialsQuery.data ?? []).find((c) => c.id === generativeCredId)
+          : undefined;
+        const targetGenId =
+          existingGenCred?.id ??
+          `ai.${activeConfig.generativeSlot.provider}.generative`;
+        const savedGenCred = await saveCredential({
+          id: targetGenId,
+          label:
+            existingGenCred?.label ??
+            `${activeConfig.generativeSlot.provider} API Key`,
+          kind: "aiApiKey",
+          accountOrProvider: activeConfig.generativeSlot.provider,
+          secret: trimmedGenerativeKey,
+        });
+        generativeCredId = savedGenCred.id;
+      }
+
       await saveAiConfigMutation.mutateAsync({
         decisionSlot: {
           ...activeConfig.decisionSlot,
           endpoint: activeConfig.decisionSlot.endpoint.trim(),
           model: activeConfig.decisionSlot.model.trim(),
-          credentialId: activeConfig.decisionSlot.credentialId || null,
+          credentialId: decisionCredId,
           confidenceThreshold: clampThreshold(
             activeConfig.decisionSlot.confidenceThreshold,
           ),
@@ -270,7 +323,7 @@ export function AiEnginePanel({
           ...activeConfig.generativeSlot,
           endpoint: activeConfig.generativeSlot.endpoint.trim(),
           model: activeConfig.generativeSlot.model.trim(),
-          credentialId: activeConfig.generativeSlot.credentialId || null,
+          credentialId: generativeCredId,
           cliCommand: activeConfig.generativeSlot.cliCommand?.trim() || null,
           cliExtraArgs: activeConfig.generativeSlot.cliExtraArgs
             .map((item) => item.trim())
@@ -283,6 +336,8 @@ export function AiEnginePanel({
         otpBypassSilent: activeConfig.otpBypassSilent,
       });
       setDraft(null);
+      setDecisionInlineApiKey("");
+      setGenerativeInlineApiKey("");
       toast.add({
         type: "success",
         title: t("ai.toastSavedTitle"),
@@ -385,7 +440,11 @@ export function AiEnginePanel({
         slot={activeConfig.decisionSlot}
         credentials={sortedCredentials}
         probe={decisionProbe}
-        hasUnsavedSlotChanges={hasUnsavedDecisionProbeConfig}
+        hasUnsavedSlotChanges={
+          hasUnsavedDecisionProbeConfig || decisionInlineApiKey.trim().length > 0
+        }
+        inlineApiKey={decisionInlineApiKey}
+        onInlineApiKeyChange={setDecisionInlineApiKey}
         onChange={(nextSlot, shouldInvalidateProbe) => {
           if (shouldInvalidateProbe) {
             invalidateSlotProbe("decision");
@@ -401,7 +460,12 @@ export function AiEnginePanel({
         slot={activeConfig.generativeSlot}
         credentials={sortedCredentials}
         probe={generativeProbe}
-        hasUnsavedSlotChanges={hasUnsavedGenerativeProbeConfig}
+        hasUnsavedSlotChanges={
+          hasUnsavedGenerativeProbeConfig ||
+          generativeInlineApiKey.trim().length > 0
+        }
+        inlineApiKey={generativeInlineApiKey}
+        onInlineApiKeyChange={setGenerativeInlineApiKey}
         onChange={(nextSlot, shouldInvalidateProbe) => {
           if (shouldInvalidateProbe) {
             invalidateSlotProbe("generative");
@@ -508,7 +572,7 @@ export function AiEnginePanel({
             type="button"
             variant="ghost"
             size="sm"
-            disabled={!isDirty || saveAiConfigMutation.isPending}
+            disabled={!isDirty || saveAiConfigMutation.isPending || isSavingCredential}
             onClick={handleReset}
             className="h-8 gap-1.5 text-xs"
           >
@@ -518,10 +582,10 @@ export function AiEnginePanel({
           <Button
             type="submit"
             size="sm"
-            disabled={!isDirty || saveAiConfigMutation.isPending}
+            disabled={!isDirty || saveAiConfigMutation.isPending || isSavingCredential}
             className="h-8 gap-1.5 text-xs"
           >
-            {saveAiConfigMutation.isPending ? (
+            {saveAiConfigMutation.isPending || isSavingCredential ? (
               <>
                 <Loader2Icon className="size-3.5 animate-spin" aria-hidden="true" />
                 {t("common.saving")}

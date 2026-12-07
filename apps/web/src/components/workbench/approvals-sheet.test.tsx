@@ -203,4 +203,63 @@ describe("Phase 4A ApprovalsSheet (Review Center)", () => {
       within(resultsRegion).getByText(/系统身份验证未通过或被取消/),
     ).toBeInTheDocument();
   });
+
+  it("provides direct Confirm/Cancel without OS biometric checks for category change proposals", async () => {
+    const user = userEvent.setup();
+    const categoryProposals = [
+      {
+        id: "prop-cat-upd-1",
+        kind: "updateCategory" as const,
+        title: "修改分类：核心工作往来 -> 重要工作",
+        affectedCount: 1,
+        source: "mcpClient" as const,
+        createdAt: "2026-12-07T10:00:00+08:00",
+        scheduledWindow: null,
+      },
+      {
+        id: "prop-cat-del-2",
+        kind: "deleteCategory" as const,
+        title: "删除分类：临时分类（迁移至 work）",
+        affectedCount: 12,
+        source: "mcpClient" as const,
+        createdAt: "2026-12-07T10:01:00+08:00",
+        scheduledWindow: null,
+      },
+    ];
+    const transport = new BrowserMockTransport({
+      pendingApprovals: categoryProposals,
+    });
+    const resolveSpy = vi.spyOn(transport, "resolveApprovalBatch");
+
+    renderApprovalsSheet({ proposals: categoryProposals }, transport);
+
+    expect(
+      screen.getByText("分类变更无需系统生物识别校验，请直接点击确认或取消。"),
+    ).toBeInTheDocument();
+    expect(screen.getByText("修改 AI 分类")).toBeInTheDocument();
+    expect(screen.getByText("删除 AI 分类")).toBeInTheDocument();
+
+    const confirmButtons = screen.getAllByRole("button", { name: "确认执行" });
+    expect(confirmButtons).toHaveLength(2);
+    await user.click(confirmButtons[0]!);
+
+    await waitFor(() => {
+      expect(resolveSpy).toHaveBeenCalledWith({
+        decisions: [
+          {
+            proposalId: "prop-cat-upd-1",
+            approved: true,
+            reviewerNote: null,
+          },
+        ],
+      });
+    });
+
+    const resultsRegion = await screen.findByRole("region", {
+      name: "批量审阅结果",
+    });
+    expect(
+      within(resultsRegion).queryByText("未通过系统身份验证"),
+    ).not.toBeInTheDocument();
+  });
 });

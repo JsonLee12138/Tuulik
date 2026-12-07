@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import {
   BarChart3Icon,
   BellRingIcon,
@@ -43,6 +44,7 @@ import { getLocalizedCategoryName } from "@/lib/i18n-labels";
 import { useTheme } from "@/lib/theme";
 import { cn } from "@/lib/utils";
 import { useSearchMessages } from "@/services/queries/messages";
+import { isTauriRuntime } from "@/services/transport";
 import type {
   AccountSummary,
   CategorySummary,
@@ -121,26 +123,53 @@ export function CommandPalette({
   };
 
   useEffect(() => {
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (
-        event.isComposing ||
-        event.repeat ||
-        event.defaultPrevented ||
-        event.altKey ||
-        event.shiftKey
-      ) {
-        return;
-      }
-      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
-        event.preventDefault();
-        if (open) {
-          setSearchValue("");
+    const tauriMode = isTauriRuntime();
+    if (!tauriMode) {
+      const handleKeyDown = (event: KeyboardEvent) => {
+        if (
+          event.isComposing ||
+          event.repeat ||
+          event.defaultPrevented ||
+          event.altKey ||
+          event.shiftKey
+        ) {
+          return;
         }
-        onOpenChange(!open);
+        if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
+          event.preventDefault();
+          if (open) {
+            setSearchValue("");
+          }
+          onOpenChange(!open);
+        }
+      };
+      window.addEventListener("keydown", handleKeyDown);
+      return () => window.removeEventListener("keydown", handleKeyDown);
+    }
+
+    let cancelled = false;
+    let unlisten: UnlistenFn | null = null;
+    void listen("tuulik://toggle-command-palette", () => {
+      if (open) {
+        setSearchValue("");
       }
+      onOpenChange(!open);
+    })
+      .then((fn) => {
+        if (cancelled) {
+          fn();
+        } else {
+          unlisten = fn;
+        }
+      })
+      .catch(() => {
+        // Ignore unavailable Tauri event bridge.
+      });
+
+    return () => {
+      cancelled = true;
+      unlisten?.();
     };
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
   }, [open, onOpenChange]);
 
   const categoriesById = useMemo(

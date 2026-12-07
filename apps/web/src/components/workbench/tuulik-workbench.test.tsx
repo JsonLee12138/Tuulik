@@ -21,6 +21,7 @@ import {
   type DaemonEventListener,
 } from "@/hooks/use-daemon-events";
 import { THEME_STORAGE_KEY } from "@/lib/theme";
+import { setAutoLoadRemoteImages } from "@/lib/remote-images-preference";
 import { i18n } from "@/lib/i18n";
 import { useCreateAccount } from "@/services/queries/accounts";
 import { tuulikQueryKeys } from "@/services/queries/workbench";
@@ -71,6 +72,7 @@ describe("TuulikWorkbench Phase 2 All Mail & Sandbox", () => {
 
   beforeEach(() => {
     window.localStorage.clear();
+    setAutoLoadRemoteImages(true);
     document.documentElement.classList.remove("dark");
     Object.defineProperty(window, "innerWidth", {
       writable: true,
@@ -234,7 +236,8 @@ describe("TuulikWorkbench Phase 2 All Mail & Sandbox", () => {
     );
 
     await user.type(paletteInput, "Cloudflare");
-    const hit = await screen.findByText(/Monthly invoice #CF-2026-1203/);
+    const dialog = screen.getByRole("dialog");
+    const hit = await within(dialog).findByText(/Monthly invoice #CF-2026-1203/);
     await user.click(hit);
 
     // Palette closes and reading pane displays the selected message
@@ -273,6 +276,7 @@ describe("TuulikWorkbench Phase 2 All Mail & Sandbox", () => {
   });
 
   it("renders right reading pane with remote-image blocked banner and strict least-privilege sandboxed iframe", async () => {
+    setAutoLoadRemoteImages(false);
     const user = userEvent.setup();
     renderWorkbench();
 
@@ -343,8 +347,12 @@ describe("TuulikWorkbench Phase 2 All Mail & Sandbox", () => {
     expect(screen.getByText("影响 148 项")).toBeInTheDocument();
 
     await user.keyboard("{Escape}");
-    await user.click(screen.getByRole("button", { name: /AI 引擎与规则蒸馏/ }));
-    expect(onNavigateToSettings).toHaveBeenCalledWith("ai");
+    expect(
+      screen.queryByRole("button", { name: /AI 引擎与规则蒸馏/ }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: /规则与 AI 记忆/ }),
+    ).not.toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: /设置/ }));
     expect(onNavigateToSettings).toHaveBeenCalledWith("general");
@@ -392,11 +400,15 @@ describe("TuulikWorkbench Phase 2 All Mail & Sandbox", () => {
       getDaemonStatus: () => neverResolving,
       listAccounts: () => neverResolving,
       listCategories: () => neverResolving,
+      createCategory: () => neverResolving,
+      updateCategory: () => neverResolving,
+      deleteCategory: () => neverResolving,
       listPendingApprovals: () => neverResolving,
       getAiRoutingStatus: () => neverResolving,
       listCredentials: () => neverResolving,
       saveCredential: () => neverResolving,
       deleteCredential: () => neverResolving,
+      copyCredentialSecret: () => neverResolving,
       detectMailProvider: () => neverResolving,
       createAccount: () => neverResolving,
       triggerAccountSync: () => neverResolving,
@@ -407,6 +419,11 @@ describe("TuulikWorkbench Phase 2 All Mail & Sandbox", () => {
       getAiConfig: () => neverResolving,
       saveAiConfig: () => neverResolving,
       probeAiSlot: () => neverResolving,
+      listAiModels: () => neverResolving,
+      getAcpConfig: () => neverResolving,
+      saveAcpConfig: () => neverResolving,
+      probeAcpConnection: () => neverResolving,
+      authenticateAcpAgent: () => neverResolving,
       listRules: () => neverResolving,
       markMessageTriage: () => neverResolving,
       deleteRule: () => neverResolving,
@@ -434,6 +451,7 @@ describe("TuulikWorkbench Phase 2 All Mail & Sandbox", () => {
       consumePendingNotificationTarget: () => neverResolving,
       getOsNotificationPermissionStatus: () => neverResolving,
       requestOsNotificationPermission: () => neverResolving,
+      openOsNotificationSettings: () => neverResolving,
       sendQuickReply: () => neverResolving,
       listDigestBatchMessages: () => neverResolving,
       getOutboundReply: () => neverResolving,
@@ -468,11 +486,15 @@ describe("TuulikWorkbench Phase 2 All Mail & Sandbox", () => {
       getDaemonStatus: vi.fn().mockRejectedValue(new Error("IPC socket timeout")),
       listAccounts,
       listCategories: vi.fn().mockRejectedValue(new Error("IPC socket timeout")),
+      createCategory: vi.fn().mockRejectedValue(new Error("IPC socket timeout")),
+      updateCategory: vi.fn().mockRejectedValue(new Error("IPC socket timeout")),
+      deleteCategory: vi.fn().mockRejectedValue(new Error("IPC socket timeout")),
       listPendingApprovals: vi.fn().mockRejectedValue(new Error("IPC socket timeout")),
       getAiRoutingStatus: vi.fn().mockRejectedValue(new Error("IPC socket timeout")),
       listCredentials: vi.fn().mockRejectedValue(new Error("IPC socket timeout")),
       saveCredential: vi.fn().mockRejectedValue(new Error("IPC socket timeout")),
       deleteCredential: vi.fn().mockRejectedValue(new Error("IPC socket timeout")),
+      copyCredentialSecret: vi.fn().mockRejectedValue(new Error("IPC socket timeout")),
       detectMailProvider: vi.fn().mockRejectedValue(new Error("IPC socket timeout")),
       createAccount: vi.fn().mockRejectedValue(new Error("IPC socket timeout")),
       triggerAccountSync: vi.fn().mockRejectedValue(new Error("IPC socket timeout")),
@@ -483,6 +505,11 @@ describe("TuulikWorkbench Phase 2 All Mail & Sandbox", () => {
       getAiConfig: vi.fn().mockRejectedValue(new Error("IPC socket timeout")),
       saveAiConfig: vi.fn().mockRejectedValue(new Error("IPC socket timeout")),
       probeAiSlot: vi.fn().mockRejectedValue(new Error("IPC socket timeout")),
+      listAiModels: vi.fn().mockRejectedValue(new Error("IPC socket timeout")),
+      getAcpConfig: vi.fn().mockRejectedValue(new Error("IPC socket timeout")),
+      saveAcpConfig: vi.fn().mockRejectedValue(new Error("IPC socket timeout")),
+      probeAcpConnection: vi.fn().mockRejectedValue(new Error("IPC socket timeout")),
+      authenticateAcpAgent: vi.fn().mockRejectedValue(new Error("IPC socket timeout")),
       listRules: vi.fn().mockRejectedValue(new Error("IPC socket timeout")),
       markMessageTriage: vi.fn().mockRejectedValue(new Error("IPC socket timeout")),
       deleteRule: vi.fn().mockRejectedValue(new Error("IPC socket timeout")),
@@ -510,6 +537,7 @@ describe("TuulikWorkbench Phase 2 All Mail & Sandbox", () => {
       consumePendingNotificationTarget: vi.fn().mockResolvedValue(null),
       getOsNotificationPermissionStatus: vi.fn().mockResolvedValue("unsupported"),
       requestOsNotificationPermission: vi.fn().mockResolvedValue("unsupported"),
+      openOsNotificationSettings: vi.fn().mockResolvedValue({ opened: false }),
       sendQuickReply: vi.fn().mockRejectedValue(new Error("IPC socket timeout")),
       listDigestBatchMessages: vi
         .fn()
@@ -564,11 +592,15 @@ describe("TuulikWorkbench Phase 2 All Mail & Sandbox", () => {
       getDaemonStatus: vi.fn().mockResolvedValue(DEFAULT_MOCK_DAEMON_STATUS),
       listAccounts: vi.fn().mockResolvedValue(DEFAULT_MOCK_ACCOUNTS),
       listCategories: vi.fn().mockResolvedValue(DEFAULT_MOCK_CATEGORIES),
+      createCategory: vi.fn(),
+      updateCategory: vi.fn(),
+      deleteCategory: vi.fn(),
       listPendingApprovals: vi.fn().mockResolvedValue(DEFAULT_MOCK_APPROVALS),
       getAiRoutingStatus: vi.fn().mockResolvedValue(DEFAULT_MOCK_AI_ROUTING),
       listCredentials: vi.fn().mockResolvedValue(DEFAULT_MOCK_CREDENTIALS),
       saveCredential: vi.fn().mockResolvedValue(DEFAULT_MOCK_CREDENTIALS[0]),
       deleteCredential: vi.fn().mockResolvedValue({ deleted: true }),
+      copyCredentialSecret: vi.fn().mockResolvedValue({ copied: true, maskedPreview: "••••" }),
       detectMailProvider: vi.fn(),
       createAccount: vi.fn(),
       triggerAccountSync: vi.fn().mockResolvedValue({
@@ -587,6 +619,11 @@ describe("TuulikWorkbench Phase 2 All Mail & Sandbox", () => {
       getAiConfig: vi.fn(),
       saveAiConfig: vi.fn(),
       probeAiSlot: vi.fn(),
+      listAiModels: vi.fn().mockResolvedValue({ models: [], latencyMs: 0 }),
+      getAcpConfig: vi.fn(),
+      saveAcpConfig: vi.fn(),
+      probeAcpConnection: vi.fn(),
+      authenticateAcpAgent: vi.fn(),
       listRules: vi.fn(),
       markMessageTriage: vi.fn(),
       deleteRule: vi.fn(),
@@ -621,6 +658,7 @@ describe("TuulikWorkbench Phase 2 All Mail & Sandbox", () => {
       consumePendingNotificationTarget: vi.fn().mockResolvedValue(null),
       getOsNotificationPermissionStatus: vi.fn().mockResolvedValue("unsupported"),
       requestOsNotificationPermission: vi.fn().mockResolvedValue("unsupported"),
+      openOsNotificationSettings: vi.fn().mockResolvedValue({ opened: false }),
       sendQuickReply: vi.fn(),
       listDigestBatchMessages: vi.fn().mockResolvedValue({
         batchId: "b-1",
@@ -2830,5 +2868,52 @@ describe("TuulikWorkbench Phase 2 All Mail & Sandbox", () => {
     expect(within(dialog).getByText("永久删除 2 封促销邮件")).toBeInTheDocument();
     expect(dialog.textContent).not.toMatch(/MCP 客户端|CleanupGuard|pending_batch_review/);
     expect(consumeSpy.mock.calls.length).toBeGreaterThanOrEqual(2);
+  });
+
+  it("cycles sidebar theme toggle across 3 states (light -> dark -> system) and opens settings from OS notification toast", async () => {
+    window.localStorage.clear();
+    const user = userEvent.setup();
+    const transport = new BrowserMockTransport({
+      osNotificationPermissionStatus: "denied",
+    });
+    (transport as { mode: "tauri" | "browser-mock" }).mode = "tauri";
+    const openOsSettingsSpy = vi
+      .spyOn(transport, "openOsNotificationSettings")
+      .mockResolvedValue({ opened: false });
+    const onNavigateToSettings = vi.fn();
+
+    render(
+      <AppProviders
+        queryClient={createTestQueryClient()}
+        transport={transport}
+        defaultThemePreference="light"
+        defaultLanguage="zh-CN"
+      >
+        <TuulikWorkbench onNavigateToSettings={onNavigateToSettings} />
+      </AppProviders>,
+    );
+
+    // 1. OS notification denied toast exposes "去设置" action and falls back to notifications settings
+    const openSettingsAction = await screen.findByRole("button", { name: "去设置" });
+    await user.click(openSettingsAction);
+    await waitFor(() => {
+      expect(openOsSettingsSpy).toHaveBeenCalledTimes(1);
+      expect(onNavigateToSettings).toHaveBeenCalledWith("notifications");
+    });
+
+    // 2. Sidebar theme toggle cycles light -> dark -> system -> light
+    const toDarkBtn = screen.getByRole("button", { name: "切换为深色主题" });
+    await user.click(toDarkBtn);
+    const toSystemBtn = await screen.findByRole("button", {
+      name: "切换为跟随系统主题",
+    });
+    await user.click(toSystemBtn);
+    const toLightBtn = await screen.findByRole("button", {
+      name: "切换为浅色主题",
+    });
+    await user.click(toLightBtn);
+    expect(
+      await screen.findByRole("button", { name: "切换为深色主题" }),
+    ).toBeInTheDocument();
   });
 });

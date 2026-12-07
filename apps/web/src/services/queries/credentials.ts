@@ -1,6 +1,8 @@
 import { useCallback, useRef } from "react";
 import { queryOptions, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type {
+  CopyCredentialSecretInput,
+  CopyCredentialSecretResult,
   CredentialKind,
   CredentialSummary,
   DeleteCredentialInput,
@@ -196,6 +198,27 @@ export function useDeleteCredential() {
       await queryClient.invalidateQueries({
         queryKey: tuulikQueryKeys.credentials(),
       });
+    },
+  });
+}
+
+export function useCopyCredentialSecret() {
+  const transport = useTuulikTransport();
+
+  return useMutation<CopyCredentialSecretResult, Error, CopyCredentialSecretInput>({
+    gcTime: 0,
+    mutationFn: async (input) => {
+      try {
+        return await transport.copyCredentialSecret(input);
+      } catch (error) {
+        throw new Error(
+          sanitizeCredentialError(
+            error,
+            undefined,
+            i18n.t("settings:queryErrors.credentialCopyFailed"),
+          ),
+        );
+      }
     },
   });
 }

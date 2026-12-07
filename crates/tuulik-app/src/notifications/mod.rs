@@ -603,6 +603,33 @@ impl GuiNotificationSink {
         }
     }
 
+    /// Open host OS notification settings pane for Tuulik when supported.
+    pub fn open_os_notification_settings(&self) -> Result<bool, String> {
+        if cfg!(test) || os_notifications_disabled() {
+            return Ok(false);
+        }
+        #[cfg(target_os = "macos")]
+        {
+            macos::open_notification_settings()
+        }
+        #[cfg(target_os = "linux")]
+        {
+            linux::open_notification_settings()
+        }
+        #[cfg(target_os = "windows")]
+        {
+            windows::open_notification_settings()
+        }
+        #[cfg(not(any(
+            target_os = "macos",
+            target_os = "linux",
+            target_os = "windows"
+        )))]
+        {
+            Ok(false)
+        }
+    }
+
     /// Handle a native OS notification `"复制验证码"` action button click
     /// without activating or stealing focus from the user's active app.
     ///
@@ -629,6 +656,39 @@ impl GuiNotificationSink {
                 match write_res {
                     Ok(()) => {
                         let _ = self.send_ephemeral_otp_copied_notice();
+                        if let Some(msg_id) = target
+                            .or(fallback_target)
+                            .and_then(|t| t.message_id)
+                            && let Some(bridge) = self.bridge()
+                        {
+                            let app_handle = self.app_handle.get().cloned();
+                            let spawned = std::thread::Builder::new()
+                                .name("tuulik-otp-mark-read".to_owned())
+                                .spawn(move || {
+                                    if let Err(err) = bridge
+                                        .mark_message_read(&msg_id, true)
+                                    {
+                                        tracing::warn!(
+                                            message_id = %msg_id,
+                                            error = %err,
+                                            "failed marking message read after OTP copy"
+                                        );
+                                    } else if let Some(app) = app_handle {
+                                        let _ = app.emit(
+                                            EVENT_DAEMON_EVENT,
+                                            &DaemonEvent::ResyncRequired {
+                                                lagged: 0,
+                                            },
+                                        );
+                                    }
+                                });
+                            if let Err(err) = spawned {
+                                tracing::warn!(
+                                    error = %err,
+                                    "failed spawning OTP mark-read task"
+                                );
+                            }
+                        }
                         OtpCopyOutcome::CopiedSilently
                     }
                     Err(err) => {
@@ -711,6 +771,19 @@ impl GuiNotificationSink {
             native_notice_sent,
             fallback_toast_required: !native_notice_sent,
         })
+    }
+
+    /// Write a generic in-process secret (e.g. saved AI API key or credential)
+    /// to the concealed OS clipboard and immediately drop the plaintext buffer.
+    pub fn copy_secret_to_clipboard_concealed(
+        &self,
+        secret: Zeroizing<String>,
+    ) -> Result<(), String> {
+        let write_res = self
+            .clipboard
+            .write_concealed_text(self.app_handle.get(), secret.as_str());
+        drop(secret);
+        write_res
     }
 
     fn activate_otp_fallback(
@@ -2151,6 +2224,478 @@ mod tests {
         }
         assert!(sink.consume_pending_target().is_some());
         assert_eq!(deliverer.ephemeral.lock().expect("lock").len(), 1);
+    }
+
+    #[test]
+    fn handle_copy_otp_marks_message_read_only_when_clipboard_succeeds() {
+        use std::sync::Condvar;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::time::Duration;
+
+        use super::OtpCopyOutcome;
+        use super::otp_cache::ClipboardWriter;
+        use crate::ipc_client::DaemonBridge;
+        use tuulik_core::NotificationActionIntent;
+
+        #[derive(Debug, Default)]
+        struct ConditionalClipboard {
+            fail: AtomicBool,
+            copied: Mutex<Vec<String>>,
+        }
+
+        impl ClipboardWriter for ConditionalClipboard {
+            fn write_concealed_text(
+                &self,
+                _app_handle: Option<&tauri::AppHandle>,
+                text: &str,
+            ) -> Result<(), String> {
+                if self.fail.load(Ordering::SeqCst) {
+                    return Err("locked".to_owned());
+                }
+                self.copied.lock().expect("lock").push(text.to_owned());
+                Ok(())
+            }
+        }
+
+        #[derive(Debug, Default)]
+        struct IdRecordingDeliverer {
+            ids: Mutex<Vec<String>>,
+        }
+
+        impl super::NativeDeliverer for IdRecordingDeliverer {
+            fn can_deliver_native(&self, _sink: &GuiNotificationSink) -> bool {
+                true
+            }
+            fn deliver(
+                &self,
+                _sink: &GuiNotificationSink,
+                notification_id: &str,
+                _payload: &NotificationPayload,
+            ) -> Result<(), String> {
+                self.ids
+                    .lock()
+                    .expect("lock")
+                    .push(notification_id.to_owned());
+                Ok(())
+            }
+            fn deliver_ephemeral(
+                &self,
+                _sink: &GuiNotificationSink,
+                _spec: &super::EphemeralNoticeSpec,
+            ) -> Result<(), String> {
+                Ok(())
+            }
+        }
+
+        #[derive(Debug, Default)]
+        struct ReadRecordingBridge {
+            marked: Mutex<Vec<(String, bool)>>,
+            notify: Condvar,
+        }
+
+        impl DaemonBridge for ReadRecordingBridge {
+            fn get_daemon_status(
+                &self,
+            ) -> Result<tuulik_core::DaemonStatusDto, String> {
+                Err("unused".into())
+            }
+            fn list_accounts(
+                &self,
+            ) -> Result<Vec<tuulik_core::AccountSummaryDto>, String>
+            {
+                Err("unused".into())
+            }
+            fn list_categories(
+                &self,
+            ) -> Result<Vec<tuulik_core::CategorySummaryDto>, String>
+            {
+                Err("unused".into())
+            }
+            fn list_pending_approvals(
+                &self,
+            ) -> Result<Vec<tuulik_core::ApprovalProposalSummaryDto>, String>
+            {
+                Err("unused".into())
+            }
+            fn get_ai_routing_status(
+                &self,
+            ) -> Result<tuulik_core::AiRoutingStatusDto, String> {
+                Err("unused".into())
+            }
+            fn list_credentials(
+                &self,
+            ) -> Result<Vec<tuulik_core::CredentialSummaryDto>, String>
+            {
+                Err("unused".into())
+            }
+            fn save_credential(
+                &self,
+                _req: &tuulik_core::SaveCredentialRequest,
+            ) -> Result<tuulik_core::CredentialSummaryDto, String> {
+                Err("unused".into())
+            }
+            fn delete_credential(
+                &self,
+                _id: &str,
+            ) -> Result<tuulik_core::DeleteCredentialResponse, String>
+            {
+                Err("unused".into())
+            }
+            fn detect_mail_provider(
+                &self,
+                _email: &str,
+            ) -> Result<tuulik_core::ProviderDetectionDto, String> {
+                Err("unused".into())
+            }
+            fn create_account(
+                &self,
+                _req: &tuulik_core::CreateAccountRequest,
+            ) -> Result<tuulik_core::AccountSummaryDto, String> {
+                Err("unused".into())
+            }
+            fn trigger_account_sync(
+                &self,
+                _account_id: Option<&str>,
+            ) -> Result<tuulik_core::TriggerSyncResponseDto, String>
+            {
+                Err("unused".into())
+            }
+            fn list_messages(
+                &self,
+                _req: &tuulik_core::ListMessagesRequest,
+            ) -> Result<tuulik_core::MessageListResponseDto, String>
+            {
+                Err("unused".into())
+            }
+            fn search_messages(
+                &self,
+                _req: &tuulik_core::SearchMessagesRequest,
+            ) -> Result<Vec<tuulik_core::MessageSearchHitDto>, String>
+            {
+                Err("unused".into())
+            }
+            fn get_message_detail(
+                &self,
+                _message_id: &str,
+            ) -> Result<tuulik_core::MessageDetailDto, String> {
+                Err("unused".into())
+            }
+            fn mark_message_read(
+                &self,
+                message_id: &str,
+                is_read: bool,
+            ) -> Result<tuulik_core::MarkMessageReadResponseDto, String>
+            {
+                self.marked
+                    .lock()
+                    .expect("lock")
+                    .push((message_id.to_owned(), is_read));
+                self.notify.notify_all();
+                Ok(tuulik_core::MarkMessageReadResponseDto { updated: true })
+            }
+            fn render_message_html(
+                &self,
+                _message_id: &str,
+                _allow_remote_images: bool,
+            ) -> Result<tuulik_core::RenderedMessageHtmlDto, String>
+            {
+                Err("unused".into())
+            }
+            fn get_autostart_status(
+                &self,
+            ) -> Result<tuulik_core::AutostartStatusDto, String> {
+                Err("unused".into())
+            }
+            fn set_autostart_enabled(
+                &self,
+                _enabled: bool,
+            ) -> Result<tuulik_core::AutostartStatusDto, String> {
+                Err("unused".into())
+            }
+            fn get_tray_summary(
+                &self,
+            ) -> Result<tuulik_core::TraySyncSummaryDto, String> {
+                Err("unused".into())
+            }
+            fn get_ai_config(
+                &self,
+            ) -> Result<tuulik_core::AiEngineConfigDto, String> {
+                Err("unused".into())
+            }
+            fn save_ai_config(
+                &self,
+                _config: &tuulik_core::AiEngineConfigDto,
+            ) -> Result<tuulik_core::AiEngineConfigDto, String> {
+                Err("unused".into())
+            }
+            fn probe_ai_slot(
+                &self,
+                _req: &tuulik_core::ProbeAiSlotRequest,
+            ) -> Result<tuulik_core::ProbeAiSlotResponseDto, String>
+            {
+                Err("unused".into())
+            }
+            fn list_rules(
+                &self,
+            ) -> Result<tuulik_core::RulesListResponseDto, String> {
+                Err("unused".into())
+            }
+            fn mark_message_triage(
+                &self,
+                _req: &tuulik_core::MarkMessageTriageRequest,
+            ) -> Result<tuulik_core::MarkMessageTriageResponseDto, String>
+            {
+                Err("unused".into())
+            }
+            fn delete_rule(
+                &self,
+                _rule_id: &str,
+            ) -> Result<tuulik_core::DeleteRuleResponseDto, String>
+            {
+                Err("unused".into())
+            }
+            fn get_notification_policy(
+                &self,
+            ) -> Result<tuulik_core::NotificationPolicyDto, String>
+            {
+                Err("unused".into())
+            }
+            fn save_notification_policy(
+                &self,
+                _policy: &tuulik_core::NotificationPolicyDto,
+            ) -> Result<tuulik_core::NotificationPolicyDto, String>
+            {
+                Err("unused".into())
+            }
+            fn record_message_behavior(
+                &self,
+                _req: &tuulik_core::RecordMessageBehaviorRequest,
+            ) -> Result<tuulik_core::RecordMessageBehaviorResponseDto, String>
+            {
+                Err("unused".into())
+            }
+            fn get_analysis_stats(
+                &self,
+                _window_days: Option<u32>,
+            ) -> Result<tuulik_core::AnalysisStatsDto, String> {
+                Err("unused".into())
+            }
+            fn list_distillation_runs(
+                &self,
+                _limit: Option<u32>,
+            ) -> Result<tuulik_core::ListDistillationRunsResponseDto, String>
+            {
+                Err("unused".into())
+            }
+            fn run_distillation(
+                &self,
+                _req: &tuulik_core::RunDistillationRequest,
+            ) -> Result<tuulik_core::DistillationRunSummaryDto, String>
+            {
+                Err("unused".into())
+            }
+            fn rollback_distillation_run(
+                &self,
+                _run_id: &str,
+            ) -> Result<tuulik_core::RollbackDistillationRunResponseDto, String>
+            {
+                Err("unused".into())
+            }
+            fn plan_cleanup(
+                &self,
+                _req: &tuulik_core::PlanCleanupRequest,
+            ) -> Result<tuulik_core::CleanupPlanDto, String> {
+                Err("unused".into())
+            }
+            fn execute_cleanup(
+                &self,
+                _req: &tuulik_core::ExecuteCleanupRequest,
+            ) -> Result<tuulik_core::ExecuteCleanupResponseDto, String>
+            {
+                Err("unused".into())
+            }
+            fn resolve_approval_batch(
+                &self,
+                _req: &tuulik_core::ResolveApprovalBatchRequest,
+            ) -> Result<tuulik_core::ResolveApprovalBatchResponseDto, String>
+            {
+                Err("unused".into())
+            }
+            fn unsubscribe_sender(
+                &self,
+                _message_id: &str,
+            ) -> Result<tuulik_core::UnsubscribeSenderResponseDto, String>
+            {
+                Err("unused".into())
+            }
+            fn get_folder_counts(
+                &self,
+                _account_id: Option<&str>,
+            ) -> Result<tuulik_core::FolderCountsDto, String> {
+                Err("unused".into())
+            }
+            fn set_message_starred(
+                &self,
+                _req: &tuulik_core::SetMessageStarredRequest,
+            ) -> Result<tuulik_core::SetMessageStarredResponseDto, String>
+            {
+                Err("unused".into())
+            }
+            fn restore_messages(
+                &self,
+                _req: &tuulik_core::RestoreMessagesRequest,
+            ) -> Result<tuulik_core::MessageFolderActionResponseDto, String>
+            {
+                Err("unused".into())
+            }
+            fn report_spam(
+                &self,
+                _req: &tuulik_core::ReportSpamRequest,
+            ) -> Result<tuulik_core::MessageFolderActionResponseDto, String>
+            {
+                Err("unused".into())
+            }
+            fn mark_not_spam(
+                &self,
+                _req: &tuulik_core::MarkNotSpamRequest,
+            ) -> Result<tuulik_core::MessageFolderActionResponseDto, String>
+            {
+                Err("unused".into())
+            }
+            fn test_account_connection(
+                &self,
+                _req: &tuulik_core::TestAccountConnectionRequest,
+            ) -> Result<tuulik_core::TestAccountConnectionResponseDto, String>
+            {
+                Err("unused".into())
+            }
+            fn start_oauth_login(
+                &self,
+                _req: &tuulik_core::StartOAuthLoginRequest,
+            ) -> Result<tuulik_core::StartOAuthLoginResponseDto, String>
+            {
+                Err("unused".into())
+            }
+            fn delete_account(
+                &self,
+                _account_id: &str,
+            ) -> Result<tuulik_core::DeleteAccountResponseDto, String>
+            {
+                Err("unused".into())
+            }
+            fn send_quick_reply(
+                &self,
+                _req: &tuulik_core::SendQuickReplyRequest,
+            ) -> Result<tuulik_core::SendQuickReplyResponseDto, String>
+            {
+                Err("unused".into())
+            }
+            fn list_digest_batch_messages(
+                &self,
+                _batch_id: &str,
+            ) -> Result<tuulik_core::ListDigestBatchResponseDto, String>
+            {
+                Err("unused".into())
+            }
+            fn get_outbound_reply(
+                &self,
+                _reply_id: &str,
+            ) -> Result<Option<tuulik_core::FailedReplyDraftDto>, String>
+            {
+                Err("unused".into())
+            }
+            fn list_audit_logs(
+                &self,
+                _req: &tuulik_core::ListAuditLogsRequest,
+            ) -> Result<tuulik_core::ListAuditLogsResponseDto, String>
+            {
+                Err("unused".into())
+            }
+            fn undo_audit_action(
+                &self,
+                _undo_token: &str,
+            ) -> Result<tuulik_core::UndoAuditActionResponseDto, String>
+            {
+                Err("unused".into())
+            }
+            fn shutdown_daemon(&self) -> Result<(), String> {
+                Ok(())
+            }
+        }
+
+        let clipboard = Arc::new(ConditionalClipboard::default());
+        let deliverer = Arc::new(IdRecordingDeliverer::default());
+        let sink = GuiNotificationSink::with_components(
+            Arc::new(CaptureSink::default()),
+            clipboard.clone(),
+            deliverer.clone(),
+        );
+        let rec_bridge = Arc::new(ReadRecordingBridge::default());
+        let dyn_bridge: Arc<dyn DaemonBridge> = rec_bridge.clone();
+        sink.attach_bridge(&dyn_bridge);
+
+        let target = NotificationTarget {
+            kind: NotificationTargetKind::Message,
+            account_id: Some("acc-1".to_owned()),
+            folder_role: Some("inbox".to_owned()),
+            category_id: Some("verification".to_owned()),
+            message_id: Some("msg-otp-read".to_owned()),
+            action_intent: Some(NotificationActionIntent::OpenMessage),
+            digest_batch_id: None,
+            failed_reply_id: None,
+        };
+
+        // Failure case: clipboard fails -> must NOT mark read.
+        clipboard.fail.store(true, Ordering::SeqCst);
+        sink.send(&NotificationPayload {
+            title: "验证码 111222".to_owned(),
+            body: "验证码 111222".to_owned(),
+            urgency: Urgency::Instant,
+            otp_code: Some("111222".to_owned()),
+            target: Some(target.clone()),
+            thread_group_id: None,
+            silent_delivery: false,
+            reply_capable: false,
+            digest_batch_id: None,
+        })
+        .expect("send fail otp");
+        let id_fail = deliverer.ids.lock().expect("lock")[0].clone();
+        assert!(matches!(
+            sink.handle_copy_otp(&id_fail, Some(target.clone())),
+            OtpCopyOutcome::FallbackActivated(_)
+        ));
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(rec_bridge.marked.lock().expect("lock").is_empty());
+
+        // Success case: clipboard succeeds -> marks message read in background.
+        clipboard.fail.store(false, Ordering::SeqCst);
+        sink.send(&NotificationPayload {
+            title: "验证码 333444".to_owned(),
+            body: "验证码 333444".to_owned(),
+            urgency: Urgency::Instant,
+            otp_code: Some("333444".to_owned()),
+            target: Some(target),
+            thread_group_id: None,
+            silent_delivery: false,
+            reply_capable: false,
+            digest_batch_id: None,
+        })
+        .expect("send ok otp");
+        let id_ok = deliverer.ids.lock().expect("lock")[1].clone();
+        assert_eq!(
+            sink.handle_copy_otp(&id_ok, None),
+            OtpCopyOutcome::CopiedSilently
+        );
+        let (guard, _) = rec_bridge
+            .notify
+            .wait_timeout_while(
+                rec_bridge.marked.lock().expect("lock"),
+                Duration::from_secs(2),
+                |v| v.is_empty(),
+            )
+            .expect("condvar");
+        assert_eq!(guard.as_slice(), &[("msg-otp-read".to_owned(), true)]);
+        drop(guard);
     }
 
     #[test]

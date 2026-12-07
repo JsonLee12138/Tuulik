@@ -6,6 +6,22 @@ import { applyDocumentLanguage, DEFAULT_LOCALE, i18n } from "@/lib/i18n";
 
 MotionGlobalConfig.skipAnimations = true;
 
+if (typeof navigator !== "undefined") {
+  Object.defineProperty(navigator, "language", {
+    configurable: true,
+    value: DEFAULT_LOCALE,
+  });
+  Object.defineProperty(navigator, "languages", {
+    configurable: true,
+    value: [DEFAULT_LOCALE],
+  });
+}
+
+applyDocumentLanguage(DEFAULT_LOCALE);
+if (i18n.language !== DEFAULT_LOCALE) {
+  void i18n.changeLanguage(DEFAULT_LOCALE);
+}
+
 afterEach(() => {
   cleanup();
   applyDocumentLanguage(DEFAULT_LOCALE);

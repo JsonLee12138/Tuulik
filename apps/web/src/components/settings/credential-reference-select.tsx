@@ -1,6 +1,15 @@
-import { ChevronDownIcon, KeyRoundIcon } from "lucide-react";
+import { KeyRoundIcon } from "lucide-react";
 import { useTranslation } from "react-i18next";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import type { CredentialSummary } from "@/services/transport";
+
+const EMPTY_CREDENTIAL_SENTINEL = "__none__";
 
 export interface CredentialReferenceSelectProps {
   id: string;
@@ -40,6 +49,12 @@ export function CredentialReferenceSelect({
   };
   const hasUnlistedSavedRef =
     Boolean(value) && !credentials.some((cred) => cred.id === value);
+  const selectedCredential = credentials.find((cred) => cred.id === value);
+  const selectedLabel = !value
+    ? emptyOptionLabel
+    : selectedCredential
+      ? `${selectedCredential.label} · ${getKindLabel(selectedCredential.kind)} (${selectedCredential.id})`
+      : t("credentials.select.configuredRef", { id: value });
 
   return (
     <div className="space-y-1.5">
@@ -58,32 +73,39 @@ export function CredentialReferenceSelect({
           </button>
         )}
       </div>
-      <div className="relative">
-        <select
+      <Select
+        value={value ?? EMPTY_CREDENTIAL_SENTINEL}
+        disabled={disabled}
+        onValueChange={(next) => {
+          if (next === null) {
+            return;
+          }
+          onChange(next === EMPTY_CREDENTIAL_SENTINEL ? null : next);
+        }}
+      >
+        <SelectTrigger
           id={id}
           aria-label={ariaLabel}
-          value={value ?? ""}
-          disabled={disabled}
-          onChange={(event) => onChange(event.target.value || null)}
-          className="h-8 w-full min-w-0 appearance-none rounded-lg border border-input bg-transparent py-1 pr-8 pl-2.5 text-xs text-foreground transition-colors outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-50 dark:bg-input/30"
+          className="h-8 w-full min-w-0 text-xs"
         >
-          <option value="">{emptyOptionLabel}</option>
+          <SelectValue>{selectedLabel}</SelectValue>
+        </SelectTrigger>
+        <SelectContent>
+          <SelectItem value={EMPTY_CREDENTIAL_SENTINEL}>
+            {emptyOptionLabel}
+          </SelectItem>
           {hasUnlistedSavedRef && value && (
-            <option value={value}>
+            <SelectItem value={value}>
               {t("credentials.select.configuredRef", { id: value })}
-            </option>
+            </SelectItem>
           )}
           {credentials.map((cred) => (
-            <option key={cred.id} value={cred.id}>
+            <SelectItem key={cred.id} value={cred.id}>
               {cred.label} · {getKindLabel(cred.kind)} ({cred.id})
-            </option>
+            </SelectItem>
           ))}
-        </select>
-        <ChevronDownIcon
-          className="pointer-events-none absolute top-1/2 right-2.5 size-3.5 -translate-y-1/2 text-muted-foreground"
-          aria-hidden="true"
-        />
-      </div>
+        </SelectContent>
+      </Select>
     </div>
   );
 }

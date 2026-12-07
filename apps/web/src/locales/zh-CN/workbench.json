@@ -10,7 +10,8 @@
   "osNotificationPermission": {
     "title": "系统通知权限未开启",
     "notDeterminedDescription": "如需在收到邮件时弹出并点击直达邮件，可在「系统设置 → 通知 → Tuulik」中开启允许通知。",
-    "deniedDescription": "可前往「系统设置 → 通知 → Tuulik」允许通知，点击桌面通知即可直达对应邮件。"
+    "deniedDescription": "可前往「系统设置 → 通知 → Tuulik」允许通知，点击桌面通知即可直达对应邮件。",
+    "openSettings": "去设置"
   },
   "unsupportedBanner": {
     "regionLabel": "系统通知运行环境提示",

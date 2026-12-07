@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import {
   TUULIK_COMMANDS,
   type AccountSummary,
+  type AcpConfig,
   type AiEngineConfig,
   type AiProbeResult,
   type AiRoutingStatus,
@@ -9,19 +10,26 @@ import {
   type ApprovalPolicy,
   type ApprovalProposalSummary,
   type ApprovalReviewWakePayload,
+  type AuthenticateAcpInput,
+  type AuthenticateAcpResult,
   type AutostartStatus,
   type BatchMessageMutationResult,
   type CategorySummary,
   type CleanupExecutionResult,
   type CleanupPlan,
   type CliInstallStatus,
+  type CopyCredentialSecretInput,
+  type CopyCredentialSecretResult,
   type CopyMessageOtpInput,
   type CopyMessageOtpResult,
   type CreateAccountInput,
+  type CreateCategoryInput,
   type CredentialSummary,
   type DaemonStatus,
   type DeleteAccountInput,
   type DeleteAccountResult,
+  type DeleteCategoryInput,
+  type DeleteCategoryResult,
   type DeleteCredentialInput,
   type DeleteCredentialResult,
   type DeleteRuleInput,
@@ -35,6 +43,8 @@ import {
   type GetFolderCountsInput,
   type GetMessageDetailInput,
   type GetOutboundReplyInput,
+  type ListAiModelsInput,
+  type ListAiModelsResult,
   type ListAuditLogsInput,
   type ListAuditLogsResult,
   type ListDigestBatchInput,
@@ -53,8 +63,11 @@ import {
   type MessageSearchHit,
   type NotificationNavigationEvent,
   type NotificationPolicy,
+  type OpenOsNotificationSettingsResult,
   type OsNotificationPermissionStatus,
   type PlanCleanupInput,
+  type ProbeAcpConnectionInput,
+  type ProbeAcpConnectionResult,
   type ProbeAiSlotInput,
   type ProviderDetection,
   type RecordMessageBehaviorInput,
@@ -67,6 +80,7 @@ import {
   type RollbackDistillationRunResult,
   type RuleListResponse,
   type RunDistillationInput,
+  type SaveAcpConfigInput,
   type SaveAiConfigInput,
   type SaveApprovalPolicyInput,
   type SaveCredentialInput,
@@ -89,6 +103,7 @@ import {
   type UndoAuditActionResult,
   type UnsubscribeSenderInput,
   type UnsubscribeSenderResult,
+  type UpdateCategoryInput,
 } from "./types";
 
 export type TauriInvoker = <T>(
@@ -126,6 +141,46 @@ export class TauriTransport implements TuulikTransport {
     return this.invoker<CategorySummary[]>(TUULIK_COMMANDS.listCategories);
   }
 
+  createCategory(input: CreateCategoryInput): Promise<CategorySummary> {
+    return this.invoker<CategorySummary>(
+      TUULIK_COMMANDS.createCategory,
+      compactArgs({
+        id: input.id,
+        name: input.name,
+        descriptionPrompt: input.descriptionPrompt,
+        defaultUrgency: input.defaultUrgency,
+        defaultMerge: input.defaultMerge,
+        colorToken: input.colorToken,
+        sortOrder: input.sortOrder,
+      }),
+    );
+  }
+
+  updateCategory(input: UpdateCategoryInput): Promise<CategorySummary> {
+    return this.invoker<CategorySummary>(
+      TUULIK_COMMANDS.updateCategory,
+      compactArgs({
+        categoryId: input.categoryId,
+        name: input.name,
+        descriptionPrompt: input.descriptionPrompt,
+        defaultUrgency: input.defaultUrgency,
+        defaultMerge: input.defaultMerge,
+        colorToken: input.colorToken,
+        sortOrder: input.sortOrder,
+      }),
+    );
+  }
+
+  deleteCategory(input: DeleteCategoryInput): Promise<DeleteCategoryResult> {
+    return this.invoker<DeleteCategoryResult>(
+      TUULIK_COMMANDS.deleteCategory,
+      compactArgs({
+        categoryId: input.categoryId,
+        fallbackCategoryId: input.fallbackCategoryId,
+      }),
+    );
+  }
+
   listPendingApprovals(): Promise<ApprovalProposalSummary[]> {
     return this.invoker<ApprovalProposalSummary[]>(TUULIK_COMMANDS.listPendingApprovals);
   }
@@ -152,6 +207,17 @@ export class TauriTransport implements TuulikTransport {
     return this.invoker<DeleteCredentialResult>(TUULIK_COMMANDS.deleteCredential, {
       id: input.id,
     });
+  }
+
+  copyCredentialSecret(
+    input: CopyCredentialSecretInput,
+  ): Promise<CopyCredentialSecretResult> {
+    return this.invoker<CopyCredentialSecretResult>(
+      TUULIK_COMMANDS.copyCredentialSecret,
+      {
+        id: input.id,
+      },
+    );
   }
 
   detectMailProvider(input: DetectMailProviderInput): Promise<ProviderDetection> {
@@ -249,6 +315,52 @@ export class TauriTransport implements TuulikTransport {
       compactArgs({
         slot: input.slot,
         modelOverride: input.modelOverride,
+      }),
+    );
+  }
+
+  listAiModels(input: ListAiModelsInput): Promise<ListAiModelsResult> {
+    return this.invoker<ListAiModelsResult>(
+      TUULIK_COMMANDS.listAiModels,
+      compactArgs({
+        slot: input.slot,
+        provider: input.provider,
+        endpoint: input.endpoint,
+        credentialId: input.credentialId ?? null,
+        apiKey: input.apiKey ?? null,
+      }),
+    );
+  }
+
+  getAcpConfig(): Promise<AcpConfig> {
+    return this.invoker<AcpConfig>(TUULIK_COMMANDS.getAcpConfig);
+  }
+
+  saveAcpConfig(input: SaveAcpConfigInput): Promise<AcpConfig> {
+    return this.invoker<AcpConfig>(TUULIK_COMMANDS.saveAcpConfig, {
+      config: input,
+    });
+  }
+
+  probeAcpConnection(
+    input: ProbeAcpConnectionInput = {},
+  ): Promise<ProbeAcpConnectionResult> {
+    return this.invoker<ProbeAcpConnectionResult>(
+      TUULIK_COMMANDS.probeAcpConnection,
+      compactArgs({
+        config: input.config ?? null,
+      }),
+    );
+  }
+
+  authenticateAcpAgent(
+    input: AuthenticateAcpInput,
+  ): Promise<AuthenticateAcpResult> {
+    return this.invoker<AuthenticateAcpResult>(
+      TUULIK_COMMANDS.authenticateAcpAgent,
+      compactArgs({
+        methodId: input.methodId,
+        config: input.config ?? null,
       }),
     );
   }
@@ -518,6 +630,12 @@ export class TauriTransport implements TuulikTransport {
   requestOsNotificationPermission(): Promise<OsNotificationPermissionStatus> {
     return this.invoker<OsNotificationPermissionStatus>(
       TUULIK_COMMANDS.requestOsNotificationPermission,
+    );
+  }
+
+  openOsNotificationSettings(): Promise<OpenOsNotificationSettingsResult> {
+    return this.invoker<OpenOsNotificationSettingsResult>(
+      TUULIK_COMMANDS.openOsNotificationSettings,
     );
   }
 

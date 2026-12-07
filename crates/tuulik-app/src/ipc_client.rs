@@ -10,22 +10,26 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use tuulik_core::{
-    AccountSummaryDto, AiEngineConfigDto, AiRoutingStatusDto, AnalysisStatsDto,
-    ApprovalPolicyDto, ApprovalProposalSummaryDto, AutostartStatusDto,
+    AccountSummaryDto, AcpConfigDto, AiEngineConfigDto, AiRoutingStatusDto,
+    AnalysisStatsDto, ApprovalPolicyDto, ApprovalProposalSummaryDto,
+    AuthenticateAcpRequest, AuthenticateAcpResponseDto, AutostartStatusDto,
     CategorySummaryDto, CleanupPlanDto, CreateAccountRequest,
-    CredentialSummaryDto, DaemonStatusDto, DeleteAccountResponseDto,
+    CreateCategoryRequest, CredentialSummaryDto, DaemonStatusDto,
+    DeleteAccountResponseDto, DeleteCategoryRequest, DeleteCategoryResponseDto,
     DeleteCredentialResponse, DeleteRuleResponseDto, DistillationRunSummaryDto,
     ExecuteCleanupRequest, ExecuteCleanupResponseDto, FailedReplyDraftDto,
-    FolderCountsDto, ListAuditLogsRequest, ListAuditLogsResponseDto,
-    ListDigestBatchResponseDto, ListDistillationRunsResponseDto,
-    ListFolderSyncStatesRequest, ListFolderSyncStatesResponseDto,
-    ListMessagesRequest, MarkMessageReadResponseDto, MarkMessageTriageRequest,
+    FolderCountsDto, ListAiModelsRequest, ListAiModelsResponseDto,
+    ListAuditLogsRequest, ListAuditLogsResponseDto, ListDigestBatchResponseDto,
+    ListDistillationRunsResponseDto, ListFolderSyncStatesRequest,
+    ListFolderSyncStatesResponseDto, ListMessagesRequest,
+    MarkMessageReadResponseDto, MarkMessageTriageRequest,
     MarkMessageTriageResponseDto, MarkNotSpamRequest, MessageDetailDto,
     MessageFolderActionResponseDto, MessageListResponseDto,
     MessageSearchHitDto, NotificationPolicyDto, PlanCleanupRequest,
-    ProbeAiSlotRequest, ProbeAiSlotResponseDto, ProviderDetectionDto,
-    RecordMessageBehaviorRequest, RecordMessageBehaviorResponseDto,
-    RenderedMessageHtmlDto, ReportSpamRequest, ResolveApprovalBatchRequest,
+    ProbeAcpConnectionResponseDto, ProbeAiSlotRequest, ProbeAiSlotResponseDto,
+    ProviderDetectionDto, RecordMessageBehaviorRequest,
+    RecordMessageBehaviorResponseDto, RenderedMessageHtmlDto,
+    ReportSpamRequest, ResolveApprovalBatchRequest,
     ResolveApprovalBatchResponseDto, RestoreMessagesRequest,
     RollbackDistillationRunResponseDto, RulesListResponseDto,
     RunDistillationRequest, SaveApprovalPolicyRequest, SaveCredentialRequest,
@@ -35,6 +39,7 @@ use tuulik_core::{
     TestAccountConnectionRequest, TestAccountConnectionResponseDto,
     TraySyncSummaryDto, TriggerAccountSyncRequest, TriggerSyncResponseDto,
     UndoAuditActionResponseDto, UnsubscribeSenderResponseDto,
+    UpdateCategoryRequest,
 };
 use tuulik_daemon::{
     DEFAULT_CONNECTION_PROBE_IPC_TIMEOUT, DEFAULT_OAUTH_IPC_TIMEOUT,
@@ -62,11 +67,32 @@ pub const DEFAULT_ISOLATED_OP_IPC_TIMEOUT: Duration = Duration::from_mins(1);
 pub const DEFAULT_APPROVAL_IPC_TIMEOUT: Duration =
     Duration::from_secs(DEFAULT_OS_AUTH_TIMEOUT.as_secs() + 30);
 
+/// In-process concealed clipboard copy payload: `(plaintext_secret, masked_preview)`.
+pub type SecretCopyPayload = (Zeroizing<String>, Option<String>);
+
 /// Thin transport trait forwarding Tauri commands to `tuulik-daemon`.
 pub trait DaemonBridge: Send + Sync + fmt::Debug {
     fn get_daemon_status(&self) -> Result<DaemonStatusDto, String>;
     fn list_accounts(&self) -> Result<Vec<AccountSummaryDto>, String>;
     fn list_categories(&self) -> Result<Vec<CategorySummaryDto>, String>;
+    fn create_category(
+        &self,
+        _req: &CreateCategoryRequest,
+    ) -> Result<CategorySummaryDto, String> {
+        Err("create_category is not supported on this bridge".to_owned())
+    }
+    fn update_category(
+        &self,
+        _req: &UpdateCategoryRequest,
+    ) -> Result<CategorySummaryDto, String> {
+        Err("update_category is not supported on this bridge".to_owned())
+    }
+    fn delete_category(
+        &self,
+        _req: &DeleteCategoryRequest,
+    ) -> Result<DeleteCategoryResponseDto, String> {
+        Err("delete_category is not supported on this bridge".to_owned())
+    }
     fn list_pending_approvals(
         &self,
     ) -> Result<Vec<ApprovalProposalSummaryDto>, String>;
@@ -266,6 +292,46 @@ pub trait DaemonBridge: Send + Sync + fmt::Debug {
                 .to_owned(),
         )
     }
+    /// Retrieve plaintext credential secret in-process only.
+    ///
+    /// Default implementation fails closed so Local IPC JSON bridges never
+    /// transport plaintext credential secrets across process boundaries.
+    fn get_credential_secret_for_copy(
+        &self,
+        _id: &str,
+    ) -> Result<Option<SecretCopyPayload>, String> {
+        Err(
+            "Credential secret copy is restricted to embedded desktop runtime"
+                .to_owned(),
+        )
+    }
+    fn get_acp_config(&self) -> Result<AcpConfigDto, String> {
+        Err("get_acp_config is not supported on this bridge".to_owned())
+    }
+    fn save_acp_config(
+        &self,
+        _config: &AcpConfigDto,
+    ) -> Result<AcpConfigDto, String> {
+        Err("save_acp_config is not supported on this bridge".to_owned())
+    }
+    fn probe_acp_connection(
+        &self,
+        _config: Option<&AcpConfigDto>,
+    ) -> Result<ProbeAcpConnectionResponseDto, String> {
+        Err("probe_acp_connection is not supported on this bridge".to_owned())
+    }
+    fn list_ai_models(
+        &self,
+        _req: &ListAiModelsRequest,
+    ) -> Result<ListAiModelsResponseDto, String> {
+        Err("list_ai_models is not supported on this bridge".to_owned())
+    }
+    fn authenticate_acp_agent(
+        &self,
+        _req: &AuthenticateAcpRequest,
+    ) -> Result<AuthenticateAcpResponseDto, String> {
+        Err("authenticate_acp_agent is not supported on this bridge".to_owned())
+    }
     fn subscribe_events(&self) -> Option<GuiEventSubscription> {
         None
     }
@@ -419,6 +485,27 @@ impl DaemonBridge for LiveDaemonBridge {
 
     fn list_categories(&self) -> Result<Vec<CategorySummaryDto>, String> {
         self.execute(IpcClient::list_categories)
+    }
+
+    fn create_category(
+        &self,
+        req: &CreateCategoryRequest,
+    ) -> Result<CategorySummaryDto, String> {
+        self.execute(|client| client.create_category(req))
+    }
+
+    fn update_category(
+        &self,
+        req: &UpdateCategoryRequest,
+    ) -> Result<CategorySummaryDto, String> {
+        self.execute(|client| client.update_category(req))
+    }
+
+    fn delete_category(
+        &self,
+        req: &DeleteCategoryRequest,
+    ) -> Result<DeleteCategoryResponseDto, String> {
+        self.execute(|client| client.delete_category(req))
     }
 
     fn list_pending_approvals(
@@ -780,6 +867,44 @@ impl DaemonBridge for LiveDaemonBridge {
         req: &SaveApprovalPolicyRequest,
     ) -> Result<ApprovalPolicyDto, String> {
         self.execute(|client| client.save_approval_policy(req))
+    }
+
+    fn get_acp_config(&self) -> Result<AcpConfigDto, String> {
+        self.execute(IpcClient::get_acp_config)
+    }
+
+    fn save_acp_config(
+        &self,
+        config: &AcpConfigDto,
+    ) -> Result<AcpConfigDto, String> {
+        self.execute(|client| client.save_acp_config(config))
+    }
+
+    fn probe_acp_connection(
+        &self,
+        config: Option<&AcpConfigDto>,
+    ) -> Result<ProbeAcpConnectionResponseDto, String> {
+        self.execute_isolated(DEFAULT_QUICK_REPLY_IPC_TIMEOUT, |client| {
+            client.probe_acp_connection(config)
+        })
+    }
+
+    fn list_ai_models(
+        &self,
+        req: &ListAiModelsRequest,
+    ) -> Result<ListAiModelsResponseDto, String> {
+        self.execute_isolated(DEFAULT_QUICK_REPLY_IPC_TIMEOUT, |client| {
+            client.list_ai_models(req)
+        })
+    }
+
+    fn authenticate_acp_agent(
+        &self,
+        req: &AuthenticateAcpRequest,
+    ) -> Result<AuthenticateAcpResponseDto, String> {
+        self.execute_isolated(DEFAULT_OAUTH_IPC_TIMEOUT, |client| {
+            client.authenticate_acp_agent(req)
+        })
     }
 
     fn shutdown_daemon(&self) -> Result<(), String> {

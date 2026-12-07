@@ -9,8 +9,8 @@ use serde_json::Value;
 use super::types::{
     McpAnalysisStatsRequest, McpArchiveMessagesRequest,
     McpBulkCrossCategoryDeleteRequest, McpClassifyMessagesRequest,
-    McpCreateCategoryRequest, McpDigestSummaryRequest,
-    McpExpungeMessagesRequest, McpGetMessageRequest,
+    McpCreateCategoryRequest, McpDeleteCategoryRequest,
+    McpDigestSummaryRequest, McpExpungeMessagesRequest, McpGetMessageRequest,
     McpHighRiskUnsubscribeRequest, McpListAccountsResponseDto,
     McpListCategoriesResponseDto, McpListPendingApprovalsRequest,
     McpListRulesRequest, McpMarkRuleRequest, McpSearchMessagesRequest,
@@ -228,13 +228,6 @@ pub fn dispatch_storage_mcp_tool_with_gui(
                 .map_err(|e| McpToolError::from_core(&e))?;
             to_json_value(&res)
         }
-        "update_category" => {
-            let req: McpUpdateCategoryRequest = parse_args(arguments)?;
-            let res = storage
-                .mcp_update_category(&req, ts)
-                .map_err(|e| McpToolError::from_core(&e))?;
-            to_json_value(&res)
-        }
         "classify_messages" => {
             let req: McpClassifyMessagesRequest = parse_args(arguments)?;
             let res = storage
@@ -263,7 +256,29 @@ pub fn dispatch_storage_mcp_tool_with_gui(
                 .map_err(|e| McpToolError::from_core(&e))?;
             to_json_value(&res)
         }
-        // L3 High-Risk Tools (JSO-392 / JSO-393: safe queue into `approval_queue`)
+        // L3 High-Risk / Human-Confirmation Tools
+        "update_category" => {
+            let req: McpUpdateCategoryRequest = parse_args(arguments)?;
+            let res = storage
+                .mcp_queue_l3_update_category_with_gui(
+                    &req,
+                    gui_session_available,
+                    ts,
+                )
+                .map_err(|e| McpToolError::from_core(&e))?;
+            to_json_value(&res)
+        }
+        "delete_category" => {
+            let req: McpDeleteCategoryRequest = parse_args(arguments)?;
+            let res = storage
+                .mcp_queue_l3_delete_category_with_gui(
+                    &req,
+                    gui_session_available,
+                    ts,
+                )
+                .map_err(|e| McpToolError::from_core(&e))?;
+            to_json_value(&res)
+        }
         "expunge_messages" => {
             let req: McpExpungeMessagesRequest = parse_args(arguments)?;
             let res = storage

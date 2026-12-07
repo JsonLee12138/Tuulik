@@ -256,28 +256,73 @@ impl DirectApiSlot {
         }
     }
 
-    /// Measure true round-trip latency against the provider for `model_id`.
+    /// Measure true round-trip latency against the provider for `model_id`
+    /// using a lightweight connectivity completion (tolerant of reasoning /
+    /// thinking models such as `mimo-v2.6-flash` without demanding full
+    /// 4-field triage JSON in the ping step).
     pub async fn benchmark_latency_async(
         &self,
         model_id: &str,
         cancel: &CancelToken,
     ) -> Result<ModelLatencyResult, AiError> {
-        let probe_req = StructuredPromptRequest {
-            system_instruction: "Return ONLY JSON: {\"categoryId\":\"work\",\"urgency\":\"digest\",\"summary\":\"ok\",\"confidence\":0.99}.".to_owned(),
-            from_email: "probe@tuulik.local".to_owned(),
-            subject: "Connectivity probe".to_owned(),
-            body_preview: "ping".to_owned(),
-            max_output_tokens: 64,
-            pre_rendered_user_prompt: None,
+        self.require_key_if_needed()?;
+        let model = if model_id.trim().is_empty() {
+            self.config.model_id.as_str()
+        } else {
+            model_id.trim()
         };
+        if model.is_empty() {
+            return Err(AiError::InvalidConfig(
+                "direct API model_id must not be empty".to_owned(),
+            ));
+        }
         let started = Instant::now();
-        let _ = self
-            .generate_structured_async(&probe_req, Some(model_id), cancel)
-            .await?;
+        let system_prompt =
+            "You are a connectivity check. Reply briefly with OK.";
+        let user_prompt = "ping";
+        let (reply, _, _) = match self.config.protocol {
+            DirectApiProtocol::OpenAi | DirectApiProtocol::OpenAiCompatible => {
+                self.call_openai_chat_inner(
+                    model,
+                    system_prompt,
+                    user_prompt,
+                    256,
+                    cancel,
+                    true,
+                )
+                .await?
+            }
+            DirectApiProtocol::Anthropic => {
+                self.call_anthropic_messages(
+                    model,
+                    system_prompt,
+                    user_prompt,
+                    256,
+                    cancel,
+                )
+                .await?
+            }
+            DirectApiProtocol::Ollama => {
+                self.call_ollama_chat_inner(
+                    model,
+                    system_prompt,
+                    user_prompt,
+                    false,
+                    cancel,
+                )
+                .await?
+            }
+        };
+        if reply.trim().is_empty() {
+            return Err(AiError::InvalidResponse(
+                "provider returned empty connectivity probe response"
+                    .to_owned(),
+            ));
+        }
         let latency_ms =
             u32::try_from(started.elapsed().as_millis()).unwrap_or(u32::MAX);
         Ok(ModelLatencyResult {
-            model_id: model_id.to_owned(),
+            model_id: model.to_owned(),
             latency_ms,
         })
     }
@@ -289,6 +334,26 @@ impl DirectApiSlot {
         user_prompt: &str,
         max_tokens: u32,
         cancel: &CancelToken,
+    ) -> Result<(String, u32, u32), AiError> {
+        self.call_openai_chat_inner(
+            model,
+            system_instruction,
+            user_prompt,
+            max_tokens,
+            cancel,
+            false,
+        )
+        .await
+    }
+
+    async fn call_openai_chat_inner(
+        &self,
+        model: &str,
+        system_instruction: &str,
+        user_prompt: &str,
+        max_tokens: u32,
+        cancel: &CancelToken,
+        allow_reasoning_only: bool,
     ) -> Result<(String, u32, u32), AiError> {
         let base = self.config.base_url.trim().trim_end_matches('/');
         let url = join_endpoint_path(base, "/chat/completions");
@@ -334,16 +399,19 @@ impl DirectApiSlot {
                 "invalid OpenAI JSON envelope: {err}"
             ))
         })?;
-        let content = val
-            .pointer("/choices/0/message/content")
-            .and_then(Value::as_str)
-            .ok_or_else(|| {
-                AiError::InvalidResponse(
-                    "OpenAI response missing choices[0].message.content"
-                        .to_owned(),
-                )
-            })?
-            .to_owned();
+        let message = val.pointer("/choices/0/message").ok_or_else(|| {
+            AiError::InvalidResponse(
+                "OpenAI response missing choices[0].message".to_owned(),
+            )
+        })?;
+        let content =
+            extract_openai_message_text(message, allow_reasoning_only)
+                .ok_or_else(|| {
+                    AiError::InvalidResponse(
+                        "OpenAI response missing choices[0].message.content"
+                            .to_owned(),
+                    )
+                })?;
         let prompt_tokens = val
             .pointer("/usage/prompt_tokens")
             .and_then(Value::as_u64)
@@ -446,17 +514,37 @@ impl DirectApiSlot {
         user_prompt: &str,
         cancel: &CancelToken,
     ) -> Result<(String, u32, u32), AiError> {
+        self.call_ollama_chat_inner(
+            model,
+            system_instruction,
+            user_prompt,
+            true,
+            cancel,
+        )
+        .await
+    }
+
+    async fn call_ollama_chat_inner(
+        &self,
+        model: &str,
+        system_instruction: &str,
+        user_prompt: &str,
+        json_format: bool,
+        cancel: &CancelToken,
+    ) -> Result<(String, u32, u32), AiError> {
         let base = self.config.base_url.trim().trim_end_matches('/');
         let url = join_endpoint_path(base, "/api/chat");
-        let payload = serde_json::json!({
+        let mut payload = serde_json::json!({
             "model": model,
             "stream": false,
-            "format": "json",
             "messages": [
                 { "role": "system", "content": system_instruction },
                 { "role": "user", "content": user_prompt }
             ]
         });
+        if json_format && let Some(obj) = payload.as_object_mut() {
+            obj.insert("format".to_owned(), serde_json::json!("json"));
+        }
         let body = serde_json::to_vec(&payload).map_err(|err| {
             AiError::InvalidConfig(format!(
                 "failed to serialize Ollama request: {err}"
@@ -597,4 +685,43 @@ fn parse_ollama_models(
         });
     }
     out
+}
+
+fn extract_openai_message_text(
+    message: &Value,
+    allow_reasoning_only: bool,
+) -> Option<String> {
+    if let Some(content) = message.get("content") {
+        if let Some(s) = content.as_str()
+            && !s.trim().is_empty()
+        {
+            return Some(s.to_owned());
+        }
+        if let Some(parts) = content.as_array() {
+            let mut combined = String::new();
+            for part in parts {
+                if let Some(text) = part.get("text").and_then(Value::as_str) {
+                    combined.push_str(text);
+                } else if let Some(text) = part.as_str() {
+                    combined.push_str(text);
+                }
+            }
+            if !combined.trim().is_empty() {
+                return Some(combined);
+            }
+        }
+    }
+    if allow_reasoning_only {
+        for key in ["reasoning_content", "reasoning"] {
+            if let Some(s) = message.get(key).and_then(Value::as_str)
+                && !s.trim().is_empty()
+            {
+                return Some(s.to_owned());
+            }
+        }
+    }
+    if let Some(s) = message.get("content").and_then(Value::as_str) {
+        return Some(s.to_owned());
+    }
+    None
 }

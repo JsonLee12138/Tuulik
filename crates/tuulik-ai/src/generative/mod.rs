@@ -9,8 +9,12 @@
 //! unified ACP module; v1 does not implement ACP.
 
 #[cfg(feature = "ai-cli")]
+pub mod acp;
+#[cfg(feature = "ai-cli")]
 pub mod ai_cli;
 pub mod direct_api;
+#[cfg(feature = "ai-cli")]
+pub(crate) mod exec_path;
 
 use std::fmt;
 
@@ -18,6 +22,8 @@ use serde::{Deserialize, Serialize};
 use tuulik_core::Urgency;
 use zeroize::Zeroizing;
 
+#[cfg(feature = "ai-cli")]
+pub use self::acp::{AcpAgentBackend, AcpClientConfig};
 #[cfg(feature = "ai-cli")]
 pub use self::ai_cli::{
     AiCliBackend, AiCliConfig, AiCliSlot, AiCliTool, CliInvocationPlan,
@@ -359,7 +365,8 @@ fn extract_first_json_object(input: &str) -> Option<&str> {
 pub enum AgentBackendKind {
     DirectApi,
     AiCli,
-    /// Reserved for v2 integration with Ruum's unified ACP module.
+    Acp,
+    /// Reserved alias retained for backward compatibility.
     AcpReserved,
 }
 

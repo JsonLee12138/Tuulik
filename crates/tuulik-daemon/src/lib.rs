@@ -4,6 +4,7 @@
 //! IPC dispatch.
 
 pub mod account_probe;
+pub mod acp_dispatcher;
 pub mod approval_scheduler;
 pub mod autostart;
 pub mod distill_scheduler;

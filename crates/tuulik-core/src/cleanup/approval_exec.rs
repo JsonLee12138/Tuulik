@@ -8,6 +8,7 @@ use uuid::Uuid;
 
 use super::guard::{MessageProtectionCheck, evaluate_message_protections_tx};
 use super::outbox::{
+    CategoryDeleteApprovalPayload, CategoryUpdateApprovalPayload,
     ExpungeCleanupApprovalPayload, McpHighRiskUnsubscribePayload,
     compute_mutation_idempotency_key, enqueue_mutation_on_tx,
 };
@@ -16,7 +17,9 @@ use crate::domain::{
     ApprovalKind, ApprovalSource, ApprovalStatus, RuleMatchType, RuleSource,
     Urgency,
 };
-use crate::dto::ApprovalDecisionDto;
+use crate::dto::{
+    ApprovalDecisionDto, DeleteCategoryRequest, UpdateCategoryRequest,
+};
 use crate::dto_phase3b_4a::{
     BatchApprovalItemResultDto, BatchApprovalResultStatus, CleanupAction,
     MessageBehaviorAction, MessageUnsubscribeInfo, MutationAction,
@@ -287,6 +290,26 @@ impl Storage {
                     )
                 }
             }
+            ApprovalKind::UpdateCategory => {
+                execute_update_category_approval_tx(
+                    tx,
+                    record,
+                    reviewer_note,
+                    now_secs,
+                    &resolved_at,
+                    &audit_id,
+                )
+            }
+            ApprovalKind::DeleteCategory => {
+                execute_delete_category_approval_tx(
+                    tx,
+                    record,
+                    reviewer_note,
+                    now_secs,
+                    &resolved_at,
+                    &audit_id,
+                )
+            }
         }
     }
 
@@ -544,6 +567,204 @@ impl Storage {
             }
         }
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn execute_update_category_approval_tx(
+    tx: rusqlite::Transaction<'_>,
+    record: &ApprovalRecord,
+    reviewer_note: Option<&str>,
+    now_secs: i64,
+    resolved_at: &str,
+    audit_id: &str,
+) -> Result<BatchApprovalItemResultDto, CoreError> {
+    let payload: CategoryUpdateApprovalPayload =
+        match serde_json::from_str(&record.payload_json) {
+            Ok(p) => p,
+            Err(err) => {
+                return Ok(BatchApprovalItemResultDto {
+                    proposal_id: record.summary.id.clone(),
+                    status: BatchApprovalResultStatus::Failed,
+                    os_auth_verified: false,
+                    message: format!(
+                        "fail-closed: invalid update_category payload: {err}"
+                    ),
+                });
+            }
+        };
+
+    let req = UpdateCategoryRequest {
+        category_id: payload.category_id.clone(),
+        name: payload.name,
+        description_prompt: payload.description_prompt,
+        default_urgency: payload.default_urgency,
+        default_merge: payload.default_merge,
+        color_token: payload.color_token,
+        sort_order: payload.sort_order,
+    };
+    let updated = match crate::storage::apply_category_update_tx(
+        &tx, &req, "gui_user", now_secs,
+    ) {
+        Ok(cat) => cat,
+        Err(err) => {
+            return Ok(BatchApprovalItemResultDto {
+                proposal_id: record.summary.id.clone(),
+                status: BatchApprovalResultStatus::Failed,
+                os_auth_verified: false,
+                message: format!("category update failed: {err}"),
+            });
+        }
+    };
+
+    let affected = tx.execute(
+        "UPDATE approval_queue
+         SET status = ?2, resolved_at = ?3, reviewer_note = ?4
+         WHERE id = ?1 AND status = ?5",
+        params![
+            record.summary.id,
+            ApprovalStatus::Executed.as_str(),
+            resolved_at,
+            reviewer_note,
+            ApprovalStatus::PendingBatchReview.as_str(),
+        ],
+    )?;
+    if affected == 0 {
+        return Ok(BatchApprovalItemResultDto {
+            proposal_id: record.summary.id.clone(),
+            status: BatchApprovalResultStatus::Failed,
+            os_auth_verified: false,
+            message: format!(
+                "approval proposal `{}` is already resolved",
+                record.summary.id
+            ),
+        });
+    }
+
+    tx.execute(
+        "INSERT INTO audit_logs (
+            id, actor, action, affected_count, os_auth_verified,
+            detail_json, created_at
+         ) VALUES (?1, 'gui_user', 'update_category.executed', 1, 0, ?2, ?3)",
+        params![
+            audit_id,
+            serde_json::json!({
+                "proposalId": record.summary.id,
+                "categoryId": updated.id,
+                "name": updated.name,
+                "reviewerNote": reviewer_note,
+            })
+            .to_string(),
+            now_secs,
+        ],
+    )?;
+    tx.commit()?;
+
+    Ok(BatchApprovalItemResultDto {
+        proposal_id: record.summary.id.clone(),
+        status: BatchApprovalResultStatus::Executed,
+        os_auth_verified: false,
+        message: format!("updated category `{}`", updated.id),
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn execute_delete_category_approval_tx(
+    tx: rusqlite::Transaction<'_>,
+    record: &ApprovalRecord,
+    reviewer_note: Option<&str>,
+    now_secs: i64,
+    resolved_at: &str,
+    audit_id: &str,
+) -> Result<BatchApprovalItemResultDto, CoreError> {
+    let payload: CategoryDeleteApprovalPayload =
+        match serde_json::from_str(&record.payload_json) {
+            Ok(p) => p,
+            Err(err) => {
+                return Ok(BatchApprovalItemResultDto {
+                    proposal_id: record.summary.id.clone(),
+                    status: BatchApprovalResultStatus::Failed,
+                    os_auth_verified: false,
+                    message: format!(
+                        "fail-closed: invalid delete_category payload: {err}"
+                    ),
+                });
+            }
+        };
+
+    let req = DeleteCategoryRequest {
+        category_id: payload.category_id.clone(),
+        fallback_category_id: payload.fallback_category_id,
+    };
+    let deleted = match crate::storage::apply_category_delete_tx(
+        &tx, &req, "gui_user", now_secs,
+    ) {
+        Ok(res) => res,
+        Err(err) => {
+            return Ok(BatchApprovalItemResultDto {
+                proposal_id: record.summary.id.clone(),
+                status: BatchApprovalResultStatus::Failed,
+                os_auth_verified: false,
+                message: format!("category deletion failed: {err}"),
+            });
+        }
+    };
+
+    let affected = tx.execute(
+        "UPDATE approval_queue
+         SET status = ?2, resolved_at = ?3, reviewer_note = ?4
+         WHERE id = ?1 AND status = ?5",
+        params![
+            record.summary.id,
+            ApprovalStatus::Executed.as_str(),
+            resolved_at,
+            reviewer_note,
+            ApprovalStatus::PendingBatchReview.as_str(),
+        ],
+    )?;
+    if affected == 0 {
+        return Ok(BatchApprovalItemResultDto {
+            proposal_id: record.summary.id.clone(),
+            status: BatchApprovalResultStatus::Failed,
+            os_auth_verified: false,
+            message: format!(
+                "approval proposal `{}` is already resolved",
+                record.summary.id
+            ),
+        });
+    }
+
+    tx.execute(
+        "INSERT INTO audit_logs (
+            id, actor, action, affected_count, os_auth_verified,
+            detail_json, created_at
+         ) VALUES (?1, 'gui_user', 'delete_category.executed', ?2, 0, ?3, ?4)",
+        params![
+            audit_id,
+            i64::try_from(deleted.reassigned_message_count).unwrap_or(i64::MAX),
+            serde_json::json!({
+                "proposalId": record.summary.id,
+                "categoryId": deleted.category_id,
+                "fallbackCategoryId": deleted.fallback_category_id,
+                "reassignedMessageCount": deleted.reassigned_message_count,
+                "reviewerNote": reviewer_note,
+            })
+            .to_string(),
+            now_secs,
+        ],
+    )?;
+    tx.commit()?;
+
+    Ok(BatchApprovalItemResultDto {
+        proposal_id: record.summary.id.clone(),
+        status: BatchApprovalResultStatus::Executed,
+        os_auth_verified: false,
+        message: format!(
+            "deleted category `{}` (reassigned {} messages to `{}`)",
+            deleted.category_id,
+            deleted.reassigned_message_count,
+            deleted.fallback_category_id
+        ),
+    })
 }
 
 #[allow(clippy::too_many_arguments)]

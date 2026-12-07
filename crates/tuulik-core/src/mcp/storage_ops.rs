@@ -14,16 +14,17 @@ use super::types::{
     McpArchiveMessagesRequest, McpBulkCrossCategoryDeleteRequest,
     McpCategoryDto, McpCategoryWriteResponseDto, McpClassifyMessagesRequest,
     McpClassifyMessagesResponseDto, McpCreateCategoryRequest,
-    McpDigestCategoryGroupDto, McpDigestItemDto, McpDigestSummaryRequest,
-    McpDigestSummaryResponseDto, McpDistillationProposalDto,
-    McpExpungeMessagesRequest, McpGetMessageRequest,
-    McpHighRiskUnsubscribeRequest, McpListPendingApprovalsRequest,
-    McpListRulesRequest, McpMarkRuleRequest, McpMarkRuleResponseDto,
-    McpPendingApprovalsResponseDto, McpQueuedApprovalResponseDto,
-    McpReversibleCleanupResponseDto, McpRulesListResponseDto,
-    McpSearchMessagesRequest, McpSearchMessagesResponseDto,
-    McpTrashMessagesRequest, McpUpdateCategoryRequest,
-    ReversibleMessageSnapshot, UndoAuditActionResponseDto, UndoAuditStatus,
+    McpDeleteCategoryRequest, McpDigestCategoryGroupDto, McpDigestItemDto,
+    McpDigestSummaryRequest, McpDigestSummaryResponseDto,
+    McpDistillationProposalDto, McpExpungeMessagesRequest,
+    McpGetMessageRequest, McpHighRiskUnsubscribeRequest,
+    McpListPendingApprovalsRequest, McpListRulesRequest, McpMarkRuleRequest,
+    McpMarkRuleResponseDto, McpPendingApprovalsResponseDto,
+    McpQueuedApprovalResponseDto, McpReversibleCleanupResponseDto,
+    McpRulesListResponseDto, McpSearchMessagesRequest,
+    McpSearchMessagesResponseDto, McpTrashMessagesRequest,
+    McpUpdateCategoryRequest, ReversibleMessageSnapshot,
+    UndoAuditActionResponseDto, UndoAuditStatus,
 };
 use crate::approval::{
     UrgentPromptEligibility, evaluate_urgent_prompt_eligibility,
@@ -32,6 +33,7 @@ use crate::cleanup::guard::{
     MessageProtectionCheck, evaluate_message_protections_tx,
 };
 use crate::cleanup::outbox::{
+    CategoryDeleteApprovalPayload, CategoryUpdateApprovalPayload,
     ExpungeCleanupApprovalPayload, McpHighRiskUnsubscribePayload,
     compute_mutation_idempotency_key, enqueue_mutation_with_target_on_tx,
 };
@@ -749,12 +751,14 @@ impl Storage {
         })
     }
 
-    /// L2 #11: update at least one editable category field atomically.
-    pub fn mcp_update_category(
+    /// L3 #10b: queue `update_category` into `approval_queue` for human
+    /// confirmation (pops up immediately when GUI session is available).
+    pub fn mcp_queue_l3_update_category_with_gui(
         &mut self,
         req: &McpUpdateCategoryRequest,
+        gui_session_available: bool,
         now_secs: i64,
-    ) -> Result<McpCategoryWriteResponseDto, CoreError> {
+    ) -> Result<McpQueuedApprovalResponseDto, CoreError> {
         let cat_id = validate_category_id(&req.category_id)?;
         if req.name.is_none()
             && req.description_prompt.is_none()
@@ -791,77 +795,229 @@ impl Storage {
             .transpose()?;
 
         let tx = self.immediate_tx()?;
-        let current = tx
+        let current_name: Option<String> = tx
             .query_row(
-                "SELECT id FROM categories WHERE id = ?1",
+                "SELECT name FROM categories WHERE id = ?1",
                 params![cat_id],
-                |r| r.get::<_, String>(0),
+                |r| r.get(0),
             )
             .optional()?;
-        if current.is_none() {
+        let Some(current_name) = current_name else {
             return Err(CoreError::NotFound(format!("category `{cat_id}`")));
-        }
-        let prev = load_mcp_category_tx(&tx, cat_id)?;
+        };
 
-        let final_name = next_name.unwrap_or_else(|| prev.name.clone());
-        let final_prompt =
-            next_prompt.unwrap_or_else(|| prev.description_prompt.clone());
-        let final_urgency = req.default_urgency.unwrap_or(prev.default_urgency);
-        let final_merge = req.default_merge.unwrap_or(prev.default_merge);
-        let final_color =
-            next_color.unwrap_or_else(|| prev.color_token.clone());
-        let final_sort = req.sort_order.unwrap_or(prev.sort_order);
+        let policy = crate::storage::get_approval_policy_on_conn(&tx)?;
+        let proposal_id = format!("prop-{}", Uuid::new_v4());
+        let scheduled_window = policy
+            .to_batched_policy()
+            .next_window_label(&format_local_hhmm(now_secs));
+        let expires_epoch = now_secs.saturating_add(
+            i64::try_from(policy.proposal_ttl_secs).unwrap_or(i64::MAX),
+        );
+        let created_rfc = format_unix_rfc3339(now_secs);
+        let payload_json =
+            serde_json::to_string(&CategoryUpdateApprovalPayload {
+                category_id: cat_id.to_owned(),
+                name: next_name.clone(),
+                description_prompt: next_prompt,
+                default_urgency: req.default_urgency,
+                default_merge: req.default_merge,
+                color_token: next_color,
+                sort_order: req.sort_order,
+                reason: req.reason.clone(),
+            })?;
+        let urgent_prompted = gui_session_available;
+        let title = if let Some(ref renamed) = next_name
+            && renamed != &current_name
+        {
+            format!("Update category `{current_name}` -> `{renamed}` (MCP)")
+        } else {
+            format!("Update category `{current_name}` (MCP)")
+        };
 
         tx.execute(
-            "UPDATE categories
-             SET name = ?2,
-                 description_prompt = ?3,
-                 default_urgency = ?4,
-                 default_merge = ?5,
-                 color_token = ?6,
-                 sort_order = ?7
-             WHERE id = ?1",
+            "INSERT INTO approval_queue (
+                id, kind, title, affected_count, source, payload_json,
+                status, urgent_interactive, created_at, scheduled_window,
+                expires_at
+             ) VALUES (?1, ?2, ?3, 1, 'mcp_client', ?4, ?5, ?6, ?7, ?8, ?9)",
             params![
-                cat_id,
-                final_name,
-                final_prompt,
-                final_urgency.as_str(),
-                i32::from(final_merge),
-                final_color,
-                final_sort,
+                proposal_id,
+                ApprovalKind::UpdateCategory.as_str(),
+                title,
+                payload_json,
+                ApprovalStatus::PendingBatchReview.as_str(),
+                i32::from(urgent_prompted),
+                created_rfc,
+                scheduled_window,
+                expires_epoch,
             ],
         )?;
 
-        let undo_payload = AuditUndoPayload::UpdateCategory {
-            category_id: cat_id.to_owned(),
-            prev_name: prev.name,
-            prev_description_prompt: prev.description_prompt,
-            prev_default_urgency: prev.default_urgency.as_str().to_owned(),
-            prev_default_merge: prev.default_merge,
-            prev_color_token: prev.color_token,
-            prev_sort_order: prev.sort_order,
-        };
-        let detail = serde_json::json!({
-            "categoryId": cat_id,
-            "name": final_name,
-            "defaultUrgency": final_urgency,
-            "defaultMerge": final_merge,
-        });
-        let (audit_id, undo_token) = insert_mcp_audit_on_tx(
+        let (audit_id, _) = insert_mcp_audit_on_tx(
             &tx,
-            "mcp.update_category",
+            "mcp.update_category_queued",
             1,
-            &detail.to_string(),
-            Some(&undo_payload),
+            &serde_json::json!({
+                "proposalId": proposal_id,
+                "categoryId": cat_id,
+                "urgentReviewPrompted": urgent_prompted,
+                "reason": req.reason,
+            })
+            .to_string(),
+            None,
             now_secs,
         )?;
-        let updated = load_mcp_category_tx(&tx, cat_id)?;
         tx.commit()?;
 
-        Ok(McpCategoryWriteResponseDto {
-            category: updated,
+        let (status, message) = if urgent_prompted {
+            (
+                "urgentReviewPrompted".to_owned(),
+                "category update queued and desktop confirmation popup opened"
+                    .to_owned(),
+            )
+        } else {
+            (
+                "queuedForReview".to_owned(),
+                "category update queued in approval_queue for desktop confirmation"
+                    .to_owned(),
+            )
+        };
+
+        Ok(McpQueuedApprovalResponseDto {
+            queued: true,
+            status,
+            proposal_id: Some(proposal_id),
+            kind: ApprovalKind::UpdateCategory,
+            affected_count: 1,
+            scheduled_window,
+            expires_at: Some(format_unix_rfc3339(expires_epoch)),
             audit_id,
-            undo_token: undo_token.unwrap_or_default(),
+            downgraded_urgent_interactive: false,
+            downgrade_reason: None,
+            errors: Vec::new(),
+            message,
+        })
+    }
+
+    /// L3 #10c: queue `delete_category` into `approval_queue` for human
+    /// confirmation (pops up immediately when GUI session is available).
+    pub fn mcp_queue_l3_delete_category_with_gui(
+        &mut self,
+        req: &McpDeleteCategoryRequest,
+        gui_session_available: bool,
+        now_secs: i64,
+    ) -> Result<McpQueuedApprovalResponseDto, CoreError> {
+        let cat_id = validate_category_id(&req.category_id)?;
+        let tx = self.immediate_tx()?;
+        let current_name: Option<String> = tx
+            .query_row(
+                "SELECT name FROM categories WHERE id = ?1",
+                params![cat_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let Some(current_name) = current_name else {
+            return Err(CoreError::NotFound(format!("category `{cat_id}`")));
+        };
+
+        let resolved_fallback = crate::storage::resolve_fallback_category_tx(
+            &tx,
+            cat_id,
+            req.fallback_category_id.as_deref(),
+        )?;
+        let msg_count_i64: i64 = tx.query_row(
+            "SELECT COUNT(*) FROM messages WHERE category_id = ?1",
+            params![cat_id],
+            |r| r.get(0),
+        )?;
+        let affected_count =
+            u32::try_from(msg_count_i64.max(1)).unwrap_or(u32::MAX);
+
+        let policy = crate::storage::get_approval_policy_on_conn(&tx)?;
+        let proposal_id = format!("prop-{}", Uuid::new_v4());
+        let scheduled_window = policy
+            .to_batched_policy()
+            .next_window_label(&format_local_hhmm(now_secs));
+        let expires_epoch = now_secs.saturating_add(
+            i64::try_from(policy.proposal_ttl_secs).unwrap_or(i64::MAX),
+        );
+        let created_rfc = format_unix_rfc3339(now_secs);
+        let payload_json =
+            serde_json::to_string(&CategoryDeleteApprovalPayload {
+                category_id: cat_id.to_owned(),
+                fallback_category_id: Some(resolved_fallback.clone()),
+                reason: req.reason.clone(),
+            })?;
+        let urgent_prompted = gui_session_available;
+        let title = format!(
+            "Delete category `{current_name}` (reassign to `{resolved_fallback}`)"
+        );
+
+        tx.execute(
+            "INSERT INTO approval_queue (
+                id, kind, title, affected_count, source, payload_json,
+                status, urgent_interactive, created_at, scheduled_window,
+                expires_at
+             ) VALUES (?1, ?2, ?3, ?4, 'mcp_client', ?5, ?6, ?7, ?8, ?9, ?10)",
+            params![
+                proposal_id,
+                ApprovalKind::DeleteCategory.as_str(),
+                title,
+                i64::from(affected_count),
+                payload_json,
+                ApprovalStatus::PendingBatchReview.as_str(),
+                i32::from(urgent_prompted),
+                created_rfc,
+                scheduled_window,
+                expires_epoch,
+            ],
+        )?;
+
+        let (audit_id, _) = insert_mcp_audit_on_tx(
+            &tx,
+            "mcp.delete_category_queued",
+            affected_count,
+            &serde_json::json!({
+                "proposalId": proposal_id,
+                "categoryId": cat_id,
+                "fallbackCategoryId": resolved_fallback,
+                "urgentReviewPrompted": urgent_prompted,
+                "reason": req.reason,
+            })
+            .to_string(),
+            None,
+            now_secs,
+        )?;
+        tx.commit()?;
+
+        let (status, message) = if urgent_prompted {
+            (
+                "urgentReviewPrompted".to_owned(),
+                "category deletion queued and desktop confirmation popup opened"
+                    .to_owned(),
+            )
+        } else {
+            (
+                "queuedForReview".to_owned(),
+                "category deletion queued in approval_queue for desktop confirmation"
+                    .to_owned(),
+            )
+        };
+
+        Ok(McpQueuedApprovalResponseDto {
+            queued: true,
+            status,
+            proposal_id: Some(proposal_id),
+            kind: ApprovalKind::DeleteCategory,
+            affected_count,
+            scheduled_window,
+            expires_at: Some(format_unix_rfc3339(expires_epoch)),
+            audit_id,
+            downgraded_urgent_interactive: false,
+            downgrade_reason: None,
+            errors: Vec::new(),
+            message,
         })
     }
 

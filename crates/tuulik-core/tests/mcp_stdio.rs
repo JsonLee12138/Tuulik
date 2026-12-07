@@ -458,6 +458,7 @@ fn read_only_mode_exposes_9_l1_tools_and_blocks_all_l2_and_l3_writes() {
             "update_category",
             json!({ "categoryId": "promo", "name": "No" }),
         ),
+        ("delete_category", json!({ "categoryId": "promo" })),
         (
             "classify_messages",
             json!({ "messageIds": ["msg-otp"], "categoryId": "promo" }),
@@ -506,7 +507,7 @@ fn read_write_exposes_18_tools_executes_l2_audit_undo_and_l3_queue() {
             .as_array()
             .expect("tools")
             .len(),
-        18
+        19
     );
 
     // 1. create_category + conflict guard + undo
@@ -541,7 +542,8 @@ fn read_write_exposes_18_tools_executes_l2_audit_undo_and_l3_queue() {
     assert_eq!(overwrite["result"]["isError"], true);
     assert_eq!(overwrite["result"]["code"], "CONFLICT");
 
-    // 2. update_category + undo
+    // 2. update_category & delete_category queue in approval_queue (L3) and
+    //    execute on human confirmation without requiring OS biometric auth
     let upd_res = call_tool(
         &mut server,
         4,
@@ -549,22 +551,115 @@ fn read_write_exposes_18_tools_executes_l2_audit_undo_and_l3_queue() {
         json!({ "categoryId": "custom_dev", "name": "Renamed Dev" }),
     );
     assert_eq!(upd_res["result"]["isError"], false);
+    let upd_prop_id = upd_res["result"]["structuredContent"]["proposalId"]
+        .as_str()
+        .expect("upd proposalId")
+        .to_owned();
+    assert_eq!(upd_res["result"]["structuredContent"]["queued"], true);
     assert_eq!(
-        upd_res["result"]["structuredContent"]["category"]["name"],
+        upd_res["result"]["structuredContent"]["kind"],
+        "updateCategory"
+    );
+
+    // Before approval, category name must still be unchanged.
+    assert_eq!(
+        service
+            .list_categories()
+            .expect("list categories")
+            .into_iter()
+            .find(|c| c.id == "custom_dev")
+            .expect("custom_dev exists")
+            .name,
+        "Custom Dev"
+    );
+
+    let upd_exec = service
+        .resolve_approval_batch(&ResolveApprovalBatchRequest {
+            decisions: vec![ApprovalDecisionDto {
+                proposal_id: upd_prop_id,
+                approved: true,
+                reviewer_note: Some("confirm rename".to_owned()),
+            }],
+        })
+        .expect("resolve update category");
+    assert_eq!(
+        upd_exec.results[0].status,
+        BatchApprovalResultStatus::Executed
+    );
+    assert!(!upd_exec.results[0].os_auth_verified);
+    assert_eq!(
+        service
+            .list_categories()
+            .expect("list categories")
+            .into_iter()
+            .find(|c| c.id == "custom_dev")
+            .expect("custom_dev exists")
+            .name,
         "Renamed Dev"
     );
-    let upd_token = upd_res["result"]["structuredContent"]["undoToken"]
+
+    let del_res = call_tool(
+        &mut server,
+        40,
+        "delete_category",
+        json!({ "categoryId": "custom_dev", "fallbackCategoryId": "work" }),
+    );
+    assert_eq!(del_res["result"]["isError"], false);
+    let del_prop_id = del_res["result"]["structuredContent"]["proposalId"]
         .as_str()
-        .expect("upd token")
+        .expect("del proposalId")
         .to_owned();
-    service.undo_audit_action(&upd_token).expect("undo update");
+    assert_eq!(del_res["result"]["structuredContent"]["queued"], true);
+    assert_eq!(
+        del_res["result"]["structuredContent"]["kind"],
+        "deleteCategory"
+    );
+    let del_exec = service
+        .resolve_approval_batch(&ResolveApprovalBatchRequest {
+            decisions: vec![ApprovalDecisionDto {
+                proposal_id: del_prop_id,
+                approved: true,
+                reviewer_note: None,
+            }],
+        })
+        .expect("resolve delete category");
+    assert_eq!(
+        del_exec.results[0].status,
+        BatchApprovalResultStatus::Executed
+    );
+    assert!(
+        !service
+            .list_categories()
+            .expect("list categories")
+            .into_iter()
+            .any(|c| c.id == "custom_dev")
+    );
+
+    // Undo create_category only works when unreferenced (custom_dev already deleted,
+    // verify AlreadyUndone or clean behavior on a fresh L2 category).
+    let fresh_cat = call_tool(
+        &mut server,
+        41,
+        "create_category",
+        json!({
+            "id": "custom_undo_only",
+            "name": "Undo Only",
+            "descriptionPrompt": "Test",
+            "defaultUrgency": "digest"
+        }),
+    );
+    let fresh_token = fresh_cat["result"]["structuredContent"]["undoToken"]
+        .as_str()
+        .expect("fresh token")
+        .to_owned();
     service
-        .undo_audit_action(&create_token)
+        .undo_audit_action(&fresh_token)
         .expect("undo create");
     assert!(matches!(
-        service.undo_audit_action(&create_token),
+        service.undo_audit_action(&fresh_token),
         Err(CoreError::AlreadyUndone(_))
     ));
+    let _ = create_token;
 
     // 3. classify_messages + undo
     let cls = call_tool(

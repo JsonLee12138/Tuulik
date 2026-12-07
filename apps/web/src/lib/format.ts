@@ -480,6 +480,8 @@ export const APPROVAL_KIND_LABELS: Record<ApprovalProposalKind, string> = {
   bulkCrossCategoryDelete: "跨分类批量删除 · 需系统身份验证",
   highRiskUnsubscribe: "高风险退订 / 静默",
   highRiskRuleChange: "高影响规则变更",
+  updateCategory: "更新 AI 分类",
+  deleteCategory: "删除 AI 分类",
 };
 
 export function getApprovalKindLabel(kind: string): string {

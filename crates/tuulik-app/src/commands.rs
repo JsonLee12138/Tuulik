@@ -11,36 +11,40 @@ use std::sync::{Arc, Mutex};
 use serde::{Deserialize, Serialize};
 use tauri::State;
 use tuulik_core::{
-    AccountSummaryDto, AiEngineConfigDto, AiRoutingStatusDto, AiSlotKind,
-    AnalysisStatsDto, ApprovalDecisionDto, ApprovalPolicyDto,
+    AccountSummaryDto, AcpConfigDto, AiEngineConfigDto, AiRoutingStatusDto,
+    AiSlotKind, AnalysisStatsDto, ApprovalDecisionDto, ApprovalPolicyDto,
     ApprovalProposalSummaryDto, ApprovalReviewTrigger, AuthMode,
-    AutostartStatusDto, CategorySummaryDto, CleanupAction, CleanupPlanDto,
-    CleanupScope, CopyMessageOtpResponseDto, CreateAccountRequest,
-    CredentialKind, CredentialSummaryDto, DaemonStatusDto,
-    DecisionSlotConfigDto, DeleteAccountResponseDto, DeleteCredentialResponse,
-    DeleteRuleResponseDto, DigestDeliveryMode, DistillationRunSummaryDto,
-    DistillationTier, ExecuteCleanupRequest, ExecuteCleanupResponseDto,
-    FailedReplyDraftDto, FolderCountsDto, FolderRole, GenerativeSlotConfigDto,
-    ListAuditLogsRequest, ListAuditLogsResponseDto, ListDigestBatchResponseDto,
-    ListDistillationRunsResponseDto, ListFolderSyncStatesRequest,
-    ListFolderSyncStatesResponseDto, ListMessagesRequest,
-    MarkMessageReadResponseDto, MarkMessageTriageRequest,
+    AuthenticateAcpRequest, AuthenticateAcpResponseDto, AutostartStatusDto,
+    CategorySummaryDto, CleanupAction, CleanupPlanDto, CleanupScope,
+    CopyCredentialSecretResponseDto, CopyMessageOtpResponseDto,
+    CreateAccountRequest, CreateCategoryRequest, CredentialKind,
+    CredentialSummaryDto, DaemonStatusDto, DecisionSlotConfigDto,
+    DeleteAccountResponseDto, DeleteCategoryRequest, DeleteCategoryResponseDto,
+    DeleteCredentialResponse, DeleteRuleResponseDto, DigestDeliveryMode,
+    DistillationRunSummaryDto, DistillationTier, ExecuteCleanupRequest,
+    ExecuteCleanupResponseDto, FailedReplyDraftDto, FolderCountsDto,
+    FolderRole, GenerativeSlotConfigDto, ListAiModelsRequest,
+    ListAiModelsResponseDto, ListAuditLogsRequest, ListAuditLogsResponseDto,
+    ListDigestBatchResponseDto, ListDistillationRunsResponseDto,
+    ListFolderSyncStatesRequest, ListFolderSyncStatesResponseDto,
+    ListMessagesRequest, MarkMessageReadResponseDto, MarkMessageTriageRequest,
     MarkMessageTriageResponseDto, MarkNotSpamRequest, MessageBehaviorAction,
     MessageDetailDto, MessageFolderActionResponseDto, MessageListResponseDto,
     MessageSearchHitDto, NotificationPolicyDto, PlanCleanupRequest,
-    ProbeAiSlotRequest, ProbeAiSlotResponseDto, ProviderDetectionDto,
-    RecordMessageBehaviorRequest, RecordMessageBehaviorResponseDto,
-    ReportSpamRequest, ResolveApprovalBatchRequest,
-    ResolveApprovalBatchResponseDto, RestoreMessagesRequest,
-    RollbackDistillationRunResponseDto, RulesListResponseDto,
-    RunDistillationRequest, SaveApprovalPolicyRequest, SaveCredentialRequest,
-    SearchMessagesRequest, SendQuickReplyRequest, SendQuickReplyResponseDto,
-    SetMessageStarredRequest, SetMessageStarredResponseDto,
-    StartOAuthLoginRequest, StartOAuthLoginResponseDto,
-    TestAccountConnectionRequest, TestAccountConnectionResponseDto,
-    TraySyncSummaryDto, TriageMarkScope, TriggerAccountSyncRequest,
-    TriggerSyncResponseDto, UndoAuditActionResponseDto,
-    UnsubscribeSenderResponseDto, Urgency,
+    ProbeAcpConnectionResponseDto, ProbeAiSlotRequest, ProbeAiSlotResponseDto,
+    ProviderDetectionDto, RecordMessageBehaviorRequest,
+    RecordMessageBehaviorResponseDto, ReportSpamRequest,
+    ResolveApprovalBatchRequest, ResolveApprovalBatchResponseDto,
+    RestoreMessagesRequest, RollbackDistillationRunResponseDto,
+    RulesListResponseDto, RunDistillationRequest, SaveApprovalPolicyRequest,
+    SaveCredentialRequest, SearchMessagesRequest, SendQuickReplyRequest,
+    SendQuickReplyResponseDto, SetMessageStarredRequest,
+    SetMessageStarredResponseDto, StartOAuthLoginRequest,
+    StartOAuthLoginResponseDto, TestAccountConnectionRequest,
+    TestAccountConnectionResponseDto, TraySyncSummaryDto, TriageMarkScope,
+    TriggerAccountSyncRequest, TriggerSyncResponseDto,
+    UndoAuditActionResponseDto, UnsubscribeSenderResponseDto,
+    UpdateCategoryRequest, Urgency,
 };
 
 use crate::cli_install::{
@@ -466,6 +470,85 @@ pub async fn list_categories(
     run_blocking_ipc(bridge, DaemonBridge::list_categories).await
 }
 
+/// Create a new dynamic AI triage category.
+#[tauri::command]
+#[allow(
+    clippy::needless_pass_by_value,
+    clippy::too_many_arguments,
+    reason = "Tauri v2 flat camelCase command signature matches frontend contract"
+)]
+pub async fn create_category(
+    state: State<'_, AppState>,
+    id: Option<String>,
+    name: String,
+    description_prompt: String,
+    default_urgency: Urgency,
+    default_merge: Option<bool>,
+    color_token: Option<String>,
+    sort_order: Option<i32>,
+) -> Result<CategorySummaryDto, String> {
+    let request = CreateCategoryRequest {
+        id,
+        name,
+        description_prompt,
+        default_urgency,
+        default_merge,
+        color_token,
+        sort_order,
+    };
+    let bridge = state.bridge.clone();
+    run_blocking_ipc(bridge, move |b| b.create_category(&request)).await
+}
+
+/// Update an existing AI triage category.
+#[tauri::command]
+#[allow(
+    clippy::needless_pass_by_value,
+    clippy::too_many_arguments,
+    reason = "Tauri v2 flat camelCase command signature matches frontend contract"
+)]
+pub async fn update_category(
+    state: State<'_, AppState>,
+    category_id: String,
+    name: Option<String>,
+    description_prompt: Option<String>,
+    default_urgency: Option<Urgency>,
+    default_merge: Option<bool>,
+    color_token: Option<String>,
+    sort_order: Option<i32>,
+) -> Result<CategorySummaryDto, String> {
+    let request = UpdateCategoryRequest {
+        category_id,
+        name,
+        description_prompt,
+        default_urgency,
+        default_merge,
+        color_token,
+        sort_order,
+    };
+    let bridge = state.bridge.clone();
+    run_blocking_ipc(bridge, move |b| b.update_category(&request)).await
+}
+
+/// Delete an AI triage category and reassign its messages to a fallback category.
+#[tauri::command]
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "Tauri v2 flat camelCase command signature matches frontend contract"
+)]
+pub async fn delete_category(
+    state: State<'_, AppState>,
+    category_id: String,
+    fallback_category_id: Option<String>,
+) -> Result<DeleteCategoryResponseDto, String> {
+    let request = DeleteCategoryRequest {
+        category_id,
+        fallback_category_id,
+    };
+    let bridge = state.bridge.clone();
+    run_blocking_ipc(bridge, move |b| b.delete_category(&request)).await
+}
+
 /// Day-1 Contract #4: `list_pending_approvals`.
 #[tauri::command]
 #[allow(
@@ -547,6 +630,57 @@ pub async fn delete_credential(
 ) -> Result<DeleteCredentialResponse, String> {
     let bridge = state.bridge.clone();
     run_blocking_ipc(bridge, move |b| b.delete_credential(&id)).await
+}
+
+/// Write a stored credential secret directly to the concealed OS clipboard in
+/// process and return only `copied` + `maskedPreview` (zero plaintext secret
+/// ever enters `WebView` JS).
+#[tauri::command]
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "Tauri command macro injects arguments and tauri::State by value"
+)]
+pub async fn copy_credential_secret(
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<CopyCredentialSecretResponseDto, String> {
+    copy_credential_secret_with_state(&state, id).await
+}
+
+pub(crate) async fn copy_credential_secret_with_state(
+    state: &AppState,
+    id: String,
+) -> Result<CopyCredentialSecretResponseDto, String> {
+    if id.trim().is_empty() {
+        return Err("credential id must not be empty".to_owned());
+    }
+
+    let bridge = state.bridge.clone();
+    let sink = state.notification_sink.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let Some((secret, masked_preview)) =
+            bridge.get_credential_secret_for_copy(&id)?
+        else {
+            return Ok(CopyCredentialSecretResponseDto {
+                copied: false,
+                masked_preview: None,
+            });
+        };
+        if secret.trim().is_empty() {
+            drop(secret);
+            return Ok(CopyCredentialSecretResponseDto {
+                copied: false,
+                masked_preview: None,
+            });
+        }
+        sink.copy_secret_to_clipboard_concealed(secret)?;
+        Ok(CopyCredentialSecretResponseDto {
+            copied: true,
+            masked_preview,
+        })
+    })
+    .await
+    .map_err(|err| format!("credential copy task failed: {err}"))?
 }
 
 /// Phase 2 Contract #1: `detect_mail_provider`.
@@ -830,6 +964,91 @@ pub async fn probe_ai_slot(
     };
     let bridge = state.bridge.clone();
     run_blocking_ipc(bridge, move |b| b.probe_ai_slot(&request)).await
+}
+
+/// Load persisted ACP forwarding configuration.
+#[tauri::command]
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "Tauri command macro injects tauri::State<'_, AppState> by value"
+)]
+pub async fn get_acp_config(
+    state: State<'_, AppState>,
+) -> Result<AcpConfigDto, String> {
+    let bridge = state.bridge.clone();
+    run_blocking_ipc(bridge, DaemonBridge::get_acp_config).await
+}
+
+/// Validate and save ACP forwarding configuration.
+#[tauri::command]
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "Tauri command macro injects arguments and tauri::State by value"
+)]
+pub async fn save_acp_config(
+    state: State<'_, AppState>,
+    config: AcpConfigDto,
+) -> Result<AcpConfigDto, String> {
+    let bridge = state.bridge.clone();
+    run_blocking_ipc(bridge, move |b| b.save_acp_config(&config)).await
+}
+
+/// List available model IDs for a slot using either inline `apiKey` or saved
+/// `credentialId` (inline `apiKey` is redacted and never persisted here).
+#[tauri::command]
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "Tauri command macro injects arguments and tauri::State by value"
+)]
+pub async fn list_ai_models(
+    state: State<'_, AppState>,
+    slot: AiSlotKind,
+    provider: String,
+    endpoint: String,
+    credential_id: Option<String>,
+    api_key: Option<String>,
+) -> Result<ListAiModelsResponseDto, String> {
+    let request = ListAiModelsRequest {
+        slot,
+        provider,
+        endpoint,
+        credential_id,
+        api_key,
+    };
+    let bridge = state.bridge.clone();
+    run_blocking_ipc(bridge, move |b| b.list_ai_models(&request)).await
+}
+
+/// Probe an ACP agent CLI over JSON-RPC 2.0 `initialize` + `session/new`.
+#[tauri::command]
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "Tauri command macro injects arguments and tauri::State by value"
+)]
+pub async fn probe_acp_connection(
+    state: State<'_, AppState>,
+    config: Option<AcpConfigDto>,
+) -> Result<ProbeAcpConnectionResponseDto, String> {
+    let bridge = state.bridge.clone();
+    run_blocking_ipc(bridge, move |b| b.probe_acp_connection(config.as_ref()))
+        .await
+}
+
+/// Trigger Orca-style interactive ACP authentication (`methodId`, e.g.
+/// `oauth-personal` for `agy`).
+#[tauri::command]
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "Tauri command macro injects arguments and tauri::State by value"
+)]
+pub async fn authenticate_acp_agent(
+    state: State<'_, AppState>,
+    method_id: String,
+    config: Option<AcpConfigDto>,
+) -> Result<AuthenticateAcpResponseDto, String> {
+    let request = AuthenticateAcpRequest { method_id, config };
+    let bridge = state.bridge.clone();
+    run_blocking_ipc(bridge, move |b| b.authenticate_acp_agent(&request)).await
 }
 
 /// Phase 3A Contract #4: `list_rules`.
@@ -1344,6 +1563,34 @@ pub async fn get_os_notification_permission_status(
     tauri::async_runtime::spawn_blocking(move || sink.permission_status())
         .await
         .map_err(|err| format!("notification permission query failed: {err}"))
+}
+
+/// Wire result for `open_os_notification_settings`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenOsNotificationSettingsResponseDto {
+    pub opened: bool,
+}
+
+/// Open host OS notification settings pane for Tuulik so disabled notifications
+/// can be re-enabled directly from the toast action button.
+#[tauri::command]
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "Tauri command macro injects tauri::State<'_, AppState> by value"
+)]
+pub async fn open_os_notification_settings(
+    state: State<'_, AppState>,
+) -> Result<OpenOsNotificationSettingsResponseDto, String> {
+    let sink = state.notification_sink.clone();
+    let opened = tauri::async_runtime::spawn_blocking(move || {
+        sink.open_os_notification_settings()
+    })
+    .await
+    .map_err(|err| {
+        format!("open notification settings task failed: {err}")
+    })??;
+    Ok(OpenOsNotificationSettingsResponseDto { opened })
 }
 
 /// Request OS notification permission once when `notDetermined`.

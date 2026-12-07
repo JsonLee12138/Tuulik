@@ -11,22 +11,24 @@ use std::sync::{Arc, Mutex};
 
 use thiserror::Error;
 use tuulik_core::{
-    AccountSummaryDto, AiEngineConfigDto, AiRoutingStatusDto, AnalysisStatsDto,
-    ApprovalPolicyDto, ApprovalProposalSummaryDto, AutostartStatusDto,
+    AccountSummaryDto, AcpConfigDto, AiEngineConfigDto, AiRoutingStatusDto,
+    AnalysisStatsDto, ApprovalPolicyDto, ApprovalProposalSummaryDto,
+    AuthenticateAcpRequest, AuthenticateAcpResponseDto, AutostartStatusDto,
     CategorySummaryDto, CleanupPlanDto, CreateAccountRequest,
-    CredentialSummaryDto, DaemonStatusDto, DeleteAccountResponseDto,
+    CreateCategoryRequest, CredentialSummaryDto, DaemonStatusDto,
+    DeleteAccountResponseDto, DeleteCategoryRequest, DeleteCategoryResponseDto,
     DeleteCredentialResponse, DeleteRuleResponseDto, DistillationRunSummaryDto,
     ExecuteCleanupRequest, ExecuteCleanupResponseDto, FailedReplyDraftDto,
-    FolderCountsDto, ListAuditLogsRequest, ListAuditLogsResponseDto,
-    ListDigestBatchRequest, ListDigestBatchResponseDto,
-    ListDistillationRunsResponseDto, ListFolderSyncStatesRequest,
-    ListFolderSyncStatesResponseDto, ListMessagesRequest,
-    MarkMessageReadResponseDto, MarkMessageTriageRequest,
+    FolderCountsDto, ListAiModelsRequest, ListAiModelsResponseDto,
+    ListAuditLogsRequest, ListAuditLogsResponseDto, ListDigestBatchRequest,
+    ListDigestBatchResponseDto, ListDistillationRunsResponseDto,
+    ListFolderSyncStatesRequest, ListFolderSyncStatesResponseDto,
+    ListMessagesRequest, MarkMessageReadResponseDto, MarkMessageTriageRequest,
     MarkMessageTriageResponseDto, MarkNotSpamRequest, MessageDetailDto,
     MessageFolderActionResponseDto, MessageListResponseDto,
     MessageSearchHitDto, NotificationPolicyDto, NotificationSink,
-    PlanCleanupRequest, ProbeAiSlotRequest, ProbeAiSlotResponseDto,
-    ProviderDetectionDto, RecordMessageBehaviorRequest,
+    PlanCleanupRequest, ProbeAcpConnectionResponseDto, ProbeAiSlotRequest,
+    ProbeAiSlotResponseDto, ProviderDetectionDto, RecordMessageBehaviorRequest,
     RecordMessageBehaviorResponseDto, RenderedMessageHtmlDto,
     ReportSpamRequest, ResolveApprovalBatchRequest,
     ResolveApprovalBatchResponseDto, RestoreMessagesRequest,
@@ -38,6 +40,7 @@ use tuulik_core::{
     TestAccountConnectionRequest, TestAccountConnectionResponseDto,
     TraySyncSummaryDto, TriggerAccountSyncRequest, TriggerSyncResponseDto,
     TuulikService, UndoAuditActionResponseDto, UnsubscribeSenderResponseDto,
+    UpdateCategoryRequest,
 };
 use tuulik_daemon::{
     DaemonConfig, DaemonEventBus, DaemonServer, DaemonServerHandle,
@@ -184,6 +187,33 @@ impl DaemonBridge for EmbeddedDaemonBridge {
     fn list_categories(&self) -> Result<Vec<CategorySummaryDto>, String> {
         self.dispatcher
             .list_categories()
+            .map_err(|err| err.to_string())
+    }
+
+    fn create_category(
+        &self,
+        req: &CreateCategoryRequest,
+    ) -> Result<CategorySummaryDto, String> {
+        self.dispatcher
+            .create_category(req)
+            .map_err(|err| err.to_string())
+    }
+
+    fn update_category(
+        &self,
+        req: &UpdateCategoryRequest,
+    ) -> Result<CategorySummaryDto, String> {
+        self.dispatcher
+            .update_category(req)
+            .map_err(|err| err.to_string())
+    }
+
+    fn delete_category(
+        &self,
+        req: &DeleteCategoryRequest,
+    ) -> Result<DeleteCategoryResponseDto, String> {
+        self.dispatcher
+            .delete_category(req)
             .map_err(|err| err.to_string())
     }
 
@@ -616,6 +646,62 @@ impl DaemonBridge for EmbeddedDaemonBridge {
     ) -> Result<Option<Zeroizing<String>>, String> {
         self.service()
             .get_message_otp_secret(message_id)
+            .map_err(|err| err.to_string())
+    }
+
+    fn get_credential_secret_for_copy(
+        &self,
+        id: &str,
+    ) -> Result<Option<crate::ipc_client::SecretCopyPayload>, String> {
+        self.service()
+            .get_credential_secret_for_copy(id)
+            .map(|opt| {
+                opt.map(|(sec, preview)| {
+                    (Zeroizing::new(sec.expose().to_owned()), preview)
+                })
+            })
+            .map_err(|err| err.to_string())
+    }
+
+    fn get_acp_config(&self) -> Result<AcpConfigDto, String> {
+        self.dispatcher
+            .get_acp_config()
+            .map_err(|err| err.to_string())
+    }
+
+    fn save_acp_config(
+        &self,
+        config: &AcpConfigDto,
+    ) -> Result<AcpConfigDto, String> {
+        self.dispatcher
+            .save_acp_config(config)
+            .map_err(|err| err.to_string())
+    }
+
+    fn probe_acp_connection(
+        &self,
+        config: Option<&AcpConfigDto>,
+    ) -> Result<ProbeAcpConnectionResponseDto, String> {
+        self.dispatcher
+            .probe_acp_connection(config)
+            .map_err(|err| err.to_string())
+    }
+
+    fn list_ai_models(
+        &self,
+        req: &ListAiModelsRequest,
+    ) -> Result<ListAiModelsResponseDto, String> {
+        self.dispatcher
+            .list_ai_models(req)
+            .map_err(|err| err.to_string())
+    }
+
+    fn authenticate_acp_agent(
+        &self,
+        req: &AuthenticateAcpRequest,
+    ) -> Result<AuthenticateAcpResponseDto, String> {
+        self.dispatcher
+            .authenticate_acp_agent(req)
             .map_err(|err| err.to_string())
     }
 

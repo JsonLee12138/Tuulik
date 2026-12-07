@@ -6,6 +6,8 @@
 //! names across `tuulik-core`, `tuulik-daemon` Local IPC, and `tuulik-app`
 //! Tauri commands.
 
+use std::fmt;
+
 use serde::{Deserialize, Serialize};
 
 use crate::adapters::DigestDeliveryMode;
@@ -242,6 +244,40 @@ pub struct ProbeAiSlotResponseDto {
     pub latency_ms: u64,
     pub message: String,
     pub available_models: Vec<String>,
+}
+
+/// Model catalog discovery request (`list_ai_models`) using either an
+/// inline unsaved API key (redacted from Debug/logs) or saved `credentialId`.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ListAiModelsRequest {
+    pub slot: AiSlotKind,
+    pub provider: String,
+    pub endpoint: String,
+    #[serde(default)]
+    pub credential_id: Option<String>,
+    #[serde(default)]
+    pub api_key: Option<String>,
+}
+
+impl fmt::Debug for ListAiModelsRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ListAiModelsRequest")
+            .field("slot", &self.slot)
+            .field("provider", &self.provider)
+            .field("endpoint", &self.endpoint)
+            .field("credential_id", &self.credential_id)
+            .field("api_key", &self.api_key.as_ref().map(|_| "[REDACTED]"))
+            .finish()
+    }
+}
+
+/// Model catalog discovery response (`list_ai_models`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ListAiModelsResponseDto {
+    pub models: Vec<String>,
+    pub latency_ms: u64,
 }
 
 /// External wire match type for L0 hard rules in `list_rules`.

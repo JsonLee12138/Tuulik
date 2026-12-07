@@ -86,6 +86,10 @@ export function ApprovalsSheet({
         return t("approvalsSheet.kinds.highRiskUnsubscribe");
       case "highRiskRuleChange":
         return t("approvalsSheet.kinds.highRiskRuleChange");
+      case "updateCategory":
+        return t("approvalsSheet.kinds.updateCategory");
+      case "deleteCategory":
+        return t("approvalsSheet.kinds.deleteCategory");
       default:
         return kind;
     }
@@ -142,6 +146,11 @@ export function ApprovalsSheet({
   }
 
   const proposalList = useMemo(() => proposals ?? [], [proposals]);
+  const isCategoryProposalKind = (kind: string) =>
+    kind === "updateCategory" || kind === "deleteCategory";
+  const allProposalsAreCategoryOnly =
+    proposalList.length > 0 &&
+    proposalList.every((item) => isCategoryProposalKind(item.kind));
 
   const visibleSelectedIds = useMemo(() => {
     if (selectedIds.size === 0 || proposalList.length === 0) {
@@ -232,31 +241,21 @@ export function ApprovalsSheet({
     }));
   };
 
-  const handleSubmitBatch = async () => {
+  const submitDecisions = async (
+    targetProposals: ApprovalProposalSummary[],
+    decisions: ApprovalBatchDecision[],
+  ) => {
     if (
-      visibleSelectedIds.size === 0 ||
+      decisions.length === 0 ||
       resolveBatchMutation.isPending ||
       inFlightRef.current
     ) {
       return;
     }
 
-    const selectedProposals = proposalList.filter((item) =>
-      visibleSelectedIds.has(item.id),
-    );
-    if (selectedProposals.length === 0) {
-      return;
-    }
-
     const titleById = new Map(
-      selectedProposals.map((item) => [item.id, item.title]),
+      targetProposals.map((item) => [item.id, item.title]),
     );
-    const decisions: ApprovalBatchDecision[] = selectedProposals.map((item) => ({
-      proposalId: item.id,
-      approved: decisionsById[item.id] ?? true,
-      reviewerNote: notesById[item.id]?.trim() || null,
-    }));
-
     inFlightRef.current = true;
     setSubmitError(null);
 
@@ -320,6 +319,39 @@ export function ApprovalsSheet({
     }
   };
 
+  const handleSubmitBatch = async () => {
+    if (visibleSelectedIds.size === 0) {
+      return;
+    }
+
+    const selectedProposals = proposalList.filter((item) =>
+      visibleSelectedIds.has(item.id),
+    );
+    if (selectedProposals.length === 0) {
+      return;
+    }
+
+    const decisions: ApprovalBatchDecision[] = selectedProposals.map((item) => ({
+      proposalId: item.id,
+      approved: decisionsById[item.id] ?? true,
+      reviewerNote: notesById[item.id]?.trim() || null,
+    }));
+    await submitDecisions(selectedProposals, decisions);
+  };
+
+  const handleQuickCategoryDecision = async (
+    proposal: ApprovalProposalSummary,
+    approved: boolean,
+  ) => {
+    await submitDecisions([proposal], [
+      {
+        proposalId: proposal.id,
+        approved,
+        reviewerNote: notesById[proposal.id]?.trim() || null,
+      },
+    ]);
+  };
+
   const handleSheetOpenChange = (nextOpen: boolean) => {
     if (!nextOpen && resolveBatchMutation.isPending) {
       return;
@@ -351,7 +383,9 @@ export function ApprovalsSheet({
         </SheetHeader>
 
         <div className="border-b border-border bg-muted/35 px-5 py-2.5 text-xs text-muted-foreground">
-          {t("approvalsSheet.guardNote")}
+          {allProposalsAreCategoryOnly
+            ? t("approvalsSheet.categoryConfirmNote")
+            : t("approvalsSheet.guardNote")}
         </div>
 
         {/* Batch selection & preset decision toolbar */}
@@ -461,6 +495,14 @@ export function ApprovalsSheet({
                 <ul className="space-y-2">
                   {batchResults.map((item) => {
                     const statusMeta = getApprovalResolutionMeta(item.status);
+                    const matchedProposal = proposalList.find(
+                      (p) => p.id === item.proposalId,
+                    );
+                    const showOsAuthBadge =
+                      item.osAuthVerified ||
+                      (matchedProposal
+                        ? !isCategoryProposalKind(matchedProposal.kind)
+                        : true);
                     return (
                       <li
                         key={item.proposalId}
@@ -480,29 +522,30 @@ export function ApprovalsSheet({
                             >
                               {getResolutionLabel(item.status)}
                             </Badge>
-                            {item.osAuthVerified ? (
-                              <Badge
-                                variant="outline"
-                                className="h-5 gap-1 rounded-sm border-emerald-500/30 bg-emerald-500/10 px-1.5 text-[10px] text-emerald-800 dark:text-emerald-200"
-                              >
-                                <FingerprintIcon
-                                  className="size-3"
-                                  aria-hidden="true"
-                                />
-                                {t("approvalsSheet.osAuthVerified")}
-                              </Badge>
-                            ) : (
-                              <Badge
-                                variant="outline"
-                                className="h-5 gap-1 rounded-sm border-border bg-muted/60 px-1.5 text-[10px] text-muted-foreground"
-                              >
-                                <ShieldOffIcon
-                                  className="size-3"
-                                  aria-hidden="true"
-                                />
-                                {t("approvalsSheet.osAuthUnverified")}
-                              </Badge>
-                            )}
+                            {showOsAuthBadge &&
+                              (item.osAuthVerified ? (
+                                <Badge
+                                  variant="outline"
+                                  className="h-5 gap-1 rounded-sm border-emerald-500/30 bg-emerald-500/10 px-1.5 text-[10px] text-emerald-800 dark:text-emerald-200"
+                                >
+                                  <FingerprintIcon
+                                    className="size-3"
+                                    aria-hidden="true"
+                                  />
+                                  {t("approvalsSheet.osAuthVerified")}
+                                </Badge>
+                              ) : (
+                                <Badge
+                                  variant="outline"
+                                  className="h-5 gap-1 rounded-sm border-border bg-muted/60 px-1.5 text-[10px] text-muted-foreground"
+                                >
+                                  <ShieldOffIcon
+                                    className="size-3"
+                                    aria-hidden="true"
+                                  />
+                                  {t("approvalsSheet.osAuthUnverified")}
+                                </Badge>
+                              ))}
                           </div>
                         </div>
                         {item.message && (
@@ -718,6 +761,32 @@ export function ApprovalsSheet({
                           placeholder={t("approvalsSheet.notePlaceholder")}
                           className="h-7.5 bg-background text-xs"
                         />
+
+                        {isCategoryProposalKind(proposal.kind) && (
+                          <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="xs"
+                              disabled={resolveBatchMutation.isPending}
+                              onClick={() =>
+                                void handleQuickCategoryDecision(proposal, false)
+                              }
+                            >
+                              {t("approvalsSheet.quickCancel")}
+                            </Button>
+                            <Button
+                              type="button"
+                              size="xs"
+                              disabled={resolveBatchMutation.isPending}
+                              onClick={() =>
+                                void handleQuickCategoryDecision(proposal, true)
+                              }
+                            >
+                              {t("approvalsSheet.quickConfirm")}
+                            </Button>
+                          </div>
+                        )}
                       </div>
                     </CardContent>
                   </Card>

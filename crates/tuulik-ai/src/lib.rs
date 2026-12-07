@@ -19,7 +19,8 @@ pub mod router;
 pub use crate::generative::ai_cli as cli_adapter;
 
 pub use benchmark::{
-    DEFAULT_PROBE_TIMEOUT, probe_ai_slot, probe_ai_slot_async,
+    DEFAULT_PROBE_TIMEOUT, list_ai_models_sync_with_secret,
+    list_ai_models_with_secret, probe_ai_slot, probe_ai_slot_async,
     probe_ai_slot_sync_with_secret, probe_ai_slot_with_secret,
     resolve_ai_api_key,
 };
@@ -30,17 +31,18 @@ pub use decision::{
     validate_loopback_http_url,
 };
 pub use error::AiError;
+#[cfg(feature = "ai-cli")]
+pub use generative::{
+    AcpAgentBackend, AcpClientConfig, AiCliBackend, AiCliConfig, AiCliSlot,
+    AiCliTool, CliInvocationPlan, WINDOWS_CLI_STDIN_THRESHOLD,
+    WINDOWS_CREATE_NO_WINDOW,
+};
 pub use generative::{
     AgentBackend, AgentBackendKind, AgentTurnRequest, AgentTurnResponse,
     DirectApiBackend, DirectApiConfig, DirectApiProtocol, DirectApiSlot,
     DiscoveredModel, GenerativeSlot, ModelLatencyResult, ParsedTriageJson,
     StructuredPromptRequest, StructuredPromptResponse,
     extract_structured_triage_json,
-};
-#[cfg(feature = "ai-cli")]
-pub use generative::{
-    AiCliBackend, AiCliConfig, AiCliSlot, AiCliTool, CliInvocationPlan,
-    WINDOWS_CLI_STDIN_THRESHOLD, WINDOWS_CREATE_NO_WINDOW,
 };
 pub use http::{
     CancelToken, DEFAULT_AI_HTTP_TIMEOUT, HttpRequestPolicy, HttpResponse,

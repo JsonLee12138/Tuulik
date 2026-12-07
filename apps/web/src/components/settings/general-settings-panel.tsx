@@ -1,7 +1,11 @@
 import {
+  useState,
+} from "react";
+import {
   AlertTriangleIcon,
   BellIcon,
   CheckCircle2Icon,
+  ImageIcon,
   LanguagesIcon,
   LaptopIcon,
   Loader2Icon,
@@ -29,10 +33,11 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Switch } from "@/components/ui/switch";
 import { toast } from "@/components/ui/toast";
 import { useBreezePullSoundPreference } from "@/lib/breeze-chime-sound";
+import { useAutoLoadRemoteImages } from "@/lib/remote-images-preference";
 import {
-  normalizeSupportedLocale,
+  readLanguagePreference,
   setAppLanguage,
-  type SupportedLocale,
+  type LanguagePreference,
 } from "@/lib/i18n";
 import { useTheme, type ThemePreference } from "@/lib/theme";
 import { cn } from "@/lib/utils";
@@ -74,9 +79,11 @@ function parentDirOf(filePath: string): string {
 }
 
 export function GeneralSettingsPanel() {
-  const { t, i18n } = useTranslation(["common", "settings"]);
+  const { t } = useTranslation(["common", "settings"]);
   const { preference, setPreference } = useTheme();
-  const currentLocale = normalizeSupportedLocale(i18n.resolvedLanguage ?? i18n.language);
+  const [languagePreference, setLanguagePreference] = useState<LanguagePreference>(
+    () => readLanguagePreference(),
+  );
   const themeOptions: ReadonlyArray<{
     value: ThemePreference;
     label: string;
@@ -103,10 +110,15 @@ export function GeneralSettingsPanel() {
     },
   ];
   const languageOptions: ReadonlyArray<{
-    value: SupportedLocale;
+    value: LanguagePreference;
     label: string;
     description: string;
   }> = [
+    {
+      value: "system",
+      label: t("common:language.options.system.label"),
+      description: t("common:language.options.system.description"),
+    },
     {
       value: "zh-CN",
       label: t("common:language.options.zhCN.label"),
@@ -120,6 +132,8 @@ export function GeneralSettingsPanel() {
   ];
   const [breezeSoundEnabled, setBreezeSoundEnabled] =
     useBreezePullSoundPreference();
+  const [autoLoadRemoteImages, setAutoLoadRemoteImages] =
+    useAutoLoadRemoteImages();
   const autostartQuery = useAutostartStatus();
   const setAutostartMutation = useSetAutostartEnabled();
   const cliInstallQuery = useCliInstallStatus();
@@ -703,6 +717,48 @@ export function GeneralSettingsPanel() {
         </CardContent>
       </Card>
 
+      {/* Reading Privacy / Remote Images */}
+      <Card className="gap-4 py-4 shadow-none">
+        <CardHeader className="px-4 py-0 sm:px-5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <ImageIcon className="size-4 text-foreground" aria-hidden="true" />
+              <CardTitle className="text-sm font-semibold">
+                {t("settings:general.remoteImages.title")}
+              </CardTitle>
+            </div>
+            <Badge
+              variant={autoLoadRemoteImages ? "default" : "secondary"}
+              className="h-5 rounded-sm px-1.5 text-[11px]"
+            >
+              {autoLoadRemoteImages
+                ? t("settings:general.remoteImages.enabledBadge")
+                : t("settings:general.remoteImages.disabledBadge")}
+            </Badge>
+          </div>
+          <CardDescription className="text-xs">
+            {t("settings:general.remoteImages.description")}
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="px-4 py-0 sm:px-5">
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-muted/30 px-3.5 py-3">
+            <div className="min-w-0 space-y-0.5">
+              <span className="text-xs font-medium text-foreground">
+                {t("settings:general.remoteImages.toggleTitle")}
+              </span>
+              <p className="text-[11px] text-muted-foreground">
+                {t("settings:general.remoteImages.toggleDescription")}
+              </p>
+            </div>
+            <Switch
+              aria-label={t("settings:general.remoteImages.switchAria")}
+              checked={autoLoadRemoteImages}
+              onCheckedChange={(checked) => setAutoLoadRemoteImages(Boolean(checked))}
+            />
+          </div>
+        </CardContent>
+      </Card>
+
       {/* Interface Language */}
       <Card className="gap-4 py-4 shadow-none">
         <CardHeader className="px-4 py-0 sm:px-5">
@@ -716,15 +772,18 @@ export function GeneralSettingsPanel() {
             {t("common:language.cardDescription")}
           </CardDescription>
         </CardHeader>
-        <CardContent className="grid grid-cols-1 gap-2.5 px-4 py-0 sm:grid-cols-2 sm:px-5">
+        <CardContent className="grid grid-cols-1 gap-2.5 px-4 py-0 sm:grid-cols-3 sm:px-5">
           {languageOptions.map((option) => {
-            const isActive = currentLocale === option.value;
+            const isActive = languagePreference === option.value;
             return (
               <button
                 key={option.value}
                 type="button"
                 aria-pressed={isActive}
-                onClick={() => setAppLanguage(option.value)}
+                onClick={() => {
+                  setAppLanguage(option.value);
+                  setLanguagePreference(option.value);
+                }}
                 className={cn(
                   "flex flex-col items-start gap-1.5 rounded-lg border p-3.5 text-left transition-colors focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none",
                   isActive

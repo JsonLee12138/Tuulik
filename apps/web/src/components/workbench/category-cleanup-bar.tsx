@@ -14,6 +14,7 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { getLocalizedCategoryName } from "@/lib/i18n-labels";
 import { handleRadioGroupKeyDown } from "@/lib/radiogroup-key";
 import { cn } from "@/lib/utils";
@@ -362,17 +363,26 @@ export function CategoryCleanupBar({
                   className="h-7 bg-background pr-7 text-xs"
                 />
                 {senderEmail && (
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="icon-xs"
-                    disabled={hasManualSelection}
-                    aria-label={t("cleanupBar.clearSender")}
-                    onClick={() => setSenderEmail("")}
-                    className="absolute top-1/2 right-1 -translate-y-1/2"
-                  >
-                    <XIcon className="size-3" aria-hidden="true" />
-                  </Button>
+                  <Tooltip>
+                    <TooltipTrigger
+                      render={
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="icon-xs"
+                          disabled={hasManualSelection}
+                          aria-label={t("cleanupBar.clearSender")}
+                          onClick={() => setSenderEmail("")}
+                          className="absolute top-1/2 right-1 -translate-y-1/2"
+                        />
+                      }
+                    >
+                      <XIcon className="size-3" aria-hidden="true" />
+                    </TooltipTrigger>
+                    <TooltipContent side="top">
+                      {t("cleanupBar.clearSender")}
+                    </TooltipContent>
+                  </Tooltip>
                 )}
               </div>
 

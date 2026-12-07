@@ -4,15 +4,15 @@ import {
   ArrowLeftIcon,
   BarChart3Icon,
   BellRingIcon,
+  BotIcon,
   CpuIcon,
   KeyRoundIcon,
   LayersIcon,
   MailIcon,
-  MoonIcon,
   SettingsIcon,
   SlidersHorizontalIcon,
-  SunIcon,
 } from "lucide-react";
+import { AcpSettingsPanel } from "@/components/settings/acp-settings-panel";
 import { AiEnginePanel } from "@/components/settings/ai-engine-panel";
 import { AnalyticsDistillationPanel } from "@/components/settings/analytics-distillation-panel";
 import { AccountsSettingsPanel } from "@/components/settings/accounts-settings-panel";
@@ -28,7 +28,6 @@ import {
 import { Button } from "@/components/ui/button";
 import { Kbd } from "@/components/ui/kbd";
 import { shouldBlockGlobalShortcut } from "@/lib/keyboard-guard";
-import { useTheme } from "@/lib/theme";
 import { cn } from "@/lib/utils";
 import {
   useAiRoutingStatus,
@@ -40,6 +39,7 @@ const TAB_ICONS: Record<SettingsTab, typeof SlidersHorizontalIcon> = {
   accounts: MailIcon,
   credentials: KeyRoundIcon,
   ai: CpuIcon,
+  acp: BotIcon,
   notifications: BellRingIcon,
   rules: LayersIcon,
   analytics: BarChart3Icon,
@@ -57,7 +57,6 @@ export function SettingsPage({
   onReturnToInbox,
 }: SettingsPageProps) {
   const { t } = useTranslation("settings");
-  const { resolvedTheme, toggleTheme } = useTheme();
   const aiRoutingQuery = useAiRoutingStatus({ enabled: activeTab === "ai" });
   const daemonQuery = useDaemonStatus({ enabled: activeTab === "rules" });
   const tabItems = getSettingsTabItems();
@@ -133,24 +132,6 @@ export function SettingsPage({
             </h1>
           </div>
         </div>
-
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon-sm"
-          aria-label={
-            resolvedTheme === "dark"
-              ? t("page.switchLightTheme")
-              : t("page.switchDarkTheme")
-          }
-          onClick={toggleTheme}
-        >
-          {resolvedTheme === "dark" ? (
-            <SunIcon className="size-3.5" aria-hidden="true" />
-          ) : (
-            <MoonIcon className="size-3.5" aria-hidden="true" />
-          )}
-        </Button>
       </header>
 
       {/* Main Split Body: Left Category Nav + Wide Content Area */}
@@ -210,6 +191,7 @@ export function SettingsPage({
                 onOpenCredentialsTab={() => onTabChange("credentials")}
               />
             )}
+            {activeTab === "acp" && <AcpSettingsPanel />}
             {activeTab === "notifications" && <NotificationPolicyPanel />}
             {activeTab === "rules" && (
               <RulesMemoryPanel daemonStatus={daemonQuery.data} />

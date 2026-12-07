@@ -10,7 +10,8 @@
   "osNotificationPermission": {
     "title": "System notification permission disabled",
     "notDeterminedDescription": "To show desktop alerts and jump straight to messages on click, allow notifications in System Settings → Notifications → Tuulik.",
-    "deniedDescription": "Enable notifications in System Settings → Notifications → Tuulik to open messages directly from desktop alerts."
+    "deniedDescription": "Enable notifications in System Settings → Notifications → Tuulik to open messages directly from desktop alerts.",
+    "openSettings": "Open Settings"
   },
   "unsupportedBanner": {
     "regionLabel": "System notification environment notice",

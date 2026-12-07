@@ -39,6 +39,7 @@ import {
   QuickReplyComposer,
   type QuickReplyLaunchIntent,
 } from "./quick-reply-composer";
+import { useAutoLoadRemoteImages } from "@/lib/remote-images-preference";
 import { toast } from "@/components/ui/toast";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import {
@@ -156,7 +157,10 @@ export function ReadingPane({
       // Silent best-effort telemetry: never interrupt reading on transient failure.
     });
   }, [detail?.id, recordBehavior, transport]);
-  const allowRemoteImages = detail ? allowedRemoteImageIds.has(detail.id) : false;
+  const [autoLoadRemoteImages] = useAutoLoadRemoteImages();
+  const allowRemoteImages =
+    autoLoadRemoteImages ||
+    (detail ? allowedRemoteImageIds.has(detail.id) : false);
   const categoryList = useMemo(
     () => Array.from(categoriesById.values()),
     [categoriesById],
@@ -793,8 +797,8 @@ export function ReadingPane({
         )}
       </header>
 
-      {/* Remote Images Anti-Tracking Banner */}
-      {detail.hasRemoteImages && viewMode === "html" && (
+      {/* Remote Images Anti-Tracking Banner (only shown when auto-load is disabled) */}
+      {!autoLoadRemoteImages && detail.hasRemoteImages && viewMode === "html" && (
         <div
           role="status"
           aria-live="polite"

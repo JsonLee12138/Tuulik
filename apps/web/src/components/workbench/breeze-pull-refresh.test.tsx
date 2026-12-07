@@ -14,6 +14,7 @@ import {
   PULL_SYNC_SAFETY_TIMEOUT_MS,
   PULL_TRIGGER_THRESHOLD,
   WHEEL_INERTIA_COOLDOWN_MS,
+  WHEEL_PULL_DEADZONE,
   WHEEL_RELEASE_TIMEOUT_MS,
   type BreezePullRefreshResult,
   useBreezePullRefresh,
@@ -158,10 +159,24 @@ describe("BreezePullRefresh (SVG D1 + desktop wheel gesture)", () => {
       "idle",
     );
 
-    // Advance past 180ms cooldown and pull down.
+    // Advance past 450ms cooldown and pull down beyond 48px deadzone.
     act(() => {
       vi.advanceTimersByTime(WHEEL_INERTIA_COOLDOWN_MS + 10);
     });
+    const lightNudge = new WheelEvent("wheel", {
+      deltaY: -36,
+      bubbles: true,
+      cancelable: true,
+    });
+    act(() => {
+      container.dispatchEvent(lightNudge);
+    });
+    expect(lightNudge.defaultPrevented).toBe(false);
+    expect(screen.getByTestId("breeze-pull-refresh")).toHaveAttribute(
+      "data-phase",
+      "idle",
+    );
+
     const activeWheel = new WheelEvent("wheel", {
       deltaY: -120,
       bubbles: true,
@@ -189,12 +204,12 @@ describe("BreezePullRefresh (SVG D1 + desktop wheel gesture)", () => {
       clientHeight: 200,
     });
 
-    // Multiple negative deltas accumulate beyond 56px threshold.
-    for (let i = 0; i < 4; i += 1) {
+    // Multiple negative deltas accumulate beyond 88px threshold (after 48px deadzone).
+    for (let i = 0; i < 6; i += 1) {
       act(() => {
         container.dispatchEvent(
           new WheelEvent("wheel", {
-            deltaY: -80,
+            deltaY: -130,
             bubbles: true,
             cancelable: true,
           }),
@@ -246,11 +261,11 @@ describe("BreezePullRefresh (SVG D1 + desktop wheel gesture)", () => {
       clientHeight: 200,
     });
 
-    for (let i = 0; i < 4; i += 1) {
+    for (let i = 0; i < 6; i += 1) {
       act(() => {
         container.dispatchEvent(
           new WheelEvent("wheel", {
-            deltaY: -90,
+            deltaY: -130,
             bubbles: true,
             cancelable: true,
           }),
@@ -335,11 +350,11 @@ describe("BreezePullRefresh (SVG D1 + desktop wheel gesture)", () => {
       scrollHeight: 800,
       clientHeight: 200,
     });
-    for (let i = 0; i < 4; i += 1) {
+    for (let i = 0; i < 6; i += 1) {
       act(() => {
         container.dispatchEvent(
           new WheelEvent("wheel", {
-            deltaY: -90,
+            deltaY: -130,
             bubbles: true,
             cancelable: true,
           }),
@@ -369,7 +384,7 @@ describe("BreezePullRefresh (SVG D1 + desktop wheel gesture)", () => {
     act(() => {
       container.dispatchEvent(
         new WheelEvent("wheel", {
-          deltaY: -80,
+          deltaY: -120,
           bubbles: true,
           cancelable: true,
         }),
@@ -407,11 +422,11 @@ describe("BreezePullRefresh (SVG D1 + desktop wheel gesture)", () => {
       clientHeight: 200,
     });
 
-    for (let i = 0; i < 4; i += 1) {
+    for (let i = 0; i < 6; i += 1) {
       act(() => {
         container.dispatchEvent(
           new WheelEvent("wheel", {
-            deltaY: -90,
+            deltaY: -130,
             bubbles: true,
             cancelable: true,
           }),
@@ -467,11 +482,11 @@ describe("BreezePullRefresh (SVG D1 + desktop wheel gesture)", () => {
     );
 
     // Pull past threshold then disable before 140ms release timeout fires.
-    for (let i = 0; i < 4; i += 1) {
+    for (let i = 0; i < 6; i += 1) {
       act(() => {
         container.dispatchEvent(
           new WheelEvent("wheel", {
-            deltaY: -90,
+            deltaY: -130,
             bubbles: true,
             cancelable: true,
           }),
@@ -494,10 +509,11 @@ describe("BreezePullRefresh (SVG D1 + desktop wheel gesture)", () => {
     expect(onRefresh).not.toHaveBeenCalled();
   });
 
-  it("renders v1 full-width breeze ribbon (360x36), compact 36x28 TuulikMark chime trio, and compact pull constants (44/56/76)", () => {
+  it("renders v1 full-width breeze ribbon (360x36), compact 36x28 TuulikMark chime trio, and pull constants (44/88/112)", () => {
     expect(PULL_REST_HEIGHT).toBe(44);
-    expect(PULL_TRIGGER_THRESHOLD).toBe(56);
-    expect(PULL_MAX_DISTANCE).toBe(76);
+    expect(PULL_TRIGGER_THRESHOLD).toBe(88);
+    expect(PULL_MAX_DISTANCE).toBe(112);
+    expect(WHEEL_PULL_DEADZONE).toBe(48);
 
     const { rerender } = render(
       <BreezePullRefreshHeader
@@ -527,16 +543,16 @@ describe("BreezePullRefresh (SVG D1 + desktop wheel gesture)", () => {
     expect(chimeGroups[1]?.style.transformOrigin).toBe("18px 3.5px");
     expect(chimeGroups[2]?.style.transformOrigin).toBe("26px 3.5px");
 
-    // Ready phase clamps height at PULL_MAX_DISTANCE (76px) and tilts chimes.
+    // Ready phase clamps height at PULL_MAX_DISTANCE (112px) and tilts chimes.
     rerender(
       <BreezePullRefreshHeader
         phase="ready"
-        pullDistance={120}
+        pullDistance={150}
         fetchedCount={null}
         reducedMotion={false}
       />,
     );
-    expect(header.style.height).toBe("76px");
+    expect(header.style.height).toBe("112px");
     expect(screen.getByText("松手同步")).toBeInTheDocument();
     expect(chimeGroups[0]?.style.transform).toBe("rotate(-6deg)");
     expect(chimeGroups[1]?.style.transform).toBe("rotate(5deg)");
@@ -616,12 +632,12 @@ describe("BreezePullRefresh (SVG D1 + desktop wheel gesture)", () => {
     expect(audioCtorSpy).not.toHaveBeenCalled();
     expect(startSpy).not.toHaveBeenCalled();
 
-    // Past-threshold pull (>= 56px) -> triggers refresh and plays wind-chime sound once
-    for (let i = 0; i < 4; i += 1) {
+    // Past-threshold pull (>= 88px) -> triggers refresh and plays wind-chime sound once
+    for (let i = 0; i < 6; i += 1) {
       act(() => {
         container.dispatchEvent(
           new WheelEvent("wheel", {
-            deltaY: -90,
+            deltaY: -130,
             bubbles: true,
             cancelable: true,
           }),
@@ -646,11 +662,11 @@ describe("BreezePullRefresh (SVG D1 + desktop wheel gesture)", () => {
     resetBreezeChimeAudioForTest();
     setBreezePullSoundEnabled(false);
 
-    for (let i = 0; i < 4; i += 1) {
+    for (let i = 0; i < 6; i += 1) {
       act(() => {
         container.dispatchEvent(
           new WheelEvent("wheel", {
-            deltaY: -90,
+            deltaY: -130,
             bubbles: true,
             cancelable: true,
           }),
@@ -678,11 +694,11 @@ describe("BreezePullRefresh (SVG D1 + desktop wheel gesture)", () => {
       clientHeight: 200,
     });
 
-    for (let i = 0; i < 4; i += 1) {
+    for (let i = 0; i < 6; i += 1) {
       act(() => {
         container.dispatchEvent(
           new WheelEvent("wheel", {
-            deltaY: -90,
+            deltaY: -130,
             bubbles: true,
             cancelable: true,
           }),
@@ -724,11 +740,11 @@ describe("BreezePullRefresh (SVG D1 + desktop wheel gesture)", () => {
     );
 
     // Safety timeout fallback resets stuck refreshing state cleanly to idle even if isSyncing stays true
-    for (let i = 0; i < 4; i += 1) {
+    for (let i = 0; i < 6; i += 1) {
       act(() => {
         container.dispatchEvent(
           new WheelEvent("wheel", {
-            deltaY: -90,
+            deltaY: -130,
             bubbles: true,
             cancelable: true,
           }),

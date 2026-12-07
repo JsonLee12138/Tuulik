@@ -2138,6 +2138,51 @@ fn jso451_otp_secret_restricted_to_embedded_bridge_and_copy_stub_fails_closed()
                 .await
                 .expect_err("empty message_id must fail validation");
         assert!(!invalid_err.is_empty());
+
+        // Also test `copy_credential_secret_with_state`:
+        // writes full AI API key to clipboard, returns maskedPreview, and
+        // never leaks plaintext in the returned DTO/JSON.
+        state
+            .bridge
+            .save_credential(&tuulik_core::SaveCredentialRequest {
+                id: "ai-test-key".to_owned(),
+                label: "OpenAI Test".to_owned(),
+                kind: tuulik_core::CredentialKind::AiApiKey,
+                account_or_provider: "openai".to_owned(),
+                secret: "sk-proj-secret-1234567890abcd".to_owned(),
+            })
+            .expect("save ai credential");
+
+        let copy_cred = crate::commands::copy_credential_secret_with_state(
+            &state,
+            "ai-test-key".to_owned(),
+        )
+        .await
+        .expect("copy_credential_secret_with_state");
+        assert!(copy_cred.copied);
+        let preview = copy_cred.masked_preview.as_deref().unwrap_or("");
+        assert!(preview.contains("abcd"));
+        assert!(!preview.contains("secret"));
+        let cred_json = serde_json::to_string(&copy_cred).expect("json");
+        assert!(!cred_json.contains("sk-proj-secret-1234567890abcd"));
+        assert_eq!(
+            clipboard
+                .copied
+                .lock()
+                .expect("lock")
+                .last()
+                .map(String::as_str),
+            Some("sk-proj-secret-1234567890abcd")
+        );
+
+        let missing_cred = crate::commands::copy_credential_secret_with_state(
+            &state,
+            "cred-missing".to_owned(),
+        )
+        .await
+        .expect("missing credential returns copied=false");
+        assert!(!missing_cred.copied);
+        assert!(missing_cred.masked_preview.is_none());
     });
 }
 

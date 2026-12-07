@@ -3,8 +3,10 @@ import { initReactI18next } from "react-i18next";
 
 export const SUPPORTED_LOCALES = ["zh-CN", "en"] as const;
 export type SupportedLocale = (typeof SUPPORTED_LOCALES)[number];
+export type LanguagePreference = SupportedLocale | "system";
 
 export const DEFAULT_LOCALE: SupportedLocale = "zh-CN";
+export const DEFAULT_LANGUAGE_PREFERENCE: LanguagePreference = "system";
 export const LANGUAGE_STORAGE_KEY = "tuulik.locale";
 
 type LocaleModule = Record<string, unknown> | { default?: Record<string, unknown> };
@@ -56,15 +58,35 @@ export function normalizeSupportedLocale(raw: string | null | undefined): Suppor
   return DEFAULT_LOCALE;
 }
 
-export function readStoredLanguage(): SupportedLocale {
-  if (typeof window === "undefined") {
+export function resolveSystemLocale(): SupportedLocale {
+  if (typeof navigator === "undefined") {
     return DEFAULT_LOCALE;
+  }
+  const primary =
+    Array.isArray(navigator.languages) && navigator.languages.length > 0
+      ? navigator.languages[0]
+      : navigator.language;
+  return normalizeSupportedLocale(primary);
+}
+
+export function readLanguagePreference(): LanguagePreference {
+  if (typeof window === "undefined") {
+    return DEFAULT_LANGUAGE_PREFERENCE;
   }
   try {
-    return normalizeSupportedLocale(window.localStorage.getItem(LANGUAGE_STORAGE_KEY));
+    const raw = window.localStorage.getItem(LANGUAGE_STORAGE_KEY);
+    if (!raw || raw.trim() === "" || raw === "system") {
+      return DEFAULT_LANGUAGE_PREFERENCE;
+    }
+    return normalizeSupportedLocale(raw);
   } catch {
-    return DEFAULT_LOCALE;
+    return DEFAULT_LANGUAGE_PREFERENCE;
   }
+}
+
+export function readStoredLanguage(): SupportedLocale {
+  const pref = readLanguagePreference();
+  return pref === "system" ? resolveSystemLocale() : pref;
 }
 
 export function applyDocumentLanguage(locale: SupportedLocale): void {
@@ -74,20 +96,23 @@ export function applyDocumentLanguage(locale: SupportedLocale): void {
   document.documentElement.lang = locale;
 }
 
-export function setAppLanguage(next: SupportedLocale): SupportedLocale {
-  const normalized = normalizeSupportedLocale(next);
+export function setAppLanguage(next: LanguagePreference): SupportedLocale {
+  const pref: LanguagePreference =
+    next === "system" ? "system" : normalizeSupportedLocale(next);
+  const resolved: SupportedLocale =
+    pref === "system" ? resolveSystemLocale() : pref;
   if (typeof window !== "undefined") {
     try {
-      window.localStorage.setItem(LANGUAGE_STORAGE_KEY, normalized);
+      window.localStorage.setItem(LANGUAGE_STORAGE_KEY, pref);
     } catch {
       // Ignore restricted storage environments.
     }
   }
-  applyDocumentLanguage(normalized);
-  if (i18n.language !== normalized) {
-    void i18n.changeLanguage(normalized);
+  applyDocumentLanguage(resolved);
+  if (i18n.language !== resolved) {
+    void i18n.changeLanguage(resolved);
   }
-  return normalized;
+  return resolved;
 }
 
 const { resources, namespaces } = buildLocaleResources();
@@ -114,5 +139,17 @@ applyDocumentLanguage(initialLocale);
 i18n.on("languageChanged", (lng) => {
   applyDocumentLanguage(normalizeSupportedLocale(lng));
 });
+
+if (typeof window !== "undefined") {
+  window.addEventListener("languagechange", () => {
+    if (readLanguagePreference() === "system") {
+      const next = resolveSystemLocale();
+      applyDocumentLanguage(next);
+      if (i18n.language !== next) {
+        void i18n.changeLanguage(next);
+      }
+    }
+  });
+}
 
 export default i18n;

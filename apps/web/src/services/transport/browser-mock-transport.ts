@@ -2,6 +2,7 @@ import type {
   AccountSummary,
   AccountFolderCounts,
   AccountSyncError,
+  AcpConfig,
   AiEngineConfig,
   AiProbeResult,
   AiRoutingStatus,
@@ -11,6 +12,8 @@ import type {
   ApprovalResolutionItem,
   ApprovalReviewWakePayload,
   AuditLogSummary,
+  AuthenticateAcpInput,
+  AuthenticateAcpResult,
   AutostartStatus,
   BatchMessageMutationError,
   BatchMessageMutationResult,
@@ -21,15 +24,20 @@ import type {
   CleanupPlan,
   CleanupSenderBucket,
   CliInstallStatus,
+  CopyCredentialSecretInput,
+  CopyCredentialSecretResult,
   CopyMessageOtpInput,
   CopyMessageOtpResult,
   CorrectionMemorySummary,
   CreateAccountInput,
+  CreateCategoryInput,
   CredentialSummary,
   DaemonEventPayload,
   DaemonStatus,
   DeleteAccountInput,
   DeleteAccountResult,
+  DeleteCategoryInput,
+  DeleteCategoryResult,
   DeleteCredentialInput,
   DeleteCredentialResult,
   DeleteRuleInput,
@@ -46,6 +54,8 @@ import type {
   GetMessageDetailInput,
   GetOutboundReplyInput,
   HardRuleSummary,
+  ListAiModelsInput,
+  ListAiModelsResult,
   ListAuditLogsInput,
   ListAuditLogsResult,
   ListDigestBatchInput,
@@ -67,8 +77,11 @@ import type {
   MessageSummary,
   NotificationNavigationEvent,
   NotificationPolicy,
+  OpenOsNotificationSettingsResult,
   OsNotificationPermissionStatus,
   PlanCleanupInput,
+  ProbeAcpConnectionInput,
+  ProbeAcpConnectionResult,
   ProbeAiSlotInput,
   ProviderDetection,
   RecordMessageBehaviorInput,
@@ -81,6 +94,7 @@ import type {
   RollbackDistillationRunResult,
   RuleListResponse,
   RunDistillationInput,
+  SaveAcpConfigInput,
   SaveAiConfigInput,
   SaveApprovalPolicyInput,
   SaveCredentialInput,
@@ -103,6 +117,7 @@ import type {
   UndoAuditActionResult,
   UnsubscribeSenderInput,
   UnsubscribeSenderResult,
+  UpdateCategoryInput,
   UserProfilePrompt,
 } from "./types";
 
@@ -121,6 +136,7 @@ export interface BrowserMockTransportOptions {
   whitelistedSenders?: string[];
   syncErrors?: AccountSyncError[];
   aiConfig?: AiEngineConfig;
+  acpConfig?: AcpConfig;
   hardRules?: HardRuleSummary[];
   correctionMemories?: CorrectionMemorySummary[];
   pendingNotificationTarget?: NotificationNavigationEvent | null;
@@ -208,7 +224,11 @@ export const DEFAULT_MOCK_CATEGORIES: CategorySummary[] = [
   {
     id: "verification",
     name: "验证码与安全告警",
+    descriptionPrompt: "一次性登录验证码、安全告警与登录风控提醒",
     defaultUrgency: "instant",
+    defaultMerge: false,
+    isBuiltin: true,
+    sortOrder: 0,
     unreadCount: 2,
     totalCount: 46,
     colorToken: "rose",
@@ -216,7 +236,11 @@ export const DEFAULT_MOCK_CATEGORIES: CategorySummary[] = [
   {
     id: "work",
     name: "核心工作往来",
+    descriptionPrompt: "同事、客户、会议排期与正式项目协作邮件",
     defaultUrgency: "digest",
+    defaultMerge: false,
+    isBuiltin: true,
+    sortOrder: 1,
     unreadCount: 2,
     totalCount: 194,
     colorToken: "sky",
@@ -224,7 +248,11 @@ export const DEFAULT_MOCK_CATEGORIES: CategorySummary[] = [
   {
     id: "collab",
     name: "代码与协作动态",
+    descriptionPrompt: "GitHub / Linear / CI 构建与代码审阅通知",
     defaultUrgency: "digest",
+    defaultMerge: true,
+    isBuiltin: true,
+    sortOrder: 2,
     unreadCount: 1,
     totalCount: 512,
     colorToken: "indigo",
@@ -232,7 +260,11 @@ export const DEFAULT_MOCK_CATEGORIES: CategorySummary[] = [
   {
     id: "finance",
     name: "账单与云资源",
+    descriptionPrompt: "银行账单、电子发票、云资源账单与续费告警",
     defaultUrgency: "digest",
+    defaultMerge: true,
+    isBuiltin: true,
+    sortOrder: 3,
     unreadCount: 2,
     totalCount: 128,
     colorToken: "amber",
@@ -240,7 +272,11 @@ export const DEFAULT_MOCK_CATEGORIES: CategorySummary[] = [
   {
     id: "newsletter",
     name: "订阅与技术周刊",
+    descriptionPrompt: "技术期刊、博客更新与长文订阅内容",
     defaultUrgency: "silent",
+    defaultMerge: true,
+    isBuiltin: true,
+    sortOrder: 4,
     unreadCount: 1,
     totalCount: 318,
     colorToken: "teal",
@@ -248,7 +284,11 @@ export const DEFAULT_MOCK_CATEGORIES: CategorySummary[] = [
   {
     id: "promo",
     name: "营销推广",
+    descriptionPrompt: "促销活动、优惠券、产品推介与商业营销",
     defaultUrgency: "silent",
+    defaultMerge: true,
+    isBuiltin: true,
+    sortOrder: 5,
     unreadCount: 1,
     totalCount: 842,
     colorToken: "slate",
@@ -300,6 +340,7 @@ export const DEFAULT_MOCK_CREDENTIALS: CredentialSummary[] = [
     accountOrProvider: "alex.chen@gmail.com",
     updatedAt: "2026-12-03T10:15:00+08:00",
     configured: true,
+    maskedPreview: "ya29••••t9kL",
   },
   {
     id: "mail.netease163.billing",
@@ -308,6 +349,7 @@ export const DEFAULT_MOCK_CREDENTIALS: CredentialSummary[] = [
     accountOrProvider: "alex_ops@163.com",
     updatedAt: "2026-12-02T19:40:00+08:00",
     configured: true,
+    maskedPreview: "NTE1••••m8Qp",
   },
   {
     id: "ai.openai.generative",
@@ -316,8 +358,21 @@ export const DEFAULT_MOCK_CREDENTIALS: CredentialSummary[] = [
     accountOrProvider: "OpenAI · gpt-4.1-mini",
     updatedAt: "2026-12-01T08:30:00+08:00",
     configured: true,
+    maskedPreview: "sk-p••••4a9z",
   },
 ];
+
+export const DEFAULT_MOCK_ACP_CONFIG: AcpConfig = {
+  enabled: false,
+  agentPreset: "agy",
+  command: "agy",
+  args: ["acp"],
+  workingDir: null,
+  systemPrompt: "",
+  forwardAnalyzedNotifications: true,
+  forwardEveryMessageUpdate: false,
+  allowVerificationCodes: false,
+};
 
 export const DEFAULT_MOCK_AI_CONFIG: AiEngineConfig = {
   decisionSlot: {
@@ -1571,6 +1626,7 @@ export class BrowserMockTransport implements TuulikTransport {
   private pendingApprovals: ApprovalProposalSummary[];
   private aiRoutingStatus: AiRoutingStatus;
   private credentials: CredentialSummary[];
+  private readonly credentialSecrets = new Map<string, string>();
   private messages: MessageDetail[];
   private trashedMessages: MessageDetail[];
   private archivedMessages: MessageDetail[];
@@ -1582,6 +1638,7 @@ export class BrowserMockTransport implements TuulikTransport {
   private readonly whitelistedSenders: Set<string>;
   private readonly syncErrors: AccountSyncError[];
   private aiConfig: AiEngineConfig;
+  private acpConfig: AcpConfig;
   private hardRules: HardRuleSummary[];
   private correctionMemories: CorrectionMemorySummary[];
   private notificationPolicy: NotificationPolicy;
@@ -1649,6 +1706,11 @@ export class BrowserMockTransport implements TuulikTransport {
     this.credentials = (options.credentials ?? DEFAULT_MOCK_CREDENTIALS).map((item) => ({
       ...item,
     }));
+    for (const item of this.credentials) {
+      if (item.configured && !this.credentialSecrets.has(item.id)) {
+        this.credentialSecrets.set(item.id, `mock-secret-${item.id}`);
+      }
+    }
     this.messages = (options.messages ?? createDefaultMockMessages()).map((item) =>
       cloneMessageDetail({ ...item, folderRole: item.folderRole ?? "inbox" }),
     );
@@ -1668,6 +1730,7 @@ export class BrowserMockTransport implements TuulikTransport {
     );
     this.syncErrors = (options.syncErrors ?? []).map((item) => ({ ...item }));
     this.aiConfig = cloneAiEngineConfig(options.aiConfig ?? DEFAULT_MOCK_AI_CONFIG);
+    this.acpConfig = cloneMockAcpConfig(options.acpConfig ?? DEFAULT_MOCK_ACP_CONFIG);
     this.hardRules = (options.hardRules ?? DEFAULT_MOCK_HARD_RULES).map((item) => ({
       ...item,
     }));
@@ -1911,6 +1974,113 @@ export class BrowserMockTransport implements TuulikTransport {
     return this.categories.map((category) => ({ ...category }));
   }
 
+  async createCategory(input: CreateCategoryInput): Promise<CategorySummary> {
+    await wait(this.delayMs);
+    this.maybeThrow("createCategory");
+    const name = input.name.trim();
+    if (!name) {
+      throw new Error("分类名称不能为空");
+    }
+    const baseSlug =
+      name
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, "-")
+        .replace(/^-|-$/g, "") || `cat-${Date.now()}`;
+    const candidateId = input.id?.trim() || baseSlug;
+    if (this.categories.some((cat) => cat.id === candidateId)) {
+      throw new Error("该分类已存在");
+    }
+    const created: CategorySummary = {
+      id: candidateId,
+      name,
+      descriptionPrompt: input.descriptionPrompt?.trim() ?? "",
+      defaultUrgency: input.defaultUrgency,
+      defaultMerge: input.defaultMerge ?? false,
+      colorToken: input.colorToken?.trim() || "sky",
+      isBuiltin: false,
+      sortOrder: input.sortOrder ?? this.categories.length,
+      unreadCount: 0,
+      totalCount: 0,
+    };
+    this.categories = [...this.categories, created];
+    return { ...created };
+  }
+
+  async updateCategory(input: UpdateCategoryInput): Promise<CategorySummary> {
+    await wait(this.delayMs);
+    this.maybeThrow("updateCategory");
+    const idx = this.categories.findIndex((c) => c.id === input.categoryId);
+    if (idx < 0) {
+      throw new Error("未找到指定分类");
+    }
+    const current = this.categories[idx]!;
+    const updated: CategorySummary = {
+      ...current,
+      name: input.name?.trim() || current.name,
+      descriptionPrompt:
+        input.descriptionPrompt !== undefined && input.descriptionPrompt !== null
+          ? input.descriptionPrompt.trim()
+          : current.descriptionPrompt,
+      defaultUrgency: input.defaultUrgency ?? current.defaultUrgency,
+      defaultMerge:
+        input.defaultMerge !== undefined && input.defaultMerge !== null
+          ? input.defaultMerge
+          : current.defaultMerge,
+      colorToken: input.colorToken?.trim() || current.colorToken,
+      sortOrder:
+        input.sortOrder !== undefined && input.sortOrder !== null
+          ? input.sortOrder
+          : current.sortOrder,
+    };
+    this.categories = [
+      ...this.categories.slice(0, idx),
+      updated,
+      ...this.categories.slice(idx + 1),
+    ];
+    return { ...updated };
+  }
+
+  async deleteCategory(input: DeleteCategoryInput): Promise<DeleteCategoryResult> {
+    await wait(this.delayMs);
+    this.maybeThrow("deleteCategory");
+    if (this.categories.length <= 1) {
+      throw new Error("至少保留一个分类");
+    }
+    const targetIdx = this.categories.findIndex((c) => c.id === input.categoryId);
+    if (targetIdx < 0) {
+      throw new Error("未找到指定分类");
+    }
+    const remaining = this.categories.filter((c) => c.id !== input.categoryId);
+    const fallback =
+      (input.fallbackCategoryId
+        ? remaining.find((c) => c.id === input.fallbackCategoryId)
+        : undefined) ??
+      remaining.find((c) => c.id === "work") ??
+      remaining[0]!;
+
+    let reassigned = 0;
+    const reassign = (items: MessageDetail[]) =>
+      items.map((msg) => {
+        if (msg.categoryId === input.categoryId) {
+          reassigned += 1;
+          return { ...msg, categoryId: fallback.id };
+        }
+        return msg;
+      });
+    this.messages = reassign(this.messages);
+    this.archivedMessages = reassign(this.archivedMessages);
+    this.trashedMessages = reassign(this.trashedMessages);
+    this.spamMessages = reassign(this.spamMessages);
+    this.categories = remaining;
+    this.recalculateUnreadCounts();
+    return {
+      deleted: true,
+      categoryId: input.categoryId,
+      fallbackCategoryId: fallback.id,
+      reassignedMessageCount: reassigned,
+    };
+  }
+
   async listPendingApprovals(): Promise<ApprovalProposalSummary[]> {
     await wait(this.delayMs);
     this.maybeThrow("listPendingApprovals");
@@ -1940,6 +2110,8 @@ export class BrowserMockTransport implements TuulikTransport {
       throw new Error("凭据字段不能为空，请检查后重试");
     }
 
+    const maskedPreview = maskMockSecretPreview(input.secret);
+    this.credentialSecrets.set(id, input.secret);
     const summary: CredentialSummary = {
       id,
       label,
@@ -1947,6 +2119,7 @@ export class BrowserMockTransport implements TuulikTransport {
       accountOrProvider,
       updatedAt: new Date().toISOString(),
       configured: true,
+      maskedPreview,
     };
 
     const existingIndex = this.credentials.findIndex((item) => item.id === id);
@@ -1965,7 +2138,37 @@ export class BrowserMockTransport implements TuulikTransport {
     const targetId = input.id.trim();
     const prevLength = this.credentials.length;
     this.credentials = this.credentials.filter((item) => item.id !== targetId);
+    this.credentialSecrets.delete(targetId);
     return { deleted: this.credentials.length < prevLength };
+  }
+
+  async copyCredentialSecret(
+    input: CopyCredentialSecretInput,
+  ): Promise<CopyCredentialSecretResult> {
+    await wait(this.delayMs);
+    this.maybeThrow("copyCredentialSecret");
+    const id = input.id.trim();
+    const cred = this.credentials.find((item) => item.id === id);
+    if (!cred) {
+      return { copied: false, maskedPreview: null };
+    }
+    const secret =
+      this.credentialSecrets.get(id) ?? cred.maskedPreview ?? `secret-${id}`;
+    if (
+      typeof navigator !== "undefined" &&
+      navigator.clipboard &&
+      typeof navigator.clipboard.writeText === "function"
+    ) {
+      try {
+        await navigator.clipboard.writeText(secret);
+      } catch {
+        // Ignore browser clipboard permission denials in mock mode.
+      }
+    }
+    return {
+      copied: true,
+      maskedPreview: cred.maskedPreview ?? maskMockSecretPreview(secret),
+    };
   }
 
   async detectMailProvider(input: DetectMailProviderInput): Promise<ProviderDetection> {
@@ -2577,6 +2780,128 @@ export class BrowserMockTransport implements TuulikTransport {
         };
       }
     }
+  }
+
+  async getAcpConfig(): Promise<AcpConfig> {
+    await wait(this.delayMs);
+    this.maybeThrow("getAcpConfig");
+    return cloneMockAcpConfig(this.acpConfig);
+  }
+
+  async saveAcpConfig(input: SaveAcpConfigInput): Promise<AcpConfig> {
+    await wait(this.delayMs);
+    this.maybeThrow("saveAcpConfig");
+    const command = input.command.trim();
+    if (input.enabled && !command) {
+      throw new Error("启用 ACP 时必须填写 Agent 命令");
+    }
+    const next: AcpConfig = {
+      enabled: Boolean(input.enabled),
+      agentPreset: input.agentPreset,
+      command,
+      args: input.args.map((a) => a.trim()).filter(Boolean),
+      workingDir: input.workingDir?.trim() || null,
+      systemPrompt: input.systemPrompt,
+      forwardAnalyzedNotifications: Boolean(input.forwardAnalyzedNotifications),
+      forwardEveryMessageUpdate: Boolean(input.forwardEveryMessageUpdate),
+      allowVerificationCodes: Boolean(input.allowVerificationCodes),
+    };
+    this.acpConfig = cloneMockAcpConfig(next);
+    return cloneMockAcpConfig(next);
+  }
+
+  async probeAcpConnection(
+    input: ProbeAcpConnectionInput = {},
+  ): Promise<ProbeAcpConnectionResult> {
+    await wait(this.delayMs);
+    this.maybeThrow("probeAcpConnection");
+    const cfg = input.config ?? this.acpConfig;
+    const command = cfg.command.trim();
+    if (!command) {
+      return {
+        ok: false,
+        agentName: null,
+        agentVersion: null,
+        protocolVersion: null,
+        latencyMs: 0,
+        message: "ACP 命令为空，无法探测连接。",
+        authenticated: false,
+        authMethods: [],
+        resolvedCommand: null,
+      };
+    }
+    const authMethods =
+      cfg.agentPreset === "agy"
+        ? [
+            {
+              id: "oauth-personal",
+              name: "Log in with Google",
+              description: "Log in with your Google account",
+            },
+            {
+              id: "gemini-api-key",
+              name: "Gemini API key",
+              description: "Use an API key with Gemini Developer API",
+            },
+          ]
+        : [];
+    return {
+      ok: true,
+      agentName: `${cfg.agentPreset} (${command})`,
+      agentVersion: "1.0.0-mock",
+      protocolVersion: "1",
+      latencyMs: 42,
+      message: `ACP 握手成功（${command}）。`,
+      authenticated: true,
+      authMethods,
+      resolvedCommand: command,
+    };
+  }
+
+  async listAiModels(input: ListAiModelsInput): Promise<ListAiModelsResult> {
+    await wait(this.delayMs);
+    this.maybeThrow("listAiModels");
+    if (!input.endpoint.trim()) {
+      throw new Error("API Base URL 不能为空");
+    }
+    const byProvider: Record<string, string[]> = {
+      openai: ["gpt-4.1-mini", "gpt-4.1", "gpt-4o-mini"],
+      anthropic: ["claude-3-5-sonnet-latest", "claude-3-7-sonnet-latest"],
+      openaiCompatible: [
+        "mimo-v2.6-flash",
+        "gpt-4.1-mini",
+        "deepseek-chat",
+        "qwen-plus",
+      ],
+      ollama: ["qwen2.5:7b-instruct", "llama3.1:8b"],
+      jevApi: ["gpt-4.1-nano", "qwen-turbo-latest"],
+      layaLocal: ["laya-modernbert-email-v1"],
+    };
+    return {
+      models: byProvider[input.provider] ?? ["gpt-4.1-mini"],
+      latencyMs: 36,
+    };
+  }
+
+  async authenticateAcpAgent(
+    input: AuthenticateAcpInput,
+  ): Promise<AuthenticateAcpResult> {
+    await wait(this.delayMs);
+    this.maybeThrow("authenticateAcpAgent");
+    if (!input.methodId.trim()) {
+      return {
+        ok: false,
+        authenticated: false,
+        methodId: "",
+        message: "请选择认证方式",
+      };
+    }
+    return {
+      ok: true,
+      authenticated: true,
+      methodId: input.methodId.trim(),
+      message: `ACP 登录成功（${input.methodId.trim()}）。`,
+    };
   }
 
   async listRules(): Promise<RuleListResponse> {
@@ -3863,6 +4188,14 @@ export class BrowserMockTransport implements TuulikTransport {
     return this.osNotificationPermissionStatus;
   }
 
+  async openOsNotificationSettings(): Promise<OpenOsNotificationSettingsResult> {
+    await wait(this.delayMs);
+    this.maybeThrow("openOsNotificationSettings");
+    return {
+      opened: this.osNotificationPermissionStatus !== "unsupported",
+    };
+  }
+
   async sendQuickReply(input: SendQuickReplyInput): Promise<SendQuickReplyResult> {
     await wait(this.delayMs);
     this.maybeThrow("sendQuickReply");
@@ -4153,4 +4486,23 @@ function normalizeMockAccountId(accountId?: string): string | null {
     return null;
   }
   return trimmed;
+}
+
+function cloneMockAcpConfig(cfg: AcpConfig): AcpConfig {
+  return {
+    ...cfg,
+    args: [...cfg.args],
+  };
+}
+
+function maskMockSecretPreview(secret: string): string {
+  const chars = Array.from(secret);
+  const len = chars.length;
+  if (len <= 6) {
+    return "••••";
+  }
+  if (len <= 12) {
+    return `${chars.slice(0, 2).join("")}••••${chars.slice(len - 2).join("")}`;
+  }
+  return `${chars.slice(0, 4).join("")}••••${chars.slice(len - 4).join("")}`;
 }

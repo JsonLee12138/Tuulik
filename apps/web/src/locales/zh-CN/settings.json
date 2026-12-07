@@ -125,6 +125,15 @@
           "description": "低眩光暗色桌面工作台，适合夜间或暗光环境阅读"
         }
       }
+    },
+    "remoteImages": {
+      "title": "邮件正文远程图片加载",
+      "enabledBadge": "默认加载",
+      "disabledBadge": "默认阻断",
+      "description": "控制是否在打开邮件正文时自动加载外链图片；设为默认不加载可防止追踪像素。",
+      "toggleTitle": "默认加载远程图片",
+      "toggleDescription": "关闭后将在每封含外链图片的邮件顶部显示防追踪提示，支持单封邮件按需放行。",
+      "switchAria": "默认加载远程图片开关"
     }
   },
   "credentials": {
@@ -153,6 +162,15 @@
       "updateAria": "更新凭据 {{label}}",
       "updateButton": "更新",
       "deleteAria": "删除凭据 {{label}}",
+      "maskedPreviewAria": "凭据 {{label}} 脱敏预览",
+      "copyAria": "复制凭据 {{label}}",
+      "copyButton": "复制",
+      "copiedButton": "已复制",
+      "copyUnavailableTitle": "当前凭据暂无可复制的密钥",
+      "copySuccessTitle": "已复制到剪贴板",
+      "copySuccessDesc": "已安全复制「{{label}}」的密钥到系统剪贴板。",
+      "copySuccessDescWithPreview": "已复制「{{label}}」（{{preview}}）到系统剪贴板。",
+      "copyErrorTitle": "复制凭据失败",
       "redactedNote": "明文已脱敏（仅后端持有密文）",
       "updatedAt": "更新于 {{time}}"
     },
@@ -218,6 +236,7 @@
       "providerAria": "System 1 决策提供方",
       "credentialAria": "System 1 关联凭据",
       "credentialEmpty": "不关联凭据（本地免密钥）",
+      "inlineApiKeyAria": "直接输入 System 1 API Key",
       "endpointLabel": "服务端点",
       "endpointAria": "System 1 服务端点",
       "modelLabel": "模型标识",
@@ -243,6 +262,7 @@
       "cliPresetAria": "AI CLI 预设",
       "credentialAria": "System 2 关联凭据",
       "credentialEmpty": "不关联凭据（Ollama / 本地免密钥）",
+      "inlineApiKeyAria": "直接输入 System 2 API Key",
       "cliCommandLabel": "CLI 命令路径或名称",
       "cliCommandAria": "AI CLI 命令路径",
       "cliCommandPlaceholder": "例如 agy / codex / /usr/local/bin/my-ai-cli",
@@ -279,7 +299,77 @@
       "unavailableLabel": "连接不可用",
       "discoveredModels": "探测到可用模型（点击快速选用）：",
       "discoveredCliTargets": "探测到可用 CLI 目标："
+    },
+    "inlineApiKey": {
+      "label": "直接输入或更新 API Key（保存配置时自动加密存入凭据）",
+      "enterPlaceholder": "输入 API Key（例如 sk-...）",
+      "rotatePlaceholder": "输入新的 API Key 以覆盖当前绑定凭据"
+    },
+    "models": {
+      "refreshTooltip": "根据当前 API Key 和端点拉取可用模型列表",
+      "loadingLabel": "正在拉取可用模型...",
+      "emptyHint": "暂无远程模型列表，可直接手动输入模型 ID",
+      "countHint": "已获取 {{count}} 个可选模型，可直接点选或手动输入。"
     }
+  },
+  "acp": {
+    "title": "ACP 外部智能体桥接 (Agent Client Protocol)",
+    "description": "将风铃分析后的通知与邮件实时更新通过标准 ACP（stdio JSON-RPC 2.0）推送给本地编码或助理智能体（如 AGY / Codex / Claude / Grok）。",
+    "enabled": "已启用",
+    "disabled": "未启用",
+    "loadingLabel": "正在读取 ACP 配置",
+    "loadErrorTitle": "读取 ACP 配置失败",
+    "loadErrorFallback": "无法读取 ACP 配置，请稍后重试。",
+    "saveErrorTitle": "保存 ACP 配置失败",
+    "saveErrorFallback": "保存 ACP 配置失败，请检查命令参数后重试。",
+    "probeErrorFallback": "ACP 握手测试失败，请确认目标命令行已在 PATH 中可用。",
+    "toastSavedTitle": "ACP 配置已保存",
+    "toastSavedDescription": "外部智能体事件转发与验证码隐私保护设置已生效。",
+    "enableSwitchTitle": "启用 ACP 外部智能体转发",
+    "enableSwitchDescription": "开启后，后台守护进程将按下方规则向配置的 Agent 发送结构化邮件事件。",
+    "enableSwitchAria": "启用 ACP 外部智能体转发",
+    "presetLabel": "Agent 预设",
+    "presetAria": "选择 ACP Agent 预设",
+    "presets": {
+      "agy": "AGY (agy acp)",
+      "codex": "Codex (codex-acp)",
+      "claude": "Claude Code (claude-code-acp)",
+      "grok": "Grok (grok --acp)",
+      "custom": "自定义命令"
+    },
+    "commandLabel": "可执行命令",
+    "commandAria": "ACP 可执行命令",
+    "argsLabel": "命令行参数（空格分隔）",
+    "argsAria": "ACP 命令行参数",
+    "workingDirLabel": "工作目录（可选）",
+    "workingDirAria": "ACP 工作目录",
+    "workingDirPlaceholder": "留空则使用默认工作目录",
+    "systemPromptLabel": "ACP 全局提示词",
+    "systemPromptAria": "ACP 全局提示词",
+    "systemPromptPlaceholder": "输入附带给 ACP Agent 的系统提示词或处理约束（最多 4000 字符）",
+    "probeButton": "测试 ACP 握手连接",
+    "probing": "握手中...",
+    "resolvedCommandLabel": "解析到的可执行路径",
+    "authenticatedBadge": "已登录",
+    "unauthenticatedBadge": "需登录",
+    "authMethodLabel": "登录认证方式",
+    "authMethodAria": "选择 ACP 登录认证方式",
+    "loginButton": "登录 ACP Agent",
+    "loggingIn": "正在登录...",
+    "loginSuccessTitle": "ACP 登录成功",
+    "loginErrorTitle": "ACP 登录失败",
+    "eventsTitle": "推送范围与隐私护栏",
+    "eventsDescription": "精确控制哪些后台事件与邮件内容允许转发给 ACP Agent（历史回溯同步绝不推送）。",
+    "forwardNotificationsLabel": "推送分析后的风铃通知",
+    "forwardNotificationsDesc": "即时通知与定时合并摘要完成分析并触发时，推送给 ACP Agent。",
+    "forwardUpdatesLabel": "推送每条消息更新",
+    "forwardUpdatesDesc": "新邮件分流完成以及已读、星标、分类改判或清理等状态变更时实时推送。",
+    "allowOtpLabel": "允许向 ACP 发送验证码邮件",
+    "allowOtpDesc": "默认关闭以保护一次性验证码与账号安全；仅在明确信任当前 Agent 时开启。",
+    "otpWarningTitle": "验证码转发已开启",
+    "otpWarningDesc": "包含 OTP 验证码与安全告警的邮件将进入 ACP Prompt，请确保所连接 Agent 具备可信安全边界。",
+    "savedStatus": "ACP 配置已与本地守护进程同步",
+    "saveButton": "保存 ACP 配置"
   },
   "notifications": {
     "loadingLabel": "风铃通知策略加载中",
@@ -588,8 +678,6 @@
   "page": {
     "returnToInbox": "返回收件箱",
     "headerTitle": "Tuulik 设置 · {{label}}",
-    "switchLightTheme": "切换为浅色主题",
-    "switchDarkTheme": "切换为深色主题",
     "sidebarAriaLabel": "设置分类导航",
     "menuAriaLabel": "设置菜单",
     "eyebrow": "偏好与控制面板"
@@ -615,6 +703,11 @@
       "shortLabel": "AI 引擎",
       "description": "配置 L1 DecisionSlot（Laya/Jev）与 L2 GenerativeSlot 双槽位路由"
     },
+    "acp": {
+      "label": "ACP 智能体",
+      "shortLabel": "ACP",
+      "description": "配置 Agent Client Protocol（AGY / Codex / Claude / Grok）推送与验证码隐私护栏"
+    },
     "notifications": {
       "label": "风铃通知策略",
       "shortLabel": "通知策略",
@@ -636,6 +729,9 @@
     "credentialSaveFailed": "凭据保存失败，请稍后重试",
     "credentialSaveInFlight": "凭据保存正在进行中，请勿重复提交",
     "credentialDeleteFailed": "删除凭据失败，请稍后重试",
+    "credentialCopyFailed": "复制凭据失败，请稍后重试",
+    "acpConfigSaveFailed": "保存 ACP 配置失败，请稍后重试",
+    "acpProbeFailed": "测试 ACP 连接失败，请确认命令可用后重试",
     "accountAddFailed": "添加邮箱账号失败，请检查配置与凭据后重试",
     "accountAddInFlight": "正在添加邮箱账号，请勿重复提交",
     "connectionTestFailed": "连接测试失败，请检查服务器参数与凭据",
