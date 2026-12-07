@@ -38,9 +38,12 @@ pub use analytics::{
     MIN_STATS_WINDOW_DAYS, MessageBehaviorRecord, RichAnalysisRecord,
 };
 pub use approval::{
-    ApprovalPolicyDto, BatchedApprovalPolicy, DEFAULT_PROPOSAL_TTL_SECS,
+    ApprovalPolicyDto, ApprovalReviewTrigger, ApprovalSchedulerWake,
+    BatchedApprovalPolicy, DEFAULT_PROPOSAL_TTL_SECS,
     DEFAULT_THRESHOLD_COOLDOWN_SECS, MCP_TOOL_CATALOG, McpCallDecision,
-    McpToolSpec, evaluate_mcp_tool_call, lookup_mcp_tool,
+    McpToolSpec, SaveApprovalPolicyRequest, UrgentPromptEligibility,
+    evaluate_mcp_tool_call, evaluate_urgent_prompt_eligibility,
+    lookup_mcp_tool, validate_save_approval_policy,
 };
 pub use bell::{
     BellMailEvent, BellRouteOutcome, DigestBufferItem, DigestFlushOutcome,
@@ -51,8 +54,10 @@ pub use bell::{
     flush_digest_buffer_if_due, is_in_quiet_hours, prepare_bell_dispatch,
     prepare_due_digest_batch, prepare_due_digest_flush,
 };
+pub use cleanup::approval_exec::McpUnsubscribePrepareOutcome;
 pub use cleanup::{
-    DEFAULT_MUTATION_MAX_RETRIES, MessageProtectionCheck,
+    DEFAULT_MUTATION_MAX_RETRIES, McpHighRiskUnsubscribePayload,
+    MessageProtectionCheck, PreparedMcpUnsubscribe,
     compute_mutation_backoff_secs, compute_mutation_idempotency_key,
     is_sender_whitelisted,
 };
@@ -155,7 +160,7 @@ pub use mcp::{
     McpToolError, McpTrashMessagesRequest, McpUpdateCategoryRequest,
     PROTOCOL_VERSION, ServiceMcpBackend, UndoAuditActionRequest,
     UndoAuditActionResponseDto, UndoAuditStatus, dispatch_storage_l1_tool,
-    dispatch_storage_mcp_tool,
+    dispatch_storage_mcp_tool, dispatch_storage_mcp_tool_with_gui,
 };
 pub use sanitizer::{
     SanitizedHtmlResult, render_plaintext_as_email_document,

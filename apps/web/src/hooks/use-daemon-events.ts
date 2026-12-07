@@ -1,5 +1,6 @@
 import { useEffect, useRef } from "react";
 import { useQueryClient } from "@tanstack/react-query";
+import { useRouter } from "@tanstack/react-router";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { toast } from "@/components/ui/toast";
 import { formatDaemonNotificationDescription } from "@/lib/format";
@@ -8,6 +9,7 @@ import { tuulikQueryKeys } from "@/services/queries/workbench";
 import {
   isTauriRuntime,
   type AccountSummary,
+  type ApprovalReviewWakePayload,
   type DaemonEventPayload,
   type FolderSyncPhase,
 } from "@/services/transport";
@@ -54,6 +56,42 @@ function notifyFolderSyncListeners(event: FolderSyncEventNotification): void {
   }
 }
 
+export type ApprovalReviewRequestedListener = (
+  wake: ApprovalReviewWakePayload,
+) => void;
+
+const approvalReviewListeners = new Set<ApprovalReviewRequestedListener>();
+let pendingApprovalReviewWake: ApprovalReviewWakePayload | null = null;
+
+/**
+ * Subscribe to `approvalReviewRequested` wakes bridged from the desktop/daemon
+ * event bus so an active workbench opens the batched review sheet immediately.
+ */
+export function subscribeApprovalReviewRequested(
+  listener: ApprovalReviewRequestedListener,
+): () => void {
+  approvalReviewListeners.add(listener);
+  return () => {
+    approvalReviewListeners.delete(listener);
+  };
+}
+
+/**
+ * Consume a pending approval review wake latched while the workbench route was
+ * unmounted (for instance while the user was viewing `/settings`).
+ */
+export function consumePendingApprovalReviewWake(): ApprovalReviewWakePayload | null {
+  const wake = pendingApprovalReviewWake;
+  pendingApprovalReviewWake = null;
+  return wake;
+}
+
+function notifyApprovalReviewListeners(wake: ApprovalReviewWakePayload): void {
+  for (const listener of Array.from(approvalReviewListeners)) {
+    listener(wake);
+  }
+}
+
 interface PendingInvalidations {
   all: boolean;
   accounts: boolean;
@@ -88,6 +126,14 @@ export interface UseDaemonEventsOptions {
 export function useDaemonEvents(options: UseDaemonEventsOptions = {}): void {
   const transport = useTuulikTransport();
   const queryClient = useQueryClient();
+  const maybeRouter = useRouter({ warn: false }) as
+    | ReturnType<typeof useRouter>
+    | undefined;
+  const routerRef = useRef(maybeRouter);
+
+  useEffect(() => {
+    routerRef.current = maybeRouter;
+  }, [maybeRouter]);
   const hasMockSubscriber = typeof transport.subscribeDaemonEvents === "function";
   const enabled =
     options.enabled ??
@@ -266,6 +312,31 @@ export function useDaemonEvents(options: UseDaemonEventsOptions = {}): void {
               payload.description,
             ),
           });
+          return;
+        }
+        case "approvalReviewRequested": {
+          const wake: ApprovalReviewWakePayload = {
+            trigger: payload.trigger,
+            proposalIds: payload.proposalIds,
+            pendingCount: payload.pendingCount,
+            urgent: payload.urgent,
+          };
+          void Promise.all([
+            queryClient.invalidateQueries({
+              queryKey: tuulikQueryKeys.pendingApprovals(),
+            }),
+            queryClient.invalidateQueries({
+              queryKey: tuulikQueryKeys.daemonStatus(),
+            }),
+          ]);
+          if (approvalReviewListeners.size > 0) {
+            notifyApprovalReviewListeners(wake);
+          } else {
+            pendingApprovalReviewWake = wake;
+            if (routerRef.current?.navigate) {
+              void routerRef.current.navigate({ to: "/" });
+            }
+          }
           return;
         }
         case "folderSyncStateChanged": {

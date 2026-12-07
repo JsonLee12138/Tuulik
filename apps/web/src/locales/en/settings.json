@@ -318,7 +318,51 @@
       "bypassSilentDescription": "Keep one-time verification codes on Instant delivery even if the sender or category is silenced."
     },
     "savedStatus": "Policy is active and synced",
-    "saveButton": "Save Policy"
+    "saveButton": "Save Policy",
+    "approvalPolicy": {
+      "title": "Batched Review Schedule",
+      "description": "Configure scheduled review windows, queue thresholds, and rate limits for live high-priority confirmation prompts.",
+      "loadingLabel": "Loading review schedule policy",
+      "loadErrorTitle": "Failed to load review schedule",
+      "loadErrorFallback": "Unable to load review schedule policy. Please try again shortly.",
+      "reviewWindowsLabel": "Daily fixed review windows (local 24-hour HH:mm)",
+      "reviewWindowsHint": "Opens one calm batched review reminder at each window when pending proposals exist; never repeats within the same minute.",
+      "windowInputAria": "Add review window",
+      "windowPlaceholder": "e.g. 09:30",
+      "addWindowButton": "Add review window",
+      "windowsListAria": "Configured review windows",
+      "removeWindowAria": "Remove review window {{time}}",
+      "noWindows": "No fixed windows configured; backlog threshold alerts remain active below.",
+      "windowFormatError": "Use 24-hour HH:mm format (e.g. 09:30 or 18:00)",
+      "windowLimitError": "Up to {{max}} review windows are supported",
+      "batchThresholdLabel": "Pending backlog threshold",
+      "batchThresholdAria": "Pending proposals threshold",
+      "batchThresholdHint": "Prompt for batched review once pending proposals reach this count (1 to 100).",
+      "batchThresholdUnit": "proposals",
+      "thresholdError": "Threshold must be an integer between 1 and 100",
+      "thresholdCooldownLabel": "Threshold alert cooldown",
+      "thresholdCooldownAria": "Threshold cooldown in minutes",
+      "thresholdCooldownHint": "Minimum interval between backlog threshold prompts (1 to 1440 minutes).",
+      "minutesUnit": "min",
+      "thresholdCooldownError": "Threshold cooldown must be an integer between 1 and 1440 minutes",
+      "allowUrgentLabel": "Allow urgent live confirmation prompts",
+      "allowUrgentDescription": "Allows high-priority requests to open confirmation immediately only inside an active desktop session outside cooldown.",
+      "urgentCooldownLabel": "Urgent prompt cooldown",
+      "urgentCooldownAria": "Urgent prompt cooldown in minutes",
+      "urgentCooldownHint": "Requests arriving during cooldown safely wait in the next scheduled review window (1 to 1440 minutes).",
+      "urgentCooldownError": "Urgent prompt cooldown must be an integer between 1 and 1440 minutes",
+      "retentionHoursLabel": "Proposal expiry window",
+      "retentionHoursAria": "Proposal expiry in hours",
+      "retentionHoursHint": "Unreviewed proposals expire automatically after this duration to prevent stale approvals (1 to 720 hours).",
+      "hoursUnit": "hours",
+      "retentionHoursError": "Expiry window must be an integer between 1 and 720 hours",
+      "savedStatus": "Review schedule saved and active",
+      "saveButton": "Save Schedule",
+      "toastSavedTitle": "Review schedule saved",
+      "toastSavedDescription": "Scheduled windows, backlog thresholds, and live prompt cooldowns are now active.",
+      "saveErrorTitle": "Failed to save review schedule",
+      "saveErrorFallback": "Unable to save review schedule policy. Please try again."
+    }
   },
   "rules": {
     "loadingLabel": "Loading rules & AI memory",
@@ -364,7 +408,28 @@
       "dailyDistill": "Daily Distill",
       "weeklyDistill": "Weekly Distill",
       "monthlyDistill": "Monthly Distill",
-      "mcpClient": "MCP Client"
+      "mcpClient": "External Assistant"
+    },
+    "auditLogs": {
+      "title": "Recent Activity & One-Click Undo",
+      "description": "Inspect recent mailbox cleanup, triage rule adjustments, and approval outcomes; reversible actions can be undone directly here.",
+      "loadingLabel": "Loading recent activity",
+      "loadErrorTitle": "Failed to load recent activity",
+      "loadErrorFallback": "Unable to load recent activity records. Please try again shortly.",
+      "emptyTitle": "No recent activity recorded",
+      "emptyDescription": "Bulk cleanup actions, approval resolutions, and automatic proposal expirations appear here.",
+      "refreshButton": "Refresh",
+      "undoButton": "Undo",
+      "undoingButton": "Undoing...",
+      "undoAria": "Undo action: {{action}}",
+      "undoneBadge": "Undone · {{time}}",
+      "reversibleBadge": "Undo available",
+      "irreversibleBadge": "Completed",
+      "actorLabel": "Actor: ",
+      "toastUndoTitle": "Action undone",
+      "toastUndoDescription": "Reverted \"{{action}}\" and refreshed the activity list.",
+      "undoErrorTitle": "Failed to undo action",
+      "undoErrorFallback": "Unable to undo this action right now. Please try again later."
     }
   },
   "analytics": {
@@ -452,7 +517,7 @@
     "general": {
       "label": "General & Theme",
       "shortLabel": "General",
-      "description": "Manage OS autostart, background daemon behavior, and light or dark themes"
+      "description": "Manage OS autostart, background sync service behavior, and light or dark themes"
     },
     "accounts": {
       "label": "Mail Accounts",
@@ -505,6 +570,8 @@
     "analyticsStatsLoadFailed": "Failed to load analytics statistics. Please try again later.",
     "distillationRunsLoadFailed": "Failed to load rule distillation runs. Please try again later.",
     "distillationTriggerFailed": "Failed to trigger rule distillation. Please try again later.",
-    "distillationRollbackFailed": "Failed to roll back distillation batch. Please try again later."
+    "distillationRollbackFailed": "Failed to roll back distillation batch. Please try again later.",
+    "approvalPolicySaveFailed": "Failed to save review schedule policy. Please try again later.",
+    "auditUndoFailed": "Failed to undo recorded action. Please try again later."
   }
 }

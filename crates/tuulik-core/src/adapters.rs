@@ -165,6 +165,12 @@ pub trait ApprovalPrompter: Send + Sync {
         &self,
         proposals: &[ApprovalProposalSummaryDto],
     ) -> Result<Vec<ApprovalDecisionDto>, CoreError>;
+
+    /// Report whether an interactive desktop GUI session is available for
+    /// batched or urgent approval review prompts.
+    fn has_gui_session(&self) -> bool {
+        false
+    }
 }
 
 /// OS autostart registration (`launchd` / `systemd --user` / `HKCU Run`).

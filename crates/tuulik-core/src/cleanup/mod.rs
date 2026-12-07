@@ -7,8 +7,10 @@ pub mod audit;
 pub mod guard;
 pub mod outbox;
 
+pub use self::approval_exec::PreparedMcpUnsubscribe;
 pub use self::guard::{MessageProtectionCheck, is_sender_whitelisted};
 pub use self::outbox::{
-    DEFAULT_MUTATION_MAX_RETRIES, NewMutationBatch,
-    compute_mutation_backoff_secs, compute_mutation_idempotency_key,
+    DEFAULT_MUTATION_MAX_RETRIES, McpHighRiskUnsubscribePayload,
+    NewMutationBatch, compute_mutation_backoff_secs,
+    compute_mutation_idempotency_key,
 };

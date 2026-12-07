@@ -185,7 +185,7 @@
   },
   "cleanupReview": {
     "title": "Bulk Cleanup Preview",
-    "description": "Preview affected messages, top senders, and automatic CleanupGuard exclusions before executing or queueing for review.",
+    "description": "Preview affected messages, top senders, and automatic safety exclusions before executing or queueing for review.",
     "scopeTrash": "Trash cleanup",
     "scopeSelected": "{{count}} selected",
     "scopeCategory": "Category bulk cleanup",
@@ -222,12 +222,12 @@
     "eligibleCount": "Eligible",
     "starredExcluded": "Starred excluded",
     "whitelistExcluded": "Whitelisted excluded",
-    "guardNotice": "CleanupGuard active: skipped {{starred}} starred message(s) and {{whitelist}} whitelisted-sender message(s). No cleanup action will touch them.",
+    "guardNotice": "Safety protection active: skipped {{starred}} starred message(s) and {{whitelist}} whitelisted-sender message(s). No cleanup action will touch them.",
     "approvalTitle": "Will enter approval queue",
     "approvalDescription": "Messages will not be destroyed immediately. The batch enters the review queue awaiting your system authentication.",
     "warningTitle": "Safety notice",
     "permanentWarning": "Permanent deletion cannot be undone. Confirmed items enter the review queue and require system authentication before execution.",
-    "guardProtectionWarning": "CleanupGuard protection rules are active; starred and whitelisted messages will be safely skipped.",
+    "guardProtectionWarning": "Safety protection rules are active; starred and whitelisted messages will be safely skipped.",
     "emptyScopeWarning": "No eligible cleanup targets match the current filters.",
     "topSendersLabel": "Top senders",
     "senderCount": "{{count}} msg(s)",
@@ -240,7 +240,7 @@
     "executionErrorFallback": "Failed to execute bulk cleanup. Please try again.",
     "itemErrorFallback": "This message could not be cleaned up right now. Please try again later.",
     "resultAriaLabel": "Cleanup execution result",
-    "queuedTitle": "Queued for review (pending_batch_review)",
+    "queuedTitle": "Queued for batched review",
     "queuedBadge": "{{count}} pending",
     "scheduledWindow": "Scheduled review window: ",
     "proposalId": "Proposal ID: ",
@@ -419,9 +419,9 @@
       "highRiskRuleChange": "High-risk rule change"
     },
     "sources": {
-      "mcpClient": "MCP Client",
+      "mcpClient": "External Assistant",
       "daemonDistill": "Auto Distillation",
-      "bulkCleanup": "Cleanup Guard",
+      "bulkCleanup": "Safety Protection",
       "userWorkflow": "User Workflow"
     },
     "resolutions": {
@@ -436,7 +436,7 @@
     "emptyTarget": "No target messages selected for cleanup. Select at least one message or verify the current category.",
     "readFilterConflict": "Cannot filter by both unread-only and read-only at the same time. Adjust your filters and try again.",
     "approvalRequired": "High-risk cleanup actions such as permanent deletion require approval queue review and system authentication.",
-    "protectedByGuard": "This message is protected by CleanupGuard (starred or whitelisted sender) and was skipped.",
+    "protectedByGuard": "This message is protected (starred or whitelisted sender) and was skipped.",
     "messageNotFound": "The target message no longer exists or has already been permanently deleted. Refresh the list and try again.",
     "remoteSyncPending": "Remote mailbox sync is still pending or locked. The original message was preserved—please sync the folder and try again.",
     "invalidInput": "Invalid cleanup parameters. Check your scope and filters, then try again.",

@@ -25,12 +25,15 @@ use super::types::{
     McpTrashMessagesRequest, McpUpdateCategoryRequest,
     ReversibleMessageSnapshot, UndoAuditActionResponseDto, UndoAuditStatus,
 };
+use crate::approval::{
+    UrgentPromptEligibility, evaluate_urgent_prompt_eligibility,
+};
 use crate::cleanup::guard::{
     MessageProtectionCheck, evaluate_message_protections_tx,
 };
 use crate::cleanup::outbox::{
-    ExpungeCleanupApprovalPayload, compute_mutation_idempotency_key,
-    enqueue_mutation_with_target_on_tx,
+    ExpungeCleanupApprovalPayload, McpHighRiskUnsubscribePayload,
+    compute_mutation_idempotency_key, enqueue_mutation_with_target_on_tx,
 };
 use crate::domain::{
     ApprovalKind, ApprovalSource, ApprovalStatus, TriageSource, Urgency,
@@ -1189,17 +1192,28 @@ impl Storage {
     // L3 Queued Batched-Approval MCP Tools (JSO-392 Safe Queueing)
     // ---------------------------------------------------------------------
 
-    /// L3 #16: queue `expunge_messages` into `approval_queue` (never deletes
-    /// directly in `JSO-392`, downgrades `urgentInteractive = true` to queue).
+    /// L3 #16: queue `expunge_messages` into `approval_queue` (evaluating
+    /// `urgentInteractive` against policy, cooldown, and lazy GUI session).
     pub fn mcp_queue_l3_expunge(
         &mut self,
         req: &McpExpungeMessagesRequest,
         now_secs: i64,
     ) -> Result<McpQueuedApprovalResponseDto, CoreError> {
+        self.mcp_queue_l3_expunge_with_gui(req, false, now_secs)
+    }
+
+    /// L3 #16 with explicit GUI session availability for controlled
+    /// `urgentInteractive = true` wake evaluation (`JSO-393`).
+    pub fn mcp_queue_l3_expunge_with_gui(
+        &mut self,
+        req: &McpExpungeMessagesRequest,
+        gui_session_available: bool,
+        now_secs: i64,
+    ) -> Result<McpQueuedApprovalResponseDto, CoreError> {
         let deduped =
             validate_message_id_batch(&req.message_ids, MAX_MCP_TRASH_BATCH)?;
-        let policy = self.get_approval_policy()?;
         let tx = self.immediate_tx()?;
+        let policy = crate::storage::get_approval_policy_on_conn(&tx)?;
         let res = queue_l3_cleanup_approval_tx(
             &tx,
             &deduped,
@@ -1207,6 +1221,7 @@ impl Storage {
             ApprovalKind::ExpungeMessages,
             req.reason.as_deref(),
             req.urgent_interactive.unwrap_or(false),
+            gui_session_available,
             &policy,
             now_secs,
         )?;
@@ -1221,6 +1236,17 @@ impl Storage {
         req: &McpBulkCrossCategoryDeleteRequest,
         now_secs: i64,
     ) -> Result<McpQueuedApprovalResponseDto, CoreError> {
+        self.mcp_queue_l3_bulk_delete_with_gui(req, false, now_secs)
+    }
+
+    /// L3 #17 with explicit GUI session availability for controlled
+    /// `urgentInteractive = true` wake evaluation (`JSO-393`).
+    pub fn mcp_queue_l3_bulk_delete_with_gui(
+        &mut self,
+        req: &McpBulkCrossCategoryDeleteRequest,
+        gui_session_available: bool,
+        now_secs: i64,
+    ) -> Result<McpQueuedApprovalResponseDto, CoreError> {
         let deduped =
             validate_message_id_batch(&req.message_ids, MAX_MCP_TRASH_BATCH)?;
         let action = req.action.unwrap_or(CleanupAction::Trash);
@@ -1230,8 +1256,8 @@ impl Storage {
                     .to_owned(),
             ));
         }
-        let policy = self.get_approval_policy()?;
         let tx = self.immediate_tx()?;
+        let policy = crate::storage::get_approval_policy_on_conn(&tx)?;
         let res = queue_l3_cleanup_approval_tx(
             &tx,
             &deduped,
@@ -1239,6 +1265,7 @@ impl Storage {
             ApprovalKind::BulkCrossCategoryDelete,
             req.reason.as_deref(),
             req.urgent_interactive.unwrap_or(false),
+            gui_session_available,
             &policy,
             now_secs,
         )?;
@@ -1246,16 +1273,26 @@ impl Storage {
         Ok(res)
     }
 
-    /// L3 #18: queue `high_risk_unsubscribe` into `approval_queue` without
-    /// firing external HTTP/mailto requests in `JSO-392`.
+    /// L3 #18: queue `high_risk_unsubscribe` into `approval_queue`.
     pub fn mcp_queue_l3_unsubscribe(
         &mut self,
         req: &McpHighRiskUnsubscribeRequest,
         now_secs: i64,
     ) -> Result<McpQueuedApprovalResponseDto, CoreError> {
+        self.mcp_queue_l3_unsubscribe_with_gui(req, false, now_secs)
+    }
+
+    /// L3 #18 with explicit GUI session availability for controlled
+    /// `urgentInteractive = true` wake evaluation (`JSO-393`).
+    pub fn mcp_queue_l3_unsubscribe_with_gui(
+        &mut self,
+        req: &McpHighRiskUnsubscribeRequest,
+        gui_session_available: bool,
+        now_secs: i64,
+    ) -> Result<McpQueuedApprovalResponseDto, CoreError> {
         let msg_id = validate_message_id(&req.message_id)?;
-        let policy = self.get_approval_policy()?;
         let tx = self.immediate_tx()?;
+        let policy = crate::storage::get_approval_policy_on_conn(&tx)?;
 
         let checks = evaluate_message_protections_tx(
             &tx,
@@ -1289,6 +1326,8 @@ impl Storage {
                 expires_at: None,
                 audit_id,
                 downgraded_urgent_interactive: urgent_requested,
+                downgrade_reason: urgent_requested
+                    .then(|| "target_rejected_by_cleanup_guard".to_owned()),
                 errors,
                 message: "message excluded by CleanupGuard or not found"
                     .to_owned(),
@@ -1301,6 +1340,15 @@ impl Storage {
             params![msg_id],
             |r| r.get(0),
         )?;
+        let (urgent_prompted, downgraded_urgent, downgrade_reason) =
+            resolve_urgent_prompt_on_tx(
+                &tx,
+                urgent_requested,
+                gui_session_available,
+                &policy,
+                now_secs,
+            )?;
+
         let proposal_id = format!("prop-{}", Uuid::new_v4());
         let scheduled_window = policy
             .to_batched_policy()
@@ -1309,25 +1357,26 @@ impl Storage {
             i64::try_from(policy.proposal_ttl_secs).unwrap_or(i64::MAX),
         );
         let created_rfc = format_unix_rfc3339(now_secs);
-        let payload_json = serde_json::json!({
-            "messageId": msg_id,
-            "fromEmail": from_email,
-            "reason": req.reason,
-        })
-        .to_string();
+        let payload_json =
+            serde_json::to_string(&McpHighRiskUnsubscribePayload {
+                message_id: msg_id.to_owned(),
+                from_email: from_email.clone(),
+                reason: req.reason.clone(),
+            })?;
 
         tx.execute(
             "INSERT INTO approval_queue (
                 id, kind, title, affected_count, source, payload_json,
                 status, urgent_interactive, created_at, scheduled_window,
                 expires_at
-             ) VALUES (?1, ?2, ?3, 1, 'mcp_client', ?4, ?5, 0, ?6, ?7, ?8)",
+             ) VALUES (?1, ?2, ?3, 1, 'mcp_client', ?4, ?5, ?6, ?7, ?8, ?9)",
             params![
                 proposal_id,
                 ApprovalKind::HighRiskUnsubscribe.as_str(),
                 format!("Unsubscribe from `{from_email}`"),
                 payload_json,
                 ApprovalStatus::PendingBatchReview.as_str(),
+                i32::from(urgent_prompted),
                 created_rfc,
                 scheduled_window,
                 expires_epoch,
@@ -1344,7 +1393,9 @@ impl Storage {
                 "fromEmail": from_email,
                 "scheduledWindow": scheduled_window,
                 "expiresAt": expires_epoch,
-                "downgradedUrgentInteractive": urgent_requested,
+                "urgentReviewPrompted": urgent_prompted,
+                "downgradedUrgentInteractive": downgraded_urgent,
+                "downgradeReason": downgrade_reason,
                 "reason": req.reason,
             })
             .to_string(),
@@ -1353,18 +1404,33 @@ impl Storage {
         )?;
         tx.commit()?;
 
+        let (status, message) = if urgent_prompted {
+            (
+                "urgentReviewPrompted".to_owned(),
+                "high-risk unsubscribe queued and urgent desktop review wake emitted"
+                    .to_owned(),
+            )
+        } else {
+            (
+                "queuedForReview".to_owned(),
+                "high-risk unsubscribe queued in approval_queue for batched desktop review"
+                    .to_owned(),
+            )
+        };
+
         Ok(McpQueuedApprovalResponseDto {
             queued: true,
-            status: "queuedForReview".to_owned(),
+            status,
             proposal_id: Some(proposal_id),
             kind: ApprovalKind::HighRiskUnsubscribe,
             affected_count: 1,
             scheduled_window,
             expires_at: Some(format_unix_rfc3339(expires_epoch)),
             audit_id,
-            downgraded_urgent_interactive: urgent_requested,
+            downgraded_urgent_interactive: downgraded_urgent,
+            downgrade_reason,
             errors,
-            message: "high-risk unsubscribe queued in approval_queue for batched desktop review".to_owned(),
+            message,
         })
     }
 
@@ -1412,6 +1478,7 @@ impl Storage {
                     ApprovalKind::BulkCrossCategoryDelete,
                     reason,
                     &errors,
+                    false,
                     false,
                     &policy,
                     now_secs,
@@ -1653,6 +1720,7 @@ fn queue_l3_cleanup_approval_tx(
     kind: ApprovalKind,
     reason: Option<&str>,
     urgent_requested: bool,
+    gui_session_available: bool,
     policy: &crate::approval::ApprovalPolicyDto,
     now_secs: i64,
 ) -> Result<McpQueuedApprovalResponseDto, CoreError> {
@@ -1690,6 +1758,8 @@ fn queue_l3_cleanup_approval_tx(
             expires_at: None,
             audit_id,
             downgraded_urgent_interactive: urgent_requested,
+            downgrade_reason: urgent_requested
+                .then(|| "target_rejected_by_cleanup_guard".to_owned()),
             errors,
             message: "all target messages excluded by CleanupGuard or invalid"
                 .to_owned(),
@@ -1709,10 +1779,44 @@ fn queue_l3_cleanup_approval_tx(
         reason,
         &errors,
         urgent_requested,
+        gui_session_available,
         policy,
         now_secs,
         audit_action,
     )
+}
+
+fn resolve_urgent_prompt_on_tx(
+    tx: &Transaction<'_>,
+    urgent_requested: bool,
+    gui_session_available: bool,
+    policy: &crate::approval::ApprovalPolicyDto,
+    now_secs: i64,
+) -> Result<(bool, bool, Option<String>), CoreError> {
+    if !urgent_requested {
+        return Ok((false, false, None));
+    }
+    let now_u64 = u64::try_from(now_secs.max(0)).unwrap_or(0);
+    let eligibility = evaluate_urgent_prompt_eligibility(
+        policy,
+        now_u64,
+        gui_session_available,
+    );
+    match eligibility {
+        UrgentPromptEligibility::Allowed => {
+            tx.execute(
+                "INSERT INTO approval_policy (
+                    id, last_urgent_prompt_epoch, updated_at
+                 ) VALUES (1, ?1, ?2)
+                 ON CONFLICT(id) DO UPDATE SET
+                    last_urgent_prompt_epoch = excluded.last_urgent_prompt_epoch,
+                    updated_at = excluded.updated_at",
+                params![now_secs.max(0), now_secs],
+            )?;
+            Ok((true, false, None))
+        }
+        other => Ok((false, true, other.downgrade_reason().map(str::to_owned))),
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1724,10 +1828,19 @@ fn enqueue_cleanup_approval_row_tx(
     reason: Option<&str>,
     errors: &[CleanupMessageErrorDto],
     urgent_requested: bool,
+    gui_session_available: bool,
     policy: &crate::approval::ApprovalPolicyDto,
     now_secs: i64,
     audit_action: &str,
 ) -> Result<McpQueuedApprovalResponseDto, CoreError> {
+    let (urgent_prompted, downgraded_urgent, downgrade_reason) =
+        resolve_urgent_prompt_on_tx(
+            tx,
+            urgent_requested,
+            gui_session_available,
+            policy,
+            now_secs,
+        )?;
     let proposal_id = format!("prop-{}", Uuid::new_v4());
     let scheduled_window = policy
         .to_batched_policy()
@@ -1760,7 +1873,7 @@ fn enqueue_cleanup_approval_row_tx(
         "INSERT INTO approval_queue (
             id, kind, title, affected_count, source, payload_json,
             status, urgent_interactive, created_at, scheduled_window, expires_at
-         ) VALUES (?1, ?2, ?3, ?4, 'mcp_client', ?5, ?6, 0, ?7, ?8, ?9)",
+         ) VALUES (?1, ?2, ?3, ?4, 'mcp_client', ?5, ?6, ?7, ?8, ?9, ?10)",
         params![
             proposal_id,
             kind.as_str(),
@@ -1768,6 +1881,7 @@ fn enqueue_cleanup_approval_row_tx(
             i64::from(affected_count),
             payload_json,
             ApprovalStatus::PendingBatchReview.as_str(),
+            i32::from(urgent_prompted),
             created_rfc,
             scheduled_window,
             expires_epoch,
@@ -1785,7 +1899,9 @@ fn enqueue_cleanup_approval_row_tx(
             "eligibleMessageIds": eligible_ids,
             "scheduledWindow": scheduled_window,
             "expiresAt": expires_epoch,
-            "downgradedUrgentInteractive": urgent_requested,
+            "urgentReviewPrompted": urgent_prompted,
+            "downgradedUrgentInteractive": downgraded_urgent,
+            "downgradeReason": downgrade_reason,
             "reason": reason,
             "errors": errors,
         })
@@ -1794,20 +1910,33 @@ fn enqueue_cleanup_approval_row_tx(
         now_secs,
     )?;
 
+    let (status, message) = if urgent_prompted {
+        (
+            "urgentReviewPrompted".to_owned(),
+            "operation queued and urgent desktop review wake emitted"
+                .to_owned(),
+        )
+    } else {
+        (
+            "queuedForReview".to_owned(),
+            "operation queued in approval_queue for batched desktop review"
+                .to_owned(),
+        )
+    };
+
     Ok(McpQueuedApprovalResponseDto {
         queued: true,
-        status: "queuedForReview".to_owned(),
+        status,
         proposal_id: Some(proposal_id),
         kind,
         affected_count,
         scheduled_window,
         expires_at: Some(format_unix_rfc3339(expires_epoch)),
         audit_id,
-        downgraded_urgent_interactive: urgent_requested,
+        downgraded_urgent_interactive: downgraded_urgent,
+        downgrade_reason,
         errors: errors.to_vec(),
-        message:
-            "operation queued in approval_queue for batched desktop review"
-                .to_owned(),
+        message,
     })
 }
 

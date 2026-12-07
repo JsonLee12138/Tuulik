@@ -24,6 +24,10 @@ export const tuulikQueryKeys = {
   aiConfig: () => [...tuulikQueryKeys.all, "ai-config"] as const,
   rules: () => [...tuulikQueryKeys.all, "rules"] as const,
   notificationPolicy: () => [...tuulikQueryKeys.all, "notification-policy"] as const,
+  approvalPolicy: () => [...tuulikQueryKeys.all, "approval-policy"] as const,
+  auditLogsAll: () => [...tuulikQueryKeys.all, "audit-logs"] as const,
+  auditLogs: (filters?: { actor?: string; action?: string; undoableOnly?: boolean; limit?: number }) =>
+    [...tuulikQueryKeys.auditLogsAll(), filters ?? {}] as const,
   credentials: () => [...tuulikQueryKeys.all, "credentials"] as const,
   messages: () => [...tuulikQueryKeys.all, "messages"] as const,
   messageList: (filters: Omit<ListMessagesInput, "offset" | "cursor">) =>

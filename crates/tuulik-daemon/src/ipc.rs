@@ -11,11 +11,12 @@
 //! - Redacted `Debug` (including `IpcRequest::params`) and `zeroize` cleanup
 //!   for all token/secret material.
 
+use std::collections::HashSet;
 use std::fmt;
 use std::fs;
 use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use interprocess::local_socket::traits::Stream as _;
@@ -33,23 +34,24 @@ use tuulik_ai::{
 };
 use tuulik_core::{
     AccountSummaryDto, AiEngineConfigDto, AiRoutingStatusDto, AnalysisStatsDto,
-    ApprovalProposalSummaryDto, AutostartStatusDto, CategorySummaryDto,
-    CleanupPlanDto, CoreError, CreateAccountRequest, CredentialKind,
-    CredentialSummaryDto, DaemonStatusDto, DeleteAccountRequest,
-    DeleteAccountResponseDto, DeleteCredentialRequest,
-    DeleteCredentialResponse, DeleteRuleRequest, DeleteRuleResponseDto,
-    DetectMailProviderRequest, DistillationRunSummaryDto, DistillationTier,
-    ExecuteCleanupRequest, ExecuteCleanupResponseDto, FailedReplyDraftDto,
-    FolderCountsDto, GetAnalysisStatsRequest, GetFolderCountsRequest,
-    GetMessageDetailRequest, GetOutboundReplyRequest, ListAuditLogsRequest,
-    ListAuditLogsResponseDto, ListDigestBatchRequest,
-    ListDigestBatchResponseDto, ListDistillationRunsRequest,
-    ListDistillationRunsResponseDto, ListFolderSyncStatesRequest,
-    ListFolderSyncStatesResponseDto, ListMessagesRequest,
-    MarkMessageReadRequest, MarkMessageReadResponseDto,
+    ApprovalDecisionDto, ApprovalPolicyDto, ApprovalProposalSummaryDto,
+    ApprovalReviewTrigger, AutostartStatusDto, BatchApprovalItemResultDto,
+    BatchApprovalResultStatus, CategorySummaryDto, CleanupPlanDto, CoreError,
+    CreateAccountRequest, CredentialKind, CredentialSummaryDto,
+    DaemonStatusDto, DeleteAccountRequest, DeleteAccountResponseDto,
+    DeleteCredentialRequest, DeleteCredentialResponse, DeleteRuleRequest,
+    DeleteRuleResponseDto, DetectMailProviderRequest,
+    DistillationRunSummaryDto, DistillationTier, ExecuteCleanupRequest,
+    ExecuteCleanupResponseDto, FailedReplyDraftDto, FolderCountsDto,
+    GetAnalysisStatsRequest, GetFolderCountsRequest, GetMessageDetailRequest,
+    GetOutboundReplyRequest, ListAuditLogsRequest, ListAuditLogsResponseDto,
+    ListDigestBatchRequest, ListDigestBatchResponseDto,
+    ListDistillationRunsRequest, ListDistillationRunsResponseDto,
+    ListFolderSyncStatesRequest, ListFolderSyncStatesResponseDto,
+    ListMessagesRequest, MarkMessageReadRequest, MarkMessageReadResponseDto,
     MarkMessageTriageRequest, MarkMessageTriageResponseDto, MarkNotSpamRequest,
-    McpAccessMode, McpToolError, MessageDetailDto,
-    MessageFolderActionResponseDto, MessageListResponseDto,
+    McpAccessMode, McpToolError, McpUnsubscribePrepareOutcome,
+    MessageDetailDto, MessageFolderActionResponseDto, MessageListResponseDto,
     MessageSearchHitDto, MessageUnsubscribeInfo, NotificationPolicyDto,
     OAuthLoginStatus, PlanCleanupRequest, ProbeAiSlotRequest,
     ProbeAiSlotResponseDto, ProviderDetectionDto, RecordMessageBehaviorRequest,
@@ -57,16 +59,16 @@ use tuulik_core::{
     RenderedMessageHtmlDto, ReportSpamRequest, ResolveApprovalBatchRequest,
     ResolveApprovalBatchResponseDto, RestoreMessagesRequest,
     RollbackDistillationRunRequest, RollbackDistillationRunResponseDto,
-    RulesListResponseDto, RunDistillationRequest, SaveCredentialRequest,
-    SearchMessagesRequest, SendQuickReplyRequest, SendQuickReplyResponseDto,
-    SetAutostartEnabledRequest, SetMessageStarredRequest,
-    SetMessageStarredResponseDto, StartOAuthLoginRequest,
-    StartOAuthLoginResponseDto, TestAccountConnectionRequest,
-    TestAccountConnectionResponseDto, TraySyncSummaryDto,
-    TriggerAccountSyncRequest, TriggerSyncResponseDto, TuulikService,
-    UndoAuditActionRequest, UndoAuditActionResponseDto, UnsubscribeMethod,
-    UnsubscribeSenderRequest, UnsubscribeSenderResponseDto, UnsubscribeStatus,
-    write_atomic_private,
+    RulesListResponseDto, RunDistillationRequest, SaveApprovalPolicyRequest,
+    SaveCredentialRequest, SearchMessagesRequest, SendQuickReplyRequest,
+    SendQuickReplyResponseDto, SetAutostartEnabledRequest,
+    SetMessageStarredRequest, SetMessageStarredResponseDto,
+    StartOAuthLoginRequest, StartOAuthLoginResponseDto,
+    TestAccountConnectionRequest, TestAccountConnectionResponseDto,
+    TraySyncSummaryDto, TriggerAccountSyncRequest, TriggerSyncResponseDto,
+    TuulikService, UndoAuditActionRequest, UndoAuditActionResponseDto,
+    UnsubscribeMethod, UnsubscribeSenderRequest, UnsubscribeSenderResponseDto,
+    UnsubscribeStatus, write_atomic_private,
 };
 use tuulik_mail::{
     DEFAULT_OAUTH_CALLBACK_TIMEOUT, DEFAULT_SMTP_SEND_TIMEOUT,
@@ -79,6 +81,7 @@ use crate::account_probe::{
     AccountConnectionTester, DEFAULT_CONNECTION_PROBE_TIMEOUT,
     LiveAccountConnectionTester,
 };
+use crate::approval_scheduler::ApprovalGuiLauncher;
 use crate::distill_scheduler::DistillSchedulerHandle;
 use crate::lock::ensure_private_dir;
 use crate::oauth_login::{LiveOAuthLoginRunner, OAuthLoginRunner};
@@ -87,7 +90,9 @@ use crate::quick_reply::{QuickReplyExecutor, SmtpQuickReplyTransport};
 use crate::sync_runner::{
     AccountSyncExecutor, LiveImapSyncExecutor, run_account_sync,
 };
-use crate::sync_supervisor::{DaemonEventBus, SyncSupervisorHandle};
+use crate::sync_supervisor::{
+    DaemonEvent, DaemonEventBus, SyncSupervisorHandle,
+};
 use crate::tray::{
     summarize_persisted_accounts, summarize_supervisor_snapshot,
 };
@@ -152,6 +157,16 @@ pub struct IpcMcpToolOutcome {
     pub result: Option<Value>,
     #[serde(default)]
     pub error: Option<McpToolError>,
+}
+
+/// Response returned by `ui.open_approval_review`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenApprovalReviewResponseDto {
+    pub ok: bool,
+    pub pending_count: u32,
+    pub proposal_ids: Vec<String>,
+    pub gui_subscribed: bool,
 }
 
 /// Errors emitted by local IPC transport, locking, auth, framing, or dispatch.
@@ -553,6 +568,38 @@ pub struct IpcDispatcher {
     unsubscribe_executor: Arc<dyn UnsubscribeExecutor>,
     connection_tester: Arc<dyn AccountConnectionTester>,
     oauth_login_runner: Arc<dyn OAuthLoginRunner>,
+    approval_gui_launcher: Option<Arc<dyn ApprovalGuiLauncher>>,
+    in_flight_unsubscribes: Arc<Mutex<HashSet<String>>>,
+}
+
+struct InFlightProposalGuard {
+    set: Arc<Mutex<HashSet<String>>>,
+    proposal_id: String,
+}
+
+impl InFlightProposalGuard {
+    fn try_acquire(
+        set: &Arc<Mutex<HashSet<String>>>,
+        proposal_id: &str,
+    ) -> Option<Self> {
+        let mut guard = set.lock().ok()?;
+        if !guard.insert(proposal_id.to_owned()) {
+            return None;
+        }
+        drop(guard);
+        Some(Self {
+            set: set.clone(),
+            proposal_id: proposal_id.to_owned(),
+        })
+    }
+}
+
+impl Drop for InFlightProposalGuard {
+    fn drop(&mut self) {
+        if let Ok(mut guard) = self.set.lock() {
+            guard.remove(&self.proposal_id);
+        }
+    }
 }
 
 impl fmt::Debug for IpcDispatcher {
@@ -581,6 +628,8 @@ impl IpcDispatcher {
             unsubscribe_executor: Arc::new(LiveRfc8058UnsubscribeExecutor),
             connection_tester: Arc::new(LiveAccountConnectionTester::new()),
             oauth_login_runner: Arc::new(LiveOAuthLoginRunner::new()),
+            approval_gui_launcher: None,
+            in_flight_unsubscribes: Arc::new(Mutex::new(HashSet::new())),
         }
     }
 
@@ -604,6 +653,8 @@ impl IpcDispatcher {
             unsubscribe_executor: Arc::new(LiveRfc8058UnsubscribeExecutor),
             connection_tester: Arc::new(LiveAccountConnectionTester::new()),
             oauth_login_runner: Arc::new(LiveOAuthLoginRunner::new()),
+            approval_gui_launcher: None,
+            in_flight_unsubscribes: Arc::new(Mutex::new(HashSet::new())),
         }
     }
 
@@ -694,6 +745,25 @@ impl IpcDispatcher {
     ) -> Self {
         self.distill_scheduler = Some(scheduler);
         self
+    }
+
+    /// Attach a fallback GUI launcher used when an urgent MCP review wake
+    /// fires in standalone daemon mode without an active GUI subscriber.
+    #[must_use]
+    pub fn with_approval_gui_launcher(
+        mut self,
+        launcher: Arc<dyn ApprovalGuiLauncher>,
+    ) -> Self {
+        self.approval_gui_launcher = Some(launcher);
+        self
+    }
+
+    fn active_event_bus(&self) -> Option<&DaemonEventBus> {
+        self.event_bus.as_ref().or_else(|| {
+            self.supervisor
+                .as_ref()
+                .map(SyncSupervisorHandle::event_bus)
+        })
     }
 
     /// Override the [`UnsubscribeExecutor`] used by `unsubscribe_sender` (for
@@ -1256,11 +1326,104 @@ impl IpcDispatcher {
         self.service.execute_cleanup(req)
     }
 
+    pub fn get_approval_policy(&self) -> Result<ApprovalPolicyDto, CoreError> {
+        self.service.get_approval_policy()
+    }
+
+    pub fn save_approval_policy(
+        &self,
+        req: &SaveApprovalPolicyRequest,
+    ) -> Result<ApprovalPolicyDto, CoreError> {
+        self.service.save_approval_policy(req)
+    }
+
+    pub fn open_approval_review(
+        &self,
+    ) -> Result<OpenApprovalReviewResponseDto, CoreError> {
+        let proposal_ids = self.service.list_pending_approval_ids()?;
+        let pending_count =
+            u32::try_from(proposal_ids.len()).unwrap_or(u32::MAX);
+        let gui_subscribed = if let Some(bus) = self.active_event_bus() {
+            bus.publish(DaemonEvent::ApprovalReviewRequested {
+                trigger: ApprovalReviewTrigger::ManualWake,
+                proposal_ids: proposal_ids.clone(),
+                pending_count,
+                urgent: false,
+            });
+            bus.subscriber_count() > 0
+        } else {
+            false
+        };
+        Ok(OpenApprovalReviewResponseDto {
+            ok: true,
+            pending_count,
+            proposal_ids,
+            gui_subscribed,
+        })
+    }
+
     pub fn resolve_approval_batch(
         &self,
         req: &ResolveApprovalBatchRequest,
     ) -> Result<ResolveApprovalBatchResponseDto, CoreError> {
-        self.service.resolve_approval_batch(req)
+        if req.decisions.is_empty() {
+            let _ = self.service.expire_stale_approvals()?;
+            return Ok(ResolveApprovalBatchResponseDto {
+                results: Vec::new(),
+            });
+        }
+        let mut results = Vec::with_capacity(req.decisions.len());
+        for decision in &req.decisions {
+            if decision.approved
+                && self
+                    .service
+                    .is_mcp_unsubscribe_proposal(&decision.proposal_id)?
+            {
+                results.push(self.resolve_single_mcp_unsubscribe(decision)?);
+            } else {
+                let single = self.service.resolve_approval_batch(
+                    &ResolveApprovalBatchRequest {
+                        decisions: vec![decision.clone()],
+                    },
+                )?;
+                results.extend(single.results);
+            }
+        }
+        Ok(ResolveApprovalBatchResponseDto { results })
+    }
+
+    fn resolve_single_mcp_unsubscribe(
+        &self,
+        decision: &ApprovalDecisionDto,
+    ) -> Result<BatchApprovalItemResultDto, CoreError> {
+        let Some(_guard) = InFlightProposalGuard::try_acquire(
+            &self.in_flight_unsubscribes,
+            &decision.proposal_id,
+        ) else {
+            return Ok(BatchApprovalItemResultDto {
+                proposal_id: decision.proposal_id.clone(),
+                status: BatchApprovalResultStatus::Failed,
+                os_auth_verified: false,
+                message: format!(
+                    "unsubscribe proposal `{}` is already in-flight",
+                    decision.proposal_id
+                ),
+            });
+        };
+
+        let prepared =
+            match self.service.prepare_mcp_unsubscribe_execution(decision)? {
+                McpUnsubscribePrepareOutcome::Ready(prepared) => *prepared,
+                McpUnsubscribePrepareOutcome::ImmediateOutcome(outcome) => {
+                    return Ok(outcome);
+                }
+            };
+
+        let unsub_resp = self
+            .unsubscribe_executor
+            .unsubscribe(&prepared.unsubscribe_info);
+        self.service
+            .finalize_mcp_unsubscribe_execution(&prepared, &unsub_resp)
     }
 
     pub fn unsubscribe_sender(
@@ -1306,11 +1469,51 @@ impl IpcDispatcher {
             .service
             .call_mcp_tool(mode, &req.name, req.arguments, true)
         {
-            Ok(result) => IpcMcpToolOutcome {
-                ok: true,
-                result: Some(result),
-                error: None,
-            },
+            Ok(result) => {
+                if result.get("status").and_then(Value::as_str)
+                    == Some("urgentReviewPrompted")
+                {
+                    let proposal_ids = self
+                        .service
+                        .list_pending_approval_ids()
+                        .unwrap_or_else(|_| {
+                            result
+                                .get("proposalId")
+                                .and_then(Value::as_str)
+                                .map(|id| vec![id.to_owned()])
+                                .unwrap_or_default()
+                        });
+                    let pending_count =
+                        u32::try_from(proposal_ids.len()).unwrap_or(u32::MAX);
+                    if let Some(bus) = self.active_event_bus() {
+                        bus.publish(DaemonEvent::ApprovalReviewRequested {
+                            trigger: ApprovalReviewTrigger::UrgentInteractive,
+                            proposal_ids,
+                            pending_count,
+                            urgent: true,
+                        });
+                        if bus.subscriber_count() == 0
+                            && self
+                                .service
+                                .adapters()
+                                .approval_prompter
+                                .has_gui_session()
+                            && let Some(launcher) = &self.approval_gui_launcher
+                            && let Err(err) = launcher.launch_confirm_cleanup()
+                        {
+                            tracing::warn!(
+                                error = %err,
+                                "urgent fallback launch of tuulik-app --confirm-cleanup failed"
+                            );
+                        }
+                    }
+                }
+                IpcMcpToolOutcome {
+                    ok: true,
+                    result: Some(result),
+                    error: None,
+                }
+            }
             Err(error) => IpcMcpToolOutcome {
                 ok: false,
                 result: None,
@@ -1564,6 +1767,16 @@ impl IpcDispatcher {
                 let req: ResolveApprovalBatchRequest =
                     parse_ipc_params(params)?;
                 serde_json::to_value(self.resolve_approval_batch(&req)?)?
+            }
+            "get_approval_policy" | "approval.get_policy" => {
+                serde_json::to_value(self.get_approval_policy()?)?
+            }
+            "save_approval_policy" | "approval.save_policy" => {
+                let req: SaveApprovalPolicyRequest = parse_ipc_params(params)?;
+                serde_json::to_value(self.save_approval_policy(&req)?)?
+            }
+            "ui.open_approval_review" | "open_approval_review" => {
+                serde_json::to_value(self.open_approval_review()?)?
             }
             "unsubscribe_sender" | "cleanup.unsubscribe" => {
                 let req: UnsubscribeSenderRequest = parse_ipc_params(params)?;
@@ -2118,6 +2331,26 @@ impl IpcClient {
     ) -> Result<ResolveApprovalBatchResponseDto, IpcError> {
         let params = serde_json::to_value(req)?;
         self.call("resolve_approval_batch", params)
+    }
+
+    pub fn get_approval_policy(
+        &mut self,
+    ) -> Result<ApprovalPolicyDto, IpcError> {
+        self.call("get_approval_policy", Value::Null)
+    }
+
+    pub fn save_approval_policy(
+        &mut self,
+        req: &SaveApprovalPolicyRequest,
+    ) -> Result<ApprovalPolicyDto, IpcError> {
+        let params = serde_json::to_value(req)?;
+        self.call("save_approval_policy", params)
+    }
+
+    pub fn open_approval_review(
+        &mut self,
+    ) -> Result<OpenApprovalReviewResponseDto, IpcError> {
+        self.call("ui.open_approval_review", Value::Null)
     }
 
     pub fn unsubscribe_sender(

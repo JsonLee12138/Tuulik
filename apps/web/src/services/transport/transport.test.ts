@@ -1708,4 +1708,90 @@ describe("Tuulik Transport Layer", () => {
       fallbackToastRequired: true,
     });
   });
+
+  it("supports JSO-393 approval policy, pending approval review wake, and audit log commands", async () => {
+    const initialPolicy = {
+      reviewWindows: ["09:30", "18:00"],
+      batchThreshold: 5,
+      allowUrgentInteractive: false,
+      urgentCooldownSecs: 300,
+      thresholdCooldownSecs: 1800,
+      proposalTtlSecs: 86400,
+      lastUrgentPromptEpoch: null,
+      lastTriggeredWindowKey: null,
+      lastThresholdPromptEpoch: null,
+      updatedAt: 1733500000,
+    };
+    const savedPolicy = {
+      ...initialPolicy,
+      reviewWindows: ["08:30", "20:00"],
+      batchThreshold: 3,
+      allowUrgentInteractive: true,
+    };
+    const wakePayload = {
+      trigger: "scheduledWindow" as const,
+      proposalIds: ["prop-1"],
+      pendingCount: 1,
+      urgent: false,
+    };
+
+    const invoker = vi.fn(async (command: string) => {
+      switch (command) {
+        case TUULIK_COMMANDS.getApprovalPolicy:
+          return initialPolicy;
+        case TUULIK_COMMANDS.saveApprovalPolicy:
+          return savedPolicy;
+        case TUULIK_COMMANDS.consumePendingApprovalReview:
+          return wakePayload;
+        default:
+          throw new Error(`Unexpected command: ${command}`);
+      }
+    });
+
+    const tauri = new TauriTransport(
+      invoker as <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>,
+    );
+
+    expect(await tauri.getApprovalPolicy()).toEqual(initialPolicy);
+    expect(
+      await tauri.saveApprovalPolicy({
+        reviewWindows: ["08:30", "20:00"],
+        batchThreshold: 3,
+        allowUrgentInteractive: true,
+        urgentCooldownSecs: 300,
+        thresholdCooldownSecs: 1800,
+        proposalTtlSecs: 86400,
+      }),
+    ).toEqual(savedPolicy);
+    expect(await tauri.consumePendingApprovalReview?.()).toEqual(wakePayload);
+
+    expect(invoker).toHaveBeenNthCalledWith(1, "get_approval_policy");
+    expect(invoker).toHaveBeenNthCalledWith(2, "save_approval_policy", {
+      reviewWindows: ["08:30", "20:00"],
+      batchThreshold: 3,
+      allowUrgentInteractive: true,
+      urgentCooldownSecs: 300,
+      thresholdCooldownSecs: 1800,
+      proposalTtlSecs: 86400,
+    });
+    expect(invoker).toHaveBeenNthCalledWith(
+      3,
+      "consume_pending_approval_review",
+    );
+
+    const mock = new BrowserMockTransport();
+    const policy = await mock.getApprovalPolicy();
+    expect(policy.thresholdCooldownSecs).toBe(1800);
+    const updated = await mock.saveApprovalPolicy({
+      reviewWindows: ["10:00"],
+      batchThreshold: 4,
+      allowUrgentInteractive: true,
+      urgentCooldownSecs: 600,
+      thresholdCooldownSecs: 1800,
+      proposalTtlSecs: 172800,
+    });
+    expect(updated.reviewWindows).toEqual(["10:00"]);
+    expect(updated.batchThreshold).toBe(4);
+    expect(updated.allowUrgentInteractive).toBe(true);
+  });
 });

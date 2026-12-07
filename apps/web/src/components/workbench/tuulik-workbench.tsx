@@ -16,6 +16,8 @@ import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar";
 import { toast } from "@/components/ui/toast";
 import { useNotificationNavigation } from "@/contexts/notification-navigation-context";
 import {
+  consumePendingApprovalReviewWake,
+  subscribeApprovalReviewRequested,
   subscribeFolderSyncSettled,
   type FolderSyncEventNotification,
 } from "@/hooks/use-daemon-events";
@@ -440,7 +442,9 @@ export function TuulikWorkbench({
 
   const [commandOpen, setCommandOpen] = useState(false);
   const [addAccountOpen, setAddAccountOpen] = useState(false);
-  const [approvalsOpen, setApprovalsOpen] = useState(false);
+  const [approvalsOpen, setApprovalsOpen] = useState<boolean>(() =>
+    Boolean(consumePendingApprovalReviewWake()),
+  );
   const [digestBatchId, setDigestBatchId] = useState<string | null>(() =>
     initialNav ? resolveDigestBatchTargetId(initialNav.target) : null,
   );
@@ -492,6 +496,29 @@ export function TuulikWorkbench({
       queryKey: tuulikQueryKeys.pendingApprovals(),
     });
   }, [queryClient]);
+
+  useEffect(() => {
+    let cancelled = false;
+    if (typeof transport.consumePendingApprovalReview === "function") {
+      void transport
+        .consumePendingApprovalReview()
+        .then((wake) => {
+          if (!cancelled && wake) {
+            openReviewCenter();
+          }
+        })
+        .catch(() => {
+          // Best-effort initial review wake consume; live events still arrive.
+        });
+    }
+    const unsubscribe = subscribeApprovalReviewRequested(() => {
+      openReviewCenter();
+    });
+    return () => {
+      cancelled = true;
+      unsubscribe();
+    };
+  }, [openReviewCenter, transport]);
 
   const debouncedSearchQuery = useDebouncedValue(searchQuery, 200);
   const trimmedSearch = searchQuery.trim();

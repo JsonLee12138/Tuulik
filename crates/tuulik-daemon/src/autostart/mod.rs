@@ -592,16 +592,13 @@ mod tests {
     }
 
     fn env_for_channel(os: DesktopOs, channel: AppChannel) -> DesktopEnv {
-        DesktopEnv {
-            os,
-            channel,
-            home: Some(PathBuf::from("/Users/alex")),
-            xdg_config_home: Some(PathBuf::from("/home/alex/.config")),
-            appdata: Some(PathBuf::from(r"C:\Users\alex\AppData\Roaming")),
-            display: Some(":0".to_owned()),
-            wayland_display: None,
-            username: Some("alex".to_owned()),
-        }
+        let mut env = DesktopEnv::for_test(os, channel);
+        env.home = Some(PathBuf::from("/Users/alex"));
+        env.xdg_config_home = Some(PathBuf::from("/home/alex/.config"));
+        env.appdata = Some(PathBuf::from(r"C:\Users\alex\AppData\Roaming"));
+        env.display = Some(":0".to_owned());
+        env.username = Some("alex".to_owned());
+        env
     }
 
     #[test]

@@ -310,16 +310,12 @@ fn desktop_os_auth_verifier_with_mock_runner_enforces_gui_and_fail_closed() {
         affected_count: 2,
     };
 
-    let gui_linux = DesktopEnv {
-        os: DesktopOs::Linux,
-        channel: tuulik_daemon::platform::AppChannel::compiled(),
-        home: None,
-        xdg_config_home: None,
-        appdata: None,
-        display: Some(":0".to_owned()),
-        wayland_display: None,
-        username: Some("alex".to_owned()),
-    };
+    let mut gui_linux = DesktopEnv::for_test(
+        DesktopOs::Linux,
+        tuulik_daemon::platform::AppChannel::compiled(),
+    );
+    gui_linux.display = Some(":0".to_owned());
+    gui_linux.username = Some("alex".to_owned());
     let allow_runner = Arc::new(StubAuthRunner::allow());
     let verifier_allow = DesktopOsAuthVerifier::with_runner(
         gui_linux.clone(),
@@ -343,16 +339,10 @@ fn desktop_os_auth_verifier_with_mock_runner_enforces_gui_and_fail_closed() {
     assert_eq!(err_runner.call_count(), 1);
 
     // Headless session fails closed immediately WITHOUT invoking runner.
-    let headless = DesktopEnv {
-        os: DesktopOs::Linux,
-        channel: tuulik_daemon::platform::AppChannel::compiled(),
-        home: None,
-        xdg_config_home: None,
-        appdata: None,
-        display: None,
-        wayland_display: None,
-        username: None,
-    };
+    let headless = DesktopEnv::for_test(
+        DesktopOs::Linux,
+        tuulik_daemon::platform::AppChannel::compiled(),
+    );
     let never_called = Arc::new(StubAuthRunner::allow());
     let verifier_headless =
         DesktopOsAuthVerifier::with_runner(headless, never_called.clone());

@@ -151,6 +151,13 @@ pub enum DaemonEvent {
         phase: FolderSyncPhase,
         error: Option<String>,
     },
+    #[serde(rename_all = "camelCase")]
+    ApprovalReviewRequested {
+        trigger: tuulik_core::ApprovalReviewTrigger,
+        proposal_ids: Vec<String>,
+        pending_count: u32,
+        urgent: bool,
+    },
 }
 
 /// Live per-account status snapshot maintained lock-free across `.await` points.
@@ -239,6 +246,10 @@ impl DaemonEventBus {
 
     pub fn subscribe(&self) -> broadcast::Receiver<DaemonEvent> {
         self.tx.subscribe()
+    }
+
+    pub fn subscriber_count(&self) -> usize {
+        self.tx.receiver_count()
     }
 }
 

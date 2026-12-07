@@ -318,7 +318,51 @@
       "bypassSilentDescription": "即使发件人或目标分类默认设为静默，一次性验证码仍强制保持 Instant 秒达。"
     },
     "savedStatus": "通知策略已同步生效",
-    "saveButton": "保存通知策略"
+    "saveButton": "保存通知策略",
+    "approvalPolicy": {
+      "title": "定时审阅策略",
+      "description": "配置高风险操作合并弹出审阅的时间窗口、数量阈值与高优即时确认保护。",
+      "loadingLabel": "正在读取定时审阅策略",
+      "loadErrorTitle": "读取定时审阅策略失败",
+      "loadErrorFallback": "无法读取当前审阅策略，请稍后重试。",
+      "reviewWindowsLabel": "每日固定审阅时间点（本地时区 24 小时制 HH:mm）",
+      "reviewWindowsHint": "仅当待审提案列表非空时，在设定时间点温和提醒一次，同一分钟不会重复打扰。",
+      "windowInputAria": "新增审阅时间点",
+      "windowPlaceholder": "例如 09:30",
+      "addWindowButton": "添加审阅窗口",
+      "windowsListAria": "已设置的审阅时间点",
+      "removeWindowAria": "移除审阅时间 {{time}}",
+      "noWindows": "暂未设置固定审阅时间点，可通过下方积压数量阈值触发审阅。",
+      "windowFormatError": "请使用 24 小时制 HH:mm 格式（例如 09:30 或 18:00）",
+      "windowLimitError": "定时审阅时间点最多支持 {{max}} 个",
+      "batchThresholdLabel": "积压数量唤醒阈值",
+      "batchThresholdAria": "待审提案积压数量阈值",
+      "batchThresholdHint": "待审提案达到该数量时主动打开合并审阅中心（1 至 100）。",
+      "batchThresholdUnit": "条提案",
+      "thresholdError": "积压唤醒阈值需为 1 至 100 之间的整数",
+      "thresholdCooldownLabel": "阈值提醒冷却间隔",
+      "thresholdCooldownAria": "阈值提醒冷却分钟数",
+      "thresholdCooldownHint": "两次数量阈值提醒之间的最短间隔（1 至 1440 分钟）。",
+      "minutesUnit": "分钟",
+      "thresholdCooldownError": "阈值提醒冷却间隔需为 1 至 1440 之间的整数分钟",
+      "allowUrgentLabel": "允许高优实时确认弹窗",
+      "allowUrgentDescription": "仅在桌面处于活跃会话且冷却间隔外时，允许高优先级删除或退订请求立刻唤起确认界面。",
+      "urgentCooldownLabel": "高优即时弹窗冷却间隔",
+      "urgentCooldownAria": "高优即时弹窗冷却分钟数",
+      "urgentCooldownHint": "超出冷却期内的即时请求将安全保留至下次定时审阅窗统一处理（1 至 1440 分钟）。",
+      "urgentCooldownError": "高优即时弹窗冷却间隔需为 1 至 1440 之间的整数分钟",
+      "retentionHoursLabel": "待审提案保留时长",
+      "retentionHoursAria": "待审提案有效期小时数",
+      "retentionHoursHint": "超时未处理的待审提案将自动失效并写入审计记录，防止误放行旧操作（1 至 720 小时）。",
+      "hoursUnit": "小时",
+      "retentionHoursError": "提案保留时长需为 1 至 720 之间的整数小时",
+      "savedStatus": "定时审阅策略已生效",
+      "saveButton": "保存审阅策略",
+      "toastSavedTitle": "定时审阅策略已保存",
+      "toastSavedDescription": "定时审阅窗口、数量阈值与高优弹窗冷却设置已同步生效。",
+      "saveErrorTitle": "保存定时审阅策略失败",
+      "saveErrorFallback": "无法保存定时审阅策略，请稍后重试。"
+    }
   },
   "rules": {
     "loadingLabel": "规则与 AI 记忆加载中",
@@ -364,7 +408,28 @@
       "dailyDistill": "日蒸馏",
       "weeklyDistill": "周蒸馏",
       "monthlyDistill": "月蒸馏",
-      "mcpClient": "MCP 客户端"
+      "mcpClient": "外部智能助手"
+    },
+    "auditLogs": {
+      "title": "最近操作记录与一键撤销",
+      "description": "查看近期重要邮件处理、规则调整与审批执行记录；支持安全撤回仍处于可逆周期内的操作。",
+      "loadingLabel": "正在加载最近操作记录",
+      "loadErrorTitle": "最近操作记录读取失败",
+      "loadErrorFallback": "无法获取操作记录，请稍后重试。",
+      "emptyTitle": "暂无最近操作记录",
+      "emptyDescription": "当发生批量清理、分类调整、审批裁决或安全过期清理时，记录会显示在这里。",
+      "refreshButton": "刷新记录",
+      "undoButton": "一键撤销",
+      "undoingButton": "正在撤销...",
+      "undoAria": "撤销操作：{{action}}",
+      "undoneBadge": "已撤销 · {{time}}",
+      "reversibleBadge": "支持一键撤销",
+      "irreversibleBadge": "不可逆操作 / 已完成",
+      "actorLabel": "发起方：",
+      "toastUndoTitle": "操作已安全撤销",
+      "toastUndoDescription": "已回退「{{action}}」并刷新列表。",
+      "undoErrorTitle": "撤销操作失败",
+      "undoErrorFallback": "该操作暂时无法撤销，请稍后重试。"
     }
   },
   "analytics": {
@@ -505,6 +570,8 @@
     "analyticsStatsLoadFailed": "读取分析台账统计失败，请稍后重试",
     "distillationRunsLoadFailed": "读取规则蒸馏记录失败，请稍后重试",
     "distillationTriggerFailed": "手动执行规则蒸馏失败，请稍后重试",
-    "distillationRollbackFailed": "回滚规则蒸馏批次失败，请稍后重试"
+    "distillationRollbackFailed": "回滚规则蒸馏批次失败，请稍后重试",
+    "approvalPolicySaveFailed": "保存定时审阅策略失败，请稍后重试",
+    "auditUndoFailed": "撤销操作记录失败，请稍后重试"
   }
 }

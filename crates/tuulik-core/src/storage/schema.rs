@@ -54,7 +54,7 @@ CREATE TABLE IF NOT EXISTS approval_policy (
     batch_threshold             INTEGER NOT NULL DEFAULT 5,
     allow_urgent_interactive    INTEGER NOT NULL DEFAULT 0,
     urgent_cooldown_secs        INTEGER NOT NULL DEFAULT 300,
-    threshold_cooldown_secs     INTEGER NOT NULL DEFAULT 300,
+    threshold_cooldown_secs     INTEGER NOT NULL DEFAULT 1800,
     proposal_ttl_secs           INTEGER NOT NULL DEFAULT 259200,
     last_urgent_prompt_epoch    INTEGER,
     last_triggered_window_key   TEXT,

@@ -185,7 +185,7 @@
   },
   "cleanupReview": {
     "title": "批量清理预览",
-    "description": "先预览命中范围、Top 发件人与 CleanupGuard 自动排除项，确认后再提交执行或落入合并审批队列。",
+    "description": "先预览命中范围、Top 发件人与系统自动排除项，确认后再提交执行或落入待审阅队列。",
     "scopeTrash": "回收站清理",
     "scopeSelected": "手动勾选 {{count}} 封",
     "scopeCategory": "分类批量清理",
@@ -222,12 +222,12 @@
     "eligibleCount": "实际可执行数",
     "starredExcluded": "星标排除",
     "whitelistExcluded": "白名单排除",
-    "guardNotice": "CleanupGuard 自动保护已生效：已跳过 {{starred}} 封星标邮件与 {{whitelist}} 封白名单保护发件人邮件，不会对其执行任何清理动作。",
+    "guardNotice": "安全保护已生效：已跳过 {{starred}} 封星标邮件与 {{whitelist}} 封白名单保护发件人邮件，不会对其执行任何清理动作。",
     "approvalTitle": "将进入待审批列表",
     "approvalDescription": "提交后不会立刻销毁邮件，而是进入待审批列表，等待您通过系统身份验证后执行。",
     "warningTitle": "安全提示",
     "permanentWarning": "永久删除不可恢复：确认后将提交至合并审批队列，需经系统身份验证后方可执行。",
-    "guardProtectionWarning": "CleanupGuard 保护规则已生效，星标与白名单保护邮件将被安全跳过。",
+    "guardProtectionWarning": "安全保护规则已生效，星标与白名单保护邮件将被安全跳过。",
     "emptyScopeWarning": "当前筛选条件下没有可执行的清理目标。",
     "topSendersLabel": "Top 发件人分布",
     "senderCount": "{{count}} 封",
@@ -240,7 +240,7 @@
     "executionErrorFallback": "执行批量清理失败，请稍后重试",
     "itemErrorFallback": "该邮件暂时无法清理，请稍后重试",
     "resultAriaLabel": "清理执行结果",
-    "queuedTitle": "已加入合并审批队列（pending_batch_review）",
+    "queuedTitle": "已加入合并审批队列，等待统一审阅",
     "queuedBadge": "待审 {{count}} 封",
     "scheduledWindow": "预计审阅窗口：",
     "proposalId": "提案 ID：",
@@ -419,9 +419,9 @@
       "highRiskRuleChange": "高风险规则变更"
     },
     "sources": {
-      "mcpClient": "MCP 客户端",
+      "mcpClient": "外部智能助手",
       "daemonDistill": "自动蒸馏",
-      "bulkCleanup": "批量清理护栏",
+      "bulkCleanup": "批量清理保护",
       "userWorkflow": "用户工作流"
     },
     "resolutions": {
@@ -436,7 +436,7 @@
     "emptyTarget": "未指定可清理的目标邮件，请先勾选邮件或确认当前分类下存在可清理项目。",
     "readFilterConflict": "不能同时筛选「仅未读」和「仅已读」邮件，请调整筛选条件后重试。",
     "approvalRequired": "永久删除等高危清理操作需进入审批队列并完成系统身份验证后方可执行。",
-    "protectedByGuard": "该邮件受 CleanupGuard 星标或发件人白名单保护，已自动跳过清理。",
+    "protectedByGuard": "该邮件受星标或发件人白名单保护，已自动跳过清理。",
     "messageNotFound": "目标邮件已不存在或已被彻底删除，请刷新列表后重试。",
     "remoteSyncPending": "远端邮箱同步尚未完成或存在同步锁冲突，已保留原邮件，请先同步文件夹后重试。",
     "invalidInput": "清理参数无效，请检查筛选条件与作用范围后重试。",

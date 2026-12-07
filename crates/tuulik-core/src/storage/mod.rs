@@ -25,6 +25,7 @@ pub use self::accounts::{
 };
 pub use self::analytics::AiWindowStats;
 pub use self::approvals::ApprovalRecord;
+pub(crate) use self::approvals::get_approval_policy_on_conn;
 pub use self::credentials::CredentialMetadataRecord;
 #[cfg(test)]
 pub(crate) use self::messages::build_list_messages_query_sql;

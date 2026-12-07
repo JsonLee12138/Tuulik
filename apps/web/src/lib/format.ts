@@ -491,9 +491,9 @@ export function isDestructiveApprovalKind(kind: string): boolean {
 }
 
 const APPROVAL_SOURCE_LABELS: Record<string, string> = {
-  mcpClient: "MCP 客户端",
+  mcpClient: "外部智能助手",
   daemonDistill: "自动蒸馏",
-  bulkCleanup: "批量清理护栏",
+  bulkCleanup: "批量清理保护",
   userWorkflow: "用户工作流",
 };
 
@@ -605,7 +605,7 @@ export const HARD_RULE_SOURCE_LABELS: Record<HardRuleSource, string> = {
   dailyDistill: "日蒸馏",
   weeklyDistill: "周蒸馏",
   monthlyDistill: "月蒸馏",
-  mcpClient: "MCP 客户端",
+  mcpClient: "外部智能助手",
 };
 
 export function getHardRuleSourceLabel(source: string): string {

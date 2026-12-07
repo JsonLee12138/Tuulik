@@ -39,6 +39,7 @@ import type {
   NotificationPolicy,
   OsNotificationPermissionStatus,
 } from "@/services/transport";
+import { ApprovalPolicyCard } from "./approval-policy-card";
 import { useTuulikTransport } from "@/services/transport/context";
 
 const DIGEST_DELIVERY_MODE_VALUES: readonly DigestDeliveryMode[] = [
@@ -338,7 +339,8 @@ export function NotificationPolicyPanel() {
   };
 
   return (
-    <form onSubmit={handleSubmit} noValidate className="space-y-4">
+    <div className="space-y-4">
+      <form onSubmit={handleSubmit} noValidate className="space-y-4">
       {saveError && (
         <Alert variant="destructive">
           <AlertTitle>{t("notifications.saveErrorTitle")}</AlertTitle>
@@ -840,6 +842,9 @@ export function NotificationPolicyPanel() {
           </Button>
         </div>
       </div>
-    </form>
+      </form>
+
+      <ApprovalPolicyCard />
+    </div>
   );
 }

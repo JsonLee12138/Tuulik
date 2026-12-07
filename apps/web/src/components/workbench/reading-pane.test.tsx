@@ -83,6 +83,11 @@ function createTauriMockTransport(): TuulikTransport {
     getOutboundReply: (input) => mock.getOutboundReply(input),
     listFolderSyncStates: (input) => mock.listFolderSyncStates(input),
     copyMessageOtp: (input) => mock.copyMessageOtp(input),
+    getApprovalPolicy: () => mock.getApprovalPolicy(),
+    saveApprovalPolicy: (input) => mock.saveApprovalPolicy(input),
+    listAuditLogs: (input) => mock.listAuditLogs(input),
+    undoAuditAction: (input) => mock.undoAuditAction(input),
+    consumePendingApprovalReview: () => mock.consumePendingApprovalReview(),
   };
 }
 

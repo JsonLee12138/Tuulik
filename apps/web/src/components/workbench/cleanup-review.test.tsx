@@ -68,7 +68,7 @@ describe("Phase 4A Mark-and-Review Unified Bulk Cleanup", () => {
     expect(within(stats).getByText("2")).toBeInTheDocument();
     expect(within(stats).getAllByText("1").length).toBeGreaterThanOrEqual(2);
     expect(
-      within(dialog).getByText(/CleanupGuard 自动保护已生效/),
+      within(dialog).getByText(/安全保护已生效/),
     ).toBeInTheDocument();
     expect(
       within(dialog).getByText("promo@clouddeals.example.com"),
@@ -727,7 +727,7 @@ describe("Phase 4A Mark-and-Review Unified Bulk Cleanup", () => {
       await screen.findByRole("button", { name: /确认执行移至回收站 \(2\)/ }),
     );
     expect(
-      await screen.findByText(/该邮件受 CleanupGuard 星标或发件人白名单保护/),
+      await screen.findByText(/该邮件受星标或发件人白名单保护/),
     ).toBeInTheDocument();
     expect(
       screen.queryByText(/protected by CleanupGuard: message is starred/),

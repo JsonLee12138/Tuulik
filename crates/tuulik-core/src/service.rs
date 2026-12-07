@@ -17,15 +17,18 @@ use crate::analytics::{
     LedgerArchiveOutcome, RichAnalysisRecord,
 };
 use crate::approval::{
-    ApprovalPolicyDto, BatchedApprovalPolicy, McpCallDecision,
-    evaluate_mcp_tool_call,
+    ApprovalPolicyDto, ApprovalSchedulerWake, BatchedApprovalPolicy,
+    McpCallDecision, SaveApprovalPolicyRequest, evaluate_mcp_tool_call,
 };
 use crate::bell::{
     BellMailEvent, BellRouteOutcome, DigestFlushOutcome, PreparedBellAction,
     PreparedDigestBatch, is_in_quiet_hours, prepare_bell_dispatch,
     prepare_due_digest_batch,
 };
-use crate::cleanup::approval_exec::PreparedApprovalContext;
+use crate::cleanup::approval_exec::{
+    McpUnsubscribePrepareOutcome, PreparedApprovalContext,
+    PreparedMcpUnsubscribe,
+};
 use crate::credentials::{
     AI_CREDENTIAL_SERVICE, LazyCredentialStore, MAIL_CREDENTIAL_SERVICE,
     SecretString,
@@ -193,6 +196,42 @@ impl TuulikService {
         self.lock_storage()?.get_approval_policy()
     }
 
+    /// Persist user-configurable `approval_policy` settings into `SQLite` while
+    /// preserving runtime cooldown and deduplication markers.
+    pub fn save_approval_policy(
+        &self,
+        req: &SaveApprovalPolicyRequest,
+    ) -> Result<ApprovalPolicyDto, CoreError> {
+        self.lock_storage()?
+            .save_approval_policy(req, unix_now_secs())
+    }
+
+    /// Transition stale `pending_batch_review` proposals (`expires_at <= now`)
+    /// to `expired` with `approval.expired` audit logs.
+    pub fn expire_stale_approvals(&self) -> Result<Vec<String>, CoreError> {
+        self.lock_storage()?.expire_stale_approvals(unix_now_secs())
+    }
+
+    /// Atomically evaluate one `approval_scheduler` tick using explicit local
+    /// date/time (`YYYY-MM-DD`, `HH:MM`) and Unix epoch seconds.
+    pub fn evaluate_approval_scheduler_tick(
+        &self,
+        local_date: &str,
+        local_hhmm: &str,
+        now_secs: i64,
+    ) -> Result<Option<ApprovalSchedulerWake>, CoreError> {
+        self.lock_storage()?
+            .evaluate_approval_scheduler_tick(local_date, local_hhmm, now_secs)
+    }
+
+    /// List IDs of currently `pending_batch_review` proposals (after expiring
+    /// stale items).
+    pub fn list_pending_approval_ids(&self) -> Result<Vec<String>, CoreError> {
+        let mut storage = self.lock_storage()?;
+        let _ = storage.expire_stale_approvals(unix_now_secs())?;
+        storage.list_pending_approval_ids()
+    }
+
     /// Update dynamic runtime metadata (e.g., RSS telemetry or active AI
     /// provider labels).
     pub fn update_runtime_info(
@@ -210,7 +249,8 @@ impl TuulikService {
 
     /// Day-1 Contract #1: `get_daemon_status`.
     pub fn get_daemon_status(&self) -> Result<DaemonStatusDto, CoreError> {
-        let storage = self.lock_storage()?;
+        let mut storage = self.lock_storage()?;
+        let _ = storage.expire_stale_approvals(unix_now_secs())?;
         let active_accounts = storage.count_accounts()?;
         let pending_approval_count = storage.count_pending_approvals()?;
         drop(storage);
@@ -265,7 +305,9 @@ impl TuulikService {
     pub fn list_pending_approvals(
         &self,
     ) -> Result<Vec<ApprovalProposalSummaryDto>, CoreError> {
-        self.lock_storage()?.list_pending_approvals()
+        let mut storage = self.lock_storage()?;
+        let _ = storage.expire_stale_approvals(unix_now_secs())?;
+        storage.list_pending_approvals()
     }
 
     /// Day-1 Contract #5: `get_ai_routing_status`.
@@ -1852,6 +1894,11 @@ impl TuulikService {
         let mut results = Vec::with_capacity(req.decisions.len());
         let now_secs = unix_now_secs();
 
+        {
+            let mut storage = self.lock_storage()?;
+            let _ = storage.expire_stale_approvals(now_secs)?;
+        }
+
         for decision in &req.decisions {
             let prepared = {
                 let mut storage = self.lock_storage()?;
@@ -2155,6 +2202,40 @@ impl TuulikService {
         self.lock_storage()?.undo_audit_action(undo_token, now)
     }
 
+    /// Inspect whether `proposal_id` is an MCP `high_risk_unsubscribe` item
+    /// that must run under `IpcDispatcher`'s per-proposal in-flight guard.
+    pub fn is_mcp_unsubscribe_proposal(
+        &self,
+        proposal_id: &str,
+    ) -> Result<bool, CoreError> {
+        self.lock_storage()?
+            .is_mcp_unsubscribe_proposal(proposal_id)
+    }
+
+    /// Prepare an MCP `high_risk_unsubscribe` decision inside a short `Storage`
+    /// lock prior to executing external RFC 8058 HTTP requests lock-free.
+    pub fn prepare_mcp_unsubscribe_execution(
+        &self,
+        decision: &ApprovalDecisionDto,
+    ) -> Result<McpUnsubscribePrepareOutcome, CoreError> {
+        self.lock_storage()?
+            .prepare_mcp_unsubscribe_execution(decision, unix_now_secs())
+    }
+
+    /// Finalize an MCP `high_risk_unsubscribe` decision atomically after
+    /// external RFC 8058 execution completes.
+    pub fn finalize_mcp_unsubscribe_execution(
+        &self,
+        prepared: &PreparedMcpUnsubscribe,
+        result: &UnsubscribeSenderResponseDto,
+    ) -> Result<BatchApprovalItemResultDto, CoreError> {
+        self.lock_storage()?.finalize_mcp_unsubscribe_execution(
+            prepared,
+            result,
+            unix_now_secs(),
+        )
+    }
+
     /// Dispatch an MCP tool call inside [`TuulikService`] (used by tests and
     /// daemon IPC requests).
     pub fn call_mcp_tool(
@@ -2164,15 +2245,28 @@ impl TuulikService {
         arguments: serde_json::Value,
         daemon_connected: bool,
     ) -> Result<serde_json::Value, crate::mcp::McpToolError> {
+        let needs_gui_probe = matches!(
+            name,
+            "expunge_messages"
+                | "bulk_cross_category_delete"
+                | "high_risk_unsubscribe"
+        ) && arguments
+            .get("urgentInteractive")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false);
+        let gui_session_available = needs_gui_probe
+            && self.adapters.approval_prompter.has_gui_session();
+
         let mut storage = self
             .lock_storage()
             .map_err(|err| crate::mcp::McpToolError::from_core(&err))?;
-        crate::mcp::dispatch_storage_mcp_tool(
+        crate::mcp::dispatch_storage_mcp_tool_with_gui(
             &mut storage,
             access_mode,
             name,
             arguments,
             daemon_connected,
+            gui_session_available,
             None,
         )
     }

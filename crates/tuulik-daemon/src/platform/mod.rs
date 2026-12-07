@@ -13,7 +13,8 @@ pub mod notification;
 pub mod scheduler;
 
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::process::{Command, Stdio};
+use std::sync::{Arc, OnceLock};
 
 use tuulik_core::PlatformAdapters;
 
@@ -157,8 +158,73 @@ impl DesktopOs {
     }
 }
 
+/// Lazy probe determining whether an interactive desktop GUI session is
+/// available for OS authentication and review prompts (`JSO-393`).
+pub trait GuiSessionProbe: Send + Sync + std::fmt::Debug {
+    fn is_gui_session_available(&self, env: &DesktopEnv) -> bool;
+}
+
+/// Default production [`GuiSessionProbe`].
+///
+/// Checks headless overrides, SSH sessions, Windows `SESSIONNAME=Services`,
+/// Linux `DISPLAY`/`WAYLAND_DISPLAY`, and lazy macOS `/bin/launchctl
+/// managername` (`Aqua`).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct OsGuiSessionProbe;
+
+impl GuiSessionProbe for OsGuiSessionProbe {
+    fn is_gui_session_available(&self, env: &DesktopEnv) -> bool {
+        if env.headless {
+            return false;
+        }
+        match env.os {
+            DesktopOs::Linux => {
+                env.display.as_deref().is_some_and(|v| !v.trim().is_empty())
+                    || env
+                        .wayland_display
+                        .as_deref()
+                        .is_some_and(|v| !v.trim().is_empty())
+            }
+            DesktopOs::Windows => {
+                if env
+                    .session_name
+                    .as_deref()
+                    .is_some_and(|s| s.trim().eq_ignore_ascii_case("Services"))
+                {
+                    return false;
+                }
+                !env.ssh_session
+            }
+            DesktopOs::MacOs => {
+                if env.ssh_session {
+                    return false;
+                }
+                #[cfg(target_os = "macos")]
+                {
+                    let Ok(output) = Command::new("/bin/launchctl")
+                        .arg("managername")
+                        .stdin(Stdio::null())
+                        .stderr(Stdio::null())
+                        .output()
+                    else {
+                        return false;
+                    };
+                    if !output.status.success() {
+                        return false;
+                    }
+                    String::from_utf8_lossy(&output.stdout).trim() == "Aqua"
+                }
+                #[cfg(not(target_os = "macos"))]
+                {
+                    true
+                }
+            }
+        }
+    }
+}
+
 /// Captured desktop OS environment for deterministic cross-OS adapter behavior.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub struct DesktopEnv {
     pub os: DesktopOs,
     pub channel: AppChannel,
@@ -168,11 +234,64 @@ pub struct DesktopEnv {
     pub display: Option<String>,
     pub wayland_display: Option<String>,
     pub username: Option<String>,
+    pub headless: bool,
+    pub ssh_session: bool,
+    pub session_name: Option<String>,
+    gui_session_cache: Arc<OnceLock<bool>>,
+    gui_session_probe: Option<Arc<dyn GuiSessionProbe>>,
+}
+
+impl PartialEq for DesktopEnv {
+    fn eq(&self, other: &Self) -> bool {
+        self.os == other.os
+            && self.channel == other.channel
+            && self.home == other.home
+            && self.xdg_config_home == other.xdg_config_home
+            && self.appdata == other.appdata
+            && self.display == other.display
+            && self.wayland_display == other.wayland_display
+            && self.username == other.username
+            && self.headless == other.headless
+            && self.ssh_session == other.ssh_session
+            && self.session_name == other.session_name
+    }
+}
+
+impl Eq for DesktopEnv {}
+
+impl Default for DesktopEnv {
+    fn default() -> Self {
+        Self {
+            os: DesktopOs::current(),
+            channel: AppChannel::compiled(),
+            home: None,
+            xdg_config_home: None,
+            appdata: None,
+            display: None,
+            wayland_display: None,
+            username: None,
+            headless: false,
+            ssh_session: false,
+            session_name: None,
+            gui_session_cache: Arc::new(OnceLock::new()),
+            gui_session_probe: None,
+        }
+    }
 }
 
 impl DesktopEnv {
-    /// Capture current host environment using `std::env::home_dir()`.
+    /// Capture current host environment using `std::env::home_dir()` without
+    /// spawning any subprocesses (preserving `< 50 ms` CLI cold start).
     pub fn current() -> Self {
+        let headless = std::env::var("TUULIK_HEADLESS").is_ok_and(|v| {
+            matches!(
+                v.trim().to_ascii_lowercase().as_str(),
+                "1" | "true" | "yes"
+            )
+        });
+        let ssh_session = std::env::var_os("SSH_CONNECTION")
+            .is_some_and(|v| !v.is_empty())
+            || std::env::var_os("SSH_TTY").is_some_and(|v| !v.is_empty());
         Self {
             os: DesktopOs::current(),
             channel: AppChannel::compiled(),
@@ -185,6 +304,20 @@ impl DesktopEnv {
             username: std::env::var("USER")
                 .or_else(|_| std::env::var("USERNAME"))
                 .ok(),
+            headless,
+            ssh_session,
+            session_name: std::env::var("SESSIONNAME").ok(),
+            gui_session_cache: Arc::new(OnceLock::new()),
+            gui_session_probe: None,
+        }
+    }
+
+    /// Construct a deterministic [`DesktopEnv`] for unit/integration tests.
+    pub fn for_test(os: DesktopOs, channel: AppChannel) -> Self {
+        Self {
+            os,
+            channel,
+            ..Self::default()
         }
     }
 
@@ -193,6 +326,29 @@ impl DesktopEnv {
     pub const fn with_channel(mut self, channel: AppChannel) -> Self {
         self.channel = channel;
         self
+    }
+
+    /// Inject a custom [`GuiSessionProbe`] and reset the lazy `OnceLock` cache.
+    #[must_use]
+    pub fn with_gui_session_probe(
+        mut self,
+        probe: Arc<dyn GuiSessionProbe>,
+    ) -> Self {
+        self.gui_session_probe = Some(probe);
+        self.gui_session_cache = Arc::new(OnceLock::new());
+        self
+    }
+
+    /// Lazily determine (and cache via `OnceLock`) whether an interactive
+    /// desktop GUI session is available.
+    pub fn has_gui_session(&self) -> bool {
+        *self.gui_session_cache.get_or_init(|| {
+            if let Some(probe) = &self.gui_session_probe {
+                probe.is_gui_session_available(self)
+            } else {
+                OsGuiSessionProbe.is_gui_session_available(self)
+            }
+        })
     }
 
     /// Resolve the per-user Tuulik configuration/data directory across all
@@ -225,22 +381,6 @@ impl DesktopEnv {
                 .cloned()
                 .or_else(|| self.home.as_ref().map(|h| h.join(".config")))
                 .map(|base| base.join(dir_name)),
-        }
-    }
-
-    /// Determine whether an interactive desktop GUI session is available.
-    pub fn has_gui_session(&self) -> bool {
-        match self.os {
-            DesktopOs::MacOs | DesktopOs::Windows => true,
-            DesktopOs::Linux => {
-                self.display
-                    .as_deref()
-                    .is_some_and(|v| !v.trim().is_empty())
-                    || self
-                        .wayland_display
-                        .as_deref()
-                        .is_some_and(|v| !v.trim().is_empty())
-            }
         }
     }
 }
@@ -300,6 +440,7 @@ mod tests {
             display: Some(":0".to_owned()),
             wayland_display: None,
             username: Some("alex".to_owned()),
+            ..DesktopEnv::default()
         }
     }
 

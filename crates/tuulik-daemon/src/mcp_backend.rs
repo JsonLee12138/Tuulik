@@ -8,8 +8,12 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use serde_json::Value;
 use tuulik_core::{
     McpAccessMode, McpBackend, McpToolError, McpToolTier, PlatformAdapters,
-    Storage, dispatch_storage_l1_tool, dispatch_storage_mcp_tool,
+    Storage, dispatch_storage_l1_tool, dispatch_storage_mcp_tool_with_gui,
     lookup_mcp_tool,
+};
+
+use crate::approval_scheduler::{
+    ApprovalGuiLauncher, SiblingAppConfirmCleanupLauncher,
 };
 
 use crate::ipc::{
@@ -140,16 +144,44 @@ impl HybridMcpBackend {
         // adapters, open existing DB without creating missing files, execute one
         // `BEGIN IMMEDIATE` transaction, and immediately drop the handle.
         let _noop_adapters = PlatformAdapters::headless_default();
+        let needs_gui_probe = matches!(
+            name,
+            "expunge_messages"
+                | "bulk_cross_category_delete"
+                | "high_risk_unsubscribe"
+        ) && arguments
+            .get("urgentInteractive")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let desktop_env = self.config.desktop_env();
+        let gui_available = needs_gui_probe && desktop_env.has_gui_session();
+
         let mut storage = Storage::open_existing(&db_path)
             .map_err(|err| McpToolError::from_core(&err))?;
-        dispatch_storage_mcp_tool(
+        let outcome = dispatch_storage_mcp_tool_with_gui(
             &mut storage,
             self.config.access_mode,
             name,
             arguments,
             false,
+            gui_available,
             Some(now_secs),
-        )
+        )?;
+        drop(storage);
+
+        if gui_available
+            && outcome.get("status").and_then(Value::as_str)
+                == Some("urgentReviewPrompted")
+            && let Ok(exe) = std::env::current_exe()
+        {
+            let launcher = SiblingAppConfirmCleanupLauncher::new(
+                desktop_env.os,
+                exe,
+                self.config.data_dir.clone(),
+            );
+            let _ = launcher.launch_confirm_cleanup();
+        }
+        Ok(outcome)
     }
 }
 

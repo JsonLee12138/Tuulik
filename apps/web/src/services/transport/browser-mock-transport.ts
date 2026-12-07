@@ -6,8 +6,11 @@ import type {
   AiProbeResult,
   AiRoutingStatus,
   AnalysisStats,
+  ApprovalPolicy,
   ApprovalProposalSummary,
   ApprovalResolutionItem,
+  ApprovalReviewWakePayload,
+  AuditLogSummary,
   AutostartStatus,
   BatchMessageMutationError,
   BatchMessageMutationResult,
@@ -42,6 +45,8 @@ import type {
   GetMessageDetailInput,
   GetOutboundReplyInput,
   HardRuleSummary,
+  ListAuditLogsInput,
+  ListAuditLogsResult,
   ListDigestBatchInput,
   ListDigestBatchResponseDto,
   ListDistillationRunsInput,
@@ -76,6 +81,7 @@ import type {
   RuleListResponse,
   RunDistillationInput,
   SaveAiConfigInput,
+  SaveApprovalPolicyInput,
   SaveCredentialInput,
   SaveNotificationPolicyInput,
   SearchMessagesInput,
@@ -92,6 +98,8 @@ import type {
   TriggerAccountSyncInput,
   TriggerAccountSyncResult,
   TuulikTransport,
+  UndoAuditActionInput,
+  UndoAuditActionResult,
   UnsubscribeSenderInput,
   UnsubscribeSenderResult,
   UserProfilePrompt,
@@ -117,6 +125,9 @@ export interface BrowserMockTransportOptions {
   pendingNotificationTarget?: NotificationNavigationEvent | null;
   osNotificationPermissionStatus?: OsNotificationPermissionStatus;
   notificationPolicy?: NotificationPolicy;
+  approvalPolicy?: ApprovalPolicy;
+  auditLogs?: AuditLogSummary[];
+  pendingApprovalReview?: ApprovalReviewWakePayload | null;
   digestBatches?: Record<string, DigestBatchMessageDto[]>;
   analysisStatsByWindow?: Partial<Record<number, AnalysisStats>>;
   distillationRuns?: DistillationRunSummary[];
@@ -613,7 +624,7 @@ export function createDefaultMockTrashedMessages(): MessageDetail[] {
       isRead: true,
       isStarred: true,
       receivedAt: minutesAgoIso(72_000),
-      bodyText: "已加星标的字体授权备忘，受 CleanupGuard 永久排除保护。",
+      bodyText: "已加星标的字体授权备忘，受安全保护规则永久排除保护。",
       sanitizedHtmlUrl: "tuulik-mail://localhost/messages/msg-trash-starred-103",
       hasRemoteImages: false,
       remoteImageCount: 0,
@@ -634,7 +645,7 @@ export function createDefaultMockTrashedMessages(): MessageDetail[] {
       isRead: true,
       isStarred: false,
       receivedAt: minutesAgoIso(86_400),
-      bodyText: "来自白名单发件人的历史账单回执，CleanupGuard 自动跳过。",
+      bodyText: "来自白名单发件人的历史账单回执，安全保护规则已自动跳过。",
       sanitizedHtmlUrl: "tuulik-mail://localhost/messages/msg-trash-whitelist-104",
       hasRemoteImages: false,
       remoteImageCount: 0,
@@ -1559,6 +1570,9 @@ export class BrowserMockTransport implements TuulikTransport {
   private hardRules: HardRuleSummary[];
   private correctionMemories: CorrectionMemorySummary[];
   private notificationPolicy: NotificationPolicy;
+  private approvalPolicy: ApprovalPolicy;
+  private auditLogs: AuditLogSummary[];
+  private pendingApprovalReview: ApprovalReviewWakePayload | null;
   private analysisStatsByWindow: Map<number, AnalysisStats>;
   private distillationRuns: DistillationRunSummary[];
   private activeProfile: UserProfilePrompt | null;
@@ -1723,6 +1737,73 @@ export class BrowserMockTransport implements TuulikTransport {
         }
       : null;
     this.pendingNotificationTarget = options.pendingNotificationTarget ?? null;
+    this.pendingApprovalReview = options.pendingApprovalReview ?? null;
+    const defaultApprovalPolicy: ApprovalPolicy = {
+      reviewWindows: ["12:30", "18:30"],
+      batchThreshold: 5,
+      allowUrgentInteractive: false,
+      urgentCooldownSecs: 300,
+      thresholdCooldownSecs: 1800,
+      proposalTtlSecs: 259200,
+      lastUrgentPromptEpoch: null,
+      lastTriggeredWindowKey: null,
+      lastThresholdPromptEpoch: null,
+      updatedAt: 0,
+      ...(options.approvalPolicy ?? {}),
+    };
+    this.approvalPolicy = {
+      ...defaultApprovalPolicy,
+      reviewWindows: [...defaultApprovalPolicy.reviewWindows],
+    };
+    this.auditLogs = (
+      options.auditLogs ?? [
+        {
+          id: "aud-mock-1",
+          actor: "mcp_client",
+          action: "mcp.classify_messages",
+          affectedCount: 3,
+          osAuthVerified: false,
+          detailJson: JSON.stringify({
+            categoryId: "newsletter",
+            messageIds: ["msg-newsletter-1", "msg-newsletter-2", "msg-newsletter-3"],
+          }),
+          undoToken: "undo-mock-classify-1",
+          undoneAt: null,
+          createdAt: minutesAgoIso(18),
+          canUndo: true,
+        },
+        {
+          id: "aud-mock-2",
+          actor: "mcp_client",
+          action: "mcp.archive_messages",
+          affectedCount: 2,
+          osAuthVerified: false,
+          detailJson: JSON.stringify({
+            affectedCount: 2,
+            reason: "归档过期推广通知",
+          }),
+          undoToken: "undo-mock-archive-2",
+          undoneAt: null,
+          createdAt: minutesAgoIso(65),
+          canUndo: true,
+        },
+        {
+          id: "aud-mock-3",
+          actor: "gui_user",
+          action: "expunge_messages",
+          affectedCount: 4,
+          osAuthVerified: true,
+          detailJson: JSON.stringify({
+            proposalId: "prop-done-0",
+            status: "executed",
+          }),
+          undoToken: null,
+          undoneAt: null,
+          createdAt: minutesAgoIso(240),
+          canUndo: false,
+        },
+      ]
+    ).map((item) => ({ ...item }));
     this.osNotificationPermissionStatus =
       options.osNotificationPermissionStatus ?? "granted";
     for (const draft of options.outboundReplies ?? []) {
@@ -3064,7 +3145,7 @@ export class BrowserMockTransport implements TuulikTransport {
         "永久删除不可恢复：确认后将写入待审批提案队列（Review Center），需经过 OS 生物/密码鉴权后方可最终执行。";
     } else if (excludedStarredCount > 0 || excludedWhitelistCount > 0) {
       warning =
-        "CleanupGuard 已自动保护并排除星标邮件与白名单发件人，仅对其余候选邮件执行操作。";
+        "安全保护规则已自动保护并排除星标邮件与白名单发件人，仅对其余候选邮件执行操作。";
     } else if (eligible.length === 0) {
       warning = "当前筛选条件下没有可执行清理的邮件。";
     }
@@ -3908,6 +3989,105 @@ export class BrowserMockTransport implements TuulikTransport {
       copied: hasOtp,
       nativeNoticeSent: false,
       fallbackToastRequired: hasOtp,
+    };
+  }
+
+  async getApprovalPolicy(): Promise<ApprovalPolicy> {
+    await wait(this.delayMs);
+    this.maybeThrow("getApprovalPolicy");
+    return {
+      ...this.approvalPolicy,
+      reviewWindows: [...this.approvalPolicy.reviewWindows],
+    };
+  }
+
+  async saveApprovalPolicy(input: SaveApprovalPolicyInput): Promise<ApprovalPolicy> {
+    await wait(this.delayMs);
+    this.maybeThrow("saveApprovalPolicy");
+    const windows = Array.from(
+      new Set(
+        input.reviewWindows
+          .map((w) => w.trim())
+          .filter((w) => /^([01]?\d|2[0-3]):[0-5]\d$/.test(w))
+          .map((w) => {
+            const [h = "00", m = "00"] = w.split(":");
+            return `${h.padStart(2, "0")}:${m}`;
+          }),
+      ),
+    ).sort();
+    this.approvalPolicy = {
+      ...this.approvalPolicy,
+      reviewWindows: windows,
+      batchThreshold: Math.max(0, Math.min(500, Math.trunc(input.batchThreshold))),
+      allowUrgentInteractive: Boolean(input.allowUrgentInteractive),
+      urgentCooldownSecs: Math.max(0, Math.min(86_400, Math.trunc(input.urgentCooldownSecs))),
+      thresholdCooldownSecs: Math.max(
+        0,
+        Math.min(86_400, Math.trunc(input.thresholdCooldownSecs)),
+      ),
+      proposalTtlSecs: Math.max(
+        60,
+        Math.min(2_592_000, Math.trunc(input.proposalTtlSecs)),
+      ),
+      updatedAt: Math.floor(Date.now() / 1000),
+    };
+    return {
+      ...this.approvalPolicy,
+      reviewWindows: [...this.approvalPolicy.reviewWindows],
+    };
+  }
+
+  async consumePendingApprovalReview(): Promise<ApprovalReviewWakePayload | null> {
+    await wait(this.delayMs);
+    this.maybeThrow("consumePendingApprovalReview");
+    const next = this.pendingApprovalReview;
+    this.pendingApprovalReview = null;
+    return next ? { ...next, proposalIds: [...next.proposalIds] } : null;
+  }
+
+  async listAuditLogs(
+    input: ListAuditLogsInput = {},
+  ): Promise<ListAuditLogsResult> {
+    await wait(this.delayMs);
+    this.maybeThrow("listAuditLogs");
+    const limit = Math.max(1, Math.min(200, input.limit ?? 50));
+    const items = this.auditLogs
+      .filter((item) => {
+        if (input.actor && item.actor !== input.actor) {
+          return false;
+        }
+        if (input.action && item.action !== input.action) {
+          return false;
+        }
+        if (input.undoableOnly && !item.canUndo) {
+          return false;
+        }
+        return true;
+      })
+      .slice(0, limit)
+      .map((item) => ({ ...item }));
+    return { items };
+  }
+
+  async undoAuditAction(input: UndoAuditActionInput): Promise<UndoAuditActionResult> {
+    await wait(this.delayMs);
+    this.maybeThrow("undoAuditAction");
+    const entry = this.auditLogs.find((item) => item.undoToken === input.undoToken);
+    if (!entry) {
+      throw new Error("未找到对应的可撤销操作记录");
+    }
+    if (!entry.canUndo || entry.undoneAt) {
+      throw new Error("该操作记录已被撤销或不可重复撤销");
+    }
+    entry.canUndo = false;
+    entry.undoneAt = new Date().toISOString();
+    return {
+      status: "undone",
+      auditId: entry.id,
+      restoredCount: entry.affectedCount,
+      cancelledPendingMutationIds: [],
+      queuedRestoreMutationIds: [],
+      message: `已撤销 ${entry.affectedCount} 项变更`,
     };
   }
 }

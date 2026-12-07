@@ -439,6 +439,11 @@ describe("TuulikWorkbench Phase 2 All Mail & Sandbox", () => {
       getOutboundReply: () => neverResolving,
       listFolderSyncStates: () => neverResolving,
       copyMessageOtp: () => neverResolving,
+      getApprovalPolicy: () => neverResolving,
+      saveApprovalPolicy: () => neverResolving,
+      listAuditLogs: () => neverResolving,
+      undoAuditAction: () => neverResolving,
+      consumePendingApprovalReview: () => neverResolving,
     };
 
     renderWorkbench(pendingTransport);
@@ -511,6 +516,15 @@ describe("TuulikWorkbench Phase 2 All Mail & Sandbox", () => {
         .fn()
         .mockRejectedValue(new Error("IPC socket timeout")),
       copyMessageOtp: vi.fn().mockRejectedValue(new Error("IPC socket timeout")),
+      getApprovalPolicy: vi
+        .fn()
+        .mockRejectedValue(new Error("IPC socket timeout")),
+      saveApprovalPolicy: vi
+        .fn()
+        .mockRejectedValue(new Error("IPC socket timeout")),
+      listAuditLogs: vi.fn().mockRejectedValue(new Error("IPC socket timeout")),
+      undoAuditAction: vi.fn().mockRejectedValue(new Error("IPC socket timeout")),
+      consumePendingApprovalReview: vi.fn().mockResolvedValue(null),
     };
 
     renderWorkbench(failingTransport);
@@ -613,6 +627,11 @@ describe("TuulikWorkbench Phase 2 All Mail & Sandbox", () => {
         nativeNoticeSent: false,
         fallbackToastRequired: false,
       }),
+      getApprovalPolicy: vi.fn(),
+      saveApprovalPolicy: vi.fn(),
+      listAuditLogs: vi.fn().mockResolvedValue({ items: [] }),
+      undoAuditAction: vi.fn(),
+      consumePendingApprovalReview: vi.fn().mockResolvedValue(null),
     };
 
     renderWorkbench(tauriTransport);
@@ -2741,5 +2760,65 @@ describe("TuulikWorkbench Phase 2 All Mail & Sandbox", () => {
 
     expect(await screen.findByText("垃圾信箱暂无邮件")).toBeInTheDocument();
     expect(screen.queryByTestId("folder-lazy-sync-loading")).not.toBeInTheDocument();
+  });
+
+  it("JSO-393: opens ApprovalsSheet upon approvalReviewRequested event or pending wake on mount", async () => {
+    const transport = new BrowserMockTransport({
+      pendingApprovals: [
+        {
+          id: "prop-wake-1",
+          kind: "expungeMessages",
+          title: "永久删除 2 封促销邮件",
+          affectedCount: 2,
+          source: "mcpClient",
+          scheduledWindow: "09:30",
+          createdAt: "2026-12-07T09:30:00Z",
+        },
+      ],
+    });
+    vi.spyOn(transport, "consumePendingApprovalReview").mockResolvedValueOnce(
+      null,
+    );
+
+    let emitDaemon!: (evt: { payload: DaemonEventPayload }) => void;
+    const mockListenDaemon: DaemonEventListener = vi.fn(async (_name, handler) => {
+      emitDaemon = handler;
+      return () => {};
+    });
+
+    function Harness() {
+      useDaemonEvents({ enabled: true, listenFn: mockListenDaemon });
+      return <TuulikWorkbench />;
+    }
+
+    render(
+      <AppProviders
+        queryClient={createTestQueryClient()}
+        transport={transport}
+        defaultThemePreference="light"
+      >
+        <Harness />
+      </AppProviders>,
+    );
+
+    await waitFor(() => {
+      expect(mockListenDaemon).toHaveBeenCalledTimes(1);
+    });
+
+    act(() => {
+      emitDaemon({
+        payload: {
+          event: "approvalReviewRequested",
+          trigger: "scheduledWindow",
+          proposalIds: ["prop-wake-1"],
+          pendingCount: 1,
+          urgent: false,
+        },
+      });
+    });
+
+    const dialog = await screen.findByRole("dialog", { name: "待审批提案队列" });
+    expect(within(dialog).getByText("永久删除 2 封促销邮件")).toBeInTheDocument();
+    expect(dialog.textContent).not.toMatch(/MCP 客户端|CleanupGuard|pending_batch_review/);
   });
 });
