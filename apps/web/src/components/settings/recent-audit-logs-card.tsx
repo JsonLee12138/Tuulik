@@ -8,6 +8,7 @@ import {
   Undo2Icon,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
+import type { TFunction } from "i18next";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -32,51 +33,132 @@ import { useAuditLogs, useUndoAuditAction } from "@/services/queries/cleanup";
 import { sanitizeCredentialError } from "@/services/queries/credentials";
 import type { AuditLogSummary } from "@/services/transport";
 
-function formatFriendlyAuditAction(action: string, isChinese: boolean): string {
+function formatFriendlyAuditAction(
+  t: TFunction<"settings">,
+  action: string,
+): string {
   switch (action) {
     case "approval.expired":
-      return isChinese ? "待审提案已过期失效" : "Pending proposal expired";
+      return t("rules.auditLogs.actions.approvalExpired");
+    case "approval.replay":
+    case "expunge_messages:rejected":
+    case "bulk_cross_category_delete:rejected":
+    case "high_risk_unsubscribe:rejected":
+    case "high_risk_rule_change:rejected":
+      return t("rules.auditLogs.actions.approvalRejected");
+    case "audit.undo":
+      return t("rules.auditLogs.actions.auditUndo");
+    case "account.create":
+      return t("rules.auditLogs.actions.accountCreate");
+    case "account.delete":
+      return t("rules.auditLogs.actions.accountDelete");
+    case "credential.save":
+      return t("rules.auditLogs.actions.credentialSave");
     case "bulk_cleanup.archive":
-      return isChinese ? "批量归档邮件" : "Bulk archive messages";
+    case "cleanup.archive":
+      return t("rules.auditLogs.actions.cleanupArchive");
     case "bulk_cleanup.trash":
-      return isChinese ? "批量移至回收站" : "Bulk move to Trash";
+    case "cleanup.trash":
+      return t("rules.auditLogs.actions.cleanupTrash");
     case "bulk_cleanup.expunge":
-      return isChinese ? "确认永久删除邮件" : "Confirmed permanent deletion";
+    case "cleanup.expunge":
+    case "expunge_messages":
+      return t("rules.auditLogs.actions.cleanupExpunge");
+    case "cleanup.expunge_deferred":
+      return t("rules.auditLogs.actions.cleanupExpungeDeferred");
     case "bulk_cleanup.expunge:os_auth_denied":
-      return isChinese ? "永久删除身份验证未通过" : "Permanent deletion auth cancelled";
+    case "expunge_messages:os_auth_denied":
+    case "bulk_cross_category_delete:os_auth_denied":
+      return t("rules.auditLogs.actions.expungeAuthDenied");
+    case "bulk_cross_category_delete":
+      return t("rules.auditLogs.actions.bulkCrossCategoryDelete");
     case "high_risk_unsubscribe":
-      return isChinese ? "执行高风险退订" : "Executed unsubscribe request";
+      return t("rules.auditLogs.actions.highRiskUnsubscribe");
+    case "high_risk_unsubscribe:failed":
+      return t("rules.auditLogs.actions.unsubscribeFailed");
+    case "high_risk_rule_change":
+      return t("rules.auditLogs.actions.highRiskRuleChange");
+    case "unsubscribe":
+      return t("rules.auditLogs.actions.unsubscribe");
     case "message.triage_mark":
-      return isChinese ? "调整邮件分类与提醒" : "Adjusted message triage";
+      return t("rules.auditLogs.actions.messageTriageMark");
+    case "message.star":
+      return t("rules.auditLogs.actions.messageStar");
+    case "message.unstar":
+      return t("rules.auditLogs.actions.messageUnstar");
+    case "message.restore":
+      return t("rules.auditLogs.actions.messageRestore");
+    case "message.report_spam":
+      return t("rules.auditLogs.actions.messageReportSpam");
+    case "message.mark_not_spam":
+      return t("rules.auditLogs.actions.messageMarkNotSpam");
+    case "distill.daily":
+    case "distill.weekly":
+    case "distill.monthly":
+    case "distill.rollback":
+      return t("rules.auditLogs.actions.distillRun");
+    case "mcp.create_category":
+      return t("rules.auditLogs.actions.mcpCreateCategory");
+    case "mcp.update_category":
+      return t("rules.auditLogs.actions.mcpUpdateCategory");
+    case "mcp.classify_messages":
+      return t("rules.auditLogs.actions.mcpClassifyMessages");
+    case "mcp.mark_rule":
+      return t("rules.auditLogs.actions.mcpMarkRule");
+    case "mcp.archive_messages":
+      return t("rules.auditLogs.actions.mcpArchiveMessages");
+    case "mcp.trash_messages":
+      return t("rules.auditLogs.actions.mcpTrashMessages");
+    case "mcp.trash_escalated":
+      return t("rules.auditLogs.actions.mcpTrashEscalated");
+    case "mcp.expunge_messages":
+    case "mcp.expunge_queued":
+      return t("rules.auditLogs.actions.mcpExpungeQueued");
+    case "mcp.bulk_cross_category_delete":
+    case "mcp.bulk_delete_queued":
+      return t("rules.auditLogs.actions.mcpBulkDeleteQueued");
+    case "mcp.high_risk_unsubscribe":
+    case "mcp.high_risk_unsubscribe_queued":
+      return t("rules.auditLogs.actions.mcpUnsubscribeQueued");
+    case "mcp.l3_queued":
+      return t("rules.auditLogs.actions.mcpQueued");
+    case "mcp.expunge_rejected":
+    case "mcp.bulk_delete_rejected":
+    case "mcp.high_risk_unsubscribe_rejected":
+    case "mcp.l3_rejected":
+      return t("rules.auditLogs.actions.mcpRejected");
     default:
-      return action
-        .replace(/[._:]/g, " ")
-        .replace(/\b\w/g, (ch) => ch.toUpperCase());
+      return t("rules.auditLogs.actions.other");
   }
 }
 
-function formatFriendlyActor(actor: string, isChinese: boolean): string {
+function formatFriendlyActor(t: TFunction<"settings">, actor: string): string {
   switch (actor) {
     case "user":
     case "desktop_ui":
-      return isChinese ? "桌面操作" : "Desktop App";
+    case "gui_user":
+    case "user_mark":
+    case "userMark":
+      return t("rules.auditLogs.actors.user");
     case "mcp_client":
-      return isChinese ? "外部智能助手" : "External Assistant";
+    case "mcpClient":
+      return t("rules.auditLogs.actors.mcpClient");
     case "daemon_scheduler":
     case "scheduler":
-      return isChinese ? "定时调度" : "Scheduled Check";
+      return t("rules.auditLogs.actors.scheduler");
     case "distiller":
-      return isChinese ? "自动规则蒸馏" : "Auto Rule Learning";
+    case "distill_scheduler":
+      return t("rules.auditLogs.actors.distiller");
+    case "system":
+    case "ipc_client":
+      return t("rules.auditLogs.actors.system");
     default:
-      return actor
-        .replace(/[_-]/g, " ")
-        .replace(/\b\w/g, (ch) => ch.toUpperCase());
+      return t("rules.auditLogs.actors.other");
   }
 }
 
 export function RecentAuditLogsCard() {
-  const { t, i18n } = useTranslation("settings");
-  const isChinese = i18n.language.startsWith("zh");
+  const { t } = useTranslation("settings");
   const auditLogsQuery = useAuditLogs({ limit: 15 });
   const undoMutation = useUndoAuditAction();
   const [undoingAuditId, setUndoingAuditId] = useState<string | null>(null);
@@ -88,7 +170,7 @@ export function RecentAuditLogsCard() {
       return;
     }
     setUndoingAuditId(entry.id);
-    const label = formatFriendlyAuditAction(entry.action, isChinese);
+    const label = formatFriendlyAuditAction(t, entry.action);
     try {
       await undoMutation.mutateAsync({ undoToken: entry.undoToken });
       toast.add({
@@ -182,8 +264,8 @@ export function RecentAuditLogsCard() {
         ) : (
           <ul className="divide-y divide-border/70 rounded-lg border border-border/80">
             {items.map((entry) => {
-              const actionLabel = formatFriendlyAuditAction(entry.action, isChinese);
-              const actorLabel = formatFriendlyActor(entry.actor, isChinese);
+              const actionLabel = formatFriendlyAuditAction(t, entry.action);
+              const actorLabel = formatFriendlyActor(t, entry.actor);
               const isUndoing = undoingAuditId === entry.id;
               return (
                 <li
@@ -209,7 +291,7 @@ export function RecentAuditLogsCard() {
                           className="h-4.5 gap-0.5 rounded-sm border-emerald-500/35 bg-emerald-500/10 px-1.5 text-[10px] text-emerald-700 dark:text-emerald-300"
                         >
                           <ShieldCheckIcon className="size-2.5" aria-hidden="true" />
-                          {isChinese ? "身份已确认" : "Verified"}
+                          {t("rules.auditLogs.verifiedBadge")}
                         </Badge>
                       )}
                       {entry.undoneAt ? (

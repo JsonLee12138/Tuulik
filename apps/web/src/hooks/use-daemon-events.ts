@@ -329,6 +329,7 @@ export function useDaemonEvents(options: UseDaemonEventsOptions = {}): void {
               queryKey: tuulikQueryKeys.daemonStatus(),
             }),
           ]);
+          void transport.consumePendingApprovalReview?.().catch(() => {});
           if (approvalReviewListeners.size > 0) {
             notifyApprovalReviewListeners(wake);
           } else {

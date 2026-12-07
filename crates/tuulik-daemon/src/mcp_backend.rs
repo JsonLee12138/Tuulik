@@ -174,9 +174,10 @@ impl HybridMcpBackend {
                 == Some("urgentReviewPrompted")
             && let Ok(exe) = std::env::current_exe()
         {
+            let resolved_exe = std::fs::canonicalize(&exe).unwrap_or(exe);
             let launcher = SiblingAppConfirmCleanupLauncher::new(
                 desktop_env.os,
-                exe,
+                resolved_exe,
                 self.config.data_dir.clone(),
             );
             let _ = launcher.launch_confirm_cleanup();

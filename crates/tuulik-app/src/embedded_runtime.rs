@@ -40,8 +40,8 @@ use tuulik_core::{
     TuulikService, UndoAuditActionResponseDto, UnsubscribeSenderResponseDto,
 };
 use tuulik_daemon::{
-    DaemonConfig, DaemonEvent, DaemonEventBus, DaemonServer,
-    DaemonServerHandle, IpcDispatcher, IpcEndpoint, IpcError,
+    DaemonConfig, DaemonEventBus, DaemonServer, DaemonServerHandle,
+    GuiEventSubscription, IpcDispatcher, IpcEndpoint, IpcError,
 };
 use zeroize::Zeroizing;
 
@@ -619,10 +619,8 @@ impl DaemonBridge for EmbeddedDaemonBridge {
             .map_err(|err| err.to_string())
     }
 
-    fn subscribe_events(
-        &self,
-    ) -> Option<tokio::sync::broadcast::Receiver<DaemonEvent>> {
-        self.event_bus.as_ref().map(DaemonEventBus::subscribe)
+    fn subscribe_events(&self) -> Option<GuiEventSubscription> {
+        self.event_bus.as_ref().map(DaemonEventBus::subscribe_gui)
     }
 
     fn shutdown_daemon(&self) -> Result<(), String> {

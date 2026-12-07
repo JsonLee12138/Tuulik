@@ -588,7 +588,7 @@ describe("Phase 3A Settings Panels", () => {
         auditLogs: [
           {
             id: "audit-test-undo-1",
-            actor: "user",
+            actor: "gui_user",
             action: "bulk_cleanup.trash",
             affectedCount: 3,
             osAuthVerified: false,
@@ -598,6 +598,30 @@ describe("Phase 3A Settings Panels", () => {
             createdAt: "2026-12-07T08:00:00Z",
             canUndo: true,
           },
+          {
+            id: "audit-test-mcp-2",
+            actor: "mcp_client",
+            action: "mcp.trash_messages",
+            affectedCount: 2,
+            osAuthVerified: false,
+            detailJson: "{}",
+            undoToken: null,
+            undoneAt: null,
+            createdAt: "2026-12-07T08:01:00Z",
+            canUndo: false,
+          },
+          {
+            id: "audit-test-sys-3",
+            actor: "system",
+            action: "expunge_messages:os_auth_denied",
+            affectedCount: 1,
+            osAuthVerified: false,
+            detailJson: "{}",
+            undoToken: null,
+            undoneAt: null,
+            createdAt: "2026-12-07T08:02:00Z",
+            canUndo: false,
+          },
         ],
       });
       const undoSpy = vi.spyOn(transport, "undoAuditAction");
@@ -606,8 +630,10 @@ describe("Phase 3A Settings Panels", () => {
 
       expect(await screen.findByText("最近操作记录与一键撤销")).toBeInTheDocument();
       expect(await screen.findByText("批量移至回收站")).toBeInTheDocument();
+      expect(screen.getByText("助手移至回收站")).toBeInTheDocument();
+      expect(screen.getByText("永久删除身份验证未通过")).toBeInTheDocument();
       expect(document.body.textContent).not.toMatch(
-        /undo_token|approval_queue|SQLite|\bIPC\b|\bRPC\b/,
+        /undo_token|approval_queue|SQLite|\bIPC\b|\bRPC\b|Gui User|Mcp Trash Messages|Expunge Messages|\bSystem\b/,
       );
 
       await user.click(

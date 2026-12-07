@@ -22,7 +22,7 @@ mod worker;
 
 use std::collections::{HashMap, VecDeque};
 use std::fmt;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, RwLock as StdRwLock};
 use std::time::Duration;
 
@@ -220,16 +220,45 @@ impl Default for SupervisorConfig {
     }
 }
 
+/// Active GUI event subscription whose `Drop` decrements
+/// `DaemonEventBus::gui_subscribers` so background schedulers accurately detect
+/// when zero desktop `WebView` shells are attached.
+#[derive(Debug)]
+pub struct GuiEventSubscription {
+    rx: broadcast::Receiver<DaemonEvent>,
+    gui_subscribers: Arc<AtomicUsize>,
+}
+
+impl GuiEventSubscription {
+    /// Wait for the next [`DaemonEvent`] from the daemon broadcast channel.
+    pub async fn recv(
+        &mut self,
+    ) -> Result<DaemonEvent, broadcast::error::RecvError> {
+        self.rx.recv().await
+    }
+}
+
+impl Drop for GuiEventSubscription {
+    fn drop(&mut self) {
+        self.gui_subscribers.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
 /// Shared bounded event bus for daemon runtime events.
 #[derive(Clone)]
 pub struct DaemonEventBus {
     tx: broadcast::Sender<DaemonEvent>,
+    gui_subscribers: Arc<AtomicUsize>,
 }
 
 impl fmt::Debug for DaemonEventBus {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("DaemonEventBus")
             .field("receiver_count", &self.tx.receiver_count())
+            .field(
+                "gui_subscribers",
+                &self.gui_subscribers.load(Ordering::Acquire),
+            )
             .finish()
     }
 }
@@ -237,19 +266,42 @@ impl fmt::Debug for DaemonEventBus {
 impl DaemonEventBus {
     pub fn new(capacity: usize) -> Self {
         let (tx, _rx) = broadcast::channel(capacity.max(16));
-        Self { tx }
+        Self {
+            tx,
+            gui_subscribers: Arc::new(AtomicUsize::new(0)),
+        }
     }
 
     pub fn publish(&self, event: DaemonEvent) {
         let _ = self.tx.send(event);
     }
 
+    /// Subscribe an internal daemon worker (not counted as a GUI shell).
     pub fn subscribe(&self) -> broadcast::Receiver<DaemonEvent> {
         self.tx.subscribe()
     }
 
+    /// Subscribe an active GUI shell and track live GUI attachment via RAII.
+    pub fn subscribe_gui(&self) -> GuiEventSubscription {
+        self.gui_subscribers.fetch_add(1, Ordering::AcqRel);
+        GuiEventSubscription {
+            rx: self.tx.subscribe(),
+            gui_subscribers: self.gui_subscribers.clone(),
+        }
+    }
+
     pub fn subscriber_count(&self) -> usize {
         self.tx.receiver_count()
+    }
+
+    /// Number of active GUI event listeners attached via [`Self::subscribe_gui`].
+    pub fn gui_subscriber_count(&self) -> usize {
+        self.gui_subscribers.load(Ordering::Acquire)
+    }
+
+    /// Whether at least one GUI shell is actively subscribed to daemon events.
+    pub fn has_gui_subscriber(&self) -> bool {
+        self.gui_subscriber_count() > 0
     }
 }
 

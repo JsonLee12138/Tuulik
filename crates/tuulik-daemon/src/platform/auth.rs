@@ -48,21 +48,28 @@ else exit 1; fi";
 
 const WINDOWS_AUTH_SCRIPT: &str = "\
 $fallback = $false; \
+$avail = $null; \
 try { \
   [void][Windows.Security.Credentials.UI.UserConsentVerifier, Windows.Security.Credentials.UI, ContentType=WindowsRuntime]; \
   $availTask = [Windows.Security.Credentials.UI.UserConsentVerifier]::CheckAvailabilityAsync(); \
-  while ($availTask.Status -eq [Windows.Foundation.AsyncStatus]::Started) { Start-Sleep -Milliseconds 20 }; \
+  while ($availTask.Status.ToString() -eq 'Started') { Start-Sleep -Milliseconds 20 }; \
   $avail = $availTask.GetResults().ToString(); \
-  if ($avail -eq 'Available') { \
-    $verifyTask = [Windows.Security.Credentials.UI.UserConsentVerifier]::RequestVerificationAsync($env:TUULIK_AUTH_REASON); \
-    while ($verifyTask.Status -eq [Windows.Foundation.AsyncStatus]::Started) { Start-Sleep -Milliseconds 25 }; \
-    $res = $verifyTask.GetResults().ToString(); \
-    if ($res -eq 'Verified') { exit 0 } else { exit 1 } \
-  } elseif ($avail -eq 'DeviceNotPresent' -or $avail -eq 'NotConfiguredForUser') { \
-    $fallback = $true \
-  } else { exit 1 } \
 } catch { \
   $fallback = $true \
+} \
+if ($avail -eq 'Available') { \
+  try { \
+    $verifyTask = [Windows.Security.Credentials.UI.UserConsentVerifier]::RequestVerificationAsync($env:TUULIK_AUTH_REASON); \
+    while ($verifyTask.Status.ToString() -eq 'Started') { Start-Sleep -Milliseconds 25 }; \
+    $res = $verifyTask.GetResults().ToString(); \
+    if ($res -eq 'Verified') { exit 0 } else { exit 1 } \
+  } catch { \
+    exit 1 \
+  } \
+} elseif ($avail -eq 'DeviceNotPresent' -or $avail -eq 'NotConfiguredForUser') { \
+  $fallback = $true \
+} elseif (-not $fallback) { \
+  exit 1 \
 } \
 if (-not $fallback) { exit 1 } \
 Add-Type -AssemblyName System.Windows.Forms; \
@@ -426,6 +433,12 @@ mod tests {
                 .ends_with(r"\System32\WindowsPowerShell\v1.0\powershell.exe")
         );
         assert!(win_plan.args[3].contains("UserConsentVerifier"));
+        assert!(win_plan.args[3].contains(".Status.ToString() -eq 'Started'"));
+        assert!(!win_plan.args[3].contains("Windows.Foundation.AsyncStatus"));
+        assert!(
+            win_plan.args[3].contains("if ($avail -eq 'Available') { try {")
+                && win_plan.args[3].contains("} catch { exit 1 } }")
+        );
         assert!(win_plan.args[3].contains("DeviceNotPresent"));
         assert!(win_plan.args[3].contains("NotConfiguredForUser"));
         assert!(win_plan.args[3].contains("Button2"));

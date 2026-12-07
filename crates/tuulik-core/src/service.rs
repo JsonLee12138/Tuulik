@@ -1382,7 +1382,7 @@ impl TuulikService {
         }
 
         let hhmm = current_hhmm
-            .map_or_else(|| format_unix_hhmm(unix_now_secs()), str::to_owned);
+            .map_or_else(|| format_local_hhmm(unix_now_secs()), str::to_owned);
         if is_in_quiet_hours(&policy, &hhmm)
             && !(has_otp && policy.otp_bypass_quiet_hours)
         {
@@ -1750,7 +1750,7 @@ impl TuulikService {
         tier: DistillationTier,
     ) -> Result<DistillationRunSummaryDto, CoreError> {
         let now_secs = unix_now_secs();
-        let hhmm = format_unix_hhmm(now_secs);
+        let hhmm = format_local_hhmm(now_secs);
         self.run_distillation_at(tier, &hhmm, now_secs)
     }
 
@@ -1875,7 +1875,7 @@ impl TuulikService {
         req: &ExecuteCleanupRequest,
     ) -> Result<ExecuteCleanupResponseDto, CoreError> {
         let now_secs = unix_now_secs();
-        let hhmm = format_unix_hhmm(now_secs);
+        let hhmm = format_local_hhmm(now_secs);
         let mut storage = self.lock_storage()?;
         let policy = storage.get_approval_policy()?.to_batched_policy();
         storage.execute_cleanup(req, &policy, &hhmm, now_secs)
@@ -2417,11 +2417,11 @@ pub(crate) fn format_unix_rfc3339(epoch_secs: i64) -> String {
     format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}Z")
 }
 
-pub(crate) fn format_unix_hhmm(epoch_secs: i64) -> String {
-    let rem = epoch_secs.max(0) % 86_400;
-    let hour = rem / 3_600;
-    let minute = (rem % 3_600) / 60;
-    format!("{hour:02}:{minute:02}")
+pub(crate) fn format_local_hhmm(epoch_secs: i64) -> String {
+    chrono::DateTime::from_timestamp(epoch_secs, 0).map_or_else(
+        || "00:00".to_owned(),
+        |dt| dt.with_timezone(&chrono::Local).format("%H:%M").to_string(),
+    )
 }
 
 pub(crate) fn unix_now_secs() -> i64 {

@@ -256,8 +256,20 @@ fn scheduler_deduplicates_local_windows_expires_stale_and_wakes_desktop_or_fallb
         .expect("ipc call");
     assert!(res.ok && res.error.is_none());
 
-    // Attach an active GUI event bus subscriber first.
-    let mut rx = handle.approval_scheduler().event_bus().subscribe();
+    // Attach internal worker subscriber (mimicking triage_pipeline) AND verify
+    // GUI subscriber tracking ignores internal subscribers!
+    let _internal_rx = handle.approval_scheduler().event_bus().subscribe();
+    assert!(!handle.approval_scheduler().event_bus().has_gui_subscriber());
+    assert!(
+        !client
+            .open_approval_review()
+            .expect("open without gui")
+            .gui_subscribed
+    );
+
+    // Attach an active GUI event bus subscriber via subscribe_gui().
+    let mut rx = handle.approval_scheduler().event_bus().subscribe_gui();
+    assert!(handle.approval_scheduler().event_bus().has_gui_subscriber());
     let wake1 = handle
         .approval_scheduler()
         .tick_once()
@@ -271,7 +283,12 @@ fn scheduler_deduplicates_local_windows_expires_stale_and_wakes_desktop_or_fallb
         "subscriber attached -> no CLI fallback"
     );
 
-    let evt = rx.try_recv().expect("event received");
+    let evt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("rt")
+        .block_on(rx.recv())
+        .expect("event received");
     assert!(matches!(
         evt,
         DaemonEvent::ApprovalReviewRequested {
@@ -292,9 +309,10 @@ fn scheduler_deduplicates_local_windows_expires_stale_and_wakes_desktop_or_fallb
             .is_none()
     );
 
-    // Drop GUI subscriber -> enqueue second proposal -> reach threshold = 2 outside window
-    // -> should trigger ThresholdReached + invoke sibling fallback launcher!
+    // Drop GUI subscriber while keeping `_internal_rx` alive -> enqueue second proposal -> reach threshold = 2 outside window
+    // -> must STILL invoke sibling fallback launcher because `_internal_rx` is not a GUI subscriber!
     drop(rx);
+    assert!(!handle.approval_scheduler().event_bus().has_gui_subscriber());
     client
         .call_mcp_tool(&tuulik_daemon::IpcMcpCallRequest {
             name: "expunge_messages".to_owned(),
@@ -316,17 +334,29 @@ fn scheduler_deduplicates_local_windows_expires_stale_and_wakes_desktop_or_fallb
     assert_eq!(
         launcher.count(),
         1,
-        "zero subscribers -> fallback --confirm-cleanup"
+        "zero GUI subscribers (even with internal subscriber) -> fallback --confirm-cleanup"
     );
 
-    // Test ui.open_approval_review single-instance IPC wake.
-    let mut rx2 = handle.approval_scheduler().event_bus().subscribe();
+    // Test ui.open_approval_review single-instance IPC wake distinguishes GUI vs headless.
+    let no_gui_open = client
+        .open_approval_review()
+        .expect("open_approval_review no gui");
+    assert!(no_gui_open.ok);
+    assert_eq!(no_gui_open.pending_count, 2);
+    assert!(!no_gui_open.gui_subscribed);
+
+    let mut rx2 = handle.approval_scheduler().event_bus().subscribe_gui();
     let opened = client.open_approval_review().expect("open_approval_review");
     assert!(opened.ok);
     assert_eq!(opened.pending_count, 2);
     assert!(opened.gui_subscribed);
     assert!(matches!(
-        rx2.try_recv().expect("manual wake event"),
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("rt2")
+            .block_on(rx2.recv())
+            .expect("manual wake event"),
         DaemonEvent::ApprovalReviewRequested {
             trigger: ApprovalReviewTrigger::ManualWake,
             pending_count: 2,

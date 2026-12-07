@@ -2776,9 +2776,9 @@ describe("TuulikWorkbench Phase 2 All Mail & Sandbox", () => {
         },
       ],
     });
-    vi.spyOn(transport, "consumePendingApprovalReview").mockResolvedValueOnce(
-      null,
-    );
+    const consumeSpy = vi
+      .spyOn(transport, "consumePendingApprovalReview")
+      .mockResolvedValue(null);
 
     let emitDaemon!: (evt: { payload: DaemonEventPayload }) => void;
     const mockListenDaemon: DaemonEventListener = vi.fn(async (_name, handler) => {
@@ -2820,5 +2820,6 @@ describe("TuulikWorkbench Phase 2 All Mail & Sandbox", () => {
     const dialog = await screen.findByRole("dialog", { name: "待审批提案队列" });
     expect(within(dialog).getByText("永久删除 2 封促销邮件")).toBeInTheDocument();
     expect(dialog.textContent).not.toMatch(/MCP 客户端|CleanupGuard|pending_batch_review/);
+    expect(consumeSpy.mock.calls.length).toBeGreaterThanOrEqual(2);
   });
 });

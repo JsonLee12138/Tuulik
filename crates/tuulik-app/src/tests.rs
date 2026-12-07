@@ -2160,6 +2160,7 @@ impl crate::notifications::ClipboardWriter for TestOtpClipboard {
 #[test]
 fn jso_393_app_state_and_commands_roundtrip_approval_policy_and_review_wake() {
     use crate::embedded_runtime::EmbeddedDaemonBridge;
+    use crate::{ConfirmCleanupWakeOutcome, decide_confirm_cleanup_outcome};
 
     let dir = TempDir::new().expect("tempdir");
     let config = DaemonConfig::for_data_dir(dir.path().to_path_buf())
@@ -2203,4 +2204,63 @@ fn jso_393_app_state_and_commands_roundtrip_approval_policy_and_review_wake() {
         .expect("pending approval wake");
     assert_eq!(consumed.proposal_ids, vec!["prop-1"]);
     assert!(state.consume_pending_approval_review().is_none());
+
+    // Verify confirm-cleanup wake decision and non-owning external LiveDaemonBridge shutdown.
+    assert_eq!(
+        decide_confirm_cleanup_outcome(
+            &tuulik_daemon::OpenApprovalReviewResponseDto {
+                ok: true,
+                pending_count: 1,
+                proposal_ids: vec!["prop-1".to_owned()],
+                gui_subscribed: true,
+            }
+        ),
+        ConfirmCleanupWakeOutcome::WokeExistingGui
+    );
+    assert_eq!(
+        decide_confirm_cleanup_outcome(
+            &tuulik_daemon::OpenApprovalReviewResponseDto {
+                ok: true,
+                pending_count: 2,
+                proposal_ids: vec!["prop-1".to_owned(), "prop-2".to_owned()],
+                gui_subscribed: false,
+            }
+        ),
+        ConfirmCleanupWakeOutcome::NeedsExternalGuiBridge {
+            proposal_ids: vec!["prop-1".to_owned(), "prop-2".to_owned()],
+            pending_count: 2,
+        }
+    );
+
+    let ext_dir = TempDir::new().expect("ext tempdir");
+    let ext_cfg = DaemonConfig::for_data_dir(ext_dir.path().to_path_buf())
+        .with_file_root_key()
+        .with_supervisor_enabled(false);
+    let ext_server =
+        DaemonServer::start(ext_cfg).expect("start standalone daemon");
+    let ext_bridge = LiveDaemonBridge::new_external(DaemonLauncher::new(
+        crate::daemon_launcher::DaemonLaunchConfig {
+            os: DesktopOs::current(),
+            data_dir: ext_dir.path().to_path_buf(),
+            endpoint: ext_server.endpoint().clone(),
+            daemon_bin: PathBuf::from("tuulik-daemon"),
+            connect_timeout: Duration::from_secs(2),
+            initial_backoff: Duration::from_millis(10),
+            max_backoff: Duration::from_millis(50),
+        },
+    ));
+    assert!(
+        !ext_bridge
+            .get_approval_policy()
+            .expect("ext ipc query")
+            .allow_urgent_interactive
+    );
+    ext_bridge
+        .shutdown_daemon()
+        .expect("external shutdown is a clean no-op");
+    assert!(
+        !ext_server.is_shutdown_requested(),
+        "external LiveDaemonBridge must never shut down standalone tuulik-daemon"
+    );
+    ext_server.shutdown();
 }

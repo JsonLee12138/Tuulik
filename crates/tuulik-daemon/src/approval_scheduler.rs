@@ -297,7 +297,7 @@ impl ApprovalSchedulerHandle {
                     urgent: wake_info.urgent,
                 });
 
-            if self.event_bus.subscriber_count() == 0
+            if !self.event_bus.has_gui_subscriber()
                 && self.env.has_gui_session()
                 && let Err(err) = self.gui_launcher.launch_confirm_cleanup()
             {

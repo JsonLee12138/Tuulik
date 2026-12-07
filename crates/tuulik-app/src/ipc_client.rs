@@ -39,7 +39,7 @@ use tuulik_core::{
 use tuulik_daemon::{
     DEFAULT_CONNECTION_PROBE_IPC_TIMEOUT, DEFAULT_OAUTH_IPC_TIMEOUT,
     DEFAULT_OS_AUTH_TIMEOUT, DEFAULT_QUICK_REPLY_IPC_TIMEOUT,
-    DEFAULT_SHUTDOWN_IO_TIMEOUT, DaemonEvent, IpcClient, IpcError,
+    DEFAULT_SHUTDOWN_IO_TIMEOUT, GuiEventSubscription, IpcClient, IpcError,
 };
 use zeroize::Zeroizing;
 
@@ -266,9 +266,7 @@ pub trait DaemonBridge: Send + Sync + fmt::Debug {
                 .to_owned(),
         )
     }
-    fn subscribe_events(
-        &self,
-    ) -> Option<tokio::sync::broadcast::Receiver<DaemonEvent>> {
+    fn subscribe_events(&self) -> Option<GuiEventSubscription> {
         None
     }
     fn shutdown_daemon(&self) -> Result<(), String>;
@@ -284,6 +282,7 @@ pub trait DaemonBridge: Send + Sync + fmt::Debug {
 pub struct LiveDaemonBridge {
     launcher: DaemonLauncher,
     client: Mutex<Option<IpcClient>>,
+    owns_daemon: bool,
 }
 
 impl LiveDaemonBridge {
@@ -291,6 +290,19 @@ impl LiveDaemonBridge {
         Self {
             launcher,
             client: Mutex::new(None),
+            owns_daemon: true,
+        }
+    }
+
+    /// Construct a read/action IPC bridge attached to an already-running
+    /// standalone `tuulik-daemon` (used by `--confirm-cleanup` when no GUI
+    /// shell is subscribed). Exiting the window drops the local client cleanly
+    /// without shutting down the external daemon.
+    pub const fn new_external(launcher: DaemonLauncher) -> Self {
+        Self {
+            launcher,
+            client: Mutex::new(None),
+            owns_daemon: false,
         }
     }
 
@@ -776,6 +788,11 @@ impl DaemonBridge for LiveDaemonBridge {
             .lock()
             .map_err(|_| "internal IPC client lock poisoned".to_owned())?
             .take();
+
+        if !self.owns_daemon {
+            drop(cached);
+            return Ok(());
+        }
 
         if let Some(mut client) = cached {
             match client.shutdown_with_timeout(DEFAULT_SHUTDOWN_IO_TIMEOUT) {

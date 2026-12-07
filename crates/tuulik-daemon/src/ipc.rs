@@ -1350,7 +1350,7 @@ impl IpcDispatcher {
                 pending_count,
                 urgent: false,
             });
-            bus.subscriber_count() > 0
+            bus.has_gui_subscriber()
         } else {
             false
         };
@@ -1492,7 +1492,7 @@ impl IpcDispatcher {
                             pending_count,
                             urgent: true,
                         });
-                        if bus.subscriber_count() == 0
+                        if !bus.has_gui_subscriber()
                             && self
                                 .service
                                 .adapters()

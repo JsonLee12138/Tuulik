@@ -24,7 +24,7 @@ use tauri::{
 };
 use tokio::sync::broadcast::error::RecvError;
 use tuulik_core::ApprovalReviewTrigger;
-use tuulik_daemon::{DaemonEvent, IpcClient};
+use tuulik_daemon::{DaemonEvent, IpcClient, OpenApprovalReviewResponseDto};
 
 use crate::commands::{
     AppState, ApprovalReviewWakePayload, consume_pending_approval_review,
@@ -47,9 +47,9 @@ use crate::commands::{
     test_account_connection, trigger_account_sync, undo_audit_action,
     unsubscribe_sender,
 };
-use crate::daemon_launcher::DaemonLaunchConfig;
+use crate::daemon_launcher::{DaemonLaunchConfig, DaemonLauncher};
 use crate::embedded_runtime::{EmbeddedDaemonBridge, EmbeddedDaemonError};
-use crate::ipc_client::DaemonBridge;
+use crate::ipc_client::{DaemonBridge, LiveDaemonBridge};
 use crate::lifecycle::{
     CloseDecision, ExitDecision, MAIN_WINDOW_LABEL, OpenWindowAction, TRAY_ID,
     TRAY_MENU_OPEN_MAIN, TRAY_MENU_QUIT, TRAY_MENU_STATUS, TRAY_MENU_SYNC_ALL,
@@ -246,17 +246,70 @@ pub fn run_with_args(
             run_with_state(state)
         }
         Err(EmbeddedDaemonError::AlreadyRunning { .. }) if confirm_cleanup => {
-            wake_existing_instance_for_confirm_cleanup()?;
-            Ok(())
+            match wake_existing_instance_for_confirm_cleanup()? {
+                ConfirmCleanupWakeOutcome::WokeExistingGui => Ok(()),
+                ConfirmCleanupWakeOutcome::NeedsExternalGuiBridge {
+                    proposal_ids,
+                    pending_count,
+                } => {
+                    let launch_cfg = DaemonLaunchConfig::default_for_host()?;
+                    let bridge = LiveDaemonBridge::new_external(
+                        DaemonLauncher::new(launch_cfg),
+                    );
+                    let state = AppState::with_notification_sink(
+                        Arc::new(bridge),
+                        notification_sink,
+                    );
+                    state.set_pending_approval_review(
+                        ApprovalReviewWakePayload {
+                            trigger: ApprovalReviewTrigger::ManualWake,
+                            proposal_ids,
+                            pending_count,
+                            urgent: false,
+                        },
+                    );
+                    run_with_state(state)
+                }
+            }
         }
         Err(err) => Err(Box::new(err)),
     }
 }
 
-/// Wake an already-running primary desktop instance over authenticated Local
-/// IPC (`ui.open_approval_review`) when `--confirm-cleanup` encounters
-/// `EmbeddedDaemonError::AlreadyRunning`.
-pub fn wake_existing_instance_for_confirm_cleanup() -> Result<(), String> {
+/// Resolution of `tuulik-app --confirm-cleanup` when another process already
+/// holds `daemon.lock`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ConfirmCleanupWakeOutcome {
+    WokeExistingGui,
+    NeedsExternalGuiBridge {
+        proposal_ids: Vec<String>,
+        pending_count: u32,
+    },
+}
+
+/// Map `ui.open_approval_review` result to a `--confirm-cleanup` action.
+///
+/// Determines whether an active GUI shell already received the wake event
+/// (`true`) or an external headless `tuulik-daemon` has zero GUI subscribers.
+pub fn decide_confirm_cleanup_outcome(
+    resp: &OpenApprovalReviewResponseDto,
+) -> ConfirmCleanupWakeOutcome {
+    if resp.gui_subscribed {
+        ConfirmCleanupWakeOutcome::WokeExistingGui
+    } else {
+        ConfirmCleanupWakeOutcome::NeedsExternalGuiBridge {
+            proposal_ids: resp.proposal_ids.clone(),
+            pending_count: resp.pending_count,
+        }
+    }
+}
+
+/// Wake an active desktop instance or detect an external headless daemon.
+///
+/// Calls `ui.open_approval_review` over authenticated Local IPC when
+/// `--confirm-cleanup` hits `EmbeddedDaemonError::AlreadyRunning`.
+pub fn wake_existing_instance_for_confirm_cleanup()
+-> Result<ConfirmCleanupWakeOutcome, String> {
     let launch_cfg = DaemonLaunchConfig::default_for_host()
         .map_err(|err| err.to_string())?;
     let mut client = IpcClient::connect_from_data_dir(
@@ -265,10 +318,10 @@ pub fn wake_existing_instance_for_confirm_cleanup() -> Result<(), String> {
         "tuulik-confirm-cleanup",
     )
     .map_err(|err| err.to_string())?;
-    client
+    let resp = client
         .open_approval_review()
         .map_err(|err| err.to_string())?;
-    Ok(())
+    Ok(decide_confirm_cleanup_outcome(&resp))
 }
 
 /// Build and run the Tauri event loop using `state`, keeping the process alive

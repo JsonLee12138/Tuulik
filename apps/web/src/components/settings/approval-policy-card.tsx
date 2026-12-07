@@ -35,7 +35,7 @@ import type {
 } from "@/services/transport";
 
 const MAX_REVIEW_WINDOWS = 8;
-const MIN_THRESHOLD = 1;
+const MIN_THRESHOLD = 0;
 const MAX_THRESHOLD = 100;
 const MIN_COOLDOWN_MINUTES = 1;
 const MAX_COOLDOWN_MINUTES = 1440;

@@ -48,7 +48,7 @@ use crate::dto_phase3b_4a::{
 };
 use crate::error::CoreError;
 use crate::service::{
-    format_unix_hhmm, format_unix_rfc3339, validate_message_id,
+    format_local_hhmm, format_unix_rfc3339, validate_message_id,
 };
 use crate::storage::{Storage, parse_db_enum};
 
@@ -1352,7 +1352,7 @@ impl Storage {
         let proposal_id = format!("prop-{}", Uuid::new_v4());
         let scheduled_window = policy
             .to_batched_policy()
-            .next_window_label(&format_unix_hhmm(now_secs));
+            .next_window_label(&format_local_hhmm(now_secs));
         let expires_epoch = now_secs.saturating_add(
             i64::try_from(policy.proposal_ttl_secs).unwrap_or(i64::MAX),
         );
@@ -1844,7 +1844,7 @@ fn enqueue_cleanup_approval_row_tx(
     let proposal_id = format!("prop-{}", Uuid::new_v4());
     let scheduled_window = policy
         .to_batched_policy()
-        .next_window_label(&format_unix_hhmm(now_secs));
+        .next_window_label(&format_local_hhmm(now_secs));
     let expires_epoch = now_secs.saturating_add(
         i64::try_from(policy.proposal_ttl_secs).unwrap_or(i64::MAX),
     );
