@@ -302,7 +302,7 @@ jobs:
           if-no-files-found: error
 
   macos:
-    name: Build (macOS ${{ matrix.arch }})
+    name: Build (macOS aarch64 + x86_64)
     needs: [validate, web-dist]
     permissions:
       contents: read
@@ -310,14 +310,8 @@ jobs:
       attestations: write
     outputs:
       signed: ${{ steps.signing_state.outputs.signed }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { runner: macos-15, arch: aarch64, target: aarch64-apple-darwin }
-          - { runner: macos-15, arch: x86_64, target: x86_64-apple-darwin }
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 75
+    runs-on: macos-15
+    timeout-minutes: 90
     env:
       # Signing happens only when the repository has these secrets; without them
       # the app is signed ad hoc.
@@ -344,27 +338,19 @@ jobs:
           shared-key: "tuulik-${{ runner.os }}-${{ runner.arch }}"
           save-if: false
 
-      - name: Add Rust target
-        run: rustup target add ${{ matrix.target }}
-
-      - name: Ensure Rosetta 2
-        if: matrix.arch == 'x86_64'
+      - name: Add Rust targets and ensure Rosetta 2
         run: |
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
           if ! /usr/bin/arch -x86_64 /usr/bin/true >/dev/null 2>&1; then
             sudo softwareupdate --install-rosetta --agree-to-license
           fi
           /usr/bin/arch -x86_64 /usr/bin/uname -m | grep -qx x86_64
 
-      - name: Pre-build secret leak check and tests
-        env:
-          ARCH: ${{ matrix.arch }}
-          TARGET: ${{ matrix.target }}
+      - name: Pre-build secret leak check and tests (aarch64 + x86_64)
         run: |
           cargo xtask check-secrets --require-web-dist
-          if [ "$ARCH" = "x86_64" ]; then
-            export CMAKE_OSX_ARCHITECTURES=x86_64
-          fi
-          cargo test --workspace --locked --target "$TARGET"
+          cargo test --workspace --locked --target aarch64-apple-darwin
+          CMAKE_OSX_ARCHITECTURES=x86_64 cargo test --workspace --locked --target x86_64-apple-darwin
 
       - name: Signing certificate
         if: env.MACOS_CERTIFICATE != ''
@@ -384,60 +370,67 @@ jobs:
             $(security list-keychains -d user | tr -d '"')
           rm "$RUNNER_TEMP/cert.p12"
 
-      - name: Bundle (.app, .zip, .dmg)
+      - name: Bundle (.app, .zip, .dmg) for aarch64 and x86_64
         id: signing_state
         env:
           VERSION: ${{ needs.validate.outputs.version }}
           CHANNEL: ${{ needs.validate.outputs.channel }}
           PREFIX: ${{ needs.validate.outputs.prefix }}
           APP_DIR_NAME: ${{ needs.validate.outputs.app_dir_name }}
-          ARCH: ${{ matrix.arch }}
-          TARGET: ${{ matrix.target }}
           TUULIK_OAUTH_OUTLOOK_CLIENT_ID: ${{ secrets.TUULIK_OAUTH_OUTLOOK_CLIENT_ID }}
           TUULIK_OAUTH_ALLOW_PUBLIC_GMAIL_BUILTIN: ${{ vars.TUULIK_OAUTH_ALLOW_PUBLIC_GMAIL_BUILTIN == '1' && '1' || '0' }}
           TUULIK_OAUTH_GMAIL_CLIENT_ID: ${{ vars.TUULIK_OAUTH_ALLOW_PUBLIC_GMAIL_BUILTIN == '1' && secrets.TUULIK_OAUTH_GMAIL_CLIENT_ID || '' }}
           TUULIK_OAUTH_GMAIL_CLIENT_SECRET: ${{ vars.TUULIK_OAUTH_ALLOW_PUBLIC_GMAIL_BUILTIN == '1' && secrets.TUULIK_OAUTH_GMAIL_CLIENT_SECRET || '' }}
         run: |
-          args=(--channel "$CHANNEL" --target "$TARGET" --all --skip-web-build)
+          mkdir -p dist
           signed=false
+          sign_args=()
           if [ -n "$MACOS_CERTIFICATE" ] && [ -n "$MACOS_SIGN_IDENTITY" ]; then
-            args+=(--sign "$MACOS_SIGN_IDENTITY")
+            sign_args=(--sign "$MACOS_SIGN_IDENTITY")
             signed=true
           fi
-          cargo xtask bundle "${args[@]}"
-          cargo xtask check-secrets --require-web-dist
 
-          expected_lipo="arm64"
-          if [ "$ARCH" = "x86_64" ]; then
-            expected_lipo="x86_64"
-          fi
-          for bin in tuulik tuulik-daemon tuulik-app; do
-            bin_path="target/bundle/${APP_DIR_NAME}/Contents/MacOS/${bin}"
-            actual_lipo=$(lipo -archs "$bin_path")
-            if [ "$actual_lipo" != "$expected_lipo" ]; then
-              echo "expected $bin_path arch $expected_lipo, got $actual_lipo" >&2
-              exit 1
+          for pair in \
+            "aarch64:aarch64-apple-darwin:arm64" \
+            "x86_64:x86_64-apple-darwin:x86_64"
+          do
+            IFS=: read -r arch target expected_lipo <<< "$pair"
+            args=(--channel "$CHANNEL" --target "$target" --all --skip-web-build)
+            if [ "$signed" = "true" ]; then
+              args+=(--sign "$MACOS_SIGN_IDENTITY")
             fi
+            cargo xtask bundle "${args[@]}"
+
+            for bin in tuulik tuulik-daemon tuulik-app; do
+              bin_path="target/bundle/${APP_DIR_NAME}/Contents/MacOS/${bin}"
+              actual_lipo=$(lipo -archs "$bin_path")
+              if [ "$actual_lipo" != "$expected_lipo" ]; then
+                echo "expected $bin_path arch $expected_lipo, got $actual_lipo" >&2
+                exit 1
+              fi
+            done
+
+            for ext in zip dmg; do
+              cp "target/bundle/${PREFIX}-${VERSION}-${arch}-macos.${ext}" dist/
+            done
           done
 
-          mkdir -p dist
-          for ext in zip dmg; do
-            cp "target/bundle/${PREFIX}-${VERSION}-${ARCH}-macos.${ext}" dist/
-          done
-
+          cargo xtask check-secrets --require-web-dist
           echo "signed=$signed" >> "$GITHUB_OUTPUT"
 
       - name: Attest artifacts
         uses: actions/attest@v4
         with:
           subject-path: |
-            dist/${{ needs.validate.outputs.prefix }}-${{ needs.validate.outputs.version }}-${{ matrix.arch }}-macos.zip
-            dist/${{ needs.validate.outputs.prefix }}-${{ needs.validate.outputs.version }}-${{ matrix.arch }}-macos.dmg
+            dist/${{ needs.validate.outputs.prefix }}-${{ needs.validate.outputs.version }}-aarch64-macos.zip
+            dist/${{ needs.validate.outputs.prefix }}-${{ needs.validate.outputs.version }}-aarch64-macos.dmg
+            dist/${{ needs.validate.outputs.prefix }}-${{ needs.validate.outputs.version }}-x86_64-macos.zip
+            dist/${{ needs.validate.outputs.prefix }}-${{ needs.validate.outputs.version }}-x86_64-macos.dmg
 
       - name: Upload artifact
         uses: actions/upload-artifact@v7
         with:
-          name: dist-macos-${{ matrix.arch }}
+          name: dist-macos
           path: dist/*
           if-no-files-found: error
 
@@ -653,12 +646,70 @@ jobs:
               }
             }
 
-            $helpText = Get-InnoHelpText $path
+            $helpText = $null
+            $regPaths = @(
+              "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*",
+              "HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*",
+              "HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*"
+            )
+            foreach ($regPath in $regPaths) {
+              $parentKey = Split-Path $regPath
+              if (-not (Test-Path -LiteralPath $parentKey)) { continue }
+              $items = Get-ItemProperty -Path $regPath -ErrorAction SilentlyContinue |
+                Where-Object { $_.DisplayName -like "Inno Setup*" }
+              foreach ($item in $items) {
+                $regVers = @(
+                  (ConvertTo-InnoVersion ([string]$item.DisplayVersion)),
+                  (ConvertTo-InnoVersion ([string]$item.DisplayName))
+                )
+                foreach ($v in $regVers) {
+                  if ($v -and $v.Major -gt 0) {
+                    $matchesCandidate = ($path -notlike "*\Chocolatey\bin\*")
+                    if (-not $matchesCandidate) {
+                      if ($null -eq $helpText) { $helpText = Get-InnoHelpText $path }
+                      $matchesCandidate = ($helpText -match 'Inno Setup')
+                    }
+                    if ($matchesCandidate) {
+                      if (-not $bestVer -or ($v -gt $bestVer)) { $bestVer = $v }
+                      if ($v -ge [Version]"6.3") { return $v }
+                    }
+                  }
+                }
+              }
+            }
+
+            if ($null -eq $helpText) { $helpText = Get-InnoHelpText $path }
             $helpVer = ConvertTo-InnoVersion $helpText
             if ($helpVer) {
               if (-not $bestVer -or ($helpVer -gt $bestVer)) { $bestVer = $helpVer }
               if ($helpVer -ge [Version]"6.3") { return $helpVer }
             }
+
+            if (($helpText -match 'Inno Setup') -and (Get-Command choco -ErrorAction SilentlyContinue)) {
+              $prevPref = $ErrorActionPreference
+              $chocoOut = ""
+              $chocoOk = $false
+              try {
+                $ErrorActionPreference = "Continue"
+                $global:LASTEXITCODE = 0
+                $chocoOut = (& choco list innosetup --exact --limit-output 2>&1 | Out-String)
+                $chocoOk = ($LASTEXITCODE -eq 0)
+              } catch {
+                $chocoOut = ""
+                $chocoOk = $false
+              } finally {
+                $ErrorActionPreference = $prevPref
+                $global:LASTEXITCODE = 0
+              }
+              if ($chocoOk) {
+                $chocoVer = ConvertTo-InnoVersion $chocoOut
+                if ($chocoVer) {
+                  if (-not $bestVer -or ($chocoVer -gt $bestVer)) { $bestVer = $chocoVer }
+                  if ($chocoVer -ge [Version]"6.3") { return $chocoVer }
+                }
+              }
+            }
+
             return $bestVer
           }
 
