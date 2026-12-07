@@ -732,12 +732,16 @@ pub(crate) fn enqueue_distill_approval_tx(
     let payload_json = serde_json::to_string(payload)?;
     let scheduled_window =
         spec.approval_policy.next_window_label(spec.current_hhmm);
-    let expires_epoch = spec.now_secs.saturating_add(
-        i64::try_from(
-            crate::storage::get_approval_policy_on_conn(tx)?.proposal_ttl_secs,
-        )
-        .unwrap_or(i64::MAX),
-    );
+    let expires_epoch = spec
+        .now_secs
+        .max(crate::service::unix_now_secs())
+        .saturating_add(
+            i64::try_from(
+                crate::storage::get_approval_policy_on_conn(tx)?
+                    .proposal_ttl_secs,
+            )
+            .unwrap_or(i64::MAX),
+        );
     let created_rfc = format_unix_rfc3339(spec.now_secs);
 
     tx.execute(
