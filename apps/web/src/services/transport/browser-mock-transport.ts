@@ -20,6 +20,7 @@ import type {
   CleanupExecutionResult,
   CleanupPlan,
   CleanupSenderBucket,
+  CliInstallStatus,
   CopyMessageOtpInput,
   CopyMessageOtpResult,
   CorrectionMemorySummary,
@@ -138,6 +139,7 @@ export interface BrowserMockTransportOptions {
   approvalFailProposalIds?: string[];
   approvalOsAuthFailIds?: string[];
   autostartStatus?: AutostartStatus;
+  cliInstallStatus?: CliInstallStatus;
   oauthClientIdRequiredProviders?: string[];
   oauthResultByProvider?: Record<string, StartOAuthLoginResult>;
   testConnectionResultOverride?: TestAccountConnectionResult;
@@ -563,6 +565,19 @@ export const DEFAULT_MOCK_AUTOSTART_STATUS: AutostartStatus = {
   method: "launchd (SMAppService / LaunchAgents)",
   target: "~/Library/LaunchAgents/dev.tuulik.daemon.plist",
   requiresApproval: false,
+};
+
+export const DEFAULT_MOCK_CLI_INSTALL_STATUS: CliInstallStatus = {
+  installed: false,
+  inPath: false,
+  supported: true,
+  platform: "macos",
+  channel: "dev",
+  commandName: "tuulik-dev",
+  installPath: null,
+  targetPath: "/usr/local/bin/tuulik-dev",
+  shadowedBy: null,
+  unavailableReason: null,
 };
 
 export function createDefaultMockTrashedMessages(): MessageDetail[] {
@@ -1595,6 +1610,7 @@ export class BrowserMockTransport implements TuulikTransport {
   private osNotificationPermissionStatus: OsNotificationPermissionStatus;
   private readonly digestBatches: Record<string, DigestBatchMessageDto[]>;
   private autostartStatus: AutostartStatus;
+  private cliInstallStatus: CliInstallStatus;
   private readonly persistAutostartToStorage: boolean;
   private readonly oauthClientIdRequiredProviders: Set<string>;
   private readonly oauthResultByProvider: Record<string, StartOAuthLoginResult>;
@@ -1723,6 +1739,9 @@ export class BrowserMockTransport implements TuulikTransport {
     this.autostartStatus = {
       ...(options.autostartStatus ?? DEFAULT_MOCK_AUTOSTART_STATUS),
       ...(persistedAutostart === null ? {} : { enabled: persistedAutostart }),
+    };
+    this.cliInstallStatus = {
+      ...(options.cliInstallStatus ?? DEFAULT_MOCK_CLI_INSTALL_STATUS),
     };
     this.oauthClientIdRequiredProviders = new Set(
       options.oauthClientIdRequiredProviders ?? [],
@@ -4089,6 +4108,42 @@ export class BrowserMockTransport implements TuulikTransport {
       queuedRestoreMutationIds: [],
       message: `已撤销 ${entry.affectedCount} 项变更`,
     };
+  }
+
+  async getCliInstallStatus(): Promise<CliInstallStatus> {
+    await wait(this.delayMs);
+    this.maybeThrow("getCliInstallStatus");
+    return { ...this.cliInstallStatus };
+  }
+
+  async installCliCommand(): Promise<CliInstallStatus> {
+    await wait(this.delayMs);
+    this.maybeThrow("installCliCommand");
+    if (!this.cliInstallStatus.supported) {
+      throw new Error(
+        this.cliInstallStatus.unavailableReason ??
+          "当前环境暂不支持安装命令行工具",
+      );
+    }
+    this.cliInstallStatus = {
+      ...this.cliInstallStatus,
+      installed: true,
+      inPath: this.cliInstallStatus.platform === "macos" ? true : this.cliInstallStatus.inPath,
+      installPath: this.cliInstallStatus.targetPath,
+    };
+    return { ...this.cliInstallStatus };
+  }
+
+  async uninstallCliCommand(): Promise<CliInstallStatus> {
+    await wait(this.delayMs);
+    this.maybeThrow("uninstallCliCommand");
+    this.cliInstallStatus = {
+      ...this.cliInstallStatus,
+      installed: false,
+      inPath: false,
+      installPath: null,
+    };
+    return { ...this.cliInstallStatus };
   }
 }
 

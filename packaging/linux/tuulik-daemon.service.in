@@ -1,5 +1,5 @@
 [Unit]
-Description=Tuulik Headless Mail Daemon
+Description=@DISPLAY_NAME@ Headless Mail Daemon
 After=network-online.target
 
 [Service]

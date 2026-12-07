@@ -1794,4 +1794,58 @@ describe("Tuulik Transport Layer", () => {
     expect(updated.batchThreshold).toBe(4);
     expect(updated.allowUrgentInteractive).toBe(true);
   });
+
+  it("invokes CLI install Tauri commands and updates BrowserMockTransport state", async () => {
+    const installedStatus = {
+      installed: true,
+      inPath: true,
+      supported: true,
+      platform: "macos",
+      channel: "dev",
+      commandName: "tuulik-dev",
+      installPath: "/usr/local/bin/tuulik-dev",
+      targetPath: "/usr/local/bin/tuulik-dev",
+      shadowedBy: null,
+      unavailableReason: null,
+    };
+    const uninstalledStatus = {
+      ...installedStatus,
+      installed: false,
+      inPath: false,
+      installPath: null,
+    };
+
+    const invoker = vi.fn(async (command: string) => {
+      switch (command) {
+        case TUULIK_COMMANDS.getCliInstallStatus:
+          return uninstalledStatus;
+        case TUULIK_COMMANDS.installCliCommand:
+          return installedStatus;
+        case TUULIK_COMMANDS.uninstallCliCommand:
+          return uninstalledStatus;
+        default:
+          throw new Error(`Unexpected command: ${command}`);
+      }
+    });
+
+    const tauri = new TauriTransport(
+      invoker as <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>,
+    );
+    expect(await tauri.getCliInstallStatus()).toEqual(uninstalledStatus);
+    expect(await tauri.installCliCommand()).toEqual(installedStatus);
+    expect(await tauri.uninstallCliCommand()).toEqual(uninstalledStatus);
+
+    expect(invoker).toHaveBeenNthCalledWith(1, "get_cli_install_status");
+    expect(invoker).toHaveBeenNthCalledWith(2, "install_cli_command");
+    expect(invoker).toHaveBeenNthCalledWith(3, "uninstall_cli_command");
+
+    const mock = new BrowserMockTransport();
+    expect((await mock.getCliInstallStatus()).installed).toBe(false);
+    const installed = await mock.installCliCommand();
+    expect(installed.installed).toBe(true);
+    expect(installed.installPath).toBe("/usr/local/bin/tuulik-dev");
+    const uninstalled = await mock.uninstallCliCommand();
+    expect(uninstalled.installed).toBe(false);
+    expect(uninstalled.installPath).toBeNull();
+  });
 });

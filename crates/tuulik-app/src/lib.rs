@@ -2,6 +2,7 @@
 //! commands to headless `tuulik-daemon` over authenticated Local IPC, with
 //! zero-`WebView` close-to-tray lifecycle management.
 
+pub mod cli_install;
 pub mod commands;
 pub mod daemon_launcher;
 pub mod embedded_runtime;
@@ -31,21 +32,21 @@ use crate::commands::{
     consume_pending_notification_target, copy_message_otp, create_account,
     delete_account, delete_credential, delete_rule, detect_mail_provider,
     execute_cleanup, get_ai_config, get_ai_routing_status, get_analysis_stats,
-    get_approval_policy, get_autostart_status, get_daemon_status,
-    get_folder_counts, get_message_detail, get_notification_policy,
-    get_os_notification_permission_status, get_outbound_reply, list_accounts,
-    list_audit_logs, list_categories, list_credentials,
-    list_digest_batch_messages, list_distillation_runs,
-    list_folder_sync_states, list_messages, list_pending_approvals, list_rules,
-    mark_message_read, mark_message_triage, mark_not_spam, plan_cleanup,
-    probe_ai_slot, record_message_behavior, report_spam,
-    request_os_notification_permission, resolve_approval_batch,
+    get_approval_policy, get_autostart_status, get_cli_install_status,
+    get_daemon_status, get_folder_counts, get_message_detail,
+    get_notification_policy, get_os_notification_permission_status,
+    get_outbound_reply, install_cli_command, list_accounts, list_audit_logs,
+    list_categories, list_credentials, list_digest_batch_messages,
+    list_distillation_runs, list_folder_sync_states, list_messages,
+    list_pending_approvals, list_rules, mark_message_read, mark_message_triage,
+    mark_not_spam, plan_cleanup, probe_ai_slot, record_message_behavior,
+    report_spam, request_os_notification_permission, resolve_approval_batch,
     restore_messages, rollback_distillation_run, run_distillation,
     save_ai_config, save_approval_policy, save_credential,
     save_notification_policy, search_messages, send_quick_reply,
     set_autostart_enabled, set_message_starred, start_oauth_login,
     test_account_connection, trigger_account_sync, undo_audit_action,
-    unsubscribe_sender,
+    uninstall_cli_command, unsubscribe_sender,
 };
 use crate::daemon_launcher::{DaemonLaunchConfig, DaemonLauncher};
 use crate::embedded_runtime::{EmbeddedDaemonBridge, EmbeddedDaemonError};
@@ -189,6 +190,9 @@ pub fn build_tauri_app(state: AppState) -> tauri::Builder<tauri::Wry> {
             get_approval_policy,
             save_approval_policy,
             consume_pending_approval_review,
+            get_cli_install_status,
+            install_cli_command,
+            uninstall_cli_command,
         ])
 }
 

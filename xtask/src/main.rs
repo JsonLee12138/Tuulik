@@ -6,6 +6,7 @@
 //! CI exactly.
 
 mod bundle;
+mod package;
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -26,7 +27,8 @@ tasks:
   check-secrets  verify no tracked .env*, clean tauri.conf.json, and no TUULIK_OAUTH_ in apps/web/dist
                  (pass --require-web-dist to fail if apps/web/dist is missing)
   icons          regenerate desktop icons in crates/tuulik-app/icons from apps/web/public/favicon.svg
-  bundle         macOS: build target/bundle/Tuulik.app (pass --install to ditto into ~/Applications)
+  bundle         macOS: build target/bundle/Tuulik*.app (with --channel, --target, --zip, --dmg, --all, --sign, --install)
+  package        cross-platform staging and checksums (linux-stage, windows-stage, checksums)
   dev-app        macOS: build target/dev-bundle/Tuulik Dev.app and launch against Vite HMR (--no-launch to build only)
   ci             lint, then test, then check-core, then check-secrets
 ";
@@ -52,6 +54,7 @@ fn main() -> ExitCode {
         "check-secrets" => check_secrets(require_web_dist),
         "icons" => bundle::icons(task_args),
         "bundle" => bundle::bundle(task_args),
+        "package" => package::package(task_args),
         "dev-app" => bundle::dev_app(task_args),
         "ci" => lint()
             .and_then(|()| test())
@@ -207,11 +210,21 @@ fn is_forbidden_tracked_env_path(rel_path: &str) -> bool {
 }
 
 fn check_tauri_conf(root: &Path) -> Result<(), String> {
-    let conf_path = root.join("crates/tuulik-app/tauri.conf.json");
-    let contents = fs::read_to_string(&conf_path).map_err(|err| {
-        format!("failed reading `{}`: {err}", conf_path.display())
-    })?;
-    validate_tauri_conf_contents(&contents)
+    let mut conf_paths = vec![root.join("crates/tuulik-app/tauri.conf.json")];
+    for channel in ["dev", "beta", "stable"] {
+        let override_path =
+            root.join(format!("packaging/tauri/tauri.{channel}.conf.json"));
+        if override_path.is_file() {
+            conf_paths.push(override_path);
+        }
+    }
+    for conf_path in conf_paths {
+        let contents = fs::read_to_string(&conf_path).map_err(|err| {
+            format!("failed reading `{}`: {err}", conf_path.display())
+        })?;
+        validate_tauri_conf_contents(&contents)?;
+    }
+    Ok(())
 }
 
 fn validate_tauri_conf_contents(contents: &str) -> Result<(), String> {

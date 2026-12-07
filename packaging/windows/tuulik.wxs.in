@@ -1,0 +1,97 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package
+    Name="@DISPLAY_NAME@"
+    Manufacturer="JsonLee12138"
+    Version="@MSI_VERSION@"
+    UpgradeCode="@UPGRADE_GUID@"
+    Scope="perMachine">
+    <SummaryInformation Description="Quiet-by-default intelligent email client and headless daemon" />
+    <MajorUpgrade DowngradeErrorMessage="A newer version of [ProductName] is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+
+    <Icon Id="TuulikIcon.ico" SourceFile="@ICON_PATH@" />
+    <Property Id="ARPPRODUCTICON" Value="TuulikIcon.ico" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/JsonLee12138/Tuulik" />
+
+    <StandardDirectory Id="ProgramFiles6432Folder">
+      <Directory Id="INSTALLFOLDER" Name="@PKG_NAME@" />
+    </StandardDirectory>
+
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Directory Id="ApplicationProgramsFolder" Name="@DISPLAY_NAME@" />
+    </StandardDirectory>
+
+    <Component Id="CliExecutable" Directory="INSTALLFOLDER" Guid="@CLI_COMP_GUID@">
+      <File Id="TuulikExe" Source="@CLI_EXE_PATH@" KeyPath="yes" />
+    </Component>
+
+    <Component Id="GuiExecutable" Directory="INSTALLFOLDER" Guid="@GUI_COMP_GUID@">
+      <File Id="TuulikAppExe" Source="@GUI_EXE_PATH@" KeyPath="yes" />
+    </Component>
+
+    <Component Id="DaemonExecutable" Directory="INSTALLFOLDER" Guid="@DAEMON_COMP_GUID@">
+      <File Id="TuulikDaemonExe" Source="@DAEMON_EXE_PATH@" KeyPath="yes" />
+    </Component>
+
+    <Component Id="ReadmeFile" Directory="INSTALLFOLDER" Guid="@README_COMP_GUID@">
+      <File Id="ReadmeMd" Source="@README_PATH@" KeyPath="yes" />
+    </Component>
+
+    <Component Id="LicenseFile" Directory="INSTALLFOLDER" Guid="@LICENSE_COMP_GUID@">
+      <File Id="LicenseTxt" Source="@LICENSE_PATH@" KeyPath="yes" />
+    </Component>
+
+    <Component Id="StartMenuShortcutComponent" Directory="ApplicationProgramsFolder" Guid="@SHORTCUT_COMP_GUID@">
+      <Shortcut
+        Id="ApplicationStartMenuShortcut"
+        Name="@DISPLAY_NAME@"
+        Description="Quiet-by-default intelligent email client"
+        Target="[INSTALLFOLDER]tuulik-app.exe"
+        WorkingDirectory="INSTALLFOLDER"
+        Icon="TuulikIcon.ico">
+        <ShortcutProperty
+          Key="System.AppUserModel.ID"
+          Value="@BUNDLE_ID@" />
+      </Shortcut>
+      <RemoveFolder Id="CleanUpShortcutFolder" On="uninstall" />
+      <RegistryValue
+        Root="HKMU"
+        Key="Software\JsonLee12138\@PKG_NAME@"
+        Name="installed"
+        Type="integer"
+        Value="1"
+        KeyPath="yes" />
+    </Component>
+
+    <Component Id="PathEnvComponent" Directory="INSTALLFOLDER" Guid="@PATH_COMP_GUID@">
+      <RegistryValue
+        Root="HKMU"
+        Key="Software\JsonLee12138\@PKG_NAME@"
+        Name="path"
+        Type="integer"
+        Value="1"
+        KeyPath="yes" />
+      <Environment
+        Id="PathEntry"
+        Name="PATH"
+        Value="[INSTALLFOLDER]"
+        Permanent="no"
+        Part="last"
+        Action="set"
+        System="yes" />
+    </Component>
+
+    <Feature Id="ProductFeature" Title="@DISPLAY_NAME@" Level="1">
+      <ComponentRef Id="CliExecutable" />
+      <ComponentRef Id="GuiExecutable" />
+      <ComponentRef Id="DaemonExecutable" />
+      <ComponentRef Id="ReadmeFile" />
+      <ComponentRef Id="LicenseFile" />
+      <ComponentRef Id="StartMenuShortcutComponent" />
+      <Feature Id="AddToPath" Title="Add @DISPLAY_NAME@ CLI to system PATH" Level="1">
+        <ComponentRef Id="PathEnvComponent" />
+      </Feature>
+    </Feature>
+  </Package>
+</Wix>

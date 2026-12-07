@@ -68,6 +68,40 @@
       "toastSyncedDesc": "已同步更新 {{platform}} 系统登录项配置。",
       "toastErrorDesc": "无法更新系统开机自启动配置，请稍后重试。"
     },
+    "cliInstall": {
+      "title": "命令行工具",
+      "description": "将 Tuulik 命令行入口注册到系统 PATH，方便在终端直接调用智能助手连接与日常检查。",
+      "installed": "已安装",
+      "notInstalled": "未安装",
+      "unsupported": "当前不可用",
+      "loadingLabel": "正在读取命令行工具状态",
+      "loadErrorTitle": "无法读取命令行工具状态",
+      "loadErrorFallback": "暂时无法获取命令行工具安装状态，请稍后重试。",
+      "retryRead": "重试读取",
+      "commandTitle": "终端命令：{{command}}",
+      "installedDesc": "已注册并可直接从终端运行 {{command}} --version。",
+      "notInstalledDesc": "点击一键安装后，即可在终端中直接使用 {{command}}。",
+      "unsupportedDesc": "当前运行方式未包含独立命令行入口，请通过已安装的应用启动后再注册。",
+      "installButton": "安装命令行工具",
+      "installingButton": "正在安装...",
+      "reinstallButton": "重新注册",
+      "uninstallButton": "卸载",
+      "uninstallingButton": "正在卸载...",
+      "platformLabel": "当前平台",
+      "commandLabel": "命令名称",
+      "targetLabel": "安装路径",
+      "pathWarningTitle": "命令行目录尚未加入当前 PATH",
+      "pathWarningUnix": "请将目录 {{dir}} 加入您的 Shell 配置文件，例如：export PATH=\"{{dir}}:$PATH\"，随后重新打开终端。",
+      "pathWarningWindows": "已为您写入用户级环境变量，请重新打开终端或命令行窗口使路径生效。",
+      "shadowWarningTitle": "检测到同名命令优先级冲突",
+      "shadowWarningDesc": "系统在 PATH 中会优先匹配 {{path}}，建议调整 PATH 顺序或移除旧版本以确保 {{command}} 运行正确版本。",
+      "saveErrorTitle": "命令行工具操作失败",
+      "saveErrorFallback": "无法完成命令行工具注册变更，请检查权限后重试。",
+      "toastInstalledTitle": "命令行工具已安装",
+      "toastInstalledDesc": "可在终端中直接运行 {{command}}（路径：{{path}}）。",
+      "toastUninstalledTitle": "命令行工具已卸载",
+      "toastUninstalledDesc": "已移除 {{command}} 的系统路径注册。"
+    },
     "interaction": {
       "title": "交互与体验反馈",
       "description": "调整列表下拉刷新时的风铃轻响与日常交互提示反馈。",
@@ -619,6 +653,8 @@
     "distillationTriggerFailed": "手动执行规则蒸馏失败，请稍后重试",
     "distillationRollbackFailed": "回滚规则蒸馏批次失败，请稍后重试",
     "approvalPolicySaveFailed": "保存定时审阅策略失败，请稍后重试",
-    "auditUndoFailed": "撤销操作记录失败，请稍后重试"
+    "auditUndoFailed": "撤销操作记录失败，请稍后重试",
+    "cliInstallFailed": "安装命令行工具失败，请检查权限后重试",
+    "cliUninstallFailed": "卸载命令行工具失败，请检查权限后重试"
   }
 }

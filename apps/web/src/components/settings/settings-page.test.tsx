@@ -167,7 +167,10 @@ describe("Full-Page /settings Route & Panels (JSO-413)", () => {
     });
     expect(autostartSwitch).toHaveAttribute("aria-checked", "false");
     expect(screen.getByText("需要操作系统登录项审批")).toBeInTheDocument();
-    expect(screen.getByText("macOS")).toBeInTheDocument();
+    const autostartCard = screen
+      .getByText("开机自启动与后台同步")
+      .closest('[data-slot="card"]') as HTMLElement;
+    expect(within(autostartCard).getByText("macOS")).toBeInTheDocument();
     expect(
       screen.getByText("~/Library/LaunchAgents/dev.tuulik.daemon.plist"),
     ).toBeInTheDocument();
@@ -189,6 +192,105 @@ describe("Full-Page /settings Route & Panels (JSO-413)", () => {
       name: "开机自启动",
     });
     expect(remountedSwitch).toHaveAttribute("aria-checked", "true");
+  });
+
+  it("handles General CLI install card lifecycle, PATH guidance, shadow alert, and zh-CN/en labels without low-level jargon", async () => {
+    const user = userEvent.setup();
+    const transport = new BrowserMockTransport({
+      cliInstallStatus: {
+        installed: false,
+        inPath: false,
+        supported: true,
+        platform: "linux",
+        channel: "dev",
+        commandName: "tuulik-dev",
+        installPath: null,
+        targetPath: "/home/alex/.local/bin/tuulik-dev",
+        shadowedBy: "/usr/bin/tuulik-dev",
+        unavailableReason: null,
+      },
+    });
+    const installSpy = vi.spyOn(transport, "installCliCommand");
+    const uninstallSpy = vi.spyOn(transport, "uninstallCliCommand");
+
+    renderSettingsRouter("/settings?tab=general", transport);
+
+    expect(await screen.findByText("命令行工具")).toBeInTheDocument();
+    expect(await screen.findByText("终端命令：tuulik-dev")).toBeInTheDocument();
+    expect(
+      screen.getByText("检测到同名命令优先级冲突"),
+    ).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "安装命令行工具" }));
+    await waitFor(() => {
+      expect(installSpy).toHaveBeenCalledTimes(1);
+    });
+    expect(await screen.findByText("命令行工具已安装")).toBeInTheDocument();
+    expect(
+      screen.getByText("命令行目录尚未加入当前 PATH"),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(/export PATH="\/home\/alex\/.local\/bin:\$PATH"/),
+    ).toBeInTheDocument();
+
+    // Language switch to en
+    await user.click(screen.getByRole("button", { name: /English/ }));
+    expect(await screen.findByText("Command-Line Tool")).toBeInTheDocument();
+    expect(
+      screen.getByText("CLI directory is not yet active in PATH"),
+    ).toBeInTheDocument();
+
+    // Switch back to zh-CN and uninstall
+    await user.click(screen.getByRole("button", { name: /简体中文/ }));
+    await user.click(await screen.findByRole("button", { name: "卸载" }));
+    await waitFor(() => {
+      expect(uninstallSpy).toHaveBeenCalledTimes(1);
+    });
+    expect(await screen.findByText("命令行工具已卸载")).toBeInTheDocument();
+    expect(document.body.textContent).not.toMatch(
+      /守护进程|tuulik-daemon|WebView|Tauri|Rust|CSP/,
+    );
+  });
+
+  it("clears previous install/uninstall error alerts when invoking the opposite action", async () => {
+    const user = userEvent.setup();
+    const transport = new BrowserMockTransport({
+      cliInstallStatus: {
+        installed: true,
+        inPath: true,
+        supported: true,
+        platform: "macos",
+        channel: "dev",
+        commandName: "tuulik-dev",
+        installPath: "/usr/local/bin/tuulik-dev",
+        targetPath: "/usr/local/bin/tuulik-dev",
+        shadowedBy: null,
+        unavailableReason: null,
+      },
+    });
+    vi.spyOn(transport, "uninstallCliCommand").mockRejectedValueOnce(
+      new Error("permission denied"),
+    );
+
+    renderSettingsRouter("/settings?tab=general", transport);
+
+    await user.click(await screen.findByRole("button", { name: "卸载" }));
+    await waitFor(() => {
+      expect(
+        Array.from(document.querySelectorAll('[data-slot="alert-title"]')).some(
+          (el) => el.textContent === "命令行工具操作失败",
+        ),
+      ).toBe(true);
+    });
+
+    await user.click(screen.getByRole("button", { name: "重新注册" }));
+    await waitFor(() => {
+      expect(
+        Array.from(document.querySelectorAll('[data-slot="alert-title"]')).some(
+          (el) => el.textContent === "命令行工具操作失败",
+        ),
+      ).toBe(false);
+    });
   });
 
   it("displays connected accounts and deletes account with secondary confirmation dialog and query refresh", async () => {

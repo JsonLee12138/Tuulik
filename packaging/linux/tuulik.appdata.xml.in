@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>@BUNDLE_ID@</id>
+  <metadata_license>FSFAP</metadata_license>
+  <project_license>GPL-3.0-only</project_license>
+  <name>@DISPLAY_NAME@</name>
+  <summary>Quiet-by-default intelligent email client and headless MCP daemon</summary>
+  <description>
+    <p>
+      Tuulik is a cross-platform, privacy-first email client with layered local
+      triage, wind-chime notifications, and a fail-closed headless MCP server.
+    </p>
+  </description>
+  <launchable type="desktop-id">@DESKTOP_ID@</launchable>
+  <url type="homepage">https://github.com/JsonLee12138/Tuulik</url>
+  <provides>
+    <binary>tuulik-app</binary>
+    <binary>tuulik</binary>
+    <binary>tuulik-daemon</binary>
+  </provides>
+</component>

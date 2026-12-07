@@ -1,0 +1,63 @@
+name: "@PKG_NAME@"
+arch: "@NFPM_ARCH@"
+platform: "linux"
+version: "@NFPM_VERSION@"
+section: "mail"
+priority: "optional"
+maintainer: "JsonLee12138 <https://github.com/JsonLee12138/Tuulik>"
+description: |
+  Quiet-by-default cross-platform intelligent email client and headless daemon.
+  Features layered local triage, wind-chime notifications, and fail-closed MCP.
+vendor: "JsonLee12138"
+homepage: "https://github.com/JsonLee12138/Tuulik"
+license: "GPL-3.0-only"
+contents:
+  - src: "@CLI_BIN_PATH@"
+    dst: "@CLI_DST@"
+    file_info:
+      mode: 0755
+  - src: "@GUI_BIN_PATH@"
+    dst: "@GUI_DST@"
+    file_info:
+      mode: 0755
+  - src: "@DAEMON_BIN_PATH@"
+    dst: "@DAEMON_DST@"
+    file_info:
+      mode: 0755
+@CLI_SYMLINK_ENTRY@  - src: "@DESKTOP_PATH@"
+    dst: "/usr/share/applications/@DESKTOP_FILE@"
+    file_info:
+      mode: 0644
+  - src: "@SERVICE_PATH@"
+    dst: "/usr/lib/systemd/user/@SERVICE_FILE@"
+    file_info:
+      mode: 0644
+  - src: "@ICON_SVG_PATH@"
+    dst: "/usr/share/icons/hicolor/scalable/apps/@ICON_NAME@.svg"
+    file_info:
+      mode: 0644
+  - src: "@ICON_PNG_PATH@"
+    dst: "/usr/share/icons/hicolor/512x512/apps/@ICON_NAME@.png"
+    file_info:
+      mode: 0644
+  - src: "@LICENSE_PATH@"
+    dst: "/usr/share/doc/@PKG_NAME@/LICENSE"
+    file_info:
+      mode: 0644
+  - src: "@README_PATH@"
+    dst: "/usr/share/doc/@PKG_NAME@/README.md"
+    file_info:
+      mode: 0644
+overrides:
+  deb:
+    recommends:
+      - libwebkit2gtk-4.1-0
+      - libgtk-3-0
+      - libayatana-appindicator3-1
+      - librsvg2-2
+  rpm:
+    recommends:
+      - webkit2gtk4.1
+      - gtk3
+      - libayatana-appindicator-gtk3
+      - librsvg2

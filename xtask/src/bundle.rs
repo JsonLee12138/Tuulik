@@ -1,10 +1,12 @@
-//! Icon generation, macOS `.app` release bundling, and isolated `Tuulik Dev.app`
-//! development runner (`cargo xtask icons | bundle | dev-app`).
+//! Icon generation, macOS `.app`/`.zip`/`.dmg` release bundling, and
+//! isolated `Tuulik Dev.app` development runner
+//! (`cargo xtask icons | bundle | dev-app`).
 
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::time::Duration;
 
 pub const FORMAL_APP_DIR_NAME: &str = "Tuulik.app";
 pub const FORMAL_BUNDLE_ID: &str = "io.github.jsonlee12138.tuulik";
@@ -19,12 +21,22 @@ pub const DEV_BUNDLE_ID: &str = "io.github.jsonlee12138.tuulik.dev";
 pub const DEV_DISPLAY_NAME: &str = "Tuulik Dev";
 
 const EXECUTABLE_NAME: &str = "tuulik-app";
-const SIBLING_EXECUTABLES: [&str; 2] = ["tuulik-daemon", "tuulik"];
+const SIBLING_EXECUTABLES: [&str; 2] = ["tuulik", "tuulik-daemon"];
+const SIGN_ORDER_INNER_BINS: [&str; 3] =
+    ["tuulik", "tuulik-daemon", "tuulik-app"];
+const DEPLOYMENT_TARGET: &str = "12.0";
+const HDIUTIL_BACKOFFS_MS: [u64; 6] = [1000, 2000, 4000, 8000, 8000, 8000];
 const LSREGISTER_PATH: &str = "/System/Library/Frameworks/\
     CoreServices.framework/Frameworks/LaunchServices.framework/Support/\
     lsregister";
 const INFO_PLIST_TEMPLATE: &str =
     include_str!("../../packaging/macos/Info.plist.in");
+const TAURI_DEV_CONF_JSON: &str =
+    include_str!("../../packaging/tauri/tauri.dev.conf.json");
+const TAURI_BETA_CONF_JSON: &str =
+    include_str!("../../packaging/tauri/tauri.beta.conf.json");
+const TAURI_STABLE_CONF_JSON: &str =
+    include_str!("../../packaging/tauri/tauri.stable.conf.json");
 
 const ICONSET_SIZES: [(&str, u32); 10] = [
     ("icon_16x16.png", 16),
@@ -41,8 +53,9 @@ const ICONSET_SIZES: [(&str, u32); 10] = [
 
 const ICO_FRAME_SIZES: [u32; 4] = [16, 32, 48, 256];
 
+/// Release/build channel shared between `bundle` and `package`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-enum BundleChannel {
+pub enum BundleChannel {
     #[default]
     Dev,
     Beta,
@@ -50,7 +63,7 @@ enum BundleChannel {
 }
 
 impl BundleChannel {
-    fn parse(raw: &str) -> Result<Self, String> {
+    pub fn parse(raw: &str) -> Result<Self, String> {
         match raw.trim().to_ascii_lowercase().as_str() {
             "dev" => Ok(Self::Dev),
             "beta" => Ok(Self::Beta),
@@ -61,7 +74,7 @@ impl BundleChannel {
         }
     }
 
-    const fn as_str(self) -> &'static str {
+    pub const fn as_str(self) -> &'static str {
         match self {
             Self::Dev => "dev",
             Self::Beta => "beta",
@@ -69,7 +82,15 @@ impl BundleChannel {
         }
     }
 
-    const fn app_dir_name(self) -> &'static str {
+    pub const fn artifact_prefix(self) -> &'static str {
+        match self {
+            Self::Dev => "tuulik-dev",
+            Self::Beta => "tuulik-beta",
+            Self::Stable => "tuulik",
+        }
+    }
+
+    pub const fn app_dir_name(self) -> &'static str {
         match self {
             Self::Dev => DEV_APP_DIR_NAME,
             Self::Beta => BETA_APP_DIR_NAME,
@@ -77,7 +98,7 @@ impl BundleChannel {
         }
     }
 
-    const fn bundle_id(self) -> &'static str {
+    pub const fn bundle_id(self) -> &'static str {
         match self {
             Self::Dev => DEV_BUNDLE_ID,
             Self::Beta => BETA_BUNDLE_ID,
@@ -85,11 +106,27 @@ impl BundleChannel {
         }
     }
 
-    const fn display_name(self) -> &'static str {
+    pub const fn display_name(self) -> &'static str {
         match self {
             Self::Dev => DEV_DISPLAY_NAME,
             Self::Beta => BETA_DISPLAY_NAME,
             Self::Stable => FORMAL_DISPLAY_NAME,
+        }
+    }
+
+    pub const fn linux_systemd_unit_name(self) -> &'static str {
+        match self {
+            Self::Dev => "tuulik-dev-daemon.service",
+            Self::Beta => "tuulik-beta-daemon.service",
+            Self::Stable => "tuulik-daemon.service",
+        }
+    }
+
+    pub const fn tauri_override_config_json(self) -> &'static str {
+        match self {
+            Self::Dev => TAURI_DEV_CONF_JSON,
+            Self::Beta => TAURI_BETA_CONF_JSON,
+            Self::Stable => TAURI_STABLE_CONF_JSON,
         }
     }
 }
@@ -97,6 +134,9 @@ impl BundleChannel {
 #[derive(Debug, Default, PartialEq, Eq)]
 struct BundleOptions {
     channel: BundleChannel,
+    target: Option<String>,
+    zip: bool,
+    dmg: bool,
     install: bool,
     sign_identity: Option<String>,
     skip_web_build: bool,
@@ -105,6 +145,81 @@ struct BundleOptions {
 #[derive(Debug, Default, PartialEq, Eq)]
 struct DevAppOptions {
     no_launch: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CodesignPhase {
+    Sign,
+    Verify,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct CodesignStep {
+    phase: CodesignPhase,
+    args: Vec<String>,
+    target: PathBuf,
+}
+
+fn build_codesign_plan(
+    app_bundle: &Path,
+    identity: Option<&str>,
+) -> Vec<CodesignStep> {
+    let macos_dir = app_bundle.join("Contents/MacOS");
+    let sign_args = || -> Vec<String> {
+        let mut args = vec!["--force".to_owned()];
+        if let Some(id) = identity {
+            args.push("--timestamp".to_owned());
+            args.push("--options".to_owned());
+            args.push("runtime".to_owned());
+            args.push("--sign".to_owned());
+            args.push(id.to_owned());
+        } else {
+            args.push("--sign".to_owned());
+            args.push("-".to_owned());
+        }
+        args
+    };
+    let verify_args = || -> Vec<String> {
+        vec![
+            "--verify".to_owned(),
+            "--strict".to_owned(),
+            "--verbose=2".to_owned(),
+        ]
+    };
+
+    let mut steps = Vec::with_capacity((SIGN_ORDER_INNER_BINS.len() + 1) * 2);
+
+    // 1. Inside-out signing: inner binaries (`tuulik` -> `tuulik-daemon` ->
+    // `tuulik-app`), then the outer `.app` bundle (never `--deep`).
+    for bin in SIGN_ORDER_INNER_BINS {
+        steps.push(CodesignStep {
+            phase: CodesignPhase::Sign,
+            args: sign_args(),
+            target: macos_dir.join(bin),
+        });
+    }
+    steps.push(CodesignStep {
+        phase: CodesignPhase::Sign,
+        args: sign_args(),
+        target: app_bundle.to_path_buf(),
+    });
+
+    // 2. Strict verification of every inner binary and the outer `.app`
+    // bundle individually (never `--deep`).
+    for bin in SIGN_ORDER_INNER_BINS {
+        steps.push(CodesignStep {
+            phase: CodesignPhase::Verify,
+            args: verify_args(),
+            target: macos_dir.join(bin),
+        });
+    }
+    steps.push(CodesignStep {
+        phase: CodesignPhase::Verify,
+        args: verify_args(),
+        target: app_bundle.to_path_buf(),
+    });
+
+    steps
 }
 
 pub fn icons(args: &[String]) -> Result<(), String> {
@@ -223,7 +338,6 @@ pub fn encode_png_ico(frames: &[(u32, Vec<u8>)]) -> Result<Vec<u8>, String> {
     let total_payload: usize = frames.iter().map(|(_, data)| data.len()).sum();
     let mut out = Vec::with_capacity(dir_size + total_payload);
 
-    // ICONDIR: reserved (0), type (1 = icon), count
     out.extend_from_slice(&0_u16.to_le_bytes());
     out.extend_from_slice(&1_u16.to_le_bytes());
     out.extend_from_slice(&count.to_le_bytes());
@@ -245,14 +359,14 @@ pub fn encode_png_ico(frames: &[(u32, Vec<u8>)]) -> Result<Vec<u8>, String> {
         let len = u32::try_from(png_bytes.len())
             .map_err(|_| "ICO PNG frame exceeds u32 size".to_owned())?;
 
-        out.push(dim); // bWidth
-        out.push(dim); // bHeight
-        out.push(0); // bColorCount
-        out.push(0); // bReserved
-        out.extend_from_slice(&1_u16.to_le_bytes()); // wPlanes
-        out.extend_from_slice(&32_u16.to_le_bytes()); // wBitCount
-        out.extend_from_slice(&len.to_le_bytes()); // dwBytesInRes
-        out.extend_from_slice(&offset.to_le_bytes()); // dwImageOffset
+        out.push(dim);
+        out.push(dim);
+        out.push(0);
+        out.push(0);
+        out.extend_from_slice(&1_u16.to_le_bytes());
+        out.extend_from_slice(&32_u16.to_le_bytes());
+        out.extend_from_slice(&len.to_le_bytes());
+        out.extend_from_slice(&offset.to_le_bytes());
 
         offset = offset
             .checked_add(len)
@@ -277,6 +391,25 @@ pub fn render_info_plist(
         .replace("@VERSION@", version)
 }
 
+fn macos_target_arches(
+    target: &str,
+) -> Result<(&'static str, &'static str), String> {
+    match target.trim() {
+        "aarch64-apple-darwin" => Ok(("aarch64", "arm64")),
+        "x86_64-apple-darwin" => Ok(("x86_64", "x86_64")),
+        other => Err(format!(
+            "unsupported macOS --target `{other}` (expected `aarch64-apple-darwin` or `x86_64-apple-darwin`)"
+        )),
+    }
+}
+
+fn release_bin_dir(target_dir: &Path, target: Option<&str>) -> PathBuf {
+    match target {
+        Some(triple) => target_dir.join(triple).join("release"),
+        None => target_dir.join("release"),
+    }
+}
+
 fn parse_bundle_options(args: &[String]) -> Result<BundleOptions, String> {
     let mut options = BundleOptions::default();
     let mut iter = args.iter();
@@ -285,14 +418,39 @@ fn parse_bundle_options(args: &[String]) -> Result<BundleOptions, String> {
             options.channel = BundleChannel::parse(val)?;
             continue;
         }
+        if let Some(val) = arg.strip_prefix("--target=") {
+            macos_target_arches(val)?;
+            options.target = Some(val.trim().to_owned());
+            continue;
+        }
+        if let Some(val) = arg.strip_prefix("--sign=") {
+            if val.trim().is_empty() {
+                return Err("--sign received an empty identity".to_owned());
+            }
+            options.sign_identity = Some(val.to_owned());
+            continue;
+        }
         match arg.as_str() {
             "--install" => options.install = true,
             "--skip-web-build" => options.skip_web_build = true,
+            "--zip" => options.zip = true,
+            "--dmg" => options.dmg = true,
+            "--all" => {
+                options.zip = true;
+                options.dmg = true;
+            }
             "--channel" => {
                 let raw = iter.next().ok_or_else(|| {
                     "--channel requires `dev`, `beta`, or `stable`".to_owned()
                 })?;
                 options.channel = BundleChannel::parse(raw)?;
+            }
+            "--target" => {
+                let raw = iter.next().ok_or_else(|| {
+                    "--target requires a macOS target triple".to_owned()
+                })?;
+                macos_target_arches(raw)?;
+                options.target = Some(raw.trim().to_owned());
             }
             "--sign" => {
                 let id = iter.next().ok_or_else(|| {
@@ -330,6 +488,10 @@ pub fn bundle(args: &[String]) -> Result<(), String> {
     let options = parse_bundle_options(args)?;
     let root = workspace_root()?;
     let version = env!("CARGO_PKG_VERSION");
+    let arch = match options.target.as_deref() {
+        Some(triple) => macos_target_arches(triple)?.0,
+        None => std::env::consts::ARCH,
+    };
 
     if !options.skip_web_build {
         run_required_tool(
@@ -342,31 +504,39 @@ pub fn bundle(args: &[String]) -> Result<(), String> {
 
     let target_dir = root.join("target");
     let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_owned());
-    run_required_tool(
-        Command::new(&cargo)
-            .current_dir(&root)
-            .env("TUULIK_RELEASE_CHANNEL", options.channel.as_str())
-            .args([
-                "build",
-                "--release",
-                "--locked",
-                "-p",
-                "tuulik-app",
-                "-p",
-                "tuulik-daemon",
-                "--bins",
-                "--features",
-                "tuulik-app/custom-protocol",
-                "--target-dir",
-            ])
-            .arg(&target_dir),
-        &cargo,
-    )?;
+    let mut build_cmd = Command::new(&cargo);
+    build_cmd
+        .current_dir(&root)
+        .env("TUULIK_RELEASE_CHANNEL", options.channel.as_str())
+        .env("TAURI_CONFIG", options.channel.tauri_override_config_json())
+        .env("MACOSX_DEPLOYMENT_TARGET", DEPLOYMENT_TARGET)
+        .args([
+            "build",
+            "--release",
+            "--locked",
+            "-p",
+            "tuulik-app",
+            "-p",
+            "tuulik-daemon",
+            "--bins",
+            "--features",
+            "tuulik-app/custom-protocol",
+            "--target-dir",
+        ])
+        .arg(&target_dir);
+    if let Some(triple) = options.target.as_deref() {
+        let (_, cmake_arch) = macos_target_arches(triple)?;
+        build_cmd
+            .arg("--target")
+            .arg(triple)
+            .env("CMAKE_OSX_ARCHITECTURES", cmake_arch);
+    }
+    run_required_tool(&mut build_cmd, &cargo)?;
 
     let out_dir = target_dir.join("bundle");
     let app_dir_name = options.channel.app_dir_name();
     let app_bundle = out_dir.join(app_dir_name);
-    let release_dir = target_dir.join("release");
+    let release_dir = release_bin_dir(&target_dir, options.target.as_deref());
     let binary_src = release_dir.join(EXECUTABLE_NAME);
     let sibling_bins: Vec<PathBuf> = SIBLING_EXECUTABLES
         .iter()
@@ -384,11 +554,37 @@ pub fn bundle(args: &[String]) -> Result<(), String> {
         options.sign_identity.as_deref(),
     )?;
 
+    let mut produced = vec![app_bundle.clone()];
+    let prefix = options.channel.artifact_prefix();
+
+    if options.zip {
+        let zip_path =
+            out_dir.join(format!("{prefix}-{version}-{arch}-macos.zip"));
+        archive_zip(&app_bundle, &zip_path)?;
+        produced.push(zip_path);
+    }
+
+    if options.dmg {
+        let dmg_path =
+            out_dir.join(format!("{prefix}-{version}-{arch}-macos.dmg"));
+        build_dmg(
+            &app_bundle,
+            &dmg_path,
+            &out_dir,
+            app_dir_name,
+            options.channel.display_name(),
+            options.sign_identity.as_deref(),
+        )?;
+        produced.push(dmg_path);
+    }
+
     if options.install {
         install_macos_bundle(&app_bundle, app_dir_name)?;
     }
 
-    println!("{}", app_bundle.display());
+    for path in produced {
+        println!("{}", path.display());
+    }
     Ok(())
 }
 
@@ -409,6 +605,10 @@ pub fn dev_app(args: &[String]) -> Result<(), String> {
         Command::new(&cargo)
             .current_dir(&root)
             .env("TUULIK_RELEASE_CHANNEL", "dev")
+            .env(
+                "TAURI_CONFIG",
+                BundleChannel::Dev.tauri_override_config_json(),
+            )
             .args([
                 "build",
                 "--locked",
@@ -579,51 +779,135 @@ fn assemble_macos_bundle(
         )
     })?;
 
-    sign_bundle(app_bundle, &installed_bins, sign_identity)?;
+    sign_bundle(app_bundle, sign_identity)?;
     Ok(())
 }
 
 fn sign_bundle(
     app_bundle: &Path,
-    installed_bins: &[PathBuf],
     identity: Option<&str>,
 ) -> Result<(), String> {
-    for bin in installed_bins {
+    for step in build_codesign_plan(app_bundle, identity) {
         let mut cmd = Command::new("codesign");
-        cmd.arg("--force");
-        match identity {
-            Some(id) => {
-                cmd.args(["--timestamp", "--options", "runtime", "--sign"])
-                    .arg(id);
-            }
-            None => {
-                cmd.args(["--sign", "-"]);
-            }
-        }
-        cmd.arg(bin);
+        cmd.args(&step.args).arg(&step.target);
         run_required_tool(&mut cmd, "codesign")?;
     }
+    Ok(())
+}
 
-    let mut cmd = Command::new("codesign");
-    cmd.arg("--force");
-    match identity {
-        Some(id) => {
-            cmd.args(["--timestamp", "--options", "runtime", "--sign"])
-                .arg(id);
-        }
-        None => {
-            cmd.args(["--sign", "-"]);
+fn archive_zip(app_bundle: &Path, zip_path: &Path) -> Result<(), String> {
+    if zip_path.exists() {
+        fs::remove_file(zip_path).map_err(|err| {
+            format!("cannot replace `{}`: {err}", zip_path.display())
+        })?;
+    }
+    run_required_tool(
+        Command::new("ditto")
+            .args(["-c", "-k", "--sequesterRsrc", "--keepParent"])
+            .arg(app_bundle)
+            .arg(zip_path),
+        "ditto",
+    )
+}
+
+fn retry_with_backoff<F, S>(
+    backoffs_ms: &[u64],
+    mut sleep_fn: S,
+    mut op: F,
+) -> Result<(), String>
+where
+    F: FnMut() -> Result<(), String>,
+    S: FnMut(Duration),
+{
+    let mut last_err = None;
+    for attempt in 0..=backoffs_ms.len() {
+        match op() {
+            Ok(()) => return Ok(()),
+            Err(err) => {
+                last_err = Some(err);
+                if let Some(&delay) = backoffs_ms.get(attempt) {
+                    sleep_fn(Duration::from_millis(delay));
+                }
+            }
         }
     }
-    cmd.arg(app_bundle);
-    run_required_tool(&mut cmd, "codesign")?;
+    Err(last_err.unwrap_or_else(|| "operation failed".to_owned()))
+}
+
+fn build_dmg(
+    app_bundle: &Path,
+    dmg_path: &Path,
+    scratch: &Path,
+    app_dir_name: &str,
+    volume_name: &str,
+    identity: Option<&str>,
+) -> Result<(), String> {
+    let stage = scratch.join("dmg-stage");
+    remove_dir_if_exists(&stage)?;
+    fs::create_dir_all(&stage)
+        .map_err(|err| format!("cannot create `{}`: {err}", stage.display()))?;
 
     run_required_tool(
-        Command::new("codesign")
-            .args(["--verify", "--deep", "--strict"])
-            .arg(app_bundle),
-        "codesign",
-    )
+        Command::new("ditto")
+            .arg(app_bundle)
+            .arg(stage.join(app_dir_name)),
+        "ditto",
+    )?;
+    create_applications_symlink(&stage.join("Applications"))?;
+
+    if dmg_path.exists() {
+        fs::remove_file(dmg_path).map_err(|err| {
+            format!("cannot replace `{}`: {err}", dmg_path.display())
+        })?;
+    }
+
+    let create_outcome =
+        retry_with_backoff(&HDIUTIL_BACKOFFS_MS, std::thread::sleep, || {
+            let outcome = run_required_tool(
+                Command::new("hdiutil")
+                    .args(["create", "-volname", volume_name, "-srcfolder"])
+                    .arg(&stage)
+                    .args(["-ov", "-format", "UDZO"])
+                    .arg(dmg_path),
+                "hdiutil",
+            );
+            if outcome.is_err() {
+                let _ = fs::remove_file(dmg_path);
+            }
+            outcome
+        });
+    remove_dir_if_exists(&stage)?;
+    create_outcome?;
+
+    if let Some(id) = identity {
+        retry_with_backoff(&HDIUTIL_BACKOFFS_MS, std::thread::sleep, || {
+            run_required_tool(
+                Command::new("codesign")
+                    .args(["--force", "--timestamp", "--sign", id])
+                    .arg(dmg_path),
+                "codesign",
+            )
+        })?;
+    }
+
+    retry_with_backoff(&HDIUTIL_BACKOFFS_MS, std::thread::sleep, || {
+        run_required_tool(
+            Command::new("hdiutil").arg("verify").arg(dmg_path),
+            "hdiutil",
+        )
+    })
+}
+
+#[cfg(unix)]
+fn create_applications_symlink(link: &Path) -> Result<(), String> {
+    std::os::unix::fs::symlink("/Applications", link)
+        .map_err(|err| format!("cannot symlink `{}`: {err}", link.display()))
+}
+
+#[cfg(not(unix))]
+#[allow(clippy::unnecessary_wraps, reason = "matches unix signature")]
+const fn create_applications_symlink(_link: &Path) -> Result<(), String> {
+    Ok(())
 }
 
 fn install_macos_bundle(
@@ -793,12 +1077,10 @@ mod tests {
             .expect("valid ico");
 
         assert_eq!(&ico[0..6], &[0, 0, 1, 0, 2, 0]);
-        // First entry: 16x16, size 6, offset 6 + 32 = 38
         assert_eq!(ico[6], 16);
         assert_eq!(ico[7], 16);
         assert_eq!(u32::from_le_bytes(ico[14..18].try_into().unwrap()), 6);
         assert_eq!(u32::from_le_bytes(ico[18..22].try_into().unwrap()), 38);
-        // Second entry: 256 encoded as 0, size 8, offset 38 + 6 = 44
         assert_eq!(ico[22], 0);
         assert_eq!(ico[23], 0);
         assert_eq!(u32::from_le_bytes(ico[30..34].try_into().unwrap()), 8);
@@ -814,26 +1096,47 @@ mod tests {
                 .expect("valid default dev bundle flags"),
             BundleOptions {
                 channel: BundleChannel::Dev,
+                target: None,
+                zip: false,
+                dmg: false,
                 install: true,
                 sign_identity: None,
                 skip_web_build: true,
             }
         );
         assert_eq!(
-            parse_bundle_options(&args(&["--channel", "beta", "--install"]))
-                .expect("valid beta bundle flags"),
+            parse_bundle_options(&args(&[
+                "--channel",
+                "beta",
+                "--target",
+                "aarch64-apple-darwin",
+                "--all",
+                "--install",
+            ]))
+            .expect("valid beta bundle flags"),
             BundleOptions {
                 channel: BundleChannel::Beta,
+                target: Some("aarch64-apple-darwin".to_owned()),
+                zip: true,
+                dmg: true,
                 install: true,
                 sign_identity: None,
                 skip_web_build: false,
             }
         );
         assert_eq!(
-            parse_bundle_options(&args(&["--channel=stable"]))
-                .expect("valid stable bundle flags"),
+            parse_bundle_options(&args(&[
+                "--channel=stable",
+                "--target=x86_64-apple-darwin",
+                "--zip",
+                "--dmg",
+            ]))
+            .expect("valid stable bundle flags"),
             BundleOptions {
                 channel: BundleChannel::Stable,
+                target: Some("x86_64-apple-darwin".to_owned()),
+                zip: true,
+                dmg: true,
                 install: false,
                 sign_identity: None,
                 skip_web_build: false,
@@ -841,6 +1144,10 @@ mod tests {
         );
         assert!(parse_bundle_options(&args(&["--channel", "canary"])).is_err());
         assert!(parse_bundle_options(&args(&["--channel"])).is_err());
+        assert!(
+            parse_bundle_options(&args(&["--target", "x86_64-unknown-linux"]))
+                .is_err()
+        );
         assert!(parse_bundle_options(&args(&["--sign", ""])).is_err());
         assert!(parse_bundle_options(&args(&["--bogus"])).is_err());
 
@@ -874,6 +1181,84 @@ mod tests {
     }
 
     #[test]
+    fn codesign_plan_follows_inside_out_order_and_forbids_deep() {
+        let app = Path::new("/tmp/Tuulik.app");
+        let plan =
+            build_codesign_plan(app, Some("Developer ID Application: X"));
+
+        assert_eq!(plan.len(), 8);
+        assert_eq!(
+            plan[0].target,
+            PathBuf::from("/tmp/Tuulik.app/Contents/MacOS/tuulik")
+        );
+        assert_eq!(
+            plan[1].target,
+            PathBuf::from("/tmp/Tuulik.app/Contents/MacOS/tuulik-daemon")
+        );
+        assert_eq!(
+            plan[2].target,
+            PathBuf::from("/tmp/Tuulik.app/Contents/MacOS/tuulik-app")
+        );
+        assert_eq!(plan[3].target, PathBuf::from("/tmp/Tuulik.app"));
+
+        for step in &plan[0..4] {
+            assert_eq!(step.phase, CodesignPhase::Sign);
+            assert!(step.args.contains(&"--force".to_owned()));
+            assert!(step.args.contains(&"--timestamp".to_owned()));
+            assert!(step.args.contains(&"runtime".to_owned()));
+            assert!(!step.args.contains(&"--deep".to_owned()));
+        }
+
+        assert_eq!(plan[4].target, plan[0].target);
+        assert_eq!(plan[5].target, plan[1].target);
+        assert_eq!(plan[6].target, plan[2].target);
+        assert_eq!(plan[7].target, plan[3].target);
+
+        for step in &plan[4..8] {
+            assert_eq!(step.phase, CodesignPhase::Verify);
+            assert!(step.args.contains(&"--verify".to_owned()));
+            assert!(step.args.contains(&"--strict".to_owned()));
+            assert!(!step.args.contains(&"--deep".to_owned()));
+        }
+
+        let adhoc = build_codesign_plan(app, None);
+        assert!(adhoc[0].args.contains(&"-".to_owned()));
+        assert!(!adhoc[0].args.contains(&"--timestamp".to_owned()));
+    }
+
+    #[test]
+    fn retry_with_backoff_retries_until_success_and_surfaces_final_error() {
+        let mut attempts = 0_u32;
+        let mut sleeps = Vec::new();
+        retry_with_backoff(
+            &[10, 20, 40],
+            |d| sleeps.push(d),
+            || {
+                attempts += 1;
+                if attempts < 3 {
+                    Err(format!("busy #{attempts}"))
+                } else {
+                    Ok(())
+                }
+            },
+        )
+        .expect("third attempt succeeds");
+        assert_eq!(attempts, 3);
+        assert_eq!(
+            sleeps,
+            vec![Duration::from_millis(10), Duration::from_millis(20)]
+        );
+
+        let err = retry_with_backoff(
+            &[5, 5],
+            |_| {},
+            || Err("still locked".to_owned()),
+        )
+        .expect_err("exhausted retries must fail");
+        assert_eq!(err, "still locked");
+    }
+
+    #[test]
     fn missing_required_tool_returns_clear_error_message() {
         let err = run_required_tool(
             &mut Command::new("tuulik-nonexistent-tool-xyz"),
@@ -882,5 +1267,30 @@ mod tests {
         .expect_err("missing tool must fail clearly");
         assert!(err.contains("tuulik-nonexistent-tool-xyz"));
         assert!(err.contains("not found"));
+    }
+
+    #[test]
+    fn tauri_channel_overrides_match_bundle_channel_contracts() {
+        let dev = BundleChannel::Dev.tauri_override_config_json();
+        let beta = BundleChannel::Beta.tauri_override_config_json();
+        let stable = BundleChannel::Stable.tauri_override_config_json();
+
+        for (raw, bundle_id, display_name) in [
+            (dev, DEV_BUNDLE_ID, DEV_DISPLAY_NAME),
+            (beta, BETA_BUNDLE_ID, BETA_DISPLAY_NAME),
+            (stable, FORMAL_BUNDLE_ID, FORMAL_DISPLAY_NAME),
+        ] {
+            assert!(raw.contains(bundle_id));
+            assert!(raw.contains(display_name));
+            assert!(!raw.contains(".env"));
+            // Tauri v2 RFC 7396 merge replaces `app.windows` array as a whole,
+            // so every channel override must retain the full window geometry.
+            assert!(raw.contains("\"label\": \"main\""));
+            assert!(raw.contains("\"width\": 1280"));
+            assert!(raw.contains("\"height\": 820"));
+            assert!(raw.contains("\"minWidth\": 960"));
+            assert!(raw.contains("\"minHeight\": 640"));
+            assert!(raw.contains("\"resizable\": true"));
+        }
     }
 }

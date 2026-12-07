@@ -68,6 +68,40 @@
       "toastSyncedDesc": "Updated {{platform}} system login item setting.",
       "toastErrorDesc": "Unable to update launch at login setting. Please try again."
     },
+    "cliInstall": {
+      "title": "Command-Line Tool",
+      "description": "Register the Tuulik CLI in your system PATH so you can invoke headless assistant tools directly from the terminal.",
+      "installed": "Installed",
+      "notInstalled": "Not installed",
+      "unsupported": "Unavailable",
+      "loadingLabel": "Loading command-line tool status",
+      "loadErrorTitle": "Unable to read command-line tool status",
+      "loadErrorFallback": "Unable to inspect command-line tool registration. Please try again shortly.",
+      "retryRead": "Retry",
+      "commandTitle": "Terminal command: {{command}}",
+      "installedDesc": "Registered and ready to run {{command}} --version in your terminal.",
+      "notInstalledDesc": "Install in one click to use {{command}} directly from any terminal.",
+      "unsupportedDesc": "The standalone command-line binary is missing from this launch context. Launch from the installed app to register it.",
+      "installButton": "Install CLI",
+      "installingButton": "Installing...",
+      "reinstallButton": "Reinstall",
+      "uninstallButton": "Uninstall",
+      "uninstallingButton": "Uninstalling...",
+      "platformLabel": "Platform",
+      "commandLabel": "Command",
+      "targetLabel": "Target path",
+      "pathWarningTitle": "CLI directory is not yet active in PATH",
+      "pathWarningUnix": "Add {{dir}} to your shell profile (for example: export PATH=\"{{dir}}:$PATH\") and reopen your terminal.",
+      "pathWarningWindows": "Your user PATH has been updated. Open a new terminal window for the change to take effect.",
+      "shadowWarningTitle": "Another command takes precedence in PATH",
+      "shadowWarningDesc": "Your PATH resolves {{path}} first. Adjust PATH order or remove the older copy so {{command}} launches the right build.",
+      "saveErrorTitle": "Command-line tool update failed",
+      "saveErrorFallback": "Unable to update command-line tool registration. Check permissions and try again.",
+      "toastInstalledTitle": "Command-line tool installed",
+      "toastInstalledDesc": "You can now run {{command}} in your terminal ({{path}}).",
+      "toastUninstalledTitle": "Command-line tool uninstalled",
+      "toastUninstalledDesc": "Removed {{command}} registration from your system PATH."
+    },
     "interaction": {
       "title": "Interaction & Audio Feedback",
       "description": "Configure wind-chime sound feedback when pulling to refresh the message list.",
@@ -619,6 +653,8 @@
     "distillationTriggerFailed": "Failed to trigger rule distillation. Please try again later.",
     "distillationRollbackFailed": "Failed to roll back distillation batch. Please try again later.",
     "approvalPolicySaveFailed": "Failed to save review schedule policy. Please try again later.",
-    "auditUndoFailed": "Failed to undo recorded action. Please try again later."
+    "auditUndoFailed": "Failed to undo recorded action. Please try again later.",
+    "cliInstallFailed": "Failed to install command-line tool. Check permissions and try again.",
+    "cliUninstallFailed": "Failed to uninstall command-line tool. Check permissions and try again."
   }
 }

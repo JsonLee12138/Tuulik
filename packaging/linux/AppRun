@@ -1,0 +1,22 @@
+#!/bin/sh
+set -eu
+
+HERE=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
+APPDIR=${APPDIR:-"$HERE"}
+export LD_LIBRARY_PATH="$APPDIR/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+
+INVOKED=$(basename -- "${ARGV0:-$0}")
+case "$INVOKED" in
+    tuulik|tuulik-beta|tuulik-dev)
+        exec "$APPDIR/usr/bin/tuulik" "$@"
+        ;;
+esac
+
+case "${1-}" in
+    mcp|daemon|gui|help|-h|--help|-V|--version)
+        exec "$APPDIR/usr/bin/tuulik" "$@"
+        ;;
+    *)
+        exec "$APPDIR/usr/bin/tuulik-app" "$@"
+        ;;
+esac

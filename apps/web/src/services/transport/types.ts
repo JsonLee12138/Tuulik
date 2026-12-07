@@ -813,6 +813,19 @@ export interface SetAutostartEnabledInput {
   enabled: boolean;
 }
 
+export interface CliInstallStatus {
+  installed: boolean;
+  inPath: boolean;
+  supported: boolean;
+  platform: string;
+  channel: "dev" | "beta" | "stable" | (string & {});
+  commandName: string;
+  installPath: string | null;
+  targetPath: string;
+  shadowedBy: string | null;
+  unavailableReason: string | null;
+}
+
 export type FolderSyncPhase = "started" | "completed" | "failed";
 
 export type ApprovalReviewTrigger =
@@ -1028,6 +1041,9 @@ export const TUULIK_COMMANDS = {
   consumePendingApprovalReview: "consume_pending_approval_review",
   listAuditLogs: "list_audit_logs",
   undoAuditAction: "undo_audit_action",
+  getCliInstallStatus: "get_cli_install_status",
+  installCliCommand: "install_cli_command",
+  uninstallCliCommand: "uninstall_cli_command",
 } as const;
 
 export type TuulikCommandName = (typeof TUULIK_COMMANDS)[keyof typeof TUULIK_COMMANDS];
@@ -1107,6 +1123,9 @@ export interface TuulikTransport {
   consumePendingApprovalReview?(): Promise<ApprovalReviewWakePayload | null>;
   listAuditLogs(input?: ListAuditLogsInput): Promise<ListAuditLogsResult>;
   undoAuditAction(input: UndoAuditActionInput): Promise<UndoAuditActionResult>;
+  getCliInstallStatus(): Promise<CliInstallStatus>;
+  installCliCommand(): Promise<CliInstallStatus>;
+  uninstallCliCommand(): Promise<CliInstallStatus>;
   subscribeDaemonEvents?(
     handler: (event: { payload: DaemonEventPayload }) => void,
   ): Promise<() => void> | (() => void);
