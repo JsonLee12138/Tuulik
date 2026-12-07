@@ -13,11 +13,11 @@ use tuulik_daemon::build_quick_reply_receipt_payload;
 use super::GuiNotificationSink;
 
 /// macOS `UNNotificationCategory` identifier for reply-capable notifications.
-#[cfg(any(target_os = "macos", test))]
+#[cfg(target_os = "macos")]
 pub const TUULIK_CAT_REPLY: &str = "TUULIK_CAT_REPLY";
 
 /// macOS `UNTextInputNotificationAction` identifier for inline quick reply.
-#[cfg(any(target_os = "macos", test))]
+#[cfg(target_os = "macos")]
 pub const TUULIK_ACT_QUICK_REPLY: &str = "TUULIK_ACT_QUICK_REPLY";
 
 #[cfg(test)]

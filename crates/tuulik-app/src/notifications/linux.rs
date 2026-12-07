@@ -10,6 +10,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use futures_util::StreamExt as _;
 use tuulik_core::{NotificationActionIntent, NotificationPayload, Urgency};
 use tuulik_daemon::{escape_xml_text, sanitize_notification_text};
 use zbus::zvariant::Value;
@@ -40,8 +41,8 @@ struct BoundedDbusIdMap {
 
 impl BoundedDbusIdMap {
     fn insert(&mut self, dbus_id: u32, notification_id: String) {
-        if self.entries.contains_key(&dbus_id) {
-            self.entries.insert(dbus_id, notification_id);
+        if let Some(slot) = self.entries.get_mut(&dbus_id) {
+            *slot = notification_id;
             return;
         }
         while self.entries.len() >= MAX_BOUNDED_ROUTE_ENTRIES {
@@ -107,7 +108,6 @@ pub(super) fn start_dbus_host(
             return;
         };
 
-        use futures_util::StreamExt as _;
         while let Some(msg_res) = stream.next().await {
             let Ok(msg) = msg_res else {
                 continue;
@@ -427,6 +427,10 @@ fn wait_child_with_timeout(
     }
 }
 
+#[allow(
+    clippy::unnecessary_wraps,
+    reason = "matches tri-platform open_notification_settings Result signature"
+)]
 pub(super) fn open_notification_settings() -> Result<bool, String> {
     for (bin, args) in [
         ("gnome-control-center", &["notifications"][..]),

@@ -393,6 +393,13 @@ impl GuiNotificationSink {
 
     /// Register native OS notification delegates/identities on the GUI main
     /// thread before [`Self::attach_app_handle`] or any notification dispatch.
+    #[cfg_attr(
+        target_os = "linux",
+        allow(
+            clippy::missing_const_for_fn,
+            reason = "macOS and Windows register native delegates at runtime"
+        )
+    )]
     pub fn register_native_delegate_on_main_thread(self: &Arc<Self>) {
         #[cfg(target_os = "macos")]
         if let Some(host) = macos::register_delegate(self)
@@ -941,6 +948,7 @@ impl NotificationSink for GuiNotificationSink {
     }
 }
 
+#[cfg(target_os = "macos")]
 const fn target_kind_str(kind: NotificationTargetKind) -> &'static str {
     match kind {
         NotificationTargetKind::Message => "message",
@@ -981,6 +989,13 @@ fn run_activation_sequence<W, Ensure, Activate, Focus, Emit>(
     emit_navigate();
 }
 
+#[cfg_attr(
+    not(target_os = "macos"),
+    allow(
+        clippy::missing_const_for_fn,
+        reason = "macOS activates NSApplication at runtime"
+    )
+)]
 pub(crate) fn bring_app_to_foreground() {
     #[cfg(target_os = "macos")]
     {

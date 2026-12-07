@@ -619,7 +619,7 @@ mod tests {
         assert!(!before.enabled);
         assert_eq!(before.platform, "macos");
         assert_eq!(before.method, "launchd");
-        assert!(before.target.ends_with(&format!(
+        assert!(before.target.replace('\\', "/").ends_with(&format!(
             "Library/LaunchAgents/{MACOS_LAUNCH_AGENT_LABEL}.plist"
         )));
 
@@ -711,6 +711,7 @@ mod tests {
         assert!(
             detail
                 .target
+                .replace('\\', "/")
                 .ends_with(&format!("systemd/user/{LINUX_SYSTEMD_UNIT_NAME}"))
         );
 

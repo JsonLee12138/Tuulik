@@ -38,6 +38,7 @@ pub const fn linux_ephemeral_bool_hints() -> [(&'static str, bool); 2] {
 /// Construct `org.freedesktop.Notifications.Notify` action pairs based on
 /// `GetCapabilities` `"actions"` support and whether the notification carries
 /// an OTP code.
+#[cfg(test)]
 pub fn build_linux_notify_actions(
     supports_actions: bool,
     has_otp: bool,

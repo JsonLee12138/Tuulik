@@ -10,10 +10,12 @@ use interprocess::local_socket::{
 };
 use serde_json::Value;
 use tempfile::TempDir;
+#[cfg(unix)]
+use tuulik_daemon::MAX_SOCKET_PATH_BYTES;
 use tuulik_daemon::{
     DaemonConfig, DaemonServer, IPC_PROTOCOL_VERSION, IpcAuthAck, IpcClient,
     IpcEndpoint, IpcError, IpcRequest, IpcResponse, MAX_IPC_FRAME_BYTES,
-    MAX_SOCKET_PATH_BYTES, read_ipc_token,
+    read_ipc_token,
 };
 
 fn connect_raw_stream(endpoint: &IpcEndpoint) -> LocalSocketStream {
