@@ -301,7 +301,20 @@ fn mcp_post_dispatch_ipc_drop_or_timeout_fails_closed_without_retry_or_offline_f
             "post-dispatch failure must execute exactly once without retry"
         );
         if stall_instead_of_drop {
+            #[cfg(unix)]
             assert_eq!(err.code, "DAEMON_BUSY_OR_UNREACHABLE");
+            // Windows Named Pipes return `ErrorKind::Unsupported` from
+            // `set_recv_timeout`, so a stalled peer that closes without
+            // replying fails closed as `DAEMON_IPC_ERROR` instead of timing out.
+            #[cfg(not(unix))]
+            assert!(
+                matches!(
+                    err.code.as_str(),
+                    "DAEMON_BUSY_OR_UNREACHABLE" | "DAEMON_IPC_ERROR"
+                ),
+                "unexpected post-dispatch stall error code: {}",
+                err.code
+            );
         } else {
             assert_eq!(err.code, "DAEMON_IPC_ERROR");
         }

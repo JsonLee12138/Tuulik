@@ -355,6 +355,7 @@ fn file_root_keystore_persists_atomically_and_rejects_symlinks_or_weak_mode() {
     let first = ks.get_or_create_root_secret().expect("create root key");
     let second = ks.get_or_create_root_secret().expect("reload root key");
     assert_eq!(*first, *second);
+    assert!(key_path.is_file());
 
     #[cfg(unix)]
     {
