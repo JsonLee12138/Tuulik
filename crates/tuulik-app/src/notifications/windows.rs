@@ -1,4 +1,4 @@
-//! Windows WinRT `ToastNotification` clickable notification backend.
+//! Windows `WinRT` `ToastNotification` clickable notification backend.
 //!
 //! Uses `windows` crate `ToastNotificationManager` + `ToastNotification::Activated`
 //! typed event callback and strict XML entity escaping. Degrades cleanly without

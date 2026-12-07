@@ -375,7 +375,17 @@ impl LiveDaemonBridge {
     /// Eagerly verify or start `tuulik-daemon` and cache the authenticated IPC
     /// session.
     pub fn ensure_connected(&self) -> Result<(), DaemonConnectError> {
+        #[cfg(not(windows))]
         let mut guard = self.client.lock().map_err(|_| DaemonConnectError {
+            code: "IPC_LOCK_POISONED".to_owned(),
+            endpoint_label: format!("{:?}", self.launcher.config().endpoint),
+            attempts: 0,
+            elapsed_ms: 0,
+            retryable: true,
+            last_error: "internal IPC client lock poisoned".to_owned(),
+        })?;
+        #[cfg(windows)]
+        let guard = self.client.lock().map_err(|_| DaemonConnectError {
             code: "IPC_LOCK_POISONED".to_owned(),
             endpoint_label: format!("{:?}", self.launcher.config().endpoint),
             attempts: 0,

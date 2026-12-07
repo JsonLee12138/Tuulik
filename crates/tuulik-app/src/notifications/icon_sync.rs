@@ -176,8 +176,9 @@ mod win32_registry {
         let mut key = HKEY::default();
         // SAFETY: `HKEY_CURRENT_USER` is a predefined root handle, `subkey_wide`
         // is NUL-terminated UTF-16, and `key` receives the opened handle.
-        let create_err =
-            unsafe { RegCreateKeyW(HKEY_CURRENT_USER, &subkey_wide, &mut key) };
+        let create_err = unsafe {
+            RegCreateKeyW(HKEY_CURRENT_USER, &subkey_wide, &raw mut key)
+        };
         if create_err.0 != 0 {
             return Err(win32_error_to_io(create_err.0));
         }
