@@ -10,6 +10,12 @@ description = "Workspace lint, test, and feature-matrix CI gates for Tuulik"
 [lints]
 workspace = true
 
+[dependencies]
+sha2.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
 [[bin]]
 name = "xtask"
 path = "src/main.rs"

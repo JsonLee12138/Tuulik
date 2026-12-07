@@ -94,6 +94,9 @@ function createTransportStub(overrides: Partial<TuulikTransport> = {}): TuulikTr
     saveApprovalPolicy: vi.fn((input) => mock.saveApprovalPolicy(input)),
     listAuditLogs: vi.fn((input) => mock.listAuditLogs(input)),
     undoAuditAction: vi.fn((input) => mock.undoAuditAction(input)),
+    getCliInstallStatus: vi.fn(() => mock.getCliInstallStatus()),
+    installCliCommand: vi.fn(() => mock.installCliCommand()),
+    uninstallCliCommand: vi.fn(() => mock.uninstallCliCommand()),
     consumePendingApprovalReview: vi.fn(() =>
       mock.consumePendingApprovalReview(),
     ),
@@ -362,6 +365,9 @@ describe("CredentialsPanel (JSO-377)", () => {
       saveApprovalPolicy: (input) => baseTransport.saveApprovalPolicy(input),
       listAuditLogs: (input) => baseTransport.listAuditLogs(input),
       undoAuditAction: (input) => baseTransport.undoAuditAction(input),
+      getCliInstallStatus: () => baseTransport.getCliInstallStatus(),
+      installCliCommand: () => baseTransport.installCliCommand(),
+      uninstallCliCommand: () => baseTransport.uninstallCliCommand(),
       consumePendingApprovalReview: () =>
         baseTransport.consumePendingApprovalReview(),
     };

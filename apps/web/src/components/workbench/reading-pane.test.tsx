@@ -87,6 +87,9 @@ function createTauriMockTransport(): TuulikTransport {
     saveApprovalPolicy: (input) => mock.saveApprovalPolicy(input),
     listAuditLogs: (input) => mock.listAuditLogs(input),
     undoAuditAction: (input) => mock.undoAuditAction(input),
+    getCliInstallStatus: () => mock.getCliInstallStatus(),
+    installCliCommand: () => mock.installCliCommand(),
+    uninstallCliCommand: () => mock.uninstallCliCommand(),
     consumePendingApprovalReview: () => mock.consumePendingApprovalReview(),
   };
 }

@@ -1,0 +1,61 @@
+[Setup]
+AppId={{@APP_GUID@}
+AppName=@DISPLAY_NAME@
+AppVersion=@VERSION@
+AppVerName=@DISPLAY_NAME@ @VERSION@
+AppPublisher=JsonLee12138
+AppPublisherURL=https://github.com/JsonLee12138/Tuulik
+AppSupportURL=https://github.com/JsonLee12138/Tuulik/issues
+DefaultDirName={autopf}\@PKG_NAME@
+DefaultGroupName=@DISPLAY_NAME@
+AllowNoIcons=yes
+LicenseFile=@LICENSE_PATH@
+PrivilegesRequired=lowest
+PrivilegesRequiredOverridesAllowed=dialog
+ArchitecturesAllowed=@INNO_ARCH_ALLOWED@
+ArchitecturesInstallIn64BitMode=@INNO_ARCH_INSTALL64@
+SetupIconFile=@ICON_PATH@
+UninstallDisplayIcon={app}\tuulik-app.exe
+OutputDir=@OUTPUT_DIR@
+OutputBaseFilename=@PKG_NAME@-@VERSION@-@ARCH@-windows-setup
+Compression=lzma2
+SolidCompression=yes
+WizardStyle=modern
+ChangesEnvironment=yes
+CloseApplications=yes
+CloseApplicationsFilter=tuulik.exe,tuulik-app.exe,tuulik-daemon.exe
+RestartApplications=yes
+
+[Languages]
+Name: "english"; MessagesFile: "compiler:Default.isl"
+
+[Tasks]
+Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
+Name: "addtopath"; Description: "Add @DISPLAY_NAME@ CLI to user PATH"; GroupDescription: "Other tasks:"
+
+[Files]
+Source: "@CLI_EXE_PATH@"; DestDir: "{app}"; Flags: ignoreversion
+Source: "@GUI_EXE_PATH@"; DestDir: "{app}"; Flags: ignoreversion
+Source: "@DAEMON_EXE_PATH@"; DestDir: "{app}"; Flags: ignoreversion
+Source: "@README_PATH@"; DestDir: "{app}"; Flags: ignoreversion
+Source: "@LICENSE_PATH@"; DestDir: "{app}"; Flags: ignoreversion
+
+[Icons]
+Name: "{autoprograms}\@DISPLAY_NAME@"; Filename: "{app}\tuulik-app.exe"; AppUserModelID: "@BUNDLE_ID@"
+Name: "{autodesktop}\@DISPLAY_NAME@"; Filename: "{app}\tuulik-app.exe"; Tasks: desktopicon; AppUserModelID: "@BUNDLE_ID@"
+
+[Registry]
+Root: HKCU; Subkey: "Environment"; ValueType: expandsz; ValueName: "Path"; ValueData: "{olddata};{app}"; Tasks: addtopath; Check: NeedsAddPath(ExpandConstant('{app}'))
+
+[Code]
+function NeedsAddPath(Param: string): boolean;
+var
+  OrigPath: string;
+begin
+  if not RegQueryStringValue(HKEY_CURRENT_USER, 'Environment', 'Path', OrigPath) then
+  begin
+    Result := True;
+    exit;
+  end;
+  Result := Pos(';' + Uppercase(Param) + ';', ';' + Uppercase(OrigPath) + ';') = 0;
+end;

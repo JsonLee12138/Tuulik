@@ -1,0 +1,13 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Tuulik Beta",
+  "identifier": "io.github.jsonlee12138.tuulik.beta",
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "Tuulik Beta"
+      }
+    ]
+  }
+}

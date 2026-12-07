@@ -10,6 +10,7 @@ import {
   PowerIcon,
   RefreshCwIcon,
   SunIcon,
+  TerminalIcon,
   Volume2Icon,
   VolumeXIcon,
 } from "lucide-react";
@@ -39,6 +40,11 @@ import {
   useAutostartStatus,
   useSetAutostartEnabled,
 } from "@/services/queries/autostart";
+import {
+  useCliInstallStatus,
+  useInstallCliCommand,
+  useUninstallCliCommand,
+} from "@/services/queries/cli-install";
 import { sanitizeCredentialError } from "@/services/queries/credentials";
 
 function getPlatformDisplayName(
@@ -57,6 +63,14 @@ function getPlatformDisplayName(
     default:
       return platform || unknownLabel;
   }
+}
+
+function parentDirOf(filePath: string): string {
+  const slashIdx = Math.max(filePath.lastIndexOf("/"), filePath.lastIndexOf("\\"));
+  if (slashIdx <= 0) {
+    return filePath;
+  }
+  return filePath.slice(0, slashIdx);
 }
 
 export function GeneralSettingsPanel() {
@@ -108,8 +122,67 @@ export function GeneralSettingsPanel() {
     useBreezePullSoundPreference();
   const autostartQuery = useAutostartStatus();
   const setAutostartMutation = useSetAutostartEnabled();
+  const cliInstallQuery = useCliInstallStatus();
+  const installCliMutation = useInstallCliCommand();
+  const uninstallCliMutation = useUninstallCliCommand();
 
   const status = autostartQuery.data;
+  const cliStatus = cliInstallQuery.data;
+  const cliActionPending =
+    installCliMutation.isPending || uninstallCliMutation.isPending;
+
+  const handleInstallCli = async () => {
+    if (!cliStatus?.supported || cliActionPending) {
+      return;
+    }
+    try {
+      const updated = await installCliMutation.mutateAsync();
+      toast.add({
+        type: updated.inPath ? "success" : "warning",
+        title: t("settings:general.cliInstall.toastInstalledTitle"),
+        description: t("settings:general.cliInstall.toastInstalledDesc", {
+          command: updated.commandName,
+          path: updated.installPath ?? updated.targetPath,
+        }),
+      });
+    } catch (error) {
+      toast.add({
+        type: "error",
+        title: t("settings:general.cliInstall.saveErrorTitle"),
+        description: sanitizeCredentialError(
+          error,
+          undefined,
+          t("settings:general.cliInstall.saveErrorFallback"),
+        ),
+      });
+    }
+  };
+
+  const handleUninstallCli = async () => {
+    if (cliActionPending) {
+      return;
+    }
+    try {
+      const updated = await uninstallCliMutation.mutateAsync();
+      toast.add({
+        type: "success",
+        title: t("settings:general.cliInstall.toastUninstalledTitle"),
+        description: t("settings:general.cliInstall.toastUninstalledDesc", {
+          command: updated.commandName,
+        }),
+      });
+    } catch (error) {
+      toast.add({
+        type: "error",
+        title: t("settings:general.cliInstall.saveErrorTitle"),
+        description: sanitizeCredentialError(
+          error,
+          undefined,
+          t("settings:general.cliInstall.saveErrorFallback"),
+        ),
+      });
+    }
+  };
 
   const handleToggleAutostart = async (nextEnabled: boolean) => {
     if (!status?.supported || setAutostartMutation.isPending) {
@@ -301,6 +374,237 @@ export function GeneralSettingsPanel() {
                       className="rounded bg-muted px-1.5 py-0.5 font-mono text-[11px] text-foreground"
                     >
                       {status.target || "-"}
+                    </code>
+                  </dd>
+                </div>
+              </dl>
+            </>
+          )}
+        </CardContent>
+      </Card>
+
+      {/* Command-Line Tool Registration */}
+      <Card className="gap-4 py-4 shadow-none">
+        <CardHeader className="px-4 py-0 sm:px-5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <TerminalIcon className="size-4 text-foreground" aria-hidden="true" />
+              <CardTitle className="text-sm font-semibold">
+                {t("settings:general.cliInstall.title")}
+              </CardTitle>
+            </div>
+            {cliStatus && (
+              <Badge
+                variant={cliStatus.installed ? "default" : "secondary"}
+                className="h-5 rounded-sm px-1.5 text-[11px]"
+              >
+                {!cliStatus.supported
+                  ? t("settings:general.cliInstall.unsupported")
+                  : cliStatus.installed
+                    ? t("settings:general.cliInstall.installed")
+                    : t("settings:general.cliInstall.notInstalled")}
+              </Badge>
+            )}
+          </div>
+          <CardDescription className="text-xs">
+            {t("settings:general.cliInstall.description")}
+          </CardDescription>
+        </CardHeader>
+
+        <CardContent className="space-y-4 px-4 py-0 sm:px-5">
+          {cliInstallQuery.isLoading ? (
+            <div
+              className="space-y-2.5"
+              role="status"
+              aria-label={t("settings:general.cliInstall.loadingLabel")}
+            >
+              <Skeleton className="h-12 w-full rounded-lg" />
+              <Skeleton className="h-16 w-full rounded-lg" />
+            </div>
+          ) : cliInstallQuery.error || !cliStatus ? (
+            <Alert variant="destructive">
+              <AlertTriangleIcon className="size-4" aria-hidden="true" />
+              <AlertTitle className="text-xs font-semibold">
+                {t("settings:general.cliInstall.loadErrorTitle")}
+              </AlertTitle>
+              <AlertDescription className="mt-1 space-y-2 text-xs">
+                <p>
+                  {sanitizeCredentialError(
+                    cliInstallQuery.error,
+                    undefined,
+                    t("settings:general.cliInstall.loadErrorFallback"),
+                  )}
+                </p>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="xs"
+                  onClick={() => void cliInstallQuery.refetch()}
+                >
+                  <RefreshCwIcon className="size-3" aria-hidden="true" />
+                  {t("settings:general.cliInstall.retryRead")}
+                </Button>
+              </AlertDescription>
+            </Alert>
+          ) : (
+            <>
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-muted/30 px-3.5 py-3">
+                <div className="min-w-0 space-y-0.5">
+                  <div className="flex items-center gap-2">
+                    <span className="text-xs font-medium text-foreground">
+                      {t("settings:general.cliInstall.commandTitle", {
+                        command: cliStatus.commandName,
+                      })}
+                    </span>
+                    {cliActionPending && (
+                      <Loader2Icon
+                        className="size-3.5 animate-spin text-muted-foreground"
+                        aria-hidden="true"
+                      />
+                    )}
+                  </div>
+                  <p className="text-[11px] text-muted-foreground">
+                    {!cliStatus.supported
+                      ? t("settings:general.cliInstall.unsupportedDesc")
+                      : cliStatus.installed
+                        ? t("settings:general.cliInstall.installedDesc", {
+                            command: cliStatus.commandName,
+                          })
+                        : t("settings:general.cliInstall.notInstalledDesc", {
+                            command: cliStatus.commandName,
+                          })}
+                  </p>
+                </div>
+
+                <div className="flex shrink-0 items-center gap-2">
+                  {cliStatus.installed ? (
+                    <>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="xs"
+                        disabled={!cliStatus.supported || cliActionPending}
+                        onClick={() => void handleInstallCli()}
+                      >
+                        {installCliMutation.isPending
+                          ? t("settings:general.cliInstall.installingButton")
+                          : t("settings:general.cliInstall.reinstallButton")}
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="destructive"
+                        size="xs"
+                        disabled={cliActionPending}
+                        onClick={() => void handleUninstallCli()}
+                      >
+                        {uninstallCliMutation.isPending
+                          ? t("settings:general.cliInstall.uninstallingButton")
+                          : t("settings:general.cliInstall.uninstallButton")}
+                      </Button>
+                    </>
+                  ) : (
+                    <Button
+                      type="button"
+                      size="xs"
+                      disabled={!cliStatus.supported || cliActionPending}
+                      onClick={() => void handleInstallCli()}
+                    >
+                      {installCliMutation.isPending
+                        ? t("settings:general.cliInstall.installingButton")
+                        : t("settings:general.cliInstall.installButton")}
+                    </Button>
+                  )}
+                </div>
+              </div>
+
+              {(installCliMutation.error || uninstallCliMutation.error) && (
+                <Alert variant="destructive" className="py-2.5">
+                  <AlertTriangleIcon className="size-4" aria-hidden="true" />
+                  <AlertTitle className="text-xs font-semibold">
+                    {t("settings:general.cliInstall.saveErrorTitle")}
+                  </AlertTitle>
+                  <AlertDescription className="text-xs">
+                    {sanitizeCredentialError(
+                      installCliMutation.error ?? uninstallCliMutation.error,
+                      undefined,
+                      t("settings:general.cliInstall.saveErrorFallback"),
+                    )}
+                  </AlertDescription>
+                </Alert>
+              )}
+
+              {cliStatus.installed && !cliStatus.inPath && (
+                <Alert className="border-amber-500/35 bg-amber-500/8 py-2.5 text-amber-950 dark:border-amber-400/30 dark:bg-amber-400/10 dark:text-amber-100">
+                  <AlertTriangleIcon
+                    className="size-4 text-amber-600 dark:text-amber-300"
+                    aria-hidden="true"
+                  />
+                  <AlertTitle className="text-xs font-semibold">
+                    {t("settings:general.cliInstall.pathWarningTitle")}
+                  </AlertTitle>
+                  <AlertDescription className="text-xs text-amber-900/90 dark:text-amber-100/90">
+                    {cliStatus.platform === "windows"
+                      ? t("settings:general.cliInstall.pathWarningWindows")
+                      : t("settings:general.cliInstall.pathWarningUnix", {
+                          dir: parentDirOf(
+                            cliStatus.installPath ?? cliStatus.targetPath,
+                          ),
+                        })}
+                  </AlertDescription>
+                </Alert>
+              )}
+
+              {cliStatus.shadowedBy && (
+                <Alert className="border-amber-500/35 bg-amber-500/8 py-2.5 text-amber-950 dark:border-amber-400/30 dark:bg-amber-400/10 dark:text-amber-100">
+                  <AlertTriangleIcon
+                    className="size-4 text-amber-600 dark:text-amber-300"
+                    aria-hidden="true"
+                  />
+                  <AlertTitle className="text-xs font-semibold">
+                    {t("settings:general.cliInstall.shadowWarningTitle")}
+                  </AlertTitle>
+                  <AlertDescription className="text-xs text-amber-900/90 dark:text-amber-100/90">
+                    {t("settings:general.cliInstall.shadowWarningDesc", {
+                      path: cliStatus.shadowedBy,
+                      command: cliStatus.commandName,
+                    })}
+                  </AlertDescription>
+                </Alert>
+              )}
+
+              <dl className="grid grid-cols-1 gap-2 rounded-lg border border-border/80 bg-background p-3 text-xs sm:grid-cols-3">
+                <div className="space-y-0.5">
+                  <dt className="flex items-center gap-1 text-[11px] text-muted-foreground">
+                    <LaptopIcon className="size-3" aria-hidden="true" />
+                    {t("settings:general.cliInstall.platformLabel")}
+                  </dt>
+                  <dd className="font-medium text-foreground">
+                    {getPlatformDisplayName(
+                      cliStatus.platform,
+                      t("settings:general.autostart.unknownPlatform"),
+                    )}
+                  </dd>
+                </div>
+                <div className="space-y-0.5">
+                  <dt className="text-[11px] text-muted-foreground">
+                    {t("settings:general.cliInstall.commandLabel")}
+                  </dt>
+                  <dd className="font-medium text-foreground">
+                    <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-[11px] text-foreground">
+                      {cliStatus.commandName}
+                    </code>
+                  </dd>
+                </div>
+                <div className="space-y-0.5">
+                  <dt className="text-[11px] text-muted-foreground">
+                    {t("settings:general.cliInstall.targetLabel")}
+                  </dt>
+                  <dd className="min-w-0 truncate">
+                    <code
+                      title={cliStatus.installPath ?? cliStatus.targetPath}
+                      className="rounded bg-muted px-1.5 py-0.5 font-mono text-[11px] text-foreground"
+                    >
+                      {cliStatus.installPath ?? (cliStatus.targetPath || "-")}
                     </code>
                   </dd>
                 </div>

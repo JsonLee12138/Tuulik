@@ -443,6 +443,9 @@ describe("TuulikWorkbench Phase 2 All Mail & Sandbox", () => {
       saveApprovalPolicy: () => neverResolving,
       listAuditLogs: () => neverResolving,
       undoAuditAction: () => neverResolving,
+      getCliInstallStatus: () => neverResolving,
+      installCliCommand: () => neverResolving,
+      uninstallCliCommand: () => neverResolving,
       consumePendingApprovalReview: () => neverResolving,
     };
 
@@ -524,6 +527,9 @@ describe("TuulikWorkbench Phase 2 All Mail & Sandbox", () => {
         .mockRejectedValue(new Error("IPC socket timeout")),
       listAuditLogs: vi.fn().mockRejectedValue(new Error("IPC socket timeout")),
       undoAuditAction: vi.fn().mockRejectedValue(new Error("IPC socket timeout")),
+      getCliInstallStatus: vi.fn().mockRejectedValue(new Error("IPC socket timeout")),
+      installCliCommand: vi.fn().mockRejectedValue(new Error("IPC socket timeout")),
+      uninstallCliCommand: vi.fn().mockRejectedValue(new Error("IPC socket timeout")),
       consumePendingApprovalReview: vi.fn().mockResolvedValue(null),
     };
 
@@ -631,6 +637,9 @@ describe("TuulikWorkbench Phase 2 All Mail & Sandbox", () => {
       saveApprovalPolicy: vi.fn(),
       listAuditLogs: vi.fn().mockResolvedValue({ items: [] }),
       undoAuditAction: vi.fn(),
+      getCliInstallStatus: vi.fn(),
+      installCliCommand: vi.fn(),
+      uninstallCliCommand: vi.fn(),
       consumePendingApprovalReview: vi.fn().mockResolvedValue(null),
     };
 

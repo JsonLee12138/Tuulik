@@ -19,6 +19,7 @@ export const tuulikQueryKeys = {
   folderSyncStates: (accountId?: string) =>
     [...tuulikQueryKeys.folderSyncStatesAll(), accountId ?? "all"] as const,
   autostartStatus: () => [...tuulikQueryKeys.all, "autostart-status"] as const,
+  cliInstallStatus: () => [...tuulikQueryKeys.all, "cli-install-status"] as const,
   pendingApprovals: () => [...tuulikQueryKeys.all, "pending-approvals"] as const,
   aiRoutingStatus: () => [...tuulikQueryKeys.all, "ai-routing-status"] as const,
   aiConfig: () => [...tuulikQueryKeys.all, "ai-config"] as const,

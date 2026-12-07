@@ -43,6 +43,10 @@ use tuulik_core::{
     UnsubscribeSenderResponseDto, Urgency,
 };
 
+use crate::cli_install::{
+    CliInstallStatusDto, current_cli_status_dto, install_current_cli_dto,
+    uninstall_current_cli_dto,
+};
 use crate::ipc_client::DaemonBridge;
 use crate::lifecycle::WindowLifecycleController;
 use crate::notifications::{
@@ -1547,4 +1551,37 @@ pub(crate) async fn copy_message_otp_with_state(
     })
     .await
     .map_err(|err| format!("OTP copy task failed: {err}"))?
+}
+
+/// Phase 4B Wave 3 (`JSO-394`): probe OS-specific CLI `PATH` installation
+/// status off the main GUI thread.
+#[tauri::command]
+pub async fn get_cli_install_status() -> Result<CliInstallStatusDto, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        current_cli_status_dto().map_err(|err| err.to_string())
+    })
+    .await
+    .map_err(|err| format!("CLI status probe failed: {err}"))?
+}
+
+/// Phase 4B Wave 3 (`JSO-394`): install or refresh the channel-isolated
+/// `tuulik` CLI command into `PATH`.
+#[tauri::command]
+pub async fn install_cli_command() -> Result<CliInstallStatusDto, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        install_current_cli_dto().map_err(|err| err.to_string())
+    })
+    .await
+    .map_err(|err| format!("CLI install failed: {err}"))?
+}
+
+/// Phase 4B Wave 3 (`JSO-394`): uninstall the channel-isolated `tuulik` CLI
+/// command from `PATH`.
+#[tauri::command]
+pub async fn uninstall_cli_command() -> Result<CliInstallStatusDto, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        uninstall_current_cli_dto().map_err(|err| err.to_string())
+    })
+    .await
+    .map_err(|err| format!("CLI uninstall failed: {err}"))?
 }

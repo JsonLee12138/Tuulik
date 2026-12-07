@@ -14,6 +14,7 @@ import {
   type CategorySummary,
   type CleanupExecutionResult,
   type CleanupPlan,
+  type CliInstallStatus,
   type CopyMessageOtpInput,
   type CopyMessageOtpResult,
   type CreateAccountInput,
@@ -607,5 +608,17 @@ export class TauriTransport implements TuulikTransport {
     return this.invoker<UndoAuditActionResult>(TUULIK_COMMANDS.undoAuditAction, {
       undoToken: input.undoToken,
     });
+  }
+
+  getCliInstallStatus(): Promise<CliInstallStatus> {
+    return this.invoker<CliInstallStatus>(TUULIK_COMMANDS.getCliInstallStatus);
+  }
+
+  installCliCommand(): Promise<CliInstallStatus> {
+    return this.invoker<CliInstallStatus>(TUULIK_COMMANDS.installCliCommand);
+  }
+
+  uninstallCliCommand(): Promise<CliInstallStatus> {
+    return this.invoker<CliInstallStatus>(TUULIK_COMMANDS.uninstallCliCommand);
   }
 }
