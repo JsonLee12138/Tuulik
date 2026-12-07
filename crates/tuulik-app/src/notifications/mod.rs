@@ -33,7 +33,7 @@ use tuulik_core::{
     DigestDeliveryMode, NotificationActionIntent, NotificationPayload,
     NotificationSink, NotificationTarget, NotificationTargetKind, Urgency,
 };
-use tuulik_daemon::platform::DesktopEnv;
+use tuulik_daemon::platform::{AppChannel, DesktopEnv};
 use tuulik_daemon::{DaemonEvent, DesktopNotificationSink};
 use zeroize::Zeroizing;
 
@@ -46,8 +46,9 @@ use crate::lifecycle::MAIN_WINDOW_LABEL;
 pub const ENV_DISABLE_OS_NOTIFICATIONS: &str =
     "TUULIK_DISABLE_OS_NOTIFICATIONS";
 
-/// Canonical application / bundle / AUMID identifier for Tuulik.
-pub const TUULIK_APP_ID: &str = "io.github.jsonlee12138.tuulik";
+/// Canonical application / bundle / AUMID identifier for Tuulik on the
+/// compiled release channel (`dev`, `beta`, or `stable`).
+pub const TUULIK_APP_ID: &str = AppChannel::compiled().bundle_id();
 
 /// Tauri event emitted when `tuulik-daemon` publishes a [`tuulik_daemon::DaemonEvent`].
 pub const EVENT_DAEMON_EVENT: &str = "tuulik://daemon-event";
@@ -1433,6 +1434,20 @@ mod tests {
             {
                 Err("unused".to_owned())
             }
+            fn list_audit_logs(
+                &self,
+                _req: &tuulik_core::ListAuditLogsRequest,
+            ) -> Result<tuulik_core::ListAuditLogsResponseDto, String>
+            {
+                Err("unused".to_owned())
+            }
+            fn undo_audit_action(
+                &self,
+                _undo_token: &str,
+            ) -> Result<tuulik_core::UndoAuditActionResponseDto, String>
+            {
+                Err("unused".to_owned())
+            }
             fn shutdown_daemon(&self) -> Result<(), String> {
                 Ok(())
             }
@@ -1904,6 +1919,20 @@ mod tests {
                 &self,
                 _reply_id: &str,
             ) -> Result<Option<tuulik_core::FailedReplyDraftDto>, String>
+            {
+                Err("unused".into())
+            }
+            fn list_audit_logs(
+                &self,
+                _req: &tuulik_core::ListAuditLogsRequest,
+            ) -> Result<tuulik_core::ListAuditLogsResponseDto, String>
+            {
+                Err("unused".into())
+            }
+            fn undo_audit_action(
+                &self,
+                _undo_token: &str,
+            ) -> Result<tuulik_core::UndoAuditActionResponseDto, String>
             {
                 Err("unused".into())
             }

@@ -35,14 +35,34 @@ impl Storage {
     pub fn list_rules_and_memories(
         &self,
     ) -> Result<RulesListResponseDto, CoreError> {
-        let mut rule_stmt = self.conn.prepare(
+        let hard_rules = self.query_hard_rules(true)?;
+        let correction_memories = self.query_correction_memories()?;
+
+        Ok(RulesListResponseDto {
+            hard_rules,
+            correction_memories,
+        })
+    }
+
+    pub(crate) fn query_hard_rules(
+        &self,
+        enabled_only: bool,
+    ) -> Result<Vec<HardRuleSummaryDto>, CoreError> {
+        let sql = if enabled_only {
             "SELECT
                 id, match_type, match_value, target_category_id,
                 urgency_override, source, hit_count, enabled, created_at
              FROM rules
              WHERE enabled = 1
-             ORDER BY created_at DESC, id ASC",
-        )?;
+             ORDER BY created_at DESC, id ASC"
+        } else {
+            "SELECT
+                id, match_type, match_value, target_category_id,
+                urgency_override, source, hit_count, enabled, created_at
+             FROM rules
+             ORDER BY enabled DESC, created_at DESC, id ASC"
+        };
+        let mut rule_stmt = self.conn.prepare(sql)?;
         let rule_rows = rule_stmt.query_map([], |row| {
             let mt_raw: String = row.get(1)?;
             let urg_raw: Option<String> = row.get(4)?;
@@ -79,7 +99,12 @@ impl Storage {
                 hard_rules.push(rule);
             }
         }
+        Ok(hard_rules)
+    }
 
+    pub(crate) fn query_correction_memories(
+        &self,
+    ) -> Result<Vec<CorrectionMemorySummaryDto>, CoreError> {
         let mut mem_stmt = self.conn.prepare(
             "SELECT
                 id, from_domain, subject_fingerprint, prev_category_id,
@@ -108,12 +133,9 @@ impl Storage {
                 created_at: format_unix_rfc3339(created_epoch),
             })
         })?;
-        let correction_memories = mem_rows.collect::<Result<Vec<_>, _>>()?;
-
-        Ok(RulesListResponseDto {
-            hard_rules,
-            correction_memories,
-        })
+        mem_rows
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(CoreError::from)
     }
 
     /// Phase 3A Contract #5: `mark_message_triage` closed-loop override with

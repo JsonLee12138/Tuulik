@@ -27,6 +27,7 @@ impl Storage {
             query: query.to_owned(),
             account_id: None,
             category_id: None,
+            folder_role: None,
             limit: Some(limit),
         })
     }
@@ -81,18 +82,25 @@ impl Storage {
                AND m.is_deleted_local = 0
                AND (?2 IS NULL OR m.account_id = ?2)
                AND (?3 IS NULL OR m.category_id = ?3)
+               AND (?4 IS NULL OR m.folder_role = ?4)
              ORDER BY rank ASC, m.received_at DESC
-             LIMIT ?4",
+             LIMIT ?5",
         )?;
 
         let primary_term = tokens.first().copied().unwrap_or("");
         let scoped_account =
             normalize_optional_account_id(req.account_id.as_deref());
+        let scoped_folder_role = req
+            .folder_role
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
         let rows = stmt.query_map(
             rusqlite::params![
                 match_expr,
                 scoped_account,
                 req.category_id,
+                scoped_folder_role,
                 i64::from(limit),
             ],
             |row| {
@@ -165,6 +173,15 @@ impl Storage {
         if let Some(category_id) = &req.category_id {
             sql.push_str(" AND m.category_id = ?");
             bound.push(Box::new(category_id.clone()));
+        }
+        if let Some(folder_role) = req
+            .folder_role
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            sql.push_str(" AND m.folder_role = ?");
+            bound.push(Box::new(folder_role.to_owned()));
         }
 
         for tok in tokens.iter().take(MAX_LIKE_TOKENS) {
@@ -542,6 +559,7 @@ mod tests {
                 query: "Tuulik".to_owned(),
                 account_id: Some("acc-1".to_owned()),
                 category_id: None,
+                folder_role: None,
                 limit: Some(10),
             })
             .expect("acc-1 filter");
@@ -554,6 +572,7 @@ mod tests {
                 query: "Tuulik".to_owned(),
                 account_id: None,
                 category_id: Some("collab".to_owned()),
+                folder_role: None,
                 limit: Some(10),
             })
             .expect("category filter");
@@ -566,6 +585,7 @@ mod tests {
                 query: "Tuulik".to_owned(),
                 account_id: None,
                 category_id: None,
+                folder_role: None,
                 limit: Some(1),
             })
             .expect("limit 1");

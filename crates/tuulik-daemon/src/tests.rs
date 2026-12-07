@@ -14,7 +14,9 @@ use crate::platform::auth::OsAuthFactory;
 use crate::platform::autostart::AutostartFactory;
 use crate::platform::keystore::KeyStoreFactory;
 use crate::platform::notification::NotificationFactory;
-use crate::platform::{DesktopEnv, DesktopOs, WINDOWS_CREATE_NO_WINDOW};
+use crate::platform::{
+    AppChannel, DesktopEnv, DesktopOs, WINDOWS_CREATE_NO_WINDOW,
+};
 use crate::scheduler::{
     DaemonScheduler, DistillationScheduleConfig, SchedulerClock,
 };
@@ -22,6 +24,7 @@ use crate::scheduler::{
 fn env_for(os: DesktopOs) -> DesktopEnv {
     DesktopEnv {
         os,
+        channel: AppChannel::compiled(),
         home: Some(PathBuf::from("/Users/alex")),
         xdg_config_home: Some(PathBuf::from("/home/alex/.config")),
         appdata: Some(PathBuf::from(r"C:\Users\alex\AppData\Roaming")),

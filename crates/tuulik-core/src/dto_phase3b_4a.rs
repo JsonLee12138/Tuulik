@@ -410,6 +410,7 @@ pub struct NewWhitelistEntry {
 pub enum MutationAction {
     Archive,
     Trash,
+    Restore,
     Expunge,
     MarkRead,
     MarkUnread,
@@ -420,6 +421,7 @@ impl MutationAction {
         match self {
             Self::Archive => "archive",
             Self::Trash => "trash",
+            Self::Restore => "restore",
             Self::Expunge => "expunge",
             Self::MarkRead => "mark_read",
             Self::MarkUnread => "mark_unread",
@@ -430,6 +432,7 @@ impl MutationAction {
         match value {
             "archive" => Some(Self::Archive),
             "trash" => Some(Self::Trash),
+            "restore" => Some(Self::Restore),
             "expunge" => Some(Self::Expunge),
             "mark_read" => Some(Self::MarkRead),
             "mark_unread" => Some(Self::MarkUnread),
@@ -482,6 +485,8 @@ pub struct MutationQueueItem {
     pub account_id: String,
     #[serde(default = "default_source_folder")]
     pub source_folder: String,
+    #[serde(default)]
+    pub target_folder: Option<String>,
     pub action: MutationAction,
     pub message_ids: Vec<String>,
     pub remote_uids: Vec<u32>,

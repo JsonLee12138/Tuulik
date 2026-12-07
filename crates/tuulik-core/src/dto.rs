@@ -453,6 +453,8 @@ pub struct SearchMessagesRequest {
     pub query: String,
     pub account_id: Option<String>,
     pub category_id: Option<String>,
+    #[serde(default)]
+    pub folder_role: Option<String>,
     pub limit: Option<u32>,
 }
 

@@ -312,6 +312,7 @@ fn desktop_os_auth_verifier_with_mock_runner_enforces_gui_and_fail_closed() {
 
     let gui_linux = DesktopEnv {
         os: DesktopOs::Linux,
+        channel: tuulik_daemon::platform::AppChannel::compiled(),
         home: None,
         xdg_config_home: None,
         appdata: None,
@@ -344,6 +345,7 @@ fn desktop_os_auth_verifier_with_mock_runner_enforces_gui_and_fail_closed() {
     // Headless session fails closed immediately WITHOUT invoking runner.
     let headless = DesktopEnv {
         os: DesktopOs::Linux,
+        channel: tuulik_daemon::platform::AppChannel::compiled(),
         home: None,
         xdg_config_home: None,
         appdata: None,
@@ -979,6 +981,7 @@ async fn live_imap_outbox_selects_true_source_folder_tracks_copyuid_and_fails_cl
         idempotency_key: "k-bad-1".to_owned(),
         account_id: acc.id,
         source_folder: "   ".to_owned(),
+        target_folder: None,
         action: MutationAction::Expunge,
         message_ids: vec!["msg-move-1".to_owned()],
         remote_uids: vec![500],

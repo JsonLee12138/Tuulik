@@ -9,6 +9,7 @@ pub mod distill_scheduler;
 pub mod idle_fsm;
 pub mod ipc;
 pub mod lock;
+pub mod mcp_backend;
 pub mod notification;
 pub mod oauth_login;
 pub mod outbox_worker;
@@ -49,14 +50,16 @@ pub use crate::idle_fsm::{
 };
 pub use crate::ipc::{
     DAEMON_SOCKET_FILE_NAME, DEFAULT_CONNECTION_PROBE_IPC_TIMEOUT,
-    DEFAULT_IPC_IO_TIMEOUT, DEFAULT_OAUTH_IPC_TIMEOUT,
+    DEFAULT_IPC_IO_TIMEOUT, DEFAULT_MCP_IPC_TIMEOUT, DEFAULT_OAUTH_IPC_TIMEOUT,
     DEFAULT_QUICK_REPLY_IPC_TIMEOUT, DEFAULT_SHUTDOWN_IO_TIMEOUT,
     IPC_PROTOCOL_VERSION, IPC_TOKEN_FILE_NAME, IpcAuthAck, IpcAuthHello,
-    IpcClient, IpcDispatcher, IpcEndpoint, IpcError, IpcRequest, IpcResponse,
-    MAX_IPC_FRAME_BYTES, MAX_SOCKET_PATH_BYTES, generate_and_write_ipc_token,
-    read_bounded_line, read_ipc_token, write_bounded_line,
+    IpcClient, IpcDispatcher, IpcEndpoint, IpcError, IpcMcpCallRequest,
+    IpcMcpToolOutcome, IpcRequest, IpcResponse, MAX_IPC_FRAME_BYTES,
+    MAX_SOCKET_PATH_BYTES, generate_and_write_ipc_token, read_bounded_line,
+    read_ipc_token, write_bounded_line,
 };
 pub use crate::lock::{DAEMON_LOCK_FILE_NAME, InstanceLock};
+pub use crate::mcp_backend::{HybridMcpBackend, HybridMcpConfig};
 pub use crate::notification::{
     BellRuntimeSink, DEFAULT_DIGEST_POLL_INTERVAL, DesktopNotificationSink,
     LinuxNotificationAdapter, LocalClock, MACOS_OSASCRIPT_ARGV_BODY,
@@ -175,6 +178,118 @@ impl DaemonRuntime {
     pub const fn registered_provider_count(&self) -> usize {
         ProviderRegistry::all().len()
     }
+}
+
+/// Entrypoint shared by `tuulik-daemon` and `tuulik daemon` (`JSO-392`).
+pub fn run_daemon_cli() -> std::process::ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    run_daemon_cli_from_args(&args)
+}
+
+/// Execute the headless `tuulik-daemon` event loop with explicit CLI arguments
+/// (without parsing `argv[0]`).
+pub fn run_daemon_cli_from_args(args: &[String]) -> std::process::ExitCode {
+    init_daemon_tracing_stderr();
+
+    let (data_dir, channel) = match resolve_daemon_cli_target(args) {
+        Ok(pair) => pair,
+        Err(err) => {
+            eprintln!("tuulik-daemon configuration error: {err}");
+            return std::process::ExitCode::FAILURE;
+        }
+    };
+
+    let env = crate::platform::DesktopEnv::current().with_channel(channel);
+    let mut config = crate::server::DaemonConfig::for_data_dir(data_dir);
+    config.env = env;
+
+    match crate::server::DaemonServer::start(config) {
+        Ok(handle) => {
+            tracing::info!(
+                version = env!("CARGO_PKG_VERSION"),
+                channel = channel.as_str(),
+                endpoint = ?handle.endpoint(),
+                data_dir = %handle.data_dir().display(),
+                "tuulik-daemon started"
+            );
+            handle.wait_until_shutdown();
+            handle.shutdown();
+            tracing::info!("tuulik-daemon exited cleanly");
+            std::process::ExitCode::SUCCESS
+        }
+        Err(err) => {
+            eprintln!("tuulik-daemon failed to start: {err}");
+            std::process::ExitCode::FAILURE
+        }
+    }
+}
+
+fn init_daemon_tracing_stderr() {
+    let filter = tracing_subscriber::EnvFilter::try_from_default_env()
+        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .with_writer(std::io::stderr)
+        .try_init();
+}
+
+fn resolve_daemon_cli_target(
+    args: &[String],
+) -> Result<(PathBuf, crate::platform::AppChannel), String> {
+    let mut explicit_dir: Option<PathBuf> = None;
+    let mut channel = crate::platform::AppChannel::compiled();
+    let mut idx = 0_usize;
+    while idx < args.len() {
+        let arg = &args[idx];
+        if arg == "--data-dir" {
+            let value = args
+                .get(idx + 1)
+                .ok_or_else(|| "missing value after `--data-dir`".to_owned())?;
+            explicit_dir = Some(PathBuf::from(value));
+            idx += 2;
+        } else if let Some(rest) = arg.strip_prefix("--data-dir=") {
+            explicit_dir = Some(PathBuf::from(rest));
+            idx += 1;
+        } else if arg == "--channel" {
+            let value = args
+                .get(idx + 1)
+                .ok_or_else(|| "missing value after `--channel`".to_owned())?;
+            channel =
+                crate::platform::AppChannel::parse(value).ok_or_else(|| {
+                    format!(
+                        "unknown channel `{value}` (expected dev|beta|stable)"
+                    )
+                })?;
+            idx += 2;
+        } else if let Some(rest) = arg.strip_prefix("--channel=") {
+            channel =
+                crate::platform::AppChannel::parse(rest).ok_or_else(|| {
+                    format!(
+                        "unknown channel `{rest}` (expected dev|beta|stable)"
+                    )
+                })?;
+            idx += 1;
+        } else {
+            return Err(format!("unknown daemon option `{arg}`"));
+        }
+    }
+
+    let data_dir = if let Some(dir) = explicit_dir {
+        dir
+    } else if let Some(env_dir) = std::env::var_os("TUULIK_DATA_DIR")
+        && !env_dir.is_empty()
+    {
+        PathBuf::from(env_dir)
+    } else {
+        DesktopEnv::current()
+            .with_channel(channel)
+            .app_data_dir()
+            .ok_or_else(|| {
+                "unable to determine Tuulik app data directory".to_owned()
+            })?
+    };
+
+    Ok((data_dir, channel))
 }
 
 #[cfg(test)]

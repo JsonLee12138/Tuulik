@@ -17,7 +17,8 @@ use crate::analytics::{
     LedgerArchiveOutcome, RichAnalysisRecord,
 };
 use crate::approval::{
-    BatchedApprovalPolicy, McpCallDecision, evaluate_mcp_tool_call,
+    ApprovalPolicyDto, BatchedApprovalPolicy, McpCallDecision,
+    evaluate_mcp_tool_call,
 };
 use crate::bell::{
     BellMailEvent, BellRouteOutcome, DigestFlushOutcome, PreparedBellAction,
@@ -113,7 +114,6 @@ impl Default for ServiceRuntimeInfo {
 pub struct TuulikService {
     storage: Mutex<Storage>,
     adapters: PlatformAdapters,
-    approval_policy: BatchedApprovalPolicy,
     runtime_info: Mutex<ServiceRuntimeInfo>,
     credential_store: Option<Arc<LazyCredentialStore>>,
     credential_op_lock: Mutex<()>,
@@ -122,16 +122,27 @@ pub struct TuulikService {
 
 impl TuulikService {
     /// Construct a new service facade backed by `storage` and `adapters`.
-    pub const fn new(
+    ///
+    /// `approval_policy` is persisted only when it differs from
+    /// [`BatchedApprovalPolicy::default()`] so existing `SQLite`
+    /// `approval_policy` settings remain the single source of truth across
+    /// restarts while deterministic unit tests can inject custom policies.
+    #[allow(clippy::needless_pass_by_value)]
+    pub fn new(
         storage: Storage,
         adapters: PlatformAdapters,
         approval_policy: BatchedApprovalPolicy,
         runtime_info: ServiceRuntimeInfo,
     ) -> Self {
+        if approval_policy != BatchedApprovalPolicy::default() {
+            let _ = storage.save_batched_approval_policy(
+                &approval_policy,
+                unix_now_secs(),
+            );
+        }
         Self {
             storage: Mutex::new(storage),
             adapters,
-            approval_policy,
             runtime_info: Mutex::new(runtime_info),
             credential_store: None,
             credential_op_lock: Mutex::new(()),
@@ -173,8 +184,13 @@ impl TuulikService {
         &self.adapters
     }
 
-    pub const fn approval_policy(&self) -> &BatchedApprovalPolicy {
-        &self.approval_policy
+    pub fn approval_policy(&self) -> Result<BatchedApprovalPolicy, CoreError> {
+        Ok(self.get_approval_policy()?.to_batched_policy())
+    }
+
+    /// Read the singleton persisted `approval_policy` row from `SQLite`.
+    pub fn get_approval_policy(&self) -> Result<ApprovalPolicyDto, CoreError> {
+        self.lock_storage()?.get_approval_policy()
     }
 
     /// Update dynamic runtime metadata (e.g., RSS telemetry or active AI
@@ -826,10 +842,15 @@ impl TuulikService {
         last_urgent_prompt_epoch: Option<u64>,
         now_epoch: u64,
     ) -> McpCallDecision {
+        let policy = self
+            .lock_storage()
+            .and_then(|s| s.get_approval_policy())
+            .map(|p| p.to_batched_policy())
+            .unwrap_or_default();
         evaluate_mcp_tool_call(
             tool_name,
             access_mode,
-            &self.approval_policy,
+            &policy,
             urgent_interactive,
             current_hhmm,
             last_urgent_prompt_epoch,
@@ -844,11 +865,12 @@ impl TuulikService {
         mut proposal: NewApprovalProposal,
         current_hhmm: &str,
     ) -> Result<ApprovalProposalSummaryDto, CoreError> {
+        let storage = self.lock_storage()?;
         if proposal.scheduled_window.is_none() {
-            proposal.scheduled_window =
-                self.approval_policy.next_window_label(current_hhmm);
+            let policy = storage.get_approval_policy()?.to_batched_policy();
+            proposal.scheduled_window = policy.next_window_label(current_hhmm);
         }
-        self.lock_storage()?.enqueue_approval(&proposal)
+        storage.enqueue_approval(&proposal)
     }
 
     /// Resolve a queued approval proposal.
@@ -964,12 +986,10 @@ impl TuulikService {
         current_hhmm: &str,
         resolved_at: &str,
     ) -> Result<Vec<ApprovalResolutionDto>, CoreError> {
+        let policy = self.get_approval_policy()?.to_batched_policy();
         let pending = self.list_pending_approvals()?;
         let pending_count = pending.len() as u32;
-        if !self
-            .approval_policy
-            .should_trigger_batch_review(pending_count, current_hhmm)
-        {
+        if !policy.should_trigger_batch_review(pending_count, current_hhmm) {
             return Ok(Vec::new());
         }
 
@@ -1701,12 +1721,9 @@ impl TuulikService {
         current_hhmm: &str,
         now_secs: i64,
     ) -> Result<DistillationRunSummaryDto, CoreError> {
-        self.lock_storage()?.run_distillation(
-            tier,
-            &self.approval_policy,
-            current_hhmm,
-            now_secs,
-        )
+        let mut storage = self.lock_storage()?;
+        let policy = storage.get_approval_policy()?.to_batched_policy();
+        storage.run_distillation(tier, &policy, current_hhmm, now_secs)
     }
 
     /// Phase 3B Contract #5: `rollback_distillation_run`.
@@ -1817,12 +1834,9 @@ impl TuulikService {
     ) -> Result<ExecuteCleanupResponseDto, CoreError> {
         let now_secs = unix_now_secs();
         let hhmm = format_unix_hhmm(now_secs);
-        self.lock_storage()?.execute_cleanup(
-            req,
-            &self.approval_policy,
-            &hhmm,
-            now_secs,
-        )
+        let mut storage = self.lock_storage()?;
+        let policy = storage.get_approval_policy()?.to_batched_policy();
+        storage.execute_cleanup(req, &policy, &hhmm, now_secs)
     }
 
     /// Phase 4A Contract #8: `resolve_approval_batch`.
@@ -2124,6 +2138,45 @@ impl TuulikService {
         self.lock_storage()?.get_outbound_reply(reply_id)
     }
 
+    /// List persisted audit log entries (`list_audit_logs`).
+    pub fn list_audit_logs(
+        &self,
+        req: &crate::mcp::ListAuditLogsRequest,
+    ) -> Result<crate::mcp::ListAuditLogsResponseDto, CoreError> {
+        self.lock_storage()?.list_audit_logs(req)
+    }
+
+    /// Atomically undo an L2 MCP action by `undoToken` (`undo_audit_action`).
+    pub fn undo_audit_action(
+        &self,
+        undo_token: &str,
+    ) -> Result<crate::mcp::UndoAuditActionResponseDto, CoreError> {
+        let now = unix_now_secs();
+        self.lock_storage()?.undo_audit_action(undo_token, now)
+    }
+
+    /// Dispatch an MCP tool call inside [`TuulikService`] (used by tests and
+    /// daemon IPC requests).
+    pub fn call_mcp_tool(
+        &self,
+        access_mode: McpAccessMode,
+        name: &str,
+        arguments: serde_json::Value,
+        daemon_connected: bool,
+    ) -> Result<serde_json::Value, crate::mcp::McpToolError> {
+        let mut storage = self
+            .lock_storage()
+            .map_err(|err| crate::mcp::McpToolError::from_core(&err))?;
+        crate::mcp::dispatch_storage_mcp_tool(
+            &mut storage,
+            access_mode,
+            name,
+            arguments,
+            daemon_connected,
+            None,
+        )
+    }
+
     #[cfg(test)]
     pub(crate) fn execute_raw_sql_for_test(
         &self,
@@ -2270,14 +2323,14 @@ pub(crate) fn format_unix_rfc3339(epoch_secs: i64) -> String {
     format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}Z")
 }
 
-fn format_unix_hhmm(epoch_secs: i64) -> String {
+pub(crate) fn format_unix_hhmm(epoch_secs: i64) -> String {
     let rem = epoch_secs.max(0) % 86_400;
     let hour = rem / 3_600;
     let minute = (rem % 3_600) / 60;
     format!("{hour:02}:{minute:02}")
 }
 
-fn unix_now_secs() -> i64 {
+pub(crate) fn unix_now_secs() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs().cast_signed())

@@ -6,7 +6,7 @@ use tuulik_core::{AutostartStatusDto, CoreError};
 
 use super::{
     AutostartAdapter, AutostartCommandRunner, AutostartFs, AutostartSpec,
-    WINDOWS_RUN_KEY, WINDOWS_RUN_VALUE, validate_daemon_bin,
+    WINDOWS_RUN_KEY, validate_daemon_bin,
 };
 use crate::platform::{DesktopEnv, DesktopOs, WINDOWS_CREATE_NO_WINDOW};
 
@@ -22,7 +22,7 @@ impl AutostartAdapter for WindowsAutostartAdapter {
 
     fn render_spec(
         &self,
-        _env: &DesktopEnv,
+        env: &DesktopEnv,
         daemon_bin: &Path,
     ) -> Result<AutostartSpec, CoreError> {
         let valid_bin = validate_daemon_bin(daemon_bin)?;
@@ -32,9 +32,10 @@ impl AutostartAdapter for WindowsAutostartAdapter {
                     .to_owned(),
             ));
         }
+        let run_value = env.channel.windows_run_value();
         Ok(AutostartSpec {
             os: DesktopOs::Windows,
-            target: format!("{WINDOWS_RUN_KEY}\\{WINDOWS_RUN_VALUE}"),
+            target: format!("{WINDOWS_RUN_KEY}\\{run_value}"),
             content: format!("\"{valid_bin}\""),
             creation_flags: Some(WINDOWS_CREATE_NO_WINDOW),
         })
@@ -47,6 +48,7 @@ impl AutostartAdapter for WindowsAutostartAdapter {
         env: &DesktopEnv,
         daemon_bin: &Path,
     ) -> Result<AutostartStatusDto, CoreError> {
+        let run_value = env.channel.windows_run_value();
         let spec = self.render_spec(env, daemon_bin)?;
         let out = runner.run(
             Path::new("reg"),
@@ -54,7 +56,7 @@ impl AutostartAdapter for WindowsAutostartAdapter {
                 "add",
                 WINDOWS_RUN_KEY,
                 "/v",
-                WINDOWS_RUN_VALUE,
+                run_value,
                 "/t",
                 "REG_SZ",
                 "/d",
@@ -87,10 +89,11 @@ impl AutostartAdapter for WindowsAutostartAdapter {
         env: &DesktopEnv,
         daemon_bin: &Path,
     ) -> Result<(), CoreError> {
+        let run_value = env.channel.windows_run_value();
         let spec = self.render_spec(env, daemon_bin)?;
         let out = runner.run(
             Path::new("reg"),
-            &["delete", WINDOWS_RUN_KEY, "/v", WINDOWS_RUN_VALUE, "/f"],
+            &["delete", WINDOWS_RUN_KEY, "/v", run_value, "/f"],
             spec.creation_flags,
         )?;
         if out.success() {
@@ -101,7 +104,7 @@ impl AutostartAdapter for WindowsAutostartAdapter {
         // registry error (e.g. ACL denial): re-query to verify absence.
         let probe = runner.run(
             Path::new("reg"),
-            &["query", WINDOWS_RUN_KEY, "/v", WINDOWS_RUN_VALUE],
+            &["query", WINDOWS_RUN_KEY, "/v", run_value],
             spec.creation_flags,
         )?;
         if probe.success() {
@@ -121,10 +124,11 @@ impl AutostartAdapter for WindowsAutostartAdapter {
         env: &DesktopEnv,
         daemon_bin: &Path,
     ) -> Result<AutostartStatusDto, CoreError> {
+        let run_value = env.channel.windows_run_value();
         let spec = self.render_spec(env, daemon_bin)?;
         let out = runner.run(
             Path::new("reg"),
-            &["query", WINDOWS_RUN_KEY, "/v", WINDOWS_RUN_VALUE],
+            &["query", WINDOWS_RUN_KEY, "/v", run_value],
             spec.creation_flags,
         )?;
         Ok(AutostartStatusDto {

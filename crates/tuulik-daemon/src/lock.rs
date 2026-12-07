@@ -71,6 +71,37 @@ impl InstanceLock {
     pub fn path(&self) -> &Path {
         &self.path
     }
+
+    /// Non-destructively probe whether `<data_dir>/daemon.lock` exists and is
+    /// currently held by another live daemon process.
+    ///
+    /// Never creates `data_dir` or an empty `daemon.lock` file (safe under
+    /// `--read-only`).
+    pub fn is_active_lock_held(data_dir: &Path) -> Result<bool, IpcError> {
+        let path = data_dir.join(DAEMON_LOCK_FILE_NAME);
+        let Ok(meta) = std::fs::symlink_metadata(&path) else {
+            return Ok(false);
+        };
+        if !meta.is_file() {
+            return Ok(false);
+        }
+        let file = match OpenOptions::new().read(true).write(true).open(&path) {
+            Ok(f) => f,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(false);
+            }
+            Err(err) => return Err(IpcError::Io(err)),
+        };
+        match file.try_lock() {
+            Ok(()) => {
+                let _ = file.unlock();
+                drop(file);
+                Ok(false)
+            }
+            Err(TryLockError::WouldBlock) => Ok(true),
+            Err(TryLockError::Error(err)) => Err(IpcError::Io(err)),
+        }
+    }
 }
 
 fn read_holder_pid(file: &mut File, path: &Path) -> Option<u32> {

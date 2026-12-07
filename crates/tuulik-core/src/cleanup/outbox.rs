@@ -28,11 +28,13 @@ const BASE_BACKOFF_SECS: i64 = 5;
 const MAX_BACKOFF_SECS: i64 = 300;
 
 /// Payload persisted in `approval_queue.payload_json` for queued `expunge`
-/// cleanup requests.
+/// or `bulk_cross_category_delete` cleanup requests.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ExpungeCleanupApprovalPayload {
     pub message_ids: Vec<String>,
+    #[serde(default)]
+    pub action: Option<CleanupAction>,
     #[serde(default)]
     pub reason: Option<String>,
 }
@@ -216,6 +218,7 @@ impl Storage {
             let payload_json =
                 serde_json::to_string(&ExpungeCleanupApprovalPayload {
                     message_ids: eligible_ids.clone(),
+                    action: Some(CleanupAction::Expunge),
                     reason: req.reason.clone(),
                 })?;
 
@@ -484,11 +487,12 @@ impl Storage {
         let id = format!("mut-{}", Uuid::new_v4());
         let inserted = self.conn.execute(
             "INSERT OR IGNORE INTO mutation_queue (
-                id, idempotency_key, account_id, source_folder, action,
-                message_ids_json, remote_uids_json, status, retry_count,
+                id, idempotency_key, account_id, source_folder, target_folder,
+                action, message_ids_json, remote_uids_json, status, retry_count,
                 max_retries, next_attempt_at, audit_id, created_at, updated_at
              ) VALUES (
-                ?1, ?2, ?3, ?4, ?5, ?6, ?7, 'pending', 0, ?8, ?9, ?10, ?9, ?9
+                ?1, ?2, ?3, ?4, NULL, ?5, ?6, ?7, 'pending', 0, ?8, ?9, ?10, ?9,
+                ?9
              )",
             params![
                 id,
@@ -600,7 +604,7 @@ impl Storage {
                 id, idempotency_key, account_id, source_folder, action,
                 message_ids_json, remote_uids_json, status, retry_count,
                 max_retries, next_attempt_at, last_error, audit_id, created_at,
-                updated_at, completed_at
+                updated_at, completed_at, target_folder
              FROM mutation_queue
              WHERE id = ?1",
             params![id],
@@ -714,7 +718,7 @@ impl Storage {
                 id, idempotency_key, account_id, source_folder, action,
                 message_ids_json, remote_uids_json, status, retry_count,
                 max_retries, next_attempt_at, last_error, audit_id, created_at,
-                updated_at, completed_at
+                updated_at, completed_at, target_folder
              FROM mutation_queue
              WHERE (?1 IS NULL OR account_id = ?1)
              ORDER BY created_at ASC, rowid ASC",
@@ -736,20 +740,49 @@ pub(super) fn enqueue_mutation_on_tx(
     audit_id: Option<&str>,
     now_secs: i64,
 ) -> Result<(String, Option<String>, bool), CoreError> {
+    enqueue_mutation_with_target_on_tx(
+        tx,
+        idempotency_key,
+        account_id,
+        source_folder,
+        None,
+        action,
+        message_ids_json,
+        remote_uids_json,
+        audit_id,
+        now_secs,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn enqueue_mutation_with_target_on_tx(
+    tx: &rusqlite::Transaction<'_>,
+    idempotency_key: &str,
+    account_id: &str,
+    source_folder: &str,
+    target_folder: Option<&str>,
+    action: MutationAction,
+    message_ids_json: &str,
+    remote_uids_json: &str,
+    audit_id: Option<&str>,
+    now_secs: i64,
+) -> Result<(String, Option<String>, bool), CoreError> {
     let id = format!("mut-{}", Uuid::new_v4());
     let inserted = tx.execute(
         "INSERT OR IGNORE INTO mutation_queue (
-            id, idempotency_key, account_id, source_folder, action,
-            message_ids_json, remote_uids_json, status, retry_count,
+            id, idempotency_key, account_id, source_folder, target_folder,
+            action, message_ids_json, remote_uids_json, status, retry_count,
             max_retries, next_attempt_at, audit_id, created_at, updated_at
          ) VALUES (
-            ?1, ?2, ?3, ?4, ?5, ?6, ?7, 'pending', 0, ?8, ?9, ?10, ?9, ?9
+            ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'pending', 0, ?9, ?10, ?11, ?10,
+            ?10
          )",
         params![
             id,
             idempotency_key,
             account_id,
             source_folder,
+            target_folder,
             action.as_str(),
             message_ids_json,
             remote_uids_json,
@@ -791,6 +824,7 @@ fn map_mutation_row(
         idempotency_key: row.get(1)?,
         account_id: row.get(2)?,
         source_folder: row.get(3)?,
+        target_folder: row.get(16)?,
         action: parse_db_enum(4, &action_raw, MutationAction::from_db)?,
         message_ids,
         remote_uids,

@@ -18,7 +18,9 @@ use tuulik_core::{
     RenderedMessageHtmlDto, RulesListResponseDto, SaveCredentialRequest,
     SearchMessagesRequest, TraySyncSummaryDto, TriggerSyncResponseDto,
 };
-use tuulik_daemon::platform::{DesktopOs, WINDOWS_CREATE_NO_WINDOW};
+use tuulik_daemon::platform::{
+    AppChannel, DesktopEnv, DesktopOs, WINDOWS_CREATE_NO_WINDOW,
+};
 use tuulik_daemon::{
     AccountSyncExecutor, DaemonConfig, DaemonServer, DaemonServerHandle,
     IpcEndpoint,
@@ -103,6 +105,20 @@ fn tauri_conf_preserves_day1_dev_url_frontend_dist_and_strict_csp() {
     // Verify `tauri::generate_context!()` succeeds without `apps/web/dist`.
     let ctx = tauri_context();
     assert_eq!(ctx.config().identifier, "io.github.jsonlee12138.tuulik");
+    assert_eq!(
+        crate::notifications::TUULIK_APP_ID,
+        AppChannel::compiled().bundle_id()
+    );
+    assert_eq!(
+        crate::notifications::TUULIK_APP_ID,
+        "io.github.jsonlee12138.tuulik.dev"
+    );
+    assert_eq!(
+        DesktopEnv::current()
+            .app_data_dir()
+            .and_then(|p| p.file_name().map(std::ffi::OsStr::to_os_string)),
+        Some(OsString::from("tuulik-dev"))
+    );
 }
 
 #[test]
@@ -704,6 +720,18 @@ impl DaemonBridge for HangingShutdownBridge {
     ) -> Result<Option<tuulik_core::FailedReplyDraftDto>, String> {
         Err("unused".to_owned())
     }
+    fn list_audit_logs(
+        &self,
+        _req: &tuulik_core::ListAuditLogsRequest,
+    ) -> Result<tuulik_core::ListAuditLogsResponseDto, String> {
+        Err("unused".to_owned())
+    }
+    fn undo_audit_action(
+        &self,
+        _undo_token: &str,
+    ) -> Result<tuulik_core::UndoAuditActionResponseDto, String> {
+        Err("unused".to_owned())
+    }
     fn shutdown_daemon(&self) -> Result<(), String> {
         std::thread::sleep(Duration::from_secs(5));
         Ok(())
@@ -844,6 +872,7 @@ fn app_state_forwards_all_seven_phase2_commands_and_mail_protocol_over_live_ipc(
             query: "验证码".to_owned(),
             account_id: None,
             category_id: None,
+            folder_role: None,
             limit: Some(10),
         })
         .expect("search_messages");

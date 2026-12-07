@@ -6,7 +6,7 @@ use tuulik_core::{AutostartStatusDto, CoreError};
 
 use super::{
     AutostartAdapter, AutostartCommandRunner, AutostartFs, AutostartSpec,
-    LINUX_SYSTEMD_UNIT_NAME, validate_daemon_bin,
+    validate_daemon_bin,
 };
 use crate::platform::{DesktopEnv, DesktopOs};
 
@@ -15,6 +15,10 @@ use crate::platform::{DesktopEnv, DesktopOs};
 pub struct LinuxAutostartAdapter;
 
 impl LinuxAutostartAdapter {
+    const fn unit_name(env: &DesktopEnv) -> &'static str {
+        env.channel.linux_systemd_unit_name()
+    }
+
     fn unit_path(env: &DesktopEnv) -> Result<PathBuf, CoreError> {
         let base = env
             .xdg_config_home
@@ -26,10 +30,7 @@ impl LinuxAutostartAdapter {
                     "Linux config directory unavailable".to_owned(),
                 )
             })?;
-        Ok(base
-            .join("systemd")
-            .join("user")
-            .join(LINUX_SYSTEMD_UNIT_NAME))
+        Ok(base.join("systemd").join("user").join(Self::unit_name(env)))
     }
 
     fn rollback_unit(
@@ -89,6 +90,7 @@ impl AutostartAdapter for LinuxAutostartAdapter {
         env: &DesktopEnv,
         daemon_bin: &Path,
     ) -> Result<AutostartStatusDto, CoreError> {
+        let unit_name = Self::unit_name(env);
         let spec = self.render_spec(env, daemon_bin)?;
         let unit_path = Path::new(&spec.target);
         if let Some(parent) = unit_path.parent() {
@@ -117,7 +119,7 @@ impl AutostartAdapter for LinuxAutostartAdapter {
 
         match runner.run(
             Path::new("systemctl"),
-            &["--user", "enable", "--now", LINUX_SYSTEMD_UNIT_NAME],
+            &["--user", "enable", "--now", unit_name],
             None,
         ) {
             Ok(enable) if enable.success() => {}
@@ -151,10 +153,11 @@ impl AutostartAdapter for LinuxAutostartAdapter {
         env: &DesktopEnv,
         _daemon_bin: &Path,
     ) -> Result<(), CoreError> {
+        let unit_name = Self::unit_name(env);
         let unit_path = Self::unit_path(env)?;
         let _ = runner.run(
             Path::new("systemctl"),
-            &["--user", "disable", "--now", LINUX_SYSTEMD_UNIT_NAME],
+            &["--user", "disable", "--now", unit_name],
             None,
         );
         if fs_ops.exists(&unit_path) {
@@ -175,12 +178,13 @@ impl AutostartAdapter for LinuxAutostartAdapter {
         env: &DesktopEnv,
         daemon_bin: &Path,
     ) -> Result<AutostartStatusDto, CoreError> {
+        let unit_name = Self::unit_name(env);
         let spec = self.render_spec(env, daemon_bin)?;
         let unit_exists = fs_ops.exists(Path::new(&spec.target));
         let enabled = if unit_exists {
             match runner.run(
                 Path::new("systemctl"),
-                &["--user", "is-enabled", LINUX_SYSTEMD_UNIT_NAME],
+                &["--user", "is-enabled", unit_name],
                 None,
             ) {
                 Ok(out) => out.success(),

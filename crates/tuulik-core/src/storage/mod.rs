@@ -17,7 +17,7 @@ mod triage;
 
 use std::path::Path;
 
-use rusqlite::Connection;
+use rusqlite::{Connection, OpenFlags, Transaction, TransactionBehavior};
 
 pub use self::accounts::{
     AccountSyncRecord, MailEventRecord, SyncCheckpointRecord,
@@ -60,10 +60,69 @@ impl Storage {
         Self::init(conn)
     }
 
+    /// Open an existing file-backed `SQLite` database strictly read-only
+    /// (`SQLITE_OPEN_READ_ONLY` + `PRAGMA query_only = ON`) without creating
+    /// directories, creating a database file, or running schema migrations.
+    pub fn open_read_only(path: &Path) -> Result<Self, CoreError> {
+        if !path.is_file() {
+            return Err(CoreError::StorageNotInitialized(format!(
+                "database `{}` does not exist",
+                path.display()
+            )));
+        }
+        let flags =
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+        let conn = Connection::open_with_flags(path, flags)?;
+        conn.execute_batch(
+            "PRAGMA query_only = ON;
+             PRAGMA busy_timeout = 5000;
+             PRAGMA temp_store = MEMORY;",
+        )?;
+        let has_migrations: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM sqlite_master
+             WHERE type = 'table' AND name = 'schema_migrations'",
+            [],
+            |r| r.get(0),
+        )?;
+        if has_migrations == 0 {
+            return Err(CoreError::StorageNotInitialized(format!(
+                "database `{}` has no initialized schema",
+                path.display()
+            )));
+        }
+        Ok(Self { conn })
+    }
+
+    /// Open an existing file-backed `SQLite` database for read-write access
+    /// without creating missing directories or database files, running
+    /// idempotent schema migrations if needed.
+    pub fn open_existing(path: &Path) -> Result<Self, CoreError> {
+        if !path.is_file() {
+            return Err(CoreError::StorageNotInitialized(format!(
+                "database `{}` does not exist",
+                path.display()
+            )));
+        }
+        let flags =
+            OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+        let conn = Connection::open_with_flags(path, flags)?;
+        Self::init(conn)
+    }
+
     /// Open an isolated in-memory `SQLite` database with full schema and seeds.
     pub fn open_in_memory() -> Result<Self, CoreError> {
         let conn = Connection::open_in_memory()?;
         Self::init(conn)
+    }
+
+    /// Begin a `BEGIN IMMEDIATE` write transaction so concurrent multi-process
+    /// writers serialize cleanly at transaction start under `busy_timeout`.
+    pub(crate) fn immediate_tx(
+        &mut self,
+    ) -> Result<Transaction<'_>, CoreError> {
+        self.conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(CoreError::from)
     }
 
     fn init(conn: Connection) -> Result<Self, CoreError> {
@@ -104,7 +163,7 @@ impl Storage {
     }
 }
 
-pub(super) fn parse_db_enum<T>(
+pub(crate) fn parse_db_enum<T>(
     col_idx: usize,
     raw: &str,
     parser: fn(&str) -> Option<T>,

@@ -17,10 +17,10 @@ use tuulik_core::{
     DaemonStatusDto, DeleteAccountResponseDto, DeleteCredentialResponse,
     DeleteRuleResponseDto, DistillationRunSummaryDto, ExecuteCleanupRequest,
     ExecuteCleanupResponseDto, FailedReplyDraftDto, FolderCountsDto,
-    ListDigestBatchRequest, ListDigestBatchResponseDto,
-    ListDistillationRunsResponseDto, ListFolderSyncStatesRequest,
-    ListFolderSyncStatesResponseDto, ListMessagesRequest,
-    MarkMessageReadResponseDto, MarkMessageTriageRequest,
+    ListAuditLogsRequest, ListAuditLogsResponseDto, ListDigestBatchRequest,
+    ListDigestBatchResponseDto, ListDistillationRunsResponseDto,
+    ListFolderSyncStatesRequest, ListFolderSyncStatesResponseDto,
+    ListMessagesRequest, MarkMessageReadResponseDto, MarkMessageTriageRequest,
     MarkMessageTriageResponseDto, MarkNotSpamRequest, MessageDetailDto,
     MessageFolderActionResponseDto, MessageListResponseDto,
     MessageSearchHitDto, NotificationPolicyDto, NotificationSink,
@@ -36,7 +36,7 @@ use tuulik_core::{
     StartOAuthLoginResponseDto, TestAccountConnectionRequest,
     TestAccountConnectionResponseDto, TraySyncSummaryDto,
     TriggerAccountSyncRequest, TriggerSyncResponseDto, TuulikService,
-    UnsubscribeSenderResponseDto,
+    UndoAuditActionResponseDto, UnsubscribeSenderResponseDto,
 };
 use tuulik_daemon::{
     DaemonConfig, DaemonEvent, DaemonEventBus, DaemonServer,
@@ -573,6 +573,24 @@ impl DaemonBridge for EmbeddedDaemonBridge {
     ) -> Result<Option<FailedReplyDraftDto>, String> {
         self.dispatcher
             .get_outbound_reply(reply_id)
+            .map_err(|err| err.to_string())
+    }
+
+    fn list_audit_logs(
+        &self,
+        req: &ListAuditLogsRequest,
+    ) -> Result<ListAuditLogsResponseDto, String> {
+        self.dispatcher
+            .list_audit_logs(req)
+            .map_err(|err| err.to_string())
+    }
+
+    fn undo_audit_action(
+        &self,
+        undo_token: &str,
+    ) -> Result<UndoAuditActionResponseDto, String> {
+        self.dispatcher
+            .undo_audit_action(undo_token)
             .map_err(|err| err.to_string())
     }
 

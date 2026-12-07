@@ -32,8 +32,8 @@ use crate::commands::{
     get_ai_routing_status, get_analysis_stats, get_autostart_status,
     get_daemon_status, get_folder_counts, get_message_detail,
     get_notification_policy, get_os_notification_permission_status,
-    get_outbound_reply, list_accounts, list_categories, list_credentials,
-    list_digest_batch_messages, list_distillation_runs,
+    get_outbound_reply, list_accounts, list_audit_logs, list_categories,
+    list_credentials, list_digest_batch_messages, list_distillation_runs,
     list_folder_sync_states, list_messages, list_pending_approvals, list_rules,
     mark_message_read, mark_message_triage, mark_not_spam, plan_cleanup,
     probe_ai_slot, record_message_behavior, report_spam,
@@ -42,7 +42,7 @@ use crate::commands::{
     save_ai_config, save_credential, save_notification_policy, search_messages,
     send_quick_reply, set_autostart_enabled, set_message_starred,
     start_oauth_login, test_account_connection, trigger_account_sync,
-    unsubscribe_sender,
+    undo_audit_action, unsubscribe_sender,
 };
 use crate::embedded_runtime::EmbeddedDaemonBridge;
 use crate::ipc_client::DaemonBridge;
@@ -180,6 +180,8 @@ pub fn build_tauri_app(state: AppState) -> tauri::Builder<tauri::Wry> {
             get_outbound_reply,
             list_folder_sync_states,
             copy_message_otp,
+            list_audit_logs,
+            undo_audit_action,
         ])
 }
 

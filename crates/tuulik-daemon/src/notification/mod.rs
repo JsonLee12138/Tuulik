@@ -529,7 +529,9 @@ mod tests {
         WINDOWS_TOAST_PS_SCRIPT, WindowsNotificationAdapter, escape_xml_text,
         sanitize_notification_text, spawn_digest_flush_loop,
     };
-    use crate::platform::{DesktopEnv, DesktopOs, WINDOWS_CREATE_NO_WINDOW};
+    use crate::platform::{
+        AppChannel, DesktopEnv, DesktopOs, WINDOWS_CREATE_NO_WINDOW,
+    };
 
     #[derive(Debug, Default)]
     struct MockRunner {
@@ -556,6 +558,7 @@ mod tests {
     fn env_for(os: DesktopOs, has_display: bool) -> DesktopEnv {
         DesktopEnv {
             os,
+            channel: AppChannel::compiled(),
             home: Some(PathBuf::from("/Users/alex")),
             xdg_config_home: Some(PathBuf::from("/home/alex/.config")),
             appdata: Some(PathBuf::from(r"C:\Users\alex\AppData\Roaming")),

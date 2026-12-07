@@ -503,6 +503,18 @@ mod tests {
         ) -> Result<Option<tuulik_core::FailedReplyDraftDto>, String> {
             Err("unused".to_owned())
         }
+        fn list_audit_logs(
+            &self,
+            _req: &tuulik_core::ListAuditLogsRequest,
+        ) -> Result<tuulik_core::ListAuditLogsResponseDto, String> {
+            Err("unused".to_owned())
+        }
+        fn undo_audit_action(
+            &self,
+            _undo_token: &str,
+        ) -> Result<tuulik_core::UndoAuditActionResponseDto, String> {
+            Err("unused".to_owned())
+        }
         fn shutdown_daemon(&self) -> Result<(), String> {
             Ok(())
         }
