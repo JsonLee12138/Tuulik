@@ -8,8 +8,7 @@ use tuulik_core::{AutostartStatusDto, CoreError};
 
 use super::{
     AutostartAdapter, AutostartCommandRunner, AutostartFs,
-    AutostartRegistrationState, AutostartSpec, MACOS_LAUNCH_AGENT_LABEL,
-    validate_daemon_bin,
+    AutostartRegistrationState, AutostartSpec, validate_daemon_bin,
 };
 use crate::platform::{DesktopEnv, DesktopOs};
 
@@ -44,14 +43,19 @@ impl MacOsAutostartAdapter {
         }
     }
 
+    const fn label(env: &DesktopEnv) -> &'static str {
+        env.channel.macos_launch_agent_label()
+    }
+
     fn plist_path(env: &DesktopEnv) -> Result<PathBuf, CoreError> {
         let home = env.home.as_ref().ok_or_else(|| {
             CoreError::Adapter("macOS HOME directory unavailable".to_owned())
         })?;
+        let label = Self::label(env);
         Ok(home
             .join("Library")
             .join("LaunchAgents")
-            .join(format!("{MACOS_LAUNCH_AGENT_LABEL}.plist")))
+            .join(format!("{label}.plist")))
     }
 
     fn install_launch_agent(
@@ -121,6 +125,7 @@ impl AutostartAdapter for MacOsAutostartAdapter {
         daemon_bin: &Path,
     ) -> Result<AutostartSpec, CoreError> {
         let valid_bin = validate_daemon_bin(daemon_bin)?;
+        let label = Self::label(env);
         let plist_path = Self::plist_path(env)?;
         let bin = escape_xml(&valid_bin);
         let content = format!(
@@ -128,7 +133,7 @@ impl AutostartAdapter for MacOsAutostartAdapter {
              <!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \
              \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n\
              <plist version=\"1.0\"><dict>\n\
-               <key>Label</key><string>{MACOS_LAUNCH_AGENT_LABEL}</string>\n\
+               <key>Label</key><string>{label}</string>\n\
                <key>ProgramArguments</key><array><string>{bin}</string></array>\n\
                <key>RunAtLoad</key><true/>\n\
                <key>KeepAlive</key><true/>\n\
@@ -160,7 +165,7 @@ impl AutostartAdapter for MacOsAutostartAdapter {
                 supported: true,
                 platform: "macos".to_owned(),
                 method: "sm_app_service".to_owned(),
-                target: MACOS_LAUNCH_AGENT_LABEL.to_owned(),
+                target: Self::label(env).to_owned(),
                 requires_approval: state
                     == AutostartRegistrationState::RequiresApproval,
             });
@@ -214,7 +219,7 @@ impl AutostartAdapter for MacOsAutostartAdapter {
                 supported: true,
                 platform: "macos".to_owned(),
                 method: "sm_app_service".to_owned(),
-                target: MACOS_LAUNCH_AGENT_LABEL.to_owned(),
+                target: Self::label(env).to_owned(),
                 requires_approval: state
                     == AutostartRegistrationState::RequiresApproval,
             });

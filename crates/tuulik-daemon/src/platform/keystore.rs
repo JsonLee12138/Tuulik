@@ -15,10 +15,13 @@ use tuulik_core::{CoreError, KeyStore, write_atomic_private};
 use zeroize::Zeroizing;
 
 use crate::lock::ensure_private_dir;
-use crate::platform::{DesktopEnv, DesktopOs};
+use crate::platform::{AppChannel, DesktopEnv, DesktopOs};
 
-/// OS keychain service name for Tuulik's single 32-byte root secret.
+/// OS keychain service name for Tuulik's Stable 32-byte root secret.
 pub const ROOT_KEYRING_SERVICE: &str = "tuulik.desktop";
+
+/// OS keychain service name for Tuulik's Beta 32-byte root secret.
+pub const BETA_KEYRING_SERVICE: &str = "tuulik.desktop.beta";
 
 /// OS keychain account identifier for Tuulik's root secret.
 pub const ROOT_KEYRING_ACCOUNT: &str = "root-secret-v1";
@@ -37,7 +40,11 @@ pub struct KeyStoreBackendInfo {
 
 /// Stateless OS keystore adapter contract.
 pub trait KeyStoreAdapter: Send + Sync {
-    fn info(&self) -> KeyStoreBackendInfo;
+    fn info(&self) -> KeyStoreBackendInfo {
+        self.info_for_channel(AppChannel::compiled())
+    }
+
+    fn info_for_channel(&self, channel: AppChannel) -> KeyStoreBackendInfo;
 }
 
 /// macOS Keychain adapter (`apple-native`).
@@ -45,11 +52,15 @@ pub trait KeyStoreAdapter: Send + Sync {
 pub struct MacOsKeyStoreAdapter;
 
 impl KeyStoreAdapter for MacOsKeyStoreAdapter {
-    fn info(&self) -> KeyStoreBackendInfo {
+    fn info_for_channel(&self, channel: AppChannel) -> KeyStoreBackendInfo {
         KeyStoreBackendInfo {
             os: DesktopOs::MacOs,
-            backend_name: "macOS Keychain (apple-native)",
-            service: ROOT_KEYRING_SERVICE,
+            backend_name: if channel == AppChannel::Dev {
+                "FileRootKeyStore (0600 .root.key)"
+            } else {
+                "macOS Keychain (apple-native)"
+            },
+            service: channel.keyring_service(),
             account: ROOT_KEYRING_ACCOUNT,
         }
     }
@@ -60,11 +71,15 @@ impl KeyStoreAdapter for MacOsKeyStoreAdapter {
 pub struct LinuxKeyStoreAdapter;
 
 impl KeyStoreAdapter for LinuxKeyStoreAdapter {
-    fn info(&self) -> KeyStoreBackendInfo {
+    fn info_for_channel(&self, channel: AppChannel) -> KeyStoreBackendInfo {
         KeyStoreBackendInfo {
             os: DesktopOs::Linux,
-            backend_name: "Linux Secret Service (D-Bus)",
-            service: ROOT_KEYRING_SERVICE,
+            backend_name: if channel == AppChannel::Dev {
+                "FileRootKeyStore (0600 .root.key)"
+            } else {
+                "Linux Secret Service (D-Bus)"
+            },
+            service: channel.keyring_service(),
             account: ROOT_KEYRING_ACCOUNT,
         }
     }
@@ -75,11 +90,15 @@ impl KeyStoreAdapter for LinuxKeyStoreAdapter {
 pub struct WindowsKeyStoreAdapter;
 
 impl KeyStoreAdapter for WindowsKeyStoreAdapter {
-    fn info(&self) -> KeyStoreBackendInfo {
+    fn info_for_channel(&self, channel: AppChannel) -> KeyStoreBackendInfo {
         KeyStoreBackendInfo {
             os: DesktopOs::Windows,
-            backend_name: "Windows Credential Manager (windows-native)",
-            service: ROOT_KEYRING_SERVICE,
+            backend_name: if channel == AppChannel::Dev {
+                "FileRootKeyStore (0600 .root.key)"
+            } else {
+                "Windows Credential Manager (windows-native)"
+            },
+            service: channel.keyring_service(),
             account: ROOT_KEYRING_ACCOUNT,
         }
     }
@@ -118,7 +137,15 @@ impl DesktopKeyStore {
     }
 
     pub fn backend_info(&self) -> KeyStoreBackendInfo {
-        KeyStoreFactory::adapter_for(self.env.os).info()
+        KeyStoreFactory::adapter_for(self.env.os)
+            .info_for_channel(self.env.channel)
+    }
+
+    /// Resolve the file-backed root key path used by [`AppChannel::Dev`].
+    pub fn dev_root_key_path(&self) -> Option<PathBuf> {
+        self.env
+            .app_data_dir()
+            .map(|dir| dir.join(ROOT_KEY_FILE_NAME))
     }
 }
 
@@ -126,6 +153,16 @@ impl KeyStore for DesktopKeyStore {
     fn get_or_create_root_secret(
         &self,
     ) -> Result<Zeroizing<[u8; 32]>, CoreError> {
+        if self.env.channel == AppChannel::Dev {
+            let key_path = self.dev_root_key_path().ok_or_else(|| {
+                CoreError::Credential(
+                    "dev channel root key requires resolved app_data_dir"
+                        .to_owned(),
+                )
+            })?;
+            return FileRootKeyStore::new(key_path).get_or_create_root_secret();
+        }
+
         let info = self.backend_info();
         let entry =
             keyring::Entry::new(info.service, info.account).map_err(|err| {

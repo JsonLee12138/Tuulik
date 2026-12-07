@@ -41,13 +41,15 @@ use tuulik_core::{
     DetectMailProviderRequest, DistillationRunSummaryDto, DistillationTier,
     ExecuteCleanupRequest, ExecuteCleanupResponseDto, FailedReplyDraftDto,
     FolderCountsDto, GetAnalysisStatsRequest, GetFolderCountsRequest,
-    GetMessageDetailRequest, GetOutboundReplyRequest, ListDigestBatchRequest,
+    GetMessageDetailRequest, GetOutboundReplyRequest, ListAuditLogsRequest,
+    ListAuditLogsResponseDto, ListDigestBatchRequest,
     ListDigestBatchResponseDto, ListDistillationRunsRequest,
     ListDistillationRunsResponseDto, ListFolderSyncStatesRequest,
     ListFolderSyncStatesResponseDto, ListMessagesRequest,
     MarkMessageReadRequest, MarkMessageReadResponseDto,
     MarkMessageTriageRequest, MarkMessageTriageResponseDto, MarkNotSpamRequest,
-    MessageDetailDto, MessageFolderActionResponseDto, MessageListResponseDto,
+    McpAccessMode, McpToolError, MessageDetailDto,
+    MessageFolderActionResponseDto, MessageListResponseDto,
     MessageSearchHitDto, MessageUnsubscribeInfo, NotificationPolicyDto,
     OAuthLoginStatus, PlanCleanupRequest, ProbeAiSlotRequest,
     ProbeAiSlotResponseDto, ProviderDetectionDto, RecordMessageBehaviorRequest,
@@ -62,8 +64,9 @@ use tuulik_core::{
     StartOAuthLoginResponseDto, TestAccountConnectionRequest,
     TestAccountConnectionResponseDto, TraySyncSummaryDto,
     TriggerAccountSyncRequest, TriggerSyncResponseDto, TuulikService,
-    UnsubscribeMethod, UnsubscribeSenderRequest, UnsubscribeSenderResponseDto,
-    UnsubscribeStatus, write_atomic_private,
+    UndoAuditActionRequest, UndoAuditActionResponseDto, UnsubscribeMethod,
+    UnsubscribeSenderRequest, UnsubscribeSenderResponseDto, UnsubscribeStatus,
+    write_atomic_private,
 };
 use tuulik_mail::{
     DEFAULT_OAUTH_CALLBACK_TIMEOUT, DEFAULT_SMTP_SEND_TIMEOUT,
@@ -122,6 +125,34 @@ pub const DEFAULT_QUICK_REPLY_IPC_TIMEOUT: Duration =
 /// Short bounded timeout used when signaling graceful daemon shutdown during
 /// desktop tray quit so a hung daemon can never freeze GUI exit.
 pub const DEFAULT_SHUTDOWN_IO_TIMEOUT: Duration = Duration::from_millis(1200);
+
+/// Bounded IPC handshake + RPC timeout used by `tuulik mcp` per-request routing
+/// (`JSO-392`).
+pub const DEFAULT_MCP_IPC_TIMEOUT: Duration = Duration::from_millis(1500);
+
+/// Internal IPC request envelope for forwarding MCP tool calls to a live
+/// daemon.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IpcMcpCallRequest {
+    pub name: String,
+    #[serde(default)]
+    pub arguments: Value,
+    #[serde(default)]
+    pub read_only: bool,
+}
+
+/// Lossless IPC tool outcome envelope preserving structured [`McpToolError`]
+/// codes across Local IPC.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IpcMcpToolOutcome {
+    pub ok: bool,
+    #[serde(default)]
+    pub result: Option<Value>,
+    #[serde(default)]
+    pub error: Option<McpToolError>,
+}
 
 /// Errors emitted by local IPC transport, locking, auth, framing, or dispatch.
 #[derive(Debug, Error)]
@@ -195,7 +226,10 @@ impl IpcEndpoint {
                 env.username.as_deref(),
             );
         }
-        let user_tag = sanitize_scoped_tag(env.username.as_deref(), None);
+        let user_tag = sanitize_scoped_tag(
+            env.username.as_deref(),
+            Some(Path::new(env.channel.data_dir_name())),
+        );
         match env.os {
             DesktopOs::Windows => Self::WindowsNamedPipe(format!(
                 r"\\.\pipe\tuulik-daemon-{user_tag}"
@@ -235,7 +269,7 @@ impl IpcEndpoint {
     }
 
     /// Convert this endpoint into an `interprocess` socket [`Name`].
-    pub(crate) fn to_socket_name(&self) -> Result<Name<'_>, IpcError> {
+    pub fn to_socket_name(&self) -> Result<Name<'_>, IpcError> {
         match self {
             Self::UnixSocket(path) => {
                 if path.as_os_str().len() > MAX_SOCKET_PATH_BYTES {
@@ -1248,6 +1282,43 @@ impl IpcDispatcher {
         Ok(resp)
     }
 
+    pub fn list_audit_logs(
+        &self,
+        req: &ListAuditLogsRequest,
+    ) -> Result<ListAuditLogsResponseDto, CoreError> {
+        self.service.list_audit_logs(req)
+    }
+
+    pub fn undo_audit_action(
+        &self,
+        undo_token: &str,
+    ) -> Result<UndoAuditActionResponseDto, CoreError> {
+        self.service.undo_audit_action(undo_token)
+    }
+
+    pub fn call_mcp_tool(&self, req: IpcMcpCallRequest) -> IpcMcpToolOutcome {
+        let mode = if req.read_only {
+            McpAccessMode::ReadOnly
+        } else {
+            McpAccessMode::ReadWrite
+        };
+        match self
+            .service
+            .call_mcp_tool(mode, &req.name, req.arguments, true)
+        {
+            Ok(result) => IpcMcpToolOutcome {
+                ok: true,
+                result: Some(result),
+                error: None,
+            },
+            Err(error) => IpcMcpToolOutcome {
+                ok: false,
+                result: None,
+                error: Some(error),
+            },
+        }
+    }
+
     /// Dispatch a single NDJSON request line to [`TuulikService`].
     pub fn dispatch_line(&self, line: &str) -> Result<IpcResponse, IpcError> {
         if line.len() > MAX_IPC_FRAME_BYTES {
@@ -1497,6 +1568,19 @@ impl IpcDispatcher {
             "unsubscribe_sender" | "cleanup.unsubscribe" => {
                 let req: UnsubscribeSenderRequest = parse_ipc_params(params)?;
                 serde_json::to_value(self.unsubscribe_sender(&req.message_id)?)?
+            }
+            "list_audit_logs" | "audit.list" => {
+                let req: ListAuditLogsRequest =
+                    parse_ipc_optional_params(params)?;
+                serde_json::to_value(self.list_audit_logs(&req)?)?
+            }
+            "undo_audit_action" | "audit.undo" => {
+                let req: UndoAuditActionRequest = parse_ipc_params(params)?;
+                serde_json::to_value(self.undo_audit_action(&req.undo_token)?)?
+            }
+            "mcp.call_tool" => {
+                let req: IpcMcpCallRequest = parse_ipc_params(params)?;
+                serde_json::to_value(self.call_mcp_tool(req))?
             }
             other => return Err(IpcError::UnknownMethod(other.to_owned())),
         };
@@ -2130,6 +2214,32 @@ impl IpcClient {
             account_id: account_id.to_owned(),
         })?;
         self.call("delete_account", params)
+    }
+
+    pub fn list_audit_logs(
+        &mut self,
+        req: &ListAuditLogsRequest,
+    ) -> Result<ListAuditLogsResponseDto, IpcError> {
+        let params = serde_json::to_value(req)?;
+        self.call("list_audit_logs", params)
+    }
+
+    pub fn undo_audit_action(
+        &mut self,
+        undo_token: &str,
+    ) -> Result<UndoAuditActionResponseDto, IpcError> {
+        let params = serde_json::to_value(UndoAuditActionRequest {
+            undo_token: undo_token.to_owned(),
+        })?;
+        self.call("undo_audit_action", params)
+    }
+
+    pub fn call_mcp_tool(
+        &mut self,
+        req: &IpcMcpCallRequest,
+    ) -> Result<IpcMcpToolOutcome, IpcError> {
+        let params = serde_json::to_value(req)?;
+        self.call("mcp.call_tool", params)
     }
 }
 

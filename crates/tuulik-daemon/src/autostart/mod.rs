@@ -30,21 +30,25 @@ use tuulik_core::{AutostartManager, AutostartStatusDto, CoreError};
 pub use self::linux::LinuxAutostartAdapter;
 pub use self::macos::{MacOsAutostartAdapter, MacOsSmAppServiceBridge};
 pub use self::windows::WindowsAutostartAdapter;
-use crate::platform::{DesktopEnv, DesktopOs, WINDOWS_CREATE_NO_WINDOW};
+use crate::platform::{
+    AppChannel, DesktopEnv, DesktopOs, WINDOWS_CREATE_NO_WINDOW,
+};
 
-/// Canonical macOS `launchd` user agent label.
+/// Canonical macOS `launchd` user agent label for the compiled channel.
 pub const MACOS_LAUNCH_AGENT_LABEL: &str =
-    "io.github.jsonlee12138.tuulik.daemon";
+    AppChannel::compiled().macos_launch_agent_label();
 
-/// Canonical Linux `systemd --user` service unit filename.
-pub const LINUX_SYSTEMD_UNIT_NAME: &str = "tuulik-daemon.service";
+/// Canonical Linux `systemd --user` service unit filename for the compiled
+/// channel.
+pub const LINUX_SYSTEMD_UNIT_NAME: &str =
+    AppChannel::compiled().linux_systemd_unit_name();
 
 /// Non-UAC Windows per-user Run registry key.
 pub const WINDOWS_RUN_KEY: &str =
     r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
 
-/// Windows per-user Run registry value name.
-pub const WINDOWS_RUN_VALUE: &str = "TuulikDaemon";
+/// Windows per-user Run registry value name for the compiled channel.
+pub const WINDOWS_RUN_VALUE: &str = AppChannel::compiled().windows_run_value();
 
 /// Validate a daemon executable path before rendering OS autostart metadata.
 ///
@@ -349,7 +353,9 @@ mod tests {
         MacOsSmAppServiceBridge, WINDOWS_RUN_KEY, WINDOWS_RUN_VALUE,
         validate_daemon_bin,
     };
-    use crate::platform::{DesktopEnv, DesktopOs, WINDOWS_CREATE_NO_WINDOW};
+    use crate::platform::{
+        AppChannel, DesktopEnv, DesktopOs, WINDOWS_CREATE_NO_WINDOW,
+    };
 
     #[derive(Debug, Default)]
     struct MemFs {
@@ -582,8 +588,13 @@ mod tests {
     }
 
     fn env_for(os: DesktopOs) -> DesktopEnv {
+        env_for_channel(os, AppChannel::compiled())
+    }
+
+    fn env_for_channel(os: DesktopOs, channel: AppChannel) -> DesktopEnv {
         DesktopEnv {
             os,
+            channel,
             home: Some(PathBuf::from("/Users/alex")),
             xdg_config_home: Some(PathBuf::from("/home/alex/.config")),
             appdata: Some(PathBuf::from(r"C:\Users\alex\AppData\Roaming")),
@@ -790,6 +801,26 @@ mod tests {
                 .iter()
                 .any(|c| c.args.first().map(String::as_str) == Some("delete"))
         );
+    }
+
+    #[test]
+    fn autostart_isolates_targets_across_dev_beta_and_stable_channels() {
+        let bin = PathBuf::from("/opt/tuulik/tuulik-daemon");
+        for os in [DesktopOs::MacOs, DesktopOs::Linux, DesktopOs::Windows] {
+            let adapter = AutostartFactory::adapter_for(os);
+            let dev = adapter
+                .render_spec(&env_for_channel(os, AppChannel::Dev), &bin)
+                .expect("dev spec");
+            let beta = adapter
+                .render_spec(&env_for_channel(os, AppChannel::Beta), &bin)
+                .expect("beta spec");
+            let stable = adapter
+                .render_spec(&env_for_channel(os, AppChannel::Stable), &bin)
+                .expect("stable spec");
+            assert_ne!(dev.target, beta.target);
+            assert_ne!(beta.target, stable.target);
+            assert_ne!(dev.target, stable.target);
+        }
     }
 
     #[test]

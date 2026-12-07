@@ -19,6 +19,7 @@ pub mod dto_phase3;
 pub mod dto_phase3b_4a;
 pub mod dto_polish;
 pub mod error;
+pub mod mcp;
 pub mod sanitizer;
 pub mod service;
 pub mod storage;
@@ -37,8 +38,9 @@ pub use analytics::{
     MIN_STATS_WINDOW_DAYS, MessageBehaviorRecord, RichAnalysisRecord,
 };
 pub use approval::{
-    BatchedApprovalPolicy, MCP_TOOL_CATALOG, McpCallDecision, McpToolSpec,
-    evaluate_mcp_tool_call, lookup_mcp_tool,
+    ApprovalPolicyDto, BatchedApprovalPolicy, DEFAULT_PROPOSAL_TTL_SECS,
+    DEFAULT_THRESHOLD_COOLDOWN_SECS, MCP_TOOL_CATALOG, McpCallDecision,
+    McpToolSpec, evaluate_mcp_tool_call, lookup_mcp_tool,
 };
 pub use bell::{
     BellMailEvent, BellRouteOutcome, DigestBufferItem, DigestFlushOutcome,
@@ -135,6 +137,26 @@ pub use dto_polish::{
     TestAccountConnectionResponseDto,
 };
 pub use error::CoreError;
+pub use mcp::{
+    AuditLogSummaryDto, ListAuditLogsRequest, ListAuditLogsResponseDto,
+    MAX_LINE, McpAnalysisStatsRequest, McpApprovalProposalDto,
+    McpArchiveMessagesRequest, McpBackend, McpBulkCrossCategoryDeleteRequest,
+    McpCategoryDto, McpCategoryWriteResponseDto, McpClassifyMessagesRequest,
+    McpClassifyMessagesResponseDto, McpCreateCategoryRequest,
+    McpDigestCategoryGroupDto, McpDigestItemDto, McpDigestSummaryRequest,
+    McpDigestSummaryResponseDto, McpDistillationProposalDto,
+    McpExpungeMessagesRequest, McpGetMessageRequest,
+    McpHighRiskUnsubscribeRequest, McpListAccountsResponseDto,
+    McpListCategoriesResponseDto, McpListPendingApprovalsRequest,
+    McpListRulesRequest, McpMarkRuleRequest, McpMarkRuleResponseDto,
+    McpPendingApprovalsResponseDto, McpQueuedApprovalResponseDto,
+    McpReversibleCleanupResponseDto, McpRulesListResponseDto,
+    McpSearchMessagesRequest, McpSearchMessagesResponseDto, McpServer,
+    McpToolError, McpTrashMessagesRequest, McpUpdateCategoryRequest,
+    PROTOCOL_VERSION, ServiceMcpBackend, UndoAuditActionRequest,
+    UndoAuditActionResponseDto, UndoAuditStatus, dispatch_storage_l1_tool,
+    dispatch_storage_mcp_tool,
+};
 pub use sanitizer::{
     SanitizedHtmlResult, render_plaintext_as_email_document,
     render_plaintext_as_html_fragment, render_sandboxed_email_document,

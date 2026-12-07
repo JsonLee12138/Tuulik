@@ -233,6 +233,7 @@ fn phase2_seven_commands_camel_case_contract_and_zero_secret_leak() {
                 query: "发票".to_owned(),
                 account_id: Some(account_id),
                 category_id: None,
+                folder_role: None,
                 limit: Some(10),
             })
             .expect("serialize"),

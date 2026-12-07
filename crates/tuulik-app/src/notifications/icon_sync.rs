@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use sha2::{Digest as _, Sha256};
-use tuulik_daemon::platform::{DesktopEnv, DesktopOs};
+use tuulik_daemon::platform::{AppChannel, DesktopEnv, DesktopOs};
 
 use super::{TUULIK_APP_ID, os_notifications_disabled};
 
@@ -20,12 +20,15 @@ const EMBEDDED_TUULIK_SVG: &[u8] =
 const MACOS_LSREGISTER_PATH: &str = "/System/Library/Frameworks/\
     CoreServices.framework/Frameworks/LaunchServices.framework/Support/\
     lsregister";
-const WINDOWS_AUMID_SUBKEY: &str =
-    r"Software\Classes\AppUserModelId\io.github.jsonlee12138.tuulik";
+const WINDOWS_AUMID_SUBKEY_PREFIX: &str = r"Software\Classes\AppUserModelId\";
 const WINDOWS_ICON_PREFIX: &str = "tuulik-icon-";
 const WINDOWS_ICON_BACKGROUND_COLOR: &str = "FF171717";
-const TUULIK_DISPLAY_NAME: &str = "Tuulik";
+const TUULIK_DISPLAY_NAME: &str = AppChannel::compiled().display_name();
 const ICON_STAMP_PREFIX: &str = "notification-icon";
+
+fn windows_aumid_subkey() -> String {
+    format!("{WINDOWS_AUMID_SUBKEY_PREFIX}{TUULIK_APP_ID}")
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NotificationIconEnv {
@@ -340,7 +343,8 @@ fn sync_windows_notification_icon(
         ("IconUri", icon_uri.as_ref()),
         ("IconBackgroundColor", WINDOWS_ICON_BACKGROUND_COLOR),
     ];
-    registry.write_hkcu_sz_values(WINDOWS_AUMID_SUBKEY, &entries)?;
+    let aumid_subkey = windows_aumid_subkey();
+    registry.write_hkcu_sz_values(&aumid_subkey, &entries)?;
     cleanup_stale_windows_icons(app_data_dir, &icon_filename)?;
 
     write_stamp(app_data_dir, &stamp_name, &stamp)?;
@@ -716,11 +720,11 @@ mod tests {
 
         let writes = registry.writes.lock().expect("lock");
         assert_eq!(writes.len(), 1);
-        assert_eq!(writes[0].0, WINDOWS_AUMID_SUBKEY);
+        assert_eq!(writes[0].0, windows_aumid_subkey());
         assert_eq!(
             writes[0].1,
             vec![
-                ("DisplayName".to_owned(), "Tuulik".to_owned()),
+                ("DisplayName".to_owned(), TUULIK_DISPLAY_NAME.to_owned()),
                 (
                     "IconUri".to_owned(),
                     expected_ico.to_string_lossy().into_owned()

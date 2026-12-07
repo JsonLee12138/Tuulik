@@ -137,6 +137,7 @@ impl LiveImapMutationExecutor {
                 profile,
                 &creds,
                 &source_folder,
+                item.target_folder.as_deref(),
                 item.action,
                 &remote_uids,
             )
@@ -164,6 +165,7 @@ impl LiveImapMutationExecutor {
                     profile,
                     &refreshed,
                     &source_folder,
+                    item.target_folder.as_deref(),
                     item.action,
                     &remote_uids,
                 )
@@ -209,12 +211,14 @@ impl LiveImapMutationExecutor {
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn run_once(
         &self,
         account: &AccountSyncRecord,
         profile: &'static ProviderProfile,
         creds: &ImapCredentials,
         source_folder: &str,
+        target_folder: Option<&str>,
         action: MutationAction,
         remote_uids: &[u32],
     ) -> Result<Option<ImapMoveOutcome>, MailError> {
@@ -281,6 +285,13 @@ impl LiveImapMutationExecutor {
             }
             MutationAction::Trash => {
                 Some(session.uid_move(remote_uids, &trash_folder).await?)
+            }
+            MutationAction::Restore => {
+                let dest = target_folder
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("INBOX");
+                Some(session.uid_move(remote_uids, dest).await?)
             }
             MutationAction::MarkRead => {
                 session

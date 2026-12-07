@@ -110,6 +110,58 @@ pub const MCP_TOOL_CATALOG: &[McpToolSpec] = &[
     },
 ];
 
+/// Default threshold review cooldown in seconds (`5 minutes`).
+pub const DEFAULT_THRESHOLD_COOLDOWN_SECS: u64 = 300;
+
+/// Default TTL in seconds for `approval_queue` proposals (`72 hours`).
+pub const DEFAULT_PROPOSAL_TTL_SECS: u64 = 259_200;
+
+/// Persisted singleton row of `approval_policy` (`SQLite` single source of truth).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApprovalPolicyDto {
+    pub review_windows: Vec<String>,
+    pub batch_threshold: u32,
+    pub allow_urgent_interactive: bool,
+    pub urgent_cooldown_secs: u64,
+    pub threshold_cooldown_secs: u64,
+    pub proposal_ttl_secs: u64,
+    pub last_urgent_prompt_epoch: Option<u64>,
+    pub last_triggered_window_key: Option<String>,
+    pub last_threshold_prompt_epoch: Option<u64>,
+    pub updated_at: i64,
+}
+
+impl Default for ApprovalPolicyDto {
+    fn default() -> Self {
+        let base = BatchedApprovalPolicy::default();
+        Self {
+            review_windows: base.review_windows,
+            batch_threshold: base.batch_threshold,
+            allow_urgent_interactive: base.allow_urgent_interactive,
+            urgent_cooldown_secs: base.urgent_cooldown_secs,
+            threshold_cooldown_secs: DEFAULT_THRESHOLD_COOLDOWN_SECS,
+            proposal_ttl_secs: DEFAULT_PROPOSAL_TTL_SECS,
+            last_urgent_prompt_epoch: None,
+            last_triggered_window_key: None,
+            last_threshold_prompt_epoch: None,
+            updated_at: 0,
+        }
+    }
+}
+
+impl ApprovalPolicyDto {
+    /// Project the core scheduling/gating fields into [`BatchedApprovalPolicy`].
+    pub fn to_batched_policy(&self) -> BatchedApprovalPolicy {
+        BatchedApprovalPolicy {
+            review_windows: self.review_windows.clone(),
+            batch_threshold: self.batch_threshold,
+            allow_urgent_interactive: self.allow_urgent_interactive,
+            urgent_cooldown_secs: self.urgent_cooldown_secs,
+        }
+    }
+}
+
 /// Policy governing how L3 high-risk proposals are batched and presented to the
 /// operator without interrupting focus (ADR-002).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

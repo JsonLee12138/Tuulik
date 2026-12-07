@@ -17,6 +17,60 @@ const SCHEMA_VERSION_8: i64 = 8;
 const SCHEMA_VERSION_9: i64 = 9;
 const SCHEMA_VERSION_10: i64 = 10;
 const SCHEMA_VERSION_11: i64 = 11;
+const SCHEMA_VERSION_12: i64 = 12;
+
+const MIGRATION_V12_COLUMNS: &[(&str, &str, &str)] = &[
+    (
+        "audit_logs",
+        "undo_token",
+        "ALTER TABLE audit_logs ADD COLUMN undo_token TEXT;",
+    ),
+    (
+        "audit_logs",
+        "undo_payload_json",
+        "ALTER TABLE audit_logs ADD COLUMN undo_payload_json TEXT;",
+    ),
+    (
+        "audit_logs",
+        "undone_at",
+        "ALTER TABLE audit_logs ADD COLUMN undone_at INTEGER;",
+    ),
+    (
+        "approval_queue",
+        "expires_at",
+        "ALTER TABLE approval_queue ADD COLUMN expires_at INTEGER;",
+    ),
+    (
+        "mutation_queue",
+        "target_folder",
+        "ALTER TABLE mutation_queue ADD COLUMN target_folder TEXT;",
+    ),
+];
+
+const MIGRATION_V12_SQL: &str = r#"
+CREATE TABLE IF NOT EXISTS approval_policy (
+    id                          INTEGER PRIMARY KEY CHECK (id = 1),
+    review_windows_json         TEXT NOT NULL DEFAULT '["12:30","18:30"]',
+    batch_threshold             INTEGER NOT NULL DEFAULT 5,
+    allow_urgent_interactive    INTEGER NOT NULL DEFAULT 0,
+    urgent_cooldown_secs        INTEGER NOT NULL DEFAULT 300,
+    threshold_cooldown_secs     INTEGER NOT NULL DEFAULT 300,
+    proposal_ttl_secs           INTEGER NOT NULL DEFAULT 259200,
+    last_urgent_prompt_epoch    INTEGER,
+    last_triggered_window_key   TEXT,
+    last_threshold_prompt_epoch INTEGER,
+    updated_at                  INTEGER NOT NULL DEFAULT 0
+);
+
+INSERT OR IGNORE INTO approval_policy (id) VALUES (1);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_audit_logs_undo_token
+    ON audit_logs (undo_token)
+    WHERE undo_token IS NOT NULL;
+
+CREATE INDEX IF NOT EXISTS idx_approval_queue_status_expires
+    ON approval_queue (status, expires_at);
+"#;
 
 const MIGRATION_V11_SYNC_CHECKPOINT_COLUMNS: &[(&str, &str)] = &[
     (
@@ -906,6 +960,22 @@ impl Storage {
                 self.conn.execute_batch("PRAGMA foreign_keys = ON;");
             migration_res?;
             restore_res?;
+        }
+
+        if current_version < SCHEMA_VERSION_12 {
+            let tx = self.conn.transaction()?;
+            for &(table, column, alter_sql) in MIGRATION_V12_COLUMNS {
+                if !table_has_column(&tx, table, column)? {
+                    tx.execute_batch(alter_sql)?;
+                }
+            }
+            tx.execute_batch(MIGRATION_V12_SQL)?;
+            tx.execute(
+                "INSERT OR IGNORE INTO schema_migrations (version, applied_at)
+                 VALUES (?1, strftime('%s', 'now'))",
+                params![SCHEMA_VERSION_12],
+            )?;
+            tx.commit()?;
         }
 
         Ok(())

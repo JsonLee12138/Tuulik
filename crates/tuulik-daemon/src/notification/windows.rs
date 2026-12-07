@@ -8,19 +8,22 @@ use super::{
     NotificationAdapter, NotificationDispatchPlan, escape_xml_text,
     sanitize_notification_text,
 };
-use crate::platform::{DesktopOs, WINDOWS_CREATE_NO_WINDOW};
+use crate::platform::{AppChannel, DesktopOs, WINDOWS_CREATE_NO_WINDOW};
 
 /// Static PowerShell Toast bridge script reading pre-escaped XML strictly from
-/// `$env:TUULIK_TOAST_XML` (never interpolates untrusted email content).
+/// `$env:TUULIK_TOAST_XML` and channel AUMID from `$env:TUULIK_TOAST_AUMID`
+/// (never interpolates untrusted email content).
 pub const WINDOWS_TOAST_PS_SCRIPT: &str = concat!(
     "$xmlText = $env:TUULIK_TOAST_XML; ",
     "if ([string]::IsNullOrEmpty($xmlText)) { exit 0 }; ",
+    "$aumid = $env:TUULIK_TOAST_AUMID; ",
+    "if ([string]::IsNullOrEmpty($aumid)) { $aumid = 'io.github.jsonlee12138.tuulik.dev' }; ",
     "[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] > $null; ",
     "[Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] > $null; ",
     "$doc = New-Object Windows.Data.Xml.Dom.XmlDocument; ",
     "$doc.LoadXml($xmlText); ",
     "$toast = [Windows.UI.Notifications.ToastNotification]::new($doc); ",
-    "[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('io.github.jsonlee12138.tuulik').Show($toast)"
+    "[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier($aumid).Show($toast)"
 );
 
 /// Windows Toast notification adapter enforcing XML escaping and
@@ -67,6 +70,10 @@ impl NotificationAdapter for WindowsNotificationAdapter {
             ("TUULIK_NOTIFY_TITLE".to_owned(), title),
             ("TUULIK_NOTIFY_BODY".to_owned(), body),
             ("TUULIK_TOAST_XML".to_owned(), toast_xml),
+            (
+                "TUULIK_TOAST_AUMID".to_owned(),
+                AppChannel::compiled().bundle_id().to_owned(),
+            ),
         ];
 
         NotificationDispatchPlan {

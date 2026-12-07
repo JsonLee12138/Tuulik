@@ -16,9 +16,10 @@ use tuulik_core::{
     DaemonStatusDto, DeleteAccountResponseDto, DeleteCredentialResponse,
     DeleteRuleResponseDto, DistillationRunSummaryDto, ExecuteCleanupRequest,
     ExecuteCleanupResponseDto, FailedReplyDraftDto, FolderCountsDto,
-    ListDigestBatchResponseDto, ListDistillationRunsResponseDto,
-    ListFolderSyncStatesRequest, ListFolderSyncStatesResponseDto,
-    ListMessagesRequest, MarkMessageReadResponseDto, MarkMessageTriageRequest,
+    ListAuditLogsRequest, ListAuditLogsResponseDto, ListDigestBatchResponseDto,
+    ListDistillationRunsResponseDto, ListFolderSyncStatesRequest,
+    ListFolderSyncStatesResponseDto, ListMessagesRequest,
+    MarkMessageReadResponseDto, MarkMessageTriageRequest,
     MarkMessageTriageResponseDto, MarkNotSpamRequest, MessageDetailDto,
     MessageFolderActionResponseDto, MessageListResponseDto,
     MessageSearchHitDto, NotificationPolicyDto, PlanCleanupRequest,
@@ -33,7 +34,7 @@ use tuulik_core::{
     StartOAuthLoginResponseDto, TestAccountConnectionRequest,
     TestAccountConnectionResponseDto, TraySyncSummaryDto,
     TriggerAccountSyncRequest, TriggerSyncResponseDto,
-    UnsubscribeSenderResponseDto,
+    UndoAuditActionResponseDto, UnsubscribeSenderResponseDto,
 };
 use tuulik_daemon::{
     DEFAULT_CONNECTION_PROBE_IPC_TIMEOUT, DEFAULT_OAUTH_IPC_TIMEOUT,
@@ -235,6 +236,14 @@ pub trait DaemonBridge: Send + Sync + fmt::Debug {
         &self,
         reply_id: &str,
     ) -> Result<Option<FailedReplyDraftDto>, String>;
+    fn list_audit_logs(
+        &self,
+        req: &ListAuditLogsRequest,
+    ) -> Result<ListAuditLogsResponseDto, String>;
+    fn undo_audit_action(
+        &self,
+        undo_token: &str,
+    ) -> Result<UndoAuditActionResponseDto, String>;
     /// Retrieve plaintext OTP secret in-process only.
     ///
     /// Default implementation fails closed so Local IPC JSON bridges never
@@ -725,6 +734,20 @@ impl DaemonBridge for LiveDaemonBridge {
         reply_id: &str,
     ) -> Result<Option<FailedReplyDraftDto>, String> {
         self.execute(|client| client.get_outbound_reply(reply_id))
+    }
+
+    fn list_audit_logs(
+        &self,
+        req: &ListAuditLogsRequest,
+    ) -> Result<ListAuditLogsResponseDto, String> {
+        self.execute(|client| client.list_audit_logs(req))
+    }
+
+    fn undo_audit_action(
+        &self,
+        undo_token: &str,
+    ) -> Result<UndoAuditActionResponseDto, String> {
+        self.execute(|client| client.undo_audit_action(undo_token))
     }
 
     fn shutdown_daemon(&self) -> Result<(), String> {

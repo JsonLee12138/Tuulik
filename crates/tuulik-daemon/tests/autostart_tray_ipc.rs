@@ -11,7 +11,7 @@ use tempfile::TempDir;
 use tuulik_core::{
     AccountSyncRecord, AuthMode, CoreError, CreateAccountRequest, SecretString,
 };
-use tuulik_daemon::platform::{DesktopEnv, DesktopOs};
+use tuulik_daemon::platform::{AppChannel, DesktopEnv, DesktopOs};
 use tuulik_daemon::{
     AccountSyncExecutor, AutostartCommandRunner, AutostartFactory, AutostartFs,
     CommandOutput, DaemonConfig, DaemonServer, DesktopAutostartManager,
@@ -102,6 +102,7 @@ fn autostart_ipc_and_tray_sync_all_work_end_to_end_with_camel_case_contract() {
     let dir = TempDir::new().expect("tempdir");
     let fake_env = DesktopEnv {
         os: DesktopOs::MacOs,
+        channel: AppChannel::compiled(),
         home: Some(PathBuf::from("/Users/tuulik-test")),
         xdg_config_home: None,
         appdata: None,
@@ -144,9 +145,15 @@ fn autostart_ipc_and_tray_sync_all_work_end_to_end_with_camel_case_contract() {
     assert_eq!(val["platform"], "macos");
     assert_eq!(val["method"], "launchd");
     assert_eq!(val["requiresApproval"], false);
-    assert!(val["target"].as_str().is_some_and(|t| {
-        t.ends_with("io.github.jsonlee12138.tuulik.daemon.plist")
-    }));
+    let expected_plist_suffix = format!(
+        "{}.plist",
+        AppChannel::compiled().macos_launch_agent_label()
+    );
+    assert!(
+        val["target"]
+            .as_str()
+            .is_some_and(|t| { t.ends_with(&expected_plist_suffix) })
+    );
 
     // 2. set_autostart_enabled(true) -> enabled == true.
     let enabled = client.set_autostart_enabled(true).expect("enable");

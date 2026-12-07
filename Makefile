@@ -10,8 +10,8 @@ help:
 	@echo
 	@echo "  make build       compile workspace (debug)"
 	@echo "  make icons       regenerate desktop icons from apps/web/public/favicon.svg"
-	@echo "  make bundle      macOS: build target/bundle/Tuulik.app"
-	@echo "  make install     macOS: build and install Tuulik.app into $(APPS)"
+	@echo "  make bundle      macOS: build target/bundle/Tuulik Dev.app (--channel dev)"
+	@echo "  make install     macOS: build and install Tuulik Dev.app into $(APPS)"
 	@echo "  make dev-app     macOS: build and launch target/dev-bundle/Tuulik Dev.app (HMR)"
 	@echo "  make lint        rustfmt --check and clippy -D warnings"
 	@echo "  make test        run full Rust workspace unit tests"
@@ -27,10 +27,10 @@ icons:
 	$(CARGO) xtask icons
 
 bundle:
-	$(CARGO) xtask bundle
+	TUULIK_RELEASE_CHANNEL=dev $(CARGO) xtask bundle --channel dev
 
 install:
-	TUULIK_BUNDLE_APP_DIR="$(APPS)" $(CARGO) xtask bundle --install
+	TUULIK_RELEASE_CHANNEL=dev TUULIK_BUNDLE_APP_DIR="$(APPS)" $(CARGO) xtask bundle --channel dev --install
 
 dev-app:
 	$(CARGO) xtask dev-app

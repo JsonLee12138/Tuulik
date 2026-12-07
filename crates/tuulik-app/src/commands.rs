@@ -19,7 +19,8 @@ use tuulik_core::{
     DeleteCredentialResponse, DeleteRuleResponseDto, DigestDeliveryMode,
     DistillationRunSummaryDto, DistillationTier, ExecuteCleanupRequest,
     ExecuteCleanupResponseDto, FailedReplyDraftDto, FolderCountsDto,
-    FolderRole, GenerativeSlotConfigDto, ListDigestBatchResponseDto,
+    FolderRole, GenerativeSlotConfigDto, ListAuditLogsRequest,
+    ListAuditLogsResponseDto, ListDigestBatchResponseDto,
     ListDistillationRunsResponseDto, ListFolderSyncStatesRequest,
     ListFolderSyncStatesResponseDto, ListMessagesRequest,
     MarkMessageReadResponseDto, MarkMessageTriageRequest,
@@ -37,7 +38,7 @@ use tuulik_core::{
     StartOAuthLoginResponseDto, TestAccountConnectionRequest,
     TestAccountConnectionResponseDto, TraySyncSummaryDto, TriageMarkScope,
     TriggerAccountSyncRequest, TriggerSyncResponseDto,
-    UnsubscribeSenderResponseDto, Urgency,
+    UndoAuditActionResponseDto, UnsubscribeSenderResponseDto, Urgency,
 };
 
 use crate::ipc_client::DaemonBridge;
@@ -666,6 +667,7 @@ pub async fn search_messages(
         query,
         account_id,
         category_id,
+        folder_role: None,
         limit,
     };
     let bridge = state.bridge.clone();
@@ -1372,6 +1374,44 @@ pub async fn get_outbound_reply(
 ) -> Result<Option<FailedReplyDraftDto>, String> {
     let bridge = state.bridge.clone();
     run_blocking_ipc(bridge, move |b| b.get_outbound_reply(&reply_id)).await
+}
+
+/// Phase 4B Wave 1 (`JSO-392`): list `audit_logs` entries.
+#[tauri::command]
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "Tauri command macro injects arguments and tauri::State by value"
+)]
+pub async fn list_audit_logs(
+    state: State<'_, AppState>,
+    actor: Option<String>,
+    action: Option<String>,
+    undoable_only: Option<bool>,
+    limit: Option<u32>,
+) -> Result<ListAuditLogsResponseDto, String> {
+    let req = ListAuditLogsRequest {
+        actor,
+        action,
+        undoable_only: undoable_only.unwrap_or(false),
+        limit,
+    };
+    let bridge = state.bridge.clone();
+    run_blocking_ipc(bridge, move |b| b.list_audit_logs(&req)).await
+}
+
+/// Phase 4B Wave 1 (`JSO-392`): atomically undo an audited L2 MCP action by
+/// `undoToken`.
+#[tauri::command]
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "Tauri command macro injects arguments and tauri::State by value"
+)]
+pub async fn undo_audit_action(
+    state: State<'_, AppState>,
+    undo_token: String,
+) -> Result<UndoAuditActionResponseDto, String> {
+    let bridge = state.bridge.clone();
+    run_blocking_ipc(bridge, move |b| b.undo_audit_action(&undo_token)).await
 }
 
 /// PR 4 (`JSO-455`): copy a message OTP secret to the concealed clipboard.

@@ -30,6 +30,43 @@ pub enum CoreError {
     #[error("invalid input: {0}")]
     InvalidInput(String),
 
+    #[error("storage not initialized: {0}")]
+    StorageNotInitialized(String),
+
+    #[error("conflict: {0}")]
+    Conflict(String),
+
+    #[error("[ALREADY_UNDONE] {0}")]
+    AlreadyUndone(String),
+
+    #[error("[UNDO_CONFLICT_IN_FLIGHT] {0}")]
+    UndoConflictInFlight(String),
+
+    #[error("[UNDO_REQUIRES_SYNC] {0}")]
+    UndoRequiresSync(String),
+
     #[error("internal lock poisoned")]
     LockPoisoned,
+}
+
+impl CoreError {
+    /// Machine-readable uppercase error code for structured RPC/MCP replies.
+    pub const fn error_code(&self) -> &'static str {
+        match self {
+            Self::Storage(_) => "STORAGE_ERROR",
+            Self::Serialization(_) => "SERIALIZATION_ERROR",
+            Self::Io(_) => "IO_ERROR",
+            Self::Credential(_) => "CREDENTIAL_ERROR",
+            Self::Adapter(_) => "ADAPTER_ERROR",
+            Self::PermissionDenied(_) => "PERMISSION_DENIED",
+            Self::NotFound(_) => "NOT_FOUND",
+            Self::InvalidInput(_) => "INVALID_PARAMS",
+            Self::StorageNotInitialized(_) => "STORAGE_NOT_INITIALIZED",
+            Self::Conflict(_) => "CONFLICT",
+            Self::AlreadyUndone(_) => "ALREADY_UNDONE",
+            Self::UndoConflictInFlight(_) => "UNDO_CONFLICT_IN_FLIGHT",
+            Self::UndoRequiresSync(_) => "UNDO_REQUIRES_SYNC",
+            Self::LockPoisoned => "LOCK_POISONED",
+        }
+    }
 }

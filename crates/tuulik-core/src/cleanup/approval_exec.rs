@@ -262,20 +262,23 @@ fn execute_distill_approval_tx(
     resolved_at: &str,
     audit_id: &str,
 ) -> Result<BatchApprovalItemResultDto, CoreError> {
-    let parsed = serde_json::from_str::<DistillationApprovalPayload>(
+    let payload = match serde_json::from_str::<DistillationApprovalPayload>(
         &record.payload_json,
-    )
-    .ok();
+    ) {
+        Ok(payload) => payload,
+        Err(err) => {
+            return Ok(BatchApprovalItemResultDto {
+                proposal_id: record.summary.id.clone(),
+                status: BatchApprovalResultStatus::Failed,
+                os_auth_verified,
+                message: format!(
+                    "fail-closed: invalid or corrupted proposal payload: {err}"
+                ),
+            });
+        }
+    };
     let (result_status, approval_db_status, detail_msg) =
-        if let Some(payload) = parsed {
-            apply_distillation_approval_payload_tx(&tx, &payload, now_secs)?
-        } else {
-            (
-                BatchApprovalResultStatus::Approved,
-                ApprovalStatus::Approved,
-                "proposal approved".to_owned(),
-            )
-        };
+        apply_distillation_approval_payload_tx(&tx, &payload, now_secs)?;
 
     if result_status == BatchApprovalResultStatus::Failed {
         return Ok(BatchApprovalItemResultDto {
@@ -343,19 +346,91 @@ fn execute_expunge_approval_tx(
     resolved_at: &str,
     audit_id: &str,
 ) -> Result<BatchApprovalItemResultDto, CoreError> {
-    let payload = serde_json::from_str::<ExpungeCleanupApprovalPayload>(
+    let payload = match serde_json::from_str::<ExpungeCleanupApprovalPayload>(
         &record.payload_json,
-    )
-    .map_err(|err| {
-        CoreError::InvalidInput(format!(
-            "invalid expunge proposal payload: {err}"
-        ))
-    })?;
+    ) {
+        Ok(payload) => payload,
+        Err(err) => {
+            return Ok(BatchApprovalItemResultDto {
+                proposal_id: record.summary.id.clone(),
+                status: BatchApprovalResultStatus::Failed,
+                os_auth_verified,
+                message: format!(
+                    "fail-closed: invalid or corrupted cleanup proposal payload: {err}"
+                ),
+            });
+        }
+    };
+
+    let cleanup_action = match record.summary.kind {
+        ApprovalKind::ExpungeMessages => match payload.action {
+            None | Some(CleanupAction::Expunge) => CleanupAction::Expunge,
+            Some(other) => {
+                return Ok(BatchApprovalItemResultDto {
+                    proposal_id: record.summary.id.clone(),
+                    status: BatchApprovalResultStatus::Failed,
+                    os_auth_verified,
+                    message: format!(
+                        "fail-closed: expunge proposal cannot carry action `{}`",
+                        other.as_str()
+                    ),
+                });
+            }
+        },
+        ApprovalKind::BulkCrossCategoryDelete => match payload.action {
+            Some(CleanupAction::Trash) => CleanupAction::Trash,
+            Some(CleanupAction::Expunge) => CleanupAction::Expunge,
+            Some(CleanupAction::Archive) => {
+                return Ok(BatchApprovalItemResultDto {
+                    proposal_id: record.summary.id.clone(),
+                    status: BatchApprovalResultStatus::Failed,
+                    os_auth_verified,
+                    message: "fail-closed: bulk_cross_category_delete does not support `archive`".to_owned(),
+                });
+            }
+            None => {
+                return Ok(BatchApprovalItemResultDto {
+                    proposal_id: record.summary.id.clone(),
+                    status: BatchApprovalResultStatus::Failed,
+                    os_auth_verified,
+                    message: "fail-closed: bulk_cross_category_delete proposal missing `action` (`trash` or `expunge`)".to_owned(),
+                });
+            }
+        },
+        other => {
+            return Ok(BatchApprovalItemResultDto {
+                proposal_id: record.summary.id.clone(),
+                status: BatchApprovalResultStatus::Failed,
+                os_auth_verified,
+                message: format!(
+                    "fail-closed: unexpected proposal kind `{}`",
+                    other.as_str()
+                ),
+            });
+        }
+    };
+
+    let (mutation_action, target_role, is_deleted_local, beh_action) =
+        match cleanup_action {
+            CleanupAction::Trash => (
+                MutationAction::Trash,
+                "trash",
+                0_i32,
+                MessageBehaviorAction::Trashed,
+            ),
+            CleanupAction::Expunge => (
+                MutationAction::Expunge,
+                "expunged",
+                1_i32,
+                MessageBehaviorAction::Deleted,
+            ),
+            CleanupAction::Archive => unreachable!("archive rejected above"),
+        };
 
     let checks = evaluate_message_protections_tx(
         &tx,
         &payload.message_ids,
-        CleanupAction::Expunge,
+        cleanup_action,
     )?;
     let mut by_account_folder: BTreeMap<(String, String), Vec<(String, u32)>> =
         BTreeMap::new();
@@ -436,7 +511,7 @@ fn execute_expunge_approval_tx(
             &format!("approval:{}", record.summary.id),
             &account_id,
             &source_folder,
-            MutationAction::Expunge,
+            mutation_action,
             &sorted_ids,
         );
         let (mut_id, _existing_audit, was_inserted) = enqueue_mutation_on_tx(
@@ -444,7 +519,7 @@ fn execute_expunge_approval_tx(
             &idempotency_key,
             &account_id,
             &source_folder,
-            MutationAction::Expunge,
+            mutation_action,
             &serde_json::to_string(&sorted_ids)?,
             &serde_json::to_string(&sorted_uids)?,
             Some(audit_id),
@@ -454,14 +529,36 @@ fn execute_expunge_approval_tx(
 
         if was_inserted {
             for message_id in &sorted_ids {
-                tx.execute(
-                    "UPDATE messages
-                     SET folder_role = 'expunged',
-                         is_deleted_local = 1,
-                         cleaned_at = COALESCE(cleaned_at, ?2)
-                     WHERE id = ?1",
-                    params![message_id, now_secs],
-                )?;
+                if cleanup_action == CleanupAction::Trash {
+                    tx.execute(
+                        "UPDATE messages
+                         SET folder_role = ?2,
+                             is_deleted_local = ?3,
+                             cleaned_at = COALESCE(cleaned_at, ?4),
+                             remote_uid_valid = 0
+                         WHERE id = ?1",
+                        params![
+                            message_id,
+                            target_role,
+                            is_deleted_local,
+                            now_secs
+                        ],
+                    )?;
+                } else {
+                    tx.execute(
+                        "UPDATE messages
+                         SET folder_role = ?2,
+                             is_deleted_local = ?3,
+                             cleaned_at = COALESCE(cleaned_at, ?4)
+                         WHERE id = ?1",
+                        params![
+                            message_id,
+                            target_role,
+                            is_deleted_local,
+                            now_secs
+                        ],
+                    )?;
+                }
                 tx.execute(
                     "UPDATE analysis_records
                      SET cleaned_at = COALESCE(cleaned_at, ?2)
@@ -475,7 +572,7 @@ fn execute_expunge_approval_tx(
                     params![
                         format!("beh-{}", Uuid::new_v4()),
                         message_id,
-                        MessageBehaviorAction::Deleted.as_str(),
+                        beh_action.as_str(),
                         now_secs,
                     ],
                 )?;
@@ -525,7 +622,8 @@ fn execute_expunge_approval_tx(
         status: BatchApprovalResultStatus::Executed,
         os_auth_verified,
         message: format!(
-            "executed expunge for {executed_count} message(s) (skipped {skipped_count} protected)"
+            "executed {} for {executed_count} message(s) (skipped {skipped_count} protected)",
+            cleanup_action.as_str()
         ),
     })
 }
@@ -693,10 +791,12 @@ fn apply_distillation_approval_payload_tx(
                 "approved unsubscribe / silence recommendation".to_owned(),
             ))
         }
-        _ => Ok((
-            BatchApprovalResultStatus::Approved,
-            ApprovalStatus::Approved,
-            "proposal approved".to_owned(),
+        unknown => Ok((
+            BatchApprovalResultStatus::Failed,
+            ApprovalStatus::PendingBatchReview,
+            format!(
+                "fail-closed: unsupported distillation proposalType `{unknown}`"
+            ),
         )),
     }
 }

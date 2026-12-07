@@ -10,11 +10,16 @@ pub const FORMAL_APP_DIR_NAME: &str = "Tuulik.app";
 pub const FORMAL_BUNDLE_ID: &str = "io.github.jsonlee12138.tuulik";
 pub const FORMAL_DISPLAY_NAME: &str = "Tuulik";
 
+pub const BETA_APP_DIR_NAME: &str = "Tuulik Beta.app";
+pub const BETA_BUNDLE_ID: &str = "io.github.jsonlee12138.tuulik.beta";
+pub const BETA_DISPLAY_NAME: &str = "Tuulik Beta";
+
 pub const DEV_APP_DIR_NAME: &str = "Tuulik Dev.app";
 pub const DEV_BUNDLE_ID: &str = "io.github.jsonlee12138.tuulik.dev";
 pub const DEV_DISPLAY_NAME: &str = "Tuulik Dev";
 
 const EXECUTABLE_NAME: &str = "tuulik-app";
+const SIBLING_EXECUTABLES: [&str; 2] = ["tuulik-daemon", "tuulik"];
 const LSREGISTER_PATH: &str = "/System/Library/Frameworks/\
     CoreServices.framework/Frameworks/LaunchServices.framework/Support/\
     lsregister";
@@ -36,8 +41,62 @@ const ICONSET_SIZES: [(&str, u32); 10] = [
 
 const ICO_FRAME_SIZES: [u32; 4] = [16, 32, 48, 256];
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum BundleChannel {
+    #[default]
+    Dev,
+    Beta,
+    Stable,
+}
+
+impl BundleChannel {
+    fn parse(raw: &str) -> Result<Self, String> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "dev" => Ok(Self::Dev),
+            "beta" => Ok(Self::Beta),
+            "stable" => Ok(Self::Stable),
+            other => Err(format!(
+                "unsupported --channel `{other}` (expected `dev`, `beta`, or `stable`)"
+            )),
+        }
+    }
+
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Dev => "dev",
+            Self::Beta => "beta",
+            Self::Stable => "stable",
+        }
+    }
+
+    const fn app_dir_name(self) -> &'static str {
+        match self {
+            Self::Dev => DEV_APP_DIR_NAME,
+            Self::Beta => BETA_APP_DIR_NAME,
+            Self::Stable => FORMAL_APP_DIR_NAME,
+        }
+    }
+
+    const fn bundle_id(self) -> &'static str {
+        match self {
+            Self::Dev => DEV_BUNDLE_ID,
+            Self::Beta => BETA_BUNDLE_ID,
+            Self::Stable => FORMAL_BUNDLE_ID,
+        }
+    }
+
+    const fn display_name(self) -> &'static str {
+        match self {
+            Self::Dev => DEV_DISPLAY_NAME,
+            Self::Beta => BETA_DISPLAY_NAME,
+            Self::Stable => FORMAL_DISPLAY_NAME,
+        }
+    }
+}
+
 #[derive(Debug, Default, PartialEq, Eq)]
 struct BundleOptions {
+    channel: BundleChannel,
     install: bool,
     sign_identity: Option<String>,
     skip_web_build: bool,
@@ -222,9 +281,19 @@ fn parse_bundle_options(args: &[String]) -> Result<BundleOptions, String> {
     let mut options = BundleOptions::default();
     let mut iter = args.iter();
     while let Some(arg) = iter.next() {
+        if let Some(val) = arg.strip_prefix("--channel=") {
+            options.channel = BundleChannel::parse(val)?;
+            continue;
+        }
         match arg.as_str() {
             "--install" => options.install = true,
             "--skip-web-build" => options.skip_web_build = true,
+            "--channel" => {
+                let raw = iter.next().ok_or_else(|| {
+                    "--channel requires `dev`, `beta`, or `stable`".to_owned()
+                })?;
+                options.channel = BundleChannel::parse(raw)?;
+            }
             "--sign" => {
                 let id = iter.next().ok_or_else(|| {
                     "--sign requires a signing identity".to_owned()
@@ -276,14 +345,18 @@ pub fn bundle(args: &[String]) -> Result<(), String> {
     run_required_tool(
         Command::new(&cargo)
             .current_dir(&root)
+            .env("TUULIK_RELEASE_CHANNEL", options.channel.as_str())
             .args([
                 "build",
                 "--release",
                 "--locked",
                 "-p",
                 "tuulik-app",
+                "-p",
+                "tuulik-daemon",
+                "--bins",
                 "--features",
-                "custom-protocol",
+                "tuulik-app/custom-protocol",
                 "--target-dir",
             ])
             .arg(&target_dir),
@@ -291,21 +364,28 @@ pub fn bundle(args: &[String]) -> Result<(), String> {
     )?;
 
     let out_dir = target_dir.join("bundle");
-    let app_bundle = out_dir.join(FORMAL_APP_DIR_NAME);
-    let binary_src = target_dir.join("release").join(EXECUTABLE_NAME);
+    let app_dir_name = options.channel.app_dir_name();
+    let app_bundle = out_dir.join(app_dir_name);
+    let release_dir = target_dir.join("release");
+    let binary_src = release_dir.join(EXECUTABLE_NAME);
+    let sibling_bins: Vec<PathBuf> = SIBLING_EXECUTABLES
+        .iter()
+        .map(|name| release_dir.join(name))
+        .collect();
     assemble_macos_bundle(
         &root,
         &app_bundle,
         &binary_src,
-        FORMAL_BUNDLE_ID,
-        FORMAL_DISPLAY_NAME,
+        &sibling_bins,
+        options.channel.bundle_id(),
+        options.channel.display_name(),
         version,
         true,
         options.sign_identity.as_deref(),
     )?;
 
     if options.install {
-        install_macos_bundle(&app_bundle)?;
+        install_macos_bundle(&app_bundle, app_dir_name)?;
     }
 
     println!("{}", app_bundle.display());
@@ -328,17 +408,33 @@ pub fn dev_app(args: &[String]) -> Result<(), String> {
     run_required_tool(
         Command::new(&cargo)
             .current_dir(&root)
-            .args(["build", "--locked", "-p", "tuulik-app", "--target-dir"])
+            .env("TUULIK_RELEASE_CHANNEL", "dev")
+            .args([
+                "build",
+                "--locked",
+                "-p",
+                "tuulik-app",
+                "-p",
+                "tuulik-daemon",
+                "--bins",
+                "--target-dir",
+            ])
             .arg(&target_dir),
         &cargo,
     )?;
 
     let dev_bundle = target_dir.join("dev-bundle").join(DEV_APP_DIR_NAME);
-    let binary_src = target_dir.join("debug").join(EXECUTABLE_NAME);
+    let debug_dir = target_dir.join("debug");
+    let binary_src = debug_dir.join(EXECUTABLE_NAME);
+    let sibling_bins: Vec<PathBuf> = SIBLING_EXECUTABLES
+        .iter()
+        .map(|name| debug_dir.join(name))
+        .collect();
     assemble_macos_bundle(
         &root,
         &dev_bundle,
         &binary_src,
+        &sibling_bins,
         DEV_BUNDLE_ID,
         DEV_DISPLAY_NAME,
         version,
@@ -381,6 +477,7 @@ fn assemble_macos_bundle(
     root: &Path,
     app_bundle: &Path,
     binary_src: &Path,
+    sibling_bins: &[PathBuf],
     bundle_id: &str,
     display_name: &str,
     version: &str,
@@ -392,6 +489,14 @@ fn assemble_macos_bundle(
             "compiled binary missing at `{}`",
             binary_src.display()
         ));
+    }
+    for sibling in sibling_bins {
+        if !sibling.is_file() {
+            return Err(format!(
+                "compiled sibling binary missing at `{}`",
+                sibling.display()
+            ));
+        }
     }
     let icns_src = root.join("crates/tuulik-app/icons/icon.icns");
     if !icns_src.is_file() {
@@ -411,7 +516,8 @@ fn assemble_macos_bundle(
         })?;
     }
 
-    // Copy as a real file (never a symlink) so codesign seals the executable.
+    // Copy all binaries as real files (never symlinks) so codesign seals every executable.
+    let mut installed_bins = Vec::with_capacity(1 + sibling_bins.len());
     let binary_dst = macos_dir.join(EXECUTABLE_NAME);
     fs::copy(binary_src, &binary_dst).map_err(|err| {
         format!(
@@ -420,11 +526,33 @@ fn assemble_macos_bundle(
             binary_dst.display()
         )
     })?;
+    installed_bins.push(binary_dst);
+
+    for sibling in sibling_bins {
+        let Some(file_name) = sibling.file_name() else {
+            return Err(format!(
+                "sibling binary path missing filename: `{}`",
+                sibling.display()
+            ));
+        };
+        let dst = macos_dir.join(file_name);
+        fs::copy(sibling, &dst).map_err(|err| {
+            format!(
+                "cannot copy `{}` to `{}`: {err}",
+                sibling.display(),
+                dst.display()
+            )
+        })?;
+        installed_bins.push(dst);
+    }
+
     if strip_symbols {
-        run_required_tool(
-            Command::new("strip").arg("-x").arg(&binary_dst),
-            "strip",
-        )?;
+        for bin in &installed_bins {
+            run_required_tool(
+                Command::new("strip").arg("-x").arg(bin),
+                "strip",
+            )?;
+        }
     }
 
     let plist_path = contents.join("Info.plist");
@@ -451,14 +579,31 @@ fn assemble_macos_bundle(
         )
     })?;
 
-    sign_bundle(app_bundle, sign_identity)?;
+    sign_bundle(app_bundle, &installed_bins, sign_identity)?;
     Ok(())
 }
 
 fn sign_bundle(
     app_bundle: &Path,
+    installed_bins: &[PathBuf],
     identity: Option<&str>,
 ) -> Result<(), String> {
+    for bin in installed_bins {
+        let mut cmd = Command::new("codesign");
+        cmd.arg("--force");
+        match identity {
+            Some(id) => {
+                cmd.args(["--timestamp", "--options", "runtime", "--sign"])
+                    .arg(id);
+            }
+            None => {
+                cmd.args(["--sign", "-"]);
+            }
+        }
+        cmd.arg(bin);
+        run_required_tool(&mut cmd, "codesign")?;
+    }
+
     let mut cmd = Command::new("codesign");
     cmd.arg("--force");
     match identity {
@@ -481,7 +626,10 @@ fn sign_bundle(
     )
 }
 
-fn install_macos_bundle(staging_bundle: &Path) -> Result<(), String> {
+fn install_macos_bundle(
+    staging_bundle: &Path,
+    app_dir_name: &str,
+) -> Result<(), String> {
     let dest_dir = resolve_install_app_dir()?;
     fs::create_dir_all(&dest_dir).map_err(|err| {
         format!(
@@ -489,7 +637,7 @@ fn install_macos_bundle(staging_bundle: &Path) -> Result<(), String> {
             dest_dir.display()
         )
     })?;
-    let dest_bundle = dest_dir.join(FORMAL_APP_DIR_NAME);
+    let dest_bundle = dest_dir.join(app_dir_name);
 
     let _ = Command::new(LSREGISTER_PATH)
         .arg("-u")
@@ -663,15 +811,54 @@ mod tests {
     fn parses_bundle_and_dev_app_flags() {
         assert_eq!(
             parse_bundle_options(&args(&["--install", "--skip-web-build"]))
-                .expect("valid bundle flags"),
+                .expect("valid default dev bundle flags"),
             BundleOptions {
+                channel: BundleChannel::Dev,
                 install: true,
                 sign_identity: None,
                 skip_web_build: true,
             }
         );
+        assert_eq!(
+            parse_bundle_options(&args(&["--channel", "beta", "--install"]))
+                .expect("valid beta bundle flags"),
+            BundleOptions {
+                channel: BundleChannel::Beta,
+                install: true,
+                sign_identity: None,
+                skip_web_build: false,
+            }
+        );
+        assert_eq!(
+            parse_bundle_options(&args(&["--channel=stable"]))
+                .expect("valid stable bundle flags"),
+            BundleOptions {
+                channel: BundleChannel::Stable,
+                install: false,
+                sign_identity: None,
+                skip_web_build: false,
+            }
+        );
+        assert!(parse_bundle_options(&args(&["--channel", "canary"])).is_err());
+        assert!(parse_bundle_options(&args(&["--channel"])).is_err());
         assert!(parse_bundle_options(&args(&["--sign", ""])).is_err());
         assert!(parse_bundle_options(&args(&["--bogus"])).is_err());
+
+        assert_eq!(BundleChannel::Dev.app_dir_name(), "Tuulik Dev.app");
+        assert_eq!(BundleChannel::Beta.app_dir_name(), "Tuulik Beta.app");
+        assert_eq!(BundleChannel::Stable.app_dir_name(), "Tuulik.app");
+        assert_eq!(
+            BundleChannel::Dev.bundle_id(),
+            "io.github.jsonlee12138.tuulik.dev"
+        );
+        assert_eq!(
+            BundleChannel::Beta.bundle_id(),
+            "io.github.jsonlee12138.tuulik.beta"
+        );
+        assert_eq!(
+            BundleChannel::Stable.bundle_id(),
+            "io.github.jsonlee12138.tuulik"
+        );
 
         assert_eq!(
             parse_dev_app_options(&args(&["--no-launch"]))

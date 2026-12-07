@@ -56,7 +56,7 @@ use crate::outbox_worker::{
 use crate::platform::keystore::{
     DesktopKeyStore, FileRootKeyStore, ROOT_KEY_FILE_NAME,
 };
-use crate::platform::{DesktopEnv, DesktopPlatformFactory};
+use crate::platform::{AppChannel, DesktopEnv, DesktopPlatformFactory};
 use crate::quick_reply::{QuickReplyExecutor, SmtpQuickReplyTransport};
 use crate::scheduler::{DaemonScheduler, DistillationScheduleConfig};
 use crate::sync_runner::{AccountSyncExecutor, LiveImapSyncExecutor};
@@ -510,7 +510,13 @@ impl DaemonServer {
         );
         let key_store: Arc<dyn KeyStore> =
             config.key_store_override.clone().unwrap_or_else(|| {
-                Arc::new(DesktopKeyStore::new(config.env.clone()))
+                if config.env.channel == AppChannel::Dev {
+                    Arc::new(FileRootKeyStore::new(
+                        config.data_dir.join(ROOT_KEY_FILE_NAME),
+                    ))
+                } else {
+                    Arc::new(DesktopKeyStore::new(config.env.clone()))
+                }
             });
         adapters.key_store = key_store.clone();
         if let Some(notification_sink) =

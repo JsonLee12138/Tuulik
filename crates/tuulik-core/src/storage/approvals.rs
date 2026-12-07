@@ -3,6 +3,10 @@
 use rusqlite::{OptionalExtension, params};
 
 use super::{Storage, parse_db_enum};
+use crate::approval::{
+    ApprovalPolicyDto, BatchedApprovalPolicy, DEFAULT_PROPOSAL_TTL_SECS,
+    DEFAULT_THRESHOLD_COOLDOWN_SECS,
+};
 use crate::domain::{ApprovalKind, ApprovalSource, ApprovalStatus};
 use crate::dto::{
     ApprovalProposalSummaryDto, NewApprovalProposal, NewAuditLog,
@@ -259,5 +263,94 @@ impl Storage {
             Ok((row.get(0)?, affected.max(0) as u32, row.get(2)?))
         })?;
         rows.collect::<Result<Vec<_>, _>>().map_err(CoreError::from)
+    }
+
+    /// Load the singleton `approval_policy` row from `SQLite`.
+    pub fn get_approval_policy(&self) -> Result<ApprovalPolicyDto, CoreError> {
+        let row = self
+            .conn
+            .query_row(
+                "SELECT
+                    review_windows_json, batch_threshold,
+                    allow_urgent_interactive, urgent_cooldown_secs,
+                    threshold_cooldown_secs, proposal_ttl_secs,
+                    last_urgent_prompt_epoch, last_triggered_window_key,
+                    last_threshold_prompt_epoch, updated_at
+                 FROM approval_policy
+                 WHERE id = 1",
+                [],
+                |r| {
+                    let windows_json: String = r.get(0)?;
+                    let batch_threshold: i64 = r.get(1)?;
+                    let allow_urgent: i64 = r.get(2)?;
+                    let urgent_cd: i64 = r.get(3)?;
+                    let threshold_cd: i64 = r.get(4)?;
+                    let ttl: i64 = r.get(5)?;
+                    let last_urgent: Option<i64> = r.get(6)?;
+                    let last_window: Option<String> = r.get(7)?;
+                    let last_threshold: Option<i64> = r.get(8)?;
+                    let updated_at: i64 = r.get(9)?;
+                    let review_windows: Vec<String> =
+                        serde_json::from_str(&windows_json).unwrap_or_else(
+                            |_| BatchedApprovalPolicy::default().review_windows,
+                        );
+                    Ok(ApprovalPolicyDto {
+                        review_windows,
+                        batch_threshold: batch_threshold.max(0) as u32,
+                        allow_urgent_interactive: allow_urgent != 0,
+                        urgent_cooldown_secs: urgent_cd.max(0) as u64,
+                        threshold_cooldown_secs: if threshold_cd >= 0 {
+                            threshold_cd as u64
+                        } else {
+                            DEFAULT_THRESHOLD_COOLDOWN_SECS
+                        },
+                        proposal_ttl_secs: if ttl > 0 {
+                            ttl as u64
+                        } else {
+                            DEFAULT_PROPOSAL_TTL_SECS
+                        },
+                        last_urgent_prompt_epoch: last_urgent
+                            .filter(|&v| v >= 0)
+                            .map(|v| v as u64),
+                        last_triggered_window_key: last_window,
+                        last_threshold_prompt_epoch: last_threshold
+                            .filter(|&v| v >= 0)
+                            .map(|v| v as u64),
+                        updated_at,
+                    })
+                },
+            )
+            .optional()?;
+        Ok(row.unwrap_or_default())
+    }
+
+    /// Persist [`BatchedApprovalPolicy`] fields into the singleton
+    /// `approval_policy` row while preserving runtime cooldown/window markers.
+    pub fn save_batched_approval_policy(
+        &self,
+        policy: &BatchedApprovalPolicy,
+        updated_at: i64,
+    ) -> Result<ApprovalPolicyDto, CoreError> {
+        let windows_json = serde_json::to_string(&policy.review_windows)?;
+        self.conn.execute(
+            "INSERT INTO approval_policy (
+                id, review_windows_json, batch_threshold,
+                allow_urgent_interactive, urgent_cooldown_secs, updated_at
+            ) VALUES (1, ?1, ?2, ?3, ?4, ?5)
+            ON CONFLICT(id) DO UPDATE SET
+                review_windows_json = excluded.review_windows_json,
+                batch_threshold = excluded.batch_threshold,
+                allow_urgent_interactive = excluded.allow_urgent_interactive,
+                urgent_cooldown_secs = excluded.urgent_cooldown_secs,
+                updated_at = excluded.updated_at",
+            params![
+                windows_json,
+                i64::from(policy.batch_threshold),
+                i32::from(policy.allow_urgent_interactive),
+                i64::try_from(policy.urgent_cooldown_secs).unwrap_or(i64::MAX),
+                updated_at,
+            ],
+        )?;
+        self.get_approval_policy()
     }
 }
