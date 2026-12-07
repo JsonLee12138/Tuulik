@@ -23,29 +23,33 @@ use tauri::{
     Emitter, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder, WindowEvent,
 };
 use tokio::sync::broadcast::error::RecvError;
-use tuulik_daemon::DaemonEvent;
+use tuulik_core::ApprovalReviewTrigger;
+use tuulik_daemon::{DaemonEvent, IpcClient, OpenApprovalReviewResponseDto};
 
 use crate::commands::{
-    AppState, consume_pending_notification_target, copy_message_otp,
-    create_account, delete_account, delete_credential, delete_rule,
-    detect_mail_provider, execute_cleanup, get_ai_config,
-    get_ai_routing_status, get_analysis_stats, get_autostart_status,
-    get_daemon_status, get_folder_counts, get_message_detail,
-    get_notification_policy, get_os_notification_permission_status,
-    get_outbound_reply, list_accounts, list_audit_logs, list_categories,
-    list_credentials, list_digest_batch_messages, list_distillation_runs,
+    AppState, ApprovalReviewWakePayload, consume_pending_approval_review,
+    consume_pending_notification_target, copy_message_otp, create_account,
+    delete_account, delete_credential, delete_rule, detect_mail_provider,
+    execute_cleanup, get_ai_config, get_ai_routing_status, get_analysis_stats,
+    get_approval_policy, get_autostart_status, get_daemon_status,
+    get_folder_counts, get_message_detail, get_notification_policy,
+    get_os_notification_permission_status, get_outbound_reply, list_accounts,
+    list_audit_logs, list_categories, list_credentials,
+    list_digest_batch_messages, list_distillation_runs,
     list_folder_sync_states, list_messages, list_pending_approvals, list_rules,
     mark_message_read, mark_message_triage, mark_not_spam, plan_cleanup,
     probe_ai_slot, record_message_behavior, report_spam,
     request_os_notification_permission, resolve_approval_batch,
     restore_messages, rollback_distillation_run, run_distillation,
-    save_ai_config, save_credential, save_notification_policy, search_messages,
-    send_quick_reply, set_autostart_enabled, set_message_starred,
-    start_oauth_login, test_account_connection, trigger_account_sync,
-    undo_audit_action, unsubscribe_sender,
+    save_ai_config, save_approval_policy, save_credential,
+    save_notification_policy, search_messages, send_quick_reply,
+    set_autostart_enabled, set_message_starred, start_oauth_login,
+    test_account_connection, trigger_account_sync, undo_audit_action,
+    unsubscribe_sender,
 };
-use crate::embedded_runtime::EmbeddedDaemonBridge;
-use crate::ipc_client::DaemonBridge;
+use crate::daemon_launcher::{DaemonLaunchConfig, DaemonLauncher};
+use crate::embedded_runtime::{EmbeddedDaemonBridge, EmbeddedDaemonError};
+use crate::ipc_client::{DaemonBridge, LiveDaemonBridge};
 use crate::lifecycle::{
     CloseDecision, ExitDecision, MAIN_WINDOW_LABEL, OpenWindowAction, TRAY_ID,
     TRAY_MENU_OPEN_MAIN, TRAY_MENU_QUIT, TRAY_MENU_STATUS, TRAY_MENU_SYNC_ALL,
@@ -182,6 +186,9 @@ pub fn build_tauri_app(state: AppState) -> tauri::Builder<tauri::Wry> {
             copy_message_otp,
             list_audit_logs,
             undo_audit_action,
+            get_approval_policy,
+            save_approval_policy,
+            consume_pending_approval_review,
         ])
 }
 
@@ -195,15 +202,126 @@ pub fn tauri_context() -> tauri::Context<tauri::Wry> {
 }
 
 /// Launch the Tuulik Tauri v2 desktop shell with in-process embedded daemon
-/// runtime (`EmbeddedDaemonBridge`, ADR-004).
+/// runtime (`EmbeddedDaemonBridge`, ADR-004), supporting `--confirm-cleanup`
+/// single-instance wake fallback.
 pub fn run() -> Result<(), Box<dyn std::error::Error>> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    run_with_args(&args)
+}
+
+/// Execute `tuulik-app` with explicit CLI arguments (supporting
+/// `--confirm-cleanup` single-instance wake when another instance holds
+/// `daemon.lock`).
+pub fn run_with_args(
+    args: &[String],
+) -> Result<(), Box<dyn std::error::Error>> {
+    let confirm_cleanup = args.iter().any(|arg| arg == "--confirm-cleanup");
     let notification_sink = GuiNotificationSink::new();
-    let bridge =
-        Arc::new(EmbeddedDaemonBridge::start_default_with_notification_sink(
-            notification_sink.clone(),
-        )?);
-    let state = AppState::with_notification_sink(bridge, notification_sink);
-    run_with_state(state)
+    match EmbeddedDaemonBridge::start_default_with_notification_sink(
+        notification_sink.clone(),
+    ) {
+        Ok(bridge) => {
+            let bridge = Arc::new(bridge);
+            let pending = if confirm_cleanup {
+                let proposal_ids = bridge
+                    .service()
+                    .list_pending_approval_ids()
+                    .unwrap_or_default();
+                let pending_count =
+                    u32::try_from(proposal_ids.len()).unwrap_or(u32::MAX);
+                Some(ApprovalReviewWakePayload {
+                    trigger: ApprovalReviewTrigger::ManualWake,
+                    proposal_ids,
+                    pending_count,
+                    urgent: false,
+                })
+            } else {
+                None
+            };
+            let state =
+                AppState::with_notification_sink(bridge, notification_sink);
+            if let Some(payload) = pending {
+                state.set_pending_approval_review(payload);
+            }
+            run_with_state(state)
+        }
+        Err(EmbeddedDaemonError::AlreadyRunning { .. }) if confirm_cleanup => {
+            match wake_existing_instance_for_confirm_cleanup()? {
+                ConfirmCleanupWakeOutcome::WokeExistingGui => Ok(()),
+                ConfirmCleanupWakeOutcome::NeedsExternalGuiBridge {
+                    proposal_ids,
+                    pending_count,
+                } => {
+                    let launch_cfg = DaemonLaunchConfig::default_for_host()?;
+                    let bridge = LiveDaemonBridge::new_external(
+                        DaemonLauncher::new(launch_cfg),
+                    );
+                    let state = AppState::with_notification_sink(
+                        Arc::new(bridge),
+                        notification_sink,
+                    );
+                    state.set_pending_approval_review(
+                        ApprovalReviewWakePayload {
+                            trigger: ApprovalReviewTrigger::ManualWake,
+                            proposal_ids,
+                            pending_count,
+                            urgent: false,
+                        },
+                    );
+                    run_with_state(state)
+                }
+            }
+        }
+        Err(err) => Err(Box::new(err)),
+    }
+}
+
+/// Resolution of `tuulik-app --confirm-cleanup` when another process already
+/// holds `daemon.lock`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ConfirmCleanupWakeOutcome {
+    WokeExistingGui,
+    NeedsExternalGuiBridge {
+        proposal_ids: Vec<String>,
+        pending_count: u32,
+    },
+}
+
+/// Map `ui.open_approval_review` result to a `--confirm-cleanup` action.
+///
+/// Determines whether an active GUI shell already received the wake event
+/// (`true`) or an external headless `tuulik-daemon` has zero GUI subscribers.
+pub fn decide_confirm_cleanup_outcome(
+    resp: &OpenApprovalReviewResponseDto,
+) -> ConfirmCleanupWakeOutcome {
+    if resp.gui_subscribed {
+        ConfirmCleanupWakeOutcome::WokeExistingGui
+    } else {
+        ConfirmCleanupWakeOutcome::NeedsExternalGuiBridge {
+            proposal_ids: resp.proposal_ids.clone(),
+            pending_count: resp.pending_count,
+        }
+    }
+}
+
+/// Wake an active desktop instance or detect an external headless daemon.
+///
+/// Calls `ui.open_approval_review` over authenticated Local IPC when
+/// `--confirm-cleanup` hits `EmbeddedDaemonError::AlreadyRunning`.
+pub fn wake_existing_instance_for_confirm_cleanup()
+-> Result<ConfirmCleanupWakeOutcome, String> {
+    let launch_cfg = DaemonLaunchConfig::default_for_host()
+        .map_err(|err| err.to_string())?;
+    let mut client = IpcClient::connect_from_data_dir(
+        &launch_cfg.endpoint,
+        &launch_cfg.data_dir,
+        "tuulik-confirm-cleanup",
+    )
+    .map_err(|err| err.to_string())?;
+    let resp = client
+        .open_approval_review()
+        .map_err(|err| err.to_string())?;
+    Ok(decide_confirm_cleanup_outcome(&resp))
 }
 
 /// Build and run the Tauri event loop using `state`, keeping the process alive
@@ -363,6 +481,37 @@ fn spawn_daemon_event_forwarder(
         loop {
             match rx.recv().await {
                 Ok(evt) => {
+                    if let DaemonEvent::ApprovalReviewRequested {
+                        trigger,
+                        ref proposal_ids,
+                        pending_count,
+                        urgent,
+                    } = evt
+                    {
+                        let state = app_handle.state::<AppState>();
+                        state.set_pending_approval_review(
+                            ApprovalReviewWakePayload {
+                                trigger,
+                                proposal_ids: proposal_ids.clone(),
+                                pending_count,
+                                urgent,
+                            },
+                        );
+                        let app_for_ui = app_handle.clone();
+                        let evt_for_emit = evt.clone();
+                        let _ = app_handle.run_on_main_thread(move || {
+                            if let Some(window) =
+                                open_or_recreate_main_window(&app_for_ui)
+                            {
+                                let _ = window.show();
+                                let _ = window.set_focus();
+                            }
+                            crate::notifications::bring_app_to_foreground();
+                            let _ = app_for_ui
+                                .emit(EVENT_DAEMON_EVENT, &evt_for_emit);
+                        });
+                        continue;
+                    }
                     let should_refresh_tray = matches!(
                         evt,
                         DaemonEvent::MailArrived(_)

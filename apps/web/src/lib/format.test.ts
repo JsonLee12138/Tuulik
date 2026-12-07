@@ -95,9 +95,9 @@ describe("Presentation format helpers", () => {
     expect(isDestructiveApprovalKind("highRiskUnsubscribe")).toBe(false);
     expect(isDestructiveApprovalKind("highRiskRuleChange")).toBe(false);
 
-    expect(getApprovalSourceLabel("mcpClient")).toBe("MCP 客户端");
+    expect(getApprovalSourceLabel("mcpClient")).toBe("外部智能助手");
     expect(getApprovalSourceLabel("daemonDistill")).toBe("自动蒸馏");
-    expect(getApprovalSourceLabel("bulkCleanup")).toBe("批量清理护栏");
+    expect(getApprovalSourceLabel("bulkCleanup")).toBe("批量清理保护");
     expect(getApprovalSourceLabel("userWorkflow")).toBe("用户工作流");
     expect(getApprovalSourceLabel("customSource")).toBe("customSource");
 

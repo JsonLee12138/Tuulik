@@ -37,6 +37,7 @@ import {
 } from "@/lib/format";
 import { getLocalizedCategoryName } from "@/lib/i18n-labels";
 import { cn } from "@/lib/utils";
+import { RecentAuditLogsCard } from "./recent-audit-logs-card";
 import { useDeleteRule, useRules } from "@/services/queries/ai-settings";
 import { sanitizeCredentialError } from "@/services/queries/credentials";
 import { useCategories } from "@/services/queries/workbench";
@@ -537,6 +538,9 @@ export function RulesMemoryPanel({ daemonStatus }: RulesMemoryPanelProps) {
         </CardHeader>
         <CardContent className="px-4 py-0" />
       </Card>
+
+      {/* Recent Audit Logs & One-Click Undo */}
+      <RecentAuditLogsCard />
     </div>
   );
 }

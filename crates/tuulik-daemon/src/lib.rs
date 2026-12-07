@@ -4,6 +4,7 @@
 //! IPC dispatch.
 
 pub mod account_probe;
+pub mod approval_scheduler;
 pub mod autostart;
 pub mod distill_scheduler;
 pub mod idle_fsm;
@@ -35,6 +36,13 @@ pub use crate::account_probe::{
     AccountConnectionTester, BoxConnectionTestFuture,
     DEFAULT_CONNECTION_PROBE_TIMEOUT, LiveAccountConnectionTester,
 };
+pub use crate::approval_scheduler::{
+    ApprovalClock, ApprovalClockSnapshot, ApprovalGuiLauncher,
+    ApprovalSchedulerHandle, ConfirmCleanupLaunchPlan,
+    DEFAULT_APPROVAL_POLL_INTERVAL, SiblingAppConfirmCleanupLauncher,
+    SystemApprovalClock, build_confirm_cleanup_launch_plan,
+    spawn_approval_scheduler_loop,
+};
 pub use crate::autostart::{
     AutostartAdapter, AutostartCommandRunner, AutostartFactory, AutostartFs,
     AutostartRegistrationState, AutostartSpec, CommandOutput,
@@ -55,8 +63,9 @@ pub use crate::ipc::{
     IPC_PROTOCOL_VERSION, IPC_TOKEN_FILE_NAME, IpcAuthAck, IpcAuthHello,
     IpcClient, IpcDispatcher, IpcEndpoint, IpcError, IpcMcpCallRequest,
     IpcMcpToolOutcome, IpcRequest, IpcResponse, MAX_IPC_FRAME_BYTES,
-    MAX_SOCKET_PATH_BYTES, generate_and_write_ipc_token, read_bounded_line,
-    read_ipc_token, write_bounded_line,
+    MAX_SOCKET_PATH_BYTES, OpenApprovalReviewResponseDto,
+    generate_and_write_ipc_token, read_bounded_line, read_ipc_token,
+    write_bounded_line,
 };
 pub use crate::lock::{DAEMON_LOCK_FILE_NAME, InstanceLock};
 pub use crate::mcp_backend::{HybridMcpBackend, HybridMcpConfig};
@@ -97,10 +106,10 @@ pub use crate::sync_supervisor::{
     AccountRuntimeStatus, AlwaysReachableProbe, BACKGROUND_ERROR_COOLDOWN,
     DEFAULT_EVENT_BUS_CAPACITY, DEFAULT_MANUAL_SYNC_TIMEOUT,
     DEFAULT_POLL_FALLBACK_INTERVAL, DEFAULT_WAKE_CHECK_INTERVAL, DaemonEvent,
-    DaemonEventBus, FolderSyncPhase, MANUAL_OS_DEBOUNCE, NetworkProbe,
-    SupervisorConfig, SupervisorSignal, SupervisorSnapshot, SyncErrorNotifier,
-    SyncSupervisor, SyncSupervisorHandle, classify_mail_error_zh,
-    sanitize_raw_error_zh,
+    DaemonEventBus, FolderSyncPhase, GuiEventSubscription, MANUAL_OS_DEBOUNCE,
+    NetworkProbe, SupervisorConfig, SupervisorSignal, SupervisorSnapshot,
+    SyncErrorNotifier, SyncSupervisor, SyncSupervisorHandle,
+    classify_mail_error_zh, sanitize_raw_error_zh,
 };
 pub use crate::tray::{
     TRAY_ITEM_AUTOSTART, TRAY_ITEM_OPEN_MAIN, TRAY_ITEM_QUIT, TRAY_ITEM_STATUS,

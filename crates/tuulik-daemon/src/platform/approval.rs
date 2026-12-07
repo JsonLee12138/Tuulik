@@ -35,4 +35,8 @@ impl ApprovalPrompter for DesktopApprovalPrompter {
             proposals.len()
         )))
     }
+
+    fn has_gui_session(&self) -> bool {
+        self.env.has_gui_session()
+    }
 }

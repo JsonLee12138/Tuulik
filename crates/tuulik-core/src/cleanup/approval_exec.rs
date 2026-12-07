@@ -8,17 +8,19 @@ use uuid::Uuid;
 
 use super::guard::{MessageProtectionCheck, evaluate_message_protections_tx};
 use super::outbox::{
-    ExpungeCleanupApprovalPayload, compute_mutation_idempotency_key,
-    enqueue_mutation_on_tx,
+    ExpungeCleanupApprovalPayload, McpHighRiskUnsubscribePayload,
+    compute_mutation_idempotency_key, enqueue_mutation_on_tx,
 };
 use crate::distillation::DistillationApprovalPayload;
 use crate::domain::{
-    ApprovalKind, ApprovalStatus, RuleMatchType, RuleSource, Urgency,
+    ApprovalKind, ApprovalSource, ApprovalStatus, RuleMatchType, RuleSource,
+    Urgency,
 };
 use crate::dto::ApprovalDecisionDto;
 use crate::dto_phase3b_4a::{
     BatchApprovalItemResultDto, BatchApprovalResultStatus, CleanupAction,
-    MessageBehaviorAction, MutationAction,
+    MessageBehaviorAction, MessageUnsubscribeInfo, MutationAction,
+    UnsubscribeSenderResponseDto, UnsubscribeStatus,
 };
 use crate::error::CoreError;
 use crate::service::format_unix_rfc3339;
@@ -33,6 +35,23 @@ pub(crate) enum PreparedApprovalContext {
         record: ApprovalRecord,
         decision: ApprovalDecisionDto,
     },
+}
+
+/// Prepared MCP `high_risk_unsubscribe` proposal ready to execute RFC 8058
+/// HTTP unsubscribe outside the `SQLite` lock under `IpcDispatcher`'s per-
+/// `proposal_id` in-flight guard.
+#[derive(Clone, Debug)]
+pub struct PreparedMcpUnsubscribe {
+    pub record: ApprovalRecord,
+    pub unsubscribe_info: MessageUnsubscribeInfo,
+    pub reviewer_note: Option<String>,
+}
+
+/// Outcome of preparing an MCP `high_risk_unsubscribe` decision.
+#[derive(Clone, Debug)]
+pub enum McpUnsubscribePrepareOutcome {
+    Ready(Box<PreparedMcpUnsubscribe>),
+    ImmediateOutcome(BatchApprovalItemResultDto),
 }
 
 impl Storage {
@@ -238,8 +257,7 @@ impl Storage {
                     &audit_id,
                 )
             }
-            ApprovalKind::HighRiskRuleChange
-            | ApprovalKind::HighRiskUnsubscribe => execute_distill_approval_tx(
+            ApprovalKind::HighRiskRuleChange => execute_distill_approval_tx(
                 tx,
                 record,
                 reviewer_note,
@@ -248,6 +266,282 @@ impl Storage {
                 &resolved_at,
                 &audit_id,
             ),
+            ApprovalKind::HighRiskUnsubscribe => {
+                if record.summary.source == ApprovalSource::McpClient {
+                    Ok(BatchApprovalItemResultDto {
+                        proposal_id: record.summary.id.clone(),
+                        status: BatchApprovalResultStatus::Failed,
+                        os_auth_verified: false,
+                        message: "fail-closed: MCP high_risk_unsubscribe requires daemon UnsubscribeExecutor"
+                            .to_owned(),
+                    })
+                } else {
+                    execute_distill_approval_tx(
+                        tx,
+                        record,
+                        reviewer_note,
+                        os_auth_verified,
+                        now_secs,
+                        &resolved_at,
+                        &audit_id,
+                    )
+                }
+            }
+        }
+    }
+
+    /// Return whether `proposal_id` is an MCP `high_risk_unsubscribe` proposal
+    /// requiring `IpcDispatcher`'s per-`proposal_id` in-flight guard and
+    /// `UnsubscribeExecutor`.
+    pub fn is_mcp_unsubscribe_proposal(
+        &self,
+        proposal_id: &str,
+    ) -> Result<bool, CoreError> {
+        let Some(record) = self.get_approval(proposal_id)? else {
+            return Ok(false);
+        };
+        Ok(record.summary.kind == ApprovalKind::HighRiskUnsubscribe
+            && record.summary.source == ApprovalSource::McpClient)
+    }
+
+    /// Prepare an MCP `high_risk_unsubscribe` proposal for lock-free HTTP
+    /// execution, expiring stale proposals first and validating status +
+    /// `CleanupGuard` protections.
+    pub fn prepare_mcp_unsubscribe_execution(
+        &mut self,
+        decision: &ApprovalDecisionDto,
+        now_secs: i64,
+    ) -> Result<McpUnsubscribePrepareOutcome, CoreError> {
+        let _ = self.expire_stale_approvals(now_secs)?;
+        let Some(record) = self.get_approval(&decision.proposal_id)? else {
+            return Ok(McpUnsubscribePrepareOutcome::ImmediateOutcome(
+                BatchApprovalItemResultDto {
+                    proposal_id: decision.proposal_id.clone(),
+                    status: BatchApprovalResultStatus::Failed,
+                    os_auth_verified: false,
+                    message: format!(
+                        "approval proposal `{}` not found",
+                        decision.proposal_id
+                    ),
+                },
+            ));
+        };
+
+        if record.status != ApprovalStatus::PendingBatchReview {
+            return Ok(McpUnsubscribePrepareOutcome::ImmediateOutcome(
+                BatchApprovalItemResultDto {
+                    proposal_id: decision.proposal_id.clone(),
+                    status: BatchApprovalResultStatus::Failed,
+                    os_auth_verified: false,
+                    message: format!(
+                        "approval proposal `{}` is already resolved ({})",
+                        decision.proposal_id,
+                        record.status.as_str()
+                    ),
+                },
+            ));
+        }
+
+        if !decision.approved {
+            let outcome = self.reject_approval_item_atomic(
+                &record,
+                decision.reviewer_note.as_deref(),
+                now_secs,
+            )?;
+            return Ok(McpUnsubscribePrepareOutcome::ImmediateOutcome(outcome));
+        }
+
+        if record.summary.kind != ApprovalKind::HighRiskUnsubscribe
+            || record.summary.source != ApprovalSource::McpClient
+        {
+            return Ok(McpUnsubscribePrepareOutcome::ImmediateOutcome(
+                BatchApprovalItemResultDto {
+                    proposal_id: record.summary.id,
+                    status: BatchApprovalResultStatus::Failed,
+                    os_auth_verified: false,
+                    message: "fail-closed: proposal is not an MCP high_risk_unsubscribe".to_owned(),
+                },
+            ));
+        }
+
+        let payload: McpHighRiskUnsubscribePayload = match serde_json::from_str(
+            &record.payload_json,
+        ) {
+            Ok(p) => p,
+            Err(err) => {
+                return Ok(McpUnsubscribePrepareOutcome::ImmediateOutcome(
+                    BatchApprovalItemResultDto {
+                        proposal_id: record.summary.id,
+                        status: BatchApprovalResultStatus::Failed,
+                        os_auth_verified: false,
+                        message: format!(
+                            "fail-closed: invalid MCP unsubscribe payload: {err}"
+                        ),
+                    },
+                ));
+            }
+        };
+
+        let protection = {
+            let tx = self.conn.transaction()?;
+            let checks = evaluate_message_protections_tx(
+                &tx,
+                std::slice::from_ref(&payload.message_id),
+                CleanupAction::Expunge,
+            )?;
+            checks.into_iter().next()
+        };
+        if !matches!(protection, Some(MessageProtectionCheck::Eligible { .. }))
+        {
+            return Ok(McpUnsubscribePrepareOutcome::ImmediateOutcome(
+                BatchApprovalItemResultDto {
+                    proposal_id: record.summary.id,
+                    status: BatchApprovalResultStatus::Failed,
+                    os_auth_verified: false,
+                    message: "fail-closed: message excluded by protection rules or not found".to_owned(),
+                },
+            ));
+        }
+
+        let Some(unsubscribe_info) =
+            self.get_message_unsubscribe_info(&payload.message_id)?
+        else {
+            return Ok(McpUnsubscribePrepareOutcome::ImmediateOutcome(
+                BatchApprovalItemResultDto {
+                    proposal_id: record.summary.id,
+                    status: BatchApprovalResultStatus::Failed,
+                    os_auth_verified: false,
+                    message: format!(
+                        "fail-closed: message `{}` not found for unsubscribe",
+                        payload.message_id
+                    ),
+                },
+            ));
+        };
+
+        Ok(McpUnsubscribePrepareOutcome::Ready(Box::new(
+            PreparedMcpUnsubscribe {
+                record,
+                unsubscribe_info,
+                reviewer_note: decision.reviewer_note.clone(),
+            },
+        )))
+    }
+
+    /// Atomically persist the terminal state (or fail-closed denial audit) of
+    /// an MCP `high_risk_unsubscribe` execution via a CAS `WHERE id = ?1 AND
+    /// status = 'pending_batch_review'` update.
+    pub fn finalize_mcp_unsubscribe_execution(
+        &mut self,
+        prepared: &PreparedMcpUnsubscribe,
+        result: &UnsubscribeSenderResponseDto,
+        now_secs: i64,
+    ) -> Result<BatchApprovalItemResultDto, CoreError> {
+        let proposal_id = &prepared.record.summary.id;
+        let resolved_at = format_unix_rfc3339(now_secs);
+        let audit_id = Uuid::new_v4().to_string();
+        let tx = self.immediate_tx()?;
+
+        match result.status {
+            UnsubscribeStatus::Unsubscribed
+            | UnsubscribeStatus::MailtoRequired => {
+                let (db_status, batch_status, affected_count) =
+                    if result.status == UnsubscribeStatus::Unsubscribed {
+                        (
+                            ApprovalStatus::Executed,
+                            BatchApprovalResultStatus::Executed,
+                            1_i64,
+                        )
+                    } else {
+                        (
+                            ApprovalStatus::Approved,
+                            BatchApprovalResultStatus::Approved,
+                            0_i64,
+                        )
+                    };
+                let affected = tx.execute(
+                    "UPDATE approval_queue
+                     SET status = ?2, resolved_at = ?3, reviewer_note = ?4
+                     WHERE id = ?1 AND status = ?5",
+                    params![
+                        proposal_id,
+                        db_status.as_str(),
+                        resolved_at,
+                        prepared.reviewer_note.as_deref(),
+                        ApprovalStatus::PendingBatchReview.as_str(),
+                    ],
+                )?;
+                if affected == 0 {
+                    return Ok(BatchApprovalItemResultDto {
+                        proposal_id: proposal_id.clone(),
+                        status: BatchApprovalResultStatus::Failed,
+                        os_auth_verified: false,
+                        message: format!(
+                            "approval proposal `{proposal_id}` is already resolved"
+                        ),
+                    });
+                }
+                tx.execute(
+                    "INSERT INTO audit_logs (
+                        id, actor, action, affected_count, os_auth_verified,
+                        detail_json, created_at
+                     ) VALUES (?1, 'gui_user', ?2, ?3, 0, ?4, ?5)",
+                    params![
+                        audit_id,
+                        ApprovalKind::HighRiskUnsubscribe.as_str(),
+                        affected_count,
+                        serde_json::json!({
+                            "proposalId": proposal_id,
+                            "messageId": prepared.unsubscribe_info.message_id,
+                            "status": db_status.as_str(),
+                            "unsubscribeStatus": result.status,
+                            "method": result.method,
+                            "target": result.target,
+                            "message": result.message,
+                            "reviewerNote": prepared.reviewer_note,
+                        })
+                        .to_string(),
+                        now_secs,
+                    ],
+                )?;
+                tx.commit()?;
+                Ok(BatchApprovalItemResultDto {
+                    proposal_id: proposal_id.clone(),
+                    status: batch_status,
+                    os_auth_verified: false,
+                    message: result.message.clone(),
+                })
+            }
+            UnsubscribeStatus::Unsupported | UnsubscribeStatus::Failed => {
+                tx.execute(
+                    "INSERT INTO audit_logs (
+                        id, actor, action, affected_count, os_auth_verified,
+                        detail_json, created_at
+                     ) VALUES (?1, 'gui_user', 'high_risk_unsubscribe:failed', 0, 0, ?2, ?3)",
+                    params![
+                        audit_id,
+                        serde_json::json!({
+                            "proposalId": proposal_id,
+                            "messageId": prepared.unsubscribe_info.message_id,
+                            "status": ApprovalStatus::PendingBatchReview.as_str(),
+                            "unsubscribeStatus": result.status,
+                            "method": result.method,
+                            "target": result.target,
+                            "message": result.message,
+                            "reviewerNote": prepared.reviewer_note,
+                        })
+                        .to_string(),
+                        now_secs,
+                    ],
+                )?;
+                tx.commit()?;
+                Ok(BatchApprovalItemResultDto {
+                    proposal_id: proposal_id.clone(),
+                    status: BatchApprovalResultStatus::Failed,
+                    os_auth_verified: false,
+                    message: result.message.clone(),
+                })
+            }
         }
     }
 }
@@ -289,17 +583,29 @@ fn execute_distill_approval_tx(
         });
     }
 
-    tx.execute(
+    let updated = tx.execute(
         "UPDATE approval_queue
          SET status = ?2, resolved_at = ?3, reviewer_note = ?4
-         WHERE id = ?1",
+         WHERE id = ?1 AND status = ?5",
         params![
             record.summary.id,
             approval_db_status.as_str(),
             resolved_at,
             reviewer_note,
+            ApprovalStatus::PendingBatchReview.as_str(),
         ],
     )?;
+    if updated == 0 {
+        return Ok(BatchApprovalItemResultDto {
+            proposal_id: record.summary.id.clone(),
+            status: BatchApprovalResultStatus::Failed,
+            os_auth_verified: false,
+            message: format!(
+                "approval proposal `{}` is already resolved",
+                record.summary.id
+            ),
+        });
+    }
     tx.execute(
         "UPDATE distillation_proposals
          SET status = 'applied', resolved_at = ?2
@@ -581,17 +887,29 @@ fn execute_expunge_approval_tx(
         }
     }
 
-    tx.execute(
+    let updated = tx.execute(
         "UPDATE approval_queue
          SET status = ?2, resolved_at = ?3, reviewer_note = ?4
-         WHERE id = ?1",
+         WHERE id = ?1 AND status = ?5",
         params![
             record.summary.id,
             ApprovalStatus::Executed.as_str(),
             resolved_at,
             reviewer_note,
+            ApprovalStatus::PendingBatchReview.as_str(),
         ],
     )?;
+    if updated == 0 {
+        return Ok(BatchApprovalItemResultDto {
+            proposal_id: record.summary.id.clone(),
+            status: BatchApprovalResultStatus::Failed,
+            os_auth_verified: false,
+            message: format!(
+                "approval proposal `{}` is already resolved",
+                record.summary.id
+            ),
+        });
+    }
 
     tx.execute(
         "INSERT INTO audit_logs (

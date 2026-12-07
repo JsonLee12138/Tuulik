@@ -12,15 +12,16 @@ use std::sync::{Arc, Mutex};
 use thiserror::Error;
 use tuulik_core::{
     AccountSummaryDto, AiEngineConfigDto, AiRoutingStatusDto, AnalysisStatsDto,
-    ApprovalProposalSummaryDto, AutostartStatusDto, CategorySummaryDto,
-    CleanupPlanDto, CreateAccountRequest, CredentialSummaryDto,
-    DaemonStatusDto, DeleteAccountResponseDto, DeleteCredentialResponse,
-    DeleteRuleResponseDto, DistillationRunSummaryDto, ExecuteCleanupRequest,
-    ExecuteCleanupResponseDto, FailedReplyDraftDto, FolderCountsDto,
-    ListAuditLogsRequest, ListAuditLogsResponseDto, ListDigestBatchRequest,
-    ListDigestBatchResponseDto, ListDistillationRunsResponseDto,
-    ListFolderSyncStatesRequest, ListFolderSyncStatesResponseDto,
-    ListMessagesRequest, MarkMessageReadResponseDto, MarkMessageTriageRequest,
+    ApprovalPolicyDto, ApprovalProposalSummaryDto, AutostartStatusDto,
+    CategorySummaryDto, CleanupPlanDto, CreateAccountRequest,
+    CredentialSummaryDto, DaemonStatusDto, DeleteAccountResponseDto,
+    DeleteCredentialResponse, DeleteRuleResponseDto, DistillationRunSummaryDto,
+    ExecuteCleanupRequest, ExecuteCleanupResponseDto, FailedReplyDraftDto,
+    FolderCountsDto, ListAuditLogsRequest, ListAuditLogsResponseDto,
+    ListDigestBatchRequest, ListDigestBatchResponseDto,
+    ListDistillationRunsResponseDto, ListFolderSyncStatesRequest,
+    ListFolderSyncStatesResponseDto, ListMessagesRequest,
+    MarkMessageReadResponseDto, MarkMessageTriageRequest,
     MarkMessageTriageResponseDto, MarkNotSpamRequest, MessageDetailDto,
     MessageFolderActionResponseDto, MessageListResponseDto,
     MessageSearchHitDto, NotificationPolicyDto, NotificationSink,
@@ -30,17 +31,17 @@ use tuulik_core::{
     ReportSpamRequest, ResolveApprovalBatchRequest,
     ResolveApprovalBatchResponseDto, RestoreMessagesRequest,
     RollbackDistillationRunResponseDto, RulesListResponseDto,
-    RunDistillationRequest, SaveCredentialRequest, SearchMessagesRequest,
-    SendQuickReplyRequest, SendQuickReplyResponseDto, SetMessageStarredRequest,
-    SetMessageStarredResponseDto, StartOAuthLoginRequest,
-    StartOAuthLoginResponseDto, TestAccountConnectionRequest,
-    TestAccountConnectionResponseDto, TraySyncSummaryDto,
-    TriggerAccountSyncRequest, TriggerSyncResponseDto, TuulikService,
-    UndoAuditActionResponseDto, UnsubscribeSenderResponseDto,
+    RunDistillationRequest, SaveApprovalPolicyRequest, SaveCredentialRequest,
+    SearchMessagesRequest, SendQuickReplyRequest, SendQuickReplyResponseDto,
+    SetMessageStarredRequest, SetMessageStarredResponseDto,
+    StartOAuthLoginRequest, StartOAuthLoginResponseDto,
+    TestAccountConnectionRequest, TestAccountConnectionResponseDto,
+    TraySyncSummaryDto, TriggerAccountSyncRequest, TriggerSyncResponseDto,
+    TuulikService, UndoAuditActionResponseDto, UnsubscribeSenderResponseDto,
 };
 use tuulik_daemon::{
-    DaemonConfig, DaemonEvent, DaemonEventBus, DaemonServer,
-    DaemonServerHandle, IpcDispatcher, IpcEndpoint, IpcError,
+    DaemonConfig, DaemonEventBus, DaemonServer, DaemonServerHandle,
+    GuiEventSubscription, IpcDispatcher, IpcEndpoint, IpcError,
 };
 use zeroize::Zeroizing;
 
@@ -594,6 +595,21 @@ impl DaemonBridge for EmbeddedDaemonBridge {
             .map_err(|err| err.to_string())
     }
 
+    fn get_approval_policy(&self) -> Result<ApprovalPolicyDto, String> {
+        self.dispatcher
+            .get_approval_policy()
+            .map_err(|err| err.to_string())
+    }
+
+    fn save_approval_policy(
+        &self,
+        req: &SaveApprovalPolicyRequest,
+    ) -> Result<ApprovalPolicyDto, String> {
+        self.dispatcher
+            .save_approval_policy(req)
+            .map_err(|err| err.to_string())
+    }
+
     fn get_message_otp_secret(
         &self,
         message_id: &str,
@@ -603,10 +619,8 @@ impl DaemonBridge for EmbeddedDaemonBridge {
             .map_err(|err| err.to_string())
     }
 
-    fn subscribe_events(
-        &self,
-    ) -> Option<tokio::sync::broadcast::Receiver<DaemonEvent>> {
-        self.event_bus.as_ref().map(DaemonEventBus::subscribe)
+    fn subscribe_events(&self) -> Option<GuiEventSubscription> {
+        self.event_bus.as_ref().map(DaemonEventBus::subscribe_gui)
     }
 
     fn shutdown_daemon(&self) -> Result<(), String> {

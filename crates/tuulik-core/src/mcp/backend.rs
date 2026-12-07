@@ -176,12 +176,42 @@ pub fn dispatch_storage_mcp_tool(
     daemon_connected: bool,
     now_secs: Option<i64>,
 ) -> Result<Value, McpToolError> {
+    dispatch_storage_mcp_tool_with_gui(
+        storage,
+        access_mode,
+        name,
+        arguments,
+        daemon_connected,
+        false,
+        now_secs,
+    )
+}
+
+/// Dispatch any L1, L2, or L3 MCP tool against a read-write [`Storage`] handle
+/// with explicit GUI session availability for controlled
+/// `urgentInteractive = true` evaluation (`JSO-393`).
+pub fn dispatch_storage_mcp_tool_with_gui(
+    storage: &mut Storage,
+    access_mode: McpAccessMode,
+    name: &str,
+    arguments: Value,
+    daemon_connected: bool,
+    gui_session_available: bool,
+    now_secs: Option<i64>,
+) -> Result<Value, McpToolError> {
     let ts = now_secs.unwrap_or_else(unix_now_secs);
     let spec = lookup_mcp_tool(name).ok_or_else(|| {
         McpToolError::invalid_params(format!("unknown MCP tool `{name}`"))
     })?;
 
     if spec.tier == McpToolTier::L1ReadOnly {
+        if access_mode == McpAccessMode::ReadWrite
+            && name == "list_pending_approvals"
+        {
+            let _ = storage
+                .expire_stale_approvals(ts)
+                .map_err(|e| McpToolError::from_core(&e))?;
+        }
         return dispatch_storage_l1_tool(storage, name, arguments, ts);
     }
 
@@ -233,25 +263,33 @@ pub fn dispatch_storage_mcp_tool(
                 .map_err(|e| McpToolError::from_core(&e))?;
             to_json_value(&res)
         }
-        // L3 High-Risk Tools (JSO-392: safe queue into `approval_queue`)
+        // L3 High-Risk Tools (JSO-392 / JSO-393: safe queue into `approval_queue`)
         "expunge_messages" => {
             let req: McpExpungeMessagesRequest = parse_args(arguments)?;
             let res = storage
-                .mcp_queue_l3_expunge(&req, ts)
+                .mcp_queue_l3_expunge_with_gui(&req, gui_session_available, ts)
                 .map_err(|e| McpToolError::from_core(&e))?;
             to_json_value(&res)
         }
         "bulk_cross_category_delete" => {
             let req: McpBulkCrossCategoryDeleteRequest = parse_args(arguments)?;
             let res = storage
-                .mcp_queue_l3_bulk_delete(&req, ts)
+                .mcp_queue_l3_bulk_delete_with_gui(
+                    &req,
+                    gui_session_available,
+                    ts,
+                )
                 .map_err(|e| McpToolError::from_core(&e))?;
             to_json_value(&res)
         }
         "high_risk_unsubscribe" => {
             let req: McpHighRiskUnsubscribeRequest = parse_args(arguments)?;
             let res = storage
-                .mcp_queue_l3_unsubscribe(&req, ts)
+                .mcp_queue_l3_unsubscribe_with_gui(
+                    &req,
+                    gui_session_available,
+                    ts,
+                )
                 .map_err(|e| McpToolError::from_core(&e))?;
             to_json_value(&res)
         }

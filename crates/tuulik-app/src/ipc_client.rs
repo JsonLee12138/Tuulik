@@ -11,15 +11,15 @@ use std::time::Duration;
 
 use tuulik_core::{
     AccountSummaryDto, AiEngineConfigDto, AiRoutingStatusDto, AnalysisStatsDto,
-    ApprovalProposalSummaryDto, AutostartStatusDto, CategorySummaryDto,
-    CleanupPlanDto, CreateAccountRequest, CredentialSummaryDto,
-    DaemonStatusDto, DeleteAccountResponseDto, DeleteCredentialResponse,
-    DeleteRuleResponseDto, DistillationRunSummaryDto, ExecuteCleanupRequest,
-    ExecuteCleanupResponseDto, FailedReplyDraftDto, FolderCountsDto,
-    ListAuditLogsRequest, ListAuditLogsResponseDto, ListDigestBatchResponseDto,
-    ListDistillationRunsResponseDto, ListFolderSyncStatesRequest,
-    ListFolderSyncStatesResponseDto, ListMessagesRequest,
-    MarkMessageReadResponseDto, MarkMessageTriageRequest,
+    ApprovalPolicyDto, ApprovalProposalSummaryDto, AutostartStatusDto,
+    CategorySummaryDto, CleanupPlanDto, CreateAccountRequest,
+    CredentialSummaryDto, DaemonStatusDto, DeleteAccountResponseDto,
+    DeleteCredentialResponse, DeleteRuleResponseDto, DistillationRunSummaryDto,
+    ExecuteCleanupRequest, ExecuteCleanupResponseDto, FailedReplyDraftDto,
+    FolderCountsDto, ListAuditLogsRequest, ListAuditLogsResponseDto,
+    ListDigestBatchResponseDto, ListDistillationRunsResponseDto,
+    ListFolderSyncStatesRequest, ListFolderSyncStatesResponseDto,
+    ListMessagesRequest, MarkMessageReadResponseDto, MarkMessageTriageRequest,
     MarkMessageTriageResponseDto, MarkNotSpamRequest, MessageDetailDto,
     MessageFolderActionResponseDto, MessageListResponseDto,
     MessageSearchHitDto, NotificationPolicyDto, PlanCleanupRequest,
@@ -28,18 +28,18 @@ use tuulik_core::{
     RenderedMessageHtmlDto, ReportSpamRequest, ResolveApprovalBatchRequest,
     ResolveApprovalBatchResponseDto, RestoreMessagesRequest,
     RollbackDistillationRunResponseDto, RulesListResponseDto,
-    RunDistillationRequest, SaveCredentialRequest, SearchMessagesRequest,
-    SendQuickReplyRequest, SendQuickReplyResponseDto, SetMessageStarredRequest,
-    SetMessageStarredResponseDto, StartOAuthLoginRequest,
-    StartOAuthLoginResponseDto, TestAccountConnectionRequest,
-    TestAccountConnectionResponseDto, TraySyncSummaryDto,
-    TriggerAccountSyncRequest, TriggerSyncResponseDto,
+    RunDistillationRequest, SaveApprovalPolicyRequest, SaveCredentialRequest,
+    SearchMessagesRequest, SendQuickReplyRequest, SendQuickReplyResponseDto,
+    SetMessageStarredRequest, SetMessageStarredResponseDto,
+    StartOAuthLoginRequest, StartOAuthLoginResponseDto,
+    TestAccountConnectionRequest, TestAccountConnectionResponseDto,
+    TraySyncSummaryDto, TriggerAccountSyncRequest, TriggerSyncResponseDto,
     UndoAuditActionResponseDto, UnsubscribeSenderResponseDto,
 };
 use tuulik_daemon::{
     DEFAULT_CONNECTION_PROBE_IPC_TIMEOUT, DEFAULT_OAUTH_IPC_TIMEOUT,
     DEFAULT_OS_AUTH_TIMEOUT, DEFAULT_QUICK_REPLY_IPC_TIMEOUT,
-    DEFAULT_SHUTDOWN_IO_TIMEOUT, DaemonEvent, IpcClient, IpcError,
+    DEFAULT_SHUTDOWN_IO_TIMEOUT, GuiEventSubscription, IpcClient, IpcError,
 };
 use zeroize::Zeroizing;
 
@@ -244,6 +244,15 @@ pub trait DaemonBridge: Send + Sync + fmt::Debug {
         &self,
         undo_token: &str,
     ) -> Result<UndoAuditActionResponseDto, String>;
+    fn get_approval_policy(&self) -> Result<ApprovalPolicyDto, String> {
+        Ok(ApprovalPolicyDto::default())
+    }
+    fn save_approval_policy(
+        &self,
+        _req: &SaveApprovalPolicyRequest,
+    ) -> Result<ApprovalPolicyDto, String> {
+        Err("save_approval_policy is not supported on this bridge".to_owned())
+    }
     /// Retrieve plaintext OTP secret in-process only.
     ///
     /// Default implementation fails closed so Local IPC JSON bridges never
@@ -257,9 +266,7 @@ pub trait DaemonBridge: Send + Sync + fmt::Debug {
                 .to_owned(),
         )
     }
-    fn subscribe_events(
-        &self,
-    ) -> Option<tokio::sync::broadcast::Receiver<DaemonEvent>> {
+    fn subscribe_events(&self) -> Option<GuiEventSubscription> {
         None
     }
     fn shutdown_daemon(&self) -> Result<(), String>;
@@ -275,6 +282,7 @@ pub trait DaemonBridge: Send + Sync + fmt::Debug {
 pub struct LiveDaemonBridge {
     launcher: DaemonLauncher,
     client: Mutex<Option<IpcClient>>,
+    owns_daemon: bool,
 }
 
 impl LiveDaemonBridge {
@@ -282,6 +290,19 @@ impl LiveDaemonBridge {
         Self {
             launcher,
             client: Mutex::new(None),
+            owns_daemon: true,
+        }
+    }
+
+    /// Construct a read/action IPC bridge attached to an already-running
+    /// standalone `tuulik-daemon` (used by `--confirm-cleanup` when no GUI
+    /// shell is subscribed). Exiting the window drops the local client cleanly
+    /// without shutting down the external daemon.
+    pub const fn new_external(launcher: DaemonLauncher) -> Self {
+        Self {
+            launcher,
+            client: Mutex::new(None),
+            owns_daemon: false,
         }
     }
 
@@ -750,12 +771,28 @@ impl DaemonBridge for LiveDaemonBridge {
         self.execute(|client| client.undo_audit_action(undo_token))
     }
 
+    fn get_approval_policy(&self) -> Result<ApprovalPolicyDto, String> {
+        self.execute(IpcClient::get_approval_policy)
+    }
+
+    fn save_approval_policy(
+        &self,
+        req: &SaveApprovalPolicyRequest,
+    ) -> Result<ApprovalPolicyDto, String> {
+        self.execute(|client| client.save_approval_policy(req))
+    }
+
     fn shutdown_daemon(&self) -> Result<(), String> {
         let cached = self
             .client
             .lock()
             .map_err(|_| "internal IPC client lock poisoned".to_owned())?
             .take();
+
+        if !self.owns_daemon {
+            drop(cached);
+            return Ok(());
+        }
 
         if let Some(mut client) = cached {
             match client.shutdown_with_timeout(DEFAULT_SHUTDOWN_IO_TIMEOUT) {

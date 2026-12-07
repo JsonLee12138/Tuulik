@@ -2156,3 +2156,111 @@ impl crate::notifications::ClipboardWriter for TestOtpClipboard {
         Ok(())
     }
 }
+
+#[test]
+fn jso_393_app_state_and_commands_roundtrip_approval_policy_and_review_wake() {
+    use crate::embedded_runtime::EmbeddedDaemonBridge;
+    use crate::{ConfirmCleanupWakeOutcome, decide_confirm_cleanup_outcome};
+
+    let dir = TempDir::new().expect("tempdir");
+    let config = DaemonConfig::for_data_dir(dir.path().to_path_buf())
+        .with_file_root_key()
+        .with_supervisor_enabled(false);
+    let embedded = EmbeddedDaemonBridge::start(config).expect("boot embedded");
+    let state = AppState::new(Arc::new(embedded));
+
+    let initial = state
+        .bridge
+        .get_approval_policy()
+        .expect("get_approval_policy");
+    assert_eq!(initial.threshold_cooldown_secs, 1_800);
+
+    let saved = state
+        .bridge
+        .save_approval_policy(&tuulik_core::SaveApprovalPolicyRequest {
+            review_windows: vec!["09:30".to_owned(), "20:00".to_owned()],
+            batch_threshold: 3,
+            allow_urgent_interactive: true,
+            urgent_cooldown_secs: 600,
+            threshold_cooldown_secs: 1_800,
+            proposal_ttl_secs: 86_400,
+        })
+        .expect("save_approval_policy");
+    assert_eq!(saved.review_windows, vec!["09:30", "20:00"]);
+    assert_eq!(saved.batch_threshold, 3);
+    assert!(saved.allow_urgent_interactive);
+
+    assert!(state.consume_pending_approval_review().is_none());
+    state.set_pending_approval_review(
+        crate::commands::ApprovalReviewWakePayload {
+            trigger: tuulik_core::ApprovalReviewTrigger::ScheduledWindow,
+            proposal_ids: vec!["prop-1".to_owned()],
+            pending_count: 1,
+            urgent: false,
+        },
+    );
+    let consumed = state
+        .consume_pending_approval_review()
+        .expect("pending approval wake");
+    assert_eq!(consumed.proposal_ids, vec!["prop-1"]);
+    assert!(state.consume_pending_approval_review().is_none());
+
+    // Verify confirm-cleanup wake decision and non-owning external LiveDaemonBridge shutdown.
+    assert_eq!(
+        decide_confirm_cleanup_outcome(
+            &tuulik_daemon::OpenApprovalReviewResponseDto {
+                ok: true,
+                pending_count: 1,
+                proposal_ids: vec!["prop-1".to_owned()],
+                gui_subscribed: true,
+            }
+        ),
+        ConfirmCleanupWakeOutcome::WokeExistingGui
+    );
+    assert_eq!(
+        decide_confirm_cleanup_outcome(
+            &tuulik_daemon::OpenApprovalReviewResponseDto {
+                ok: true,
+                pending_count: 2,
+                proposal_ids: vec!["prop-1".to_owned(), "prop-2".to_owned()],
+                gui_subscribed: false,
+            }
+        ),
+        ConfirmCleanupWakeOutcome::NeedsExternalGuiBridge {
+            proposal_ids: vec!["prop-1".to_owned(), "prop-2".to_owned()],
+            pending_count: 2,
+        }
+    );
+
+    let ext_dir = TempDir::new().expect("ext tempdir");
+    let ext_cfg = DaemonConfig::for_data_dir(ext_dir.path().to_path_buf())
+        .with_file_root_key()
+        .with_supervisor_enabled(false);
+    let ext_server =
+        DaemonServer::start(ext_cfg).expect("start standalone daemon");
+    let ext_bridge = LiveDaemonBridge::new_external(DaemonLauncher::new(
+        crate::daemon_launcher::DaemonLaunchConfig {
+            os: DesktopOs::current(),
+            data_dir: ext_dir.path().to_path_buf(),
+            endpoint: ext_server.endpoint().clone(),
+            daemon_bin: PathBuf::from("tuulik-daemon"),
+            connect_timeout: Duration::from_secs(2),
+            initial_backoff: Duration::from_millis(10),
+            max_backoff: Duration::from_millis(50),
+        },
+    ));
+    assert!(
+        !ext_bridge
+            .get_approval_policy()
+            .expect("ext ipc query")
+            .allow_urgent_interactive
+    );
+    ext_bridge
+        .shutdown_daemon()
+        .expect("external shutdown is a clean no-op");
+    assert!(
+        !ext_server.is_shutdown_requested(),
+        "external LiveDaemonBridge must never shut down standalone tuulik-daemon"
+    );
+    ext_server.shutdown();
+}

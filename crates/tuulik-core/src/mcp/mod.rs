@@ -8,7 +8,7 @@ pub mod types;
 
 pub use backend::{
     McpBackend, ServiceMcpBackend, dispatch_storage_l1_tool,
-    dispatch_storage_mcp_tool,
+    dispatch_storage_mcp_tool, dispatch_storage_mcp_tool_with_gui,
 };
 pub use server::{MAX_LINE, McpServer, PROTOCOL_VERSION};
 pub use types::{

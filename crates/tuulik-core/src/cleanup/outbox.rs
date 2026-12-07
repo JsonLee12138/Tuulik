@@ -39,6 +39,17 @@ pub struct ExpungeCleanupApprovalPayload {
     pub reason: Option<String>,
 }
 
+/// Payload persisted in `approval_queue.payload_json` for MCP
+/// `high_risk_unsubscribe` proposals (`JSO-392` / `JSO-393`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpHighRiskUnsubscribePayload {
+    pub message_id: String,
+    pub from_email: String,
+    #[serde(default)]
+    pub reason: Option<String>,
+}
+
 /// Parameters for idempotently enqueuing one remote mutation batch.
 #[derive(Clone, Copy, Debug)]
 pub struct NewMutationBatch<'a> {
@@ -215,6 +226,10 @@ impl Storage {
             let scheduled_window =
                 approval_policy.next_window_label(current_hhmm);
             let created_rfc = format_unix_rfc3339(now_secs);
+            let ttl_secs = crate::storage::get_approval_policy_on_conn(&tx)?
+                .proposal_ttl_secs;
+            let expires_epoch = now_secs
+                .saturating_add(i64::try_from(ttl_secs).unwrap_or(i64::MAX));
             let payload_json =
                 serde_json::to_string(&ExpungeCleanupApprovalPayload {
                     message_ids: eligible_ids.clone(),
@@ -225,8 +240,9 @@ impl Storage {
             tx.execute(
                 "INSERT INTO approval_queue (
                     id, kind, title, affected_count, source, payload_json,
-                    status, urgent_interactive, created_at, scheduled_window
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                    status, urgent_interactive, created_at, scheduled_window,
+                    expires_at
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
                 params![
                     proposal_id,
                     ApprovalKind::ExpungeMessages.as_str(),
@@ -238,6 +254,7 @@ impl Storage {
                     i32::from(req.urgent_interactive.unwrap_or(false)),
                     created_rfc,
                     scheduled_window,
+                    expires_epoch,
                 ],
             )?;
 

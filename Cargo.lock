@@ -4594,6 +4594,7 @@ dependencies = [
  "aes-gcm",
  "ammonia",
  "base64 0.22.1",
+ "chrono",
  "hmac",
  "rand_core",
  "rusqlite",

@@ -100,16 +100,10 @@ impl AccountSyncExecutor for CountingSyncExecutor {
 #[test]
 fn autostart_ipc_and_tray_sync_all_work_end_to_end_with_camel_case_contract() {
     let dir = TempDir::new().expect("tempdir");
-    let fake_env = DesktopEnv {
-        os: DesktopOs::MacOs,
-        channel: AppChannel::compiled(),
-        home: Some(PathBuf::from("/Users/tuulik-test")),
-        xdg_config_home: None,
-        appdata: None,
-        display: None,
-        wayland_display: None,
-        username: Some("tuulik-test".to_owned()),
-    };
+    let mut fake_env =
+        DesktopEnv::for_test(DesktopOs::MacOs, AppChannel::compiled());
+    fake_env.home = Some(PathBuf::from("/Users/tuulik-test"));
+    fake_env.username = Some("tuulik-test".to_owned());
     let autostart_mgr = Arc::new(DesktopAutostartManager::with_dependencies(
         fake_env,
         PathBuf::from("/Applications/Tuulik.app/Contents/MacOS/tuulik-daemon"),

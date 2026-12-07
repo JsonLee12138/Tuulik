@@ -480,7 +480,7 @@ pub struct McpHighRiskUnsubscribeRequest {
     pub urgent_interactive: Option<bool>,
 }
 
-/// Response for L3 queued operations in `JSO-392` (Batched Approval queue).
+/// Response for L3 queued operations in `JSO-392` / `JSO-393` (Batched Approval queue).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct McpQueuedApprovalResponseDto {
@@ -493,6 +493,8 @@ pub struct McpQueuedApprovalResponseDto {
     pub expires_at: Option<String>,
     pub audit_id: String,
     pub downgraded_urgent_interactive: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub downgrade_reason: Option<String>,
     pub errors: Vec<CleanupMessageErrorDto>,
     pub message: String,
 }

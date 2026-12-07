@@ -551,4 +551,98 @@ describe("Phase 3A Settings Panels", () => {
       expect(await screen.findByText("暂无 AI 语义纠错记忆")).toBeInTheDocument();
     });
   });
+
+  describe("JSO-393 ApprovalPolicyCard & RecentAuditLogsCard", () => {
+    it("edits and saves batched review schedule policy inside NotificationPolicyPanel without exposing jargon", async () => {
+      const user = userEvent.setup();
+      const transport = new BrowserMockTransport();
+      const saveSpy = vi.spyOn(transport, "saveApprovalPolicy");
+
+      renderWithProviders(<NotificationPolicyPanel />, transport);
+
+      expect(await screen.findByText("定时审阅策略")).toBeInTheDocument();
+      const windowInput = screen.getByLabelText("新增审阅时间点");
+      await user.type(windowInput, "12:15");
+      await user.click(
+        screen.getByRole("button", { name: "添加审阅窗口" }),
+      );
+      expect(screen.getByText("12:15")).toBeInTheDocument();
+
+      await user.click(screen.getByRole("button", { name: "保存审阅策略" }));
+      await waitFor(() => {
+        expect(saveSpy).toHaveBeenCalledWith(
+          expect.objectContaining({
+            reviewWindows: expect.arrayContaining(["12:15"]),
+          }),
+        );
+      });
+      expect(await screen.findByText("定时审阅策略已保存")).toBeInTheDocument();
+      expect(document.body.textContent).not.toMatch(
+        /approval_queue|CleanupGuard|pending_batch_review|SQLite|undo_token|\bIPC\b|\bRPC\b|\bDaemon\b/,
+      );
+    });
+
+    it("renders recent audit logs and invokes undoAuditAction from RulesMemoryPanel", async () => {
+      const user = userEvent.setup();
+      const transport = new BrowserMockTransport({
+        auditLogs: [
+          {
+            id: "audit-test-undo-1",
+            actor: "gui_user",
+            action: "bulk_cleanup.trash",
+            affectedCount: 3,
+            osAuthVerified: false,
+            detailJson: "{}",
+            undoToken: "undo-tok-123",
+            undoneAt: null,
+            createdAt: "2026-12-07T08:00:00Z",
+            canUndo: true,
+          },
+          {
+            id: "audit-test-mcp-2",
+            actor: "mcp_client",
+            action: "mcp.trash_messages",
+            affectedCount: 2,
+            osAuthVerified: false,
+            detailJson: "{}",
+            undoToken: null,
+            undoneAt: null,
+            createdAt: "2026-12-07T08:01:00Z",
+            canUndo: false,
+          },
+          {
+            id: "audit-test-sys-3",
+            actor: "system",
+            action: "expunge_messages:os_auth_denied",
+            affectedCount: 1,
+            osAuthVerified: false,
+            detailJson: "{}",
+            undoToken: null,
+            undoneAt: null,
+            createdAt: "2026-12-07T08:02:00Z",
+            canUndo: false,
+          },
+        ],
+      });
+      const undoSpy = vi.spyOn(transport, "undoAuditAction");
+
+      renderWithProviders(<RulesMemoryPanel />, transport);
+
+      expect(await screen.findByText("最近操作记录与一键撤销")).toBeInTheDocument();
+      expect(await screen.findByText("批量移至回收站")).toBeInTheDocument();
+      expect(screen.getByText("助手移至回收站")).toBeInTheDocument();
+      expect(screen.getByText("永久删除身份验证未通过")).toBeInTheDocument();
+      expect(document.body.textContent).not.toMatch(
+        /undo_token|approval_queue|SQLite|\bIPC\b|\bRPC\b|Gui User|Mcp Trash Messages|Expunge Messages|\bSystem\b/,
+      );
+
+      await user.click(
+        screen.getByRole("button", { name: "撤销操作：批量移至回收站" }),
+      );
+      await waitFor(() => {
+        expect(undoSpy).toHaveBeenCalledWith({ undoToken: "undo-tok-123" });
+      });
+      expect(await screen.findByText("操作已安全撤销")).toBeInTheDocument();
+    });
+  });
 });

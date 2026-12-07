@@ -110,8 +110,174 @@ pub const MCP_TOOL_CATALOG: &[McpToolSpec] = &[
     },
 ];
 
-/// Default threshold review cooldown in seconds (`5 minutes`).
-pub const DEFAULT_THRESHOLD_COOLDOWN_SECS: u64 = 300;
+/// Default threshold review cooldown in seconds (`30 minutes`).
+pub const DEFAULT_THRESHOLD_COOLDOWN_SECS: u64 = 1_800;
+
+/// Maximum number of scheduled `HH:MM` review windows accepted by policy validation.
+pub const MAX_APPROVAL_REVIEW_WINDOWS: usize = 24;
+
+/// Maximum `batch_threshold` accepted by policy validation.
+pub const MAX_APPROVAL_BATCH_THRESHOLD: u32 = 500;
+
+/// Maximum cooldown duration in seconds (`24 hours`).
+pub const MAX_APPROVAL_COOLDOWN_SECS: u64 = 86_400;
+
+/// Minimum proposal TTL in seconds (`1 minute`).
+pub const MIN_PROPOSAL_TTL_SECS: u64 = 60;
+
+/// Maximum proposal TTL in seconds (`30 days`).
+pub const MAX_PROPOSAL_TTL_SECS: u64 = 2_592_000;
+
+/// Reason why a scheduled or threshold-based approval review wake fired.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ApprovalReviewTrigger {
+    ScheduledWindow,
+    ThresholdReached,
+    UrgentInteractive,
+    ManualWake,
+}
+
+/// Wake decision returned by `Storage::evaluate_approval_scheduler_tick`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApprovalSchedulerWake {
+    pub trigger: ApprovalReviewTrigger,
+    pub proposal_ids: Vec<String>,
+    pub pending_count: u32,
+    pub urgent: bool,
+    pub expired_count: u32,
+}
+
+/// User-editable fields of `approval_policy` persisted via `save_approval_policy`
+/// without clobbering runtime cooldown or window deduplication markers.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SaveApprovalPolicyRequest {
+    pub review_windows: Vec<String>,
+    pub batch_threshold: u32,
+    pub allow_urgent_interactive: bool,
+    pub urgent_cooldown_secs: u64,
+    pub threshold_cooldown_secs: u64,
+    pub proposal_ttl_secs: u64,
+}
+
+impl From<&ApprovalPolicyDto> for SaveApprovalPolicyRequest {
+    fn from(dto: &ApprovalPolicyDto) -> Self {
+        Self {
+            review_windows: dto.review_windows.clone(),
+            batch_threshold: dto.batch_threshold,
+            allow_urgent_interactive: dto.allow_urgent_interactive,
+            urgent_cooldown_secs: dto.urgent_cooldown_secs,
+            threshold_cooldown_secs: dto.threshold_cooldown_secs,
+            proposal_ttl_secs: dto.proposal_ttl_secs,
+        }
+    }
+}
+
+/// Normalize and validate a [`SaveApprovalPolicyRequest`].
+pub fn validate_save_approval_policy(
+    req: &SaveApprovalPolicyRequest,
+) -> Result<SaveApprovalPolicyRequest, crate::error::CoreError> {
+    if req.review_windows.len() > MAX_APPROVAL_REVIEW_WINDOWS {
+        return Err(crate::error::CoreError::InvalidInput(format!(
+            "reviewWindows cannot exceed {MAX_APPROVAL_REVIEW_WINDOWS} entries"
+        )));
+    }
+    if req.batch_threshold > MAX_APPROVAL_BATCH_THRESHOLD {
+        return Err(crate::error::CoreError::InvalidInput(format!(
+            "batchThreshold must be <= {MAX_APPROVAL_BATCH_THRESHOLD}"
+        )));
+    }
+    if req.urgent_cooldown_secs > MAX_APPROVAL_COOLDOWN_SECS {
+        return Err(crate::error::CoreError::InvalidInput(format!(
+            "urgentCooldownSecs must be <= {MAX_APPROVAL_COOLDOWN_SECS}"
+        )));
+    }
+    if req.threshold_cooldown_secs > MAX_APPROVAL_COOLDOWN_SECS {
+        return Err(crate::error::CoreError::InvalidInput(format!(
+            "thresholdCooldownSecs must be <= {MAX_APPROVAL_COOLDOWN_SECS}"
+        )));
+    }
+    if req.proposal_ttl_secs < MIN_PROPOSAL_TTL_SECS
+        || req.proposal_ttl_secs > MAX_PROPOSAL_TTL_SECS
+    {
+        return Err(crate::error::CoreError::InvalidInput(format!(
+            "proposalTtlSecs must be between {MIN_PROPOSAL_TTL_SECS} and {MAX_PROPOSAL_TTL_SECS}"
+        )));
+    }
+
+    let mut normalized_windows: Vec<((u8, u8), String)> =
+        Vec::with_capacity(req.review_windows.len());
+    for raw in &req.review_windows {
+        let Some((h, m)) = parse_hhmm(raw) else {
+            return Err(crate::error::CoreError::InvalidInput(format!(
+                "invalid HH:MM review window `{raw}`"
+            )));
+        };
+        let label = format!("{h:02}:{m:02}");
+        if !normalized_windows.iter().any(|(hm, _)| *hm == (h, m)) {
+            normalized_windows.push(((h, m), label));
+        }
+    }
+    normalized_windows.sort_by_key(|(hm, _)| *hm);
+
+    Ok(SaveApprovalPolicyRequest {
+        review_windows: normalized_windows
+            .into_iter()
+            .map(|(_, label)| label)
+            .collect(),
+        batch_threshold: req.batch_threshold,
+        allow_urgent_interactive: req.allow_urgent_interactive,
+        urgent_cooldown_secs: req.urgent_cooldown_secs,
+        threshold_cooldown_secs: req.threshold_cooldown_secs,
+        proposal_ttl_secs: req.proposal_ttl_secs,
+    })
+}
+
+/// Reason an `urgent_interactive = true` L3 request was downgraded to
+/// `pendingBatchReview` without consuming `last_urgent_prompt_epoch`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UrgentPromptEligibility {
+    Allowed,
+    DisabledByPolicy,
+    CooldownActive,
+    NoGuiSession,
+}
+
+impl UrgentPromptEligibility {
+    pub const fn downgrade_reason(self) -> Option<&'static str> {
+        match self {
+            Self::Allowed => None,
+            Self::DisabledByPolicy => {
+                Some("urgent_interactive_disabled_by_policy")
+            }
+            Self::CooldownActive => Some("urgent_cooldown_active"),
+            Self::NoGuiSession => Some("no_gui_session"),
+        }
+    }
+}
+
+/// Evaluate whether an `urgent_interactive = true` L3 request may emit an
+/// immediate wake without violating policy, cooldown, or GUI availability.
+pub const fn evaluate_urgent_prompt_eligibility(
+    policy: &ApprovalPolicyDto,
+    now_epoch: u64,
+    gui_session_available: bool,
+) -> UrgentPromptEligibility {
+    if !policy.allow_urgent_interactive {
+        return UrgentPromptEligibility::DisabledByPolicy;
+    }
+    if let Some(last) = policy.last_urgent_prompt_epoch
+        && now_epoch.saturating_sub(last) < policy.urgent_cooldown_secs
+    {
+        return UrgentPromptEligibility::CooldownActive;
+    }
+    if !gui_session_available {
+        return UrgentPromptEligibility::NoGuiSession;
+    }
+    UrgentPromptEligibility::Allowed
+}
 
 /// Default TTL in seconds for `approval_queue` proposals (`72 hours`).
 pub const DEFAULT_PROPOSAL_TTL_SECS: u64 = 259_200;
@@ -346,5 +512,252 @@ pub fn evaluate_mcp_tool_call(
                 }
             }
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::{ApprovalKind, ApprovalSource, ApprovalStatus};
+    use crate::dto::NewApprovalProposal;
+    use crate::storage::Storage;
+
+    #[test]
+    fn approval_policy_defaults_and_validation() {
+        let dto = ApprovalPolicyDto::default();
+        assert_eq!(dto.threshold_cooldown_secs, 1_800);
+        assert_eq!(dto.proposal_ttl_secs, 259_200);
+        assert!(!dto.allow_urgent_interactive);
+        assert_eq!(dto.batch_threshold, 5);
+
+        let normalized =
+            validate_save_approval_policy(&SaveApprovalPolicyRequest {
+                review_windows: vec![
+                    "18:00".to_owned(),
+                    "09:30".to_owned(),
+                    "18:00".to_owned(),
+                    "9:05".to_owned(),
+                ],
+                batch_threshold: 8,
+                allow_urgent_interactive: true,
+                urgent_cooldown_secs: 600,
+                threshold_cooldown_secs: 1_800,
+                proposal_ttl_secs: 86_400,
+            })
+            .expect("valid policy");
+        assert_eq!(
+            normalized.review_windows,
+            vec!["09:05".to_owned(), "09:30".to_owned(), "18:00".to_owned()]
+        );
+
+        assert!(
+            validate_save_approval_policy(&SaveApprovalPolicyRequest {
+                review_windows: vec!["25:00".to_owned()],
+                batch_threshold: 5,
+                allow_urgent_interactive: false,
+                urgent_cooldown_secs: 300,
+                threshold_cooldown_secs: 1_800,
+                proposal_ttl_secs: 86_400,
+            })
+            .is_err()
+        );
+        assert!(
+            validate_save_approval_policy(&SaveApprovalPolicyRequest {
+                review_windows: vec!["09:30".to_owned()],
+                batch_threshold: MAX_APPROVAL_BATCH_THRESHOLD + 1,
+                allow_urgent_interactive: false,
+                urgent_cooldown_secs: 300,
+                threshold_cooldown_secs: 1_800,
+                proposal_ttl_secs: 86_400,
+            })
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn urgent_prompt_eligibility_checks_policy_cooldown_and_gui_in_order() {
+        let mut policy = ApprovalPolicyDto {
+            allow_urgent_interactive: false,
+            urgent_cooldown_secs: 300,
+            last_urgent_prompt_epoch: Some(1_000),
+            ..ApprovalPolicyDto::default()
+        };
+        assert_eq!(
+            evaluate_urgent_prompt_eligibility(&policy, 1_500, true),
+            UrgentPromptEligibility::DisabledByPolicy
+        );
+        assert_eq!(
+            evaluate_urgent_prompt_eligibility(&policy, 1_500, true)
+                .downgrade_reason(),
+            Some("urgent_interactive_disabled_by_policy")
+        );
+
+        policy.allow_urgent_interactive = true;
+        assert_eq!(
+            evaluate_urgent_prompt_eligibility(&policy, 1_200, true),
+            UrgentPromptEligibility::CooldownActive
+        );
+        assert_eq!(
+            evaluate_urgent_prompt_eligibility(&policy, 1_200, true)
+                .downgrade_reason(),
+            Some("urgent_cooldown_active")
+        );
+
+        assert_eq!(
+            evaluate_urgent_prompt_eligibility(&policy, 1_300, false),
+            UrgentPromptEligibility::NoGuiSession
+        );
+        assert_eq!(
+            evaluate_urgent_prompt_eligibility(&policy, 1_300, false)
+                .downgrade_reason(),
+            Some("no_gui_session")
+        );
+
+        assert_eq!(
+            evaluate_urgent_prompt_eligibility(&policy, 1_300, true),
+            UrgentPromptEligibility::Allowed
+        );
+        assert_eq!(
+            evaluate_urgent_prompt_eligibility(&policy, 1_300, true)
+                .downgrade_reason(),
+            None
+        );
+    }
+
+    #[test]
+    fn storage_expires_stale_approvals_and_deduplicates_local_windows() {
+        let mut storage = Storage::open_in_memory().expect("in-memory sqlite");
+        storage
+            .save_approval_policy(
+                &SaveApprovalPolicyRequest {
+                    review_windows: vec!["09:30".to_owned()],
+                    batch_threshold: 2,
+                    allow_urgent_interactive: false,
+                    urgent_cooldown_secs: 300,
+                    threshold_cooldown_secs: 1_800,
+                    proposal_ttl_secs: 86_400,
+                },
+                100,
+            )
+            .expect("save policy");
+
+        storage
+            .enqueue_approval(&NewApprovalProposal {
+                id: "prop-stale".to_owned(),
+                kind: ApprovalKind::HighRiskUnsubscribe,
+                title: "Stale proposal".to_owned(),
+                affected_count: 1,
+                source: ApprovalSource::McpClient,
+                payload_json: "{}".to_owned(),
+                urgent_interactive: false,
+                created_at: "2026-12-06T09:00:00Z".to_owned(),
+                scheduled_window: Some("09:30".to_owned()),
+            })
+            .expect("enqueue stale");
+        storage
+            .conn
+            .execute(
+                "UPDATE approval_queue SET expires_at = ?2 WHERE id = ?1",
+                rusqlite::params!["prop-stale", 500_i64],
+            )
+            .expect("set expires_at");
+
+        storage
+            .enqueue_approval(&NewApprovalProposal {
+                id: "prop-live-1".to_owned(),
+                kind: ApprovalKind::ExpungeMessages,
+                title: "Live proposal 1".to_owned(),
+                affected_count: 2,
+                source: ApprovalSource::BulkCleanup,
+                payload_json: "{}".to_owned(),
+                urgent_interactive: false,
+                created_at: "2026-12-07T09:20:00Z".to_owned(),
+                scheduled_window: Some("09:30".to_owned()),
+            })
+            .expect("enqueue live");
+        storage
+            .conn
+            .execute(
+                "UPDATE approval_queue SET expires_at = ?2 WHERE id = ?1",
+                rusqlite::params!["prop-live-1", 5_000_i64],
+            )
+            .expect("set live expires_at");
+
+        // Tick at window 09:30, unix=1000: expires prop-stale -> only prop-live-1 remains -> wakes once for ScheduledWindow.
+        let wake1 = storage
+            .evaluate_approval_scheduler_tick("2026-12-07", "09:30", 1_000)
+            .expect("tick 1")
+            .expect("should wake for scheduled window");
+        assert_eq!(wake1.trigger, ApprovalReviewTrigger::ScheduledWindow);
+        assert_eq!(wake1.expired_count, 1);
+        assert_eq!(wake1.pending_count, 1);
+        assert_eq!(wake1.proposal_ids, vec!["prop-live-1".to_owned()]);
+
+        let stale_row = storage
+            .get_approval("prop-stale")
+            .expect("get stale")
+            .expect("exists");
+        assert_eq!(stale_row.status, ApprovalStatus::Expired);
+        assert!(
+            storage
+                .resolve_approval_atomic(
+                    "prop-stale",
+                    ApprovalStatus::Approved,
+                    "2026-12-07T09:30:01Z",
+                    None,
+                    &crate::dto::NewAuditLog {
+                        id: "aud-replay-blocked".to_owned(),
+                        actor: "user".to_owned(),
+                        action: "approval.replay".to_owned(),
+                        affected_count: 1,
+                        os_auth_verified: false,
+                        detail_json: "{}".to_owned(),
+                        created_at: 1_733_563_801,
+                    }
+                )
+                .is_err(),
+            "terminal expired proposal must reject CAS transition"
+        );
+
+        // Second tick in the same minute must NOT re-trigger.
+        let wake2 = storage
+            .evaluate_approval_scheduler_tick("2026-12-07", "09:30", 1_015)
+            .expect("tick 2");
+        assert!(wake2.is_none());
+
+        // Add a second live proposal outside a scheduled window to reach batch_threshold = 2.
+        storage
+            .enqueue_approval(&NewApprovalProposal {
+                id: "prop-live-2".to_owned(),
+                kind: ApprovalKind::HighRiskUnsubscribe,
+                title: "Live proposal 2".to_owned(),
+                affected_count: 1,
+                source: ApprovalSource::McpClient,
+                payload_json: "{}".to_owned(),
+                urgent_interactive: false,
+                created_at: "2026-12-07T09:31:00Z".to_owned(),
+                scheduled_window: None,
+            })
+            .expect("enqueue live 2");
+        let wake3 = storage
+            .evaluate_approval_scheduler_tick("2026-12-07", "09:31", 1_100)
+            .expect("tick 3")
+            .expect("threshold wake");
+        assert_eq!(wake3.trigger, ApprovalReviewTrigger::ThresholdReached);
+        assert_eq!(wake3.pending_count, 2);
+
+        // Cooldown active (< 1800s): must not spam another threshold wake.
+        assert!(
+            storage
+                .evaluate_approval_scheduler_tick("2026-12-07", "09:32", 1_500)
+                .expect("tick 4")
+                .is_none()
+        );
+        // After cooldown elapsed (>= 1800s): wakes again cleanly.
+        let wake5 = storage
+            .evaluate_approval_scheduler_tick("2026-12-07", "10:01", 2_900)
+            .expect("tick 5")
+            .expect("cooldown elapsed");
+        assert_eq!(wake5.trigger, ApprovalReviewTrigger::ThresholdReached);
     }
 }

@@ -90,6 +90,13 @@ function createTransportStub(overrides: Partial<TuulikTransport> = {}): TuulikTr
     getOutboundReply: vi.fn((input) => mock.getOutboundReply(input)),
     listFolderSyncStates: vi.fn((input) => mock.listFolderSyncStates(input)),
     copyMessageOtp: vi.fn((input) => mock.copyMessageOtp(input)),
+    getApprovalPolicy: vi.fn(() => mock.getApprovalPolicy()),
+    saveApprovalPolicy: vi.fn((input) => mock.saveApprovalPolicy(input)),
+    listAuditLogs: vi.fn((input) => mock.listAuditLogs(input)),
+    undoAuditAction: vi.fn((input) => mock.undoAuditAction(input)),
+    consumePendingApprovalReview: vi.fn(() =>
+      mock.consumePendingApprovalReview(),
+    ),
     ...overrides,
   };
 }
@@ -351,6 +358,12 @@ describe("CredentialsPanel (JSO-377)", () => {
       getOutboundReply: (input) => baseTransport.getOutboundReply(input),
       listFolderSyncStates: (input) => baseTransport.listFolderSyncStates(input),
       copyMessageOtp: (input) => baseTransport.copyMessageOtp(input),
+      getApprovalPolicy: () => baseTransport.getApprovalPolicy(),
+      saveApprovalPolicy: (input) => baseTransport.saveApprovalPolicy(input),
+      listAuditLogs: (input) => baseTransport.listAuditLogs(input),
+      undoAuditAction: (input) => baseTransport.undoAuditAction(input),
+      consumePendingApprovalReview: () =>
+        baseTransport.consumePendingApprovalReview(),
     };
 
     const { queryClient } = renderCredentialsPanel(transport);

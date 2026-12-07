@@ -908,7 +908,7 @@ fn run_activation_sequence<W, Ensure, Activate, Focus, Emit>(
     emit_navigate();
 }
 
-fn bring_app_to_foreground() {
+pub(crate) fn bring_app_to_foreground() {
     #[cfg(target_os = "macos")]
     {
         macos::activate_ns_application();

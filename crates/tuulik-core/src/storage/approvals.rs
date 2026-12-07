@@ -1,17 +1,21 @@
 //! Approval queue and audit log persistence operations (ADR-002).
 
-use rusqlite::{OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, params};
+use uuid::Uuid;
 
 use super::{Storage, parse_db_enum};
 use crate::approval::{
-    ApprovalPolicyDto, BatchedApprovalPolicy, DEFAULT_PROPOSAL_TTL_SECS,
-    DEFAULT_THRESHOLD_COOLDOWN_SECS,
+    ApprovalPolicyDto, ApprovalReviewTrigger, ApprovalSchedulerWake,
+    BatchedApprovalPolicy, DEFAULT_PROPOSAL_TTL_SECS,
+    DEFAULT_THRESHOLD_COOLDOWN_SECS, SaveApprovalPolicyRequest, parse_hhmm,
+    validate_save_approval_policy,
 };
 use crate::domain::{ApprovalKind, ApprovalSource, ApprovalStatus};
 use crate::dto::{
     ApprovalProposalSummaryDto, NewApprovalProposal, NewAuditLog,
 };
 use crate::error::CoreError;
+use crate::service::format_unix_rfc3339;
 
 /// Detailed approval queue row fetched from `SQLite`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -267,61 +271,7 @@ impl Storage {
 
     /// Load the singleton `approval_policy` row from `SQLite`.
     pub fn get_approval_policy(&self) -> Result<ApprovalPolicyDto, CoreError> {
-        let row = self
-            .conn
-            .query_row(
-                "SELECT
-                    review_windows_json, batch_threshold,
-                    allow_urgent_interactive, urgent_cooldown_secs,
-                    threshold_cooldown_secs, proposal_ttl_secs,
-                    last_urgent_prompt_epoch, last_triggered_window_key,
-                    last_threshold_prompt_epoch, updated_at
-                 FROM approval_policy
-                 WHERE id = 1",
-                [],
-                |r| {
-                    let windows_json: String = r.get(0)?;
-                    let batch_threshold: i64 = r.get(1)?;
-                    let allow_urgent: i64 = r.get(2)?;
-                    let urgent_cd: i64 = r.get(3)?;
-                    let threshold_cd: i64 = r.get(4)?;
-                    let ttl: i64 = r.get(5)?;
-                    let last_urgent: Option<i64> = r.get(6)?;
-                    let last_window: Option<String> = r.get(7)?;
-                    let last_threshold: Option<i64> = r.get(8)?;
-                    let updated_at: i64 = r.get(9)?;
-                    let review_windows: Vec<String> =
-                        serde_json::from_str(&windows_json).unwrap_or_else(
-                            |_| BatchedApprovalPolicy::default().review_windows,
-                        );
-                    Ok(ApprovalPolicyDto {
-                        review_windows,
-                        batch_threshold: batch_threshold.max(0) as u32,
-                        allow_urgent_interactive: allow_urgent != 0,
-                        urgent_cooldown_secs: urgent_cd.max(0) as u64,
-                        threshold_cooldown_secs: if threshold_cd >= 0 {
-                            threshold_cd as u64
-                        } else {
-                            DEFAULT_THRESHOLD_COOLDOWN_SECS
-                        },
-                        proposal_ttl_secs: if ttl > 0 {
-                            ttl as u64
-                        } else {
-                            DEFAULT_PROPOSAL_TTL_SECS
-                        },
-                        last_urgent_prompt_epoch: last_urgent
-                            .filter(|&v| v >= 0)
-                            .map(|v| v as u64),
-                        last_triggered_window_key: last_window,
-                        last_threshold_prompt_epoch: last_threshold
-                            .filter(|&v| v >= 0)
-                            .map(|v| v as u64),
-                        updated_at,
-                    })
-                },
-            )
-            .optional()?;
-        Ok(row.unwrap_or_default())
+        get_approval_policy_on_conn(&self.conn)
     }
 
     /// Persist [`BatchedApprovalPolicy`] fields into the singleton
@@ -331,26 +281,321 @@ impl Storage {
         policy: &BatchedApprovalPolicy,
         updated_at: i64,
     ) -> Result<ApprovalPolicyDto, CoreError> {
-        let windows_json = serde_json::to_string(&policy.review_windows)?;
+        let current = self.get_approval_policy()?;
+        let req = SaveApprovalPolicyRequest {
+            review_windows: policy.review_windows.clone(),
+            batch_threshold: policy.batch_threshold,
+            allow_urgent_interactive: policy.allow_urgent_interactive,
+            urgent_cooldown_secs: policy.urgent_cooldown_secs,
+            threshold_cooldown_secs: current.threshold_cooldown_secs,
+            proposal_ttl_secs: current.proposal_ttl_secs,
+        };
+        self.save_approval_policy(&req, updated_at)
+    }
+
+    /// Validate and persist user-configurable [`SaveApprovalPolicyRequest`]
+    /// fields into the singleton `approval_policy` row while preserving runtime
+    /// deduplication/cooldown markers.
+    pub fn save_approval_policy(
+        &self,
+        req: &SaveApprovalPolicyRequest,
+        updated_at: i64,
+    ) -> Result<ApprovalPolicyDto, CoreError> {
+        let validated = validate_save_approval_policy(req)?;
+        let windows_json = serde_json::to_string(&validated.review_windows)?;
         self.conn.execute(
             "INSERT INTO approval_policy (
                 id, review_windows_json, batch_threshold,
-                allow_urgent_interactive, urgent_cooldown_secs, updated_at
-            ) VALUES (1, ?1, ?2, ?3, ?4, ?5)
+                allow_urgent_interactive, urgent_cooldown_secs,
+                threshold_cooldown_secs, proposal_ttl_secs, updated_at
+            ) VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7)
             ON CONFLICT(id) DO UPDATE SET
                 review_windows_json = excluded.review_windows_json,
                 batch_threshold = excluded.batch_threshold,
                 allow_urgent_interactive = excluded.allow_urgent_interactive,
                 urgent_cooldown_secs = excluded.urgent_cooldown_secs,
+                threshold_cooldown_secs = excluded.threshold_cooldown_secs,
+                proposal_ttl_secs = excluded.proposal_ttl_secs,
                 updated_at = excluded.updated_at",
             params![
                 windows_json,
-                i64::from(policy.batch_threshold),
-                i32::from(policy.allow_urgent_interactive),
-                i64::try_from(policy.urgent_cooldown_secs).unwrap_or(i64::MAX),
+                i64::from(validated.batch_threshold),
+                i32::from(validated.allow_urgent_interactive),
+                i64::try_from(validated.urgent_cooldown_secs)
+                    .unwrap_or(i64::MAX),
+                i64::try_from(validated.threshold_cooldown_secs)
+                    .unwrap_or(i64::MAX),
+                i64::try_from(validated.proposal_ttl_secs).unwrap_or(i64::MAX),
                 updated_at,
             ],
         )?;
         self.get_approval_policy()
     }
+
+    /// List IDs of all proposals currently in `pending_batch_review` ordered
+    /// deterministically by creation time and ID.
+    pub fn list_pending_approval_ids(&self) -> Result<Vec<String>, CoreError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id
+             FROM approval_queue
+             WHERE status = ?1
+             ORDER BY created_at ASC, id ASC",
+        )?;
+        let rows = stmt.query_map(
+            params![ApprovalStatus::PendingBatchReview.as_str()],
+            |row| row.get(0),
+        )?;
+        rows.collect::<Result<Vec<String>, _>>()
+            .map_err(CoreError::from)
+    }
+
+    /// Atomically transition stale `pending_batch_review` proposals whose
+    /// `expires_at <= now_secs` to `expired` and write
+    /// `audit_logs (actor = 'daemon_scheduler', action = 'approval.expired')`.
+    pub fn expire_stale_approvals(
+        &mut self,
+        now_secs: i64,
+    ) -> Result<Vec<String>, CoreError> {
+        let tx = self.immediate_tx()?;
+        let expired_ids = expire_stale_approvals_tx(&tx, now_secs)?;
+        tx.commit()?;
+        Ok(expired_ids)
+    }
+
+    /// Atomically expire stale proposals and evaluate whether `approval_scheduler`
+    /// should wake the desktop Review Center for either a local `HH:MM`
+    /// scheduled review window or the queue `batch_threshold` with cooldown.
+    ///
+    /// Persists `last_triggered_window_key` or `last_threshold_prompt_epoch`
+    /// inside the same transaction BEFORE returning the wake decision so
+    /// duplicate ticks in the same minute or daemon restarts never re-fire.
+    pub fn evaluate_approval_scheduler_tick(
+        &mut self,
+        local_date: &str,
+        local_hhmm: &str,
+        now_secs: i64,
+    ) -> Result<Option<ApprovalSchedulerWake>, CoreError> {
+        let tx = self.immediate_tx()?;
+        let expired_ids = expire_stale_approvals_tx(&tx, now_secs)?;
+        let expired_count =
+            u32::try_from(expired_ids.len()).unwrap_or(u32::MAX);
+
+        let pending_ids = {
+            let mut stmt = tx.prepare(
+                "SELECT id
+                 FROM approval_queue
+                 WHERE status = ?1
+                 ORDER BY created_at ASC, id ASC",
+            )?;
+            let rows = stmt.query_map(
+                params![ApprovalStatus::PendingBatchReview.as_str()],
+                |row| row.get(0),
+            )?;
+            rows.collect::<Result<Vec<String>, _>>()?
+        };
+
+        if pending_ids.is_empty() {
+            tx.commit()?;
+            return Ok(None);
+        }
+
+        let policy = get_approval_policy_on_conn(&tx)?;
+        let pending_count =
+            u32::try_from(pending_ids.len()).unwrap_or(u32::MAX);
+        let window_key = format!("{local_date} {local_hhmm}");
+
+        let now_hm = parse_hhmm(local_hhmm);
+        let matches_window =
+            policy.review_windows.iter().any(|window| {
+                match (now_hm, parse_hhmm(window)) {
+                    (Some(a), Some(b)) => a == b,
+                    _ => window == local_hhmm,
+                }
+            });
+
+        if matches_window
+            && policy.last_triggered_window_key.as_deref()
+                != Some(window_key.as_str())
+        {
+            tx.execute(
+                "INSERT INTO approval_policy (
+                    id, last_triggered_window_key, updated_at
+                 ) VALUES (1, ?1, ?2)
+                 ON CONFLICT(id) DO UPDATE SET
+                    last_triggered_window_key = excluded.last_triggered_window_key,
+                    updated_at = excluded.updated_at",
+                params![window_key, now_secs],
+            )?;
+            tx.commit()?;
+            return Ok(Some(ApprovalSchedulerWake {
+                trigger: ApprovalReviewTrigger::ScheduledWindow,
+                proposal_ids: pending_ids,
+                pending_count,
+                urgent: false,
+                expired_count,
+            }));
+        }
+
+        if policy.batch_threshold > 0 && pending_count >= policy.batch_threshold
+        {
+            let now_u64 = u64::try_from(now_secs.max(0)).unwrap_or(0);
+            let cooldown_elapsed =
+                policy.last_threshold_prompt_epoch.is_none_or(|last| {
+                    now_u64.saturating_sub(last)
+                        >= policy.threshold_cooldown_secs
+                });
+            if cooldown_elapsed {
+                tx.execute(
+                    "INSERT INTO approval_policy (
+                        id, last_threshold_prompt_epoch, updated_at
+                     ) VALUES (1, ?1, ?2)
+                     ON CONFLICT(id) DO UPDATE SET
+                        last_threshold_prompt_epoch = excluded.last_threshold_prompt_epoch,
+                        updated_at = excluded.updated_at",
+                    params![now_secs.max(0), now_secs],
+                )?;
+                tx.commit()?;
+                return Ok(Some(ApprovalSchedulerWake {
+                    trigger: ApprovalReviewTrigger::ThresholdReached,
+                    proposal_ids: pending_ids,
+                    pending_count,
+                    urgent: false,
+                    expired_count,
+                }));
+            }
+        }
+
+        tx.commit()?;
+        Ok(None)
+    }
+}
+
+pub fn get_approval_policy_on_conn(
+    conn: &Connection,
+) -> Result<ApprovalPolicyDto, CoreError> {
+    let row = conn
+        .query_row(
+            "SELECT
+                review_windows_json, batch_threshold,
+                allow_urgent_interactive, urgent_cooldown_secs,
+                threshold_cooldown_secs, proposal_ttl_secs,
+                last_urgent_prompt_epoch, last_triggered_window_key,
+                last_threshold_prompt_epoch, updated_at
+             FROM approval_policy
+             WHERE id = 1",
+            [],
+            |r| {
+                let windows_json: String = r.get(0)?;
+                let batch_threshold: i64 = r.get(1)?;
+                let allow_urgent: i64 = r.get(2)?;
+                let urgent_cd: i64 = r.get(3)?;
+                let threshold_cd: i64 = r.get(4)?;
+                let ttl: i64 = r.get(5)?;
+                let last_urgent: Option<i64> = r.get(6)?;
+                let last_window: Option<String> = r.get(7)?;
+                let last_threshold: Option<i64> = r.get(8)?;
+                let updated_at: i64 = r.get(9)?;
+                let review_windows: Vec<String> =
+                    serde_json::from_str(&windows_json).unwrap_or_else(|_| {
+                        BatchedApprovalPolicy::default().review_windows
+                    });
+                Ok(ApprovalPolicyDto {
+                    review_windows,
+                    batch_threshold: batch_threshold.max(0) as u32,
+                    allow_urgent_interactive: allow_urgent != 0,
+                    urgent_cooldown_secs: urgent_cd.max(0) as u64,
+                    threshold_cooldown_secs: if threshold_cd >= 0 {
+                        threshold_cd as u64
+                    } else {
+                        DEFAULT_THRESHOLD_COOLDOWN_SECS
+                    },
+                    proposal_ttl_secs: if ttl > 0 {
+                        ttl as u64
+                    } else {
+                        DEFAULT_PROPOSAL_TTL_SECS
+                    },
+                    last_urgent_prompt_epoch: last_urgent
+                        .filter(|&v| v >= 0)
+                        .map(|v| v as u64),
+                    last_triggered_window_key: last_window,
+                    last_threshold_prompt_epoch: last_threshold
+                        .filter(|&v| v >= 0)
+                        .map(|v| v as u64),
+                    updated_at,
+                })
+            },
+        )
+        .optional()?;
+    Ok(row.unwrap_or_default())
+}
+
+pub fn expire_stale_approvals_tx(
+    tx: &Transaction<'_>,
+    now_secs: i64,
+) -> Result<Vec<String>, CoreError> {
+    let stale: Vec<(String, String, i64, i64)> = {
+        let mut stmt = tx.prepare(
+            "SELECT id, kind, affected_count, expires_at
+             FROM approval_queue
+             WHERE status = ?1
+               AND expires_at IS NOT NULL
+               AND expires_at <= ?2
+             ORDER BY created_at ASC, id ASC",
+        )?;
+        let rows = stmt.query_map(
+            params![ApprovalStatus::PendingBatchReview.as_str(), now_secs],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )?;
+        rows.collect::<Result<Vec<_>, _>>()?
+    };
+
+    if stale.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let resolved_at = format_unix_rfc3339(now_secs);
+    let mut expired_ids = Vec::with_capacity(stale.len());
+    for (id, kind, affected_count, expires_at) in stale {
+        let updated = tx.execute(
+            "UPDATE approval_queue
+             SET status = ?2, resolved_at = ?3
+             WHERE id = ?1 AND status = ?4",
+            params![
+                id,
+                ApprovalStatus::Expired.as_str(),
+                resolved_at,
+                ApprovalStatus::PendingBatchReview.as_str(),
+            ],
+        )?;
+        if updated == 0 {
+            continue;
+        }
+        tx.execute(
+            "UPDATE distillation_proposals
+             SET status = 'expired', resolved_at = ?2
+             WHERE approval_id = ?1 AND status = 'pending'",
+            params![id, now_secs],
+        )?;
+        tx.execute(
+            "INSERT INTO audit_logs (
+                id, actor, action, affected_count, os_auth_verified,
+                detail_json, created_at
+             ) VALUES (?1, 'daemon_scheduler', 'approval.expired', ?2, 0, ?3, ?4)",
+            params![
+                Uuid::new_v4().to_string(),
+                affected_count.max(0),
+                serde_json::json!({
+                    "proposalId": id,
+                    "kind": kind,
+                    "expiresAt": expires_at,
+                    "expiredAt": now_secs,
+                })
+                .to_string(),
+                now_secs,
+            ],
+        )?;
+        expired_ids.push(id);
+    }
+
+    Ok(expired_ids)
 }

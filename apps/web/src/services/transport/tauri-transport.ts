@@ -6,7 +6,9 @@ import {
   type AiProbeResult,
   type AiRoutingStatus,
   type AnalysisStats,
+  type ApprovalPolicy,
   type ApprovalProposalSummary,
+  type ApprovalReviewWakePayload,
   type AutostartStatus,
   type BatchMessageMutationResult,
   type CategorySummary,
@@ -32,6 +34,8 @@ import {
   type GetFolderCountsInput,
   type GetMessageDetailInput,
   type GetOutboundReplyInput,
+  type ListAuditLogsInput,
+  type ListAuditLogsResult,
   type ListDigestBatchInput,
   type ListDigestBatchResponseDto,
   type ListDistillationRunsInput,
@@ -63,6 +67,7 @@ import {
   type RuleListResponse,
   type RunDistillationInput,
   type SaveAiConfigInput,
+  type SaveApprovalPolicyInput,
   type SaveCredentialInput,
   type SaveNotificationPolicyInput,
   type SearchMessagesInput,
@@ -79,6 +84,8 @@ import {
   type TriggerAccountSyncInput,
   type TriggerAccountSyncResult,
   type TuulikTransport,
+  type UndoAuditActionInput,
+  type UndoAuditActionResult,
   type UnsubscribeSenderInput,
   type UnsubscribeSenderResult,
 } from "./types";
@@ -560,6 +567,45 @@ export class TauriTransport implements TuulikTransport {
   copyMessageOtp(input: CopyMessageOtpInput): Promise<CopyMessageOtpResult> {
     return this.invoker<CopyMessageOtpResult>(TUULIK_COMMANDS.copyMessageOtp, {
       messageId: input.messageId,
+    });
+  }
+
+  getApprovalPolicy(): Promise<ApprovalPolicy> {
+    return this.invoker<ApprovalPolicy>(TUULIK_COMMANDS.getApprovalPolicy);
+  }
+
+  saveApprovalPolicy(input: SaveApprovalPolicyInput): Promise<ApprovalPolicy> {
+    return this.invoker<ApprovalPolicy>(TUULIK_COMMANDS.saveApprovalPolicy, {
+      reviewWindows: input.reviewWindows,
+      batchThreshold: input.batchThreshold,
+      allowUrgentInteractive: input.allowUrgentInteractive,
+      urgentCooldownSecs: input.urgentCooldownSecs,
+      thresholdCooldownSecs: input.thresholdCooldownSecs,
+      proposalTtlSecs: input.proposalTtlSecs,
+    });
+  }
+
+  consumePendingApprovalReview(): Promise<ApprovalReviewWakePayload | null> {
+    return this.invoker<ApprovalReviewWakePayload | null>(
+      TUULIK_COMMANDS.consumePendingApprovalReview,
+    );
+  }
+
+  listAuditLogs(input: ListAuditLogsInput = {}): Promise<ListAuditLogsResult> {
+    return this.invoker<ListAuditLogsResult>(
+      TUULIK_COMMANDS.listAuditLogs,
+      compactArgs({
+        actor: input.actor,
+        action: input.action,
+        undoableOnly: input.undoableOnly,
+        limit: input.limit,
+      }),
+    );
+  }
+
+  undoAuditAction(input: UndoAuditActionInput): Promise<UndoAuditActionResult> {
+    return this.invoker<UndoAuditActionResult>(TUULIK_COMMANDS.undoAuditAction, {
+      undoToken: input.undoToken,
     });
   }
 }

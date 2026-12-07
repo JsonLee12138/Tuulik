@@ -6,21 +6,22 @@
 //! IPC I/O and cold-start backoff onto `tauri::async_runtime::spawn_blocking`
 //! so the GUI main event loop is never blocked.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
+use serde::{Deserialize, Serialize};
 use tauri::State;
 use tuulik_core::{
     AccountSummaryDto, AiEngineConfigDto, AiRoutingStatusDto, AiSlotKind,
-    AnalysisStatsDto, ApprovalDecisionDto, ApprovalProposalSummaryDto,
-    AuthMode, AutostartStatusDto, CategorySummaryDto, CleanupAction,
-    CleanupPlanDto, CleanupScope, CopyMessageOtpResponseDto,
-    CreateAccountRequest, CredentialKind, CredentialSummaryDto,
-    DaemonStatusDto, DecisionSlotConfigDto, DeleteAccountResponseDto,
-    DeleteCredentialResponse, DeleteRuleResponseDto, DigestDeliveryMode,
-    DistillationRunSummaryDto, DistillationTier, ExecuteCleanupRequest,
-    ExecuteCleanupResponseDto, FailedReplyDraftDto, FolderCountsDto,
-    FolderRole, GenerativeSlotConfigDto, ListAuditLogsRequest,
-    ListAuditLogsResponseDto, ListDigestBatchResponseDto,
+    AnalysisStatsDto, ApprovalDecisionDto, ApprovalPolicyDto,
+    ApprovalProposalSummaryDto, ApprovalReviewTrigger, AuthMode,
+    AutostartStatusDto, CategorySummaryDto, CleanupAction, CleanupPlanDto,
+    CleanupScope, CopyMessageOtpResponseDto, CreateAccountRequest,
+    CredentialKind, CredentialSummaryDto, DaemonStatusDto,
+    DecisionSlotConfigDto, DeleteAccountResponseDto, DeleteCredentialResponse,
+    DeleteRuleResponseDto, DigestDeliveryMode, DistillationRunSummaryDto,
+    DistillationTier, ExecuteCleanupRequest, ExecuteCleanupResponseDto,
+    FailedReplyDraftDto, FolderCountsDto, FolderRole, GenerativeSlotConfigDto,
+    ListAuditLogsRequest, ListAuditLogsResponseDto, ListDigestBatchResponseDto,
     ListDistillationRunsResponseDto, ListFolderSyncStatesRequest,
     ListFolderSyncStatesResponseDto, ListMessagesRequest,
     MarkMessageReadResponseDto, MarkMessageTriageRequest,
@@ -32,13 +33,14 @@ use tuulik_core::{
     ReportSpamRequest, ResolveApprovalBatchRequest,
     ResolveApprovalBatchResponseDto, RestoreMessagesRequest,
     RollbackDistillationRunResponseDto, RulesListResponseDto,
-    RunDistillationRequest, SaveCredentialRequest, SearchMessagesRequest,
-    SendQuickReplyRequest, SendQuickReplyResponseDto, SetMessageStarredRequest,
-    SetMessageStarredResponseDto, StartOAuthLoginRequest,
-    StartOAuthLoginResponseDto, TestAccountConnectionRequest,
-    TestAccountConnectionResponseDto, TraySyncSummaryDto, TriageMarkScope,
-    TriggerAccountSyncRequest, TriggerSyncResponseDto,
-    UndoAuditActionResponseDto, UnsubscribeSenderResponseDto, Urgency,
+    RunDistillationRequest, SaveApprovalPolicyRequest, SaveCredentialRequest,
+    SearchMessagesRequest, SendQuickReplyRequest, SendQuickReplyResponseDto,
+    SetMessageStarredRequest, SetMessageStarredResponseDto,
+    StartOAuthLoginRequest, StartOAuthLoginResponseDto,
+    TestAccountConnectionRequest, TestAccountConnectionResponseDto,
+    TraySyncSummaryDto, TriageMarkScope, TriggerAccountSyncRequest,
+    TriggerSyncResponseDto, UndoAuditActionResponseDto,
+    UnsubscribeSenderResponseDto, Urgency,
 };
 
 use crate::ipc_client::DaemonBridge;
@@ -48,12 +50,25 @@ use crate::notifications::{
     OsNotificationPermissionStatus,
 };
 
+/// Pending approval-review wake payload captured when Zero-WebView is
+/// recreated or `--confirm-cleanup` launches cold so the UI opens
+/// `ApprovalsSheet` immediately upon mount.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApprovalReviewWakePayload {
+    pub trigger: ApprovalReviewTrigger,
+    pub proposal_ids: Vec<String>,
+    pub pending_count: u32,
+    pub urgent: bool,
+}
+
 /// Shared application state managed by Tauri.
 #[derive(Clone, Debug)]
 pub struct AppState {
     pub bridge: Arc<dyn DaemonBridge>,
     pub lifecycle: Arc<WindowLifecycleController>,
     pub notification_sink: Arc<GuiNotificationSink>,
+    pub pending_approval_review: Arc<Mutex<Option<ApprovalReviewWakePayload>>>,
 }
 
 impl AppState {
@@ -87,7 +102,7 @@ impl AppState {
         )
     }
 
-    pub const fn with_lifecycle_and_notification_sink(
+    pub fn with_lifecycle_and_notification_sink(
         bridge: Arc<dyn DaemonBridge>,
         lifecycle: Arc<WindowLifecycleController>,
         notification_sink: Arc<GuiNotificationSink>,
@@ -96,7 +111,23 @@ impl AppState {
             bridge,
             lifecycle,
             notification_sink,
+            pending_approval_review: Arc::new(Mutex::new(None)),
         }
+    }
+
+    pub fn set_pending_approval_review(
+        &self,
+        payload: ApprovalReviewWakePayload,
+    ) {
+        if let Ok(mut guard) = self.pending_approval_review.lock() {
+            *guard = Some(payload);
+        }
+    }
+
+    pub fn consume_pending_approval_review(
+        &self,
+    ) -> Option<ApprovalReviewWakePayload> {
+        self.pending_approval_review.lock().ok()?.take()
     }
 
     pub fn daemon_status(&self) -> Result<DaemonStatusDto, String> {
@@ -1374,6 +1405,61 @@ pub async fn get_outbound_reply(
 ) -> Result<Option<FailedReplyDraftDto>, String> {
     let bridge = state.bridge.clone();
     run_blocking_ipc(bridge, move |b| b.get_outbound_reply(&reply_id)).await
+}
+
+/// Phase 4B Wave 2 (`JSO-393`): read persisted batched approval policy.
+#[tauri::command]
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "Tauri command macro injects tauri::State by value"
+)]
+pub async fn get_approval_policy(
+    state: State<'_, AppState>,
+) -> Result<ApprovalPolicyDto, String> {
+    let bridge = state.bridge.clone();
+    run_blocking_ipc(bridge, DaemonBridge::get_approval_policy).await
+}
+
+/// Phase 4B Wave 2 (`JSO-393`): save user-configurable batched approval policy.
+#[tauri::command]
+#[allow(
+    clippy::needless_pass_by_value,
+    clippy::too_many_arguments,
+    reason = "Tauri v2 flat camelCase command signature matches frontend contract"
+)]
+pub async fn save_approval_policy(
+    state: State<'_, AppState>,
+    review_windows: Vec<String>,
+    batch_threshold: u32,
+    allow_urgent_interactive: bool,
+    urgent_cooldown_secs: u64,
+    threshold_cooldown_secs: u64,
+    proposal_ttl_secs: u64,
+) -> Result<ApprovalPolicyDto, String> {
+    let req = SaveApprovalPolicyRequest {
+        review_windows,
+        batch_threshold,
+        allow_urgent_interactive,
+        urgent_cooldown_secs,
+        threshold_cooldown_secs,
+        proposal_ttl_secs,
+    };
+    let bridge = state.bridge.clone();
+    run_blocking_ipc(bridge, move |b| b.save_approval_policy(&req)).await
+}
+
+/// Phase 4B Wave 2 (`JSO-393`): atomically consume any pending approval-review
+/// wake queued before the `WebView` mounted (cold `--confirm-cleanup` or
+/// Zero-WebView reconstruction).
+#[tauri::command]
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "Tauri command macro injects tauri::State by value"
+)]
+pub async fn consume_pending_approval_review(
+    state: State<'_, AppState>,
+) -> Result<Option<ApprovalReviewWakePayload>, String> {
+    Ok(state.consume_pending_approval_review())
 }
 
 /// Phase 4B Wave 1 (`JSO-392`): list `audit_logs` entries.

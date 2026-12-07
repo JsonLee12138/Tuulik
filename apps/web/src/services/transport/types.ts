@@ -815,6 +815,80 @@ export interface SetAutostartEnabledInput {
 
 export type FolderSyncPhase = "started" | "completed" | "failed";
 
+export type ApprovalReviewTrigger =
+  | "scheduledWindow"
+  | "thresholdReached"
+  | "urgentInteractive"
+  | "manualWake";
+
+export interface ApprovalReviewWakePayload {
+  trigger: ApprovalReviewTrigger;
+  proposalIds: string[];
+  pendingCount: number;
+  urgent: boolean;
+}
+
+export interface ApprovalPolicy {
+  reviewWindows: string[];
+  batchThreshold: number;
+  allowUrgentInteractive: boolean;
+  urgentCooldownSecs: number;
+  thresholdCooldownSecs: number;
+  proposalTtlSecs: number;
+  lastUrgentPromptEpoch: number | null;
+  lastTriggeredWindowKey: string | null;
+  lastThresholdPromptEpoch: number | null;
+  updatedAt: number;
+}
+
+export interface SaveApprovalPolicyInput {
+  reviewWindows: string[];
+  batchThreshold: number;
+  allowUrgentInteractive: boolean;
+  urgentCooldownSecs: number;
+  thresholdCooldownSecs: number;
+  proposalTtlSecs: number;
+}
+
+export interface AuditLogSummary {
+  id: string;
+  actor: string;
+  action: string;
+  affectedCount: number;
+  osAuthVerified: boolean;
+  detailJson: string;
+  undoToken: string | null;
+  undoneAt: string | null;
+  createdAt: string;
+  canUndo: boolean;
+}
+
+export interface ListAuditLogsInput {
+  actor?: string;
+  action?: string;
+  undoableOnly?: boolean;
+  limit?: number;
+}
+
+export interface ListAuditLogsResult {
+  items: AuditLogSummary[];
+}
+
+export type UndoAuditStatus = "undone" | "cancelledPending";
+
+export interface UndoAuditActionInput {
+  undoToken: string;
+}
+
+export interface UndoAuditActionResult {
+  status: UndoAuditStatus;
+  auditId: string;
+  restoredCount: number;
+  cancelledPendingMutationIds: string[];
+  queuedRestoreMutationIds: string[];
+  message: string;
+}
+
 export type DaemonEventPayload =
   | {
       event: "mailArrived";
@@ -865,6 +939,13 @@ export type DaemonEventPayload =
       folderRole: string;
       phase: FolderSyncPhase;
       error: string | null;
+    }
+  | {
+      event: "approvalReviewRequested";
+      trigger: ApprovalReviewTrigger;
+      proposalIds: string[];
+      pendingCount: number;
+      urgent: boolean;
     };
 
 export type NotificationTargetKind = "message" | "digest" | "account";
@@ -942,6 +1023,11 @@ export const TUULIK_COMMANDS = {
   getOutboundReply: "get_outbound_reply",
   listFolderSyncStates: "list_folder_sync_states",
   copyMessageOtp: "copy_message_otp",
+  getApprovalPolicy: "get_approval_policy",
+  saveApprovalPolicy: "save_approval_policy",
+  consumePendingApprovalReview: "consume_pending_approval_review",
+  listAuditLogs: "list_audit_logs",
+  undoAuditAction: "undo_audit_action",
 } as const;
 
 export type TuulikCommandName = (typeof TUULIK_COMMANDS)[keyof typeof TUULIK_COMMANDS];
@@ -1016,6 +1102,11 @@ export interface TuulikTransport {
     input?: ListFolderSyncStatesInput,
   ): Promise<ListFolderSyncStatesResult>;
   copyMessageOtp(input: CopyMessageOtpInput): Promise<CopyMessageOtpResult>;
+  getApprovalPolicy(): Promise<ApprovalPolicy>;
+  saveApprovalPolicy(input: SaveApprovalPolicyInput): Promise<ApprovalPolicy>;
+  consumePendingApprovalReview?(): Promise<ApprovalReviewWakePayload | null>;
+  listAuditLogs(input?: ListAuditLogsInput): Promise<ListAuditLogsResult>;
+  undoAuditAction(input: UndoAuditActionInput): Promise<UndoAuditActionResult>;
   subscribeDaemonEvents?(
     handler: (event: { payload: DaemonEventPayload }) => void,
   ): Promise<() => void> | (() => void);

@@ -1,12 +1,15 @@
 import {
   queryOptions,
   useMutation,
+  useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
 import type {
+  ApprovalPolicy,
   CleanupExecutionResult,
   CleanupPlan,
   ExecuteCleanupInput,
+  ListAuditLogsInput,
   MessageDetail,
   MessageSearchHit,
   PlanCleanupInput,
@@ -14,7 +17,10 @@ import type {
   RecordMessageBehaviorResult,
   ResolveApprovalBatchInput,
   ResolveApprovalBatchResult,
+  SaveApprovalPolicyInput,
   TuulikTransport,
+  UndoAuditActionInput,
+  UndoAuditActionResult,
   UnsubscribeSenderInput,
   UnsubscribeSenderResult,
 } from "@/services/transport";
@@ -442,5 +448,92 @@ export function useRecordMessageBehavior() {
 
   return useMutation<RecordMessageBehaviorResult, Error, RecordMessageBehaviorInput>({
     mutationFn: async (input) => transport.recordMessageBehavior(input),
+  });
+}
+
+export function approvalPolicyQueryOptions(transport: TuulikTransport) {
+  return queryOptions({
+    queryKey: tuulikQueryKeys.approvalPolicy(),
+    queryFn: () => transport.getApprovalPolicy(),
+    staleTime: 30_000,
+  });
+}
+
+export function useApprovalPolicy() {
+  const transport = useTuulikTransport();
+  return useQuery(approvalPolicyQueryOptions(transport));
+}
+
+export function useSaveApprovalPolicy() {
+  const transport = useTuulikTransport();
+  const queryClient = useQueryClient();
+
+  return useMutation<ApprovalPolicy, Error, SaveApprovalPolicyInput>({
+    mutationFn: async (input) => {
+      try {
+        return await transport.saveApprovalPolicy(input);
+      } catch (error) {
+        throw new Error(
+          sanitizeCredentialError(
+            error,
+            undefined,
+            i18n.t("settings:queryErrors.approvalPolicySaveFailed"),
+          ),
+        );
+      }
+    },
+    onSuccess: async (updated) => {
+      queryClient.setQueryData(tuulikQueryKeys.approvalPolicy(), updated);
+      await queryClient.invalidateQueries({
+        queryKey: tuulikQueryKeys.approvalPolicy(),
+      });
+    },
+  });
+}
+
+export function auditLogsQueryOptions(
+  transport: TuulikTransport,
+  filters: ListAuditLogsInput = {},
+) {
+  return queryOptions({
+    queryKey: tuulikQueryKeys.auditLogs(filters),
+    queryFn: () => transport.listAuditLogs(filters),
+    staleTime: 15_000,
+  });
+}
+
+export function useAuditLogs(filters: ListAuditLogsInput = {}) {
+  const transport = useTuulikTransport();
+  return useQuery(auditLogsQueryOptions(transport, filters));
+}
+
+export function useUndoAuditAction() {
+  const transport = useTuulikTransport();
+  const queryClient = useQueryClient();
+
+  return useMutation<UndoAuditActionResult, Error, UndoAuditActionInput>({
+    mutationFn: async (input) => {
+      try {
+        return await transport.undoAuditAction(input);
+      } catch (error) {
+        throw new Error(
+          sanitizeCredentialError(
+            error,
+            undefined,
+            i18n.t("settings:queryErrors.auditUndoFailed"),
+          ),
+        );
+      }
+    },
+    onSuccess: async () => {
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: tuulikQueryKeys.auditLogsAll() }),
+        queryClient.invalidateQueries({ queryKey: tuulikQueryKeys.messages() }),
+        queryClient.invalidateQueries({ queryKey: tuulikQueryKeys.folderCountsAll() }),
+        queryClient.invalidateQueries({ queryKey: tuulikQueryKeys.categories() }),
+        queryClient.invalidateQueries({ queryKey: tuulikQueryKeys.rules() }),
+        queryClient.invalidateQueries({ queryKey: tuulikQueryKeys.daemonStatus() }),
+      ]);
+    },
   });
 }
