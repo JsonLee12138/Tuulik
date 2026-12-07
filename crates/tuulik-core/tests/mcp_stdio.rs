@@ -741,6 +741,225 @@ fn trash_messages_auto_escalates_on_cross_category_and_volume_thresholds() {
         svc.get_message_detail("m-cross-0").expect("d").folder_role,
         "inbox"
     );
+
+    // Single-category volume threshold: 50 eligible stays L2 reversible;
+    // 51 eligible in the same category auto-escalates to `bulk_cross_category_delete`.
+    let dir_vol = TempDir::new().expect("vol tempdir");
+    let db_vol = dir_vol.path().join("vol.db");
+    let vol_storage = Storage::open(&db_vol).expect("open vol");
+    insert_test_account(&vol_storage, now);
+    let mut single_50 = Vec::new();
+    let mut single_51 = Vec::new();
+    for i in 0..51 {
+        let id = format!("m-vol-{i}");
+        insert_test_msg(
+            &vol_storage,
+            &db_vol,
+            &id,
+            500 + i64::from(i),
+            "promo",
+            Urgency::Digest,
+            &format!("v{i}@shop.test"),
+            &format!("Vol {i}"),
+            "b",
+            None,
+            false,
+            FolderRole::Inbox,
+            "INBOX",
+            now,
+        );
+        if i < 50 {
+            single_50.push(id.clone());
+        }
+        single_51.push(id);
+    }
+    let vol_svc = TuulikService::new(
+        vol_storage,
+        PlatformAdapters::headless_default(),
+        BatchedApprovalPolicy::default(),
+        ServiceRuntimeInfo::default(),
+    )
+    .into_shared();
+    let mut vol_server = McpServer::new(ServiceMcpBackend::new(
+        vol_svc.clone(),
+        McpAccessMode::ReadWrite,
+        false,
+    ));
+
+    // > 50 (51 in a single category) auto-escalates before mutating.
+    let esc_51 = call_tool(
+        &mut vol_server,
+        2,
+        "trash_messages",
+        json!({ "messageIds": single_51, "reason": "single-cat over 50" }),
+    );
+    assert_eq!(esc_51["result"]["isError"], false);
+    assert_eq!(
+        esc_51["result"]["structuredContent"]["escalatedToApproval"],
+        true
+    );
+    assert_eq!(
+        esc_51["result"]["structuredContent"]["status"],
+        "queuedForReview"
+    );
+    assert_eq!(
+        vol_svc
+            .get_message_detail("m-vol-0")
+            .expect("d")
+            .folder_role,
+        "inbox"
+    );
+    let pending_vol = vol_svc.list_pending_approvals().expect("pending");
+    assert_eq!(pending_vol.len(), 1);
+    assert_eq!(pending_vol[0].kind, ApprovalKind::BulkCrossCategoryDelete);
+
+    // == 50 stays L2 reversible with undoToken.
+    let ok_50 = call_tool(
+        &mut vol_server,
+        3,
+        "trash_messages",
+        json!({ "messageIds": single_50, "reason": "within 50 cap" }),
+    );
+    assert_eq!(ok_50["result"]["isError"], false);
+    assert_eq!(
+        ok_50["result"]["structuredContent"]["escalatedToApproval"],
+        false
+    );
+    assert_eq!(ok_50["result"]["structuredContent"]["affectedCount"], 50);
+    assert!(ok_50["result"]["structuredContent"]["undoToken"].is_string());
+}
+
+#[test]
+fn undo_audit_action_rolls_back_multi_row_partial_failure_without_side_effects()
+{
+    let dir = TempDir::new().expect("tempdir");
+    let db_path = dir.path().join("multi.db");
+    let mut storage = Storage::open(&db_path).expect("open");
+    let now = 1_760_000_000_i64;
+    insert_test_account(&storage, now);
+    insert_test_msg(
+        &storage,
+        &db_path,
+        "m-multi-a",
+        101,
+        "promo",
+        Urgency::Digest,
+        "a@test.com",
+        "Folder A",
+        "b",
+        None,
+        false,
+        FolderRole::Inbox,
+        "INBOX",
+        now,
+    );
+    insert_test_msg(
+        &storage,
+        &db_path,
+        "m-multi-b",
+        102,
+        "promo",
+        Urgency::Digest,
+        "b@test.com",
+        "Folder B",
+        "b",
+        None,
+        false,
+        FolderRole::Inbox,
+        "Updates",
+        now,
+    );
+
+    let res = storage
+        .mcp_archive_messages(
+            &McpArchiveMessagesRequest {
+                message_ids: vec![
+                    "m-multi-a".to_owned(),
+                    "m-multi-b".to_owned(),
+                ],
+                reason: Some("multi folder".to_owned()),
+            },
+            true,
+            now,
+        )
+        .expect("archive two folders");
+    assert_eq!(res.queued_mutation_ids.len(), 2);
+    let mut_pending_id = &res.queued_mutation_ids[0];
+    let mut_second_id = &res.queued_mutation_ids[1];
+    let undo_token = res.undo_token.expect("undo_token");
+
+    let raw = rusqlite::Connection::open(&db_path).expect("raw sqlite");
+
+    // Case A: row 1 pending + row 2 in_flight -> entire transaction rolls back.
+    raw.execute(
+        "UPDATE mutation_queue SET status = 'in_flight' WHERE id = ?1",
+        rusqlite::params![mut_second_id],
+    )
+    .expect("mark row2 in_flight");
+    let err_flight = storage.undo_audit_action(&undo_token, now + 10);
+    assert!(matches!(
+        err_flight,
+        Err(CoreError::UndoConflictInFlight(_))
+    ));
+
+    let status1: String = raw
+        .query_row(
+            "SELECT status FROM mutation_queue WHERE id = ?1",
+            rusqlite::params![mut_pending_id],
+            |r| r.get(0),
+        )
+        .expect("row1 still pending");
+    assert_eq!(status1, "pending");
+    assert_eq!(
+        storage
+            .get_message_detail("m-multi-a")
+            .expect("d")
+            .expect("m")
+            .folder_role,
+        "archive"
+    );
+    let undone_at_a: Option<i64> = raw
+        .query_row(
+            "SELECT undone_at FROM audit_logs WHERE undo_token = ?1",
+            rusqlite::params![&undo_token],
+            |r| r.get(0),
+        )
+        .expect("audit");
+    assert!(undone_at_a.is_none());
+
+    // Case B: row 1 pending + row 2 completed without remote_uid_valid -> entire rollback.
+    raw.execute(
+        "UPDATE mutation_queue SET status = 'completed' WHERE id = ?1",
+        rusqlite::params![mut_second_id],
+    )
+    .expect("mark row2 completed without uid refresh");
+    let err_sync = storage.undo_audit_action(&undo_token, now + 20);
+    assert!(matches!(err_sync, Err(CoreError::UndoRequiresSync(_))));
+
+    let status1_b: String = raw
+        .query_row(
+            "SELECT status FROM mutation_queue WHERE id = ?1",
+            rusqlite::params![mut_pending_id],
+            |r| r.get(0),
+        )
+        .expect("row1 still pending");
+    assert_eq!(status1_b, "pending");
+    assert_eq!(
+        storage
+            .get_message_detail("m-multi-a")
+            .expect("d")
+            .expect("m")
+            .folder_role,
+        "archive"
+    );
+    let undone_at_b: Option<i64> = raw
+        .query_row(
+            "SELECT undone_at FROM audit_logs WHERE undo_token = ?1",
+            rusqlite::params![&undo_token],
+            |r| r.get(0),
+        )
+        .expect("audit");
+    assert!(undone_at_b.is_none());
 }
 
 #[test]
@@ -972,6 +1191,46 @@ fn approval_exec_fails_closed_on_corrupted_payload_and_respects_bulk_delete_acti
         .expect("enqueue corrupt");
     storage
         .enqueue_approval(&NewApprovalProposal {
+            id: "prop-distill-corrupt".to_owned(),
+            kind: ApprovalKind::HighRiskRuleChange,
+            title: "Corrupt distill".to_owned(),
+            affected_count: 1,
+            source: ApprovalSource::McpClient,
+            payload_json: "{bad-distill".to_owned(),
+            urgent_interactive: false,
+            created_at: "2026-12-07T00:00:00Z".to_owned(),
+            scheduled_window: Some("18:30".to_owned()),
+        })
+        .expect("enqueue corrupt distill");
+    storage
+        .enqueue_approval(&NewApprovalProposal {
+            id: "prop-unsub-unknown".to_owned(),
+            kind: ApprovalKind::HighRiskUnsubscribe,
+            title: "Unknown unsub".to_owned(),
+            affected_count: 1,
+            source: ApprovalSource::McpClient,
+            payload_json: serde_json::json!({ "unexpected": true }).to_string(),
+            urgent_interactive: false,
+            created_at: "2026-12-07T00:00:00Z".to_owned(),
+            scheduled_window: Some("18:30".to_owned()),
+        })
+        .expect("enqueue unknown unsub");
+    storage
+        .enqueue_approval(&NewApprovalProposal {
+            id: "prop-bulk-missing-action".to_owned(),
+            kind: ApprovalKind::BulkCrossCategoryDelete,
+            title: "Bulk missing action".to_owned(),
+            affected_count: 1,
+            source: ApprovalSource::McpClient,
+            payload_json: serde_json::json!({ "messageIds": ["m-1"] })
+                .to_string(),
+            urgent_interactive: false,
+            created_at: "2026-12-07T00:00:00Z".to_owned(),
+            scheduled_window: Some("18:30".to_owned()),
+        })
+        .expect("enqueue bulk missing action");
+    storage
+        .enqueue_approval(&NewApprovalProposal {
             id: "prop-bulk-trash".to_owned(),
             kind: ApprovalKind::BulkCrossCategoryDelete,
             title: "Bulk trash".to_owned(),
@@ -1000,18 +1259,34 @@ fn approval_exec_fails_closed_on_corrupted_payload_and_respects_bulk_delete_acti
 
     let corrupt_res = svc
         .resolve_approval_batch(&ResolveApprovalBatchRequest {
-            decisions: vec![ApprovalDecisionDto {
-                proposal_id: "prop-corrupt".to_owned(),
-                approved: true,
-                reviewer_note: None,
-            }],
+            decisions: vec![
+                ApprovalDecisionDto {
+                    proposal_id: "prop-corrupt".to_owned(),
+                    approved: true,
+                    reviewer_note: None,
+                },
+                ApprovalDecisionDto {
+                    proposal_id: "prop-distill-corrupt".to_owned(),
+                    approved: true,
+                    reviewer_note: None,
+                },
+                ApprovalDecisionDto {
+                    proposal_id: "prop-unsub-unknown".to_owned(),
+                    approved: true,
+                    reviewer_note: None,
+                },
+                ApprovalDecisionDto {
+                    proposal_id: "prop-bulk-missing-action".to_owned(),
+                    approved: true,
+                    reviewer_note: None,
+                },
+            ],
         })
         .expect("resolve corrupt");
-    assert_eq!(
-        corrupt_res.results[0].status,
-        BatchApprovalResultStatus::Failed
-    );
-    assert_eq!(svc.list_pending_approvals().expect("p").len(), 2);
+    for item in &corrupt_res.results {
+        assert_eq!(item.status, BatchApprovalResultStatus::Failed);
+    }
+    assert_eq!(svc.list_pending_approvals().expect("p").len(), 5);
 
     let bulk_res = svc
         .resolve_approval_batch(&ResolveApprovalBatchRequest {

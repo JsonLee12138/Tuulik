@@ -295,10 +295,23 @@ fn try_call_over_ipc(
         Err(IpcError::Unauthorized) => IpcAttempt::FailClosed(
             McpToolError::new("DAEMON_UNAUTHORIZED", "IPC unauthorized"),
         ),
-        Err(IpcError::Remote(msg)) => {
-            IpcAttempt::Done(Err(McpToolError::internal(msg)))
+        Err(IpcError::Io(err))
+            if matches!(
+                err.kind(),
+                ErrorKind::TimedOut | ErrorKind::WouldBlock
+            ) =>
+        {
+            IpcAttempt::FailClosed(McpToolError::new(
+                "DAEMON_BUSY_OR_UNREACHABLE",
+                format!(
+                    "post-dispatch daemon IPC timed out (fail-closed): {err}"
+                ),
+            ))
         }
-        Err(_) => IpcAttempt::Unavailable,
+        Err(err) => IpcAttempt::FailClosed(McpToolError::new(
+            "DAEMON_IPC_ERROR",
+            format!("post-dispatch daemon IPC failure (fail-closed): {err}"),
+        )),
     }
 }
 

@@ -272,7 +272,6 @@ impl<B: McpBackend> McpServer<B> {
 }
 
 fn drain_until_newline(reader: &mut impl BufRead) -> io::Result<()> {
-    let mut discard = [0_u8; 4096];
     loop {
         let available = reader.fill_buf()?;
         if available.is_empty() {
@@ -283,8 +282,7 @@ fn drain_until_newline(reader: &mut impl BufRead) -> io::Result<()> {
             reader.consume(consume_len);
             break;
         }
-        let len = available.len().min(discard.len());
-        discard[..len].copy_from_slice(&available[..len]);
+        let len = available.len();
         reader.consume(len);
     }
     Ok(())

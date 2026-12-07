@@ -653,18 +653,15 @@ impl Storage {
             &req.description_prompt,
             MAX_CATEGORY_PROMPT_CHARS,
         )?;
-        let color_token = req
+        let color_token = match req
             .color_token
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .unwrap_or("neutral")
-            .to_owned();
-        if color_token.chars().count() > 32 {
-            return Err(CoreError::InvalidInput(
-                "colorToken exceeds 32 characters".to_owned(),
-            ));
-        }
+        {
+            Some(v) => validate_bounded_text("colorToken", v, 32)?,
+            None => "neutral".to_owned(),
+        };
 
         let explicit_id = req
             .id
@@ -1832,7 +1829,6 @@ struct MutationLookupRow {
     id: String,
     status: String,
     account_id: String,
-    source_folder: String,
     message_ids: Vec<String>,
 }
 
@@ -1852,30 +1848,28 @@ fn undo_cleanup_move_tx(
 
     let mut mut_rows = Vec::with_capacity(mutation_ids.len());
     let mut mut_stmt = tx.prepare(
-        "SELECT id, status, account_id, source_folder, message_ids_json
+        "SELECT id, status, account_id, message_ids_json
          FROM mutation_queue
          WHERE id = ?1",
     )?;
     for mid in mutation_ids {
         let row = mut_stmt
             .query_row(params![mid], |r| {
-                let ids_json: String = r.get(4)?;
+                let ids_json: String = r.get(3)?;
                 Ok((
                     r.get::<_, String>(0)?,
                     r.get::<_, String>(1)?,
                     r.get::<_, String>(2)?,
-                    r.get::<_, String>(3)?,
                     ids_json,
                 ))
             })
             .optional()?;
-        if let Some((id, status, account_id, source_folder, ids_json)) = row {
+        if let Some((id, status, account_id, ids_json)) = row {
             let message_ids: Vec<String> = serde_json::from_str(&ids_json)?;
             mut_rows.push(MutationLookupRow {
                 id,
                 status,
                 account_id,
-                source_folder,
                 message_ids,
             });
         }
@@ -1932,11 +1926,13 @@ fn undo_cleanup_move_tx(
                     .filter(|f| !f.is_empty())
                     .unwrap_or("INBOX")
                     .to_owned();
-                let current_folder_clean = if current_folder.trim().is_empty() {
-                    row.source_folder.clone()
-                } else {
-                    current_folder.trim().to_owned()
-                };
+                let current_folder_trimmed = current_folder.trim();
+                if current_folder_trimmed.is_empty() {
+                    return Err(CoreError::UndoRequiresSync(format!(
+                        "message `{msg_id}` has blank current remote_folder; sync required before undoing"
+                    )));
+                }
+                let current_folder_clean = current_folder_trimmed.to_owned();
                 completed_targets.push(CompletedMoveTarget {
                     account_id: row.account_id.clone(),
                     current_folder: current_folder_clean,

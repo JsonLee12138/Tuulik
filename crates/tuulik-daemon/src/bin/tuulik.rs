@@ -197,6 +197,7 @@ fn run_gui_cmd(args: &[String]) -> ExitCode {
     };
     let exe_dir = std::env::current_exe()
         .ok()
+        .map(|p| p.canonicalize().unwrap_or(p))
         .and_then(|p| p.parent().map(PathBuf::from));
     let target = exe_dir
         .as_ref()

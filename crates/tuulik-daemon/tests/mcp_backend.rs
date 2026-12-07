@@ -4,6 +4,8 @@
 
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Command, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use interprocess::local_socket::ListenerOptions;
@@ -18,7 +20,7 @@ use tuulik_core::{
 use tuulik_daemon::platform::AppChannel;
 use tuulik_daemon::{
     DaemonConfig, DaemonServer, HybridMcpBackend, HybridMcpConfig,
-    IPC_TOKEN_FILE_NAME, InstanceLock, IpcAuthAck,
+    IPC_PROTOCOL_VERSION, IPC_TOKEN_FILE_NAME, InstanceLock, IpcAuthAck,
     generate_and_write_ipc_token, write_bounded_line,
 };
 
@@ -226,6 +228,106 @@ fn mcp_fails_closed_on_ipc_protocol_version_mismatch() {
         .expect_err("protocol mismatch must fail closed");
     assert_eq!(err.code, "DAEMON_PROTOCOL_MISMATCH");
     let _ = handle.join();
+}
+
+#[test]
+fn mcp_post_dispatch_ipc_drop_or_timeout_fails_closed_without_retry_or_offline_fallback()
+ {
+    for stall_instead_of_drop in [false, true] {
+        let dir = TempDir::new().expect("tempdir");
+        seed_db_at(dir.path());
+        let _ = generate_and_write_ipc_token(dir.path()).expect("token");
+        let held_lock = if stall_instead_of_drop {
+            Some(InstanceLock::acquire(dir.path()).expect("hold daemon lock"))
+        } else {
+            None
+        };
+
+        let mut cfg = HybridMcpConfig::new(
+            dir.path().to_path_buf(),
+            AppChannel::Dev,
+            McpAccessMode::ReadWrite,
+        );
+        cfg.ipc_timeout = Duration::from_millis(80);
+        cfg.lock_retry_budget = Duration::from_millis(400);
+        cfg.lock_retry_step = Duration::from_millis(25);
+        let endpoint = cfg.ipc_endpoint();
+        let name = endpoint.to_socket_name().expect("socket name");
+        let listener = ListenerOptions::new()
+            .name(name)
+            .create_sync()
+            .expect("bind");
+
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let attempts_bg = Arc::clone(&attempts);
+        let handle = std::thread::spawn(move || {
+            for _ in 0..4 {
+                if let Ok(stream) = listener.accept() {
+                    let mut reader = BufReader::new(stream);
+                    let mut auth_line = String::new();
+                    if reader.read_line(&mut auth_line).unwrap_or(0) == 0 {
+                        continue;
+                    }
+                    let ack = IpcAuthAck {
+                        ok: true,
+                        error: None,
+                        protocol_version: IPC_PROTOCOL_VERSION,
+                        app_version: "0.1.0".to_owned(),
+                    };
+                    if write_bounded_line(reader.get_mut(), &ack).is_err() {
+                        continue;
+                    }
+                    let mut rpc_line = String::new();
+                    if reader.read_line(&mut rpc_line).unwrap_or(0) > 0 {
+                        attempts_bg.fetch_add(1, Ordering::SeqCst);
+                    }
+                    if stall_instead_of_drop {
+                        std::thread::sleep(Duration::from_millis(220));
+                    }
+                    // Drop stream without sending RPC response.
+                    break;
+                }
+            }
+        });
+
+        let backend = HybridMcpBackend::new(cfg);
+        let err = backend
+            .call_tool("archive_messages", json!({ "messageIds": ["msg-1"] }))
+            .expect_err("post-dispatch IPC error must fail closed");
+
+        assert_eq!(
+            attempts.load(Ordering::SeqCst),
+            1,
+            "post-dispatch failure must execute exactly once without retry"
+        );
+        if stall_instead_of_drop {
+            assert_eq!(err.code, "DAEMON_BUSY_OR_UNREACHABLE");
+        } else {
+            assert_eq!(err.code, "DAEMON_IPC_ERROR");
+        }
+
+        // Verify zero offline fallback write happened.
+        let ro_storage =
+            Storage::open_read_only(&dir.path().join("tuulik.db")).expect("ro");
+        assert_eq!(
+            ro_storage
+                .get_message_detail("msg-1")
+                .expect("detail")
+                .expect("msg")
+                .folder_role,
+            "inbox"
+        );
+        let audits = ro_storage
+            .list_audit_logs(&tuulik_core::ListAuditLogsRequest::default())
+            .expect("audits");
+        assert!(
+            audits.items.is_empty(),
+            "post-dispatch failure must never fall back offline"
+        );
+
+        drop(held_lock);
+        let _ = handle.join();
+    }
 }
 
 #[test]
