@@ -478,6 +478,31 @@ fn parse_dev_app_options(args: &[String]) -> Result<DevAppOptions, String> {
     Ok(options)
 }
 
+fn release_bundle_cargo_env(
+    channel: BundleChannel,
+    target_triple: Option<&str>,
+) -> Result<Vec<(&'static str, String)>, String> {
+    let mut envs = vec![
+        ("TUULIK_RELEASE_CHANNEL", channel.as_str().to_owned()),
+        (
+            "TAURI_CONFIG",
+            channel.tauri_override_config_json().to_owned(),
+        ),
+        ("MACOSX_DEPLOYMENT_TARGET", DEPLOYMENT_TARGET.to_owned()),
+        // macOS 27 (`ld-27106.1`) with `MACOSX_DEPLOYMENT_TARGET=12.0` and
+        // Cargo's implicit release `-C strip=debuginfo` emits 4-byte aligned
+        // `LC_SYMTAB.stroff` on proc-macro dylibs that `dyld` rejects; disable
+        // cargo stripping here while `assemble_macos_bundle` still runs `strip -x`
+        // on the packaged binaries before codesigning.
+        ("CARGO_PROFILE_RELEASE_STRIP", "none".to_owned()),
+    ];
+    if let Some(triple) = target_triple {
+        let (_, cmake_arch) = macos_target_arches(triple)?;
+        envs.push(("CMAKE_OSX_ARCHITECTURES", cmake_arch.to_owned()));
+    }
+    Ok(envs)
+}
+
 pub fn bundle(args: &[String]) -> Result<(), String> {
     if !cfg!(target_os = "macos") {
         return Err(
@@ -505,11 +530,13 @@ pub fn bundle(args: &[String]) -> Result<(), String> {
     let target_dir = root.join("target");
     let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_owned());
     let mut build_cmd = Command::new(&cargo);
+    build_cmd.current_dir(&root);
+    for (key, value) in
+        release_bundle_cargo_env(options.channel, options.target.as_deref())?
+    {
+        build_cmd.env(key, value);
+    }
     build_cmd
-        .current_dir(&root)
-        .env("TUULIK_RELEASE_CHANNEL", options.channel.as_str())
-        .env("TAURI_CONFIG", options.channel.tauri_override_config_json())
-        .env("MACOSX_DEPLOYMENT_TARGET", DEPLOYMENT_TARGET)
         .args([
             "build",
             "--release",
@@ -525,11 +552,7 @@ pub fn bundle(args: &[String]) -> Result<(), String> {
         ])
         .arg(&target_dir);
     if let Some(triple) = options.target.as_deref() {
-        let (_, cmake_arch) = macos_target_arches(triple)?;
-        build_cmd
-            .arg("--target")
-            .arg(triple)
-            .env("CMAKE_OSX_ARCHITECTURES", cmake_arch);
+        build_cmd.arg("--target").arg(triple);
     }
     run_required_tool(&mut build_cmd, &cargo)?;
 
@@ -1292,5 +1315,41 @@ mod tests {
             assert!(raw.contains("\"minHeight\": 640"));
             assert!(raw.contains("\"resizable\": true"));
         }
+    }
+
+    #[test]
+    fn release_bundle_cargo_env_sets_strip_none_and_channel_overrides() {
+        for channel in [
+            BundleChannel::Dev,
+            BundleChannel::Beta,
+            BundleChannel::Stable,
+        ] {
+            let envs = release_bundle_cargo_env(channel, None)
+                .expect("native env should build");
+            let get = |key: &str| {
+                envs.iter()
+                    .find(|(k, _)| *k == key)
+                    .map(|(_, v)| v.as_str())
+            };
+            assert_eq!(get("TUULIK_RELEASE_CHANNEL"), Some(channel.as_str()));
+            assert_eq!(
+                get("TAURI_CONFIG"),
+                Some(channel.tauri_override_config_json())
+            );
+            assert_eq!(get("MACOSX_DEPLOYMENT_TARGET"), Some("12.0"));
+            assert_eq!(get("CARGO_PROFILE_RELEASE_STRIP"), Some("none"));
+            assert_eq!(get("CMAKE_OSX_ARCHITECTURES"), None);
+        }
+
+        let cross_envs = release_bundle_cargo_env(
+            BundleChannel::Stable,
+            Some("x86_64-apple-darwin"),
+        )
+        .expect("cross env should build");
+        assert!(
+            cross_envs
+                .iter()
+                .any(|(k, v)| *k == "CMAKE_OSX_ARCHITECTURES" && v == "x86_64")
+        );
     }
 }
