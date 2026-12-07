@@ -13,6 +13,7 @@
 //!    self-connect shutdown wake.
 
 use std::fmt;
+#[cfg(unix)]
 use std::fs;
 use std::io::{BufReader, ErrorKind};
 use std::path::{Path, PathBuf};
@@ -50,7 +51,9 @@ use crate::ipc::{
     MAX_IPC_FRAME_BYTES, UnsubscribeExecutor, apply_stream_timeouts,
     generate_and_write_ipc_token, read_bounded_line, write_bounded_line,
 };
-use crate::lock::{InstanceLock, ensure_private_dir};
+use crate::lock::InstanceLock;
+#[cfg(unix)]
+use crate::lock::ensure_private_dir;
 use crate::notification::{
     BellRuntimeSink, DEFAULT_DIGEST_POLL_INTERVAL, SystemLocalClock,
     spawn_digest_flush_loop_with_clock_and_acp,
@@ -421,6 +424,7 @@ pub struct DaemonServerHandle {
     supervisor_thread: Option<JoinHandle<()>>,
     shared_limiter: Arc<tuulik_mail::AccountConcurrencyLimiter>,
     shutdown_signal: Arc<ShutdownSignal>,
+    active_connections: Arc<AtomicUsize>,
     accept_thread: Option<JoinHandle<()>>,
     _lock: InstanceLock,
 }
@@ -512,6 +516,16 @@ impl DaemonServerHandle {
         self.shutdown_signal.signal_and_wake();
         if let Some(handle) = self.accept_thread.take() {
             let _ = handle.join();
+        }
+        // Briefly wait for in-flight IPC connection threads to finish dropping
+        // their stream handles (important on Windows Named Pipes where
+        // `FILE_FLAG_FIRST_PIPE_INSTANCE` rejects rebind until handles close).
+        let drain_deadline =
+            std::time::Instant::now() + Duration::from_millis(500);
+        while self.active_connections.load(Ordering::Acquire) > 0
+            && std::time::Instant::now() < drain_deadline
+        {
+            thread::sleep(Duration::from_millis(10));
         }
         if let Some(handle) = self.supervisor_thread.take() {
             let _ = handle.join();
@@ -858,8 +872,10 @@ impl DaemonServer {
         let dispatcher = Arc::new(raw_dispatcher);
 
         let max_connections = config.max_connections.max(1);
+        let active_connections = Arc::new(AtomicUsize::new(0));
         let accept_shutdown = shutdown_signal.clone();
         let accept_dispatcher = dispatcher.clone();
+        let accept_active = active_connections.clone();
         let accept_thread = thread::Builder::new()
             .name("tuulik-ipc-accept".to_owned())
             .spawn(move || {
@@ -867,6 +883,7 @@ impl DaemonServer {
                     &listener,
                     &accept_dispatcher,
                     &accept_shutdown,
+                    &accept_active,
                     max_connections,
                 );
             })?;
@@ -888,12 +905,21 @@ impl DaemonServer {
             supervisor_thread,
             shared_limiter,
             shutdown_signal,
+            active_connections,
             accept_thread: Some(accept_thread),
             _lock: lock,
         })
     }
 }
 
+#[cfg_attr(
+    not(unix),
+    allow(
+        clippy::missing_const_for_fn,
+        clippy::unnecessary_wraps,
+        reason = "unix path prepares filesystem socket and returns I/O errors"
+    )
+)]
 fn prepare_endpoint_for_bind(
     endpoint: &IpcEndpoint,
     data_dir: &Path,
@@ -947,8 +973,22 @@ fn prepare_endpoint_for_bind(
 }
 
 fn bind_listener(endpoint: &IpcEndpoint) -> Result<Listener, IpcError> {
-    let name = endpoint.to_socket_name()?;
-    let listener = ListenerOptions::new().name(name).create_sync()?;
+    let mut attempts = 0_u8;
+    let listener = loop {
+        let name = endpoint.to_socket_name()?;
+        match ListenerOptions::new().name(name).create_sync() {
+            Ok(listener) => break listener,
+            Err(err)
+                if cfg!(windows)
+                    && err.kind() == ErrorKind::PermissionDenied
+                    && attempts < 10 =>
+            {
+                attempts += 1;
+                thread::sleep(Duration::from_millis(25));
+            }
+            Err(err) => return Err(IpcError::Io(err)),
+        }
+    };
 
     #[cfg(unix)]
     if let IpcEndpoint::UnixSocket(sock_path) = endpoint {
@@ -959,6 +999,13 @@ fn bind_listener(endpoint: &IpcEndpoint) -> Result<Listener, IpcError> {
     Ok(listener)
 }
 
+#[cfg_attr(
+    not(unix),
+    allow(
+        clippy::missing_const_for_fn,
+        reason = "unix path unlinks socket file on disk"
+    )
+)]
 fn cleanup_unix_socket(endpoint: &IpcEndpoint) {
     #[cfg(unix)]
     if let IpcEndpoint::UnixSocket(sock_path) = endpoint {
@@ -979,10 +1026,9 @@ fn run_accept_loop(
     listener: &Listener,
     dispatcher: &Arc<IpcDispatcher>,
     shutdown_signal: &Arc<ShutdownSignal>,
+    active_connections: &Arc<AtomicUsize>,
     max_connections: usize,
 ) {
-    let active_connections = Arc::new(AtomicUsize::new(0));
-
     while !shutdown_signal.is_requested() {
         match listener.accept() {
             Ok(stream) => {
@@ -993,7 +1039,7 @@ fn run_accept_loop(
                 }
 
                 let Some(conn_guard) = try_acquire_connection_slot(
-                    &active_connections,
+                    active_connections,
                     max_connections,
                 ) else {
                     tracing::warn!(

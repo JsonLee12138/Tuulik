@@ -2852,6 +2852,6 @@ pub(crate) fn sample_current_process_rss_bytes() -> Option<u64> {
 /// Best-effort zero-`unsafe` resident set size (RSS) sampler in bytes for
 /// `get_daemon_status`.
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-pub(crate) fn sample_current_process_rss_bytes() -> Option<u64> {
+pub(crate) const fn sample_current_process_rss_bytes() -> Option<u64> {
     None
 }

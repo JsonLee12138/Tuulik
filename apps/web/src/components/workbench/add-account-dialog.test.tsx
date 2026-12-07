@@ -848,7 +848,9 @@ describe("AddAccountDialog (Phase 2)", () => {
     renderDialog(transport);
     const grid2 = screen.getByLabelText("主流服务商快捷卡片");
     await user.click(within(grid2).getByRole("button", { name: /Outlook/ }));
-    await user.type(screen.getByLabelText("邮箱地址"), "alice@msn.com");
+    const emailInput2 = screen.getByLabelText("邮箱地址");
+    await user.click(emailInput2);
+    await user.paste("alice@msn.com");
     await user.click(screen.getByRole("button", { name: "使用浏览器授权登录" }));
 
     expect(

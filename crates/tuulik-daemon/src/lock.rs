@@ -14,15 +14,22 @@ use crate::ipc::IpcError;
 /// Lock filename placed inside the daemon data directory.
 pub const DAEMON_LOCK_FILE_NAME: &str = "daemon.lock";
 
+/// Unlocked diagnostic PID sidecar file placed beside `daemon.lock` so
+/// Windows processes can still read the active holder PID under mandatory
+/// byte-range locking (`LockFileEx`).
+pub const DAEMON_PID_FILE_NAME: &str = "daemon.pid";
+
 /// Active exclusive single-instance lock held for the lifetime of the daemon.
 #[derive(Debug)]
 pub struct InstanceLock {
     file: File,
     path: PathBuf,
+    pid_path: PathBuf,
 }
 
 impl Drop for InstanceLock {
     fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.pid_path);
         // Explicitly release the OS flock before closing the descriptor so
         // concurrent subprocess spawns in sibling threads cannot transiently
         // keep the lock alive between `fork()` and `O_CLOEXEC` `exec()`.
@@ -38,6 +45,7 @@ impl InstanceLock {
     pub fn acquire(data_dir: &Path) -> Result<Self, IpcError> {
         ensure_private_dir(data_dir, None)?;
         let path = data_dir.join(DAEMON_LOCK_FILE_NAME);
+        let pid_path = data_dir.join(DAEMON_PID_FILE_NAME);
 
         let mut options = OpenOptions::new();
         options.read(true).write(true).create(true).truncate(false);
@@ -51,14 +59,20 @@ impl InstanceLock {
         match file.try_lock() {
             Ok(()) => {
                 // Record current PID for diagnostics only after holding lock.
+                let pid = std::process::id();
                 let _ = file.set_len(0);
                 let _ = file.seek(SeekFrom::Start(0));
-                let _ = writeln!(file, "{}", std::process::id());
+                let _ = writeln!(file, "{pid}");
                 let _ = file.sync_all();
-                Ok(Self { file, path })
+                let _ = std::fs::write(&pid_path, format!("{pid}\n"));
+                Ok(Self {
+                    file,
+                    path,
+                    pid_path,
+                })
             }
             Err(TryLockError::WouldBlock) => {
-                let holder_pid = read_holder_pid(&mut file, &path);
+                let holder_pid = read_holder_pid(&mut file, &path, &pid_path);
                 Err(IpcError::AlreadyRunning {
                     lock_path: path,
                     holder_pid,
@@ -104,7 +118,11 @@ impl InstanceLock {
     }
 }
 
-fn read_holder_pid(file: &mut File, path: &Path) -> Option<u32> {
+fn read_holder_pid(
+    file: &mut File,
+    path: &Path,
+    pid_path: &Path,
+) -> Option<u32> {
     let mut buf = [0_u8; 64];
     if file.seek(SeekFrom::Start(0)).is_ok()
         && let Ok(n) = file.read(&mut buf)
@@ -113,8 +131,13 @@ fn read_holder_pid(file: &mut File, path: &Path) -> Option<u32> {
     {
         return Some(pid);
     }
-    let raw = std::fs::read_to_string(path).ok()?;
-    parse_pid_line(&raw)
+    if let Ok(raw) = std::fs::read_to_string(path)
+        && let Some(pid) = parse_pid_line(&raw)
+    {
+        return Some(pid);
+    }
+    let sidecar = std::fs::read_to_string(pid_path).ok()?;
+    parse_pid_line(&sidecar)
 }
 
 fn parse_pid_line(raw: &str) -> Option<u32> {

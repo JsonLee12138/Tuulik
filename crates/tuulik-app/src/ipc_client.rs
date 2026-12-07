@@ -384,7 +384,16 @@ impl LiveDaemonBridge {
             last_error: "internal IPC client lock poisoned".to_owned(),
         })?;
         if guard.is_none() {
-            *guard = Some(self.launcher.connect_or_launch()?);
+            let connected = self.launcher.connect_or_launch()?;
+            // On Windows, `interprocess` creates Named Pipes with
+            // `FILE_FLAG_FIRST_PIPE_INSTANCE`, so keeping an idle client
+            // handle open prevents a restarted daemon from rebinding the pipe.
+            #[cfg(not(windows))]
+            {
+                *guard = Some(connected);
+            }
+            #[cfg(windows)]
+            drop(connected);
         }
         drop(guard);
         Ok(())
@@ -432,6 +441,10 @@ impl LiveDaemonBridge {
             }
             None => Err("daemon IPC client unavailable".to_owned()),
         };
+        #[cfg(windows)]
+        {
+            *guard = None;
+        }
         drop(guard);
         outcome
     }
