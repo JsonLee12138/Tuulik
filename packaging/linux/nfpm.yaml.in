@@ -13,18 +13,18 @@ homepage: "https://github.com/JsonLee12138/Tuulik"
 license: "GPL-3.0-only"
 contents:
   - src: "@CLI_BIN_PATH@"
-    dst: "/usr/bin/tuulik"
+    dst: "@CLI_DST@"
     file_info:
       mode: 0755
   - src: "@GUI_BIN_PATH@"
-    dst: "/usr/bin/tuulik-app"
+    dst: "@GUI_DST@"
     file_info:
       mode: 0755
   - src: "@DAEMON_BIN_PATH@"
-    dst: "/usr/bin/tuulik-daemon"
+    dst: "@DAEMON_DST@"
     file_info:
       mode: 0755
-  - src: "@DESKTOP_PATH@"
+@CLI_SYMLINK_ENTRY@  - src: "@DESKTOP_PATH@"
     dst: "/usr/share/applications/@DESKTOP_FILE@"
     file_info:
       mode: 0644

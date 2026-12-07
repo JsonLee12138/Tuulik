@@ -31,6 +31,12 @@ const LSREGISTER_PATH: &str = "/System/Library/Frameworks/\
     lsregister";
 const INFO_PLIST_TEMPLATE: &str =
     include_str!("../../packaging/macos/Info.plist.in");
+const TAURI_DEV_CONF_JSON: &str =
+    include_str!("../../packaging/tauri/tauri.dev.conf.json");
+const TAURI_BETA_CONF_JSON: &str =
+    include_str!("../../packaging/tauri/tauri.beta.conf.json");
+const TAURI_STABLE_CONF_JSON: &str =
+    include_str!("../../packaging/tauri/tauri.stable.conf.json");
 
 const ICONSET_SIZES: [(&str, u32); 10] = [
     ("icon_16x16.png", 16),
@@ -113,6 +119,14 @@ impl BundleChannel {
             Self::Dev => "tuulik-dev-daemon.service",
             Self::Beta => "tuulik-beta-daemon.service",
             Self::Stable => "tuulik-daemon.service",
+        }
+    }
+
+    pub const fn tauri_override_config_json(self) -> &'static str {
+        match self {
+            Self::Dev => TAURI_DEV_CONF_JSON,
+            Self::Beta => TAURI_BETA_CONF_JSON,
+            Self::Stable => TAURI_STABLE_CONF_JSON,
         }
     }
 }
@@ -494,6 +508,7 @@ pub fn bundle(args: &[String]) -> Result<(), String> {
     build_cmd
         .current_dir(&root)
         .env("TUULIK_RELEASE_CHANNEL", options.channel.as_str())
+        .env("TAURI_CONFIG", options.channel.tauri_override_config_json())
         .env("MACOSX_DEPLOYMENT_TARGET", DEPLOYMENT_TARGET)
         .args([
             "build",
@@ -590,6 +605,10 @@ pub fn dev_app(args: &[String]) -> Result<(), String> {
         Command::new(&cargo)
             .current_dir(&root)
             .env("TUULIK_RELEASE_CHANNEL", "dev")
+            .env(
+                "TAURI_CONFIG",
+                BundleChannel::Dev.tauri_override_config_json(),
+            )
             .args([
                 "build",
                 "--locked",
@@ -1252,21 +1271,26 @@ mod tests {
 
     #[test]
     fn tauri_channel_overrides_match_bundle_channel_contracts() {
-        let dev = include_str!("../../packaging/tauri/tauri.dev.conf.json");
-        let beta = include_str!("../../packaging/tauri/tauri.beta.conf.json");
-        let stable =
-            include_str!("../../packaging/tauri/tauri.stable.conf.json");
+        let dev = BundleChannel::Dev.tauri_override_config_json();
+        let beta = BundleChannel::Beta.tauri_override_config_json();
+        let stable = BundleChannel::Stable.tauri_override_config_json();
 
-        assert!(dev.contains(DEV_BUNDLE_ID));
-        assert!(dev.contains(DEV_DISPLAY_NAME));
-        assert!(!dev.contains(".env"));
-
-        assert!(beta.contains(BETA_BUNDLE_ID));
-        assert!(beta.contains(BETA_DISPLAY_NAME));
-        assert!(!beta.contains(".env"));
-
-        assert!(stable.contains(FORMAL_BUNDLE_ID));
-        assert!(stable.contains(FORMAL_DISPLAY_NAME));
-        assert!(!stable.contains(".env"));
+        for (raw, bundle_id, display_name) in [
+            (dev, DEV_BUNDLE_ID, DEV_DISPLAY_NAME),
+            (beta, BETA_BUNDLE_ID, BETA_DISPLAY_NAME),
+            (stable, FORMAL_BUNDLE_ID, FORMAL_DISPLAY_NAME),
+        ] {
+            assert!(raw.contains(bundle_id));
+            assert!(raw.contains(display_name));
+            assert!(!raw.contains(".env"));
+            // Tauri v2 RFC 7396 merge replaces `app.windows` array as a whole,
+            // so every channel override must retain the full window geometry.
+            assert!(raw.contains("\"label\": \"main\""));
+            assert!(raw.contains("\"width\": 1280"));
+            assert!(raw.contains("\"height\": 820"));
+            assert!(raw.contains("\"minWidth\": 960"));
+            assert!(raw.contains("\"minHeight\": 640"));
+            assert!(raw.contains("\"resizable\": true"));
+        }
     }
 }

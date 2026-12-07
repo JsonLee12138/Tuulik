@@ -10,8 +10,8 @@
     <MajorUpgrade DowngradeErrorMessage="A newer version of [ProductName] is already installed." />
     <MediaTemplate EmbedCab="yes" />
 
-    <Icon Id="TuulikIcon" SourceFile="@ICON_PATH@" />
-    <Property Id="ARPPRODUCTICON" Value="TuulikIcon" />
+    <Icon Id="TuulikIcon.ico" SourceFile="@ICON_PATH@" />
+    <Property Id="ARPPRODUCTICON" Value="TuulikIcon.ico" />
     <Property Id="ARPURLINFOABOUT" Value="https://github.com/JsonLee12138/Tuulik" />
 
     <StandardDirectory Id="ProgramFiles6432Folder">
@@ -49,7 +49,7 @@
         Description="Quiet-by-default intelligent email client"
         Target="[INSTALLFOLDER]tuulik-app.exe"
         WorkingDirectory="INSTALLFOLDER"
-        Icon="TuulikIcon">
+        Icon="TuulikIcon.ico">
         <ShortcutProperty
           Key="System.AppUserModel.ID"
           Value="@BUNDLE_ID@" />

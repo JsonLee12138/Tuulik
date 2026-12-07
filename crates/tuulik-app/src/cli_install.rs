@@ -202,6 +202,7 @@ pub struct CliInstallEnv {
     pub local_appdata: Option<PathBuf>,
     pub path_var: Option<String>,
     pub system_root: Option<String>,
+    pub appimage: Option<PathBuf>,
     pub usr_local_bin: PathBuf,
     pub system_bin_dirs: Vec<PathBuf>,
 }
@@ -214,6 +215,7 @@ impl Default for CliInstallEnv {
             local_appdata: None,
             path_var: None,
             system_root: None,
+            appimage: None,
             usr_local_bin: PathBuf::from("/usr/local/bin"),
             system_bin_dirs: vec![
                 PathBuf::from("/usr/bin"),
@@ -235,12 +237,16 @@ impl CliInstallEnv {
             .or_else(|_| std::env::var("WINDIR"))
             .ok()
             .filter(|s| !s.trim().is_empty());
+        let appimage = std::env::var_os("APPIMAGE")
+            .map(PathBuf::from)
+            .filter(|p| !p.as_os_str().is_empty());
         Self {
             channel: AppChannel::compiled(),
             home,
             local_appdata,
             path_var,
             system_root,
+            appimage,
             usr_local_bin: PathBuf::from("/usr/local/bin"),
             system_bin_dirs: vec![
                 PathBuf::from("/usr/bin"),
@@ -536,8 +542,7 @@ impl CliInstallAdapter for LinuxCliInstaller {
         env: &CliInstallEnv,
         current_exe: &Path,
     ) -> io::Result<CliInstallStatus> {
-        let Ok(cli_exe) = resolve_cli_binary_for(self.os_kind(), current_exe)
-        else {
+        let Ok(cli_exe) = resolve_linux_cli_target(env, current_exe) else {
             return Ok(CliInstallStatus::NotInstalled);
         };
         let cmd_name = self.expected_command_name(env.channel);
@@ -563,11 +568,15 @@ impl CliInstallAdapter for LinuxCliInstaller {
                     &cli_exe,
                 )
                 .or_else(|| {
-                    find_system_bin_shadow(
-                        &env.system_bin_dirs,
-                        cmd_name,
-                        &cli_exe,
-                    )
+                    (!in_path)
+                        .then(|| {
+                            find_system_bin_shadow(
+                                &env.system_bin_dirs,
+                                cmd_name,
+                                &cli_exe,
+                            )
+                        })
+                        .flatten()
                 });
                 return Ok(CliInstallStatus::Installed {
                     path: target,
@@ -586,7 +595,7 @@ impl CliInstallAdapter for LinuxCliInstaller {
         env: &CliInstallEnv,
         current_exe: &Path,
     ) -> io::Result<PathBuf> {
-        let cli_exe = resolve_cli_binary_for(self.os_kind(), current_exe)?;
+        let cli_exe = resolve_linux_cli_target(env, current_exe)?;
         let local_bin = Self::local_bin_in(env).ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::NotFound,
@@ -610,7 +619,7 @@ impl CliInstallAdapter for LinuxCliInstaller {
         env: &CliInstallEnv,
         current_exe: &Path,
     ) -> io::Result<()> {
-        let cli_exe = resolve_cli_binary_for(self.os_kind(), current_exe)?;
+        let cli_exe = resolve_linux_cli_target(env, current_exe)?;
         let local_bin = Self::local_bin_in(env).ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::NotFound,
@@ -827,14 +836,22 @@ impl CliInstallAdapter for WindowsCliInstaller {
 
         let target_exe = bin_dir.join("tuulik.exe");
         if !paths_equal_windows(&cli_exe, &target_exe) && target_exe.is_file() {
-            let _ = fs::remove_file(&target_exe);
+            match fs::remove_file(&target_exe) {
+                Ok(()) => {}
+                Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+                Err(err) => return Err(err),
+            }
         }
         for sibling_name in ["tuulik-app.exe", "tuulik-daemon.exe"] {
             let sibling_dst = bin_dir.join(sibling_name);
             if !paths_equal_windows(current_exe, &sibling_dst)
                 && sibling_dst.is_file()
             {
-                let _ = fs::remove_file(&sibling_dst);
+                match fs::remove_file(&sibling_dst) {
+                    Ok(()) => {}
+                    Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+                    Err(err) => return Err(err),
+                }
             }
         }
 
@@ -916,6 +933,25 @@ pub fn resolve_cli_binary_for(
     ))
 }
 
+fn resolve_linux_cli_target(
+    env: &CliInstallEnv,
+    current_exe: &Path,
+) -> io::Result<PathBuf> {
+    if let Some(appimage) = env.appimage.as_deref() {
+        if !appimage.is_file() {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                format!(
+                    "APPIMAGE path `{}` does not exist or is not a file",
+                    appimage.display()
+                ),
+            ));
+        }
+        return Ok(appimage.to_path_buf());
+    }
+    resolve_cli_binary_for(CliInstallOs::Linux, current_exe)
+}
+
 /// Resolve the `tuulik` CLI executable for the current host OS.
 pub fn resolve_cli_binary(current_exe: &Path) -> io::Result<PathBuf> {
     resolve_cli_binary_for(CliInstallFactory::current_os(), current_exe)
@@ -937,7 +973,13 @@ pub fn probe_cli_install_status_with(
     let platform = os.as_str().to_owned();
     let channel = env.channel.as_str().to_owned();
 
-    match resolve_cli_binary_for(os, current_exe) {
+    let resolved = match os {
+        CliInstallOs::Linux => resolve_linux_cli_target(env, current_exe),
+        CliInstallOs::MacOs | CliInstallOs::Windows => {
+            resolve_cli_binary_for(os, current_exe)
+        }
+    };
+    match resolved {
         Ok(_) => {
             let status = adapter.status(runner, env, current_exe)?;
             match status {
@@ -1446,6 +1488,7 @@ mod tests {
                 local_appdata: None,
                 path_var: Some("/usr/local/bin:/usr/bin:/bin".to_owned()),
                 system_root: None,
+                appimage: None,
                 usr_local_bin: usr_local_bin.clone(),
                 system_bin_dirs: Vec::new(),
             };
@@ -1482,6 +1525,7 @@ mod tests {
             local_appdata: None,
             path_var: None,
             system_root: None,
+            appimage: None,
             usr_local_bin: usr_local_bin.clone(),
             system_bin_dirs: Vec::new(),
         };
@@ -1527,6 +1571,7 @@ mod tests {
             local_appdata: None,
             path_var: None,
             system_root: None,
+            appimage: None,
             usr_local_bin: readonly_dir.clone(),
             system_bin_dirs: Vec::new(),
         };
@@ -1609,6 +1654,7 @@ mod tests {
             local_appdata: None,
             path_var: Some(sys_usr_bin.display().to_string()),
             system_root: None,
+            appimage: None,
             usr_local_bin: PathBuf::from("/usr/local/bin"),
             system_bin_dirs: vec![sys_usr_bin.clone()],
         };
@@ -1664,11 +1710,14 @@ mod tests {
             }
         );
 
-        // When local_bin comes first in PATH and system_bin_dirs is clean, no
-        // shadow is reported.
+        // When local_bin comes first in PATH, system_bin_dirs behind it does
+        // not shadow the active CLI command.
         let env_clean = CliInstallEnv {
-            path_var: Some(format!("{}:/bin", local_bin.display())),
-            system_bin_dirs: Vec::new(),
+            path_var: Some(format!(
+                "{}:/bin:{}",
+                local_bin.display(),
+                sys_usr_bin.display()
+            )),
             ..env
         };
         assert_eq!(
@@ -1686,6 +1735,64 @@ mod tests {
             .uninstall(&runner, &env_clean, &current_exe)
             .expect("uninstall");
         assert!(fs::symlink_metadata(&target).is_err());
+
+        // AppImage mode: targets the persistent `APPIMAGE` file instead of the
+        // transient `/tmp/.mount_...` executable, and fails closed if missing.
+        let appimage_file = temp.path().join("Tuulik.AppImage");
+        fs::write(&appimage_file, b"appimage").expect("write appimage");
+        let mount_exe = temp.path().join("mount/usr/bin/tuulik-app");
+        fs::create_dir_all(mount_exe.parent().expect("mount parent"))
+            .expect("mkdir mount");
+        fs::write(&mount_exe, b"mount-gui").expect("write mount gui");
+        fs::write(
+            mount_exe.parent().expect("mount parent").join("tuulik"),
+            b"mount-cli",
+        )
+        .expect("write mount cli");
+        let appimage_env = CliInstallEnv {
+            appimage: Some(appimage_file.clone()),
+            ..env_clean.clone()
+        };
+        let appimage_dst = adapter
+            .install(&runner, &appimage_env, &mount_exe)
+            .expect("appimage install");
+        assert_eq!(
+            fs::read_link(&appimage_dst).expect("read_link"),
+            appimage_file
+        );
+        assert_eq!(
+            adapter
+                .status(&runner, &appimage_env, &mount_exe)
+                .expect("appimage status"),
+            CliInstallStatus::Installed {
+                path: appimage_dst,
+                in_path: true,
+                shadowed_by: None,
+            }
+        );
+        adapter
+            .uninstall(&runner, &appimage_env, &mount_exe)
+            .expect("appimage uninstall");
+        let missing_appimage_env = CliInstallEnv {
+            appimage: Some(temp.path().join("Missing.AppImage")),
+            ..env_clean.clone()
+        };
+        assert_eq!(
+            adapter
+                .install(&runner, &missing_appimage_env, &mount_exe)
+                .expect_err("missing APPIMAGE must fail closed")
+                .kind(),
+            io::ErrorKind::NotFound
+        );
+        let missing_dto = probe_cli_install_status_with(
+            CliInstallOs::Linux,
+            &runner,
+            &missing_appimage_env,
+            &mount_exe,
+        )
+        .expect("probe missing appimage");
+        assert!(!missing_dto.supported);
+        assert!(missing_dto.unavailable_reason.is_some());
 
         // Self-binary guard: never overwrite or delete running executable.
         fs::create_dir_all(&local_bin).expect("local_bin");
@@ -1730,6 +1837,7 @@ mod tests {
                 local_appdata: Some(local_appdata.clone()),
                 path_var: None,
                 system_root: Some(r"C:\Windows".to_owned()),
+                appimage: None,
                 usr_local_bin: PathBuf::from("/usr/local/bin"),
                 system_bin_dirs: Vec::new(),
             };
@@ -1813,6 +1921,7 @@ mod tests {
             local_appdata: Some(local_appdata),
             path_var: None,
             system_root: None,
+            appimage: None,
             usr_local_bin: PathBuf::from("/usr/local/bin"),
             system_bin_dirs: Vec::new(),
         };
@@ -1860,6 +1969,7 @@ mod tests {
             local_appdata: None,
             path_var: None,
             system_root: None,
+            appimage: None,
             usr_local_bin: temp.path().join("usr_local"),
             system_bin_dirs: Vec::new(),
         };

@@ -252,6 +252,47 @@ describe("Full-Page /settings Route & Panels (JSO-413)", () => {
     );
   });
 
+  it("clears previous install/uninstall error alerts when invoking the opposite action", async () => {
+    const user = userEvent.setup();
+    const transport = new BrowserMockTransport({
+      cliInstallStatus: {
+        installed: true,
+        inPath: true,
+        supported: true,
+        platform: "macos",
+        channel: "dev",
+        commandName: "tuulik-dev",
+        installPath: "/usr/local/bin/tuulik-dev",
+        targetPath: "/usr/local/bin/tuulik-dev",
+        shadowedBy: null,
+        unavailableReason: null,
+      },
+    });
+    vi.spyOn(transport, "uninstallCliCommand").mockRejectedValueOnce(
+      new Error("permission denied"),
+    );
+
+    renderSettingsRouter("/settings?tab=general", transport);
+
+    await user.click(await screen.findByRole("button", { name: "卸载" }));
+    await waitFor(() => {
+      expect(
+        Array.from(document.querySelectorAll('[data-slot="alert-title"]')).some(
+          (el) => el.textContent === "命令行工具操作失败",
+        ),
+      ).toBe(true);
+    });
+
+    await user.click(screen.getByRole("button", { name: "重新注册" }));
+    await waitFor(() => {
+      expect(
+        Array.from(document.querySelectorAll('[data-slot="alert-title"]')).some(
+          (el) => el.textContent === "命令行工具操作失败",
+        ),
+      ).toBe(false);
+    });
+  });
+
   it("displays connected accounts and deletes account with secondary confirmation dialog and query refresh", async () => {
     const user = userEvent.setup();
     const transport = new BrowserMockTransport();

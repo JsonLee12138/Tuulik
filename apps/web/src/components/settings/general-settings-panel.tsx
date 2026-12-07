@@ -135,6 +135,7 @@ export function GeneralSettingsPanel() {
     if (!cliStatus?.supported || cliActionPending) {
       return;
     }
+    uninstallCliMutation.reset();
     try {
       const updated = await installCliMutation.mutateAsync();
       toast.add({
@@ -162,6 +163,7 @@ export function GeneralSettingsPanel() {
     if (cliActionPending) {
       return;
     }
+    installCliMutation.reset();
     try {
       const updated = await uninstallCliMutation.mutateAsync();
       toast.add({

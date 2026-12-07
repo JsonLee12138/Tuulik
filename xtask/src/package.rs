@@ -350,10 +350,11 @@ fn require_binary(bin_dir: &Path, filename: &str) -> Result<PathBuf, String> {
 
 pub fn stage_linux(opts: &LinuxStageOptions) -> Result<(), String> {
     let root = workspace_root()?;
-    let bin_dir = opts
+    let raw_bin_dir = opts
         .bin_dir
         .clone()
         .unwrap_or_else(|| root.join("target/release"));
+    let bin_dir = to_absolute_path(&raw_bin_dir)?;
 
     let cli_src = require_binary(&bin_dir, "tuulik")?;
     let gui_src = require_binary(&bin_dir, "tuulik-app")?;
@@ -367,8 +368,9 @@ pub fn stage_linux(opts: &LinuxStageOptions) -> Result<(), String> {
     let service_filename = opts.channel.linux_systemd_unit_name();
 
     create_dir_all(&opts.out)?;
+    let out_dir = to_absolute_path(&opts.out)?;
 
-    let appdir = opts.out.join("AppDir");
+    let appdir = out_dir.join("AppDir");
     let appdir_bin = appdir.join("usr/bin");
     create_dir_all(&appdir_bin)?;
 
@@ -384,12 +386,36 @@ pub fn stage_linux(opts: &LinuxStageOptions) -> Result<(), String> {
         set_executable(dst)?;
     }
 
+    let (cli_dst, gui_dst, daemon_dst, cli_symlink_entry, system_bin_dir) =
+        if opts.channel == BundleChannel::Stable {
+            (
+                "/usr/bin/tuulik".to_owned(),
+                "/usr/bin/tuulik-app".to_owned(),
+                "/usr/bin/tuulik-daemon".to_owned(),
+                String::new(),
+                "/usr/bin".to_owned(),
+            )
+        } else {
+            let lib_dir = format!("/usr/lib/{pkg_name}");
+            let cli_target = format!("{lib_dir}/tuulik");
+            let symlink_entry = format!(
+                "  - src: \"{cli_target}\"\n    dst: \"/usr/bin/{pkg_name}\"\n    type: symlink\n"
+            );
+            (
+                cli_target,
+                format!("{lib_dir}/tuulik-app"),
+                format!("{lib_dir}/tuulik-daemon"),
+                symlink_entry,
+                lib_dir,
+            )
+        };
+
     let desktop_system = DESKTOP_TEMPLATE
         .replace("@DISPLAY_NAME@", display_name)
-        .replace("@EXEC_PREFIX@", "/usr/bin/")
+        .replace("@EXEC_PREFIX@", &format!("{system_bin_dir}/"))
         .replace("@ICON_NAME@", pkg_name)
         .replace("@VERSION@", &opts.version);
-    let desktop_path = opts.out.join(&desktop_filename);
+    let desktop_path = out_dir.join(&desktop_filename);
     write_file(&desktop_path, &desktop_system)?;
 
     let desktop_appdir = DESKTOP_TEMPLATE
@@ -404,8 +430,8 @@ pub fn stage_linux(opts: &LinuxStageOptions) -> Result<(), String> {
 
     let service_contents = SERVICE_TEMPLATE
         .replace("@DISPLAY_NAME@", display_name)
-        .replace("@BINDIR@", "/usr/bin");
-    let service_path = opts.out.join(service_filename);
+        .replace("@BINDIR@", &system_bin_dir);
+    let service_path = out_dir.join(service_filename);
     write_file(&service_path, &service_contents)?;
 
     let svg_src = root.join("apps/web/public/favicon.svg");
@@ -447,6 +473,10 @@ pub fn stage_linux(opts: &LinuxStageOptions) -> Result<(), String> {
         .replace("@CLI_BIN_PATH@", &slash_path(&staged_cli))
         .replace("@GUI_BIN_PATH@", &slash_path(&staged_gui))
         .replace("@DAEMON_BIN_PATH@", &slash_path(&staged_daemon))
+        .replace("@CLI_DST@", &cli_dst)
+        .replace("@GUI_DST@", &gui_dst)
+        .replace("@DAEMON_DST@", &daemon_dst)
+        .replace("@CLI_SYMLINK_ENTRY@", &cli_symlink_entry)
         .replace("@DESKTOP_PATH@", &slash_path(&desktop_path))
         .replace("@DESKTOP_FILE@", &desktop_filename)
         .replace("@SERVICE_PATH@", &slash_path(&service_path))
@@ -456,11 +486,11 @@ pub fn stage_linux(opts: &LinuxStageOptions) -> Result<(), String> {
         .replace("@ICON_NAME@", pkg_name)
         .replace("@LICENSE_PATH@", &slash_path(&root.join("LICENSE")))
         .replace("@README_PATH@", &slash_path(&root.join("README.md")));
-    let nfpm_path = opts.out.join("nfpm.yaml");
+    let nfpm_path = out_dir.join("nfpm.yaml");
     write_file(&nfpm_path, &nfpm)?;
 
     // Canonical `.tar.gz` directory skeleton.
-    let tarball_dir = opts.out.join("tarball").join(format!(
+    let tarball_dir = out_dir.join("tarball").join(format!(
         "{pkg_name}-{}-{}-linux",
         opts.version,
         opts.arch.as_str()
@@ -490,10 +520,11 @@ pub fn stage_linux(opts: &LinuxStageOptions) -> Result<(), String> {
 pub fn stage_windows(opts: &WindowsStageOptions) -> Result<(), String> {
     let root = workspace_root()?;
     let msi_version = normalize_msi_version(&opts.version)?;
-    let bin_dir = opts
+    let raw_bin_dir = opts
         .bin_dir
         .clone()
         .unwrap_or_else(|| root.join("target/release"));
+    let bin_dir = to_absolute_path(&raw_bin_dir)?;
 
     let cli_exe = require_binary(&bin_dir, "tuulik.exe")?;
     let gui_exe = require_binary(&bin_dir, "tuulik-app.exe")?;
@@ -509,6 +540,7 @@ pub fn stage_windows(opts: &WindowsStageOptions) -> Result<(), String> {
     let license_path = root.join("LICENSE");
 
     create_dir_all(&opts.out)?;
+    let out_dir = to_absolute_path(&opts.out)?;
 
     let wxs = WXS_TEMPLATE
         .replace("@DISPLAY_NAME@", &xml_escape(display_name))
@@ -529,7 +561,7 @@ pub fn stage_windows(opts: &WindowsStageOptions) -> Result<(), String> {
         .replace("@ICON_PATH@", &xml_escape(&native_path(&icon_path)))
         .replace("@README_PATH@", &xml_escape(&native_path(&readme_path)))
         .replace("@LICENSE_PATH@", &xml_escape(&native_path(&license_path)));
-    let wxs_path = opts.out.join(format!("{pkg_name}.wxs"));
+    let wxs_path = out_dir.join(format!("{pkg_name}.wxs"));
     write_file(&wxs_path, &wxs)?;
 
     let iss = ISS_TEMPLATE
@@ -541,18 +573,18 @@ pub fn stage_windows(opts: &WindowsStageOptions) -> Result<(), String> {
         .replace("@ARCH@", opts.arch.as_str())
         .replace("@INNO_ARCH_ALLOWED@", opts.arch.inno_arch())
         .replace("@INNO_ARCH_INSTALL64@", opts.arch.inno_arch())
-        .replace("@OUTPUT_DIR@", &native_path(&opts.out))
+        .replace("@OUTPUT_DIR@", &native_path(&out_dir))
         .replace("@CLI_EXE_PATH@", &native_path(&cli_exe))
         .replace("@GUI_EXE_PATH@", &native_path(&gui_exe))
         .replace("@DAEMON_EXE_PATH@", &native_path(&daemon_exe))
         .replace("@ICON_PATH@", &native_path(&icon_path))
         .replace("@README_PATH@", &native_path(&readme_path))
         .replace("@LICENSE_PATH@", &native_path(&license_path));
-    let iss_path = opts.out.join(format!("{pkg_name}.iss"));
+    let iss_path = out_dir.join(format!("{pkg_name}.iss"));
     write_file(&iss_path, &iss)?;
 
     // Portable `.zip` 3-binary directory skeleton.
-    let portable_dir = opts.out.join("portable").join(format!(
+    let portable_dir = out_dir.join("portable").join(format!(
         "{pkg_name}-{}-{}-windows",
         opts.version,
         opts.arch.as_str()
@@ -750,6 +782,41 @@ fn native_path(path: &Path) -> String {
     path.to_string_lossy().into_owned()
 }
 
+fn to_absolute_path_from(path: &Path, base: &Path) -> PathBuf {
+    use std::path::Component;
+
+    let joined = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        base.join(path)
+    };
+    let mut normalized = PathBuf::new();
+    for component in joined.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if !matches!(
+                    normalized.components().next_back(),
+                    Some(Component::RootDir | Component::Prefix(_))
+                ) {
+                    normalized.pop();
+                }
+            }
+            other => normalized.push(other.as_os_str()),
+        }
+    }
+    normalized
+}
+
+fn to_absolute_path(path: &Path) -> Result<PathBuf, String> {
+    if path.is_absolute() {
+        return Ok(to_absolute_path_from(path, Path::new("")));
+    }
+    let cwd = std::env::current_dir()
+        .map_err(|err| format!("cannot resolve current directory: {err}"))?;
+    Ok(to_absolute_path_from(path, &cwd))
+}
+
 fn workspace_root() -> Result<PathBuf, String> {
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     manifest_dir.parent().map(Path::to_path_buf).ok_or_else(|| {
@@ -942,7 +1009,14 @@ mod tests {
                 fs::read_to_string(out.join(format!("{slug}.desktop")))
                     .expect("desktop");
             assert!(desktop.contains(&format!("Name={display_name}")));
-            assert!(desktop.contains("Exec=/usr/bin/tuulik-app %u"));
+            let expected_bin_prefix = if channel == BundleChannel::Stable {
+                "/usr/bin".to_owned()
+            } else {
+                format!("/usr/lib/{slug}")
+            };
+            assert!(desktop.contains(&format!(
+                "Exec={expected_bin_prefix}/tuulik-app %u"
+            )));
             assert!(desktop.contains(&format!("Icon={slug}")));
             assert!(!desktop.contains('@'));
 
@@ -951,6 +1025,7 @@ mod tests {
                     .expect("appdir desktop");
             assert!(appdir_desktop.contains("Exec=tuulik-app %u"));
             assert!(!appdir_desktop.contains("/usr/bin/tuulik-app"));
+            assert!(!appdir_desktop.contains(&format!("/usr/lib/{slug}")));
 
             let metainfo = fs::read_to_string(out.join(format!(
                 "AppDir/usr/share/metainfo/{bundle_id}.appdata.xml"
@@ -964,9 +1039,25 @@ mod tests {
             assert!(nfpm.contains(&format!("name: \"{slug}\"")));
             assert!(nfpm.contains("arch: \"arm64\""));
             assert!(nfpm.contains("version: \"0.1.0~rc.1\""));
-            assert!(nfpm.contains("/usr/bin/tuulik"));
-            assert!(nfpm.contains("/usr/bin/tuulik-app"));
-            assert!(nfpm.contains("/usr/bin/tuulik-daemon"));
+            if channel == BundleChannel::Stable {
+                assert!(nfpm.contains("dst: \"/usr/bin/tuulik\""));
+                assert!(nfpm.contains("dst: \"/usr/bin/tuulik-app\""));
+                assert!(nfpm.contains("dst: \"/usr/bin/tuulik-daemon\""));
+            } else {
+                assert!(
+                    nfpm.contains(&format!("dst: \"/usr/lib/{slug}/tuulik\""))
+                );
+                assert!(
+                    nfpm.contains(&format!(
+                        "dst: \"/usr/lib/{slug}/tuulik-app\""
+                    ))
+                );
+                assert!(nfpm.contains(&format!(
+                    "dst: \"/usr/lib/{slug}/tuulik-daemon\""
+                )));
+                assert!(nfpm.contains(&format!("dst: \"/usr/bin/{slug}\"")));
+                assert!(nfpm.contains("type: symlink"));
+            }
             assert!(nfpm.contains(service_name));
             assert!(!nfpm.contains('@'));
 
@@ -1044,6 +1135,8 @@ mod tests {
             assert!(wxs.contains("Version=\"0.1.0\""));
             assert!(wxs.contains(&format!("Name=\"{display_name}\"")));
             assert!(wxs.contains(&format!("Value=\"{bundle_id}\"")));
+            assert!(wxs.contains("Id=\"TuulikIcon.ico\""));
+            assert!(wxs.contains("Icon=\"TuulikIcon.ico\""));
             assert!(wxs.contains("tuulik.exe"));
             assert!(wxs.contains("tuulik-app.exe"));
             assert!(wxs.contains("tuulik-daemon.exe"));
@@ -1109,5 +1202,95 @@ mod tests {
         verify_checksums(tmp.path()).expect("restored verify passes");
         fs::write(tmp.path().join("extra.tar.gz"), b"unlisted").expect("extra");
         assert!(verify_checksums(tmp.path()).is_err());
+    }
+
+    #[test]
+    fn relative_out_and_bin_dir_resolve_to_absolute_paths_in_staged_manifests()
+    {
+        struct RelCleanup(PathBuf);
+        impl Drop for RelCleanup {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+
+        let cwd = std::env::current_dir().expect("cwd");
+        let rel_base = PathBuf::from(format!(
+            "target/xtask-rel-stage-test-{}",
+            std::process::id()
+        ));
+        let _cleanup = RelCleanup(cwd.join(&rel_base));
+        let rel_bin = rel_base.join("bin");
+        let rel_linux_out = rel_base.join("linux-out");
+        let rel_win_out = rel_base.join("win-out");
+        fs::create_dir_all(&rel_bin).expect("create rel_bin");
+        for name in [
+            "tuulik",
+            "tuulik-app",
+            "tuulik-daemon",
+            "tuulik.exe",
+            "tuulik-app.exe",
+            "tuulik-daemon.exe",
+        ] {
+            fs::write(rel_bin.join(name), b"bin").expect("write mock bin");
+        }
+
+        stage_linux(&LinuxStageOptions {
+            channel: BundleChannel::Beta,
+            arch: Arch::X86_64,
+            out: rel_linux_out.clone(),
+            bin_dir: Some(rel_bin.clone()),
+            version: "0.1.0".to_owned(),
+        })
+        .expect("relative linux stage");
+
+        let nfpm =
+            fs::read_to_string(rel_linux_out.join("nfpm.yaml")).expect("nfpm");
+        for line in nfpm.lines() {
+            if let Some(val) = line.trim().strip_prefix("src: \"")
+                && !line.contains("type: symlink")
+            {
+                let src_path = val.trim_end_matches('"');
+                assert!(
+                    Path::new(src_path).is_absolute()
+                        || src_path.starts_with("/usr/"),
+                    "nfpm src must be absolute: {line}"
+                );
+            }
+        }
+
+        stage_windows(&WindowsStageOptions {
+            channel: BundleChannel::Stable,
+            arch: Arch::X86_64,
+            out: rel_win_out.clone(),
+            bin_dir: Some(rel_bin),
+            version: "0.1.0".to_owned(),
+        })
+        .expect("relative windows stage");
+
+        let iss =
+            fs::read_to_string(rel_win_out.join("tuulik.iss")).expect("iss");
+        let expected_abs_out =
+            native_path(&to_absolute_path(&rel_win_out).expect("abs out"));
+        assert!(iss.contains(&format!("OutputDir={expected_abs_out}")));
+        for line in iss.lines() {
+            if let Some(rest) = line.strip_prefix("Source: \"") {
+                let path = rest.split('"').next().unwrap_or("");
+                assert!(
+                    Path::new(path).is_absolute(),
+                    "iss Source must be absolute: {line}"
+                );
+            }
+        }
+
+        let wxs =
+            fs::read_to_string(rel_win_out.join("tuulik.wxs")).expect("wxs");
+        for segment in wxs.split("Source=\"").skip(1) {
+            let path = segment.split('"').next().unwrap_or("");
+            assert!(
+                Path::new(path).is_absolute(),
+                "wxs Source must be absolute: {path}"
+            );
+        }
     }
 }
