@@ -1,87 +1,870 @@
 name: Release
 
+# Push a tag like v0.1.0-beta.1 or v0.1.0 to build and publish a release.
+# The tag must match the workspace version in Cargo.toml, tauri.conf.json,
+# and apps/web/package.json.
 on:
-  workflow_dispatch:
   push:
-    tags:
-      - "v*"
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing tag to (re)build, e.g. v0.1.0-beta.1"
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: true
 
 env:
   CARGO_TERM_COLOR: always
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
   CI: "true"
   TUULIK_OAUTH_DISABLE_DOTENV: "1"
 
 jobs:
-  verify-and-build-release:
-    name: Release Build (${{ matrix.os }})
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: macos-latest
-            target: aarch64-apple-darwin
-          - os: ubuntu-latest
-            target: x86_64-unknown-linux-gnu
-    runs-on: ${{ matrix.os }}
+  validate:
+    name: Validate tag and version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+      version: ${{ steps.version.outputs.version }}
+      channel: ${{ steps.version.outputs.channel }}
+      prefix: ${{ steps.version.outputs.prefix }}
+      app_dir_name: ${{ steps.version.outputs.app_dir_name }}
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Install Linux desktop system dependencies
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            libwebkit2gtk-4.1-dev \
-            libappindicator3-dev \
-            librsvg2-dev \
-            patchelf \
-            libssl-dev \
-            pkg-config
-
-      - name: Install Rust toolchain (pinned in rust-toolchain.toml)
-        uses: dtolnay/rust-toolchain@master
+      - uses: actions/checkout@v5
         with:
-          targets: ${{ matrix.target }}
+          ref: ${{ inputs.tag || github.ref }}
 
-      - name: Setup pnpm
-        uses: pnpm/action-setup@v4
+      - name: Version and channel
+        id: version
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          tag="$TAG"
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          if [ "$tag" != "v$version" ]; then
+            echo "tag $tag does not match Cargo.toml version $version" >&2
+            exit 1
+          fi
+
+          tauri_version=$(node -e 'const c = JSON.parse(require("fs").readFileSync("crates/tuulik-app/tauri.conf.json","utf8")); console.log(c.version || "");')
+          if [ "$tauri_version" != "$version" ]; then
+            echo "tauri.conf.json version ($tauri_version) does not match Cargo.toml ($version)" >&2
+            exit 1
+          fi
+
+          web_version=$(node -e 'const p = JSON.parse(require("fs").readFileSync("apps/web/package.json","utf8")); console.log(p.version || "");')
+          if [ "$web_version" != "$version" ]; then
+            echo "apps/web/package.json version ($web_version) does not match Cargo.toml ($version)" >&2
+            exit 1
+          fi
+
+          if [[ "$tag" == *-* ]]; then
+            channel="beta"
+            prefix="tuulik-beta"
+            app_dir_name="Tuulik Beta.app"
+          else
+            channel="stable"
+            prefix="tuulik"
+            app_dir_name="Tuulik.app"
+          fi
+
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "channel=$channel" >> "$GITHUB_OUTPUT"
+          echo "prefix=$prefix" >> "$GITHUB_OUTPUT"
+          echo "app_dir_name=$app_dir_name" >> "$GITHUB_OUTPUT"
+
+  web-dist:
+    name: Build web SPA (secret-free)
+    needs: validate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+
+      - uses: pnpm/action-setup@v4
         with:
           version: 10
 
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
+      - uses: actions/setup-node@v4
         with:
           node-version: "22"
           cache: "pnpm"
           cache-dependency-path: apps/web/pnpm-lock.yaml
 
-      - name: Build pure-presentation web SPA (must never receive TUULIK_OAUTH_*)
+      - name: Verify and build pure-presentation web SPA
         working-directory: apps/web
         run: |
           pnpm install --frozen-lockfile
+          pnpm typecheck
+          pnpm lint
+          pnpm i18n:check
+          pnpm test
           pnpm build
 
-      - name: Run pre-bundle static secret leak & workspace CI gates
+      - name: Verify frontend dist contains no TUULIK_OAUTH_ symbols
+        run: |
+          if grep -rn "TUULIK_OAUTH_" apps/web/dist; then
+            echo "forbidden TUULIK_OAUTH_ symbol found in apps/web/dist" >&2
+            exit 1
+          fi
+
+      - name: Upload web-dist
+        uses: actions/upload-artifact@v7
+        with:
+          name: web-dist
+          path: apps/web/dist
+          if-no-files-found: error
+
+  linux:
+    name: Build (Linux ${{ matrix.arch }})
+    needs: [validate, web-dist]
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: ubuntu-22.04, arch: x86_64 }
+          - { runner: ubuntu-22.04-arm, arch: aarch64 }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+
+      - name: Download web-dist
+        uses: actions/download-artifact@v8
+        with:
+          name: web-dist
+          path: apps/web/dist
+
+      - name: System libraries and packaging tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libwebkit2gtk-4.1-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            libgtk-3-dev \
+            libssl-dev \
+            pkg-config \
+            desktop-file-utils \
+            rpm \
+            cpio \
+            patchelf \
+            appstream \
+            zsync
+
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.97"
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-targets: false
+          save-if: false
+
+      - name: Pre-build secret leak check and tests
         run: |
           cargo xtask check-secrets --require-web-dist
-          cargo xtask ci
+          cargo xtask test
 
-      - name: Compile release desktop shell & headless daemon (without leaking secrets to logs)
+      - name: Build release binaries
         env:
+          TUULIK_RELEASE_CHANNEL: ${{ needs.validate.outputs.channel }}
           # Option B1 Public Release Policy:
           # - Outlook Public Client (PKCE, no client_secret) is injected by default.
-          # - Gmail built-in injection is strictly gated behind explicit repository
-          #   variable `TUULIK_OAUTH_ALLOW_PUBLIC_GMAIL_BUILTIN == '1'`.
-          # - Yahoo / Feishu / Lark are intentionally omitted from public release
-          #   CI (App Password + BYO only).
+          # - Gmail built-in injection is strictly gated behind repository variable
+          #   `TUULIK_OAUTH_ALLOW_PUBLIC_GMAIL_BUILTIN == '1'`.
           TUULIK_OAUTH_OUTLOOK_CLIENT_ID: ${{ secrets.TUULIK_OAUTH_OUTLOOK_CLIENT_ID }}
           TUULIK_OAUTH_ALLOW_PUBLIC_GMAIL_BUILTIN: ${{ vars.TUULIK_OAUTH_ALLOW_PUBLIC_GMAIL_BUILTIN == '1' && '1' || '0' }}
           TUULIK_OAUTH_GMAIL_CLIENT_ID: ${{ vars.TUULIK_OAUTH_ALLOW_PUBLIC_GMAIL_BUILTIN == '1' && secrets.TUULIK_OAUTH_GMAIL_CLIENT_ID || '' }}
           TUULIK_OAUTH_GMAIL_CLIENT_SECRET: ${{ vars.TUULIK_OAUTH_ALLOW_PUBLIC_GMAIL_BUILTIN == '1' && secrets.TUULIK_OAUTH_GMAIL_CLIENT_SECRET || '' }}
         run: |
-          cargo build --release --target ${{ matrix.target }} -p tuulik-daemon
-          cargo build --release --target ${{ matrix.target }} --manifest-path crates/tuulik-app/Cargo.toml --features custom-protocol
+          export TAURI_CONFIG="$(cat "packaging/tauri/tauri.${TUULIK_RELEASE_CHANNEL}.conf.json")"
+          cargo build --release --locked \
+            -p tuulik-app -p tuulik-daemon --bins \
+            --features tuulik-app/custom-protocol
+          cargo xtask check-secrets --require-web-dist
 
-      - name: Re-verify web dist artifact remains free of TUULIK_OAUTH_ after release build
-        run: cargo xtask check-secrets --require-web-dist
+      - name: Install nfpm and appimagetool
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          nfpm_arch="x86_64"
+          if [ "$ARCH" = "aarch64" ]; then
+            nfpm_arch="arm64"
+          fi
+          mkdir -p "$RUNNER_TEMP/nfpm" "$RUNNER_TEMP/appimage"
+          gh release download --repo goreleaser/nfpm \
+            --pattern "nfpm_*_Linux_${nfpm_arch}.tar.gz" \
+            --pattern "checksums.txt" \
+            --dir "$RUNNER_TEMP/nfpm"
+          (cd "$RUNNER_TEMP/nfpm" && \
+            grep "nfpm_.*_Linux_${nfpm_arch}\.tar\.gz$" checksums.txt \
+              | sha256sum -c -)
+          tar -xzf "$RUNNER_TEMP/nfpm"/nfpm_*_Linux_"${nfpm_arch}".tar.gz \
+            -C "$RUNNER_TEMP/nfpm" nfpm
+          sudo install -m755 "$RUNNER_TEMP/nfpm/nfpm" /usr/local/bin/nfpm
+
+          gh release download continuous --repo AppImage/appimagetool \
+            --pattern "appimagetool-${ARCH}.AppImage" \
+            --dir "$RUNNER_TEMP/appimage"
+          chmod +x "$RUNNER_TEMP/appimage/appimagetool-${ARCH}.AppImage"
+
+      - name: Package (.tar.gz, .deb, .rpm, .AppImage)
+        env:
+          VERSION: ${{ needs.validate.outputs.version }}
+          CHANNEL: ${{ needs.validate.outputs.channel }}
+          PREFIX: ${{ needs.validate.outputs.prefix }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          name="${PREFIX}-${VERSION}-${ARCH}-linux"
+          appimage_name="${PREFIX}-${VERSION}-${ARCH}"
+          pkg_stage="$RUNNER_TEMP/pkg-stage"
+          rm -rf dist "$pkg_stage"
+          mkdir -p dist "$pkg_stage"
+
+          cargo xtask package linux-stage \
+            --channel "$CHANNEL" \
+            --arch "$ARCH" \
+            --out "$pkg_stage" \
+            --bin-dir target/release \
+            --version "$VERSION"
+
+          tar -C "$pkg_stage/tarball" -czf "dist/${name}.tar.gz" "$name"
+
+          desktop-file-validate "$pkg_stage/${PREFIX}.desktop"
+          desktop-file-validate "$pkg_stage/AppDir/${PREFIX}.desktop"
+          desktop-file-validate "$pkg_stage/AppDir/usr/share/applications/${PREFIX}.desktop"
+
+          nfpm package --config "$pkg_stage/nfpm.yaml" \
+            --packager deb --target "dist/${name}.deb"
+          nfpm package --config "$pkg_stage/nfpm.yaml" \
+            --packager rpm --target "dist/${name}.rpm"
+
+          file -b "$pkg_stage/AppDir/.DirIcon" | grep -q '^PNG image data'
+          appstreamcli validate-tree "$pkg_stage/AppDir"
+
+          update_info="gh-releases-zsync|${GITHUB_REPOSITORY%/*}|${GITHUB_REPOSITORY#*/}|latest|${PREFIX}-*-${ARCH}.AppImage.zsync"
+          (cd dist && ARCH="$ARCH" APPIMAGE_EXTRACT_AND_RUN=1 \
+            "$RUNNER_TEMP/appimage/appimagetool-${ARCH}.AppImage" \
+            -u "$update_info" \
+            "$pkg_stage/AppDir" "${appimage_name}.AppImage")
+          chmod +x "dist/${appimage_name}.AppImage"
+          test -f "dist/${appimage_name}.AppImage.zsync"
+          grep -q "^URL: ${appimage_name}\.AppImage$" \
+            "dist/${appimage_name}.AppImage.zsync"
+          readelf -p .upd_info "dist/${appimage_name}.AppImage" \
+            | grep -qF "$update_info"
+
+          # Verify all 3 binaries are present in .deb and .rpm archives.
+          for bin in tuulik tuulik-app tuulik-daemon; do
+            dpkg-deb --fsys-tarfile "dist/${name}.deb" | tar -tf - \
+              | grep -qE "/${bin}$"
+            rpm2cpio "dist/${name}.rpm" | cpio -t 2>/dev/null \
+              | grep -qE "/${bin}$"
+          done
+
+          rm -rf "$pkg_stage"
+
+      - name: Attest artifacts
+        uses: actions/attest@v4
+        with:
+          subject-path: |
+            dist/${{ needs.validate.outputs.prefix }}-${{ needs.validate.outputs.version }}-${{ matrix.arch }}-linux.tar.gz
+            dist/${{ needs.validate.outputs.prefix }}-${{ needs.validate.outputs.version }}-${{ matrix.arch }}-linux.deb
+            dist/${{ needs.validate.outputs.prefix }}-${{ needs.validate.outputs.version }}-${{ matrix.arch }}-linux.rpm
+            dist/${{ needs.validate.outputs.prefix }}-${{ needs.validate.outputs.version }}-${{ matrix.arch }}.AppImage
+            dist/${{ needs.validate.outputs.prefix }}-${{ needs.validate.outputs.version }}-${{ matrix.arch }}.AppImage.zsync
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: dist-linux-${{ matrix.arch }}
+          path: dist/*
+          if-no-files-found: error
+
+  macos:
+    name: Build (macOS ${{ matrix.arch }})
+    needs: [validate, web-dist]
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    outputs:
+      signed: ${{ steps.signing_state.outputs.signed }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: macos-15, arch: aarch64, target: aarch64-apple-darwin }
+          - { runner: macos-15, arch: x86_64, target: x86_64-apple-darwin }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 75
+    env:
+      # Signing happens only when the repository has these secrets; without them
+      # the app is signed ad hoc.
+      MACOS_CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
+      MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+      MACOS_SIGN_IDENTITY: ${{ secrets.MACOS_SIGN_IDENTITY }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+
+      - name: Download web-dist
+        uses: actions/download-artifact@v8
+        with:
+          name: web-dist
+          path: apps/web/dist
+
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.97"
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: "tuulik-${{ runner.os }}-${{ runner.arch }}"
+          save-if: false
+
+      - name: Add Rust target
+        run: rustup target add ${{ matrix.target }}
+
+      - name: Ensure Rosetta 2
+        if: matrix.arch == 'x86_64'
+        run: |
+          if ! /usr/bin/arch -x86_64 /usr/bin/true >/dev/null 2>&1; then
+            sudo softwareupdate --install-rosetta --agree-to-license
+          fi
+          /usr/bin/arch -x86_64 /usr/bin/uname -m | grep -qx x86_64
+
+      - name: Pre-build secret leak check and tests
+        env:
+          ARCH: ${{ matrix.arch }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          cargo xtask check-secrets --require-web-dist
+          if [ "$ARCH" = "x86_64" ]; then
+            export CMAKE_OSX_ARCHITECTURES=x86_64
+          fi
+          cargo test --workspace --locked --target "$TARGET"
+
+      - name: Signing certificate
+        if: env.MACOS_CERTIFICATE != ''
+        run: |
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          password=$(uuidgen)
+          echo "$MACOS_CERTIFICATE" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 3600 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          security import "$RUNNER_TEMP/cert.p12" -k "$keychain" \
+            -P "$MACOS_CERTIFICATE_PASSWORD" \
+            -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: \
+            -s -k "$password" "$keychain"
+          security list-keychains -d user -s "$keychain" \
+            $(security list-keychains -d user | tr -d '"')
+          rm "$RUNNER_TEMP/cert.p12"
+
+      - name: Bundle (.app, .zip, .dmg)
+        id: signing_state
+        env:
+          VERSION: ${{ needs.validate.outputs.version }}
+          CHANNEL: ${{ needs.validate.outputs.channel }}
+          PREFIX: ${{ needs.validate.outputs.prefix }}
+          APP_DIR_NAME: ${{ needs.validate.outputs.app_dir_name }}
+          ARCH: ${{ matrix.arch }}
+          TARGET: ${{ matrix.target }}
+          TUULIK_OAUTH_OUTLOOK_CLIENT_ID: ${{ secrets.TUULIK_OAUTH_OUTLOOK_CLIENT_ID }}
+          TUULIK_OAUTH_ALLOW_PUBLIC_GMAIL_BUILTIN: ${{ vars.TUULIK_OAUTH_ALLOW_PUBLIC_GMAIL_BUILTIN == '1' && '1' || '0' }}
+          TUULIK_OAUTH_GMAIL_CLIENT_ID: ${{ vars.TUULIK_OAUTH_ALLOW_PUBLIC_GMAIL_BUILTIN == '1' && secrets.TUULIK_OAUTH_GMAIL_CLIENT_ID || '' }}
+          TUULIK_OAUTH_GMAIL_CLIENT_SECRET: ${{ vars.TUULIK_OAUTH_ALLOW_PUBLIC_GMAIL_BUILTIN == '1' && secrets.TUULIK_OAUTH_GMAIL_CLIENT_SECRET || '' }}
+        run: |
+          args=(--channel "$CHANNEL" --target "$TARGET" --all --skip-web-build)
+          signed=false
+          if [ -n "$MACOS_CERTIFICATE" ] && [ -n "$MACOS_SIGN_IDENTITY" ]; then
+            args+=(--sign "$MACOS_SIGN_IDENTITY")
+            signed=true
+          fi
+          cargo xtask bundle "${args[@]}"
+          cargo xtask check-secrets --require-web-dist
+
+          expected_lipo="arm64"
+          if [ "$ARCH" = "x86_64" ]; then
+            expected_lipo="x86_64"
+          fi
+          for bin in tuulik tuulik-daemon tuulik-app; do
+            bin_path="target/bundle/${APP_DIR_NAME}/Contents/MacOS/${bin}"
+            actual_lipo=$(lipo -archs "$bin_path")
+            if [ "$actual_lipo" != "$expected_lipo" ]; then
+              echo "expected $bin_path arch $expected_lipo, got $actual_lipo" >&2
+              exit 1
+            fi
+          done
+
+          mkdir -p dist
+          for ext in zip dmg; do
+            cp "target/bundle/${PREFIX}-${VERSION}-${ARCH}-macos.${ext}" dist/
+          done
+
+          echo "signed=$signed" >> "$GITHUB_OUTPUT"
+
+      - name: Attest artifacts
+        uses: actions/attest@v4
+        with:
+          subject-path: |
+            dist/${{ needs.validate.outputs.prefix }}-${{ needs.validate.outputs.version }}-${{ matrix.arch }}-macos.zip
+            dist/${{ needs.validate.outputs.prefix }}-${{ needs.validate.outputs.version }}-${{ matrix.arch }}-macos.dmg
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: dist-macos-${{ matrix.arch }}
+          path: dist/*
+          if-no-files-found: error
+
+  windows:
+    name: Build (Windows ${{ matrix.arch }})
+    needs: [validate, web-dist]
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: windows-2025, arch: x86_64 }
+          - { runner: windows-11-arm, arch: aarch64 }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    env:
+      WINDOWS_CERT_PFX: ${{ secrets.WINDOWS_CERT_PFX }}
+      WINDOWS_CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
+      DOTNET_ROLL_FORWARD: Major
+      DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+      DOTNET_NOLOGO: "1"
+    steps:
+      - run: git config --global core.autocrlf false
+
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+
+      - name: Download web-dist
+        uses: actions/download-artifact@v8
+        with:
+          name: web-dist
+          path: apps/web/dist
+
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.97"
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: "tuulik-${{ runner.os }}-${{ runner.arch }}"
+          save-if: false
+
+      - name: Pre-build secret leak check and tests
+        run: |
+          cargo xtask check-secrets --require-web-dist
+          cargo xtask test
+
+      - name: Build release binaries
+        shell: pwsh
+        env:
+          TUULIK_RELEASE_CHANNEL: ${{ needs.validate.outputs.channel }}
+          TUULIK_OAUTH_OUTLOOK_CLIENT_ID: ${{ secrets.TUULIK_OAUTH_OUTLOOK_CLIENT_ID }}
+          TUULIK_OAUTH_ALLOW_PUBLIC_GMAIL_BUILTIN: ${{ vars.TUULIK_OAUTH_ALLOW_PUBLIC_GMAIL_BUILTIN == '1' && '1' || '0' }}
+          TUULIK_OAUTH_GMAIL_CLIENT_ID: ${{ vars.TUULIK_OAUTH_ALLOW_PUBLIC_GMAIL_BUILTIN == '1' && secrets.TUULIK_OAUTH_GMAIL_CLIENT_ID || '' }}
+          TUULIK_OAUTH_GMAIL_CLIENT_SECRET: ${{ vars.TUULIK_OAUTH_ALLOW_PUBLIC_GMAIL_BUILTIN == '1' && secrets.TUULIK_OAUTH_GMAIL_CLIENT_SECRET || '' }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $env:TAURI_CONFIG = Get-Content -Raw -Path "packaging/tauri/tauri.$($env:TUULIK_RELEASE_CHANNEL).conf.json"
+          cargo build --release --locked -p tuulik-app -p tuulik-daemon --bins --features tuulik-app/custom-protocol
+          if ($LASTEXITCODE -ne 0) { throw "cargo build --release failed" }
+          cargo xtask check-secrets --require-web-dist
+          if ($LASTEXITCODE -ne 0) { throw "check-secrets failed" }
+
+      - name: Install WiX and verify Inno Setup
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $wixToolDir = Join-Path $env:RUNNER_TEMP "wix-tool"
+          if (Test-Path -LiteralPath $wixToolDir) {
+            Remove-Item -Recurse -Force -LiteralPath $wixToolDir
+          }
+          dotnet tool install wix --version 5.0.2 --tool-path $wixToolDir
+          if ($LASTEXITCODE -ne 0) { throw "dotnet tool install wix 5.0.2 failed with exit code $LASTEXITCODE" }
+          $wixExe = Join-Path $wixToolDir "wix.exe"
+          if (-not (Test-Path -LiteralPath $wixExe -PathType Leaf)) {
+            throw "wix.exe not found at '$wixExe' after installation"
+          }
+          & $wixExe --version
+          if ($LASTEXITCODE -ne 0) { throw "wix --version verification failed with exit code $LASTEXITCODE" }
+          "WIX_PATH=$wixExe" >> $env:GITHUB_ENV
+
+          function Get-InnoCandidates {
+            $candidates = [System.Collections.Generic.List[string]]::new()
+            $seen = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+            $addCandidate = {
+              param([string]$candidatePath)
+              if (-not [string]::IsNullOrWhiteSpace($candidatePath)) {
+                $trimmed = $candidatePath.Trim().Trim('"')
+                if ((Test-Path -LiteralPath $trimmed -PathType Leaf) -and $seen.Add($trimmed)) {
+                  $candidates.Add($trimmed)
+                }
+              }
+            }
+
+            foreach ($base in @(${env:ProgramFiles(x86)}, $env:ProgramFiles, ${env:ProgramFiles(Arm)})) {
+              if (-not [string]::IsNullOrWhiteSpace($base)) {
+                & $addCandidate (Join-Path $base "Inno Setup 6\ISCC.exe")
+              }
+            }
+            if (-not [string]::IsNullOrWhiteSpace($env:LOCALAPPDATA)) {
+              & $addCandidate (Join-Path $env:LOCALAPPDATA "Programs\Inno Setup 6\ISCC.exe")
+            }
+
+            $regPaths = @(
+              "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*",
+              "HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*",
+              "HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*"
+            )
+            foreach ($regPath in $regPaths) {
+              $parentKey = Split-Path $regPath
+              if (-not (Test-Path -LiteralPath $parentKey)) { continue }
+              $items = Get-ItemProperty -Path $regPath -ErrorAction SilentlyContinue |
+                Where-Object { $_.DisplayName -like "Inno Setup*" }
+              foreach ($item in $items) {
+                if (-not [string]::IsNullOrWhiteSpace($item.InstallLocation)) {
+                  & $addCandidate (Join-Path $item.InstallLocation.Trim().Trim('"') "ISCC.exe")
+                }
+              }
+            }
+
+            $chocoRoots = @("C:\ProgramData\chocolatey\lib\innosetup")
+            if (-not [string]::IsNullOrWhiteSpace($env:ChocolateyInstall)) {
+              $chocoRoots += Join-Path $env:ChocolateyInstall "lib\innosetup"
+            }
+            foreach ($chocoRoot in ($chocoRoots | Select-Object -Unique)) {
+              if (Test-Path -LiteralPath $chocoRoot) {
+                Get-ChildItem -Path $chocoRoot -Filter "ISCC.exe" -Recurse -File -ErrorAction SilentlyContinue |
+                  ForEach-Object { & $addCandidate $_.FullName }
+              }
+            }
+
+            $cmd = Get-Command ISCC.exe -ErrorAction SilentlyContinue
+            if ($cmd) { & $addCandidate $cmd.Source }
+
+            return $candidates.ToArray()
+          }
+
+          function ConvertTo-InnoVersion([string]$raw) {
+            if ([string]::IsNullOrWhiteSpace($raw)) { return $null }
+            $norm = $raw -replace '\s*,\s*', '.'
+            $best = $null
+            foreach ($m in [regex]::Matches($norm, '\b(\d+\.\d+(?:\.\d+){0,2})\b')) {
+              $v = $null
+              if ([Version]::TryParse($m.Groups[1].Value, [ref]$v) -and $v.Major -gt 0) {
+                if (-not $best -or ($v -gt $best)) { $best = $v }
+              }
+            }
+            return $best
+          }
+
+          function Get-InnoHelpText([string]$exePath) {
+            $prevPref = $ErrorActionPreference
+            $out = ""
+            try {
+              $ErrorActionPreference = "Continue"
+              $out = (& $exePath /? 2>&1 | Out-String)
+              if ($null -eq $out) { $out = "" }
+            } catch {
+              $out = ""
+            } finally {
+              $ErrorActionPreference = $prevPref
+              $global:LASTEXITCODE = 0
+            }
+            return $out
+          }
+
+          function Resolve-InnoVersion([string]$path) {
+            if ([string]::IsNullOrWhiteSpace($path) -or -not (Test-Path -LiteralPath $path -PathType Leaf)) {
+              return $null
+            }
+            $dir = Split-Path -Parent $path
+            $bestVer = $null
+
+            $peFiles = @($path)
+            if (-not [string]::IsNullOrWhiteSpace($dir)) {
+              $peFiles += @(
+                (Join-Path $dir "ISCmplr.dll"),
+                (Join-Path $dir "Compil32.exe"),
+                (Join-Path $dir "ISPP.dll")
+              )
+            }
+            foreach ($peFile in $peFiles) {
+              if (-not (Test-Path -LiteralPath $peFile -PathType Leaf)) { continue }
+              $item = Get-Item -LiteralPath $peFile -ErrorAction SilentlyContinue
+              if (-not $item -or -not $item.VersionInfo) { continue }
+              $vi = $item.VersionInfo
+              $peVers = @()
+              if ([int]$vi.FileMajorPart -gt 0) {
+                $peVers += [Version]::new(
+                  [int]$vi.FileMajorPart,
+                  [Math]::Max(0, [int]$vi.FileMinorPart),
+                  [Math]::Max(0, [int]$vi.FileBuildPart)
+                )
+              }
+              if ([int]$vi.ProductMajorPart -gt 0) {
+                $peVers += [Version]::new(
+                  [int]$vi.ProductMajorPart,
+                  [Math]::Max(0, [int]$vi.ProductMinorPart),
+                  [Math]::Max(0, [int]$vi.ProductBuildPart)
+                )
+              }
+              $peVers += ConvertTo-InnoVersion ([string]$vi.ProductVersion)
+              $peVers += ConvertTo-InnoVersion ([string]$vi.FileVersion)
+              foreach ($v in $peVers) {
+                if ($v -and $v.Major -gt 0) {
+                  if (-not $bestVer -or ($v -gt $bestVer)) { $bestVer = $v }
+                  if ($v -ge [Version]"6.3") { return $v }
+                }
+              }
+            }
+
+            $helpText = Get-InnoHelpText $path
+            $helpVer = ConvertTo-InnoVersion $helpText
+            if ($helpVer) {
+              if (-not $bestVer -or ($helpVer -gt $bestVer)) { $bestVer = $helpVer }
+              if ($helpVer -ge [Version]"6.3") { return $helpVer }
+            }
+            return $bestVer
+          }
+
+          function Test-InnoVersion([string]$path, [switch]$Quiet) {
+            if ([string]::IsNullOrWhiteSpace($path) -or -not (Test-Path -LiteralPath $path -PathType Leaf)) {
+              return $false
+            }
+            $ver = Resolve-InnoVersion $path
+            if (-not $Quiet) {
+              $verLabel = if ($ver) { "version $ver" } else { "version unknown" }
+              Write-Host "Found ISCC.exe at '$path' ($verLabel)"
+            }
+            return [bool]($ver -and ($ver -ge [Version]"6.3"))
+          }
+
+          function Find-InnoCompiler {
+            $firstExisting = $null
+            foreach ($candidate in @(Get-InnoCandidates)) {
+              if (-not $firstExisting) { $firstExisting = $candidate }
+              if (Test-InnoVersion $candidate -Quiet) {
+                return $candidate
+              }
+              Write-Host "Skipping ISCC.exe candidate at '$candidate' (version below 6.3 or unparseable)"
+            }
+            return $firstExisting
+          }
+
+          $iscc = Find-InnoCompiler
+          if (-not (Test-InnoVersion $iscc)) {
+            if (Get-Command choco -ErrorAction SilentlyContinue) {
+              if ($iscc) {
+                choco upgrade innosetup -y --no-progress
+                if ($LASTEXITCODE -ne 0) { throw "choco upgrade innosetup failed with exit code $LASTEXITCODE" }
+              } else {
+                choco install innosetup -y --no-progress
+                if ($LASTEXITCODE -ne 0) { throw "choco install innosetup failed with exit code $LASTEXITCODE" }
+              }
+            } elseif (Get-Command winget -ErrorAction SilentlyContinue) {
+              winget install --id JRSoftware.InnoSetup --silent --accept-package-agreements --accept-source-agreements
+              if ($LASTEXITCODE -ne 0) { throw "winget install InnoSetup failed with exit code $LASTEXITCODE" }
+            } else {
+              throw "Neither choco nor winget is available to install Inno Setup >= 6.3"
+            }
+            $iscc = Find-InnoCompiler
+          }
+          if (-not (Test-InnoVersion $iscc)) {
+            throw "ISCC.exe (Inno Setup >= 6.3) not found or version is below 6.3"
+          }
+          "ISCC_PATH=$iscc" >> $env:GITHUB_ENV
+
+      - name: Package (.zip, .msi, -setup.exe)
+        shell: pwsh
+        env:
+          VERSION: ${{ needs.validate.outputs.version }}
+          CHANNEL: ${{ needs.validate.outputs.channel }}
+          PREFIX: ${{ needs.validate.outputs.prefix }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          $ErrorActionPreference = "Stop"
+
+          function Resolve-SignTool {
+            $cmd = Get-Command signtool.exe -ErrorAction SilentlyContinue
+            if ($cmd) { return $cmd.Source }
+            $sdkRoots = @(
+              "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe",
+              "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\arm64\signtool.exe",
+              "${env:ProgramFiles(x86)}\Windows Kits\10\bin\x64\signtool.exe"
+            )
+            foreach ($pattern in $sdkRoots) {
+              $found = Get-ChildItem -Path $pattern -ErrorAction SilentlyContinue |
+                Sort-Object FullName -Descending |
+                Select-Object -First 1
+              if ($found) { return $found.FullName }
+            }
+            throw "signtool.exe not found"
+          }
+
+          $pfxPath = $null
+          $signtool = $null
+          if (-not [string]::IsNullOrEmpty($env:WINDOWS_CERT_PFX)) {
+            $signtool = Resolve-SignTool
+            $pfxPath = Join-Path $env:RUNNER_TEMP "cert.pfx"
+            [IO.File]::WriteAllBytes($pfxPath, [Convert]::FromBase64String($env:WINDOWS_CERT_PFX))
+            $signArgs = @("sign", "/f", $pfxPath)
+            if (-not [string]::IsNullOrEmpty($env:WINDOWS_CERT_PASSWORD)) {
+              $signArgs += @("/p", $env:WINDOWS_CERT_PASSWORD)
+            }
+            $signArgs += @("/fd", "SHA256", "/tr", "http://timestamp.digicert.com", "/td", "SHA256")
+            foreach ($bin in @("target\release\tuulik.exe", "target\release\tuulik-app.exe", "target\release\tuulik-daemon.exe")) {
+              & $signtool @signArgs $bin
+              if ($LASTEXITCODE -ne 0) { throw "signtool failed on $bin" }
+            }
+          }
+
+          $stageDir = Join-Path $env:RUNNER_TEMP "win-stage"
+          if (Test-Path $stageDir) { Remove-Item -Recurse -Force $stageDir }
+          if (Test-Path dist) { Remove-Item -Recurse -Force dist }
+          New-Item -ItemType Directory -Force dist, $stageDir | Out-Null
+
+          $binDir = (Resolve-Path "target\release").Path
+          cargo xtask package windows-stage `
+            --channel $env:CHANNEL `
+            --arch $env:ARCH `
+            --out $stageDir `
+            --bin-dir $binDir `
+            --version $env:VERSION
+          if ($LASTEXITCODE -ne 0) { throw "cargo xtask package windows-stage failed" }
+
+          $name = "$($env:PREFIX)-$($env:VERSION)-$($env:ARCH)-windows"
+          $wixArch = if ($env:ARCH -eq "aarch64") { "arm64" } else { "x64" }
+
+          $portableDir = Join-Path $stageDir "portable\$name"
+          Compress-Archive -Path $portableDir -DestinationPath "dist\$name.zip"
+
+          & $env:WIX_PATH build (Join-Path $stageDir "$($env:PREFIX).wxs") -arch $wixArch -pdbtype none -o "dist\$name.msi"
+          if ($LASTEXITCODE -ne 0) { throw "wix build failed" }
+
+          & $env:ISCC_PATH (Join-Path $stageDir "$($env:PREFIX).iss")
+          if ($LASTEXITCODE -ne 0) { throw "ISCC.exe failed" }
+          Move-Item (Join-Path $stageDir "$name-setup.exe") "dist\$name-setup.exe"
+
+          if ($pfxPath) {
+            $signArgs = @("sign", "/f", $pfxPath)
+            if (-not [string]::IsNullOrEmpty($env:WINDOWS_CERT_PASSWORD)) {
+              $signArgs += @("/p", $env:WINDOWS_CERT_PASSWORD)
+            }
+            $signArgs += @("/fd", "SHA256", "/tr", "http://timestamp.digicert.com", "/td", "SHA256")
+            foreach ($installer in @("dist\$name.msi", "dist\$name-setup.exe")) {
+              & $signtool @signArgs $installer
+              if ($LASTEXITCODE -ne 0) { throw "signtool failed on $installer" }
+            }
+            Remove-Item -Force $pfxPath
+          }
+
+          Remove-Item -Recurse -Force $stageDir
+
+      - name: Attest artifacts
+        uses: actions/attest@v4
+        with:
+          subject-path: |
+            dist/${{ needs.validate.outputs.prefix }}-${{ needs.validate.outputs.version }}-${{ matrix.arch }}-windows.zip
+            dist/${{ needs.validate.outputs.prefix }}-${{ needs.validate.outputs.version }}-${{ matrix.arch }}-windows.msi
+            dist/${{ needs.validate.outputs.prefix }}-${{ needs.validate.outputs.version }}-${{ matrix.arch }}-windows-setup.exe
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: dist-windows-${{ matrix.arch }}
+          path: dist/*
+          if-no-files-found: error
+
+  publish:
+    name: Publish GitHub Release
+    needs: [validate, linux, macos, windows]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.97"
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-targets: false
+          save-if: false
+
+      - name: Download artifacts
+        uses: actions/download-artifact@v8
+        with:
+          pattern: dist-*
+          path: dist
+          merge-multiple: true
+
+      - name: Generate and verify SHA-256 checksums
+        run: cargo xtask package checksums --dir dist
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.validate.outputs.tag }}
+          VERSION: ${{ needs.validate.outputs.version }}
+          CHANNEL: ${{ needs.validate.outputs.channel }}
+        run: |
+          title="Tuulik $VERSION"
+          if [ "$CHANNEL" = "beta" ]; then
+            title="Tuulik Beta $VERSION"
+          fi
+          create_flags=(--draft --verify-tag --title "$title" --generate-notes)
+          edit_flags=(--draft=false --title "$title")
+          if [ "$CHANNEL" = "beta" ]; then
+            create_flags+=(--prerelease)
+            edit_flags+=(--prerelease --latest=false)
+          else
+            edit_flags+=(--latest)
+          fi
+
+          if ! gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" \
+              "${create_flags[@]}"
+          fi
+          gh release upload "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --clobber
+          gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" \
+            "${edit_flags[@]}"

@@ -3,57 +3,154 @@ name: CI
 on:
   push:
     branches: [main]
+    paths-ignore: ["**.md", "docs/**", "cliff.toml", "LICENSE"]
   pull_request:
+    paths-ignore: ["**.md", "docs/**", "cliff.toml", "LICENSE"]
+  workflow_dispatch:
+    inputs:
+      include_macos_intel:
+        description: "Run slow macOS x86_64 test job on macos-15-intel"
+        type: boolean
+        required: false
+        default: false
+
+# Pull requests run here, so the token can read and nothing more.
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CARGO_TERM_COLOR: always
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
   CI: "true"
   TUULIK_OAUTH_DISABLE_DOTENV: "1"
 
 jobs:
-  rust-and-web-gates:
-    name: Rust & Web Quality + Secret Leak Gates
-    runs-on: ubuntu-latest
+  changes:
+    name: Classify changes
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      run_web: ${{ steps.classify.outputs.run_web }}
+      run_rust: ${{ steps.classify.outputs.run_rust }}
+      run_macos_bundle: ${{ steps.classify.outputs.run_macos_bundle }}
+      run_ci_scripts: ${{ steps.classify.outputs.run_ci_scripts }}
+      run_macos_intel: ${{ steps.classify.outputs.run_macos_intel }}
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
 
-      - name: Install Linux desktop system dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            libwebkit2gtk-4.1-dev \
-            libappindicator3-dev \
-            librsvg2-dev \
-            patchelf \
-            libssl-dev \
-            pkg-config
+      - name: Classify changes
+        id: classify
+        env:
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
+          EVENT_BEFORE: ${{ github.event.before }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          INCLUDE_MACOS_INTEL: ${{ inputs.include_macos_intel == true }}
+        run: node scripts/ci-classify-changes.mjs
 
-      - name: Install Rust toolchain (pinned in rust-toolchain.toml)
-        uses: dtolnay/rust-toolchain@master
+  tooling-test:
+    name: Test (CI scripts)
+    needs: changes
+    if: needs.changes.outputs.run_ci_scripts == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v5
 
-      - name: Setup pnpm
-        uses: pnpm/action-setup@v4
+      - name: Test CI classifier
+        run: node --test scripts/ci-classify-changes.test.mjs
+
+  web:
+    name: Web (typecheck, lint, i18n, test, build)
+    needs: changes
+    if: needs.changes.outputs.run_web == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: pnpm/action-setup@v4
         with:
           version: 10
 
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
+      - uses: actions/setup-node@v4
         with:
           node-version: "22"
           cache: "pnpm"
           cache-dependency-path: apps/web/pnpm-lock.yaml
 
-      - name: Install and check frontend
+      - name: Install and verify frontend
         working-directory: apps/web
         run: |
           pnpm install --frozen-lockfile
           pnpm typecheck
           pnpm lint
+          pnpm i18n:check
           pnpm test
           pnpm build
 
-      - name: Verify Rust workspace CI gates and static secret leak guards
+      - name: Verify frontend dist contains no TUULIK_OAUTH_ symbols
+        run: |
+          if grep -rn "TUULIK_OAUTH_" apps/web/dist; then
+            echo "forbidden TUULIK_OAUTH_ symbol found in apps/web/dist" >&2
+            exit 1
+          fi
+
+  check-linux:
+    name: Lint and test (Linux)
+    needs: changes
+    if: needs.changes.outputs.run_rust == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: System libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libwebkit2gtk-4.1-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            libgtk-3-dev \
+            patchelf \
+            libssl-dev \
+            pkg-config
+
+      # Pinned: the lint gate denies clippy::all and ::pedantic, and a newer
+      # clippy's new lints are a change to make on purpose, not by surprise.
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.97"
+          components: clippy, rustfmt
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: "tuulik-${{ runner.os }}-${{ runner.arch }}"
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "pnpm"
+          cache-dependency-path: apps/web/pnpm-lock.yaml
+
+      - name: Build web SPA for custom-protocol and secret scan
+        working-directory: apps/web
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm build
+
+      - name: Workspace CI gates and secret leak check
         run: |
           cargo xtask ci
           cargo xtask check-secrets --require-web-dist
@@ -87,3 +184,141 @@ jobs:
           finally:
               env_file.unlink(missing_ok=True)
           '
+
+  check-macos:
+    name: Lint and test (macOS)
+    needs: changes
+    if: needs.changes.outputs.run_rust == 'true'
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.97"
+          components: clippy, rustfmt
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: "tuulik-${{ runner.os }}-${{ runner.arch }}"
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Workspace CI gates
+        run: cargo xtask ci
+
+      - uses: pnpm/action-setup@v4
+        if: needs.changes.outputs.run_macos_bundle == 'true'
+        with:
+          version: 10
+
+      - uses: actions/setup-node@v4
+        if: needs.changes.outputs.run_macos_bundle == 'true'
+        with:
+          node-version: "22"
+          cache: "pnpm"
+          cache-dependency-path: apps/web/pnpm-lock.yaml
+
+      - name: Build web SPA for macOS bundle
+        if: needs.changes.outputs.run_macos_bundle == 'true'
+        working-directory: apps/web
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm build
+
+      # The app bundle, zip, and dmg, signed ad hoc: catches a broken
+      # Info.plist, icon, signature, or disk image before a release does.
+      - name: Bundle (macOS ad-hoc)
+        if: needs.changes.outputs.run_macos_bundle == 'true'
+        run: |
+          cargo xtask check-secrets --require-web-dist
+          cargo xtask bundle --channel beta --all --skip-web-build
+          rm -rf target/release target/bundle
+
+  check-windows:
+    name: Lint and test (Windows)
+    needs: changes
+    if: needs.changes.outputs.run_rust == 'true'
+    runs-on: windows-2025
+    timeout-minutes: 45
+    steps:
+      - run: git config --global core.autocrlf false
+
+      - uses: actions/checkout@v5
+
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.97"
+          components: clippy, rustfmt
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: "tuulik-${{ runner.os }}-${{ runner.arch }}"
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Workspace CI gates
+        run: cargo xtask ci
+
+  other-architectures:
+    name: Test (${{ matrix.name }})
+    needs: changes
+    if: needs.changes.outputs.run_rust == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: Linux aarch64, runner: ubuntu-24.04-arm }
+          - { name: Windows aarch64, runner: windows-11-arm }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    steps:
+      - if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
+
+      - uses: actions/checkout@v5
+
+      - name: System libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libwebkit2gtk-4.1-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            libgtk-3-dev \
+            patchelf \
+            libssl-dev \
+            pkg-config
+
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.97"
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: "tuulik-${{ runner.os }}-${{ runner.arch }}"
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Test
+        run: cargo xtask test
+
+  test-macos-intel:
+    name: Test (macOS x86_64)
+    needs: changes
+    if: needs.changes.outputs.run_rust == 'true' && needs.changes.outputs.run_macos_intel == 'true'
+    runs-on: macos-15-intel
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.97"
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: "tuulik-${{ runner.os }}-${{ runner.arch }}"
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Test
+        run: cargo xtask test
