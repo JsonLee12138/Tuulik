@@ -18,7 +18,7 @@ use super::{
     has_enabled_matching_rule, insert_completed_run_tx,
     insert_distill_proposal_tx, insert_distilled_rule_tx,
     insert_running_run_tx, is_high_risk_rule_change, is_multipurpose_in_30d_tx,
-    load_analysis_rows_in_window, load_enabled_rules_tx,
+    is_zh_locale, load_analysis_rows_in_window, load_enabled_rules_tx,
 };
 use crate::approval::BatchedApprovalPolicy;
 use crate::domain::{
@@ -35,6 +35,7 @@ impl Storage {
         approval_policy: &BatchedApprovalPolicy,
         current_hhmm: &str,
         now_secs: i64,
+        locale: Option<&str>,
     ) -> Result<DistillationRunSummaryDto, CoreError> {
         let window_start = now_secs.saturating_sub(SECONDS_PER_DAY);
         let since_30d = now_secs.saturating_sub(30 * SECONDS_PER_DAY);
@@ -531,9 +532,15 @@ impl Storage {
             }
         }
 
-        let summary = format!(
-            "Daily distillation scanned {records_analyzed} records: created {rules_created} low-risk L0 rules, queued {proposals_queued} high-risk proposals, blocked {blocked_multipurpose} multi-purpose buckets"
-        );
+        let summary = if is_zh_locale(locale) {
+            format!(
+                "日蒸馏已扫描 {records_analyzed} 条记录：新增 {rules_created} 条低风险规则，入队 {proposals_queued} 条高风险审批建议，拦截 {blocked_multipurpose} 个多用途发件组"
+            )
+        } else {
+            format!(
+                "Daily distillation scanned {records_analyzed} records: created {rules_created} low-risk L0 rules, queued {proposals_queued} high-risk proposals, blocked {blocked_multipurpose} multi-purpose buckets"
+            )
+        };
         let dto = insert_completed_run_tx(
             &tx,
             &run_id,

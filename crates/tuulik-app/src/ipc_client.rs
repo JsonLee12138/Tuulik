@@ -13,33 +13,41 @@ use tuulik_core::{
     AccountSummaryDto, AcpConfigDto, AiEngineConfigDto, AiRoutingStatusDto,
     AnalysisStatsDto, ApprovalPolicyDto, ApprovalProposalSummaryDto,
     AuthenticateAcpRequest, AuthenticateAcpResponseDto, AutostartStatusDto,
-    CategorySummaryDto, CleanupPlanDto, CreateAccountRequest,
+    BatchTriageStatusDto, CancelBatchTriageResponseDto,
+    CancelLayaDownloadResponseDto, CancelOAuthLoginResponseDto,
+    CategorySummaryDto, CleanupPlanDto, ComposeDraftDto, CreateAccountRequest,
     CreateCategoryRequest, CredentialSummaryDto, DaemonStatusDto,
     DeleteAccountResponseDto, DeleteCategoryRequest, DeleteCategoryResponseDto,
-    DeleteCredentialResponse, DeleteRuleResponseDto, DistillationRunSummaryDto,
+    DeleteComposeDraftRequest, DeleteComposeDraftResponseDto,
+    DeleteCredentialResponse, DeleteLayaModelResponseDto,
+    DeleteRuleResponseDto, DistillationRunSummaryDto,
+    DownloadAttachmentRequest, DownloadAttachmentResponseDto,
+    DownloadLayaModelRequest, DownloadLayaModelResponseDto,
     ExecuteCleanupRequest, ExecuteCleanupResponseDto, FailedReplyDraftDto,
-    FolderCountsDto, ListAiModelsRequest, ListAiModelsResponseDto,
-    ListAuditLogsRequest, ListAuditLogsResponseDto, ListDigestBatchResponseDto,
-    ListDistillationRunsResponseDto, ListFolderSyncStatesRequest,
-    ListFolderSyncStatesResponseDto, ListMessagesRequest,
-    MarkMessageReadResponseDto, MarkMessageTriageRequest,
+    FolderCountsDto, LayaRuntimeStatusDto, ListAiModelsRequest,
+    ListAiModelsResponseDto, ListAuditLogsRequest, ListAuditLogsResponseDto,
+    ListDigestBatchResponseDto, ListDistillationRunsResponseDto,
+    ListFolderSyncStatesRequest, ListFolderSyncStatesResponseDto,
+    ListMessagesRequest, MarkMessageReadResponseDto, MarkMessageTriageRequest,
     MarkMessageTriageResponseDto, MarkNotSpamRequest, MessageDetailDto,
     MessageFolderActionResponseDto, MessageListResponseDto,
     MessageSearchHitDto, NotificationPolicyDto, PlanCleanupRequest,
     ProbeAcpConnectionResponseDto, ProbeAiSlotRequest, ProbeAiSlotResponseDto,
-    ProviderDetectionDto, RecordMessageBehaviorRequest,
-    RecordMessageBehaviorResponseDto, RenderedMessageHtmlDto,
-    ReportSpamRequest, ResolveApprovalBatchRequest,
+    ProviderDetectionDto, ReauthorizeAccountRequest,
+    RecordMessageBehaviorRequest, RecordMessageBehaviorResponseDto,
+    RenderedMessageHtmlDto, ReportSpamRequest, ResolveApprovalBatchRequest,
     ResolveApprovalBatchResponseDto, RestoreMessagesRequest,
     RollbackDistillationRunResponseDto, RulesListResponseDto,
-    RunDistillationRequest, SaveApprovalPolicyRequest, SaveCredentialRequest,
-    SearchMessagesRequest, SendQuickReplyRequest, SendQuickReplyResponseDto,
+    RunDistillationRequest, SaveApprovalPolicyRequest, SaveComposeDraftRequest,
+    SaveCredentialRequest, SearchMessagesRequest, SendMailRequest,
+    SendMailResponseDto, SendQuickReplyRequest, SendQuickReplyResponseDto,
     SetMessageStarredRequest, SetMessageStarredResponseDto,
     StartOAuthLoginRequest, StartOAuthLoginResponseDto,
     TestAccountConnectionRequest, TestAccountConnectionResponseDto,
-    TraySyncSummaryDto, TriggerAccountSyncRequest, TriggerSyncResponseDto,
+    TraySyncSummaryDto, TriageAllMessagesRequest, TriageAllMessagesResponseDto,
+    TriggerAccountSyncRequest, TriggerSyncResponseDto,
     UndoAuditActionResponseDto, UnsubscribeSenderResponseDto,
-    UpdateCategoryRequest,
+    UpdateAccountRequest, UpdateCategoryRequest,
 };
 use tuulik_daemon::{
     DEFAULT_CONNECTION_PROBE_IPC_TIMEOUT, DEFAULT_OAUTH_IPC_TIMEOUT,
@@ -168,6 +176,44 @@ pub trait DaemonBridge: Send + Sync + fmt::Debug {
         &self,
         req: &ProbeAiSlotRequest,
     ) -> Result<ProbeAiSlotResponseDto, String>;
+    fn triage_all_messages(
+        &self,
+        req: &TriageAllMessagesRequest,
+    ) -> Result<TriageAllMessagesResponseDto, String> {
+        let _ = req;
+        Err("triage_all_messages is not supported on this DaemonBridge"
+            .to_owned())
+    }
+    fn get_batch_triage_status(&self) -> Result<BatchTriageStatusDto, String> {
+        Ok(BatchTriageStatusDto::default())
+    }
+    fn cancel_batch_triage(
+        &self,
+    ) -> Result<CancelBatchTriageResponseDto, String> {
+        Ok(CancelBatchTriageResponseDto { cancelled: false })
+    }
+    fn get_laya_runtime_status(&self) -> Result<LayaRuntimeStatusDto, String> {
+        Err(
+            "get_laya_runtime_status is not supported on this DaemonBridge"
+                .to_owned(),
+        )
+    }
+    fn download_laya_model(
+        &self,
+        req: &DownloadLayaModelRequest,
+    ) -> Result<DownloadLayaModelResponseDto, String> {
+        let _ = req;
+        Err("download_laya_model is not supported on this DaemonBridge"
+            .to_owned())
+    }
+    fn cancel_laya_download(
+        &self,
+    ) -> Result<CancelLayaDownloadResponseDto, String> {
+        Ok(CancelLayaDownloadResponseDto { cancelled: false })
+    }
+    fn delete_laya_model(&self) -> Result<DeleteLayaModelResponseDto, String> {
+        Ok(DeleteLayaModelResponseDto { deleted: false })
+    }
     fn list_rules(&self) -> Result<RulesListResponseDto, String>;
     fn mark_message_triage(
         &self,
@@ -246,6 +292,28 @@ pub trait DaemonBridge: Send + Sync + fmt::Debug {
         &self,
         req: &StartOAuthLoginRequest,
     ) -> Result<StartOAuthLoginResponseDto, String>;
+    fn cancel_oauth_login(
+        &self,
+        session_id: &str,
+    ) -> Result<CancelOAuthLoginResponseDto, String> {
+        let _ = session_id;
+        Ok(CancelOAuthLoginResponseDto { cancelled: false })
+    }
+    fn reauthorize_account(
+        &self,
+        req: &ReauthorizeAccountRequest,
+    ) -> Result<AccountSummaryDto, String> {
+        let _ = req;
+        Err("reauthorize_account is not supported on this DaemonBridge"
+            .to_owned())
+    }
+    fn update_account(
+        &self,
+        req: &UpdateAccountRequest,
+    ) -> Result<AccountSummaryDto, String> {
+        let _ = req;
+        Err("update_account is not supported on this DaemonBridge".to_owned())
+    }
     fn delete_account(
         &self,
         account_id: &str,
@@ -254,6 +322,43 @@ pub trait DaemonBridge: Send + Sync + fmt::Debug {
         &self,
         req: &SendQuickReplyRequest,
     ) -> Result<SendQuickReplyResponseDto, String>;
+    fn list_compose_drafts(&self) -> Result<Vec<ComposeDraftDto>, String> {
+        Err("list_compose_drafts is not supported on this DaemonBridge"
+            .to_owned())
+    }
+    fn save_compose_draft(
+        &self,
+        req: &SaveComposeDraftRequest,
+    ) -> Result<ComposeDraftDto, String> {
+        let _ = req;
+        Err("save_compose_draft is not supported on this DaemonBridge"
+            .to_owned())
+    }
+    fn delete_compose_draft(
+        &self,
+        req: &DeleteComposeDraftRequest,
+    ) -> Result<DeleteComposeDraftResponseDto, String> {
+        let _ = req;
+        Err("delete_compose_draft is not supported on this DaemonBridge"
+            .to_owned())
+    }
+    fn send_mail(
+        &self,
+        req: &SendMailRequest,
+    ) -> Result<SendMailResponseDto, String> {
+        let _ = req;
+        Err("send_mail is not supported on this DaemonBridge".to_owned())
+    }
+    fn download_message_attachment(
+        &self,
+        req: &DownloadAttachmentRequest,
+    ) -> Result<DownloadAttachmentResponseDto, String> {
+        let _ = req;
+        Err(
+            "download_message_attachment is not supported on this DaemonBridge"
+                .to_owned(),
+        )
+    }
     fn list_digest_batch_messages(
         &self,
         batch_id: &str,
@@ -683,6 +788,44 @@ impl DaemonBridge for LiveDaemonBridge {
         self.execute(IpcClient::list_rules)
     }
 
+    fn triage_all_messages(
+        &self,
+        req: &TriageAllMessagesRequest,
+    ) -> Result<TriageAllMessagesResponseDto, String> {
+        self.execute(|client| client.triage_all_messages(req))
+    }
+
+    fn get_batch_triage_status(&self) -> Result<BatchTriageStatusDto, String> {
+        self.execute(IpcClient::get_batch_triage_status)
+    }
+
+    fn cancel_batch_triage(
+        &self,
+    ) -> Result<CancelBatchTriageResponseDto, String> {
+        self.execute(IpcClient::cancel_batch_triage)
+    }
+
+    fn get_laya_runtime_status(&self) -> Result<LayaRuntimeStatusDto, String> {
+        self.execute(IpcClient::get_laya_runtime_status)
+    }
+
+    fn download_laya_model(
+        &self,
+        req: &DownloadLayaModelRequest,
+    ) -> Result<DownloadLayaModelResponseDto, String> {
+        self.execute(|client| client.download_laya_model(req))
+    }
+
+    fn cancel_laya_download(
+        &self,
+    ) -> Result<CancelLayaDownloadResponseDto, String> {
+        self.execute(IpcClient::cancel_laya_download)
+    }
+
+    fn delete_laya_model(&self) -> Result<DeleteLayaModelResponseDto, String> {
+        self.execute(IpcClient::delete_laya_model)
+    }
+
     fn mark_message_triage(
         &self,
         req: &MarkMessageTriageRequest,
@@ -837,6 +980,27 @@ impl DaemonBridge for LiveDaemonBridge {
         })
     }
 
+    fn cancel_oauth_login(
+        &self,
+        session_id: &str,
+    ) -> Result<CancelOAuthLoginResponseDto, String> {
+        self.execute(|client| client.cancel_oauth_login(session_id))
+    }
+
+    fn reauthorize_account(
+        &self,
+        req: &ReauthorizeAccountRequest,
+    ) -> Result<AccountSummaryDto, String> {
+        self.execute(|client| client.reauthorize_account(req))
+    }
+
+    fn update_account(
+        &self,
+        req: &UpdateAccountRequest,
+    ) -> Result<AccountSummaryDto, String> {
+        self.execute(|client| client.update_account(req))
+    }
+
     fn delete_account(
         &self,
         account_id: &str,
@@ -850,6 +1014,42 @@ impl DaemonBridge for LiveDaemonBridge {
     ) -> Result<SendQuickReplyResponseDto, String> {
         self.execute_isolated(DEFAULT_QUICK_REPLY_IPC_TIMEOUT, |client| {
             client.send_quick_reply(req)
+        })
+    }
+
+    fn list_compose_drafts(&self) -> Result<Vec<ComposeDraftDto>, String> {
+        self.execute(IpcClient::list_compose_drafts)
+    }
+
+    fn save_compose_draft(
+        &self,
+        req: &SaveComposeDraftRequest,
+    ) -> Result<ComposeDraftDto, String> {
+        self.execute(|client| client.save_compose_draft(req))
+    }
+
+    fn delete_compose_draft(
+        &self,
+        req: &DeleteComposeDraftRequest,
+    ) -> Result<DeleteComposeDraftResponseDto, String> {
+        self.execute(|client| client.delete_compose_draft(req))
+    }
+
+    fn send_mail(
+        &self,
+        req: &SendMailRequest,
+    ) -> Result<SendMailResponseDto, String> {
+        self.execute_isolated(DEFAULT_QUICK_REPLY_IPC_TIMEOUT, |client| {
+            client.send_mail(req)
+        })
+    }
+
+    fn download_message_attachment(
+        &self,
+        req: &DownloadAttachmentRequest,
+    ) -> Result<DownloadAttachmentResponseDto, String> {
+        self.execute_isolated(DEFAULT_QUICK_REPLY_IPC_TIMEOUT, |client| {
+            client.download_message_attachment(req)
         })
     }
 

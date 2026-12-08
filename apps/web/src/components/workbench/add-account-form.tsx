@@ -16,19 +16,22 @@ import {
 import { useTranslation } from "react-i18next";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
-import { DialogFooter } from "@/components/ui/dialog";
+import { DialogBody, DialogFooter } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { toast } from "@/components/ui/toast";
 import { useDebouncedValue } from "@/hooks/use-debounced-value";
+import { subscribeOAuthUrlReady } from "@/hooks/use-daemon-events";
 import { cn } from "@/lib/utils";
 import {
   isDetectableEmail,
+  useCancelOAuthLogin,
   useCreateAccount,
   useDetectMailProvider,
   useStartOAuthLogin,
   useTestAccountConnection,
 } from "@/services/queries/accounts";
 import { sanitizeCredentialError } from "@/services/queries/credentials";
+import { useTuulikTransport } from "@/services/transport/context";
 import type {
   AccountAuthMode,
   AccountSummary,
@@ -105,11 +108,13 @@ export function AddAccountForm({
 }: AddAccountFormProps) {
   const { t } = useTranslation("dialogs");
   const baseId = useId();
+  const transport = useTuulikTransport();
   const { createAccount, isPending: isCreating } = useCreateAccount();
   const { testConnection, isPending: isTestingConnection } =
     useTestAccountConnection();
   const { startOAuthLogin, isPending: isAuthorizingOAuth } =
     useStartOAuthLogin();
+  const cancelOAuthMutation = useCancelOAuthLogin();
 
   const [formState, setFormState] = useState<AccountFormState>(INITIAL_ACCOUNT_FORM);
   const [selectedPresetId, setSelectedPresetId] = useState<string | null>(null);
@@ -127,9 +132,12 @@ export function AddAccountForm({
   const [showCustomCredentials, setShowCustomCredentials] = useState(false);
   const [clientIdOverride, setClientIdOverride] = useState("");
   const [clientSecretOverride, setClientSecretOverride] = useState("");
+  const [activeAuthUrl, setActiveAuthUrl] = useState<string | null>(null);
 
   // Raw token payload lives only in this short-lived ref until encrypted submit/clear/unmount.
   const oauthTokenPayloadRef = useRef<string | null>(null);
+  const activeOAuthSessionIdRef = useRef<string | null>(null);
+  const emailInputRef = useRef<HTMLInputElement | null>(null);
   const oauthClientIdInputRef = useRef<HTMLInputElement | null>(null);
   const oauthClientSecretInputRef = useRef<HTMLInputElement | null>(null);
   const submittingRef = useRef(false);
@@ -139,10 +147,21 @@ export function AddAccountForm({
   const userSelectedAuthModeRef = useRef(false);
 
   useEffect(() => {
+    const unsubscribe = subscribeOAuthUrlReady((evt) => {
+      if (evt.sessionId && evt.sessionId === activeOAuthSessionIdRef.current) {
+        setActiveAuthUrl(evt.authUrl);
+      }
+    });
     return () => {
+      unsubscribe();
+      const sid = activeOAuthSessionIdRef.current;
+      activeOAuthSessionIdRef.current = null;
+      if (sid && transport.cancelOAuthLogin) {
+        void transport.cancelOAuthLogin({ sessionId: sid }).catch(() => {});
+      }
       oauthTokenPayloadRef.current = null;
     };
-  }, []);
+  }, [transport]);
 
   const normalizedEmail = formState.email.trim().toLowerCase();
   const debouncedEmail = useDebouncedValue(formState.email, 220);
@@ -240,9 +259,6 @@ export function AddAccountForm({
     effectiveDetection?.providerId ?? activePresetFallback?.providerId;
   const effectiveSetupHint =
     effectiveDetection?.setupHint ?? activePresetCopy?.setupHint;
-  const effectiveHelpUrl = getSafeHelpUrl(
-    effectiveDetection?.authHelpUrl ?? activePresetFallback?.authHelpUrl ?? null,
-  );
   const supportedAuthModes: ReadonlyArray<AccountAuthMode> = useMemo(() => {
     if (effectiveDetection && effectiveDetection.supportedAuthModes.length > 0) {
       return effectiveDetection.supportedAuthModes;
@@ -303,6 +319,18 @@ export function AddAccountForm({
     ? formState.authMode
     : recommendedAuthForScope;
 
+  const effectiveHelpUrl = getSafeHelpUrl(
+    effectiveAuthMode === "oauth2Pkce"
+      ? (effectiveDetection?.oauthHelpUrl ??
+          activePresetFallback?.oauthHelpUrl ??
+          effectiveDetection?.authHelpUrl ??
+          activePresetFallback?.authHelpUrl ??
+          null)
+      : (effectiveDetection?.authHelpUrl ??
+          activePresetFallback?.authHelpUrl ??
+          null),
+  );
+
   const handleSelectPreset = (preset: ProviderPreset) => {
     setSelectedPresetId(preset.providerId);
     setPresetPriority(true);
@@ -312,10 +340,6 @@ export function AddAccountForm({
     clearEphemeralOAuth();
     setFieldErrors({});
     setSubmitError(null);
-
-    if (preset.providerId === "custom") {
-      setAdvancedOpen(true);
-    }
 
     const presetCopy = getLocalizedProviderPresetCopy(preset.providerId);
     setFormState((prev) => ({
@@ -438,6 +462,63 @@ export function AddAccountForm({
     return errors;
   };
 
+  const handleOpenAuthGuide = useCallback(async () => {
+    if (!isDetectableEmail(formState.email)) {
+      const msg = t("addAccount.authGuideEmailRequired");
+      setFieldErrors((prev) => ({ ...prev, email: msg }));
+      toast.add({
+        type: "info",
+        title: t("addAccount.authGuideEmailRequiredTitle"),
+        description: msg,
+      });
+      emailInputRef.current?.focus();
+      return;
+    }
+
+    let helpUrl = effectiveHelpUrl;
+    if (!helpUrl) {
+      try {
+        const detected = await transport.detectMailProvider({
+          email: formState.email.trim(),
+        });
+        helpUrl = getSafeHelpUrl(
+          effectiveAuthMode === "oauth2Pkce"
+            ? (detected.oauthHelpUrl ?? detected.authHelpUrl ?? null)
+            : (detected.authHelpUrl ?? null),
+        );
+      } catch {
+        helpUrl = null;
+      }
+    }
+
+    if (!helpUrl) {
+      toast.add({
+        type: "info",
+        title: t("addAccount.authGuideUnavailableTitle"),
+        description: t("addAccount.authGuideUnavailableDescription"),
+      });
+      return;
+    }
+
+    try {
+      if (transport.openExternalUrl) {
+        await transport.openExternalUrl(helpUrl);
+      } else if (typeof window !== "undefined") {
+        window.open(helpUrl, "_blank", "noopener,noreferrer");
+      }
+    } catch (error) {
+      toast.add({
+        type: "error",
+        title: t("addAccount.authGuideOpenFailedTitle"),
+        description: sanitizeCredentialError(
+          error,
+          undefined,
+          t("addAccount.authGuideOpenFailedDescription"),
+        ),
+      });
+    }
+  }, [effectiveAuthMode, effectiveHelpUrl, formState.email, t, transport]);
+
   const handleStartOAuth = async () => {
     if (isAuthorizingOAuth || isCreating) {
       return;
@@ -469,6 +550,12 @@ export function AddAccountForm({
     clearConnectionFeedback();
 
     const tokenBox: { value: string | null } = { value: null };
+    const sessionId =
+      typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+        ? crypto.randomUUID()
+        : `oauth-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    activeOAuthSessionIdRef.current = sessionId;
+    setActiveAuthUrl(null);
     try {
       const sanitizedResult = await startOAuthLogin(
         {
@@ -476,6 +563,7 @@ export function AddAccountForm({
           emailHint: formState.email.trim() || undefined,
           clientIdOverride: trimmedClientId || undefined,
           clientSecretOverride: trimmedClientSecret || undefined,
+          sessionId,
         },
         {
           onTokenPayload: (payload) => {
@@ -556,9 +644,49 @@ export function AddAccountForm({
         ),
       );
     } finally {
+      activeOAuthSessionIdRef.current = null;
+      setActiveAuthUrl(null);
       tokenBox.value = null;
     }
   };
+
+  const handleCopyAuthUrl = useCallback(async () => {
+    if (!activeAuthUrl) {
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(activeAuthUrl);
+      toast.add({
+        type: "success",
+        title: t("addAccount.oauth.authUrlCopied"),
+      });
+    } catch {
+      // Ignore clipboard failure cleanly.
+    }
+  }, [activeAuthUrl, t]);
+
+  const handleReopenAuthUrl = useCallback(async () => {
+    if (!activeAuthUrl) {
+      return;
+    }
+    try {
+      if (transport.openExternalUrl) {
+        await transport.openExternalUrl(activeAuthUrl);
+      } else if (typeof window !== "undefined") {
+        window.open(activeAuthUrl, "_blank", "noopener,noreferrer");
+      }
+    } catch {
+      // Ignore browser reopen failure cleanly.
+    }
+  }, [activeAuthUrl, transport]);
+
+  const handleCancelOAuth = useCallback(() => {
+    const sid = activeOAuthSessionIdRef.current;
+    if (!sid) {
+      return;
+    }
+    cancelOAuthMutation.mutate({ sessionId: sid });
+  }, [cancelOAuthMutation]);
 
   const buildServerConnectionPayload = () => {
     const useAdvancedValues =
@@ -696,7 +824,12 @@ export function AddAccountForm({
   const canFallbackToAppPassword = supportedAuthModes.includes("appPassword");
 
   return (
-    <form onSubmit={handleSubmit} noValidate className="space-y-4">
+    <form
+      onSubmit={handleSubmit}
+      noValidate
+      className="flex min-h-0 flex-1 flex-col overflow-hidden"
+    >
+      <DialogBody className="space-y-4">
       {submitError && (
         <Alert variant="destructive">
           <AlertTitle>{t("addAccount.submitErrorTitle")}</AlertTitle>
@@ -721,6 +854,7 @@ export function AddAccountForm({
           {t("addAccount.emailLabel")}
         </label>
         <Input
+          ref={emailInputRef}
           id={fieldIds.email}
           name="accountEmail"
           type="email"
@@ -829,16 +963,24 @@ export function AddAccountForm({
           onResetCustomCredentials={handleResetCustomCredentials}
           onStartOAuth={() => void handleStartOAuth()}
           onFallbackToAppPassword={() => handleSelectAuthMode("appPassword")}
+          onOpenAuthGuide={() => void handleOpenAuthGuide()}
+          activeAuthUrl={activeAuthUrl}
+          onCopyAuthUrl={() => void handleCopyAuthUrl()}
+          onReopenAuthUrl={() => void handleReopenAuthUrl()}
+          onCancelOAuth={handleCancelOAuth}
         />
       ) : (
         <PasswordCredentialSection
           secretInputId={fieldIds.secret}
           secret={formState.secret}
           secretCopy={secretCopy}
-          effectiveHelpUrl={effectiveHelpUrl}
+          showHelpGuide={
+            !isDetectableEmail(formState.email) || Boolean(effectiveHelpUrl)
+          }
           secretError={fieldErrors.secret}
           disabled={isCreating}
           onChangeSecret={(value) => updateField("secret", value)}
+          onOpenAuthGuide={() => void handleOpenAuthGuide()}
         />
       )}
 
@@ -863,6 +1005,7 @@ export function AddAccountForm({
         onSelectAuthMode={handleSelectAuthMode}
         onChangeField={(field, value) => updateField(field, value)}
       />
+      </DialogBody>
 
       <DialogFooter className="flex-wrap gap-2 sm:justify-between">
         <Button

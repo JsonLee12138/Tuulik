@@ -17,6 +17,53 @@ pub const MAX_REFERENCES_IDS: usize = 20;
 /// Maximum characters allowed in a quick-reply body.
 pub const MAX_QUICK_REPLY_CHARS: usize = 4_000;
 
+/// Maximum aggregate attachment bytes allowed when composing outbound mail (`25 MiB`).
+pub const MAX_COMPOSE_ATTACHMENTS_BYTES: usize = 25 * 1024 * 1024;
+
+/// Binary attachment included in a composed RFC 5322 email.
+#[derive(Clone, PartialEq, Eq)]
+pub struct ComposeAttachmentPart {
+    pub filename: String,
+    pub mime_type: String,
+    pub bytes: Vec<u8>,
+}
+
+impl std::fmt::Debug for ComposeAttachmentPart {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ComposeAttachmentPart")
+            .field("filename", &self.filename)
+            .field("mime_type", &self.mime_type)
+            .field("bytes_len", &self.bytes.len())
+            .finish()
+    }
+}
+
+/// Input parameters for building a composed rich-text RFC 5322 email.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ComposeMimeInput {
+    pub account_email: String,
+    pub from_display_name: Option<String>,
+    pub to: Vec<String>,
+    pub cc: Vec<String>,
+    pub bcc: Vec<String>,
+    pub subject: String,
+    pub body_html: String,
+    pub body_text: String,
+    pub attachments: Vec<ComposeAttachmentPart>,
+    pub rfc_message_id: Option<String>,
+    pub sent_at_unix: Option<i64>,
+}
+
+/// Constructed RFC 5322 composed message ready for multi-recipient SMTP delivery.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BuiltComposeMessage {
+    pub mail_from: String,
+    pub rcpt_to_list: Vec<String>,
+    pub rfc_message_id: String,
+    pub subject: String,
+    pub raw_rfc5322: String,
+}
+
 /// Input parameters for building a quick-reply RFC 5322 message.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct QuickReplyMimeInput {
@@ -323,6 +370,19 @@ const fn civil_from_days(days_since_epoch: i64) -> (i64, u32, u32) {
     (year, m as u32, d as u32)
 }
 
+/// Base64-encode arbitrary bytes and wrap at 76 columns per RFC 2045 §6.8.
+pub fn encode_bytes_base64_wrapped(bytes: &[u8]) -> String {
+    let encoded = STANDARD.encode(bytes);
+    let mut wrapped = String::with_capacity(encoded.len() + encoded.len() / 38);
+    for (idx, chunk) in encoded.as_bytes().chunks(76).enumerate() {
+        if idx > 0 {
+            wrapped.push_str("\r\n");
+        }
+        wrapped.push_str(std::str::from_utf8(chunk).unwrap_or_default());
+    }
+    wrapped
+}
+
 /// Normalize line endings to CRLF, Base64-encode UTF-8 body, and wrap at 76
 /// columns per RFC 2045 §6.8.
 pub fn encode_utf8_base64_body(body_text: &str) -> String {
@@ -340,15 +400,31 @@ pub fn encode_utf8_base64_body(body_text: &str) -> String {
             other => normalized.push(other),
         }
     }
-    let encoded = STANDARD.encode(normalized.as_bytes());
-    let mut wrapped = String::with_capacity(encoded.len() + encoded.len() / 38);
-    for (idx, chunk) in encoded.as_bytes().chunks(76).enumerate() {
-        if idx > 0 {
-            wrapped.push_str("\r\n");
-        }
-        wrapped.push_str(std::str::from_utf8(chunk).unwrap_or_default());
+    encode_bytes_base64_wrapped(normalized.as_bytes())
+}
+
+fn format_from_header(
+    mail_from: &str,
+    display_name: Option<&str>,
+) -> Result<String, MailError> {
+    let Some(name) = display_name.map(str::trim).filter(|s| !s.is_empty())
+    else {
+        return Ok(format!("<{mail_from}>"));
+    };
+    reject_header_injection("From", name)?;
+    let unfolded_name = name.replace('\t', " ");
+    let clean_name = unfolded_name.trim();
+    if clean_name.is_empty() {
+        Ok(format!("<{mail_from}>"))
+    } else if clean_name.is_ascii() {
+        let safe_name = clean_name.replace(['"', '\\'], "");
+        Ok(format!("\"{safe_name}\" <{mail_from}>"))
+    } else {
+        Ok(format!(
+            "{} <{mail_from}>",
+            encode_rfc2047_utf8_base64(clean_name)
+        ))
     }
-    wrapped
 }
 
 /// Apply RFC 5321 §4.5.2 wire-level dot-stuffing to an entire RFC 5322
@@ -419,30 +495,8 @@ pub fn build_quick_reply_rfc5322(
     let subject = format_reply_subject(&input.subject)?;
     let encoded_subject = encode_rfc2047_utf8_base64(&subject);
 
-    let from_header = match input
-        .from_display_name
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        Some(name) => {
-            reject_header_injection("From", name)?;
-            let unfolded_name = name.replace('\t', " ");
-            let clean_name = unfolded_name.trim();
-            if clean_name.is_empty() {
-                format!("<{mail_from}>")
-            } else if clean_name.is_ascii() {
-                let safe_name = clean_name.replace(['"', '\\'], "");
-                format!("\"{safe_name}\" <{mail_from}>")
-            } else {
-                format!(
-                    "{} <{mail_from}>",
-                    encode_rfc2047_utf8_base64(clean_name)
-                )
-            }
-        }
-        None => format!("<{mail_from}>"),
-    };
+    let from_header =
+        format_from_header(&mail_from, input.from_display_name.as_deref())?;
 
     let in_reply_to = input
         .parent_rfc_message_id
@@ -492,4 +546,233 @@ pub fn build_quick_reply_rfc5322(
         references_header,
         raw_rfc5322: raw,
     })
+}
+
+/// Build an RFC 5322 composed message supporting `To`/`Cc`/`Bcc`,
+/// `multipart/alternative` (`text/plain` + `text/html`), and optional
+/// `multipart/mixed` Base64 attachments (`<= 25 MiB` total).
+pub fn build_compose_rfc5322(
+    input: &ComposeMimeInput,
+) -> Result<BuiltComposeMessage, MailError> {
+    let mail_from =
+        validate_single_email_address("account_email", &input.account_email)?;
+    let from_header =
+        format_from_header(&mail_from, input.from_display_name.as_deref())?;
+
+    let mut seen_rcpt = HashSet::new();
+    let mut rcpt_to_list = Vec::new();
+    let to_addrs = validate_recipient_list(
+        "to",
+        &input.to,
+        &mut seen_rcpt,
+        &mut rcpt_to_list,
+    )?;
+    let cc_addrs = validate_recipient_list(
+        "cc",
+        &input.cc,
+        &mut seen_rcpt,
+        &mut rcpt_to_list,
+    )?;
+    let _bcc_addrs = validate_recipient_list(
+        "bcc",
+        &input.bcc,
+        &mut seen_rcpt,
+        &mut rcpt_to_list,
+    )?;
+    if rcpt_to_list.is_empty() {
+        return Err(MailError::InvalidEmail(
+            "at least one valid recipient is required".to_owned(),
+        ));
+    }
+
+    reject_header_injection("Subject", &input.subject)?;
+    let subject_trimmed = input.subject.trim().to_owned();
+    let subject = if subject_trimmed.is_empty() {
+        "(无主题)".to_owned()
+    } else {
+        subject_trimmed
+    };
+    let encoded_subject = encode_rfc2047_utf8_base64(&subject);
+
+    if input.body_text.trim().is_empty()
+        && input.body_html.trim().is_empty()
+        && input.attachments.is_empty()
+    {
+        return Err(MailError::Encoding(
+            "compose body or attachments must not be empty".to_owned(),
+        ));
+    }
+
+    let total_att_bytes: usize = input
+        .attachments
+        .iter()
+        .try_fold(0_usize, |acc, p| acc.checked_add(p.bytes.len()))
+        .ok_or_else(|| {
+            MailError::Encoding("attachment byte total overflow".to_owned())
+        })?;
+    if total_att_bytes > MAX_COMPOSE_ATTACHMENTS_BYTES {
+        return Err(MailError::Encoding(
+            "total attachment size exceeds 25 MiB limit".to_owned(),
+        ));
+    }
+
+    let rfc_message_id = match input.rfc_message_id.as_deref() {
+        Some(raw) if !raw.trim().is_empty() => {
+            normalize_message_id("Message-ID", raw)?
+        }
+        _ => generate_tuulik_message_id(&mail_from)?,
+    };
+
+    let sent_at = input.sent_at_unix.unwrap_or_else(|| {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
+    });
+    let date_header = format_rfc5322_date_utc(sent_at);
+
+    let plain_effective = if input.body_text.trim().is_empty() {
+        " "
+    } else {
+        input.body_text.as_str()
+    };
+    let html_effective = if input.body_html.trim().is_empty() {
+        "<p></p>".to_owned()
+    } else {
+        input.body_html.clone()
+    };
+    let plain_b64 = encode_utf8_base64_body(plain_effective);
+    let html_b64 = encode_utf8_base64_body(&html_effective);
+
+    let alt_boundary = format!("=_tuulik_alt_{}", Uuid::new_v4().simple());
+    let mut raw = String::new();
+    let _ = write!(raw, "From: {from_header}\r\n");
+    if !to_addrs.is_empty() {
+        let to_header: Vec<String> =
+            to_addrs.iter().map(|a| format!("<{a}>")).collect();
+        let _ = write!(raw, "To: {}\r\n", to_header.join(", "));
+    }
+    if !cc_addrs.is_empty() {
+        let cc_header: Vec<String> =
+            cc_addrs.iter().map(|a| format!("<{a}>")).collect();
+        let _ = write!(raw, "Cc: {}\r\n", cc_header.join(", "));
+    }
+    // RFC 5322: `Bcc` is intentionally omitted from message headers.
+    let _ = write!(raw, "Subject: {encoded_subject}\r\n");
+    let _ = write!(raw, "Date: {date_header}\r\n");
+    let _ = write!(raw, "Message-ID: {rfc_message_id}\r\n");
+    raw.push_str("MIME-Version: 1.0\r\n");
+    raw.push_str("X-Mailer: Tuulik\r\n");
+
+    let mut alt_block = String::new();
+    let _ = write!(alt_block, "--{alt_boundary}\r\n");
+    alt_block.push_str("Content-Type: text/plain; charset=UTF-8\r\n");
+    alt_block.push_str("Content-Transfer-Encoding: base64\r\n\r\n");
+    alt_block.push_str(&plain_b64);
+    alt_block.push_str("\r\n");
+    let _ = write!(alt_block, "--{alt_boundary}\r\n");
+    alt_block.push_str("Content-Type: text/html; charset=UTF-8\r\n");
+    alt_block.push_str("Content-Transfer-Encoding: base64\r\n\r\n");
+    alt_block.push_str(&html_b64);
+    alt_block.push_str("\r\n");
+    let _ = write!(alt_block, "--{alt_boundary}--\r\n");
+
+    if input.attachments.is_empty() {
+        let _ = write!(
+            raw,
+            "Content-Type: multipart/alternative; boundary=\"{alt_boundary}\"\r\n\r\n"
+        );
+        raw.push_str(&alt_block);
+    } else {
+        let mixed_boundary =
+            format!("=_tuulik_mix_{}", Uuid::new_v4().simple());
+        let _ = write!(
+            raw,
+            "Content-Type: multipart/mixed; boundary=\"{mixed_boundary}\"\r\n\r\n"
+        );
+        let _ = write!(raw, "--{mixed_boundary}\r\n");
+        let _ = write!(
+            raw,
+            "Content-Type: multipart/alternative; boundary=\"{alt_boundary}\"\r\n\r\n"
+        );
+        raw.push_str(&alt_block);
+
+        for (idx, part) in input.attachments.iter().enumerate() {
+            let clean_name = sanitize_attachment_filename(&part.filename, idx);
+            let encoded_name = if clean_name.is_ascii() {
+                clean_name.replace(['"', '\\'], "")
+            } else {
+                encode_rfc2047_utf8_base64(&clean_name)
+            };
+            let clean_mime = sanitize_mime_type(&part.mime_type);
+            let att_b64 = encode_bytes_base64_wrapped(&part.bytes);
+            let _ = write!(raw, "--{mixed_boundary}\r\n");
+            let _ = write!(
+                raw,
+                "Content-Type: {clean_mime}; name=\"{encoded_name}\"\r\n"
+            );
+            raw.push_str("Content-Transfer-Encoding: base64\r\n");
+            let _ = write!(
+                raw,
+                "Content-Disposition: attachment; filename=\"{encoded_name}\"\r\n\r\n"
+            );
+            raw.push_str(&att_b64);
+            raw.push_str("\r\n");
+        }
+        let _ = write!(raw, "--{mixed_boundary}--\r\n");
+    }
+
+    Ok(BuiltComposeMessage {
+        mail_from,
+        rcpt_to_list,
+        rfc_message_id,
+        subject,
+        raw_rfc5322: raw,
+    })
+}
+
+fn validate_recipient_list(
+    field: &str,
+    raw_list: &[String],
+    seen: &mut HashSet<String>,
+    rcpt_out: &mut Vec<String>,
+) -> Result<Vec<String>, MailError> {
+    let mut field_addrs = Vec::new();
+    for raw in raw_list {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let valid = validate_single_email_address(field, trimmed)?;
+        field_addrs.push(valid.clone());
+        if seen.insert(valid.to_ascii_lowercase()) {
+            rcpt_out.push(valid);
+        }
+    }
+    Ok(field_addrs)
+}
+
+fn sanitize_attachment_filename(raw: &str, idx: usize) -> String {
+    let clean: String = raw
+        .chars()
+        .filter(|&c| !c.is_control() && !matches!(c, '\0' | '/' | '\\'))
+        .collect();
+    let trimmed = clean.trim();
+    if trimmed.is_empty() {
+        format!("attachment-{}", idx + 1)
+    } else {
+        trimmed.to_owned()
+    }
+}
+
+fn sanitize_mime_type(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || reject_header_injection("Content-Type", trimmed).is_err()
+        || !trimmed.contains('/')
+        || trimmed.chars().any(|c| c.is_whitespace() || c == ';')
+    {
+        "application/octet-stream".to_owned()
+    } else {
+        trimmed.to_owned()
+    }
 }

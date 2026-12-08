@@ -39,7 +39,6 @@ import type {
   NotificationPolicy,
   OsNotificationPermissionStatus,
 } from "@/services/transport";
-import { ApprovalPolicyCard } from "./approval-policy-card";
 import { useTuulikTransport } from "@/services/transport/context";
 
 const DIGEST_DELIVERY_MODE_VALUES: readonly DigestDeliveryMode[] = [
@@ -843,8 +842,6 @@ export function NotificationPolicyPanel() {
         </div>
       </div>
       </form>
-
-      <ApprovalPolicyCard />
     </div>
   );
 }

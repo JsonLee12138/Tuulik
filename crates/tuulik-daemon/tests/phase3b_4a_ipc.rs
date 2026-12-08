@@ -707,8 +707,8 @@ fn phase3b_4a_all_nine_camelcase_ipc_contracts_and_l2_profile_injection() {
         .result
         .expect("res");
     assert_eq!(resolved["results"][0]["status"], json!("executed"));
-    assert_eq!(resolved["results"][0]["osAuthVerified"], json!(true));
-    assert_eq!(auth.calls.load(Ordering::Acquire), 1);
+    assert_eq!(resolved["results"][0]["osAuthVerified"], json!(false));
+    assert_eq!(auth.calls.load(Ordering::Acquire), 0);
 
     // 9. unsubscribe_sender -> calls MockUnsubscribeExecutor & logs audit_logs
     let audits_before = svc.count_audit_logs().expect("audits before");

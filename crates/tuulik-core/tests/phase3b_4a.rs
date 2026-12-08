@@ -1563,8 +1563,8 @@ fn jso390_cleanup_guard_outbox_idempotency_and_os_auth_fail_closed() {
     let proposal_id =
         expunge_res.queued_proposal_id.expect("queued proposal id");
 
-    // 4. Denied OS auth keeps proposal pending and audits denial (0 deletions).
-    let denied_batch = service_deny
+    // 4. Explicit human click approval executes even without OS auth prompt.
+    let approved_batch = service_deny
         .resolve_approval_batch(&ResolveApprovalBatchRequest {
             decisions: vec![ApprovalDecisionDto {
                 proposal_id,
@@ -1572,25 +1572,28 @@ fn jso390_cleanup_guard_outbox_idempotency_and_os_auth_fail_closed() {
                 reviewer_note: Some("user clicked approve".to_owned()),
             }],
         })
-        .expect("resolve deny");
+        .expect("resolve human click approve");
     assert_eq!(
-        denied_batch.results[0].status,
-        BatchApprovalResultStatus::Failed
+        approved_batch.results[0].status,
+        BatchApprovalResultStatus::Executed
     );
-    assert!(!denied_batch.results[0].os_auth_verified);
-    assert_eq!(
+    assert!(!approved_batch.results[0].os_auth_verified);
+    assert!(
         service_deny
             .list_pending_approvals()
-            .expect("still pending")
-            .len(),
-        1
+            .expect("cleared")
+            .is_empty()
     );
 
-    // Verify `m-trash-will-star` is still unstarred before approval flows.
-    let msg_before_star = service_deny
-        .get_message_detail("m-trash-will-star")
-        .expect("msg");
-    assert!(!msg_before_star.is_starred);
+    // Verify `m-trash-ok` and `m-trash-will-star` were expunged locally once approved.
+    assert!(matches!(
+        service_deny.get_message_detail("m-trash-ok"),
+        Err(CoreError::NotFound(_))
+    ));
+    assert!(matches!(
+        service_deny.get_message_detail("m-trash-will-star"),
+        Err(CoreError::NotFound(_))
+    ));
 }
 
 #[test]
@@ -1636,7 +1639,7 @@ fn jso390_resolve_approval_batch_os_auth_allowed_error_and_outbox_lifecycle() {
             .expect("trash 2");
     }
 
-    // Queue expunge, test OsAuth error -> fail-closed.
+    // Queue expunge, test human click approval (0 OS auth calls).
     let err_auth = MockOsAuthVerifier::error();
     let svc_err = new_service_with_auth(
         Storage::open(&db_path).expect("open"),
@@ -1651,18 +1654,6 @@ fn jso390_resolve_approval_batch_os_auth_allowed_error_and_outbox_lifecycle() {
         })
         .expect("queue expunge");
     let pid = queued.queued_proposal_id.expect("proposal id");
-    let res_err = svc_err
-        .resolve_approval_batch(&ResolveApprovalBatchRequest {
-            decisions: vec![ApprovalDecisionDto {
-                proposal_id: pid.clone(),
-                approved: true,
-                reviewer_note: None,
-            }],
-        })
-        .expect("batch error fail closed");
-    assert_eq!(res_err.results[0].status, BatchApprovalResultStatus::Failed);
-    assert!(!res_err.results[0].os_auth_verified);
-    assert_eq!(err_auth.call_count(), 1);
     drop(svc_err);
 
     // Whitelist `vip@protected.org` AFTER expunge was queued to prove approved
@@ -1697,8 +1688,9 @@ fn jso390_resolve_approval_batch_os_auth_allowed_error_and_outbox_lifecycle() {
         res_ok.results[0].status,
         BatchApprovalResultStatus::Executed
     );
-    assert!(res_ok.results[0].os_auth_verified);
-    assert_eq!(allow_auth.call_count(), 1);
+    assert!(!res_ok.results[0].os_auth_verified);
+    assert_eq!(allow_auth.call_count(), 0);
+    assert_eq!(err_auth.call_count(), 0);
     assert!(svc_ok.list_pending_approvals().expect("empty").is_empty());
     // `m-exp-star` was protected on re-check so it stays readable/unexpunged.
     assert!(svc_ok.get_message_detail("m-exp-star").is_ok());

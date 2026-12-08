@@ -2,8 +2,11 @@ import type { RefObject } from "react";
 import {
   AlertTriangleIcon,
   CheckCircle2Icon,
+  CopyIcon,
+  ExternalLinkIcon,
   GlobeIcon,
   Loader2Icon,
+  XIcon,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
@@ -36,6 +39,11 @@ export interface OAuthLoginSectionProps {
   onResetCustomCredentials: () => void;
   onStartOAuth: () => void;
   onFallbackToAppPassword: () => void;
+  onOpenAuthGuide?: () => void;
+  activeAuthUrl?: string | null;
+  onCopyAuthUrl?: () => void;
+  onReopenAuthUrl?: () => void;
+  onCancelOAuth?: () => void;
 }
 
 export function OAuthLoginSection({
@@ -59,6 +67,11 @@ export function OAuthLoginSection({
   onResetCustomCredentials,
   onStartOAuth,
   onFallbackToAppPassword,
+  onOpenAuthGuide,
+  activeAuthUrl,
+  onCopyAuthUrl,
+  onReopenAuthUrl,
+  onCancelOAuth,
 }: OAuthLoginSectionProps) {
   const { t } = useTranslation("dialogs");
   const isGmail = providerId === "gmail";
@@ -119,8 +132,49 @@ export function OAuthLoginSection({
         </Button>
       </div>
 
+      {isAuthorizing && (activeAuthUrl || onCancelOAuth) && (
+        <div className="flex flex-wrap items-center gap-1.5 rounded-md border border-border/80 bg-background/80 px-2.5 py-2">
+          {activeAuthUrl && onCopyAuthUrl && (
+            <Button
+              type="button"
+              variant="outline"
+              size="xs"
+              onClick={onCopyAuthUrl}
+              className="h-7 gap-1 px-2 text-[11px]"
+            >
+              <CopyIcon className="size-3" aria-hidden="true" />
+              {t("addAccount.oauth.copyAuthUrl")}
+            </Button>
+          )}
+          {activeAuthUrl && onReopenAuthUrl && (
+            <Button
+              type="button"
+              variant="outline"
+              size="xs"
+              onClick={onReopenAuthUrl}
+              className="h-7 gap-1 px-2 text-[11px]"
+            >
+              <ExternalLinkIcon className="size-3" aria-hidden="true" />
+              {t("addAccount.oauth.reopenBrowser")}
+            </Button>
+          )}
+          {onCancelOAuth && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="xs"
+              onClick={onCancelOAuth}
+              className="ml-auto h-7 gap-1 px-2 text-[11px] text-muted-foreground hover:text-foreground"
+            >
+              <XIcon className="size-3" aria-hidden="true" />
+              {t("addAccount.oauth.cancelWaiting")}
+            </Button>
+          )}
+        </div>
+      )}
+
       {!isCustomPanelOpen && (
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <Button
             type="button"
             variant="ghost"
@@ -131,6 +185,19 @@ export function OAuthLoginSection({
           >
             {t("addAccount.oauth.useCustomCredentials")}
           </Button>
+          {onOpenAuthGuide && (
+            <Button
+              type="button"
+              variant="link"
+              size="xs"
+              disabled={isAuthorizing || isSubmitting}
+              onClick={onOpenAuthGuide}
+              className="h-auto gap-1 p-0 text-[11px] font-medium text-primary underline-offset-4 hover:underline"
+            >
+              <span>{t("addAccount.passwordSection.helpLink")}</span>
+              <ExternalLinkIcon className="size-3" aria-hidden="true" />
+            </Button>
+          )}
         </div>
       )}
 

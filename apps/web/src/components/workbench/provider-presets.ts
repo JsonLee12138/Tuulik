@@ -14,6 +14,7 @@ export interface ProviderPreset {
   supportedAuthModes: AccountAuthMode[];
   oauthSupported: boolean;
   authHelpUrl: string | null;
+  oauthHelpUrl: string | null;
   requiresRfc2971Id: boolean;
 }
 
@@ -37,7 +38,8 @@ export const PROVIDER_QUICK_PRESETS: ReadonlyArray<ProviderPreset> = [
     recommendedAuth: "oauth2Pkce",
     supportedAuthModes: ["oauth2Pkce", "appPassword"],
     oauthSupported: true,
-    authHelpUrl: "https://support.google.com/accounts/answer/185833",
+    authHelpUrl: "https://support.google.com/mail/answer/185833",
+    oauthHelpUrl: "https://console.cloud.google.com/auth/clients",
     requiresRfc2971Id: false,
   },
   {
@@ -53,7 +55,8 @@ export const PROVIDER_QUICK_PRESETS: ReadonlyArray<ProviderPreset> = [
     supportedAuthModes: ["oauth2Pkce", "appPassword"],
     oauthSupported: true,
     authHelpUrl:
-      "https://support.microsoft.com/account-billing/using-app-passwords-with-apps-that-don-t-support-two-step-verification-5896ed9b-4263-e681-128a-a6f2979a7944",
+      "https://support.microsoft.com/en-us/office/modern-authentication-methods-now-needed-to-continue-syncing-outlook-email-in-non-microsoft-email-apps-c5d65390-9676-4763-b41f-d7986499a90d",
+    oauthHelpUrl: "https://entra.microsoft.com/",
     requiresRfc2971Id: false,
   },
   {
@@ -68,7 +71,9 @@ export const PROVIDER_QUICK_PRESETS: ReadonlyArray<ProviderPreset> = [
     recommendedAuth: "appPassword",
     supportedAuthModes: ["appPassword"],
     oauthSupported: false,
-    authHelpUrl: "https://service.mail.qq.com/detail/0/75",
+    authHelpUrl:
+      "https://wx.mail.qq.com/list/readtemplate?name=app_intro.html#/agreement/authorizationCode",
+    oauthHelpUrl: null,
     requiresRfc2971Id: false,
   },
   {
@@ -84,7 +89,8 @@ export const PROVIDER_QUICK_PRESETS: ReadonlyArray<ProviderPreset> = [
     supportedAuthModes: ["appPassword"],
     oauthSupported: false,
     authHelpUrl:
-      "https://help.mail.163.com/faqDetail.do?code=d7a5dc8471cd0c0e8b4b8f4f8e49998b374173cfe9171305fa1ce630d7f67ac2a5feb28b66796d3b",
+      "https://help.mail.163.com/faqDetail.do?code=d7a5dc8471cd0c0e8b4b8f4f8e49998b374173cfe9171305fa1ce630d7f67ac2cda80145a1742516",
+    oauthHelpUrl: null,
     requiresRfc2971Id: true,
   },
   {
@@ -99,7 +105,8 @@ export const PROVIDER_QUICK_PRESETS: ReadonlyArray<ProviderPreset> = [
     recommendedAuth: "appPassword",
     supportedAuthModes: ["appPassword"],
     oauthSupported: false,
-    authHelpUrl: "https://support.apple.com/102654",
+    authHelpUrl: "https://support.apple.com/en-us/102654",
+    oauthHelpUrl: null,
     requiresRfc2971Id: false,
   },
   {
@@ -115,6 +122,7 @@ export const PROVIDER_QUICK_PRESETS: ReadonlyArray<ProviderPreset> = [
     supportedAuthModes: ["appPassword", "basicTls"],
     oauthSupported: false,
     authHelpUrl: null,
+    oauthHelpUrl: null,
     requiresRfc2971Id: false,
   },
 ];
@@ -226,7 +234,9 @@ export function getSafeHelpUrl(url: string | null | undefined): string | null {
   }
   try {
     const parsed = new URL(trimmed);
-    return parsed.protocol === "https:" ? parsed.toString() : null;
+    return parsed.protocol === "https:" || parsed.protocol === "http:"
+      ? parsed.toString()
+      : null;
   } catch {
     return null;
   }

@@ -6,6 +6,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
+  DialogBody,
   DialogContent,
   DialogDescription,
   DialogFooter,
@@ -158,10 +159,12 @@ export function DistillationRollbackDialog({
         </DialogHeader>
 
         {rollbackError && (
-          <Alert variant="destructive">
-            <AlertTitle>{t("distillationRollback.errorTitle")}</AlertTitle>
-            <AlertDescription>{rollbackError}</AlertDescription>
-          </Alert>
+          <DialogBody>
+            <Alert variant="destructive">
+              <AlertTitle>{t("distillationRollback.errorTitle")}</AlertTitle>
+              <AlertDescription>{rollbackError}</AlertDescription>
+            </Alert>
+          </DialogBody>
         )}
 
         <DialogFooter>

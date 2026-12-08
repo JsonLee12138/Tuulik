@@ -6,7 +6,6 @@ import {
   MailIcon,
   MailOpenIcon,
   PaperclipIcon,
-  ShieldAlertIcon,
   ShieldCheckIcon,
   StarIcon,
   TagIcon,
@@ -438,7 +437,7 @@ export const MessageListRow = memo(function MessageListRow({
                   />
                 }
               >
-                <ShieldAlertIcon className="size-3.5" aria-hidden="true" />
+                <Trash2Icon className="size-3.5" aria-hidden="true" />
               </TooltipTrigger>
               <TooltipContent side="top">{t("row.expungeLabel")}</TooltipContent>
             </Tooltip>

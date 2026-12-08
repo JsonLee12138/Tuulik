@@ -13,7 +13,7 @@
     "countBadge": "{{count}} 个",
     "syncAll": "全部同步",
     "addNew": "添加新账号",
-    "description": "支持 Gmail / Outlook OAuth2 浏览器授权、QQ / 网易 163 授权码、iCloud 应用专用密码及自定义企业邮局。",
+    "description": "支持 Gmail / Outlook 浏览器授权登录、QQ / 网易 163 授权码、iCloud 应用专用密码及自定义企业邮局。",
     "loadingLabel": "正在加载已连接邮箱账号",
     "loadErrorTitle": "读取邮箱账号列表失败",
     "loadErrorFallback": "无法读取已连接邮箱账号，请稍后重试。",
@@ -27,8 +27,38 @@
     "neverSynced": "尚未完成首次同步",
     "syncNow": "立即同步",
     "syncNowAria": "立即同步：{{email}}",
+    "editAccount": "编辑",
+    "editAccountAria": "编辑账号：{{email}}",
+    "reauthorize": "重新授权",
+    "reauthorizeAria": "重新授权：{{email}}",
     "deleteAccount": "删除账号",
     "deleteAccountAria": "删除账号：{{email}}",
+    "editDialog": {
+      "title": "编辑邮箱配置",
+      "description": "修改显示名称、收发信服务器及端口，或更新密码/授权码；凭据留空将保留现有密码。",
+      "emailLabel": "邮箱地址",
+      "displayNameLabel": "显示名称",
+      "displayNamePlaceholder": "例如：工作邮箱",
+      "authModeLabel": "认证方式",
+      "authModeAppPassword": "应用专用密码 / 授权码",
+      "authModeOAuth": "OAuth2 浏览器授权",
+      "imapHostLabel": "IMAP 服务器",
+      "imapPortLabel": "IMAP 端口",
+      "smtpHostLabel": "SMTP 服务器",
+      "smtpPortLabel": "SMTP 端口",
+      "secretLabel": "新密码 / 授权码（可选）",
+      "secretPlaceholder": "留空则保留当前已存凭据",
+      "testButton": "测试连接",
+      "testingButton": "测试中...",
+      "testRequiresSecret": "填写新密码/授权码后可先测试连接，若仅修改显示名或端口可直接点击保存。",
+      "testSuccessTitle": "连接测试成功",
+      "testFailedTitle": "连接测试失败",
+      "saveButton": "保存更改",
+      "savingButton": "正在保存...",
+      "toastSavedTitle": "邮箱配置已更新",
+      "toastSavedDescription": "已保存 {{email}} 的最新配置。",
+      "saveFailedTitle": "保存邮箱配置失败"
+    },
     "authBadge": {
       "oauth": "OAuth2 (PKCE)",
       "appPasswordOrCode": "客户端授权码 / 密码",
@@ -210,8 +240,9 @@
     "loadErrorTitle": "AI 引擎配置读取失败",
     "loadErrorFallback": "无法读取 AI 引擎配置，请稍后重试。",
     "hitRateTitle": "近 30 天 L0 本地规则拦截率",
-    "hitRateSummary": "{{rate}} · AI 调用 {{calls}} 次",
+    "hitRateSummary": "{{rate}} · AI 调用 {{calls}} 次 · 消耗 {{tokens}} Token",
     "activeRoute": "当前生效路由：{{decision}} / {{generative}}",
+    "tokenBreakdown": "Prompt {{prompt}} · Completion {{completion}}",
     "saveErrorTitle": "保存配置失败",
     "saveErrorFallback": "保存 AI 引擎配置失败，请稍后重试",
     "probeErrorFallback": "槽位连通性测试失败，请检查配置后重试",
@@ -227,8 +258,8 @@
     "savedStatus": "当前配置已保存",
     "saveButton": "保存 AI 配置",
     "decision": {
-      "title": "L1 DecisionSlot · System 1 快速决策",
-      "description": "毫秒级结构化分类、实时性研判与置信度评分；本地 Laya 模式下正文不出本机。",
+      "title": "决策模型",
+      "description": "可选的毫秒级前置分类加速器；未启用或关闭时，所有分类与整理默认直接由下方大模型执行。",
       "enabled": "已启用",
       "disabled": "已关闭",
       "switchAria": "启用 System 1 快速决策槽位",
@@ -246,16 +277,58 @@
       "thresholdNumberAria": "System 1 置信度阈值数值",
       "probeButtonAria": "测试 System 1 连接与测速",
       "providers": {
-        "layaLocal": "Laya 本地 Sidecar",
+        "layaLocal": "Laya 内置本地模型",
         "jevApi": "Jev API",
         "disabled": "关闭"
+      },
+      "layaRuntime": {
+        "title": "一键部署laya",
+        "description": "本地决策模型, 增强AI思考速度",
+        "statusRunning": "运行中",
+        "statusInstalled": "已安装",
+        "statusNotInstalled": "未下载",
+        "variantLabel": "量化精度",
+        "variants": {
+          "int8": "INT8 量化（约 326 MB · 推荐）",
+          "fp32": "FP32 全精度（约 1.29 GB）"
+        },
+        "mirrorLabel": "下载源",
+        "mirrors": {
+          "huggingFace": "HuggingFace 官方源",
+          "hfMirror": "HF-Mirror 国内加速镜像"
+        },
+        "downloadAndConfigure": "一键下载并自动配置",
+        "redownload": "切换或重装模型",
+        "downloadingButton": "正在下载...",
+        "cancelDownload": "取消下载",
+        "deleteModel": "卸载本地模型",
+        "progressLabel": "正在获取 {{stage}}（{{percent}}%）",
+        "stages": {
+          "runtime": "ONNX Runtime 运行库",
+          "config": "模型配置文件",
+          "tokenizer": "Tokenizer 分词器",
+          "model": "Laya ONNX 权重",
+          "starting": "启动本地推理服务",
+          "ready": "准备就绪",
+          "cancelled": "已取消",
+          "error": "下载异常"
+        },
+        "errorAlertTitle": "Laya 部署未能完成",
+        "errorHint": "请尝试切换下载源（如 HF-Mirror 国内镜像）或检查系统网络与代理设置后重试。",
+        "unsupported": "当前运行模式不支持自动下载本地 Laya 模型",
+        "toastReadyTitle": "Laya 本地模型已就绪",
+        "toastReadyDesc": "已自动启动本地推理服务并保存 L1 路由配置。",
+        "toastErrorTitle": "Laya 模型部署失败",
+        "toastCancelling": "正在取消 Laya 下载…",
+        "toastCancelNone": "当前没有进行中的 Laya 下载任务",
+        "toastCancelled": "已取消 Laya 本地模型下载",
+        "toastDeleted": "已移除本地 Laya 模型并关闭 L1 槽位"
       }
     },
     "generative": {
-      "title": "L2 GenerativeSlot · System 2 生成式模型",
+      "title": "大模型",
       "description": "负责低置信度深度研判、语义纠错与蒸馏摘要；支持直连 API、Ollama 与桌面本地 AI CLI。",
       "cliBadge": "桌面 CLI 轨",
-      "apiBadge": "直连 API 轨",
       "providerLabel": "生成式提供方",
       "providerAria": "System 2 生成式提供方",
       "cliPresetLabel": "CLI 工具预设",
@@ -442,51 +515,7 @@
       "bypassSilentDescription": "即使发件人或目标分类默认设为静默，一次性验证码仍强制保持 Instant 秒达。"
     },
     "savedStatus": "通知策略已同步生效",
-    "saveButton": "保存通知策略",
-    "approvalPolicy": {
-      "title": "定时审阅策略",
-      "description": "配置高风险操作合并弹出审阅的时间窗口、数量阈值与高优即时确认保护。",
-      "loadingLabel": "正在读取定时审阅策略",
-      "loadErrorTitle": "读取定时审阅策略失败",
-      "loadErrorFallback": "无法读取当前审阅策略，请稍后重试。",
-      "reviewWindowsLabel": "每日固定审阅时间点（本地时区 24 小时制 HH:mm）",
-      "reviewWindowsHint": "仅当待审提案列表非空时，在设定时间点温和提醒一次，同一分钟不会重复打扰。",
-      "windowInputAria": "新增审阅时间点",
-      "windowPlaceholder": "例如 09:30",
-      "addWindowButton": "添加审阅窗口",
-      "windowsListAria": "已设置的审阅时间点",
-      "removeWindowAria": "移除审阅时间 {{time}}",
-      "noWindows": "暂未设置固定审阅时间点，可通过下方积压数量阈值触发审阅。",
-      "windowFormatError": "请使用 24 小时制 HH:mm 格式（例如 09:30 或 18:00）",
-      "windowLimitError": "定时审阅时间点最多支持 {{max}} 个",
-      "batchThresholdLabel": "积压数量唤醒阈值",
-      "batchThresholdAria": "待审提案积压数量阈值",
-      "batchThresholdHint": "待审提案达到该数量时主动打开合并审阅中心（0 表示关闭数量提醒，最大 100）。",
-      "batchThresholdUnit": "条提案",
-      "thresholdError": "积压唤醒阈值需为 0 至 100 之间的整数",
-      "thresholdCooldownLabel": "阈值提醒冷却间隔",
-      "thresholdCooldownAria": "阈值提醒冷却分钟数",
-      "thresholdCooldownHint": "两次数量阈值提醒之间的最短间隔（1 至 1440 分钟）。",
-      "minutesUnit": "分钟",
-      "thresholdCooldownError": "阈值提醒冷却间隔需为 1 至 1440 之间的整数分钟",
-      "allowUrgentLabel": "允许高优实时确认弹窗",
-      "allowUrgentDescription": "仅在桌面处于活跃会话且冷却间隔外时，允许高优先级删除或退订请求立刻唤起确认界面。",
-      "urgentCooldownLabel": "高优即时弹窗冷却间隔",
-      "urgentCooldownAria": "高优即时弹窗冷却分钟数",
-      "urgentCooldownHint": "超出冷却期内的即时请求将安全保留至下次定时审阅窗统一处理（1 至 1440 分钟）。",
-      "urgentCooldownError": "高优即时弹窗冷却间隔需为 1 至 1440 之间的整数分钟",
-      "retentionHoursLabel": "待审提案保留时长",
-      "retentionHoursAria": "待审提案有效期小时数",
-      "retentionHoursHint": "超时未处理的待审提案将自动失效并写入审计记录，防止误放行旧操作（1 至 720 小时）。",
-      "hoursUnit": "小时",
-      "retentionHoursError": "提案保留时长需为 1 至 720 之间的整数小时",
-      "savedStatus": "定时审阅策略已生效",
-      "saveButton": "保存审阅策略",
-      "toastSavedTitle": "定时审阅策略已保存",
-      "toastSavedDescription": "定时审阅窗口、数量阈值与高优弹窗冷却设置已同步生效。",
-      "saveErrorTitle": "保存定时审阅策略失败",
-      "saveErrorFallback": "无法保存定时审阅策略，请稍后重试。"
-    }
+    "saveButton": "保存通知策略"
   },
   "rules": {
     "loadingLabel": "规则与 AI 记忆加载中",
@@ -640,8 +669,10 @@
     "l0Label": "L0 硬规则",
     "l1Label": "L1 快速决策",
     "l2Label": "L2 LLM 推理",
+    "tokensConsumedTitle": "实际消耗 Token",
     "tokensSavedTitle": "估算节省 Token",
-    "tokenBreakdown": "实际消耗 Prompt {{prompt}} · Completion {{completion}}",
+    "tokensSavedSubtitle": "L0 本地规则免 Token 拦截 {{hits}} 封",
+    "tokenBreakdown": "Prompt {{prompt}} · Completion {{completion}}",
     "throughputTitle": "分拣吞吐与纠错反馈",
     "throughputValue": "{{analyzed}} 封 · {{latency}}",
     "feedbackBreakdown": "用户标记 {{marks}} 次 · AI 纠错 {{corrected}} 次",
@@ -701,12 +732,17 @@
     "ai": {
       "label": "AI 引擎",
       "shortLabel": "AI 引擎",
-      "description": "配置 L1 DecisionSlot（Laya/Jev）与 L2 GenerativeSlot 双槽位路由"
+      "description": "配置决策模型（Laya/Jev）与大模型双槽位路由"
     },
     "acp": {
       "label": "ACP 智能体",
       "shortLabel": "ACP",
       "description": "配置 Agent Client Protocol（AGY / Codex / Claude / Grok）推送与验证码隐私护栏"
+    },
+    "mcp": {
+      "label": "MCP 集成",
+      "shortLabel": "MCP",
+      "description": "面向支持插件的 AI 工具安装 Tuulik 技能插件与 MCP 服务，其余工具自动合并标准 MCP 配置"
     },
     "notifications": {
       "label": "风铃通知策略",
@@ -752,5 +788,112 @@
     "auditUndoFailed": "撤销操作记录失败，请稍后重试",
     "cliInstallFailed": "安装命令行工具失败，请检查权限后重试",
     "cliUninstallFailed": "卸载命令行工具失败，请检查权限后重试"
+  },
+  "mcp": {
+    "overview": {
+      "title": "外部 Agent MCP 与插件一键集成",
+      "description": "优先为支持插件/技能目录的工具安装包含提示词与安全护栏的完整插件包；其余主流桌面与命令行工具自动无损合并 MCP 配置。",
+      "installedBadge": "已集成 {{installed}}/{{total}}",
+      "detectedBadge": "已检测本机 {{count}} 款",
+      "commandLabel": "本地 MCP 启动命令"
+    },
+    "cliWarning": {
+      "title": "尚未在系统 PATH 中检测到 {{command}} 命令",
+      "description": "外部 AI 工具通过 `{{command}} mcp` 启动 Tuulik MCP 服务。建议先一键安装命令行入口，再安装或刷新下方集成。"
+    },
+    "groups": {
+      "plugin": {
+        "title": "插件与技能一体化集成（推荐）",
+        "description": "除注册 MCP 服务外，自动写入 SKILL.md 工作流提示词与三层安全操作规范，让 Agent 直接掌握正确调用姿势。"
+      },
+      "mcpAndSkill": {
+        "title": "MCP 配置 + 独立技能/引导文档",
+        "description": "写入标准 MCP 服务条目，并附加独立的技能或 Steering 指引文档。"
+      },
+      "mcpConfig": {
+        "title": "标准 MCP 配置无损合并",
+        "description": "向对应工具配置文件增量写入 `tuulik` MCP 条目，完全保留你原有的其他服务器与偏好设置。"
+      }
+    },
+    "modes": {
+      "plugin": "插件 + 技能包",
+      "mcpAndSkill": "MCP + 技能文档",
+      "mcpConfig": "纯 MCP 配置"
+    },
+    "badges": {
+      "detected": "已检测到目录",
+      "notDetected": "未检测到目录",
+      "installed": "已集成"
+    },
+    "fields": {
+      "configPath": "配置文件",
+      "pluginPath": "插件/技能目录"
+    },
+    "actions": {
+      "refresh": "重新检测",
+      "retry": "重试检测",
+      "copyCommand": "复制启动命令",
+      "installCli": "一键安装 CLI",
+      "installPlugin": "安装插件与 MCP",
+      "installMcpAndSkill": "安装 MCP 与技能",
+      "installMcp": "写入 MCP 配置",
+      "reinstall": "更新集成",
+      "uninstall": "安全移除"
+    },
+    "toasts": {
+      "cliInstalled": "命令行入口已安装到 PATH，可以正常提供 MCP stdio 服务",
+      "installed": "已完成 {{name}} 的 Tuulik MCP 集成",
+      "uninstalled": "已安全移除 {{name}} 中的 Tuulik 集成（其他配置已保留）",
+      "commandCopied": "已复制 MCP 启动命令到剪贴板",
+      "copyFailed": "复制失败，请检查剪贴板权限"
+    },
+    "errors": {
+      "loadTitle": "无法检测本机 Agent MCP 集成状态"
+    },
+    "tools": {
+      "title": "支持的 MCP 工具",
+      "description": "外部 Agent 通过 Tuulik MCP 可调用的全部工具，按 L1 只读、L2 可逆整理与 L3 人工审批三级权限隔离。",
+      "countBadge": "{{count}} 个工具",
+      "expand": "展开查看",
+      "collapse": "收起",
+      "tiers": {
+        "l1ReadOnly": {
+          "badge": "L1 只读",
+          "title": "L1 只读查询",
+          "description": "随时可用，无写入副作用，适用于检索、摘要与清理预演。"
+        },
+        "l2ReversibleWrite": {
+          "badge": "L2 可逆写入",
+          "title": "L2 分类与可逆整理",
+          "description": "支持分类、归档、移入回收站与规则记录，全程写入审计并支持撤销；--read-only 模式下禁用。"
+        },
+        "l3HighRiskApproval": {
+          "badge": "L3 人工审批",
+          "title": "L3 高风险审批操作",
+          "description": "不静默执行，统一进入待审批队列由人工确认后生效。"
+        }
+      },
+      "items": {
+        "list_accounts": "列出已连接邮箱账号摘要（不含密钥与密码）",
+        "list_categories": "列出邮箱分类、紧急度及邮件数量统计",
+        "search_messages": "基于 SQLite FTS5 全文检索本地邮件",
+        "get_message": "读取脱敏后的单封邮件正文、发件人与元数据",
+        "get_digest_summary": "读取指定时间窗口内的聚合 Digest 摘要",
+        "list_rules": "查看 L0 硬规则、语义纠错记忆与待审建议",
+        "get_analysis_stats": "读取 L0 命中率与 AI 分类遥测统计",
+        "plan_cleanup": "预演清理方案（自动排除星标与白名单邮件）",
+        "list_pending_approvals": "查看待审批队列中的高风险操作提案",
+        "create_category": "创建自定义邮件分类规则与文件夹",
+        "classify_messages": "批量调整邮件分类并写入可撤销审计日志",
+        "mark_rule": "沉淀 L0 本地硬规则或语义纠错记忆",
+        "archive_messages": "可逆归档指定邮件并生成撤销令牌",
+        "trash_messages": "可逆移入回收站（自动跳过受保护邮件）",
+        "update_category": "提交修改分类配置的审批提案",
+        "delete_category": "提交删除分类的审批提案",
+        "expunge_messages": "提交永久删除邮件的审批提案",
+        "bulk_cross_category_delete": "提交跨分类批量删除的审批提案",
+        "high_risk_unsubscribe": "提交高风险外部退订或外发操作审批提案"
+      }
+    }
   }
 }

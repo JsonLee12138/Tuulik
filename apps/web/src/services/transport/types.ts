@@ -35,6 +35,11 @@ export interface AccountSummary {
   unreadCount: number;
   lastSyncAt: string | null;
   lastError?: string | null;
+  authMode?: AccountAuthMode;
+  imapHost?: string;
+  imapPort?: number;
+  smtpHost?: string;
+  smtpPort?: number;
 }
 
 export interface CategorySummary {
@@ -101,6 +106,9 @@ export interface AiRoutingStatus {
    */
   l0HitRate30d: number;
   aiCalls30d: number;
+  promptTokens30d?: number;
+  completionTokens30d?: number;
+  totalTokens30d?: number;
 }
 
 export type CredentialKind =
@@ -164,6 +172,7 @@ export interface ProviderDetection {
   supportedAuthModes: AccountAuthMode[];
   oauthSupported: boolean;
   authHelpUrl: string | null;
+  oauthHelpUrl?: string | null;
   requiresRfc2971Id: boolean;
   maxConcurrentConnections: number;
   setupHint: string;
@@ -541,7 +550,8 @@ export type NotificationActionIntent =
   | "openMessage"
   | "openQuickReply"
   | "openDigestBatch"
-  | "retryFailedReply";
+  | "retryFailedReply"
+  | "reauthorizeAccount";
 
 export interface NotificationPolicy {
   digestIntervalMinutes: number;
@@ -694,6 +704,7 @@ export interface ListDistillationRunsResult {
 
 export interface RunDistillationInput {
   tier: DistillationTier;
+  locale?: string | null;
 }
 
 export interface RollbackDistillationRunInput {
@@ -816,18 +827,26 @@ export interface GetFolderCountsInput {
 export interface AccountFolderCounts {
   inboxUnread: number;
   inboxTotal: number;
+  starredUnread?: number;
   starredTotal: number;
+  archiveUnread?: number;
   archiveTotal: number;
+  spamUnread?: number;
   spamTotal: number;
+  trashUnread?: number;
   trashTotal: number;
 }
 
 export interface FolderCounts {
   inboxUnread: number;
   inboxTotal: number;
+  starredUnread?: number;
   starredTotal: number;
+  archiveUnread?: number;
   archiveTotal: number;
+  spamUnread?: number;
   spamTotal: number;
+  trashUnread?: number;
   trashTotal: number;
   byAccount?: Record<string, AccountFolderCounts>;
 }
@@ -897,6 +916,211 @@ export interface StartOAuthLoginInput {
   emailHint?: string;
   clientIdOverride?: string;
   clientSecretOverride?: string;
+  sessionId?: string;
+}
+
+export interface CancelOAuthLoginInput {
+  sessionId: string;
+}
+
+export interface CancelOAuthLoginResult {
+  cancelled: boolean;
+}
+
+export type BatchTriageScope = "unclassified" | "unread" | "all";
+
+export interface TriageAllMessagesInput {
+  accountId?: string;
+  scope?: BatchTriageScope;
+  includeAlreadyTriaged?: boolean;
+  limit?: number;
+}
+
+export interface BatchTriageStatus {
+  running: boolean;
+  jobId: string | null;
+  scope: BatchTriageScope | null;
+  processed: number;
+  total: number;
+  succeeded: number;
+  failed: number;
+}
+
+export interface TriageAllMessagesResult {
+  started: boolean;
+  jobId: string | null;
+  total: number;
+  aiConfigured: boolean;
+  message: string;
+}
+
+export interface CancelBatchTriageResult {
+  cancelled: boolean;
+}
+
+export type LayaModelVariant = "int8" | "fp32";
+
+export type LayaMirrorSource = "huggingFace" | "hfMirror";
+
+export interface LayaRuntimeStatus {
+  installed: boolean;
+  running: boolean;
+  downloading: boolean;
+  variant: LayaModelVariant | null;
+  endpoint: string;
+  modelName: string;
+  diskBytes: number;
+  ortReady: boolean;
+  lastError: string | null;
+  progressStage?: string | null;
+  progressPercent?: number | null;
+  downloadedBytes?: number | null;
+  totalBytes?: number | null;
+}
+
+export interface DownloadLayaModelInput {
+  variant?: LayaModelVariant;
+  mirror?: LayaMirrorSource;
+}
+
+export interface DownloadLayaModelResult {
+  started: boolean;
+  message: string;
+}
+
+export interface CancelLayaDownloadResult {
+  cancelled: boolean;
+}
+
+export interface DeleteLayaModelResult {
+  deleted: boolean;
+}
+
+export type McpIntegrationMode = "plugin" | "mcpAndSkill" | "mcpConfig";
+
+export interface McpIntegrationItem {
+  id: string;
+  name: string;
+  mode: McpIntegrationMode;
+  detected: boolean;
+  installed: boolean;
+  configPath: string;
+  pluginPath: string | null;
+  commandPreview: string;
+}
+
+export type McpToolTier =
+  | "l1ReadOnly"
+  | "l2ReversibleWrite"
+  | "l3HighRiskApproval";
+
+export interface McpToolInfo {
+  name: string;
+  tier: McpToolTier;
+  description: string;
+}
+
+export interface McpIntegrationsList {
+  cliInstalled: boolean;
+  cliCommandName: string;
+  platform: string;
+  items: McpIntegrationItem[];
+  tools: McpToolInfo[];
+}
+
+export interface ReauthorizeAccountInput {
+  accountId: string;
+  authMode?: AccountAuthMode;
+  secret: string;
+  imapHost?: string;
+  imapPort?: number;
+  smtpHost?: string;
+  smtpPort?: number;
+}
+
+export interface UpdateAccountInput {
+  accountId: string;
+  displayName?: string;
+  authMode?: AccountAuthMode;
+  imapHost?: string;
+  imapPort?: number;
+  smtpHost?: string;
+  smtpPort?: number;
+  secret?: string;
+}
+
+export interface ComposeAttachment {
+  id: string;
+  filename: string;
+  mimeType: string;
+  sizeBytes: number;
+  dataBase64: string;
+}
+
+export interface ComposeDraft {
+  id: string;
+  accountId: string;
+  to: string[];
+  cc: string[];
+  bcc: string[];
+  subject: string;
+  bodyHtml: string;
+  bodyText: string;
+  attachments: ComposeAttachment[];
+  updatedAt: string;
+  createdAt: string;
+}
+
+export interface SaveComposeDraftInput {
+  id?: string | null;
+  accountId: string;
+  to: string[];
+  cc: string[];
+  bcc: string[];
+  subject: string;
+  bodyHtml: string;
+  bodyText: string;
+  attachments: ComposeAttachment[];
+}
+
+export interface DeleteComposeDraftInput {
+  draftId: string;
+}
+
+export interface DeleteComposeDraftResult {
+  deleted: boolean;
+}
+
+export interface SendMailInput {
+  accountId: string;
+  to: string[];
+  cc: string[];
+  bcc: string[];
+  subject: string;
+  bodyHtml: string;
+  bodyText: string;
+  attachments: ComposeAttachment[];
+  draftId?: string | null;
+}
+
+export interface SendMailResult {
+  sent: boolean;
+  rfcMessageId: string;
+  smtpResponse: string;
+  deletedDraftId: string | null;
+}
+
+export interface DownloadMessageAttachmentInput {
+  messageId: string;
+  attachmentId: string;
+}
+
+export interface DownloadMessageAttachmentResult {
+  filename: string;
+  mimeType: string;
+  sizeBytes: number;
+  dataBase64: string;
+  savedPath: string | null;
 }
 
 export interface StartOAuthLoginResult {
@@ -1074,6 +1298,32 @@ export type DaemonEventPayload =
       proposalIds: string[];
       pendingCount: number;
       urgent: boolean;
+    }
+  | {
+      event: "oauthUrlReady";
+      sessionId: string;
+      providerId: string;
+      authUrl: string;
+    }
+  | {
+      event: "batchTriageProgress";
+      jobId: string;
+      processed: number;
+      total: number;
+      succeeded: number;
+      failed: number;
+      done: boolean;
+      cancelled: boolean;
+      error: string | null;
+    }
+  | {
+      event: "layaDownloadProgress";
+      stage: string;
+      downloadedBytes: number;
+      totalBytes: number | null;
+      percent: number;
+      done: boolean;
+      error: string | null;
     };
 
 export type NotificationTargetKind = "message" | "digest" | "account";
@@ -1124,6 +1374,13 @@ export const TUULIK_COMMANDS = {
   saveAiConfig: "save_ai_config",
   probeAiSlot: "probe_ai_slot",
   listAiModels: "list_ai_models",
+  triageAllMessages: "triage_all_messages",
+  getBatchTriageStatus: "get_batch_triage_status",
+  cancelBatchTriage: "cancel_batch_triage",
+  getLayaRuntimeStatus: "get_laya_runtime_status",
+  downloadLayaModel: "download_laya_model",
+  cancelLayaDownload: "cancel_laya_download",
+  deleteLayaModel: "delete_laya_model",
   getAcpConfig: "get_acp_config",
   saveAcpConfig: "save_acp_config",
   probeAcpConnection: "probe_acp_connection",
@@ -1149,6 +1406,9 @@ export const TUULIK_COMMANDS = {
   markNotSpam: "mark_not_spam",
   testAccountConnection: "test_account_connection",
   startOAuthLogin: "start_oauth_login",
+  cancelOAuthLogin: "cancel_oauth_login",
+  reauthorizeAccount: "reauthorize_account",
+  updateAccount: "update_account",
   deleteAccount: "delete_account",
   getAutostartStatus: "get_autostart_status",
   setAutostartEnabled: "set_autostart_enabled",
@@ -1157,6 +1417,11 @@ export const TUULIK_COMMANDS = {
   requestOsNotificationPermission: "request_os_notification_permission",
   openOsNotificationSettings: "open_os_notification_settings",
   sendQuickReply: "send_quick_reply",
+  listComposeDrafts: "list_compose_drafts",
+  saveComposeDraft: "save_compose_draft",
+  deleteComposeDraft: "delete_compose_draft",
+  sendMail: "send_mail",
+  downloadMessageAttachment: "download_message_attachment",
   listDigestBatchMessages: "list_digest_batch_messages",
   getOutboundReply: "get_outbound_reply",
   listFolderSyncStates: "list_folder_sync_states",
@@ -1169,6 +1434,10 @@ export const TUULIK_COMMANDS = {
   getCliInstallStatus: "get_cli_install_status",
   installCliCommand: "install_cli_command",
   uninstallCliCommand: "uninstall_cli_command",
+  listMcpIntegrations: "list_mcp_integrations",
+  installMcpIntegration: "install_mcp_integration",
+  uninstallMcpIntegration: "uninstall_mcp_integration",
+  openExternalUrl: "open_external_url",
 } as const;
 
 export type TuulikCommandName = (typeof TUULIK_COMMANDS)[keyof typeof TUULIK_COMMANDS];
@@ -1202,6 +1471,13 @@ export interface TuulikTransport {
   saveAiConfig(input: SaveAiConfigInput): Promise<AiEngineConfig>;
   probeAiSlot(input: ProbeAiSlotInput): Promise<AiProbeResult>;
   listAiModels(input: ListAiModelsInput): Promise<ListAiModelsResult>;
+  triageAllMessages?(input?: TriageAllMessagesInput): Promise<TriageAllMessagesResult>;
+  getBatchTriageStatus?(): Promise<BatchTriageStatus>;
+  cancelBatchTriage?(): Promise<CancelBatchTriageResult>;
+  getLayaRuntimeStatus?(): Promise<LayaRuntimeStatus>;
+  downloadLayaModel?(input?: DownloadLayaModelInput): Promise<DownloadLayaModelResult>;
+  cancelLayaDownload?(): Promise<CancelLayaDownloadResult>;
+  deleteLayaModel?(): Promise<DeleteLayaModelResult>;
   getAcpConfig(): Promise<AcpConfig>;
   saveAcpConfig(input: SaveAcpConfigInput): Promise<AcpConfig>;
   probeAcpConnection(input?: ProbeAcpConnectionInput): Promise<ProbeAcpConnectionResult>;
@@ -1237,6 +1513,9 @@ export interface TuulikTransport {
     input: TestAccountConnectionInput,
   ): Promise<TestAccountConnectionResult>;
   startOAuthLogin(input: StartOAuthLoginInput): Promise<StartOAuthLoginResult>;
+  cancelOAuthLogin?(input: CancelOAuthLoginInput): Promise<CancelOAuthLoginResult>;
+  reauthorizeAccount?(input: ReauthorizeAccountInput): Promise<AccountSummary>;
+  updateAccount?(input: UpdateAccountInput): Promise<AccountSummary>;
   deleteAccount(input: DeleteAccountInput): Promise<DeleteAccountResult>;
   getAutostartStatus(): Promise<AutostartStatus>;
   setAutostartEnabled(input: SetAutostartEnabledInput): Promise<AutostartStatus>;
@@ -1245,6 +1524,13 @@ export interface TuulikTransport {
   requestOsNotificationPermission(): Promise<OsNotificationPermissionStatus>;
   openOsNotificationSettings(): Promise<OpenOsNotificationSettingsResult>;
   sendQuickReply(input: SendQuickReplyInput): Promise<SendQuickReplyResult>;
+  listComposeDrafts?(): Promise<ComposeDraft[]>;
+  saveComposeDraft?(input: SaveComposeDraftInput): Promise<ComposeDraft>;
+  deleteComposeDraft?(input: DeleteComposeDraftInput): Promise<DeleteComposeDraftResult>;
+  sendMail?(input: SendMailInput): Promise<SendMailResult>;
+  downloadMessageAttachment?(
+    input: DownloadMessageAttachmentInput,
+  ): Promise<DownloadMessageAttachmentResult>;
   listDigestBatchMessages(
     input: ListDigestBatchInput,
   ): Promise<ListDigestBatchResponseDto>;
@@ -1263,6 +1549,10 @@ export interface TuulikTransport {
   getCliInstallStatus(): Promise<CliInstallStatus>;
   installCliCommand(): Promise<CliInstallStatus>;
   uninstallCliCommand(): Promise<CliInstallStatus>;
+  listMcpIntegrations?(): Promise<McpIntegrationsList>;
+  installMcpIntegration?(clientId: string): Promise<McpIntegrationItem>;
+  uninstallMcpIntegration?(clientId: string): Promise<McpIntegrationItem>;
+  openExternalUrl?(url: string): Promise<void>;
   subscribeDaemonEvents?(
     handler: (event: { payload: DaemonEventPayload }) => void,
   ): Promise<() => void> | (() => void);

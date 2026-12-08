@@ -3,7 +3,26 @@
     "syncLabel": "同步邮件",
     "syncingLabel": "正在同步邮件",
     "syncTooltip": "同步最新邮件",
-    "syncingTooltip": "正在同步邮件..."
+    "syncingTooltip": "正在同步邮件...",
+    "batchTriageButton": "AI 一键分类",
+    "batchTriageTooltip": "使用 AI 自动分类当前收件箱邮件",
+    "batchTriageUnclassified": "仅分类未分类邮件",
+    "batchTriageUnclassifiedDesc": "补充识别历史或默认兜底邮件",
+    "batchTriageUnread": "仅分类未读邮件",
+    "batchTriageUnreadDesc": "针对未读邮件快速执行智能分类",
+    "batchTriageAll": "重新分类全部邮件",
+    "batchTriageAllDesc": "按当前分类与偏好重新整理收件箱",
+    "batchTriageProgress": "AI 正在分类 {{processed}} / {{total}} 封邮件（成功 {{succeeded}}）",
+    "batchTriageCancel": "取消",
+    "batchTriageCancelled": "已取消批量 AI 分类",
+    "batchTriageCancelNone": "当前没有运行中的批量 AI 分类",
+    "batchTriageCancelFailed": "取消批量 AI 分类失败",
+    "batchTriageCompletedTitle": "AI 批量分类完成",
+    "batchTriageCompletedDesc": "共处理 {{processed}} 封邮件，成功 {{succeeded}} 封，跳过/失败 {{failed}} 封。",
+    "batchTriageEmptyTitle": "无需重新分类",
+    "batchTriageAiMissingTitle": "尚未配置 AI 引擎",
+    "batchTriageAiMissingAction": "前往配置 AI",
+    "batchTriageStartFailed": "启动批量 AI 分类失败"
   },
   "pullRefresh": {
     "pullHint": "轻拉微风同步",
@@ -65,7 +84,9 @@
     "aiChecking": "AI 状态检测中...",
     "aiError": "AI 服务异常",
     "aiUnavailable": "AI 分类暂不可用",
-    "aiCalls": "· {{count}} 次调用"
+    "aiCalls": "· {{count}} 次调用",
+    "aiTokens": "· {{tokens}} Token",
+    "l2Direct": "L2 直连"
   },
   "schedule": {
     "unscheduled": "未计划",

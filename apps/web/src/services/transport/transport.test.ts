@@ -995,6 +995,7 @@ describe("Tuulik Transport Layer", () => {
     });
     expect(invoker).toHaveBeenNthCalledWith(5, "run_distillation", {
       tier: "weekly",
+      locale: null,
     });
     expect(invoker).toHaveBeenNthCalledWith(6, "rollback_distillation_run", {
       runId: "run-1",
@@ -1116,7 +1117,7 @@ describe("Tuulik Transport Layer", () => {
     expect(resolved.results[0]).toMatchObject({
       proposalId: execQueued.queuedProposalId,
       status: "executed",
-      osAuthVerified: true,
+      osAuthVerified: false,
     });
 
     const trashPlanAfter = await transport.planCleanup({
@@ -1329,41 +1330,61 @@ describe("Tuulik Transport Layer", () => {
     expect(initialCounts).toEqual({
       inboxUnread: 9,
       inboxTotal: 14,
+      starredUnread: 2,
       starredTotal: 3,
+      archiveUnread: 0,
       archiveTotal: 2,
+      spamUnread: 1,
       spamTotal: 2,
+      trashUnread: 0,
       trashTotal: 4,
       byAccount: {
         "acc-163-billing": {
           inboxUnread: 2,
           inboxTotal: 3,
+          starredUnread: 0,
           starredTotal: 0,
+          archiveUnread: 0,
           archiveTotal: 0,
+          spamUnread: 1,
           spamTotal: 1,
+          trashUnread: 0,
           trashTotal: 0,
         },
         "acc-feishu-work": {
           inboxUnread: 3,
           inboxTotal: 5,
+          starredUnread: 2,
           starredTotal: 2,
+          archiveUnread: 0,
           archiveTotal: 1,
+          spamUnread: 0,
           spamTotal: 0,
+          trashUnread: 0,
           trashTotal: 1,
         },
         "acc-gmail-personal": {
           inboxUnread: 3,
           inboxTotal: 4,
+          starredUnread: 0,
           starredTotal: 1,
+          archiveUnread: 0,
           archiveTotal: 1,
+          spamUnread: 0,
           spamTotal: 0,
+          trashUnread: 0,
           trashTotal: 2,
         },
         "acc-qq-archive": {
           inboxUnread: 1,
           inboxTotal: 2,
+          starredUnread: 0,
           starredTotal: 0,
+          archiveUnread: 0,
           archiveTotal: 0,
+          spamUnread: 0,
           spamTotal: 1,
+          trashUnread: 0,
           trashTotal: 1,
         },
       },

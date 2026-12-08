@@ -1456,7 +1456,7 @@ fn app_state_forwards_all_nine_phase3b_4a_commands_over_live_ipc() {
         resolved.results[0].status,
         BatchApprovalResultStatus::Executed
     );
-    assert!(resolved.results[0].os_auth_verified);
+    assert!(!resolved.results[0].os_auth_verified);
 
     server.shutdown();
 }
@@ -1714,6 +1714,7 @@ fn embedded_daemon_bridge_dispatches_in_process_shares_ipc_v2_and_refuses_lock_c
             email_hint: None,
             client_id_override: None,
             client_secret_override: None,
+            session_id: None,
         })
         .expect("oauth clientIdRequired");
     assert_eq!(oauth_req.status, OAuthLoginStatus::ClientIdRequired);
@@ -1873,6 +1874,7 @@ async fn embedded_bridge_live_executors_inside_spawn_blocking_never_panic() {
             email_hint: None,
             client_id_override: None,
             client_secret_override: None,
+            session_id: None,
         })
     })
     .await

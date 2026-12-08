@@ -261,33 +261,18 @@ impl Storage {
                              AND m.is_deleted_local = 0
                         THEN 1 ELSE 0 END), 0) AS unread_count,
                     a.last_sync_at,
-                    a.last_error
+                    a.last_error,
+                    a.auth_mode,
+                    a.imap_host,
+                    a.imap_port,
+                    a.smtp_host,
+                    a.smtp_port
                  FROM accounts a
                  LEFT JOIN messages m ON m.account_id = a.id
                  WHERE a.id = ?1
                  GROUP BY a.id",
                 params![account_id],
-                |row| {
-                    let sync_raw: String = row.get(4)?;
-                    let unread_i64: i64 = row.get(5)?;
-                    let raw_error: Option<String> = row.get(7)?;
-                    Ok(AccountSummaryDto {
-                        id: row.get(0)?,
-                        email: row.get(1)?,
-                        display_name: row.get(2)?,
-                        provider_id: row.get(3)?,
-                        sync_status: parse_db_enum(
-                            4,
-                            &sync_raw,
-                            SyncStatus::from_db,
-                        )?,
-                        unread_count: unread_i64.max(0) as u32,
-                        last_sync_at: row.get(6)?,
-                        last_error: raw_error
-                            .as_deref()
-                            .and_then(sanitize_account_sync_error_for_display),
-                    })
-                },
+                map_account_summary_row,
             )
             .optional()
             .map_err(CoreError::from)
@@ -310,29 +295,18 @@ impl Storage {
                          AND m.is_deleted_local = 0
                     THEN 1 ELSE 0 END), 0) AS unread_count,
                 a.last_sync_at,
-                a.last_error
+                a.last_error,
+                a.auth_mode,
+                a.imap_host,
+                a.imap_port,
+                a.smtp_host,
+                a.smtp_port
              FROM accounts a
              LEFT JOIN messages m ON m.account_id = a.id
              GROUP BY a.id
              ORDER BY a.created_at ASC, a.email ASC",
         )?;
-        let rows = stmt.query_map([], |row| {
-            let sync_raw: String = row.get(4)?;
-            let unread_i64: i64 = row.get(5)?;
-            let raw_error: Option<String> = row.get(7)?;
-            Ok(AccountSummaryDto {
-                id: row.get(0)?,
-                email: row.get(1)?,
-                display_name: row.get(2)?,
-                provider_id: row.get(3)?,
-                sync_status: parse_db_enum(4, &sync_raw, SyncStatus::from_db)?,
-                unread_count: unread_i64.max(0) as u32,
-                last_sync_at: row.get(6)?,
-                last_error: raw_error
-                    .as_deref()
-                    .and_then(sanitize_account_sync_error_for_display),
-            })
-        })?;
+        let rows = stmt.query_map([], map_account_summary_row)?;
         rows.collect::<Result<Vec<_>, _>>().map_err(CoreError::from)
     }
 
@@ -404,6 +378,181 @@ impl Storage {
             ],
         )?;
         Ok(affected > 0)
+    }
+
+    /// Update an account's auth mode, optional server settings, clear prior
+    /// sync errors, refresh credential metadata, and append audit records
+    /// atomically when reauthorizing an expired account.
+    #[allow(clippy::too_many_arguments)]
+    pub fn reauthorize_account_and_audit(
+        &mut self,
+        account_id: &str,
+        auth_mode: AuthMode,
+        imap_host: &str,
+        imap_port: u16,
+        smtp_host: &str,
+        smtp_port: u16,
+        cred_meta: &CredentialMetadataRecord,
+        account_audit: &NewAuditLog,
+        cred_audit: &NewAuditLog,
+        updated_at: i64,
+    ) -> Result<bool, CoreError> {
+        let tx = self.conn.transaction()?;
+        let affected = tx.execute(
+            "UPDATE accounts
+             SET auth_mode = ?2,
+                 imap_host = ?3,
+                 imap_port = ?4,
+                 smtp_host = ?5,
+                 smtp_port = ?6,
+                 sync_status = 'idle',
+                 last_error = NULL,
+                 updated_at = ?7
+             WHERE id = ?1",
+            params![
+                account_id,
+                auth_mode.as_str(),
+                imap_host,
+                i64::from(imap_port),
+                smtp_host,
+                i64::from(smtp_port),
+                updated_at,
+            ],
+        )?;
+        if affected == 0 {
+            return Ok(false);
+        }
+        tx.execute(
+            "INSERT INTO credential_metadata (
+                id, label, kind, account_or_provider, service_namespace,
+                credential_ref, updated_at, created_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+             ON CONFLICT(id) DO UPDATE SET
+                label = excluded.label,
+                kind = excluded.kind,
+                account_or_provider = excluded.account_or_provider,
+                service_namespace = excluded.service_namespace,
+                credential_ref = excluded.credential_ref,
+                updated_at = excluded.updated_at",
+            params![
+                cred_meta.id,
+                cred_meta.label,
+                cred_meta.kind.as_str(),
+                cred_meta.account_or_provider,
+                cred_meta.service_namespace,
+                cred_meta.credential_ref,
+                cred_meta.updated_at,
+                cred_meta.created_at,
+            ],
+        )?;
+        for audit in [account_audit, cred_audit] {
+            tx.execute(
+                "INSERT INTO audit_logs (
+                    id, actor, action, affected_count, os_auth_verified,
+                    detail_json, created_at
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![
+                    audit.id,
+                    audit.actor,
+                    audit.action,
+                    i64::from(audit.affected_count),
+                    i32::from(audit.os_auth_verified),
+                    audit.detail_json,
+                    audit.created_at,
+                ],
+            )?;
+        }
+        tx.commit()?;
+        Ok(true)
+    }
+
+    /// Atomically update account display name, auth mode, server endpoints,
+    /// optional credential metadata, and audit logs.
+    #[allow(clippy::too_many_arguments)]
+    pub fn update_account_and_audit(
+        &mut self,
+        account_id: &str,
+        display_name: &str,
+        auth_mode: AuthMode,
+        imap_host: &str,
+        imap_port: u16,
+        smtp_host: &str,
+        smtp_port: u16,
+        cred_meta: Option<&CredentialMetadataRecord>,
+        audits: &[&NewAuditLog],
+        updated_at: i64,
+    ) -> Result<bool, CoreError> {
+        let tx = self.conn.transaction()?;
+        let affected = tx.execute(
+            "UPDATE accounts
+             SET display_name = ?2,
+                 auth_mode = ?3,
+                 imap_host = ?4,
+                 imap_port = ?5,
+                 smtp_host = ?6,
+                 smtp_port = ?7,
+                 sync_status = 'idle',
+                 last_error = NULL,
+                 updated_at = ?8
+             WHERE id = ?1",
+            params![
+                account_id,
+                display_name,
+                auth_mode.as_str(),
+                imap_host,
+                i64::from(imap_port),
+                smtp_host,
+                i64::from(smtp_port),
+                updated_at,
+            ],
+        )?;
+        if affected == 0 {
+            return Ok(false);
+        }
+        if let Some(meta) = cred_meta {
+            tx.execute(
+                "INSERT INTO credential_metadata (
+                    id, label, kind, account_or_provider, service_namespace,
+                    credential_ref, updated_at, created_at
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                 ON CONFLICT(id) DO UPDATE SET
+                    label = excluded.label,
+                    kind = excluded.kind,
+                    account_or_provider = excluded.account_or_provider,
+                    service_namespace = excluded.service_namespace,
+                    credential_ref = excluded.credential_ref,
+                    updated_at = excluded.updated_at",
+                params![
+                    meta.id,
+                    meta.label,
+                    meta.kind.as_str(),
+                    meta.account_or_provider,
+                    meta.service_namespace,
+                    meta.credential_ref,
+                    meta.updated_at,
+                    meta.created_at,
+                ],
+            )?;
+        }
+        for audit in audits {
+            tx.execute(
+                "INSERT INTO audit_logs (
+                    id, actor, action, affected_count, os_auth_verified,
+                    detail_json, created_at
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![
+                    audit.id,
+                    audit.actor,
+                    audit.action,
+                    i64::from(audit.affected_count),
+                    i32::from(audit.os_auth_verified),
+                    audit.detail_json,
+                    audit.created_at,
+                ],
+            )?;
+        }
+        tx.commit()?;
+        Ok(true)
     }
 
     /// Clear crash-leftover `syncing` status to `idle` on daemon startup so
@@ -1108,4 +1257,32 @@ pub fn map_checkpoint_folder_to_role(folder: &str) -> Option<FolderRole> {
         }
     }
     None
+}
+
+fn map_account_summary_row(
+    row: &rusqlite::Row<'_>,
+) -> rusqlite::Result<AccountSummaryDto> {
+    let sync_raw: String = row.get(4)?;
+    let unread_i64: i64 = row.get(5)?;
+    let raw_error: Option<String> = row.get(7)?;
+    let auth_raw: String = row.get(8)?;
+    let imap_port_i64: i64 = row.get(10)?;
+    let smtp_port_i64: i64 = row.get(12)?;
+    Ok(AccountSummaryDto {
+        id: row.get(0)?,
+        email: row.get(1)?,
+        display_name: row.get(2)?,
+        provider_id: row.get(3)?,
+        sync_status: parse_db_enum(4, &sync_raw, SyncStatus::from_db)?,
+        unread_count: unread_i64.max(0) as u32,
+        last_sync_at: row.get(6)?,
+        last_error: raw_error
+            .as_deref()
+            .and_then(sanitize_account_sync_error_for_display),
+        auth_mode: AuthMode::from_db(&auth_raw),
+        imap_host: Some(row.get(9)?),
+        imap_port: u16::try_from(imap_port_i64).ok(),
+        smtp_host: Some(row.get(11)?),
+        smtp_port: u16::try_from(smtp_port_i64).ok(),
+    })
 }

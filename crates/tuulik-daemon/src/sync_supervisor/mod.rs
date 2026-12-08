@@ -158,6 +158,32 @@ pub enum DaemonEvent {
         pending_count: u32,
         urgent: bool,
     },
+    #[serde(rename_all = "camelCase")]
+    OAuthUrlReady {
+        session_id: String,
+        provider_id: String,
+        auth_url: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    BatchTriageProgress {
+        job_id: String,
+        processed: u32,
+        total: u32,
+        succeeded: u32,
+        failed: u32,
+        done: bool,
+        cancelled: bool,
+        error: Option<String>,
+    },
+    #[serde(rename_all = "camelCase")]
+    LayaDownloadProgress {
+        stage: String,
+        downloaded_bytes: u64,
+        total_bytes: Option<u64>,
+        percent: u8,
+        done: bool,
+        error: Option<String>,
+    },
 }
 
 /// Live per-account status snapshot maintained lock-free across `.await` points.

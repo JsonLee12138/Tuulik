@@ -55,14 +55,20 @@
     "expunge": "彻底删除",
     "expungeScopeLabel": "彻底删除：{{sender}}",
     "expungePreviewTitle": "彻底删除确认",
-    "expungePreviewDescription": "请在工作台上下文中发起彻底删除审批。",
-    "expungeTooltip": "永久彻底删除（需审批确认）"
+    "expungePreviewDescription": "确认后将永久彻底删除所选邮件。",
+    "expungeTooltip": "永久彻底删除"
   },
   "header": {
     "to": "收件人：{{list}}",
     "cc": "抄送：{{list}}",
     "attachmentsAria": "邮件附件列表",
-    "attachmentsCount": "附件 ({{count}})"
+    "attachmentsCount": "附件 ({{count}})",
+    "downloadingAttachment": "正在下载 {{filename}}...",
+    "downloadSuccessTitle": "附件已下载",
+    "downloadSavedToPath": "已保存到 {{path}}",
+    "downloadBrowserSuccess": "已保存 {{filename}}",
+    "downloadFailedTitle": "附件下载失败",
+    "downloadFailedFallback": "无法提取或下载该附件，请稍后重试"
   },
   "remoteImages": {
     "regionLabel": "远程图片防追踪提示",

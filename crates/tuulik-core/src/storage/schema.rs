@@ -19,6 +19,26 @@ const SCHEMA_VERSION_10: i64 = 10;
 const SCHEMA_VERSION_11: i64 = 11;
 const SCHEMA_VERSION_12: i64 = 12;
 const SCHEMA_VERSION_13: i64 = 13;
+const SCHEMA_VERSION_14: i64 = 14;
+
+const MIGRATION_V14_SQL: &str = r"
+CREATE TABLE IF NOT EXISTS compose_drafts (
+    id               TEXT PRIMARY KEY,
+    account_id       TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    to_json          TEXT NOT NULL DEFAULT '[]',
+    cc_json          TEXT NOT NULL DEFAULT '[]',
+    bcc_json         TEXT NOT NULL DEFAULT '[]',
+    subject          TEXT NOT NULL DEFAULT '',
+    body_html        TEXT NOT NULL DEFAULT '',
+    body_text        TEXT NOT NULL DEFAULT '',
+    attachments_json TEXT NOT NULL DEFAULT '[]',
+    updated_at       INTEGER NOT NULL,
+    created_at       INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_compose_drafts_updated
+    ON compose_drafts(updated_at DESC, id ASC);
+";
 
 const MIGRATION_V13_SQL: &str = r#"
 CREATE TABLE IF NOT EXISTS acp_config (
@@ -1010,6 +1030,17 @@ impl Storage {
                 "INSERT OR IGNORE INTO schema_migrations (version, applied_at)
                  VALUES (?1, strftime('%s', 'now'))",
                 params![SCHEMA_VERSION_13],
+            )?;
+            tx.commit()?;
+        }
+
+        if current_version < SCHEMA_VERSION_14 {
+            let tx = self.conn.transaction()?;
+            tx.execute_batch(MIGRATION_V14_SQL)?;
+            tx.execute(
+                "INSERT OR IGNORE INTO schema_migrations (version, applied_at)
+                 VALUES (?1, strftime('%s', 'now'))",
+                params![SCHEMA_VERSION_14],
             )?;
             tx.commit()?;
         }

@@ -144,17 +144,18 @@ impl HybridMcpBackend {
         // adapters, open existing DB without creating missing files, execute one
         // `BEGIN IMMEDIATE` transaction, and immediately drop the handle.
         let _noop_adapters = PlatformAdapters::headless_default();
-        let needs_gui_probe =
-            matches!(name, "update_category" | "delete_category")
-                || (matches!(
-                    name,
-                    "expunge_messages"
-                        | "bulk_cross_category_delete"
-                        | "high_risk_unsubscribe"
-                ) && arguments
-                    .get("urgentInteractive")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false));
+        let needs_gui_probe = matches!(
+            name,
+            "update_category" | "delete_category" | "trash_messages"
+        ) || (matches!(
+            name,
+            "expunge_messages"
+                | "bulk_cross_category_delete"
+                | "high_risk_unsubscribe"
+        ) && arguments
+            .get("urgentInteractive")
+            .and_then(Value::as_bool)
+            .unwrap_or(true));
         let desktop_env = self.config.desktop_env();
         let gui_available = needs_gui_probe && desktop_env.has_gui_session();
 

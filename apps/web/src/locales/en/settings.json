@@ -13,7 +13,7 @@
     "countBadge": "{{count}}",
     "syncAll": "Sync all",
     "addNew": "Add account",
-    "description": "Supports Gmail / Outlook browser OAuth2 login, QQ / NetEase 163 auth codes, iCloud app passwords, and custom mail servers.",
+    "description": "Supports Gmail / Outlook browser login, QQ / NetEase 163 auth codes, iCloud app passwords, and custom mail servers.",
     "loadingLabel": "Loading connected mail accounts",
     "loadErrorTitle": "Failed to load mail accounts",
     "loadErrorFallback": "Unable to load connected mail accounts. Please try again shortly.",
@@ -27,8 +27,38 @@
     "neverSynced": "Initial sync pending",
     "syncNow": "Sync now",
     "syncNowAria": "Sync now: {{email}}",
+    "editAccount": "Edit",
+    "editAccountAria": "Edit account: {{email}}",
+    "reauthorize": "Re-authorize",
+    "reauthorizeAria": "Re-authorize: {{email}}",
     "deleteAccount": "Delete account",
     "deleteAccountAria": "Delete account: {{email}}",
+    "editDialog": {
+      "title": "Edit Mail Account",
+      "description": "Update display name, mail servers/ports, or rotate credentials. Leave credential blank to keep the existing secret.",
+      "emailLabel": "Email Address",
+      "displayNameLabel": "Display Name",
+      "displayNamePlaceholder": "e.g. Work Mail",
+      "authModeLabel": "Authentication Mode",
+      "authModeAppPassword": "App Password / Auth Code",
+      "authModeOAuth": "OAuth2 Browser Sign-In",
+      "imapHostLabel": "IMAP Host",
+      "imapPortLabel": "IMAP Port",
+      "smtpHostLabel": "SMTP Host",
+      "smtpPortLabel": "SMTP Port",
+      "secretLabel": "New Password / Auth Code (optional)",
+      "secretPlaceholder": "Leave blank to keep existing credential",
+      "testButton": "Test Connection",
+      "testingButton": "Testing...",
+      "testRequiresSecret": "Enter a new password/auth code to probe live connection, or click Save directly for metadata/port updates.",
+      "testSuccessTitle": "Connection verified",
+      "testFailedTitle": "Connection test failed",
+      "saveButton": "Save Changes",
+      "savingButton": "Saving...",
+      "toastSavedTitle": "Account updated",
+      "toastSavedDescription": "Saved configuration for {{email}}.",
+      "saveFailedTitle": "Failed to update account"
+    },
     "authBadge": {
       "oauth": "OAuth2 (PKCE)",
       "appPasswordOrCode": "Auth code / Password",
@@ -210,8 +240,9 @@
     "loadErrorTitle": "Failed to load AI engine config",
     "loadErrorFallback": "Unable to load AI engine config. Please try again shortly.",
     "hitRateTitle": "30-Day L0 Local Rule Hit Rate",
-    "hitRateSummary": "{{rate}} · {{calls}} AI calls",
+    "hitRateSummary": "{{rate}} · {{calls}} AI calls · {{tokens}} tokens",
     "activeRoute": "Active route: {{decision}} / {{generative}}",
+    "tokenBreakdown": "Prompt {{prompt}} · Completion {{completion}}",
     "saveErrorTitle": "Failed to save config",
     "saveErrorFallback": "Failed to save AI engine config. Please try again.",
     "probeErrorFallback": "Slot connectivity probe failed. Please check settings and retry.",
@@ -227,8 +258,8 @@
     "savedStatus": "All changes saved",
     "saveButton": "Save AI Config",
     "decision": {
-      "title": "L1 DecisionSlot · System 1 Fast Decision",
-      "description": "Millisecond structured classification, urgency scoring, and confidence gating; email content stays local in Laya mode.",
+      "title": "Decision Model",
+      "description": "Optional millisecond pre-classifier. When disabled, email triage automatically defaults to the Large Language Model below.",
       "enabled": "Enabled",
       "disabled": "Disabled",
       "switchAria": "Enable System 1 fast decision slot",
@@ -246,16 +277,58 @@
       "thresholdNumberAria": "System 1 confidence threshold value",
       "probeButtonAria": "Test System 1 connection & latency",
       "providers": {
-        "layaLocal": "Laya Local Sidecar",
+        "layaLocal": "Laya Built-in ONNX",
         "jevApi": "Jev API",
         "disabled": "Disabled"
+      },
+      "layaRuntime": {
+        "title": "One-Click Laya Setup",
+        "description": "Local decision model to accelerate AI triage",
+        "statusRunning": "Running",
+        "statusInstalled": "Installed",
+        "statusNotInstalled": "Not installed",
+        "variantLabel": "Model precision",
+        "variants": {
+          "int8": "INT8 Quantized (~326 MB · Recommended)",
+          "fp32": "FP32 Full Precision (~1.29 GB)"
+        },
+        "mirrorLabel": "Download source",
+        "mirrors": {
+          "huggingFace": "HuggingFace Official",
+          "hfMirror": "HF-Mirror (CN Mirror)"
+        },
+        "downloadAndConfigure": "Download & Auto-Configure",
+        "redownload": "Switch / Reinstall Model",
+        "downloadingButton": "Downloading...",
+        "cancelDownload": "Cancel",
+        "deleteModel": "Remove Local Model",
+        "progressLabel": "Fetching {{stage}} ({{percent}}%)",
+        "stages": {
+          "runtime": "ONNX Runtime",
+          "config": "Model Config",
+          "tokenizer": "Tokenizer",
+          "model": "Laya ONNX Weights",
+          "starting": "Starting Inference Server",
+          "ready": "Ready",
+          "cancelled": "Cancelled",
+          "error": "Download failed"
+        },
+        "errorAlertTitle": "Laya deployment interrupted",
+        "errorHint": "Try switching download mirrors or checking your network / HTTP proxy settings, then retry.",
+        "unsupported": "Automatic Laya download is unsupported in the current transport",
+        "toastReadyTitle": "Laya Local Model Ready",
+        "toastReadyDesc": "Local inference server is running and L1 routing has been auto-configured.",
+        "toastErrorTitle": "Laya Setup Failed",
+        "toastCancelling": "Cancelling Laya download…",
+        "toastCancelNone": "No active Laya download task to cancel",
+        "toastCancelled": "Cancelled Laya local model download",
+        "toastDeleted": "Local Laya model removed and L1 slot disabled"
       }
     },
     "generative": {
-      "title": "L2 GenerativeSlot · System 2 Generative Model",
+      "title": "Large Language Model",
       "description": "Handles low-confidence deep triage, semantic corrections, and distillation summaries via direct API, Ollama, or local AI CLI.",
       "cliBadge": "Desktop CLI",
-      "apiBadge": "Direct API",
       "providerLabel": "Generative provider",
       "providerAria": "System 2 generative provider",
       "cliPresetLabel": "CLI preset",
@@ -442,51 +515,7 @@
       "bypassSilentDescription": "Keep one-time verification codes on Instant delivery even if the sender or category is silenced."
     },
     "savedStatus": "Policy is active and synced",
-    "saveButton": "Save Policy",
-    "approvalPolicy": {
-      "title": "Batched Review Schedule",
-      "description": "Configure scheduled review windows, queue thresholds, and rate limits for live high-priority confirmation prompts.",
-      "loadingLabel": "Loading review schedule policy",
-      "loadErrorTitle": "Failed to load review schedule",
-      "loadErrorFallback": "Unable to load review schedule policy. Please try again shortly.",
-      "reviewWindowsLabel": "Daily fixed review windows (local 24-hour HH:mm)",
-      "reviewWindowsHint": "Opens one calm batched review reminder at each window when pending proposals exist; never repeats within the same minute.",
-      "windowInputAria": "Add review window",
-      "windowPlaceholder": "e.g. 09:30",
-      "addWindowButton": "Add review window",
-      "windowsListAria": "Configured review windows",
-      "removeWindowAria": "Remove review window {{time}}",
-      "noWindows": "No fixed windows configured; backlog threshold alerts remain active below.",
-      "windowFormatError": "Use 24-hour HH:mm format (e.g. 09:30 or 18:00)",
-      "windowLimitError": "Up to {{max}} review windows are supported",
-      "batchThresholdLabel": "Pending backlog threshold",
-      "batchThresholdAria": "Pending proposals threshold",
-      "batchThresholdHint": "Prompt for batched review once pending proposals reach this count (0 to disable threshold alerts, max 100).",
-      "batchThresholdUnit": "proposals",
-      "thresholdError": "Threshold must be an integer between 0 and 100",
-      "thresholdCooldownLabel": "Threshold alert cooldown",
-      "thresholdCooldownAria": "Threshold cooldown in minutes",
-      "thresholdCooldownHint": "Minimum interval between backlog threshold prompts (1 to 1440 minutes).",
-      "minutesUnit": "min",
-      "thresholdCooldownError": "Threshold cooldown must be an integer between 1 and 1440 minutes",
-      "allowUrgentLabel": "Allow urgent live confirmation prompts",
-      "allowUrgentDescription": "Allows high-priority requests to open confirmation immediately only inside an active desktop session outside cooldown.",
-      "urgentCooldownLabel": "Urgent prompt cooldown",
-      "urgentCooldownAria": "Urgent prompt cooldown in minutes",
-      "urgentCooldownHint": "Requests arriving during cooldown safely wait in the next scheduled review window (1 to 1440 minutes).",
-      "urgentCooldownError": "Urgent prompt cooldown must be an integer between 1 and 1440 minutes",
-      "retentionHoursLabel": "Proposal expiry window",
-      "retentionHoursAria": "Proposal expiry in hours",
-      "retentionHoursHint": "Unreviewed proposals expire automatically after this duration to prevent stale approvals (1 to 720 hours).",
-      "hoursUnit": "hours",
-      "retentionHoursError": "Expiry window must be an integer between 1 and 720 hours",
-      "savedStatus": "Review schedule saved and active",
-      "saveButton": "Save Schedule",
-      "toastSavedTitle": "Review schedule saved",
-      "toastSavedDescription": "Scheduled windows, backlog thresholds, and live prompt cooldowns are now active.",
-      "saveErrorTitle": "Failed to save review schedule",
-      "saveErrorFallback": "Unable to save review schedule policy. Please try again."
-    }
+    "saveButton": "Save Policy"
   },
   "rules": {
     "loadingLabel": "Loading rules & AI memory",
@@ -640,8 +669,10 @@
     "l0Label": "L0 Hard Rules",
     "l1Label": "L1 Fast Decision",
     "l2Label": "L2 LLM Inference",
+    "tokensConsumedTitle": "Actual Tokens Used",
     "tokensSavedTitle": "Estimated Tokens Saved",
-    "tokenBreakdown": "Actual Prompt {{prompt}} · Completion {{completion}}",
+    "tokensSavedSubtitle": "{{hits}} emails handled at 0 tokens by L0 rules",
+    "tokenBreakdown": "Prompt {{prompt}} · Completion {{completion}}",
     "throughputTitle": "Triage Throughput & Feedback",
     "throughputValue": "{{analyzed}} msgs · {{latency}}",
     "feedbackBreakdown": "{{marks}} user marks · {{corrected}} AI corrections",
@@ -701,12 +732,17 @@
     "ai": {
       "label": "AI Engine",
       "shortLabel": "AI Engine",
-      "description": "Configure dual-slot routing for L1 DecisionSlot (Laya/Jev) and L2 GenerativeSlot"
+      "description": "Configure dual-slot routing for Decision Model (Laya/Jev) and Large Language Model"
     },
     "acp": {
       "label": "ACP Agent",
       "shortLabel": "ACP",
       "description": "Configure Agent Client Protocol (AGY / Codex / Claude / Grok) forwarding & OTP privacy"
+    },
+    "mcp": {
+      "label": "MCP Integrations",
+      "shortLabel": "MCP",
+      "description": "Install plugin/skill bundles (MCP + SKILL prompts) for plugin-capable AI tools, or merge native MCP configs"
     },
     "notifications": {
       "label": "Notification Policy",
@@ -752,5 +788,112 @@
     "auditUndoFailed": "Failed to undo recorded action. Please try again later.",
     "cliInstallFailed": "Failed to install command-line tool. Check permissions and try again.",
     "cliUninstallFailed": "Failed to uninstall command-line tool. Check permissions and try again."
+  },
+  "mcp": {
+    "overview": {
+      "title": "External Agent MCP & Plugin Integrations",
+      "description": "Installs full plugin/skill bundles with prompts and safety guardrails for plugin-capable agents, and losslessly merges MCP server entries for other desktop and CLI tools.",
+      "installedBadge": "{{installed}}/{{total}} integrated",
+      "detectedBadge": "{{count}} detected locally",
+      "commandLabel": "Local MCP stdio command"
+    },
+    "cliWarning": {
+      "title": "{{command}} CLI is not currently in PATH",
+      "description": "External AI tools invoke `{{command}} mcp` to talk to Tuulik. Install the CLI into PATH first so integrated agents can launch it automatically."
+    },
+    "groups": {
+      "plugin": {
+        "title": "Plugin & Skill Bundle Integrations (Recommended)",
+        "description": "Registers Tuulik MCP alongside bundled SKILL.md prompts and L1/L2/L3 safety guardrails so agents use tools accurately out of the box."
+      },
+      "mcpAndSkill": {
+        "title": "MCP Config + Standalone Skill / Steering",
+        "description": "Merges the Tuulik MCP entry and writes standalone skill or steering instructions."
+      },
+      "mcpConfig": {
+        "title": "Lossless MCP Config Merge",
+        "description": "Adds only the `tuulik` server entry into the client's native config file while keeping all existing servers and settings intact."
+      }
+    },
+    "modes": {
+      "plugin": "Plugin + Skill",
+      "mcpAndSkill": "MCP + Skill",
+      "mcpConfig": "MCP Config"
+    },
+    "badges": {
+      "detected": "Detected",
+      "notDetected": "Not detected",
+      "installed": "Integrated"
+    },
+    "fields": {
+      "configPath": "Config file",
+      "pluginPath": "Plugin / Skill dir"
+    },
+    "actions": {
+      "refresh": "Refresh",
+      "retry": "Retry detection",
+      "copyCommand": "Copy command",
+      "installCli": "Install CLI",
+      "installPlugin": "Install Plugin + MCP",
+      "installMcpAndSkill": "Install MCP + Skill",
+      "installMcp": "Install MCP Config",
+      "reinstall": "Update integration",
+      "uninstall": "Uninstall"
+    },
+    "toasts": {
+      "cliInstalled": "CLI command installed into PATH for MCP stdio",
+      "installed": "Installed Tuulik integration for {{name}}",
+      "uninstalled": "Removed Tuulik integration from {{name}} (other settings preserved)",
+      "commandCopied": "Copied MCP command to clipboard",
+      "copyFailed": "Failed to copy command to clipboard"
+    },
+    "errors": {
+      "loadTitle": "Failed to detect host MCP integrations"
+    },
+    "tools": {
+      "title": "Supported MCP Tools",
+      "description": "All tools exposed to external agents via Tuulik MCP, organized into L1 read-only, L2 reversible write, and L3 human-approval tiers.",
+      "countBadge": "{{count}} tools",
+      "expand": "Expand",
+      "collapse": "Collapse",
+      "tiers": {
+        "l1ReadOnly": {
+          "badge": "L1 Read-Only",
+          "title": "L1 Read-Only Inspection",
+          "description": "Always enabled with zero write side effects for search, digests, and dry-run cleanup plans."
+        },
+        "l2ReversibleWrite": {
+          "badge": "L2 Reversible",
+          "title": "L2 Classification & Reversible Actions",
+          "description": "Classifies, archives, trashes, or records rules with audit logs and undo tokens; disabled in --read-only mode."
+        },
+        "l3HighRiskApproval": {
+          "badge": "L3 Approval",
+          "title": "L3 High-Risk Approval Queue",
+          "description": "Never executed silently; queued into Approvals for explicit human confirmation."
+        }
+      },
+      "items": {
+        "list_accounts": "List configured accounts without credentials",
+        "list_categories": "List categories with urgency and message counts",
+        "search_messages": "Search local messages via SQLite FTS5",
+        "get_message": "Read sanitized message content and metadata",
+        "get_digest_summary": "Read aggregated digest summary for a time window",
+        "list_rules": "List L0 rules, correction memories, and proposals",
+        "get_analysis_stats": "Read L0 hit rate and AI telemetry stats",
+        "plan_cleanup": "Dry-run cleanup plan excluding starred/whitelisted mail",
+        "list_pending_approvals": "List high-risk proposals queued for batched review",
+        "create_category": "Create a custom email category",
+        "classify_messages": "Reclassify messages with audited undo trail",
+        "mark_rule": "Record an L0 rule or semantic correction memory",
+        "archive_messages": "Reversibly archive messages with undo token",
+        "trash_messages": "Reversibly move non-protected messages to trash",
+        "update_category": "Queue category update for human confirmation",
+        "delete_category": "Queue category deletion for human confirmation",
+        "expunge_messages": "Queue permanent expunge for human confirmation",
+        "bulk_cross_category_delete": "Queue cross-category delete for human confirmation",
+        "high_risk_unsubscribe": "Queue high-risk unsubscribe or outbound action for confirmation"
+      }
+    }
   }
 }

@@ -5,6 +5,7 @@ import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
+  DialogBody,
   DialogContent,
   DialogDescription,
   DialogFooter,
@@ -115,10 +116,12 @@ export function DeleteCredentialDialog({
         </DialogHeader>
 
         {deleteError && (
-          <Alert variant="destructive">
-            <AlertTitle>{t("deleteCredential.errorTitle")}</AlertTitle>
-            <AlertDescription>{deleteError}</AlertDescription>
-          </Alert>
+          <DialogBody>
+            <Alert variant="destructive">
+              <AlertTitle>{t("deleteCredential.errorTitle")}</AlertTitle>
+              <AlertDescription>{deleteError}</AlertDescription>
+            </Alert>
+          </DialogBody>
         )}
 
         <DialogFooter>

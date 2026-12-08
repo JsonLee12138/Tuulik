@@ -88,9 +88,19 @@ pub struct SmtpSendOutcome {
 }
 
 /// Connect via [`connect_smtp_stream_with_deadline`] and transmit one message
-/// over TLS/STARTTLS SMTP.
+/// over TLS/STARTTLS SMTP to one recipient (`req.rcpt_to`).
 pub async fn send_smtp_message_with_deadline(
     req: &SmtpSendRequest,
+    deadline: Instant,
+) -> Result<SmtpSendOutcome, MailError> {
+    send_smtp_message_many_with_deadline(req, &[], deadline).await
+}
+
+/// Connect via [`connect_smtp_stream_with_deadline`] and transmit one message
+/// over TLS/STARTTLS SMTP to `req.rcpt_to` plus any `extra_rcpt_to` recipients.
+pub async fn send_smtp_message_many_with_deadline(
+    req: &SmtpSendRequest,
+    extra_rcpt_to: &[String],
     deadline: Instant,
 ) -> Result<SmtpSendOutcome, MailError> {
     if is_oauth_readonly_provider(&req.provider_id)
@@ -104,7 +114,8 @@ pub async fn send_smtp_message_with_deadline(
     let connected =
         connect_smtp_stream_with_deadline(&req.host, req.port, deadline)
             .await?;
-    send_smtp_on_connected_stream(connected, req, deadline).await
+    send_smtp_on_connected_stream_many(connected, req, extra_rcpt_to, deadline)
+        .await
 }
 
 /// Execute SMTP authentication and `MAIL FROM` -> `RCPT TO` -> `DATA` on an
@@ -112,6 +123,20 @@ pub async fn send_smtp_message_with_deadline(
 pub async fn send_smtp_on_connected_stream<S>(
     connected: ConnectedSmtpStream<S>,
     req: &SmtpSendRequest,
+    deadline: Instant,
+) -> Result<SmtpSendOutcome, MailError>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    send_smtp_on_connected_stream_many(connected, req, &[], deadline).await
+}
+
+/// Execute SMTP authentication and `MAIL FROM` -> multiple `RCPT TO` -> `DATA`
+/// on an already-established TLS [`ConnectedSmtpStream`].
+pub async fn send_smtp_on_connected_stream_many<S>(
+    connected: ConnectedSmtpStream<S>,
+    req: &SmtpSendRequest,
+    extra_rcpt_to: &[String],
     deadline: Instant,
 ) -> Result<SmtpSendOutcome, MailError>
 where
@@ -127,7 +152,14 @@ where
     }
 
     let mail_from = validate_single_email_address("mail_from", &req.mail_from)?;
-    let rcpt_to = validate_single_email_address("rcpt_to", &req.rcpt_to)?;
+    let mut recipients = Vec::with_capacity(1 + extra_rcpt_to.len());
+    let mut seen_rcpt = BTreeSet::new();
+    for raw in std::iter::once(&req.rcpt_to).chain(extra_rcpt_to.iter()) {
+        let addr = validate_single_email_address("rcpt_to", raw)?;
+        if seen_rcpt.insert(addr.to_ascii_lowercase()) {
+            recipients.push(addr);
+        }
+    }
 
     let auth_mechs = connected.auth_mechanisms;
     let mut reader = BufReader::new(connected.stream);
@@ -155,16 +187,18 @@ where
     )
     .await?;
 
-    send_cmd_expect(
-        &mut reader,
-        &format!("RCPT TO:<{rcpt_to}>"),
-        &[250, 251],
-        &req.host,
-        req.port,
-        deadline,
-        "RCPT TO",
-    )
-    .await?;
+    for rcpt_to in &recipients {
+        send_cmd_expect(
+            &mut reader,
+            &format!("RCPT TO:<{rcpt_to}>"),
+            &[250, 251],
+            &req.host,
+            req.port,
+            deadline,
+            "RCPT TO",
+        )
+        .await?;
+    }
 
     send_cmd_expect(
         &mut reader,

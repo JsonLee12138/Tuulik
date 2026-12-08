@@ -7,6 +7,8 @@
 
 pub mod jev;
 pub mod laya;
+#[cfg(feature = "ort-local")]
+pub mod laya_onnx;
 
 use std::fmt;
 use std::sync::Arc;

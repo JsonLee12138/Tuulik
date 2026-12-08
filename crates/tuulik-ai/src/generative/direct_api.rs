@@ -10,8 +10,8 @@ use zeroize::Zeroizing;
 
 use super::{
     DirectApiConfig, DirectApiProtocol, DiscoveredModel, GenerativeSlot,
-    ModelLatencyResult, StructuredPromptRequest, StructuredPromptResponse,
-    extract_structured_triage_json,
+    ModelLatencyResult, RawPromptResponse, StructuredPromptRequest,
+    StructuredPromptResponse, extract_structured_triage_json,
 };
 use crate::error::AiError;
 use crate::http::{
@@ -89,14 +89,25 @@ impl DirectApiSlot {
         }
     }
 
-    /// Asynchronously invoke the configured Direct API provider and parse its
-    /// structured triage JSON output.
-    pub async fn generate_structured_async(
+    /// Asynchronously invoke the configured Direct API provider and return raw
+    /// response text plus token usage metrics (enforcing Ollama JSON mode).
+    pub async fn generate_raw_async(
         &self,
         request: &StructuredPromptRequest,
         model_override: Option<&str>,
         cancel: &CancelToken,
-    ) -> Result<StructuredPromptResponse, AiError> {
+    ) -> Result<RawPromptResponse, AiError> {
+        self.generate_raw_inner(request, model_override, cancel, true)
+            .await
+    }
+
+    async fn generate_raw_inner(
+        &self,
+        request: &StructuredPromptRequest,
+        model_override: Option<&str>,
+        cancel: &CancelToken,
+        ollama_json_format: bool,
+    ) -> Result<RawPromptResponse, AiError> {
         self.require_key_if_needed()?;
         let model = model_override
             .map(str::trim)
@@ -136,10 +147,11 @@ impl DirectApiSlot {
                     .await?
                 }
                 DirectApiProtocol::Ollama => {
-                    self.call_ollama_chat(
+                    self.call_ollama_chat_inner(
                         model,
                         &request.system_instruction,
                         &user_prompt,
+                        ollama_json_format,
                         cancel,
                     )
                     .await?
@@ -148,7 +160,26 @@ impl DirectApiSlot {
 
         let latency_ms =
             u32::try_from(started.elapsed().as_millis()).unwrap_or(u32::MAX);
-        let parsed = extract_structured_triage_json(&raw_text)
+        Ok(RawPromptResponse {
+            raw_text,
+            prompt_tokens,
+            completion_tokens,
+            latency_ms,
+        })
+    }
+
+    /// Asynchronously invoke the configured Direct API provider and parse its
+    /// structured triage JSON output.
+    pub async fn generate_structured_async(
+        &self,
+        request: &StructuredPromptRequest,
+        model_override: Option<&str>,
+        cancel: &CancelToken,
+    ) -> Result<StructuredPromptResponse, AiError> {
+        let raw = self
+            .generate_raw_async(request, model_override, cancel)
+            .await?;
+        let parsed = extract_structured_triage_json(&raw.raw_text)
             .map_err(|err| self.sanitize_err(err))?;
 
         Ok(StructuredPromptResponse {
@@ -156,9 +187,9 @@ impl DirectApiSlot {
             urgency: parsed.urgency,
             summary: parsed.summary,
             confidence: parsed.confidence,
-            prompt_tokens,
-            completion_tokens,
-            latency_ms,
+            prompt_tokens: raw.prompt_tokens,
+            completion_tokens: raw.completion_tokens,
+            latency_ms: raw.latency_ms,
         })
     }
 
@@ -507,23 +538,6 @@ impl DirectApiSlot {
         Ok((text, prompt_tokens, completion_tokens))
     }
 
-    async fn call_ollama_chat(
-        &self,
-        model: &str,
-        system_instruction: &str,
-        user_prompt: &str,
-        cancel: &CancelToken,
-    ) -> Result<(String, u32, u32), AiError> {
-        self.call_ollama_chat_inner(
-            model,
-            system_instruction,
-            user_prompt,
-            true,
-            cancel,
-        )
-        .await
-    }
-
     async fn call_ollama_chat_inner(
         &self,
         model: &str,
@@ -608,6 +622,37 @@ impl GenerativeSlot for DirectApiSlot {
             slot.generate_structured_async(&owned, None, &CancelToken::new())
                 .await
         })
+    }
+
+    fn generate_raw_with_cancel(
+        &self,
+        request: &StructuredPromptRequest,
+        cancel: &CancelToken,
+    ) -> Result<RawPromptResponse, AiError> {
+        let slot = self.clone();
+        let owned = request.clone();
+        let cancel_owned = cancel.clone();
+        run_async_blocking(async move {
+            slot.generate_raw_async(&owned, None, &cancel_owned).await
+        })
+    }
+
+    fn generate_text_with_cancel(
+        &self,
+        request: &StructuredPromptRequest,
+        cancel: &CancelToken,
+    ) -> Result<RawPromptResponse, AiError> {
+        let slot = self.clone();
+        let owned = request.clone();
+        let cancel_owned = cancel.clone();
+        run_async_blocking(async move {
+            slot.generate_raw_inner(&owned, None, &cancel_owned, false)
+                .await
+        })
+    }
+
+    fn supports_parallel_batch(&self) -> bool {
+        self.config.protocol != DirectApiProtocol::Ollama
     }
 
     fn list_models(&self) -> Result<Vec<DiscoveredModel>, AiError> {

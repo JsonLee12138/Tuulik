@@ -17,6 +17,12 @@ import type {
   AutostartStatus,
   BatchMessageMutationError,
   BatchMessageMutationResult,
+  BatchTriageScope,
+  BatchTriageStatus,
+  CancelBatchTriageResult,
+  CancelLayaDownloadResult,
+  CancelOAuthLoginInput,
+  CancelOAuthLoginResult,
   CategorySummary,
   CleanupAction,
   CleanupExecutionError,
@@ -24,6 +30,8 @@ import type {
   CleanupPlan,
   CleanupSenderBucket,
   CliInstallStatus,
+  ComposeAttachment,
+  ComposeDraft,
   CopyCredentialSecretInput,
   CopyCredentialSecretResult,
   CopyMessageOtpInput,
@@ -38,13 +46,20 @@ import type {
   DeleteAccountResult,
   DeleteCategoryInput,
   DeleteCategoryResult,
+  DeleteComposeDraftInput,
+  DeleteComposeDraftResult,
   DeleteCredentialInput,
   DeleteCredentialResult,
+  DeleteLayaModelResult,
   DeleteRuleInput,
   DeleteRuleResult,
   DetectMailProviderInput,
   DigestBatchMessageDto,
   DistillationRunSummary,
+  DownloadLayaModelInput,
+  DownloadLayaModelResult,
+  DownloadMessageAttachmentInput,
+  DownloadMessageAttachmentResult,
   ExecuteCleanupInput,
   FailedReplyDraftDto,
   FolderCounts,
@@ -54,6 +69,7 @@ import type {
   GetMessageDetailInput,
   GetOutboundReplyInput,
   HardRuleSummary,
+  LayaRuntimeStatus,
   ListAiModelsInput,
   ListAiModelsResult,
   ListAuditLogsInput,
@@ -66,6 +82,8 @@ import type {
   ListFolderSyncStatesResult,
   ListMessagesInput,
   ListMessagesResult,
+  McpIntegrationItem,
+  McpIntegrationsList,
   MarkMessageReadInput,
   MarkMessageReadResult,
   MarkMessageTriageInput,
@@ -84,6 +102,7 @@ import type {
   ProbeAcpConnectionResult,
   ProbeAiSlotInput,
   ProviderDetection,
+  ReauthorizeAccountInput,
   RecordMessageBehaviorInput,
   RecordMessageBehaviorResult,
   ReportSpamInput,
@@ -97,9 +116,12 @@ import type {
   SaveAcpConfigInput,
   SaveAiConfigInput,
   SaveApprovalPolicyInput,
+  SaveComposeDraftInput,
   SaveCredentialInput,
   SaveNotificationPolicyInput,
   SearchMessagesInput,
+  SendMailInput,
+  SendMailResult,
   SendQuickReplyInput,
   SendQuickReplyResult,
   SetAutostartEnabledInput,
@@ -109,6 +131,8 @@ import type {
   StartOAuthLoginResult,
   TestAccountConnectionInput,
   TestAccountConnectionResult,
+  TriageAllMessagesInput,
+  TriageAllMessagesResult,
   TriageMarkResult,
   TriggerAccountSyncInput,
   TriggerAccountSyncResult,
@@ -117,6 +141,7 @@ import type {
   UndoAuditActionResult,
   UnsubscribeSenderInput,
   UnsubscribeSenderResult,
+  UpdateAccountInput,
   UpdateCategoryInput,
   UserProfilePrompt,
 } from "./types";
@@ -330,6 +355,9 @@ export const DEFAULT_MOCK_AI_ROUTING: AiRoutingStatus = {
   generativeProvider: "OpenAI Direct · gpt-4.1-mini",
   l0HitRate30d: 0.742,
   aiCalls30d: 418,
+  promptTokens30d: 184200,
+  completionTokens30d: 26850,
+  totalTokens30d: 211050,
 };
 
 export const DEFAULT_MOCK_CREDENTIALS: CredentialSummary[] = [
@@ -1248,7 +1276,8 @@ export function detectMockMailProvider(email: string): ProviderDetection {
       supportedAuthModes: ["appPassword"],
       oauthSupported: false,
       authHelpUrl:
-        "https://help.mail.163.com/faqDetail.do?code=d7a5dc8471cd0c0e8b4b8f4f8e49998b374173cfe9171305fa1ce630d7f67ac2a5feb28b66796d3b",
+        "https://help.mail.163.com/faqDetail.do?code=d7a5dc8471cd0c0e8b4b8f4f8e49998b374173cfe9171305fa1ce630d7f67ac2cda80145a1742516",
+      oauthHelpUrl: null,
       requiresRfc2971Id: true,
       maxConcurrentConnections: 2,
       setupHint:
@@ -1268,7 +1297,9 @@ export function detectMockMailProvider(email: string): ProviderDetection {
       recommendedAuth: "appPassword",
       supportedAuthModes: ["appPassword"],
       oauthSupported: false,
-      authHelpUrl: "https://service.mail.qq.com/detail/0/75",
+      authHelpUrl:
+        "https://wx.mail.qq.com/list/readtemplate?name=app_intro.html#/agreement/authorizationCode",
+      oauthHelpUrl: null,
       requiresRfc2971Id: false,
       maxConcurrentConnections: 2,
       setupHint:
@@ -1288,7 +1319,8 @@ export function detectMockMailProvider(email: string): ProviderDetection {
       recommendedAuth: "oauth2Pkce",
       supportedAuthModes: ["oauth2Pkce", "appPassword"],
       oauthSupported: true,
-      authHelpUrl: "https://support.google.com/accounts/answer/185833",
+      authHelpUrl: "https://support.google.com/mail/answer/185833",
+      oauthHelpUrl: "https://console.cloud.google.com/auth/clients",
       requiresRfc2971Id: false,
       maxConcurrentConnections: 4,
       setupHint:
@@ -1314,7 +1346,8 @@ export function detectMockMailProvider(email: string): ProviderDetection {
       supportedAuthModes: ["oauth2Pkce", "appPassword"],
       oauthSupported: true,
       authHelpUrl:
-        "https://support.microsoft.com/account-billing/using-app-passwords-with-apps-that-don-t-support-two-step-verification-5896ed9b-4263-e681-128a-a6f2979a7944",
+        "https://support.microsoft.com/en-us/office/modern-authentication-methods-now-needed-to-continue-syncing-outlook-email-in-non-microsoft-email-apps-c5d65390-9676-4763-b41f-d7986499a90d",
+      oauthHelpUrl: "https://entra.microsoft.com/",
       requiresRfc2971Id: false,
       maxConcurrentConnections: 4,
       setupHint:
@@ -1334,11 +1367,240 @@ export function detectMockMailProvider(email: string): ProviderDetection {
       recommendedAuth: "appPassword",
       supportedAuthModes: ["appPassword"],
       oauthSupported: false,
-      authHelpUrl: "https://support.apple.com/102654",
+      authHelpUrl: "https://support.apple.com/en-us/102654",
+      oauthHelpUrl: null,
       requiresRfc2971Id: false,
       maxConcurrentConnections: 3,
       setupHint:
         "请前往 Apple 账户（account.apple.com）开启双重认证并生成 App 专用密码，请勿直接填写 Apple ID 登录密码。",
+    };
+  }
+
+  if (domain === "yahoo.com" || domain === "ymail.com" || domain === "rocketmail.com") {
+    return {
+      providerId: "yahoo",
+      displayName: "Yahoo Mail",
+      region: "overseas",
+      imapHost: "imap.mail.yahoo.com",
+      imapPort: 993,
+      smtpHost: "smtp.mail.yahoo.com",
+      smtpPort: 465,
+      recommendedAuth: "appPassword",
+      supportedAuthModes: ["appPassword", "oauth2Pkce"],
+      oauthSupported: true,
+      authHelpUrl:
+        "https://help.yahoo.com/kb/generate-manage-third-party-passwords-sln15241.html",
+      oauthHelpUrl: "https://developer.yahoo.com/",
+      requiresRfc2971Id: false,
+      maxConcurrentConnections: 3,
+      setupHint: "请在 Yahoo 账号安全设置生成第三方应用专用密码。",
+    };
+  }
+
+  if (domain === "fastmail.com" || domain === "fastmail.fm") {
+    return {
+      providerId: "fastmail",
+      displayName: "Fastmail",
+      region: "overseas",
+      imapHost: "imap.fastmail.com",
+      imapPort: 993,
+      smtpHost: "smtp.fastmail.com",
+      smtpPort: 465,
+      recommendedAuth: "appPassword",
+      supportedAuthModes: ["appPassword"],
+      oauthSupported: false,
+      authHelpUrl:
+        "https://www.fastmail.help/hc/en-us/articles/360058752854-App-passwords",
+      oauthHelpUrl: null,
+      requiresRfc2971Id: false,
+      maxConcurrentConnections: 4,
+      setupHint: "请在 Fastmail Settings -> Privacy & Security 生成 App 密码。",
+    };
+  }
+
+  if (domain === "feishu.cn") {
+    return {
+      providerId: "feishu",
+      displayName: "飞书邮箱",
+      region: "china",
+      imapHost: "imap.feishu.cn",
+      imapPort: 993,
+      smtpHost: "smtp.feishu.cn",
+      smtpPort: 465,
+      recommendedAuth: "appPassword",
+      supportedAuthModes: ["appPassword", "oauth2Pkce"],
+      oauthSupported: true,
+      authHelpUrl: "https://www.feishu.cn/hc/zh-CN/articles/360049067857",
+      oauthHelpUrl: "https://open.feishu.cn/",
+      requiresRfc2971Id: false,
+      maxConcurrentConnections: 3,
+      setupHint: "请在飞书邮箱设置「第三方邮箱客户端登录」生成客户端专用密码。",
+    };
+  }
+
+  if (domain === "larksuite.com") {
+    return {
+      providerId: "lark",
+      displayName: "Lark Mail",
+      region: "overseas",
+      imapHost: "imap.larksuite.com",
+      imapPort: 993,
+      smtpHost: "smtp.larksuite.com",
+      smtpPort: 465,
+      recommendedAuth: "appPassword",
+      supportedAuthModes: ["appPassword", "oauth2Pkce"],
+      oauthSupported: true,
+      authHelpUrl: "https://www.larksuite.com/hc/en-US/articles/360049067857",
+      oauthHelpUrl: "https://open.larksuite.com/",
+      requiresRfc2971Id: false,
+      maxConcurrentConnections: 3,
+      setupHint: "请在 Lark Mail Settings -> Third-party Clients 生成客户端专用密码。",
+    };
+  }
+
+  if (domain === "aliyun.com") {
+    return {
+      providerId: "aliyun_personal",
+      displayName: "阿里云个人邮箱",
+      region: "china",
+      imapHost: "imap.aliyun.com",
+      imapPort: 993,
+      smtpHost: "smtp.aliyun.com",
+      smtpPort: 465,
+      recommendedAuth: "appPassword",
+      supportedAuthModes: ["appPassword", "basicTls"],
+      oauthSupported: false,
+      authHelpUrl:
+        "https://help.aliyun.com/zh/mail/use-cases/enable-imap-and-smtp-service",
+      oauthHelpUrl: null,
+      requiresRfc2971Id: false,
+      maxConcurrentConnections: 3,
+      setupHint: "请在阿里云邮箱设置开启 IMAP/SMTP 服务并使用客户端密码或登录密码。",
+    };
+  }
+
+  if (
+    domain === "alibaba-inc.com" ||
+    domain === "dingtalk.com" ||
+    domain === "qiye.aliyun.com"
+  ) {
+    return {
+      providerId: "alimail_qiye",
+      displayName: "阿里企业 / 钉钉邮箱",
+      region: "china",
+      imapHost: "imap.qiye.aliyun.com",
+      imapPort: 993,
+      smtpHost: "smtp.qiye.aliyun.com",
+      smtpPort: 465,
+      recommendedAuth: "appPassword",
+      supportedAuthModes: ["appPassword", "basicTls"],
+      oauthSupported: false,
+      authHelpUrl:
+        "https://help.aliyun.com/zh/mail/user-guide/third-party-client-security-password",
+      oauthHelpUrl: null,
+      requiresRfc2971Id: false,
+      maxConcurrentConnections: 3,
+      setupHint: "请在阿里企业邮安全设置中生成第三方客户端安全密码。",
+    };
+  }
+
+  if (domain === "exmail.qq.com") {
+    return {
+      providerId: "tencent_exmail",
+      displayName: "腾讯企业邮",
+      region: "china",
+      imapHost: "imap.exmail.qq.com",
+      imapPort: 993,
+      smtpHost: "smtp.exmail.qq.com",
+      smtpPort: 465,
+      recommendedAuth: "appPassword",
+      supportedAuthModes: ["appPassword", "basicTls"],
+      oauthSupported: false,
+      authHelpUrl: "https://open.work.weixin.qq.com/help2/pc/19886",
+      oauthHelpUrl: null,
+      requiresRfc2971Id: false,
+      maxConcurrentConnections: 2,
+      setupHint: "请使用腾讯企业邮客户端专用密码（最多支持 2 个并发连接）。",
+    };
+  }
+
+  if (domain === "qiye.163.com" || domain === "ym.163.com") {
+    return {
+      providerId: "netease_qiye",
+      displayName: "网易企业邮",
+      region: "china",
+      imapHost: "imaphz.qiye.163.com",
+      imapPort: 993,
+      smtpHost: "smtphz.qiye.163.com",
+      smtpPort: 465,
+      recommendedAuth: "appPassword",
+      supportedAuthModes: ["appPassword", "basicTls"],
+      oauthSupported: false,
+      authHelpUrl: "https://qiye.163.com/help/client-profile.html",
+      oauthHelpUrl: null,
+      requiresRfc2971Id: true,
+      maxConcurrentConnections: 3,
+      setupHint: "请使用网易企业邮客户端专用密码；Tuulik 已自动发送 RFC 2971 ID。",
+    };
+  }
+
+  if (domain === "sina.com" || domain === "sina.cn" || domain === "vip.sina.com") {
+    return {
+      providerId: "sina",
+      displayName: "新浪邮箱",
+      region: "china",
+      imapHost: "imap.sina.com",
+      imapPort: 993,
+      smtpHost: "smtp.sina.com",
+      smtpPort: 465,
+      recommendedAuth: "appPassword",
+      supportedAuthModes: ["appPassword"],
+      oauthSupported: false,
+      authHelpUrl: "https://help.sina.com.cn/comquestiondetail/view/160/",
+      oauthHelpUrl: null,
+      requiresRfc2971Id: false,
+      maxConcurrentConnections: 2,
+      setupHint: "请在新浪邮箱「设置 → 客户端 POP/IMAP/SMTP」开启服务并生成授权码。",
+    };
+  }
+
+  if (domain === "sohu.com" || domain === "vip.sohu.com") {
+    return {
+      providerId: "sohu",
+      displayName: "搜狐邮箱",
+      region: "china",
+      imapHost: "imap.sohu.com",
+      imapPort: 993,
+      smtpHost: "smtp.sohu.com",
+      smtpPort: 465,
+      recommendedAuth: "appPassword",
+      supportedAuthModes: ["appPassword"],
+      oauthSupported: false,
+      authHelpUrl: "https://mail.sohu.com/fe/#/help",
+      oauthHelpUrl: null,
+      requiresRfc2971Id: false,
+      maxConcurrentConnections: 2,
+      setupHint: "请在搜狐邮箱设置开启 IMAP/SMTP 并填写独立客户端密码。",
+    };
+  }
+
+  if (domain === "139.com") {
+    return {
+      providerId: "mail_139",
+      displayName: "中国移动 139 邮箱",
+      region: "china",
+      imapHost: "imap.139.com",
+      imapPort: 993,
+      smtpHost: "smtp.139.com",
+      smtpPort: 465,
+      recommendedAuth: "appPassword",
+      supportedAuthModes: ["appPassword"],
+      oauthSupported: false,
+      authHelpUrl: "https://help.mail.10086.cn/statichtml/0/Content/1013.html",
+      oauthHelpUrl: null,
+      requiresRfc2971Id: false,
+      maxConcurrentConnections: 2,
+      setupHint: "请在 139 邮箱设置开启 IMAP/SMTP 并填写客户端授权码。",
     };
   }
 
@@ -1354,6 +1616,7 @@ export function detectMockMailProvider(email: string): ProviderDetection {
     supportedAuthModes: ["appPassword", "basicTls"],
     oauthSupported: false,
     authHelpUrl: null,
+    oauthHelpUrl: null,
     requiresRfc2971Id: false,
     maxConcurrentConnections: 3,
     setupHint:
@@ -1662,7 +1925,6 @@ export class BrowserMockTransport implements TuulikTransport {
   private readonly partialCleanupErrorIds: Set<string>;
   private readonly partialMutationErrorIds: Set<string>;
   private readonly approvalFailProposalIds: Set<string>;
-  private readonly approvalOsAuthFailIds: Set<string>;
   private pendingNotificationTarget: NotificationNavigationEvent | null;
   private osNotificationPermissionStatus: OsNotificationPermissionStatus;
   private readonly digestBatches: Record<string, DigestBatchMessageDto[]>;
@@ -1794,7 +2056,7 @@ export class BrowserMockTransport implements TuulikTransport {
     this.partialCleanupErrorIds = new Set(options.partialCleanupErrorIds ?? []);
     this.partialMutationErrorIds = new Set(options.partialMutationErrorIds ?? []);
     this.approvalFailProposalIds = new Set(options.approvalFailProposalIds ?? []);
-    this.approvalOsAuthFailIds = new Set(options.approvalOsAuthFailIds ?? []);
+    void options.approvalOsAuthFailIds;
     this.persistAutostartToStorage = options.autostartStatus === undefined;
     const persistedAutostart = this.persistAutostartToStorage
       ? readPersistedMockAutostart()
@@ -3271,6 +3533,9 @@ export class BrowserMockTransport implements TuulikTransport {
     let proposalsQueued = 0;
     let recordsAnalyzed = 64;
     let summary: string;
+    const isEn = Boolean(
+      input.locale && input.locale.trim().toLowerCase().startsWith("en"),
+    );
 
     if (input.tier === "daily") {
       recordsAnalyzed = 78;
@@ -3288,7 +3553,9 @@ export class BrowserMockTransport implements TuulikTransport {
       };
       this.hardRules = [newRule, ...this.hardRules];
       rulesCreated = 1;
-      summary = `日蒸馏完成：零 Token 统计固化 ${rulesCreated} 条高频发件人 L0 静默规则。`;
+      summary = isEn
+        ? `Daily distillation scanned ${recordsAnalyzed} records: created ${rulesCreated} low-risk L0 rule(s).`
+        : `日蒸馏完成：零 Token 统计固化 ${rulesCreated} 条高频发件人 L0 静默规则。`;
     } else if (input.tier === "weekly") {
       recordsAnalyzed = 392;
       rulesDisabled = 1;
@@ -3300,33 +3567,45 @@ export class BrowserMockTransport implements TuulikTransport {
         {
           id: proposalId,
           kind: "highRiskRuleChange",
-          title: `周蒸馏提案 #${seq}：停用高纠错发件人硬规则并迁移至语义记忆`,
+          title: isEn
+            ? `Weekly proposal #${seq}: disable high-correction hard rule and migrate to semantic memory`
+            : `周蒸馏提案 #${seq}：停用高纠错发件人硬规则并迁移至语义记忆`,
           affectedCount: 8,
           source: "daemonDistill",
           createdAt: nowIso,
-          scheduledWindow: "今日 18:30 合并审阅窗",
+          scheduledWindow: isEn ? "Today 18:30 Review Window" : "今日 18:30 合并审阅窗",
         },
         ...this.pendingApprovals,
       ];
       this.syncPendingApprovalCount();
-      summary = `周蒸馏完成：识别 ${rulesDisabled} 条低准确率规则并入队 ${proposalsQueued} 条审阅提案。`;
+      summary = isEn
+        ? `Weekly distillation scanned ${recordsAnalyzed} records: disabled ${rulesDisabled} failing rule(s), queued ${proposalsQueued} proposal(s).`
+        : `周蒸馏完成：识别 ${rulesDisabled} 条低准确率规则并入队 ${proposalsQueued} 条审阅提案。`;
     } else {
       recordsAnalyzed = 1_640;
       const nextVersion = (this.activeProfile?.version ?? 0) + 1;
       this.activeProfile = {
         id: `profile-v${nextVersion}`,
         version: nextVersion,
-        promptText: [
-          `核心偏好 v${nextVersion}：1) 验证码与安全告警始终 Instant 秒达；`,
-          "2) 云账单与电子发票自动归入「账单与云资源」；",
-          "3) 研发协作动态保持 Digest 合并；4) 促销与低打开周刊保持 Silent 并纳入月度清理候选。",
-        ].join("\n"),
+        promptText: isEn
+          ? [
+              `Core Profile v${nextVersion}: 1) Keep verification codes & security alerts Instant;`,
+              "2) Route cloud billing & e-invoices to Finance/Billing;",
+              "3) Batch dev collaboration updates as Digest; 4) Keep low-open promo newsletters Silent for monthly cleanup review.",
+            ].join("\n")
+          : [
+              `核心偏好 v${nextVersion}：1) 验证码与安全告警始终 Instant 秒达；`,
+              "2) 云账单与电子发票自动归入「账单与云资源」；",
+              "3) 研发协作动态保持 Digest 合并；4) 促销与低打开周刊保持 Silent 并纳入月度清理候选。",
+            ].join("\n"),
         tokenCount: 152,
         sourceRunId: runId,
         createdAt: nowIso,
       };
       rulesCreated = 1;
-      summary = `月蒸馏完成：更新用户偏好画像至 v${nextVersion}（152 tokens <= 500 上限）。`;
+      summary = isEn
+        ? `Monthly distillation (${recordsAnalyzed} records): AI-synthesized user profile v${nextVersion} (152 tokens <= 500 ceiling).`
+        : `月蒸馏完成：AI 提炼用户偏好画像至 v${nextVersion}（152 tokens <= 500 上限）。`;
     }
 
     this.distillationSnapshots.set(runId, {
@@ -3486,7 +3765,7 @@ export class BrowserMockTransport implements TuulikTransport {
     let warning: string | null = null;
     if (requiresApprovalQueue) {
       warning =
-        "永久删除不可恢复：确认后将写入待审批提案队列（Review Center），需经过 OS 生物/密码鉴权后方可最终执行。";
+        "永久删除不可恢复：点击确认后将立即彻底销毁所选邮件。";
     } else if (excludedStarredCount > 0 || excludedWhitelistCount > 0) {
       warning =
         "安全保护规则已自动保护并排除星标邮件与白名单发件人，仅对其余候选邮件执行操作。";
@@ -3636,21 +3915,11 @@ export class BrowserMockTransport implements TuulikTransport {
 
       const isDestructive = isDestructiveKind(proposal.kind);
 
-      if (isDestructive && this.approvalOsAuthFailIds.has(proposal.id)) {
-        results.push({
-          proposalId: proposal.id,
-          status: "failed",
-          osAuthVerified: false,
-          message: "系统身份验证未通过或被取消，已中止执行。",
-        });
-        continue;
-      }
-
       if (this.approvalFailProposalIds.has(proposal.id)) {
         results.push({
           proposalId: proposal.id,
           status: "failed",
-          osAuthVerified: isDestructive,
+          osAuthVerified: false,
           message: "执行提案失败：远端邮箱返回状态冲突，请稍后重试。",
         });
         continue;
@@ -3668,10 +3937,10 @@ export class BrowserMockTransport implements TuulikTransport {
         results.push({
           proposalId: proposal.id,
           status: "executed",
-          osAuthVerified: true,
+          osAuthVerified: false,
           message: noteText
-            ? `系统身份验证已通过，已执行永久清理（备注：${noteText}）。`
-            : "OS 生物/密码鉴权已验证，永久清理已执行并记录审计日志。",
+            ? `已确认执行永久清理（备注：${noteText}）。`
+            : "已通过人工点击确认并执行永久清理，记录已写入审计日志。",
         });
       } else {
         this.pendingApprovals = this.pendingApprovals.filter(
@@ -3768,9 +4037,13 @@ export class BrowserMockTransport implements TuulikTransport {
         bucket = {
           inboxUnread: 0,
           inboxTotal: 0,
+          starredUnread: 0,
           starredTotal: 0,
+          archiveUnread: 0,
           archiveTotal: 0,
+          spamUnread: 0,
           spamTotal: 0,
+          trashUnread: 0,
           trashTotal: 0,
         };
         byAccount[id] = bucket;
@@ -3779,7 +4052,11 @@ export class BrowserMockTransport implements TuulikTransport {
     };
 
     let inboxUnread = 0;
+    let starredUnread = 0;
     let starredTotal = 0;
+    let archiveUnread = 0;
+    let spamUnread = 0;
+    let trashUnread = 0;
 
     for (const msg of inboxMessages) {
       const bucket = ensureBucket(msg.accountId);
@@ -3791,34 +4068,58 @@ export class BrowserMockTransport implements TuulikTransport {
       if (msg.isStarred) {
         starredTotal += 1;
         bucket.starredTotal += 1;
+        if (!msg.isRead) {
+          starredUnread += 1;
+          bucket.starredUnread = (bucket.starredUnread ?? 0) + 1;
+        }
       }
     }
 
     for (const msg of archivedMessages) {
       const bucket = ensureBucket(msg.accountId);
       bucket.archiveTotal += 1;
+      if (!msg.isRead) {
+        archiveUnread += 1;
+        bucket.archiveUnread = (bucket.archiveUnread ?? 0) + 1;
+      }
       if (msg.isStarred) {
         starredTotal += 1;
         bucket.starredTotal += 1;
+        if (!msg.isRead) {
+          starredUnread += 1;
+          bucket.starredUnread = (bucket.starredUnread ?? 0) + 1;
+        }
       }
     }
 
     for (const msg of spamMessages) {
       const bucket = ensureBucket(msg.accountId);
       bucket.spamTotal += 1;
+      if (!msg.isRead) {
+        spamUnread += 1;
+        bucket.spamUnread = (bucket.spamUnread ?? 0) + 1;
+      }
     }
 
     for (const msg of trashedMessages) {
       const bucket = ensureBucket(msg.accountId);
       bucket.trashTotal += 1;
+      if (!msg.isRead) {
+        trashUnread += 1;
+        bucket.trashUnread = (bucket.trashUnread ?? 0) + 1;
+      }
     }
 
     return {
       inboxUnread,
       inboxTotal: inboxMessages.length,
+      starredUnread,
       starredTotal,
+      archiveUnread,
       archiveTotal: archivedMessages.length,
+      spamUnread,
       spamTotal: spamMessages.length,
+      trashUnread,
       trashTotal: trashedMessages.length,
       byAccount,
     };
@@ -4049,8 +4350,47 @@ export class BrowserMockTransport implements TuulikTransport {
     };
   }
 
+  private activeMockOAuthSessions = new Map<string, () => void>();
+
   async startOAuthLogin(input: StartOAuthLoginInput): Promise<StartOAuthLoginResult> {
-    await wait(this.delayMs);
+    const sid = input.sessionId?.trim();
+    if (sid) {
+      const mockAuthUrl =
+        input.providerId === "outlook"
+          ? "https://login.microsoftonline.com/common/oauth2/v2.0/authorize?client_id=mock&response_type=code"
+          : `https://accounts.google.com/o/oauth2/v2/auth?client_id=mock&login_hint=${encodeURIComponent(input.emailHint ?? "")}`;
+      this.emitDaemonEvent({
+        event: "oauthUrlReady",
+        sessionId: sid,
+        providerId: input.providerId,
+        authUrl: mockAuthUrl,
+      });
+    }
+
+    let cancelledByUser = false;
+    if (sid) {
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(resolve, this.delayMs);
+        this.activeMockOAuthSessions.set(sid, () => {
+          cancelledByUser = true;
+          clearTimeout(timer);
+          resolve();
+        });
+      });
+      this.activeMockOAuthSessions.delete(sid);
+    } else {
+      await wait(this.delayMs);
+    }
+
+    if (cancelledByUser) {
+      return {
+        status: "cancelled",
+        email: null,
+        accessTokenExpiresAt: null,
+        tokenPayloadJson: null,
+        message: "已取消浏览器等待。",
+      };
+    }
     this.maybeThrow("startOAuthLogin");
 
     const providerOverride = this.oauthResultByProvider[input.providerId];
@@ -4097,6 +4437,106 @@ export class BrowserMockTransport implements TuulikTransport {
         ? "已使用自备 OAuth Client ID 完成浏览器 PKCE 授权。"
         : "浏览器 OAuth2 PKCE 授权成功，已获取临时访问令牌。",
     };
+  }
+
+  async cancelOAuthLogin(input: CancelOAuthLoginInput): Promise<CancelOAuthLoginResult> {
+    const cancel = this.activeMockOAuthSessions.get(input.sessionId.trim());
+    if (!cancel) {
+      return { cancelled: false };
+    }
+    cancel();
+    return { cancelled: true };
+  }
+
+  async reauthorizeAccount(input: ReauthorizeAccountInput): Promise<AccountSummary> {
+    await wait(this.delayMs);
+    this.maybeThrow("reauthorizeAccount");
+    const index = this.accounts.findIndex((acc) => acc.id === input.accountId);
+    if (index < 0) {
+      throw new Error(`未找到邮箱账号 ${input.accountId}`);
+    }
+    if (!input.secret.trim()) {
+      throw new Error("授权凭据不能为空");
+    }
+    const current = this.accounts[index]!;
+    const updated: AccountSummary = {
+      ...current,
+      syncStatus: "idle",
+      lastError: null,
+      lastSyncAt: new Date().toISOString(),
+    };
+    this.accounts = this.accounts.map((acc) => (acc.id === current.id ? updated : acc));
+    const nowIso = new Date().toISOString();
+    const credKind =
+      input.authMode === "oauth2Pkce" ? "mailOauthToken" : "mailPassword";
+    const preview = maskMockSecretPreview(input.secret);
+    const credIdx = this.credentials.findIndex((c) => c.id === current.id);
+    if (credIdx >= 0) {
+      this.credentials[credIdx] = {
+        ...this.credentials[credIdx]!,
+        kind: credKind,
+        updatedAt: nowIso,
+        configured: true,
+        maskedPreview: preview,
+      };
+    } else {
+      this.credentials.push({
+        id: current.id,
+        label: `${current.displayName} (${current.email})`,
+        kind: credKind,
+        accountOrProvider: current.email,
+        updatedAt: nowIso,
+        configured: true,
+        maskedPreview: preview,
+      });
+    }
+    this.emitDaemonEvent({
+      event: "accountStateChanged",
+      accountId: updated.id,
+      email: updated.email,
+      state: "idle",
+      syncStatus: "idle",
+      lastSyncAt: updated.lastSyncAt,
+      lastError: null,
+    });
+    return { ...updated };
+  }
+
+  async updateAccount(input: UpdateAccountInput): Promise<AccountSummary> {
+    await wait(this.delayMs);
+    this.maybeThrow("updateAccount");
+    const index = this.accounts.findIndex((acc) => acc.id === input.accountId);
+    if (index < 0) {
+      throw new Error(`未找到邮箱账号 ${input.accountId}`);
+    }
+    const current = this.accounts[index]!;
+    const updated: AccountSummary = {
+      ...current,
+      displayName: input.displayName?.trim() || current.displayName,
+      authMode: input.authMode ?? current.authMode,
+      imapHost: input.imapHost?.trim() || current.imapHost,
+      imapPort: input.imapPort ?? current.imapPort,
+      smtpHost: input.smtpHost?.trim() || current.smtpHost,
+      smtpPort: input.smtpPort ?? current.smtpPort,
+    };
+    this.accounts = this.accounts.map((acc) => (acc.id === current.id ? updated : acc));
+    if (input.secret?.trim()) {
+      const nowIso = new Date().toISOString();
+      const credKind =
+        updated.authMode === "oauth2Pkce" ? "mailOauthToken" : "mailPassword";
+      const preview = maskMockSecretPreview(input.secret.trim());
+      const credIdx = this.credentials.findIndex((c) => c.id === current.id);
+      if (credIdx >= 0) {
+        this.credentials[credIdx] = {
+          ...this.credentials[credIdx]!,
+          kind: credKind,
+          updatedAt: nowIso,
+          configured: true,
+          maskedPreview: preview,
+        };
+      }
+    }
+    return { ...updated };
   }
 
   async deleteAccount(input: DeleteAccountInput): Promise<DeleteAccountResult> {
@@ -4477,6 +4917,702 @@ export class BrowserMockTransport implements TuulikTransport {
       installPath: null,
     };
     return { ...this.cliInstallStatus };
+  }
+
+  private batchTriageCancelled = false;
+  private activeBatchTriageStatus: BatchTriageStatus = {
+    running: false,
+    jobId: null,
+    scope: null,
+    processed: 0,
+    total: 0,
+    succeeded: 0,
+    failed: 0,
+  };
+  private mockComposeDrafts: ComposeDraft[] = [];
+  private mockDraftSeq = 1;
+
+  async getBatchTriageStatus(): Promise<BatchTriageStatus> {
+    return { ...this.activeBatchTriageStatus };
+  }
+
+  async triageAllMessages(
+    input: TriageAllMessagesInput = {},
+  ): Promise<TriageAllMessagesResult> {
+    await wait(this.delayMs);
+    this.maybeThrow("triageAllMessages");
+    const gen = this.aiConfig.generativeSlot;
+    const l2Ready =
+      gen.provider === "aiCli"
+        ? Boolean(gen.cliCommand?.trim() || gen.cliPreset !== "custom")
+        : Boolean(
+            gen.endpoint.trim() &&
+              gen.model.trim() &&
+              (gen.credentialId || gen.endpoint.includes("127.0.0.1") || gen.endpoint.includes("localhost")),
+          );
+    const l1Ready =
+      this.aiConfig.decisionSlot.enabled &&
+      this.aiConfig.decisionSlot.provider !== "disabled" &&
+      Boolean(this.aiConfig.decisionSlot.endpoint.trim());
+    if (!l1Ready && !l2Ready) {
+      return {
+        started: false,
+        jobId: null,
+        total: 0,
+        aiConfigured: false,
+        message: "尚未配置 AI 模型，请前往设置配置生成式模型或本地 Laya 模型后再试。",
+      };
+    }
+
+    const scopeAccount = normalizeMockAccountId(input.accountId);
+    const scope: BatchTriageScope =
+      input.scope ?? (input.includeAlreadyTriaged ? "all" : "unclassified");
+    const candidates = this.messages.filter((msg) => {
+      if (msg.folderRole !== "inbox") {
+        return false;
+      }
+      if (scopeAccount && msg.accountId !== scopeAccount) {
+        return false;
+      }
+      if (scope === "unread") {
+        return !msg.isRead;
+      }
+      if (scope === "unclassified") {
+        return !msg.categoryId.trim();
+      }
+      return true;
+    });
+    const total = candidates.length;
+    if (total === 0) {
+      return {
+        started: false,
+        jobId: null,
+        total: 0,
+        aiConfigured: true,
+        message: "当前没有需要分类的邮件。",
+      };
+    }
+
+    const jobId = `mock-triage-${Date.now()}`;
+    this.batchTriageCancelled = false;
+    this.activeBatchTriageStatus = {
+      running: true,
+      jobId,
+      scope,
+      processed: 0,
+      total,
+      succeeded: 0,
+      failed: 0,
+    };
+    this.emitDaemonEvent({
+      event: "batchTriageProgress",
+      jobId,
+      processed: 0,
+      total,
+      succeeded: 0,
+      failed: 0,
+      done: false,
+      cancelled: false,
+      error: null,
+    });
+
+    setTimeout(() => {
+      let processed = 0;
+      let succeeded = 0;
+      for (const msg of candidates) {
+        if (this.batchTriageCancelled) {
+          break;
+        }
+        if (!msg.categoryId.trim()) {
+          msg.categoryId = l1Ready ? "work" : "work";
+        }
+        processed += 1;
+        succeeded += 1;
+      }
+      this.activeBatchTriageStatus = {
+        running: false,
+        jobId: null,
+        scope: null,
+        processed: 0,
+        total: 0,
+        succeeded: 0,
+        failed: 0,
+      };
+      this.emitDaemonEvent({
+        event: "batchTriageProgress",
+        jobId,
+        processed,
+        total,
+        succeeded,
+        failed: 0,
+        done: true,
+        cancelled: this.batchTriageCancelled,
+        error: null,
+      });
+    }, 120);
+
+    return {
+      started: true,
+      jobId,
+      total,
+      aiConfigured: true,
+      message: `已启动 ${total} 封邮件的后台 AI 分类`,
+    };
+  }
+
+  async cancelBatchTriage(): Promise<CancelBatchTriageResult> {
+    this.batchTriageCancelled = true;
+    this.activeBatchTriageStatus = {
+      running: false,
+      jobId: null,
+      scope: null,
+      processed: 0,
+      total: 0,
+      succeeded: 0,
+      failed: 0,
+    };
+    return { cancelled: true };
+  }
+
+  private mockLayaStatus: LayaRuntimeStatus = {
+    installed: false,
+    running: false,
+    downloading: false,
+    variant: null,
+    endpoint: "http://127.0.0.1:18421",
+    modelName: "laya-multilingual-onnx-int8",
+    diskBytes: 0,
+    ortReady: false,
+    lastError: null,
+    progressStage: null,
+    progressPercent: null,
+    downloadedBytes: null,
+    totalBytes: null,
+  };
+  private mockLayaCancelled = false;
+
+  async getLayaRuntimeStatus(): Promise<LayaRuntimeStatus> {
+    await wait(this.delayMs);
+    this.maybeThrow("getLayaRuntimeStatus");
+    return { ...this.mockLayaStatus };
+  }
+
+  async downloadLayaModel(
+    input: DownloadLayaModelInput = {},
+  ): Promise<DownloadLayaModelResult> {
+    await wait(this.delayMs);
+    this.maybeThrow("downloadLayaModel");
+    if (this.mockLayaStatus.downloading) {
+      return { started: false, message: "已有 Laya 模型下载任务正在进行中" };
+    }
+    const variant = input.variant ?? "int8";
+    const modelName =
+      variant === "fp32"
+        ? "laya-multilingual-onnx-fp32"
+        : "laya-multilingual-onnx-int8";
+    this.mockLayaCancelled = false;
+    this.mockLayaStatus = {
+      ...this.mockLayaStatus,
+      downloading: true,
+      variant,
+      modelName,
+      lastError: null,
+      progressStage: "model",
+      progressPercent: 15,
+      downloadedBytes: 0,
+      totalBytes: variant === "fp32" ? 1_290_688_971 : 325_734_062,
+    };
+    this.emitDaemonEvent({
+      event: "layaDownloadProgress",
+      stage: "model",
+      downloadedBytes: 0,
+      totalBytes: variant === "fp32" ? 1_290_688_971 : 325_734_062,
+      percent: 15,
+      done: false,
+      error: null,
+    });
+    setTimeout(() => {
+      if (this.mockLayaCancelled) {
+        this.mockLayaStatus = {
+          ...this.mockLayaStatus,
+          downloading: false,
+          lastError: null,
+          progressStage: null,
+          progressPercent: null,
+          downloadedBytes: null,
+          totalBytes: null,
+        };
+        this.emitDaemonEvent({
+          event: "layaDownloadProgress",
+          stage: "cancelled",
+          downloadedBytes: 0,
+          totalBytes: null,
+          percent: 0,
+          done: true,
+          error: null,
+        });
+        return;
+      }
+      this.mockLayaStatus = {
+        installed: true,
+        running: true,
+        downloading: false,
+        variant,
+        endpoint: "http://127.0.0.1:18421",
+        modelName,
+        diskBytes: variant === "fp32" ? 1_365_000_000 : 395_000_000,
+        ortReady: true,
+        lastError: null,
+        progressStage: null,
+        progressPercent: null,
+        downloadedBytes: null,
+        totalBytes: null,
+      };
+      this.aiConfig = {
+        ...this.aiConfig,
+        decisionSlot: {
+          ...this.aiConfig.decisionSlot,
+          enabled: true,
+          provider: "layaLocal",
+          endpoint: "http://127.0.0.1:18421",
+          model: modelName,
+        },
+      };
+      this.emitDaemonEvent({
+        event: "layaDownloadProgress",
+        stage: "ready",
+        downloadedBytes: 0,
+        totalBytes: null,
+        percent: 100,
+        done: true,
+        error: null,
+      });
+    }, 120);
+
+    return {
+      started: true,
+      message: "已开始下载 Laya 本地模型与运行时",
+    };
+  }
+
+  async cancelLayaDownload(): Promise<CancelLayaDownloadResult> {
+    this.mockLayaCancelled = true;
+    return { cancelled: this.mockLayaStatus.downloading };
+  }
+
+  async deleteLayaModel(): Promise<DeleteLayaModelResult> {
+    await wait(this.delayMs);
+    this.maybeThrow("deleteLayaModel");
+    const wasInstalled = this.mockLayaStatus.installed || this.mockLayaStatus.ortReady;
+    this.mockLayaStatus = {
+      installed: false,
+      running: false,
+      downloading: false,
+      variant: null,
+      endpoint: "http://127.0.0.1:18421",
+      modelName: "laya-multilingual-onnx-int8",
+      diskBytes: 0,
+      ortReady: false,
+      lastError: null,
+      progressStage: null,
+      progressPercent: null,
+      downloadedBytes: null,
+      totalBytes: null,
+    };
+    if (this.aiConfig.decisionSlot.provider === "layaLocal") {
+      this.aiConfig = {
+        ...this.aiConfig,
+        decisionSlot: {
+          ...this.aiConfig.decisionSlot,
+          enabled: false,
+        },
+      };
+    }
+    return { deleted: wasInstalled };
+  }
+
+  private mockMcpIntegrations: McpIntegrationsList = {
+    cliInstalled: true,
+    cliCommandName: "tuulik",
+    platform: "macos",
+    items: [
+      {
+        id: "agy",
+        name: "Antigravity (AGY)",
+        mode: "plugin",
+        detected: true,
+        installed: false,
+        configPath: "~/.gemini/config/plugins/tuulik/mcp_config.json",
+        pluginPath: "~/.gemini/config/plugins/tuulik",
+        commandPreview: "tuulik mcp",
+      },
+      {
+        id: "claude-code",
+        name: "Claude Code",
+        mode: "plugin",
+        detected: true,
+        installed: false,
+        configPath: "~/.claude.json",
+        pluginPath: "~/.claude/skills/tuulik",
+        commandPreview: "tuulik mcp",
+      },
+      {
+        id: "codex",
+        name: "OpenAI Codex CLI",
+        mode: "plugin",
+        detected: true,
+        installed: false,
+        configPath: "~/.codex/config.toml",
+        pluginPath: "~/.codex/skills/tuulik",
+        commandPreview: "tuulik mcp",
+      },
+      {
+        id: "cursor",
+        name: "Cursor",
+        mode: "plugin",
+        detected: false,
+        installed: false,
+        configPath: "~/.cursor/mcp.json",
+        pluginPath: "~/.cursor/skills/tuulik",
+        commandPreview: "tuulik mcp",
+      },
+      {
+        id: "codebuddy",
+        name: "CodeBuddy",
+        mode: "plugin",
+        detected: false,
+        installed: false,
+        configPath: "~/.codebuddy/mcp.json",
+        pluginPath: "~/.codebuddy/skills/tuulik",
+        commandPreview: "tuulik mcp",
+      },
+      {
+        id: "gemini-cli",
+        name: "Gemini CLI",
+        mode: "plugin",
+        detected: true,
+        installed: false,
+        configPath: "~/.gemini/extensions/tuulik/gemini-extension.json",
+        pluginPath: "~/.gemini/extensions/tuulik",
+        commandPreview: "tuulik mcp",
+      },
+      {
+        id: "trae",
+        name: "Trae",
+        mode: "mcpAndSkill",
+        detected: false,
+        installed: false,
+        configPath: "~/.trae/mcp.json",
+        pluginPath: "~/.trae/skills/tuulik",
+        commandPreview: "tuulik mcp",
+      },
+      {
+        id: "kiro",
+        name: "Kiro",
+        mode: "mcpAndSkill",
+        detected: false,
+        installed: false,
+        configPath: "~/.kiro/settings/mcp.json",
+        pluginPath: "~/.kiro/skills/tuulik",
+        commandPreview: "tuulik mcp",
+      },
+      {
+        id: "claude-desktop",
+        name: "Claude Desktop",
+        mode: "mcpConfig",
+        detected: true,
+        installed: false,
+        configPath:
+          "~/Library/Application Support/Claude/claude_desktop_config.json",
+        pluginPath: null,
+        commandPreview: "tuulik mcp",
+      },
+      {
+        id: "windsurf",
+        name: "Windsurf",
+        mode: "mcpConfig",
+        detected: false,
+        installed: false,
+        configPath: "~/.codeium/windsurf/mcp_config.json",
+        pluginPath: null,
+        commandPreview: "tuulik mcp",
+      },
+      {
+        id: "opencode",
+        name: "OpenCode",
+        mode: "mcpConfig",
+        detected: false,
+        installed: false,
+        configPath: "~/.config/opencode/opencode.json",
+        pluginPath: null,
+        commandPreview: "tuulik mcp",
+      },
+      {
+        id: "vscode",
+        name: "VS Code",
+        mode: "mcpConfig",
+        detected: true,
+        installed: false,
+        configPath: "~/Library/Application Support/Code/User/mcp.json",
+        pluginPath: null,
+        commandPreview: "tuulik mcp",
+      },
+      {
+        id: "zed",
+        name: "Zed",
+        mode: "mcpConfig",
+        detected: false,
+        installed: false,
+        configPath: "~/.config/zed/settings.json",
+        pluginPath: null,
+        commandPreview: "tuulik mcp",
+      },
+    ],
+    tools: [
+      {
+        name: "list_accounts",
+        tier: "l1ReadOnly",
+        description: "List configured accounts without credentials",
+      },
+      {
+        name: "list_categories",
+        tier: "l1ReadOnly",
+        description: "List categories with urgency and counts",
+      },
+      {
+        name: "search_messages",
+        tier: "l1ReadOnly",
+        description: "Search messages via SQLite FTS5",
+      },
+      {
+        name: "get_message",
+        tier: "l1ReadOnly",
+        description: "Read sanitized message content and metadata",
+      },
+      {
+        name: "get_digest_summary",
+        tier: "l1ReadOnly",
+        description: "Read aggregated digest summary for a window",
+      },
+      {
+        name: "list_rules",
+        tier: "l1ReadOnly",
+        description: "List L0 rules, correction memories, and proposals",
+      },
+      {
+        name: "get_analysis_stats",
+        tier: "l1ReadOnly",
+        description: "Read L0 hit rate and AI telemetry",
+      },
+      {
+        name: "plan_cleanup",
+        tier: "l1ReadOnly",
+        description: "Dry-run cleanup plan excluding starred/whitelisted mail",
+      },
+      {
+        name: "list_pending_approvals",
+        tier: "l1ReadOnly",
+        description: "List high-risk proposals queued for batched review",
+      },
+      {
+        name: "create_category",
+        tier: "l2ReversibleWrite",
+        description: "Create a custom email category",
+      },
+      {
+        name: "classify_messages",
+        tier: "l2ReversibleWrite",
+        description: "Reclassify messages with audit trail",
+      },
+      {
+        name: "mark_rule",
+        tier: "l2ReversibleWrite",
+        description: "Record an L0 rule or semantic correction memory",
+      },
+      {
+        name: "archive_messages",
+        tier: "l2ReversibleWrite",
+        description: "Reversibly archive messages",
+      },
+      {
+        name: "trash_messages",
+        tier: "l2ReversibleWrite",
+        description: "Reversibly move non-protected messages to trash",
+      },
+      {
+        name: "update_category",
+        tier: "l3HighRiskApproval",
+        description: "Queue category update for human confirmation",
+      },
+      {
+        name: "delete_category",
+        tier: "l3HighRiskApproval",
+        description: "Queue category deletion for human confirmation",
+      },
+      {
+        name: "expunge_messages",
+        tier: "l3HighRiskApproval",
+        description: "Queue permanent expunge for human confirmation",
+      },
+      {
+        name: "bulk_cross_category_delete",
+        tier: "l3HighRiskApproval",
+        description: "Delete messages across multiple categories",
+      },
+      {
+        name: "high_risk_unsubscribe",
+        tier: "l3HighRiskApproval",
+        description: "Execute high-risk external unsubscribe or outbound action",
+      },
+    ],
+  };
+
+  async listMcpIntegrations(): Promise<McpIntegrationsList> {
+    await wait(this.delayMs);
+    this.maybeThrow("listMcpIntegrations");
+    return {
+      ...this.mockMcpIntegrations,
+      items: this.mockMcpIntegrations.items.map((item) => ({ ...item })),
+      tools: this.mockMcpIntegrations.tools.map((tool) => ({ ...tool })),
+    };
+  }
+
+  async installMcpIntegration(clientId: string): Promise<McpIntegrationItem> {
+    await wait(this.delayMs);
+    this.maybeThrow("installMcpIntegration");
+    const target = this.mockMcpIntegrations.items.find(
+      (item) => item.id === clientId,
+    );
+    if (!target) {
+      throw new Error(`unknown MCP integration client \`${clientId}\``);
+    }
+    target.installed = true;
+    return { ...target };
+  }
+
+  async uninstallMcpIntegration(clientId: string): Promise<McpIntegrationItem> {
+    await wait(this.delayMs);
+    this.maybeThrow("uninstallMcpIntegration");
+    const target = this.mockMcpIntegrations.items.find(
+      (item) => item.id === clientId,
+    );
+    if (!target) {
+      throw new Error(`unknown MCP integration client \`${clientId}\``);
+    }
+    target.installed = false;
+    return { ...target };
+  }
+
+  async openExternalUrl(url: string): Promise<void> {
+    await wait(this.delayMs);
+    this.maybeThrow("openExternalUrl");
+    if (typeof window !== "undefined" && typeof window.open === "function") {
+      window.open(url, "_blank", "noopener,noreferrer");
+    }
+  }
+
+  async listComposeDrafts(): Promise<ComposeDraft[]> {
+    await wait(this.delayMs);
+    this.maybeThrow("listComposeDrafts");
+    return this.mockComposeDrafts.map((d) => ({
+      ...d,
+      to: [...d.to],
+      cc: [...d.cc],
+      bcc: [...d.bcc],
+      attachments: d.attachments.map((a) => ({ ...a })),
+    }));
+  }
+
+  async saveComposeDraft(input: SaveComposeDraftInput): Promise<ComposeDraft> {
+    await wait(this.delayMs);
+    this.maybeThrow("saveComposeDraft");
+    const nowIso = new Date().toISOString();
+    const id = input.id?.trim() || `draft-mock-${this.mockDraftSeq++}`;
+    const existing = this.mockComposeDrafts.find((d) => d.id === id);
+    const next: ComposeDraft = {
+      id,
+      accountId: input.accountId,
+      to: [...input.to],
+      cc: [...input.cc],
+      bcc: [...input.bcc],
+      subject: input.subject,
+      bodyHtml: input.bodyHtml,
+      bodyText: input.bodyText,
+      attachments: input.attachments.map((a: ComposeAttachment) => ({ ...a })),
+      updatedAt: nowIso,
+      createdAt: existing?.createdAt ?? nowIso,
+    };
+    this.mockComposeDrafts = [
+      next,
+      ...this.mockComposeDrafts.filter((d) => d.id !== id),
+    ];
+    return { ...next };
+  }
+
+  async deleteComposeDraft(
+    input: DeleteComposeDraftInput,
+  ): Promise<DeleteComposeDraftResult> {
+    await wait(this.delayMs);
+    this.maybeThrow("deleteComposeDraft");
+    const before = this.mockComposeDrafts.length;
+    this.mockComposeDrafts = this.mockComposeDrafts.filter(
+      (d) => d.id !== input.draftId,
+    );
+    return { deleted: this.mockComposeDrafts.length < before };
+  }
+
+  async sendMail(input: SendMailInput): Promise<SendMailResult> {
+    await wait(this.delayMs);
+    this.maybeThrow("sendMail");
+    const recipients = [...input.to, ...input.cc, ...input.bcc].filter((s) =>
+      s.trim(),
+    );
+    if (recipients.length === 0) {
+      throw new Error("请至少填写一位收件人");
+    }
+    let deletedDraftId: string | null = null;
+    if (input.draftId?.trim()) {
+      const before = this.mockComposeDrafts.length;
+      this.mockComposeDrafts = this.mockComposeDrafts.filter(
+        (d) => d.id !== input.draftId,
+      );
+      if (this.mockComposeDrafts.length < before) {
+        deletedDraftId = input.draftId;
+      }
+    }
+    return {
+      sent: true,
+      rfcMessageId: `<tuulik-compose-${Date.now()}@tuulik.local>`,
+      smtpResponse: "250 2.0.0 Ok: queued",
+      deletedDraftId,
+    };
+  }
+
+  async downloadMessageAttachment(
+    input: DownloadMessageAttachmentInput,
+  ): Promise<DownloadMessageAttachmentResult> {
+    await wait(this.delayMs);
+    this.maybeThrow("downloadMessageAttachment");
+    const msg =
+      this.messages.find((m) => m.id === input.messageId) ??
+      this.archivedMessages.find((m) => m.id === input.messageId) ??
+      this.spamMessages.find((m) => m.id === input.messageId) ??
+      this.trashedMessages.find((m) => m.id === input.messageId);
+    const meta = msg?.attachments.find((a) => a.id === input.attachmentId);
+    const filename = meta?.filename || "attachment.txt";
+    const mimeType = meta?.mimeType || "text/plain";
+    const content = `Tuulik Mock Attachment: ${filename} (${input.messageId}/${input.attachmentId})`;
+    const dataBase64 =
+      typeof btoa === "function"
+        ? btoa(unescape(encodeURIComponent(content)))
+        : Buffer.from(content, "utf-8").toString("base64");
+    return {
+      filename,
+      mimeType,
+      sizeBytes: content.length,
+      dataBase64,
+      savedPath: null,
+    };
   }
 }
 

@@ -38,42 +38,51 @@ use tuulik_core::{
     AnalysisStatsDto, ApprovalDecisionDto, ApprovalPolicyDto,
     ApprovalProposalSummaryDto, ApprovalReviewTrigger, AuthenticateAcpRequest,
     AuthenticateAcpResponseDto, AutostartStatusDto, BatchApprovalItemResultDto,
-    BatchApprovalResultStatus, CategorySummaryDto, CleanupPlanDto, CoreError,
-    CreateAccountRequest, CreateCategoryRequest, CredentialKind,
-    CredentialSummaryDto, DaemonStatusDto, DeleteAccountRequest,
-    DeleteAccountResponseDto, DeleteCategoryRequest, DeleteCategoryResponseDto,
-    DeleteCredentialRequest, DeleteCredentialResponse, DeleteRuleRequest,
+    BatchApprovalResultStatus, BatchTriageStatusDto,
+    CancelBatchTriageResponseDto, CancelLayaDownloadResponseDto,
+    CancelOAuthLoginRequest, CancelOAuthLoginResponseDto, CategorySummaryDto,
+    CleanupPlanDto, ComposeDraftDto, CoreError, CreateAccountRequest,
+    CreateCategoryRequest, CredentialKind, CredentialSummaryDto,
+    DEFAULT_LAYA_ENDPOINT, DaemonStatusDto, DecisionSlotProvider,
+    DeleteAccountRequest, DeleteAccountResponseDto, DeleteCategoryRequest,
+    DeleteCategoryResponseDto, DeleteComposeDraftRequest,
+    DeleteComposeDraftResponseDto, DeleteCredentialRequest,
+    DeleteCredentialResponse, DeleteLayaModelResponseDto, DeleteRuleRequest,
     DeleteRuleResponseDto, DetectMailProviderRequest,
-    DistillationRunSummaryDto, DistillationTier, ExecuteCleanupRequest,
+    DistillationRunSummaryDto, DistillationTier, DownloadAttachmentRequest,
+    DownloadAttachmentResponseDto, DownloadLayaModelRequest,
+    DownloadLayaModelResponseDto, ExecuteCleanupRequest,
     ExecuteCleanupResponseDto, FailedReplyDraftDto, FolderCountsDto,
     GetAnalysisStatsRequest, GetFolderCountsRequest, GetMessageDetailRequest,
-    GetOutboundReplyRequest, ListAiModelsRequest, ListAiModelsResponseDto,
-    ListAuditLogsRequest, ListAuditLogsResponseDto, ListDigestBatchRequest,
-    ListDigestBatchResponseDto, ListDistillationRunsRequest,
-    ListDistillationRunsResponseDto, ListFolderSyncStatesRequest,
-    ListFolderSyncStatesResponseDto, ListMessagesRequest,
-    MarkMessageReadRequest, MarkMessageReadResponseDto,
+    GetOutboundReplyRequest, LayaRuntimeStatusDto, ListAiModelsRequest,
+    ListAiModelsResponseDto, ListAuditLogsRequest, ListAuditLogsResponseDto,
+    ListDigestBatchRequest, ListDigestBatchResponseDto,
+    ListDistillationRunsRequest, ListDistillationRunsResponseDto,
+    ListFolderSyncStatesRequest, ListFolderSyncStatesResponseDto,
+    ListMessagesRequest, MarkMessageReadRequest, MarkMessageReadResponseDto,
     MarkMessageTriageRequest, MarkMessageTriageResponseDto, MarkNotSpamRequest,
     McpAccessMode, McpToolError, McpUnsubscribePrepareOutcome,
     MessageDetailDto, MessageFolderActionResponseDto, MessageListResponseDto,
     MessageSearchHitDto, MessageUnsubscribeInfo, NotificationPolicyDto,
     OAuthLoginStatus, PlanCleanupRequest, ProbeAcpConnectionResponseDto,
     ProbeAiSlotRequest, ProbeAiSlotResponseDto, ProviderDetectionDto,
-    RecordMessageBehaviorRequest, RecordMessageBehaviorResponseDto,
-    RenderMessageHtmlRequest, RenderedMessageHtmlDto, ReportSpamRequest,
-    ResolveApprovalBatchRequest, ResolveApprovalBatchResponseDto,
-    RestoreMessagesRequest, RollbackDistillationRunRequest,
-    RollbackDistillationRunResponseDto, RulesListResponseDto,
-    RunDistillationRequest, SaveApprovalPolicyRequest, SaveCredentialRequest,
-    SearchMessagesRequest, SendQuickReplyRequest, SendQuickReplyResponseDto,
-    SetAutostartEnabledRequest, SetMessageStarredRequest,
-    SetMessageStarredResponseDto, StartOAuthLoginRequest,
-    StartOAuthLoginResponseDto, TestAccountConnectionRequest,
-    TestAccountConnectionResponseDto, TraySyncSummaryDto,
+    ReauthorizeAccountRequest, RecordMessageBehaviorRequest,
+    RecordMessageBehaviorResponseDto, RenderMessageHtmlRequest,
+    RenderedMessageHtmlDto, ReportSpamRequest, ResolveApprovalBatchRequest,
+    ResolveApprovalBatchResponseDto, RestoreMessagesRequest,
+    RollbackDistillationRunRequest, RollbackDistillationRunResponseDto,
+    RulesListResponseDto, RunDistillationRequest, SaveApprovalPolicyRequest,
+    SaveComposeDraftRequest, SaveCredentialRequest, SearchMessagesRequest,
+    SendMailRequest, SendMailResponseDto, SendQuickReplyRequest,
+    SendQuickReplyResponseDto, SetAutostartEnabledRequest,
+    SetMessageStarredRequest, SetMessageStarredResponseDto,
+    StartOAuthLoginRequest, StartOAuthLoginResponseDto,
+    TestAccountConnectionRequest, TestAccountConnectionResponseDto,
+    TraySyncSummaryDto, TriageAllMessagesRequest, TriageAllMessagesResponseDto,
     TriggerAccountSyncRequest, TriggerSyncResponseDto, TuulikService,
     UndoAuditActionRequest, UndoAuditActionResponseDto, UnsubscribeMethod,
     UnsubscribeSenderRequest, UnsubscribeSenderResponseDto, UnsubscribeStatus,
-    UpdateCategoryRequest, write_atomic_private,
+    UpdateAccountRequest, UpdateCategoryRequest, write_atomic_private,
 };
 use tuulik_mail::{
     DEFAULT_OAUTH_CALLBACK_TIMEOUT, DEFAULT_SMTP_SEND_TIMEOUT,
@@ -88,7 +97,10 @@ use crate::account_probe::{
 };
 use crate::acp_dispatcher::{AcpDispatchEvent, AcpDispatcher};
 use crate::approval_scheduler::ApprovalGuiLauncher;
-use crate::distill_scheduler::DistillSchedulerHandle;
+use crate::distill_scheduler::{
+    DistillSchedulerHandle, LiveL2ProfileSynthesizer,
+    run_distillation_with_synthesizer,
+};
 use crate::lock::ensure_private_dir;
 use crate::oauth_login::{LiveOAuthLoginRunner, OAuthLoginRunner};
 use crate::platform::{DesktopEnv, DesktopOs};
@@ -576,7 +588,32 @@ pub struct IpcDispatcher {
     oauth_login_runner: Arc<dyn OAuthLoginRunner>,
     approval_gui_launcher: Option<Arc<dyn ApprovalGuiLauncher>>,
     acp_dispatcher: Option<AcpDispatcher>,
+    laya_manager: Option<Arc<crate::laya_manager::LayaManager>>,
     in_flight_unsubscribes: Arc<Mutex<HashSet<String>>>,
+    batch_triage_state: Arc<Mutex<Option<ActiveBatchTriage>>>,
+    attachment_cache_dir: Option<PathBuf>,
+}
+
+#[derive(Clone, Debug)]
+struct ActiveBatchTriage {
+    job_id: String,
+    cancel: tuulik_ai::CancelToken,
+    status: Arc<Mutex<BatchTriageStatusDto>>,
+}
+
+struct ActiveBatchTriageGuard {
+    state: Arc<Mutex<Option<ActiveBatchTriage>>>,
+    job_id: String,
+}
+
+impl Drop for ActiveBatchTriageGuard {
+    fn drop(&mut self) {
+        if let Ok(mut guard) = self.state.lock()
+            && guard.as_ref().is_some_and(|a| a.job_id == self.job_id)
+        {
+            *guard = None;
+        }
+    }
 }
 
 struct InFlightProposalGuard {
@@ -637,7 +674,10 @@ impl IpcDispatcher {
             oauth_login_runner: Arc::new(LiveOAuthLoginRunner::new()),
             approval_gui_launcher: None,
             acp_dispatcher: None,
+            laya_manager: None,
             in_flight_unsubscribes: Arc::new(Mutex::new(HashSet::new())),
+            batch_triage_state: Arc::new(Mutex::new(None)),
+            attachment_cache_dir: None,
         }
     }
 
@@ -663,7 +703,10 @@ impl IpcDispatcher {
             oauth_login_runner: Arc::new(LiveOAuthLoginRunner::new()),
             approval_gui_launcher: None,
             acp_dispatcher: None,
+            laya_manager: None,
             in_flight_unsubscribes: Arc::new(Mutex::new(HashSet::new())),
+            batch_triage_state: Arc::new(Mutex::new(None)),
+            attachment_cache_dir: None,
         }
     }
 
@@ -723,6 +766,19 @@ impl IpcDispatcher {
         self
     }
 
+    /// Override the directory where fetched message attachments are cached.
+    #[must_use]
+    pub fn with_attachment_cache_dir(mut self, dir: PathBuf) -> Self {
+        self.attachment_cache_dir = Some(dir);
+        self
+    }
+
+    fn resolved_attachment_cache_dir(&self) -> PathBuf {
+        self.attachment_cache_dir
+            .clone()
+            .unwrap_or_else(|| std::env::temp_dir().join("tuulik-attachments"))
+    }
+
     /// Attach a [`DaemonEventBus`] for publishing IPC-triggered runtime events
     /// (such as [`DaemonEvent::QuickReplyResult`]) even when supervisor is
     /// disabled.
@@ -773,6 +829,24 @@ impl IpcDispatcher {
     pub fn with_acp_dispatcher(mut self, acp: AcpDispatcher) -> Self {
         self.acp_dispatcher = Some(acp);
         self
+    }
+
+    /// Attach a [`crate::laya_manager::LayaManager`] to manage zero-Python
+    /// in-process Laya ONNX weights and loopback serving.
+    #[must_use]
+    pub fn with_laya_manager(
+        mut self,
+        manager: Arc<crate::laya_manager::LayaManager>,
+    ) -> Self {
+        self.laya_manager = Some(manager);
+        self
+    }
+
+    /// Stop any background Laya server or active download during daemon shutdown.
+    pub fn shutdown_laya(&self) {
+        if let Some(mgr) = &self.laya_manager {
+            mgr.shutdown();
+        }
     }
 
     fn emit_acp_mutation(&self, update_kind: &str, message_ids: Vec<String>) {
@@ -1026,6 +1100,30 @@ impl IpcDispatcher {
         self.service.delete_account(account_id)
     }
 
+    pub fn reauthorize_account(
+        &self,
+        req: &ReauthorizeAccountRequest,
+    ) -> Result<AccountSummaryDto, CoreError> {
+        let mut summary = self.service.reauthorize_account(req)?;
+        if let Some(sup) = &self.supervisor {
+            sup.notify_reauthorized(&summary.id);
+            sup.overlay_accounts(std::slice::from_mut(&mut summary));
+        }
+        Ok(summary)
+    }
+
+    pub fn update_account(
+        &self,
+        req: &UpdateAccountRequest,
+    ) -> Result<AccountSummaryDto, CoreError> {
+        let mut summary = self.service.update_account(req)?;
+        if let Some(sup) = &self.supervisor {
+            sup.notify_reauthorized(&summary.id);
+            sup.overlay_accounts(std::slice::from_mut(&mut summary));
+        }
+        Ok(summary)
+    }
+
     pub fn trigger_account_sync(
         &self,
         account_id: Option<&str>,
@@ -1186,15 +1284,19 @@ impl IpcDispatcher {
         &self,
         req: &StartOAuthLoginRequest,
     ) -> StartOAuthLoginResponseDto {
-        self.oauth_login_runner.start_oauth_login(req).await
+        self.oauth_login_runner
+            .start_oauth_login_with_events(req, self.active_event_bus())
+            .await
     }
 
     pub fn start_oauth_login(
         &self,
         req: &StartOAuthLoginRequest,
     ) -> StartOAuthLoginResponseDto {
-        match block_on_isolated(self.oauth_login_runner.start_oauth_login(req))
-        {
+        match block_on_isolated(
+            self.oauth_login_runner
+                .start_oauth_login_with_events(req, self.active_event_bus()),
+        ) {
             Ok(resp) => resp,
             Err(err) => StartOAuthLoginResponseDto {
                 status: OAuthLoginStatus::Failed,
@@ -1208,6 +1310,15 @@ impl IpcDispatcher {
         }
     }
 
+    pub fn cancel_oauth_login(
+        &self,
+        session_id: &str,
+    ) -> CancelOAuthLoginResponseDto {
+        CancelOAuthLoginResponseDto {
+            cancelled: self.oauth_login_runner.cancel_oauth_login(session_id),
+        }
+    }
+
     pub fn get_ai_config(&self) -> Result<AiEngineConfigDto, CoreError> {
         self.service.get_ai_config()
     }
@@ -1216,7 +1327,79 @@ impl IpcDispatcher {
         &self,
         config: &AiEngineConfigDto,
     ) -> Result<AiEngineConfigDto, CoreError> {
-        self.service.save_ai_config(config)
+        let saved = self.service.save_ai_config(config)?;
+        if let Some(mgr) = &self.laya_manager {
+            if saved.decision_slot.enabled
+                && saved.decision_slot.provider
+                    == DecisionSlotProvider::LayaLocal
+            {
+                if let Err(err) = mgr.ensure_server_started() {
+                    tracing::debug!(
+                        error = %err,
+                        "Laya ONNX server not started on config save"
+                    );
+                }
+            } else {
+                mgr.stop_server();
+            }
+        }
+        Ok(saved)
+    }
+
+    pub fn get_laya_runtime_status(&self) -> LayaRuntimeStatusDto {
+        if let Some(mgr) = &self.laya_manager {
+            mgr.status()
+        } else {
+            LayaRuntimeStatusDto {
+                installed: false,
+                running: false,
+                downloading: false,
+                variant: None,
+                endpoint: DEFAULT_LAYA_ENDPOINT.to_owned(),
+                model_name: tuulik_core::DEFAULT_LAYA_MODEL.to_owned(),
+                disk_bytes: 0,
+                ort_ready: false,
+                last_error: None,
+                progress_stage: None,
+                progress_percent: None,
+                downloaded_bytes: None,
+                total_bytes: None,
+            }
+        }
+    }
+
+    pub fn download_laya_model(
+        &self,
+        req: &DownloadLayaModelRequest,
+    ) -> DownloadLayaModelResponseDto {
+        if let Some(mgr) = &self.laya_manager {
+            mgr.start_download(req)
+        } else {
+            DownloadLayaModelResponseDto {
+                started: false,
+                message: "Laya manager is not initialized in this runtime"
+                    .to_owned(),
+            }
+        }
+    }
+
+    pub fn cancel_laya_download(&self) -> CancelLayaDownloadResponseDto {
+        CancelLayaDownloadResponseDto {
+            cancelled: self
+                .laya_manager
+                .as_ref()
+                .is_some_and(|mgr| mgr.cancel_download().cancelled),
+        }
+    }
+
+    pub fn delete_laya_model(
+        &self,
+    ) -> Result<DeleteLayaModelResponseDto, CoreError> {
+        if let Some(mgr) = &self.laya_manager {
+            mgr.delete_model().map_err(CoreError::Adapter)
+        } else {
+            Ok(DeleteLayaModelResponseDto { deleted: false })
+        }
     }
 
     pub fn probe_ai_slot(
@@ -1311,6 +1494,280 @@ impl IpcDispatcher {
             DEFAULT_PROBE_TIMEOUT,
         )
         .map_err(|err| CoreError::InvalidInput(err.to_string()))
+    }
+
+    pub fn triage_all_messages(
+        &self,
+        req: &TriageAllMessagesRequest,
+    ) -> Result<TriageAllMessagesResponseDto, CoreError> {
+        {
+            let guard = self.batch_triage_state.lock().map_err(|_| {
+                CoreError::Adapter("batch triage lock poisoned".to_owned())
+            })?;
+            if let Some(active) = guard.as_ref() {
+                return Ok(TriageAllMessagesResponseDto {
+                    started: false,
+                    job_id: Some(active.job_id.clone()),
+                    total: 0,
+                    ai_configured: true,
+                    message: "已有批量 AI 分类任务正在运行".to_owned(),
+                });
+            }
+        }
+
+        if !crate::triage_pipeline::is_ai_configured_for_triage(&self.service)?
+        {
+            return Ok(TriageAllMessagesResponseDto {
+                started: false,
+                job_id: None,
+                total: 0,
+                ai_configured: false,
+                message:
+                    "尚未配置 AI 模型，请前往设置配置生成式模型或本地 Laya 模型后再试。"
+                        .to_owned(),
+            });
+        }
+
+        let scope = req.resolved_scope();
+        let raw_total = self.service.count_messages_for_batch_triage(
+            req.account_id.as_deref(),
+            scope,
+        )?;
+        let total = req.limit.map_or(raw_total, |l| raw_total.min(l.max(1)));
+        if total == 0 {
+            return Ok(TriageAllMessagesResponseDto {
+                started: false,
+                job_id: None,
+                total: 0,
+                ai_configured: true,
+                message: "当前没有需要分类的邮件。".to_owned(),
+            });
+        }
+
+        let job_id = format!("triage-{}", uuid::Uuid::new_v4());
+        let cancel_token = tuulik_ai::CancelToken::new();
+        let initial_status = BatchTriageStatusDto {
+            running: true,
+            job_id: Some(job_id.clone()),
+            scope: Some(scope),
+            processed: 0,
+            total,
+            succeeded: 0,
+            failed: 0,
+        };
+        let status_ref = Arc::new(Mutex::new(initial_status));
+        {
+            let mut guard = self.batch_triage_state.lock().map_err(|_| {
+                CoreError::Adapter("batch triage lock poisoned".to_owned())
+            })?;
+            if let Some(active) = guard.as_ref() {
+                return Ok(TriageAllMessagesResponseDto {
+                    started: false,
+                    job_id: Some(active.job_id.clone()),
+                    total: 0,
+                    ai_configured: true,
+                    message: "已有批量 AI 分类任务正在运行".to_owned(),
+                });
+            }
+            *guard = Some(ActiveBatchTriage {
+                job_id: job_id.clone(),
+                cancel: cancel_token.clone(),
+                status: status_ref.clone(),
+            });
+        }
+
+        let service = self.service.clone();
+        let event_bus = self.active_event_bus().cloned();
+        let acp_dispatcher = self.acp_dispatcher.clone();
+        let state_ref = self.batch_triage_state.clone();
+        let job_id_thread = job_id.clone();
+        let account_id_thread = req.account_id.clone();
+        let explicit_limit = req.limit.map(|l| l.max(1));
+
+        if let Err(err) = std::thread::Builder::new()
+            .name("tuulik-batch-triage".to_owned())
+            .spawn(move || {
+                let _guard = ActiveBatchTriageGuard {
+                    state: state_ref,
+                    job_id: job_id_thread.clone(),
+                };
+                let publish = |processed: u32,
+                               succeeded: u32,
+                               failed: u32,
+                               done: bool,
+                               cancelled: bool,
+                               error: Option<String>| {
+                    if let Ok(mut st) = status_ref.lock() {
+                        st.running = !done;
+                        st.processed = processed;
+                        st.succeeded = succeeded;
+                        st.failed = failed;
+                    }
+                    if let Some(bus) = &event_bus {
+                        bus.publish(
+                            crate::sync_supervisor::DaemonEvent::BatchTriageProgress {
+                                job_id: job_id_thread.clone(),
+                                processed,
+                                total,
+                                succeeded,
+                                failed,
+                                done,
+                                cancelled,
+                                error,
+                            },
+                        );
+                    }
+                };
+                publish(0, 0, 0, false, false, None);
+
+                let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                else {
+                    publish(
+                        0,
+                        0,
+                        total,
+                        true,
+                        false,
+                        Some("failed creating async batch triage runtime".to_owned()),
+                    );
+                    return;
+                };
+
+                let page_size = 100_u32;
+                let mut pipeline = crate::triage_pipeline::TriagePipeline::new(
+                    service.clone(),
+                    Arc::new(crate::triage_pipeline::NoopBellDispatchSink),
+                );
+                if let Some(acp) = acp_dispatcher {
+                    pipeline = pipeline.with_acp_dispatcher(acp);
+                }
+
+                let mut cursor: Option<(i64, String)> = None;
+                let mut base_processed = 0_u32;
+                let mut base_succeeded = 0_u32;
+                let mut base_failed = 0_u32;
+                let mut cancelled = false;
+
+                loop {
+                    if cancel_token.is_cancelled() {
+                        cancelled = true;
+                        break;
+                    }
+                    let remaining_cap = explicit_limit
+                        .map_or(page_size, |lim| {
+                            lim.saturating_sub(base_processed)
+                        });
+                    if explicit_limit.is_some() && remaining_cap == 0 {
+                        break;
+                    }
+                    let fetch_size = remaining_cap.min(page_size);
+                    let page = match service.list_triage_snapshots_page(
+                        account_id_thread.as_deref(),
+                        scope,
+                        cursor.as_ref().map(|(ts, id)| (*ts, id.as_str())),
+                        fetch_size,
+                    ) {
+                        Ok(p) => p,
+                        Err(err) => {
+                            publish(
+                                base_processed,
+                                base_succeeded,
+                                base_failed,
+                                true,
+                                false,
+                                Some(err.to_string()),
+                            );
+                            return;
+                        }
+                    };
+                    if page.is_empty() {
+                        break;
+                    }
+                    cursor = page
+                        .last()
+                        .map(|last| (last.received_at, last.id.clone()));
+
+                    let (page_p, page_s, page_f, page_cancelled) =
+                        rt.block_on(pipeline.triage_messages_batch(
+                            &page,
+                            &cancel_token,
+                            |p, s, f| {
+                                publish(
+                                    base_processed.saturating_add(p),
+                                    base_succeeded.saturating_add(s),
+                                    base_failed.saturating_add(f),
+                                    false,
+                                    false,
+                                    None,
+                                );
+                            },
+                        ));
+                    base_processed = base_processed.saturating_add(page_p);
+                    base_succeeded = base_succeeded.saturating_add(page_s);
+                    base_failed = base_failed.saturating_add(page_f);
+                    if page_cancelled {
+                        cancelled = true;
+                        break;
+                    }
+                    if (page.len() as u32) < fetch_size {
+                        break;
+                    }
+                }
+
+                publish(
+                    base_processed,
+                    base_succeeded,
+                    base_failed,
+                    true,
+                    cancelled,
+                    None,
+                );
+            })
+        {
+            if let Ok(mut guard) = self.batch_triage_state.lock() {
+                *guard = None;
+            }
+            return Err(CoreError::Adapter(format!(
+                "failed spawning batch triage worker: {err}"
+            )));
+        }
+
+        Ok(TriageAllMessagesResponseDto {
+            started: true,
+            job_id: Some(job_id),
+            total,
+            ai_configured: true,
+            message: format!("已启动 {total} 封邮件的后台 AI 分类"),
+        })
+    }
+
+    pub fn get_batch_triage_status(&self) -> BatchTriageStatusDto {
+        self.batch_triage_state
+            .lock()
+            .ok()
+            .and_then(|guard| {
+                guard.as_ref().and_then(|active| {
+                    active.status.lock().ok().map(|s| s.clone())
+                })
+            })
+            .unwrap_or_default()
+    }
+
+    pub fn cancel_batch_triage(&self) -> CancelBatchTriageResponseDto {
+        let cancelled = self
+            .batch_triage_state
+            .lock()
+            .ok()
+            .and_then(|guard| {
+                guard.as_ref().map(|active| {
+                    active.cancel.cancel();
+                    true
+                })
+            })
+            .unwrap_or(false);
+        CancelBatchTriageResponseDto { cancelled }
     }
 
     pub fn get_acp_config(&self) -> Result<AcpConfigDto, CoreError> {
@@ -1446,6 +1903,51 @@ impl IpcDispatcher {
             .execute_blocking(&self.service, bus, req)
     }
 
+    pub fn list_compose_drafts(
+        &self,
+    ) -> Result<Vec<ComposeDraftDto>, CoreError> {
+        self.service.list_compose_drafts(None)
+    }
+
+    pub fn save_compose_draft(
+        &self,
+        req: &SaveComposeDraftRequest,
+    ) -> Result<ComposeDraftDto, CoreError> {
+        self.service.save_compose_draft(req)
+    }
+
+    pub fn delete_compose_draft(
+        &self,
+        req: &DeleteComposeDraftRequest,
+    ) -> Result<DeleteComposeDraftResponseDto, CoreError> {
+        let deleted = self.service.delete_compose_draft(&req.draft_id)?;
+        Ok(DeleteComposeDraftResponseDto { deleted })
+    }
+
+    pub fn send_mail(
+        &self,
+        req: &SendMailRequest,
+    ) -> Result<SendMailResponseDto, CoreError> {
+        crate::compose::send_mail_blocking(
+            &self.service,
+            self.quick_reply_executor.sync_executor(),
+            req,
+        )
+    }
+
+    pub fn download_message_attachment(
+        &self,
+        req: &DownloadAttachmentRequest,
+    ) -> Result<DownloadAttachmentResponseDto, CoreError> {
+        let cache_dir = self.resolved_attachment_cache_dir();
+        crate::compose::download_message_attachment_blocking(
+            &self.service,
+            self.quick_reply_executor.sync_executor(),
+            &cache_dir,
+            req,
+        )
+    }
+
     pub fn list_digest_batch_messages(
         &self,
         req: &ListDigestBatchRequest,
@@ -1485,10 +1987,29 @@ impl IpcDispatcher {
         &self,
         tier: DistillationTier,
     ) -> Result<DistillationRunSummaryDto, CoreError> {
+        self.run_distillation_with_locale(tier, None)
+    }
+
+    pub fn run_distillation_with_locale(
+        &self,
+        tier: DistillationTier,
+        locale: Option<&str>,
+    ) -> Result<DistillationRunSummaryDto, CoreError> {
         if let Some(sched) = &self.distill_scheduler {
-            sched.run_now_blocking(tier)
+            sched.run_now_with_locale(tier, locale)
         } else {
-            self.service.run_distillation(tier)
+            let now_secs = chrono::Utc::now().timestamp();
+            let hhmm = chrono::Local::now().format("%H:%M").to_string();
+            let synthesizer =
+                LiveL2ProfileSynthesizer::new(self.service.clone());
+            run_distillation_with_synthesizer(
+                &self.service,
+                &synthesizer,
+                tier,
+                &hhmm,
+                now_secs,
+                locale,
+            )
         }
     }
 
@@ -1812,9 +2333,25 @@ impl IpcDispatcher {
                 let payload: StartOAuthLoginRequest = parse_ipc_params(params)?;
                 serde_json::to_value(self.start_oauth_login(&payload))?
             }
+            "cancel_oauth_login" | "account.cancel_oauth_login" => {
+                let payload: CancelOAuthLoginRequest =
+                    parse_ipc_params(params)?;
+                serde_json::to_value(
+                    self.cancel_oauth_login(&payload.session_id),
+                )?
+            }
             "create_account" | "account.add" => {
                 let payload: CreateAccountRequest = parse_ipc_params(params)?;
                 serde_json::to_value(self.create_account(&payload)?)?
+            }
+            "reauthorize_account" | "account.reauthorize" => {
+                let payload: ReauthorizeAccountRequest =
+                    parse_ipc_params(params)?;
+                serde_json::to_value(self.reauthorize_account(&payload)?)?
+            }
+            "update_account" | "account.update" => {
+                let payload: UpdateAccountRequest = parse_ipc_params(params)?;
+                serde_json::to_value(self.update_account(&payload)?)?
             }
             "delete_account" | "account.delete" => {
                 let payload: DeleteAccountRequest = parse_ipc_params(params)?;
@@ -1904,6 +2441,31 @@ impl IpcDispatcher {
                 let payload: ListAiModelsRequest = parse_ipc_params(params)?;
                 serde_json::to_value(self.list_ai_models(&payload)?)?
             }
+            "triage_all_messages" | "triage.all" => {
+                let payload: TriageAllMessagesRequest =
+                    parse_ipc_optional_params(params)?;
+                serde_json::to_value(self.triage_all_messages(&payload)?)?
+            }
+            "get_batch_triage_status" | "triage.status" => {
+                serde_json::to_value(self.get_batch_triage_status())?
+            }
+            "cancel_batch_triage" | "triage.cancel_all" => {
+                serde_json::to_value(self.cancel_batch_triage())?
+            }
+            "get_laya_runtime_status" | "laya.status" => {
+                serde_json::to_value(self.get_laya_runtime_status())?
+            }
+            "download_laya_model" | "laya.download" => {
+                let payload: DownloadLayaModelRequest =
+                    parse_ipc_optional_params(params)?;
+                serde_json::to_value(self.download_laya_model(&payload))?
+            }
+            "cancel_laya_download" | "laya.cancel_download" => {
+                serde_json::to_value(self.cancel_laya_download())?
+            }
+            "delete_laya_model" | "laya.delete" => {
+                serde_json::to_value(self.delete_laya_model()?)?
+            }
             "get_acp_config" | "acp.get_config" => {
                 serde_json::to_value(self.get_acp_config()?)?
             }
@@ -1948,6 +2510,32 @@ impl IpcDispatcher {
                 let req: SendQuickReplyRequest = parse_ipc_params(params)?;
                 serde_json::to_value(self.send_quick_reply(&req)?)?
             }
+            "list_compose_drafts" | "mail.list_compose_drafts" => {
+                serde_json::to_value(self.list_compose_drafts()?)?
+            }
+            "save_compose_draft" | "mail.save_compose_draft" => {
+                let req: SaveComposeDraftRequest = parse_ipc_params(params)?;
+                serde_json::to_value(self.save_compose_draft(&req)?)?
+            }
+            "delete_compose_draft" | "mail.delete_compose_draft" => {
+                let req: DeleteComposeDraftRequest = parse_ipc_params(params)?;
+                serde_json::to_value(self.delete_compose_draft(&req)?)?
+            }
+            "send_mail" | "mail.send_mail" => {
+                let req: SendMailRequest = parse_ipc_params(params)?;
+                serde_json::to_value(self.send_mail(&req)?)?
+            }
+            "download_message_attachment"
+            | "mail.download_message_attachment" => {
+                let req: DownloadAttachmentRequest = parse_ipc_params(params)?;
+                let mut resp = self.download_message_attachment(&req)?;
+                if resp.data_base64.len() > 512 * 1024
+                    && resp.saved_path.is_some()
+                {
+                    resp.data_base64.clear();
+                }
+                serde_json::to_value(resp)?
+            }
             "list_digest_batch_messages"
             | "bell.list_digest_batch_messages" => {
                 let req: ListDigestBatchRequest = parse_ipc_params(params)?;
@@ -1974,7 +2562,10 @@ impl IpcDispatcher {
             }
             "run_distillation" | "distillation.run" => {
                 let req: RunDistillationRequest = parse_ipc_params(params)?;
-                serde_json::to_value(self.run_distillation(req.tier)?)?
+                serde_json::to_value(self.run_distillation_with_locale(
+                    req.tier,
+                    req.locale.as_deref(),
+                )?)?
             }
             "rollback_distillation_run" | "distillation.rollback" => {
                 let req: RollbackDistillationRunRequest =
@@ -2458,6 +3049,52 @@ impl IpcClient {
         self.call("list_ai_models", params)
     }
 
+    pub fn triage_all_messages(
+        &mut self,
+        req: &TriageAllMessagesRequest,
+    ) -> Result<TriageAllMessagesResponseDto, IpcError> {
+        let params = serde_json::to_value(req)?;
+        self.call("triage_all_messages", params)
+    }
+
+    pub fn get_batch_triage_status(
+        &mut self,
+    ) -> Result<BatchTriageStatusDto, IpcError> {
+        self.call("get_batch_triage_status", Value::Null)
+    }
+
+    pub fn cancel_batch_triage(
+        &mut self,
+    ) -> Result<CancelBatchTriageResponseDto, IpcError> {
+        self.call("cancel_batch_triage", Value::Null)
+    }
+
+    pub fn get_laya_runtime_status(
+        &mut self,
+    ) -> Result<LayaRuntimeStatusDto, IpcError> {
+        self.call("get_laya_runtime_status", Value::Null)
+    }
+
+    pub fn download_laya_model(
+        &mut self,
+        req: &DownloadLayaModelRequest,
+    ) -> Result<DownloadLayaModelResponseDto, IpcError> {
+        let params = serde_json::to_value(req)?;
+        self.call("download_laya_model", params)
+    }
+
+    pub fn cancel_laya_download(
+        &mut self,
+    ) -> Result<CancelLayaDownloadResponseDto, IpcError> {
+        self.call("cancel_laya_download", Value::Null)
+    }
+
+    pub fn delete_laya_model(
+        &mut self,
+    ) -> Result<DeleteLayaModelResponseDto, IpcError> {
+        self.call("delete_laya_model", Value::Null)
+    }
+
     pub fn get_acp_config(&mut self) -> Result<AcpConfigDto, IpcError> {
         self.call("get_acp_config", Value::Null)
     }
@@ -2538,6 +3175,50 @@ impl IpcClient {
         let params = serde_json::to_value(req)?;
         self.set_io_timeout(Some(DEFAULT_QUICK_REPLY_IPC_TIMEOUT))?;
         let res = self.call("send_quick_reply", params);
+        let _ = self.set_io_timeout(Some(DEFAULT_IPC_IO_TIMEOUT));
+        res
+    }
+
+    pub fn list_compose_drafts(
+        &mut self,
+    ) -> Result<Vec<ComposeDraftDto>, IpcError> {
+        self.call("list_compose_drafts", serde_json::json!({}))
+    }
+
+    pub fn save_compose_draft(
+        &mut self,
+        req: &SaveComposeDraftRequest,
+    ) -> Result<ComposeDraftDto, IpcError> {
+        let params = serde_json::to_value(req)?;
+        self.call("save_compose_draft", params)
+    }
+
+    pub fn delete_compose_draft(
+        &mut self,
+        req: &DeleteComposeDraftRequest,
+    ) -> Result<DeleteComposeDraftResponseDto, IpcError> {
+        let params = serde_json::to_value(req)?;
+        self.call("delete_compose_draft", params)
+    }
+
+    pub fn send_mail(
+        &mut self,
+        req: &SendMailRequest,
+    ) -> Result<SendMailResponseDto, IpcError> {
+        let params = serde_json::to_value(req)?;
+        self.set_io_timeout(Some(DEFAULT_QUICK_REPLY_IPC_TIMEOUT))?;
+        let res = self.call("send_mail", params);
+        let _ = self.set_io_timeout(Some(DEFAULT_IPC_IO_TIMEOUT));
+        res
+    }
+
+    pub fn download_message_attachment(
+        &mut self,
+        req: &DownloadAttachmentRequest,
+    ) -> Result<DownloadAttachmentResponseDto, IpcError> {
+        let params = serde_json::to_value(req)?;
+        self.set_io_timeout(Some(DEFAULT_QUICK_REPLY_IPC_TIMEOUT))?;
+        let res = self.call("download_message_attachment", params);
         let _ = self.set_io_timeout(Some(DEFAULT_IPC_IO_TIMEOUT));
         res
     }
@@ -2734,6 +3415,32 @@ impl IpcClient {
         let res = self.call("start_oauth_login", params);
         let _ = self.set_io_timeout(Some(DEFAULT_IPC_IO_TIMEOUT));
         res
+    }
+
+    pub fn cancel_oauth_login(
+        &mut self,
+        session_id: &str,
+    ) -> Result<CancelOAuthLoginResponseDto, IpcError> {
+        let params = serde_json::to_value(CancelOAuthLoginRequest {
+            session_id: session_id.to_owned(),
+        })?;
+        self.call("cancel_oauth_login", params)
+    }
+
+    pub fn reauthorize_account(
+        &mut self,
+        req: &ReauthorizeAccountRequest,
+    ) -> Result<AccountSummaryDto, IpcError> {
+        let params = serde_json::to_value(req)?;
+        self.call("reauthorize_account", params)
+    }
+
+    pub fn update_account(
+        &mut self,
+        req: &UpdateAccountRequest,
+    ) -> Result<AccountSummaryDto, IpcError> {
+        let params = serde_json::to_value(req)?;
+        self.call("update_account", params)
     }
 
     pub fn delete_account(

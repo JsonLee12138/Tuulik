@@ -30,9 +30,11 @@ export const tuulikQueryKeys = {
     [...tuulikQueryKeys.folderSyncStatesAll(), accountId ?? "all"] as const,
   autostartStatus: () => [...tuulikQueryKeys.all, "autostart-status"] as const,
   cliInstallStatus: () => [...tuulikQueryKeys.all, "cli-install-status"] as const,
+  mcpIntegrations: () => [...tuulikQueryKeys.all, "mcp-integrations"] as const,
   pendingApprovals: () => [...tuulikQueryKeys.all, "pending-approvals"] as const,
   aiRoutingStatus: () => [...tuulikQueryKeys.all, "ai-routing-status"] as const,
   aiConfig: () => [...tuulikQueryKeys.all, "ai-config"] as const,
+  layaRuntimeStatus: () => [...tuulikQueryKeys.all, "laya-runtime-status"] as const,
   acpConfig: () => [...tuulikQueryKeys.all, "acp-config"] as const,
   rules: () => [...tuulikQueryKeys.all, "rules"] as const,
   notificationPolicy: () => [...tuulikQueryKeys.all, "notification-policy"] as const,
@@ -57,6 +59,7 @@ export const tuulikQueryKeys = {
   distillationRuns: (limit: number | null) =>
     [...tuulikQueryKeys.distillationRunsAll(), limit ?? "default"] as const,
   cleanupPlan: () => [...tuulikQueryKeys.all, "cleanup-plan"] as const,
+  composeDrafts: () => [...tuulikQueryKeys.all, "compose-drafts"] as const,
   digestBatch: (batchId: string) =>
     [...tuulikQueryKeys.all, "digest-batch", batchId] as const,
 };

@@ -1,15 +1,18 @@
 import { useMemo, useState } from "react";
 import {
   AlertTriangleIcon,
+  KeyRoundIcon,
   Loader2Icon,
   MailIcon,
   MailPlusIcon,
+  PencilIcon,
   PlusIcon,
   RefreshCwIcon,
   ShieldCheckIcon,
   Trash2Icon,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
+import { requestReauthorizeAccount } from "@/hooks/use-daemon-events";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -44,6 +47,7 @@ import { useTriggerAccountSync } from "@/services/queries/messages";
 import { useAccounts } from "@/services/queries/workbench";
 import type { AccountSummary, CredentialSummary } from "@/services/transport";
 import { DeleteAccountDialog } from "./delete-account-dialog";
+import { EditAccountDialog } from "./edit-account-dialog";
 
 function resolveAuthMethodBadge(
   account: AccountSummary,
@@ -87,6 +91,7 @@ export function AccountsSettingsPanel() {
   const syncMutation = useTriggerAccountSync();
 
   const [addAccountOpen, setAddAccountOpen] = useState(false);
+  const [editTarget, setEditTarget] = useState<AccountSummary | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<AccountSummary | null>(null);
   const [syncingAccountId, setSyncingAccountId] = useState<string | null>(null);
 
@@ -311,6 +316,41 @@ export function AccountsSettingsPanel() {
                     </div>
 
                     <div className="flex shrink-0 items-center gap-1.5">
+                      {account.syncStatus === "authExpired" && (
+                        <Button
+                          type="button"
+                          variant="default"
+                          size="xs"
+                          onClick={() =>
+                            requestReauthorizeAccount(
+                              account.id,
+                              account.lastError,
+                            )
+                          }
+                          aria-label={t("settings:accounts.reauthorizeAria", {
+                            email: account.email,
+                          })}
+                          className="h-7 gap-1 px-2.5 text-[11px]"
+                        >
+                          <KeyRoundIcon className="size-3" aria-hidden="true" />
+                          <span>{t("settings:accounts.reauthorize")}</span>
+                        </Button>
+                      )}
+
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="xs"
+                        onClick={() => setEditTarget(account)}
+                        aria-label={t("settings:accounts.editAccountAria", {
+                          email: account.email,
+                        })}
+                        className="h-7 gap-1 px-2.5 text-[11px]"
+                      >
+                        <PencilIcon className="size-3" aria-hidden="true" />
+                        <span>{t("settings:accounts.editAccount")}</span>
+                      </Button>
+
                       <Button
                         type="button"
                         variant="outline"
@@ -355,6 +395,16 @@ export function AccountsSettingsPanel() {
       <AddAccountDialog
         open={addAccountOpen}
         onOpenChange={setAddAccountOpen}
+      />
+
+      <EditAccountDialog
+        account={editTarget}
+        open={editTarget !== null}
+        onOpenChange={(nextOpen) => {
+          if (!nextOpen) {
+            setEditTarget(null);
+          }
+        }}
       />
 
       <DeleteAccountDialog

@@ -11,6 +11,7 @@ import {
   isTauriRuntime,
   type NotificationNavigationEvent,
 } from "@/services/transport";
+import { requestReauthorizeAccount } from "@/hooks/use-daemon-events";
 import { useTuulikTransport } from "@/services/transport/context";
 import {
   NotificationNavigationContext,
@@ -68,6 +69,14 @@ export function NotificationNavigationProvider({
   const dispatchNavigation = useCallback(
     (event: NotificationNavigationEvent | null | undefined) => {
       if (!event?.notificationId || !recordSeenId(event.notificationId)) {
+        return;
+      }
+
+      if (
+        event.target.actionIntent === "reauthorizeAccount" &&
+        event.target.accountId
+      ) {
+        requestReauthorizeAccount(event.target.accountId);
         return;
       }
 

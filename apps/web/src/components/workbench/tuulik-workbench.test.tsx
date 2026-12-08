@@ -38,6 +38,7 @@ import {
   type NotificationNavigationEvent,
   type TuulikTransport,
 } from "@/services/transport";
+import { GlobalApprovalDialogHost } from "./approval-confirm-dialog";
 import { TuulikWorkbench } from "./tuulik-workbench";
 
 function createTestQueryClient() {
@@ -334,19 +335,39 @@ describe("TuulikWorkbench Phase 2 All Mail & Sandbox", () => {
     expect(await screen.findByRole("heading", { level: 1, name: "全部邮件" })).toBeInTheDocument();
   });
 
-  it("opens Pending Approvals sheet and navigates to /settings tabs from sidebar and status bar", async () => {
+  it("opens global ApprovalConfirmDialog from StatusBar fallback and navigates to /settings tabs", async () => {
     const user = userEvent.setup();
     const onNavigateToSettings = vi.fn();
-    renderWorkbench(new BrowserMockTransport(), onNavigateToSettings);
+    render(
+      <AppProviders
+        queryClient={createTestQueryClient()}
+        transport={new BrowserMockTransport()}
+        defaultThemePreference="light"
+      >
+        <>
+          <TuulikWorkbench onNavigateToSettings={onNavigateToSettings} />
+          <GlobalApprovalDialogHost />
+        </>
+      </AppProviders>,
+    );
 
-    await screen.findByText("待审批提案队列");
-    await user.click(screen.getByRole("button", { name: /待审批提案队列/ }));
+    const statusBar = await screen.findByLabelText("工作台状态条");
+    const statusBarApprovalBtn = await within(statusBar).findByRole("button", {
+      name: /待审批/,
+    });
+    expect(screen.getAllByRole("button", { name: /待审批/ })).toHaveLength(1);
+
+    await user.click(statusBarApprovalBtn);
+    const dialog = await screen.findByRole("dialog", { name: "待审批" });
     expect(
-      await screen.findByText(/永久清理 90 天前已读营销邮件/),
+      await within(dialog).findByText(/永久清理 90 天前已读营销邮件/),
     ).toBeInTheDocument();
-    expect(screen.getByText("影响 148 项")).toBeInTheDocument();
+    expect(within(dialog).getByText("影响 148 项")).toBeInTheDocument();
 
-    await user.keyboard("{Escape}");
+    await user.click(within(dialog).getByRole("button", { name: "Close" }));
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog", { name: "待审批" })).toBeNull();
+    });
     expect(
       screen.queryByRole("button", { name: /AI 引擎与规则蒸馏/ }),
     ).not.toBeInTheDocument();
@@ -1873,7 +1894,13 @@ describe("TuulikWorkbench Phase 2 All Mail & Sandbox", () => {
       screen.getByRole("heading", { level: 1, name: "全部邮件" }),
     ).toBeInTheDocument();
 
-    // Archive per-account counts from O(1) byAccount (gmail: 1, feishu: 1, 163: 0, qq: 0)
+    // Archive per-account unread counts default to 0, and switching to total mode reveals O(1) totals (gmail: 1, qq: 0)
+    expect(
+      (archiveSub.querySelector('[data-account-id="acc-gmail-personal"]') as HTMLElement)
+        .querySelector('[data-account-folder-count]'),
+    ).toHaveTextContent("0");
+    const countToggle = screen.getByRole("button", { name: /当前显示未读数/ });
+    await user.click(countToggle);
     expect(
       (archiveSub.querySelector('[data-account-id="acc-gmail-personal"]') as HTMLElement)
         .querySelector('[data-account-folder-count]'),
@@ -1882,6 +1909,7 @@ describe("TuulikWorkbench Phase 2 All Mail & Sandbox", () => {
       (archiveSub.querySelector('[data-account-id="acc-qq-archive"]') as HTMLElement)
         .querySelector('[data-account-folder-count]'),
     ).toHaveTextContent("0");
+    await user.click(countToggle);
 
     // Clicking sub-account under Archive filters to (archive, acc-gmail-personal)
     await user.click(
@@ -2809,7 +2837,7 @@ describe("TuulikWorkbench Phase 2 All Mail & Sandbox", () => {
     expect(screen.queryByTestId("folder-lazy-sync-loading")).not.toBeInTheDocument();
   });
 
-  it("JSO-393: opens ApprovalsSheet upon approvalReviewRequested event or pending wake on mount", async () => {
+  it("JSO-393: opens ApprovalConfirmDialog upon approvalReviewRequested event or pending wake on mount", async () => {
     const transport = new BrowserMockTransport({
       pendingApprovals: [
         {
@@ -2835,7 +2863,12 @@ describe("TuulikWorkbench Phase 2 All Mail & Sandbox", () => {
 
     function Harness() {
       useDaemonEvents({ enabled: true, listenFn: mockListenDaemon });
-      return <TuulikWorkbench />;
+      return (
+        <>
+          <TuulikWorkbench />
+          <GlobalApprovalDialogHost />
+        </>
+      );
     }
 
     render(
@@ -2864,8 +2897,10 @@ describe("TuulikWorkbench Phase 2 All Mail & Sandbox", () => {
       });
     });
 
-    const dialog = await screen.findByRole("dialog", { name: "待审批提案队列" });
-    expect(within(dialog).getByText("永久删除 2 封促销邮件")).toBeInTheDocument();
+    const dialog = await screen.findByRole("dialog", { name: "待审批" });
+    expect(
+      await within(dialog).findByText("永久删除 2 封促销邮件"),
+    ).toBeInTheDocument();
     expect(dialog.textContent).not.toMatch(/MCP 客户端|CleanupGuard|pending_batch_review/);
     expect(consumeSpy.mock.calls.length).toBeGreaterThanOrEqual(2);
   });
@@ -2915,5 +2950,112 @@ describe("TuulikWorkbench Phase 2 All Mail & Sandbox", () => {
     expect(
       await screen.findByRole("button", { name: "切换为深色主题" }),
     ).toBeInTheDocument();
+  });
+
+  it("renders collapsible AI batch triage in sidebar footer and dispatches unclassified vs all triage", async () => {
+    const user = userEvent.setup();
+    const transport = new BrowserMockTransport();
+    const triageSpy = vi.spyOn(transport, "triageAllMessages").mockResolvedValue({
+      started: false,
+      jobId: null,
+      total: 0,
+      aiConfigured: true,
+      message: "收件箱邮件均已分类",
+    });
+
+    render(
+      <AppProviders
+        queryClient={createTestQueryClient()}
+        transport={transport}
+        defaultThemePreference="light"
+        defaultLanguage="zh-CN"
+      >
+        <TuulikWorkbench onNavigateToSettings={vi.fn()} />
+      </AppProviders>,
+    );
+
+    const toggleBtn = await screen.findByRole("button", { name: /AI 一键分类/ });
+    expect(toggleBtn).toHaveAttribute("aria-expanded", "false");
+
+    await user.click(toggleBtn);
+    expect(toggleBtn).toHaveAttribute("aria-expanded", "true");
+
+    const unclassifiedBtn = await screen.findByRole("button", {
+      name: "仅分类未分类邮件",
+    });
+    const unreadBtn = screen.getByRole("button", {
+      name: "仅分类未读邮件",
+    });
+    const allBtn = screen.getByRole("button", {
+      name: "重新分类全部邮件",
+    });
+    expect(unreadBtn).toBeInTheDocument();
+    expect(allBtn).toBeInTheDocument();
+
+    await user.click(unclassifiedBtn);
+    await waitFor(() => {
+      expect(triageSpy).toHaveBeenCalledWith({
+        accountId: undefined,
+        scope: "unclassified",
+        includeAlreadyTriaged: false,
+      });
+    });
+
+    await user.click(unreadBtn);
+    await waitFor(() => {
+      expect(triageSpy).toHaveBeenCalledWith({
+        accountId: undefined,
+        scope: "unread",
+        includeAlreadyTriaged: false,
+      });
+    });
+
+    await user.click(allBtn);
+    await waitFor(() => {
+      expect(triageSpy).toHaveBeenCalledWith({
+        accountId: undefined,
+        scope: "all",
+        includeAlreadyTriaged: true,
+      });
+    });
+  });
+
+  it("shows toast feedback when clicking cancel on active batch AI triage", async () => {
+    const user = userEvent.setup();
+    const transport = new BrowserMockTransport();
+    vi.spyOn(transport, "triageAllMessages").mockResolvedValue({
+      started: true,
+      jobId: "job-cancel-test",
+      total: 12,
+      aiConfigured: true,
+      message: "已启动后台 AI 分类",
+    });
+    const cancelSpy = vi
+      .spyOn(transport, "cancelBatchTriage")
+      .mockResolvedValue({ cancelled: true });
+
+    render(
+      <AppProviders
+        queryClient={createTestQueryClient()}
+        transport={transport}
+        defaultThemePreference="light"
+        defaultLanguage="zh-CN"
+      >
+        <TuulikWorkbench onNavigateToSettings={vi.fn()} />
+      </AppProviders>,
+    );
+
+    await user.click(await screen.findByRole("button", { name: /AI 一键分类/ }));
+    await user.click(
+      await screen.findByRole("button", { name: "仅分类未分类邮件" }),
+    );
+
+    const cancelBtn = await screen.findByRole("button", { name: "取消" });
+    await user.click(cancelBtn);
+
+    await waitFor(() => {
+      expect(cancelSpy).toHaveBeenCalledTimes(1);
+    });
+    expect(await screen.findByText("已取消批量 AI 分类")).toBeInTheDocument();
   });
 });

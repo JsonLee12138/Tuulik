@@ -24,6 +24,10 @@ pub use benchmark::{
     probe_ai_slot_sync_with_secret, probe_ai_slot_with_secret,
     resolve_ai_api_key,
 };
+#[cfg(feature = "ort-local")]
+pub use decision::laya_onnx::{
+    LayaChoiceResult, LayaOnnxConfig, LayaOnnxEngine,
+};
 pub use decision::{
     DecisionBackendKind, DecisionInput, DecisionOutput, DecisionSlot,
     JevApiConfig, JevApiSlot, JevBackend, LayaHttpSidecar, LayaSidecarConfig,
@@ -40,9 +44,10 @@ pub use generative::{
 pub use generative::{
     AgentBackend, AgentBackendKind, AgentTurnRequest, AgentTurnResponse,
     DirectApiBackend, DirectApiConfig, DirectApiProtocol, DirectApiSlot,
-    DiscoveredModel, GenerativeSlot, ModelLatencyResult, ParsedTriageJson,
-    StructuredPromptRequest, StructuredPromptResponse,
-    extract_structured_triage_json,
+    DiscoveredModel, GenerativeSlot, ModelLatencyResult, ParsedBatchTriageItem,
+    ParsedTriageJson, RawPromptResponse, StructuredPromptRequest,
+    StructuredPromptResponse, extract_batch_triage_json,
+    extract_structured_triage_json, sanitize_raw_generative_text,
 };
 pub use http::{
     CancelToken, DEFAULT_AI_HTTP_TIMEOUT, HttpRequestPolicy, HttpResponse,

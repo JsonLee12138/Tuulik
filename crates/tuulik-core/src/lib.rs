@@ -16,6 +16,7 @@ pub mod credentials;
 pub mod distillation;
 pub mod domain;
 pub mod dto;
+pub mod dto_compose;
 pub mod dto_phase3;
 pub mod dto_phase3b_4a;
 pub mod dto_polish;
@@ -81,6 +82,10 @@ pub use distillation::{
     WEEKLY_FAILING_MIN_CORRECTIONS, estimate_text_tokens,
     is_high_risk_rule_change, truncate_text_to_tokens,
 };
+pub use distillation::{
+    MonthlyCategoryStat, MonthlyCorrectionNote, MonthlyDomainStat,
+    MonthlyProfileContext, MonthlySynthesizedProfile,
+};
 pub use domain::{
     ApprovalKind, ApprovalSource, ApprovalStatus, AuthMode, CredentialKind,
     DistillationStatus, DistillationTier, FolderRole, McpAccessMode,
@@ -107,21 +112,32 @@ pub use dto::{
     TraySyncSummaryDto, TriggerAccountSyncRequest, TriggerSyncRequest,
     TriggerSyncResponseDto, UpdateCategoryRequest,
 };
+pub use dto_compose::{
+    ComposeAttachmentDto, ComposeDraftDto, DeleteComposeDraftRequest,
+    DeleteComposeDraftResponseDto, DownloadAttachmentRequest,
+    DownloadAttachmentResponseDto, SaveComposeDraftRequest, SendMailRequest,
+    SendMailResponseDto,
+};
 pub use dto_phase3::{
-    AiEngineConfigDto, AiSlotKind, CliPreset, CorrectionMemorySummaryDto,
-    DEFAULT_AI_CONFIDENCE_THRESHOLD, DEFAULT_GENERATIVE_ENDPOINT,
-    DEFAULT_GENERATIVE_MODEL, DEFAULT_LAYA_ENDPOINT, DEFAULT_LAYA_MODEL,
-    DecisionSlotConfigDto, DecisionSlotProvider, DeleteRuleRequest,
-    DeleteRuleResponseDto, DigestBatchMessageDto, FailedReplyDraftDto,
-    GenerativeSlotConfigDto, GenerativeSlotProvider, GetOutboundReplyRequest,
-    HardRuleMatchType, HardRuleSource, HardRuleSummaryDto, ListAiModelsRequest,
-    ListAiModelsResponseDto, ListDigestBatchRequest,
-    ListDigestBatchResponseDto, MarkMessageTriageRequest,
-    MarkMessageTriageResponseDto, NotificationPolicyDto, ProbeAiSlotRequest,
-    ProbeAiSlotResponseDto, RulesListResponseDto, SendQuickReplyRequest,
-    SendQuickReplyResponseDto, TriageMarkScope, parse_hhmm_minutes,
-    validate_ai_engine_config, validate_http_or_https_endpoint,
-    validate_loopback_http_endpoint, validate_notification_policy,
+    AiEngineConfigDto, AiSlotKind, BatchTriageScope, BatchTriageStatusDto,
+    CancelBatchTriageResponseDto, CancelLayaDownloadResponseDto, CliPreset,
+    CorrectionMemorySummaryDto, DEFAULT_AI_CONFIDENCE_THRESHOLD,
+    DEFAULT_GENERATIVE_ENDPOINT, DEFAULT_GENERATIVE_MODEL,
+    DEFAULT_LAYA_ENDPOINT, DEFAULT_LAYA_MODEL, DecisionSlotConfigDto,
+    DecisionSlotProvider, DeleteLayaModelResponseDto, DeleteRuleRequest,
+    DeleteRuleResponseDto, DigestBatchMessageDto, DownloadLayaModelRequest,
+    DownloadLayaModelResponseDto, FailedReplyDraftDto, GenerativeSlotConfigDto,
+    GenerativeSlotProvider, GetOutboundReplyRequest, HardRuleMatchType,
+    HardRuleSource, HardRuleSummaryDto, LayaMirrorSource, LayaModelVariant,
+    LayaRuntimeStatusDto, ListAiModelsRequest, ListAiModelsResponseDto,
+    ListDigestBatchRequest, ListDigestBatchResponseDto,
+    MarkMessageTriageRequest, MarkMessageTriageResponseDto,
+    NotificationPolicyDto, ProbeAiSlotRequest, ProbeAiSlotResponseDto,
+    RulesListResponseDto, SendQuickReplyRequest, SendQuickReplyResponseDto,
+    TriageAllMessagesRequest, TriageAllMessagesResponseDto, TriageMarkScope,
+    parse_hhmm_minutes, validate_ai_engine_config,
+    validate_http_or_https_endpoint, validate_loopback_http_endpoint,
+    validate_notification_policy,
 };
 pub use dto_phase3b_4a::{
     AnalysisStatsDto, BatchApprovalItemResultDto, BatchApprovalResultStatus,
@@ -140,14 +156,16 @@ pub use dto_phase3b_4a::{
     WhitelistEntryDto, WhitelistMatchType,
 };
 pub use dto_polish::{
-    AccountFolderCountsDto, BatchItemErrorDto, DeleteAccountRequest,
+    AccountFolderCountsDto, BatchItemErrorDto, CancelOAuthLoginRequest,
+    CancelOAuthLoginResponseDto, DeleteAccountRequest,
     DeleteAccountResponseDto, FolderCountsDto, GetFolderCountsRequest,
     MarkNotSpamRequest, MessageBatchActionStatus,
-    MessageFolderActionResponseDto, OAuthLoginStatus, ReportSpamRequest,
-    RestoreMessagesRequest, SetMessageStarredRequest,
-    SetMessageStarredResponseDto, StartOAuthLoginRequest,
-    StartOAuthLoginResponseDto, TestAccountConnectionRequest,
-    TestAccountConnectionResponseDto,
+    MessageFolderActionResponseDto, OAuthLoginStatus,
+    ReauthorizeAccountRequest, ReportSpamRequest, RestoreMessagesRequest,
+    SetMessageStarredRequest, SetMessageStarredResponseDto,
+    StartOAuthLoginRequest, StartOAuthLoginResponseDto,
+    TestAccountConnectionRequest, TestAccountConnectionResponseDto,
+    UpdateAccountRequest,
 };
 pub use error::CoreError;
 pub use mcp::{
@@ -178,10 +196,11 @@ pub use sanitizer::{
 };
 pub use service::{ServiceRuntimeInfo, TuulikService, validate_message_id};
 pub use storage::{
-    AccountSyncRecord, AiWindowStats, ApprovalRecord, CredentialMetadataRecord,
-    FinalizeQuickReplyInput, LOCAL_SENT_REMOTE_FOLDER, MAX_QUICK_REPLY_CHARS,
-    MailEventRecord, PrepareQuickReplyOutcome, PreparedQuickReply, Storage,
-    StoredMessageHtml, SyncCheckpointRecord, build_sanitized_html_url,
+    AccountSyncRecord, AiWindowStats, ApprovalRecord, AttachmentFetchContext,
+    CredentialMetadataRecord, FinalizeQuickReplyInput,
+    LOCAL_SENT_REMOTE_FOLDER, MAX_QUICK_REPLY_CHARS, MailEventRecord,
+    PrepareQuickReplyOutcome, PreparedQuickReply, Storage, StoredMessageHtml,
+    SyncCheckpointRecord, build_sanitized_html_url,
     sanitize_account_error_message, sanitize_account_sync_error_for_display,
 };
 pub use triage::{

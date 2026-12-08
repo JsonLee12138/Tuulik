@@ -1,13 +1,15 @@
 //! Desktop `OAuth2` PKCE loopback authorization runner (`start_oauth_login`,
 //! Polish Sprint Contract #7) with tri-platform `BrowserOpenPlan` parity.
 
+use std::collections::HashMap;
 use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
 use std::process::{Command, Stdio};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use tokio::sync::oneshot;
 use tuulik_core::{
     OAuthLoginStatus, StartOAuthLoginRequest, StartOAuthLoginResponseDto,
 };
@@ -16,12 +18,13 @@ use tuulik_mail::{
     DEFAULT_OAUTH_CALLBACK_TIMEOUT, MailError, OAuthCredentialResolutionError,
     OAuthHttpClient, OAuthLoopbackFlowOutcome, OAuthProviderConfig,
     RustlsOAuthHttpClient, StoredOAuthBundle, builtin_oauth_credentials,
-    resolve_oauth_client_credentials, run_oauth_pkce_loopback_flow,
+    resolve_oauth_client_credentials, run_oauth_pkce_loopback_flow_with_hooks,
     sanitize_oauth_diagnostic_text,
 };
 
 use crate::platform::DesktopOs;
 use crate::sync_runner::format_unix_rfc3339;
+use crate::sync_supervisor::{DaemonEvent, DaemonEventBus};
 
 /// Boxed future yielding [`StartOAuthLoginResponseDto`].
 pub type BoxOAuthLoginFuture<'a> =
@@ -41,6 +44,18 @@ pub trait OAuthLoginRunner: Send + Sync + fmt::Debug {
         &'a self,
         req: &'a StartOAuthLoginRequest,
     ) -> BoxOAuthLoginFuture<'a>;
+
+    fn start_oauth_login_with_events<'a>(
+        &'a self,
+        req: &'a StartOAuthLoginRequest,
+        _event_bus: Option<&'a DaemonEventBus>,
+    ) -> BoxOAuthLoginFuture<'a> {
+        self.start_oauth_login(req)
+    }
+
+    fn cancel_oauth_login(&self, _session_id: &str) -> bool {
+        false
+    }
 }
 
 /// Tri-platform deterministic system browser launch plan (compiles and is unit
@@ -111,6 +126,43 @@ impl BrowserOpenPlan {
         };
         Ok(Self { os, program, args })
     }
+
+    /// Construct a safe browser invocation command for a user-triggered external
+    /// link (`http://` or `https://` with non-empty host and no control chars).
+    pub fn for_external_url(os: DesktopOs, url: &str) -> Result<Self, String> {
+        let trimmed = url.trim();
+        if trimmed.is_empty()
+            || trimmed.chars().any(char::is_whitespace)
+            || trimmed.chars().any(char::is_control)
+        {
+            return Err("invalid external URL".to_owned());
+        }
+        let parsed = url::Url::parse(trimmed)
+            .map_err(|err| format!("invalid external URL: {err}"))?;
+        if !parsed.username().is_empty() || parsed.password().is_some() {
+            return Err("external URL must not contain userinfo".to_owned());
+        }
+        let allowed = matches!(parsed.scheme(), "http" | "https")
+            && parsed.host().is_some();
+        if !allowed {
+            return Err("external URL must use http or https".to_owned());
+        }
+
+        let (program, args) = match os {
+            DesktopOs::MacOs => ("open".to_owned(), vec![trimmed.to_owned()]),
+            DesktopOs::Linux => {
+                ("xdg-open".to_owned(), vec![trimmed.to_owned()])
+            }
+            DesktopOs::Windows => (
+                "rundll32".to_owned(),
+                vec![
+                    "url.dll,FileProtocolHandler".to_owned(),
+                    trimmed.to_owned(),
+                ],
+            ),
+        };
+        Ok(Self { os, program, args })
+    }
 }
 
 /// Production [`BrowserOpener`] launching the OS default web browser without
@@ -129,6 +181,31 @@ impl Default for OsBrowserOpener {
 impl OsBrowserOpener {
     pub const fn new(os: DesktopOs) -> Self {
         Self { os }
+    }
+
+    /// Open a validated `http://` or `https://` external URL in the OS default
+    /// web browser without blocking.
+    pub fn open_external_url(&self, url: &str) -> Result<(), String> {
+        let plan = BrowserOpenPlan::for_external_url(self.os, url)?;
+        let mut child = Command::new(&plan.program)
+            .args(&plan.args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|err| {
+                format!(
+                    "failed spawning `{}` to open external URL: {err}",
+                    plan.program
+                )
+            })?;
+
+        let _ = std::thread::Builder::new()
+            .name("tuulik-external-url-reaper".to_owned())
+            .spawn(move || {
+                let _ = child.wait();
+            });
+        Ok(())
     }
 }
 
@@ -168,6 +245,7 @@ pub struct LiveOAuthLoginRunner {
     callback_timeout: Duration,
     env_reader: EnvVarReader,
     builtin_reader: BuiltinCredentialReader,
+    active_sessions: Arc<Mutex<HashMap<String, oneshot::Sender<()>>>>,
 }
 
 impl fmt::Debug for LiveOAuthLoginRunner {
@@ -192,6 +270,7 @@ impl LiveOAuthLoginRunner {
             callback_timeout: DEFAULT_OAUTH_CALLBACK_TIMEOUT,
             env_reader: Arc::new(|key| std::env::var(key).ok()),
             builtin_reader: Arc::new(builtin_oauth_credentials),
+            active_sessions: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 
@@ -208,6 +287,7 @@ impl LiveOAuthLoginRunner {
             callback_timeout: callback_timeout.max(Duration::from_millis(20)),
             env_reader,
             builtin_reader: Arc::new(builtin_oauth_credentials),
+            active_sessions: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 
@@ -223,6 +303,14 @@ impl LiveOAuthLoginRunner {
     pub async fn start_oauth_login_async(
         &self,
         req: &StartOAuthLoginRequest,
+    ) -> StartOAuthLoginResponseDto {
+        self.start_oauth_login_with_events_async(req, None).await
+    }
+
+    pub async fn start_oauth_login_with_events_async(
+        &self,
+        req: &StartOAuthLoginRequest,
+        event_bus: Option<&DaemonEventBus>,
     ) -> StartOAuthLoginResponseDto {
         let provider_id = req.provider_id.trim();
         if provider_id.is_empty() {
@@ -269,7 +357,38 @@ impl LiveOAuthLoginRunner {
         let client_id = resolved.client_id.clone();
         let client_secret = resolved.client_secret.clone();
 
-        let outcome = run_oauth_pkce_loopback_flow(
+        let session_id = req
+            .session_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        let cancel_rx = session_id.as_ref().and_then(|sid| {
+            let (tx, rx) = oneshot::channel();
+            if let Ok(mut guard) = self.active_sessions.lock() {
+                if let Some(prev) = guard.insert(sid.clone(), tx) {
+                    let _ = prev.send(());
+                }
+                Some(rx)
+            } else {
+                None
+            }
+        });
+
+        let bus_clone = event_bus.cloned();
+        let provider_for_evt = provider_id.to_owned();
+        let sid_for_evt = session_id.clone();
+        let on_auth_url_fn = move |url: &str| {
+            if let (Some(bus), Some(sid)) = (&bus_clone, &sid_for_evt) {
+                bus.publish(DaemonEvent::OAuthUrlReady {
+                    session_id: sid.clone(),
+                    provider_id: provider_for_evt.clone(),
+                    auth_url: url.to_owned(),
+                });
+            }
+        };
+
+        let outcome = run_oauth_pkce_loopback_flow_with_hooks(
             self.http.as_ref(),
             self.browser_opener.as_ref(),
             provider_id,
@@ -277,8 +396,16 @@ impl LiveOAuthLoginRunner {
             client_secret.clone(),
             req.email_hint.as_deref(),
             self.callback_timeout,
+            Some(&on_auth_url_fn),
+            cancel_rx,
         )
         .await;
+
+        if let Some(sid) = session_id
+            && let Ok(mut guard) = self.active_sessions.lock()
+        {
+            guard.remove(&sid);
+        }
 
         match outcome {
             OAuthLoopbackFlowOutcome::Authorized {
@@ -384,6 +511,27 @@ impl OAuthLoginRunner for LiveOAuthLoginRunner {
         req: &'a StartOAuthLoginRequest,
     ) -> BoxOAuthLoginFuture<'a> {
         Box::pin(self.start_oauth_login_async(req))
+    }
+
+    fn start_oauth_login_with_events<'a>(
+        &'a self,
+        req: &'a StartOAuthLoginRequest,
+        event_bus: Option<&'a DaemonEventBus>,
+    ) -> BoxOAuthLoginFuture<'a> {
+        Box::pin(self.start_oauth_login_with_events_async(req, event_bus))
+    }
+
+    fn cancel_oauth_login(&self, session_id: &str) -> bool {
+        let trimmed = session_id.trim();
+        if trimmed.is_empty() {
+            return false;
+        }
+        let sender = self
+            .active_sessions
+            .lock()
+            .ok()
+            .and_then(|mut guard| guard.remove(trimmed));
+        sender.is_some_and(|tx| tx.send(()).is_ok())
     }
 }
 

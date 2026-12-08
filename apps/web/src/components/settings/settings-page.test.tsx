@@ -117,14 +117,18 @@ describe("Full-Page /settings Route & Panels (JSO-413)", () => {
 
     await user.click(within(nav).getByRole("button", { name: /AI 引擎/ }));
     expect(router.state.location.search).toEqual({ tab: "ai" });
-    expect(
-      await screen.findByText("L1 DecisionSlot · System 1 快速决策"),
-    ).toBeInTheDocument();
+    expect(await screen.findByText("决策模型")).toBeInTheDocument();
 
     await user.click(within(nav).getByRole("button", { name: /ACP 智能体/ }));
     expect(router.state.location.search).toEqual({ tab: "acp" });
     expect(
       await screen.findByText("ACP 外部智能体桥接 (Agent Client Protocol)"),
+    ).toBeInTheDocument();
+
+    await user.click(within(nav).getByRole("button", { name: /MCP 集成/ }));
+    expect(router.state.location.search).toEqual({ tab: "mcp" });
+    expect(
+      await screen.findByText("外部 Agent MCP 与插件一键集成"),
     ).toBeInTheDocument();
 
     await user.click(within(nav).getByRole("button", { name: /风铃通知策略/ }));
@@ -576,12 +580,14 @@ describe("Full-Page /settings Route & Panels (JSO-413)", () => {
     expect(nav.className).toContain("md:flex-1");
     expect(nav.className).toContain("md:overflow-y-auto");
 
-    const { Dialog, DialogContent } = await import("@/components/ui/dialog");
+    const { Dialog, DialogBody, DialogContent } = await import("@/components/ui/dialog");
     const { Sheet, SheetContent } = await import("@/components/ui/sheet");
     render(
       <>
         <Dialog open>
-          <DialogContent>Dialog body</DialogContent>
+          <DialogContent>
+            <DialogBody>Dialog body</DialogBody>
+          </DialogContent>
         </Dialog>
         <Sheet open>
           <SheetContent>Sheet body</SheetContent>
@@ -589,9 +595,46 @@ describe("Full-Page /settings Route & Panels (JSO-413)", () => {
       </>,
     );
     const dialogPopup = document.querySelector('[data-slot="dialog-content"]');
+    const dialogBody = document.querySelector('[data-slot="dialog-body"]');
     const sheetPopup = document.querySelector('[data-slot="sheet-content"]');
-    expect(dialogPopup?.className).toContain("max-h-[90svh]");
-    expect(dialogPopup?.className).toContain("overflow-y-auto");
+    expect(dialogPopup?.className).toContain("max-h-[88svh]");
+    expect(dialogPopup?.className).toContain("overflow-hidden");
+    expect(dialogBody?.className).toContain("overflow-y-auto");
     expect(sheetPopup?.className).toContain("overflow-hidden");
+  });
+
+  it("lists external MCP integrations and supports install and uninstall in MCP tab", async () => {
+    const user = userEvent.setup();
+    renderSettingsRouter("/settings?tab=mcp");
+
+    expect(
+      await screen.findByText("外部 Agent MCP 与插件一键集成"),
+    ).toBeInTheDocument();
+
+    // Supported MCP Tools panel is collapsed by default and toggles open/closed
+    const toolsToggle = screen.getByTestId("mcp-tools-toggle");
+    expect(toolsToggle).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByText("list_accounts")).not.toBeInTheDocument();
+
+    await user.click(toolsToggle);
+    expect(toolsToggle).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByText("list_accounts")).toBeInTheDocument();
+    expect(screen.getByText("classify_messages")).toBeInTheDocument();
+    expect(screen.getByText("expunge_messages")).toBeInTheDocument();
+
+    await user.click(toolsToggle);
+    expect(toolsToggle).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByText("list_accounts")).not.toBeInTheDocument();
+
+    const agyCard = screen.getByTestId("mcp-client-agy");
+    expect(within(agyCard).getByText("Antigravity (AGY)")).toBeInTheDocument();
+
+    await user.click(within(agyCard).getByRole("button", { name: /安装插件与 MCP/ }));
+    expect(await within(agyCard).findByText("已集成")).toBeInTheDocument();
+
+    await user.click(within(agyCard).getByRole("button", { name: /安全移除/ }));
+    await waitFor(() => {
+      expect(within(agyCard).queryByText("已集成")).not.toBeInTheDocument();
+    });
   });
 });

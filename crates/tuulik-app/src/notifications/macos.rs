@@ -883,6 +883,7 @@ const fn action_intent_str(intent: NotificationActionIntent) -> &'static str {
         NotificationActionIntent::OpenQuickReply => "openQuickReply",
         NotificationActionIntent::OpenDigestBatch => "openDigestBatch",
         NotificationActionIntent::RetryFailedReply => "retryFailedReply",
+        NotificationActionIntent::ReauthorizeAccount => "reauthorizeAccount",
     }
 }
 
@@ -892,6 +893,9 @@ fn parse_action_intent(raw: &str) -> Option<NotificationActionIntent> {
         "openQuickReply" => Some(NotificationActionIntent::OpenQuickReply),
         "openDigestBatch" => Some(NotificationActionIntent::OpenDigestBatch),
         "retryFailedReply" => Some(NotificationActionIntent::RetryFailedReply),
+        "reauthorizeAccount" => {
+            Some(NotificationActionIntent::ReauthorizeAccount)
+        }
         _ => None,
     }
 }

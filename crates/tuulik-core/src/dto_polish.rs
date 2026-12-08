@@ -29,9 +29,17 @@ pub struct GetFolderCountsRequest {
 pub struct AccountFolderCountsDto {
     pub inbox_unread: u64,
     pub inbox_total: u64,
+    #[serde(default)]
+    pub starred_unread: u64,
     pub starred_total: u64,
+    #[serde(default)]
+    pub archive_unread: u64,
     pub archive_total: u64,
+    #[serde(default)]
+    pub spam_unread: u64,
     pub spam_total: u64,
+    #[serde(default)]
+    pub trash_unread: u64,
     pub trash_total: u64,
 }
 
@@ -41,9 +49,17 @@ pub struct AccountFolderCountsDto {
 pub struct FolderCountsDto {
     pub inbox_unread: u64,
     pub inbox_total: u64,
+    #[serde(default)]
+    pub starred_unread: u64,
     pub starred_total: u64,
+    #[serde(default)]
+    pub archive_unread: u64,
     pub archive_total: u64,
+    #[serde(default)]
+    pub spam_unread: u64,
     pub spam_total: u64,
+    #[serde(default)]
+    pub trash_unread: u64,
     pub trash_total: u64,
     #[serde(default)]
     pub by_account: BTreeMap<String, AccountFolderCountsDto>,
@@ -200,6 +216,9 @@ pub struct StartOAuthLoginRequest {
     pub client_id_override: Option<String>,
     #[serde(default)]
     pub client_secret_override: Option<String>,
+    #[serde(default)]
+    #[zeroize(skip)]
+    pub session_id: Option<String>,
 }
 
 impl fmt::Debug for StartOAuthLoginRequest {
@@ -212,8 +231,23 @@ impl fmt::Debug for StartOAuthLoginRequest {
                 "client_secret_override",
                 &self.client_secret_override.as_ref().map(|_| "[REDACTED]"),
             )
+            .field("session_id", &self.session_id)
             .finish()
     }
+}
+
+/// Request payload for `cancel_oauth_login`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CancelOAuthLoginRequest {
+    pub session_id: String,
+}
+
+/// Response payload for `cancel_oauth_login`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CancelOAuthLoginResponseDto {
+    pub cancelled: bool,
 }
 
 /// Polish Sprint Contract #7 response payload: `start_oauth_login`.
@@ -263,4 +297,91 @@ pub struct DeleteAccountRequest {
 #[serde(rename_all = "camelCase")]
 pub struct DeleteAccountResponseDto {
     pub deleted: bool,
+}
+
+/// Request payload for `reauthorize_account`: replaces encrypted credential
+/// secret (and optional server overrides) while resetting `AuthExpired` state.
+#[derive(
+    Clone, PartialEq, Eq, Serialize, Deserialize, Zeroize, ZeroizeOnDrop,
+)]
+#[serde(rename_all = "camelCase")]
+pub struct ReauthorizeAccountRequest {
+    #[zeroize(skip)]
+    pub account_id: String,
+    #[serde(default)]
+    #[zeroize(skip)]
+    pub auth_mode: Option<AuthMode>,
+    pub secret: String,
+    #[serde(default)]
+    #[zeroize(skip)]
+    pub imap_host: Option<String>,
+    #[serde(default)]
+    #[zeroize(skip)]
+    pub imap_port: Option<u16>,
+    #[serde(default)]
+    #[zeroize(skip)]
+    pub smtp_host: Option<String>,
+    #[serde(default)]
+    #[zeroize(skip)]
+    pub smtp_port: Option<u16>,
+}
+
+impl fmt::Debug for ReauthorizeAccountRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ReauthorizeAccountRequest")
+            .field("account_id", &self.account_id)
+            .field("auth_mode", &self.auth_mode)
+            .field("secret", &"[REDACTED]")
+            .field("imap_host", &self.imap_host)
+            .field("imap_port", &self.imap_port)
+            .field("smtp_host", &self.smtp_host)
+            .field("smtp_port", &self.smtp_port)
+            .finish()
+    }
+}
+
+/// Request payload for `update_account`: edits display name, auth mode,
+/// server endpoints, and optionally rotates encrypted credential secret.
+#[derive(
+    Clone, PartialEq, Eq, Serialize, Deserialize, Zeroize, ZeroizeOnDrop,
+)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateAccountRequest {
+    #[zeroize(skip)]
+    pub account_id: String,
+    #[serde(default)]
+    #[zeroize(skip)]
+    pub display_name: Option<String>,
+    #[serde(default)]
+    #[zeroize(skip)]
+    pub auth_mode: Option<AuthMode>,
+    #[serde(default)]
+    pub secret: Option<String>,
+    #[serde(default)]
+    #[zeroize(skip)]
+    pub imap_host: Option<String>,
+    #[serde(default)]
+    #[zeroize(skip)]
+    pub imap_port: Option<u16>,
+    #[serde(default)]
+    #[zeroize(skip)]
+    pub smtp_host: Option<String>,
+    #[serde(default)]
+    #[zeroize(skip)]
+    pub smtp_port: Option<u16>,
+}
+
+impl fmt::Debug for UpdateAccountRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("UpdateAccountRequest")
+            .field("account_id", &self.account_id)
+            .field("display_name", &self.display_name)
+            .field("auth_mode", &self.auth_mode)
+            .field("secret", &self.secret.as_ref().map(|_| "[REDACTED]"))
+            .field("imap_host", &self.imap_host)
+            .field("imap_port", &self.imap_port)
+            .field("smtp_host", &self.smtp_host)
+            .field("smtp_port", &self.smtp_port)
+            .finish()
+    }
 }

@@ -23,8 +23,9 @@ use crate::oauth::{
     exchange_authorization_code_with_id_token, exchange_oauth_http1,
     extract_email_from_id_token, format_host_port, format_https_host_header,
     parse_oauth_callback_request_line, resolve_https_proxy,
-    run_oauth_pkce_loopback_with_listener, sanitize_oauth_diagnostic_text,
-    should_bypass_proxy, verify_oauth_state,
+    run_oauth_pkce_loopback_with_listener,
+    run_oauth_pkce_loopback_with_listener_hooks,
+    sanitize_oauth_diagnostic_text, should_bypass_proxy, verify_oauth_state,
 };
 use crate::provider::{
     CanonicalFolderRole, ProviderRegistry, ServerOverrides,
@@ -2487,6 +2488,41 @@ async fn oauth_loopback_flow_end_to_end_and_security_cases() {
         to_outcome,
         OAuthLoopbackFlowOutcome::Cancelled { .. }
     ));
+
+    // 5. Cooperative cancel_rx emits live auth URL then cancels immediately.
+    let cb_cancel = TcpListener::bind(("127.0.0.1", 0)).await.expect("cancel");
+    let cancel_port = cb_cancel.local_addr().expect("addr").port();
+    let cfg_cancel = OAuthProviderConfig::gmail(
+        "client-e2e",
+        format!("http://127.0.0.1:{cancel_port}/oauth/callback"),
+    );
+    let opener_cancel = RecordingBrowserOpener::new();
+    let captured_url = Arc::new(Mutex::new(None::<String>));
+    let captured_url_cb = captured_url.clone();
+    let (cancel_tx, cancel_rx) = tokio::sync::oneshot::channel();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(25)).await;
+        let _ = cancel_tx.send(());
+    });
+    let hook_outcome = run_oauth_pkce_loopback_with_listener_hooks(
+        cb_cancel,
+        &cfg_cancel,
+        &http,
+        &opener_cancel,
+        Some("user@gmail.com"),
+        Duration::from_secs(5),
+        Some(&move |url| {
+            *captured_url_cb.lock().expect("lock") = Some(url.to_owned());
+        }),
+        Some(cancel_rx),
+    )
+    .await;
+    assert!(matches!(
+        hook_outcome,
+        OAuthLoopbackFlowOutcome::Cancelled { .. }
+    ));
+    let emitted = captured_url.lock().expect("lock").clone().expect("url");
+    assert!(emitted.contains("login_hint=user%40gmail.com"));
 }
 
 #[tokio::test]

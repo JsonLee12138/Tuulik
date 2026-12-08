@@ -52,12 +52,8 @@ describe("Phase 3A Settings Panels", () => {
         <AiEnginePanel aiRoutingStatus={DEFAULT_MOCK_AI_ROUTING} />,
       );
 
-      expect(
-        await screen.findByText("L1 DecisionSlot · System 1 快速决策"),
-      ).toBeInTheDocument();
-      expect(
-        screen.getByText("L2 GenerativeSlot · System 2 生成式模型"),
-      ).toBeInTheDocument();
+      expect(await screen.findByText("决策模型")).toBeInTheDocument();
+      expect(screen.getByText("大模型")).toBeInTheDocument();
 
       // Zero ACP option in generative slot dropdown
       const genSelect = screen.getByRole("combobox", {
@@ -631,36 +627,7 @@ describe("Phase 3A Settings Panels", () => {
     });
   });
 
-  describe("JSO-393 ApprovalPolicyCard & RecentAuditLogsCard", () => {
-    it("edits and saves batched review schedule policy inside NotificationPolicyPanel without exposing jargon", async () => {
-      const user = userEvent.setup();
-      const transport = new BrowserMockTransport();
-      const saveSpy = vi.spyOn(transport, "saveApprovalPolicy");
-
-      renderWithProviders(<NotificationPolicyPanel />, transport);
-
-      expect(await screen.findByText("定时审阅策略")).toBeInTheDocument();
-      const windowInput = screen.getByLabelText("新增审阅时间点");
-      await user.type(windowInput, "12:15");
-      await user.click(
-        screen.getByRole("button", { name: "添加审阅窗口" }),
-      );
-      expect(screen.getByText("12:15")).toBeInTheDocument();
-
-      await user.click(screen.getByRole("button", { name: "保存审阅策略" }));
-      await waitFor(() => {
-        expect(saveSpy).toHaveBeenCalledWith(
-          expect.objectContaining({
-            reviewWindows: expect.arrayContaining(["12:15"]),
-          }),
-        );
-      });
-      expect(await screen.findByText("定时审阅策略已保存")).toBeInTheDocument();
-      expect(document.body.textContent).not.toMatch(
-        /approval_queue|CleanupGuard|pending_batch_review|SQLite|undo_token|\bIPC\b|\bRPC\b|\bDaemon\b/,
-      );
-    });
-
+  describe("JSO-393 RecentAuditLogsCard", () => {
     it("renders recent audit logs and invokes undoAuditAction from RulesMemoryPanel", async () => {
       const user = userEvent.setup();
       const transport = new BrowserMockTransport({
@@ -771,6 +738,72 @@ describe("Phase 3A Settings Panels", () => {
         }),
       );
       expect(window.localStorage.getItem("tuulik.locale")).toBe("system");
+    });
+
+    it("renders updated Laya title/description and persists backend lastError inline alert in DecisionSlotCard", async () => {
+      const transport = new BrowserMockTransport();
+      vi.spyOn(transport, "getLayaRuntimeStatus").mockResolvedValue({
+        installed: false,
+        running: false,
+        downloading: false,
+        variant: null,
+        endpoint: "http://127.0.0.1:18421",
+        modelName: "laya-multilingual-onnx-int8",
+        diskBytes: 0,
+        ortReady: false,
+        lastError: "下载阶段 `runtime` 失败：TLS handshake reset",
+        progressStage: null,
+        progressPercent: null,
+        downloadedBytes: null,
+        totalBytes: null,
+      });
+
+      renderWithProviders(<AiEnginePanel aiRoutingStatus={DEFAULT_MOCK_AI_ROUTING} />, transport);
+
+      expect(await screen.findByText("一键部署laya")).toBeInTheDocument();
+      expect(screen.getByText("本地决策模型, 增强AI思考速度")).toBeInTheDocument();
+      expect(await screen.findByText("Laya 部署未能完成")).toBeInTheDocument();
+      expect(
+        screen.getByText("下载阶段 `runtime` 失败：TLS handshake reset"),
+      ).toBeInTheDocument();
+    });
+
+    it("clears downloading progress and surfaces feedback when cancelling Laya deployment", async () => {
+      const user = userEvent.setup();
+      const transport = new BrowserMockTransport();
+      vi.spyOn(transport, "getLayaRuntimeStatus").mockResolvedValue({
+        installed: false,
+        running: false,
+        downloading: true,
+        variant: "int8",
+        endpoint: "http://127.0.0.1:18421",
+        modelName: "laya-multilingual-onnx-int8",
+        diskBytes: 0,
+        ortReady: false,
+        lastError: null,
+        progressStage: "starting",
+        progressPercent: 97,
+        downloadedBytes: null,
+        totalBytes: null,
+      });
+      const cancelSpy = vi
+        .spyOn(transport, "cancelLayaDownload")
+        .mockResolvedValue({ cancelled: true });
+
+      renderWithProviders(
+        <AiEnginePanel aiRoutingStatus={DEFAULT_MOCK_AI_ROUTING} />,
+        transport,
+      );
+
+      const cancelBtn = await screen.findByRole("button", { name: "取消下载" });
+      await user.click(cancelBtn);
+
+      await waitFor(() => {
+        expect(cancelSpy).toHaveBeenCalledTimes(1);
+      });
+      expect(
+        await screen.findByText("正在取消 Laya 下载…"),
+      ).toBeInTheDocument();
     });
   });
 });

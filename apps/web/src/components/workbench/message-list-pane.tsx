@@ -16,6 +16,7 @@ import {
   PlusIcon,
   RefreshCwIcon,
   SearchIcon,
+  Trash2Icon,
   XIcon,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
@@ -53,7 +54,7 @@ import type {
 } from "@/services/transport";
 import { BreezePullRefreshHeader } from "./breeze-pull-refresh";
 import { CategoryCleanupBar } from "./category-cleanup-bar";
-import type { CleanupPlanRequest } from "./cleanup-review-dialog";
+import type { CleanupPlanRequest } from "./confirm-cleanup-dialog";
 import { MessageBatchToolbar } from "./message-batch-toolbar";
 import { MessageListRow } from "./message-list-row";
 import {
@@ -109,9 +110,9 @@ export interface MessageListPaneProps {
   onToggleSelectAllVisible: (checked: boolean) => void;
   onClearFilters: () => void;
   onRetry: () => void;
-  onOpenApprovals: () => void;
   onOpenAddAccount: () => void;
   onRequestCleanup?: (request: CleanupPlanRequest) => void;
+  onEmptyTrash?: () => void;
 }
 
 export function MessageListPane({
@@ -158,7 +159,7 @@ export function MessageListPane({
   onToggleSelectAllVisible,
   onClearFilters,
   onRetry,
-  onOpenApprovals,
+  onEmptyTrash,
   onOpenAddAccount,
   onRequestCleanup,
 }: MessageListPaneProps) {
@@ -734,6 +735,19 @@ export function MessageListPane({
             >
               {t("pane.clearFilters")}
             </Button>
+            {activeFolder === "trash" && onEmptyTrash && (
+              <Button
+                type="button"
+                variant="outline"
+                size="xs"
+                disabled={totalCount === 0}
+                onClick={onEmptyTrash}
+                className="ml-auto h-6 gap-1 border-destructive/30 px-2 text-[11px] text-destructive hover:bg-destructive/10 hover:text-destructive"
+              >
+                <Trash2Icon className="size-3" aria-hidden="true" />
+                <span>{t("pane.emptyTrash")}</span>
+              </Button>
+            )}
           </div>
         )}
       </header>
@@ -765,7 +779,6 @@ export function MessageListPane({
           onToggleStar={onToggleStar}
           onBatchMarkRead={onBatchMarkRead}
           onTriggerSelectedCleanup={triggerSelectedCleanup}
-          onOpenApprovals={onOpenApprovals}
         />
       )}
 

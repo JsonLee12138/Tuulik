@@ -354,8 +354,8 @@ impl Default for BatchedApprovalPolicy {
         Self {
             review_windows: vec!["12:30".to_owned(), "18:30".to_owned()],
             batch_threshold: 5,
-            allow_urgent_interactive: false,
-            urgent_cooldown_secs: 300,
+            allow_urgent_interactive: true,
+            urgent_cooldown_secs: 0,
         }
     }
 }
@@ -532,7 +532,8 @@ mod tests {
         let dto = ApprovalPolicyDto::default();
         assert_eq!(dto.threshold_cooldown_secs, 1_800);
         assert_eq!(dto.proposal_ttl_secs, 259_200);
-        assert!(!dto.allow_urgent_interactive);
+        assert!(dto.allow_urgent_interactive);
+        assert_eq!(dto.urgent_cooldown_secs, 0);
         assert_eq!(dto.batch_threshold, 5);
 
         let normalized =

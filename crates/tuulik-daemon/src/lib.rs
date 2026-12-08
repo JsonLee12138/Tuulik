@@ -7,9 +7,11 @@ pub mod account_probe;
 pub mod acp_dispatcher;
 pub mod approval_scheduler;
 pub mod autostart;
+pub mod compose;
 pub mod distill_scheduler;
 pub mod idle_fsm;
 pub mod ipc;
+pub mod laya_manager;
 pub mod lock;
 pub mod mcp_backend;
 pub mod notification;
@@ -68,6 +70,7 @@ pub use crate::ipc::{
     generate_and_write_ipc_token, read_bounded_line, read_ipc_token,
     write_bounded_line,
 };
+pub use crate::laya_manager::LayaManager;
 pub use crate::lock::{DAEMON_LOCK_FILE_NAME, InstanceLock};
 pub use crate::mcp_backend::{HybridMcpBackend, HybridMcpConfig};
 pub use crate::notification::{

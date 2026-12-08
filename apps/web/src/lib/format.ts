@@ -677,8 +677,7 @@ export const CLEANUP_ACTION_META: Record<CleanupAction, CleanupActionMeta> = {
     value: "expunge",
     label: "永久删除",
     shortLabel: "永久删除",
-    description:
-      "不可恢复地彻底销毁邮件。确认后将进入待审批列表，并需通过系统身份验证。",
+    description: "不可恢复地彻底销毁邮件，点击确认后将立即执行。",
     isDestructive: true,
   },
 };
@@ -883,4 +882,17 @@ export function resolveEffectiveMessageFolder(
     return messageFolderRole;
   }
   return activeFolder;
+}
+
+export function formatDecisionProviderLabel(provider: string): string {
+  const normalized = provider.trim().toLowerCase();
+  if (
+    !normalized ||
+    normalized === "disabled" ||
+    normalized.startsWith("llm-fallback:") ||
+    normalized.includes("已关闭")
+  ) {
+    return i18n.t("sync:statusBar.l2Direct");
+  }
+  return provider;
 }

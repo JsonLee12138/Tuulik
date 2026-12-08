@@ -182,9 +182,11 @@ export function GenerativeSlotCard({
               {t("ai.generative.description")}
             </CardDescription>
           </div>
-          <Badge variant="outline" className="rounded-sm text-[11px]">
-            {isAiCli ? t("ai.generative.cliBadge") : t("ai.generative.apiBadge")}
-          </Badge>
+          {isAiCli && (
+            <Badge variant="outline" className="rounded-sm text-[11px]">
+              {t("ai.generative.cliBadge")}
+            </Badge>
+          )}
         </div>
       </CardHeader>
 

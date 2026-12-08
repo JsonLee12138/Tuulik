@@ -19,7 +19,7 @@ use super::{
     enqueue_distill_approval_tx, has_enabled_matching_rule,
     insert_completed_run_tx, insert_distill_proposal_tx,
     insert_distilled_rule_tx, insert_running_run_tx, is_high_risk_rule_change,
-    is_multipurpose_in_30d_tx, load_analysis_rows_in_window,
+    is_multipurpose_in_30d_tx, is_zh_locale, load_analysis_rows_in_window,
     load_enabled_rules_tx,
 };
 use crate::approval::BatchedApprovalPolicy;
@@ -48,6 +48,7 @@ impl Storage {
         approval_policy: &BatchedApprovalPolicy,
         current_hhmm: &str,
         now_secs: i64,
+        locale: Option<&str>,
     ) -> Result<DistillationRunSummaryDto, CoreError> {
         let window_start = now_secs.saturating_sub(7 * SECONDS_PER_DAY);
         let since_30d = now_secs.saturating_sub(30 * SECONDS_PER_DAY);
@@ -477,9 +478,15 @@ impl Storage {
             now_secs,
         )?;
 
-        let summary = format!(
-            "Weekly distillation scanned {records_analyzed} records: created {rules_created} rules, disabled {rules_disabled} failing rules, queued {proposals_queued} proposals, compacted {compacted_count} duplicate memories"
-        );
+        let summary = if is_zh_locale(locale) {
+            format!(
+                "周蒸馏已扫描 {records_analyzed} 条记录：新增 {rules_created} 条规则，停用 {rules_disabled} 条高纠偏规则，入队 {proposals_queued} 条审批建议，合并 {compacted_count} 条重复记忆"
+            )
+        } else {
+            format!(
+                "Weekly distillation scanned {records_analyzed} records: created {rules_created} rules, disabled {rules_disabled} failing rules, queued {proposals_queued} proposals, compacted {compacted_count} duplicate memories"
+            )
+        };
         let dto = insert_completed_run_tx(
             &tx,
             &run_id,

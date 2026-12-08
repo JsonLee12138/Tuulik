@@ -10,6 +10,7 @@ mod approvals;
 mod categories;
 mod config;
 mod credentials;
+mod drafts;
 mod messages;
 mod outbound_replies;
 mod schema;
@@ -34,7 +35,9 @@ pub(crate) use self::categories::{
 pub use self::credentials::CredentialMetadataRecord;
 #[cfg(test)]
 pub(crate) use self::messages::build_list_messages_query_sql;
-pub use self::messages::{StoredMessageHtml, build_sanitized_html_url};
+pub use self::messages::{
+    AttachmentFetchContext, StoredMessageHtml, build_sanitized_html_url,
+};
 pub use self::outbound_replies::{
     FinalizeQuickReplyInput, LOCAL_SENT_REMOTE_FOLDER, MAX_QUICK_REPLY_CHARS,
     PrepareQuickReplyOutcome, PreparedQuickReply,

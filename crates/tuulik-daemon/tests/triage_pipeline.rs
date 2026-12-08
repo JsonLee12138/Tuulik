@@ -7,9 +7,10 @@ use std::time::Duration;
 
 use tokio::sync::watch;
 use tuulik_ai::{
-    AiError, AiRouter, DecisionBackendKind, DecisionInput, DecisionOutput,
-    DecisionSlot, DiscoveredModel, GenerativeSlot, ModelLatencyResult,
-    SlotHealth, StructuredPromptRequest, StructuredPromptResponse,
+    AiError, AiRouter, CancelToken, DecisionBackendKind, DecisionInput,
+    DecisionOutput, DecisionSlot, DiscoveredModel, GenerativeSlot,
+    ModelLatencyResult, RawPromptResponse, SlotHealth, StructuredPromptRequest,
+    StructuredPromptResponse,
 };
 use tuulik_core::{
     AuthMode, NewAccount, NewCorrectionMemory, NewMessageRecord, NewRule,
@@ -538,4 +539,319 @@ async fn jso452_backfill_runs_l0_and_persists_otp_without_ai_or_bell() {
     );
     let detail = service.get_message_detail("msg-bf-otp").expect("detail");
     assert!(detail.has_otp);
+}
+
+struct BatchGenerativeSlot {
+    raw_calls: AtomicUsize,
+    serial_calls: AtomicUsize,
+    canned_json: Mutex<String>,
+    cancel_on_call: bool,
+}
+
+impl BatchGenerativeSlot {
+    fn new(canned_json: &str, cancel_on_call: bool) -> Self {
+        Self {
+            raw_calls: AtomicUsize::new(0),
+            serial_calls: AtomicUsize::new(0),
+            canned_json: Mutex::new(canned_json.to_owned()),
+            cancel_on_call,
+        }
+    }
+}
+
+impl GenerativeSlot for BatchGenerativeSlot {
+    fn provider_name(&self) -> &'static str {
+        "batch-gen-stub"
+    }
+
+    fn generate_structured(
+        &self,
+        _request: &StructuredPromptRequest,
+    ) -> Result<StructuredPromptResponse, AiError> {
+        self.serial_calls.fetch_add(1, Ordering::SeqCst);
+        Err(AiError::InvalidResponse(
+            "serial L2 must not be invoked by chunked batch triage".to_owned(),
+        ))
+    }
+
+    fn generate_raw_with_cancel(
+        &self,
+        _request: &StructuredPromptRequest,
+        cancel: &CancelToken,
+    ) -> Result<RawPromptResponse, AiError> {
+        self.raw_calls.fetch_add(1, Ordering::SeqCst);
+        if self.cancel_on_call || cancel.is_cancelled() {
+            cancel.cancel();
+            return Err(AiError::Cancelled);
+        }
+        Ok(RawPromptResponse {
+            raw_text: self.canned_json.lock().expect("lock").clone(),
+            prompt_tokens: 180,
+            completion_tokens: 64,
+            latency_ms: 95,
+        })
+    }
+
+    fn list_models(&self) -> Result<Vec<DiscoveredModel>, AiError> {
+        Ok(Vec::new())
+    }
+
+    fn benchmark_latency(
+        &self,
+        model_id: &str,
+    ) -> Result<ModelLatencyResult, AiError> {
+        Ok(ModelLatencyResult {
+            model_id: model_id.to_owned(),
+            latency_ms: 40,
+        })
+    }
+}
+
+#[tokio::test]
+async fn batch_triage_combines_l0_pass1_and_chunked_batch_json_l2_with_cancel()
+{
+    let service = TuulikService::new_in_memory().expect("svc").into_shared();
+    seed_account_and_msg(
+        &service,
+        "msg-b-l0",
+        101,
+        "security@bank.example",
+        "bank.example",
+        "Your OTP",
+        "Code 123456",
+    );
+    service
+        .add_rule(&NewRule {
+            id: "r-bank-batch".to_owned(),
+            account_scope: Some("acc-1".to_owned()),
+            match_type: RuleMatchType::Domain,
+            match_value: "bank.example".to_owned(),
+            target_category_id: "finance".to_owned(),
+            urgency_override: Some(Urgency::Instant),
+            pinned: false,
+            source: RuleSource::UserMark,
+            priority: 10,
+            created_at: 1_700_000_000,
+        })
+        .expect("rule");
+
+    for (id, uid, from, subj, body) in [
+        (
+            "msg-b-1",
+            102,
+            "billing@saas.example",
+            "Monthly invoice",
+            "Amount due 49 USD",
+        ),
+        (
+            "msg-b-2",
+            103,
+            "digest@news.example",
+            "Weekly roundup",
+            "Top stories this week",
+        ),
+        (
+            "msg-b-3",
+            104,
+            "alerts@github.com",
+            "PR review requested",
+            "Please review PR #42",
+        ),
+    ] {
+        seed_account_and_msg(
+            &service,
+            id,
+            uid,
+            from,
+            "example.org",
+            subj,
+            body,
+        );
+    }
+
+    let canned = r#"{"items":[
+        {"id":"msg-b-1","categoryId":"finance","urgency":"digest","confidence":0.95},
+        {"id":"msg-b-2","categoryId":"newsletter","urgency":"silent","confidence":0.92},
+        {"id":"msg-b-3","categoryId":"work","urgency":"instant","confidence":0.91}
+    ]}"#;
+    let gen_stub = Arc::new(BatchGenerativeSlot::new(canned, false));
+    let pipeline = TriagePipeline::new(
+        service.clone(),
+        Arc::new(RecordingBellSink::default()),
+    )
+    .with_router(Arc::new(AiRouter::new(None, gen_stub.clone(), 0.85)));
+
+    let snapshots: Vec<_> = ["msg-b-l0", "msg-b-1", "msg-b-2", "msg-b-3"]
+        .into_iter()
+        .map(|id| {
+            service
+                .get_triage_snapshot_by_id(id)
+                .expect("load")
+                .expect("snap")
+        })
+        .collect();
+
+    let cancel = CancelToken::new();
+    let (processed, succeeded, failed, cancelled) = pipeline
+        .triage_messages_batch(&snapshots, &cancel, |_, _, _| {})
+        .await;
+
+    assert!(!cancelled);
+    assert_eq!(processed, 4);
+    assert_eq!(succeeded, 4);
+    assert_eq!(failed, 0);
+    assert_eq!(
+        gen_stub.raw_calls.load(Ordering::SeqCst),
+        1,
+        "all 3 non-L0 emails should be classified in ONE chunked batch JSON call"
+    );
+    assert_eq!(gen_stub.serial_calls.load(Ordering::SeqCst), 0);
+
+    let s1 = service
+        .get_message_for_triage("msg-b-1")
+        .expect("m1")
+        .expect("exists");
+    assert_eq!(s1.category_id, "finance");
+    assert_eq!(s1.triage_source, TriageSource::L2Llm);
+
+    let s2 = service
+        .get_message_for_triage("msg-b-2")
+        .expect("m2")
+        .expect("exists");
+    assert_eq!(s2.category_id, "newsletter");
+    assert_eq!(s2.urgency, Urgency::Silent);
+    assert_eq!(s2.triage_source, TriageSource::L2Llm);
+
+    // Cooperative cancellation during batch L2 stops immediately.
+    let cancel_gen = Arc::new(BatchGenerativeSlot::new(canned, true));
+    let cancel_pipeline = TriagePipeline::new(
+        service.clone(),
+        Arc::new(RecordingBellSink::default()),
+    )
+    .with_router(Arc::new(AiRouter::new(None, cancel_gen, 0.85)));
+    let cancel_snaps: Vec<_> = ["msg-b-1", "msg-b-2"]
+        .into_iter()
+        .map(|id| {
+            service
+                .get_triage_snapshot_by_id(id)
+                .expect("load")
+                .expect("snap")
+        })
+        .collect();
+    let cancel_tok = CancelToken::new();
+    let (_p, _s, _f, was_cancelled) = cancel_pipeline
+        .triage_messages_batch(&cancel_snaps, &cancel_tok, |_, _, _| {})
+        .await;
+    assert!(was_cancelled);
+}
+
+#[tokio::test]
+async fn batch_triage_retries_omitted_item_once_before_completing() {
+    struct MissingThenFillSlot {
+        calls: AtomicUsize,
+    }
+
+    impl GenerativeSlot for MissingThenFillSlot {
+        fn provider_name(&self) -> &'static str {
+            "retry-missing-stub"
+        }
+
+        fn generate_structured(
+            &self,
+            _request: &StructuredPromptRequest,
+        ) -> Result<StructuredPromptResponse, AiError> {
+            unreachable!()
+        }
+
+        fn generate_raw_with_cancel(
+            &self,
+            _request: &StructuredPromptRequest,
+            _cancel: &CancelToken,
+        ) -> Result<RawPromptResponse, AiError> {
+            let n = self.calls.fetch_add(1, Ordering::SeqCst);
+            let raw_text = if n == 0 {
+                // Deliberately omit `msg-r-2` on first call to exercise targeted 1x retry.
+                r#"{"items":[{"id":"msg-r-1","categoryId":"finance","urgency":"digest","confidence":0.94}]}"#
+            } else {
+                r#"{"items":[{"id":"msg-r-2","categoryId":"work","urgency":"instant","confidence":0.91}]}"#
+            };
+            Ok(RawPromptResponse {
+                raw_text: raw_text.to_owned(),
+                prompt_tokens: 100,
+                completion_tokens: 30,
+                latency_ms: 50,
+            })
+        }
+
+        fn list_models(&self) -> Result<Vec<DiscoveredModel>, AiError> {
+            Ok(Vec::new())
+        }
+
+        fn benchmark_latency(
+            &self,
+            model_id: &str,
+        ) -> Result<ModelLatencyResult, AiError> {
+            Ok(ModelLatencyResult {
+                model_id: model_id.to_owned(),
+                latency_ms: 20,
+            })
+        }
+    }
+
+    let service = TuulikService::new_in_memory().expect("svc").into_shared();
+    seed_account_and_msg(
+        &service,
+        "msg-r-1",
+        201,
+        "bill@vendor.example",
+        "vendor.example",
+        "Invoice",
+        "Please pay",
+    );
+    seed_account_and_msg(
+        &service,
+        "msg-r-2",
+        202,
+        "lead@team.example",
+        "team.example",
+        "Release today",
+        "Need review",
+    );
+
+    let slot = Arc::new(MissingThenFillSlot {
+        calls: AtomicUsize::new(0),
+    });
+    let pipeline = TriagePipeline::new(
+        service.clone(),
+        Arc::new(RecordingBellSink::default()),
+    )
+    .with_router(Arc::new(AiRouter::new(None, slot.clone(), 0.85)));
+
+    let snaps: Vec<_> = ["msg-r-1", "msg-r-2"]
+        .into_iter()
+        .map(|id| {
+            service
+                .get_triage_snapshot_by_id(id)
+                .expect("get")
+                .expect("some")
+        })
+        .collect();
+    let cancel = CancelToken::new();
+    let (processed, succeeded, failed, cancelled) = pipeline
+        .triage_messages_batch(&snaps, &cancel, |_, _, _| {})
+        .await;
+
+    assert!(!cancelled);
+    assert_eq!(processed, 2);
+    assert_eq!(succeeded, 2);
+    assert_eq!(failed, 0);
+    assert_eq!(slot.calls.load(Ordering::SeqCst), 2);
+    assert_eq!(
+        service
+            .get_message_for_triage("msg-r-2")
+            .expect("get")
+            .expect("some")
+            .category_id,
+        "work"
+    );
 }

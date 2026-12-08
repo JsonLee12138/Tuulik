@@ -31,7 +31,7 @@ pub use self::ai_cli::{
 };
 pub use self::direct_api::{DirectApiBackend, DirectApiSlot};
 use crate::error::AiError;
-use crate::http::DEFAULT_AI_HTTP_TIMEOUT;
+use crate::http::{CancelToken, DEFAULT_AI_HTTP_TIMEOUT};
 
 /// Supported Direct API wire protocols for [`DirectApiSlot`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -164,6 +164,15 @@ pub struct ModelLatencyResult {
     pub latency_ms: u32,
 }
 
+/// Raw response text and token metrics from a System 2 generative provider.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RawPromptResponse {
+    pub raw_text: String,
+    pub prompt_tokens: u32,
+    pub completion_tokens: u32,
+    pub latency_ms: u32,
+}
+
 /// System 2 generative AI capability slot.
 pub trait GenerativeSlot: Send + Sync {
     fn provider_name(&self) -> &str;
@@ -172,6 +181,34 @@ pub trait GenerativeSlot: Send + Sync {
         &self,
         request: &StructuredPromptRequest,
     ) -> Result<StructuredPromptResponse, AiError>;
+
+    /// Generate a raw prompt response while observing cooperative cancellation.
+    fn generate_raw_with_cancel(
+        &self,
+        _request: &StructuredPromptRequest,
+        _cancel: &CancelToken,
+    ) -> Result<RawPromptResponse, AiError> {
+        Err(AiError::Unavailable {
+            provider: self.provider_name().to_owned(),
+            reason: "raw batch generation is not supported by this provider"
+                .to_owned(),
+        })
+    }
+
+    /// Generate free-form plain text (without enforcing provider JSON mode)
+    /// while observing cooperative cancellation.
+    fn generate_text_with_cancel(
+        &self,
+        request: &StructuredPromptRequest,
+        cancel: &CancelToken,
+    ) -> Result<RawPromptResponse, AiError> {
+        self.generate_raw_with_cancel(request, cancel)
+    }
+
+    /// Whether parallel batch L2 calls (`concurrency = 2`) are safe and helpful.
+    fn supports_parallel_batch(&self) -> bool {
+        false
+    }
 
     fn list_models(&self) -> Result<Vec<DiscoveredModel>, AiError>;
 
@@ -190,8 +227,20 @@ pub struct ParsedTriageJson {
     pub confidence: f32,
 }
 
+/// Parsed classification entry for a single message inside a batch JSON reply.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ParsedBatchTriageItem {
+    pub message_id: String,
+    pub category_id: String,
+    pub urgency: Urgency,
+    pub summary: Option<String>,
+    pub confidence: f32,
+}
+
 #[derive(Deserialize)]
 struct WireGenerativeTriage {
+    #[serde(alias = "id", alias = "messageId", alias = "message_id")]
+    id: Option<String>,
     #[serde(alias = "categoryId", alias = "category_id", alias = "category")]
     category: Option<String>,
     urgency: Option<String>,
@@ -199,29 +248,19 @@ struct WireGenerativeTriage {
     confidence: Option<f32>,
 }
 
-/// Robustly extract structured triage JSON from raw LLM output.
-///
-/// Strips `<think>...</think>` reasoning blocks, strips markdown code fences
-/// (```` ```json ... ``` ````), locates the first balanced `{ ... }` JSON
-/// object inside surrounding prose, and strictly validates schema fields.
-pub fn extract_structured_triage_json(
-    raw_text: &str,
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum WireBatchEnvelope {
+    Array(Vec<WireGenerativeTriage>),
+    Object {
+        #[serde(alias = "items", alias = "results", alias = "classifications")]
+        items: Vec<WireGenerativeTriage>,
+    },
+}
+
+fn validate_wire_triage(
+    parsed: WireGenerativeTriage,
 ) -> Result<ParsedTriageJson, AiError> {
-    let without_think = strip_think_blocks(raw_text);
-    let cleaned = strip_markdown_fences(&without_think);
-    let json_slice = extract_first_json_object(&cleaned).ok_or_else(|| {
-        AiError::InvalidResponse(
-            "model output did not contain a valid JSON object".to_owned(),
-        )
-    })?;
-
-    let parsed: WireGenerativeTriage = serde_json::from_str(json_slice)
-        .map_err(|err| {
-            AiError::InvalidResponse(format!(
-                "failed to parse structured triage JSON: {err}"
-            ))
-        })?;
-
     let category_id = parsed
         .category
         .map(|s| s.trim().to_owned())
@@ -265,6 +304,109 @@ pub fn extract_structured_triage_json(
         summary,
         confidence,
     })
+}
+
+/// Robustly extract structured triage JSON from raw LLM output.
+///
+/// Strips `<think>...</think>` reasoning blocks, strips markdown code fences
+/// (```` ```json ... ``` ````), locates the first balanced `{ ... }` JSON
+/// object inside surrounding prose, and strictly validates schema fields.
+pub fn extract_structured_triage_json(
+    raw_text: &str,
+) -> Result<ParsedTriageJson, AiError> {
+    let without_think = strip_think_blocks(raw_text);
+    let cleaned = strip_markdown_fences(&without_think);
+    let json_slice = extract_first_balanced_json(&cleaned, '{', '}')
+        .ok_or_else(|| {
+            AiError::InvalidResponse(
+                "model output did not contain a valid JSON object".to_owned(),
+            )
+        })?;
+
+    let parsed: WireGenerativeTriage = serde_json::from_str(json_slice)
+        .map_err(|err| {
+            AiError::InvalidResponse(format!(
+                "failed to parse structured triage JSON: {err}"
+            ))
+        })?;
+
+    validate_wire_triage(parsed)
+}
+
+/// Extract batch triage JSON classifications (`{"items":[...]}` or `[...]`)
+/// from raw LLM output.
+pub fn extract_batch_triage_json(
+    raw_text: &str,
+) -> Result<Vec<ParsedBatchTriageItem>, AiError> {
+    let without_think = strip_think_blocks(raw_text);
+    let cleaned = strip_markdown_fences(&without_think);
+
+    let first_obj = cleaned.find('{');
+    let first_arr = cleaned.find('[');
+    let json_slice = match (first_obj, first_arr) {
+        (Some(obj_idx), Some(arr_idx)) if arr_idx < obj_idx => {
+            extract_first_balanced_json(&cleaned, '[', ']')
+        }
+        (None, Some(_)) => extract_first_balanced_json(&cleaned, '[', ']'),
+        (Some(_), _) => extract_first_balanced_json(&cleaned, '{', '}'),
+        (None, None) => None,
+    }
+    .ok_or_else(|| {
+        AiError::InvalidResponse(
+            "model output did not contain a batch JSON payload".to_owned(),
+        )
+    })?;
+
+    let envelope: WireBatchEnvelope = serde_json::from_str(json_slice)
+        .map_err(|err| {
+            AiError::InvalidResponse(format!(
+                "failed to parse batch triage JSON: {err}"
+            ))
+        })?;
+    let raw_items = match envelope {
+        WireBatchEnvelope::Array(items)
+        | WireBatchEnvelope::Object { items } => items,
+    };
+
+    let mut out = Vec::with_capacity(raw_items.len());
+    for mut item in raw_items {
+        let Some(message_id) = item
+            .id
+            .take()
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        if let Ok(valid) = validate_wire_triage(item) {
+            out.push(ParsedBatchTriageItem {
+                message_id,
+                category_id: valid.category_id,
+                urgency: valid.urgency,
+                summary: valid.summary,
+                confidence: valid.confidence,
+            });
+        }
+    }
+
+    if out.is_empty() {
+        return Err(AiError::InvalidResponse(
+            "batch triage JSON returned zero valid classified items".to_owned(),
+        ));
+    }
+    Ok(out)
+}
+
+/// Strip `<think>...</think>` blocks and outer markdown code fences from raw
+/// plain-text LLM output so downstream consumers receive clean prose.
+pub fn sanitize_raw_generative_text(raw: &str) -> String {
+    let without_think = strip_think_blocks(raw);
+    let trimmed = without_think.trim();
+    if trimmed.starts_with("```") {
+        strip_markdown_fences(trimmed)
+    } else {
+        trimmed.to_owned()
+    }
 }
 
 fn strip_think_blocks(input: &str) -> String {
@@ -317,7 +459,11 @@ fn strip_markdown_fences(input: &str) -> String {
     trimmed.to_owned()
 }
 
-fn extract_first_json_object(input: &str) -> Option<&str> {
+fn extract_first_balanced_json(
+    input: &str,
+    open: char,
+    close: char,
+) -> Option<&str> {
     let mut start = None;
     let mut depth = 0_usize;
     let mut in_string = false;
@@ -334,22 +480,19 @@ fn extract_first_json_object(input: &str) -> Option<&str> {
             }
             continue;
         }
-        match ch {
-            '"' if start.is_some() => in_string = true,
-            '{' => {
-                if start.is_none() {
-                    start = Some(idx);
-                }
-                depth += 1;
+        if ch == '"' && start.is_some() {
+            in_string = true;
+        } else if ch == open {
+            if start.is_none() {
+                start = Some(idx);
             }
-            '}' if start.is_some() => {
-                depth = depth.saturating_sub(1);
-                if depth == 0 {
-                    let s = start?;
-                    return Some(&input[s..=idx]);
-                }
+            depth += 1;
+        } else if ch == close && start.is_some() {
+            depth = depth.saturating_sub(1);
+            if depth == 0 {
+                let s = start?;
+                return Some(&input[s..=idx]);
             }
-            _ => {}
         }
     }
     None
@@ -397,4 +540,39 @@ pub trait AgentBackend: Send + Sync {
         &self,
         request: &AgentTurnRequest,
     ) -> Result<AgentTurnResponse, AiError>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extract_batch_triage_json_parses_object_and_array_and_strips_think() {
+        let wrapped = r#"<think>grouping messages carefully</think>
+```json
+{"items":[
+  {"id":"m1","categoryId":"verification","urgency":"instant","confidence":0.97},
+  {"messageId":"m2","category":"finance","urgency":"digest","summary":"Invoice ready","confidence":0.84},
+  {"id":"","categoryId":"work","urgency":"digest"},
+  {"id":"m3","categoryId":"work","urgency":"bogus"}
+]}
+```"#;
+        let parsed = extract_batch_triage_json(wrapped).expect("batch object");
+        assert_eq!(parsed.len(), 2);
+        assert_eq!(parsed[0].message_id, "m1");
+        assert_eq!(parsed[0].category_id, "verification");
+        assert_eq!(parsed[0].urgency, Urgency::Instant);
+        assert_eq!(parsed[1].message_id, "m2");
+        assert_eq!(parsed[1].category_id, "finance");
+        assert_eq!(parsed[1].summary.as_deref(), Some("Invoice ready"));
+
+        let top_array = r#"Here is the classification:
+[{"message_id":"m9","category_id":"newsletter","urgency":"silent","confidence":0.91}]"#;
+        let parsed_arr =
+            extract_batch_triage_json(top_array).expect("batch array");
+        assert_eq!(parsed_arr.len(), 1);
+        assert_eq!(parsed_arr[0].message_id, "m9");
+        assert_eq!(parsed_arr[0].category_id, "newsletter");
+        assert_eq!(parsed_arr[0].urgency, Urgency::Silent);
+    }
 }

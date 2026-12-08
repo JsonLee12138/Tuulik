@@ -80,7 +80,7 @@ function computeSharePercent(part: number, total: number): number {
 }
 
 export function AnalyticsDistillationPanel() {
-  const { t } = useTranslation("settings");
+  const { t, i18n } = useTranslation("settings");
   const [windowDays, setWindowDays] = useState<WindowOptionDays>(30);
 
   const getWindowLabel = (days: WindowOptionDays) => {
@@ -152,8 +152,9 @@ export function AnalyticsDistillationPanel() {
     setRunningTier(tier);
     setTriggerError(null);
     const tierLabel = getTierLabel(tier);
+    const locale = i18n.resolvedLanguage ?? i18n.language;
     try {
-      const run = await runDistillationMutation.mutateAsync({ tier });
+      const run = await runDistillationMutation.mutateAsync({ tier, locale });
       toast.add({
         type: "success",
         title: t("analytics.toastTierCompleted", { tier: tierLabel }),
@@ -365,8 +366,30 @@ export function AnalyticsDistillationPanel() {
               </CardContent>
             </Card>
 
-            {/* Token Savings & Telemetry Metrics */}
-            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+            {/* Token Consumption, Savings & Telemetry Metrics */}
+            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+              <Card className="gap-1.5 py-3.5 shadow-none">
+                <CardHeader className="px-4 py-0">
+                  <CardTitle className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
+                    <CoinsIcon className="size-3.5" aria-hidden="true" />
+                    {t("analytics.tokensConsumedTitle")}
+                  </CardTitle>
+                </CardHeader>
+                <CardContent className="space-y-1 px-4 py-0">
+                  <p className="text-xl font-semibold tabular-nums text-foreground">
+                    {formatTokenCount(
+                      stats.totalPromptTokens + stats.totalCompletionTokens,
+                    )}
+                  </p>
+                  <p className="text-[11px] tabular-nums text-muted-foreground">
+                    {t("analytics.tokenBreakdown", {
+                      prompt: formatTokenCount(stats.totalPromptTokens),
+                      completion: formatTokenCount(stats.totalCompletionTokens),
+                    })}
+                  </p>
+                </CardContent>
+              </Card>
+
               <Card className="gap-1.5 py-3.5 shadow-none">
                 <CardHeader className="px-4 py-0">
                   <CardTitle className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
@@ -379,9 +402,8 @@ export function AnalyticsDistillationPanel() {
                     {formatTokenCount(stats.estimatedTokensSaved)}
                   </p>
                   <p className="text-[11px] tabular-nums text-muted-foreground">
-                    {t("analytics.tokenBreakdown", {
-                      prompt: formatTokenCount(stats.totalPromptTokens),
-                      completion: formatTokenCount(stats.totalCompletionTokens),
+                    {t("analytics.tokensSavedSubtitle", {
+                      hits: formatTokenCount(stats.l0RuleHits),
                     })}
                   </p>
                 </CardContent>
@@ -459,7 +481,9 @@ export function AnalyticsDistillationPanel() {
                 type="button"
                 variant="outline"
                 size="xs"
-                disabled={runDistillationMutation.isPending}
+                disabled={
+                  runDistillationMutation.isPending || runningTier !== null
+                }
                 onClick={() => void handleRunDistillation("monthly")}
                 className="gap-1.5 text-xs"
               >

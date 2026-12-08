@@ -8,7 +8,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use rusqlite::{OptionalExtension, params, params_from_iter};
 use zeroize::Zeroizing;
 
-use super::accounts::SyncCheckpointRecord;
+use super::accounts::{AccountSyncRecord, SyncCheckpointRecord};
 use super::{Storage, parse_db_enum};
 use crate::domain::{FolderRole, Urgency};
 use crate::dto::{
@@ -27,7 +27,14 @@ use crate::sanitizer::sanitize_email_html;
 use crate::service::validate_message_id;
 use crate::triage::compute_subject_fingerprint;
 
-const DEFAULT_LIST_LIMIT: u32 = 40;
+/// Context needed to locate and decode a single email attachment over IMAP.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AttachmentFetchContext {
+    pub account: AccountSyncRecord,
+    pub remote_folder: String,
+    pub remote_uid: u32,
+    pub attachments: Vec<MessageAttachmentDto>,
+}
 const MAX_LIST_LIMIT: u32 = 200;
 const MESSAGE_CURSOR_PREFIX: &str = "v1";
 
@@ -56,6 +63,8 @@ pub fn build_sanitized_html_url(
     let flag = u8::from(allow_remote_images);
     format!("tuulik-mail://localhost/message/{message_id}?remoteImages={flag}")
 }
+
+const DEFAULT_LIST_LIMIT: u32 = 40;
 
 impl Storage {
     /// Insert or update a category definition.
@@ -463,6 +472,50 @@ impl Storage {
             .map(Zeroizing::new))
     }
 
+    /// Fetch persisted attachment metadata and remote IMAP locator for `message_id`.
+    pub fn get_message_attachment_fetch_context(
+        &self,
+        message_id: &str,
+    ) -> Result<Option<AttachmentFetchContext>, CoreError> {
+        let valid_id = validate_message_id(message_id)?;
+        let row = self
+            .conn
+            .query_row(
+                "SELECT m.account_id, m.remote_folder, m.remote_uid, m.attachments_json
+                 FROM messages m
+                 WHERE m.id = ?1 AND m.is_deleted_local = 0",
+                params![valid_id],
+                |r| {
+                    let acct_id: String = r.get(0)?;
+                    let remote_folder: Option<String> = r.get(1)?;
+                    let remote_uid: i64 = r.get(2)?;
+                    let att_raw: String = r.get(3)?;
+                    Ok((acct_id, remote_folder, remote_uid, att_raw))
+                },
+            )
+            .optional()?;
+        let Some((acct_id, remote_folder, remote_uid_i64, att_raw)) = row
+        else {
+            return Ok(None);
+        };
+        let Some(account) =
+            self.list_account_sync_records(Some(&acct_id))?.pop()
+        else {
+            return Err(CoreError::NotFound(format!("account `{acct_id}`")));
+        };
+        let attachments: Vec<MessageAttachmentDto> =
+            serde_json::from_str(&att_raw).unwrap_or_default();
+        let remote_uid = u32::try_from(remote_uid_i64.max(0)).unwrap_or(0);
+        Ok(Some(AttachmentFetchContext {
+            account,
+            remote_folder: remote_folder
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| "INBOX".to_owned()),
+            remote_uid,
+            attachments,
+        }))
+    }
+
     /// Count active messages across system folder roles, optionally scoped to
     /// `account_id`, returning both aggregate totals and per-account buckets
     /// from a single `GROUP BY account_id` query.
@@ -482,13 +535,27 @@ impl Storage {
                     THEN 1 ELSE 0 END), 0),
                 COALESCE(SUM(CASE
                     WHEN is_starred = 1
+                         AND is_read = 0
                          AND folder_role NOT IN ('trash', 'spam', 'expunged')
+                    THEN 1 ELSE 0 END), 0),
+                COALESCE(SUM(CASE
+                    WHEN is_starred = 1
+                         AND folder_role NOT IN ('trash', 'spam', 'expunged')
+                    THEN 1 ELSE 0 END), 0),
+                COALESCE(SUM(CASE
+                    WHEN folder_role = 'archive' AND is_read = 0
                     THEN 1 ELSE 0 END), 0),
                 COALESCE(SUM(CASE
                     WHEN folder_role = 'archive'
                     THEN 1 ELSE 0 END), 0),
                 COALESCE(SUM(CASE
+                    WHEN folder_role = 'spam' AND is_read = 0
+                    THEN 1 ELSE 0 END), 0),
+                COALESCE(SUM(CASE
                     WHEN folder_role = 'spam'
+                    THEN 1 ELSE 0 END), 0),
+                COALESCE(SUM(CASE
+                    WHEN folder_role = 'trash' AND is_read = 0
                     THEN 1 ELSE 0 END), 0),
                 COALESCE(SUM(CASE
                     WHEN folder_role = 'trash'
@@ -505,10 +572,14 @@ impl Storage {
             let counts = AccountFolderCountsDto {
                 inbox_unread: row.get::<_, i64>(1)?.max(0) as u64,
                 inbox_total: row.get::<_, i64>(2)?.max(0) as u64,
-                starred_total: row.get::<_, i64>(3)?.max(0) as u64,
-                archive_total: row.get::<_, i64>(4)?.max(0) as u64,
-                spam_total: row.get::<_, i64>(5)?.max(0) as u64,
-                trash_total: row.get::<_, i64>(6)?.max(0) as u64,
+                starred_unread: row.get::<_, i64>(3)?.max(0) as u64,
+                starred_total: row.get::<_, i64>(4)?.max(0) as u64,
+                archive_unread: row.get::<_, i64>(5)?.max(0) as u64,
+                archive_total: row.get::<_, i64>(6)?.max(0) as u64,
+                spam_unread: row.get::<_, i64>(7)?.max(0) as u64,
+                spam_total: row.get::<_, i64>(8)?.max(0) as u64,
+                trash_unread: row.get::<_, i64>(9)?.max(0) as u64,
+                trash_total: row.get::<_, i64>(10)?.max(0) as u64,
             };
             Ok((acct_id, counts))
         })?;
@@ -521,12 +592,20 @@ impl Storage {
                 summary.inbox_unread.saturating_add(counts.inbox_unread);
             summary.inbox_total =
                 summary.inbox_total.saturating_add(counts.inbox_total);
+            summary.starred_unread =
+                summary.starred_unread.saturating_add(counts.starred_unread);
             summary.starred_total =
                 summary.starred_total.saturating_add(counts.starred_total);
+            summary.archive_unread =
+                summary.archive_unread.saturating_add(counts.archive_unread);
             summary.archive_total =
                 summary.archive_total.saturating_add(counts.archive_total);
+            summary.spam_unread =
+                summary.spam_unread.saturating_add(counts.spam_unread);
             summary.spam_total =
                 summary.spam_total.saturating_add(counts.spam_total);
+            summary.trash_unread =
+                summary.trash_unread.saturating_add(counts.trash_unread);
             summary.trash_total =
                 summary.trash_total.saturating_add(counts.trash_total);
             by_account.insert(acct_id, counts);

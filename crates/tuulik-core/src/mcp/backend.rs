@@ -252,7 +252,12 @@ pub fn dispatch_storage_mcp_tool_with_gui(
         "trash_messages" => {
             let req: McpTrashMessagesRequest = parse_args(arguments)?;
             let res = storage
-                .mcp_trash_messages(&req, daemon_connected, ts)
+                .mcp_trash_messages_with_gui(
+                    &req,
+                    daemon_connected,
+                    gui_session_available,
+                    ts,
+                )
                 .map_err(|e| McpToolError::from_core(&e))?;
             to_json_value(&res)
         }

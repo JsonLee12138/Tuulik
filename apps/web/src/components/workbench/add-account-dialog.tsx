@@ -3,7 +3,6 @@ import { useTranslation } from "react-i18next";
 import {
   Dialog,
   DialogContent,
-  DialogDescription,
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
@@ -29,13 +28,12 @@ export function AddAccountDialog({
 
   return (
     <Dialog open onOpenChange={onOpenChange}>
-      <DialogContent className="max-h-[90svh] overflow-y-auto sm:max-w-xl">
+      <DialogContent className="sm:max-w-xl">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <MailPlusIcon className="size-4 text-muted-foreground" aria-hidden="true" />
             {t("addAccount.title")}
           </DialogTitle>
-          <DialogDescription>{t("addAccount.description")}</DialogDescription>
         </DialogHeader>
 
         <AddAccountForm

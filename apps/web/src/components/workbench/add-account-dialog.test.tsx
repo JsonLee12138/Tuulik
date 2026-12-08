@@ -336,7 +336,8 @@ describe("AddAccountDialog (Phase 2)", () => {
 
   it("renders 6 mainstream provider preset cards, dynamic auth modes, QQ/163 guidance & safe external links", async () => {
     const user = userEvent.setup();
-    renderDialog();
+    const transport = new BrowserMockTransport();
+    renderDialog(transport);
 
     const presetGrid = screen.getByLabelText("主流服务商快捷卡片");
     expect(within(presetGrid).getByRole("button", { name: /Gmail/ })).toBeInTheDocument();
@@ -348,7 +349,7 @@ describe("AddAccountDialog (Phase 2)", () => {
       within(presetGrid).getByRole("button", { name: /企业邮 & 其他 IMAP/ }),
     ).toBeInTheDocument();
 
-    // Click QQ preset -> switches auth mode to appPassword only, shows QQ guidance + safe help link
+    // Click QQ preset -> switches auth mode to appPassword only, shows QQ guidance + email-guarded help button
     await user.click(within(presetGrid).getByRole("button", { name: /QQ 邮箱/ }));
     const authModesGroup = screen.getByRole("group", { name: "登录认证方式" });
     expect(within(authModesGroup).getAllByRole("button")).toHaveLength(1);
@@ -359,10 +360,27 @@ describe("AddAccountDialog (Phase 2)", () => {
     expect(
       screen.getByText(/请填写 16 位邮箱授权码，而非 QQ 登录密码/),
     ).toBeInTheDocument();
-    const helpLink = screen.getByRole("link", { name: "获取授权码指引" });
-    expect(helpLink).toHaveAttribute("target", "_blank");
-    expect(helpLink).toHaveAttribute("rel", "noopener noreferrer");
-    expect(helpLink.getAttribute("href")).toMatch(/^https:\/\//);
+    const openExternalSpy = vi.spyOn(transport, "openExternalUrl");
+    const helpBtn = screen.getByRole("button", { name: "获取授权指引" });
+    await user.click(helpBtn);
+    expect(openExternalSpy).not.toHaveBeenCalled();
+    expect(
+      (
+        await screen.findAllByText(
+          /请先填写邮箱地址，系统将自动识别邮局并打开对应的授权指引页面/,
+        )
+      ).length,
+    ).toBeGreaterThanOrEqual(1);
+
+    // Fill email -> clicking 获取授权指引 opens matched provider URL
+    await user.type(screen.getByLabelText("邮箱地址"), "123456@qq.com");
+    await user.click(screen.getByRole("button", { name: "获取授权指引" }));
+    await waitFor(() => {
+      expect(openExternalSpy).toHaveBeenCalledWith(
+        expect.stringMatching(/^https:\/\/wx\.mail\.qq\.com\//),
+      );
+    });
+    await user.clear(screen.getByLabelText("邮箱地址"));
 
     // Click Gmail preset -> dynamically shows oauth2Pkce + appPassword
     await user.click(within(presetGrid).getByRole("button", { name: /Gmail/ }));
@@ -373,9 +391,13 @@ describe("AddAccountDialog (Phase 2)", () => {
       screen.getByRole("button", { name: "使用浏览器授权登录" }),
     ).toBeInTheDocument();
 
-    // Click Custom IMAP preset -> auto-expands IMAP/SMTP host & port section
+    // Click Custom IMAP preset -> keeps Advanced Settings collapsed by default
     await user.click(
       within(presetGrid).getByRole("button", { name: /企业邮 & 其他 IMAP/ }),
+    );
+    expect(screen.queryByLabelText("IMAP 主机")).not.toBeInTheDocument();
+    await user.click(
+      screen.getByRole("button", { name: /高级配置（认证模式与自定义 IMAP \/ SMTP）/ }),
     );
     expect(screen.getByLabelText("IMAP 主机")).toBeInTheDocument();
     expect(screen.getByLabelText("SMTP 主机")).toBeInTheDocument();
@@ -546,6 +568,9 @@ describe("AddAccountDialog (Phase 2)", () => {
       "true",
     );
 
+    await user.click(
+      screen.getByRole("button", { name: /高级配置（认证模式与自定义 IMAP \/ SMTP）/ }),
+    );
     await user.type(screen.getByLabelText("IMAP 主机"), "imap.corp.example.com");
     await user.type(screen.getByLabelText("SMTP 主机"), "smtp.corp.example.com");
     await user.type(screen.getByLabelText("邮箱密码"), "CORP-TLS-PASS-123");
@@ -854,7 +879,11 @@ describe("AddAccountDialog (Phase 2)", () => {
     await user.click(screen.getByRole("button", { name: "使用浏览器授权登录" }));
 
     expect(
-      await screen.findByLabelText("OAuth2 Client Secret（可选）"),
+      await screen.findByLabelText(
+        "OAuth2 Client Secret（可选）",
+        {},
+        { timeout: 3000 },
+      ),
     ).toBeInTheDocument();
     expect(
       screen.getByText(/Microsoft 公共客户端请保持 Client Secret 留空/),

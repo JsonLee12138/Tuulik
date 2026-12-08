@@ -66,6 +66,7 @@ pub enum NotificationActionIntent {
     OpenQuickReply,
     OpenDigestBatch,
     RetryFailedReply,
+    ReauthorizeAccount,
 }
 
 /// Deep-link navigation target attached to [`NotificationPayload`].

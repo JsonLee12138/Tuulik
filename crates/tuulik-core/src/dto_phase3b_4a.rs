@@ -138,10 +138,12 @@ pub struct ListDistillationRunsResponseDto {
 }
 
 /// Phase 3B Contract #4 request payload: `run_distillation`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RunDistillationRequest {
     pub tier: DistillationTier,
+    #[serde(default)]
+    pub locale: Option<String>,
 }
 
 /// Phase 3B Contract #5 request payload: `rollback_distillation_run`.

@@ -37,6 +37,10 @@
   },
   "sidebar": {
     "tagline": "Breeze",
+    "compose": "Compose",
+    "composeTooltip": "Compose new email",
+    "countModeUnread": "Showing unread counts (click for total counts)",
+    "countModeTotal": "Showing total counts (click for unread counts)",
     "switchLight": "Switch to light theme",
     "switchDark": "Switch to dark theme",
     "switchSystem": "Follow system theme",
@@ -49,6 +53,7 @@
     "accountsGroup": "Mailboxes",
     "addAccount": "Add account",
     "unifiedInboxTooltipUnread": "All Mail ({{count}} unread)",
+    "unifiedInboxTooltipTotal": "All Mail ({{count}} total)",
     "accountsLoading": "Loading accounts",
     "folderTooltipCount": "{{label}} ({{count}})",
     "expandFolderAria": "Expand {{label}} accounts",
@@ -66,11 +71,15 @@
     "notificationsShort": "Policy",
     "categoriesLoading": "Loading categories",
     "categoryTooltip": "{{name}} · {{urgency}} ({{count}} unread)",
+    "categoryTooltipTotal": "{{name}} · {{urgency}} ({{count}} total)",
     "categoryUnreadAria": "{{name}} {{count}} unread",
-    "trashCleanup": "Clean up Trash",
-    "trashCleanupTooltip": "Clean up Trash (Review)",
-    "approvals": "Pending Approvals",
-    "approvalsTooltipCount": "Pending Approvals ({{count}})",
+    "categoryTotalAria": "{{name}} {{count}} total",
+    "contextMenu": {
+      "edit": "Edit account settings",
+      "sync": "Sync now",
+      "reauthorize": "Re-authorize",
+      "delete": "Delete account"
+    },
     "settings": "Settings"
   }
 }

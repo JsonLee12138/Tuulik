@@ -7,6 +7,7 @@ import {
   BellOffIcon,
   Code2Icon,
   CopyIcon,
+  DownloadIcon,
   FileTextIcon,
   ImageIcon,
   ImageOffIcon,
@@ -15,7 +16,6 @@ import {
   MailOpenIcon,
   PaperclipIcon,
   RefreshCwIcon,
-  ShieldAlertIcon,
   ShieldCheckIcon,
   StarIcon,
   TagIcon,
@@ -59,14 +59,17 @@ import { useTheme } from "@/lib/theme";
 import { cn } from "@/lib/utils";
 import { useRecordMessageBehavior } from "@/services/queries/cleanup";
 import { sanitizeCredentialError } from "@/services/queries/credentials";
-import { useMessageDetail } from "@/services/queries/messages";
+import {
+  useDownloadMessageAttachment,
+  useMessageDetail,
+} from "@/services/queries/messages";
 import type {
   CategorySummary,
   FolderFilterRole,
   TuulikTransport,
 } from "@/services/transport";
 import { useTuulikTransport } from "@/services/transport/context";
-import type { CleanupPlanRequest } from "./cleanup-review-dialog";
+import type { CleanupPlanRequest } from "./confirm-cleanup-dialog";
 import { MarkTriagePopover } from "./mark-triage-popover";
 import { UnsubscribeResultBanner } from "./unsubscribe-result-banner";
 import { useTargetUnsubscribe } from "./use-target-unsubscribe";
@@ -126,12 +129,77 @@ export function ReadingPane({
     dismiss: dismissUnsubscribe,
   } = useTargetUnsubscribe(messageId);
   const [viewMode, setViewMode] = useState<ReadingViewMode>("html");
+  const { mutateAsync: downloadAttachment } = useDownloadMessageAttachment();
+  const [downloadingAttachmentId, setDownloadingAttachmentId] = useState<
+    string | null
+  >(null);
   // Per-message consent map: allowing remote images on one message never leaks to other messages.
   const [allowedRemoteImageIds, setAllowedRemoteImageIds] = useState<Set<string>>(
     () => new Set(),
   );
 
   const detail = detailQuery.data ?? null;
+
+  const handleDownloadAttachment = async (
+    attachmentId: string,
+    attachmentFilename: string,
+  ) => {
+    if (!detail?.id || downloadingAttachmentId) {
+      return;
+    }
+    setDownloadingAttachmentId(attachmentId);
+    try {
+      const res = await downloadAttachment({
+        messageId: detail.id,
+        attachmentId,
+      });
+      if (res.savedPath) {
+        toast.add({
+          type: "success",
+          title: t("header.downloadSuccessTitle"),
+          description: t("header.downloadSavedToPath", { path: res.savedPath }),
+        });
+        return;
+      }
+      if (res.dataBase64) {
+        const binary = window.atob(res.dataBase64);
+        const bytes = new Uint8Array(binary.length);
+        for (let i = 0; i < binary.length; i += 1) {
+          bytes[i] = binary.charCodeAt(i);
+        }
+        const blob = new Blob([bytes], {
+          type: res.mimeType || "application/octet-stream",
+        });
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement("a");
+        link.href = url;
+        link.download = res.filename || attachmentFilename;
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        toast.add({
+          type: "success",
+          title: t("header.downloadSuccessTitle"),
+          description: t("header.downloadBrowserSuccess", {
+            filename: res.filename || attachmentFilename,
+          }),
+        });
+      }
+    } catch (error) {
+      toast.add({
+        type: "error",
+        title: t("header.downloadFailedTitle"),
+        description: sanitizeCredentialError(
+          error,
+          undefined,
+          t("header.downloadFailedFallback"),
+        ),
+      });
+    } finally {
+      setDownloadingAttachmentId(null);
+    }
+  };
 
   // Silent behavior telemetry on opening a message, deduplicated per session & transport.
   useEffect(() => {
@@ -700,7 +768,7 @@ export function ReadingPane({
                         />
                       }
                     >
-                      <ShieldAlertIcon className="size-3.5" aria-hidden="true" />
+                      <Trash2Icon className="size-3.5" aria-hidden="true" />
                     </TooltipTrigger>
                     <TooltipContent side="bottom">{t("actions.expungeTooltip")}</TooltipContent>
                   </Tooltip>
@@ -770,17 +838,48 @@ export function ReadingPane({
               <PaperclipIcon className="size-3" aria-hidden="true" />
               {t("header.attachmentsCount", { count: detail.attachments.length })}
             </span>
-            {detail.attachments.map((attachment) => (
-              <span
-                key={attachment.id}
-                className="inline-flex max-w-full items-center gap-1.5 rounded-md border border-border bg-muted/40 px-2 py-1 text-[11px] text-foreground"
-              >
-                <span className="truncate font-medium">{attachment.filename}</span>
-                <span className="shrink-0 text-[10px] text-muted-foreground">
-                  {attachment.mimeType} · {formatBytes(attachment.sizeBytes)}
-                </span>
-              </span>
-            ))}
+            {detail.attachments.map((attachment) => {
+              const isDownloading = downloadingAttachmentId === attachment.id;
+              return (
+                <button
+                  key={attachment.id}
+                  type="button"
+                  disabled={downloadingAttachmentId !== null}
+                  onClick={() =>
+                    void handleDownloadAttachment(
+                      attachment.id,
+                      attachment.filename,
+                    )
+                  }
+                  aria-label={
+                    isDownloading
+                      ? t("header.downloadingAttachment", {
+                          filename: attachment.filename,
+                        })
+                      : attachment.filename
+                  }
+                  className="inline-flex max-w-full cursor-pointer items-center gap-1.5 rounded-md border border-border bg-muted/40 px-2 py-1 text-[11px] text-foreground transition-colors hover:border-primary/40 hover:bg-accent disabled:cursor-wait disabled:opacity-70"
+                >
+                  {isDownloading ? (
+                    <Loader2Icon
+                      className="size-3 shrink-0 animate-spin text-primary"
+                      aria-hidden="true"
+                    />
+                  ) : (
+                    <DownloadIcon
+                      className="size-3 shrink-0 text-muted-foreground"
+                      aria-hidden="true"
+                    />
+                  )}
+                  <span className="truncate font-medium">
+                    {attachment.filename}
+                  </span>
+                  <span className="shrink-0 text-[10px] text-muted-foreground">
+                    {attachment.mimeType} · {formatBytes(attachment.sizeBytes)}
+                  </span>
+                </button>
+              );
+            })}
           </div>
         )}
 

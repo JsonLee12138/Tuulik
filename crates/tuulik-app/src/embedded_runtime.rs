@@ -14,33 +14,42 @@ use tuulik_core::{
     AccountSummaryDto, AcpConfigDto, AiEngineConfigDto, AiRoutingStatusDto,
     AnalysisStatsDto, ApprovalPolicyDto, ApprovalProposalSummaryDto,
     AuthenticateAcpRequest, AuthenticateAcpResponseDto, AutostartStatusDto,
-    CategorySummaryDto, CleanupPlanDto, CreateAccountRequest,
+    BatchTriageStatusDto, CancelBatchTriageResponseDto,
+    CancelLayaDownloadResponseDto, CancelOAuthLoginResponseDto,
+    CategorySummaryDto, CleanupPlanDto, ComposeDraftDto, CreateAccountRequest,
     CreateCategoryRequest, CredentialSummaryDto, DaemonStatusDto,
     DeleteAccountResponseDto, DeleteCategoryRequest, DeleteCategoryResponseDto,
-    DeleteCredentialResponse, DeleteRuleResponseDto, DistillationRunSummaryDto,
+    DeleteComposeDraftRequest, DeleteComposeDraftResponseDto,
+    DeleteCredentialResponse, DeleteLayaModelResponseDto,
+    DeleteRuleResponseDto, DistillationRunSummaryDto,
+    DownloadAttachmentRequest, DownloadAttachmentResponseDto,
+    DownloadLayaModelRequest, DownloadLayaModelResponseDto,
     ExecuteCleanupRequest, ExecuteCleanupResponseDto, FailedReplyDraftDto,
-    FolderCountsDto, ListAiModelsRequest, ListAiModelsResponseDto,
-    ListAuditLogsRequest, ListAuditLogsResponseDto, ListDigestBatchRequest,
-    ListDigestBatchResponseDto, ListDistillationRunsResponseDto,
-    ListFolderSyncStatesRequest, ListFolderSyncStatesResponseDto,
-    ListMessagesRequest, MarkMessageReadResponseDto, MarkMessageTriageRequest,
+    FolderCountsDto, LayaRuntimeStatusDto, ListAiModelsRequest,
+    ListAiModelsResponseDto, ListAuditLogsRequest, ListAuditLogsResponseDto,
+    ListDigestBatchRequest, ListDigestBatchResponseDto,
+    ListDistillationRunsResponseDto, ListFolderSyncStatesRequest,
+    ListFolderSyncStatesResponseDto, ListMessagesRequest,
+    MarkMessageReadResponseDto, MarkMessageTriageRequest,
     MarkMessageTriageResponseDto, MarkNotSpamRequest, MessageDetailDto,
     MessageFolderActionResponseDto, MessageListResponseDto,
     MessageSearchHitDto, NotificationPolicyDto, NotificationSink,
     PlanCleanupRequest, ProbeAcpConnectionResponseDto, ProbeAiSlotRequest,
-    ProbeAiSlotResponseDto, ProviderDetectionDto, RecordMessageBehaviorRequest,
-    RecordMessageBehaviorResponseDto, RenderedMessageHtmlDto,
-    ReportSpamRequest, ResolveApprovalBatchRequest,
+    ProbeAiSlotResponseDto, ProviderDetectionDto, ReauthorizeAccountRequest,
+    RecordMessageBehaviorRequest, RecordMessageBehaviorResponseDto,
+    RenderedMessageHtmlDto, ReportSpamRequest, ResolveApprovalBatchRequest,
     ResolveApprovalBatchResponseDto, RestoreMessagesRequest,
     RollbackDistillationRunResponseDto, RulesListResponseDto,
-    RunDistillationRequest, SaveApprovalPolicyRequest, SaveCredentialRequest,
-    SearchMessagesRequest, SendQuickReplyRequest, SendQuickReplyResponseDto,
+    RunDistillationRequest, SaveApprovalPolicyRequest, SaveComposeDraftRequest,
+    SaveCredentialRequest, SearchMessagesRequest, SendMailRequest,
+    SendMailResponseDto, SendQuickReplyRequest, SendQuickReplyResponseDto,
     SetMessageStarredRequest, SetMessageStarredResponseDto,
     StartOAuthLoginRequest, StartOAuthLoginResponseDto,
     TestAccountConnectionRequest, TestAccountConnectionResponseDto,
-    TraySyncSummaryDto, TriggerAccountSyncRequest, TriggerSyncResponseDto,
-    TuulikService, UndoAuditActionResponseDto, UnsubscribeSenderResponseDto,
-    UpdateCategoryRequest,
+    TraySyncSummaryDto, TriageAllMessagesRequest, TriageAllMessagesResponseDto,
+    TriggerAccountSyncRequest, TriggerSyncResponseDto, TuulikService,
+    UndoAuditActionResponseDto, UnsubscribeSenderResponseDto,
+    UpdateAccountRequest, UpdateCategoryRequest,
 };
 use tuulik_daemon::{
     DaemonConfig, DaemonEventBus, DaemonServer, DaemonServerHandle,
@@ -420,6 +429,48 @@ impl DaemonBridge for EmbeddedDaemonBridge {
             .map_err(|err| err.to_string())
     }
 
+    fn triage_all_messages(
+        &self,
+        req: &TriageAllMessagesRequest,
+    ) -> Result<TriageAllMessagesResponseDto, String> {
+        self.dispatcher
+            .triage_all_messages(req)
+            .map_err(|err| err.to_string())
+    }
+
+    fn get_batch_triage_status(&self) -> Result<BatchTriageStatusDto, String> {
+        Ok(self.dispatcher.get_batch_triage_status())
+    }
+
+    fn cancel_batch_triage(
+        &self,
+    ) -> Result<CancelBatchTriageResponseDto, String> {
+        Ok(self.dispatcher.cancel_batch_triage())
+    }
+
+    fn get_laya_runtime_status(&self) -> Result<LayaRuntimeStatusDto, String> {
+        Ok(self.dispatcher.get_laya_runtime_status())
+    }
+
+    fn download_laya_model(
+        &self,
+        req: &DownloadLayaModelRequest,
+    ) -> Result<DownloadLayaModelResponseDto, String> {
+        Ok(self.dispatcher.download_laya_model(req))
+    }
+
+    fn cancel_laya_download(
+        &self,
+    ) -> Result<CancelLayaDownloadResponseDto, String> {
+        Ok(self.dispatcher.cancel_laya_download())
+    }
+
+    fn delete_laya_model(&self) -> Result<DeleteLayaModelResponseDto, String> {
+        self.dispatcher
+            .delete_laya_model()
+            .map_err(|err| err.to_string())
+    }
+
     fn save_notification_policy(
         &self,
         policy: &NotificationPolicyDto,
@@ -461,7 +512,7 @@ impl DaemonBridge for EmbeddedDaemonBridge {
         req: &RunDistillationRequest,
     ) -> Result<DistillationRunSummaryDto, String> {
         self.dispatcher
-            .run_distillation(req.tier)
+            .run_distillation_with_locale(req.tier, req.locale.as_deref())
             .map_err(|err| err.to_string())
     }
 
@@ -569,6 +620,31 @@ impl DaemonBridge for EmbeddedDaemonBridge {
         Ok(self.dispatcher.start_oauth_login(req))
     }
 
+    fn cancel_oauth_login(
+        &self,
+        session_id: &str,
+    ) -> Result<CancelOAuthLoginResponseDto, String> {
+        Ok(self.dispatcher.cancel_oauth_login(session_id))
+    }
+
+    fn reauthorize_account(
+        &self,
+        req: &ReauthorizeAccountRequest,
+    ) -> Result<AccountSummaryDto, String> {
+        self.dispatcher
+            .reauthorize_account(req)
+            .map_err(|err| err.to_string())
+    }
+
+    fn update_account(
+        &self,
+        req: &UpdateAccountRequest,
+    ) -> Result<AccountSummaryDto, String> {
+        self.dispatcher
+            .update_account(req)
+            .map_err(|err| err.to_string())
+    }
+
     fn delete_account(
         &self,
         account_id: &str,
@@ -584,6 +660,48 @@ impl DaemonBridge for EmbeddedDaemonBridge {
     ) -> Result<SendQuickReplyResponseDto, String> {
         self.dispatcher
             .send_quick_reply(req)
+            .map_err(|err| err.to_string())
+    }
+
+    fn list_compose_drafts(&self) -> Result<Vec<ComposeDraftDto>, String> {
+        self.dispatcher
+            .list_compose_drafts()
+            .map_err(|err| err.to_string())
+    }
+
+    fn save_compose_draft(
+        &self,
+        req: &SaveComposeDraftRequest,
+    ) -> Result<ComposeDraftDto, String> {
+        self.dispatcher
+            .save_compose_draft(req)
+            .map_err(|err| err.to_string())
+    }
+
+    fn delete_compose_draft(
+        &self,
+        req: &DeleteComposeDraftRequest,
+    ) -> Result<DeleteComposeDraftResponseDto, String> {
+        self.dispatcher
+            .delete_compose_draft(req)
+            .map_err(|err| err.to_string())
+    }
+
+    fn send_mail(
+        &self,
+        req: &SendMailRequest,
+    ) -> Result<SendMailResponseDto, String> {
+        self.dispatcher
+            .send_mail(req)
+            .map_err(|err| err.to_string())
+    }
+
+    fn download_message_attachment(
+        &self,
+        req: &DownloadAttachmentRequest,
+    ) -> Result<DownloadAttachmentResponseDto, String> {
+        self.dispatcher
+            .download_message_attachment(req)
             .map_err(|err| err.to_string())
     }
 

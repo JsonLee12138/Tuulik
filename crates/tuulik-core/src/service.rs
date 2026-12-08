@@ -12,7 +12,7 @@ use uuid::Uuid;
 use zeroize::Zeroizing;
 
 use crate::acp::AcpConfigDto;
-use crate::adapters::{NotificationPayload, OsAuthChallenge, PlatformAdapters};
+use crate::adapters::{NotificationPayload, PlatformAdapters};
 use crate::analytics::{
     DEFAULT_LEDGER_RETENTION_DAYS, DEFAULT_STATS_WINDOW_DAYS,
     LedgerArchiveOutcome, RichAnalysisRecord,
@@ -51,12 +51,14 @@ use crate::dto::{
     NewMessageRecord, NewRule, ProviderDetectionDto, RenderedMessageHtmlDto,
     SaveCredentialRequest, SearchMessagesRequest, UpdateCategoryRequest,
 };
+use crate::dto_compose::{ComposeDraftDto, SaveComposeDraftRequest};
 use crate::dto_phase3::{
-    AiEngineConfigDto, DecisionSlotProvider, DeleteRuleResponseDto,
-    FailedReplyDraftDto, ListDigestBatchResponseDto, MarkMessageTriageRequest,
-    MarkMessageTriageResponseDto, NotificationPolicyDto, RulesListResponseDto,
-    SendQuickReplyRequest, SendQuickReplyResponseDto,
-    validate_ai_engine_config, validate_notification_policy,
+    AiEngineConfigDto, BatchTriageScope, DecisionSlotProvider,
+    DeleteRuleResponseDto, FailedReplyDraftDto, ListDigestBatchResponseDto,
+    MarkMessageTriageRequest, MarkMessageTriageResponseDto,
+    NotificationPolicyDto, RulesListResponseDto, SendQuickReplyRequest,
+    SendQuickReplyResponseDto, validate_ai_engine_config,
+    validate_notification_policy,
 };
 use crate::dto_phase3b_4a::{
     AnalysisStatsDto, BatchApprovalItemResultDto, BatchApprovalResultStatus,
@@ -72,15 +74,16 @@ use crate::dto_polish::{
     DeleteAccountResponseDto, FolderCountsDto, MarkNotSpamRequest,
     MessageFolderActionResponseDto, ReportSpamRequest, RestoreMessagesRequest,
     SetMessageStarredRequest, SetMessageStarredResponseDto,
+    UpdateAccountRequest,
 };
 use crate::error::CoreError;
 use crate::sanitizer::{
     render_plaintext_as_html_fragment, sanitize_email_html,
 };
 use crate::storage::{
-    AccountSyncRecord, CredentialMetadataRecord, FinalizeQuickReplyInput,
-    MailEventRecord, PrepareQuickReplyOutcome, PreparedQuickReply, Storage,
-    SyncCheckpointRecord,
+    AccountSyncRecord, AttachmentFetchContext, CredentialMetadataRecord,
+    FinalizeQuickReplyInput, MailEventRecord, PrepareQuickReplyOutcome,
+    PreparedQuickReply, Storage, SyncCheckpointRecord,
 };
 use crate::triage::{
     CategoryPromptRecord, CorrectionMemoryRecord, L0EvalInput, L0RuleMatch,
@@ -367,6 +370,9 @@ impl TuulikService {
             generative_provider: info.generative_provider,
             l0_hit_rate_30d: stats.l0_hit_rate_30d,
             ai_calls_30d: stats.ai_calls_30d,
+            prompt_tokens_30d: stats.prompt_tokens_30d,
+            completion_tokens_30d: stats.completion_tokens_30d,
+            total_tokens_30d: stats.total_tokens_30d,
         })
     }
 
@@ -448,6 +454,8 @@ impl TuulikService {
 
         let now_secs = unix_now_secs();
         let updated_at = format_unix_rfc3339(now_secs);
+        let imap_host_val = imap_host.clone();
+        let smtp_host_val = smtp_host.clone();
         let new_account = NewAccount {
             id: account_id.clone(),
             email: email.clone(),
@@ -538,6 +546,11 @@ impl TuulikService {
             unread_count: 0,
             last_sync_at: None,
             last_error: None,
+            auth_mode: Some(req.auth_mode),
+            imap_host: Some(imap_host_val),
+            imap_port: Some(imap_port),
+            smtp_host: Some(smtp_host_val),
+            smtp_port: Some(smtp_port),
         })
     }
 
@@ -879,6 +892,299 @@ impl TuulikService {
         Ok(DeleteAccountResponseDto { deleted: true })
     }
 
+    /// Reauthorize an existing mail account by rotating its encrypted secret
+    /// in [`LazyCredentialStore`], optionally updating server endpoints/auth
+    /// mode, and clearing `sync_status`/`last_error` back to `idle`.
+    pub fn reauthorize_account(
+        &self,
+        req: &crate::ReauthorizeAccountRequest,
+    ) -> Result<AccountSummaryDto, CoreError> {
+        let id = validate_credential_id(&req.account_id)?;
+        validate_credential_secret(&req.secret)?;
+        let store = self.credential_store.as_ref().ok_or_else(|| {
+            CoreError::Credential(
+                "credential store is not configured".to_owned(),
+            )
+        })?;
+
+        let existing = {
+            let storage = self.lock_storage()?;
+            let mut rows = storage.list_account_sync_records(Some(id))?;
+            drop(storage);
+            rows.pop()
+                .ok_or_else(|| CoreError::NotFound(format!("account `{id}`")))?
+        };
+
+        let auth_mode = req.auth_mode.unwrap_or(existing.auth_mode);
+        let imap_host = req
+            .imap_host
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&existing.imap_host)
+            .to_owned();
+        let imap_port = req
+            .imap_port
+            .filter(|&p| p > 0)
+            .unwrap_or(existing.imap_port);
+        let smtp_host = req
+            .smtp_host
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&existing.smtp_host)
+            .to_owned();
+        let smtp_port = req
+            .smtp_port
+            .filter(|&p| p > 0)
+            .unwrap_or(existing.smtp_port);
+
+        let (cred_service, cred_key) = existing
+            .credential_ref
+            .split_once(':')
+            .filter(|(svc, key)| !svc.is_empty() && !key.is_empty())
+            .unwrap_or((MAIL_CREDENTIAL_SERVICE, existing.id.as_str()));
+        let cred_kind = match auth_mode {
+            AuthMode::Oauth2Pkce => CredentialKind::MailOauthToken,
+            AuthMode::AppPassword | AuthMode::BasicTls => {
+                CredentialKind::MailPassword
+            }
+        };
+
+        let _cred_guard = self.lock_credential_ops()?;
+        let secret = SecretString::new(req.secret.as_str());
+        store.set(cred_service, cred_key, &secret)?;
+
+        let now_secs = unix_now_secs();
+        let updated_at = format_unix_rfc3339(now_secs);
+        let cred_meta = CredentialMetadataRecord {
+            id: existing.id.clone(),
+            label: format!("{} ({})", existing.display_name, existing.email),
+            kind: cred_kind,
+            account_or_provider: existing.email.clone(),
+            service_namespace: cred_service.to_owned(),
+            credential_ref: existing.credential_ref.clone(),
+            masked_preview: Some(mask_secret_preview(req.secret.as_str())),
+            updated_at: updated_at.clone(),
+            created_at: updated_at,
+        };
+        let account_audit = NewAuditLog {
+            id: Uuid::new_v4().to_string(),
+            actor: "ipc_client".to_owned(),
+            action: "account.reauthorize".to_owned(),
+            affected_count: 1,
+            os_auth_verified: false,
+            detail_json: serde_json::json!({
+                "accountId": existing.id,
+                "providerId": existing.provider_id,
+                "authMode": auth_mode,
+                "credentialRef": existing.credential_ref,
+            })
+            .to_string(),
+            created_at: now_secs,
+        };
+        let cred_audit = NewAuditLog {
+            id: Uuid::new_v4().to_string(),
+            actor: "ipc_client".to_owned(),
+            action: "credential.save".to_owned(),
+            affected_count: 1,
+            os_auth_verified: false,
+            detail_json: serde_json::json!({
+                "credentialId": existing.id,
+                "kind": cred_kind,
+                "accountOrProvider": existing.email,
+                "credentialRef": existing.credential_ref,
+            })
+            .to_string(),
+            created_at: now_secs,
+        };
+
+        let updated = {
+            let mut storage = self.lock_storage()?;
+            let res = storage.reauthorize_account_and_audit(
+                &existing.id,
+                auth_mode,
+                &imap_host,
+                imap_port,
+                &smtp_host,
+                smtp_port,
+                &cred_meta,
+                &account_audit,
+                &cred_audit,
+                now_secs,
+            )?;
+            let summary = if res {
+                storage.get_account_summary(&existing.id)?
+            } else {
+                None
+            };
+            drop(storage);
+            summary
+        };
+
+        updated.ok_or_else(|| CoreError::NotFound(format!("account `{id}`")))
+    }
+
+    /// Update an existing mail account's display name, auth mode, server
+    /// settings, and optionally rotate its encrypted credential secret.
+    pub fn update_account(
+        &self,
+        req: &UpdateAccountRequest,
+    ) -> Result<AccountSummaryDto, CoreError> {
+        let id = validate_credential_id(&req.account_id)?;
+        let existing = {
+            let storage = self.lock_storage()?;
+            let mut rows = storage.list_account_sync_records(Some(id))?;
+            drop(storage);
+            rows.pop()
+                .ok_or_else(|| CoreError::NotFound(format!("account `{id}`")))?
+        };
+
+        let display_name = match req
+            .display_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(name) => validate_credential_text("displayName", name)?,
+            None => existing.display_name.clone(),
+        };
+        let auth_mode = req.auth_mode.unwrap_or(existing.auth_mode);
+        let imap_host = req
+            .imap_host
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&existing.imap_host)
+            .to_owned();
+        let imap_port = req
+            .imap_port
+            .filter(|&p| p > 0)
+            .unwrap_or(existing.imap_port);
+        let smtp_host = req
+            .smtp_host
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&existing.smtp_host)
+            .to_owned();
+        let smtp_port = req
+            .smtp_port
+            .filter(|&p| p > 0)
+            .unwrap_or(existing.smtp_port);
+
+        let new_secret = req
+            .secret
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+
+        let (cred_service, cred_key) = existing
+            .credential_ref
+            .split_once(':')
+            .filter(|(svc, key)| !svc.is_empty() && !key.is_empty())
+            .unwrap_or((MAIL_CREDENTIAL_SERVICE, existing.id.as_str()));
+        let cred_kind = match auth_mode {
+            AuthMode::Oauth2Pkce => CredentialKind::MailOauthToken,
+            AuthMode::AppPassword | AuthMode::BasicTls => {
+                CredentialKind::MailPassword
+            }
+        };
+
+        let now_secs = unix_now_secs();
+        let updated_at = format_unix_rfc3339(now_secs);
+        let mut cred_meta: Option<CredentialMetadataRecord> = None;
+        let cred_audit = if let Some(secret_raw) = new_secret {
+            validate_credential_secret(secret_raw)?;
+            let store = self.credential_store.as_ref().ok_or_else(|| {
+                CoreError::Credential(
+                    "credential store is not configured".to_owned(),
+                )
+            })?;
+            let _cred_guard = self.lock_credential_ops()?;
+            let secret = SecretString::new(secret_raw);
+            store.set(cred_service, cred_key, &secret)?;
+            cred_meta = Some(CredentialMetadataRecord {
+                id: existing.id.clone(),
+                label: format!("{display_name} ({})", existing.email),
+                kind: cred_kind,
+                account_or_provider: existing.email.clone(),
+                service_namespace: cred_service.to_owned(),
+                credential_ref: existing.credential_ref.clone(),
+                masked_preview: Some(mask_secret_preview(secret_raw)),
+                updated_at: updated_at.clone(),
+                created_at: updated_at,
+            });
+            Some(NewAuditLog {
+                id: Uuid::new_v4().to_string(),
+                actor: "ipc_client".to_owned(),
+                action: "credential.save".to_owned(),
+                affected_count: 1,
+                os_auth_verified: false,
+                detail_json: serde_json::json!({
+                    "credentialId": existing.id,
+                    "kind": cred_kind,
+                    "accountOrProvider": existing.email,
+                    "credentialRef": existing.credential_ref,
+                })
+                .to_string(),
+                created_at: now_secs,
+            })
+        } else {
+            None
+        };
+
+        let account_audit = NewAuditLog {
+            id: Uuid::new_v4().to_string(),
+            actor: "ipc_client".to_owned(),
+            action: "account.update".to_owned(),
+            affected_count: 1,
+            os_auth_verified: false,
+            detail_json: serde_json::json!({
+                "accountId": existing.id,
+                "displayName": display_name,
+                "authMode": auth_mode,
+                "imapHost": imap_host,
+                "imapPort": imap_port,
+                "smtpHost": smtp_host,
+                "smtpPort": smtp_port,
+                "rotatedSecret": new_secret.is_some(),
+            })
+            .to_string(),
+            created_at: now_secs,
+        };
+
+        let mut audits = vec![&account_audit];
+        if let Some(ref c_audit) = cred_audit {
+            audits.push(c_audit);
+        }
+
+        let updated = {
+            let mut storage = self.lock_storage()?;
+            let res = storage.update_account_and_audit(
+                &existing.id,
+                &display_name,
+                auth_mode,
+                &imap_host,
+                imap_port,
+                &smtp_host,
+                smtp_port,
+                cred_meta.as_ref(),
+                &audits,
+                now_secs,
+            )?;
+            let summary = if res {
+                storage.get_account_summary(&existing.id)?
+            } else {
+                None
+            };
+            drop(storage);
+            summary
+        };
+
+        updated.ok_or_else(|| CoreError::NotFound(format!("account `{id}`")))
+    }
+
     /// Upsert a category definition.
     pub fn upsert_category(
         &self,
@@ -955,10 +1261,7 @@ impl TuulikService {
         storage.enqueue_approval(&proposal)
     }
 
-    /// Resolve a queued approval proposal.
-    ///
-    /// Destructive kinds (`ExpungeMessages`, `BulkCrossCategoryDelete`) enforce
-    /// Fail-Closed OS authentication via [`crate::adapters::OsAuthVerifier`].
+    /// Resolve a queued approval proposal upon explicit human confirmation.
     pub fn resolve_approval(
         &self,
         decision: &ApprovalDecisionDto,
@@ -981,53 +1284,12 @@ impl TuulikService {
             )));
         }
 
-        let (final_status, os_auth_verified) = if decision.approved {
-            if record.summary.kind.requires_os_auth() {
-                let challenge = OsAuthChallenge {
-                    title: format!("Tuulik — {}", record.summary.title),
-                    reason: format!(
-                        "Approve irreversible action affecting {} items",
-                        record.summary.affected_count
-                    ),
-                    affected_count: record.summary.affected_count,
-                };
-                let verified =
-                    self.adapters.os_auth_verifier.verify(&challenge)?;
-                if !verified {
-                    // Fail-closed: proposal remains in `pending_batch_review`
-                    // when OS authentication is cancelled or unavailable, and
-                    // the failed verification attempt is audited.
-                    let storage = self.lock_storage()?;
-                    storage.insert_audit_log(&NewAuditLog {
-                        id: Uuid::new_v4().to_string(),
-                        actor: "gui_user".to_owned(),
-                        action: format!(
-                            "{}:os_auth_denied",
-                            record.summary.kind.as_str()
-                        ),
-                        affected_count: record.summary.affected_count,
-                        os_auth_verified: false,
-                        detail_json: serde_json::json!({
-                            "proposalId": decision.proposal_id,
-                            "status": ApprovalStatus::PendingBatchReview,
-                            "reason": "os_auth_denied",
-                        })
-                        .to_string(),
-                        created_at: unix_now_secs(),
-                    })?;
-                    drop(storage);
-                    return Err(CoreError::PermissionDenied(
-                        "OS authentication required and denied (fail-closed)"
-                            .to_owned(),
-                    ));
-                }
-                (ApprovalStatus::Approved, true)
-            } else {
-                (ApprovalStatus::Approved, false)
-            }
+        let final_status = if decision.approved {
+            ApprovalStatus::Approved
         } else {
-            (ApprovalStatus::Rejected, false)
+            ApprovalStatus::Rejected
         };
+        let os_auth_verified = false;
 
         let audit = NewAuditLog {
             id: Uuid::new_v4().to_string(),
@@ -1775,6 +2037,51 @@ impl TuulikService {
             .list_messages_for_triage_by_uids(account_id, remote_uids)
     }
 
+    /// Count inbox messages eligible for batch AI classification (`scope`).
+    pub fn count_messages_for_batch_triage(
+        &self,
+        account_id: Option<&str>,
+        scope: BatchTriageScope,
+    ) -> Result<u32, CoreError> {
+        self.lock_storage()?
+            .count_messages_for_batch_triage(account_id, scope)
+    }
+
+    /// Load one Keyset-paginated slice of [`TriageMessageSnapshot`] for batch
+    /// classification without materializing the full inbox in memory.
+    pub fn list_triage_snapshots_page(
+        &self,
+        account_id: Option<&str>,
+        scope: BatchTriageScope,
+        cursor: Option<(i64, &str)>,
+        page_size: u32,
+    ) -> Result<Vec<TriageMessageSnapshot>, CoreError> {
+        self.lock_storage()?
+            .list_triage_snapshots_page(account_id, scope, cursor, page_size)
+    }
+
+    /// List inbox message IDs eligible for batch AI classification.
+    pub fn list_messages_for_batch_triage(
+        &self,
+        account_id: Option<&str>,
+        include_already_triaged: bool,
+        limit: u32,
+    ) -> Result<Vec<String>, CoreError> {
+        self.lock_storage()?.list_messages_for_batch_triage(
+            account_id,
+            include_already_triaged,
+            limit,
+        )
+    }
+
+    /// Load a single [`TriageMessageSnapshot`] by message ID for batch triage.
+    pub fn get_triage_snapshot_by_id(
+        &self,
+        message_id: &str,
+    ) -> Result<Option<TriageMessageSnapshot>, CoreError> {
+        self.lock_storage()?.get_triage_snapshot_by_id(message_id)
+    }
+
     /// Atomically persist a 3-layer triage outcome to `messages` and
     /// `analysis_records`, returning the newly created `analysis_records.id`.
     pub fn apply_triage_result(
@@ -1879,9 +2186,45 @@ impl TuulikService {
         current_hhmm: &str,
         now_secs: i64,
     ) -> Result<DistillationRunSummaryDto, CoreError> {
+        self.run_distillation_with_options(
+            tier,
+            current_hhmm,
+            now_secs,
+            None,
+            None,
+        )
+    }
+
+    /// Collect 30-day context for monthly L2 AI profile synthesis while
+    /// guarding `< 30` effective-message cold starts.
+    pub fn collect_monthly_profile_context(
+        &self,
+        now_secs: i64,
+    ) -> Result<Option<crate::MonthlyProfileContext>, CoreError> {
+        self.lock_storage()?
+            .collect_monthly_profile_context(now_secs)
+    }
+
+    /// Execute a distillation run with optional UI locale formatting and an
+    /// L2-synthesized monthly user profile prompt.
+    pub fn run_distillation_with_options(
+        &self,
+        tier: DistillationTier,
+        current_hhmm: &str,
+        now_secs: i64,
+        locale: Option<&str>,
+        synthesized_profile: Option<&crate::MonthlySynthesizedProfile>,
+    ) -> Result<DistillationRunSummaryDto, CoreError> {
         let mut storage = self.lock_storage()?;
         let policy = storage.get_approval_policy()?.to_batched_policy();
-        storage.run_distillation(tier, &policy, current_hhmm, now_secs)
+        storage.run_distillation_with_options(
+            tier,
+            &policy,
+            current_hhmm,
+            now_secs,
+            locale,
+            synthesized_profile,
+        )
     }
 
     /// Phase 3B Contract #5: `rollback_distillation_run`.
@@ -2044,62 +2387,7 @@ impl TuulikService {
                     record,
                     decision,
                 } => {
-                    let os_auth_verified = if record
-                        .summary
-                        .kind
-                        .requires_os_auth()
-                    {
-                        let challenge = OsAuthChallenge {
-                            title: format!("Tuulik — {}", record.summary.title),
-                            reason: format!(
-                                "Approve irreversible action affecting {} items",
-                                record.summary.affected_count
-                            ),
-                            affected_count: record.summary.affected_count,
-                        };
-                        match self.adapters.os_auth_verifier.verify(&challenge)
-                        {
-                            Ok(true) => true,
-                            Ok(false) => {
-                                let _ = self.lock_storage().and_then(|s| {
-                                    s.record_os_auth_denial_audit(
-                                        &record,
-                                        "os_auth_denied",
-                                        now_secs,
-                                    )
-                                });
-                                results.push(BatchApprovalItemResultDto {
-                                        proposal_id: record.summary.id,
-                                        status:
-                                            BatchApprovalResultStatus::Failed,
-                                        os_auth_verified: false,
-                                        message: "OS authentication required and denied (fail-closed)"
-                                            .to_owned(),
-                                    });
-                                continue;
-                            }
-                            Err(err) => {
-                                let reason = format!("os_auth_error: {err}");
-                                let _ = self.lock_storage().and_then(|s| {
-                                    s.record_os_auth_denial_audit(
-                                        &record, &reason, now_secs,
-                                    )
-                                });
-                                results.push(BatchApprovalItemResultDto {
-                                        proposal_id: record.summary.id,
-                                        status:
-                                            BatchApprovalResultStatus::Failed,
-                                        os_auth_verified: false,
-                                        message: format!(
-                                            "OS authentication failed (fail-closed): {err}"
-                                        ),
-                                    });
-                                continue;
-                            }
-                        }
-                    } else {
-                        false
-                    };
+                    let os_auth_verified = false;
 
                     let outcome = {
                         let mut storage = self.lock_storage()?;
@@ -2361,17 +2649,18 @@ impl TuulikService {
         arguments: serde_json::Value,
         daemon_connected: bool,
     ) -> Result<serde_json::Value, crate::mcp::McpToolError> {
-        let needs_gui_probe =
-            matches!(name, "update_category" | "delete_category")
-                || (matches!(
-                    name,
-                    "expunge_messages"
-                        | "bulk_cross_category_delete"
-                        | "high_risk_unsubscribe"
-                ) && arguments
-                    .get("urgentInteractive")
-                    .and_then(serde_json::Value::as_bool)
-                    .unwrap_or(false));
+        let needs_gui_probe = matches!(
+            name,
+            "update_category" | "delete_category" | "trash_messages"
+        ) || (matches!(
+            name,
+            "expunge_messages"
+                | "bulk_cross_category_delete"
+                | "high_risk_unsubscribe"
+        ) && arguments
+            .get("urgentInteractive")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(true));
         let gui_session_available = needs_gui_probe
             && self.adapters.approval_prompter.has_gui_session();
 
@@ -2395,6 +2684,67 @@ impl TuulikService {
         sql: &str,
     ) -> Result<(), CoreError> {
         self.lock_storage()?.execute_raw_sql(sql)
+    }
+
+    /// List compose drafts newest-first, optionally scoped to `account_id`.
+    pub fn list_compose_drafts(
+        &self,
+        account_id: Option<&str>,
+    ) -> Result<Vec<ComposeDraftDto>, CoreError> {
+        self.lock_storage()?.list_compose_drafts(account_id)
+    }
+
+    /// Create or update a compose draft in `compose_drafts`.
+    pub fn save_compose_draft(
+        &self,
+        req: &SaveComposeDraftRequest,
+    ) -> Result<ComposeDraftDto, CoreError> {
+        self.lock_storage()?
+            .save_compose_draft(req, unix_now_secs())
+    }
+
+    /// Delete a compose draft by ID.
+    pub fn delete_compose_draft(
+        &self,
+        draft_id: &str,
+    ) -> Result<bool, CoreError> {
+        self.lock_storage()?.delete_compose_draft(draft_id)
+    }
+
+    /// Fetch account, IMAP folder, UID, and attachment metadata for on-demand
+    /// attachment downloads.
+    pub fn get_message_attachment_fetch_context(
+        &self,
+        message_id: &str,
+    ) -> Result<Option<AttachmentFetchContext>, CoreError> {
+        self.lock_storage()?
+            .get_message_attachment_fetch_context(message_id)
+    }
+
+    /// Record a sanitized `mail.send` audit entry after SMTP compose delivery.
+    pub fn record_mail_send_audit(
+        &self,
+        account_id: &str,
+        recipient_count: usize,
+        attachment_count: usize,
+        rfc_message_id: &str,
+    ) -> Result<(), CoreError> {
+        let storage = self.lock_storage()?;
+        storage.insert_audit_log(&NewAuditLog {
+            id: Uuid::new_v4().to_string(),
+            actor: "gui_user".to_owned(),
+            action: "mail.send".to_owned(),
+            affected_count: u32::try_from(recipient_count).unwrap_or(1),
+            os_auth_verified: false,
+            detail_json: serde_json::json!({
+                "accountId": account_id,
+                "recipientCount": recipient_count,
+                "attachmentCount": attachment_count,
+                "rfcMessageId": rfc_message_id,
+            })
+            .to_string(),
+            created_at: unix_now_secs(),
+        })
     }
 
     #[cfg(test)]

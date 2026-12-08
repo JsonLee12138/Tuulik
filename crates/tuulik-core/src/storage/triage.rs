@@ -6,7 +6,7 @@ use uuid::Uuid;
 
 use super::{Storage, parse_db_enum};
 use crate::domain::{TriageSource, Urgency};
-use crate::dto_phase3::{HardRuleMatchType, HardRuleSource};
+use crate::dto_phase3::{BatchTriageScope, HardRuleMatchType, HardRuleSource};
 use crate::error::CoreError;
 use crate::triage::{
     CategoryPromptRecord, CorrectionMemoryRecord, EnabledHardRule, L0EvalInput,
@@ -400,6 +400,138 @@ impl Storage {
         )?;
         Ok(count.max(0) as u64)
     }
+
+    /// List message IDs eligible for background batch triage (newest first),
+    /// filtered by optional `account_id` and whether already-triaged items
+    /// should be re-evaluated.
+    pub fn list_messages_for_batch_triage(
+        &self,
+        account_id: Option<&str>,
+        include_already_triaged: bool,
+        limit: u32,
+    ) -> Result<Vec<String>, CoreError> {
+        let normalized_account = account_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("all"));
+        let clamped_limit = i64::from(limit.clamp(1, 1000));
+        let mut stmt = self.conn.prepare(
+            "SELECT id
+             FROM messages
+             WHERE is_deleted_local = 0
+               AND folder_role = 'inbox'
+               AND (?1 IS NULL OR account_id = ?1)
+               AND (
+                   ?2 = 1
+                   OR category_id IS NULL
+                   OR TRIM(category_id) = ''
+                   OR triage_source = 'fallback'
+                   OR triage_confidence <= 0.0
+               )
+             ORDER BY received_at DESC, id ASC
+             LIMIT ?3",
+        )?;
+        let rows = stmt.query_map(
+            params![
+                normalized_account,
+                i32::from(include_already_triaged),
+                clamped_limit,
+            ],
+            |r| r.get::<_, String>(0),
+        )?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(CoreError::from)
+    }
+
+    /// Count inbox messages eligible for batch AI classification (`scope`).
+    pub fn count_messages_for_batch_triage(
+        &self,
+        account_id: Option<&str>,
+        scope: BatchTriageScope,
+    ) -> Result<u32, CoreError> {
+        let normalized_account = account_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("all"));
+        let sql = format!(
+            "SELECT COUNT(*)
+             FROM messages m
+             WHERE m.is_deleted_local = 0
+               AND m.folder_role = 'inbox'
+               AND (?1 IS NULL OR m.account_id = ?1)
+               AND ({})",
+            batch_triage_scope_sql(scope)
+        );
+        let count: i64 =
+            self.conn
+                .query_row(&sql, params![normalized_account], |r| r.get(0))?;
+        Ok(u32::try_from(count.max(0)).unwrap_or(u32::MAX))
+    }
+
+    /// Fetch one Keyset-paginated slice of [`TriageMessageSnapshot`] ordered
+    /// newest-first (`received_at DESC, id ASC`) for bounded-memory batch
+    /// triage over arbitrarily large mailboxes.
+    pub fn list_triage_snapshots_page(
+        &self,
+        account_id: Option<&str>,
+        scope: BatchTriageScope,
+        cursor: Option<(i64, &str)>,
+        page_size: u32,
+    ) -> Result<Vec<TriageMessageSnapshot>, CoreError> {
+        let normalized_account = account_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("all"));
+        let limit = i64::from(page_size.clamp(1, 500));
+        let (cursor_ts, cursor_id) = match cursor {
+            Some((ts, id)) => (Some(ts), Some(id)),
+            None => (None, None),
+        };
+        let sql = format!(
+            "SELECT
+                m.id, m.account_id, m.remote_uid, m.from_email,
+                m.from_domain, m.list_id, m.subject, m.body_text,
+                m.category_id, m.urgency, m.triage_source, m.received_at,
+                a.email, m.reply_to_email, m.list_unsubscribe
+             FROM messages m
+             LEFT JOIN accounts a ON a.id = m.account_id
+             WHERE m.is_deleted_local = 0
+               AND m.folder_role = 'inbox'
+               AND (?1 IS NULL OR m.account_id = ?1)
+               AND ({})
+               AND (?2 IS NULL
+                    OR m.received_at < ?2
+                    OR (m.received_at = ?2 AND m.id > ?3))
+             ORDER BY m.received_at DESC, m.id ASC
+             LIMIT ?4",
+            batch_triage_scope_sql(scope)
+        );
+        let mut stmt = self.conn.prepare(&sql)?;
+        let rows = stmt.query_map(
+            params![normalized_account, cursor_ts, cursor_id, limit],
+            map_triage_snapshot_row,
+        )?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(CoreError::from)
+    }
+
+    /// Load a single [`TriageMessageSnapshot`] by `message_id` for manual or
+    /// batch re-triage.
+    pub fn get_triage_snapshot_by_id(
+        &self,
+        message_id: &str,
+    ) -> Result<Option<TriageMessageSnapshot>, CoreError> {
+        self.conn
+            .query_row(
+                "SELECT
+                    m.id, m.account_id, m.remote_uid, m.from_email,
+                    m.from_domain, m.list_id, m.subject, m.body_text,
+                    m.category_id, m.urgency, m.triage_source, m.received_at,
+                    a.email, m.reply_to_email, m.list_unsubscribe
+                 FROM messages m
+                 LEFT JOIN accounts a ON a.id = m.account_id
+                 WHERE m.id = ?1 AND m.is_deleted_local = 0",
+                params![message_id],
+                map_triage_snapshot_row,
+            )
+            .optional()
+            .map_err(CoreError::from)
+    }
 }
 
 fn map_triage_snapshot_row(
@@ -424,4 +556,17 @@ fn map_triage_snapshot_row(
         reply_to_email: row.get(13)?,
         list_unsubscribe: row.get(14)?,
     })
+}
+
+const fn batch_triage_scope_sql(scope: BatchTriageScope) -> &'static str {
+    match scope {
+        BatchTriageScope::Unclassified => {
+            "m.category_id IS NULL \
+             OR TRIM(m.category_id) = '' \
+             OR m.triage_source = 'fallback' \
+             OR m.triage_confidence <= 0.0"
+        }
+        BatchTriageScope::Unread => "m.is_read = 0",
+        BatchTriageScope::All => "1 = 1",
+    }
 }

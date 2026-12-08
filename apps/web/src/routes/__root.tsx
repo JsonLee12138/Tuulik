@@ -2,6 +2,8 @@ import type { ReactNode } from "react";
 import { HeadContent, Outlet, Scripts, createRootRoute } from "@tanstack/react-router";
 import { AppProviders } from "@/components/providers";
 import { NotificationNavigationProvider } from "@/contexts/notification-navigation";
+import { GlobalApprovalDialogHost } from "@/components/workbench/approval-confirm-dialog";
+import { GlobalReauthorizeDialogHost } from "@/components/workbench/reauthorize-account-dialog";
 import { useDaemonEvents } from "@/hooks/use-daemon-events";
 import { i18n } from "@/lib/i18n";
 import appCss from "@/styles/globals.css?url";
@@ -33,6 +35,8 @@ function RootComponent() {
         <DaemonEventsBridge />
         <NotificationNavigationProvider>
           <Outlet />
+          <GlobalApprovalDialogHost />
+          <GlobalReauthorizeDialogHost />
         </NotificationNavigationProvider>
       </AppProviders>
     </RootDocument>

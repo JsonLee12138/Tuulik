@@ -5,6 +5,7 @@ import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
+  DialogBody,
   DialogContent,
   DialogDescription,
   DialogFooter,
@@ -202,7 +203,7 @@ export function CategoryEditorDialog({
           </DialogDescription>
         </DialogHeader>
 
-        <div className="space-y-4 py-1">
+        <DialogBody className="space-y-4">
           {formError && (
             <Alert variant="destructive" className="py-2.5">
               <AlertTitle className="text-xs font-semibold">
@@ -352,7 +353,7 @@ export function CategoryEditorDialog({
               onCheckedChange={(checked) => setDefaultMerge(Boolean(checked))}
             />
           </div>
-        </div>
+        </DialogBody>
 
         <DialogFooter className="gap-2 sm:justify-end">
           {confirmingEdit ? (
@@ -387,7 +388,7 @@ export function CategoryEditorDialog({
                 disabled={isPending}
                 onClick={onClose}
               >
-                {t("dialogs:approvalsSheet.quickCancel")}
+                {t("dialogs:common.cancel")}
               </Button>
               <Button
                 type="button"
@@ -496,57 +497,61 @@ export function DeleteCategoryDialog({
           </DialogDescription>
         </DialogHeader>
 
-        {deleteError && (
-          <Alert variant="destructive" className="py-2.5">
-            <AlertTitle className="text-xs font-semibold">
-              {t("dialogs:deleteCategory.errorTitle")}
-            </AlertTitle>
-            <AlertDescription className="text-xs">{deleteError}</AlertDescription>
-          </Alert>
-        )}
+        {(deleteError || candidates.length > 0) && (
+          <DialogBody className="space-y-4">
+            {deleteError && (
+              <Alert variant="destructive" className="py-2.5">
+                <AlertTitle className="text-xs font-semibold">
+                  {t("dialogs:deleteCategory.errorTitle")}
+                </AlertTitle>
+                <AlertDescription className="text-xs">{deleteError}</AlertDescription>
+              </Alert>
+            )}
 
-        {candidates.length > 0 && (
-          <div className="space-y-1.5">
-            <label
-              htmlFor="delete-category-fallback"
-              className="text-xs font-medium text-foreground"
-            >
-              {t("dialogs:deleteCategory.fallbackLabel")}
-            </label>
-            <Select
-              value={resolvedFallbackId}
-              disabled={deleteMutation.isPending}
-              onValueChange={(next) => {
-                if (next !== null) {
-                  setFallbackCategoryId(next);
-                }
-              }}
-            >
-              <SelectTrigger
-                id="delete-category-fallback"
-                aria-label={t("dialogs:deleteCategory.fallbackLabel")}
-                className="h-9 w-full text-xs"
-              >
-                <SelectValue>
-                  {(() => {
-                    const chosen = candidates.find(
-                      (c) => c.id === resolvedFallbackId,
-                    );
-                    return chosen
-                      ? getLocalizedCategoryName(chosen.id, chosen.name)
-                      : resolvedFallbackId;
-                  })()}
-                </SelectValue>
-              </SelectTrigger>
-              <SelectContent>
-                {candidates.map((candidate) => (
-                  <SelectItem key={candidate.id} value={candidate.id}>
-                    {getLocalizedCategoryName(candidate.id, candidate.name)}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
+            {candidates.length > 0 && (
+              <div className="space-y-1.5">
+                <label
+                  htmlFor="delete-category-fallback"
+                  className="text-xs font-medium text-foreground"
+                >
+                  {t("dialogs:deleteCategory.fallbackLabel")}
+                </label>
+                <Select
+                  value={resolvedFallbackId}
+                  disabled={deleteMutation.isPending}
+                  onValueChange={(next) => {
+                    if (next !== null) {
+                      setFallbackCategoryId(next);
+                    }
+                  }}
+                >
+                  <SelectTrigger
+                    id="delete-category-fallback"
+                    aria-label={t("dialogs:deleteCategory.fallbackLabel")}
+                    className="h-9 w-full text-xs"
+                  >
+                    <SelectValue>
+                      {(() => {
+                        const chosen = candidates.find(
+                          (c) => c.id === resolvedFallbackId,
+                        );
+                        return chosen
+                          ? getLocalizedCategoryName(chosen.id, chosen.name)
+                          : resolvedFallbackId;
+                      })()}
+                    </SelectValue>
+                  </SelectTrigger>
+                  <SelectContent>
+                    {candidates.map((candidate) => (
+                      <SelectItem key={candidate.id} value={candidate.id}>
+                        {getLocalizedCategoryName(candidate.id, candidate.name)}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+            )}
+          </DialogBody>
         )}
 
         <DialogFooter className="gap-2 sm:justify-end">
@@ -557,7 +562,7 @@ export function DeleteCategoryDialog({
             disabled={deleteMutation.isPending}
             onClick={onClose}
           >
-            {t("dialogs:approvalsSheet.quickCancel")}
+            {t("dialogs:common.cancel")}
           </Button>
           <Button
             type="button"

@@ -3,6 +3,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use tuulik_core::{TriageSource, Urgency};
 
+use crate::CancelToken;
 use crate::decision::{
     DecisionBackendKind, DecisionInput, DecisionOutput, DecisionSlot,
     JevApiConfig, LayaSidecarConfig, LayaSidecarSlot, SlotHealth,
@@ -109,6 +110,23 @@ impl GenerativeSlot for CountingGenerativeSlot {
             prompt_tokens: 320,
             completion_tokens: 48,
             latency_ms: 420,
+        })
+    }
+
+    fn generate_text_with_cancel(
+        &self,
+        request: &StructuredPromptRequest,
+        _cancel: &CancelToken,
+    ) -> Result<crate::RawPromptResponse, AiError> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        Ok(crate::RawPromptResponse {
+            raw_text: format!(
+                "<think>internal</think>\n```\n{}\n```",
+                request.render_user_prompt()
+            ),
+            prompt_tokens: 180,
+            completion_tokens: 64,
+            latency_ms: 210,
         })
     }
 
@@ -352,4 +370,28 @@ fn ai_cli_feature_builds_isolated_command_without_spawning() {
     assert_eq!(cmd.get_program(), "codex");
     let args: Vec<_> = cmd.get_args().collect();
     assert_eq!(args, vec!["--quiet", "--model", "o4-mini"]);
+}
+
+#[test]
+fn generate_raw_l2_and_sanitize_plain_text_work() {
+    let gen_slot = Arc::new(CountingGenerativeSlot::new(0.92));
+    let router = AiRouter::with_lightweight_fallback(gen_slot.clone());
+    let req = StructuredPromptRequest {
+        system_instruction: "Synthesize user profile in Chinese".to_owned(),
+        from_email: String::new(),
+        subject: String::new(),
+        body_preview: String::new(),
+        max_output_tokens: 450,
+        pre_rendered_user_prompt: Some("偏好重要工作邮件即时提醒".to_owned()),
+    };
+
+    let (raw, provider) = router
+        .generate_raw_l2(&req, &CancelToken::new())
+        .expect("generate_raw_l2 succeeds");
+    assert_eq!(gen_slot.call_count(), 1);
+    assert_eq!(provider, "openai-test");
+    assert_eq!(
+        crate::sanitize_raw_generative_text(&raw.raw_text),
+        "偏好重要工作邮件即时提醒"
+    );
 }

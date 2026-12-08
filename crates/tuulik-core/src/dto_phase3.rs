@@ -846,3 +846,154 @@ fn validate_cli_token(field: &str, raw: &str) -> Result<(), CoreError> {
     }
     Ok(())
 }
+
+/// Scope selector for user-triggered background batch AI triage.
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize,
+)]
+#[serde(rename_all = "camelCase")]
+pub enum BatchTriageScope {
+    #[default]
+    Unclassified,
+    Unread,
+    All,
+}
+
+/// Request payload for `triage_all_messages`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TriageAllMessagesRequest {
+    #[serde(default)]
+    pub account_id: Option<String>,
+    #[serde(default)]
+    pub include_already_triaged: bool,
+    #[serde(default)]
+    pub scope: Option<BatchTriageScope>,
+    #[serde(default)]
+    pub limit: Option<u32>,
+}
+
+impl TriageAllMessagesRequest {
+    /// Resolve the requested scope while staying backward-compatible with
+    /// older callers that only pass `includeAlreadyTriaged`.
+    pub const fn resolved_scope(&self) -> BatchTriageScope {
+        if let Some(scope) = self.scope {
+            scope
+        } else if self.include_already_triaged {
+            BatchTriageScope::All
+        } else {
+            BatchTriageScope::Unclassified
+        }
+    }
+}
+
+/// Response payload for `triage_all_messages`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TriageAllMessagesResponseDto {
+    pub started: bool,
+    pub job_id: Option<String>,
+    pub total: u32,
+    pub ai_configured: bool,
+    pub message: String,
+}
+
+/// Live status snapshot returned by `get_batch_triage_status` for instant UI
+/// hydration across route navigation.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BatchTriageStatusDto {
+    pub running: bool,
+    pub job_id: Option<String>,
+    pub scope: Option<BatchTriageScope>,
+    pub processed: u32,
+    pub total: u32,
+    pub succeeded: u32,
+    pub failed: u32,
+}
+
+/// Response payload for `cancel_batch_triage`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CancelBatchTriageResponseDto {
+    pub cancelled: bool,
+}
+
+/// Supported ONNX quantization precision variants for the embedded Laya model.
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize,
+)]
+#[serde(rename_all = "camelCase")]
+pub enum LayaModelVariant {
+    #[default]
+    Int8,
+    Fp32,
+}
+
+/// Download mirror source for Laya model weights and ONNX Runtime binaries.
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize,
+)]
+#[serde(rename_all = "camelCase")]
+pub enum LayaMirrorSource {
+    #[default]
+    HuggingFace,
+    HfMirror,
+}
+
+/// Runtime status of the zero-Python in-process Laya ONNX service.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LayaRuntimeStatusDto {
+    pub installed: bool,
+    pub running: bool,
+    pub downloading: bool,
+    pub variant: Option<LayaModelVariant>,
+    pub endpoint: String,
+    pub model_name: String,
+    pub disk_bytes: u64,
+    pub ort_ready: bool,
+    pub last_error: Option<String>,
+    #[serde(default)]
+    pub progress_stage: Option<String>,
+    #[serde(default)]
+    pub progress_percent: Option<u8>,
+    #[serde(default)]
+    pub downloaded_bytes: Option<u64>,
+    #[serde(default)]
+    pub total_bytes: Option<u64>,
+}
+
+/// Request payload for `download_laya_model`.
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize,
+)]
+#[serde(rename_all = "camelCase")]
+pub struct DownloadLayaModelRequest {
+    #[serde(default)]
+    pub variant: LayaModelVariant,
+    #[serde(default)]
+    pub mirror: LayaMirrorSource,
+}
+
+/// Response payload for `download_laya_model`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DownloadLayaModelResponseDto {
+    pub started: bool,
+    pub message: String,
+}
+
+/// Response payload for `cancel_laya_download`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CancelLayaDownloadResponseDto {
+    pub cancelled: bool,
+}
+
+/// Response payload for `delete_laya_model`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeleteLayaModelResponseDto {
+    pub deleted: bool,
+}

@@ -1,7 +1,12 @@
 import { AlertTriangleIcon, CpuIcon, ShieldAlertIcon } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { Separator } from "@/components/ui/separator";
-import { formatHitRate, formatScheduleLabel } from "@/lib/format";
+import {
+  formatDecisionProviderLabel,
+  formatHitRate,
+  formatScheduleLabel,
+  formatTokenCount,
+} from "@/lib/format";
 import type { AiRoutingStatus, DaemonStatus } from "@/services/transport";
 
 export interface StatusBarProps {
@@ -96,7 +101,7 @@ export function StatusBar({
           ) : aiRoutingStatus ? (
             <span className="flex items-center gap-2 tabular-nums">
               <span className="hidden max-w-44 truncate lg:inline">
-                {aiRoutingStatus.decisionProvider}
+                {formatDecisionProviderLabel(aiRoutingStatus.decisionProvider)}
               </span>
               <span className="hidden max-w-44 truncate xl:inline">
                 / {aiRoutingStatus.generativeProvider}
@@ -107,6 +112,13 @@ export function StatusBar({
               <span className="hidden sm:inline">
                 {t("statusBar.aiCalls", { count: aiRoutingStatus.aiCalls30d })}
               </span>
+              {(aiRoutingStatus.totalTokens30d ?? 0) > 0 && (
+                <span className="hidden md:inline">
+                  {t("statusBar.aiTokens", {
+                    tokens: formatTokenCount(aiRoutingStatus.totalTokens30d ?? 0),
+                  })}
+                </span>
+              )}
             </span>
           ) : (
             <span>{t("statusBar.aiUnavailable")}</span>

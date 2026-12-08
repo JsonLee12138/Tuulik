@@ -5,6 +5,7 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { toast } from "@/components/ui/toast";
 import { formatDaemonNotificationDescription } from "@/lib/format";
 import { getQuickReplyToastContent } from "@/lib/quick-reply-copy";
+import { i18n } from "@/lib/i18n";
 import { tuulikQueryKeys } from "@/services/queries/workbench";
 import {
   isTauriRuntime,
@@ -62,10 +63,11 @@ export type ApprovalReviewRequestedListener = (
 
 const approvalReviewListeners = new Set<ApprovalReviewRequestedListener>();
 let pendingApprovalReviewWake: ApprovalReviewWakePayload | null = null;
+const openApprovalDialogListeners = new Set<() => void>();
 
 /**
  * Subscribe to `approvalReviewRequested` wakes bridged from the desktop/daemon
- * event bus so an active workbench opens the batched review sheet immediately.
+ * event bus so the global confirmation modal opens immediately on any route.
  */
 export function subscribeApprovalReviewRequested(
   listener: ApprovalReviewRequestedListener,
@@ -74,6 +76,26 @@ export function subscribeApprovalReviewRequested(
   return () => {
     approvalReviewListeners.delete(listener);
   };
+}
+
+/**
+ * Subscribe to imperative open requests for the global approval modal (e.g.
+ * clicking the conditional pending-approval indicator in the StatusBar).
+ */
+export function subscribeOpenApprovalDialog(listener: () => void): () => void {
+  openApprovalDialogListeners.add(listener);
+  return () => {
+    openApprovalDialogListeners.delete(listener);
+  };
+}
+
+/**
+ * Open the global approval confirmation modal from anywhere in the app.
+ */
+export function requestOpenApprovalDialog(): void {
+  for (const listener of Array.from(openApprovalDialogListeners)) {
+    listener();
+  }
 }
 
 /**
@@ -89,6 +111,173 @@ export function consumePendingApprovalReviewWake(): ApprovalReviewWakePayload | 
 function notifyApprovalReviewListeners(wake: ApprovalReviewWakePayload): void {
   for (const listener of Array.from(approvalReviewListeners)) {
     listener(wake);
+  }
+}
+
+export interface OAuthUrlReadyEvent {
+  sessionId: string;
+  providerId: string;
+  authUrl: string;
+}
+
+export type OAuthUrlReadyListener = (event: OAuthUrlReadyEvent) => void;
+
+const oauthUrlReadyListeners = new Set<OAuthUrlReadyListener>();
+
+export function subscribeOAuthUrlReady(
+  listener: OAuthUrlReadyListener,
+): () => void {
+  oauthUrlReadyListeners.add(listener);
+  return () => {
+    oauthUrlReadyListeners.delete(listener);
+  };
+}
+
+function notifyOAuthUrlReadyListeners(event: OAuthUrlReadyEvent): void {
+  for (const listener of Array.from(oauthUrlReadyListeners)) {
+    listener(event);
+  }
+}
+
+export interface ReauthorizeAccountRequestPayload {
+  accountId: string;
+  reason?: string | null;
+}
+
+export type ReauthorizeAccountListener = (
+  req: ReauthorizeAccountRequestPayload,
+) => void;
+
+const reauthorizeListeners = new Set<ReauthorizeAccountListener>();
+let pendingReauthorizeRequest: ReauthorizeAccountRequestPayload | null = null;
+
+export function subscribeReauthorizeAccountRequested(
+  listener: ReauthorizeAccountListener,
+): () => void {
+  reauthorizeListeners.add(listener);
+  return () => {
+    reauthorizeListeners.delete(listener);
+  };
+}
+
+export function consumePendingReauthorizeRequest(): ReauthorizeAccountRequestPayload | null {
+  const next = pendingReauthorizeRequest;
+  pendingReauthorizeRequest = null;
+  return next;
+}
+
+export interface BatchTriageProgressEvent {
+  jobId: string;
+  processed: number;
+  total: number;
+  succeeded: number;
+  failed: number;
+  done: boolean;
+  cancelled: boolean;
+  error: string | null;
+}
+
+export type BatchTriageProgressListener = (
+  event: BatchTriageProgressEvent,
+) => void;
+
+const batchTriageListeners = new Set<BatchTriageProgressListener>();
+let activeBatchTriageSnapshot: BatchTriageProgressEvent | null = null;
+const handledBatchTriageTerminalJobs = new Set<string>();
+
+export function getBatchTriageProgressSnapshot(): BatchTriageProgressEvent | null {
+  return activeBatchTriageSnapshot ? { ...activeBatchTriageSnapshot } : null;
+}
+
+export function setBatchTriageProgressSnapshot(
+  event: BatchTriageProgressEvent | null,
+): void {
+  if (!event || event.done) {
+    activeBatchTriageSnapshot = null;
+  } else {
+    activeBatchTriageSnapshot = { ...event };
+  }
+}
+
+export function claimBatchTriageTerminalToast(jobId: string): boolean {
+  if (!jobId) {
+    return true;
+  }
+  if (handledBatchTriageTerminalJobs.has(jobId)) {
+    return false;
+  }
+  handledBatchTriageTerminalJobs.add(jobId);
+  if (handledBatchTriageTerminalJobs.size > 32) {
+    const first = handledBatchTriageTerminalJobs.values().next().value;
+    if (first) {
+      handledBatchTriageTerminalJobs.delete(first);
+    }
+  }
+  return true;
+}
+
+export function resetBatchTriageStoreForTests(): void {
+  activeBatchTriageSnapshot = null;
+  handledBatchTriageTerminalJobs.clear();
+}
+
+export function subscribeBatchTriageProgress(
+  listener: BatchTriageProgressListener,
+): () => void {
+  batchTriageListeners.add(listener);
+  return () => {
+    batchTriageListeners.delete(listener);
+  };
+}
+
+function notifyBatchTriageListeners(event: BatchTriageProgressEvent): void {
+  setBatchTriageProgressSnapshot(event);
+  for (const listener of Array.from(batchTriageListeners)) {
+    listener(event);
+  }
+}
+
+export interface LayaDownloadProgressEvent {
+  stage: string;
+  downloadedBytes: number;
+  totalBytes: number | null;
+  percent: number;
+  done: boolean;
+  error: string | null;
+}
+
+export type LayaDownloadProgressListener = (
+  event: LayaDownloadProgressEvent,
+) => void;
+
+const layaDownloadListeners = new Set<LayaDownloadProgressListener>();
+
+export function subscribeLayaDownloadProgress(
+  listener: LayaDownloadProgressListener,
+): () => void {
+  layaDownloadListeners.add(listener);
+  return () => {
+    layaDownloadListeners.delete(listener);
+  };
+}
+
+function notifyLayaDownloadListeners(event: LayaDownloadProgressEvent): void {
+  for (const listener of Array.from(layaDownloadListeners)) {
+    listener(event);
+  }
+}
+
+export function requestReauthorizeAccount(
+  accountId: string,
+  reason?: string | null,
+): void {
+  const payload: ReauthorizeAccountRequestPayload = { accountId, reason };
+  if (reauthorizeListeners.size > 0) {
+    for (const listener of Array.from(reauthorizeListeners)) {
+      listener(payload);
+    }
+  } else {
+    pendingReauthorizeRequest = payload;
   }
 }
 
@@ -151,6 +340,30 @@ export function useDaemonEvents(options: UseDaemonEventsOptions = {}): void {
 
     let disposed = false;
     let unlisten: UnlistenFn | null = null;
+    if (transport.getBatchTriageStatus) {
+      void transport
+        .getBatchTriageStatus()
+        .then((status) => {
+          if (disposed) {
+            return;
+          }
+          if (status.running && status.jobId) {
+            notifyBatchTriageListeners({
+              jobId: status.jobId,
+              processed: status.processed,
+              total: status.total,
+              succeeded: status.succeeded,
+              failed: status.failed,
+              done: false,
+              cancelled: false,
+              error: null,
+            });
+          } else {
+            setBatchTriageProgressSnapshot(null);
+          }
+        })
+        .catch(() => {});
+    }
     const listenFn: DaemonEventListener =
       customListenFn ??
       (transport.mode === "tauri" || isTauriRuntime()
@@ -286,6 +499,24 @@ export function useDaemonEvents(options: UseDaemonEventsOptions = {}): void {
           );
           pendingRef.current.accounts = true;
           pendingRef.current.daemonStatus = true;
+          toast.add({
+            id: `auth-expired-${payload.accountId}`,
+            type: "error",
+            timeout: 12_000,
+            title: i18n.t("dialogs:reauthorize.toastTitle", {
+              email: payload.email,
+            }),
+            description: formatDaemonNotificationDescription(
+              "error",
+              payload.reason,
+            ),
+            actionProps: {
+              children: i18n.t("dialogs:reauthorize.toastAction"),
+              onClick: () => {
+                requestReauthorizeAccount(payload.accountId, payload.reason);
+              },
+            },
+          });
           break;
         case "resyncRequired":
           pendingRef.current.all = true;
@@ -334,12 +565,62 @@ export function useDaemonEvents(options: UseDaemonEventsOptions = {}): void {
             notifyApprovalReviewListeners(wake);
           } else {
             pendingApprovalReviewWake = wake;
-            if (routerRef.current?.navigate) {
-              void routerRef.current.navigate({ to: "/" });
-            }
           }
           return;
         }
+        case "oauthUrlReady":
+          notifyOAuthUrlReadyListeners({
+            sessionId: payload.sessionId,
+            providerId: payload.providerId,
+            authUrl: payload.authUrl,
+          });
+          return;
+        case "batchTriageProgress":
+          notifyBatchTriageListeners({
+            jobId: payload.jobId,
+            processed: payload.processed,
+            total: payload.total,
+            succeeded: payload.succeeded,
+            failed: payload.failed,
+            done: payload.done,
+            cancelled: payload.cancelled,
+            error: payload.error,
+          });
+          if (payload.done || payload.processed % 5 === 0) {
+            pendingRef.current.messages = true;
+            pendingRef.current.categories = true;
+            if (payload.done) {
+              pendingRef.current.daemonStatus = true;
+              void queryClient.invalidateQueries({
+                queryKey: tuulikQueryKeys.aiRoutingStatus(),
+              });
+            }
+            scheduleFlush();
+          }
+          return;
+        case "layaDownloadProgress":
+          notifyLayaDownloadListeners({
+            stage: payload.stage,
+            downloadedBytes: payload.downloadedBytes,
+            totalBytes: payload.totalBytes,
+            percent: payload.percent,
+            done: payload.done,
+            error: payload.error,
+          });
+          if (payload.done) {
+            void Promise.all([
+              queryClient.invalidateQueries({
+                queryKey: tuulikQueryKeys.layaRuntimeStatus(),
+              }),
+              queryClient.invalidateQueries({
+                queryKey: tuulikQueryKeys.aiConfig(),
+              }),
+              queryClient.invalidateQueries({
+                queryKey: tuulikQueryKeys.aiRoutingStatus(),
+              }),
+            ]);
+          }
+          return;
         case "folderSyncStateChanged": {
           const eventNotification: FolderSyncEventNotification = {
             accountId: payload.accountId,

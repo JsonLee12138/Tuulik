@@ -6,7 +6,6 @@ import {
   Loader2Icon,
   MailIcon,
   MailOpenIcon,
-  ShieldAlertIcon,
   ShieldCheckIcon,
   StarIcon,
   Trash2Icon,
@@ -37,7 +36,6 @@ export interface MessageBatchToolbarProps {
   onToggleStar?: (messageIds: string[], nextStarred: boolean) => void;
   onBatchMarkRead?: (messageIds: string[], nextIsRead: boolean) => void;
   onTriggerSelectedCleanup: (action: CleanupAction, actionLabel: string) => void;
-  onOpenApprovals: () => void;
 }
 
 export function MessageBatchToolbar({
@@ -54,7 +52,6 @@ export function MessageBatchToolbar({
   onToggleStar,
   onBatchMarkRead,
   onTriggerSelectedCleanup,
-  onOpenApprovals,
 }: MessageBatchToolbarProps) {
   const { t } = useTranslation("list");
   const selectedList = Array.from(selectedIds);
@@ -267,7 +264,7 @@ export function MessageBatchToolbar({
             }
             className="h-6.5 gap-1 border-destructive/30 px-2 text-[11px] text-destructive hover:bg-destructive/10 hover:text-destructive"
           >
-            <ShieldAlertIcon className="size-3" aria-hidden="true" />
+            <Trash2Icon className="size-3" aria-hidden="true" />
             {t("batchToolbar.expunge")}
           </Button>
           {singleSelectedId && (
@@ -287,16 +284,6 @@ export function MessageBatchToolbar({
               {t("batchToolbar.unsubscribeSender")}
             </Button>
           )}
-          <Button
-            type="button"
-            variant="secondary"
-            size="xs"
-            onClick={onOpenApprovals}
-            className="h-6.5 gap-1 px-2 text-[11px]"
-          >
-            <ShieldCheckIcon className="size-3" aria-hidden="true" />
-            {t("batchToolbar.approvalsQueue")}
-          </Button>
         </div>
       </div>
 

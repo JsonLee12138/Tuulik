@@ -105,9 +105,7 @@ describe("SidebarNav desktop collapsible icon rail vs mobile offcanvas drawer", 
     expect(
       within(nav).getByRole("button", { name: /配置风铃通知策略/ }),
     ).toBeInTheDocument();
-    expect(
-      screen.getByRole("button", { name: /待审批提案队列/ }),
-    ).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^待审批$/ })).toBeNull();
     expect(screen.queryByRole("button", { name: /AI 引擎与规则蒸馏/ })).toBeNull();
     expect(screen.queryByRole("button", { name: /规则与 AI 记忆/ })).toBeNull();
     expect(screen.getByRole("button", { name: /^设置$/ })).toBeInTheDocument();

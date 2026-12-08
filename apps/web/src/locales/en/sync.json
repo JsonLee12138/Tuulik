@@ -3,7 +3,26 @@
     "syncLabel": "Sync mail",
     "syncingLabel": "Syncing mail",
     "syncTooltip": "Sync latest mail",
-    "syncingTooltip": "Syncing mail..."
+    "syncingTooltip": "Syncing mail...",
+    "batchTriageButton": "AI Classify",
+    "batchTriageTooltip": "Classify inbox messages with AI",
+    "batchTriageUnclassified": "Classify unclassified mail only",
+    "batchTriageUnclassifiedDesc": "Categorize new or fallback messages",
+    "batchTriageUnread": "Classify unread mail only",
+    "batchTriageUnreadDesc": "Quickly categorize unread messages",
+    "batchTriageAll": "Re-classify all inbox mail",
+    "batchTriageAllDesc": "Re-evaluate inbox against current categories and preferences",
+    "batchTriageProgress": "AI classifying {{processed}} / {{total}} ({{succeeded}} succeeded)",
+    "batchTriageCancel": "Cancel",
+    "batchTriageCancelled": "Batch AI classification cancelled",
+    "batchTriageCancelNone": "No batch AI classification task is currently running",
+    "batchTriageCancelFailed": "Failed to cancel batch AI classification",
+    "batchTriageCompletedTitle": "Batch AI classification finished",
+    "batchTriageCompletedDesc": "Processed {{processed}} messages ({{succeeded}} succeeded, {{failed}} skipped/failed).",
+    "batchTriageEmptyTitle": "Nothing to classify",
+    "batchTriageAiMissingTitle": "AI engine not configured",
+    "batchTriageAiMissingAction": "Configure AI",
+    "batchTriageStartFailed": "Failed to start batch AI classification"
   },
   "pullRefresh": {
     "pullHint": "Pull for breeze sync",
@@ -65,7 +84,9 @@
     "aiChecking": "Checking AI status...",
     "aiError": "AI service issue",
     "aiUnavailable": "AI triage unavailable",
-    "aiCalls": "· {{count}} calls"
+    "aiCalls": "· {{count}} calls",
+    "aiTokens": "· {{tokens}} tokens",
+    "l2Direct": "L2 Direct"
   },
   "schedule": {
     "unscheduled": "Unscheduled",

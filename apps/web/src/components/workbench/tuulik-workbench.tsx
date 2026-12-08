@@ -11,18 +11,20 @@ import { useRouter } from "@tanstack/react-router";
 import { XIcon } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import type { SettingsTab } from "@/components/settings/settings-tabs";
+import { DeleteAccountDialog } from "@/components/settings/delete-account-dialog";
+import { EditAccountDialog } from "@/components/settings/edit-account-dialog";
 import { Button } from "@/components/ui/button";
 import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar";
 import { toast } from "@/components/ui/toast";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useNotificationNavigation } from "@/contexts/notification-navigation-context";
 import {
-  consumePendingApprovalReviewWake,
-  subscribeApprovalReviewRequested,
+  requestOpenApprovalDialog,
   subscribeFolderSyncSettled,
   type FolderSyncEventNotification,
 } from "@/hooks/use-daemon-events";
 import { useDebouncedValue } from "@/hooks/use-debounced-value";
+import { useBatchTriage } from "@/hooks/use-batch-triage";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { formatUserFacingSyncError } from "@/lib/format";
 import { cn } from "@/lib/utils";
@@ -42,10 +44,10 @@ import {
   useDigestBatchMessages,
   useFolderCounts,
   useFolderSyncStates,
-  usePendingApprovals,
 } from "@/services/queries/workbench";
 import {
   isTauriRuntime,
+  type AccountSummary,
   type CategorySummary,
   type DigestBatchMessageDto,
   type FolderFilterRole,
@@ -59,16 +61,16 @@ import {
 } from "@/services/transport";
 import { useTuulikTransport } from "@/services/transport/context";
 import { AddAccountDialog } from "./add-account-dialog";
-import { ApprovalsSheet } from "./approvals-sheet";
 import {
   CategoryEditorDialog,
   DeleteCategoryDialog,
 } from "./category-editor-dialog";
 import {
-  CleanupReviewDialog,
+  ConfirmCleanupDialog,
   type CleanupPlanRequest,
-} from "./cleanup-review-dialog";
+} from "./confirm-cleanup-dialog";
 import { CommandPalette } from "./command-palette";
+import { ComposeMailDialog } from "./compose-mail-dialog";
 import { DigestBatchSheet } from "./digest-batch-sheet";
 import { MessageListPane } from "./message-list-pane";
 import { ReadingPane } from "./reading-pane";
@@ -392,7 +394,6 @@ export function TuulikWorkbench({
   const daemonQuery = useDaemonStatus();
   const accountsQuery = useAccounts();
   const categoriesQuery = useCategories();
-  const approvalsQuery = usePendingApprovals();
   const aiRoutingQuery = useAiRoutingStatus();
 
   const [selectedFolder, setSelectedFolder] = useState<FolderFilterRole>(() =>
@@ -454,10 +455,13 @@ export function TuulikWorkbench({
   const autoFetchOlderAttemptedKeysRef = useRef<Set<string>>(new Set());
 
   const [commandOpen, setCommandOpen] = useState(false);
+  const [composeOpen, setComposeOpen] = useState(false);
   const [addAccountOpen, setAddAccountOpen] = useState(false);
-  const [approvalsOpen, setApprovalsOpen] = useState<boolean>(() =>
-    Boolean(consumePendingApprovalReviewWake()),
+  const [editAccountTarget, setEditAccountTarget] = useState<AccountSummary | null>(
+    null,
   );
+  const [deleteAccountTarget, setDeleteAccountTarget] =
+    useState<AccountSummary | null>(null);
   const [digestBatchId, setDigestBatchId] = useState<string | null>(() =>
     initialNav ? resolveDigestBatchTargetId(initialNav.target) : null,
   );
@@ -497,41 +501,16 @@ export function TuulikWorkbench({
     [maybeRouter, onNavigateToSettings],
   );
 
+  const batchTriageForPalette = useBatchTriage({
+    accountId: selectedAccountId,
+    onNavigateToAiSettings: () => openSettingsAt("ai"),
+  });
+
   const openCleanupReview = useCallback((request: CleanupPlanRequest) => {
     setCleanupSessionKey((prev) => prev + 1);
     setCleanupRequest(request);
     setCleanupOpen(true);
   }, []);
-
-  const openReviewCenter = useCallback(() => {
-    setApprovalsOpen(true);
-    void queryClient.invalidateQueries({
-      queryKey: tuulikQueryKeys.pendingApprovals(),
-    });
-  }, [queryClient]);
-
-  useEffect(() => {
-    let cancelled = false;
-    if (typeof transport.consumePendingApprovalReview === "function") {
-      void transport
-        .consumePendingApprovalReview()
-        .then((wake) => {
-          if (!cancelled && wake) {
-            openReviewCenter();
-          }
-        })
-        .catch(() => {
-          // Best-effort initial review wake consume; live events still arrive.
-        });
-    }
-    const unsubscribe = subscribeApprovalReviewRequested(() => {
-      openReviewCenter();
-    });
-    return () => {
-      cancelled = true;
-      unsubscribe();
-    };
-  }, [openReviewCenter, transport]);
 
   const debouncedSearchQuery = useDebouncedValue(searchQuery, 200);
   const trimmedSearch = searchQuery.trim();
@@ -1257,7 +1236,7 @@ export function TuulikWorkbench({
   useGmailShortcuts({
     targetMessageIds: shortcutTargetIds,
     activeFolder: selectedFolder,
-    disabled: commandOpen || addAccountOpen || approvalsOpen || cleanupOpen,
+    disabled: commandOpen || addAccountOpen || cleanupOpen,
     onArchive: (ids) => {
       void handleArchiveMessages(ids);
     },
@@ -1603,9 +1582,9 @@ export function TuulikWorkbench({
       onToggleSelectAllVisible={handleToggleSelectAllVisible}
       onClearFilters={handleClearFilters}
       onRetry={handleRetryAll}
-      onOpenApprovals={openReviewCenter}
       onOpenAddAccount={() => setAddAccountOpen(true)}
       onRequestCleanup={openCleanupReview}
+      onEmptyTrash={openTrashCleanup}
     />
   );
 
@@ -1673,9 +1652,22 @@ export function TuulikWorkbench({
           onSelectFolderScope={handleSelectFolderScope}
           onSelectCategory={handleSelectCategory}
           onOpenCommandPalette={() => setCommandOpen(true)}
+          onOpenCompose={() => setComposeOpen(true)}
           onOpenAddAccount={() => setAddAccountOpen(true)}
-          onOpenApprovals={openReviewCenter}
-          onOpenTrashCleanup={openTrashCleanup}
+          onEditAccount={(account) => setEditAccountTarget(account)}
+          onSyncAccount={(account) => {
+            void syncMutation.mutateAsync({ accountId: account.id }).catch(() => {});
+          }}
+          onDeleteAccount={(account) => setDeleteAccountTarget(account)}
+          batchTriageProgress={batchTriageForPalette.progress}
+          isStartingBatchTriage={batchTriageForPalette.isStarting}
+          isBatchTriageRunning={batchTriageForPalette.isRunning}
+          onStartBatchTriage={(scope) =>
+            void batchTriageForPalette.startBatchTriage(scope)
+          }
+          onCancelBatchTriage={() =>
+            void batchTriageForPalette.cancelBatchTriage()
+          }
           onCreateCategory={() => {
             setCategoryEditorTarget(null);
             setCategoryEditorMode("create");
@@ -1820,28 +1812,38 @@ export function TuulikWorkbench({
         aiRoutingStatus={aiRoutingQuery.data}
         aiLoading={aiRoutingQuery.isLoading}
         aiError={aiRoutingQuery.error}
-        onOpenApprovals={openReviewCenter}
+        onOpenApprovals={requestOpenApprovalDialog}
         onOpenAiRouting={() => openSettingsAt("ai")}
       />
 
-      <CleanupReviewDialog
+      <ConfirmCleanupDialog
         open={cleanupOpen}
         sessionKey={cleanupSessionKey}
         request={cleanupRequest}
         onOpenChange={setCleanupOpen}
-        onOpenReviewCenter={openReviewCenter}
         onCleanupApplied={handleCleanupApplied}
       />
 
-      <ApprovalsSheet
-        open={approvalsOpen}
-        onOpenChange={setApprovalsOpen}
-        proposals={approvalsQuery.data}
-        isLoading={approvalsQuery.isLoading}
-        error={approvalsQuery.error}
-        onRetry={() => {
-          void approvalsQuery.refetch();
+      <ComposeMailDialog
+        open={composeOpen}
+        onOpenChange={setComposeOpen}
+        accounts={accounts}
+        defaultAccountId={selectedAccountId}
+      />
+
+      <EditAccountDialog
+        account={editAccountTarget}
+        open={editAccountTarget !== null}
+        onOpenChange={(nextOpen) => {
+          if (!nextOpen) {
+            setEditAccountTarget(null);
+          }
         }}
+      />
+
+      <DeleteAccountDialog
+        target={deleteAccountTarget}
+        onClose={() => setDeleteAccountTarget(null)}
       />
 
       <DigestBatchSheet
@@ -1888,15 +1890,16 @@ export function TuulikWorkbench({
         onOpenChange={setCommandOpen}
         accounts={accounts}
         categories={categories}
-        pendingApprovalCount={daemonQuery.data?.pendingApprovalCount ?? 0}
         batchMode={batchMode}
         onSelectFolderScope={handleSelectFolderScope}
         onSelectCategory={handleSelectCategory}
         onSelectSearchHit={handleSelectSearchHit}
+        onOpenCompose={() => setComposeOpen(true)}
         onOpenAddAccount={() => setAddAccountOpen(true)}
         onTriggerSync={handleTriggerSync}
-        onOpenApprovals={openReviewCenter}
-        onOpenTrashCleanup={openTrashCleanup}
+        onRunBatchTriage={() =>
+          void batchTriageForPalette.startBatchTriage("unclassified")
+        }
         onOpenAiRouting={() => openSettingsAt("ai")}
         onOpenAnalytics={() => openSettingsAt("analytics")}
         onOpenNotifications={() => openSettingsAt("notifications")}

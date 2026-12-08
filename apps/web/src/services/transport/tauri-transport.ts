@@ -14,10 +14,16 @@ import {
   type AuthenticateAcpResult,
   type AutostartStatus,
   type BatchMessageMutationResult,
+  type BatchTriageStatus,
+  type CancelBatchTriageResult,
+  type CancelLayaDownloadResult,
+  type CancelOAuthLoginInput,
+  type CancelOAuthLoginResult,
   type CategorySummary,
   type CleanupExecutionResult,
   type CleanupPlan,
   type CliInstallStatus,
+  type ComposeDraft,
   type CopyCredentialSecretInput,
   type CopyCredentialSecretResult,
   type CopyMessageOtpInput,
@@ -30,12 +36,19 @@ import {
   type DeleteAccountResult,
   type DeleteCategoryInput,
   type DeleteCategoryResult,
+  type DeleteComposeDraftInput,
+  type DeleteComposeDraftResult,
   type DeleteCredentialInput,
   type DeleteCredentialResult,
+  type DeleteLayaModelResult,
   type DeleteRuleInput,
   type DeleteRuleResult,
   type DetectMailProviderInput,
   type DistillationRunSummary,
+  type DownloadLayaModelInput,
+  type DownloadLayaModelResult,
+  type DownloadMessageAttachmentInput,
+  type DownloadMessageAttachmentResult,
   type ExecuteCleanupInput,
   type FailedReplyDraftDto,
   type FolderCounts,
@@ -43,6 +56,7 @@ import {
   type GetFolderCountsInput,
   type GetMessageDetailInput,
   type GetOutboundReplyInput,
+  type LayaRuntimeStatus,
   type ListAiModelsInput,
   type ListAiModelsResult,
   type ListAuditLogsInput,
@@ -55,6 +69,8 @@ import {
   type ListFolderSyncStatesResult,
   type ListMessagesInput,
   type ListMessagesResult,
+  type McpIntegrationItem,
+  type McpIntegrationsList,
   type MarkMessageReadInput,
   type MarkMessageReadResult,
   type MarkMessageTriageInput,
@@ -70,6 +86,7 @@ import {
   type ProbeAcpConnectionResult,
   type ProbeAiSlotInput,
   type ProviderDetection,
+  type ReauthorizeAccountInput,
   type RecordMessageBehaviorInput,
   type RecordMessageBehaviorResult,
   type ReportSpamInput,
@@ -83,9 +100,12 @@ import {
   type SaveAcpConfigInput,
   type SaveAiConfigInput,
   type SaveApprovalPolicyInput,
+  type SaveComposeDraftInput,
   type SaveCredentialInput,
   type SaveNotificationPolicyInput,
   type SearchMessagesInput,
+  type SendMailInput,
+  type SendMailResult,
   type SendQuickReplyInput,
   type SendQuickReplyResult,
   type SetAutostartEnabledInput,
@@ -95,6 +115,8 @@ import {
   type StartOAuthLoginResult,
   type TestAccountConnectionInput,
   type TestAccountConnectionResult,
+  type TriageAllMessagesInput,
+  type TriageAllMessagesResult,
   type TriageMarkResult,
   type TriggerAccountSyncInput,
   type TriggerAccountSyncResult,
@@ -103,6 +125,7 @@ import {
   type UndoAuditActionResult,
   type UnsubscribeSenderInput,
   type UnsubscribeSenderResult,
+  type UpdateAccountInput,
   type UpdateCategoryInput,
 } from "./types";
 
@@ -332,6 +355,56 @@ export class TauriTransport implements TuulikTransport {
     );
   }
 
+  triageAllMessages(
+    input: TriageAllMessagesInput = {},
+  ): Promise<TriageAllMessagesResult> {
+    return this.invoker<TriageAllMessagesResult>(
+      TUULIK_COMMANDS.triageAllMessages,
+      compactArgs({
+        accountId: input.accountId,
+        scope: input.scope,
+        includeAlreadyTriaged: input.includeAlreadyTriaged,
+        limit: input.limit,
+      }),
+    );
+  }
+
+  getBatchTriageStatus(): Promise<BatchTriageStatus> {
+    return this.invoker<BatchTriageStatus>(TUULIK_COMMANDS.getBatchTriageStatus);
+  }
+
+  cancelBatchTriage(): Promise<CancelBatchTriageResult> {
+    return this.invoker<CancelBatchTriageResult>(
+      TUULIK_COMMANDS.cancelBatchTriage,
+    );
+  }
+
+  getLayaRuntimeStatus(): Promise<LayaRuntimeStatus> {
+    return this.invoker<LayaRuntimeStatus>(TUULIK_COMMANDS.getLayaRuntimeStatus);
+  }
+
+  downloadLayaModel(
+    input: DownloadLayaModelInput = {},
+  ): Promise<DownloadLayaModelResult> {
+    return this.invoker<DownloadLayaModelResult>(
+      TUULIK_COMMANDS.downloadLayaModel,
+      compactArgs({
+        variant: input.variant,
+        mirror: input.mirror,
+      }),
+    );
+  }
+
+  cancelLayaDownload(): Promise<CancelLayaDownloadResult> {
+    return this.invoker<CancelLayaDownloadResult>(
+      TUULIK_COMMANDS.cancelLayaDownload,
+    );
+  }
+
+  deleteLayaModel(): Promise<DeleteLayaModelResult> {
+    return this.invoker<DeleteLayaModelResult>(TUULIK_COMMANDS.deleteLayaModel);
+  }
+
   getAcpConfig(): Promise<AcpConfig> {
     return this.invoker<AcpConfig>(TUULIK_COMMANDS.getAcpConfig);
   }
@@ -445,6 +518,7 @@ export class TauriTransport implements TuulikTransport {
   runDistillation(input: RunDistillationInput): Promise<DistillationRunSummary> {
     return this.invoker<DistillationRunSummary>(TUULIK_COMMANDS.runDistillation, {
       tier: input.tier,
+      locale: input.locale ?? null,
     });
   }
 
@@ -593,6 +667,45 @@ export class TauriTransport implements TuulikTransport {
         emailHint: input.emailHint,
         clientIdOverride: input.clientIdOverride,
         clientSecretOverride: input.clientSecretOverride,
+        sessionId: input.sessionId,
+      }),
+    );
+  }
+
+  cancelOAuthLogin(input: CancelOAuthLoginInput): Promise<CancelOAuthLoginResult> {
+    return this.invoker<CancelOAuthLoginResult>(
+      TUULIK_COMMANDS.cancelOAuthLogin,
+      { sessionId: input.sessionId },
+    );
+  }
+
+  reauthorizeAccount(input: ReauthorizeAccountInput): Promise<AccountSummary> {
+    return this.invoker<AccountSummary>(
+      TUULIK_COMMANDS.reauthorizeAccount,
+      compactArgs({
+        accountId: input.accountId,
+        authMode: input.authMode,
+        secret: input.secret,
+        imapHost: input.imapHost,
+        imapPort: input.imapPort,
+        smtpHost: input.smtpHost,
+        smtpPort: input.smtpPort,
+      }),
+    );
+  }
+
+  updateAccount(input: UpdateAccountInput): Promise<AccountSummary> {
+    return this.invoker<AccountSummary>(
+      TUULIK_COMMANDS.updateAccount,
+      compactArgs({
+        accountId: input.accountId,
+        displayName: input.displayName,
+        authMode: input.authMode,
+        secret: input.secret,
+        imapHost: input.imapHost,
+        imapPort: input.imapPort,
+        smtpHost: input.smtpHost,
+        smtpPort: input.smtpPort,
       }),
     );
   }
@@ -647,6 +760,65 @@ export class TauriTransport implements TuulikTransport {
         bodyText: input.bodyText,
         idempotencyKey: input.idempotencyKey,
       }),
+    );
+  }
+
+  listComposeDrafts(): Promise<ComposeDraft[]> {
+    return this.invoker<ComposeDraft[]>(TUULIK_COMMANDS.listComposeDrafts);
+  }
+
+  saveComposeDraft(input: SaveComposeDraftInput): Promise<ComposeDraft> {
+    return this.invoker<ComposeDraft>(
+      TUULIK_COMMANDS.saveComposeDraft,
+      compactArgs({
+        id: input.id ?? null,
+        accountId: input.accountId,
+        to: input.to,
+        cc: input.cc,
+        bcc: input.bcc,
+        subject: input.subject,
+        bodyHtml: input.bodyHtml,
+        bodyText: input.bodyText,
+        attachments: input.attachments,
+      }),
+    );
+  }
+
+  deleteComposeDraft(
+    input: DeleteComposeDraftInput,
+  ): Promise<DeleteComposeDraftResult> {
+    return this.invoker<DeleteComposeDraftResult>(
+      TUULIK_COMMANDS.deleteComposeDraft,
+      { draftId: input.draftId },
+    );
+  }
+
+  sendMail(input: SendMailInput): Promise<SendMailResult> {
+    return this.invoker<SendMailResult>(
+      TUULIK_COMMANDS.sendMail,
+      compactArgs({
+        accountId: input.accountId,
+        to: input.to,
+        cc: input.cc,
+        bcc: input.bcc,
+        subject: input.subject,
+        bodyHtml: input.bodyHtml,
+        bodyText: input.bodyText,
+        attachments: input.attachments,
+        draftId: input.draftId ?? null,
+      }),
+    );
+  }
+
+  downloadMessageAttachment(
+    input: DownloadMessageAttachmentInput,
+  ): Promise<DownloadMessageAttachmentResult> {
+    return this.invoker<DownloadMessageAttachmentResult>(
+      TUULIK_COMMANDS.downloadMessageAttachment,
+      {
+        messageId: input.messageId,
+        attachmentId: input.attachmentId,
+      },
     );
   }
 
@@ -738,5 +910,29 @@ export class TauriTransport implements TuulikTransport {
 
   uninstallCliCommand(): Promise<CliInstallStatus> {
     return this.invoker<CliInstallStatus>(TUULIK_COMMANDS.uninstallCliCommand);
+  }
+
+  listMcpIntegrations(): Promise<McpIntegrationsList> {
+    return this.invoker<McpIntegrationsList>(
+      TUULIK_COMMANDS.listMcpIntegrations,
+    );
+  }
+
+  installMcpIntegration(clientId: string): Promise<McpIntegrationItem> {
+    return this.invoker<McpIntegrationItem>(
+      TUULIK_COMMANDS.installMcpIntegration,
+      { clientId },
+    );
+  }
+
+  uninstallMcpIntegration(clientId: string): Promise<McpIntegrationItem> {
+    return this.invoker<McpIntegrationItem>(
+      TUULIK_COMMANDS.uninstallMcpIntegration,
+      { clientId },
+    );
+  }
+
+  openExternalUrl(url: string): Promise<void> {
+    return this.invoker<void>(TUULIK_COMMANDS.openExternalUrl, { url });
   }
 }

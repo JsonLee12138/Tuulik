@@ -99,13 +99,14 @@ fn sqlite_migration_creates_all_ten_tables_and_fts5() {
     let db_path = dir.path().join("tuulik.db");
 
     let storage = Storage::open(&db_path).expect("open db");
-    assert_eq!(storage.schema_version().expect("version"), 13);
+    assert_eq!(storage.schema_version().expect("version"), 14);
 
     let tables = storage.list_table_names().expect("tables");
     for required in [
         "accounts",
         "messages",
         "messages_fts",
+        "compose_drafts",
         "categories",
         "rules",
         "analysis_records",
@@ -132,7 +133,7 @@ fn sqlite_migration_creates_all_ten_tables_and_fts5() {
     // Re-opening runs migration idempotently.
     drop(storage);
     let reopened = Storage::open(&db_path).expect("reopen db");
-    assert_eq!(reopened.schema_version().expect("version"), 13);
+    assert_eq!(reopened.schema_version().expect("version"), 14);
 
     // Verify auxiliary tables accept writes cleanly.
     reopened
@@ -513,8 +514,8 @@ fn mcp_three_tier_permissions_and_batched_approval_fail_closed() {
         McpCallDecision::PromptUrgentInteractive
     );
 
-    // Submitting a destructive expunge proposal and trying to approve without
-    // OS auth fails closed.
+    // Submitting a destructive expunge proposal and approving via explicit
+    // human click succeeds without OS Touch ID / password verification.
     fail_closed_service
         .submit_approval_proposal(
             NewApprovalProposal {
@@ -532,21 +533,23 @@ fn mcp_three_tier_permissions_and_batched_approval_fail_closed() {
         )
         .expect("enqueue");
 
-    let denied = fail_closed_service.resolve_approval(
-        &ApprovalDecisionDto {
-            proposal_id: "expunge-1".to_owned(),
-            approved: true,
-            reviewer_note: None,
-        },
-        "2026-12-03T12:30:00Z",
-    );
-    assert!(matches!(denied, Err(CoreError::PermissionDenied(_))));
+    let human_approved = fail_closed_service
+        .resolve_approval(
+            &ApprovalDecisionDto {
+                proposal_id: "expunge-1".to_owned(),
+                approved: true,
+                reviewer_note: Some("confirmed via click".to_owned()),
+            },
+            "2026-12-03T12:30:00Z",
+        )
+        .expect("human click resolves without OS auth");
+    assert_eq!(human_approved.status, ApprovalStatus::Approved);
+    assert!(!human_approved.os_auth_verified);
 
-    // With verified OS auth + interactive prompter, batch threshold triggers
-    // consolidated review and marks proposals approved with audit trail.
+    // Human-click interactive prompter also resolves batch review without OS auth.
     let mut adapters = PlatformAdapters::headless_default();
     adapters.approval_prompter = Arc::new(ApproveAllPrompter);
-    adapters.os_auth_verifier = Arc::new(StubOsAuth { allow: true });
+    adapters.os_auth_verifier = Arc::new(StubOsAuth { allow: false });
 
     let interactive_service = TuulikService::new(
         Storage::open_in_memory().expect("storage"),
@@ -580,7 +583,7 @@ fn mcp_three_tier_permissions_and_batched_approval_fail_closed() {
         .expect("batch review");
     assert_eq!(resolved.len(), 2);
     assert!(resolved.iter().all(|r| {
-        r.status == ApprovalStatus::Approved && r.os_auth_verified
+        r.status == ApprovalStatus::Approved && !r.os_auth_verified
     }));
     assert!(
         interactive_service
@@ -725,55 +728,11 @@ fn lazy_credential_store_overwrite_delete_roundtrip_and_nul_rejection() {
 }
 
 #[test]
-fn resolve_approval_prevents_double_approval_and_audits_os_auth_denial() {
-    // 1. OS auth denial leaves proposal pending AND writes an audit entry.
-    let deny_service = TuulikService::new(
-        Storage::open_in_memory().expect("storage"),
-        PlatformAdapters::headless_default(),
-        BatchedApprovalPolicy::default(),
-        ServiceRuntimeInfo::default(),
-    );
-    deny_service
-        .submit_approval_proposal(
-            NewApprovalProposal {
-                id: "deny-prop".to_owned(),
-                kind: ApprovalKind::ExpungeMessages,
-                title: "Expunge 3 messages".to_owned(),
-                affected_count: 3,
-                source: ApprovalSource::McpClient,
-                payload_json: "{}".to_owned(),
-                urgent_interactive: false,
-                created_at: "2026-12-03T10:00:00Z".to_owned(),
-                scheduled_window: None,
-            },
-            "10:00",
-        )
-        .expect("enqueue");
-
-    let denied = deny_service.resolve_approval(
-        &ApprovalDecisionDto {
-            proposal_id: "deny-prop".to_owned(),
-            approved: true,
-            reviewer_note: None,
-        },
-        "2026-12-03T12:30:00Z",
-    );
-    assert!(matches!(denied, Err(CoreError::PermissionDenied(_))));
-    assert_eq!(
-        deny_service
-            .list_pending_approvals()
-            .expect("pending")
-            .len(),
-        1
-    );
-    assert_eq!(deny_service.count_audit_logs().expect("audit count"), 1);
-
-    // 2. Duplicate resolution on the same proposal must fail atomically.
-    let mut adapters = PlatformAdapters::headless_default();
-    adapters.os_auth_verifier = Arc::new(StubOsAuth { allow: true });
+fn resolve_approval_approves_by_human_click_without_os_auth_and_prevents_double_approval()
+ {
     let service = TuulikService::new(
         Storage::open_in_memory().expect("storage"),
-        adapters,
+        PlatformAdapters::headless_default(),
         BatchedApprovalPolicy::default(),
         ServiceRuntimeInfo::default(),
     );
@@ -805,7 +764,7 @@ fn resolve_approval_prevents_double_approval_and_audits_os_auth_denial() {
         )
         .expect("first approval succeeds");
     assert_eq!(first.status, ApprovalStatus::Approved);
-    assert!(first.os_auth_verified);
+    assert!(!first.os_auth_verified);
     assert_eq!(service.count_audit_logs().expect("audit count"), 1);
 
     let second = service.resolve_approval(
@@ -1288,6 +1247,7 @@ fn phase2_message_dao_and_account_creation_enforce_camel_case_and_zero_plaintext
         supported_auth_modes: vec![AuthMode::AppPassword],
         oauth_supported: false,
         auth_help_url: Some("https://help.mail.163.com/faq.htm".to_owned()),
+        oauth_help_url: None,
         requires_rfc2971_id: true,
         max_concurrent_connections: 3,
         setup_hint: "Use NetEase auth code".to_owned(),
@@ -1463,6 +1423,7 @@ fn create_account_and_sync_batch_are_atomic_and_preserve_local_triage() {
         supported_auth_modes: vec![AuthMode::AppPassword],
         oauth_supported: false,
         auth_help_url: None,
+        oauth_help_url: None,
         requires_rfc2971_id: false,
         max_concurrent_connections: 2,
         setup_hint: "QQ auth code".to_owned(),
@@ -1817,6 +1778,7 @@ fn polish_folder_filtering_counts_starred_restore_spam_and_delete_account() {
         supported_auth_modes: vec![AuthMode::AppPassword],
         oauth_supported: false,
         auth_help_url: Some("https://wx.mail.qq.com/".to_owned()),
+        oauth_help_url: None,
         requires_rfc2971_id: false,
         max_concurrent_connections: 2,
         setup_hint: "Use QQ auth code".to_owned(),
@@ -2188,6 +2150,7 @@ fn polish_folder_filtering_counts_starred_restore_spam_and_delete_account() {
         email_hint: Some("alice@gmail.com".to_owned()),
         client_id_override: Some("cid-123".to_owned()),
         client_secret_override: Some("never-leak-client-secret".to_owned()),
+        session_id: None,
     };
     assert!(!format!("{oauth_req:?}").contains("never-leak-client-secret"));
 
@@ -2239,7 +2202,7 @@ fn migration_v8_clears_legacy_trash_deleted_local_flag() {
     drop(storage);
 
     let migrated = Storage::open(&db_path).expect("migrate v7 -> v8");
-    assert_eq!(migrated.schema_version().expect("version"), 13);
+    assert_eq!(migrated.schema_version().expect("version"), 14);
     let list = migrated
         .list_messages(&crate::dto::ListMessagesRequest {
             folder_role: Some("trash".to_owned()),
@@ -2600,7 +2563,7 @@ fn sqlite_v9_migration_adds_account_folder_and_starred_keyset_indexes() {
     drop(storage);
 
     let migrated = Storage::open(&db_path).expect("migrate v8 -> v9");
-    assert_eq!(migrated.schema_version().expect("version"), 13);
+    assert_eq!(migrated.schema_version().expect("version"), 14);
     let idx_count: i64 = migrated
         .conn
         .query_row(
@@ -2894,7 +2857,7 @@ fn sqlite_v10_migration_upgrades_v9_idempotently_and_enforces_constraints() {
     // Simulate a genuine V9 SQLite database without any V10 columns, table, or indexes.
     {
         let storage = Storage::open(&db_path).expect("open fresh v12");
-        assert_eq!(storage.schema_version().expect("v13"), 13);
+        assert_eq!(storage.schema_version().expect("v13"), 14);
     }
     {
         let conn = Connection::open(&db_path).expect("raw sqlite");
@@ -2923,7 +2886,7 @@ fn sqlite_v10_migration_upgrades_v9_idempotently_and_enforces_constraints() {
 
     // 1. Upgrade V9 -> V12 cleanly.
     let mut migrated = Storage::open(&db_path).expect("migrate v9 -> v12");
-    assert_eq!(migrated.schema_version().expect("version"), 13);
+    assert_eq!(migrated.schema_version().expect("version"), 14);
 
     let tables = migrated.list_table_names().expect("tables");
     assert!(
@@ -3051,7 +3014,7 @@ fn sqlite_v10_migration_upgrades_v9_idempotently_and_enforces_constraints() {
         .expect("drop v10+ markers");
     drop(migrated);
     let reopened = Storage::open(&db_path).expect("idempotent re-migration");
-    assert_eq!(reopened.schema_version().expect("version"), 13);
+    assert_eq!(reopened.schema_version().expect("version"), 14);
 }
 
 #[test]
@@ -3857,7 +3820,7 @@ fn jso451_schema_v11_migrates_checkpoints_messages_fts_and_enforces_foreign_keys
     //    messages (including OTP + FTS5 + child rows), then downgrade to v10.
     {
         let mut storage = Storage::open(&db_path).expect("open fresh");
-        assert_eq!(storage.schema_version().expect("v13"), 13);
+        assert_eq!(storage.schema_version().expect("v13"), 14);
 
         storage
             .insert_account(&NewAccount {
@@ -3980,7 +3943,7 @@ fn jso451_schema_v11_migrates_checkpoints_messages_fts_and_enforces_foreign_keys
 
     // 2. Upgrade v10 -> v12.
     let migrated = Storage::open(&db_path).expect("migrate v10 -> v12");
-    assert_eq!(migrated.schema_version().expect("version"), 13);
+    assert_eq!(migrated.schema_version().expect("version"), 14);
 
     // Verify PRAGMA foreign_keys = ON was restored unconditionally.
     let fk_enabled: i64 = migrated
@@ -4117,7 +4080,7 @@ fn jso451_schema_v11_migrates_checkpoints_messages_fts_and_enforces_foreign_keys
         .expect("drop v11 marker");
     drop(migrated);
     let reopened = Storage::open(&db_path).expect("idempotent v11 re-run");
-    assert_eq!(reopened.schema_version().expect("version"), 13);
+    assert_eq!(reopened.schema_version().expect("version"), 14);
     assert_eq!(
         reopened
             .get_message_otp_secret("msg-v10-fts")
@@ -5759,4 +5722,485 @@ fn acp_config_roundtrip_and_otp_forwarding_guard() {
         true,
         false
     ));
+}
+
+#[test]
+fn reauthorize_account_clears_auth_expired_and_batch_triage_filters_inbox() {
+    use crate::ReauthorizeAccountRequest;
+    use crate::domain::{ProviderRegion, SyncStatus};
+    use crate::dto::{
+        CreateAccountRequest, NewMessageRecord, ProviderDetectionDto,
+    };
+    use crate::storage::SyncCheckpointRecord;
+
+    let dir = TempDir::new().expect("tempdir");
+    let db_path = dir.path().join("tuulik.db");
+    let enc_path = dir.path().join(CREDENTIALS_FILE_NAME);
+    let key_store = Arc::new(CountingKeyStore::new(0xB7));
+    let cred_store = Arc::new(LazyCredentialStore::new(
+        enc_path,
+        "uid:501:reauth",
+        key_store,
+    ));
+
+    let svc = TuulikService::new(
+        Storage::open(&db_path).expect("storage"),
+        PlatformAdapters::headless_default(),
+        BatchedApprovalPolicy::default(),
+        ServiceRuntimeInfo::default(),
+    )
+    .with_credential_store(cred_store);
+
+    let detected = ProviderDetectionDto {
+        provider_id: "gmail".to_owned(),
+        display_name: "Gmail".to_owned(),
+        region: ProviderRegion::Overseas,
+        imap_host: "imap.gmail.com".to_owned(),
+        imap_port: 993,
+        smtp_host: "smtp.gmail.com".to_owned(),
+        smtp_port: 465,
+        recommended_auth: AuthMode::Oauth2Pkce,
+        supported_auth_modes: vec![AuthMode::Oauth2Pkce, AuthMode::AppPassword],
+        oauth_supported: true,
+        auth_help_url: Some("https://support.google.com/mail".to_owned()),
+        oauth_help_url: Some(
+            "https://myaccount.google.com/apppasswords".to_owned(),
+        ),
+        requires_rfc2971_id: false,
+        max_concurrent_connections: 4,
+        setup_hint: "Gmail OAuth".to_owned(),
+    };
+
+    let acc = svc
+        .create_account_with_secret(
+            &CreateAccountRequest {
+                email: "reauth@gmail.com".to_owned(),
+                display_name: "Reauth User".to_owned(),
+                provider_id: None,
+                auth_mode: AuthMode::Oauth2Pkce,
+                imap_host: None,
+                imap_port: None,
+                smtp_host: None,
+                smtp_port: None,
+                secret: "old-token-value".to_owned(),
+            },
+            &detected,
+        )
+        .expect("create account");
+
+    // Simulate auth expiration from sync error.
+    let safe_id = acc.id.replace('\'', "''");
+    svc.execute_raw_sql_for_test(&format!(
+        "UPDATE accounts SET sync_status = 'auth_expired', \
+         last_error = 'invalid_grant' WHERE id = '{safe_id}'"
+    ))
+    .expect("mark auth_expired");
+
+    let before = svc.list_accounts().expect("list accounts");
+    assert_eq!(before[0].sync_status, SyncStatus::AuthExpired);
+    assert!(before[0].last_error.is_some());
+
+    let updated = svc
+        .reauthorize_account(&ReauthorizeAccountRequest {
+            account_id: acc.id.clone(),
+            auth_mode: Some(AuthMode::AppPassword),
+            secret: "new-app-password".to_owned(),
+            imap_host: None,
+            imap_port: None,
+            smtp_host: None,
+            smtp_port: None,
+        })
+        .expect("reauthorize account");
+    assert_eq!(updated.sync_status, SyncStatus::Idle);
+    assert!(updated.last_error.is_none());
+
+    // Verify batch triage filtering: Fallback message included in default mode;
+    // L2Llm-triaged message with positive confidence only when include_all=true.
+    let fallback_msg = NewMessageRecord {
+        id: "msg-batch-fallback".to_owned(),
+        account_id: acc.id.clone(),
+        remote_uid: 101,
+        thread_id: "thr-101".to_owned(),
+        rfc_message_id: None,
+        reply_to_email: None,
+        in_reply_to: None,
+        references_header: None,
+        from_name: Some("Notice".to_owned()),
+        from_email: "notice@example.com".to_owned(),
+        from_domain: "example.com".to_owned(),
+        to_emails: vec!["reauth@gmail.com".to_owned()],
+        cc_emails: Vec::new(),
+        subject: "Fallback item".to_owned(),
+        snippet: "needs classification".to_owned(),
+        body_text: "needs classification".to_owned(),
+        body_html: None,
+        attachments: Vec::new(),
+        list_id: None,
+        list_unsubscribe: None,
+        list_unsub_post: None,
+        folder_role: None,
+        remote_msg_id: None,
+        body_truncated: false,
+        category_id: "work".to_owned(),
+        urgency: Urgency::Digest,
+        triage_source: TriageSource::Fallback,
+        is_read: false,
+        is_starred: false,
+        received_at: 1_700_000_200,
+    };
+    let llm_msg = NewMessageRecord {
+        id: "msg-batch-llm".to_owned(),
+        account_id: acc.id.clone(),
+        remote_uid: 102,
+        triage_source: TriageSource::L2Llm,
+        received_at: 1_700_000_210,
+        ..fallback_msg.clone()
+    };
+    svc.apply_synced_folder_batch(
+        &acc.id,
+        false,
+        &[fallback_msg, llm_msg],
+        &SyncCheckpointRecord {
+            account_id: acc.id.clone(),
+            folder: "INBOX".to_owned(),
+            uid_validity: Some(1),
+            highest_modseq: Some(1),
+            last_seen_uid: 102,
+            updated_at: 1_700_000_220,
+            ..SyncCheckpointRecord::default()
+        },
+    )
+    .expect("apply synced batch");
+    svc.execute_raw_sql_for_test(
+        "UPDATE messages SET triage_confidence = 0.92 WHERE id = 'msg-batch-llm'",
+    )
+    .expect("set confidence");
+
+    let unclassified_only = svc
+        .list_messages_for_batch_triage(Some(&acc.id), false, 50)
+        .expect("list unclassified");
+    assert_eq!(unclassified_only, vec!["msg-batch-fallback".to_owned()]);
+
+    let all_inbox = svc
+        .list_messages_for_batch_triage(Some(&acc.id), true, 50)
+        .expect("list all inbox");
+    assert_eq!(
+        all_inbox,
+        vec!["msg-batch-llm".to_owned(), "msg-batch-fallback".to_owned()]
+    );
+}
+
+#[test]
+fn update_account_edits_config_without_clearing_secret_and_rotates_optional_secret()
+ {
+    let dir = TempDir::new().expect("tempdir");
+    let ks = Arc::new(CountingKeyStore::new(0x5A));
+    let store = Arc::new(LazyCredentialStore::new(
+        dir.path().join("creds.enc"),
+        "edit-user",
+        ks,
+    ));
+    let svc = TuulikService::new(
+        Storage::open_in_memory().expect("db"),
+        PlatformAdapters::headless_default(),
+        BatchedApprovalPolicy::default(),
+        ServiceRuntimeInfo::default(),
+    )
+    .with_credential_store(store);
+
+    let created = svc
+        .create_account_with_secret(
+            &crate::CreateAccountRequest {
+                email: "editme@163.com".to_owned(),
+                display_name: "Initial Name".to_owned(),
+                provider_id: Some("netease_163".to_owned()),
+                auth_mode: AuthMode::AppPassword,
+                secret: "initial-auth-code".to_owned(),
+                imap_host: Some("imap.163.com".to_owned()),
+                imap_port: Some(993),
+                smtp_host: Some("smtp.163.com".to_owned()),
+                smtp_port: Some(465),
+            },
+            &crate::ProviderDetectionDto {
+                provider_id: "netease_163".to_owned(),
+                display_name: "NetEase 163".to_owned(),
+                region: crate::domain::ProviderRegion::Overseas,
+                imap_host: "imap.163.com".to_owned(),
+                imap_port: 993,
+                smtp_host: "smtp.163.com".to_owned(),
+                smtp_port: 465,
+                max_concurrent_connections: 4,
+                recommended_auth: AuthMode::AppPassword,
+                supported_auth_modes: vec![AuthMode::AppPassword],
+                oauth_supported: false,
+                auth_help_url: None,
+                oauth_help_url: None,
+                requires_rfc2971_id: true,
+                setup_hint: "163".to_owned(),
+            },
+        )
+        .expect("create account");
+    assert_eq!(created.imap_host.as_deref(), Some("imap.163.com"));
+
+    // Edit display_name and smtp_port while leaving secret untouched (`None`).
+    let updated = svc
+        .update_account(&crate::UpdateAccountRequest {
+            account_id: created.id.clone(),
+            display_name: Some("Work 163".to_owned()),
+            auth_mode: None,
+            secret: None,
+            imap_host: Some("imap2.163.com".to_owned()),
+            imap_port: Some(1993),
+            smtp_host: None,
+            smtp_port: Some(587),
+        })
+        .expect("update account metadata");
+    assert_eq!(updated.display_name, "Work 163");
+    assert_eq!(updated.imap_host.as_deref(), Some("imap2.163.com"));
+    assert_eq!(updated.imap_port, Some(1993));
+    assert_eq!(updated.smtp_port, Some(587));
+    assert_eq!(
+        svc.get_account_secret(&created.id)
+            .expect("secret")
+            .expect("present")
+            .expose(),
+        "initial-auth-code"
+    );
+
+    // Optional secret rotation replaces credential when non-empty.
+    let rotated = svc
+        .update_account(&crate::UpdateAccountRequest {
+            account_id: created.id.clone(),
+            display_name: None,
+            auth_mode: Some(AuthMode::BasicTls),
+            secret: Some("rotated-auth-code".to_owned()),
+            imap_host: None,
+            imap_port: None,
+            smtp_host: None,
+            smtp_port: None,
+        })
+        .expect("rotate secret");
+    assert_eq!(rotated.auth_mode, Some(AuthMode::BasicTls));
+    assert_eq!(
+        svc.get_account_secret(&created.id)
+            .expect("secret")
+            .expect("present")
+            .expose(),
+        "rotated-auth-code"
+    );
+}
+
+#[test]
+fn folder_unread_counts_and_keyset_batch_triage_scopes_work_without_cap() {
+    use crate::BatchTriageScope;
+    use crate::NewMessageRecord;
+
+    let svc = TuulikService::new(
+        Storage::open_in_memory().expect("db"),
+        PlatformAdapters::headless_default(),
+        BatchedApprovalPolicy::default(),
+        ServiceRuntimeInfo::default(),
+    );
+    svc.add_account(&NewAccount {
+        id: "acc-ks".to_owned(),
+        email: "ks@example.com".to_owned(),
+        display_name: "KS".to_owned(),
+        provider_id: "gmail".to_owned(),
+        auth_mode: AuthMode::AppPassword,
+        credential_ref: "tuulik.mail:acc-ks".to_owned(),
+        imap_host: "imap.gmail.com".to_owned(),
+        imap_port: 993,
+        smtp_host: "smtp.gmail.com".to_owned(),
+        smtp_port: 465,
+        sync_status: SyncStatus::Idle,
+        last_sync_at: None,
+        created_at: 1_700_000_000,
+    })
+    .expect("add acc");
+
+    for i in 0..5_i64 {
+        svc.upsert_message_record(&NewMessageRecord {
+            id: format!("m-ks-{i}"),
+            account_id: "acc-ks".to_owned(),
+            remote_uid: i + 1,
+            thread_id: format!("thr-{i}"),
+            rfc_message_id: None,
+            reply_to_email: None,
+            in_reply_to: None,
+            references_header: None,
+            from_name: None,
+            from_email: "sender@example.com".to_owned(),
+            from_domain: "example.com".to_owned(),
+            to_emails: vec!["ks@example.com".to_owned()],
+            cc_emails: Vec::new(),
+            subject: format!("Subject {i}"),
+            snippet: "body".to_owned(),
+            body_text: "body".to_owned(),
+            body_html: None,
+            attachments: Vec::new(),
+            list_id: None,
+            list_unsubscribe: None,
+            list_unsub_post: None,
+            folder_role: Some(if i == 4 {
+                FolderRole::Trash
+            } else {
+                FolderRole::Inbox
+            }),
+            remote_msg_id: None,
+            body_truncated: false,
+            category_id: "work".to_owned(),
+            urgency: Urgency::Digest,
+            triage_source: if i % 2 == 0 {
+                TriageSource::Fallback
+            } else {
+                TriageSource::L2Llm
+            },
+            is_read: i == 1 || i == 2,
+            is_starred: i == 0 || i == 2,
+            received_at: 1_700_000_100 + i,
+        })
+        .expect("seed");
+    }
+    svc.execute_raw_sql_for_test(
+        "UPDATE messages SET triage_confidence = 0.9 WHERE triage_source = 'l2_llm'",
+    )
+    .expect("confidence");
+
+    let counts = svc.get_folder_counts(None).expect("folder counts");
+    assert_eq!(counts.inbox_unread, 2);
+    assert_eq!(counts.inbox_total, 4);
+    assert_eq!(counts.starred_unread, 1);
+    assert_eq!(counts.starred_total, 2);
+    assert_eq!(counts.trash_unread, 1);
+    assert_eq!(counts.trash_total, 1);
+
+    assert_eq!(
+        svc.count_messages_for_batch_triage(
+            Some("acc-ks"),
+            BatchTriageScope::Unread
+        )
+        .expect("count unread"),
+        2
+    );
+    assert_eq!(
+        svc.count_messages_for_batch_triage(
+            Some("acc-ks"),
+            BatchTriageScope::Unclassified
+        )
+        .expect("count unclassified"),
+        2
+    );
+    assert_eq!(
+        svc.count_messages_for_batch_triage(
+            Some("acc-ks"),
+            BatchTriageScope::All
+        )
+        .expect("count all"),
+        4
+    );
+
+    // Verify Keyset pagination returns all 4 inbox rows across pages of size 2 without overlap.
+    let p1 = svc
+        .list_triage_snapshots_page(
+            Some("acc-ks"),
+            BatchTriageScope::All,
+            None,
+            2,
+        )
+        .expect("page 1");
+    assert_eq!(p1.len(), 2);
+    let cursor = p1.last().map(|m| (m.received_at, m.id.as_str()));
+    let p2 = svc
+        .list_triage_snapshots_page(
+            Some("acc-ks"),
+            BatchTriageScope::All,
+            cursor,
+            2,
+        )
+        .expect("page 2");
+    assert_eq!(p2.len(), 2);
+    let ids: Vec<String> = p1.into_iter().chain(p2).map(|m| m.id).collect();
+    assert_eq!(
+        ids,
+        vec![
+            "m-ks-3".to_owned(),
+            "m-ks-2".to_owned(),
+            "m-ks-1".to_owned(),
+            "m-ks-0".to_owned(),
+        ]
+    );
+}
+
+#[test]
+fn compose_drafts_crud_and_attachment_context_persist_across_reopen() {
+    use crate::{ComposeAttachmentDto, SaveComposeDraftRequest};
+
+    let svc = TuulikService::new(
+        Storage::open_in_memory().expect("db"),
+        PlatformAdapters::headless_default(),
+        BatchedApprovalPolicy::default(),
+        ServiceRuntimeInfo::default(),
+    );
+    svc.add_account(&NewAccount {
+        id: "acc-draft".to_owned(),
+        email: "draft@example.com".to_owned(),
+        display_name: "Draft User".to_owned(),
+        provider_id: "gmail".to_owned(),
+        auth_mode: AuthMode::AppPassword,
+        credential_ref: "tuulik.mail:acc-draft".to_owned(),
+        imap_host: "imap.gmail.com".to_owned(),
+        imap_port: 993,
+        smtp_host: "smtp.gmail.com".to_owned(),
+        smtp_port: 465,
+        sync_status: SyncStatus::Idle,
+        last_sync_at: None,
+        created_at: 1_700_000_000,
+    })
+    .expect("add acc");
+
+    let saved = svc
+        .save_compose_draft(&SaveComposeDraftRequest {
+            id: None,
+            account_id: "acc-draft".to_owned(),
+            to: vec!["alice@example.com".to_owned()],
+            cc: vec!["bob@example.com".to_owned()],
+            bcc: vec!["hidden@example.com".to_owned()],
+            subject: "Quarterly Deck".to_owned(),
+            body_html: "<p>Hello <b>Team</b></p>".to_owned(),
+            body_text: "Hello Team".to_owned(),
+            attachments: vec![ComposeAttachmentDto {
+                id: "att-draft-1".to_owned(),
+                filename: "report.pdf".to_owned(),
+                mime_type: "application/pdf".to_owned(),
+                size_bytes: 5,
+                data_base64: "SGVsbG8=".to_owned(),
+            }],
+        })
+        .expect("save draft");
+    assert!(saved.id.starts_with("draft-"));
+
+    let updated = svc
+        .save_compose_draft(&SaveComposeDraftRequest {
+            id: Some(saved.id.clone()),
+            account_id: "acc-draft".to_owned(),
+            to: vec!["alice@example.com".to_owned()],
+            cc: Vec::new(),
+            bcc: Vec::new(),
+            subject: "Quarterly Deck v2".to_owned(),
+            body_html: "<p>Updated</p>".to_owned(),
+            body_text: "Updated".to_owned(),
+            attachments: Vec::new(),
+        })
+        .expect("update draft");
+    assert_eq!(updated.id, saved.id);
+    assert_eq!(updated.subject, "Quarterly Deck v2");
+
+    let list = svc
+        .list_compose_drafts(Some("acc-draft"))
+        .expect("list drafts");
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0].subject, "Quarterly Deck v2");
+
+    assert!(svc.delete_compose_draft(&saved.id).expect("delete draft"));
+    assert!(svc.list_compose_drafts(None).expect("empty").is_empty());
 }

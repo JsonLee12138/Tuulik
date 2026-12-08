@@ -6,8 +6,11 @@
 //! IPC I/O and cold-start backoff onto `tauri::async_runtime::spawn_blocking`
 //! so the GUI main event loop is never blocked.
 
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
 use serde::{Deserialize, Serialize};
 use tauri::State;
 use tuulik_core::{
@@ -15,36 +18,45 @@ use tuulik_core::{
     AiSlotKind, AnalysisStatsDto, ApprovalDecisionDto, ApprovalPolicyDto,
     ApprovalProposalSummaryDto, ApprovalReviewTrigger, AuthMode,
     AuthenticateAcpRequest, AuthenticateAcpResponseDto, AutostartStatusDto,
+    BatchTriageScope, BatchTriageStatusDto, CancelBatchTriageResponseDto,
+    CancelLayaDownloadResponseDto, CancelOAuthLoginResponseDto,
     CategorySummaryDto, CleanupAction, CleanupPlanDto, CleanupScope,
-    CopyCredentialSecretResponseDto, CopyMessageOtpResponseDto,
-    CreateAccountRequest, CreateCategoryRequest, CredentialKind,
-    CredentialSummaryDto, DaemonStatusDto, DecisionSlotConfigDto,
-    DeleteAccountResponseDto, DeleteCategoryRequest, DeleteCategoryResponseDto,
-    DeleteCredentialResponse, DeleteRuleResponseDto, DigestDeliveryMode,
-    DistillationRunSummaryDto, DistillationTier, ExecuteCleanupRequest,
+    ComposeAttachmentDto, ComposeDraftDto, CopyCredentialSecretResponseDto,
+    CopyMessageOtpResponseDto, CreateAccountRequest, CreateCategoryRequest,
+    CredentialKind, CredentialSummaryDto, DaemonStatusDto,
+    DecisionSlotConfigDto, DeleteAccountResponseDto, DeleteCategoryRequest,
+    DeleteCategoryResponseDto, DeleteComposeDraftRequest,
+    DeleteComposeDraftResponseDto, DeleteCredentialResponse,
+    DeleteLayaModelResponseDto, DeleteRuleResponseDto, DigestDeliveryMode,
+    DistillationRunSummaryDto, DistillationTier, DownloadAttachmentRequest,
+    DownloadAttachmentResponseDto, DownloadLayaModelRequest,
+    DownloadLayaModelResponseDto, ExecuteCleanupRequest,
     ExecuteCleanupResponseDto, FailedReplyDraftDto, FolderCountsDto,
-    FolderRole, GenerativeSlotConfigDto, ListAiModelsRequest,
-    ListAiModelsResponseDto, ListAuditLogsRequest, ListAuditLogsResponseDto,
-    ListDigestBatchResponseDto, ListDistillationRunsResponseDto,
-    ListFolderSyncStatesRequest, ListFolderSyncStatesResponseDto,
-    ListMessagesRequest, MarkMessageReadResponseDto, MarkMessageTriageRequest,
+    FolderRole, GenerativeSlotConfigDto, LayaMirrorSource, LayaModelVariant,
+    LayaRuntimeStatusDto, ListAiModelsRequest, ListAiModelsResponseDto,
+    ListAuditLogsRequest, ListAuditLogsResponseDto, ListDigestBatchResponseDto,
+    ListDistillationRunsResponseDto, ListFolderSyncStatesRequest,
+    ListFolderSyncStatesResponseDto, ListMessagesRequest,
+    MarkMessageReadResponseDto, MarkMessageTriageRequest,
     MarkMessageTriageResponseDto, MarkNotSpamRequest, MessageBehaviorAction,
     MessageDetailDto, MessageFolderActionResponseDto, MessageListResponseDto,
     MessageSearchHitDto, NotificationPolicyDto, PlanCleanupRequest,
     ProbeAcpConnectionResponseDto, ProbeAiSlotRequest, ProbeAiSlotResponseDto,
-    ProviderDetectionDto, RecordMessageBehaviorRequest,
-    RecordMessageBehaviorResponseDto, ReportSpamRequest,
-    ResolveApprovalBatchRequest, ResolveApprovalBatchResponseDto,
-    RestoreMessagesRequest, RollbackDistillationRunResponseDto,
-    RulesListResponseDto, RunDistillationRequest, SaveApprovalPolicyRequest,
-    SaveCredentialRequest, SearchMessagesRequest, SendQuickReplyRequest,
-    SendQuickReplyResponseDto, SetMessageStarredRequest,
-    SetMessageStarredResponseDto, StartOAuthLoginRequest,
-    StartOAuthLoginResponseDto, TestAccountConnectionRequest,
-    TestAccountConnectionResponseDto, TraySyncSummaryDto, TriageMarkScope,
-    TriggerAccountSyncRequest, TriggerSyncResponseDto,
+    ProviderDetectionDto, ReauthorizeAccountRequest,
+    RecordMessageBehaviorRequest, RecordMessageBehaviorResponseDto,
+    ReportSpamRequest, ResolveApprovalBatchRequest,
+    ResolveApprovalBatchResponseDto, RestoreMessagesRequest,
+    RollbackDistillationRunResponseDto, RulesListResponseDto,
+    RunDistillationRequest, SaveApprovalPolicyRequest, SaveComposeDraftRequest,
+    SaveCredentialRequest, SearchMessagesRequest, SendMailRequest,
+    SendMailResponseDto, SendQuickReplyRequest, SendQuickReplyResponseDto,
+    SetMessageStarredRequest, SetMessageStarredResponseDto,
+    StartOAuthLoginRequest, StartOAuthLoginResponseDto,
+    TestAccountConnectionRequest, TestAccountConnectionResponseDto,
+    TraySyncSummaryDto, TriageAllMessagesRequest, TriageAllMessagesResponseDto,
+    TriageMarkScope, TriggerAccountSyncRequest, TriggerSyncResponseDto,
     UndoAuditActionResponseDto, UnsubscribeSenderResponseDto,
-    UpdateCategoryRequest, Urgency,
+    UpdateAccountRequest, UpdateCategoryRequest, Urgency,
 };
 
 use crate::cli_install::{
@@ -53,6 +65,12 @@ use crate::cli_install::{
 };
 use crate::ipc_client::DaemonBridge;
 use crate::lifecycle::WindowLifecycleController;
+use crate::mcp_install::{
+    McpIntegrationItemDto, McpIntegrationsListDto,
+    install_mcp_integration as install_mcp_client,
+    list_mcp_integrations as list_mcp_clients,
+    uninstall_mcp_integration as uninstall_mcp_client,
+};
 use crate::notifications::{
     GuiNotificationSink, NotificationNavigationEvent,
     OsNotificationPermissionStatus,
@@ -311,12 +329,56 @@ impl AppState {
         self.bridge.list_distillation_runs(limit)
     }
 
+    pub fn triage_all_messages(
+        &self,
+        req: &TriageAllMessagesRequest,
+    ) -> Result<TriageAllMessagesResponseDto, String> {
+        self.bridge.triage_all_messages(req)
+    }
+
+    pub fn get_batch_triage_status(
+        &self,
+    ) -> Result<BatchTriageStatusDto, String> {
+        self.bridge.get_batch_triage_status()
+    }
+
+    pub fn cancel_batch_triage(
+        &self,
+    ) -> Result<CancelBatchTriageResponseDto, String> {
+        self.bridge.cancel_batch_triage()
+    }
+
+    pub fn get_laya_runtime_status(
+        &self,
+    ) -> Result<LayaRuntimeStatusDto, String> {
+        self.bridge.get_laya_runtime_status()
+    }
+
+    pub fn download_laya_model(
+        &self,
+        req: &DownloadLayaModelRequest,
+    ) -> Result<DownloadLayaModelResponseDto, String> {
+        self.bridge.download_laya_model(req)
+    }
+
+    pub fn cancel_laya_download(
+        &self,
+    ) -> Result<CancelLayaDownloadResponseDto, String> {
+        self.bridge.cancel_laya_download()
+    }
+
+    pub fn delete_laya_model(
+        &self,
+    ) -> Result<DeleteLayaModelResponseDto, String> {
+        self.bridge.delete_laya_model()
+    }
+
     pub fn run_distillation(
         &self,
         tier: DistillationTier,
     ) -> Result<DistillationRunSummaryDto, String> {
         self.bridge
-            .run_distillation(&RunDistillationRequest { tier })
+            .run_distillation(&RunDistillationRequest { tier, locale: None })
     }
 
     pub fn rollback_distillation_run(
@@ -402,6 +464,27 @@ impl AppState {
         req: &StartOAuthLoginRequest,
     ) -> Result<StartOAuthLoginResponseDto, String> {
         self.bridge.start_oauth_login(req)
+    }
+
+    pub fn cancel_oauth_login(
+        &self,
+        session_id: &str,
+    ) -> Result<CancelOAuthLoginResponseDto, String> {
+        self.bridge.cancel_oauth_login(session_id)
+    }
+
+    pub fn reauthorize_account(
+        &self,
+        req: &ReauthorizeAccountRequest,
+    ) -> Result<AccountSummaryDto, String> {
+        self.bridge.reauthorize_account(req)
+    }
+
+    pub fn update_account(
+        &self,
+        req: &UpdateAccountRequest,
+    ) -> Result<AccountSummaryDto, String> {
+        self.bridge.update_account(req)
     }
 
     pub fn delete_account(
@@ -1019,6 +1102,106 @@ pub async fn list_ai_models(
     run_blocking_ipc(bridge, move |b| b.list_ai_models(&request)).await
 }
 
+#[tauri::command]
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "Tauri command macro injects arguments and tauri::State by value"
+)]
+pub async fn triage_all_messages(
+    state: State<'_, AppState>,
+    account_id: Option<String>,
+    include_already_triaged: Option<bool>,
+    scope: Option<BatchTriageScope>,
+    limit: Option<u32>,
+) -> Result<TriageAllMessagesResponseDto, String> {
+    let request = TriageAllMessagesRequest {
+        account_id,
+        include_already_triaged: include_already_triaged.unwrap_or(false),
+        scope,
+        limit,
+    };
+    let bridge = state.bridge.clone();
+    run_blocking_ipc(bridge, move |b| b.triage_all_messages(&request)).await
+}
+
+#[tauri::command]
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "Tauri command macro injects arguments and tauri::State by value"
+)]
+pub async fn get_batch_triage_status(
+    state: State<'_, AppState>,
+) -> Result<BatchTriageStatusDto, String> {
+    let bridge = state.bridge.clone();
+    run_blocking_ipc(bridge, DaemonBridge::get_batch_triage_status).await
+}
+
+#[tauri::command]
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "Tauri command macro injects arguments and tauri::State by value"
+)]
+pub async fn cancel_batch_triage(
+    state: State<'_, AppState>,
+) -> Result<CancelBatchTriageResponseDto, String> {
+    let bridge = state.bridge.clone();
+    run_blocking_ipc(bridge, DaemonBridge::cancel_batch_triage).await
+}
+
+#[tauri::command]
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "Tauri command macro injects arguments and tauri::State by value"
+)]
+pub async fn get_laya_runtime_status(
+    state: State<'_, AppState>,
+) -> Result<LayaRuntimeStatusDto, String> {
+    let bridge = state.bridge.clone();
+    run_blocking_ipc(bridge, DaemonBridge::get_laya_runtime_status).await
+}
+
+#[tauri::command]
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "Tauri command macro injects arguments and tauri::State by value"
+)]
+pub async fn download_laya_model(
+    state: State<'_, AppState>,
+    variant: Option<LayaModelVariant>,
+    mirror: Option<LayaMirrorSource>,
+) -> Result<DownloadLayaModelResponseDto, String> {
+    let request = DownloadLayaModelRequest {
+        variant: variant.unwrap_or_default(),
+        mirror: mirror.unwrap_or_default(),
+    };
+    let bridge = state.bridge.clone();
+    run_blocking_ipc(bridge, move |b| b.download_laya_model(&request)).await
+}
+
+#[tauri::command]
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "Tauri command macro injects arguments and tauri::State by value"
+)]
+pub async fn cancel_laya_download(
+    state: State<'_, AppState>,
+) -> Result<CancelLayaDownloadResponseDto, String> {
+    let bridge = state.bridge.clone();
+    run_blocking_ipc(bridge, DaemonBridge::cancel_laya_download).await
+}
+
+#[tauri::command]
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "Tauri command macro injects arguments and tauri::State by value"
+)]
+pub async fn delete_laya_model(
+    state: State<'_, AppState>,
+) -> Result<DeleteLayaModelResponseDto, String> {
+    let bridge = state.bridge.clone();
+    run_blocking_ipc(bridge, DaemonBridge::delete_laya_model).await
+}
+
 /// Probe an ACP agent CLI over JSON-RPC 2.0 `initialize` + `session/new`.
 #[tauri::command]
 #[allow(
@@ -1244,7 +1427,7 @@ pub async fn list_distillation_runs(
 
 /// Phase 3B Contract #4: `run_distillation`.
 ///
-/// Matches frontend `invoke('run_distillation', { tier })`.
+/// Matches frontend `invoke('run_distillation', { tier, locale })`.
 #[tauri::command]
 #[allow(
     clippy::needless_pass_by_value,
@@ -1253,8 +1436,9 @@ pub async fn list_distillation_runs(
 pub async fn run_distillation(
     state: State<'_, AppState>,
     tier: DistillationTier,
+    locale: Option<String>,
 ) -> Result<DistillationRunSummaryDto, String> {
-    let req = RunDistillationRequest { tier };
+    let req = RunDistillationRequest { tier, locale };
     let bridge = state.bridge.clone();
     run_blocking_ipc(bridge, move |b| b.run_distillation(&req)).await
 }
@@ -1507,16 +1691,105 @@ pub async fn start_oauth_login(
     email_hint: Option<String>,
     client_id_override: Option<String>,
     client_secret_override: Option<String>,
+    session_id: Option<String>,
 ) -> Result<StartOAuthLoginResponseDto, String> {
     let req = StartOAuthLoginRequest {
         provider_id,
         email_hint,
         client_id_override,
         client_secret_override,
+        session_id,
     };
     let bridge = state.bridge.clone();
     run_blocking_ipc(bridge, move |b| {
         let res = b.start_oauth_login(&req);
+        drop(req);
+        res
+    })
+    .await
+}
+
+#[tauri::command]
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "Tauri command macro injects arguments and tauri::State by value"
+)]
+pub async fn cancel_oauth_login(
+    state: State<'_, AppState>,
+    session_id: String,
+) -> Result<CancelOAuthLoginResponseDto, String> {
+    let bridge = state.bridge.clone();
+    run_blocking_ipc(bridge, move |b| b.cancel_oauth_login(&session_id)).await
+}
+
+#[tauri::command]
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "Tauri command macro injects arguments and tauri::State by value"
+)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Tauri IPC command exposes optional account server overrides individually for camelCase frontend args"
+)]
+pub async fn reauthorize_account(
+    state: State<'_, AppState>,
+    account_id: String,
+    auth_mode: Option<AuthMode>,
+    secret: String,
+    imap_host: Option<String>,
+    imap_port: Option<u16>,
+    smtp_host: Option<String>,
+    smtp_port: Option<u16>,
+) -> Result<AccountSummaryDto, String> {
+    let req = ReauthorizeAccountRequest {
+        account_id,
+        auth_mode,
+        secret,
+        imap_host,
+        imap_port,
+        smtp_host,
+        smtp_port,
+    };
+    let bridge = state.bridge.clone();
+    run_blocking_ipc(bridge, move |b| {
+        let res = b.reauthorize_account(&req);
+        drop(req);
+        res
+    })
+    .await
+}
+
+/// Update account display name, auth mode, server endpoints, and optional secret.
+#[tauri::command]
+#[allow(
+    clippy::needless_pass_by_value,
+    clippy::too_many_arguments,
+    reason = "Tauri command macro injects arguments by value and exposes camelCase optional overrides"
+)]
+pub async fn update_account(
+    state: State<'_, AppState>,
+    account_id: String,
+    display_name: Option<String>,
+    auth_mode: Option<AuthMode>,
+    secret: Option<String>,
+    imap_host: Option<String>,
+    imap_port: Option<u16>,
+    smtp_host: Option<String>,
+    smtp_port: Option<u16>,
+) -> Result<AccountSummaryDto, String> {
+    let req = UpdateAccountRequest {
+        account_id,
+        display_name,
+        auth_mode,
+        secret,
+        imap_host,
+        imap_port,
+        smtp_host,
+        smtp_port,
+    };
+    let bridge = state.bridge.clone();
+    run_blocking_ipc(bridge, move |b| {
+        let res = b.update_account(&req);
         drop(req);
         res
     })
@@ -1627,6 +1900,198 @@ pub async fn send_quick_reply(
     };
     let bridge = state.bridge.clone();
     run_blocking_ipc(bridge, move |b| b.send_quick_reply(&req)).await
+}
+
+/// List saved compose drafts ordered by most recently updated first.
+#[tauri::command]
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "Tauri command macro injects arguments and tauri::State by value"
+)]
+pub async fn list_compose_drafts(
+    state: State<'_, AppState>,
+) -> Result<Vec<ComposeDraftDto>, String> {
+    let bridge = state.bridge.clone();
+    run_blocking_ipc(bridge, DaemonBridge::list_compose_drafts).await
+}
+
+/// Create or update a compose draft in `SQLite`.
+#[tauri::command]
+#[allow(
+    clippy::needless_pass_by_value,
+    clippy::too_many_arguments,
+    reason = "Tauri command macro binds camelCase JSON parameters directly"
+)]
+pub async fn save_compose_draft(
+    state: State<'_, AppState>,
+    id: Option<String>,
+    account_id: String,
+    to: Vec<String>,
+    cc: Vec<String>,
+    bcc: Vec<String>,
+    subject: String,
+    body_html: String,
+    body_text: String,
+    attachments: Vec<ComposeAttachmentDto>,
+) -> Result<ComposeDraftDto, String> {
+    let req = SaveComposeDraftRequest {
+        id,
+        account_id,
+        to,
+        cc,
+        bcc,
+        subject,
+        body_html,
+        body_text,
+        attachments,
+    };
+    let bridge = state.bridge.clone();
+    run_blocking_ipc(bridge, move |b| b.save_compose_draft(&req)).await
+}
+
+/// Delete a compose draft by ID.
+#[tauri::command]
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "Tauri command macro injects arguments and tauri::State by value"
+)]
+pub async fn delete_compose_draft(
+    state: State<'_, AppState>,
+    draft_id: String,
+) -> Result<DeleteComposeDraftResponseDto, String> {
+    let req = DeleteComposeDraftRequest { draft_id };
+    let bridge = state.bridge.clone();
+    run_blocking_ipc(bridge, move |b| b.delete_compose_draft(&req)).await
+}
+
+/// Compose and deliver an HTML/plaintext email with optional attachments over SMTP.
+#[tauri::command]
+#[allow(
+    clippy::needless_pass_by_value,
+    clippy::too_many_arguments,
+    reason = "Tauri command macro binds camelCase JSON parameters directly"
+)]
+pub async fn send_mail(
+    state: State<'_, AppState>,
+    account_id: String,
+    to: Vec<String>,
+    cc: Vec<String>,
+    bcc: Vec<String>,
+    subject: String,
+    body_html: String,
+    body_text: String,
+    attachments: Vec<ComposeAttachmentDto>,
+    draft_id: Option<String>,
+) -> Result<SendMailResponseDto, String> {
+    let req = SendMailRequest {
+        account_id,
+        to,
+        cc,
+        bcc,
+        subject,
+        body_html,
+        body_text,
+        attachments,
+        draft_id,
+    };
+    let bridge = state.bridge.clone();
+    run_blocking_ipc(bridge, move |b| b.send_mail(&req)).await
+}
+
+/// Download a message attachment from daemon cache or IMAP and save to `~/Downloads`.
+#[tauri::command]
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "Tauri command macro injects arguments and tauri::State by value"
+)]
+pub async fn download_message_attachment(
+    state: State<'_, AppState>,
+    message_id: String,
+    attachment_id: String,
+) -> Result<DownloadAttachmentResponseDto, String> {
+    let req = DownloadAttachmentRequest {
+        message_id,
+        attachment_id,
+    };
+    let bridge = state.bridge.clone();
+    run_blocking_ipc(bridge, move |b| {
+        let mut resp = b.download_message_attachment(&req)?;
+        let bytes = if !resp.data_base64.is_empty() {
+            STANDARD.decode(resp.data_base64.trim()).map_err(|err| {
+                format!("failed decoding attachment payload: {err}")
+            })?
+        } else if let Some(cache_path) = resp.saved_path.as_deref() {
+            std::fs::read(cache_path).map_err(|err| {
+                format!(
+                    "failed reading cached attachment `{cache_path}`: {err}"
+                )
+            })?
+        } else {
+            return Err("attachment payload missing".to_owned());
+        };
+
+        if let Some(downloads_dir) = resolve_downloads_dir()
+            && std::fs::create_dir_all(&downloads_dir).is_ok()
+        {
+            let dest =
+                collision_free_download_path(&downloads_dir, &resp.filename);
+            if std::fs::write(&dest, &bytes).is_ok() {
+                resp.saved_path = Some(dest.to_string_lossy().into_owned());
+                resp.data_base64.clear();
+            }
+        }
+        Ok(resp)
+    })
+    .await
+}
+
+fn resolve_downloads_dir() -> Option<PathBuf> {
+    #[cfg(windows)]
+    let home = std::env::var_os("USERPROFILE");
+    #[cfg(not(windows))]
+    let home = std::env::var_os("HOME");
+    home.filter(|v| !v.is_empty())
+        .map(|v| PathBuf::from(v).join("Downloads"))
+}
+
+fn collision_free_download_path(
+    dir: &std::path::Path,
+    raw_name: &str,
+) -> PathBuf {
+    let clean: String = raw_name
+        .chars()
+        .filter(|&c| !c.is_control() && !matches!(c, '\0' | '/' | '\\'))
+        .collect();
+    let trimmed = clean.trim();
+    let safe_name = if trimmed.is_empty() || trimmed == "." || trimmed == ".." {
+        "attachment.bin"
+    } else {
+        trimmed
+    };
+    let candidate = dir.join(safe_name);
+    if !candidate.exists() {
+        return candidate;
+    }
+    let path_obj = std::path::Path::new(safe_name);
+    let stem = path_obj
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("attachment");
+    let ext = path_obj
+        .extension()
+        .and_then(|e| e.to_str())
+        .filter(|e| !e.is_empty());
+    for idx in 1..=9999 {
+        let numbered = match ext {
+            Some(e) => format!("{stem} ({idx}).{e}"),
+            None => format!("{stem} ({idx})"),
+        };
+        let next = dir.join(numbered);
+        if !next.exists() {
+            return next;
+        }
+    }
+    dir.join(format!("{stem}-{}", uuid::Uuid::new_v4().simple()))
 }
 
 /// PR 0 contract entry: `list_digest_batch_messages` (`JSO-442` / `JSO-444`).
@@ -1831,4 +2296,48 @@ pub async fn uninstall_cli_command() -> Result<CliInstallStatusDto, String> {
     })
     .await
     .map_err(|err| format!("CLI uninstall failed: {err}"))?
+}
+
+/// Open a validated `http://` or `https://` external guide/authorization URL in
+/// the host operating system's default browser.
+#[tauri::command]
+pub async fn open_external_url(url: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        tuulik_daemon::OsBrowserOpener::default().open_external_url(&url)
+    })
+    .await
+    .map_err(|err| format!("open external URL task failed: {err}"))?
+}
+
+/// Probe host detection and installation status for supported external MCP and
+/// plugin-capable AI agent tools.
+#[tauri::command]
+pub async fn list_mcp_integrations() -> Result<McpIntegrationsListDto, String> {
+    tauri::async_runtime::spawn_blocking(list_mcp_clients)
+        .await
+        .map_err(|err| format!("MCP integration probe failed: {err}"))?
+}
+
+/// Install or update Tuulik's MCP server entry and skill/plugin bundle for an
+/// external AI agent client.
+#[tauri::command]
+pub async fn install_mcp_integration(
+    client_id: String,
+) -> Result<McpIntegrationItemDto, String> {
+    tauri::async_runtime::spawn_blocking(move || install_mcp_client(&client_id))
+        .await
+        .map_err(|err| format!("MCP integration install failed: {err}"))?
+}
+
+/// Remove Tuulik's MCP server entry and plugin/skill bundle for an external AI
+/// agent client while keeping unrelated settings intact.
+#[tauri::command]
+pub async fn uninstall_mcp_integration(
+    client_id: String,
+) -> Result<McpIntegrationItemDto, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        uninstall_mcp_client(&client_id)
+    })
+    .await
+    .map_err(|err| format!("MCP integration uninstall failed: {err}"))?
 }

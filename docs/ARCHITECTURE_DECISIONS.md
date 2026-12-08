@@ -40,10 +40,9 @@ AI / MCP 权限不能一刀切为纯只读，需要支持对邮箱进行分类�
    - **L2 分类与可逆写操作（`--read-only` 禁用，全量写入审计日志并支持一键撤销）**：
      - 分类管理与归类：`create_category`、`update_category`、`classify_messages`、`mark_rule`（同时支持分类归属与通知实时性）；
      - 可逆整理：`archive_messages`、`trash_messages`（受星标/白名单护栏约束）。
-   - **L3 高危不可逆操作（`expunge_messages`、大规模跨分类删除、高风险退订/外发等）**：
-     - **默认采用「待审批提案队列 + 特定时段合并弹窗（Batched Approval）」**：调用不直接执行，也不立刻频繁弹窗，而是落库 `approval_queue`（状态 `pending_batch_review`），立即返回 `proposal_id`、影响范围摘要与预计合并审核时间。
-     - 由 `tuulik-daemon` 在用户配置的**特定合并审阅时段**（如每日固定时间窗 12:30 / 18:30，或待审批队列达到阈值 N 条，或用户主动打开 Review Center 时）**合并弹出一次统一的 Mark-and-Review 确认窗口**，支持逐条勾选放行/驳回，永久删除叠加 OS 原生验证（Touch ID / 密码），无桌面会话一律 Fail-Closed。
-     - 仅当调用显式声明 `urgent_interactive = true` 且用户策略允许即时弹窗时才触发单次弹窗（带全局冷却防抖，避免轰炸）。
+   - **L3 高危不可逆操作（`expunge_messages`、大规模跨分类删除、高风险退订、`update_category`、`delete_category` 等）**：
+     - **默认采用「待审批提案队列 + 默认桌面确认弹窗」**：所有需要人工审批的操作仍先落库 `approval_queue`（状态 `pending_batch_review`）并全量写入审计日志；只要存在可用桌面 GUI 会话，**默认直接触发桌面居中确认弹窗**（返回 `urgentReviewPrompted`），支持用户逐条或一键批准/拒绝，**仅需人工点击确认**（不强制系统密码 / Touch ID）。
+     - 若调用方显式指定 `urgentInteractive = false` 或当前处于无桌面会话（Headless），则 Fail-Closed 降级留在 `approval_queue`（`queuedForReview`）等待后续桌面唤醒或定时批量提醒，绝不静默执行高危操作。
 
 ---
 

@@ -448,7 +448,6 @@ describe("Phase 3B/4A RFC 8058 Unsubscribe & Silent Behavior Telemetry", () => {
       onToggleSelectAllVisible: vi.fn(),
       onClearFilters: vi.fn(),
       onRetry: vi.fn(),
-      onOpenApprovals: vi.fn(),
       onOpenAddAccount: vi.fn(),
       onRequestCleanup: vi.fn(),
     };

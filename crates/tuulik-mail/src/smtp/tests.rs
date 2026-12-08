@@ -913,3 +913,128 @@ fn folded_htab_headers_and_malformed_parent_message_id_do_not_block_reply() {
         )
     );
 }
+
+#[test]
+fn compose_mime_multi_recipient_bcc_omission_and_attachment_roundtrip() {
+    let payload_one = b"PDF-binary-payload-123".to_vec();
+    let payload_two = vec![0xDE, 0xAD, 0xBE, 0xEF, 0x01, 0x02];
+    let built = build_compose_rfc5322(&ComposeMimeInput {
+        account_email: "sender@example.com".to_owned(),
+        from_display_name: Some("Tuulik Sender".to_owned()),
+        to: vec!["alice@example.com".to_owned(), "bob@example.com".to_owned()],
+        cc: vec![
+            "carol@example.com".to_owned(),
+            "ALICE@example.com".to_owned(),
+        ],
+        bcc: vec!["secret@example.com".to_owned()],
+        subject: "季度报告 & 附件".to_owned(),
+        body_html: "<p>你好，请查收附件。</p>".to_owned(),
+        body_text: "你好，请查收附件。".to_owned(),
+        attachments: vec![
+            ComposeAttachmentPart {
+                filename: "report.pdf".to_owned(),
+                mime_type: "application/pdf".to_owned(),
+                bytes: payload_one.clone(),
+            },
+            ComposeAttachmentPart {
+                filename: "财务明细.bin".to_owned(),
+                mime_type: "application/octet-stream".to_owned(),
+                bytes: payload_two.clone(),
+            },
+        ],
+        rfc_message_id: None,
+        sent_at_unix: Some(1_796_400_000),
+    })
+    .expect("build_compose_rfc5322 must succeed");
+
+    assert_eq!(built.mail_from, "sender@example.com");
+    assert_eq!(
+        built.rcpt_to_list,
+        vec![
+            "alice@example.com",
+            "bob@example.com",
+            "carol@example.com",
+            "secret@example.com",
+        ]
+    );
+    assert!(
+        built
+            .raw_rfc5322
+            .contains("To: <alice@example.com>, <bob@example.com>\r\n")
+    );
+    assert!(
+        built
+            .raw_rfc5322
+            .contains("Cc: <carol@example.com>, <ALICE@example.com>\r\n")
+    );
+    assert!(!built.raw_rfc5322.contains("secret@example.com"));
+    assert!(built.raw_rfc5322.contains("multipart/mixed"));
+    assert!(built.raw_rfc5322.contains("multipart/alternative"));
+
+    let (name1, mime1, bytes1) = crate::extract_attachment_from_rfc5322(
+        built.raw_rfc5322.as_bytes(),
+        "att-1",
+        None,
+    )
+    .expect("extract att-1");
+    assert_eq!(name1, "report.pdf");
+    assert_eq!(mime1, "application/pdf");
+    assert_eq!(bytes1, payload_one);
+
+    let (name2, mime2, bytes2) = crate::extract_attachment_from_rfc5322(
+        built.raw_rfc5322.as_bytes(),
+        "att-2",
+        None,
+    )
+    .expect("extract att-2");
+    assert_eq!(name2, "财务明细.bin");
+    assert_eq!(mime2, "application/octet-stream");
+    assert_eq!(bytes2, payload_two);
+
+    let (_, _, by_hint) = crate::extract_attachment_from_rfc5322(
+        built.raw_rfc5322.as_bytes(),
+        "att-missing",
+        Some("report.pdf"),
+    )
+    .expect("fallback by filename_hint");
+    assert_eq!(by_hint, payload_one);
+}
+
+#[test]
+fn compose_mime_enforces_25mib_cap_and_rejects_header_injection() {
+    let oversize_err = build_compose_rfc5322(&ComposeMimeInput {
+        account_email: "sender@example.com".to_owned(),
+        from_display_name: None,
+        to: vec!["alice@example.com".to_owned()],
+        cc: Vec::new(),
+        bcc: Vec::new(),
+        subject: "Oversize".to_owned(),
+        body_html: "<p>hi</p>".to_owned(),
+        body_text: "hi".to_owned(),
+        attachments: vec![ComposeAttachmentPart {
+            filename: "huge.bin".to_owned(),
+            mime_type: "application/octet-stream".to_owned(),
+            bytes: vec![0_u8; MAX_COMPOSE_ATTACHMENTS_BYTES + 1],
+        }],
+        rfc_message_id: None,
+        sent_at_unix: Some(1_796_400_000),
+    })
+    .expect_err("oversized attachments must be rejected");
+    assert!(oversize_err.to_string().contains("25"));
+
+    let inj_err = build_compose_rfc5322(&ComposeMimeInput {
+        account_email: "sender@example.com".to_owned(),
+        from_display_name: None,
+        to: vec!["alice@example.com".to_owned()],
+        cc: Vec::new(),
+        bcc: Vec::new(),
+        subject: "Bad\r\nBcc: evil@example.com".to_owned(),
+        body_html: "<p>hi</p>".to_owned(),
+        body_text: "hi".to_owned(),
+        attachments: Vec::new(),
+        rfc_message_id: None,
+        sent_at_unix: Some(1_796_400_000),
+    })
+    .expect_err("CRLF injection in subject must fail");
+    assert!(matches!(inj_err, MailError::Protocol(_)));
+}

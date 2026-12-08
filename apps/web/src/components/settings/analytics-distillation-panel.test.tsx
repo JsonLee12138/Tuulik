@@ -111,14 +111,20 @@ describe("Phase 3B AnalyticsDistillationPanel", () => {
       within(distillSection).getByRole("button", { name: "立即执行日蒸馏" }),
     );
     await waitFor(() => {
-      expect(runSpy).toHaveBeenCalledWith({ tier: "daily" });
+      expect(runSpy).toHaveBeenCalledWith({
+        tier: "daily",
+        locale: expect.any(String),
+      });
     });
 
     await user.click(
       within(distillSection).getByRole("button", { name: "立即执行月蒸馏" }),
     );
     await waitFor(() => {
-      expect(runSpy).toHaveBeenCalledWith({ tier: "monthly" });
+      expect(runSpy).toHaveBeenCalledWith({
+        tier: "monthly",
+        locale: expect.any(String),
+      });
     });
     expect(await within(profileSection).findByText("v4")).toBeInTheDocument();
 
@@ -205,7 +211,10 @@ describe("Phase 3B AnalyticsDistillationPanel", () => {
 
     await user.click(screen.getByRole("button", { name: "立即执行周蒸馏" }));
     await waitFor(() => {
-      expect(runSpy).toHaveBeenCalledWith({ tier: "weekly" });
+      expect(runSpy).toHaveBeenCalledWith({
+        tier: "weekly",
+        locale: expect.any(String),
+      });
     });
     const distillSection = screen.getByRole("region", {
       name: "规则蒸馏审阅与一键回滚",

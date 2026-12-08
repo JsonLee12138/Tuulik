@@ -21,8 +21,10 @@ use crate::decision::{
 use crate::error::AiError;
 use crate::generative::{
     DirectApiConfig, DirectApiProtocol, DirectApiSlot, GenerativeSlot,
-    StructuredPromptRequest,
+    ParsedBatchTriageItem, RawPromptResponse, StructuredPromptRequest,
+    extract_batch_triage_json,
 };
+use crate::http::CancelToken;
 use crate::prompt_builder::BuiltL2Prompt;
 
 /// Default minimum System 1 confidence required to skip System 2 escalation.
@@ -244,6 +246,19 @@ impl AiRouter {
         self.generative.provider_name()
     }
 
+    /// Generate free-form plain text through the configured L2
+    /// [`GenerativeSlot`] while respecting cooperative cancellation, returning
+    /// `(raw_response, provider_label)`.
+    pub fn generate_raw_l2(
+        &self,
+        request: &StructuredPromptRequest,
+        cancel: &CancelToken,
+    ) -> Result<(RawPromptResponse, String), AiError> {
+        let resp =
+            self.generative.generate_text_with_cancel(request, cancel)?;
+        Ok((resp, self.generative.provider_name().to_owned()))
+    }
+
     /// Build the Day-1 `AiRoutingStatusDto` snapshot.
     pub fn routing_status(
         &self,
@@ -255,6 +270,9 @@ impl AiRouter {
             generative_provider: self.generative.provider_name().to_owned(),
             l0_hit_rate_30d,
             ai_calls_30d,
+            prompt_tokens_30d: 0,
+            completion_tokens_30d: 0,
+            total_tokens_30d: 0,
         }
     }
 
@@ -334,6 +352,74 @@ impl AiRouter {
                 RoutePath::FallbackDecisionFailed,
             ),
         }
+    }
+
+    /// Try fast System 1 (`DecisionSlot`) classification without escalating to
+    /// System 2.
+    ///
+    /// Returns `Ok(None)` when no local decision slot is available, when deep
+    /// summarization is requested, or when confidence is below threshold so
+    /// callers can group remaining emails into a single System 2 batch call.
+    pub fn try_decision_only(
+        &self,
+        input: &DecisionInput,
+    ) -> Result<Option<RoutedTriageResult>, AiError> {
+        let Some(decision_slot) = &self.decision else {
+            return Ok(None);
+        };
+        if input.needs_deep_summary
+            || decision_slot.kind()
+                == DecisionBackendKind::LightweightLlmFallback
+        {
+            return Ok(None);
+        }
+
+        match decision_slot.classify(input) {
+            Ok(out) if out.confidence >= self.confidence_threshold => {
+                Ok(Some(RoutedTriageResult {
+                    category_id: out.category_id,
+                    urgency: out.urgency,
+                    summary: None,
+                    confidence: out.confidence,
+                    source: TriageSource::L1Decision,
+                    path: RoutePath::DecisionDirect,
+                    provider_name: out.provider_name,
+                    latency_ms: out.latency_ms,
+                    prompt_tokens: out.prompt_tokens,
+                    completion_tokens: out.completion_tokens,
+                }))
+            }
+            Err(AiError::Cancelled) => Err(AiError::Cancelled),
+            Ok(_) | Err(_) => Ok(None),
+        }
+    }
+
+    /// Whether parallel L2 batch calls (`concurrency = 2`) are safe for the active
+    /// generative provider.
+    pub fn supports_parallel_batch(&self) -> bool {
+        self.generative.supports_parallel_batch()
+    }
+
+    /// Execute a multi-email System 2 classification prompt with cooperative
+    /// cancellation and parse its batch JSON array output.
+    pub fn classify_batch_l2(
+        &self,
+        request: &StructuredPromptRequest,
+        cancel: &CancelToken,
+    ) -> Result<(Vec<ParsedBatchTriageItem>, u32, u32, u32, String), AiError>
+    {
+        if cancel.is_cancelled() {
+            return Err(AiError::Cancelled);
+        }
+        let raw = self.generative.generate_raw_with_cancel(request, cancel)?;
+        let items = extract_batch_triage_json(&raw.raw_text)?;
+        Ok((
+            items,
+            raw.prompt_tokens,
+            raw.completion_tokens,
+            raw.latency_ms,
+            self.generative.provider_name().to_owned(),
+        ))
     }
 
     fn call_generative(

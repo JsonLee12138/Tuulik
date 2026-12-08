@@ -907,6 +907,7 @@ fn fallback_custom_profile() -> &'static ProviderProfile {
         fallback_charset: Some("GB18030"),
         setup_hint: "Custom IMAP server",
         auth_help_url: None,
+        oauth_help_url: None,
         folder_aliases: &[],
     };
     &CUSTOM_FALLBACK

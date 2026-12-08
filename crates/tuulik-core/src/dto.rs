@@ -271,6 +271,8 @@ pub struct ProviderDetectionDto {
     pub oauth_supported: bool,
     #[serde(default)]
     pub auth_help_url: Option<String>,
+    #[serde(default)]
+    pub oauth_help_url: Option<String>,
     pub requires_rfc2971_id: bool,
     pub max_concurrent_connections: u8,
     pub setup_hint: String,
@@ -291,6 +293,16 @@ pub struct AccountSummaryDto {
     pub last_sync_at: Option<String>,
     #[serde(default)]
     pub last_error: Option<String>,
+    #[serde(default)]
+    pub auth_mode: Option<AuthMode>,
+    #[serde(default)]
+    pub imap_host: Option<String>,
+    #[serde(default)]
+    pub imap_port: Option<u16>,
+    #[serde(default)]
+    pub smtp_host: Option<String>,
+    #[serde(default)]
+    pub smtp_port: Option<u16>,
 }
 
 /// Day-1 Contract #3: `list_categories` element.
@@ -393,6 +405,12 @@ pub struct AiRoutingStatusDto {
     pub generative_provider: String,
     pub l0_hit_rate_30d: f64,
     pub ai_calls_30d: u64,
+    #[serde(default)]
+    pub prompt_tokens_30d: u64,
+    #[serde(default)]
+    pub completion_tokens_30d: u64,
+    #[serde(default)]
+    pub total_tokens_30d: u64,
 }
 
 /// Day-2 Credentials Contract: sanitized credential summary returned by

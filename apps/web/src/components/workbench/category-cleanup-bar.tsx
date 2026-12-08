@@ -7,7 +7,6 @@ import {
   ChevronUpIcon,
   FilterIcon,
   Loader2Icon,
-  ShieldAlertIcon,
   Trash2Icon,
   XIcon,
 } from "lucide-react";
@@ -23,7 +22,7 @@ import type {
   CategorySummary,
   CleanupAction,
 } from "@/services/transport";
-import type { CleanupPlanRequest } from "./cleanup-review-dialog";
+import type { CleanupPlanRequest } from "./confirm-cleanup-dialog";
 import { UnsubscribeResultBanner } from "./unsubscribe-result-banner";
 import { useTargetUnsubscribe } from "./use-target-unsubscribe";
 
@@ -440,7 +439,7 @@ export function CategoryCleanupBar({
                 onClick={() => triggerCleanup("expunge")}
                 className="h-7 gap-1 border-destructive/30 px-2 text-[11px] text-destructive hover:bg-destructive/10 hover:text-destructive"
               >
-                <ShieldAlertIcon className="size-3" aria-hidden="true" />
+                <Trash2Icon className="size-3" aria-hidden="true" />
                 <span>{t("cleanupBar.batchExpunge")}</span>
               </Button>
               <Button

@@ -35,8 +35,12 @@
       "description": "当前筛选条件下没有可展示的邮件。"
     }
   },
-  "sidebar": {
+    "sidebar": {
     "tagline": "风铃",
+    "compose": "写邮件",
+    "composeTooltip": "撰写新邮件",
+    "countModeUnread": "当前显示未读数（点击切换为全部数量）",
+    "countModeTotal": "当前显示全部数量（点击切换为未读数）",
     "switchLight": "切换为浅色主题",
     "switchDark": "切换为深色主题",
     "switchSystem": "切换为跟随系统主题",
@@ -49,6 +53,7 @@
     "accountsGroup": "邮箱目录",
     "addAccount": "添加账号",
     "unifiedInboxTooltipUnread": "全部邮件 ({{count}} 未读)",
+    "unifiedInboxTooltipTotal": "全部邮件 ({{count}} 封)",
     "accountsLoading": "账号列表加载中",
     "folderTooltipCount": "{{label}} ({{count}})",
     "expandFolderAria": "展开 {{label}} 账号列表",
@@ -66,11 +71,15 @@
     "notificationsShort": "策略",
     "categoriesLoading": "分类列表加载中",
     "categoryTooltip": "{{name}} · {{urgency}} ({{count}} 未读)",
+    "categoryTooltipTotal": "{{name}} · {{urgency}} ({{count}} 封)",
     "categoryUnreadAria": "{{name}} 未读 {{count}}",
-    "trashCleanup": "清理回收站",
-    "trashCleanupTooltip": "清理回收站 (Review)",
-    "approvals": "待审批提案队列",
-    "approvalsTooltipCount": "待审批提案队列 ({{count}})",
+    "categoryTotalAria": "{{name}} 共 {{count}} 封",
+    "contextMenu": {
+      "edit": "编辑邮箱配置",
+      "sync": "立即同步",
+      "reauthorize": "重新授权",
+      "delete": "删除账号"
+    },
     "settings": "设置"
   }
 }

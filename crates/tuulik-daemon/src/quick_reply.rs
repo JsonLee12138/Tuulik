@@ -96,6 +96,10 @@ impl QuickReplyExecutor {
         self
     }
 
+    pub(crate) const fn sync_executor(&self) -> &Arc<LiveImapSyncExecutor> {
+        &self.sync_executor
+    }
+
     /// Execute quick reply synchronously via an isolated single-threaded Tokio
     /// runtime (for IPC / blocking Tauri handlers).
     pub fn execute_blocking(
@@ -315,14 +319,14 @@ impl QuickReplyExecutor {
     }
 }
 
-fn is_readonly_oauth_provider(provider_id: &str) -> bool {
+pub(crate) fn is_readonly_oauth_provider(provider_id: &str) -> bool {
     matches!(
         provider_id.trim().to_ascii_lowercase().as_str(),
         "feishu" | "lark"
     )
 }
 
-fn to_smtp_credentials(creds: &ImapCredentials) -> SmtpCredentials {
+pub(crate) fn to_smtp_credentials(creds: &ImapCredentials) -> SmtpCredentials {
     match creds {
         ImapCredentials::Password { username, password } => {
             SmtpCredentials::Password {

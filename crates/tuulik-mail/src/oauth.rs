@@ -2232,6 +2232,36 @@ pub async fn run_oauth_pkce_loopback_flow(
     login_hint: Option<&str>,
     callback_timeout: Duration,
 ) -> OAuthLoopbackFlowOutcome {
+    run_oauth_pkce_loopback_flow_with_hooks(
+        client,
+        browser_opener,
+        provider_id,
+        client_id,
+        client_secret,
+        login_hint,
+        callback_timeout,
+        None,
+        None,
+    )
+    .await
+}
+
+/// Variant of [`run_oauth_pkce_loopback_flow`] with URL & cancel hooks.
+///
+/// Emits the live authorization URL (`on_auth_url`) right before opening the
+/// browser and honors cooperative cancellation via `cancel_rx`.
+#[allow(clippy::too_many_arguments)]
+pub async fn run_oauth_pkce_loopback_flow_with_hooks(
+    client: &dyn OAuthHttpClient,
+    browser_opener: &dyn BrowserOpener,
+    provider_id: &str,
+    client_id: &str,
+    client_secret: Option<String>,
+    login_hint: Option<&str>,
+    callback_timeout: Duration,
+    on_auth_url: Option<&(dyn Fn(&str) + Send + Sync)>,
+    cancel_rx: Option<tokio::sync::oneshot::Receiver<()>>,
+) -> OAuthLoopbackFlowOutcome {
     let listener = match TcpListener::bind(("127.0.0.1", 0)).await {
         Ok(l) => l,
         Err(err) => {
@@ -2266,13 +2296,15 @@ pub async fn run_oauth_pkce_loopback_flow(
         };
     };
 
-    run_oauth_pkce_loopback_with_listener(
+    run_oauth_pkce_loopback_with_listener_hooks(
         listener,
         &config,
         client,
         browser_opener,
         login_hint,
         callback_timeout,
+        on_auth_url,
+        cancel_rx,
     )
     .await
 }
@@ -2287,6 +2319,42 @@ pub async fn run_oauth_pkce_loopback_with_listener(
     login_hint: Option<&str>,
     callback_timeout: Duration,
 ) -> OAuthLoopbackFlowOutcome {
+    run_oauth_pkce_loopback_with_listener_hooks(
+        listener,
+        config,
+        client,
+        browser_opener,
+        login_hint,
+        callback_timeout,
+        None,
+        None,
+    )
+    .await
+}
+
+async fn wait_for_oauth_cancel(
+    cancel_rx: &mut Option<tokio::sync::oneshot::Receiver<()>>,
+) {
+    if let Some(rx) = cancel_rx.as_mut() {
+        let _ = rx.await;
+    } else {
+        std::future::pending::<()>().await;
+    }
+}
+
+/// Inner loopback PKCE runner with `on_auth_url` callback and cooperative
+/// cancellation channel.
+#[allow(clippy::too_many_arguments)]
+pub async fn run_oauth_pkce_loopback_with_listener_hooks(
+    listener: TcpListener,
+    config: &OAuthProviderConfig,
+    client: &dyn OAuthHttpClient,
+    browser_opener: &dyn BrowserOpener,
+    login_hint: Option<&str>,
+    callback_timeout: Duration,
+    on_auth_url: Option<&(dyn Fn(&str) + Send + Sync)>,
+    mut cancel_rx: Option<tokio::sync::oneshot::Receiver<()>>,
+) -> OAuthLoopbackFlowOutcome {
     let pkce = PkceSession::generate();
     let auth_url = match build_authorization_url(config, &pkce, login_hint) {
         Ok(url) => url,
@@ -2296,6 +2364,9 @@ pub async fn run_oauth_pkce_loopback_with_listener(
             };
         }
     };
+    if let Some(cb) = on_auth_url {
+        cb(&auth_url);
+    }
     if let Err(err) = browser_opener.open_url(&auth_url) {
         return OAuthLoopbackFlowOutcome::Failed {
             message: format!(
@@ -2333,6 +2404,14 @@ pub async fn run_oauth_pkce_loopback_with_listener(
 
         tokio::select! {
             biased;
+            () = wait_for_oauth_cancel(&mut cancel_rx) => {
+                cancel_rx.take();
+                drop(listener);
+                tasks.abort_all();
+                return OAuthLoopbackFlowOutcome::Cancelled {
+                    message: "OAuth2 authorization cancelled by user".to_owned(),
+                };
+            }
             Some(w) = winner_rx.recv() => {
                 break w;
             }

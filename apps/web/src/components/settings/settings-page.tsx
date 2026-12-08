@@ -9,6 +9,7 @@ import {
   KeyRoundIcon,
   LayersIcon,
   MailIcon,
+  PlugIcon,
   SettingsIcon,
   SlidersHorizontalIcon,
 } from "lucide-react";
@@ -18,6 +19,7 @@ import { AnalyticsDistillationPanel } from "@/components/settings/analytics-dist
 import { AccountsSettingsPanel } from "@/components/settings/accounts-settings-panel";
 import { CredentialsPanel } from "@/components/settings/credentials-panel";
 import { GeneralSettingsPanel } from "@/components/settings/general-settings-panel";
+import { McpSettingsPanel } from "@/components/settings/mcp-settings-panel";
 import { NotificationPolicyPanel } from "@/components/settings/notification-policy-panel";
 import { RulesMemoryPanel } from "@/components/settings/rules-memory-panel";
 import {
@@ -40,6 +42,7 @@ const TAB_ICONS: Record<SettingsTab, typeof SlidersHorizontalIcon> = {
   credentials: KeyRoundIcon,
   ai: CpuIcon,
   acp: BotIcon,
+  mcp: PlugIcon,
   notifications: BellRingIcon,
   rules: LayersIcon,
   analytics: BarChart3Icon,
@@ -192,6 +195,7 @@ export function SettingsPage({
               />
             )}
             {activeTab === "acp" && <AcpSettingsPanel />}
+            {activeTab === "mcp" && <McpSettingsPanel />}
             {activeTab === "notifications" && <NotificationPolicyPanel />}
             {activeTab === "rules" && (
               <RulesMemoryPanel daemonStatus={daemonQuery.data} />

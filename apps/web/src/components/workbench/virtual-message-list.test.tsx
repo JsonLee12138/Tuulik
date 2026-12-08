@@ -123,7 +123,6 @@ function PaneHarness({
               onToggleSelectAllVisible={vi.fn()}
               onClearFilters={vi.fn()}
               onRetry={vi.fn()}
-              onOpenApprovals={vi.fn()}
               onOpenAddAccount={vi.fn()}
             />
           </SidebarProvider>

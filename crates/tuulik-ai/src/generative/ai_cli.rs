@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use super::{
-    DiscoveredModel, GenerativeSlot, ModelLatencyResult,
+    DiscoveredModel, GenerativeSlot, ModelLatencyResult, RawPromptResponse,
     StructuredPromptRequest, StructuredPromptResponse,
     extract_structured_triage_json,
 };
@@ -216,15 +216,14 @@ impl AiCliSlot {
         Ok(cmd)
     }
 
-    /// Asynchronously execute the configured local AI CLI binary with strict
-    /// `argv` isolation, `kill_on_drop(true)`, cooperative cancellation, and
-    /// bounded timeout.
-    pub async fn generate_structured_async(
+    /// Asynchronously execute the configured local AI CLI binary and return raw
+    /// stdout text with cooperative cancellation and bounded timeout.
+    pub async fn generate_raw_async(
         &self,
         request: &StructuredPromptRequest,
         model_override: Option<&str>,
         cancel: &CancelToken,
-    ) -> Result<StructuredPromptResponse, AiError> {
+    ) -> Result<RawPromptResponse, AiError> {
         if cancel.is_cancelled() {
             return Err(AiError::Cancelled);
         }
@@ -240,19 +239,39 @@ impl AiCliSlot {
         )?;
 
         let started = Instant::now();
-        let stdout = self.run_planned_cli(&plan, request, cancel).await?;
+        let raw_text = self.run_planned_cli(&plan, request, cancel).await?;
         let latency_ms =
             u32::try_from(started.elapsed().as_millis()).unwrap_or(u32::MAX);
 
-        let parsed = extract_structured_triage_json(&stdout)?;
+        Ok(RawPromptResponse {
+            raw_text,
+            prompt_tokens: 0,
+            completion_tokens: 0,
+            latency_ms,
+        })
+    }
+
+    /// Asynchronously execute the configured local AI CLI binary with strict
+    /// `argv` isolation, `kill_on_drop(true)`, cooperative cancellation, and
+    /// bounded timeout.
+    pub async fn generate_structured_async(
+        &self,
+        request: &StructuredPromptRequest,
+        model_override: Option<&str>,
+        cancel: &CancelToken,
+    ) -> Result<StructuredPromptResponse, AiError> {
+        let raw = self
+            .generate_raw_async(request, model_override, cancel)
+            .await?;
+        let parsed = extract_structured_triage_json(&raw.raw_text)?;
         Ok(StructuredPromptResponse {
             category_id: parsed.category_id,
             urgency: parsed.urgency,
             summary: parsed.summary,
             confidence: parsed.confidence,
-            prompt_tokens: 0,
-            completion_tokens: 0,
-            latency_ms,
+            prompt_tokens: raw.prompt_tokens,
+            completion_tokens: raw.completion_tokens,
+            latency_ms: raw.latency_ms,
         })
     }
 
@@ -432,6 +451,19 @@ impl GenerativeSlot for AiCliSlot {
         run_async_blocking(async move {
             slot.generate_structured_async(&owned, None, &CancelToken::new())
                 .await
+        })
+    }
+
+    fn generate_raw_with_cancel(
+        &self,
+        request: &StructuredPromptRequest,
+        cancel: &CancelToken,
+    ) -> Result<RawPromptResponse, AiError> {
+        let slot = self.clone();
+        let owned = request.clone();
+        let cancel_owned = cancel.clone();
+        run_async_blocking(async move {
+            slot.generate_raw_async(&owned, None, &cancel_owned).await
         })
     }
 

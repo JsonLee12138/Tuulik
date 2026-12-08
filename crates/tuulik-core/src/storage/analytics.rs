@@ -16,6 +16,9 @@ use crate::triage::compute_subject_fingerprint;
 pub struct AiWindowStats {
     pub l0_hit_rate_30d: f64,
     pub ai_calls_30d: u64,
+    pub prompt_tokens_30d: u64,
+    pub completion_tokens_30d: u64,
+    pub total_tokens_30d: u64,
 }
 
 impl Storage {
@@ -99,22 +102,47 @@ impl Storage {
         Ok(())
     }
 
-    /// Compute 30-day L0 hit rate and AI call count since `since_epoch_secs`.
+    /// Compute 30-day L0 hit rate, AI call count, and token consumption since
+    /// `since_epoch_secs`.
     pub fn compute_ai_stats_since(
         &self,
         since_epoch_secs: i64,
     ) -> Result<AiWindowStats, CoreError> {
-        let (total, l0_hits, ai_calls): (i64, i64, i64) = self.conn.query_row(
+        let (total, l0_hits, ai_calls, prompt_tokens, completion_tokens): (
+            i64,
+            i64,
+            i64,
+            i64,
+            i64,
+        ) = self.conn.query_row(
             "SELECT
                 COUNT(*) AS total,
                 COALESCE(SUM(CASE WHEN source = 'l0_rule' THEN 1 ELSE 0 END), 0),
                 COALESCE(SUM(CASE
                     WHEN source IN ('l1_decision', 'l2_llm') THEN 1 ELSE 0
+                END), 0),
+                COALESCE(SUM(CASE
+                    WHEN source IN ('l1_decision', 'l2_llm')
+                    THEN MAX(prompt_tokens, 0)
+                    ELSE 0
+                END), 0),
+                COALESCE(SUM(CASE
+                    WHEN source IN ('l1_decision', 'l2_llm')
+                    THEN MAX(completion_tokens, 0)
+                    ELSE 0
                 END), 0)
              FROM analysis_records
              WHERE created_at >= ?1",
             params![since_epoch_secs],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                ))
+            },
         )?;
 
         let l0_hit_rate_30d = if total > 0 {
@@ -122,9 +150,14 @@ impl Storage {
         } else {
             0.0
         };
+        let prompt_u64 = prompt_tokens.max(0) as u64;
+        let completion_u64 = completion_tokens.max(0) as u64;
         Ok(AiWindowStats {
             l0_hit_rate_30d,
             ai_calls_30d: ai_calls.max(0) as u64,
+            prompt_tokens_30d: prompt_u64,
+            completion_tokens_30d: completion_u64,
+            total_tokens_30d: prompt_u64.saturating_add(completion_u64),
         })
     }
 

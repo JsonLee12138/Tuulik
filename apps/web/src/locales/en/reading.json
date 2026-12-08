@@ -55,14 +55,20 @@
     "expunge": "Delete Permanently",
     "expungeScopeLabel": "Delete permanently: {{sender}}",
     "expungePreviewTitle": "Confirm permanent deletion",
-    "expungePreviewDescription": "Submit permanent deletion for approval in the workbench context.",
-    "expungeTooltip": "Delete permanently (requires approval)"
+    "expungePreviewDescription": "Confirming will permanently delete this message.",
+    "expungeTooltip": "Delete permanently"
   },
   "header": {
     "to": "To: {{list}}",
     "cc": "Cc: {{list}}",
     "attachmentsAria": "Message attachments",
-    "attachmentsCount": "Attachments ({{count}})"
+    "attachmentsCount": "Attachments ({{count}})",
+    "downloadingAttachment": "Downloading {{filename}}...",
+    "downloadSuccessTitle": "Attachment saved",
+    "downloadSavedToPath": "Saved to {{path}}",
+    "downloadBrowserSuccess": "Saved {{filename}}",
+    "downloadFailedTitle": "Attachment download failed",
+    "downloadFailedFallback": "Unable to fetch or download this attachment. Please try again."
   },
   "remoteImages": {
     "regionLabel": "Remote image tracker protection notice",

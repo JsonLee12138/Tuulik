@@ -11,6 +11,7 @@ use std::collections::BTreeMap;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use encoding_rs::{BIG5, Encoding, GB18030};
+use mail_parser::MimeHeaders;
 
 use crate::imap_sync::{make_snippet, parse_rfc5322_message};
 use crate::transport::FetchedEnvelope;
@@ -855,4 +856,67 @@ fn skip_crlf(buf: &[u8], mut idx: usize) -> usize {
         idx += 1;
     }
     idx
+}
+
+/// Extract a single attachment's `(filename, mime_type, raw_bytes)` from a raw
+/// RFC 5322 message by `att-<1-based-index>` ID or fallback `filename_hint`.
+pub fn extract_attachment_from_rfc5322(
+    raw_bytes: &[u8],
+    attachment_id: &str,
+    filename_hint: Option<&str>,
+) -> Result<(String, String, Vec<u8>), crate::error::MailError> {
+    let msg = mail_parser::MessageParser::default()
+        .parse(raw_bytes)
+        .ok_or_else(|| {
+            crate::error::MailError::Encoding(
+                "failed parsing RFC 5322 message for attachment extraction"
+                    .to_owned(),
+            )
+        })?;
+    let recovered_names = extract_all_part_filenames(raw_bytes, None);
+
+    let candidates: Vec<(String, String, Vec<u8>)> = msg
+        .attachments()
+        .enumerate()
+        .map(|(idx, part)| {
+            let mut filename = part.attachment_name().map_or_else(
+                || format!("attachment-{}", idx + 1),
+                str::to_owned,
+            );
+            if let Some(recovered) = recovered_names.get(idx)
+                && !recovered.is_empty()
+            {
+                filename.clone_from(recovered);
+            }
+            let mime_type = part.content_type().map_or_else(
+                || "application/octet-stream".to_owned(),
+                |ct| match ct.subtype() {
+                    Some(sub) => format!("{}/{sub}", ct.ctype()),
+                    None => ct.ctype().to_owned(),
+                },
+            );
+            (filename, mime_type, part.contents().to_vec())
+        })
+        .collect();
+
+    if let Some(idx) = attachment_id
+        .trim()
+        .strip_prefix("att-")
+        .and_then(|s| s.parse::<usize>().ok())
+        .and_then(|n| n.checked_sub(1))
+        && let Some(found) = candidates.get(idx)
+    {
+        return Ok(found.clone());
+    }
+
+    if let Some(hint) = filename_hint.map(str::trim).filter(|s| !s.is_empty())
+        && let Some(found) =
+            candidates.into_iter().find(|(name, _, _)| name == hint)
+    {
+        return Ok(found);
+    }
+
+    Err(crate::error::MailError::Encoding(format!(
+        "attachment `{attachment_id}` not found in RFC 5322 message"
+    )))
 }

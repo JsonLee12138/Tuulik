@@ -109,34 +109,6 @@ impl Storage {
         })
     }
 
-    pub(crate) fn record_os_auth_denial_audit(
-        &self,
-        record: &ApprovalRecord,
-        reason: &str,
-        now_secs: i64,
-    ) -> Result<(), CoreError> {
-        let audit_id = Uuid::new_v4().to_string();
-        self.conn.execute(
-            "INSERT INTO audit_logs (
-                id, actor, action, affected_count, os_auth_verified,
-                detail_json, created_at
-             ) VALUES (?1, 'gui_user', ?2, ?3, 0, ?4, ?5)",
-            params![
-                audit_id,
-                format!("{}:os_auth_denied", record.summary.kind.as_str()),
-                i64::from(record.summary.affected_count),
-                serde_json::json!({
-                    "proposalId": record.summary.id,
-                    "status": ApprovalStatus::PendingBatchReview,
-                    "reason": reason,
-                })
-                .to_string(),
-                now_secs,
-            ],
-        )?;
-        Ok(())
-    }
-
     fn reject_approval_item_atomic(
         &mut self,
         record: &ApprovalRecord,

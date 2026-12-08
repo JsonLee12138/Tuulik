@@ -13,15 +13,17 @@ default = []
 # Disabled by default so mobile (Flutter FFI) builds stay 100% pure Rust with
 # zero subprocess dependencies.
 ai-cli = ["tokio/process"]
-# Optional in-process ONNX Runtime boundary trait (zero heavy native deps in
+# Optional in-process ONNX Runtime engine (zero heavy native deps in
 # default or mobile builds).
-ort-local = []
+ort-local = ["dep:ort", "dep:tokenizers"]
 
 [dependencies]
+ort = { workspace = true, optional = true }
 rustls.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
+tokenizers = { workspace = true, optional = true }
 tokio.workspace = true
 tokio-rustls.workspace = true
 tracing.workspace = true

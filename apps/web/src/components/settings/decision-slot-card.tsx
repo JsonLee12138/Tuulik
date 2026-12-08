@@ -1,5 +1,17 @@
-import { ActivityIcon } from "lucide-react";
+import { useEffect, useState } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  ActivityIcon,
+  AlertTriangleIcon,
+  DownloadCloudIcon,
+  Loader2Icon,
+  Trash2Icon,
+  XIcon,
+} from "lucide-react";
 import { useTranslation } from "react-i18next";
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import {
   Card,
   CardContent,
@@ -16,12 +28,22 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
+import { toast } from "@/components/ui/toast";
+import {
+  subscribeLayaDownloadProgress,
+  type LayaDownloadProgressEvent,
+} from "@/hooks/use-daemon-events";
 import { DECISION_PROVIDER_OPTIONS } from "@/lib/format";
+import { tuulikQueryKeys } from "@/services/queries/workbench";
 import type {
   CredentialSummary,
   DecisionProvider,
   DecisionSlotConfig,
+  LayaMirrorSource,
+  LayaModelVariant,
+  LayaRuntimeStatus,
 } from "@/services/transport";
+import { useTuulikTransport } from "@/services/transport/context";
 import { AiModelCombobox } from "./ai-model-combobox";
 import { CredentialReferenceSelect } from "./credential-reference-select";
 import { SlotProbeBar, type SlotProbeState } from "./slot-probe-bar";
@@ -46,6 +68,19 @@ export interface DecisionSlotCardProps {
   onOpenCredentialsTab?: () => void;
 }
 
+function formatLayaBytes(bytes: number): string {
+  if (bytes >= 1_000_000_000) {
+    return `${(bytes / 1_000_000_000).toFixed(2)} GB`;
+  }
+  if (bytes >= 1_000_000) {
+    return `${(bytes / 1_000_000).toFixed(1)} MB`;
+  }
+  if (bytes >= 1_000) {
+    return `${Math.round(bytes / 1_000)} KB`;
+  }
+  return `${bytes} B`;
+}
+
 export function DecisionSlotCard({
   baseId,
   slot,
@@ -59,11 +94,226 @@ export function DecisionSlotCard({
   onOpenCredentialsTab,
 }: DecisionSlotCardProps) {
   const { t } = useTranslation("settings");
+  const transport = useTuulikTransport();
+  const queryClient = useQueryClient();
   const isDecisionActive = slot.enabled && slot.provider !== "disabled";
   const selectedCredential = credentials.find(
     (item) => item.id === slot.credentialId,
   );
   const supportsInlineApiKey = isDecisionActive && slot.provider === "jevApi";
+
+  const [variantOverride, setSelectedVariant] =
+    useState<LayaModelVariant | null>(null);
+  const [selectedMirror, setSelectedMirror] =
+    useState<LayaMirrorSource>("hfMirror");
+  const [downloadProgress, setDownloadProgress] =
+    useState<LayaDownloadProgressEvent | null>(null);
+  const [lastFailureMessage, setLastFailureMessage] = useState<string | null>(
+    null,
+  );
+
+  const layaStatusQuery = useQuery<LayaRuntimeStatus>({
+    queryKey: tuulikQueryKeys.layaRuntimeStatus(),
+    queryFn: () =>
+      transport.getLayaRuntimeStatus
+        ? transport.getLayaRuntimeStatus()
+        : Promise.resolve({
+            installed: false,
+            running: false,
+            downloading: false,
+            variant: null,
+            endpoint: "http://127.0.0.1:18421",
+            modelName: "laya-multilingual-onnx-int8",
+            diskBytes: 0,
+            ortReady: false,
+            lastError: null,
+            progressStage: null,
+            progressPercent: null,
+            downloadedBytes: null,
+            totalBytes: null,
+          }),
+    enabled: slot.provider === "layaLocal",
+    staleTime: 10_000,
+    refetchInterval: (query) =>
+      query.state.data?.downloading || downloadProgress !== null ? 1500 : false,
+  });
+
+  const selectedVariant: LayaModelVariant =
+    variantOverride ?? layaStatusQuery.data?.variant ?? "int8";
+
+  useEffect(() => {
+    return subscribeLayaDownloadProgress((evt) => {
+      if (evt.done) {
+        setDownloadProgress(null);
+        void Promise.all([
+          queryClient.invalidateQueries({
+            queryKey: tuulikQueryKeys.layaRuntimeStatus(),
+          }),
+          queryClient.invalidateQueries({
+            queryKey: tuulikQueryKeys.aiConfig(),
+          }),
+          queryClient.invalidateQueries({
+            queryKey: tuulikQueryKeys.aiRoutingStatus(),
+          }),
+        ]);
+        if (evt.error) {
+          setLastFailureMessage(evt.error);
+          toast.add({
+            type: "error",
+            timeout: 10_000,
+            title: t("ai.decision.layaRuntime.toastErrorTitle"),
+            description: evt.error,
+          });
+        } else if (evt.stage === "cancelled") {
+          setLastFailureMessage(null);
+          toast.add({
+            type: "info",
+            title: t("ai.decision.layaRuntime.toastCancelled"),
+          });
+        } else {
+          setLastFailureMessage(null);
+          toast.add({
+            type: "success",
+            title: t("ai.decision.layaRuntime.toastReadyTitle"),
+            description: t("ai.decision.layaRuntime.toastReadyDesc"),
+          });
+        }
+      } else {
+        setLastFailureMessage(null);
+        setDownloadProgress(evt);
+      }
+    });
+  }, [queryClient, t]);
+
+  const downloadMutation = useMutation({
+    mutationFn: async () => {
+      if (!transport.downloadLayaModel) {
+        throw new Error(t("ai.decision.layaRuntime.unsupported"));
+      }
+      return transport.downloadLayaModel({
+        variant: selectedVariant,
+        mirror: selectedMirror,
+      });
+    },
+    onSuccess: (res) => {
+      if (res.started) {
+        setLastFailureMessage(null);
+        setDownloadProgress({
+          stage: "runtime",
+          downloadedBytes: 0,
+          totalBytes: null,
+          percent: 1,
+          done: false,
+          error: null,
+        });
+        void queryClient.invalidateQueries({
+          queryKey: tuulikQueryKeys.layaRuntimeStatus(),
+        });
+      } else {
+        toast.add({
+          type: "info",
+          title: res.message,
+        });
+      }
+    },
+    onError: (err) => {
+      const message = err instanceof Error ? err.message : String(err);
+      setDownloadProgress(null);
+      setLastFailureMessage(message);
+      toast.add({
+        type: "error",
+        timeout: 10_000,
+        title: t("ai.decision.layaRuntime.toastErrorTitle"),
+        description: message,
+      });
+    },
+  });
+
+  const cancelDownloadMutation = useMutation({
+    mutationFn: async () => {
+      if (!transport.cancelLayaDownload) {
+        return { cancelled: false };
+      }
+      return transport.cancelLayaDownload();
+    },
+    onSuccess: async (res) => {
+      setDownloadProgress(null);
+      await queryClient.invalidateQueries({
+        queryKey: tuulikQueryKeys.layaRuntimeStatus(),
+      });
+      toast.add({
+        type: "info",
+        title: res.cancelled
+          ? t("ai.decision.layaRuntime.toastCancelling")
+          : t("ai.decision.layaRuntime.toastCancelNone"),
+      });
+    },
+    onError: (err) => {
+      const message = err instanceof Error ? err.message : String(err);
+      toast.add({
+        type: "error",
+        title: t("ai.decision.layaRuntime.toastErrorTitle"),
+        description: message,
+      });
+    },
+  });
+
+  const deleteModelMutation = useMutation({
+    mutationFn: async () => {
+      if (!transport.deleteLayaModel) {
+        return { deleted: false };
+      }
+      return transport.deleteLayaModel();
+    },
+    onSuccess: async (res) => {
+      setLastFailureMessage(null);
+      await Promise.all([
+        queryClient.invalidateQueries({
+          queryKey: tuulikQueryKeys.layaRuntimeStatus(),
+        }),
+        queryClient.invalidateQueries({ queryKey: tuulikQueryKeys.aiConfig() }),
+      ]);
+      if (res.deleted) {
+        toast.add({
+          type: "info",
+          title: t("ai.decision.layaRuntime.toastDeleted"),
+        });
+      }
+    },
+    onError: (err) => {
+      const message = err instanceof Error ? err.message : String(err);
+      toast.add({
+        type: "error",
+        title: t("ai.decision.layaRuntime.toastErrorTitle"),
+        description: message,
+      });
+    },
+  });
+
+  const layaStatus = layaStatusQuery.data;
+  const polledProgress: LayaDownloadProgressEvent | null =
+    layaStatus?.downloading
+      ? {
+          stage: layaStatus.progressStage ?? "runtime",
+          downloadedBytes: layaStatus.downloadedBytes ?? 0,
+          totalBytes: layaStatus.totalBytes ?? null,
+          percent: layaStatus.progressPercent ?? 1,
+          done: false,
+          error: null,
+        }
+      : null;
+  const effectiveProgress =
+    downloadProgress &&
+    (layaStatus?.downloading !== false ||
+      (layaStatus?.lastError === null && !layaStatus?.installed))
+      ? downloadProgress
+      : polledProgress;
+  const isDownloadingLaya =
+    Boolean(effectiveProgress) || Boolean(layaStatus?.downloading);
+  const effectiveLayaError =
+    !isDownloadingLaya
+      ? (lastFailureMessage ?? layaStatus?.lastError ?? null)
+      : null;
 
   const getProviderLabel = (provider: DecisionProvider) => {
     switch (provider) {
@@ -215,6 +465,194 @@ export function DecisionSlotCard({
               }
               className="h-8 font-mono text-xs"
             />
+          </div>
+        )}
+
+        {slot.provider === "layaLocal" && (
+          <div className="space-y-2.5 rounded-lg border border-border bg-muted/25 p-3">
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div className="space-y-0.5">
+                <p className="text-xs font-semibold text-foreground">
+                  {t("ai.decision.layaRuntime.title")}
+                </p>
+                <p className="text-[11px] leading-relaxed text-muted-foreground">
+                  {t("ai.decision.layaRuntime.description")}
+                </p>
+              </div>
+              <Badge
+                variant={
+                  layaStatus?.running
+                    ? "default"
+                    : layaStatus?.installed
+                      ? "secondary"
+                      : "outline"
+                }
+                className="shrink-0 text-[10px]"
+              >
+                {layaStatus?.running
+                  ? t("ai.decision.layaRuntime.statusRunning")
+                  : layaStatus?.installed
+                    ? t("ai.decision.layaRuntime.statusInstalled")
+                    : t("ai.decision.layaRuntime.statusNotInstalled")}
+              </Badge>
+            </div>
+
+            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+              <div className="space-y-1">
+                <span className="block text-[11px] font-medium text-foreground">
+                  {t("ai.decision.layaRuntime.variantLabel")}
+                </span>
+                <Select
+                  value={selectedVariant}
+                  disabled={isDownloadingLaya}
+                  onValueChange={(next) => {
+                    if (next === "int8" || next === "fp32") {
+                      setSelectedVariant(next);
+                    }
+                  }}
+                >
+                  <SelectTrigger className="h-8 w-full min-w-0 bg-background text-xs">
+                    <SelectValue>
+                      {t(`ai.decision.layaRuntime.variants.${selectedVariant}`)}
+                    </SelectValue>
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="int8">
+                      {t("ai.decision.layaRuntime.variants.int8")}
+                    </SelectItem>
+                    <SelectItem value="fp32">
+                      {t("ai.decision.layaRuntime.variants.fp32")}
+                    </SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+
+              <div className="space-y-1">
+                <span className="block text-[11px] font-medium text-foreground">
+                  {t("ai.decision.layaRuntime.mirrorLabel")}
+                </span>
+                <Select
+                  value={selectedMirror}
+                  disabled={isDownloadingLaya}
+                  onValueChange={(next) => {
+                    if (next === "huggingFace" || next === "hfMirror") {
+                      setSelectedMirror(next);
+                    }
+                  }}
+                >
+                  <SelectTrigger className="h-8 w-full min-w-0 bg-background text-xs">
+                    <SelectValue>
+                      {t(`ai.decision.layaRuntime.mirrors.${selectedMirror}`)}
+                    </SelectValue>
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="huggingFace">
+                      {t("ai.decision.layaRuntime.mirrors.huggingFace")}
+                    </SelectItem>
+                    <SelectItem value="hfMirror">
+                      {t("ai.decision.layaRuntime.mirrors.hfMirror")}
+                    </SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+            </div>
+
+            {effectiveProgress && (
+              <div className="space-y-1">
+                <div className="flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
+                  <span className="truncate">
+                    {t("ai.decision.layaRuntime.progressLabel", {
+                      stage: t(
+                        `ai.decision.layaRuntime.stages.${effectiveProgress.stage}`,
+                        { defaultValue: effectiveProgress.stage },
+                      ),
+                      percent: effectiveProgress.percent,
+                    })}
+                  </span>
+                  <span className="shrink-0 tabular-nums">
+                    {effectiveProgress.totalBytes &&
+                    effectiveProgress.totalBytes > 0
+                      ? `${formatLayaBytes(effectiveProgress.downloadedBytes)} / ${formatLayaBytes(effectiveProgress.totalBytes)} (${effectiveProgress.percent}%)`
+                      : `${effectiveProgress.percent}%`}
+                  </span>
+                </div>
+                <div className="h-1.5 w-full overflow-hidden rounded-full bg-muted">
+                  <div
+                    className="h-full rounded-full bg-primary transition-all"
+                    style={{ width: `${effectiveProgress.percent}%` }}
+                  />
+                </div>
+              </div>
+            )}
+
+            {effectiveLayaError && (
+              <Alert variant="destructive" className="py-2">
+                <AlertTriangleIcon className="size-3.5" aria-hidden="true" />
+                <AlertTitle className="text-xs">
+                  {t("ai.decision.layaRuntime.errorAlertTitle")}
+                </AlertTitle>
+                <AlertDescription className="space-y-0.5 text-[11px]">
+                  <p className="break-all">{effectiveLayaError}</p>
+                  <p className="text-muted-foreground">
+                    {t("ai.decision.layaRuntime.errorHint")}
+                  </p>
+                </AlertDescription>
+              </Alert>
+            )}
+
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                type="button"
+                size="xs"
+                disabled={isDownloadingLaya || downloadMutation.isPending}
+                onClick={() => downloadMutation.mutate()}
+                className="h-7 gap-1.5 px-2.5 text-[11px]"
+              >
+                {isDownloadingLaya || downloadMutation.isPending ? (
+                  <Loader2Icon
+                    className="size-3 animate-spin"
+                    aria-hidden="true"
+                  />
+                ) : (
+                  <DownloadCloudIcon className="size-3" aria-hidden="true" />
+                )}
+                <span>
+                  {isDownloadingLaya
+                    ? t("ai.decision.layaRuntime.downloadingButton")
+                    : layaStatus?.installed
+                      ? t("ai.decision.layaRuntime.redownload")
+                      : t("ai.decision.layaRuntime.downloadAndConfigure")}
+                </span>
+              </Button>
+
+              {isDownloadingLaya && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="xs"
+                  disabled={cancelDownloadMutation.isPending}
+                  onClick={() => cancelDownloadMutation.mutate()}
+                  className="h-7 gap-1 px-2 text-[11px]"
+                >
+                  <XIcon className="size-3" aria-hidden="true" />
+                  <span>{t("ai.decision.layaRuntime.cancelDownload")}</span>
+                </Button>
+              )}
+
+              {layaStatus?.installed && !isDownloadingLaya && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="xs"
+                  disabled={deleteModelMutation.isPending}
+                  onClick={() => deleteModelMutation.mutate()}
+                  className="ml-auto h-7 gap-1 px-2 text-[11px] text-destructive hover:bg-destructive/10 hover:text-destructive"
+                >
+                  <Trash2Icon className="size-3" aria-hidden="true" />
+                  <span>{t("ai.decision.layaRuntime.deleteModel")}</span>
+                </Button>
+              )}
+            </div>
           </div>
         )}
 

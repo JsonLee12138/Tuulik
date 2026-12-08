@@ -23,7 +23,12 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { toast } from "@/components/ui/toast";
-import { formatHitRate, hitRateToPercent } from "@/lib/format";
+import {
+  formatDecisionProviderLabel,
+  formatHitRate,
+  formatTokenCount,
+  hitRateToPercent,
+} from "@/lib/format";
 import {
   useAiConfig,
   useProbeAiSlot,
@@ -409,6 +414,7 @@ export function AiEnginePanel({
                 {t("ai.hitRateSummary", {
                   rate: formatHitRate(aiRoutingStatus.l0HitRate30d),
                   calls: aiRoutingStatus.aiCalls30d,
+                  tokens: formatTokenCount(aiRoutingStatus.totalTokens30d ?? 0),
                 })}
               </span>
             </div>
@@ -418,12 +424,24 @@ export function AiEnginePanel({
               value={hitRatePercent}
               aria-label={t("ai.hitRateTitle")}
             />
-            <p className="text-[11px] text-muted-foreground">
-              {t("ai.activeRoute", {
-                decision: aiRoutingStatus.decisionProvider,
-                generative: aiRoutingStatus.generativeProvider,
-              })}
-            </p>
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-muted-foreground">
+              <span>
+                {t("ai.activeRoute", {
+                  decision: formatDecisionProviderLabel(
+                    aiRoutingStatus.decisionProvider,
+                  ),
+                  generative: aiRoutingStatus.generativeProvider,
+                })}
+              </span>
+              <span className="tabular-nums">
+                {t("ai.tokenBreakdown", {
+                  prompt: formatTokenCount(aiRoutingStatus.promptTokens30d ?? 0),
+                  completion: formatTokenCount(
+                    aiRoutingStatus.completionTokens30d ?? 0,
+                  ),
+                })}
+              </span>
+            </div>
           </CardContent>
         </Card>
       )}

@@ -3,14 +3,18 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type {
   AccountAuthMode,
   AccountSummary,
+  CancelOAuthLoginInput,
+  CancelOAuthLoginResult,
   CreateAccountInput,
   DeleteAccountInput,
   DeleteAccountResult,
   ProviderDetection,
+  ReauthorizeAccountInput,
   StartOAuthLoginInput,
   StartOAuthLoginResult,
   TestAccountConnectionInput,
   TestAccountConnectionResult,
+  UpdateAccountInput,
 } from "@/services/transport";
 import { useTuulikTransport } from "@/services/transport/context";
 import { i18n } from "@/lib/i18n";
@@ -42,6 +46,26 @@ interface StartOAuthMetadata {
   providerId: string;
   emailHint?: string;
   clientIdOverride?: string;
+  sessionId?: string;
+}
+
+interface ReauthorizeAccountMetadata {
+  accountId: string;
+  authMode?: AccountAuthMode;
+  imapHost?: string;
+  imapPort?: number;
+  smtpHost?: string;
+  smtpPort?: number;
+}
+
+interface UpdateAccountMetadata {
+  accountId: string;
+  displayName?: string;
+  authMode?: AccountAuthMode;
+  imapHost?: string;
+  imapPort?: number;
+  smtpHost?: string;
+  smtpPort?: number;
 }
 
 export function isDetectableEmail(email: string): boolean {
@@ -288,6 +312,7 @@ export function useStartOAuthLogin() {
         providerId: input.providerId,
         emailHint: input.emailHint,
         clientIdOverride: input.clientIdOverride,
+        sessionId: input.sessionId,
       };
       pendingSecretsRef.current.set(metadata, input.clientSecretOverride);
       pendingCallbacksRef.current.set(metadata, options?.onTokenPayload);
@@ -303,6 +328,173 @@ export function useStartOAuthLogin() {
 
   return {
     startOAuthLogin,
+    isPending,
+    reset,
+  };
+}
+
+export function useCancelOAuthLogin() {
+  const transport = useTuulikTransport();
+  return useMutation<CancelOAuthLoginResult, Error, CancelOAuthLoginInput>({
+    gcTime: 0,
+    mutationFn: async (input) => {
+      if (!transport.cancelOAuthLogin) {
+        return { cancelled: false };
+      }
+      return transport.cancelOAuthLogin(input);
+    },
+  });
+}
+
+export function useReauthorizeAccount() {
+  const transport = useTuulikTransport();
+  const queryClient = useQueryClient();
+  const pendingSecretsRef = useRef<WeakMap<ReauthorizeAccountMetadata, string>>(
+    new WeakMap(),
+  );
+  const inFlightRef = useRef(false);
+
+  const mutation = useMutation<AccountSummary, Error, ReauthorizeAccountMetadata>({
+    gcTime: 0,
+    mutationFn: async (metadata) => {
+      const secret = pendingSecretsRef.current.get(metadata) ?? "";
+      pendingSecretsRef.current.delete(metadata);
+      try {
+        if (!transport.reauthorizeAccount) {
+          throw new Error("Reauthorize is not supported by active transport");
+        }
+        return await transport.reauthorizeAccount({
+          ...metadata,
+          secret,
+        });
+      } catch (error) {
+        throw new Error(
+          sanitizeCredentialError(
+            error,
+            secret,
+            i18n.t("settings:queryErrors.accountAddFailed"),
+          ),
+        );
+      }
+    },
+    onSuccess: async () => {
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: tuulikQueryKeys.accounts() }),
+        queryClient.invalidateQueries({ queryKey: tuulikQueryKeys.credentials() }),
+        queryClient.invalidateQueries({ queryKey: tuulikQueryKeys.daemonStatus() }),
+        queryClient.invalidateQueries({ queryKey: tuulikQueryKeys.folderCountsAll() }),
+      ]);
+    },
+  });
+
+  const { mutateAsync, isPending, reset } = mutation;
+
+  const reauthorizeAccount = useCallback(
+    async (input: ReauthorizeAccountInput): Promise<AccountSummary> => {
+      if (inFlightRef.current) {
+        throw new Error(i18n.t("settings:queryErrors.accountAddInFlight"));
+      }
+      const metadata: ReauthorizeAccountMetadata = {
+        accountId: input.accountId,
+        authMode: input.authMode,
+        imapHost: input.imapHost,
+        imapPort: input.imapPort,
+        smtpHost: input.smtpHost,
+        smtpPort: input.smtpPort,
+      };
+      inFlightRef.current = true;
+      pendingSecretsRef.current.set(metadata, input.secret);
+      try {
+        return await mutateAsync(metadata);
+      } finally {
+        pendingSecretsRef.current.delete(metadata);
+        inFlightRef.current = false;
+      }
+    },
+    [mutateAsync],
+  );
+
+  return {
+    reauthorizeAccount,
+    isPending,
+    reset,
+  };
+}
+
+export function useUpdateAccount() {
+  const transport = useTuulikTransport();
+  const queryClient = useQueryClient();
+  const pendingSecretsRef = useRef<WeakMap<UpdateAccountMetadata, string>>(
+    new WeakMap(),
+  );
+  const inFlightRef = useRef(false);
+
+  const mutation = useMutation<AccountSummary, Error, UpdateAccountMetadata>({
+    gcTime: 0,
+    mutationFn: async (metadata) => {
+      const secret = pendingSecretsRef.current.get(metadata);
+      pendingSecretsRef.current.delete(metadata);
+      try {
+        if (!transport.updateAccount) {
+          throw new Error("Account editing is not supported by active transport");
+        }
+        return await transport.updateAccount({
+          ...metadata,
+          ...(secret ? { secret } : {}),
+        });
+      } catch (error) {
+        throw new Error(
+          sanitizeCredentialError(
+            error,
+            secret,
+            i18n.t("settings:queryErrors.accountAddFailed"),
+          ),
+        );
+      }
+    },
+    onSuccess: async () => {
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: tuulikQueryKeys.accounts() }),
+        queryClient.invalidateQueries({ queryKey: tuulikQueryKeys.credentials() }),
+        queryClient.invalidateQueries({ queryKey: tuulikQueryKeys.daemonStatus() }),
+        queryClient.invalidateQueries({ queryKey: tuulikQueryKeys.folderCountsAll() }),
+        queryClient.invalidateQueries({ queryKey: tuulikQueryKeys.folderSyncStatesAll() }),
+      ]);
+    },
+  });
+
+  const { mutateAsync, isPending, reset } = mutation;
+
+  const updateAccount = useCallback(
+    async (input: UpdateAccountInput): Promise<AccountSummary> => {
+      if (inFlightRef.current) {
+        throw new Error(i18n.t("settings:queryErrors.accountAddInFlight"));
+      }
+      const metadata: UpdateAccountMetadata = {
+        accountId: input.accountId,
+        displayName: input.displayName,
+        authMode: input.authMode,
+        imapHost: input.imapHost,
+        imapPort: input.imapPort,
+        smtpHost: input.smtpHost,
+        smtpPort: input.smtpPort,
+      };
+      inFlightRef.current = true;
+      if (input.secret?.trim()) {
+        pendingSecretsRef.current.set(metadata, input.secret.trim());
+      }
+      try {
+        return await mutateAsync(metadata);
+      } finally {
+        pendingSecretsRef.current.delete(metadata);
+        inFlightRef.current = false;
+      }
+    },
+    [mutateAsync],
+  );
+
+  return {
+    updateAccount,
     isPending,
     reset,
   };

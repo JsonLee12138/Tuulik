@@ -11,13 +11,13 @@ import {
   Loader2Icon,
   MailIcon,
   MoonIcon,
+  PenSquareIcon,
   PlusIcon,
   RefreshCwIcon,
   SearchIcon,
-  ShieldAlertIcon,
+  SparklesIcon,
   SunIcon,
   TagIcon,
-  Trash2Icon,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { Badge } from "@/components/ui/badge";
@@ -57,15 +57,14 @@ export interface CommandPaletteProps {
   onOpenChange: (open: boolean) => void;
   accounts: AccountSummary[];
   categories: CategorySummary[];
-  pendingApprovalCount: number;
   batchMode: boolean;
   onSelectFolderScope: (folder: FolderFilterRole, accountId: string | null) => void;
   onSelectCategory: (categoryId: string) => void;
   onSelectSearchHit: (hit: MessageSearchHit) => void;
+  onOpenCompose?: () => void;
   onOpenAddAccount: () => void;
   onTriggerSync: () => void;
-  onOpenApprovals: () => void;
-  onOpenTrashCleanup?: () => void;
+  onRunBatchTriage?: () => void;
   onOpenAiRouting: () => void;
   onOpenAnalytics?: () => void;
   onOpenNotifications?: () => void;
@@ -86,15 +85,14 @@ export function CommandPalette({
   onOpenChange,
   accounts,
   categories,
-  pendingApprovalCount,
   batchMode,
   onSelectFolderScope,
   onSelectCategory,
   onSelectSearchHit,
+  onOpenCompose,
   onOpenAddAccount,
   onTriggerSync,
-  onOpenApprovals,
-  onOpenTrashCleanup,
+  onRunBatchTriage,
   onOpenAiRouting,
   onOpenAnalytics,
   onOpenNotifications,
@@ -183,6 +181,18 @@ export function CommandPalette({
   };
 
   const quickCommands = [
+    ...(onOpenCompose
+      ? [
+          {
+            id: "compose-mail",
+            label: t("dialogs:commandPalette.commands.compose"),
+            keywords: "写邮件 新邮件 发送 compose new email write",
+            shortcut: "Compose",
+            icon: PenSquareIcon,
+            onSelect: onOpenCompose,
+          },
+        ]
+      : []),
     {
       id: "unified",
       label: t("dialogs:commandPalette.commands.unified"),
@@ -207,25 +217,15 @@ export function CommandPalette({
       icon: RefreshCwIcon,
       onSelect: onTriggerSync,
     },
-    {
-      id: "approvals",
-      label: t("dialogs:commandPalette.commands.approvals"),
-      keywords: "待审批 提案 清理 approvals review",
-      shortcut: t("dialogs:commandPalette.commands.approvalsShortcut", {
-        count: pendingApprovalCount,
-      }),
-      icon: ShieldAlertIcon,
-      onSelect: onOpenApprovals,
-    },
-    ...(onOpenTrashCleanup
+    ...(onRunBatchTriage
       ? [
           {
-            id: "trash-cleanup",
-            label: t("dialogs:commandPalette.commands.trashCleanup"),
-            keywords: "清理 回收站 垃圾箱 批量删除 trash cleanup expunge",
-            shortcut: "Cleanup",
-            icon: Trash2Icon,
-            onSelect: onOpenTrashCleanup,
+            id: "batch-triage",
+            label: t("dialogs:commandPalette.commands.batchTriage"),
+            keywords: "ai 分类 全部 整理 classify triage batch",
+            shortcut: "AI",
+            icon: SparklesIcon,
+            onSelect: onRunBatchTriage,
           },
         ]
       : []),

@@ -731,6 +731,7 @@ fn polish_sprint_ipc_commands_folder_filtering_probe_oauth_and_delete() {
             email_hint: None,
             client_id_override: None,
             client_secret_override: None,
+            session_id: None,
         })
         .expect("oauth clientIdRequired");
     assert_eq!(oauth_req.status, OAuthLoginStatus::ClientIdRequired);
@@ -741,6 +742,7 @@ fn polish_sprint_ipc_commands_folder_filtering_probe_oauth_and_delete() {
             email_hint: None,
             client_id_override: Some("cid-123".to_owned()),
             client_secret_override: None,
+            session_id: None,
         })
         .expect("oauth ok");
     assert_eq!(oauth_ok.status, OAuthLoginStatus::Authorized);

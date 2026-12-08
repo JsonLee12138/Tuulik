@@ -510,6 +510,7 @@ impl DaemonServerHandle {
     }
 
     fn stop_inner(&mut self) {
+        self.dispatcher.shutdown_laya();
         if let Some(sup) = &self.supervisor_handle {
             sup.shutdown();
         }
@@ -843,18 +844,28 @@ impl DaemonServer {
         )
         .with_sync_executor(default_executor)
         .with_quick_reply_executor(quick_reply_executor)
+        .with_attachment_cache_dir(config.data_dir.join("attachments"))
         .with_connection_tester(default_connection_tester)
         .with_distill_scheduler(distill_scheduler)
         .with_approval_gui_launcher(approval_gui_launcher);
         if let Some(acp) = acp_dispatcher {
             raw_dispatcher = raw_dispatcher.with_acp_dispatcher(acp);
         }
-        if let Some(sup) = supervisor_handle.clone() {
-            raw_dispatcher = raw_dispatcher.with_supervisor(sup);
+        let laya_bus = if let Some(sup) = supervisor_handle.clone() {
+            raw_dispatcher = raw_dispatcher.with_supervisor(sup.clone());
+            sup.event_bus().clone()
         } else {
-            raw_dispatcher = raw_dispatcher
-                .with_event_bus(approval_scheduler.event_bus().clone());
-        }
+            let bus = approval_scheduler.event_bus().clone();
+            raw_dispatcher = raw_dispatcher.with_event_bus(bus.clone());
+            bus
+        };
+        let laya_manager = Arc::new(crate::laya_manager::LayaManager::new(
+            config.data_dir.clone(),
+            service.clone(),
+            Some(laya_bus),
+        ));
+        laya_manager.autostart_if_configured();
+        raw_dispatcher = raw_dispatcher.with_laya_manager(laya_manager);
         if let Some(executor) = config.sync_executor_override {
             raw_dispatcher = raw_dispatcher.with_sync_executor(executor);
         }

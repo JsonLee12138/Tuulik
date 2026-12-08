@@ -46,7 +46,7 @@ pub use imap::{
 pub use mime_decode::{
     decode_bytes_with_charset, decode_bytes_with_fallback,
     decode_header_value_tolerant, decode_hz_gb2312, decode_rfc2231_filename,
-    parse_cn_tolerant_message,
+    extract_attachment_from_rfc5322, parse_cn_tolerant_message,
 };
 pub use mutf7::{
     decode_mutf7, decode_mutf7_lossy, encode_mutf7, normalize_cn_folder_role,
@@ -69,7 +69,9 @@ pub use oauth::{
     build_xoauth2_sasl_response, compute_s256_challenge,
     exchange_authorization_code, exchange_authorization_code_with_id_token,
     extract_email_from_id_token, parse_oauth_callback_request_line,
-    run_oauth_pkce_loopback_flow, run_oauth_pkce_loopback_with_listener,
+    run_oauth_pkce_loopback_flow, run_oauth_pkce_loopback_flow_with_hooks,
+    run_oauth_pkce_loopback_with_listener,
+    run_oauth_pkce_loopback_with_listener_hooks,
     sanitize_oauth_diagnostic_text, verify_oauth_state,
 };
 pub use oauth_builtin::{
@@ -84,13 +86,19 @@ pub use provider::{
     map_generic_folder_role,
 };
 pub use smtp::{
-    BuiltQuickReplyMessage, DEFAULT_SMTP_SEND_TIMEOUT, MAX_QUICK_REPLY_CHARS,
-    MAX_REFERENCES_IDS, QuickReplyMimeInput, SmtpCredentials, SmtpSendOutcome,
-    SmtpSendRequest, build_quick_reply_rfc5322, build_references_header,
-    classify_smtp_oauth_rejection, dot_stuff_smtp_data, format_reply_subject,
-    generate_tuulik_message_id, resolve_quick_reply_recipient,
-    sanitize_smtp_error_text, send_smtp_message_with_deadline,
-    send_smtp_on_connected_stream, validate_single_email_address,
+    BuiltComposeMessage, BuiltQuickReplyMessage, ComposeAttachmentPart,
+    ComposeMimeInput, DEFAULT_SMTP_SEND_TIMEOUT, MAX_COMPOSE_ATTACHMENTS_BYTES,
+    MAX_QUICK_REPLY_CHARS, MAX_REFERENCES_IDS, QuickReplyMimeInput,
+    SmtpCredentials, SmtpSendOutcome, SmtpSendRequest, build_compose_rfc5322,
+    build_quick_reply_rfc5322, build_references_header,
+    classify_smtp_oauth_rejection, dot_stuff_smtp_data,
+    encode_bytes_base64_wrapped, encode_rfc2047_utf8_base64,
+    encode_utf8_base64_body, format_reply_subject, format_rfc5322_date_utc,
+    generate_tuulik_message_id, normalize_message_id, reject_header_injection,
+    resolve_quick_reply_recipient, sanitize_smtp_error_text,
+    send_smtp_message_many_with_deadline, send_smtp_message_with_deadline,
+    send_smtp_on_connected_stream, send_smtp_on_connected_stream_many,
+    validate_single_email_address,
 };
 pub use transport::{
     AsyncMailTransport, BasicSyncEngine, BoxMailFuture, DiscoveredFolder,

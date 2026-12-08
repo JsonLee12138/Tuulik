@@ -263,12 +263,27 @@ impl SyncErrorNotifier {
             return false;
         }
 
+        let target = (kind == SyncErrorKind::AuthExpired).then(|| {
+            tuulik_core::NotificationTarget {
+                kind: tuulik_core::NotificationTargetKind::Account,
+                account_id: Some(account_id.to_owned()),
+                folder_role: None,
+                category_id: None,
+                message_id: None,
+                action_intent: Some(
+                    tuulik_core::NotificationActionIntent::ReauthorizeAccount,
+                ),
+                digest_batch_id: None,
+                failed_reply_id: None,
+            }
+        });
+
         let payload = NotificationPayload {
             title,
             body: clean_msg,
             urgency: Urgency::Instant,
             otp_code: None,
-            target: None,
+            target,
             thread_group_id: Some(format!("sync-error:{account_id}")),
             silent_delivery: false,
             reply_capable: false,

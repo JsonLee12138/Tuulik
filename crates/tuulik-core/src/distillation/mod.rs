@@ -27,6 +27,17 @@ use crate::service::format_unix_rfc3339;
 use crate::storage::{Storage, parse_db_enum};
 use crate::triage::{EnabledHardRule, L0EvalInput, evaluate_l0_rules};
 
+pub use monthly::{
+    MonthlyCategoryStat, MonthlyCorrectionNote, MonthlyDomainStat,
+    MonthlyProfileContext, MonthlySynthesizedProfile,
+};
+
+pub(crate) fn is_zh_locale(locale: Option<&str>) -> bool {
+    locale
+        .map(str::trim)
+        .is_some_and(|l| l.to_ascii_lowercase().starts_with("zh"))
+}
+
 pub const SECONDS_PER_DAY: i64 = 86_400;
 pub const DAILY_MIN_SAMPLES: usize = 3;
 pub const DAILY_MIN_CONFIDENCE: f64 = 0.90;
@@ -218,21 +229,46 @@ impl Storage {
         current_hhmm: &str,
         now_secs: i64,
     ) -> Result<DistillationRunSummaryDto, CoreError> {
+        self.run_distillation_with_options(
+            tier,
+            approval_policy,
+            current_hhmm,
+            now_secs,
+            None,
+            None,
+        )
+    }
+
+    /// Execute one distillation pass with explicit UI locale formatting and an
+    /// optional L2-synthesized monthly user profile prompt.
+    pub fn run_distillation_with_options(
+        &mut self,
+        tier: DistillationTier,
+        approval_policy: &BatchedApprovalPolicy,
+        current_hhmm: &str,
+        now_secs: i64,
+        locale: Option<&str>,
+        synthesized_profile: Option<&MonthlySynthesizedProfile>,
+    ) -> Result<DistillationRunSummaryDto, CoreError> {
         match tier {
             DistillationTier::Daily => self.run_daily_distillation(
                 approval_policy,
                 current_hhmm,
                 now_secs,
+                locale,
             ),
             DistillationTier::Weekly => self.run_weekly_distillation(
                 approval_policy,
                 current_hhmm,
                 now_secs,
+                locale,
             ),
             DistillationTier::Monthly => self.run_monthly_distillation(
                 approval_policy,
                 current_hhmm,
                 now_secs,
+                locale,
+                synthesized_profile,
             ),
         }
     }
@@ -336,11 +372,11 @@ impl Storage {
 }
 
 pub(crate) fn load_analysis_rows_in_window(
-    tx: &rusqlite::Transaction<'_>,
+    conn: &rusqlite::Connection,
     window_start: i64,
     window_end: i64,
 ) -> Result<Vec<LedgerAnalysisRow>, CoreError> {
-    let mut stmt = tx.prepare(
+    let mut stmt = conn.prepare(
         "SELECT
             ar.message_id,
             ar.from_email,

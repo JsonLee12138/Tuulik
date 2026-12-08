@@ -7,6 +7,11 @@ import {
 } from "@tanstack/react-query";
 import type {
   BatchMessageMutationResult,
+  ComposeDraft,
+  DeleteComposeDraftInput,
+  DeleteComposeDraftResult,
+  DownloadMessageAttachmentInput,
+  DownloadMessageAttachmentResult,
   ListMessagesInput,
   ListMessagesResult,
   MarkMessageReadInput,
@@ -17,7 +22,10 @@ import type {
   MessageSearchHit,
   ReportSpamInput,
   RestoreMessagesInput,
+  SaveComposeDraftInput,
   SearchMessagesInput,
+  SendMailInput,
+  SendMailResult,
   SendQuickReplyInput,
   SendQuickReplyResult,
   SetMessageStarredInput,
@@ -701,6 +709,99 @@ export function useSendQuickReply() {
           }),
         ]);
       }
+    },
+  });
+}
+
+export function useComposeDrafts(enabled = true) {
+  const transport = useTuulikTransport();
+  return useQuery<ComposeDraft[]>({
+    queryKey: tuulikQueryKeys.composeDrafts(),
+    queryFn: async () => {
+      if (!transport.listComposeDrafts) {
+        return [];
+      }
+      return transport.listComposeDrafts();
+    },
+    enabled,
+    staleTime: 10_000,
+  });
+}
+
+export function useSaveComposeDraft() {
+  const transport = useTuulikTransport();
+  const queryClient = useQueryClient();
+
+  return useMutation<ComposeDraft, Error, SaveComposeDraftInput>({
+    mutationFn: async (input) => {
+      if (!transport.saveComposeDraft) {
+        throw new Error("Compose draft storage is not supported by active transport");
+      }
+      return transport.saveComposeDraft(input);
+    },
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({
+        queryKey: tuulikQueryKeys.composeDrafts(),
+      });
+    },
+  });
+}
+
+export function useDeleteComposeDraft() {
+  const transport = useTuulikTransport();
+  const queryClient = useQueryClient();
+
+  return useMutation<DeleteComposeDraftResult, Error, DeleteComposeDraftInput>({
+    mutationFn: async (input) => {
+      if (!transport.deleteComposeDraft) {
+        return { deleted: false };
+      }
+      return transport.deleteComposeDraft(input);
+    },
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({
+        queryKey: tuulikQueryKeys.composeDrafts(),
+      });
+    },
+  });
+}
+
+export function useSendMail() {
+  const transport = useTuulikTransport();
+  const queryClient = useQueryClient();
+
+  return useMutation<SendMailResult, Error, SendMailInput>({
+    mutationFn: async (input) => {
+      if (!transport.sendMail) {
+        throw new Error("Compose send is not supported by active transport");
+      }
+      return transport.sendMail(input);
+    },
+    onSuccess: async () => {
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: tuulikQueryKeys.composeDrafts() }),
+        queryClient.invalidateQueries({ queryKey: tuulikQueryKeys.messages() }),
+        queryClient.invalidateQueries({ queryKey: tuulikQueryKeys.folderCountsAll() }),
+      ]);
+    },
+  });
+}
+
+export function useDownloadMessageAttachment() {
+  const transport = useTuulikTransport();
+
+  return useMutation<
+    DownloadMessageAttachmentResult,
+    Error,
+    DownloadMessageAttachmentInput
+  >({
+    mutationFn: async (input) => {
+      if (!transport.downloadMessageAttachment) {
+        throw new Error(
+          "Attachment download is not supported by active transport",
+        );
+      }
+      return transport.downloadMessageAttachment(input);
     },
   });
 }

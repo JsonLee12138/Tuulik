@@ -1,5 +1,6 @@
 import { ExternalLinkIcon, ShieldCheckIcon } from "lucide-react";
 import { useTranslation } from "react-i18next";
+import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import type { SecretFieldCopy } from "./provider-presets";
 
@@ -7,20 +8,22 @@ export interface PasswordCredentialSectionProps {
   secretInputId: string;
   secret: string;
   secretCopy: SecretFieldCopy;
-  effectiveHelpUrl: string | null;
+  showHelpGuide?: boolean;
   secretError?: string;
   disabled: boolean;
   onChangeSecret: (value: string) => void;
+  onOpenAuthGuide?: () => void;
 }
 
 export function PasswordCredentialSection({
   secretInputId,
   secret,
   secretCopy,
-  effectiveHelpUrl,
+  showHelpGuide = true,
   secretError,
   disabled,
   onChangeSecret,
+  onOpenAuthGuide,
 }: PasswordCredentialSectionProps) {
   const { t } = useTranslation("dialogs");
   return (
@@ -30,16 +33,18 @@ export function PasswordCredentialSection({
           <span className="font-medium text-foreground">
             {secretCopy.guidanceTitle}
           </span>
-          {effectiveHelpUrl && (
-            <a
-              href={effectiveHelpUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex items-center gap-1 text-[11px] font-medium text-primary underline-offset-4 hover:underline"
+          {showHelpGuide && onOpenAuthGuide && (
+            <Button
+              type="button"
+              variant="link"
+              size="xs"
+              disabled={disabled}
+              onClick={onOpenAuthGuide}
+              className="h-auto gap-1 p-0 text-[11px] font-medium text-primary underline-offset-4 hover:underline"
             >
               <span>{t("addAccount.passwordSection.helpLink")}</span>
               <ExternalLinkIcon className="size-3" aria-hidden="true" />
-            </a>
+            </Button>
           )}
         </div>
         <p className="mt-1 leading-relaxed text-muted-foreground">

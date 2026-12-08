@@ -1243,6 +1243,7 @@ async fn live_oauth_login_runner_handles_client_id_required_and_unsupported_prov
             email_hint: Some("alice@gmail.com".to_owned()),
             client_id_override: None,
             client_secret_override: None,
+            session_id: None,
         })
         .await;
     assert_eq!(missing_cid.status, OAuthLoginStatus::ClientIdRequired);
@@ -1254,6 +1255,7 @@ async fn live_oauth_login_runner_handles_client_id_required_and_unsupported_prov
             email_hint: None,
             client_id_override: Some("cid".to_owned()),
             client_secret_override: None,
+            session_id: None,
         })
         .await;
     assert_eq!(unsupported.status, OAuthLoginStatus::Failed);
@@ -1360,6 +1362,7 @@ async fn live_oauth_login_runner_never_mixes_env_secret_with_client_id_override(
             email_hint: Some("alice@outlook.com".to_owned()),
             client_id_override: Some("byo-outlook-cid".to_owned()),
             client_secret_override: None,
+            session_id: None,
         })
         .await;
     assert_eq!(byo_res.status, OAuthLoginStatus::Authorized);
@@ -1371,6 +1374,7 @@ async fn live_oauth_login_runner_never_mixes_env_secret_with_client_id_override(
             email_hint: Some("bob@outlook.com".to_owned()),
             client_id_override: None,
             client_secret_override: None,
+            session_id: None,
         })
         .await;
     assert_eq!(env_res.status, OAuthLoginStatus::Authorized);
@@ -1664,6 +1668,7 @@ async fn live_oauth_login_runner_enforces_four_tier_precedence_orphan_guard_and_
             email_hint: None,
             client_id_override: Some("   ".to_owned()),
             client_secret_override: Some("orphan-secret".to_owned()),
+            session_id: None,
         })
         .await;
     assert_eq!(orphan_res.status, OAuthLoginStatus::Failed);
@@ -1701,6 +1706,7 @@ async fn live_oauth_login_runner_enforces_four_tier_precedence_orphan_guard_and_
             email_hint: Some("alice@gmail.com".to_owned()),
             client_id_override: None,
             client_secret_override: None,
+            session_id: None,
         })
         .await;
     assert_eq!(env_only_res.status, OAuthLoginStatus::Authorized);
@@ -1727,6 +1733,7 @@ async fn live_oauth_login_runner_enforces_four_tier_precedence_orphan_guard_and_
             email_hint: Some("bob@gmail.com".to_owned()),
             client_id_override: None,
             client_secret_override: None,
+            session_id: None,
         })
         .await;
     assert_eq!(builtin_res.status, OAuthLoginStatus::Authorized);
@@ -1777,6 +1784,7 @@ async fn live_oauth_login_runner_enforces_four_tier_precedence_orphan_guard_and_
             email_hint: Some("carol@gmail.com".to_owned()),
             client_id_override: None,
             client_secret_override: None,
+            session_id: None,
         })
         .await;
     assert_eq!(err_res.status, OAuthLoginStatus::Failed);

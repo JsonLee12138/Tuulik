@@ -904,6 +904,41 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> ImapSession<S> {
         })
     }
 
+    /// Fetch the raw RFC 5322 bytes for a single UID (for on-demand
+    /// attachment extraction up to `MAX_IMAP_LITERAL_BYTES`).
+    pub async fn fetch_raw_message_bytes_for_uid(
+        &mut self,
+        uid: u32,
+    ) -> Result<Vec<u8>, MailError> {
+        if uid == 0 {
+            return Err(MailError::Protocol(
+                "refusing raw UID FETCH for invalid UID 0".to_owned(),
+            ));
+        }
+        let cmd = format!("UID FETCH {uid} (BODY.PEEK[])");
+        let mut budget = ReadBudget::batch_default();
+        let outcome = self
+            .run_command_with_budget(&cmd, self.io_timeout, &mut budget)
+            .await?;
+        if !outcome.status.eq_ignore_ascii_case("OK") {
+            return Err(MailError::Protocol(format!(
+                "UID FETCH raw message failed: {} {}",
+                outcome.status, outcome.text
+            )));
+        }
+        for item in outcome.untagged {
+            if let Some(lit) = item.literals.into_iter().find(|l| {
+                let ctx = l.attr_context.to_ascii_uppercase();
+                ctx.contains("BODY") || ctx.contains("RFC822")
+            }) {
+                return Ok(lit.bytes);
+            }
+        }
+        Err(MailError::Protocol(format!(
+            "IMAP server omitted BODY[] literal for UID {uid}"
+        )))
+    }
+
     /// Fetch a single oversized/degraded message using dual literals:
     /// `BODY.PEEK[HEADER]` + `BODY.PEEK[TEXT]<0.262144>`.
     pub async fn fetch_degraded_raw_uid(

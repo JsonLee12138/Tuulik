@@ -19,6 +19,7 @@
     "filterCategory": "Category: {{name}}",
     "filterUnread": "Filter: Unread only",
     "clearFilters": "Clear filters",
+    "emptyTrash": "Empty Trash",
     "newTopBanner": "{{count}} new · Back to top",
     "loadingLabel": "Loading message list",
     "emptyFilteredTitle": "No messages match the current filters",
@@ -119,7 +120,6 @@
     "markRead": "Mark Read",
     "markUnread": "Mark Unread",
     "expunge": "Delete Permanently",
-    "unsubscribeSender": "Unsubscribe",
-    "approvalsQueue": "Approvals"
+    "unsubscribeSender": "Unsubscribe"
   }
 }

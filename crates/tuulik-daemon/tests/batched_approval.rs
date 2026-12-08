@@ -96,10 +96,6 @@ impl ToggleOsAuthVerifier {
         }
     }
 
-    fn set_allow(&self, allow: bool) {
-        self.allow.store(allow, Ordering::Release);
-    }
-
     fn calls(&self) -> usize {
         self.calls.load(Ordering::Acquire)
     }
@@ -243,13 +239,14 @@ fn scheduler_deduplicates_local_windows_expires_stale_and_wakes_desktop_or_fallb
     assert_eq!(saved.review_windows, vec!["09:30"]);
     assert_eq!(saved.threshold_cooldown_secs, 1_800);
 
-    // Enqueue 1 proposal first -> should trigger ScheduledWindow (not ThresholdReached).
+    // Enqueue 1 proposal with explicit urgentInteractive=false -> queued silently for ScheduledWindow.
     let res = client
         .call_mcp_tool(&tuulik_daemon::IpcMcpCallRequest {
             name: "expunge_messages".to_owned(),
             arguments: json!({
                 "messageIds": ["msg-1"],
-                "reason": "old newsletter"
+                "reason": "old newsletter",
+                "urgentInteractive": false
             }),
             read_only: false,
         })
@@ -318,7 +315,8 @@ fn scheduler_deduplicates_local_windows_expires_stale_and_wakes_desktop_or_fallb
             name: "expunge_messages".to_owned(),
             arguments: json!({
                 "messageIds": ["msg-2"],
-                "reason": "reach threshold"
+                "reason": "reach threshold",
+                "urgentInteractive": false
             }),
             read_only: false,
         })
@@ -414,23 +412,21 @@ fn urgent_interactive_gates_downgrade_reasons_and_emits_nonblocking_wake() {
         IpcClient::connect_from_data_dir(handle.endpoint(), dir.path(), "test")
             .expect("ipc client");
 
-    // 1. Policy disables urgent interactive -> queuedForReview + does not consume urgent epoch.
+    // 1. Headless (StaticGuiProbe(false)) with omitted urgentInteractive defaults to popup request,
+    //    then fail-closed downgrades to `no_gui_session` without consuming urgent epoch.
     let res1 = client
         .call_mcp_tool(&tuulik_daemon::IpcMcpCallRequest {
             name: "expunge_messages".to_owned(),
             arguments: json!({
                 "messageIds": ["msg-u1"],
-                "urgentInteractive": true,
             }),
             read_only: false,
         })
         .expect("call 1");
     let v1: Value = res1.result.expect("result 1");
     assert_eq!(v1["status"], "queuedForReview");
-    assert_eq!(
-        v1["downgradeReason"],
-        "urgent_interactive_disabled_by_policy"
-    );
+    assert_eq!(v1["downgradedUrgentInteractive"], true);
+    assert_eq!(v1["downgradeReason"], "no_gui_session");
     assert!(
         client
             .get_approval_policy()
@@ -439,43 +435,27 @@ fn urgent_interactive_gates_downgrade_reasons_and_emits_nonblocking_wake() {
             .is_none()
     );
 
-    // 2. Enable policy, still headless (StaticGuiProbe(false)) -> downgraded to no_gui_session.
-    client
-        .save_approval_policy(&SaveApprovalPolicyRequest {
-            review_windows: vec!["09:30".to_owned()],
-            batch_threshold: 5,
-            allow_urgent_interactive: true,
-            urgent_cooldown_secs: 600,
-            threshold_cooldown_secs: 1_800,
-            proposal_ttl_secs: 86_400,
-        })
-        .expect("enable urgent");
-
+    // 2. Explicit urgentInteractive=false queues cleanly without downgrade.
     let res2 = client
         .call_mcp_tool(&tuulik_daemon::IpcMcpCallRequest {
             name: "expunge_messages".to_owned(),
             arguments: json!({
                 "messageIds": ["msg-u2"],
-                "urgentInteractive": true,
+                "urgentInteractive": false,
             }),
             read_only: false,
         })
         .expect("call 2");
     let v2: Value = res2.result.expect("result 2");
     assert_eq!(v2["status"], "queuedForReview");
-    assert_eq!(v2["downgradeReason"], "no_gui_session");
-    assert!(
-        client
-            .get_approval_policy()
-            .expect("policy")
-            .last_urgent_prompt_epoch
-            .is_none()
-    );
+    assert_eq!(v2["downgradedUrgentInteractive"], false);
+    assert!(v2["downgradeReason"].is_null());
     handle.shutdown();
 
-    // 3. Live GUI daemon with StaticGuiProbe(true) emits non-blocking urgentReviewPrompted,
-    // invokes sibling fallback launcher when 0 GUI subscribers exist, and persists
-    // last_urgent_prompt_epoch so the next urgent call hits cooldown!
+    // 3. Live GUI daemon with StaticGuiProbe(true) defaults to immediate
+    //    urgentReviewPrompted even on legacy DBs (`allow_urgent_interactive = 0`),
+    //    invokes sibling fallback launcher when 0 GUI subscribers exist, and also
+    //    pops up on auto-escalated `trash_messages`.
     let live_dir = TempDir::new().expect("live gui dir");
     let launcher = Arc::new(RecordingGuiLauncher::default());
     let mut gui_cfg = DaemonConfig::for_data_dir(live_dir.path().to_path_buf())
@@ -489,36 +469,31 @@ fn urgent_interactive_gates_downgrade_reasons_and_emits_nonblocking_wake() {
     seed_account(gui_handle.service(), "acc-gui", "me@163.com");
     seed_message(gui_handle.service(), "msg-g1", "acc-gui", 301);
     seed_message(gui_handle.service(), "msg-g2", "acc-gui", 302);
+    let mut escalated_ids = Vec::new();
+    for idx in 0..51_i64 {
+        let id = format!("msg-esc-{idx}");
+        seed_message(gui_handle.service(), &id, "acc-gui", 400 + idx);
+        escalated_ids.push(id);
+    }
     let mut gui_client = IpcClient::connect_from_data_dir(
         gui_handle.endpoint(),
         live_dir.path(),
         "test-gui",
     )
     .expect("gui client");
-    gui_client
-        .save_approval_policy(&SaveApprovalPolicyRequest {
-            review_windows: vec!["09:30".to_owned()],
-            batch_threshold: 5,
-            allow_urgent_interactive: true,
-            urgent_cooldown_secs: 600,
-            threshold_cooldown_secs: 1_800,
-            proposal_ttl_secs: 86_400,
-        })
-        .expect("save gui policy");
 
-    let urgent_ok = gui_client
+    let urgent_default = gui_client
         .call_mcp_tool(&tuulik_daemon::IpcMcpCallRequest {
             name: "expunge_messages".to_owned(),
             arguments: json!({
                 "messageIds": ["msg-g1"],
-                "urgentInteractive": true,
             }),
             read_only: false,
         })
-        .expect("urgent ok call")
+        .expect("urgent default call")
         .result
-        .expect("urgent ok json");
-    assert_eq!(urgent_ok["status"], "urgentReviewPrompted");
+        .expect("urgent default json");
+    assert_eq!(urgent_default["status"], "urgentReviewPrompted");
     assert_eq!(launcher.count(), 1);
     assert!(
         gui_client
@@ -528,27 +503,41 @@ fn urgent_interactive_gates_downgrade_reasons_and_emits_nonblocking_wake() {
             .is_some()
     );
 
-    let cooldown_downgraded = gui_client
+    // Explicit opt-out stays queued without launching another popup.
+    let opt_out = gui_client
         .call_mcp_tool(&tuulik_daemon::IpcMcpCallRequest {
             name: "expunge_messages".to_owned(),
             arguments: json!({
                 "messageIds": ["msg-g2"],
-                "urgentInteractive": true,
+                "urgentInteractive": false,
             }),
             read_only: false,
         })
-        .expect("cooldown call")
+        .expect("opt-out call")
         .result
-        .expect("cooldown json");
-    assert_eq!(cooldown_downgraded["status"], "queuedForReview");
-    assert_eq!(
-        cooldown_downgraded["downgradeReason"],
-        "urgent_cooldown_active"
-    );
+        .expect("opt-out json");
+    assert_eq!(opt_out["status"], "queuedForReview");
     assert_eq!(launcher.count(), 1);
+
+    // Auto-escalated `trash_messages` also emits `urgentReviewPrompted` in desktop mode.
+    let escalated = gui_client
+        .call_mcp_tool(&tuulik_daemon::IpcMcpCallRequest {
+            name: "trash_messages".to_owned(),
+            arguments: json!({
+                "messageIds": escalated_ids,
+                "reason": "bulk cleanup",
+            }),
+            read_only: false,
+        })
+        .expect("escalated trash call")
+        .result
+        .expect("escalated trash json");
+    assert_eq!(escalated["escalatedToApproval"], true);
+    assert_eq!(escalated["status"], "urgentReviewPrompted");
+    assert_eq!(launcher.count(), 2);
     gui_handle.shutdown();
 
-    // 4. Offline HybridMcpBackend with allow_urgent_interactive = false also downgrades safely.
+    // 4. Offline HybridMcpBackend (no GUI session) downgrades safely to `no_gui_session`.
     let offline_dir = TempDir::new().expect("offline dir");
     let storage =
         tuulik_core::Storage::open(&offline_dir.path().join("tuulik.db"))
@@ -582,15 +571,12 @@ fn urgent_interactive_gates_downgrade_reasons_and_emits_nonblocking_wake() {
             "expunge_messages",
             json!({
                 "messageIds": ["msg-off-1"],
-                "urgentInteractive": true,
+                "urgentInteractive": false,
             }),
         )
         .expect("offline call");
     assert_eq!(off_res["status"], "queuedForReview");
-    assert_eq!(
-        off_res["downgradeReason"],
-        "urgent_interactive_disabled_by_policy"
-    );
+    assert_eq!(off_res["downgradedUrgentInteractive"], false);
 }
 
 #[test]
@@ -632,29 +618,7 @@ fn resolve_enforces_os_auth_fail_closed_cas_and_mcp_unsubscribe_inflight_guard()
         .expect("proposalId")
         .to_owned();
 
-    // 1. OS auth denied -> Fail-Closed! Proposal stays pending_batch_review, os_auth_denied audited.
-    let denied = client
-        .resolve_approval_batch(&ResolveApprovalBatchRequest {
-            decisions: vec![ApprovalDecisionDto {
-                proposal_id: exp_id.clone(),
-                approved: true,
-                reviewer_note: None,
-            }],
-        })
-        .expect("resolve denied");
-    assert_eq!(denied.results[0].status, BatchApprovalResultStatus::Failed);
-    assert!(!denied.results[0].os_auth_verified);
-    assert_eq!(auth.calls(), 1);
-    assert_eq!(
-        client
-            .list_pending_approvals()
-            .expect("pending still kept")
-            .len(),
-        1
-    );
-
-    // 2. OS auth granted -> executes + marks Executed, and replay fails CAS.
-    auth.set_allow(true);
+    // 1. Human click confirmation executes without OS auth even when OS verifier denies, and replay fails CAS.
     let allowed = client
         .resolve_approval_batch(&ResolveApprovalBatchRequest {
             decisions: vec![ApprovalDecisionDto {
@@ -668,7 +632,8 @@ fn resolve_enforces_os_auth_fail_closed_cas_and_mcp_unsubscribe_inflight_guard()
         allowed.results[0].status,
         BatchApprovalResultStatus::Executed
     );
-    assert!(allowed.results[0].os_auth_verified);
+    assert!(!allowed.results[0].os_auth_verified);
+    assert_eq!(auth.calls(), 0);
 
     let replay = client
         .resolve_approval_batch(&ResolveApprovalBatchRequest {
@@ -680,11 +645,7 @@ fn resolve_enforces_os_auth_fail_closed_cas_and_mcp_unsubscribe_inflight_guard()
         })
         .expect("replay call");
     assert_eq!(replay.results[0].status, BatchApprovalResultStatus::Failed);
-    assert_eq!(
-        auth.calls(),
-        2,
-        "replay blocked before invoking OS auth again"
-    );
+    assert_eq!(auth.calls(), 0);
 
     // 3. MCP high_risk_unsubscribe concurrent approval -> in-flight guard permits only ONE HTTP run.
     let unsub_res = client

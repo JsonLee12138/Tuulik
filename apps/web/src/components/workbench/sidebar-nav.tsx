@@ -6,18 +6,26 @@ import {
   BellRingIcon,
   ChevronRightIcon,
   CommandIcon,
+  HashIcon,
   InboxIcon,
+  KeyRoundIcon,
+  Loader2Icon,
+  MailIcon,
   MoonIcon,
+  PenSquareIcon,
   PencilIcon,
   PlusIcon,
+  RefreshCwIcon,
   SettingsIcon,
-  ShieldAlertIcon,
+  SparklesIcon,
   StarIcon,
   SunIcon,
   SunMoonIcon,
   Trash2Icon,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
+import type { BatchTriageProgressEvent } from "@/hooks/use-daemon-events";
+import { requestReauthorizeAccount } from "@/hooks/use-daemon-events";
 import { ProviderIcon } from "@/components/icons/provider-icon";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -63,6 +71,7 @@ import { cn } from "@/lib/utils";
 import type {
   AccountSummary,
   AiRoutingStatus,
+  BatchTriageScope,
   CategorySummary,
   DaemonStatus,
   FolderCounts,
@@ -85,9 +94,11 @@ export interface SidebarNavProps {
   onSelectFolderScope: (folder: FolderFilterRole, accountId: string | null) => void;
   onSelectCategory: (categoryId: string) => void;
   onOpenCommandPalette: () => void;
+  onOpenCompose?: () => void;
   onOpenAddAccount: () => void;
-  onOpenApprovals: () => void;
-  onOpenTrashCleanup?: () => void;
+  onEditAccount?: (account: AccountSummary) => void;
+  onSyncAccount?: (account: AccountSummary) => void;
+  onDeleteAccount?: (account: AccountSummary) => void;
   onOpenAiRouting?: () => void;
   onOpenRules?: () => void;
   onCreateCategory?: () => void;
@@ -95,6 +106,11 @@ export interface SidebarNavProps {
   onDeleteCategory?: (category: CategorySummary) => void;
   onOpenNotifications?: () => void;
   onOpenSettings: () => void;
+  batchTriageProgress?: BatchTriageProgressEvent | null;
+  isStartingBatchTriage?: boolean;
+  isBatchTriageRunning?: boolean;
+  onStartBatchTriage?: (scope: BatchTriageScope) => void;
+  onCancelBatchTriage?: () => void;
   onRetryLoad: () => void;
 }
 
@@ -121,6 +137,24 @@ function TuulikMark() {
 
 export const SIDEBAR_EXPANDED_FOLDER_STORAGE_KEY =
   "tuulik.sidebarExpandedFolder";
+export const SIDEBAR_COUNT_MODE_STORAGE_KEY = "tuulik.sidebarCountMode";
+
+type SidebarCountMode = "unread" | "total";
+
+function readInitialCountMode(): SidebarCountMode {
+  if (typeof window === "undefined") {
+    return "unread";
+  }
+  try {
+    const stored = window.localStorage.getItem(SIDEBAR_COUNT_MODE_STORAGE_KEY);
+    if (stored === "total" || stored === "unread") {
+      return stored;
+    }
+  } catch {
+    // Ignore storage read errors.
+  }
+  return "unread";
+}
 
 function readInitialExpandedFolder(): FolderFilterRole | null {
   if (typeof window === "undefined") {
@@ -151,13 +185,30 @@ function readInitialExpandedFolder(): FolderFilterRole | null {
 function getFolderRootCount(
   folderCounts: FolderCounts | undefined,
   role: FolderFilterRole,
+  countMode: SidebarCountMode,
 ): number | undefined {
   if (!folderCounts) {
     return undefined;
   }
+  if (countMode === "unread") {
+    switch (role) {
+      case "inbox":
+        return folderCounts.inboxUnread;
+      case "starred":
+        return folderCounts.starredUnread ?? folderCounts.starredTotal;
+      case "archive":
+        return folderCounts.archiveUnread ?? folderCounts.archiveTotal;
+      case "spam":
+        return folderCounts.spamUnread ?? folderCounts.spamTotal;
+      case "trash":
+        return folderCounts.trashUnread ?? folderCounts.trashTotal;
+      default:
+        return undefined;
+    }
+  }
   switch (role) {
     case "inbox":
-      return folderCounts.inboxUnread;
+      return folderCounts.inboxTotal;
     case "starred":
       return folderCounts.starredTotal;
     case "archive":
@@ -175,14 +226,31 @@ function getAccountFolderCount(
   folderCounts: FolderCounts | undefined,
   accountId: string,
   role: FolderFilterRole,
+  countMode: SidebarCountMode,
 ): number | undefined {
   if (!folderCounts?.byAccount) {
     return undefined;
   }
   const bucket = folderCounts.byAccount[accountId];
+  if (countMode === "unread") {
+    switch (role) {
+      case "inbox":
+        return bucket?.inboxUnread ?? 0;
+      case "starred":
+        return bucket?.starredUnread ?? bucket?.starredTotal ?? 0;
+      case "archive":
+        return bucket?.archiveUnread ?? bucket?.archiveTotal ?? 0;
+      case "spam":
+        return bucket?.spamUnread ?? bucket?.spamTotal ?? 0;
+      case "trash":
+        return bucket?.trashUnread ?? bucket?.trashTotal ?? 0;
+      default:
+        return undefined;
+    }
+  }
   switch (role) {
     case "inbox":
-      return bucket?.inboxUnread ?? 0;
+      return bucket?.inboxTotal ?? 0;
     case "starred":
       return bucket?.starredTotal ?? 0;
     case "archive":
@@ -203,7 +271,7 @@ export function SidebarNav({
   categories,
   categoriesLoading,
   categoriesError,
-  daemonStatus,
+  daemonStatus: _daemonStatus,
   aiRoutingStatus: _aiRoutingStatus,
   selectedAccountId,
   selectedCategoryId,
@@ -212,9 +280,11 @@ export function SidebarNav({
   onSelectFolderScope,
   onSelectCategory,
   onOpenCommandPalette,
+  onOpenCompose,
   onOpenAddAccount,
-  onOpenApprovals,
-  onOpenTrashCleanup,
+  onEditAccount,
+  onSyncAccount,
+  onDeleteAccount,
   onOpenAiRouting: _onOpenAiRouting,
   onOpenRules: _onOpenRules,
   onCreateCategory,
@@ -222,6 +292,11 @@ export function SidebarNav({
   onDeleteCategory,
   onOpenNotifications,
   onOpenSettings,
+  batchTriageProgress = null,
+  isStartingBatchTriage = false,
+  isBatchTriageRunning = false,
+  onStartBatchTriage,
+  onCancelBatchTriage,
   onRetryLoad: _onRetryLoad,
 }: SidebarNavProps) {
   const { t } = useTranslation(["folders", "categories", "sync"]);
@@ -231,7 +306,20 @@ export function SidebarNav({
   const [expandedFolder, setExpandedFolder] = useState<FolderFilterRole | null>(
     () => readInitialExpandedFolder(),
   );
-  const pendingApprovalCount = daemonStatus?.pendingApprovalCount ?? 0;
+  const [countMode, setCountMode] = useState<SidebarCountMode>(() =>
+    readInitialCountMode(),
+  );
+  const [batchTriageExpanded, setBatchTriageExpanded] = useState(false);
+
+  const toggleCountMode = () => {
+    const next: SidebarCountMode = countMode === "unread" ? "total" : "unread";
+    setCountMode(next);
+    try {
+      window.localStorage.setItem(SIDEBAR_COUNT_MODE_STORAGE_KEY, next);
+    } catch {
+      // Ignore storage write errors.
+    }
+  };
   const nextThemeAria =
     preference === "light"
       ? t("folders:sidebar.switchDark")
@@ -325,34 +413,91 @@ export function SidebarNav({
           </div>
         </div>
 
-        <Tooltip>
-          <TooltipTrigger
-            render={
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                onClick={onOpenCommandPalette}
-                className="h-8 w-full justify-between bg-background/80 px-2.5 text-xs font-normal text-muted-foreground hover:text-foreground group-data-[collapsible=icon]:size-8 group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:px-0"
-              />
-            }
-          >
-            <span className="flex items-center gap-1.5 truncate group-data-[collapsible=icon]:gap-0">
-              <CommandIcon className="size-3.5 shrink-0" aria-hidden="true" />
-              <span className="truncate group-data-[collapsible=icon]:sr-only">
-                {t("folders:sidebar.commandPalette")}
+        <div className="flex items-center gap-1 group-data-[collapsible=icon]:flex-col group-data-[collapsible=icon]:gap-1.5">
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={onOpenCommandPalette}
+                  className="h-8 min-w-0 flex-1 justify-between bg-background/80 px-2.5 text-xs font-normal text-muted-foreground hover:text-foreground group-data-[collapsible=icon]:size-8 group-data-[collapsible=icon]:flex-none group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:px-0"
+                />
+              }
+            >
+              <span className="flex items-center gap-1.5 truncate group-data-[collapsible=icon]:gap-0">
+                <CommandIcon className="size-3.5 shrink-0" aria-hidden="true" />
+                <span className="truncate group-data-[collapsible=icon]:sr-only">
+                  {t("folders:sidebar.commandPalette")}
+                </span>
               </span>
-            </span>
-            {!isCollapsed && (
-              <Kbd className="h-5 px-1.5 text-[10px] group-data-[collapsible=icon]:hidden">
-                ⌘K
-              </Kbd>
-            )}
-          </TooltipTrigger>
-          <TooltipContent side="right" hidden={!isCollapsed}>
-            {t("folders:sidebar.commandPaletteTooltip")}
-          </TooltipContent>
-        </Tooltip>
+              {!isCollapsed && (
+                <Kbd className="h-5 px-1.5 text-[10px] group-data-[collapsible=icon]:hidden">
+                  ⌘K
+                </Kbd>
+              )}
+            </TooltipTrigger>
+            <TooltipContent side="right" hidden={!isCollapsed}>
+              {t("folders:sidebar.commandPaletteTooltip")}
+            </TooltipContent>
+          </Tooltip>
+
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="icon-sm"
+                  aria-label={
+                    countMode === "unread"
+                      ? t("folders:sidebar.countModeUnread")
+                      : t("folders:sidebar.countModeTotal")
+                  }
+                  aria-pressed={countMode === "total"}
+                  onClick={toggleCountMode}
+                  className="size-8 shrink-0 bg-background/80 text-muted-foreground hover:text-foreground"
+                />
+              }
+            >
+              {countMode === "unread" ? (
+                <MailIcon className="size-3.5" aria-hidden="true" />
+              ) : (
+                <HashIcon className="size-3.5" aria-hidden="true" />
+              )}
+            </TooltipTrigger>
+            <TooltipContent side={isCollapsed ? "right" : "bottom"}>
+              {countMode === "unread"
+                ? t("folders:sidebar.countModeUnread")
+                : t("folders:sidebar.countModeTotal")}
+            </TooltipContent>
+          </Tooltip>
+        </div>
+
+        {onOpenCompose && (
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <Button
+                  type="button"
+                  variant="default"
+                  size="sm"
+                  onClick={onOpenCompose}
+                  className="h-8 w-full justify-center gap-1.5 text-xs font-medium group-data-[collapsible=icon]:size-8 group-data-[collapsible=icon]:px-0"
+                />
+              }
+            >
+              <PenSquareIcon className="size-3.5 shrink-0" aria-hidden="true" />
+              <span className="truncate group-data-[collapsible=icon]:sr-only">
+                {t("folders:sidebar.compose")}
+              </span>
+            </TooltipTrigger>
+            <TooltipContent side="right" hidden={!isCollapsed}>
+              {t("folders:sidebar.composeTooltip")}
+            </TooltipContent>
+          </Tooltip>
+        )}
       </SidebarHeader>
 
       <SidebarContent className="min-h-0 overflow-hidden">
@@ -386,14 +531,22 @@ export function SidebarNav({
                       selectedAccountId === null &&
                       selectedCategoryId === null;
                     const isExpanded = !isCollapsed && expandedFolder === folder.role;
-                    const count = getFolderRootCount(folderCounts, folder.role);
+                    const count = getFolderRootCount(
+                      folderCounts,
+                      folder.role,
+                      countMode,
+                    );
                     const folderLabel = getLocalizedFolderLabel(folder.role);
                     const tooltipLabel =
                       typeof count === "number" && count > 0
                         ? folder.role === "inbox"
-                          ? t("folders:sidebar.unifiedInboxTooltipUnread", {
-                              count,
-                            })
+                          ? countMode === "unread"
+                            ? t("folders:sidebar.unifiedInboxTooltipUnread", {
+                                count,
+                              })
+                            : t("folders:sidebar.unifiedInboxTooltipTotal", {
+                                count,
+                              })
                           : t("folders:sidebar.folderTooltipCount", {
                               label: folderLabel,
                               count,
@@ -529,9 +682,10 @@ export function SidebarNav({
                                     folderCounts,
                                     account.id,
                                     folder.role,
+                                    countMode,
                                   );
-                                  return (
-                                    <SidebarMenuSubItem key={account.id}>
+                                  const accountSubRow = (
+                                    <SidebarMenuSubItem className="flex items-center gap-1">
                                       <SidebarMenuSubButton
                                         render={<button type="button" />}
                                         size="sm"
@@ -551,7 +705,7 @@ export function SidebarNav({
                                         onClick={() =>
                                           onSelectFolderScope(folder.role, account.id)
                                         }
-                                        className="h-auto min-h-8 w-full justify-start gap-2 px-2 py-1 text-left"
+                                        className="h-auto min-h-8 min-w-0 flex-1 justify-start gap-2 px-2 py-1 text-left"
                                       >
                                         <span className="relative flex size-4 shrink-0 items-center justify-center">
                                           <ProviderIcon
@@ -592,7 +746,87 @@ export function SidebarNav({
                                           </div>
                                         )}
                                       </SidebarMenuSubButton>
+                                      {account.syncStatus === "authExpired" && (
+                                        <Button
+                                          type="button"
+                                          variant="ghost"
+                                          size="icon-xs"
+                                          title={t("settings:accounts.reauthorize")}
+                                          aria-label={t(
+                                            "settings:accounts.reauthorizeAria",
+                                            { email: account.email },
+                                          )}
+                                          onClick={() =>
+                                            requestReauthorizeAccount(
+                                              account.id,
+                                              account.lastError,
+                                            )
+                                          }
+                                          className="size-6 shrink-0 text-destructive hover:bg-destructive/10 hover:text-destructive"
+                                        >
+                                          <KeyRoundIcon
+                                            className="size-3"
+                                            aria-hidden="true"
+                                          />
+                                        </Button>
+                                      )}
                                     </SidebarMenuSubItem>
+                                  );
+
+                                  return (
+                                    <ContextMenu key={account.id}>
+                                      <ContextMenuTrigger
+                                        render={<div className="w-full" />}
+                                      >
+                                        {accountSubRow}
+                                      </ContextMenuTrigger>
+                                      <ContextMenuContent>
+                                        {onEditAccount && (
+                                          <ContextMenuItem
+                                            onClick={() => onEditAccount(account)}
+                                          >
+                                            <PencilIcon aria-hidden="true" />
+                                            <span>
+                                              {t("folders:sidebar.contextMenu.edit")}
+                                            </span>
+                                          </ContextMenuItem>
+                                        )}
+                                        {onSyncAccount && (
+                                          <ContextMenuItem
+                                            onClick={() => onSyncAccount(account)}
+                                          >
+                                            <RefreshCwIcon aria-hidden="true" />
+                                            <span>
+                                              {t("folders:sidebar.contextMenu.sync")}
+                                            </span>
+                                          </ContextMenuItem>
+                                        )}
+                                        <ContextMenuItem
+                                          onClick={() =>
+                                            requestReauthorizeAccount(
+                                              account.id,
+                                              account.lastError,
+                                            )
+                                          }
+                                        >
+                                          <KeyRoundIcon aria-hidden="true" />
+                                          <span>
+                                            {t("folders:sidebar.contextMenu.reauthorize")}
+                                          </span>
+                                        </ContextMenuItem>
+                                        {onDeleteAccount && (
+                                          <ContextMenuItem
+                                            variant="destructive"
+                                            onClick={() => onDeleteAccount(account)}
+                                          >
+                                            <Trash2Icon aria-hidden="true" />
+                                            <span>
+                                              {t("folders:sidebar.contextMenu.delete")}
+                                            </span>
+                                          </ContextMenuItem>
+                                        )}
+                                      </ContextMenuContent>
+                                    </ContextMenu>
                                   );
                                 })}
                             </SidebarMenuSub>
@@ -680,14 +914,26 @@ export function SidebarNav({
                         category.name,
                       );
                       const canDeleteCategory = (categories?.length ?? 0) > 1;
+                      const categoryDisplayCount =
+                        countMode === "unread"
+                          ? category.unreadCount
+                          : category.totalCount;
                       const categoryButton = (
                         <SidebarMenuButton
                           isActive={isActive}
-                          tooltip={t("folders:sidebar.categoryTooltip", {
-                            name: categoryLabel,
-                            urgency: urgency.shortLabel,
-                            count: category.unreadCount,
-                          })}
+                          tooltip={
+                            countMode === "unread"
+                              ? t("folders:sidebar.categoryTooltip", {
+                                  name: categoryLabel,
+                                  urgency: urgency.shortLabel,
+                                  count: categoryDisplayCount,
+                                })
+                              : t("folders:sidebar.categoryTooltipTotal", {
+                                  name: categoryLabel,
+                                  urgency: urgency.shortLabel,
+                                  count: categoryDisplayCount,
+                                })
+                          }
                           onClick={() => onSelectCategory(category.id)}
                           className={cn(
                             "h-8.5 w-full gap-2 px-2.5 group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:gap-0",
@@ -722,13 +968,20 @@ export function SidebarNav({
                                 {urgency.shortLabel}
                               </Badge>
                               <span
-                                aria-label={t("folders:sidebar.categoryUnreadAria", {
-                                  name: categoryLabel,
-                                  count: category.unreadCount,
-                                })}
+                                aria-label={
+                                  countMode === "unread"
+                                    ? t("folders:sidebar.categoryUnreadAria", {
+                                        name: categoryLabel,
+                                        count: categoryDisplayCount,
+                                      })
+                                    : t("folders:sidebar.categoryTotalAria", {
+                                        name: categoryLabel,
+                                        count: categoryDisplayCount,
+                                      })
+                                }
                                 className="w-5 shrink-0 text-right text-[11px] tabular-nums text-muted-foreground"
                               >
-                                {category.unreadCount}
+                                {categoryDisplayCount}
                               </span>
                             </>
                           )}
@@ -861,61 +1114,189 @@ export function SidebarNav({
       {/* Governance & AI Engine Entries */}
       <SidebarFooter className="gap-1 border-t border-sidebar-border p-2 group-data-[collapsible=icon]:items-center">
         <SidebarMenu className="group-data-[collapsible=icon]:items-center">
-          {onOpenTrashCleanup && (
-            <SidebarMenuItem>
-              <SidebarMenuButton
-                tooltip={t("folders:sidebar.trashCleanupTooltip")}
-                onClick={onOpenTrashCleanup}
-                className="h-8.5 justify-between px-2.5 group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:gap-0"
-              >
-                <Trash2Icon
-                  className="size-4 shrink-0 text-muted-foreground"
-                  aria-hidden="true"
-                />
-                <span className="min-w-0 flex-1 truncate text-xs font-medium group-data-[collapsible=icon]:sr-only">
-                  {t("folders:sidebar.trashCleanup")}
-                </span>
-              </SidebarMenuButton>
-            </SidebarMenuItem>
-          )}
-
-          <SidebarMenuItem>
-            <SidebarMenuButton
-              tooltip={
-                pendingApprovalCount > 0
-                  ? t("folders:sidebar.approvalsTooltipCount", {
-                      count: pendingApprovalCount,
-                    })
-                  : t("folders:sidebar.approvals")
-              }
-              onClick={onOpenApprovals}
-              className="h-8.5 justify-between px-2.5 group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:gap-0"
+          {onStartBatchTriage && (
+            <Collapsible.Root
+              open={!isCollapsed && batchTriageExpanded}
+              onOpenChange={setBatchTriageExpanded}
+              render={(props) => <SidebarMenuItem {...props} />}
             >
-              <span className="relative flex size-4 shrink-0 items-center justify-center">
-                <ShieldAlertIcon
-                  className="size-4 shrink-0 text-amber-600 dark:text-amber-400"
-                  aria-hidden="true"
-                />
-                {isCollapsed && pendingApprovalCount > 0 && (
-                  <span
-                    aria-hidden="true"
-                    className="absolute -top-0.5 -right-0.5 size-1.5 rounded-full bg-amber-500 ring-2 ring-sidebar"
-                  />
-                )}
-              </span>
-              <span className="min-w-0 flex-1 truncate text-xs font-medium group-data-[collapsible=icon]:sr-only">
-                {t("folders:sidebar.approvals")}
-              </span>
-              {!isCollapsed && (
-                <Badge
-                  variant={pendingApprovalCount > 0 ? "default" : "secondary"}
-                  className="h-5 min-w-5 justify-center rounded-full px-1.5 text-[11px] tabular-nums"
+              {isCollapsed ? (
+                <SidebarMenuButton
+                  tooltip={t("sync:toolbar.batchTriageTooltip")}
+                  disabled={isStartingBatchTriage || isBatchTriageRunning}
+                  onClick={() => onStartBatchTriage("unclassified")}
+                  className="h-8.5 justify-center gap-0 px-2.5"
                 >
-                  {pendingApprovalCount}
-                </Badge>
+                  {isStartingBatchTriage || isBatchTriageRunning ? (
+                    <Loader2Icon
+                      className="size-4 shrink-0 animate-spin text-primary"
+                      aria-hidden="true"
+                    />
+                  ) : (
+                    <SparklesIcon
+                      className="size-4 shrink-0 text-primary"
+                      aria-hidden="true"
+                    />
+                  )}
+                  <span className="sr-only">
+                    {t("sync:toolbar.batchTriageButton")}
+                  </span>
+                </SidebarMenuButton>
+              ) : (
+                <div
+                  data-sidebar-batch-triage=""
+                  className="flex h-8.5 w-full min-w-0 items-center rounded-md px-2.5 text-sm transition-colors hover:bg-sidebar-accent hover:text-sidebar-accent-foreground"
+                >
+                  <Collapsible.Trigger
+                    type="button"
+                    data-batch-triage-toggle=""
+                    aria-expanded={batchTriageExpanded}
+                    className="flex h-full min-w-0 flex-1 items-center gap-2 bg-transparent text-left outline-hidden"
+                  >
+                    {isStartingBatchTriage || isBatchTriageRunning ? (
+                      <Loader2Icon
+                        className="size-4 shrink-0 animate-spin text-primary"
+                        aria-hidden="true"
+                      />
+                    ) : (
+                      <SparklesIcon
+                        className="size-4 shrink-0 text-primary"
+                        aria-hidden="true"
+                      />
+                    )}
+                    <span className="min-w-0 flex-1 truncate text-xs font-medium">
+                      {t("sync:toolbar.batchTriageButton")}
+                    </span>
+                    {batchTriageProgress && (
+                      <Badge
+                        variant="secondary"
+                        className="h-4.5 px-1.5 text-[10px] tabular-nums"
+                      >
+                        {batchTriageProgress.processed}/{batchTriageProgress.total}
+                      </Badge>
+                    )}
+                    <ChevronRightIcon
+                      aria-hidden="true"
+                      className={cn(
+                        "size-3.5 shrink-0 text-muted-foreground transition-transform duration-150",
+                        batchTriageExpanded && "rotate-90",
+                      )}
+                    />
+                  </Collapsible.Trigger>
+                </div>
               )}
-            </SidebarMenuButton>
-          </SidebarMenuItem>
+
+              {!isCollapsed && (
+                <Collapsible.Panel>
+                  <SidebarMenuSub className="mr-0 pr-0">
+                    <SidebarMenuSubItem>
+                      <SidebarMenuSubButton
+                        render={
+                          <button
+                            type="button"
+                            disabled={
+                              isStartingBatchTriage || isBatchTriageRunning
+                            }
+                          />
+                        }
+                        title={t("sync:toolbar.batchTriageUnclassifiedDesc")}
+                        onClick={() => onStartBatchTriage("unclassified")}
+                        className="h-7.5 w-full text-xs disabled:pointer-events-none disabled:opacity-50"
+                      >
+                        <span className="truncate">
+                          {t("sync:toolbar.batchTriageUnclassified")}
+                        </span>
+                      </SidebarMenuSubButton>
+                    </SidebarMenuSubItem>
+                    <SidebarMenuSubItem>
+                      <SidebarMenuSubButton
+                        render={
+                          <button
+                            type="button"
+                            disabled={
+                              isStartingBatchTriage || isBatchTriageRunning
+                            }
+                          />
+                        }
+                        title={t("sync:toolbar.batchTriageUnreadDesc")}
+                        onClick={() => onStartBatchTriage("unread")}
+                        className="h-7.5 w-full text-xs disabled:pointer-events-none disabled:opacity-50"
+                      >
+                        <span className="truncate">
+                          {t("sync:toolbar.batchTriageUnread")}
+                        </span>
+                      </SidebarMenuSubButton>
+                    </SidebarMenuSubItem>
+                    <SidebarMenuSubItem>
+                      <SidebarMenuSubButton
+                        render={
+                          <button
+                            type="button"
+                            disabled={
+                              isStartingBatchTriage || isBatchTriageRunning
+                            }
+                          />
+                        }
+                        title={t("sync:toolbar.batchTriageAllDesc")}
+                        onClick={() => onStartBatchTriage("all")}
+                        className="h-7.5 w-full text-xs disabled:pointer-events-none disabled:opacity-50"
+                      >
+                        <span className="truncate">
+                          {t("sync:toolbar.batchTriageAll")}
+                        </span>
+                      </SidebarMenuSubButton>
+                    </SidebarMenuSubItem>
+                  </SidebarMenuSub>
+                </Collapsible.Panel>
+              )}
+
+              {!isCollapsed && batchTriageProgress && (
+                <div
+                  role="status"
+                  aria-live="polite"
+                  className="mx-1 mt-1 space-y-1 rounded-md border border-primary/25 bg-primary/5 px-2 py-1.5 text-[11px]"
+                >
+                  <div className="flex items-center justify-between gap-1">
+                    <span className="min-w-0 flex-1 truncate text-foreground">
+                      {t("sync:toolbar.batchTriageProgress", {
+                        processed: batchTriageProgress.processed,
+                        total: batchTriageProgress.total,
+                        succeeded: batchTriageProgress.succeeded,
+                      })}
+                    </span>
+                    {onCancelBatchTriage && (
+                      <button
+                        type="button"
+                        onClick={onCancelBatchTriage}
+                        className="shrink-0 text-[10px] font-medium text-muted-foreground hover:text-foreground"
+                      >
+                        {t("sync:toolbar.batchTriageCancel")}
+                      </button>
+                    )}
+                  </div>
+                  <div className="h-1 w-full overflow-hidden rounded-full bg-muted">
+                    <div
+                      className="h-full rounded-full bg-primary transition-all"
+                      style={{
+                        width: `${
+                          batchTriageProgress.total > 0
+                            ? Math.min(
+                                100,
+                                Math.round(
+                                  (batchTriageProgress.processed /
+                                    batchTriageProgress.total) *
+                                    100,
+                                ),
+                              )
+                            : 0
+                        }%`,
+                      }}
+                    />
+                  </div>
+                </div>
+              )}
+            </Collapsible.Root>
+          )}
 
           <SidebarMenuItem>
             <SidebarMenuButton

@@ -19,6 +19,7 @@
     "filterCategory": "分类：{{name}}",
     "filterUnread": "状态：仅未读",
     "clearFilters": "清除筛选",
+    "emptyTrash": "清理回收站",
     "newTopBanner": "新增 {{count}} 封 · 回到顶部",
     "loadingLabel": "邮件列表加载中",
     "emptyFilteredTitle": "当前筛选下没有匹配的邮件",
@@ -119,7 +120,6 @@
     "markRead": "标为已读",
     "markUnread": "标为未读",
     "expunge": "彻底删除",
-    "unsubscribeSender": "退订发件人",
-    "approvalsQueue": "审批队列"
+    "unsubscribeSender": "退订发件人"
   }
 }

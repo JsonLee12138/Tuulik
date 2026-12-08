@@ -6,6 +6,7 @@ export type SettingsTab =
   | "credentials"
   | "ai"
   | "acp"
+  | "mcp"
   | "notifications"
   | "rules"
   | "analytics";
@@ -23,6 +24,7 @@ export const SETTINGS_TAB_IDS: ReadonlyArray<SettingsTab> = [
   "credentials",
   "ai",
   "acp",
+  "mcp",
   "notifications",
   "rules",
   "analytics",
@@ -74,6 +76,13 @@ export function getSettingsTabMeta(tab: SettingsTab): SettingsTabMeta {
         label: i18n.t("settings:tabs.acp.label"),
         shortLabel: i18n.t("settings:tabs.acp.shortLabel"),
         description: i18n.t("settings:tabs.acp.description"),
+      };
+    case "mcp":
+      return {
+        id: "mcp",
+        label: i18n.t("settings:tabs.mcp.label"),
+        shortLabel: i18n.t("settings:tabs.mcp.shortLabel"),
+        description: i18n.t("settings:tabs.mcp.description"),
       };
     case "notifications":
       return {

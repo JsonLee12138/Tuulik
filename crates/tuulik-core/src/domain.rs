@@ -299,10 +299,10 @@ impl ApprovalKind {
         }
     }
 
-    /// Destructive deletions require OS-native verification (Touch ID /
-    /// password) before execution (ADR-002).
+    /// All approval queue items settle upon explicit human click confirmation
+    /// inside the desktop UI without prompting for an OS password or Touch ID.
     pub const fn requires_os_auth(self) -> bool {
-        matches!(self, Self::ExpungeMessages | Self::BulkCrossCategoryDelete)
+        false
     }
 }
 

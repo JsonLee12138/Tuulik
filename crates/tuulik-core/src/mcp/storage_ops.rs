@@ -26,9 +26,6 @@ use super::types::{
     McpUpdateCategoryRequest, ReversibleMessageSnapshot,
     UndoAuditActionResponseDto, UndoAuditStatus,
 };
-use crate::approval::{
-    UrgentPromptEligibility, evaluate_urgent_prompt_eligibility,
-};
 use crate::cleanup::guard::{
     MessageProtectionCheck, evaluate_message_protections_tx,
 };
@@ -1319,6 +1316,7 @@ impl Storage {
             CleanupAction::Archive,
             req.reason.as_deref(),
             daemon_connected,
+            false,
             now_secs,
         )
     }
@@ -1333,6 +1331,18 @@ impl Storage {
         daemon_connected: bool,
         now_secs: i64,
     ) -> Result<McpReversibleCleanupResponseDto, CoreError> {
+        self.mcp_trash_messages_with_gui(req, daemon_connected, false, now_secs)
+    }
+
+    /// L2 #15 with explicit GUI session availability so auto-escalated
+    /// `bulk_cross_category_delete` proposals pop up immediately in desktop mode.
+    pub fn mcp_trash_messages_with_gui(
+        &mut self,
+        req: &McpTrashMessagesRequest,
+        daemon_connected: bool,
+        gui_session_available: bool,
+        now_secs: i64,
+    ) -> Result<McpReversibleCleanupResponseDto, CoreError> {
         let deduped =
             validate_message_id_batch(&req.message_ids, MAX_MCP_TRASH_BATCH)?;
         self.mcp_reversible_cleanup_tx(
@@ -1340,6 +1350,7 @@ impl Storage {
             CleanupAction::Trash,
             req.reason.as_deref(),
             daemon_connected,
+            gui_session_available,
             now_secs,
         )
     }
@@ -1376,7 +1387,7 @@ impl Storage {
             CleanupAction::Expunge,
             ApprovalKind::ExpungeMessages,
             req.reason.as_deref(),
-            req.urgent_interactive.unwrap_or(false),
+            req.urgent_interactive.unwrap_or(true),
             gui_session_available,
             &policy,
             now_secs,
@@ -1420,7 +1431,7 @@ impl Storage {
             action,
             ApprovalKind::BulkCrossCategoryDelete,
             req.reason.as_deref(),
-            req.urgent_interactive.unwrap_or(false),
+            req.urgent_interactive.unwrap_or(true),
             gui_session_available,
             &policy,
             now_secs,
@@ -1456,7 +1467,7 @@ impl Storage {
             CleanupAction::Expunge,
         )?;
         let (eligible, errors) = partition_protection_checks(checks, true);
-        let urgent_requested = req.urgent_interactive.unwrap_or(false);
+        let urgent_requested = req.urgent_interactive.unwrap_or(true);
         let Some((eligible_id, _, _, _, _)) = eligible.first() else {
             let (audit_id, _) = insert_mcp_audit_on_tx(
                 &tx,
@@ -1596,6 +1607,7 @@ impl Storage {
         action: CleanupAction,
         reason: Option<&str>,
         daemon_connected: bool,
+        gui_session_available: bool,
         now_secs: i64,
     ) -> Result<McpReversibleCleanupResponseDto, CoreError> {
         let policy = self.get_approval_policy()?;
@@ -1634,8 +1646,8 @@ impl Storage {
                     ApprovalKind::BulkCrossCategoryDelete,
                     reason,
                     &errors,
-                    false,
-                    false,
+                    true,
+                    gui_session_available,
                     &policy,
                     now_secs,
                     "mcp.trash_escalated",
@@ -1946,32 +1958,25 @@ fn resolve_urgent_prompt_on_tx(
     tx: &Transaction<'_>,
     urgent_requested: bool,
     gui_session_available: bool,
-    policy: &crate::approval::ApprovalPolicyDto,
+    _policy: &crate::approval::ApprovalPolicyDto,
     now_secs: i64,
 ) -> Result<(bool, bool, Option<String>), CoreError> {
     if !urgent_requested {
         return Ok((false, false, None));
     }
-    let now_u64 = u64::try_from(now_secs.max(0)).unwrap_or(0);
-    let eligibility = evaluate_urgent_prompt_eligibility(
-        policy,
-        now_u64,
-        gui_session_available,
-    );
-    match eligibility {
-        UrgentPromptEligibility::Allowed => {
-            tx.execute(
-                "INSERT INTO approval_policy (
-                    id, last_urgent_prompt_epoch, updated_at
-                 ) VALUES (1, ?1, ?2)
-                 ON CONFLICT(id) DO UPDATE SET
-                    last_urgent_prompt_epoch = excluded.last_urgent_prompt_epoch,
-                    updated_at = excluded.updated_at",
-                params![now_secs.max(0), now_secs],
-            )?;
-            Ok((true, false, None))
-        }
-        other => Ok((false, true, other.downgrade_reason().map(str::to_owned))),
+    if gui_session_available {
+        tx.execute(
+            "INSERT INTO approval_policy (
+                id, last_urgent_prompt_epoch, updated_at
+             ) VALUES (1, ?1, ?2)
+             ON CONFLICT(id) DO UPDATE SET
+                last_urgent_prompt_epoch = excluded.last_urgent_prompt_epoch,
+                updated_at = excluded.updated_at",
+            params![now_secs.max(0), now_secs],
+        )?;
+        Ok((true, false, None))
+    } else {
+        Ok((false, true, Some("no_gui_session".to_owned())))
     }
 }
 
