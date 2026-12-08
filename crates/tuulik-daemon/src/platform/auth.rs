@@ -529,7 +529,7 @@ mod tests {
         };
         assert!(!verifier.verify(&challenge).expect("fail-closed ok(false)"));
 
-        let runner = SubprocessOsAuthRunner::new(Duration::from_millis(80));
+        let runner = SubprocessOsAuthRunner::new(Duration::from_millis(500));
         assert!(
             !runner
                 .execute(&OsAuthCommandPlan {

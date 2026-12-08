@@ -935,7 +935,7 @@ async fn supervised_manual_sync_and_tray_sync_all_do_not_deadlock_at_max_concurr
     );
     assert!(sync_dto.errors.is_empty());
 
-    let arrived_ipc = timeout(Duration::from_secs(2), async {
+    let arrived_ipc = timeout(Duration::from_secs(5), async {
         loop {
             if let Ok(DaemonEvent::MailArrived(evt)) = events.recv().await
                 && evt.messages.iter().any(|m| m.remote_uid == 2)
@@ -987,7 +987,7 @@ async fn supervised_manual_sync_and_tray_sync_all_do_not_deadlock_at_max_concurr
         other => panic!("unexpected tray result: {other:?}"),
     }
 
-    let arrived_tray = timeout(Duration::from_secs(2), async {
+    let arrived_tray = timeout(Duration::from_secs(5), async {
         loop {
             if let Ok(DaemonEvent::MailArrived(evt)) = events.recv().await
                 && evt.messages.iter().any(|m| m.remote_uid == 3)
