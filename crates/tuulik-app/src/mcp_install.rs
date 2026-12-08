@@ -1283,7 +1283,13 @@ mod tests {
             .iter()
             .find(|i| i.id == "opencode")
             .expect("opencode item");
-        assert!(opencode_linux.config_path.contains("xdg_config/opencode"));
+        assert_eq!(
+            Path::new(&opencode_linux.config_path),
+            linux_env
+                .app_config_dir
+                .join("opencode")
+                .join("opencode.json")
+        );
 
         let win_env = test_env(CliInstallOs::Windows, tmp.path());
         let win_list = list_mcp_integrations_with_env(&win_env);
@@ -1292,7 +1298,10 @@ mod tests {
             .iter()
             .find(|i| i.id == "zed")
             .expect("zed item");
-        assert!(zed_win.config_path.contains("appdata_roaming/Zed"));
+        assert_eq!(
+            Path::new(&zed_win.config_path),
+            win_env.app_config_dir.join("Zed").join("settings.json")
+        );
     }
 
     #[test]
