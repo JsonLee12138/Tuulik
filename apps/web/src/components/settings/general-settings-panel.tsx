@@ -9,11 +9,11 @@ import {
   LanguagesIcon,
   LaptopIcon,
   Loader2Icon,
-  MonitorIcon,
   MoonIcon,
   PowerIcon,
   RefreshCwIcon,
   SunIcon,
+  SunMoonIcon,
   TerminalIcon,
   Volume2Icon,
   VolumeXIcon,
@@ -88,13 +88,13 @@ export function GeneralSettingsPanel() {
     value: ThemePreference;
     label: string;
     description: string;
-    icon: typeof MonitorIcon;
+    icon: typeof SunMoonIcon;
   }> = [
     {
       value: "system",
       label: t("settings:general.theme.options.system.label"),
       description: t("settings:general.theme.options.system.description"),
-      icon: MonitorIcon,
+      icon: SunMoonIcon,
     },
     {
       value: "light",

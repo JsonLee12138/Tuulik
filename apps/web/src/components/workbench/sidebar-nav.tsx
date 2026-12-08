@@ -7,7 +7,6 @@ import {
   ChevronRightIcon,
   CommandIcon,
   InboxIcon,
-  MonitorIcon,
   MoonIcon,
   PencilIcon,
   PlusIcon,
@@ -15,6 +14,7 @@ import {
   ShieldAlertIcon,
   StarIcon,
   SunIcon,
+  SunMoonIcon,
   Trash2Icon,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
@@ -315,7 +315,7 @@ export function SidebarNav({
                 ) : preference === "dark" ? (
                   <MoonIcon className="size-3.5" aria-hidden="true" />
                 ) : (
-                  <MonitorIcon className="size-3.5" aria-hidden="true" />
+                  <SunMoonIcon className="size-3.5" aria-hidden="true" />
                 )}
               </TooltipTrigger>
               <TooltipContent side={isCollapsed ? "right" : "bottom"}>
