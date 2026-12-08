@@ -20,9 +20,6 @@ use crate::platform::{AppChannel, DesktopEnv, DesktopOs};
 /// OS keychain service name for Tuulik's Stable 32-byte root secret.
 pub const ROOT_KEYRING_SERVICE: &str = "tuulik.desktop";
 
-/// OS keychain service name for Tuulik's Beta 32-byte root secret.
-pub const BETA_KEYRING_SERVICE: &str = "tuulik.desktop.beta";
-
 /// OS keychain account identifier for Tuulik's root secret.
 pub const ROOT_KEYRING_ACCOUNT: &str = "root-secret-v1";
 

@@ -27,7 +27,7 @@ tasks:
   check-secrets  verify no tracked .env*, clean tauri.conf.json, and no TUULIK_OAUTH_ in apps/web/dist
                  (pass --require-web-dist to fail if apps/web/dist is missing)
   icons          regenerate desktop icons in crates/tuulik-app/icons from apps/web/public/favicon.svg
-  bundle         macOS: build target/bundle/Tuulik*.app (with --channel, --target, --zip, --dmg, --all, --sign, --install)
+  bundle         macOS: build target/bundle/Tuulik*.app (with --channel, --version, --target, --zip, --dmg, --all, --sign, --install)
   package        cross-platform staging and checksums (linux-stage, windows-stage, checksums)
   dev-app        macOS: build target/dev-bundle/Tuulik Dev.app and launch against Vite HMR (--no-launch to build only)
   ci             lint, then test, then check-core, then check-secrets
@@ -211,7 +211,7 @@ fn is_forbidden_tracked_env_path(rel_path: &str) -> bool {
 
 fn check_tauri_conf(root: &Path) -> Result<(), String> {
     let mut conf_paths = vec![root.join("crates/tuulik-app/tauri.conf.json")];
-    for channel in ["dev", "beta", "stable"] {
+    for channel in ["dev", "stable"] {
         let override_path =
             root.join(format!("packaging/tauri/tauri.{channel}.conf.json"));
         if override_path.is_file() {

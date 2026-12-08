@@ -12,10 +12,6 @@ pub const FORMAL_APP_DIR_NAME: &str = "Tuulik.app";
 pub const FORMAL_BUNDLE_ID: &str = "io.github.jsonlee12138.tuulik";
 pub const FORMAL_DISPLAY_NAME: &str = "Tuulik";
 
-pub const BETA_APP_DIR_NAME: &str = "Tuulik Beta.app";
-pub const BETA_BUNDLE_ID: &str = "io.github.jsonlee12138.tuulik.beta";
-pub const BETA_DISPLAY_NAME: &str = "Tuulik Beta";
-
 pub const DEV_APP_DIR_NAME: &str = "Tuulik Dev.app";
 pub const DEV_BUNDLE_ID: &str = "io.github.jsonlee12138.tuulik.dev";
 pub const DEV_DISPLAY_NAME: &str = "Tuulik Dev";
@@ -33,8 +29,6 @@ const INFO_PLIST_TEMPLATE: &str =
     include_str!("../../packaging/macos/Info.plist.in");
 const TAURI_DEV_CONF_JSON: &str =
     include_str!("../../packaging/tauri/tauri.dev.conf.json");
-const TAURI_BETA_CONF_JSON: &str =
-    include_str!("../../packaging/tauri/tauri.beta.conf.json");
 const TAURI_STABLE_CONF_JSON: &str =
     include_str!("../../packaging/tauri/tauri.stable.conf.json");
 
@@ -58,7 +52,6 @@ const ICO_FRAME_SIZES: [u32; 4] = [16, 32, 48, 256];
 pub enum BundleChannel {
     #[default]
     Dev,
-    Beta,
     Stable,
 }
 
@@ -66,10 +59,9 @@ impl BundleChannel {
     pub fn parse(raw: &str) -> Result<Self, String> {
         match raw.trim().to_ascii_lowercase().as_str() {
             "dev" => Ok(Self::Dev),
-            "beta" => Ok(Self::Beta),
-            "stable" => Ok(Self::Stable),
+            "stable" | "beta" | "release" => Ok(Self::Stable),
             other => Err(format!(
-                "unsupported --channel `{other}` (expected `dev`, `beta`, or `stable`)"
+                "unsupported --channel `{other}` (expected `dev`, `stable`, `beta`, or `release`)"
             )),
         }
     }
@@ -77,7 +69,6 @@ impl BundleChannel {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Dev => "dev",
-            Self::Beta => "beta",
             Self::Stable => "stable",
         }
     }
@@ -85,7 +76,6 @@ impl BundleChannel {
     pub const fn artifact_prefix(self) -> &'static str {
         match self {
             Self::Dev => "tuulik-dev",
-            Self::Beta => "tuulik-beta",
             Self::Stable => "tuulik",
         }
     }
@@ -93,7 +83,6 @@ impl BundleChannel {
     pub const fn app_dir_name(self) -> &'static str {
         match self {
             Self::Dev => DEV_APP_DIR_NAME,
-            Self::Beta => BETA_APP_DIR_NAME,
             Self::Stable => FORMAL_APP_DIR_NAME,
         }
     }
@@ -101,7 +90,6 @@ impl BundleChannel {
     pub const fn bundle_id(self) -> &'static str {
         match self {
             Self::Dev => DEV_BUNDLE_ID,
-            Self::Beta => BETA_BUNDLE_ID,
             Self::Stable => FORMAL_BUNDLE_ID,
         }
     }
@@ -109,7 +97,6 @@ impl BundleChannel {
     pub const fn display_name(self) -> &'static str {
         match self {
             Self::Dev => DEV_DISPLAY_NAME,
-            Self::Beta => BETA_DISPLAY_NAME,
             Self::Stable => FORMAL_DISPLAY_NAME,
         }
     }
@@ -117,7 +104,6 @@ impl BundleChannel {
     pub const fn linux_systemd_unit_name(self) -> &'static str {
         match self {
             Self::Dev => "tuulik-dev-daemon.service",
-            Self::Beta => "tuulik-beta-daemon.service",
             Self::Stable => "tuulik-daemon.service",
         }
     }
@@ -125,7 +111,6 @@ impl BundleChannel {
     pub const fn tauri_override_config_json(self) -> &'static str {
         match self {
             Self::Dev => TAURI_DEV_CONF_JSON,
-            Self::Beta => TAURI_BETA_CONF_JSON,
             Self::Stable => TAURI_STABLE_CONF_JSON,
         }
     }
@@ -134,6 +119,7 @@ impl BundleChannel {
 #[derive(Debug, Default, PartialEq, Eq)]
 struct BundleOptions {
     channel: BundleChannel,
+    version: Option<String>,
     target: Option<String>,
     zip: bool,
     dmg: bool,
@@ -418,6 +404,14 @@ fn parse_bundle_options(args: &[String]) -> Result<BundleOptions, String> {
             options.channel = BundleChannel::parse(val)?;
             continue;
         }
+        if let Some(val) = arg.strip_prefix("--version=") {
+            let trimmed = val.trim();
+            if trimmed.is_empty() {
+                return Err("--version received an empty value".to_owned());
+            }
+            options.version = Some(trimmed.to_owned());
+            continue;
+        }
         if let Some(val) = arg.strip_prefix("--target=") {
             macos_target_arches(val)?;
             options.target = Some(val.trim().to_owned());
@@ -441,9 +435,20 @@ fn parse_bundle_options(args: &[String]) -> Result<BundleOptions, String> {
             }
             "--channel" => {
                 let raw = iter.next().ok_or_else(|| {
-                    "--channel requires `dev`, `beta`, or `stable`".to_owned()
+                    "--channel requires `dev`, `stable`, `beta`, or `release`"
+                        .to_owned()
                 })?;
                 options.channel = BundleChannel::parse(raw)?;
+            }
+            "--version" => {
+                let raw = iter.next().ok_or_else(|| {
+                    "--version requires a non-empty version string".to_owned()
+                })?;
+                let trimmed = raw.trim();
+                if trimmed.is_empty() {
+                    return Err("--version received an empty value".to_owned());
+                }
+                options.version = Some(trimmed.to_owned());
             }
             "--target" => {
                 let raw = iter.next().ok_or_else(|| {
@@ -512,7 +517,10 @@ pub fn bundle(args: &[String]) -> Result<(), String> {
     }
     let options = parse_bundle_options(args)?;
     let root = workspace_root()?;
-    let version = env!("CARGO_PKG_VERSION");
+    let version = options
+        .version
+        .as_deref()
+        .unwrap_or(env!("CARGO_PKG_VERSION"));
     let arch = match options.target.as_deref() {
         Some(triple) => macos_target_arches(triple)?.0,
         None => std::env::consts::ARCH,
@@ -1119,6 +1127,7 @@ mod tests {
                 .expect("valid default dev bundle flags"),
             BundleOptions {
                 channel: BundleChannel::Dev,
+                version: None,
                 target: None,
                 zip: false,
                 dmg: false,
@@ -1131,14 +1140,17 @@ mod tests {
             parse_bundle_options(&args(&[
                 "--channel",
                 "beta",
+                "--version",
+                "0.1.0-beta.1",
                 "--target",
                 "aarch64-apple-darwin",
                 "--all",
                 "--install",
             ]))
-            .expect("valid beta bundle flags"),
+            .expect("valid beta alias bundle flags"),
             BundleOptions {
-                channel: BundleChannel::Beta,
+                channel: BundleChannel::Stable,
+                version: Some("0.1.0-beta.1".to_owned()),
                 target: Some("aarch64-apple-darwin".to_owned()),
                 zip: true,
                 dmg: true,
@@ -1149,14 +1161,16 @@ mod tests {
         );
         assert_eq!(
             parse_bundle_options(&args(&[
-                "--channel=stable",
+                "--channel=release",
+                "--version=0.2.0",
                 "--target=x86_64-apple-darwin",
                 "--zip",
                 "--dmg",
             ]))
-            .expect("valid stable bundle flags"),
+            .expect("valid release alias bundle flags"),
             BundleOptions {
                 channel: BundleChannel::Stable,
+                version: Some("0.2.0".to_owned()),
                 target: Some("x86_64-apple-darwin".to_owned()),
                 zip: true,
                 dmg: true,
@@ -1167,6 +1181,9 @@ mod tests {
         );
         assert!(parse_bundle_options(&args(&["--channel", "canary"])).is_err());
         assert!(parse_bundle_options(&args(&["--channel"])).is_err());
+        assert!(parse_bundle_options(&args(&["--version"])).is_err());
+        assert!(parse_bundle_options(&args(&["--version", "  "])).is_err());
+        assert!(parse_bundle_options(&args(&["--version="])).is_err());
         assert!(
             parse_bundle_options(&args(&["--target", "x86_64-unknown-linux"]))
                 .is_err()
@@ -1175,20 +1192,17 @@ mod tests {
         assert!(parse_bundle_options(&args(&["--bogus"])).is_err());
 
         assert_eq!(BundleChannel::Dev.app_dir_name(), "Tuulik Dev.app");
-        assert_eq!(BundleChannel::Beta.app_dir_name(), "Tuulik Beta.app");
         assert_eq!(BundleChannel::Stable.app_dir_name(), "Tuulik.app");
         assert_eq!(
             BundleChannel::Dev.bundle_id(),
             "io.github.jsonlee12138.tuulik.dev"
         );
         assert_eq!(
-            BundleChannel::Beta.bundle_id(),
-            "io.github.jsonlee12138.tuulik.beta"
-        );
-        assert_eq!(
             BundleChannel::Stable.bundle_id(),
             "io.github.jsonlee12138.tuulik"
         );
+        assert_eq!(BundleChannel::parse("beta"), Ok(BundleChannel::Stable));
+        assert_eq!(BundleChannel::parse("release"), Ok(BundleChannel::Stable));
 
         assert_eq!(
             parse_dev_app_options(&args(&["--no-launch"]))
@@ -1295,12 +1309,10 @@ mod tests {
     #[test]
     fn tauri_channel_overrides_match_bundle_channel_contracts() {
         let dev = BundleChannel::Dev.tauri_override_config_json();
-        let beta = BundleChannel::Beta.tauri_override_config_json();
         let stable = BundleChannel::Stable.tauri_override_config_json();
 
         for (raw, bundle_id, display_name) in [
             (dev, DEV_BUNDLE_ID, DEV_DISPLAY_NAME),
-            (beta, BETA_BUNDLE_ID, BETA_DISPLAY_NAME),
             (stable, FORMAL_BUNDLE_ID, FORMAL_DISPLAY_NAME),
         ] {
             assert!(raw.contains(bundle_id));
@@ -1319,11 +1331,7 @@ mod tests {
 
     #[test]
     fn release_bundle_cargo_env_sets_strip_none_and_channel_overrides() {
-        for channel in [
-            BundleChannel::Dev,
-            BundleChannel::Beta,
-            BundleChannel::Stable,
-        ] {
+        for channel in [BundleChannel::Dev, BundleChannel::Stable] {
             let envs = release_bundle_cargo_env(channel, None)
                 .expect("native env should build");
             let get = |key: &str| {

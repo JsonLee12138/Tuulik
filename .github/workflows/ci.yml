@@ -232,7 +232,7 @@ jobs:
         if: needs.changes.outputs.run_macos_bundle == 'true'
         run: |
           cargo xtask check-secrets --require-web-dist
-          cargo xtask bundle --channel beta --all --skip-web-build
+          cargo xtask bundle --channel stable --all --skip-web-build
           rm -rf target/release target/bundle
 
   check-windows:

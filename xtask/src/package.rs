@@ -123,17 +123,6 @@ const fn windows_channel_guids(channel: BundleChannel) -> WindowsChannelGuids {
             shortcut_comp: "9D2A6C14-4F81-4A1E-9B10-3C72A5E4F106",
             path_comp: "9D2A6C14-4F81-4A1E-9B10-3C72A5E4F107",
         },
-        BundleChannel::Beta => WindowsChannelGuids {
-            app_id: "4E7C18B2-9A30-4D52-8E19-6A41D2F8B002",
-            upgrade_code: "4E7C18B2-9A30-4D52-8E19-6A41D2F8B002",
-            cli_comp: "4E7C18B2-9A30-4D52-8E19-6A41D2F8B101",
-            gui_comp: "4E7C18B2-9A30-4D52-8E19-6A41D2F8B102",
-            daemon_comp: "4E7C18B2-9A30-4D52-8E19-6A41D2F8B103",
-            readme_comp: "4E7C18B2-9A30-4D52-8E19-6A41D2F8B104",
-            license_comp: "4E7C18B2-9A30-4D52-8E19-6A41D2F8B105",
-            shortcut_comp: "4E7C18B2-9A30-4D52-8E19-6A41D2F8B106",
-            path_comp: "4E7C18B2-9A30-4D52-8E19-6A41D2F8B107",
-        },
         BundleChannel::Dev => WindowsChannelGuids {
             app_id: "7B3E91F0-2C48-4B67-A4D1-8F50C9E2A003",
             upgrade_code: "7B3E91F0-2C48-4B67-A4D1-8F50C9E2A003",
@@ -888,7 +877,7 @@ mod tests {
         assert_eq!(
             linux,
             Subcommand::LinuxStage(LinuxStageOptions {
-                channel: BundleChannel::Beta,
+                channel: BundleChannel::Stable,
                 arch: Arch::X86_64,
                 out: PathBuf::from("dist/linux"),
                 bin_dir: Some(PathBuf::from("target/release")),
@@ -959,13 +948,6 @@ mod tests {
                 "Tuulik Dev",
                 "io.github.jsonlee12138.tuulik.dev",
                 "tuulik-dev-daemon.service",
-            ),
-            (
-                BundleChannel::Beta,
-                "tuulik-beta",
-                "Tuulik Beta",
-                "io.github.jsonlee12138.tuulik.beta",
-                "tuulik-beta-daemon.service",
             ),
             (
                 BundleChannel::Stable,
@@ -1108,12 +1090,6 @@ mod tests {
                 "io.github.jsonlee12138.tuulik.dev",
             ),
             (
-                BundleChannel::Beta,
-                "tuulik-beta",
-                "Tuulik Beta",
-                "io.github.jsonlee12138.tuulik.beta",
-            ),
-            (
                 BundleChannel::Stable,
                 "tuulik",
                 "Tuulik",
@@ -1236,7 +1212,7 @@ mod tests {
         }
 
         stage_linux(&LinuxStageOptions {
-            channel: BundleChannel::Beta,
+            channel: BundleChannel::Dev,
             arch: Arch::X86_64,
             out: rel_linux_out.clone(),
             bin_dir: Some(rel_bin.clone()),

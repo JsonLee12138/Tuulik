@@ -1,4 +1,4 @@
-//! Tri-platform self-CLI `PATH` registration (`tuulik` / `tuulik-beta` /
+//! Tri-platform self-CLI `PATH` registration (`tuulik` / `tuulik-dev` on Unix,
 //! `tuulik-dev`).
 //!
 //! Encapsulates OS-specific CLI installation, status probing, and removal
@@ -308,12 +308,10 @@ pub trait CliInstallAdapter: Send + Sync + fmt::Debug {
     ) -> io::Result<()>;
 }
 
-/// Channel-isolated Unix CLI command name (`tuulik`, `tuulik-beta`,
-/// `tuulik-dev`).
+/// Channel-isolated Unix CLI command name (`tuulik` or `tuulik-dev`).
 pub const fn unix_cli_command_name(channel: AppChannel) -> &'static str {
     match channel {
         AppChannel::Dev => "tuulik-dev",
-        AppChannel::Beta => "tuulik-beta",
         AppChannel::Stable => "tuulik",
     }
 }
@@ -323,7 +321,6 @@ pub const fn unix_cli_command_name(channel: AppChannel) -> &'static str {
 pub const fn windows_install_folder_name(channel: AppChannel) -> &'static str {
     match channel {
         AppChannel::Dev => "tuulik-dev",
-        AppChannel::Beta => "tuulik-beta",
         AppChannel::Stable => "tuulik",
     }
 }
@@ -1450,13 +1447,8 @@ mod tests {
         );
 
         assert_eq!(mac.expected_command_name(AppChannel::Stable), "tuulik");
-        assert_eq!(mac.expected_command_name(AppChannel::Beta), "tuulik-beta");
         assert_eq!(mac.expected_command_name(AppChannel::Dev), "tuulik-dev");
         assert_eq!(linux.expected_command_name(AppChannel::Stable), "tuulik");
-        assert_eq!(
-            linux.expected_command_name(AppChannel::Beta),
-            "tuulik-beta"
-        );
         assert_eq!(linux.expected_command_name(AppChannel::Dev), "tuulik-dev");
         assert_eq!(win.expected_command_name(AppChannel::Dev), "tuulik");
     }
@@ -1479,7 +1471,6 @@ mod tests {
 
         for (channel, expected_cmd) in [
             (AppChannel::Dev, "tuulik-dev"),
-            (AppChannel::Beta, "tuulik-beta"),
             (AppChannel::Stable, "tuulik"),
         ] {
             let env = CliInstallEnv {
@@ -1828,7 +1819,6 @@ mod tests {
 
         for (channel, folder) in [
             (AppChannel::Dev, "tuulik-dev"),
-            (AppChannel::Beta, "tuulik-beta"),
             (AppChannel::Stable, "tuulik"),
         ] {
             let env = CliInstallEnv {

@@ -7,7 +7,7 @@ export LD_LIBRARY_PATH="$APPDIR/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 
 INVOKED=$(basename -- "${ARGV0:-$0}")
 case "$INVOKED" in
-    tuulik|tuulik-beta|tuulik-dev)
+    tuulik|tuulik-dev)
         exec "$APPDIR/usr/bin/tuulik" "$@"
         ;;
 esac

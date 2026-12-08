@@ -23,17 +23,16 @@ use tuulik_core::PlatformAdapters;
 pub const WINDOWS_CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 /// Application data directory name under OS configuration roots for the
-/// compiled release channel (`tuulik-dev`, `tuulik-beta`, or `tuulik`).
+/// compiled release channel (`tuulik-dev` or `tuulik`).
 pub const APP_DIR_NAME: &str = AppChannel::compiled().data_dir_name();
 
-/// Release/build isolation channel preventing development and beta runs from
-/// touching host Stable data directories, IPC sockets, autostart entries, or
-/// OS Keychain secrets.
+/// Release/build isolation channel preventing local development runs from
+/// touching host Stable/Beta data directories, IPC sockets, autostart entries,
+/// or OS Keychain secrets.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum AppChannel {
     #[default]
     Dev,
-    Beta,
     Stable,
 }
 
@@ -42,15 +41,14 @@ impl AppChannel {
     ///
     /// Debug builds (`cfg!(debug_assertions)`) unconditionally force [`Self::Dev`].
     /// Release builds default to [`Self::Dev`] unless `TUULIK_RELEASE_CHANNEL`
-    /// was explicitly set to `beta` or `stable` at compile time.
+    /// was explicitly set to `stable` (or `beta`/`release`) at compile time.
     pub const fn compiled() -> Self {
         if cfg!(debug_assertions) {
             Self::Dev
         } else {
             match option_env!("TUULIK_COMPILED_CHANNEL") {
                 Some(raw) => match raw.as_bytes() {
-                    b"stable" => Self::Stable,
-                    b"beta" => Self::Beta,
+                    b"stable" | b"beta" | b"release" => Self::Stable,
                     _ => Self::Dev,
                 },
                 None => Self::Dev,
@@ -58,12 +56,13 @@ impl AppChannel {
         }
     }
 
-    /// Parse a channel selector (`dev`, `beta`, or `stable`, case-insensitive).
+    /// Parse a channel selector (`dev`, `stable`, `beta`, or `release`,
+    /// case-insensitive). Both `beta` and `release` use the production
+    /// [`Self::Stable`] installation identity.
     pub fn parse(raw: &str) -> Option<Self> {
         match raw.trim().to_ascii_lowercase().as_str() {
             "dev" => Some(Self::Dev),
-            "beta" => Some(Self::Beta),
-            "stable" => Some(Self::Stable),
+            "stable" | "beta" | "release" => Some(Self::Stable),
             _ => None,
         }
     }
@@ -71,7 +70,6 @@ impl AppChannel {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Dev => "dev",
-            Self::Beta => "beta",
             Self::Stable => "stable",
         }
     }
@@ -79,7 +77,6 @@ impl AppChannel {
     pub const fn data_dir_name(self) -> &'static str {
         match self {
             Self::Dev => "tuulik-dev",
-            Self::Beta => "tuulik-beta",
             Self::Stable => "tuulik",
         }
     }
@@ -87,7 +84,6 @@ impl AppChannel {
     pub const fn bundle_id(self) -> &'static str {
         match self {
             Self::Dev => "io.github.jsonlee12138.tuulik.dev",
-            Self::Beta => "io.github.jsonlee12138.tuulik.beta",
             Self::Stable => "io.github.jsonlee12138.tuulik",
         }
     }
@@ -95,7 +91,6 @@ impl AppChannel {
     pub const fn display_name(self) -> &'static str {
         match self {
             Self::Dev => "Tuulik Dev",
-            Self::Beta => "Tuulik Beta",
             Self::Stable => "Tuulik",
         }
     }
@@ -103,7 +98,6 @@ impl AppChannel {
     pub const fn keyring_service(self) -> &'static str {
         match self {
             Self::Dev => "tuulik.desktop.dev",
-            Self::Beta => "tuulik.desktop.beta",
             Self::Stable => "tuulik.desktop",
         }
     }
@@ -111,7 +105,6 @@ impl AppChannel {
     pub const fn macos_launch_agent_label(self) -> &'static str {
         match self {
             Self::Dev => "io.github.jsonlee12138.tuulik.dev.daemon",
-            Self::Beta => "io.github.jsonlee12138.tuulik.beta.daemon",
             Self::Stable => "io.github.jsonlee12138.tuulik.daemon",
         }
     }
@@ -119,7 +112,6 @@ impl AppChannel {
     pub const fn linux_systemd_unit_name(self) -> &'static str {
         match self {
             Self::Dev => "tuulik-dev-daemon.service",
-            Self::Beta => "tuulik-beta-daemon.service",
             Self::Stable => "tuulik-daemon.service",
         }
     }
@@ -127,7 +119,6 @@ impl AppChannel {
     pub const fn windows_run_value(self) -> &'static str {
         match self {
             Self::Dev => "TuulikDevDaemon",
-            Self::Beta => "TuulikBetaDaemon",
             Self::Stable => "TuulikDaemon",
         }
     }
@@ -427,8 +418,8 @@ mod tests {
 
     use super::{AppChannel, DesktopEnv, DesktopOs};
     use crate::platform::keystore::{
-        BETA_KEYRING_SERVICE, DesktopKeyStore, KeyStoreFactory,
-        ROOT_KEY_FILE_NAME, ROOT_KEYRING_SERVICE,
+        DesktopKeyStore, KeyStoreFactory, ROOT_KEY_FILE_NAME,
+        ROOT_KEYRING_SERVICE,
     };
 
     fn env_with(os: DesktopOs, channel: AppChannel, home: &Path) -> DesktopEnv {
@@ -446,39 +437,30 @@ mod tests {
     }
 
     #[test]
-    fn app_channel_isolates_data_dirs_bundle_ids_and_keystores_across_all_three_channels()
-     {
+    fn app_channel_isolates_data_dirs_bundle_ids_and_keystores() {
         assert_eq!(AppChannel::compiled(), AppChannel::Dev);
         assert_eq!(AppChannel::parse("DEV"), Some(AppChannel::Dev));
-        assert_eq!(AppChannel::parse("beta"), Some(AppChannel::Beta));
+        assert_eq!(AppChannel::parse("beta"), Some(AppChannel::Stable));
+        assert_eq!(AppChannel::parse("release"), Some(AppChannel::Stable));
         assert_eq!(AppChannel::parse("Stable"), Some(AppChannel::Stable));
         assert_eq!(AppChannel::parse("unknown"), None);
 
         let tmp = tempfile::tempdir().expect("tempdir");
         for os in [DesktopOs::MacOs, DesktopOs::Linux, DesktopOs::Windows] {
             let dev = env_with(os, AppChannel::Dev, tmp.path());
-            let beta = env_with(os, AppChannel::Beta, tmp.path());
             let stable = env_with(os, AppChannel::Stable, tmp.path());
 
             let dev_dir = dev.app_data_dir().expect("dev dir");
-            let beta_dir = beta.app_data_dir().expect("beta dir");
             let stable_dir = stable.app_data_dir().expect("stable dir");
 
             assert!(dev_dir.ends_with("tuulik-dev"));
-            assert!(beta_dir.ends_with("tuulik-beta"));
             assert!(stable_dir.ends_with("tuulik"));
-            assert_ne!(dev_dir, beta_dir);
-            assert_ne!(beta_dir, stable_dir);
             assert_ne!(dev_dir, stable_dir);
 
             let adapter = KeyStoreFactory::adapter_for(os);
             assert_eq!(
                 adapter.info_for_channel(AppChannel::Dev).service,
                 "tuulik.desktop.dev"
-            );
-            assert_eq!(
-                adapter.info_for_channel(AppChannel::Beta).service,
-                BETA_KEYRING_SERVICE
             );
             assert_eq!(
                 adapter.info_for_channel(AppChannel::Stable).service,

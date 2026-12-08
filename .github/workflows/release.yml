@@ -36,6 +36,7 @@ jobs:
       tag: ${{ steps.version.outputs.tag }}
       version: ${{ steps.version.outputs.version }}
       channel: ${{ steps.version.outputs.channel }}
+      prerelease: ${{ steps.version.outputs.prerelease }}
       prefix: ${{ steps.version.outputs.prefix }}
       app_dir_name: ${{ steps.version.outputs.app_dir_name }}
     steps:
@@ -68,18 +69,18 @@ jobs:
           fi
 
           if [[ "$tag" == *-* ]]; then
-            channel="beta"
-            prefix="tuulik-beta"
-            app_dir_name="Tuulik Beta.app"
+            prerelease="true"
           else
-            channel="stable"
-            prefix="tuulik"
-            app_dir_name="Tuulik.app"
+            prerelease="false"
           fi
+          channel="stable"
+          prefix="tuulik"
+          app_dir_name="Tuulik.app"
 
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "channel=$channel" >> "$GITHUB_OUTPUT"
+          echo "prerelease=$prerelease" >> "$GITHUB_OUTPUT"
           echo "prefix=$prefix" >> "$GITHUB_OUTPUT"
           echo "app_dir_name=$app_dir_name" >> "$GITHUB_OUTPUT"
 
@@ -897,15 +898,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.validate.outputs.tag }}
           VERSION: ${{ needs.validate.outputs.version }}
-          CHANNEL: ${{ needs.validate.outputs.channel }}
+          PRERELEASE: ${{ needs.validate.outputs.prerelease }}
         run: |
           title="Tuulik $VERSION"
-          if [ "$CHANNEL" = "beta" ]; then
-            title="Tuulik Beta $VERSION"
-          fi
           create_flags=(--draft --verify-tag --title "$title" --generate-notes)
           edit_flags=(--draft=false --title "$title")
-          if [ "$CHANNEL" = "beta" ]; then
+          if [ "$PRERELEASE" = "true" ]; then
             create_flags+=(--prerelease)
             edit_flags+=(--prerelease --latest=false)
           else

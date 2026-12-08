@@ -802,21 +802,16 @@ mod tests {
     }
 
     #[test]
-    fn autostart_isolates_targets_across_dev_beta_and_stable_channels() {
+    fn autostart_isolates_targets_across_dev_and_stable_channels() {
         let bin = PathBuf::from("/opt/tuulik/tuulik-daemon");
         for os in [DesktopOs::MacOs, DesktopOs::Linux, DesktopOs::Windows] {
             let adapter = AutostartFactory::adapter_for(os);
             let dev = adapter
                 .render_spec(&env_for_channel(os, AppChannel::Dev), &bin)
                 .expect("dev spec");
-            let beta = adapter
-                .render_spec(&env_for_channel(os, AppChannel::Beta), &bin)
-                .expect("beta spec");
             let stable = adapter
                 .render_spec(&env_for_channel(os, AppChannel::Stable), &bin)
                 .expect("stable spec");
-            assert_ne!(dev.target, beta.target);
-            assert_ne!(beta.target, stable.target);
             assert_ne!(dev.target, stable.target);
         }
     }
