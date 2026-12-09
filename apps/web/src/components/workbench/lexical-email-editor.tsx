@@ -1,4 +1,5 @@
 import {
+  memo,
   useCallback,
   useEffect,
   useMemo,
@@ -22,17 +23,19 @@ import { ListPlugin } from "@lexical/react/LexicalListPlugin";
 import { MarkdownShortcutPlugin } from "@lexical/react/LexicalMarkdownShortcutPlugin";
 import { OnChangePlugin } from "@lexical/react/LexicalOnChangePlugin";
 import { RichTextPlugin } from "@lexical/react/LexicalRichTextPlugin";
-import { SelectionAlwaysOnDisplay } from "@lexical/react/LexicalSelectionAlwaysOnDisplay";
 import { TabIndentationPlugin } from "@lexical/react/LexicalTabIndentationPlugin";
 import { TablePlugin } from "@lexical/react/LexicalTablePlugin";
 import {
   $createParagraphNode,
   $getRoot,
   $getSelection,
+  $isElementNode,
   $isRangeSelection,
+  $isTextNode,
   $selectAll,
   type EditorState,
   type LexicalEditor,
+  type LexicalNode,
 } from "lexical";
 import { cn } from "@/lib/utils";
 import {
@@ -66,15 +69,53 @@ export interface LexicalEmailEditorProps {
   placeholder?: string;
   disabled?: boolean;
   onChange?: (payload: LexicalEmailContent) => void;
+  onEdit?: () => void;
   onDirtyChange?: (hasText: boolean) => void;
   onSubmitShortcut?: () => void;
 }
 
 const CHANGE_DEBOUNCE_MS = 150;
 
-const SUPPORTS_RANGE_CLIENT_RECTS =
-  typeof Range !== "undefined" &&
-  typeof Range.prototype.getClientRects === "function";
+function $hasNonWhitespaceText(): boolean {
+  const root = $getRoot();
+  if (root.getTextContentSize() === 0) {
+    return false;
+  }
+  const stack: LexicalNode[] = [...root.getChildren()];
+  while (stack.length > 0) {
+    const node = stack.pop();
+    if (!node) {
+      continue;
+    }
+    if ($isTextNode(node)) {
+      if (node.getTextContent().trim().length > 0) {
+        return true;
+      }
+    } else if ($isElementNode(node)) {
+      const children = node.getChildren();
+      for (let i = children.length - 1; i >= 0; i -= 1) {
+        const child = children[i];
+        if (child) {
+          stack.push(child);
+        }
+      }
+    }
+  }
+  return false;
+}
+
+function EditableSyncPlugin({ disabled }: { disabled?: boolean }) {
+  const [editor] = useLexicalComposerContext();
+
+  useEffect(() => {
+    const nextEditable = !disabled;
+    if (editor.isEditable() !== nextEditable) {
+      editor.setEditable(nextEditable);
+    }
+  }, [editor, disabled]);
+
+  return null;
+}
 
 function HydrateInitialHtmlPlugin({ initialHtml }: { initialHtml?: string }) {
   const [editor] = useLexicalComposerContext();
@@ -109,14 +150,17 @@ function HydrateInitialHtmlPlugin({ initialHtml }: { initialHtml?: string }) {
 function EditorControllerPlugin({
   editorRef,
   onChange,
+  onEdit,
   onDirtyChange,
 }: {
   editorRef?: RefObject<LexicalEmailEditorHandle | null>;
   onChange?: (payload: LexicalEmailContent) => void;
+  onEdit?: () => void;
   onDirtyChange?: (hasText: boolean) => void;
 }) {
   const [editor] = useLexicalComposerContext();
   const onChangeRef = useRef(onChange);
+  const onEditRef = useRef(onEdit);
   const onDirtyChangeRef = useRef(onDirtyChange);
   const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastHasTextRef = useRef<boolean | null>(null);
@@ -124,6 +168,10 @@ function EditorControllerPlugin({
   useEffect(() => {
     onChangeRef.current = onChange;
   }, [onChange]);
+
+  useEffect(() => {
+    onEditRef.current = onEdit;
+  }, [onEdit]);
 
   useEffect(() => {
     onDirtyChangeRef.current = onDirtyChange;
@@ -195,13 +243,13 @@ function EditorControllerPlugin({
 
   const handleLexicalChange = useCallback(
     (editorState: EditorState, activeEditor: LexicalEditor) => {
-      const hasText = editorState.read(
-        () => $getRoot().getTextContent().trim().length > 0,
-      );
+      const hasText = editorState.read(() => $hasNonWhitespaceText());
       if (lastHasTextRef.current !== hasText) {
         lastHasTextRef.current = hasText;
         onDirtyChangeRef.current?.(hasText);
       }
+
+      onEditRef.current?.();
 
       if (!onChangeRef.current) {
         return;
@@ -227,13 +275,14 @@ function EditorControllerPlugin({
   return <OnChangePlugin ignoreSelectionChange onChange={handleLexicalChange} />;
 }
 
-export function LexicalEmailEditor({
+export const LexicalEmailEditor = memo(function LexicalEmailEditor({
   editorKey,
   editorRef,
   initialHtml,
   placeholder,
   disabled,
   onChange,
+  onEdit,
   onDirtyChange,
   onSubmitShortcut,
 }: LexicalEmailEditorProps) {
@@ -251,13 +300,12 @@ export function LexicalEmailEditor({
     () => ({
       namespace: "TuulikComposeEditor",
       theme: EMAIL_EDITOR_THEME,
-      editable: !disabled,
       nodes: EMAIL_EDITOR_NODES,
       onError(error: Error) {
         throw error;
       },
     }),
-    [disabled],
+    [],
   );
 
   const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
@@ -311,7 +359,7 @@ export function LexicalEmailEditor({
           <HorizontalRulePlugin />
           <TablePlugin hasCellMerge hasCellBackgroundColor hasTabHandler />
           <MarkdownShortcutPlugin transformers={EMAIL_MARKDOWN_TRANSFORMERS} />
-          {SUPPORTS_RANGE_CLIENT_RECTS && <SelectionAlwaysOnDisplay />}
+          <EditableSyncPlugin disabled={disabled} />
           <SlashCommandPlugin
             anchorElem={floatingAnchorElem}
             onOpenChange={setIsSlashMenuOpen}
@@ -328,10 +376,11 @@ export function LexicalEmailEditor({
           <EditorControllerPlugin
             editorRef={editorRef}
             onChange={onChange}
+            onEdit={onEdit}
             onDirtyChange={onDirtyChange}
           />
         </div>
       </div>
     </LexicalComposer>
   );
-}
+});

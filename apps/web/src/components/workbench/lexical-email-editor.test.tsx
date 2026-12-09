@@ -223,4 +223,91 @@ describe("LexicalEmailEditor (Playground smoothness & slash commands)", () => {
       { timeout: 1000 },
     );
   });
+
+  it("toggles Quote and Code Block off on second click, clears formatting, and activates Bold without prior focus", async () => {
+    const user = userEvent.setup();
+    const { container, editorRef } = renderEditor();
+
+    // Click Bold before focusing an empty editor: should activate immediately with crisp active class
+    const boldBtn = screen.getByRole("button", { name: "加粗" });
+    await user.click(boldBtn);
+    await waitFor(() => {
+      expect(boldBtn).toHaveAttribute("aria-pressed", "true");
+      expect(boldBtn.className).toContain("text-primary");
+      expect(boldBtn).not.toHaveAttribute("title");
+    });
+
+    // Hovering active button still shows Tooltip
+    await user.unhover(boldBtn);
+    await user.hover(boldBtn);
+    expect(await screen.findByText("加粗")).toBeInTheDocument();
+    await user.unhover(boldBtn);
+
+    act(() => {
+      editorRef.current?.insertText("Sample line");
+    });
+    await waitFor(() => {
+      expect(editorRef.current?.getContent().text).toContain("Sample line");
+    });
+
+    // Toggle Quote on and back off cleanly
+    const quoteBtn = screen.getByRole("button", { name: "引用" });
+    await user.click(quoteBtn);
+    await waitFor(() => {
+      expect(quoteBtn).toHaveAttribute("aria-pressed", "true");
+      expect(container.querySelector("blockquote")).not.toBeNull();
+    });
+    await user.click(quoteBtn);
+    await waitFor(() => {
+      expect(quoteBtn).toHaveAttribute("aria-pressed", "false");
+      expect(container.querySelector("blockquote")).toBeNull();
+      expect(editorRef.current?.getContent().html).toContain("<p");
+    });
+
+    // Toggle Code Block on and back off cleanly
+    const codeBlockBtn = screen.getByRole("button", { name: "代码块" });
+    await user.click(codeBlockBtn);
+    await waitFor(() => {
+      expect(codeBlockBtn).toHaveAttribute("aria-pressed", "true");
+      expect(container.querySelector(".tuulik-lexical-code")).not.toBeNull();
+    });
+    await user.click(codeBlockBtn);
+    await waitFor(() => {
+      expect(codeBlockBtn).toHaveAttribute("aria-pressed", "false");
+      expect(container.querySelector(".tuulik-lexical-code")).toBeNull();
+    });
+
+    // Select H1 from block type dropdown -> converts to <h1> and restores editor focus
+    const blockSelect = screen.getByRole("combobox", { name: "段落与标题类型" });
+    await user.click(blockSelect);
+    const listbox = await screen.findByRole("listbox");
+    await user.click(within(listbox).getByRole("option", { name: "标题 1" }));
+    await waitFor(() => {
+      expect(editorRef.current?.getContent().html).toContain("<h1");
+      const contentEditable = container.querySelector('[contenteditable="true"]');
+      expect(document.activeElement).toBe(contentEditable);
+    });
+
+    // Apply bold + center align, then Clear Formatting resets inline formats, block type, and alignment
+    act(() => {
+      editorRef.current?.selectAll();
+    });
+    await user.click(boldBtn);
+    const alignCenterBtn = screen.getByRole("button", { name: "居中对齐" });
+    await user.click(alignCenterBtn);
+    await waitFor(() => {
+      expect(alignCenterBtn).toHaveAttribute("aria-pressed", "true");
+    });
+
+    const clearBtn = screen.getByRole("button", { name: "清除格式" });
+    await user.click(clearBtn);
+    await waitFor(() => {
+      expect(boldBtn).toHaveAttribute("aria-pressed", "false");
+      expect(blockSelect.textContent).toContain("正文");
+      expect(alignCenterBtn).toHaveAttribute("aria-pressed", "false");
+      const html = editorRef.current?.getContent().html ?? "";
+      expect(html).not.toContain("<h1");
+      expect(html).not.toContain("<strong");
+    });
+  });
 });

@@ -1,4 +1,5 @@
 import {
+  memo,
   useCallback,
   useEffect,
   useMemo,
@@ -286,7 +287,7 @@ export interface SlashCommandPluginProps {
   onOpenChange?: (open: boolean) => void;
 }
 
-export function SlashCommandPlugin({
+export const SlashCommandPlugin = memo(function SlashCommandPlugin({
   anchorElem,
   onOpenChange,
 }: SlashCommandPluginProps) {
@@ -300,8 +301,9 @@ export function SlashCommandPlugin({
     minLength: 0,
   });
 
+  const baseOptions = useMemo(() => getBaseSlashOptions(editor, t), [editor, t]);
+
   const options = useMemo(() => {
-    const baseOptions = getBaseSlashOptions(editor, t);
     if (!queryString) {
       return baseOptions;
     }
@@ -318,7 +320,7 @@ export function SlashCommandPlugin({
           option.keywords.some((kw) => regex.test(kw)),
       ),
     ];
-  }, [editor, queryString, t]);
+  }, [baseOptions, editor, queryString, t]);
 
   useEffect(() => {
     onOpenChange?.(isOpen);
@@ -425,4 +427,4 @@ export function SlashCommandPlugin({
       }}
     />
   );
-}
+});

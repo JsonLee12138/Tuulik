@@ -1,10 +1,4 @@
-import {
-  useCallback,
-  useEffect,
-  useState,
-  type ComponentPropsWithoutRef,
-  type ReactNode,
-} from "react";
+import { memo, useCallback, useEffect, useRef, useState } from "react";
 import { $createCodeNode, $isCodeNode } from "@lexical/code";
 import { $isLinkNode } from "@lexical/link";
 import {
@@ -36,6 +30,7 @@ import {
   $isElementNode,
   $isRangeSelection,
   $isRootOrShadowRoot,
+  $isTextNode,
   CAN_REDO_COMMAND,
   CAN_UNDO_COMMAND,
   COMMAND_PRIORITY_LOW,
@@ -46,6 +41,7 @@ import {
   UNDO_COMMAND,
   type ElementFormatType,
   type LexicalCommand,
+  type LexicalNode,
   type RangeSelection,
 } from "lexical";
 import {
@@ -70,7 +66,6 @@ import {
   Undo2Icon,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
-import { Button } from "@/components/ui/button";
 import {
   Select,
   SelectContent,
@@ -79,46 +74,80 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Separator } from "@/components/ui/separator";
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipTrigger,
-} from "@/components/ui/tooltip";
 import { OPEN_LINK_EDITOR_COMMAND, type EmailBlockType } from "./editor-theme";
+import { ToolbarIconButton } from "./toolbar-tooltip";
 
-interface ToolbarIconButtonProps
-  extends Omit<ComponentPropsWithoutRef<typeof Button>, "children" | "size"> {
-  label: string;
-  children: ReactNode;
+interface ToolbarState {
+  blockType: EmailBlockType;
+  elementFormat: ElementFormatType;
+  isBold: boolean;
+  isItalic: boolean;
+  isUnderline: boolean;
+  isStrikethrough: boolean;
+  isCode: boolean;
+  isLink: boolean;
 }
 
-function ToolbarIconButton({
-  label,
-  children,
-  onMouseDown,
-  ...buttonProps
-}: ToolbarIconButtonProps) {
+const INITIAL_TOOLBAR_STATE: ToolbarState = {
+  blockType: "paragraph",
+  elementFormat: "left",
+  isBold: false,
+  isItalic: false,
+  isUnderline: false,
+  isStrikethrough: false,
+  isCode: false,
+  isLink: false,
+};
+
+function isSameToolbarState(a: ToolbarState, b: ToolbarState): boolean {
   return (
-    <Tooltip>
-      <TooltipTrigger
-        render={
-          <Button
-            type="button"
-            size="icon-xs"
-            aria-label={label}
-            onMouseDown={(event) => {
-              event.preventDefault();
-              onMouseDown?.(event);
-            }}
-            {...buttonProps}
-          >
-            {children}
-          </Button>
-        }
-      />
-      <TooltipContent side="top">{label}</TooltipContent>
-    </Tooltip>
+    a.blockType === b.blockType &&
+    a.elementFormat === b.elementFormat &&
+    a.isBold === b.isBold &&
+    a.isItalic === b.isItalic &&
+    a.isUnderline === b.isUnderline &&
+    a.isStrikethrough === b.isStrikethrough &&
+    a.isCode === b.isCode &&
+    a.isLink === b.isLink
   );
+}
+
+function getTopLevelBlock(anchorNode: LexicalNode): LexicalNode {
+  const found =
+    anchorNode.getKey() === "root"
+      ? anchorNode
+      : $findMatchingParent(anchorNode, (node) => {
+          const parent = node.getParent();
+          return parent !== null && $isRootOrShadowRoot(parent);
+        });
+  return found ?? anchorNode.getTopLevelElementOrThrow();
+}
+
+function resolveBlockType(anchorNode: LexicalNode): EmailBlockType {
+  const element = getTopLevelBlock(anchorNode);
+
+  if ($isListNode(element)) {
+    const parentList = $getNearestNodeOfType<ListNode>(anchorNode, ListNode);
+    const listType = (parentList ?? element).getListType();
+    return listType === "bullet" ||
+      listType === "number" ||
+      listType === "check"
+      ? listType
+      : "paragraph";
+  }
+
+  if ($isHeadingNode(element)) {
+    const tag = element.getTag();
+    if (tag === "h1" || tag === "h2" || tag === "h3") {
+      return tag;
+    }
+  }
+
+  if ($isCodeNode(element)) {
+    return "code";
+  }
+
+  return element.getType() === "quote" ? "quote" : "paragraph";
 }
 
 function getOrSelectEnd(): RangeSelection | null {
@@ -146,20 +175,53 @@ export interface EditorToolbarProps {
   disabled?: boolean;
 }
 
-export function EditorToolbar({ disabled }: EditorToolbarProps) {
+export const EditorToolbar = memo(function EditorToolbar({
+  disabled,
+}: EditorToolbarProps) {
   const { t } = useTranslation("composer");
   const [editor] = useLexicalComposerContext();
 
   const [canUndo, setCanUndo] = useState(false);
   const [canRedo, setCanRedo] = useState(false);
-  const [blockType, setBlockType] = useState<EmailBlockType>("paragraph");
-  const [elementFormat, setElementFormat] = useState<ElementFormatType>("left");
-  const [isBold, setIsBold] = useState(false);
-  const [isItalic, setIsItalic] = useState(false);
-  const [isUnderline, setIsUnderline] = useState(false);
-  const [isStrikethrough, setIsStrikethrough] = useState(false);
-  const [isCode, setIsCode] = useState(false);
-  const [isLink, setIsLink] = useState(false);
+  const [toolbarState, setToolbarState] = useState<ToolbarState>(
+    INITIAL_TOOLBAR_STATE,
+  );
+  const focusRafRef = useRef<number | null>(null);
+  const focusTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (focusRafRef.current !== null) {
+        cancelAnimationFrame(focusRafRef.current);
+      }
+      if (focusTimerRef.current !== null) {
+        clearTimeout(focusTimerRef.current);
+      }
+    };
+  }, []);
+
+  const scheduleEditorFocus = useCallback(() => {
+    const focusRoot = () => {
+      const rootElem = editor.getRootElement();
+      if (rootElem && document.activeElement !== rootElem) {
+        rootElem.focus({ preventScroll: true });
+      }
+    };
+    if (focusRafRef.current !== null) {
+      cancelAnimationFrame(focusRafRef.current);
+    }
+    if (focusTimerRef.current !== null) {
+      clearTimeout(focusTimerRef.current);
+    }
+    focusRafRef.current = requestAnimationFrame(() => {
+      focusRafRef.current = null;
+      focusRoot();
+    });
+    focusTimerRef.current = setTimeout(() => {
+      focusTimerRef.current = null;
+      focusRoot();
+    }, 0);
+  }, [editor]);
 
   const getBlockTypeLabel = (kind: EmailBlockType): string => {
     switch (kind) {
@@ -190,65 +252,33 @@ export function EditorToolbar({ disabled }: EditorToolbarProps) {
       return;
     }
 
-    setIsBold(selection.hasFormat("bold"));
-    setIsItalic(selection.hasFormat("italic"));
-    setIsUnderline(selection.hasFormat("underline"));
-    setIsStrikethrough(selection.hasFormat("strikethrough"));
-    setIsCode(selection.hasFormat("code"));
-
     const anchorNode = selection.anchor.getNode();
-    const linkParent = $findMatchingParent(anchorNode, (parent) =>
-      $isLinkNode(parent),
+    const element = getTopLevelBlock(anchorNode);
+    const blockParent = $findMatchingParent(
+      anchorNode,
+      (node) => $isElementNode(node) && !node.isInline(),
     );
-    setIsLink(Boolean(linkParent));
+    const formatHolder = blockParent ?? element;
+    const elementFormat: ElementFormatType = $isElementNode(formatHolder)
+      ? formatHolder.getFormatType() || "left"
+      : "left";
 
-    let element =
-      anchorNode.getKey() === "root"
-        ? anchorNode
-        : $findMatchingParent(anchorNode, (e) => {
-            const parent = e.getParent();
-            return parent !== null && $isRootOrShadowRoot(parent);
-          });
-    if (element === null) {
-      element = anchorNode.getTopLevelElementOrThrow();
-    }
+    const nextState: ToolbarState = {
+      blockType: resolveBlockType(anchorNode),
+      elementFormat,
+      isBold: selection.hasFormat("bold"),
+      isItalic: selection.hasFormat("italic"),
+      isUnderline: selection.hasFormat("underline"),
+      isStrikethrough: selection.hasFormat("strikethrough"),
+      isCode: selection.hasFormat("code"),
+      isLink: Boolean(
+        $findMatchingParent(anchorNode, (parent) => $isLinkNode(parent)),
+      ),
+    };
 
-    const parentElement = $findMatchingParent(anchorNode, $isElementNode);
-    const formatHolder = parentElement ?? element;
-    if ($isElementNode(formatHolder)) {
-      setElementFormat(formatHolder.getFormatType() || "left");
-    }
-
-    if ($isListNode(element)) {
-      const parentList = $getNearestNodeOfType<ListNode>(anchorNode, ListNode);
-      const listType = (parentList ?? element).getListType();
-      setBlockType(
-        listType === "bullet" || listType === "number" || listType === "check"
-          ? listType
-          : "paragraph",
-      );
-      return;
-    }
-
-    if ($isHeadingNode(element)) {
-      const tag = element.getTag();
-      if (tag === "h1" || tag === "h2" || tag === "h3") {
-        setBlockType(tag);
-        return;
-      }
-    }
-
-    if ($isCodeNode(element)) {
-      setBlockType("code");
-      return;
-    }
-
-    const type = element.getType();
-    if (type === "quote") {
-      setBlockType("quote");
-    } else {
-      setBlockType("paragraph");
-    }
+    setToolbarState((prev) =>
+      isSameToolbarState(prev, nextState) ? prev : nextState,
+    );
   }, []);
 
   useEffect(() => {
@@ -269,7 +299,7 @@ export function EditorToolbar({ disabled }: EditorToolbarProps) {
       editor.registerCommand(
         CAN_UNDO_COMMAND,
         (payload) => {
-          setCanUndo(payload);
+          setCanUndo((prev) => (prev === payload ? prev : payload));
           return false;
         },
         COMMAND_PRIORITY_LOW,
@@ -277,7 +307,7 @@ export function EditorToolbar({ disabled }: EditorToolbarProps) {
       editor.registerCommand(
         CAN_REDO_COMMAND,
         (payload) => {
-          setCanRedo(payload);
+          setCanRedo((prev) => (prev === payload ? prev : payload));
           return false;
         },
         COMMAND_PRIORITY_LOW,
@@ -285,103 +315,162 @@ export function EditorToolbar({ disabled }: EditorToolbarProps) {
     );
   }, [editor, syncToolbarState]);
 
-  const ensureEditorSelectionAndDispatch = (
-    fn: () => void,
-  ) => {
-    let hasSelection = false;
-    editor.getEditorState().read(() => {
-      hasSelection = $isRangeSelection($getSelection());
-    });
-    if (hasSelection) {
-      fn();
-      return;
-    }
-    editor.focus(() => {
-      fn();
-    });
-  };
-
-  const dispatchWithSelection = <T,>(
-    command: LexicalCommand<T>,
-    payload: T,
-  ) => {
-    ensureEditorSelectionAndDispatch(() => {
-      editor.dispatchCommand(command, payload);
-    });
-  };
-
-  const applyBlockType = (target: EmailBlockType) => {
-    if (target === "bullet") {
-      ensureEditorSelectionAndDispatch(() => {
-        editor.dispatchCommand(
-          blockType === "bullet"
-            ? REMOVE_LIST_COMMAND
-            : INSERT_UNORDERED_LIST_COMMAND,
-          undefined,
-        );
+  const ensureEditorSelectionAndRun = useCallback(
+    (fn: () => void) => {
+      const rootElem = editor.getRootElement();
+      const hasSelection = editor.getEditorState().read(() => {
+        return $isRangeSelection($getSelection());
       });
-      return;
-    }
-    if (target === "number") {
-      ensureEditorSelectionAndDispatch(() => {
-        editor.dispatchCommand(
-          blockType === "number"
-            ? REMOVE_LIST_COMMAND
-            : INSERT_ORDERED_LIST_COMMAND,
-          undefined,
-        );
-      });
-      return;
-    }
-    if (target === "check") {
-      ensureEditorSelectionAndDispatch(() => {
-        editor.dispatchCommand(
-          blockType === "check"
-            ? REMOVE_LIST_COMMAND
-            : INSERT_CHECK_LIST_COMMAND,
-          undefined,
-        );
-      });
-      return;
-    }
-
-    editor.update(() => {
-      const selection = getOrSelectEnd();
-      if (!selection) {
+      if (!hasSelection) {
+        editor.focus(() => {
+          fn();
+        });
         return;
       }
-      if (target === "paragraph") {
-        $setBlocksType(selection, () => $createParagraphNode());
-      } else if (target === "h1" || target === "h2" || target === "h3") {
-        $setBlocksType(selection, () => $createHeadingNode(target));
-      } else if (target === "quote") {
-        $setBlocksType(selection, () => $createQuoteNode());
-      } else if (target === "code") {
-        $setBlocksType(selection, () => $createCodeNode());
+      if (
+        rootElem &&
+        document.activeElement !== rootElem &&
+        document.activeElement !== document.body
+      ) {
+        rootElem.focus({ preventScroll: true });
       }
-    });
-  };
+      fn();
+    },
+    [editor],
+  );
 
-  const clearFormatting = () => {
-    editor.update(() => {
-      const selection = getOrSelectEnd();
-      if (!selection) {
-        return;
-      }
-      for (const fmt of [
-        "bold",
-        "italic",
-        "underline",
-        "strikethrough",
-        "code",
-      ] as const) {
-        if (selection.hasFormat(fmt)) {
-          selection.formatText(fmt);
+  const dispatchWithSelection = useCallback(
+    <T,>(command: LexicalCommand<T>, payload: T) => {
+      ensureEditorSelectionAndRun(() => {
+        editor.dispatchCommand(command, payload);
+      });
+    },
+    [editor, ensureEditorSelectionAndRun],
+  );
+
+  const applyBlockType = useCallback(
+    (
+      target: EmailBlockType,
+      options?: { toggleIfActive?: boolean; refocusEditor?: boolean },
+    ) => {
+      const toggleIfActive = options?.toggleIfActive ?? true;
+      const refocusEditor = options?.refocusEditor ?? false;
+
+      ensureEditorSelectionAndRun(() => {
+        const liveBlockType: EmailBlockType = editor
+          .getEditorState()
+          .read(() => {
+            const selection = $getSelection();
+            return $isRangeSelection(selection)
+              ? resolveBlockType(selection.anchor.getNode())
+              : "paragraph";
+          });
+
+        const shouldToggleListOff =
+          toggleIfActive &&
+          liveBlockType === target &&
+          (target === "bullet" || target === "number" || target === "check");
+
+        if (shouldToggleListOff) {
+          editor.dispatchCommand(REMOVE_LIST_COMMAND, undefined);
+          return;
         }
+
+        const resolvedTarget =
+          toggleIfActive &&
+          liveBlockType === target &&
+          (target === "quote" || target === "code")
+            ? "paragraph"
+            : target;
+
+        if (resolvedTarget === "bullet") {
+          editor.dispatchCommand(INSERT_UNORDERED_LIST_COMMAND, undefined);
+        } else if (resolvedTarget === "number") {
+          editor.dispatchCommand(INSERT_ORDERED_LIST_COMMAND, undefined);
+        } else if (resolvedTarget === "check") {
+          editor.dispatchCommand(INSERT_CHECK_LIST_COMMAND, undefined);
+        } else {
+          editor.update(
+            () => {
+              const selection = getOrSelectEnd();
+              if (!selection) {
+                return;
+              }
+              if (resolvedTarget === "paragraph") {
+                $setBlocksType(selection, () => $createParagraphNode());
+              } else if (
+                resolvedTarget === "h1" ||
+                resolvedTarget === "h2" ||
+                resolvedTarget === "h3"
+              ) {
+                $setBlocksType(selection, () =>
+                  $createHeadingNode(resolvedTarget),
+                );
+              } else if (resolvedTarget === "quote") {
+                $setBlocksType(selection, () => $createQuoteNode());
+              } else if (resolvedTarget === "code") {
+                $setBlocksType(selection, () => $createCodeNode());
+              }
+            },
+            { discrete: true },
+          );
+        }
+      });
+
+      if (refocusEditor) {
+        scheduleEditorFocus();
       }
-      $setBlocksType(selection, () => $createParagraphNode());
+    },
+    [editor, ensureEditorSelectionAndRun, scheduleEditorFocus],
+  );
+
+  const clearFormatting = useCallback(() => {
+    ensureEditorSelectionAndRun(() => {
+      const inList = editor.getEditorState().read(() => {
+        const selection = $getSelection();
+        if (!$isRangeSelection(selection)) {
+          return false;
+        }
+        const currentType = resolveBlockType(selection.anchor.getNode());
+        return (
+          currentType === "bullet" ||
+          currentType === "number" ||
+          currentType === "check"
+        );
+      });
+      if (inList) {
+        editor.dispatchCommand(REMOVE_LIST_COMMAND, undefined);
+      }
+      editor.update(
+        () => {
+          const selection = getOrSelectEnd();
+          if (!selection) {
+            return;
+          }
+          selection.setFormat(0);
+          for (const node of selection.getNodes()) {
+            if ($isTextNode(node) && node.getFormat() !== 0) {
+              node.setFormat(0);
+            }
+          }
+          $setBlocksType(selection, () => $createParagraphNode());
+        },
+        { discrete: true },
+      );
+      editor.dispatchCommand(FORMAT_ELEMENT_COMMAND, "");
     });
-  };
+  }, [editor, ensureEditorSelectionAndRun]);
+
+  const {
+    blockType,
+    elementFormat,
+    isBold,
+    isItalic,
+    isUnderline,
+    isStrikethrough,
+    isCode,
+    isLink,
+  } = toolbarState;
 
   return (
     <div
@@ -390,7 +479,6 @@ export function EditorToolbar({ disabled }: EditorToolbarProps) {
       className="flex flex-wrap items-center gap-0.5 rounded-t-lg border-b border-border/70 bg-muted/30 px-2 py-1.5"
     >
       <ToolbarIconButton
-        variant="ghost"
         disabled={disabled || !canUndo}
         label={t("modal.toolbar.undo")}
         onClick={() => editor.dispatchCommand(UNDO_COMMAND, undefined)}
@@ -398,7 +486,6 @@ export function EditorToolbar({ disabled }: EditorToolbarProps) {
         <Undo2Icon className="size-3.5" aria-hidden="true" />
       </ToolbarIconButton>
       <ToolbarIconButton
-        variant="ghost"
         disabled={disabled || !canRedo}
         label={t("modal.toolbar.redo")}
         onClick={() => editor.dispatchCommand(REDO_COMMAND, undefined)}
@@ -413,7 +500,10 @@ export function EditorToolbar({ disabled }: EditorToolbarProps) {
         disabled={disabled}
         onValueChange={(value) => {
           if (value) {
-            applyBlockType(value as EmailBlockType);
+            applyBlockType(value as EmailBlockType, {
+              toggleIfActive: false,
+              refocusEditor: true,
+            });
           }
         }}
       >
@@ -436,36 +526,32 @@ export function EditorToolbar({ disabled }: EditorToolbarProps) {
       <Separator orientation="vertical" className="mx-1 h-4" />
 
       <ToolbarIconButton
-        variant={isBold ? "secondary" : "ghost"}
+        active={isBold}
         disabled={disabled}
-        aria-pressed={isBold}
         label={t("modal.toolbar.bold")}
         onClick={() => dispatchWithSelection(FORMAT_TEXT_COMMAND, "bold")}
       >
         <BoldIcon className="size-3.5" aria-hidden="true" />
       </ToolbarIconButton>
       <ToolbarIconButton
-        variant={isItalic ? "secondary" : "ghost"}
+        active={isItalic}
         disabled={disabled}
-        aria-pressed={isItalic}
         label={t("modal.toolbar.italic")}
         onClick={() => dispatchWithSelection(FORMAT_TEXT_COMMAND, "italic")}
       >
         <ItalicIcon className="size-3.5" aria-hidden="true" />
       </ToolbarIconButton>
       <ToolbarIconButton
-        variant={isUnderline ? "secondary" : "ghost"}
+        active={isUnderline}
         disabled={disabled}
-        aria-pressed={isUnderline}
         label={t("modal.toolbar.underline")}
         onClick={() => dispatchWithSelection(FORMAT_TEXT_COMMAND, "underline")}
       >
         <UnderlineIcon className="size-3.5" aria-hidden="true" />
       </ToolbarIconButton>
       <ToolbarIconButton
-        variant={isStrikethrough ? "secondary" : "ghost"}
+        active={isStrikethrough}
         disabled={disabled}
-        aria-pressed={isStrikethrough}
         label={t("modal.toolbar.strikethrough")}
         onClick={() =>
           dispatchWithSelection(FORMAT_TEXT_COMMAND, "strikethrough")
@@ -474,18 +560,16 @@ export function EditorToolbar({ disabled }: EditorToolbarProps) {
         <StrikethroughIcon className="size-3.5" aria-hidden="true" />
       </ToolbarIconButton>
       <ToolbarIconButton
-        variant={isCode ? "secondary" : "ghost"}
+        active={isCode}
         disabled={disabled}
-        aria-pressed={isCode}
         label={t("modal.toolbar.inlineCode")}
         onClick={() => dispatchWithSelection(FORMAT_TEXT_COMMAND, "code")}
       >
         <Code2Icon className="size-3.5" aria-hidden="true" />
       </ToolbarIconButton>
       <ToolbarIconButton
-        variant={isLink ? "secondary" : "ghost"}
+        active={isLink}
         disabled={disabled}
-        aria-pressed={isLink}
         label={t("modal.toolbar.link")}
         onClick={() => dispatchWithSelection(OPEN_LINK_EDITOR_COMMAND, undefined)}
       >
@@ -495,52 +579,46 @@ export function EditorToolbar({ disabled }: EditorToolbarProps) {
       <Separator orientation="vertical" className="mx-1 h-4" />
 
       <ToolbarIconButton
-        variant={blockType === "bullet" ? "secondary" : "ghost"}
+        active={blockType === "bullet"}
         disabled={disabled}
-        aria-pressed={blockType === "bullet"}
         label={t("modal.toolbar.bulletList")}
         onClick={() => applyBlockType("bullet")}
       >
         <ListIcon className="size-3.5" aria-hidden="true" />
       </ToolbarIconButton>
       <ToolbarIconButton
-        variant={blockType === "number" ? "secondary" : "ghost"}
+        active={blockType === "number"}
         disabled={disabled}
-        aria-pressed={blockType === "number"}
         label={t("modal.toolbar.numberedList")}
         onClick={() => applyBlockType("number")}
       >
         <ListOrderedIcon className="size-3.5" aria-hidden="true" />
       </ToolbarIconButton>
       <ToolbarIconButton
-        variant={blockType === "check" ? "secondary" : "ghost"}
+        active={blockType === "check"}
         disabled={disabled}
-        aria-pressed={blockType === "check"}
         label={t("modal.toolbar.checkList")}
         onClick={() => applyBlockType("check")}
       >
         <CheckSquareIcon className="size-3.5" aria-hidden="true" />
       </ToolbarIconButton>
       <ToolbarIconButton
-        variant={blockType === "quote" ? "secondary" : "ghost"}
+        active={blockType === "quote"}
         disabled={disabled}
-        aria-pressed={blockType === "quote"}
         label={t("modal.toolbar.quote")}
         onClick={() => applyBlockType("quote")}
       >
         <QuoteIcon className="size-3.5" aria-hidden="true" />
       </ToolbarIconButton>
       <ToolbarIconButton
-        variant={blockType === "code" ? "secondary" : "ghost"}
+        active={blockType === "code"}
         disabled={disabled}
-        aria-pressed={blockType === "code"}
         label={t("modal.toolbar.codeBlock")}
         onClick={() => applyBlockType("code")}
       >
         <FileCode2Icon className="size-3.5" aria-hidden="true" />
       </ToolbarIconButton>
       <ToolbarIconButton
-        variant="ghost"
         disabled={disabled}
         label={t("modal.toolbar.divider")}
         onClick={() =>
@@ -550,7 +628,6 @@ export function EditorToolbar({ disabled }: EditorToolbarProps) {
         <MinusIcon className="size-3.5" aria-hidden="true" />
       </ToolbarIconButton>
       <ToolbarIconButton
-        variant="ghost"
         disabled={disabled}
         label={t("modal.toolbar.table")}
         onClick={() =>
@@ -566,27 +643,24 @@ export function EditorToolbar({ disabled }: EditorToolbarProps) {
       <Separator orientation="vertical" className="mx-1 h-4" />
 
       <ToolbarIconButton
-        variant={elementFormat === "left" ? "secondary" : "ghost"}
+        active={elementFormat === "left"}
         disabled={disabled}
-        aria-pressed={elementFormat === "left"}
         label={t("modal.toolbar.alignLeft")}
         onClick={() => dispatchWithSelection(FORMAT_ELEMENT_COMMAND, "left")}
       >
         <AlignLeftIcon className="size-3.5" aria-hidden="true" />
       </ToolbarIconButton>
       <ToolbarIconButton
-        variant={elementFormat === "center" ? "secondary" : "ghost"}
+        active={elementFormat === "center"}
         disabled={disabled}
-        aria-pressed={elementFormat === "center"}
         label={t("modal.toolbar.alignCenter")}
         onClick={() => dispatchWithSelection(FORMAT_ELEMENT_COMMAND, "center")}
       >
         <AlignCenterIcon className="size-3.5" aria-hidden="true" />
       </ToolbarIconButton>
       <ToolbarIconButton
-        variant={elementFormat === "right" ? "secondary" : "ghost"}
+        active={elementFormat === "right"}
         disabled={disabled}
-        aria-pressed={elementFormat === "right"}
         label={t("modal.toolbar.alignRight")}
         onClick={() => dispatchWithSelection(FORMAT_ELEMENT_COMMAND, "right")}
       >
@@ -596,7 +670,6 @@ export function EditorToolbar({ disabled }: EditorToolbarProps) {
       <Separator orientation="vertical" className="mx-1 h-4" />
 
       <ToolbarIconButton
-        variant="ghost"
         disabled={disabled}
         label={t("modal.toolbar.clearFormatting")}
         onClick={clearFormatting}
@@ -605,4 +678,4 @@ export function EditorToolbar({ disabled }: EditorToolbarProps) {
       </ToolbarIconButton>
     </div>
   );
-}
+});

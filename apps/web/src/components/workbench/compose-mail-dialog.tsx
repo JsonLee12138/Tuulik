@@ -1,5 +1,6 @@
 import {
   useCallback,
+  useEffect,
   useMemo,
   useRef,
   useState,
@@ -506,6 +507,26 @@ export function ComposeMailDialog({
     toList,
   ]);
 
+  const handleSendRef = useRef(handleSend);
+  useEffect(() => {
+    handleSendRef.current = handleSend;
+  }, [handleSend]);
+
+  const handleSubmitShortcut = useCallback(() => {
+    void handleSendRef.current();
+  }, []);
+
+  const handleEditorDirtyChange = useCallback((hasText: boolean) => {
+    setHasBodyText(hasText);
+    if (hasText) {
+      setDirty(true);
+    }
+  }, []);
+
+  const handleEditorEdit = useCallback(() => {
+    setDirty(true);
+  }, []);
+
   const drafts = draftsQuery.data ?? [];
   const totalAttachmentsBytes = attachments.reduce(
     (sum, item) => sum + item.sizeBytes,
@@ -514,7 +535,10 @@ export function ComposeMailDialog({
 
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
-      <DialogContent className="sm:max-w-3xl">
+      <DialogContent
+        className="sm:max-w-3xl"
+        overlayClassName="bg-black/25 backdrop-blur-none"
+      >
         <DialogHeader>
           <div className="flex flex-wrap items-center justify-between gap-2">
             <DialogTitle className="flex items-center gap-2 text-base font-semibold">
@@ -732,17 +756,9 @@ export function ComposeMailDialog({
             initialHtml={initialHtml}
             placeholder={t("modal.editorPlaceholder")}
             disabled={sendMailMutation.isPending}
-            onDirtyChange={(hasText) => {
-              setHasBodyText(hasText);
-              if (hasText) {
-                setDirty(true);
-              }
-            }}
-            onChange={(snapshot) => {
-              bodySnapshotRef.current = snapshot;
-              setDirty(true);
-            }}
-            onSubmitShortcut={() => void handleSend()}
+            onDirtyChange={handleEditorDirtyChange}
+            onEdit={handleEditorEdit}
+            onSubmitShortcut={handleSubmitShortcut}
           />
 
           <div

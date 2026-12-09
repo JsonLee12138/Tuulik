@@ -1,4 +1,5 @@
 import {
+  memo,
   useCallback,
   useEffect,
   useRef,
@@ -55,7 +56,7 @@ export interface FloatingLinkEditorPluginProps {
   onEditModeChange?: (editing: boolean) => void;
 }
 
-export function FloatingLinkEditorPlugin({
+export const FloatingLinkEditorPlugin = memo(function FloatingLinkEditorPlugin({
   anchorElem,
   onEditModeChange,
 }: FloatingLinkEditorPluginProps) {
@@ -64,9 +65,11 @@ export function FloatingLinkEditorPlugin({
   const editorContainerRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const lastSelectionRef = useRef<BaseSelection | null>(null);
+  const positionRafRef = useRef<number | null>(null);
 
   const [isVisible, setIsVisible] = useState(false);
   const [isEditMode, setIsEditMode] = useState(false);
+  const isEditModeRef = useRef(isEditMode);
   const [linkUrl, setLinkUrl] = useState("");
   const [draftUrl, setDraftUrl] = useState("https://");
   const [urlError, setUrlError] = useState<string | null>(null);
@@ -76,11 +79,27 @@ export function FloatingLinkEditorPlugin({
   });
 
   useEffect(() => {
+    isEditModeRef.current = isEditMode;
+  }, [isEditMode]);
+
+  useEffect(() => {
+    return () => {
+      if (positionRafRef.current !== null) {
+        cancelAnimationFrame(positionRafRef.current);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
     onEditModeChange?.(isVisible && isEditMode);
   }, [isEditMode, isVisible, onEditModeChange]);
 
-  const positionFloatingElement = useCallback(
-    (anchor: HTMLElement) => {
+  const positionFloatingElement = useCallback((anchor: HTMLElement) => {
+    if (positionRafRef.current !== null) {
+      cancelAnimationFrame(positionRafRef.current);
+    }
+    positionRafRef.current = requestAnimationFrame(() => {
+      positionRafRef.current = null;
       const nativeSelection = window.getSelection();
       if (!nativeSelection || nativeSelection.rangeCount === 0) {
         return;
@@ -103,13 +122,15 @@ export function FloatingLinkEditorPlugin({
       const rawTop = rect.bottom - anchorRect.top + 8;
       const rawLeft = rect.left - anchorRect.left;
       const maxLeft = Math.max(8, anchorRect.width - 288);
-      setCoords({
-        top: Math.max(8, rawTop),
-        left: Math.min(Math.max(8, rawLeft), maxLeft),
-      });
-    },
-    [],
-  );
+      const nextTop = Math.round(Math.max(8, rawTop));
+      const nextLeft = Math.round(Math.min(Math.max(8, rawLeft), maxLeft));
+      setCoords((prev) =>
+        prev.top === nextTop && prev.left === nextLeft
+          ? prev
+          : { top: nextTop, left: nextLeft },
+      );
+    });
+  }, []);
 
   const syncLinkSelection = useCallback(() => {
     if (!anchorElem) {
@@ -117,7 +138,6 @@ export function FloatingLinkEditorPlugin({
     }
     const selection = $getSelection();
     if ($isRangeSelection(selection)) {
-      lastSelectionRef.current = selection.clone();
       const node = getSelectedNode(selection);
       const linkParent = node
         ? $findMatchingParent(node, (parent) => $isLinkNode(parent))
@@ -127,9 +147,10 @@ export function FloatingLinkEditorPlugin({
         : null;
       const targetNode = linkParent ?? autoLinkParent;
       if (targetNode) {
+        lastSelectionRef.current = selection.clone();
         const currentUrl = targetNode.getURL();
         setLinkUrl(currentUrl);
-        if (!isEditMode) {
+        if (!isEditModeRef.current) {
           setDraftUrl(currentUrl);
         }
         setIsVisible(true);
@@ -137,10 +158,10 @@ export function FloatingLinkEditorPlugin({
         return;
       }
     }
-    if (!isEditMode) {
+    if (!isEditModeRef.current) {
       setIsVisible(false);
     }
-  }, [anchorElem, isEditMode, positionFloatingElement]);
+  }, [anchorElem, positionFloatingElement]);
 
   useEffect(() => {
     return mergeRegister(
@@ -165,6 +186,9 @@ export function FloatingLinkEditorPlugin({
           }
           editor.getEditorState().read(() => {
             const selection = $getSelection();
+            if ($isRangeSelection(selection)) {
+              lastSelectionRef.current = selection.clone();
+            }
             const node = getSelectedNode(selection);
             const linkParent = node
               ? $findMatchingParent(
@@ -380,4 +404,4 @@ export function FloatingLinkEditorPlugin({
     </div>,
     anchorElem,
   );
-}
+});
