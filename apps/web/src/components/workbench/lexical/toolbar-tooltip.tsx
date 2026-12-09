@@ -1,4 +1,11 @@
-import { memo, type ComponentPropsWithoutRef, type ReactNode } from "react";
+import {
+  memo,
+  useEffect,
+  useRef,
+  type ComponentPropsWithoutRef,
+  type MouseEvent,
+  type ReactNode,
+} from "react";
 import { Tooltip as BaseTooltip } from "@base-ui/react/tooltip";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
@@ -18,28 +25,71 @@ export const ToolbarIconButton = memo(function ToolbarIconButton({
   active,
   variant = "ghost",
   className,
+  disabled,
+  onClick,
   onMouseDown,
   children,
   ...buttonProps
 }: ToolbarIconButtonProps) {
+  const skipNextClickRef = useRef(false);
+  const clearSkipTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (clearSkipTimerRef.current !== null) {
+        clearTimeout(clearSkipTimerRef.current);
+      }
+    };
+  }, []);
+
+  const clearSkipTimer = () => {
+    if (clearSkipTimerRef.current !== null) {
+      clearTimeout(clearSkipTimerRef.current);
+      clearSkipTimerRef.current = null;
+    }
+  };
+
   return (
-    <BaseTooltip.Root>
+    <BaseTooltip.Root disableHoverablePopup>
       <BaseTooltip.Trigger
+        closeOnClick={false}
         render={
           <Button
             type="button"
             variant={active ? "ghost" : variant}
             size="icon-xs"
+            disabled={disabled}
             aria-label={label}
             aria-pressed={active}
             className={cn(
-              "transition-colors duration-75",
+              "transition-colors duration-75 active:translate-y-0",
               active && ACTIVE_TOOLBAR_BUTTON_CLASS,
               className,
             )}
-            onMouseDown={(event) => {
+            onMouseDown={(event: MouseEvent<HTMLButtonElement>) => {
               event.preventDefault();
-              onMouseDown?.(event);
+              onMouseDown?.(
+                event as Parameters<NonNullable<typeof onMouseDown>>[0],
+              );
+              if (!disabled && event.button === 0 && onClick) {
+                skipNextClickRef.current = true;
+                clearSkipTimer();
+                clearSkipTimerRef.current = setTimeout(() => {
+                  skipNextClickRef.current = false;
+                  clearSkipTimerRef.current = null;
+                }, 400);
+                onClick(event as Parameters<NonNullable<typeof onClick>>[0]);
+              }
+            }}
+            onClick={(event: MouseEvent<HTMLButtonElement>) => {
+              if (skipNextClickRef.current && event.detail !== 0) {
+                skipNextClickRef.current = false;
+                clearSkipTimer();
+                return;
+              }
+              skipNextClickRef.current = false;
+              clearSkipTimer();
+              onClick?.(event as Parameters<NonNullable<typeof onClick>>[0]);
             }}
             {...buttonProps}
           >
@@ -48,13 +98,17 @@ export const ToolbarIconButton = memo(function ToolbarIconButton({
         }
       />
       <BaseTooltip.Portal>
-        <BaseTooltip.Positioner side="top" sideOffset={4} className="isolate z-50">
+        <BaseTooltip.Positioner
+          side="top"
+          sideOffset={6}
+          className="pointer-events-none isolate z-50"
+        >
           <BaseTooltip.Popup
             data-slot="tooltip-content"
-            className="z-50 inline-flex w-fit max-w-xs items-center gap-1.5 rounded-md bg-foreground px-2.5 py-1 text-xs text-background shadow-sm"
+            className="pointer-events-none z-50 inline-flex w-fit max-w-xs items-center gap-1.5 rounded-md bg-foreground px-2.5 py-1 text-xs text-background shadow-sm"
           >
             {label}
-            <BaseTooltip.Arrow className="z-50 size-2.5 translate-y-[calc(-50%-2px)] rotate-45 rounded-[2px] bg-foreground fill-foreground data-[side=top]:-bottom-2.5" />
+            <BaseTooltip.Arrow className="pointer-events-none z-50 size-2.5 translate-y-[calc(-50%-2px)] rotate-45 rounded-[2px] bg-foreground fill-foreground data-[side=bottom]:top-1 data-[side=top]:-bottom-2.5" />
           </BaseTooltip.Popup>
         </BaseTooltip.Positioner>
       </BaseTooltip.Portal>

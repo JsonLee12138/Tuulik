@@ -327,12 +327,22 @@ export const EditorToolbar = memo(function EditorToolbar({
         });
         return;
       }
-      if (
-        rootElem &&
-        document.activeElement !== rootElem &&
-        document.activeElement !== document.body
-      ) {
-        rootElem.focus({ preventScroll: true });
+      if (rootElem && document.activeElement !== rootElem) {
+        const nativeSel = window.getSelection();
+        const selectionInsideRoot =
+          nativeSel !== null &&
+          nativeSel.rangeCount > 0 &&
+          rootElem.contains(nativeSel.anchorNode);
+        if (!selectionInsideRoot) {
+          rootElem.focus({ preventScroll: true });
+          editor.focus(() => {
+            fn();
+          });
+          return;
+        }
+        if (document.activeElement !== document.body) {
+          rootElem.focus({ preventScroll: true });
+        }
       }
       fn();
     },

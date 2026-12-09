@@ -310,4 +310,68 @@ describe("LexicalEmailEditor (Playground smoothness & slash commands)", () => {
       expect(html).not.toContain("<strong");
     });
   });
+
+  it("keeps toolbar tooltips non-blocking on hover and executes on the very first click without double-toggling", async () => {
+    const user = userEvent.setup();
+    const { container } = renderEditor();
+
+    const boldBtn = screen.getByRole("button", { name: "加粗" });
+
+    // Hovering opens Tooltip with pointer-events-none on both popup & positioner
+    await user.hover(boldBtn);
+    const tipText = await screen.findByText("加粗");
+    const popup = tipText.closest('[data-slot="tooltip-content"]');
+    expect(popup).not.toBeNull();
+    expect(popup?.className).toContain("pointer-events-none");
+    expect(popup?.parentElement?.className).toContain("pointer-events-none");
+
+    // 1st click while tooltip is open activates Bold immediately (no double-toggle)
+    // and keeps tooltip visible while pointer stays hovered
+    await user.click(boldBtn);
+    await waitFor(() => {
+      expect(boldBtn).toHaveAttribute("aria-pressed", "true");
+    });
+    expect(screen.getByText("加粗")).toBeInTheDocument();
+
+    // 2nd click toggles cleanly back off
+    await user.click(boldBtn);
+    await waitFor(() => {
+      expect(boldBtn).toHaveAttribute("aria-pressed", "false");
+    });
+
+    // Leaving the button closes the tooltip
+    await user.unhover(boldBtn);
+    await waitFor(() => {
+      expect(screen.queryByText("加粗")).not.toBeInTheDocument();
+    });
+
+    // Keyboard activation (Enter) works cleanly via onClick
+    act(() => {
+      boldBtn.focus();
+    });
+    await user.keyboard("{Enter}");
+    await waitFor(() => {
+      expect(boldBtn).toHaveAttribute("aria-pressed", "true");
+    });
+
+    // Blurring editor to document.body & clearing DOM selection still executes Bullet List on 1st click
+    const contentEditable = container.querySelector<HTMLElement>(
+      '[contenteditable="true"]',
+    );
+    expect(contentEditable).not.toBeNull();
+    act(() => {
+      contentEditable?.focus();
+      contentEditable?.blur();
+      window.getSelection()?.removeAllRanges();
+    });
+    expect(document.activeElement).toBe(document.body);
+
+    const bulletBtn = screen.getByRole("button", { name: "无序列表" });
+    await user.click(bulletBtn);
+    await waitFor(() => {
+      expect(bulletBtn).toHaveAttribute("aria-pressed", "true");
+      expect(container.querySelector("ul")).not.toBeNull();
+      expect(document.activeElement).toBe(contentEditable);
+    });
+  });
 });
