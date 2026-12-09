@@ -1332,6 +1332,7 @@ export function detectMockMailProvider(email: string): ProviderDetection {
     domain === "outlook.com" ||
     domain === "hotmail.com" ||
     domain === "live.com" ||
+    domain === "msn.com" ||
     domain === "office365.com"
   ) {
     return {
