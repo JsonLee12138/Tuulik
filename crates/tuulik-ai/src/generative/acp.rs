@@ -963,15 +963,14 @@ fn validate_acp_field(field: &str, value: &str) -> Result<(), AiError> {
 mod tests {
     use super::*;
     use std::fs;
-    use std::os::unix::fs::PermissionsExt;
     use tempfile::TempDir;
 
+    /// Write a mock ACP script without marking it executable; tests invoke
+    /// `/bin/sh <script>` instead of direct shebang `execve` to avoid Linux
+    /// `ETXTBSY` races across parallel test threads.
     fn write_mock_acp_script(dir: &TempDir, body: &str) -> String {
         let path = dir.path().join("mock-acp.sh");
         fs::write(&path, body).expect("write mock script");
-        let mut perms = fs::metadata(&path).expect("meta").permissions();
-        perms.set_mode(0o755);
-        fs::set_permissions(&path, perms).expect("chmod");
         path.display().to_string()
     }
 
@@ -1032,8 +1031,8 @@ done
         );
 
         let backend = AcpAgentBackend::new(AcpClientConfig {
-            command: script,
-            args: vec![],
+            command: "/bin/sh".to_owned(),
+            args: vec![script],
             working_dir: Some(dir.path().display().to_string()),
             timeout_ms: 5_000,
         })
@@ -1062,14 +1061,14 @@ done
         let script = write_mock_acp_script(
             &dir,
             r"#!/bin/sh
-sleep 10
+exec sleep 10
 ",
         );
 
         let backend = AcpAgentBackend::new(
             AcpClientConfig {
-                command: script,
-                args: vec![],
+                command: "/bin/sh".to_owned(),
+                args: vec![script],
                 working_dir: None,
                 timeout_ms: 500,
             }
@@ -1113,15 +1112,19 @@ done
         );
 
         let backend = AcpAgentBackend::new(AcpClientConfig {
-            command: script,
-            args: vec![],
+            command: "/bin/sh".to_owned(),
+            args: vec![script],
             working_dir: Some(dir.path().display().to_string()),
             timeout_ms: 5_000,
         })
         .expect("backend");
 
         let probe_unauthed = backend.probe_connection();
-        assert!(probe_unauthed.ok);
+        assert!(
+            probe_unauthed.ok,
+            "expected unauthed probe ok, got: {}",
+            probe_unauthed.message
+        );
         assert!(!probe_unauthed.authenticated);
         assert_eq!(probe_unauthed.auth_methods.len(), 1);
         assert_eq!(probe_unauthed.auth_methods[0].id, "oauth-personal");
@@ -1131,7 +1134,11 @@ done
         assert!(auth_res.authenticated);
 
         let probe_authed = backend.probe_connection();
-        assert!(probe_authed.ok);
+        assert!(
+            probe_authed.ok,
+            "expected authed probe ok, got: {}",
+            probe_authed.message
+        );
         assert!(probe_authed.authenticated);
     }
 }
