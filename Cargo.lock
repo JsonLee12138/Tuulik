@@ -4982,7 +4982,7 @@ checksum = "e421abadd41a4225275504ea4d6566923418b7f05506fbc9c0fe86ba7396114b"
 
 [[package]]
 name = "tuulik-ai"
-version = "0.1.0-beta.3"
+version = "0.1.0-beta.4"
 dependencies = [
  "ort",
  "rustls",
@@ -5002,7 +5002,7 @@ dependencies = [
 
 [[package]]
 name = "tuulik-app"
-version = "0.1.0-beta.3"
+version = "0.1.0-beta.4"
 dependencies = [
  "base64 0.22.1",
  "block2",
@@ -5033,7 +5033,7 @@ dependencies = [
 
 [[package]]
 name = "tuulik-core"
-version = "0.1.0-beta.3"
+version = "0.1.0-beta.4"
 dependencies = [
  "aes-gcm",
  "ammonia",
@@ -5054,7 +5054,7 @@ dependencies = [
 
 [[package]]
 name = "tuulik-daemon"
-version = "0.1.0-beta.3"
+version = "0.1.0-beta.4"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -5083,7 +5083,7 @@ dependencies = [
 
 [[package]]
 name = "tuulik-mail"
-version = "0.1.0-beta.3"
+version = "0.1.0-beta.4"
 dependencies = [
  "base64 0.22.1",
  "encoding_rs",
@@ -6067,7 +6067,7 @@ dependencies = [
 
 [[package]]
 name = "xtask"
-version = "0.1.0-beta.3"
+version = "0.1.0-beta.4"
 dependencies = [
  "sha2 0.10.9",
  "tempfile",
