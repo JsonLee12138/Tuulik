@@ -6204,3 +6204,79 @@ fn compose_drafts_crud_and_attachment_context_persist_across_reopen() {
     assert!(svc.delete_compose_draft(&saved.id).expect("delete draft"));
     assert!(svc.list_compose_drafts(None).expect("empty").is_empty());
 }
+
+#[test]
+fn storage_has_user_data_and_export_consistent_copy_preserve_wal_frames() {
+    let tmp = TempDir::new().expect("tempdir");
+    let empty_db = tmp.path().join("empty.db");
+    assert!(!Storage::has_user_data(&empty_db).expect("missing db is false"));
+
+    {
+        let _storage = Storage::open(&empty_db).expect("open empty db");
+    }
+    assert!(
+        !Storage::has_user_data(&empty_db)
+            .expect("seeded categories/rules only is false")
+    );
+
+    let active_db = tmp.path().join("active.db");
+    let copied_db = tmp.path().join("copied.db");
+    {
+        let storage = Storage::open(&active_db).expect("open active db");
+        let svc = TuulikService::new(
+            storage,
+            PlatformAdapters::headless_default(),
+            BatchedApprovalPolicy::default(),
+            ServiceRuntimeInfo::default(),
+        );
+        svc.add_account(&NewAccount {
+            id: "acc-wal".to_owned(),
+            email: "wal@example.com".to_owned(),
+            display_name: "WAL User".to_owned(),
+            provider_id: "gmail".to_owned(),
+            auth_mode: AuthMode::AppPassword,
+            credential_ref: "tuulik.mail:acc-wal".to_owned(),
+            imap_host: "imap.gmail.com".to_owned(),
+            imap_port: 993,
+            smtp_host: "smtp.gmail.com".to_owned(),
+            smtp_port: 465,
+            sync_status: SyncStatus::Idle,
+            last_sync_at: None,
+            created_at: 1_700_000_000,
+        })
+        .expect("add acc");
+        // Intentionally keep `svc` (and live WAL) open while inspecting & exporting.
+        assert!(
+            Storage::has_user_data(&active_db)
+                .expect("has user data with active WAL")
+        );
+        Storage::export_consistent_copy(&active_db, &copied_db)
+            .expect("export consistent copy");
+    }
+
+    assert!(Storage::has_user_data(&copied_db).expect("copied has data"));
+    let copied = Storage::open_read_only(&copied_db).expect("open copied");
+    let copied_svc = TuulikService::new(
+        copied,
+        PlatformAdapters::headless_default(),
+        BatchedApprovalPolicy::default(),
+        ServiceRuntimeInfo::default(),
+    );
+    let accounts = copied_svc.list_accounts().expect("list copied accounts");
+    assert_eq!(accounts.len(), 1);
+    assert_eq!(accounts[0].email, "wal@example.com");
+
+    #[cfg(unix)]
+    {
+        let symlink_path = tmp.path().join("link.db");
+        std::os::unix::fs::symlink(&active_db, &symlink_path).expect("symlink");
+        assert!(Storage::has_user_data(&symlink_path).is_err());
+        assert!(
+            Storage::export_consistent_copy(
+                &symlink_path,
+                &tmp.path().join("out.db")
+            )
+            .is_err()
+        );
+    }
+}

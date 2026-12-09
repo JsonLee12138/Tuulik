@@ -553,6 +553,13 @@ impl DaemonServer {
         // 1. Acquire single-instance exclusive lock first.
         let lock = InstanceLock::acquire(&config.data_dir)?;
 
+        // 1b. Non-destructive one-time migration from v0.1.0-beta.1
+        //     (`tuulik-beta`) into the unified Stable directory (`tuulik`).
+        let _ = crate::legacy_migration::migrate_legacy_beta_if_needed(
+            &config.env,
+            &config.data_dir,
+        );
+
         // 2. Open SQLite WAL storage and wire LazyCredentialStore.
         let db_path = config.data_dir.join("tuulik.db");
         let storage = Storage::open(&db_path)?;
@@ -568,7 +575,10 @@ impl DaemonServer {
                         config.data_dir.join(ROOT_KEY_FILE_NAME),
                     ))
                 } else {
-                    Arc::new(DesktopKeyStore::new(config.env.clone()))
+                    Arc::new(DesktopKeyStore::for_data_dir(
+                        config.env.clone(),
+                        config.data_dir.clone(),
+                    ))
                 }
             });
         adapters.key_store = key_store.clone();

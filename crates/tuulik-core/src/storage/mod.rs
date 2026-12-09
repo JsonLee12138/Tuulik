@@ -148,6 +148,102 @@ impl Storage {
         Ok(storage)
     }
 
+    /// Inspect an existing `SQLite` database file (including pending WAL frames)
+    /// without running migrations, returning `true` when any user-owned core
+    /// table contains at least one row.
+    pub fn has_user_data(path: &Path) -> Result<bool, CoreError> {
+        const USER_TABLES: &[&str] = &[
+            "accounts",
+            "messages",
+            "credential_metadata",
+            "rules",
+            "compose_drafts",
+        ];
+
+        let meta = match std::fs::symlink_metadata(path) {
+            Ok(meta) => meta,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(false);
+            }
+            Err(err) => return Err(CoreError::Io(err)),
+        };
+        if meta.file_type().is_symlink() {
+            return Err(CoreError::InvalidInput(format!(
+                "refusing symlink database path `{}`",
+                path.display()
+            )));
+        }
+        if !meta.file_type().is_file() {
+            return Ok(false);
+        }
+
+        let conn = open_existing_for_inspection(path)?;
+        conn.execute_batch("PRAGMA busy_timeout = 5000;")?;
+
+        for table in USER_TABLES {
+            let table_exists: i64 = conn.query_row(
+                "SELECT EXISTS(
+                    SELECT 1 FROM sqlite_master
+                    WHERE type = 'table' AND name = ?1
+                )",
+                [table],
+                |r| r.get(0),
+            )?;
+            if table_exists == 0 {
+                continue;
+            }
+            let sql = format!("SELECT EXISTS(SELECT 1 FROM {table} LIMIT 1)");
+            let has_rows: i64 = conn.query_row(&sql, [], |r| r.get(0))?;
+            if has_rows != 0 {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// Export a self-contained, WAL-consistent copy of `src` to `dst` using
+    /// `SQLite` `VACUUM INTO` without mutating `src`.
+    pub fn export_consistent_copy(
+        src: &Path,
+        dst: &Path,
+    ) -> Result<(), CoreError> {
+        let src_meta = std::fs::symlink_metadata(src)?;
+        if src_meta.file_type().is_symlink() || !src_meta.file_type().is_file()
+        {
+            return Err(CoreError::InvalidInput(format!(
+                "refusing non-regular or symlink source database `{}`",
+                src.display()
+            )));
+        }
+        if let Ok(dst_meta) = std::fs::symlink_metadata(dst) {
+            if dst_meta.file_type().is_symlink() {
+                return Err(CoreError::InvalidInput(format!(
+                    "refusing symlink destination database `{}`",
+                    dst.display()
+                )));
+            }
+            if dst_meta.file_type().is_file() {
+                std::fs::remove_file(dst)?;
+            }
+        }
+        if let Some(parent) = dst.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(parent)?;
+        }
+
+        let dst_str = dst.to_str().ok_or_else(|| {
+            CoreError::InvalidInput(
+                "non-UTF-8 SQLite backup destination path".to_owned(),
+            )
+        })?;
+        let conn = open_existing_for_inspection(src)?;
+        conn.execute_batch("PRAGMA busy_timeout = 5000;")?;
+        conn.execute("VACUUM INTO ?1", [dst_str])?;
+        drop(conn);
+        Ok(())
+    }
+
     #[cfg(test)]
     pub(crate) fn execute_raw_sql(&self, sql: &str) -> Result<(), CoreError> {
         self.conn.execute_batch(sql)?;
@@ -169,6 +265,20 @@ impl Storage {
             |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
         Ok(row)
+    }
+}
+
+pub(crate) fn open_existing_for_inspection(
+    path: &Path,
+) -> Result<Connection, CoreError> {
+    let rw_flags =
+        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    if let Ok(conn) = Connection::open_with_flags(path, rw_flags) {
+        Ok(conn)
+    } else {
+        let ro_flags =
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+        Connection::open_with_flags(path, ro_flags).map_err(CoreError::from)
     }
 }
 

@@ -486,9 +486,14 @@ fn parse_dev_app_options(args: &[String]) -> Result<DevAppOptions, String> {
 fn release_bundle_cargo_env(
     channel: BundleChannel,
     target_triple: Option<&str>,
+    signed: bool,
 ) -> Result<Vec<(&'static str, String)>, String> {
     let mut envs = vec![
         ("TUULIK_RELEASE_CHANNEL", channel.as_str().to_owned()),
+        (
+            "TUULIK_MACOS_SIGNED",
+            if signed { "1" } else { "0" }.to_owned(),
+        ),
         (
             "TAURI_CONFIG",
             channel.tauri_override_config_json().to_owned(),
@@ -539,9 +544,11 @@ pub fn bundle(args: &[String]) -> Result<(), String> {
     let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_owned());
     let mut build_cmd = Command::new(&cargo);
     build_cmd.current_dir(&root);
-    for (key, value) in
-        release_bundle_cargo_env(options.channel, options.target.as_deref())?
-    {
+    for (key, value) in release_bundle_cargo_env(
+        options.channel,
+        options.target.as_deref(),
+        options.sign_identity.is_some(),
+    )? {
         build_cmd.env(key, value);
     }
     build_cmd
@@ -1332,7 +1339,7 @@ mod tests {
     #[test]
     fn release_bundle_cargo_env_sets_strip_none_and_channel_overrides() {
         for channel in [BundleChannel::Dev, BundleChannel::Stable] {
-            let envs = release_bundle_cargo_env(channel, None)
+            let envs = release_bundle_cargo_env(channel, None, false)
                 .expect("native env should build");
             let get = |key: &str| {
                 envs.iter()
@@ -1340,6 +1347,7 @@ mod tests {
                     .map(|(_, v)| v.as_str())
             };
             assert_eq!(get("TUULIK_RELEASE_CHANNEL"), Some(channel.as_str()));
+            assert_eq!(get("TUULIK_MACOS_SIGNED"), Some("0"));
             assert_eq!(
                 get("TAURI_CONFIG"),
                 Some(channel.tauri_override_config_json())
@@ -1352,12 +1360,18 @@ mod tests {
         let cross_envs = release_bundle_cargo_env(
             BundleChannel::Stable,
             Some("x86_64-apple-darwin"),
+            true,
         )
         .expect("cross env should build");
         assert!(
             cross_envs
                 .iter()
                 .any(|(k, v)| *k == "CMAKE_OSX_ARCHITECTURES" && v == "x86_64")
+        );
+        assert!(
+            cross_envs
+                .iter()
+                .any(|(k, v)| *k == "TUULIK_MACOS_SIGNED" && v == "1")
         );
     }
 }

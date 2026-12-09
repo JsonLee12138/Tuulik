@@ -12,6 +12,7 @@ pub mod distill_scheduler;
 pub mod idle_fsm;
 pub mod ipc;
 pub mod laya_manager;
+pub mod legacy_migration;
 pub mod lock;
 pub mod mcp_backend;
 pub mod notification;

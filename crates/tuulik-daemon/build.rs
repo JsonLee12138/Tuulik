@@ -6,6 +6,7 @@
 
 fn main() {
     println!("cargo:rerun-if-env-changed=TUULIK_RELEASE_CHANNEL");
+    println!("cargo:rerun-if-env-changed=TUULIK_MACOS_SIGNED");
 
     let raw = std::env::var("TUULIK_RELEASE_CHANNEL").unwrap_or_default();
     let trimmed = raw.trim();
@@ -22,5 +23,16 @@ fn main() {
         );
     };
 
+    let raw_signed = std::env::var("TUULIK_MACOS_SIGNED").unwrap_or_default();
+    let trimmed_signed = raw_signed.trim();
+    let signed = if trimmed_signed == "1"
+        || trimmed_signed.eq_ignore_ascii_case("true")
+    {
+        "1"
+    } else {
+        "0"
+    };
+
     println!("cargo:rustc-env=TUULIK_COMPILED_CHANNEL={channel}");
+    println!("cargo:rustc-env=TUULIK_MACOS_SIGNED={signed}");
 }

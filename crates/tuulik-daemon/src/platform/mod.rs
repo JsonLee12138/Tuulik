@@ -26,6 +26,17 @@ pub const WINDOWS_CREATE_NO_WINDOW: u32 = 0x0800_0000;
 /// compiled release channel (`tuulik-dev` or `tuulik`).
 pub const APP_DIR_NAME: &str = AppChannel::compiled().data_dir_name();
 
+/// Whether the macOS bundle was compiled with a persistent signing identity.
+///
+/// Ad-hoc builds default to `false` so Stable installs avoid CDHash-bound
+/// Keychain ACL lockouts.
+pub const fn compiled_macos_signed() -> bool {
+    match option_env!("TUULIK_MACOS_SIGNED") {
+        Some(value) => matches!(value.as_bytes(), b"1" | b"true" | b"TRUE"),
+        None => false,
+    }
+}
+
 /// Release/build isolation channel preventing local development runs from
 /// touching host Stable/Beta data directories, IPC sockets, autostart entries,
 /// or OS Keychain secrets.
@@ -229,6 +240,7 @@ pub struct DesktopEnv {
     pub headless: bool,
     pub ssh_session: bool,
     pub session_name: Option<String>,
+    pub macos_signed: bool,
     gui_session_cache: Arc<OnceLock<bool>>,
     gui_session_probe: Option<Arc<dyn GuiSessionProbe>>,
 }
@@ -246,6 +258,7 @@ impl PartialEq for DesktopEnv {
             && self.headless == other.headless
             && self.ssh_session == other.ssh_session
             && self.session_name == other.session_name
+            && self.macos_signed == other.macos_signed
     }
 }
 
@@ -265,6 +278,7 @@ impl Default for DesktopEnv {
             headless: false,
             ssh_session: false,
             session_name: None,
+            macos_signed: compiled_macos_signed(),
             gui_session_cache: Arc::new(OnceLock::new()),
             gui_session_probe: None,
         }
@@ -299,6 +313,7 @@ impl DesktopEnv {
             headless,
             ssh_session,
             session_name: std::env::var("SESSIONNAME").ok(),
+            macos_signed: compiled_macos_signed(),
             gui_session_cache: Arc::new(OnceLock::new()),
             gui_session_probe: None,
         }
@@ -317,6 +332,13 @@ impl DesktopEnv {
     #[must_use]
     pub const fn with_channel(mut self, channel: AppChannel) -> Self {
         self.channel = channel;
+        self
+    }
+
+    /// Return a copy of this environment with explicit macOS signing status.
+    #[must_use]
+    pub const fn with_macos_signed(mut self, signed: bool) -> Self {
+        self.macos_signed = signed;
         self
     }
 
@@ -343,14 +365,12 @@ impl DesktopEnv {
         })
     }
 
-    /// Resolve the per-user Tuulik configuration/data directory across all
-    /// three desktop OSes, isolated by [`AppChannel`].
-    pub fn app_data_dir(&self) -> Option<PathBuf> {
-        let dir_name = self.channel.data_dir_name();
+    fn config_root_dir(&self) -> Option<PathBuf> {
         match self.os {
-            DesktopOs::MacOs => self.home.as_ref().map(|h| {
-                h.join("Library").join("Application Support").join(dir_name)
-            }),
+            DesktopOs::MacOs => self
+                .home
+                .as_ref()
+                .map(|h| h.join("Library").join("Application Support")),
             DesktopOs::Windows => self
                 .appdata
                 .as_ref()
@@ -360,8 +380,7 @@ impl DesktopEnv {
                     self.home
                         .as_ref()
                         .map(|h| h.join("AppData").join("Roaming"))
-                })
-                .map(|base| base.join(dir_name)),
+                }),
             DesktopOs::Linux => self
                 .xdg_config_home
                 .as_ref()
@@ -371,9 +390,21 @@ impl DesktopEnv {
                             || p.to_string_lossy().starts_with('/'))
                 })
                 .cloned()
-                .or_else(|| self.home.as_ref().map(|h| h.join(".config")))
-                .map(|base| base.join(dir_name)),
+                .or_else(|| self.home.as_ref().map(|h| h.join(".config"))),
         }
+    }
+
+    /// Resolve the per-user Tuulik configuration/data directory across all
+    /// three desktop OSes, isolated by [`AppChannel`].
+    pub fn app_data_dir(&self) -> Option<PathBuf> {
+        self.config_root_dir()
+            .map(|base| base.join(self.channel.data_dir_name()))
+    }
+
+    /// Resolve the legacy `v0.1.0-beta.1` (`tuulik-beta`) directory under the
+    /// same OS configuration root for one-time non-destructive migration.
+    pub fn legacy_beta_data_dir(&self) -> Option<PathBuf> {
+        self.config_root_dir().map(|base| base.join("tuulik-beta"))
     }
 }
 
