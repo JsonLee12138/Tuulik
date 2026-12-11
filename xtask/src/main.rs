@@ -7,6 +7,7 @@
 
 mod bundle;
 mod package;
+mod release;
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -28,7 +29,10 @@ tasks:
                  (pass --require-web-dist to fail if apps/web/dist is missing)
   icons          regenerate desktop icons in crates/tuulik-app/icons from apps/web/public/favicon.svg
   bundle         macOS: build target/bundle/Tuulik*.app (with --channel, --version, --target, --zip, --dmg, --all, --sign, --install)
-  package        cross-platform staging and checksums (linux-stage, windows-stage, checksums)
+  package        cross-platform staging and checksums (linux-stage, windows-stage, checksums, manifest)
+  release-notes  extract release notes for a version from CHANGELOG.md
+  release-prep   bump Cargo.toml, apps/web/package.json, tauri.conf.json, and prepend CHANGELOG.md
+  release-tag    verify tree/CI/manifests and create/push annotated release tag
   dev-app        macOS: build target/dev-bundle/Tuulik Dev.app and launch against Vite HMR (--no-launch to build only)
   ci             lint, then test, then check-core, then check-secrets
 ";
@@ -55,6 +59,9 @@ fn main() -> ExitCode {
         "icons" => bundle::icons(task_args),
         "bundle" => bundle::bundle(task_args),
         "package" => package::package(task_args),
+        "release-notes" => release::release_notes(task_args),
+        "release-prep" => release::release_prep(task_args),
+        "release-tag" => release::release_tag(task_args),
         "dev-app" => bundle::dev_app(task_args),
         "ci" => lint()
             .and_then(|()| test())
@@ -79,7 +86,7 @@ fn main() -> ExitCode {
     }
 }
 
-fn lint() -> Result<(), String> {
+pub(crate) fn lint() -> Result<(), String> {
     fmt(false).and_then(|()| clippy())
 }
 
@@ -111,7 +118,7 @@ fn test() -> Result<(), String> {
     )
 }
 
-fn check_core() -> Result<(), String> {
+pub(crate) fn check_core() -> Result<(), String> {
     // Verify 100% cross-platform core compiles and passes tests without default
     // or desktop features (required for future Flutter mobile FFI targets).
     run_with_env(

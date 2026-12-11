@@ -1,0 +1,21 @@
+name = "tuulik-updates"
+main = "src/index.mjs"
+compatibility_date = "2025-03-01"
+
+routes = [
+  { pattern = "tuulik-updates.jsonlee12138.com", custom_domain = true }
+]
+
+[[r2_buckets]]
+binding = "RELEASES_BUCKET"
+bucket_name = "tuulik-releases"
+
+[observability]
+enabled = true
+
+[observability.logs]
+invocation_logs = true
+head_sampling_rate = 1
+
+[vars]
+GITHUB_REPO = "JsonLee12138/Tuulik"

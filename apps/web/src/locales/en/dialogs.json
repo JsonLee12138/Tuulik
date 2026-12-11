@@ -176,7 +176,6 @@
       "expiresSuffix": " · Token valid until {{time}}",
       "cancelledTitle": "Browser authorization cancelled",
       "failedTitle": "Browser sign-in failed",
-      "fallbackAppPassword": "Use app password instead",
       "customPanelAriaLabel": "Custom OAuth Client ID required",
       "clientIdRequiredTitle": "Custom OAuth2 Client ID Required",
       "customCredentialsTitle": "Custom OAuth2 Credentials",

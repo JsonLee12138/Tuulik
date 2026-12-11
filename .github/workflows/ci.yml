@@ -62,8 +62,10 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
-      - name: Test CI classifier
-        run: node --test scripts/ci-classify-changes.test.mjs
+      - name: Test CI classifier and update worker
+        run: |
+          node --test scripts/ci-classify-changes.test.mjs
+          node --test infra/update-worker/tests/worker.test.mjs
 
   web:
     name: Web (typecheck, lint, i18n, test, build)

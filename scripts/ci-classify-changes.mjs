@@ -425,7 +425,8 @@ export function classifyChanges({
     }
     if (
       p === "scripts/ci-classify-changes.mjs" ||
-      p === "scripts/ci-classify-changes.test.mjs"
+      p === "scripts/ci-classify-changes.test.mjs" ||
+      p.startsWith("infra/update-worker/")
     ) {
       run_ci_scripts = true;
       continue;

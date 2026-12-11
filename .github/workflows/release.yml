@@ -893,16 +893,60 @@ jobs:
       - name: Generate and verify SHA-256 checksums
         run: cargo xtask package checksums --dir dist
 
+      - name: Release notes and manifest
+        id: release_meta
+        env:
+          TAG: ${{ needs.validate.outputs.tag }}
+          VERSION: ${{ needs.validate.outputs.version }}
+          REPO: ${{ github.repository }}
+          TUULIK_UPDATE_SIGNING_KEY: ${{ secrets.TUULIK_UPDATE_SIGNING_KEY }}
+        run: |
+          if [[ "$TAG" == *-* ]]; then
+            channel="beta"
+          else
+            channel="stable"
+          fi
+          echo "channel=$channel" >> "$GITHUB_OUTPUT"
+
+          has_notes=true
+          notes_file="release-notes.md"
+          if ! cargo xtask release-notes --version "$VERSION" --out "$notes_file"; then
+            echo "::notice::Version $VERSION not found in CHANGELOG.md; falling back to GitHub generated notes"
+            has_notes=false
+            printf 'Release %s\n' "$TAG" > manifest-notes.md
+            notes_file="manifest-notes.md"
+          fi
+          echo "has_notes=$has_notes" >> "$GITHUB_OUTPUT"
+
+          cargo xtask package manifest \
+            --version "$VERSION" \
+            --tag "$TAG" \
+            --channel "$channel" \
+            --repo "$REPO" \
+            --dir dist \
+            --notes-file "$notes_file" \
+            --out dist/manifest.json \
+            --sign-key-env TUULIK_UPDATE_SIGNING_KEY
+
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.validate.outputs.tag }}
           VERSION: ${{ needs.validate.outputs.version }}
           PRERELEASE: ${{ needs.validate.outputs.prerelease }}
+          HAS_NOTES: ${{ steps.release_meta.outputs.has_notes }}
         run: |
           title="Tuulik $VERSION"
-          create_flags=(--draft --verify-tag --title "$title" --generate-notes)
+          create_flags=(--draft --verify-tag --title "$title")
+          if [ "$HAS_NOTES" = "true" ]; then
+            create_flags+=(--notes-file release-notes.md)
+          else
+            create_flags+=(--generate-notes)
+          fi
           edit_flags=(--draft=false --title "$title")
+          if [ "$HAS_NOTES" = "true" ]; then
+            edit_flags+=(--notes-file release-notes.md)
+          fi
           if [ "$PRERELEASE" = "true" ]; then
             create_flags+=(--prerelease)
             edit_flags+=(--prerelease --latest=false)
@@ -917,3 +961,57 @@ jobs:
           gh release upload "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --clobber
           gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" \
             "${edit_flags[@]}"
+
+      - name: Upload to Cloudflare R2
+        env:
+          TAG: ${{ needs.validate.outputs.tag }}
+          CHANNEL: ${{ steps.release_meta.outputs.channel }}
+          CF_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
+          CF_ACCOUNT_ID: ${{ secrets.CF_ACCOUNT_ID }}
+        run: |
+          if [ -z "$CF_API_TOKEN" ] || [ -z "$CF_ACCOUNT_ID" ]; then
+            echo "::notice::Cloudflare R2 credentials not configured; skipping R2 upload"
+            exit 0
+          fi
+          export CLOUDFLARE_API_TOKEN="$CF_API_TOKEN"
+          export CLOUDFLARE_ACCOUNT_ID="$CF_ACCOUNT_ID"
+
+          content_type_for() {
+            case "$1" in
+              *.json) echo "application/json; charset=utf-8" ;;
+              *.sig|*.sha256|SHA256SUMS) echo "text/plain; charset=utf-8" ;;
+              *.zip) echo "application/zip" ;;
+              *.tar.gz) echo "application/gzip" ;;
+              *) echo "application/octet-stream" ;;
+            esac
+          }
+
+          npm install --prefix "$RUNNER_TEMP/wrangler" --no-save --no-audit --no-fund wrangler
+          export PATH="$RUNNER_TEMP/wrangler/node_modules/.bin:$PATH"
+          export TAG
+          export -f content_type_for
+
+          find dist -maxdepth 1 -type f -print0 | xargs -0 -P 4 -I {} bash -ec '
+            file="$1"
+            name=$(basename "$file")
+            ct=$(content_type_for "$name")
+            wrangler r2 object put \
+              "tuulik-releases/releases/$TAG/$name" \
+              --file "$file" \
+              --content-type "$ct" \
+              --remote
+          ' _ {}
+
+          wrangler r2 object put \
+            "tuulik-releases/channels/$CHANNEL/manifest.json" \
+            --file "dist/manifest.json" \
+            --content-type "application/json; charset=utf-8" \
+            --remote
+
+          if [ -f "dist/manifest.json.sig" ]; then
+            wrangler r2 object put \
+              "tuulik-releases/channels/$CHANNEL/manifest.json.sig" \
+              --file "dist/manifest.json.sig" \
+              --content-type "text/plain; charset=utf-8" \
+              --remote
+          fi

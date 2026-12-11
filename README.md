@@ -9,7 +9,21 @@
 
 Tuulik brings calm AI convenience to everyday email — keeping your inbox synced in the background with zero WebView idle overhead, surfacing only what truly matters right away, distilling repetitive noise into fast local rules, and exposing safe agent controls over MCP.
 
-> **Status**: Active early development (`v0.1.0`). Architecture, core crates, daemon, desktop shell, and tests are live on `main` and evolving rapidly.
+> **Status**: Stable release (`v1.0.0`). See [`CHANGELOG.md`](./CHANGELOG.md) for release notes and [`tuulik.jsonlee12138.com`](https://tuulik.jsonlee12138.com) for downloads.
+
+### Quick Install
+
+**macOS / Linux:**
+
+```sh
+curl -fsSL https://tuulik-updates.jsonlee12138.com/install.sh | sh
+```
+
+**Windows (PowerShell):**
+
+```powershell
+irm https://tuulik-updates.jsonlee12138.com/install.ps1 | iex
+```
 
 ---
 

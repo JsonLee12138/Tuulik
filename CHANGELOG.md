@@ -1,0 +1,49 @@
+# Changelog
+
+All notable changes to Tuulik are documented in this file.
+
+## [1.0.0] - 2026-12-11
+
+### Features
+
+- Ship the first stable **Tuulik 1.0.0** release featuring the 6-crate cross-platform Rust architecture, headless `tuulik-daemon` background sync, Tauri v2 + React 19 desktop shell, Wind-Chime 3-tier notifications, `L0`/`L1`/`L2` hybrid AI classification pipeline, MCP stdio server, and global/China IMAP/SMTP/OAuth2 provider support.
+- Support editable AI distillation prompt overrides with a Lexical rich-text prompt editor and content-first `[CUSTOM]` category priority in `L2` prompt construction.
+- Add an interactive workbench onboarding tour and surface batch AI triage failure/warning notifications via UI toasts.
+- Add automated release-notes extraction, Ed25519-signed release manifests (`manifest.json` + `manifest.json.sig`), and Cloudflare R2 edge distribution with one-line `install.sh` / `install.ps1` installers (`tuulik-updates.jsonlee12138.com`).
+
+### Fixes
+
+- Switch generative AI direct API calls to SSE/NDJSON streaming with a `60s` connect timeout and `300s` per-read idle watchdog, omit implicit `max_tokens` caps for reasoning/self-hosted models, and apply a unified `RetryPolicy` that honors `Retry-After` without retrying `504` or `300s` read stalls.
+- Separate deterministic email body cleaning from AI inference with a versioned Schema V17 clean-body cache (`triage_body_clean`), HTML fallback extraction, and long tracking URL collapsing.
+- Make batch `L2` failures non-destructive so failed runs never overwrite existing classifications or pollute `analysis_records`, and bisect `ResponseTruncated` / `InvalidResponse` batches instead of dropping messages.
+- Refine browser OAuth2 authorization, IMAP parsing/mutations, and desktop notification delivery polish.
+
+### Improvements
+
+- Reorganize legacy sprint-named DTO modules and integration test suites into clean business-domain modules across `tuulik-core`, `tuulik-daemon`, `tuulik-mail`, and `apps/web`.
+
+## [0.1.0-beta.4] - 2026-12-09
+
+### Fixes
+
+- Keep Lexical compose toolbar tooltips non-blocking on single click.
+- Include `msn.com` in mock Outlook provider detection and regression coverage.
+
+## [0.1.0-beta.3] - 2026-12-09
+
+### Fixes
+
+- Make the Lexical compose editor responsive with instant toolbar feedback.
+- Preserve user data across beta migration and ad-hoc macOS upgrades, and improve cross-platform `acp`, `mcp_install`, and daemon test stability.
+
+## [0.1.0-beta.2] - 2026-12-08
+
+### Features
+
+- Add Lexical rich-text email compose, `Laya` ONNX local triage, MCP client installers, unified beta install identity with stable `tuulik` channels, and UI polish.
+
+## [0.1.0-beta.1] - 2026-12-08
+
+### Features
+
+- Initial public beta release of Tuulik desktop app, headless daemon, CLI (`tuulik`), and MCP server.

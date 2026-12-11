@@ -1,12 +1,15 @@
 //! Cross-platform packaging staging and SHA-256 checksum generation (`cargo
 //! xtask package <linux-stage|windows-stage|checksums>`).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write as _;
 use std::fs::{self, File};
 use std::io::{BufReader, Read as _};
 use std::path::{Path, PathBuf};
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as BASE64;
+use ed25519_dalek::{Signer as _, SigningKey};
 use sha2::{Digest as _, Sha256};
 
 use crate::bundle::BundleChannel;
@@ -31,6 +34,7 @@ subcommands:
   linux-stage    --channel <dev|beta|stable> --arch <x86_64|aarch64> --out <dir> [--bin-dir <dir>] [--version <V>]
   windows-stage  --channel <dev|beta|stable> --arch <x86_64|aarch64> --out <dir> [--bin-dir <dir>] [--version <V>]
   checksums      --dir <dist_dir>
+  manifest       --version <V> --tag <T> --channel <stable|beta> --repo <owner/repo> --dir <dist_dir> --notes-file <path> --out <path> [--sign-key-env <ENV>] [--published-at <RFC3339>]
 ";
 
 /// Target release CPU architecture.
@@ -91,11 +95,71 @@ pub struct WindowsStageOptions {
     pub version: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ManifestChannel {
+    Stable,
+    Beta,
+}
+
+impl ManifestChannel {
+    pub fn parse(value: &str) -> Result<Self, String> {
+        match value.trim() {
+            "stable" => Ok(Self::Stable),
+            "beta" => Ok(Self::Beta),
+            other => Err(format!(
+                "unsupported channel `{other}` (expected stable or beta)"
+            )),
+        }
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Stable => "stable",
+            Self::Beta => "beta",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ManifestOptions {
+    pub version: String,
+    pub tag: String,
+    pub channel: ManifestChannel,
+    pub repo: String,
+    pub dir: PathBuf,
+    pub notes_file: PathBuf,
+    pub out: PathBuf,
+    pub sign_key_env: Option<String>,
+    pub published_at: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ManifestAsset {
+    pub filename: String,
+    pub path: String,
+    pub fallback_url: String,
+    pub sha256: String,
+    pub size: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ReleaseManifest {
+    pub schema_version: u32,
+    pub version: String,
+    pub tag: String,
+    pub channel: String,
+    pub published_at: String,
+    pub release_url: String,
+    pub notes: String,
+    pub assets: BTreeMap<String, ManifestAsset>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Subcommand {
     LinuxStage(LinuxStageOptions),
     WindowsStage(WindowsStageOptions),
     Checksums { dir: PathBuf },
+    Manifest(ManifestOptions),
 }
 
 struct WindowsChannelGuids {
@@ -155,6 +219,11 @@ pub fn package(args: &[String]) -> Result<(), String> {
             }
             Ok(())
         }
+        Subcommand::Manifest(opts) => {
+            build_and_write_manifest(&opts)?;
+            println!("{}", opts.out.display());
+            Ok(())
+        }
     }
 }
 
@@ -170,6 +239,7 @@ fn parse_args(args: &[String]) -> Result<Subcommand, String> {
         "checksums" => {
             parse_checksums(rest).map(|dir| Subcommand::Checksums { dir })
         }
+        "manifest" => parse_manifest(rest).map(Subcommand::Manifest),
         other => {
             Err(format!("unknown package subcommand `{other}`\n\n{USAGE}"))
         }
@@ -276,6 +346,370 @@ fn parse_checksums(args: &[String]) -> Result<PathBuf, String> {
         }
     }
     dir.ok_or_else(|| "--dir is required".to_owned())
+}
+
+fn parse_manifest(args: &[String]) -> Result<ManifestOptions, String> {
+    let mut version = None;
+    let mut tag = None;
+    let mut channel = None;
+    let mut repo = None;
+    let mut dir = None;
+    let mut notes_file = None;
+    let mut out = None;
+    let mut sign_key_env = None;
+    let mut published_at = None;
+
+    let mut iter = args.iter();
+    while let Some(arg) = iter.next() {
+        match arg.as_str() {
+            "--version" => {
+                version = Some(next_arg(&mut iter, "--version")?.to_owned());
+            }
+            "--tag" => tag = Some(next_arg(&mut iter, "--tag")?.to_owned()),
+            "--channel" => {
+                channel = Some(ManifestChannel::parse(next_arg(
+                    &mut iter,
+                    "--channel",
+                )?)?);
+            }
+            "--repo" => repo = Some(next_arg(&mut iter, "--repo")?.to_owned()),
+            "--dir" => dir = Some(PathBuf::from(next_arg(&mut iter, "--dir")?)),
+            "--notes-file" => {
+                notes_file =
+                    Some(PathBuf::from(next_arg(&mut iter, "--notes-file")?));
+            }
+            "--out" => out = Some(PathBuf::from(next_arg(&mut iter, "--out")?)),
+            "--sign-key-env" => {
+                sign_key_env =
+                    Some(next_arg(&mut iter, "--sign-key-env")?.to_owned());
+            }
+            "--published-at" => {
+                published_at =
+                    Some(next_arg(&mut iter, "--published-at")?.to_owned());
+            }
+            other => return Err(format!("unknown manifest option `{other}`")),
+        }
+    }
+
+    Ok(ManifestOptions {
+        version: version.ok_or("--version is required")?,
+        tag: tag.ok_or("--tag is required")?,
+        channel: channel.ok_or("--channel is required")?,
+        repo: repo.ok_or("--repo is required")?,
+        dir: dir.ok_or("--dir is required")?,
+        notes_file: notes_file.ok_or("--notes-file is required")?,
+        out: out.ok_or("--out is required")?,
+        sign_key_env,
+        published_at,
+    })
+}
+
+/// Signs raw manifest UTF-8 bytes with a base64-encoded 32-byte Ed25519 seed.
+pub fn sign_manifest_bytes(
+    bytes: &[u8],
+    seed_b64: &str,
+) -> Result<String, String> {
+    let decoded = BASE64
+        .decode(seed_b64.trim())
+        .map_err(|err| format!("invalid base64 signing key: {err}"))?;
+    let seed: [u8; 32] = decoded.try_into().map_err(|v: Vec<u8>| {
+        format!(
+            "Ed25519 signing seed must be 32 bytes, got {} bytes",
+            v.len()
+        )
+    })?;
+    let signing_key = SigningKey::from_bytes(&seed);
+    let sig = signing_key.sign(bytes);
+    Ok(BASE64.encode(sig.to_bytes()))
+}
+
+/// Verifies raw manifest UTF-8 bytes against a base64 signature and public key.
+#[cfg(test)]
+pub fn verify_manifest_bytes(
+    bytes: &[u8],
+    sig_b64: &str,
+    pub_b64: &str,
+) -> Result<(), String> {
+    use ed25519_dalek::{Signature, Verifier as _, VerifyingKey};
+
+    let pub_decoded = BASE64
+        .decode(pub_b64.trim())
+        .map_err(|err| format!("invalid base64 public key: {err}"))?;
+    let pub_bytes: [u8; 32] =
+        pub_decoded.try_into().map_err(|v: Vec<u8>| {
+            format!(
+                "Ed25519 public key must be 32 bytes, got {} bytes",
+                v.len()
+            )
+        })?;
+    let verifying_key = VerifyingKey::from_bytes(&pub_bytes)
+        .map_err(|err| format!("invalid Ed25519 public key: {err}"))?;
+
+    let sig_decoded = BASE64
+        .decode(sig_b64.trim())
+        .map_err(|err| format!("invalid base64 signature: {err}"))?;
+    let sig_bytes: [u8; 64] =
+        sig_decoded.try_into().map_err(|v: Vec<u8>| {
+            format!("Ed25519 signature must be 64 bytes, got {} bytes", v.len())
+        })?;
+    let signature = Signature::from_bytes(&sig_bytes);
+
+    verifying_key
+        .verify(bytes, &signature)
+        .map_err(|err| format!("Ed25519 signature verification failed: {err}"))
+}
+
+/// Builds `manifest.json`, writes it to `opts.out`, and optionally signs it
+/// using the environment variable specified in `opts.sign_key_env`.
+pub fn build_and_write_manifest(
+    opts: &ManifestOptions,
+) -> Result<ReleaseManifest, String> {
+    let env_seed = match &opts.sign_key_env {
+        Some(name) => std::env::var(name)
+            .ok()
+            .map(|val| val.trim().to_owned())
+            .filter(|val| !val.is_empty()),
+        None => None,
+    };
+    build_manifest_with_signing_key(opts, env_seed.as_deref())
+}
+
+/// Builds and writes `manifest.json`, writing `<out>.sig` when `signing_seed`
+/// is `Some`.
+pub fn build_manifest_with_signing_key(
+    opts: &ManifestOptions,
+    signing_seed: Option<&str>,
+) -> Result<ReleaseManifest, String> {
+    let parsed_ver = semver::Version::parse(opts.version.trim())
+        .map_err(|err| format!("invalid SemVer `{}`: {err}", opts.version))?;
+    let version = parsed_ver.to_string();
+
+    let tag = opts.tag.trim();
+    if tag.is_empty()
+        || tag.chars().any(char::is_whitespace)
+        || tag.contains("..")
+        || tag.contains('/')
+        || tag.contains('\\')
+    {
+        return Err(format!("invalid release tag `{}`", opts.tag));
+    }
+
+    let repo = validate_repo(&opts.repo)?;
+    let notes_raw = fs::read_to_string(&opts.notes_file).map_err(|err| {
+        format!("cannot read `{}`: {err}", opts.notes_file.display())
+    })?;
+    let notes = notes_raw.trim().to_owned();
+
+    let sums_path = opts.dir.join("SHA256SUMS");
+    let recorded_sums = if sums_path.is_file() {
+        parse_sha256sums_map(&sums_path)?
+    } else {
+        HashMap::new()
+    };
+
+    let mut assets = BTreeMap::new();
+    for (key, filename) in known_asset_specs(&version) {
+        let asset_path = opts.dir.join(&filename);
+        if !asset_path.is_file() {
+            continue;
+        }
+        let meta = fs::metadata(&asset_path).map_err(|err| {
+            format!("cannot stat `{}`: {err}", asset_path.display())
+        })?;
+        let sha256 = sha256_file(&asset_path)?;
+        if let Some(expected) = recorded_sums.get(&filename)
+            && expected != &sha256
+        {
+            return Err(format!(
+                "SHA256SUMS mismatch for {filename}: expected {expected}, computed {sha256}"
+            ));
+        }
+        assets.insert(
+            key.to_owned(),
+            ManifestAsset {
+                path: format!("releases/{tag}/{filename}"),
+                fallback_url: format!(
+                    "https://github.com/{repo}/releases/download/{tag}/{filename}"
+                ),
+                filename,
+                sha256,
+                size: meta.len(),
+            },
+        );
+    }
+
+    if assets.is_empty() {
+        return Err(format!(
+            "no known release assets for version `{version}` found in `{}`",
+            opts.dir.display()
+        ));
+    }
+
+    let published_at = opts
+        .published_at
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map_or_else(
+            || {
+                crate::release::unix_secs_to_rfc3339(
+                    crate::release::now_unix_secs(),
+                )
+            },
+            ToOwned::to_owned,
+        );
+
+    let manifest = ReleaseManifest {
+        schema_version: 1,
+        version,
+        tag: tag.to_owned(),
+        channel: opts.channel.as_str().to_owned(),
+        published_at,
+        release_url: format!("https://github.com/{repo}/releases/tag/{tag}"),
+        notes,
+        assets,
+    };
+
+    let mut json = serde_json::to_string_pretty(&manifest)
+        .map_err(|err| format!("failed to serialize manifest: {err}"))?;
+    json.push('\n');
+
+    if let Some(parent) = opts.out.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        create_dir_all(parent)?;
+    }
+    write_file(&opts.out, &json)?;
+
+    if let Some(seed_b64) = signing_seed.filter(|s| !s.trim().is_empty()) {
+        let sig_b64 = sign_manifest_bytes(json.as_bytes(), seed_b64)?;
+        let mut sig_os = opts.out.as_os_str().to_os_string();
+        sig_os.push(".sig");
+        let sig_path = PathBuf::from(sig_os);
+        write_file(&sig_path, &sig_b64)?;
+    }
+
+    Ok(manifest)
+}
+
+fn validate_repo(raw: &str) -> Result<&str, String> {
+    let repo = raw.trim();
+    let Some((owner, name)) = repo.split_once('/') else {
+        return Err(format!("--repo `{repo}` must look like owner/repo"));
+    };
+    if owner.is_empty()
+        || name.is_empty()
+        || name.contains('/')
+        || !repo.chars().all(|c| {
+            c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '/')
+        })
+    {
+        return Err(format!("--repo `{repo}` must look like owner/repo"));
+    }
+    Ok(repo)
+}
+
+fn known_asset_specs(version: &str) -> [(&'static str, String); 18] {
+    [
+        (
+            "macos-aarch64-app_zip",
+            format!("tuulik-{version}-aarch64-macos.zip"),
+        ),
+        (
+            "macos-aarch64-dmg",
+            format!("tuulik-{version}-aarch64-macos.dmg"),
+        ),
+        (
+            "macos-x86_64-app_zip",
+            format!("tuulik-{version}-x86_64-macos.zip"),
+        ),
+        (
+            "macos-x86_64-dmg",
+            format!("tuulik-{version}-x86_64-macos.dmg"),
+        ),
+        (
+            "windows-x86_64-inno",
+            format!("tuulik-{version}-x86_64-windows-setup.exe"),
+        ),
+        (
+            "windows-x86_64-msi",
+            format!("tuulik-{version}-x86_64-windows.msi"),
+        ),
+        (
+            "windows-x86_64-portable_zip",
+            format!("tuulik-{version}-x86_64-windows.zip"),
+        ),
+        (
+            "windows-aarch64-inno",
+            format!("tuulik-{version}-aarch64-windows-setup.exe"),
+        ),
+        (
+            "windows-aarch64-msi",
+            format!("tuulik-{version}-aarch64-windows.msi"),
+        ),
+        (
+            "windows-aarch64-portable_zip",
+            format!("tuulik-{version}-aarch64-windows.zip"),
+        ),
+        (
+            "linux-x86_64-appimage",
+            format!("tuulik-{version}-x86_64.AppImage"),
+        ),
+        (
+            "linux-x86_64-tarball",
+            format!("tuulik-{version}-x86_64-linux.tar.gz"),
+        ),
+        (
+            "linux-x86_64-deb",
+            format!("tuulik-{version}-x86_64-linux.deb"),
+        ),
+        (
+            "linux-x86_64-rpm",
+            format!("tuulik-{version}-x86_64-linux.rpm"),
+        ),
+        (
+            "linux-aarch64-appimage",
+            format!("tuulik-{version}-aarch64.AppImage"),
+        ),
+        (
+            "linux-aarch64-tarball",
+            format!("tuulik-{version}-aarch64-linux.tar.gz"),
+        ),
+        (
+            "linux-aarch64-deb",
+            format!("tuulik-{version}-aarch64-linux.deb"),
+        ),
+        (
+            "linux-aarch64-rpm",
+            format!("tuulik-{version}-aarch64-linux.rpm"),
+        ),
+    ]
+}
+
+fn parse_sha256sums_map(
+    path: &Path,
+) -> Result<HashMap<String, String>, String> {
+    let raw = fs::read_to_string(path)
+        .map_err(|err| format!("cannot read `{}`: {err}", path.display()))?;
+    let mut map = HashMap::new();
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let mut parts = trimmed.splitn(2, char::is_whitespace);
+        let Some(hash) = parts.next() else {
+            continue;
+        };
+        let Some(rest) = parts.next() else {
+            continue;
+        };
+        let name = rest.trim().trim_start_matches('*');
+        if !name.is_empty() {
+            map.insert(name.to_owned(), hash.to_ascii_lowercase());
+        }
+    }
+    Ok(map)
 }
 
 /// Normalizes a `SemVer` version string into an MSI `Major.Minor.Patch` string.
@@ -1268,5 +1702,54 @@ mod tests {
                 "wxs Source must be absolute: {path}"
             );
         }
+    }
+
+    #[test]
+    fn builds_and_signs_manifest_with_sha256sums_and_ed25519() {
+        use base64::Engine as _;
+        use base64::engine::general_purpose::STANDARD as BASE64;
+
+        let tmp = TempDir::new().expect("tempdir");
+        let dist = tmp.path().join("dist");
+        fs::create_dir_all(&dist).expect("mkdir dist");
+        fs::write(dist.join("tuulik-1.0.0-aarch64-macos.dmg"), b"dmg-bytes")
+            .expect("write dmg");
+        fs::write(dist.join("tuulik-1.0.0-x86_64-linux.tar.gz"), b"tar-bytes")
+            .expect("write tar");
+        generate_and_verify_checksums(&dist).expect("checksums");
+
+        let notes_path = tmp.path().join("notes.md");
+        fs::write(&notes_path, "### Features\n\n- Initial stable release.\n")
+            .expect("write notes");
+        let out_path = dist.join("manifest.json");
+
+        let seed = [7_u8; 32];
+        let seed_b64 = BASE64.encode(seed);
+        let signing_key = ed25519_dalek::SigningKey::from_bytes(&seed);
+        let pub_b64 = BASE64.encode(signing_key.verifying_key().to_bytes());
+
+        let manifest = build_manifest_with_signing_key(
+            &ManifestOptions {
+                version: "1.0.0".to_owned(),
+                tag: "v1.0.0".to_owned(),
+                channel: ManifestChannel::Stable,
+                repo: "JsonLee12138/Tuulik".to_owned(),
+                dir: dist.clone(),
+                notes_file: notes_path,
+                out: out_path.clone(),
+                sign_key_env: None,
+                published_at: Some("2026-12-11T09:00:00Z".to_owned()),
+            },
+            Some(&seed_b64),
+        )
+        .expect("manifest");
+
+        assert_eq!(manifest.version, "1.0.0");
+        assert_eq!(manifest.assets.len(), 2);
+        let raw_bytes = fs::read(&out_path).expect("read manifest");
+        let sig_b64 =
+            fs::read_to_string(dist.join("manifest.json.sig")).expect("sig");
+        verify_manifest_bytes(&raw_bytes, &sig_b64, &pub_b64)
+            .expect("verify ed25519");
     }
 }

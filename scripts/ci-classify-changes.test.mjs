@@ -72,3 +72,15 @@ test("version-only detectors allow prerelease semver and reject extra edits", ()
     true,
   );
 });
+
+test("update-worker changes trigger only ci-scripts job", () => {
+  const result = classifyChanges({
+    eventName: "push",
+    changedFiles: ["infra/update-worker/src/core.mjs"],
+  });
+
+  assert.equal(result.run_web, false);
+  assert.equal(result.run_rust, false);
+  assert.equal(result.run_macos_bundle, false);
+  assert.equal(result.run_ci_scripts, true);
+});

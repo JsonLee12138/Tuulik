@@ -176,7 +176,6 @@
       "expiresSuffix": " · 令牌有效期至 {{time}}",
       "cancelledTitle": "浏览器授权已取消",
       "failedTitle": "浏览器授权未成功",
-      "fallbackAppPassword": "改用应用专用密码",
       "customPanelAriaLabel": "需要自备 OAuth Client ID",
       "clientIdRequiredTitle": "需要填写自备 OAuth2 Client ID",
       "customCredentialsTitle": "自备 OAuth2 凭据",
