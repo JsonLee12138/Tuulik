@@ -10,6 +10,7 @@ use rusqlite::params;
 use uuid::Uuid;
 
 use super::daily::{ConsistentBucketEval, evaluate_consistent_bucket};
+use super::dto::DistillationRunSummaryDto;
 use super::{
     DAILY_MIN_SAMPLES, DistillApprovalSpec, DistillProposalSpec,
     DistillationApprovalPayload, DistillationRollbackSnapshot,
@@ -19,14 +20,13 @@ use super::{
     enqueue_distill_approval_tx, has_enabled_matching_rule,
     insert_completed_run_tx, insert_distill_proposal_tx,
     insert_distilled_rule_tx, insert_running_run_tx, is_high_risk_rule_change,
-    is_multipurpose_in_30d_tx, is_zh_locale, load_analysis_rows_in_window,
-    load_enabled_rules_tx,
+    is_multipurpose_in_30d_tx, is_public_or_platform_domain, is_zh_locale,
+    load_analysis_rows_in_window, load_enabled_rules_tx,
 };
 use crate::approval::BatchedApprovalPolicy;
 use crate::domain::{
     ApprovalKind, DistillationTier, RuleMatchType, RuleSource, TriageSource,
 };
-use crate::dto_phase3b_4a::DistillationRunSummaryDto;
 use crate::error::CoreError;
 use crate::storage::Storage;
 
@@ -228,8 +228,12 @@ impl Storage {
             }
         }
 
-        // Cross-sender domain patterns over 7d window.
+        // Cross-sender domain patterns over 7d window (never auto-solidified;
+        // public/platform domains skipped, non-public domains queued for review).
         for (domain, bucket) in &domain_buckets {
+            if is_public_or_platform_domain(domain) {
+                continue;
+            }
             let distinct_senders: BTreeSet<String> = bucket
                 .iter()
                 .map(|r| r.from_email.trim().to_ascii_lowercase())
@@ -241,7 +245,7 @@ impl Storage {
                 category_id: cat,
                 urgency: urg,
                 avg_confidence: avg_conf,
-                historical_urgencies: hist_urgs,
+                historical_urgencies: _,
                 sample_ids,
             }) = evaluate_consistent_bucket(bucket, DAILY_MIN_SAMPLES)
             else {
@@ -267,100 +271,49 @@ impl Storage {
             ) {
                 continue;
             }
-            let Some(cat_default_urg) = category_default_urgency_tx(&tx, &cat)?
-            else {
+            if category_default_urgency_tx(&tx, &cat)?.is_none() {
                 continue;
+            }
+            let title = format!(
+                "Weekly distillation: domain `{domain}` -> {cat} ({})",
+                urg.as_str()
+            );
+            let summary = format!(
+                "Weekly cross-sender domain `{domain}` ({} senders, avg confidence {avg_conf:.2})",
+                distinct_senders.len()
+            );
+            let mut payload = DistillationApprovalPayload {
+                proposal_type: "add_l0".to_owned(),
+                distillation_proposal_id: String::new(),
+                run_id: run_id.clone(),
+                match_type: Some(RuleMatchType::Domain),
+                match_value: Some(domain.clone()),
+                account_scope: None,
+                target_category_id: Some(cat),
+                target_urgency: Some(urg),
+                rule_id: None,
+                sender_email: None,
+                message_id: sample_ids.first().cloned(),
+                sample_message_ids: sample_ids,
             };
-            if is_high_risk_rule_change(
-                &cat,
-                urg,
-                cat_default_urg,
-                &hist_urgs,
-                None,
-            ) {
-                let title = format!(
-                    "Weekly distillation: domain `{domain}` -> {cat} ({})",
-                    urg.as_str()
-                );
-                let summary = format!(
-                    "Weekly cross-sender domain `{domain}` ({} senders, avg confidence {avg_conf:.2})",
-                    distinct_senders.len()
-                );
-                let mut payload = DistillationApprovalPayload {
-                    proposal_type: "add_l0".to_owned(),
-                    distillation_proposal_id: String::new(),
-                    run_id: run_id.clone(),
-                    match_type: Some(RuleMatchType::Domain),
-                    match_value: Some(domain.clone()),
-                    account_scope: None,
-                    target_category_id: Some(cat),
-                    target_urgency: Some(urg),
-                    rule_id: None,
-                    sender_email: None,
-                    message_id: sample_ids.first().cloned(),
-                    sample_message_ids: sample_ids,
-                };
-                let app_id = enqueue_distill_approval_tx(
-                    &tx,
-                    &DistillApprovalSpec {
-                        approval_policy,
-                        current_hhmm,
-                        now_secs,
-                        kind: ApprovalKind::HighRiskRuleChange,
-                        title: &title,
-                        affected_count: bucket.len() as u32,
-                        tier: DistillationTier::Weekly,
-                        action_type: "add_l0",
-                        summary: &summary,
-                    },
-                    &mut payload,
-                )?;
-                if !app_id.is_empty() {
-                    rollback.queued_approval_ids.push(app_id);
-                    proposals_queued = proposals_queued.saturating_add(1);
-                }
-            } else {
-                let rule_id = insert_distilled_rule_tx(
-                    &tx,
-                    &NewDistilledRuleSpec {
-                        match_type: RuleMatchType::Domain,
-                        match_value: domain,
-                        account_scope: None,
-                        target_category_id: &cat,
-                        urgency_override: urg,
-                        source: RuleSource::WeeklyDistill,
-                        priority: 90,
-                        run_id: &run_id,
-                        now_secs,
-                    },
-                )?;
-                let payload_json = serde_json::json!({
-                    "ruleId": rule_id,
-                    "matchType": "domain",
-                    "matchValue": domain,
-                    "targetCategoryId": cat,
-                    "targetUrgency": urg,
-                    "sampleMessageIds": sample_ids,
-                })
-                .to_string();
-                insert_distill_proposal_tx(
-                    &tx,
-                    &DistillProposalSpec {
-                        run_id: &run_id,
-                        tier: DistillationTier::Weekly,
-                        action_type: "add_l0",
-                        summary: &format!(
-                            "Weekly domain rule `{domain}` -> {cat}/{}",
-                            urg.as_str()
-                        ),
-                        payload_json: &payload_json,
-                        status: "auto_applied",
-                        now_secs,
-                    },
-                )?;
-                rollback.created_rule_ids.push(rule_id);
-                rules_created = rules_created.saturating_add(1);
-                enabled_rules = load_enabled_rules_tx(&tx)?;
+            let app_id = enqueue_distill_approval_tx(
+                &tx,
+                &DistillApprovalSpec {
+                    approval_policy,
+                    current_hhmm,
+                    now_secs,
+                    kind: ApprovalKind::HighRiskRuleChange,
+                    title: &title,
+                    affected_count: bucket.len() as u32,
+                    tier: DistillationTier::Weekly,
+                    action_type: "add_l0",
+                    summary: &summary,
+                },
+                &mut payload,
+            )?;
+            if !app_id.is_empty() {
+                rollback.queued_approval_ids.push(app_id);
+                proposals_queued = proposals_queued.saturating_add(1);
             }
         }
 

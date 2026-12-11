@@ -12,6 +12,8 @@ import type {
   RollbackDistillationRunResult,
   RunDistillationInput,
   TuulikTransport,
+  UpdateUserProfilePromptInput,
+  UpdateUserProfilePromptResult,
 } from "@/services/transport";
 import { useTuulikTransport } from "@/services/transport/context";
 import { i18n } from "@/lib/i18n";
@@ -100,6 +102,7 @@ export function useRunDistillation() {
         queryClient.invalidateQueries({ queryKey: tuulikQueryKeys.daemonStatus() }),
         queryClient.invalidateQueries({ queryKey: tuulikQueryKeys.aiRoutingStatus() }),
         queryClient.invalidateQueries({ queryKey: tuulikQueryKeys.analysisStatsAll() }),
+        queryClient.invalidateQueries({ queryKey: tuulikQueryKeys.aiConfig() }),
       ]);
     },
   });
@@ -135,6 +138,39 @@ export function useRollbackDistillationRun() {
         queryClient.invalidateQueries({ queryKey: tuulikQueryKeys.daemonStatus() }),
         queryClient.invalidateQueries({ queryKey: tuulikQueryKeys.aiRoutingStatus() }),
         queryClient.invalidateQueries({ queryKey: tuulikQueryKeys.analysisStatsAll() }),
+        queryClient.invalidateQueries({ queryKey: tuulikQueryKeys.aiConfig() }),
+      ]);
+    },
+  });
+}
+
+
+export function useUpdateUserProfilePrompt() {
+  const transport = useTuulikTransport();
+  const queryClient = useQueryClient();
+
+  return useMutation<
+    UpdateUserProfilePromptResult,
+    Error,
+    UpdateUserProfilePromptInput
+  >({
+    mutationFn: async (input) => {
+      try {
+        return await transport.updateUserProfilePrompt(input);
+      } catch (error) {
+        throw new Error(
+          sanitizeCredentialError(
+            error,
+            undefined,
+            i18n.t("settings:queryErrors.userProfileUpdateFailed"),
+          ),
+        );
+      }
+    },
+    onSuccess: async () => {
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: tuulikQueryKeys.distillationRunsAll() }),
+        queryClient.invalidateQueries({ queryKey: tuulikQueryKeys.aiConfig() }),
       ]);
     },
   });

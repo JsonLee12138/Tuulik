@@ -99,6 +99,7 @@ impl JevApiSlot {
             loopback_only: false,
             require_https_for_remote: true,
             max_response_bytes: MAX_HTTP_RESPONSE_BYTES,
+            ..HttpRequestPolicy::default()
         }
     }
 

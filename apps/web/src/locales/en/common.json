@@ -32,7 +32,7 @@
     "custom": "Custom"
   },
   "authModes": {
-    "oauth2Pkce": "OAuth2 (PKCE) / App Password",
+    "oauth2Pkce": "Browser Sign-In",
     "appPassword": "App-Specific Auth Code",
     "basicTls": "Basic TLS Password"
   },

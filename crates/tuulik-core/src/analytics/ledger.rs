@@ -4,10 +4,8 @@
 use rusqlite::{OptionalExtension, params};
 use uuid::Uuid;
 
+use super::dto::{MessageBehaviorAction, RecordMessageBehaviorResponseDto};
 use crate::domain::{TriageSource, Urgency};
-use crate::dto_phase3b_4a::{
-    MessageBehaviorAction, RecordMessageBehaviorResponseDto,
-};
 use crate::error::CoreError;
 use crate::service::validate_message_id;
 use crate::storage::Storage;

@@ -1237,7 +1237,7 @@ fn classify_with_laya_engine(
             "work".to_owned(),
             "verification".to_owned(),
             "finance".to_owned(),
-            "promotions".to_owned(),
+            "promo".to_owned(),
         ]
     } else {
         cats.iter().map(|c| c.id.clone()).collect()
@@ -1245,20 +1245,42 @@ fn classify_with_laya_engine(
     let cat_labels: Vec<String> = if cats.is_empty() {
         cat_ids.clone()
     } else {
+        let desc_max = if cats.len() > 8 { 36 } else { 52 };
         cats.iter()
-            .map(|c| format!("{} ({})", c.name, c.id))
+            .map(|c| {
+                let collapsed = c
+                    .description_prompt
+                    .split_whitespace()
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                let short_desc: String =
+                    collapsed.chars().take(desc_max).collect();
+                if short_desc.is_empty() {
+                    format!("{} ({})", c.name, c.id)
+                } else {
+                    format!("{}: {short_desc}", c.name)
+                }
+            })
             .collect()
     };
+    let cleaned_body = {
+        let cleaned = tuulik_core::clean_body_for_triage(&req.body_preview);
+        if cleaned.is_empty() {
+            req.body_preview.trim().to_owned()
+        } else {
+            cleaned
+        }
+    };
     let content = format!(
-        "From: {}\nSubject: {}\nBody: {}",
-        req.from_email.trim(),
+        "Subject: {}\nBody: {}\nFrom: {}",
         req.subject.trim(),
-        req.body_preview.trim()
+        cleaned_body,
+        req.from_email.trim(),
     );
 
     let cat_res = engine
         .classify_choice(
-            "Select the best matching mailbox category for this email.",
+            "Select the best matching mailbox category for this email based on its subject and body content.",
             &cat_labels,
             &content,
         )
@@ -1269,9 +1291,12 @@ fn classify_with_laya_engine(
         .unwrap_or_else(|| "work".to_owned());
 
     let urgency_opts = vec![
-        "instant immediate security alert direct person".to_owned(),
-        "digest summary newsletter work update".to_owned(),
-        "silent marketing spam promotional noise".to_owned(),
+        "instant immediate security alert otp direct personal action required"
+            .to_owned(),
+        "digest routine work update bill receipt collaboration notification"
+            .to_owned(),
+        "silent promotional marketing advertisement newsletter bulk spam"
+            .to_owned(),
     ];
     let urg_res = engine
         .classify_choice(
@@ -1287,7 +1312,7 @@ fn classify_with_laya_engine(
     };
 
     let combined_conf =
-        ((cat_res.confidence + urg_res.confidence) * 0.5).clamp(0.0, 1.0);
+        cat_res.confidence.min(urg_res.confidence).clamp(0.0, 1.0);
     Ok((chosen_cat, chosen_urgency, combined_conf))
 }
 

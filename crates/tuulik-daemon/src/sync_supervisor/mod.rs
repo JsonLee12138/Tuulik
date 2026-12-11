@@ -20,6 +20,9 @@
 mod notifier;
 mod worker;
 
+#[cfg(test)]
+pub(crate) use worker::format_account_notification_label;
+
 use std::collections::{HashMap, VecDeque};
 use std::fmt;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -123,6 +126,8 @@ pub enum DaemonEvent {
     AuthExpired {
         account_id: String,
         email: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        provider_id: Option<String>,
         reason: String,
     },
     #[serde(rename_all = "camelCase")]
@@ -158,7 +163,7 @@ pub enum DaemonEvent {
         pending_count: u32,
         urgent: bool,
     },
-    #[serde(rename_all = "camelCase")]
+    #[serde(rename = "oauthUrlReady", rename_all = "camelCase")]
     OAuthUrlReady {
         session_id: String,
         provider_id: String,
@@ -920,7 +925,12 @@ impl SyncSupervisorHandle {
             .read()
             .map(|guard| guard.values().cloned().collect())
             .unwrap_or_default();
-        accounts.sort_by(|a, b| a.email.cmp(&b.email));
+        accounts.sort_by(|a, b| {
+            a.email
+                .cmp(&b.email)
+                .then_with(|| a.provider_id.cmp(&b.provider_id))
+                .then_with(|| a.account_id.cmp(&b.account_id))
+        });
 
         let mut snap = SupervisorSnapshot {
             total_accounts: accounts.len() as u32,

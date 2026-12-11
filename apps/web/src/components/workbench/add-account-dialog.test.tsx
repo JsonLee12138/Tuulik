@@ -387,8 +387,15 @@ describe("AddAccountDialog (Phase 2)", () => {
     const gmailAuthButtons = within(authModesGroup).getAllByRole("button");
     expect(gmailAuthButtons).toHaveLength(2);
     expect(gmailAuthButtons[0]).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByText("通过系统默认浏览器完成授权登录。")).toBeInTheDocument();
+    expect(screen.queryByText("OAuth2 PKCE 浏览器安全授权")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "获取授权指引" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "改用应用专用密码" })).not.toBeInTheDocument();
     expect(
       screen.getByRole("button", { name: "使用浏览器授权登录" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "复制授权地址" }),
     ).toBeInTheDocument();
 
     // Click Custom IMAP preset -> keeps Advanced Settings collapsed by default
@@ -488,14 +495,19 @@ describe("AddAccountDialog (Phase 2)", () => {
     expect(outlookCacheDump).not.toContain(byoSecret);
     expect(outlookCacheDump).not.toContain("pkceVerified");
 
-    // Fallback check when clientIdRequired is shown again
+    // Fallback via top auth mode toggle works even when clientIdRequired is shown
     await user.clear(screen.getByLabelText("邮箱地址"));
     await user.type(screen.getByLabelText("邮箱地址"), "byo-test@outlook.com");
     await user.click(screen.getByRole("button", { name: "使用浏览器授权登录" }));
     expect(
       await screen.findByText("需要填写自备 OAuth2 Client ID"),
     ).toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "改用应用专用密码" }));
+    expect(
+      screen.queryByRole("button", { name: "改用应用专用密码" }),
+    ).not.toBeInTheDocument();
+    await user.click(
+      screen.getByRole("button", { name: "客户端授权码 / 应用密码" }),
+    );
     expect(screen.getByLabelText("应用专用密码")).toBeInTheDocument();
   });
 
@@ -738,7 +750,7 @@ describe("AddAccountDialog (Phase 2)", () => {
       screen.getByRole("button", { name: "使用自备凭据重试授权" }),
     );
 
-    expect(await screen.findByText("OAuth2 授权未成功")).toBeInTheDocument();
+    expect(await screen.findByText("浏览器授权未成功")).toBeInTheDocument();
     expect(document.body.textContent).not.toContain(secretOverride);
     expect(document.body.textContent).not.toContain("ya29.raw-leak-11");
     expect(document.body.textContent).toContain("token endpoint HTTP 401");
@@ -829,14 +841,14 @@ describe("AddAccountDialog (Phase 2)", () => {
     await user.click(
       screen.getByRole("button", { name: "使用自备凭据重试授权" }),
     );
-    expect(await screen.findByText("OAuth2 授权未成功")).toBeInTheDocument();
+    expect(await screen.findByText("浏览器授权未成功")).toBeInTheDocument();
     expect(screen.getByLabelText("OAuth2 Client ID")).toHaveValue("gmail-byo-cid");
     expect(
       screen.getByLabelText("OAuth2 Client Secret（Google 桌面端必填）"),
     ).toHaveValue("");
     expect(
-      screen.getByRole("button", { name: "改用应用专用密码" }),
-    ).toBeInTheDocument();
+      screen.queryByRole("button", { name: "改用应用专用密码" }),
+    ).not.toBeInTheDocument();
 
     // Re-enter secret -> cancelled: BYO panel stays visible, Secret cleared.
     await user.type(secretInput, "bad-gmail-secret-2");
@@ -922,5 +934,60 @@ describe("AddAccountDialog (Phase 2)", () => {
       unmountDialog?.();
       setAppLanguage("zh-CN");
     }
+  });
+
+  it("starts silent OAuth (openBrowser=false) and copies auth URL on idle 复制授权地址 click", async () => {
+    const { useDaemonEvents } = await import("@/hooks/use-daemon-events");
+    function DaemonEventsBridge() {
+      useDaemonEvents();
+      return null;
+    }
+
+    const user = userEvent.setup();
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText },
+    });
+
+    const transport = new BrowserMockTransport({ delayMs: 80 });
+    const startSpy = vi.spyOn(transport, "startOAuthLogin");
+    const queryClient = createTestQueryClient();
+
+    render(
+      <AppProviders
+        queryClient={queryClient}
+        transport={transport}
+        defaultThemePreference="light"
+      >
+        <DaemonEventsBridge />
+        <AddAccountDialog open onOpenChange={vi.fn()} onAccountCreated={vi.fn()} />
+      </AppProviders>,
+    );
+
+    const presetGrid = screen.getByLabelText("主流服务商快捷卡片");
+    await user.click(within(presetGrid).getByRole("button", { name: /Gmail/ }));
+    await user.type(screen.getByLabelText("邮箱地址"), "copy.test@gmail.com");
+
+    await user.click(screen.getByRole("button", { name: "复制授权地址" }));
+
+    await waitFor(() => {
+      expect(startSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          providerId: "gmail",
+          emailHint: "copy.test@gmail.com",
+          openBrowser: false,
+        }),
+      );
+    });
+    await waitFor(() => {
+      expect(writeText).toHaveBeenCalledWith(
+        expect.stringContaining("https://accounts.google.com/o/oauth2/v2/auth"),
+      );
+    });
+    expect(
+      (await screen.findAllByText("已复制授权地址")).length,
+    ).toBeGreaterThanOrEqual(1);
+    expect(await screen.findByText("浏览器授权已就绪")).toBeInTheDocument();
   });
 });

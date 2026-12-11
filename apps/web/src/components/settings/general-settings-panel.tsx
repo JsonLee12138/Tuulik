@@ -5,6 +5,7 @@ import {
   AlertTriangleIcon,
   BellIcon,
   CheckCircle2Icon,
+  CompassIcon,
   ImageIcon,
   LanguagesIcon,
   LaptopIcon,
@@ -33,6 +34,10 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Switch } from "@/components/ui/switch";
 import { toast } from "@/components/ui/toast";
 import { useBreezePullSoundPreference } from "@/lib/breeze-chime-sound";
+import {
+  requestOnboardingTourReplay,
+  useOnboardingTourStatus,
+} from "@/lib/onboarding-tour";
 import { useAutoLoadRemoteImages } from "@/lib/remote-images-preference";
 import {
   readLanguagePreference,
@@ -78,7 +83,13 @@ function parentDirOf(filePath: string): string {
   return filePath.slice(0, slashIdx);
 }
 
-export function GeneralSettingsPanel() {
+export interface GeneralSettingsPanelProps {
+  onStartOnboardingTour?: () => void;
+}
+
+export function GeneralSettingsPanel({
+  onStartOnboardingTour,
+}: GeneralSettingsPanelProps = {}) {
   const { t } = useTranslation(["common", "settings"]);
   const { preference, setPreference } = useTheme();
   const [languagePreference, setLanguagePreference] = useState<LanguagePreference>(
@@ -134,6 +145,7 @@ export function GeneralSettingsPanel() {
     useBreezePullSoundPreference();
   const [autoLoadRemoteImages, setAutoLoadRemoteImages] =
     useAutoLoadRemoteImages();
+  const [onboardingTourStatus] = useOnboardingTourStatus();
   const autostartQuery = useAutostartStatus();
   const setAutostartMutation = useSetAutostartEnabled();
   const cliInstallQuery = useCliInstallStatus();
@@ -627,6 +639,63 @@ export function GeneralSettingsPanel() {
               </dl>
             </>
           )}
+        </CardContent>
+      </Card>
+
+      {/* Onboarding & Guided Tour */}
+      <Card className="gap-4 py-4 shadow-none">
+        <CardHeader className="px-4 py-0 sm:px-5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <CompassIcon className="size-4 text-foreground" aria-hidden="true" />
+              <CardTitle className="text-sm font-semibold">
+                {t("settings:general.onboarding.title")}
+              </CardTitle>
+            </div>
+            <Badge
+              variant={
+                onboardingTourStatus === "completed" ? "default" : "secondary"
+              }
+              className="h-5 rounded-sm px-1.5 text-[11px]"
+            >
+              {onboardingTourStatus === "completed"
+                ? t("settings:general.onboarding.statusCompleted")
+                : onboardingTourStatus === "skipped"
+                  ? t("settings:general.onboarding.statusSkipped")
+                  : t("settings:general.onboarding.statusUnseen")}
+            </Badge>
+          </div>
+          <CardDescription className="text-xs">
+            {t("settings:general.onboarding.description")}
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="px-4 py-0 sm:px-5">
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-muted/30 px-3.5 py-3">
+            <div className="min-w-0 space-y-0.5">
+              <span className="text-xs font-medium text-foreground">
+                {t("settings:general.onboarding.actionTitle")}
+              </span>
+              <p className="text-[11px] text-muted-foreground">
+                {t("settings:general.onboarding.actionDescription")}
+              </p>
+            </div>
+            <Button
+              type="button"
+              variant="outline"
+              size="xs"
+              onClick={() => {
+                requestOnboardingTourReplay();
+                onStartOnboardingTour?.();
+              }}
+            >
+              <CompassIcon className="size-3.5" aria-hidden="true" />
+              <span>
+                {onboardingTourStatus === "unseen"
+                  ? t("settings:general.onboarding.startButton")
+                  : t("settings:general.onboarding.replayButton")}
+              </span>
+            </Button>
+          </div>
         </CardContent>
       </Card>
 

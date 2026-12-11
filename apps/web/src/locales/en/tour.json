@@ -1,0 +1,35 @@
+{
+  "actions": {
+    "next": "Next",
+    "prev": "Previous",
+    "done": "Done",
+    "skip": "Skip tour",
+    "closeAria": "Close tour"
+  },
+  "steps": {
+    "welcome": {
+      "title": "Welcome to Tuulik",
+      "description": "A privacy-first, multi-account intelligent email workbench. Here is a quick walkthrough of the key workflows—you can click \"Skip tour\" at any step."
+    },
+    "mailboxes": {
+      "title": "Connect Your Mail Accounts",
+      "description": "Click \"Add account\" to connect Gmail, Outlook, QQ, NetEase 163, iCloud, or custom IMAP/SMTP mailboxes, then browse unified folders by account."
+    },
+    "categories": {
+      "title": "Smart Categories & Wind-Chime Alerts",
+      "description": "Mail is organized by urgency: Instant alerts for critical items, Digest for bundled summaries, and Silent for quiet filing. You can also customize categories and alert policies."
+    },
+    "batchTriage": {
+      "title": "One-Click AI Batch Triage",
+      "description": "After connecting an account, run one-click triage on unclassified, unread, or all mail. Manual category corrections automatically improve future sorting."
+    },
+    "commandPalette": {
+      "title": "Global Command Palette ⌘K",
+      "description": "Press ⌘K anytime to search across all accounts, switch views or categories, trigger sync, or jump straight to any settings panel."
+    },
+    "settings": {
+      "title": "Settings & Replay Anytime",
+      "description": "Configure AI models, external assistant integrations, appearance, and privacy here. You can replay this tour anytime in Settings → General."
+    }
+  }
+}

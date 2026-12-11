@@ -1,9 +1,14 @@
 //! Analysis ledger recording, user behavior signal ingestion, cost/hit-rate
 //! window statistics, and 365-day ledger archival (`JSO-388`).
 
+pub mod dto;
 pub mod ledger;
 pub mod stats;
 
+pub use self::dto::{
+    AnalysisStatsDto, GetAnalysisStatsRequest, MessageBehaviorAction,
+    RecordMessageBehaviorRequest, RecordMessageBehaviorResponseDto,
+};
 pub use self::ledger::{
     DEFAULT_LEDGER_RETENTION_DAYS, LedgerArchiveOutcome, MessageBehaviorRecord,
     RichAnalysisRecord,

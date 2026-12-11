@@ -4,8 +4,8 @@
 use rusqlite::params;
 use uuid::Uuid;
 
+use super::dto::{UnsubscribeSenderResponseDto, UnsubscribeStatus};
 use crate::dto::NewAuditLog;
-use crate::dto_phase3b_4a::UnsubscribeSenderResponseDto;
 use crate::error::CoreError;
 use crate::storage::Storage;
 
@@ -34,8 +34,7 @@ impl Storage {
             actor: actor.to_owned(),
             action: "unsubscribe".to_owned(),
             affected_count: u32::from(
-                result.status
-                    == crate::dto_phase3b_4a::UnsubscribeStatus::Unsubscribed,
+                result.status == UnsubscribeStatus::Unsubscribed,
             ),
             os_auth_verified: false,
             detail_json,

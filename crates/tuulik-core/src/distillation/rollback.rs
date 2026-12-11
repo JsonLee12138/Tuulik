@@ -4,8 +4,8 @@ use rusqlite::{OptionalExtension, params};
 use uuid::Uuid;
 
 use super::DistillationRollbackSnapshot;
+use super::dto::RollbackDistillationRunResponseDto;
 use crate::domain::ApprovalStatus;
-use crate::dto_phase3b_4a::RollbackDistillationRunResponseDto;
 use crate::error::CoreError;
 use crate::service::format_unix_rfc3339;
 use crate::storage::Storage;
@@ -112,7 +112,8 @@ impl Storage {
 
         // 4. Restore previous active `user_profile_prompts` version only when
         //    this run's version is currently active (never disturb newer
-        //    versions or leave multiple rows active).
+        //    versions or leave multiple rows active), and sync
+        //    `ai_config.global_preference_prompt` only when deactivated > 0.
         let mut restored_profile_version = None;
         if let Some(created_ver) = snapshot.created_profile_version {
             let deactivated = tx.execute(
@@ -121,18 +122,36 @@ impl Storage {
                  WHERE version = ?1 AND is_active = 1",
                 params![i64::from(created_ver)],
             )?;
-            if deactivated > 0
-                && let Some(prev_ver) = snapshot.previous_active_profile_version
-            {
-                let reactivated = tx.execute(
-                    "UPDATE user_profile_prompts
-                     SET is_active = 1
-                     WHERE version = ?1",
-                    params![i64::from(prev_ver)],
-                )?;
-                if reactivated > 0 {
-                    restored_profile_version = Some(prev_ver);
+            if deactivated > 0 {
+                let mut restored_prompt = String::new();
+                if let Some(prev_ver) = snapshot.previous_active_profile_version
+                {
+                    let reactivated = tx.execute(
+                        "UPDATE user_profile_prompts
+                         SET is_active = 1
+                         WHERE version = ?1",
+                        params![i64::from(prev_ver)],
+                    )?;
+                    if reactivated > 0 {
+                        restored_profile_version = Some(prev_ver);
+                        restored_prompt = tx
+                            .query_row(
+                                "SELECT prompt_text
+                                 FROM user_profile_prompts
+                                 WHERE version = ?1",
+                                params![i64::from(prev_ver)],
+                                |r| r.get::<_, String>(0),
+                            )
+                            .optional()?
+                            .unwrap_or_default();
+                    }
                 }
+                tx.execute(
+                    "UPDATE ai_config
+                     SET global_preference_prompt = ?1, updated_at = ?2
+                     WHERE id = 1",
+                    params![restored_prompt, now_secs],
+                )?;
             }
         }
 

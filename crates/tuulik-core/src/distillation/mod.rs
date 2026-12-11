@@ -2,6 +2,7 @@
 //! profile synthesis), safety valves, and atomic snapshot rollback (`JSO-389`).
 
 pub mod daily;
+pub mod dto;
 pub mod monthly;
 pub mod rollback;
 pub mod weekly;
@@ -17,19 +18,24 @@ use crate::domain::{
     ApprovalKind, ApprovalSource, ApprovalStatus, DistillationStatus,
     DistillationTier, RuleMatchType, RuleSource, TriageSource, Urgency,
 };
-use crate::dto_phase3::HardRuleMatchType;
-use crate::dto_phase3b_4a::{
-    DistillationRunSummaryDto, ListDistillationRunsResponseDto,
-    UserProfilePromptDto,
-};
 use crate::error::CoreError;
 use crate::service::format_unix_rfc3339;
 use crate::storage::{Storage, parse_db_enum};
-use crate::triage::{EnabledHardRule, L0EvalInput, evaluate_l0_rules};
+use crate::triage::{
+    EnabledHardRule, HardRuleMatchType, HardRuleSource, L0EvalInput,
+    evaluate_l0_rules,
+};
 
+pub use self::dto::{
+    DistillationRunSummaryDto, ListDistillationRunsRequest,
+    ListDistillationRunsResponseDto, RollbackDistillationRunRequest,
+    RollbackDistillationRunResponseDto, RunDistillationRequest,
+    UpdateUserProfilePromptRequest, UpdateUserProfilePromptResponseDto,
+    UserProfilePromptDto,
+};
 pub use monthly::{
     MonthlyCategoryStat, MonthlyCorrectionNote, MonthlyDomainStat,
-    MonthlyProfileContext, MonthlySynthesizedProfile,
+    MonthlyProfileContext, MonthlySubjectStat, MonthlySynthesizedProfile,
 };
 
 pub(crate) fn is_zh_locale(locale: Option<&str>) -> bool {
@@ -49,6 +55,141 @@ pub const MAX_USER_PROFILE_TOKENS: usize = 500;
 pub const DORMANT_MIN_MESSAGES: usize = 5;
 pub const DORMANT_MIN_UNOPENED_RATIO: f64 = 0.95;
 pub const DORMANT_MIN_CLEAN_OR_IGNORE_RATIO: f64 = 0.50;
+pub const MAX_MANUAL_USER_PROFILE_CHARS: usize = 4_000;
+
+const PUBLIC_OR_PLATFORM_DOMAINS: &[&str] = &[
+    // Personal webmail
+    "gmail.com",
+    "googlemail.com",
+    "qq.com",
+    "foxmail.com",
+    "163.com",
+    "126.com",
+    "yeah.net",
+    "outlook.com",
+    "hotmail.com",
+    "live.com",
+    "msn.com",
+    "icloud.com",
+    "me.com",
+    "mac.com",
+    "yahoo.com",
+    "sina.com",
+    "sina.cn",
+    "sohu.com",
+    "139.com",
+    "189.cn",
+    "proton.me",
+    "protonmail.com",
+    "fastmail.com",
+    "zoho.com",
+    "aol.com",
+    "yandex.com",
+    // Major multi-purpose platforms
+    "github.com",
+    "gitlab.com",
+    "linear.app",
+    "atlassian.net",
+    "atlassian.com",
+    "notion.so",
+    "slack.com",
+    "feishu.cn",
+    "larksuite.com",
+    "dingtalk.com",
+    "aliyun.com",
+    "aliyuncs.com",
+    "tencent.com",
+    "tencentcloud.com",
+    "aws.amazon.com",
+    "amazon.com",
+    "amazon.cn",
+    "apple.com",
+    "google.com",
+    "microsoft.com",
+    "stripe.com",
+    "paypal.com",
+    "alipay.com",
+    "taobao.com",
+    "tmall.com",
+    "jd.com",
+    "cloudflare.com",
+    "vercel.com",
+    "openai.com",
+    "anthropic.com",
+];
+
+const MULTIPURPOSE_SENDER_PREFIXES: &[&str] = &[
+    "noreply",
+    "no-reply",
+    "no_reply",
+    "donotreply",
+    "do-not-reply",
+    "do_not_reply",
+    "notifications",
+    "notification",
+    "notify",
+    "service",
+    "support",
+    "info",
+    "hello",
+    "team",
+    "mail",
+    "mailer",
+    "system",
+    "admin",
+    "notice",
+    "notices",
+    "account",
+    "accounts",
+    "robot",
+    "bot",
+    "postmaster",
+    "message",
+    "messages",
+    "alert",
+    "alerts",
+    "news",
+    "marketing",
+    "newsletter",
+    "contact",
+    "help",
+    "billing",
+];
+
+/// Returns `true` when `domain` (exact or subdomain) belongs to a public
+/// webmail provider or major multi-purpose platform that sends diverse mail
+/// types.
+pub fn is_public_or_platform_domain(domain: &str) -> bool {
+    let dom = domain.trim().trim_start_matches('.').to_ascii_lowercase();
+    if dom.is_empty() {
+        return false;
+    }
+    PUBLIC_OR_PLATFORM_DOMAINS
+        .iter()
+        .any(|&known| dom == known || dom.ends_with(&format!(".{known}")))
+}
+
+/// Returns `true` when `from_email` is a public/platform or automated sender.
+///
+/// Matches public/platform domains and generic local-parts (`noreply@`,
+/// `notifications@`, `service@`, etc.) that frequently mix critical notices
+/// with promotional or digest mail.
+pub fn is_multipurpose_automated_sender(from_email: &str) -> bool {
+    let trimmed = from_email.trim().to_ascii_lowercase();
+    let Some((local_raw, domain)) = trimmed.split_once('@') else {
+        return false;
+    };
+    if is_public_or_platform_domain(domain) {
+        return true;
+    }
+    let local_base = local_raw.split('+').next().unwrap_or(local_raw);
+    MULTIPURPOSE_SENDER_PREFIXES.iter().any(|&prefix| {
+        local_base == prefix
+            || local_base.starts_with(&format!("{prefix}-"))
+            || local_base.starts_with(&format!("{prefix}_"))
+            || local_base.starts_with(&format!("{prefix}."))
+    })
+}
 
 /// Pre-mutation state of an existing `rules` row captured before distillation
 /// modifies or disables it.
@@ -336,39 +477,121 @@ impl Storage {
     pub fn get_active_user_profile(
         &self,
     ) -> Result<Option<UserProfilePromptDto>, CoreError> {
-        self.conn
-            .query_row(
-                "SELECT version, prompt_text, token_count, distill_run_id,
-                        created_at
-                 FROM user_profile_prompts
-                 WHERE is_active = 1
-                 ORDER BY version DESC
-                 LIMIT 1",
-                [],
-                |row| {
-                    let version_i64: i64 = row.get(0)?;
-                    let prompt_text: String = row.get(1)?;
-                    let stored_tokens: i64 = row.get(2)?;
-                    let created_at: i64 = row.get(4)?;
-                    let computed_tokens = if stored_tokens > 0 {
-                        stored_tokens as u32
-                    } else {
-                        estimate_text_tokens(&prompt_text) as u32
-                    };
-                    let version = version_i64.max(1) as u32;
-                    Ok(UserProfilePromptDto {
-                        id: format!("profile-v{version}"),
-                        version,
-                        prompt_text,
-                        token_count: computed_tokens,
-                        source_run_id: row.get(3)?,
-                        created_at: format_unix_rfc3339(created_at),
-                    })
-                },
-            )
-            .optional()
-            .map_err(CoreError::from)
+        get_active_user_profile_on_conn(&self.conn)
     }
+
+    /// Manually update (or clear) the active user preference profile prompt,
+    /// inserting a new versioned row (`distill_run_id = NULL`), synchronizing
+    /// `ai_config.global_preference_prompt`, and recording an audit log entry.
+    pub fn update_user_profile_prompt(
+        &mut self,
+        prompt_text: &str,
+        now_secs: i64,
+    ) -> Result<UpdateUserProfilePromptResponseDto, CoreError> {
+        if prompt_text
+            .chars()
+            .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
+        {
+            return Err(CoreError::InvalidInput(
+                "promptText must not contain forbidden control characters"
+                    .to_owned(),
+            ));
+        }
+        let trimmed = prompt_text.trim();
+        if trimmed.chars().count() > MAX_MANUAL_USER_PROFILE_CHARS {
+            return Err(CoreError::InvalidInput(format!(
+                "promptText exceeds {MAX_MANUAL_USER_PROFILE_CHARS} characters"
+            )));
+        }
+
+        let tx = self.conn.transaction()?;
+        tx.execute(
+            "UPDATE user_profile_prompts SET is_active = 0 WHERE is_active = 1",
+            [],
+        )?;
+
+        let mut new_version: Option<u32> = None;
+        let mut token_count = 0_usize;
+        if !trimmed.is_empty() {
+            token_count = estimate_text_tokens(trimmed);
+            tx.execute(
+                "INSERT INTO user_profile_prompts (
+                    prompt_text, distill_run_id, is_active, token_count,
+                    created_at
+                 ) VALUES (?1, NULL, 1, ?2, ?3)",
+                params![
+                    trimmed,
+                    i64::try_from(token_count).unwrap_or(i64::MAX),
+                    now_secs,
+                ],
+            )?;
+            new_version = Some(
+                u32::try_from(tx.last_insert_rowid().max(1))
+                    .unwrap_or(u32::MAX),
+            );
+        }
+
+        tx.execute(
+            "UPDATE ai_config
+             SET global_preference_prompt = ?1, updated_at = ?2
+             WHERE id = 1",
+            params![trimmed, now_secs],
+        )?;
+
+        let audit_id = Uuid::new_v4().to_string();
+        let detail_json = serde_json::json!({
+            "version": new_version,
+            "tokenCount": token_count,
+            "cleared": trimmed.is_empty(),
+        })
+        .to_string();
+        tx.execute(
+            "INSERT INTO audit_logs (
+                id, actor, action, affected_count, os_auth_verified,
+                detail_json, created_at
+             ) VALUES (?1, 'gui_user', 'distill.update_profile', 1, 0, ?2, ?3)",
+            params![audit_id, detail_json, now_secs],
+        )?;
+
+        let active_profile = get_active_user_profile_on_conn(&tx)?;
+        tx.commit()?;
+        Ok(UpdateUserProfilePromptResponseDto { active_profile })
+    }
+}
+
+pub(crate) fn get_active_user_profile_on_conn(
+    conn: &rusqlite::Connection,
+) -> Result<Option<UserProfilePromptDto>, CoreError> {
+    conn.query_row(
+        "SELECT version, prompt_text, token_count, distill_run_id, created_at
+         FROM user_profile_prompts
+         WHERE is_active = 1
+         ORDER BY version DESC
+         LIMIT 1",
+        [],
+        |row| {
+            let version_i64: i64 = row.get(0)?;
+            let prompt_text: String = row.get(1)?;
+            let stored_tokens: i64 = row.get(2)?;
+            let created_at: i64 = row.get(4)?;
+            let computed_tokens = if stored_tokens > 0 {
+                stored_tokens as u32
+            } else {
+                estimate_text_tokens(&prompt_text) as u32
+            };
+            let version = version_i64.max(1) as u32;
+            Ok(UserProfilePromptDto {
+                id: format!("profile-v{version}"),
+                version,
+                prompt_text,
+                token_count: computed_tokens,
+                source_run_id: row.get(3)?,
+                created_at: format_unix_rfc3339(created_at),
+            })
+        },
+    )
+    .optional()
+    .map_err(CoreError::from)
 }
 
 pub(crate) fn load_analysis_rows_in_window(
@@ -483,8 +706,8 @@ pub(crate) fn load_enabled_rules_tx(
             .and_then(Urgency::from_db);
         let category_default_urgency =
             parse_db_enum(6, &cat_urg_raw, Urgency::from_db)?;
-        let source = crate::dto_phase3::HardRuleSource::from_db(&src_raw)
-            .unwrap_or(crate::dto_phase3::HardRuleSource::UserMark);
+        let source = HardRuleSource::from_db(&src_raw)
+            .unwrap_or(HardRuleSource::UserMark);
 
         Ok(Some(EnabledHardRule {
             id: row.get(0)?,
@@ -760,6 +983,39 @@ pub(crate) fn enqueue_distill_approval_tx(
         .optional()?;
     if existing_pending.is_some() {
         return Ok(String::new());
+    }
+
+    // 30-day cooldown after a user explicitly rejects the same `add_l0`
+    // proposal so declined sender/domain rules do not nag daily.
+    if spec.action_type == "add_l0" {
+        let cooldown_cutoff =
+            spec.now_secs.saturating_sub(30 * SECONDS_PER_DAY);
+        let mut rejected_stmt = tx.prepare(
+            "SELECT resolved_at, created_at
+             FROM approval_queue
+             WHERE status = ?1 AND kind = ?2 AND title = ?3
+             ORDER BY created_at DESC
+             LIMIT 5",
+        )?;
+        let rejected_rows = rejected_stmt.query_map(
+            params![
+                ApprovalStatus::Rejected.as_str(),
+                spec.kind.as_str(),
+                spec.title,
+            ],
+            |r| Ok((r.get::<_, Option<String>>(0)?, r.get::<_, String>(1)?)),
+        )?;
+        for row in rejected_rows {
+            let (resolved_at, created_at) = row?;
+            let ts_opt = resolved_at
+                .as_deref()
+                .or(Some(created_at.as_str()))
+                .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+                .map(|dt| dt.timestamp());
+            if ts_opt.is_some_and(|ts| ts >= cooldown_cutoff) {
+                return Ok(String::new());
+            }
+        }
     }
 
     let approval_id = format!("prop-{}", Uuid::new_v4());

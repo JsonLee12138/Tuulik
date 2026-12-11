@@ -6,8 +6,18 @@ import {
 } from "@lexical/link";
 import { ListItemNode, ListNode } from "@lexical/list";
 import {
+  BOLD_ITALIC_STAR,
+  BOLD_STAR,
   CHECK_LIST,
+  CODE,
+  HEADING,
+  INLINE_CODE,
+  ITALIC_STAR,
+  ORDERED_LIST,
+  QUOTE,
+  STRIKETHROUGH,
   TRANSFORMERS,
+  UNORDERED_LIST,
   type ElementTransformer,
   type Transformer,
 } from "@lexical/markdown";
@@ -24,6 +34,31 @@ import {
   type Klass,
   type LexicalNode,
 } from "lexical";
+
+export type LexicalEditorMode = "email" | "prompt";
+
+export const TUULIK_HYDRATE_TAG = "tuulik-hydrate";
+
+/**
+ * Matches Rust `estimate_text_tokens` / `estimate_tokens`:
+ * non-ASCII chars count as 2 tokens each; ASCII bytes count as `ceil(bytes / 4)`.
+ */
+export function estimateProfileTokens(text: string): number {
+  if (!text) {
+    return 0;
+  }
+  let asciiBytes = 0;
+  let nonAsciiTokens = 0;
+  for (const ch of text) {
+    const cp = ch.codePointAt(0) ?? 0;
+    if (cp <= 0x7f) {
+      asciiBytes += 1;
+    } else {
+      nonAsciiTokens += 2;
+    }
+  }
+  return nonAsciiTokens + Math.ceil(asciiBytes / 4);
+}
 
 export type EmailBlockType =
   | "paragraph"
@@ -109,10 +144,34 @@ const HR_MARKDOWN_TRANSFORMER: ElementTransformer = {
   type: "element",
 };
 
+export const PROMPT_EDITOR_NODES: Array<Klass<LexicalNode>> = [
+  HeadingNode,
+  QuoteNode,
+  ListNode,
+  ListItemNode,
+  CodeNode,
+  CodeHighlightNode,
+];
+
 export const EMAIL_MARKDOWN_TRANSFORMERS: Array<Transformer> = [
   HR_MARKDOWN_TRANSFORMER,
   CHECK_LIST,
   ...TRANSFORMERS,
+];
+
+// Exclude link, checklist, HR, table, and `*_UNDERSCORE` transformers so
+// sender addresses / identifiers containing underscores stay literal.
+export const PROMPT_MARKDOWN_TRANSFORMERS: Array<Transformer> = [
+  HEADING,
+  QUOTE,
+  CODE,
+  UNORDERED_LIST,
+  ORDERED_LIST,
+  BOLD_ITALIC_STAR,
+  BOLD_STAR,
+  ITALIC_STAR,
+  STRIKETHROUGH,
+  INLINE_CODE,
 ];
 
 const SAFE_URL_PATTERN =

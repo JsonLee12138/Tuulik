@@ -246,16 +246,45 @@ fn build_choice_inputs(
     let mut input_ids = Vec::with_capacity(256);
     let mut marker_pos = Vec::with_capacity(options.len());
 
+    // Reserve >= 50% of `max_len` for `state: {content}` + final `[SEP]` so
+    // verbose category descriptions can never crowd out the email body.
+    let min_state_budget = (max_len / 2).max(16);
+    let max_question_tokens = (max_len / 6).max(8);
+
     input_ids.push(cls_id);
     let q_enc = tokenizer
         .encode(format!("question: {instructions}"), false)
         .map_err(|err| {
             AiError::InvalidConfig(format!("tokenize error: {err}"))
         })?;
-    input_ids.extend(q_enc.get_ids().iter().map(|&id| i64::from(id)));
+    input_ids.extend(
+        q_enc
+            .get_ids()
+            .iter()
+            .take(max_question_tokens)
+            .map(|&id| i64::from(id)),
+    );
     input_ids.push(sep_id);
 
+    // Account for: `[CLS]`, question, `[SEP]`, trailing `[SEP]` after opts,
+    // `min_state_budget` (including state + trailing `[SEP]`).
+    let header_and_footer = input_ids
+        .len()
+        .saturating_add(1)
+        .saturating_add(min_state_budget);
+    let opts_budget = max_len.saturating_sub(header_and_footer);
+    let per_opt_text_max = opts_budget
+        .saturating_sub(options.len())
+        .checked_div(options.len().max(1))
+        .unwrap_or(0)
+        .max(1);
+
+    // Never allow options to overflow `max_len - 2` even when `options.len()` is large.
+    let hard_opt_ceiling = max_len.saturating_sub(2);
     for opt in options {
+        if input_ids.len() >= hard_opt_ceiling {
+            break;
+        }
         let pos = i64::try_from(input_ids.len()).unwrap_or(0);
         marker_pos.push(pos);
         input_ids.push(mask_id);
@@ -263,7 +292,16 @@ fn build_choice_inputs(
             tokenizer.encode(format!(" {opt} "), false).map_err(|err| {
                 AiError::InvalidConfig(format!("tokenize option error: {err}"))
             })?;
-        input_ids.extend(opt_enc.get_ids().iter().map(|&id| i64::from(id)));
+        let remaining_ceiling =
+            hard_opt_ceiling.saturating_sub(input_ids.len());
+        let take_n = per_opt_text_max.min(remaining_ceiling);
+        input_ids.extend(
+            opt_enc
+                .get_ids()
+                .iter()
+                .take(take_n)
+                .map(|&id| i64::from(id)),
+        );
     }
     input_ids.push(sep_id);
 
@@ -454,5 +492,47 @@ mod tests {
         for &pos in &encoded.marker_pos {
             assert_eq!(encoded.input_ids[pos as usize], 3);
         }
+    }
+
+    #[test]
+    fn build_choice_inputs_caps_verbose_options_and_reserves_half_for_state() {
+        let mut tok = test_tokenizer();
+        tok.with_pre_tokenizer(Some(
+            tokenizers::pre_tokenizers::whitespace::WhitespaceSplit,
+        ));
+        let verbose_opts: Vec<String> = (0..12)
+            .map(|i| format!("category{i}: {}", "tok0 ".repeat(12)))
+            .collect();
+        let long_state = "invoice ".repeat(100);
+        let max_len = 128;
+        let encoded = build_choice_inputs(
+            &tok,
+            max_len,
+            1,
+            2,
+            3,
+            "classify this email accurately",
+            &verbose_opts,
+            &long_state,
+        )
+        .expect("encode verbose choice");
+        assert!(encoded.input_ids.len() <= max_len);
+        assert_eq!(encoded.marker_pos.len(), 12);
+        // Find the `[SEP]` closing the options section.
+        let last_opt_sep = encoded
+            .input_ids
+            .iter()
+            .rposition(|&id| id == 2)
+            .expect("trailing sep");
+        let second_last_sep = encoded.input_ids[..last_opt_sep]
+            .iter()
+            .rposition(|&id| id == 2)
+            .expect("options closing sep");
+        let state_tokens = last_opt_sep - second_last_sep - 1;
+        assert!(
+            state_tokens >= max_len / 2 - 1,
+            "expected >= {} state tokens, got {state_tokens}",
+            max_len / 2 - 1
+        );
     }
 }

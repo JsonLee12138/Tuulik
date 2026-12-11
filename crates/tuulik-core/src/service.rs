@@ -14,6 +14,10 @@ use zeroize::Zeroizing;
 use crate::acp::AcpConfigDto;
 use crate::adapters::{NotificationPayload, PlatformAdapters};
 use crate::analytics::{
+    AnalysisStatsDto, RecordMessageBehaviorRequest,
+    RecordMessageBehaviorResponseDto,
+};
+use crate::analytics::{
     DEFAULT_LEDGER_RETENTION_DAYS, DEFAULT_STATS_WINDOW_DAYS,
     LedgerArchiveOutcome, RichAnalysisRecord,
 };
@@ -26,55 +30,53 @@ use crate::bell::{
     PreparedDigestBatch, is_in_quiet_hours, prepare_bell_dispatch,
     prepare_due_digest_batch,
 };
+use crate::bell::{
+    FailedReplyDraftDto, ListDigestBatchResponseDto, NotificationPolicyDto,
+    SendQuickReplyRequest, SendQuickReplyResponseDto,
+    validate_notification_policy,
+};
 use crate::cleanup::approval_exec::{
     McpUnsubscribePrepareOutcome, PreparedApprovalContext,
     PreparedMcpUnsubscribe,
 };
+use crate::cleanup::{
+    BatchApprovalItemResultDto, BatchApprovalResultStatus, CleanupPlanDto,
+    ExecuteCleanupRequest, ExecuteCleanupResponseDto, MessageUnsubscribeInfo,
+    MutationAction, MutationQueueItem, MutationStatus, NewWhitelistEntry,
+    PlanCleanupRequest, ResolveApprovalBatchRequest,
+    ResolveApprovalBatchResponseDto, UnsubscribeSenderResponseDto,
+    WhitelistEntryDto,
+};
 use crate::credentials::{
     AI_CREDENTIAL_SERVICE, LazyCredentialStore, MAIL_CREDENTIAL_SERVICE,
     SecretString, mask_secret_preview,
+};
+use crate::distillation::{
+    DistillationRunSummaryDto, ListDistillationRunsResponseDto,
+    RollbackDistillationRunResponseDto, UserProfilePromptDto,
 };
 use crate::domain::{
     ApprovalStatus, AuthMode, CredentialKind, DistillationTier, FolderRole,
     McpAccessMode, SyncStatus, Urgency,
 };
 use crate::dto::{
-    AccountSummaryDto, AiRoutingStatusDto, ApprovalDecisionDto,
-    ApprovalProposalSummaryDto, ApprovalResolutionDto, AutostartStatusDto,
-    CategorySummaryDto, CreateAccountRequest, CreateCategoryRequest,
-    CredentialSummaryDto, DaemonStatusDto, DeleteCategoryRequest,
-    DeleteCategoryResponseDto, DeleteCredentialResponse,
-    ListFolderSyncStatesRequest, ListFolderSyncStatesResponseDto,
-    ListMessagesRequest, MarkMessageReadResponseDto, MessageDetailDto,
-    MessageListResponseDto, MessageSearchHitDto, NewAccount, NewAnalysisRecord,
-    NewApprovalProposal, NewAuditLog, NewCategory, NewMessage,
-    NewMessageRecord, NewRule, ProviderDetectionDto, RenderedMessageHtmlDto,
-    SaveCredentialRequest, SearchMessagesRequest, UpdateCategoryRequest,
-};
-use crate::dto_compose::{ComposeDraftDto, SaveComposeDraftRequest};
-use crate::dto_phase3::{
-    AiEngineConfigDto, BatchTriageScope, DecisionSlotProvider,
-    DeleteRuleResponseDto, FailedReplyDraftDto, ListDigestBatchResponseDto,
-    MarkMessageTriageRequest, MarkMessageTriageResponseDto,
-    NotificationPolicyDto, RulesListResponseDto, SendQuickReplyRequest,
-    SendQuickReplyResponseDto, validate_ai_engine_config,
-    validate_notification_policy,
-};
-use crate::dto_phase3b_4a::{
-    AnalysisStatsDto, BatchApprovalItemResultDto, BatchApprovalResultStatus,
-    CleanupPlanDto, DistillationRunSummaryDto, ExecuteCleanupRequest,
-    ExecuteCleanupResponseDto, ListDistillationRunsResponseDto,
-    MessageUnsubscribeInfo, MutationAction, MutationQueueItem, MutationStatus,
-    NewWhitelistEntry, PlanCleanupRequest, RecordMessageBehaviorRequest,
-    RecordMessageBehaviorResponseDto, ResolveApprovalBatchRequest,
-    ResolveApprovalBatchResponseDto, RollbackDistillationRunResponseDto,
-    UnsubscribeSenderResponseDto, UserProfilePromptDto, WhitelistEntryDto,
-};
-use crate::dto_polish::{
-    DeleteAccountResponseDto, FolderCountsDto, MarkNotSpamRequest,
-    MessageFolderActionResponseDto, ReportSpamRequest, RestoreMessagesRequest,
-    SetMessageStarredRequest, SetMessageStarredResponseDto,
-    UpdateAccountRequest,
+    AccountSummaryDto, AiEngineConfigDto, AiRoutingStatusDto,
+    ApprovalDecisionDto, ApprovalProposalSummaryDto, ApprovalResolutionDto,
+    AutostartStatusDto, CategorySummaryDto, ComposeDraftDto,
+    CreateAccountRequest, CreateCategoryRequest, CredentialSummaryDto,
+    DaemonStatusDto, DecisionSlotProvider, DeleteAccountResponseDto,
+    DeleteCategoryRequest, DeleteCategoryResponseDto, DeleteCredentialResponse,
+    FolderCountsDto, ListFolderSyncStatesRequest,
+    ListFolderSyncStatesResponseDto, ListMessagesRequest,
+    MarkMessageReadResponseDto, MarkNotSpamRequest, MessageDetailDto,
+    MessageFolderActionResponseDto, MessageListResponseDto,
+    MessageSearchHitDto, NewAccount, NewAnalysisRecord, NewApprovalProposal,
+    NewAuditLog, NewCategory, NewMessage, NewMessageRecord, NewRule,
+    ProviderDetectionDto, RenderedMessageHtmlDto, ReportSpamRequest,
+    RestoreMessagesRequest, SaveComposeDraftRequest, SaveCredentialRequest,
+    SearchMessagesRequest, SetMessageStarredRequest,
+    SetMessageStarredResponseDto, UpdateAccountRequest, UpdateCategoryRequest,
+    validate_ai_engine_config,
 };
 use crate::error::CoreError;
 use crate::sanitizer::{
@@ -86,8 +88,10 @@ use crate::storage::{
     PreparedQuickReply, Storage, SyncCheckpointRecord,
 };
 use crate::triage::{
-    CategoryPromptRecord, CorrectionMemoryRecord, L0EvalInput, L0RuleMatch,
-    TriageMessageSnapshot, TriagePersistenceUpdate,
+    BatchTriageScope, CategoryPromptRecord, CorrectionMemoryRecord,
+    DeleteRuleResponseDto, L0EvalInput, L0RuleMatch, MarkMessageTriageRequest,
+    MarkMessageTriageResponseDto, RulesListResponseDto, TriageMessageSnapshot,
+    TriagePersistenceUpdate,
 };
 
 const THIRTY_DAYS_SECS: i64 = 30 * 24 * 60 * 60;
@@ -416,7 +420,7 @@ impl TuulikService {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .unwrap_or(&resolved.imap_host)
-            .to_owned();
+            .to_ascii_lowercase();
         let imap_port = req
             .imap_port
             .filter(|&p| p > 0)
@@ -427,7 +431,7 @@ impl TuulikService {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .unwrap_or(&resolved.smtp_host)
-            .to_owned();
+            .to_ascii_lowercase();
         let smtp_port = req
             .smtp_port
             .filter(|&p| p > 0)
@@ -438,7 +442,24 @@ impl TuulikService {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .unwrap_or(&resolved.provider_id)
-            .to_owned();
+            .to_ascii_lowercase();
+
+        let duplicate = self.lock_storage()?.account_identity_exists(
+            &email,
+            &provider_id,
+            &imap_host,
+            None,
+        )?;
+        if duplicate {
+            return Err(CoreError::Conflict(format!(
+                "mail account `{email}` ({provider_id} / {imap_host}) already exists"
+            )));
+        }
+        validate_oauth_secret_provider(
+            req.auth_mode,
+            &provider_id,
+            req.secret.as_str(),
+        )?;
 
         let credential_ref = format!("{MAIL_CREDENTIAL_SERVICE}:{account_id}");
         let cred_kind = match req.auth_mode {
@@ -488,7 +509,7 @@ impl TuulikService {
         };
         let cred_meta = CredentialMetadataRecord {
             id: account_id.clone(),
-            label: format!("{display_name} ({email})"),
+            label: format!("{display_name} ({email} · {provider_id})"),
             kind: cred_kind,
             account_or_provider: email.clone(),
             service_namespace: MAIL_CREDENTIAL_SERVICE.to_owned(),
@@ -922,7 +943,7 @@ impl TuulikService {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .unwrap_or(&existing.imap_host)
-            .to_owned();
+            .to_ascii_lowercase();
         let imap_port = req
             .imap_port
             .filter(|&p| p > 0)
@@ -933,11 +954,29 @@ impl TuulikService {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .unwrap_or(&existing.smtp_host)
-            .to_owned();
+            .to_ascii_lowercase();
         let smtp_port = req
             .smtp_port
             .filter(|&p| p > 0)
             .unwrap_or(existing.smtp_port);
+
+        let duplicate = self.lock_storage()?.account_identity_exists(
+            &existing.email,
+            &existing.provider_id,
+            &imap_host,
+            Some(&existing.id),
+        )?;
+        if duplicate {
+            return Err(CoreError::Conflict(format!(
+                "mail account `{}` ({} / {imap_host}) already exists",
+                existing.email, existing.provider_id
+            )));
+        }
+        validate_oauth_secret_provider(
+            auth_mode,
+            &existing.provider_id,
+            req.secret.as_str(),
+        )?;
 
         let (cred_service, cred_key) = existing
             .credential_ref
@@ -959,7 +998,10 @@ impl TuulikService {
         let updated_at = format_unix_rfc3339(now_secs);
         let cred_meta = CredentialMetadataRecord {
             id: existing.id.clone(),
-            label: format!("{} ({})", existing.display_name, existing.email),
+            label: format!(
+                "{} ({} · {})",
+                existing.display_name, existing.email, existing.provider_id
+            ),
             kind: cred_kind,
             account_or_provider: existing.email.clone(),
             service_namespace: cred_service.to_owned(),
@@ -1056,7 +1098,7 @@ impl TuulikService {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .unwrap_or(&existing.imap_host)
-            .to_owned();
+            .to_ascii_lowercase();
         let imap_port = req
             .imap_port
             .filter(|&p| p > 0)
@@ -1067,11 +1109,24 @@ impl TuulikService {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .unwrap_or(&existing.smtp_host)
-            .to_owned();
+            .to_ascii_lowercase();
         let smtp_port = req
             .smtp_port
             .filter(|&p| p > 0)
             .unwrap_or(existing.smtp_port);
+
+        let duplicate = self.lock_storage()?.account_identity_exists(
+            &existing.email,
+            &existing.provider_id,
+            &imap_host,
+            Some(&existing.id),
+        )?;
+        if duplicate {
+            return Err(CoreError::Conflict(format!(
+                "mail account `{}` ({} / {imap_host}) already exists",
+                existing.email, existing.provider_id
+            )));
+        }
 
         let new_secret = req
             .secret
@@ -1096,6 +1151,11 @@ impl TuulikService {
         let mut cred_meta: Option<CredentialMetadataRecord> = None;
         let cred_audit = if let Some(secret_raw) = new_secret {
             validate_credential_secret(secret_raw)?;
+            validate_oauth_secret_provider(
+                auth_mode,
+                &existing.provider_id,
+                secret_raw,
+            )?;
             let store = self.credential_store.as_ref().ok_or_else(|| {
                 CoreError::Credential(
                     "credential store is not configured".to_owned(),
@@ -1106,7 +1166,10 @@ impl TuulikService {
             store.set(cred_service, cred_key, &secret)?;
             cred_meta = Some(CredentialMetadataRecord {
                 id: existing.id.clone(),
-                label: format!("{display_name} ({})", existing.email),
+                label: format!(
+                    "{display_name} ({} · {})",
+                    existing.email, existing.provider_id
+                ),
                 kind: cred_kind,
                 account_or_provider: existing.email.clone(),
                 service_namespace: cred_service.to_owned(),
@@ -2082,6 +2145,16 @@ impl TuulikService {
         self.lock_storage()?.get_triage_snapshot_by_id(message_id)
     }
 
+    /// Ensure every specified message has an up-to-date AI cleaned body cached
+    /// at [`crate::CURRENT_TRIAGE_CLEAN_VERSION`].
+    pub fn ensure_triage_bodies_cleaned(
+        &self,
+        message_ids: &[String],
+    ) -> Result<std::collections::HashMap<String, String>, CoreError> {
+        self.lock_storage()?
+            .ensure_triage_bodies_cleaned(message_ids)
+    }
+
     /// Atomically persist a 3-layer triage outcome to `messages` and
     /// `analysis_records`, returning the newly created `analysis_records.id`.
     pub fn apply_triage_result(
@@ -2241,6 +2314,17 @@ impl TuulikService {
         &self,
     ) -> Result<Option<UserProfilePromptDto>, CoreError> {
         self.lock_storage()?.get_active_user_profile()
+    }
+
+    /// Manually update (or clear) the active user preference profile prompt,
+    /// creating a new versioned `user_profile_prompts` row (`distill_run_id =
+    /// NULL`) and keeping `ai_config.global_preference_prompt` synchronized.
+    pub fn update_user_profile_prompt(
+        &self,
+        req: &crate::UpdateUserProfilePromptRequest,
+    ) -> Result<crate::UpdateUserProfilePromptResponseDto, CoreError> {
+        self.lock_storage()?
+            .update_user_profile_prompt(&req.prompt_text, unix_now_secs())
     }
 
     // -------------------------------------------------------------------------
@@ -2856,6 +2940,37 @@ fn validate_credential_secret(secret: &str) -> Result<(), CoreError> {
         return Err(CoreError::InvalidInput(
             "credential `secret` must not contain NUL bytes".to_owned(),
         ));
+    }
+    Ok(())
+}
+
+fn validate_oauth_secret_provider(
+    auth_mode: AuthMode,
+    expected_provider_id: &str,
+    secret_raw: &str,
+) -> Result<(), CoreError> {
+    if auth_mode != AuthMode::Oauth2Pkce {
+        return Ok(());
+    }
+    let trimmed = secret_raw.trim();
+    let Ok(serde_json::Value::Object(map)) =
+        serde_json::from_str::<serde_json::Value>(trimmed)
+    else {
+        return Ok(());
+    };
+    let token_provider = map
+        .get("providerId")
+        .or_else(|| map.get("provider_id"))
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    if let Some(actual) = token_provider
+        && !actual.eq_ignore_ascii_case(expected_provider_id.trim())
+    {
+        return Err(CoreError::InvalidInput(format!(
+            "OAuth2 token provider `{actual}` does not match account provider `{}`",
+            expected_provider_id.trim()
+        )));
     }
     Ok(())
 }

@@ -22,8 +22,9 @@ use crate::error::AiError;
 use crate::generative::{DirectApiConfig, DirectApiProtocol, DirectApiSlot};
 use crate::http::{CancelToken, redact_secret, run_async_blocking};
 
-/// Default timeout for `probe_ai_slot` connectivity checks (`10s`).
-pub const DEFAULT_PROBE_TIMEOUT: Duration = Duration::from_secs(10);
+/// Default timeout for `probe_ai_slot` connectivity checks (`60s`, aligned
+/// with Ruum `SHORT_COMMAND_TIMEOUT_SECS` for slower self-hosted endpoints).
+pub const DEFAULT_PROBE_TIMEOUT: Duration = Duration::from_mins(1);
 
 /// Resolve an AI provider secret via [`LazyCredentialStore`], checking
 /// [`AI_CREDENTIAL_SERVICE`] first and falling back to

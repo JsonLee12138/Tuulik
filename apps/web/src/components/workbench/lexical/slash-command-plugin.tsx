@@ -53,6 +53,7 @@ import {
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
 import { cn } from "@/lib/utils";
+import type { LexicalEditorMode } from "./editor-theme";
 
 class SlashCommandOption extends MenuOption {
   title: string;
@@ -114,12 +115,14 @@ function getDynamicTableOptions(
 function getBaseSlashOptions(
   editor: LexicalEditor,
   t: TFunction<"composer">,
+  mode: LexicalEditorMode,
 ): SlashCommandOption[] {
+  const isPromptMode = mode === "prompt";
   const applyAlignment = (format: ElementFormatType) => {
     editor.dispatchCommand(FORMAT_ELEMENT_COMMAND, format);
   };
 
-  return [
+  const items: SlashCommandOption[] = [
     new SlashCommandOption(t("modal.slashCommands.paragraphTitle"), {
       description: t("modal.slashCommands.paragraphDesc"),
       icon: <PilcrowIcon className="size-4" aria-hidden="true" />,
@@ -193,15 +196,6 @@ function getBaseSlashOptions(
         editor.dispatchCommand(INSERT_ORDERED_LIST_COMMAND, undefined);
       },
     }),
-    new SlashCommandOption(t("modal.slashCommands.checkTitle"), {
-      description: t("modal.slashCommands.checkDesc"),
-      shortcut: "[]",
-      icon: <CheckSquareIcon className="size-4" aria-hidden="true" />,
-      keywords: ["check", "checklist", "todo", "task", "待办", "清单", "复选框"],
-      onSelect: () => {
-        editor.dispatchCommand(INSERT_CHECK_LIST_COMMAND, undefined);
-      },
-    }),
     new SlashCommandOption(t("modal.slashCommands.quoteTitle"), {
       description: t("modal.slashCommands.quoteDesc"),
       shortcut: ">",
@@ -241,56 +235,75 @@ function getBaseSlashOptions(
         });
       },
     }),
-    new SlashCommandOption(t("modal.slashCommands.dividerTitle"), {
-      description: t("modal.slashCommands.dividerDesc"),
-      shortcut: "---",
-      icon: <MinusIcon className="size-4" aria-hidden="true" />,
-      keywords: ["divider", "hr", "rule", "line", "分割线", "横线"],
-      onSelect: () => {
-        editor.dispatchCommand(INSERT_HORIZONTAL_RULE_COMMAND, undefined);
-      },
-    }),
-    new SlashCommandOption(t("modal.slashCommands.tableTitle"), {
-      description: t("modal.slashCommands.tableDesc"),
-      icon: <TableIcon className="size-4" aria-hidden="true" />,
-      keywords: ["table", "grid", "表格", "3x3"],
-      onSelect: () => {
-        editor.dispatchCommand(INSERT_TABLE_COMMAND, {
-          columns: "3",
-          rows: "3",
-        });
-      },
-    }),
-    new SlashCommandOption(t("modal.slashCommands.alignLeftTitle"), {
-      description: t("modal.slashCommands.alignLeftDesc"),
-      icon: <AlignLeftIcon className="size-4" aria-hidden="true" />,
-      keywords: ["align", "left", "左对齐"],
-      onSelect: () => applyAlignment("left"),
-    }),
-    new SlashCommandOption(t("modal.slashCommands.alignCenterTitle"), {
-      description: t("modal.slashCommands.alignCenterDesc"),
-      icon: <AlignCenterIcon className="size-4" aria-hidden="true" />,
-      keywords: ["align", "center", "居中", "居中对齐"],
-      onSelect: () => applyAlignment("center"),
-    }),
-    new SlashCommandOption(t("modal.slashCommands.alignRightTitle"), {
-      description: t("modal.slashCommands.alignRightDesc"),
-      icon: <AlignRightIcon className="size-4" aria-hidden="true" />,
-      keywords: ["align", "right", "右对齐"],
-      onSelect: () => applyAlignment("right"),
-    }),
   ];
+
+  if (!isPromptMode) {
+    items.push(
+      new SlashCommandOption(t("modal.slashCommands.checkTitle"), {
+        description: t("modal.slashCommands.checkDesc"),
+        shortcut: "[]",
+        icon: <CheckSquareIcon className="size-4" aria-hidden="true" />,
+        keywords: ["check", "checklist", "todo", "task", "待办", "清单", "复选框"],
+        onSelect: () => {
+          editor.dispatchCommand(INSERT_CHECK_LIST_COMMAND, undefined);
+        },
+      }),
+      new SlashCommandOption(t("modal.slashCommands.dividerTitle"), {
+        description: t("modal.slashCommands.dividerDesc"),
+        shortcut: "---",
+        icon: <MinusIcon className="size-4" aria-hidden="true" />,
+        keywords: ["divider", "hr", "rule", "line", "分割线", "横线"],
+        onSelect: () => {
+          editor.dispatchCommand(INSERT_HORIZONTAL_RULE_COMMAND, undefined);
+        },
+      }),
+      new SlashCommandOption(t("modal.slashCommands.tableTitle"), {
+        description: t("modal.slashCommands.tableDesc"),
+        icon: <TableIcon className="size-4" aria-hidden="true" />,
+        keywords: ["table", "grid", "表格", "3x3"],
+        onSelect: () => {
+          editor.dispatchCommand(INSERT_TABLE_COMMAND, {
+            columns: "3",
+            rows: "3",
+          });
+        },
+      }),
+      new SlashCommandOption(t("modal.slashCommands.alignLeftTitle"), {
+        description: t("modal.slashCommands.alignLeftDesc"),
+        icon: <AlignLeftIcon className="size-4" aria-hidden="true" />,
+        keywords: ["align", "left", "左对齐"],
+        onSelect: () => applyAlignment("left"),
+      }),
+      new SlashCommandOption(t("modal.slashCommands.alignCenterTitle"), {
+        description: t("modal.slashCommands.alignCenterDesc"),
+        icon: <AlignCenterIcon className="size-4" aria-hidden="true" />,
+        keywords: ["align", "center", "居中", "居中对齐"],
+        onSelect: () => applyAlignment("center"),
+      }),
+      new SlashCommandOption(t("modal.slashCommands.alignRightTitle"), {
+        description: t("modal.slashCommands.alignRightDesc"),
+        icon: <AlignRightIcon className="size-4" aria-hidden="true" />,
+        keywords: ["align", "right", "右对齐"],
+        onSelect: () => applyAlignment("right"),
+      }),
+    );
+  }
+
+  return items;
 }
 
 export interface SlashCommandPluginProps {
   anchorElem: HTMLElement | null;
   onOpenChange?: (open: boolean) => void;
+  mode?: LexicalEditorMode;
 }
 
 export const SlashCommandPlugin = memo(function SlashCommandPlugin({
   anchorElem,
   onOpenChange,
+  mode = "email",
 }: SlashCommandPluginProps) {
+  const isPromptMode = mode === "prompt";
   const { t } = useTranslation("composer");
   const [editor] = useLexicalComposerContext();
   const [queryString, setQueryString] = useState<string | null>(null);
@@ -301,7 +314,10 @@ export const SlashCommandPlugin = memo(function SlashCommandPlugin({
     minLength: 0,
   });
 
-  const baseOptions = useMemo(() => getBaseSlashOptions(editor, t), [editor, t]);
+  const baseOptions = useMemo(
+    () => getBaseSlashOptions(editor, t, mode),
+    [editor, mode, t],
+  );
 
   const options = useMemo(() => {
     if (!queryString) {
@@ -312,7 +328,7 @@ export const SlashCommandPlugin = memo(function SlashCommandPlugin({
       "i",
     );
     return [
-      ...getDynamicTableOptions(editor, queryString, t),
+      ...(isPromptMode ? [] : getDynamicTableOptions(editor, queryString, t)),
       ...baseOptions.filter(
         (option) =>
           regex.test(option.title) ||
@@ -320,7 +336,7 @@ export const SlashCommandPlugin = memo(function SlashCommandPlugin({
           option.keywords.some((kw) => regex.test(kw)),
       ),
     ];
-  }, [baseOptions, editor, queryString, t]);
+  }, [baseOptions, editor, isPromptMode, queryString, t]);
 
   useEffect(() => {
     onOpenChange?.(isOpen);

@@ -316,7 +316,7 @@ describe("Full-Page /settings Route & Panels (JSO-413)", () => {
     expect(within(accountList).getByText("个人主邮箱")).toBeInTheDocument();
     expect(within(accountList).getByText("alex.chen@gmail.com")).toBeInTheDocument();
     expect(within(accountList).getByText("国内通知")).toBeInTheDocument();
-    expect(within(accountList).getByText("OAuth2 (PKCE)")).toBeInTheDocument();
+    expect(within(accountList).getByText("浏览器授权登录")).toBeInTheDocument();
 
     // Click Delete Account on 284910382@qq.com -> secondary confirmation dialog
     await user.click(

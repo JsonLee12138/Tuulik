@@ -60,10 +60,19 @@ function resolveAuthMethodBadge(
     imapTls: string;
   },
 ): string {
+  if (account.authMode === "oauth2Pkce") {
+    return labels.oauth;
+  }
+  if (account.authMode === "appPassword" || account.authMode === "basicTls") {
+    return labels.appPasswordOrCode;
+  }
   const emailLower = account.email.trim().toLowerCase();
-  const matchedCredential = credentials.find(
+  const idMatch = credentials.find((cred) => cred.id === account.id);
+  const emailMatches = credentials.filter(
     (cred) => cred.accountOrProvider.trim().toLowerCase() === emailLower,
   );
+  const matchedCredential =
+    idMatch ?? (emailMatches.length === 1 ? emailMatches[0] : undefined);
   if (matchedCredential) {
     return matchedCredential.kind === "mailOauthToken"
       ? labels.oauth

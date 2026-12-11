@@ -89,11 +89,33 @@ export function useBatchTriage(options?: {
             type: "info",
             title: i18n.t("sync:toolbar.batchTriageCancelled"),
           });
-        } else if (evt.error) {
+        } else if (evt.error && evt.succeeded === 0) {
           toast.add({
             type: "error",
-            title: i18n.t("sync:toolbar.batchTriageStartFailed"),
-            description: evt.error,
+            title: i18n.t("sync:toolbar.batchTriagePartialTitle"),
+            description: i18n.t("sync:toolbar.batchTriageCompletedWithErrorDesc", {
+              processed: evt.processed,
+              succeeded: evt.succeeded,
+              failed: evt.failed,
+              error: evt.error,
+            }),
+          });
+        } else if (evt.failed > 0) {
+          toast.add({
+            type: "warning",
+            title: i18n.t("sync:toolbar.batchTriagePartialTitle"),
+            description: evt.error
+              ? i18n.t("sync:toolbar.batchTriageCompletedWithErrorDesc", {
+                  processed: evt.processed,
+                  succeeded: evt.succeeded,
+                  failed: evt.failed,
+                  error: evt.error,
+                })
+              : i18n.t("sync:toolbar.batchTriageCompletedDesc", {
+                  processed: evt.processed,
+                  succeeded: evt.succeeded,
+                  failed: evt.failed,
+                }),
           });
         } else {
           toast.add({

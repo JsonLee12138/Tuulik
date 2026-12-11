@@ -99,7 +99,7 @@ fn sqlite_migration_creates_all_ten_tables_and_fts5() {
     let db_path = dir.path().join("tuulik.db");
 
     let storage = Storage::open(&db_path).expect("open db");
-    assert_eq!(storage.schema_version().expect("version"), 14);
+    assert_eq!(storage.schema_version().expect("version"), 17);
 
     let tables = storage.list_table_names().expect("tables");
     for required in [
@@ -133,7 +133,7 @@ fn sqlite_migration_creates_all_ten_tables_and_fts5() {
     // Re-opening runs migration idempotently.
     drop(storage);
     let reopened = Storage::open(&db_path).expect("reopen db");
-    assert_eq!(reopened.schema_version().expect("version"), 14);
+    assert_eq!(reopened.schema_version().expect("version"), 17);
 
     // Verify auxiliary tables accept writes cleanly.
     reopened
@@ -1198,7 +1198,7 @@ fn phase2_message_dao_and_account_creation_enforce_camel_case_and_zero_plaintext
     use crate::domain::ProviderRegion;
     use crate::dto::{
         CreateAccountRequest, ListMessagesRequest, MessageAttachmentDto,
-        NewMessageRecord, ProviderDetectionDto, SearchMessagesRequest,
+        ProviderDetectionDto, SearchMessagesRequest,
     };
 
     let dir = TempDir::new().expect("tempdir");
@@ -1269,7 +1269,7 @@ fn phase2_message_dao_and_account_creation_enforce_camel_case_and_zero_plaintext
     assert_eq!(stored_secret.expose(), raw_secret);
 
     service
-        .upsert_message_record(&NewMessageRecord {
+        .upsert_message_record(&crate::NewMessageRecord {
             id: "msg-p2-1".to_owned(),
             account_id: account.id.clone(),
             remote_uid: 101,
@@ -1574,7 +1574,7 @@ fn create_account_and_sync_batch_are_atomic_and_preserve_local_triage() {
 }
 
 #[test]
-fn phase3b_4a_sql_backfill_and_audit_columns() {
+fn analytics_cleanup_sql_backfill_and_audit_columns() {
     use crate::analytics::RichAnalysisRecord;
     let mut storage = Storage::open_in_memory().expect("db");
     let now = 1_780_000_000_i64;
@@ -1658,14 +1658,14 @@ fn phase3b_4a_sql_backfill_and_audit_columns() {
     storage
         .record_message_behavior(
             "msg-sql-1",
-            crate::dto_phase3b_4a::MessageBehaviorAction::Opened,
+            crate::analytics::MessageBehaviorAction::Opened,
             now - 100,
         )
         .expect("opened");
     storage
         .record_message_behavior(
             "msg-sql-1",
-            crate::dto_phase3b_4a::MessageBehaviorAction::Archived,
+            crate::analytics::MessageBehaviorAction::Archived,
             now - 50,
         )
         .expect("archived");
@@ -1734,17 +1734,14 @@ fn distillation_approval_propagates_os_auth_verified_to_dto_and_audit() {
 
 #[test]
 fn polish_folder_filtering_counts_starred_restore_spam_and_delete_account() {
+    use crate::cleanup::{CleanupAction, ExecuteCleanupRequest};
     use crate::domain::ProviderRegion;
     use crate::dto::{
-        CreateAccountRequest, ListMessagesRequest, NewMessageRecord, NewRule,
-        ProviderDetectionDto,
-    };
-    use crate::dto_phase3b_4a::{CleanupAction, ExecuteCleanupRequest};
-    use crate::dto_polish::{
-        MarkNotSpamRequest, MessageBatchActionStatus, OAuthLoginStatus,
-        ReportSpamRequest, RestoreMessagesRequest, SetMessageStarredRequest,
-        StartOAuthLoginRequest, StartOAuthLoginResponseDto,
-        TestAccountConnectionRequest,
+        CreateAccountRequest, ListMessagesRequest, MarkNotSpamRequest,
+        MessageBatchActionStatus, NewRule, OAuthLoginStatus,
+        ProviderDetectionDto, ReportSpamRequest, RestoreMessagesRequest,
+        SetMessageStarredRequest, StartOAuthLoginRequest,
+        StartOAuthLoginResponseDto, TestAccountConnectionRequest,
     };
     use crate::storage::SyncCheckpointRecord;
 
@@ -1823,7 +1820,7 @@ fn polish_folder_filtering_counts_starred_restore_spam_and_delete_account() {
                       is_read: bool,
                       is_starred: bool| {
         service
-            .upsert_message_record(&NewMessageRecord {
+            .upsert_message_record(&crate::NewMessageRecord {
                 id: id.to_owned(),
                 account_id: account_id.to_owned(),
                 remote_uid: uid,
@@ -2147,10 +2144,12 @@ fn polish_folder_filtering_counts_starred_restore_spam_and_delete_account() {
 
     let oauth_req = StartOAuthLoginRequest {
         provider_id: "gmail".to_owned(),
+        account_id: None,
         email_hint: Some("alice@gmail.com".to_owned()),
         client_id_override: Some("cid-123".to_owned()),
         client_secret_override: Some("never-leak-client-secret".to_owned()),
         session_id: None,
+        open_browser: None,
     };
     assert!(!format!("{oauth_req:?}").contains("never-leak-client-secret"));
 
@@ -2202,7 +2201,7 @@ fn migration_v8_clears_legacy_trash_deleted_local_flag() {
     drop(storage);
 
     let migrated = Storage::open(&db_path).expect("migrate v7 -> v8");
-    assert_eq!(migrated.schema_version().expect("version"), 14);
+    assert_eq!(migrated.schema_version().expect("version"), 17);
     let list = migrated
         .list_messages(&crate::dto::ListMessagesRequest {
             folder_role: Some("trash".to_owned()),
@@ -2563,7 +2562,7 @@ fn sqlite_v9_migration_adds_account_folder_and_starred_keyset_indexes() {
     drop(storage);
 
     let migrated = Storage::open(&db_path).expect("migrate v8 -> v9");
-    assert_eq!(migrated.schema_version().expect("version"), 14);
+    assert_eq!(migrated.schema_version().expect("version"), 17);
     let idx_count: i64 = migrated
         .conn
         .query_row(
@@ -2638,8 +2637,8 @@ fn sqlite_v9_migration_adds_account_folder_and_starred_keyset_indexes() {
 
 #[test]
 fn list_messages_keyset_cursor_survives_top_inserts_and_mid_deletes() {
-    use crate::dto::{ListMessagesRequest, NewMessageRecord};
-    use crate::dto_phase3b_4a::{CleanupAction, ExecuteCleanupRequest};
+    use crate::cleanup::{CleanupAction, ExecuteCleanupRequest};
+    use crate::dto::ListMessagesRequest;
 
     let service = TuulikService::new_in_memory().expect("service");
     service
@@ -2662,7 +2661,7 @@ fn list_messages_keyset_cursor_survives_top_inserts_and_mid_deletes() {
 
     let insert_msg = |id: &str, uid: i64, ts: i64, starred: bool| {
         service
-            .upsert_message_record(&NewMessageRecord {
+            .upsert_message_record(&crate::NewMessageRecord {
                 id: id.to_owned(),
                 account_id: "acc-keyset".to_owned(),
                 remote_uid: uid,
@@ -2857,7 +2856,7 @@ fn sqlite_v10_migration_upgrades_v9_idempotently_and_enforces_constraints() {
     // Simulate a genuine V9 SQLite database without any V10 columns, table, or indexes.
     {
         let storage = Storage::open(&db_path).expect("open fresh v12");
-        assert_eq!(storage.schema_version().expect("v13"), 14);
+        assert_eq!(storage.schema_version().expect("v16"), 17);
     }
     {
         let conn = Connection::open(&db_path).expect("raw sqlite");
@@ -2886,7 +2885,7 @@ fn sqlite_v10_migration_upgrades_v9_idempotently_and_enforces_constraints() {
 
     // 1. Upgrade V9 -> V12 cleanly.
     let mut migrated = Storage::open(&db_path).expect("migrate v9 -> v12");
-    assert_eq!(migrated.schema_version().expect("version"), 14);
+    assert_eq!(migrated.schema_version().expect("version"), 17);
 
     let tables = migrated.list_table_names().expect("tables");
     assert!(
@@ -2930,9 +2929,9 @@ fn sqlite_v10_migration_upgrades_v9_idempotently_and_enforces_constraints() {
     // 2. Verify notification_policy digestDeliveryMode round-trip persistence.
     let saved_policy = migrated
         .save_notification_policy(
-            &crate::dto_phase3::NotificationPolicyDto {
+            &crate::bell::NotificationPolicyDto {
                 digest_delivery_mode: DigestDeliveryMode::SingleSummaryCard,
-                ..crate::dto_phase3::NotificationPolicyDto::default()
+                ..crate::bell::NotificationPolicyDto::default()
             },
             1_700_000_999,
         )
@@ -3014,7 +3013,7 @@ fn sqlite_v10_migration_upgrades_v9_idempotently_and_enforces_constraints() {
         .expect("drop v10+ markers");
     drop(migrated);
     let reopened = Storage::open(&db_path).expect("idempotent re-migration");
-    assert_eq!(reopened.schema_version().expect("version"), 14);
+    assert_eq!(reopened.schema_version().expect("version"), 17);
 }
 
 #[test]
@@ -3026,7 +3025,7 @@ fn pr0_notification_and_reply_contract_dtos_serialize_and_default_compatibly() {
         NotificationPayload, NotificationSink, NotificationTarget,
         NotificationTargetKind,
     };
-    use crate::dto_phase3::{
+    use crate::bell::{
         DigestBatchMessageDto, FailedReplyDraftDto, ListDigestBatchResponseDto,
         NotificationPolicyDto, SendQuickReplyRequest,
         SendQuickReplyResponseDto,
@@ -3502,12 +3501,11 @@ fn jso444_digest_three_phase_flush_handles_stale_rows_stacking_and_batch_query()
         NotificationSink, PlatformAdapters,
     };
     use crate::approval::BatchedApprovalPolicy;
+    use crate::bell::NotificationPolicyDto;
     use crate::bell::{BellMailEvent, DigestFlushOutcome};
+    use crate::cleanup::{CleanupAction, ExecuteCleanupRequest};
     use crate::domain::{AuthMode, SyncStatus, TriageSource, Urgency};
-    use crate::dto::{NewAccount, NewMessage};
-    use crate::dto_phase3::NotificationPolicyDto;
-    use crate::dto_phase3b_4a::{CleanupAction, ExecuteCleanupRequest};
-    use crate::dto_polish::ReportSpamRequest;
+    use crate::dto::{NewAccount, NewMessage, ReportSpamRequest};
     use crate::service::{ServiceRuntimeInfo, TuulikService};
     use crate::storage::Storage;
 
@@ -3820,7 +3818,7 @@ fn jso451_schema_v11_migrates_checkpoints_messages_fts_and_enforces_foreign_keys
     //    messages (including OTP + FTS5 + child rows), then downgrade to v10.
     {
         let mut storage = Storage::open(&db_path).expect("open fresh");
-        assert_eq!(storage.schema_version().expect("v13"), 14);
+        assert_eq!(storage.schema_version().expect("v16"), 17);
 
         storage
             .insert_account(&NewAccount {
@@ -3868,7 +3866,7 @@ fn jso451_schema_v11_migrates_checkpoints_messages_fts_and_enforces_foreign_keys
             .expect("insert archive cp");
 
         storage
-            .upsert_message_record(&NewMessageRecord {
+            .upsert_message_record(&crate::NewMessageRecord {
                 id: "msg-v10-fts".to_owned(),
                 account_id: "acc-v11".to_owned(),
                 remote_uid: 10,
@@ -3943,7 +3941,7 @@ fn jso451_schema_v11_migrates_checkpoints_messages_fts_and_enforces_foreign_keys
 
     // 2. Upgrade v10 -> v12.
     let migrated = Storage::open(&db_path).expect("migrate v10 -> v12");
-    assert_eq!(migrated.schema_version().expect("version"), 14);
+    assert_eq!(migrated.schema_version().expect("version"), 17);
 
     // Verify PRAGMA foreign_keys = ON was restored unconditionally.
     let fk_enabled: i64 = migrated
@@ -4080,7 +4078,7 @@ fn jso451_schema_v11_migrates_checkpoints_messages_fts_and_enforces_foreign_keys
         .expect("drop v11 marker");
     drop(migrated);
     let reopened = Storage::open(&db_path).expect("idempotent v11 re-run");
-    assert_eq!(reopened.schema_version().expect("version"), 14);
+    assert_eq!(reopened.schema_version().expect("version"), 17);
     assert_eq!(
         reopened
             .get_message_otp_secret("msg-v10-fts")
@@ -4271,11 +4269,11 @@ fn jso451_service_contracts_otp_folder_sync_states_and_system_notifications() {
     use crate::adapters::{
         NotificationPayload, NotificationSink, PlatformAdapters,
     };
+    use crate::bell::NotificationPolicyDto;
     use crate::dto::{
         ListFolderSyncStatesRequest, TriggerAccountSyncRequest,
         TriggerSyncResponseDto,
     };
-    use crate::dto_phase3::NotificationPolicyDto;
     use crate::{FolderRole, SyncCheckpointRecord, SyncErrorKind};
 
     #[derive(Debug, Default)]
@@ -6279,4 +6277,787 @@ fn storage_has_user_data_and_export_consistent_copy_preserve_wal_frames() {
             .is_err()
         );
     }
+}
+
+#[test]
+fn schema_v15_migration_preserves_legacy_data_and_allows_same_email_across_providers()
+ {
+    use crate::{
+        CreateAccountRequest, FolderRole, LazyCredentialStore,
+        MAIL_CREDENTIAL_SERVICE, ProviderDetectionDto, ProviderRegion,
+        SaveComposeDraftRequest, SyncCheckpointRecord, UpdateAccountRequest,
+    };
+    use rusqlite::Connection;
+    use std::sync::Arc;
+
+    let dir = TempDir::new().expect("tempdir");
+    let db_path = dir.path().join("tuulik-v14-to-v15.db");
+    let cred_path = dir.path().join("creds.enc");
+
+    // 1. Seed existing account + messages + sync_checkpoints + compose_drafts,
+    //    then downgrade `accounts` to V14 schema (`email TEXT NOT NULL UNIQUE`).
+    {
+        let mut storage = Storage::open(&db_path).expect("open fresh");
+        storage
+            .insert_account(&NewAccount {
+                id: "acc-legacy-gmail".to_owned(),
+                email: "user@gmail.com".to_owned(),
+                display_name: "Personal Gmail".to_owned(),
+                provider_id: "gmail".to_owned(),
+                auth_mode: AuthMode::Oauth2Pkce,
+                credential_ref: "tuulik.mail:acc-legacy-gmail".to_owned(),
+                imap_host: "imap.gmail.com".to_owned(),
+                imap_port: 993,
+                smtp_host: "smtp.gmail.com".to_owned(),
+                smtp_port: 465,
+                sync_status: SyncStatus::Idle,
+                last_sync_at: None,
+                created_at: 1_700_000_000,
+            })
+            .expect("insert legacy gmail");
+
+        storage
+            .upsert_sync_checkpoint(&SyncCheckpointRecord {
+                account_id: "acc-legacy-gmail".to_owned(),
+                folder: "INBOX".to_owned(),
+                uid_validity: Some(42),
+                highest_modseq: Some(99),
+                last_seen_uid: 120,
+                updated_at: 1_700_000_100,
+                initial_sync_completed: true,
+                backfill_oldest_uid: Some(1),
+                backfill_target_uid: Some(0),
+            })
+            .expect("insert checkpoint");
+
+        storage
+            .upsert_message_record(&crate::NewMessageRecord {
+                id: "msg-legacy-1".to_owned(),
+                account_id: "acc-legacy-gmail".to_owned(),
+                remote_uid: 1,
+                thread_id: "thr-legacy-1".to_owned(),
+                rfc_message_id: Some("<legacy@gmail.com>".to_owned()),
+                reply_to_email: None,
+                in_reply_to: None,
+                references_header: None,
+                from_name: Some("Alice".to_owned()),
+                from_email: "alice@example.com".to_owned(),
+                from_domain: "example.com".to_owned(),
+                to_emails: vec!["user@gmail.com".to_owned()],
+                cc_emails: Vec::new(),
+                subject: "Legacy message survives v15".to_owned(),
+                snippet: "Body".to_owned(),
+                body_text: "Body text".to_owned(),
+                body_html: None,
+                attachments: Vec::new(),
+                list_id: None,
+                list_unsubscribe: None,
+                list_unsub_post: None,
+                folder_role: Some(FolderRole::Inbox),
+                remote_msg_id: None,
+                body_truncated: false,
+                category_id: "work".to_owned(),
+                urgency: Urgency::Digest,
+                triage_source: TriageSource::L0Rule,
+                is_read: false,
+                is_starred: false,
+                received_at: 1_700_000_200,
+            })
+            .expect("insert legacy message");
+
+        storage
+            .save_compose_draft(
+                &SaveComposeDraftRequest {
+                    id: Some("draft-legacy-1".to_owned()),
+                    account_id: "acc-legacy-gmail".to_owned(),
+                    to: vec!["bob@example.com".to_owned()],
+                    cc: Vec::new(),
+                    bcc: Vec::new(),
+                    subject: "Legacy draft".to_owned(),
+                    body_html: "<p>Draft</p>".to_owned(),
+                    body_text: "Draft".to_owned(),
+                    attachments: Vec::new(),
+                },
+                1_700_000_300,
+            )
+            .expect("insert legacy draft");
+        let _ = &mut storage;
+    }
+
+    {
+        let conn = Connection::open(&db_path).expect("raw sqlite");
+        conn.execute_batch(
+            "PRAGMA foreign_keys = OFF;
+             CREATE TABLE accounts_v14 (
+                 id              TEXT PRIMARY KEY,
+                 email           TEXT NOT NULL UNIQUE,
+                 display_name    TEXT NOT NULL,
+                 provider_id     TEXT NOT NULL,
+                 auth_mode       TEXT NOT NULL,
+                 credential_ref  TEXT NOT NULL,
+                 imap_host       TEXT NOT NULL,
+                 imap_port       INTEGER NOT NULL,
+                 smtp_host       TEXT NOT NULL,
+                 smtp_port       INTEGER NOT NULL,
+                 max_concurrency INTEGER NOT NULL DEFAULT 2,
+                 idle_renew_secs INTEGER NOT NULL DEFAULT 360,
+                 sync_status     TEXT NOT NULL DEFAULT 'idle',
+                 last_sync_at    TEXT,
+                 last_error      TEXT,
+                 created_at      INTEGER NOT NULL,
+                 updated_at      INTEGER NOT NULL
+             );
+             INSERT INTO accounts_v14 SELECT
+                 id, email, display_name, provider_id, auth_mode,
+                 credential_ref, imap_host, imap_port, smtp_host, smtp_port,
+                 max_concurrency, idle_renew_secs, sync_status, last_sync_at,
+                 last_error, created_at, updated_at
+             FROM accounts;
+             DROP TABLE accounts;
+             ALTER TABLE accounts_v14 RENAME TO accounts;
+             DELETE FROM schema_migrations WHERE version >= 15;",
+        )
+        .expect("downgrade accounts table to v14");
+    }
+
+    // 2. Reopen via Storage::open to trigger V14 -> V15 migration.
+    let migrated = Storage::open(&db_path).expect("migrate v14 -> v15");
+    assert_eq!(migrated.schema_version().expect("version"), 17);
+    let fk_enabled: i64 = migrated
+        .conn
+        .query_row("PRAGMA foreign_keys", [], |r| r.get(0))
+        .expect("pragma foreign_keys");
+    assert_eq!(fk_enabled, 1, "PRAGMA foreign_keys must be ON after v15");
+
+    // Verify all legacy data survived untouched.
+    let legacy_accounts = migrated.list_accounts().expect("list accounts");
+    assert_eq!(legacy_accounts.len(), 1);
+    assert_eq!(legacy_accounts[0].id, "acc-legacy-gmail");
+    assert_eq!(legacy_accounts[0].email, "user@gmail.com");
+
+    let cp = migrated
+        .get_sync_checkpoint("acc-legacy-gmail", "INBOX")
+        .expect("get checkpoint")
+        .expect("checkpoint exists");
+    assert_eq!(cp.last_seen_uid, 120);
+
+    let msgs = migrated
+        .list_messages(&crate::dto::ListMessagesRequest {
+            account_id: Some("acc-legacy-gmail".to_owned()),
+            ..crate::dto::ListMessagesRequest::default()
+        })
+        .expect("list messages");
+    assert_eq!(msgs.items.len(), 1);
+    assert_eq!(msgs.items[0].id, "msg-legacy-1");
+
+    let drafts = migrated.list_compose_drafts(None).expect("list drafts");
+    assert_eq!(drafts.len(), 1);
+    assert_eq!(drafts[0].id, "draft-legacy-1");
+
+    // 3. Add Outlook account with the SAME email address via TuulikService.
+    let key_store = Arc::new(CountingKeyStore::new(0x95));
+    let cred_store = Arc::new(LazyCredentialStore::new(
+        cred_path,
+        "uid:501:test",
+        key_store,
+    ));
+    let svc = TuulikService::new(
+        migrated,
+        PlatformAdapters::headless_default(),
+        BatchedApprovalPolicy::default(),
+        ServiceRuntimeInfo::default(),
+    )
+    .with_credential_store(cred_store.clone());
+
+    let outlook_detected = ProviderDetectionDto {
+        provider_id: "outlook".to_owned(),
+        display_name: "Outlook".to_owned(),
+        region: ProviderRegion::Overseas,
+        imap_host: "outlook.office365.com".to_owned(),
+        imap_port: 993,
+        smtp_host: "smtp.office365.com".to_owned(),
+        smtp_port: 587,
+        recommended_auth: AuthMode::Oauth2Pkce,
+        supported_auth_modes: vec![AuthMode::Oauth2Pkce, AuthMode::AppPassword],
+        oauth_supported: true,
+        auth_help_url: None,
+        oauth_help_url: None,
+        requires_rfc2971_id: false,
+        max_concurrent_connections: 4,
+        setup_hint: "Use Outlook OAuth".to_owned(),
+    };
+    let outlook_acc = svc
+        .create_account_with_secret(
+            &CreateAccountRequest {
+                email: "user@gmail.com".to_owned(),
+                display_name: "MSA Outlook".to_owned(),
+                provider_id: Some("outlook".to_owned()),
+                auth_mode: AuthMode::Oauth2Pkce,
+                imap_host: None,
+                imap_port: None,
+                smtp_host: None,
+                smtp_port: None,
+                secret: "outlook-oauth-bundle-secret".to_owned(),
+            },
+            &outlook_detected,
+        )
+        .expect("creating same email under outlook must succeed");
+    assert_eq!(outlook_acc.email, "user@gmail.com");
+    assert_eq!(outlook_acc.provider_id, "outlook");
+    assert_eq!(svc.list_accounts().expect("list").len(), 2);
+
+    // 4. True duplicate (same email + provider_id + imap_host, case-insensitive)
+    //    must fail with Conflict and not store an orphan credential.
+    let gmail_detected = ProviderDetectionDto {
+        provider_id: "gmail".to_owned(),
+        display_name: "Gmail".to_owned(),
+        region: ProviderRegion::Overseas,
+        imap_host: "imap.gmail.com".to_owned(),
+        imap_port: 993,
+        smtp_host: "smtp.gmail.com".to_owned(),
+        smtp_port: 465,
+        recommended_auth: AuthMode::Oauth2Pkce,
+        supported_auth_modes: vec![AuthMode::Oauth2Pkce, AuthMode::AppPassword],
+        oauth_supported: true,
+        auth_help_url: None,
+        oauth_help_url: None,
+        requires_rfc2971_id: false,
+        max_concurrent_connections: 4,
+        setup_hint: "Use Gmail OAuth".to_owned(),
+    };
+    let dup_err = svc
+        .create_account_with_secret(
+            &CreateAccountRequest {
+                email: "USER@GMAIL.COM".to_owned(),
+                display_name: "Duplicate Gmail".to_owned(),
+                provider_id: Some("GMAIL".to_owned()),
+                auth_mode: AuthMode::Oauth2Pkce,
+                imap_host: Some("IMAP.GMAIL.COM".to_owned()),
+                imap_port: None,
+                smtp_host: None,
+                smtp_port: None,
+                secret: "should-not-be-persisted".to_owned(),
+            },
+            &gmail_detected,
+        )
+        .expect_err("duplicate (email, provider_id, imap_host) must fail");
+    assert!(
+        matches!(dup_err, CoreError::Conflict(_)),
+        "expected CoreError::Conflict, got {dup_err:?}"
+    );
+    assert_eq!(
+        svc.list_credentials().expect("list creds").len(),
+        1,
+        "rejected duplicate must not leave orphan credential metadata"
+    );
+
+    // 5. Same email + same custom provider with distinct IMAP hosts works, and
+    //    editing one to collide with the other returns Conflict.
+    let custom_detected = ProviderDetectionDto {
+        provider_id: "custom".to_owned(),
+        display_name: "Custom".to_owned(),
+        region: ProviderRegion::Custom,
+        imap_host: "imap-old.domain.test".to_owned(),
+        imap_port: 993,
+        smtp_host: "smtp-old.domain.test".to_owned(),
+        smtp_port: 465,
+        recommended_auth: AuthMode::BasicTls,
+        supported_auth_modes: vec![AuthMode::BasicTls],
+        oauth_supported: false,
+        auth_help_url: None,
+        oauth_help_url: None,
+        requires_rfc2971_id: false,
+        max_concurrent_connections: 2,
+        setup_hint: "Custom IMAP".to_owned(),
+    };
+    let custom_old = svc
+        .create_account_with_secret(
+            &CreateAccountRequest {
+                email: "migrate@domain.test".to_owned(),
+                display_name: "Old Host".to_owned(),
+                provider_id: Some("custom".to_owned()),
+                auth_mode: AuthMode::BasicTls,
+                imap_host: Some("imap-old.domain.test".to_owned()),
+                imap_port: Some(993),
+                smtp_host: Some("smtp-old.domain.test".to_owned()),
+                smtp_port: Some(465),
+                secret: "pass-old".to_owned(),
+            },
+            &custom_detected,
+        )
+        .expect("custom old host");
+    let custom_new = svc
+        .create_account_with_secret(
+            &CreateAccountRequest {
+                email: "migrate@domain.test".to_owned(),
+                display_name: "New Host".to_owned(),
+                provider_id: Some("custom".to_owned()),
+                auth_mode: AuthMode::BasicTls,
+                imap_host: Some("imap-new.domain.test".to_owned()),
+                imap_port: Some(993),
+                smtp_host: Some("smtp-new.domain.test".to_owned()),
+                smtp_port: Some(465),
+                secret: "pass-new".to_owned(),
+            },
+            &custom_detected,
+        )
+        .expect("custom new host");
+
+    let update_err = svc
+        .update_account(&UpdateAccountRequest {
+            account_id: custom_new.id,
+            display_name: None,
+            auth_mode: None,
+            imap_host: Some(custom_old.imap_host.unwrap_or_default()),
+            imap_port: None,
+            smtp_host: None,
+            smtp_port: None,
+            secret: None,
+        })
+        .expect_err("updating imap_host to collide with sibling must fail");
+    assert!(
+        matches!(update_err, CoreError::Conflict(_)),
+        "expected CoreError::Conflict on update collision, got {update_err:?}"
+    );
+
+    let _ = cred_store.get(MAIL_CREDENTIAL_SERVICE, &outlook_acc.id);
+}
+
+#[test]
+fn oauth_provider_mismatch_rejected_on_create_reauthorize_and_update() {
+    use crate::{
+        CreateAccountRequest, LazyCredentialStore, MAIL_CREDENTIAL_SERVICE,
+        ProviderDetectionDto, ProviderRegion, ReauthorizeAccountRequest,
+        UpdateAccountRequest,
+    };
+    use std::sync::Arc;
+
+    let dir = TempDir::new().expect("tempdir");
+    let db_path = dir.path().join("tuulik-oauth-guard.db");
+    let cred_path = dir.path().join("creds.enc");
+    let key_store = Arc::new(CountingKeyStore::new(0x42));
+    let cred_store = Arc::new(LazyCredentialStore::new(
+        cred_path,
+        "uid:501:oauth-guard",
+        key_store,
+    ));
+    let svc = TuulikService::new(
+        Storage::open(&db_path).expect("open db"),
+        PlatformAdapters::headless_default(),
+        BatchedApprovalPolicy::default(),
+        ServiceRuntimeInfo::default(),
+    )
+    .with_credential_store(cred_store.clone());
+
+    let outlook_detected = ProviderDetectionDto {
+        provider_id: "outlook".to_owned(),
+        display_name: "Outlook".to_owned(),
+        region: ProviderRegion::Overseas,
+        imap_host: "outlook.office365.com".to_owned(),
+        imap_port: 993,
+        smtp_host: "smtp.office365.com".to_owned(),
+        smtp_port: 587,
+        recommended_auth: AuthMode::Oauth2Pkce,
+        supported_auth_modes: vec![AuthMode::Oauth2Pkce, AuthMode::AppPassword],
+        oauth_supported: true,
+        auth_help_url: None,
+        oauth_help_url: None,
+        requires_rfc2971_id: false,
+        max_concurrent_connections: 4,
+        setup_hint: "Outlook OAuth".to_owned(),
+    };
+
+    let gmail_bundle = serde_json::json!({
+        "accessToken": "gmail-access",
+        "refreshToken": "gmail-refresh",
+        "expiresAtEpoch": 2_000_000_000_i64,
+        "providerId": "gmail",
+    })
+    .to_string();
+    let outlook_bundle = serde_json::json!({
+        "accessToken": "outlook-access",
+        "refreshToken": "outlook-refresh",
+        "expiresAtEpoch": 2_000_000_000_i64,
+        "providerId": "outlook",
+    })
+    .to_string();
+
+    // 1. Reject creating an outlook account with a gmail OAuth token bundle.
+    let create_err = svc
+        .create_account_with_secret(
+            &CreateAccountRequest {
+                email: "lijunsong2@gmail.com".to_owned(),
+                display_name: "Outlook MSA".to_owned(),
+                provider_id: Some("outlook".to_owned()),
+                auth_mode: AuthMode::Oauth2Pkce,
+                imap_host: None,
+                imap_port: None,
+                smtp_host: None,
+                smtp_port: None,
+                secret: gmail_bundle.clone(),
+            },
+            &outlook_detected,
+        )
+        .expect_err("gmail OAuth bundle must be rejected for outlook account");
+    assert!(
+        matches!(create_err, CoreError::InvalidInput(_)),
+        "expected InvalidInput, got {create_err:?}"
+    );
+    assert!(svc.list_accounts().expect("list").is_empty());
+
+    // 2. Creating with matching outlook OAuth bundle succeeds.
+    let outlook_acc = svc
+        .create_account_with_secret(
+            &CreateAccountRequest {
+                email: "lijunsong2@gmail.com".to_owned(),
+                display_name: "Outlook MSA".to_owned(),
+                provider_id: Some("outlook".to_owned()),
+                auth_mode: AuthMode::Oauth2Pkce,
+                imap_host: None,
+                imap_port: None,
+                smtp_host: None,
+                smtp_port: None,
+                secret: outlook_bundle.clone(),
+            },
+            &outlook_detected,
+        )
+        .expect("matching outlook bundle succeeds");
+
+    // 3. Reject reauthorize_account with mismatched gmail OAuth bundle and keep
+    //    existing outlook secret untouched.
+    let reauth_err = svc
+        .reauthorize_account(&ReauthorizeAccountRequest {
+            account_id: outlook_acc.id.clone(),
+            auth_mode: Some(AuthMode::Oauth2Pkce),
+            secret: gmail_bundle.clone(),
+            imap_host: None,
+            imap_port: None,
+            smtp_host: None,
+            smtp_port: None,
+        })
+        .expect_err("reauthorize with gmail bundle on outlook must fail");
+    assert!(matches!(reauth_err, CoreError::InvalidInput(_)));
+    let stored_after_reauth = cred_store
+        .get(MAIL_CREDENTIAL_SERVICE, &outlook_acc.id)
+        .expect("read cred")
+        .expect("cred present");
+    assert_eq!(stored_after_reauth.expose(), outlook_bundle);
+
+    // 4. Reject update_account secret rotation with mismatched gmail bundle.
+    let update_err = svc
+        .update_account(&UpdateAccountRequest {
+            account_id: outlook_acc.id.clone(),
+            display_name: None,
+            auth_mode: Some(AuthMode::Oauth2Pkce),
+            imap_host: None,
+            imap_port: None,
+            smtp_host: None,
+            smtp_port: None,
+            secret: Some(gmail_bundle),
+        })
+        .expect_err("update with gmail bundle on outlook must fail");
+    assert!(matches!(update_err, CoreError::InvalidInput(_)));
+    let stored_after_update = cred_store
+        .get(MAIL_CREDENTIAL_SERVICE, &outlook_acc.id)
+        .expect("read cred")
+        .expect("cred present");
+    assert_eq!(stored_after_update.expose(), outlook_bundle);
+}
+
+#[test]
+fn migration_v16_upgrades_untouched_categories_backfills_prompt_and_disables_legacy_auto_sender_rules()
+ {
+    let dir = TempDir::new().expect("tempdir");
+    let db_path = dir.path().join("v15.db");
+    {
+        let storage = Storage::open(&db_path).expect("open db");
+        assert_eq!(storage.schema_version().expect("version"), 17);
+    }
+
+    // Downgrade DB to simulate V15 with old V1 category prompts, an active
+    // distilled profile not yet in `ai_config`, and legacy L0 rules.
+    {
+        let conn = rusqlite::Connection::open(&db_path).expect("raw sqlite");
+        conn.execute("DELETE FROM schema_migrations WHERE version >= 16", [])
+            .expect("drop v16");
+        conn.execute(
+            "UPDATE categories SET description_prompt = ?1 WHERE id = 'collab'",
+            rusqlite::params![
+                "GitHub, Linear, Jira, issue and pull request notifications"
+            ],
+        )
+        .expect("reset collab");
+        conn.execute(
+            "UPDATE categories SET description_prompt = ?1 WHERE id = 'promo'",
+            rusqlite::params!["Custom user promo prompt"],
+        )
+        .expect("custom promo");
+        conn.execute(
+            "INSERT INTO user_profile_prompts (prompt_text, distill_run_id, is_active, token_count, created_at)
+             VALUES ('- Prioritize security alerts', NULL, 1, 10, 1700000000)",
+            [],
+        )
+        .expect("insert active profile");
+        conn.execute(
+            "UPDATE ai_config SET global_preference_prompt = '' WHERE id = 1",
+            [],
+        )
+        .expect("clear ai_config prompt");
+        conn.execute_batch(
+            "INSERT INTO rules (id, match_type, match_value, account_scope, target_category_id, urgency_override, source, pinned, priority, hit_count, correction_count, enabled, created_at, updated_at)
+             VALUES
+               ('r-auto-dom', 'domain', 'github.com', NULL, 'collab', 'digest', 'daily_distill', 0, 90, 0, 0, 1, 1, 1),
+               ('r-auto-noreply', 'sender', 'noreply@github.com', NULL, 'collab', 'digest', 'daily_distill', 0, 100, 0, 0, 1, 1, 1),
+               ('r-user-sender', 'sender', 'noreply@github.com', NULL, 'work', 'instant', 'user_mark', 0, 200, 0, 0, 1, 1, 1),
+               ('r-pinned-dom', 'domain', 'corp.example', NULL, 'work', 'instant', 'daily_distill', 1, 100, 0, 0, 1, 1, 1),
+               ('r-list', 'listId', 'repo.github.com', NULL, 'collab', 'digest', 'daily_distill', 0, 95, 0, 0, 1, 1, 1);",
+        )
+        .expect("seed rules");
+    }
+
+    let migrated = Storage::open(&db_path).expect("migrate v15 -> v16");
+    assert_eq!(migrated.schema_version().expect("version"), 17);
+
+    let cats = migrated.list_categories_for_prompt().expect("cats");
+    let collab = cats.iter().find(|c| c.id == "collab").expect("collab");
+    assert!(
+        collab
+            .description_prompt
+            .contains("exclude platform marketing")
+    );
+    let promo = cats.iter().find(|c| c.id == "promo").expect("promo");
+    assert_eq!(promo.description_prompt, "Custom user promo prompt");
+
+    let cfg = migrated.get_ai_config().expect("ai_config");
+    assert_eq!(cfg.global_preference_prompt, "- Prioritize security alerts");
+
+    let enabled = migrated.list_enabled_hard_rules().expect("rules");
+    assert!(!enabled.iter().any(|r| r.id == "r-auto-dom"));
+    assert!(!enabled.iter().any(|r| r.id == "r-auto-noreply"));
+    assert!(enabled.iter().any(|r| r.id == "r-user-sender"));
+    assert!(enabled.iter().any(|r| r.id == "r-pinned-dom"));
+    assert!(enabled.iter().any(|r| r.id == "r-list"));
+}
+
+#[test]
+fn update_user_profile_prompt_syncs_ai_config_and_save_ai_config_preserves_distilled_profile()
+ {
+    let mut storage = Storage::open_in_memory().expect("db");
+    let now = 1_780_000_000_i64;
+
+    // 1. Seed a monthly distilled profile + synced ai_config.
+    let res = storage
+        .update_user_profile_prompt("- 银行账单统一归入 finance", now)
+        .expect("manual profile update");
+    let active = res.active_profile.expect("active profile");
+    assert!(active.source_run_id.is_none());
+    assert_eq!(
+        storage
+            .get_ai_config()
+            .expect("cfg")
+            .global_preference_prompt,
+        "- 银行账单统一归入 finance"
+    );
+
+    // 2. Simulate stale UI `AiEngineConfigDto` changing model WITHOUT touching
+    //    `global_preference_prompt` (e.g. if UI held empty string from before):
+    //    Wait — if `ai_config` already has the synced value and caller passes
+    //    that same value while modifying model, active profile MUST stay intact.
+    let mut cfg = storage.get_ai_config().expect("cfg");
+    cfg.generative_slot.model = "gpt-4.1".to_owned();
+    storage.save_ai_config(&cfg, now + 10).expect("save model");
+    let after_model_save = storage
+        .get_active_user_profile()
+        .expect("get profile")
+        .expect("profile still active");
+    assert_eq!(after_model_save.version, active.version);
+    assert_eq!(after_model_save.prompt_text, "- 银行账单统一归入 finance");
+}
+
+#[test]
+fn ensure_triage_bodies_cleaned_caches_html_fallback_and_refreshes_on_version_mismatch()
+ {
+    let mut storage = Storage::open_in_memory().expect("db");
+    storage
+        .insert_account(&NewAccount {
+            id: "acc-clean".to_owned(),
+            email: "u@example.com".to_owned(),
+            display_name: "U".to_owned(),
+            provider_id: "gmail".to_owned(),
+            auth_mode: AuthMode::Oauth2Pkce,
+            credential_ref: "cred:clean".to_owned(),
+            imap_host: "imap.gmail.com".to_owned(),
+            imap_port: 993,
+            smtp_host: "smtp.gmail.com".to_owned(),
+            smtp_port: 465,
+            sync_status: SyncStatus::Idle,
+            last_sync_at: None,
+            created_at: 1_700_000_000,
+        })
+        .expect("acc");
+
+    // 1. Eager ingest cache populates cleaned HTML fallback when body_text is empty.
+    storage
+        .upsert_message_record(&crate::NewMessageRecord {
+            id: "msg-html-only".to_owned(),
+            account_id: "acc-clean".to_owned(),
+            remote_uid: 1,
+            thread_id: "thr-1".to_owned(),
+            rfc_message_id: None,
+            reply_to_email: None,
+            in_reply_to: None,
+            references_header: None,
+            from_name: None,
+            from_email: "news@figma.com".to_owned(),
+            from_domain: "figma.com".to_owned(),
+            to_emails: vec!["u@example.com".to_owned()],
+            cc_emails: Vec::new(),
+            subject: "Terms update".to_owned(),
+            snippet: String::new(),
+            body_text: " ".to_owned(),
+            body_html: Some(
+                "<p>We updated our terms &amp; conditions.</p>".to_owned(),
+            ),
+            attachments: Vec::new(),
+            list_id: None,
+            list_unsubscribe: None,
+            list_unsub_post: None,
+            folder_role: None,
+            remote_msg_id: None,
+            body_truncated: false,
+            category_id: "work".to_owned(),
+            urgency: Urgency::Digest,
+            triage_source: TriageSource::Fallback,
+            is_read: false,
+            is_starred: false,
+            received_at: 1_700_000_001,
+        })
+        .expect("upsert html msg");
+
+    let snap = storage
+        .get_message_for_triage("msg-html-only")
+        .expect("get")
+        .expect("exists");
+    assert_eq!(snap.clean_version, crate::CURRENT_TRIAGE_CLEAN_VERSION);
+    assert_eq!(snap.cleaned_body, "We updated our terms & conditions.");
+
+    // 2. Inject a stale version row with sentinel cached text; cache hit returns sentinel,
+    //    whereas version mismatch triggers re-clean and persists fresh cache.
+    storage
+        .conn
+        .execute(
+            "UPDATE messages SET triage_body_clean = 'CACHED_OK' WHERE id = 'msg-html-only'",
+            [],
+        )
+        .expect("set sentinel");
+    let hit_map = storage
+        .ensure_triage_bodies_cleaned(&["msg-html-only".to_owned()])
+        .expect("hit");
+    assert_eq!(
+        hit_map.get("msg-html-only").map(String::as_str),
+        Some("CACHED_OK")
+    );
+
+    storage
+        .conn
+        .execute(
+            "UPDATE messages SET triage_clean_version = 0 WHERE id = 'msg-html-only'",
+            [],
+        )
+        .expect("stale version");
+    let refreshed = storage
+        .ensure_triage_bodies_cleaned(&["msg-html-only".to_owned()])
+        .expect("refresh");
+    assert_eq!(
+        refreshed.get("msg-html-only").map(String::as_str),
+        Some("We updated our terms & conditions.")
+    );
+    let snap2 = storage
+        .get_message_for_triage("msg-html-only")
+        .expect("get2")
+        .expect("exists");
+    assert_eq!(snap2.clean_version, crate::CURRENT_TRIAGE_CLEAN_VERSION);
+    assert_eq!(snap2.cleaned_body, "We updated our terms & conditions.");
+}
+
+#[test]
+fn apply_triage_result_resolves_category_by_name_preferring_custom() {
+    let mut storage = Storage::open_in_memory().expect("db");
+    storage
+        .insert_account(&NewAccount {
+            id: "acc-cat".to_owned(),
+            email: "u@example.com".to_owned(),
+            display_name: "U".to_owned(),
+            provider_id: "gmail".to_owned(),
+            auth_mode: AuthMode::Oauth2Pkce,
+            credential_ref: "cred:cat".to_owned(),
+            imap_host: "imap.gmail.com".to_owned(),
+            imap_port: 993,
+            smtp_host: "smtp.gmail.com".to_owned(),
+            smtp_port: 465,
+            sync_status: SyncStatus::Idle,
+            last_sync_at: None,
+            created_at: 1_700_000_000,
+        })
+        .expect("acc");
+    storage
+        .insert_message(&NewMessage {
+            id: "msg-cat-1".to_owned(),
+            account_id: "acc-cat".to_owned(),
+            remote_uid: 1,
+            thread_id: "thr-1".to_owned(),
+            from_name: None,
+            from_email: "notifications@github.com".to_owned(),
+            from_domain: "github.com".to_owned(),
+            subject: "CI failed".to_owned(),
+            snippet: "Run failed".to_owned(),
+            body_text: "Workflow failed".to_owned(),
+            is_read: false,
+            is_starred: false,
+            category_id: "work".to_owned(),
+            urgency: Urgency::Digest,
+            triage_source: TriageSource::Fallback,
+            received_at: 1_700_000_001,
+        })
+        .expect("msg");
+    storage
+        .upsert_category(&crate::NewCategory {
+            id: "cat-gh-cicd".to_owned(),
+            name: "github发布通知".to_owned(),
+            description_prompt: "github cicd通知".to_owned(),
+            default_urgency: Urgency::Digest,
+            color_token: "sky".to_owned(),
+            is_builtin: false,
+            sort_order: 100,
+        })
+        .expect("custom cat");
+
+    storage
+        .apply_triage_result(&TriagePersistenceUpdate {
+            message_id: "msg-cat-1".to_owned(),
+            account_id: "acc-cat".to_owned(),
+            from_email: "notifications@github.com".to_owned(),
+            from_domain: "github.com".to_owned(),
+            subject_fingerprint: "ci failed".to_owned(),
+            category_id: "github发布通知".to_owned(),
+            urgency: Urgency::Digest,
+            merge_eligible: true,
+            source: TriageSource::L2Llm,
+            rule_id: None,
+            model_id: Some("mimo".to_owned()),
+            confidence: 0.92,
+            ai_summary: None,
+            extracted_otp: None,
+            latency_ms: 120,
+            prompt_tokens: 100,
+            completion_tokens: 40,
+            created_at: 1_700_000_010,
+        })
+        .expect("apply by name");
+
+    let snap = storage
+        .get_message_for_triage("msg-cat-1")
+        .expect("get")
+        .expect("exists");
+    assert_eq!(snap.category_id, "cat-gh-cicd");
 }

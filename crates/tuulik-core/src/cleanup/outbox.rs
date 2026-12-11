@@ -8,14 +8,15 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
+use super::dto::{
+    CleanupAction, CleanupExecutionStatus, CleanupMessageErrorDto,
+    ExecuteCleanupRequest, ExecuteCleanupResponseDto, MutationAction,
+    MutationQueueItem, MutationStatus,
+};
 use super::guard::{MessageProtectionCheck, evaluate_message_protections_tx};
+use crate::analytics::MessageBehaviorAction;
 use crate::approval::BatchedApprovalPolicy;
 use crate::domain::{ApprovalKind, ApprovalSource, ApprovalStatus};
-use crate::dto_phase3b_4a::{
-    CleanupAction, CleanupExecutionStatus, CleanupMessageErrorDto,
-    ExecuteCleanupRequest, ExecuteCleanupResponseDto, MessageBehaviorAction,
-    MutationAction, MutationQueueItem, MutationStatus,
-};
 use crate::error::CoreError;
 use crate::service::{format_unix_rfc3339, validate_message_id};
 use crate::storage::{Storage, parse_db_enum};

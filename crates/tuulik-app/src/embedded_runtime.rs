@@ -50,6 +50,7 @@ use tuulik_core::{
     TriggerAccountSyncRequest, TriggerSyncResponseDto, TuulikService,
     UndoAuditActionResponseDto, UnsubscribeSenderResponseDto,
     UpdateAccountRequest, UpdateCategoryRequest,
+    UpdateUserProfilePromptRequest, UpdateUserProfilePromptResponseDto,
 };
 use tuulik_daemon::{
     DaemonConfig, DaemonEventBus, DaemonServer, DaemonServerHandle,
@@ -267,9 +268,10 @@ impl DaemonBridge for EmbeddedDaemonBridge {
     fn detect_mail_provider(
         &self,
         email: &str,
+        provider_id: Option<&str>,
     ) -> Result<ProviderDetectionDto, String> {
         self.dispatcher
-            .detect_mail_provider(email)
+            .detect_mail_provider(email, provider_id)
             .map_err(|err| err.to_string())
     }
 
@@ -522,6 +524,15 @@ impl DaemonBridge for EmbeddedDaemonBridge {
     ) -> Result<RollbackDistillationRunResponseDto, String> {
         self.dispatcher
             .rollback_distillation_run(run_id)
+            .map_err(|err| err.to_string())
+    }
+
+    fn update_user_profile_prompt(
+        &self,
+        req: &UpdateUserProfilePromptRequest,
+    ) -> Result<UpdateUserProfilePromptResponseDto, String> {
+        self.dispatcher
+            .update_user_profile_prompt(req)
             .map_err(|err| err.to_string())
     }
 

@@ -40,7 +40,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { toast } from "@/components/ui/toast";
-import { formatBytes, formatRelativeTime } from "@/lib/format";
+import { formatBytes, formatRelativeTime, getProviderLabel } from "@/lib/format";
 import {
   useComposeDrafts,
   useDeleteComposeDraft,
@@ -238,6 +238,32 @@ export function ComposeMailDialog({
       : preferredAccountId;
   const selectedAccount =
     accounts.find((acc) => acc.id === effectiveAccountId) ?? null;
+
+  const duplicateEmails = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const acc of accounts) {
+      const key = acc.email.trim().toLowerCase();
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+    }
+    const duplicates = new Set<string>();
+    for (const [emailKey, count] of counts) {
+      if (count > 1) {
+        duplicates.add(emailKey);
+      }
+    }
+    return duplicates;
+  }, [accounts]);
+
+  const formatSenderOptionLabel = useCallback(
+    (acc: AccountSummary) => {
+      const base = `${acc.displayName} <${acc.email}>`;
+      if (duplicateEmails.has(acc.email.trim().toLowerCase())) {
+        return `${base} · ${getProviderLabel(acc.providerId)}`;
+      }
+      return base;
+    },
+    [duplicateEmails],
+  );
 
   const resetComposeForm = useCallback(() => {
     setDraftId(null);
@@ -641,14 +667,14 @@ export function ComposeMailDialog({
                 <SelectTrigger aria-label={t("modal.fromLabel")} className="flex-1">
                   <SelectValue>
                     {selectedAccount
-                      ? `${selectedAccount.displayName} <${selectedAccount.email}>`
+                      ? formatSenderOptionLabel(selectedAccount)
                       : effectiveAccountId}
                   </SelectValue>
                 </SelectTrigger>
                 <SelectContent>
                   {accounts.map((acc) => (
                     <SelectItem key={acc.id} value={acc.id}>
-                      {acc.displayName} &lt;{acc.email}&gt;
+                      {formatSenderOptionLabel(acc)}
                     </SelectItem>
                   ))}
                 </SelectContent>

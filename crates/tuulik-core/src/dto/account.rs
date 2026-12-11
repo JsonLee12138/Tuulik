@@ -1,137 +1,17 @@
-//! Polish Sprint cross-platform DTO contracts (`JSO-412` / ADR-004).
+//! Account lifecycle, connection verification, re-authorization, and `OAuth2`
+//! PKCE loopback login DTO contracts.
 //!
-//! Covers system folder counts, Gmail-style message folder/star mutations,
-//! pre-save IMAP connection verification, `OAuth2` PKCE loopback login, and
-//! full account deletion. All external payloads enforce `camelCase` JSON and
-//! redact secret material from [`fmt::Debug`] with `zeroize` cleanup on drop.
+//! All secret-bearing fields enforce `zeroize` cleanup on drop and redact
+//! secret material from [`fmt::Debug`].
 
-use std::{collections::BTreeMap, fmt};
+use std::fmt;
 
 use serde::{Deserialize, Serialize};
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
 use crate::domain::AuthMode;
 
-/// Polish Sprint Contract #1 request payload: `get_folder_counts`.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct GetFolderCountsRequest {
-    #[serde(default)]
-    pub account_id: Option<String>,
-}
-
-/// Per-account system folder counts returned inside
-/// [`FolderCountsDto::by_account`].
-#[derive(
-    Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize,
-)]
-#[serde(rename_all = "camelCase")]
-pub struct AccountFolderCountsDto {
-    pub inbox_unread: u64,
-    pub inbox_total: u64,
-    #[serde(default)]
-    pub starred_unread: u64,
-    pub starred_total: u64,
-    #[serde(default)]
-    pub archive_unread: u64,
-    pub archive_total: u64,
-    #[serde(default)]
-    pub spam_unread: u64,
-    pub spam_total: u64,
-    #[serde(default)]
-    pub trash_unread: u64,
-    pub trash_total: u64,
-}
-
-/// Polish Sprint Contract #1 response payload: `get_folder_counts`.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct FolderCountsDto {
-    pub inbox_unread: u64,
-    pub inbox_total: u64,
-    #[serde(default)]
-    pub starred_unread: u64,
-    pub starred_total: u64,
-    #[serde(default)]
-    pub archive_unread: u64,
-    pub archive_total: u64,
-    #[serde(default)]
-    pub spam_unread: u64,
-    pub spam_total: u64,
-    #[serde(default)]
-    pub trash_unread: u64,
-    pub trash_total: u64,
-    #[serde(default)]
-    pub by_account: BTreeMap<String, AccountFolderCountsDto>,
-}
-
-/// Polish Sprint Contract #2 request payload: `set_message_starred`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SetMessageStarredRequest {
-    pub message_ids: Vec<String>,
-    pub is_starred: bool,
-}
-
-/// Polish Sprint Contract #2 response payload: `set_message_starred`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SetMessageStarredResponseDto {
-    pub updated_count: usize,
-}
-
-/// Batch outcome status for folder action commands (`restore_messages`,
-/// `report_spam`, `mark_not_spam`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum MessageBatchActionStatus {
-    Completed,
-    Partial,
-}
-
-/// Per-message error detail returned by folder action commands.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct BatchItemErrorDto {
-    pub message_id: String,
-    pub message: String,
-}
-
-/// Shared audited response payload for `restore_messages`, `report_spam`, and
-/// `mark_not_spam`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct MessageFolderActionResponseDto {
-    pub status: MessageBatchActionStatus,
-    pub affected_count: usize,
-    pub audit_id: String,
-    pub errors: Vec<BatchItemErrorDto>,
-}
-
-/// Polish Sprint Contract #3 request payload: `restore_messages`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct RestoreMessagesRequest {
-    pub message_ids: Vec<String>,
-    #[serde(default)]
-    pub target_folder: Option<String>,
-}
-
-/// Polish Sprint Contract #4 request payload: `report_spam`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ReportSpamRequest {
-    pub message_ids: Vec<String>,
-}
-
-/// Polish Sprint Contract #5 request payload: `mark_not_spam`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct MarkNotSpamRequest {
-    pub message_ids: Vec<String>,
-}
-
-/// Polish Sprint Contract #6 request payload: `test_account_connection`.
+/// Request payload for `test_account_connection`.
 ///
 /// Plaintext `secret` is zeroized on drop and strictly redacted in
 /// [`fmt::Debug`].
@@ -177,7 +57,7 @@ impl fmt::Debug for TestAccountConnectionRequest {
     }
 }
 
-/// Polish Sprint Contract #6 response payload: `test_account_connection`.
+/// Response payload for `test_account_connection`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TestAccountConnectionResponseDto {
@@ -197,7 +77,7 @@ pub enum OAuthLoginStatus {
     Failed,
 }
 
-/// Polish Sprint Contract #7 request payload: `start_oauth_login`.
+/// Request payload for `start_oauth_login`.
 ///
 /// Optional `client_secret_override` is zeroized on drop and redacted in
 /// [`fmt::Debug`].
@@ -206,8 +86,12 @@ pub enum OAuthLoginStatus {
 )]
 #[serde(rename_all = "camelCase")]
 pub struct StartOAuthLoginRequest {
+    #[serde(default)]
     #[zeroize(skip)]
     pub provider_id: String,
+    #[serde(default)]
+    #[zeroize(skip)]
+    pub account_id: Option<String>,
     #[serde(default)]
     #[zeroize(skip)]
     pub email_hint: Option<String>,
@@ -219,12 +103,16 @@ pub struct StartOAuthLoginRequest {
     #[serde(default)]
     #[zeroize(skip)]
     pub session_id: Option<String>,
+    #[serde(default)]
+    #[zeroize(skip)]
+    pub open_browser: Option<bool>,
 }
 
 impl fmt::Debug for StartOAuthLoginRequest {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("StartOAuthLoginRequest")
             .field("provider_id", &self.provider_id)
+            .field("account_id", &self.account_id)
             .field("email_hint", &self.email_hint)
             .field("client_id_override", &self.client_id_override)
             .field(
@@ -232,6 +120,7 @@ impl fmt::Debug for StartOAuthLoginRequest {
                 &self.client_secret_override.as_ref().map(|_| "[REDACTED]"),
             )
             .field("session_id", &self.session_id)
+            .field("open_browser", &self.open_browser)
             .finish()
     }
 }
@@ -250,7 +139,7 @@ pub struct CancelOAuthLoginResponseDto {
     pub cancelled: bool,
 }
 
-/// Polish Sprint Contract #7 response payload: `start_oauth_login`.
+/// Response payload for `start_oauth_login`.
 ///
 /// `token_payload_json` is zeroized on drop and strictly redacted in
 /// [`fmt::Debug`].
@@ -285,14 +174,14 @@ impl fmt::Debug for StartOAuthLoginResponseDto {
     }
 }
 
-/// Polish Sprint Contract #8 request payload: `delete_account`.
+/// Request payload for `delete_account`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DeleteAccountRequest {
     pub account_id: String,
 }
 
-/// Polish Sprint Contract #8 response payload: `delete_account`.
+/// Response payload for `delete_account`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DeleteAccountResponseDto {

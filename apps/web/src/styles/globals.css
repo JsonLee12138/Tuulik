@@ -1,5 +1,6 @@
 @import "tailwindcss";
 @import "tw-animate-css";
+@import "driver.js/dist/driver.css";
 
 @custom-variant dark (&:is(.dark *));
 
@@ -764,4 +765,165 @@
   text-decoration: underline;
   text-underline-offset: 2px;
   cursor: pointer;
+}
+
+/* Onboarding Tour (driver.js) theme alignment */
+.driver-popover.tuulik-tour-popover {
+  font-family: inherit;
+  min-width: 280px;
+  max-width: 340px;
+  padding: 1rem;
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--border);
+  background-color: var(--popover);
+  color: var(--popover-foreground);
+  box-shadow:
+    0 12px 32px -4px rgb(0 0 0 / 0.16),
+    0 4px 12px -2px rgb(0 0 0 / 0.08);
+}
+
+.dark .driver-popover.tuulik-tour-popover {
+  box-shadow:
+    0 16px 36px -4px rgb(0 0 0 / 0.52),
+    0 4px 12px -2px rgb(0 0 0 / 0.36);
+}
+
+.driver-popover.tuulik-tour-popover .driver-popover-title {
+  padding-right: 1.5rem;
+  font-size: 0.875rem;
+  font-weight: 600;
+  line-height: 1.4;
+  color: var(--popover-foreground);
+}
+
+.driver-popover.tuulik-tour-popover .driver-popover-description {
+  margin-top: 0.375rem;
+  font-size: 0.75rem;
+  line-height: 1.55;
+  color: var(--muted-foreground);
+}
+
+.driver-popover.tuulik-tour-popover .driver-popover-close-btn {
+  top: 0.5rem;
+  right: 0.5rem;
+  width: 1.5rem;
+  height: 1.5rem;
+  border-radius: var(--radius-sm);
+  font-size: 1rem;
+  line-height: 1.5rem;
+  color: var(--muted-foreground);
+  transition:
+    color 120ms ease,
+    background-color 120ms ease;
+}
+
+.driver-popover.tuulik-tour-popover .driver-popover-close-btn:hover,
+.driver-popover.tuulik-tour-popover .driver-popover-close-btn:focus-visible {
+  color: var(--foreground);
+  background-color: var(--accent);
+  outline: 2px solid var(--ring);
+  outline-offset: 1px;
+}
+
+.driver-popover.tuulik-tour-popover .driver-popover-footer {
+  margin-top: 0.875rem;
+  gap: 0.5rem;
+}
+
+.driver-popover.tuulik-tour-popover .driver-popover-progress-text {
+  flex-shrink: 0;
+  font-size: 0.6875rem;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted-foreground);
+}
+
+.driver-popover.tuulik-tour-popover .driver-popover-navigation-btns {
+  align-items: center;
+  gap: 0.375rem;
+}
+
+.driver-popover.tuulik-tour-popover .driver-popover-navigation-btns button + button {
+  margin-inline-start: 0;
+}
+
+.driver-popover.tuulik-tour-popover .driver-popover-footer-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 1.75rem;
+  padding: 0 0.625rem;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background-color: var(--background);
+  color: var(--foreground);
+  font-size: 0.75rem;
+  font-weight: 500;
+  line-height: 1;
+  text-shadow: none;
+  white-space: nowrap;
+  transition:
+    background-color 120ms ease,
+    border-color 120ms ease,
+    color 120ms ease;
+}
+
+.driver-popover.tuulik-tour-popover .driver-popover-footer-btn:hover,
+.driver-popover.tuulik-tour-popover .driver-popover-footer-btn:focus-visible {
+  background-color: var(--accent);
+  color: var(--accent-foreground);
+  outline: 2px solid var(--ring);
+  outline-offset: 1px;
+}
+
+.driver-popover.tuulik-tour-popover .driver-popover-next-btn {
+  border-color: var(--primary);
+  background-color: var(--primary);
+  color: var(--primary-foreground);
+}
+
+.driver-popover.tuulik-tour-popover .driver-popover-next-btn:hover,
+.driver-popover.tuulik-tour-popover .driver-popover-next-btn:focus-visible {
+  background-color: color-mix(in oklch, var(--primary) 88%, var(--background));
+  color: var(--primary-foreground);
+}
+
+.driver-popover.tuulik-tour-popover .tuulik-tour-skip-btn {
+  border-color: transparent;
+  background-color: transparent;
+  color: var(--muted-foreground);
+  padding-inline: 0.375rem;
+}
+
+.driver-popover.tuulik-tour-popover .tuulik-tour-skip-btn:hover,
+.driver-popover.tuulik-tour-popover .tuulik-tour-skip-btn:focus-visible {
+  background-color: var(--muted);
+  color: var(--foreground);
+}
+
+.driver-popover.tuulik-tour-popover .driver-popover-arrow {
+  border-color: var(--popover);
+}
+
+.driver-popover.tuulik-tour-popover .driver-popover-arrow-side-left {
+  border-top-color: transparent;
+  border-bottom-color: transparent;
+  border-right-color: transparent;
+}
+
+.driver-popover.tuulik-tour-popover .driver-popover-arrow-side-right {
+  border-top-color: transparent;
+  border-bottom-color: transparent;
+  border-left-color: transparent;
+}
+
+.driver-popover.tuulik-tour-popover .driver-popover-arrow-side-top {
+  border-bottom-color: transparent;
+  border-left-color: transparent;
+  border-right-color: transparent;
+}
+
+.driver-popover.tuulik-tour-popover .driver-popover-arrow-side-bottom {
+  border-top-color: transparent;
+  border-left-color: transparent;
+  border-right-color: transparent;
 }

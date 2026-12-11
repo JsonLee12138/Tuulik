@@ -79,5 +79,12 @@ describe("keyboard-guard", () => {
     expect(hasOpenModalOverlay()).toBe(true);
     expect(shouldBlockGlobalShortcut(document.body)).toBe(true);
     openPopover.remove();
+
+    const tourPopover = document.createElement("div");
+    tourPopover.className = "driver-popover tuulik-tour-popover";
+    document.body.appendChild(tourPopover);
+    expect(hasOpenModalOverlay()).toBe(true);
+    expect(shouldBlockGlobalShortcut(document.body)).toBe(true);
+    tourPopover.remove();
   });
 });

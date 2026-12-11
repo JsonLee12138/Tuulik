@@ -3,12 +3,19 @@
 //! anti-mute safety valve (`JSO-385`).
 
 pub mod digest_buffer;
+pub mod dto;
 pub mod scheduler;
 
 pub use self::digest_buffer::{
     DigestBufferItem, MAX_NATIVE_DIGEST_STACK, PendingDigestRow,
     account_digest_thread_group_id, build_digest_batch_payload,
     build_digest_summary_payload,
+};
+pub use self::dto::{
+    DigestBatchMessageDto, FailedReplyDraftDto, GetOutboundReplyRequest,
+    ListDigestBatchRequest, ListDigestBatchResponseDto, NotificationPolicyDto,
+    SendQuickReplyRequest, SendQuickReplyResponseDto, parse_hhmm_minutes,
+    validate_notification_policy,
 };
 pub use self::scheduler::{
     BellMailEvent, BellRouteOutcome, DigestFlushOutcome, PreparedBellAction,
@@ -30,9 +37,9 @@ mod tests {
         is_in_quiet_hours,
     };
     use crate::adapters::{NotificationPayload, NotificationSink};
+    use crate::bell::NotificationPolicyDto;
     use crate::domain::{AuthMode, SyncStatus, TriageSource, Urgency};
     use crate::dto::{NewAccount, NewMessage};
-    use crate::dto_phase3::NotificationPolicyDto;
     use crate::error::CoreError;
     use crate::storage::Storage;
 

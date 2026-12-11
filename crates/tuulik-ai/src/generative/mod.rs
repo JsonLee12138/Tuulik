@@ -31,7 +31,11 @@ pub use self::ai_cli::{
 };
 pub use self::direct_api::{DirectApiBackend, DirectApiSlot};
 use crate::error::AiError;
-use crate::http::{CancelToken, DEFAULT_AI_HTTP_TIMEOUT};
+use crate::http::{
+    CancelToken, DEFAULT_AI_CONNECT_TIMEOUT, DEFAULT_AI_HTTP_TIMEOUT,
+    DEFAULT_AI_STREAM_IDLE_TIMEOUT,
+};
+use crate::retry::DEFAULT_AI_MAX_RETRIES;
 
 /// Supported Direct API wire protocols for [`DirectApiSlot`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -50,6 +54,10 @@ pub struct DirectApiConfig {
     pub base_url: String,
     pub model_id: String,
     pub timeout_ms: u64,
+    pub connect_timeout_ms: u64,
+    pub stream_idle_timeout_ms: u64,
+    pub max_retries: u32,
+    pub(crate) explicit_timeout_override: bool,
     api_key: Zeroizing<String>,
 }
 
@@ -72,6 +80,16 @@ impl DirectApiConfig {
             model_id: model_id.into(),
             timeout_ms: u64::try_from(DEFAULT_AI_HTTP_TIMEOUT.as_millis())
                 .unwrap_or(20_000),
+            connect_timeout_ms: u64::try_from(
+                DEFAULT_AI_CONNECT_TIMEOUT.as_millis(),
+            )
+            .unwrap_or(60_000),
+            stream_idle_timeout_ms: u64::try_from(
+                DEFAULT_AI_STREAM_IDLE_TIMEOUT.as_millis(),
+            )
+            .unwrap_or(300_000),
+            max_retries: DEFAULT_AI_MAX_RETRIES,
+            explicit_timeout_override: false,
             api_key: Zeroizing::new(api_key.into()),
         })
     }
@@ -79,6 +97,31 @@ impl DirectApiConfig {
     #[must_use]
     pub const fn with_timeout_ms(mut self, timeout_ms: u64) -> Self {
         self.timeout_ms = timeout_ms;
+        self.explicit_timeout_override = true;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_connect_timeout_ms(
+        mut self,
+        connect_timeout_ms: u64,
+    ) -> Self {
+        self.connect_timeout_ms = connect_timeout_ms;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_stream_idle_timeout_ms(
+        mut self,
+        stream_idle_timeout_ms: u64,
+    ) -> Self {
+        self.stream_idle_timeout_ms = stream_idle_timeout_ms;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_max_retries(mut self, max_retries: u32) -> Self {
+        self.max_retries = max_retries;
         self
     }
 
@@ -98,6 +141,10 @@ impl fmt::Debug for DirectApiConfig {
             .field("base_url", &self.base_url)
             .field("model_id", &self.model_id)
             .field("timeout_ms", &self.timeout_ms)
+            .field("connect_timeout_ms", &self.connect_timeout_ms)
+            .field("stream_idle_timeout_ms", &self.stream_idle_timeout_ms)
+            .field("max_retries", &self.max_retries)
+            .field("explicit_timeout_override", &self.explicit_timeout_override)
             .field("api_key", &"<redacted>")
             .finish()
     }
@@ -111,7 +158,11 @@ pub struct StructuredPromptRequest {
     pub from_email: String,
     pub subject: String,
     pub body_preview: String,
-    pub max_output_tokens: u32,
+    /// Optional explicit output token cap (`None` omits `max_tokens` for
+    /// `OpenAI` & `Ollama` so reasoning models never truncate mid-thought;
+    /// `Anthropic` uses `8192` when `None`).
+    #[serde(default)]
+    pub max_output_tokens: Option<u32>,
     /// Optional pre-rendered, token-budgeted user prompt (produced by
     /// [`crate::prompt_builder::build_l2_prompt`]). When `Some`,
     /// [`Self::render_user_prompt`] returns it verbatim without re-wrapping

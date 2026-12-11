@@ -1240,10 +1240,12 @@ async fn live_oauth_login_runner_handles_client_id_required_and_unsupported_prov
     let missing_cid = runner
         .start_oauth_login_async(&StartOAuthLoginRequest {
             provider_id: "gmail".to_owned(),
+            account_id: None,
             email_hint: Some("alice@gmail.com".to_owned()),
             client_id_override: None,
             client_secret_override: None,
             session_id: None,
+            open_browser: None,
         })
         .await;
     assert_eq!(missing_cid.status, OAuthLoginStatus::ClientIdRequired);
@@ -1252,10 +1254,12 @@ async fn live_oauth_login_runner_handles_client_id_required_and_unsupported_prov
     let unsupported = runner
         .start_oauth_login_async(&StartOAuthLoginRequest {
             provider_id: "qq".to_owned(),
+            account_id: None,
             email_hint: None,
             client_id_override: Some("cid".to_owned()),
             client_secret_override: None,
             session_id: None,
+            open_browser: None,
         })
         .await;
     assert_eq!(unsupported.status, OAuthLoginStatus::Failed);
@@ -1359,10 +1363,12 @@ async fn live_oauth_login_runner_never_mixes_env_secret_with_client_id_override(
     let byo_res = runner
         .start_oauth_login_async(&StartOAuthLoginRequest {
             provider_id: "outlook".to_owned(),
+            account_id: None,
             email_hint: Some("alice@outlook.com".to_owned()),
             client_id_override: Some("byo-outlook-cid".to_owned()),
             client_secret_override: None,
             session_id: None,
+            open_browser: None,
         })
         .await;
     assert_eq!(byo_res.status, OAuthLoginStatus::Authorized);
@@ -1371,10 +1377,12 @@ async fn live_oauth_login_runner_never_mixes_env_secret_with_client_id_override(
     let env_res = runner
         .start_oauth_login_async(&StartOAuthLoginRequest {
             provider_id: "outlook".to_owned(),
+            account_id: None,
             email_hint: Some("bob@outlook.com".to_owned()),
             client_id_override: None,
             client_secret_override: None,
             session_id: None,
+            open_browser: None,
         })
         .await;
     assert_eq!(env_res.status, OAuthLoginStatus::Authorized);
@@ -1521,13 +1529,16 @@ fn daemon_event_serializes_all_variant_fields_in_camel_case() {
     let auth_evt = DaemonEvent::AuthExpired {
         account_id: "acc-2".to_owned(),
         email: "bob@example.com".to_owned(),
+        provider_id: Some("gmail".to_owned()),
         reason: "token revoked".to_owned(),
     };
     let auth_json = serde_json::to_value(&auth_evt).expect("json");
     assert_eq!(auth_json["event"], "authExpired");
     assert_eq!(auth_json["accountId"], "acc-2");
+    assert_eq!(auth_json["providerId"], "gmail");
     assert_eq!(auth_json["reason"], "token revoked");
     assert!(auth_json.get("account_id").is_none());
+    assert!(auth_json.get("provider_id").is_none());
 
     let resync_evt = DaemonEvent::ResyncRequired { lagged: 7 };
     let resync_json = serde_json::to_value(&resync_evt).expect("json");
@@ -1665,10 +1676,12 @@ async fn live_oauth_login_runner_enforces_four_tier_precedence_orphan_guard_and_
     let orphan_res = runner_orphan
         .start_oauth_login_async(&StartOAuthLoginRequest {
             provider_id: "gmail".to_owned(),
+            account_id: None,
             email_hint: None,
             client_id_override: Some("   ".to_owned()),
             client_secret_override: Some("orphan-secret".to_owned()),
             session_id: None,
+            open_browser: None,
         })
         .await;
     assert_eq!(orphan_res.status, OAuthLoginStatus::Failed);
@@ -1703,10 +1716,12 @@ async fn live_oauth_login_runner_enforces_four_tier_precedence_orphan_guard_and_
     let env_only_res = runner_env_id_only
         .start_oauth_login_async(&StartOAuthLoginRequest {
             provider_id: "gmail".to_owned(),
+            account_id: None,
             email_hint: Some("alice@gmail.com".to_owned()),
             client_id_override: None,
             client_secret_override: None,
             session_id: None,
+            open_browser: None,
         })
         .await;
     assert_eq!(env_only_res.status, OAuthLoginStatus::Authorized);
@@ -1730,10 +1745,12 @@ async fn live_oauth_login_runner_enforces_four_tier_precedence_orphan_guard_and_
     let builtin_res = runner_builtin
         .start_oauth_login_async(&StartOAuthLoginRequest {
             provider_id: "gmail".to_owned(),
+            account_id: None,
             email_hint: Some("bob@gmail.com".to_owned()),
             client_id_override: None,
             client_secret_override: None,
             session_id: None,
+            open_browser: None,
         })
         .await;
     assert_eq!(builtin_res.status, OAuthLoginStatus::Authorized);
@@ -1781,10 +1798,12 @@ async fn live_oauth_login_runner_enforces_four_tier_precedence_orphan_guard_and_
     let err_res = runner_err
         .start_oauth_login_async(&StartOAuthLoginRequest {
             provider_id: "gmail".to_owned(),
+            account_id: None,
             email_hint: Some("carol@gmail.com".to_owned()),
             client_id_override: None,
             client_secret_override: None,
             session_id: None,
+            open_browser: None,
         })
         .await;
     assert_eq!(err_res.status, OAuthLoginStatus::Failed);
@@ -2649,4 +2668,270 @@ fn jso451_persist_sync_batch_preserves_backfill_progress_until_uidvalidity_reset
     assert!(!cp_after_reset.initial_sync_completed);
     assert_eq!(cp_after_reset.backfill_oldest_uid, None);
     assert_eq!(cp_after_reset.backfill_target_uid, None);
+}
+
+#[test]
+fn daemon_event_oauth_url_ready_serializes_with_expected_camel_case_tag() {
+    let evt = crate::sync_supervisor::DaemonEvent::OAuthUrlReady {
+        session_id: "s1".to_owned(),
+        provider_id: "gmail".to_owned(),
+        auth_url: "https://accounts.google.com/o/oauth2/v2/auth".to_owned(),
+    };
+    let json = serde_json::to_value(&evt).expect("serialize DaemonEvent");
+    assert_eq!(json["event"], "oauthUrlReady");
+    assert_eq!(json["sessionId"], "s1");
+    assert_eq!(json["providerId"], "gmail");
+    assert_eq!(
+        json["authUrl"],
+        "https://accounts.google.com/o/oauth2/v2/auth"
+    );
+}
+
+#[tokio::test]
+async fn live_oauth_login_runner_open_browser_false_emits_url_without_launching_browser()
+ {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use tuulik_core::{OAuthLoginStatus, StartOAuthLoginRequest};
+    use tuulik_mail::{
+        BoxOAuthFuture, BrowserOpener, OAuthHttpClient, OAuthHttpResponse,
+    };
+
+    use crate::oauth_login::{LiveOAuthLoginRunner, OAuthLoginRunner};
+    use crate::sync_supervisor::{DaemonEvent, DaemonEventBus};
+
+    #[derive(Debug)]
+    struct UnusedHttp;
+    impl OAuthHttpClient for UnusedHttp {
+        fn post_form<'a>(
+            &'a self,
+            _url: &'a str,
+            _form_fields: &'a [(String, String)],
+        ) -> BoxOAuthFuture<'a, OAuthHttpResponse> {
+            Box::pin(async {
+                Ok(OAuthHttpResponse {
+                    status: 500,
+                    body: String::new(),
+                })
+            })
+        }
+    }
+
+    struct CountingBrowser(Arc<AtomicUsize>);
+    impl BrowserOpener for CountingBrowser {
+        fn open_url(&self, _url: &str) -> Result<(), tuulik_mail::MailError> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+    }
+
+    let opened_count = Arc::new(AtomicUsize::new(0));
+    let runner = Arc::new(
+        LiveOAuthLoginRunner::with_components(
+            Arc::new(UnusedHttp),
+            Arc::new(CountingBrowser(opened_count.clone())),
+            std::time::Duration::from_secs(5),
+            Arc::new(|_| None),
+        )
+        .with_builtin_reader(Arc::new(|_| None)),
+    );
+    let bus = DaemonEventBus::new(16);
+    let mut rx = bus.subscribe_gui();
+
+    let runner_for_task = runner.clone();
+    let bus_for_task = bus.clone();
+    let handle = tokio::spawn(async move {
+        runner_for_task
+            .start_oauth_login_with_events_async(
+                &StartOAuthLoginRequest {
+                    provider_id: "gmail".to_owned(),
+                    account_id: None,
+                    email_hint: Some("alice@gmail.com".to_owned()),
+                    client_id_override: Some("byo-cid".to_owned()),
+                    client_secret_override: Some("byo-sec".to_owned()),
+                    session_id: Some("silent-sess-1".to_owned()),
+                    open_browser: Some(false),
+                },
+                Some(&bus_for_task),
+            )
+            .await
+    });
+
+    let evt =
+        tokio::time::timeout(std::time::Duration::from_secs(2), rx.recv())
+            .await
+            .expect("oauthUrlReady timeout")
+            .expect("bus recv");
+    match evt {
+        DaemonEvent::OAuthUrlReady {
+            session_id,
+            provider_id,
+            auth_url,
+        } => {
+            assert_eq!(session_id, "silent-sess-1");
+            assert_eq!(provider_id, "gmail");
+            assert!(auth_url.contains("client_id=byo-cid"));
+        }
+        other => panic!("unexpected daemon event: {other:?}"),
+    }
+
+    assert!(runner.cancel_oauth_login("silent-sess-1"));
+    let res = handle.await.expect("join");
+    assert_eq!(res.status, OAuthLoginStatus::Cancelled);
+    assert_eq!(opened_count.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn auth_expired_notification_label_includes_provider_for_shared_emails() {
+    use tuulik_core::{AccountSyncRecord, AuthMode, SyncStatus};
+
+    let gmail = AccountSyncRecord {
+        id: "acc-gmail".to_owned(),
+        email: "lijunsong2@gmail.com".to_owned(),
+        display_name: "Gmail".to_owned(),
+        provider_id: "gmail".to_owned(),
+        auth_mode: AuthMode::Oauth2Pkce,
+        credential_ref: "tuulik.mail:acc-gmail".to_owned(),
+        imap_host: "imap.gmail.com".to_owned(),
+        imap_port: 993,
+        smtp_host: "smtp.gmail.com".to_owned(),
+        smtp_port: 465,
+        max_concurrency: 2,
+        sync_status: SyncStatus::AuthExpired,
+        last_sync_at: None,
+    };
+    let outlook = AccountSyncRecord {
+        id: "acc-outlook".to_owned(),
+        provider_id: "outlook".to_owned(),
+        imap_host: "outlook.office365.com".to_owned(),
+        smtp_host: "smtp.office365.com".to_owned(),
+        credential_ref: "tuulik.mail:acc-outlook".to_owned(),
+        ..gmail.clone()
+    };
+
+    let gmail_label =
+        crate::sync_supervisor::format_account_notification_label(&gmail);
+    let outlook_label =
+        crate::sync_supervisor::format_account_notification_label(&outlook);
+
+    assert_ne!(gmail_label, outlook_label);
+    assert!(gmail_label.contains("lijunsong2@gmail.com"));
+    assert!(gmail_label.contains("Gmail"));
+    assert!(outlook_label.contains("lijunsong2@gmail.com"));
+    assert!(outlook_label.contains("Outlook"));
+}
+
+#[tokio::test]
+async fn detect_mail_provider_and_start_oauth_login_respect_provider_and_account_lock()
+ {
+    use crate::ipc::IpcDispatcher;
+    use crate::oauth_login::{BoxOAuthLoginFuture, OAuthLoginRunner};
+    use crate::platform::keystore::{FileRootKeyStore, ROOT_KEY_FILE_NAME};
+    use std::sync::{Arc, Mutex as StdMutex};
+    use tempfile::TempDir;
+    use tuulik_core::{
+        AuthMode, CreateAccountRequest, LazyCredentialStore, OAuthLoginStatus,
+        PlatformAdapters, ServiceRuntimeInfo, StartOAuthLoginRequest,
+        StartOAuthLoginResponseDto, Storage, TuulikService,
+    };
+
+    #[derive(Debug, Default)]
+    struct CaptureOAuthRunner {
+        seen: StdMutex<Vec<StartOAuthLoginRequest>>,
+    }
+
+    impl OAuthLoginRunner for CaptureOAuthRunner {
+        fn start_oauth_login<'a>(
+            &'a self,
+            req: &'a StartOAuthLoginRequest,
+        ) -> BoxOAuthLoginFuture<'a> {
+            self.seen.lock().expect("seen lock").push(req.clone());
+            Box::pin(async move {
+                StartOAuthLoginResponseDto {
+                    status: OAuthLoginStatus::Authorized,
+                    email: req.email_hint.clone(),
+                    access_token_expires_at: None,
+                    token_payload_json: Some(
+                        "{\"accessToken\":\"ok\"}".to_owned(),
+                    ),
+                    message: format!("authorized {}", req.provider_id),
+                }
+            })
+        }
+    }
+
+    let tmp = TempDir::new().expect("tempdir");
+    let db_path = tmp.path().join("tuulik.db");
+    let cred_path = tmp.path().join("creds.enc");
+    let key_store =
+        Arc::new(FileRootKeyStore::new(tmp.path().join(ROOT_KEY_FILE_NAME)));
+    let cred_store = Arc::new(LazyCredentialStore::new(
+        cred_path,
+        "uid:501:ipc-oauth-lock",
+        key_store,
+    ));
+    let service = Arc::new(
+        TuulikService::new(
+            Storage::open(&db_path).expect("open"),
+            PlatformAdapters::headless_default(),
+            BatchedApprovalPolicy::default(),
+            ServiceRuntimeInfo::default(),
+        )
+        .with_credential_store(cred_store),
+    );
+    let runner = Arc::new(CaptureOAuthRunner::default());
+    let dispatcher = IpcDispatcher::new(service.clone(), "test-token")
+        .with_oauth_login_runner(runner.clone());
+
+    // 1. detect_mail_provider with provider_id override resolves Outlook for @gmail.com.
+    let domain_only = dispatcher
+        .detect_mail_provider("lijunsong2@gmail.com", None)
+        .expect("domain detect");
+    assert_eq!(domain_only.provider_id, "gmail");
+    let overridden = dispatcher
+        .detect_mail_provider("lijunsong2@gmail.com", Some("outlook"))
+        .expect("override detect");
+    assert_eq!(overridden.provider_id, "outlook");
+    assert_eq!(overridden.imap_host, "outlook.office365.com");
+
+    // 2. Create an Outlook account with lijunsong2@gmail.com, then call
+    //    start_oauth_login with account_id and a mismatched provider_id ("gmail").
+    let outlook_acc = service
+        .create_account_with_secret(
+            &CreateAccountRequest {
+                email: "lijunsong2@gmail.com".to_owned(),
+                display_name: "Outlook MSA".to_owned(),
+                provider_id: Some("outlook".to_owned()),
+                auth_mode: AuthMode::Oauth2Pkce,
+                imap_host: None,
+                imap_port: None,
+                smtp_host: None,
+                smtp_port: None,
+                secret: "{\"accessToken\":\"old\",\"providerId\":\"outlook\"}"
+                    .to_owned(),
+            },
+            &overridden,
+        )
+        .expect("create outlook account");
+
+    let resp = dispatcher
+        .start_oauth_login_async(&StartOAuthLoginRequest {
+            provider_id: "gmail".to_owned(),
+            account_id: Some(outlook_acc.id),
+            email_hint: Some("wrong@gmail.com".to_owned()),
+            client_id_override: None,
+            client_secret_override: None,
+            session_id: None,
+            open_browser: None,
+        })
+        .await;
+    assert_eq!(resp.status, OAuthLoginStatus::Authorized);
+    assert_eq!(resp.email.as_deref(), Some("lijunsong2@gmail.com"));
+
+    let seen = runner.seen.lock().expect("seen lock");
+    assert_eq!(seen.len(), 1);
+    assert_eq!(seen[0].provider_id, "outlook");
+    assert_eq!(seen[0].email_hint.as_deref(), Some("lijunsong2@gmail.com"));
+    drop(seen);
 }

@@ -68,6 +68,7 @@ function createTauriMockTransport(): TuulikTransport {
     listDistillationRuns: (input) => mock.listDistillationRuns(input),
     runDistillation: (input) => mock.runDistillation(input),
     rollbackDistillationRun: (input) => mock.rollbackDistillationRun(input),
+    updateUserProfilePrompt: (input) => mock.updateUserProfilePrompt(input),
     planCleanup: (input) => mock.planCleanup(input),
     executeCleanup: (input) => mock.executeCleanup(input),
     resolveApprovalBatch: (input) => mock.resolveApprovalBatch(input),

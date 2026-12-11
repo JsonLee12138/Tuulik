@@ -137,6 +137,7 @@ export function AddAccountForm({
   // Raw token payload lives only in this short-lived ref until encrypted submit/clear/unmount.
   const oauthTokenPayloadRef = useRef<string | null>(null);
   const activeOAuthSessionIdRef = useRef<string | null>(null);
+  const pendingAutoCopyAuthUrlRef = useRef(false);
   const emailInputRef = useRef<HTMLInputElement | null>(null);
   const oauthClientIdInputRef = useRef<HTMLInputElement | null>(null);
   const oauthClientSecretInputRef = useRef<HTMLInputElement | null>(null);
@@ -146,14 +147,39 @@ export function AddAccountForm({
   const userCustomizedServersRef = useRef(false);
   const userSelectedAuthModeRef = useRef(false);
 
+  const copyTextToClipboard = useCallback(
+    async (url: string) => {
+      try {
+        await navigator.clipboard.writeText(url);
+        toast.add({
+          type: "success",
+          title: t("addAccount.oauth.authUrlCopied"),
+        });
+      } catch {
+        // Ignore clipboard failure cleanly.
+      }
+    },
+    [t],
+  );
+
   useEffect(() => {
     const unsubscribe = subscribeOAuthUrlReady((evt) => {
       if (evt.sessionId && evt.sessionId === activeOAuthSessionIdRef.current) {
         setActiveAuthUrl(evt.authUrl);
+        if (pendingAutoCopyAuthUrlRef.current) {
+          pendingAutoCopyAuthUrlRef.current = false;
+          void copyTextToClipboard(evt.authUrl);
+        }
       }
     });
     return () => {
       unsubscribe();
+    };
+  }, [copyTextToClipboard]);
+
+  useEffect(() => {
+    return () => {
+      pendingAutoCopyAuthUrlRef.current = false;
       const sid = activeOAuthSessionIdRef.current;
       activeOAuthSessionIdRef.current = null;
       if (sid && transport.cancelOAuthLogin) {
@@ -519,7 +545,10 @@ export function AddAccountForm({
     }
   }, [effectiveAuthMode, effectiveHelpUrl, formState.email, t, transport]);
 
-  const handleStartOAuth = async () => {
+  const handleStartOAuth = async (options?: {
+    openBrowser?: boolean;
+    autoCopyUrl?: boolean;
+  }) => {
     if (isAuthorizingOAuth || isCreating) {
       return;
     }
@@ -555,6 +584,7 @@ export function AddAccountForm({
         ? crypto.randomUUID()
         : `oauth-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
     activeOAuthSessionIdRef.current = sessionId;
+    pendingAutoCopyAuthUrlRef.current = Boolean(options?.autoCopyUrl);
     setActiveAuthUrl(null);
     try {
       const sanitizedResult = await startOAuthLogin(
@@ -564,6 +594,7 @@ export function AddAccountForm({
           clientIdOverride: trimmedClientId || undefined,
           clientSecretOverride: trimmedClientSecret || undefined,
           sessionId,
+          openBrowser: options?.openBrowser,
         },
         {
           onTokenPayload: (payload) => {
@@ -607,11 +638,14 @@ export function AddAccountForm({
             email: prev.email.trim() ? prev.email : authorizedEmail,
             displayName: prev.displayName.trim()
               ? prev.displayName
-              : (currentDetection?.displayName ??
-                (selectedPreset
-                  ? getLocalizedProviderPresetCopy(selectedPreset.providerId).title
-                  : undefined) ??
-                targetProviderId),
+              : (presetPriority
+                  ? selectedPreset
+                    ? getLocalizedProviderPresetCopy(selectedPreset.providerId).title
+                    : undefined
+                  : (currentDetection?.displayName ??
+                    (selectedPreset
+                      ? getLocalizedProviderPresetCopy(selectedPreset.providerId).title
+                      : undefined))) ?? targetProviderId,
           }));
         }
       } else {
@@ -644,26 +678,22 @@ export function AddAccountForm({
         ),
       );
     } finally {
+      pendingAutoCopyAuthUrlRef.current = false;
       activeOAuthSessionIdRef.current = null;
       setActiveAuthUrl(null);
       tokenBox.value = null;
     }
   };
 
-  const handleCopyAuthUrl = useCallback(async () => {
-    if (!activeAuthUrl) {
+  const handleCopyAuthUrl = async () => {
+    if (activeAuthUrl) {
+      await copyTextToClipboard(activeAuthUrl);
       return;
     }
-    try {
-      await navigator.clipboard.writeText(activeAuthUrl);
-      toast.add({
-        type: "success",
-        title: t("addAccount.oauth.authUrlCopied"),
-      });
-    } catch {
-      // Ignore clipboard failure cleanly.
+    if (!isAuthorizingOAuth) {
+      await handleStartOAuth({ openBrowser: false, autoCopyUrl: true });
     }
-  }, [activeAuthUrl, t]);
+  };
 
   const handleReopenAuthUrl = useCallback(async () => {
     if (!activeAuthUrl) {
@@ -821,8 +851,6 @@ export function AddAccountForm({
     oauthClientSecret: `${baseId}-oauth-client-secret`,
   };
 
-  const canFallbackToAppPassword = supportedAuthModes.includes("appPassword");
-
   return (
     <form
       onSubmit={handleSubmit}
@@ -956,14 +984,11 @@ export function AddAccountForm({
           secretError={fieldErrors.secret}
           isAuthorizing={isAuthorizingOAuth}
           isSubmitting={isCreating}
-          canFallbackToAppPassword={canFallbackToAppPassword}
           onClientIdChange={setClientIdOverride}
           onClientSecretChange={setClientSecretOverride}
           onToggleCustomCredentials={handleToggleCustomCredentials}
           onResetCustomCredentials={handleResetCustomCredentials}
           onStartOAuth={() => void handleStartOAuth()}
-          onFallbackToAppPassword={() => handleSelectAuthMode("appPassword")}
-          onOpenAuthGuide={() => void handleOpenAuthGuide()}
           activeAuthUrl={activeAuthUrl}
           onCopyAuthUrl={() => void handleCopyAuthUrl()}
           onReopenAuthUrl={() => void handleReopenAuthUrl()}

@@ -59,35 +59,71 @@ pub struct MailEventRecord {
 }
 
 impl Storage {
+    /// Check whether an account with the same normalized `(email, provider_id,
+    /// imap_host)` identity already exists, optionally excluding
+    /// `exclude_account_id`.
+    pub fn account_identity_exists(
+        &self,
+        email: &str,
+        provider_id: &str,
+        imap_host: &str,
+        exclude_account_id: Option<&str>,
+    ) -> Result<bool, CoreError> {
+        let found: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT 1
+                 FROM accounts
+                 WHERE LOWER(email) = LOWER(?1)
+                   AND LOWER(provider_id) = LOWER(?2)
+                   AND LOWER(imap_host) = LOWER(?3)
+                   AND (?4 IS NULL OR id != ?4)
+                 LIMIT 1",
+                params![email, provider_id, imap_host, exclude_account_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(found.is_some())
+    }
+
     /// Insert a mail account record.
     pub fn insert_account(
         &self,
         account: &NewAccount,
     ) -> Result<(), CoreError> {
-        self.conn.execute(
-            "INSERT INTO accounts (
-                id, email, display_name, provider_id, auth_mode,
-                credential_ref, imap_host, imap_port, smtp_host, smtp_port,
-                sync_status, last_sync_at, created_at, updated_at
-            ) VALUES (
-                ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?13
-            )",
-            params![
-                account.id,
-                account.email,
-                account.display_name,
-                account.provider_id,
-                account.auth_mode.as_str(),
-                account.credential_ref,
-                account.imap_host,
-                i64::from(account.imap_port),
-                account.smtp_host,
-                i64::from(account.smtp_port),
-                account.sync_status.as_str(),
-                account.last_sync_at,
-                account.created_at,
-            ],
-        )?;
+        self.conn
+            .execute(
+                "INSERT INTO accounts (
+                    id, email, display_name, provider_id, auth_mode,
+                    credential_ref, imap_host, imap_port, smtp_host, smtp_port,
+                    sync_status, last_sync_at, created_at, updated_at
+                ) VALUES (
+                    ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?13
+                )",
+                params![
+                    account.id,
+                    account.email,
+                    account.display_name,
+                    account.provider_id,
+                    account.auth_mode.as_str(),
+                    account.credential_ref,
+                    account.imap_host,
+                    i64::from(account.imap_port),
+                    account.smtp_host,
+                    i64::from(account.smtp_port),
+                    account.sync_status.as_str(),
+                    account.last_sync_at,
+                    account.created_at,
+                ],
+            )
+            .map_err(|err| {
+                map_account_write_error(
+                    err,
+                    &account.email,
+                    &account.provider_id,
+                    &account.imap_host,
+                )
+            })?;
         Ok(())
     }
 
@@ -129,7 +165,15 @@ impl Storage {
                 account.last_sync_at,
                 account.created_at,
             ],
-        )?;
+        )
+        .map_err(|err| {
+            map_account_write_error(
+                err,
+                &account.email,
+                &account.provider_id,
+                &account.imap_host,
+            )
+        })?;
         tx.execute(
             "INSERT INTO audit_logs (
                 id, actor, action, affected_count, os_auth_verified,
@@ -221,7 +265,15 @@ impl Storage {
                 account.last_sync_at,
                 account.created_at,
             ],
-        )?;
+        )
+        .map_err(|err| {
+            map_account_write_error(
+                err,
+                &account.email,
+                &account.provider_id,
+                &account.imap_host,
+            )
+        })?;
         tx.execute(
             "INSERT INTO audit_logs (
                 id, actor, action, affected_count, os_auth_verified,
@@ -304,7 +356,7 @@ impl Storage {
              FROM accounts a
              LEFT JOIN messages m ON m.account_id = a.id
              GROUP BY a.id
-             ORDER BY a.created_at ASC, a.email ASC",
+             ORDER BY a.created_at ASC, a.email ASC, a.provider_id ASC, a.id ASC",
         )?;
         let rows = stmt.query_map([], map_account_summary_row)?;
         rows.collect::<Result<Vec<_>, _>>().map_err(CoreError::from)
@@ -398,27 +450,29 @@ impl Storage {
         updated_at: i64,
     ) -> Result<bool, CoreError> {
         let tx = self.conn.transaction()?;
-        let affected = tx.execute(
-            "UPDATE accounts
-             SET auth_mode = ?2,
-                 imap_host = ?3,
-                 imap_port = ?4,
-                 smtp_host = ?5,
-                 smtp_port = ?6,
-                 sync_status = 'idle',
-                 last_error = NULL,
-                 updated_at = ?7
-             WHERE id = ?1",
-            params![
-                account_id,
-                auth_mode.as_str(),
-                imap_host,
-                i64::from(imap_port),
-                smtp_host,
-                i64::from(smtp_port),
-                updated_at,
-            ],
-        )?;
+        let affected = tx
+            .execute(
+                "UPDATE accounts
+                 SET auth_mode = ?2,
+                     imap_host = ?3,
+                     imap_port = ?4,
+                     smtp_host = ?5,
+                     smtp_port = ?6,
+                     sync_status = 'idle',
+                     last_error = NULL,
+                     updated_at = ?7
+                 WHERE id = ?1",
+                params![
+                    account_id,
+                    auth_mode.as_str(),
+                    imap_host,
+                    i64::from(imap_port),
+                    smtp_host,
+                    i64::from(smtp_port),
+                    updated_at,
+                ],
+            )
+            .map_err(|err| map_account_update_error(err, imap_host))?;
         if affected == 0 {
             return Ok(false);
         }
@@ -483,29 +537,31 @@ impl Storage {
         updated_at: i64,
     ) -> Result<bool, CoreError> {
         let tx = self.conn.transaction()?;
-        let affected = tx.execute(
-            "UPDATE accounts
-             SET display_name = ?2,
-                 auth_mode = ?3,
-                 imap_host = ?4,
-                 imap_port = ?5,
-                 smtp_host = ?6,
-                 smtp_port = ?7,
-                 sync_status = 'idle',
-                 last_error = NULL,
-                 updated_at = ?8
-             WHERE id = ?1",
-            params![
-                account_id,
-                display_name,
-                auth_mode.as_str(),
-                imap_host,
-                i64::from(imap_port),
-                smtp_host,
-                i64::from(smtp_port),
-                updated_at,
-            ],
-        )?;
+        let affected = tx
+            .execute(
+                "UPDATE accounts
+                 SET display_name = ?2,
+                     auth_mode = ?3,
+                     imap_host = ?4,
+                     imap_port = ?5,
+                     smtp_host = ?6,
+                     smtp_port = ?7,
+                     sync_status = 'idle',
+                     last_error = NULL,
+                     updated_at = ?8
+                 WHERE id = ?1",
+                params![
+                    account_id,
+                    display_name,
+                    auth_mode.as_str(),
+                    imap_host,
+                    i64::from(imap_port),
+                    smtp_host,
+                    i64::from(smtp_port),
+                    updated_at,
+                ],
+            )
+            .map_err(|err| map_account_update_error(err, imap_host))?;
         if affected == 0 {
             return Ok(false);
         }
@@ -1285,4 +1341,41 @@ fn map_account_summary_row(
         smtp_host: Some(row.get(11)?),
         smtp_port: u16::try_from(smtp_port_i64).ok(),
     })
+}
+
+fn is_account_identity_constraint(err: &rusqlite::Error) -> bool {
+    if let rusqlite::Error::SqliteFailure(sqlite_err, Some(msg)) = err
+        && sqlite_err.code == rusqlite::ErrorCode::ConstraintViolation
+    {
+        return msg.contains("accounts.email")
+            || msg.contains("accounts.provider_id")
+            || msg.contains("accounts.imap_host");
+    }
+    false
+}
+
+fn map_account_write_error(
+    err: rusqlite::Error,
+    email: &str,
+    provider_id: &str,
+    imap_host: &str,
+) -> CoreError {
+    if is_account_identity_constraint(&err) {
+        return CoreError::Conflict(format!(
+            "mail account `{email}` ({provider_id} / {imap_host}) already exists"
+        ));
+    }
+    CoreError::from(err)
+}
+
+fn map_account_update_error(
+    err: rusqlite::Error,
+    imap_host: &str,
+) -> CoreError {
+    if is_account_identity_constraint(&err) {
+        return CoreError::Conflict(format!(
+            "another mail account already uses IMAP host `{imap_host}` for this address and provider"
+        ));
+    }
+    CoreError::from(err)
 }

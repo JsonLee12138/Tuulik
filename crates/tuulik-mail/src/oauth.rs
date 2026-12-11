@@ -1135,6 +1135,26 @@ pub async fn exchange_authorization_code(
     Ok(tokens)
 }
 
+fn resolve_outlook_token_scope(
+    config: &OAuthProviderConfig,
+    stored_scope: Option<&str>,
+) -> Option<String> {
+    if !config.provider_id.trim().eq_ignore_ascii_case("outlook") {
+        return None;
+    }
+    if let Some(scope) = stored_scope.map(str::trim).filter(|s| !s.is_empty()) {
+        return Some(scope.to_owned());
+    }
+    let joined = config
+        .scopes
+        .iter()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    (!joined.is_empty()).then_some(joined)
+}
+
 /// Exchange an authorization code + PKCE `code_verifier` for an
 /// [`OAuthTokenSet`] and any optional email claim decoded from `id_token`.
 pub async fn exchange_authorization_code_with_id_token(
@@ -1156,6 +1176,9 @@ pub async fn exchange_authorization_code_with_id_token(
         ("redirect_uri".to_owned(), config.redirect_uri.clone()),
         ("code_verifier".to_owned(), pkce.code_verifier().to_owned()),
     ];
+    if let Some(scope) = resolve_outlook_token_scope(config, None) {
+        form.push(("scope".to_owned(), scope));
+    }
     if let Some(secret) = config
         .client_secret
         .as_deref()
@@ -1179,6 +1202,7 @@ pub async fn exchange_authorization_code_with_id_token(
     }
     parse_token_response_with_id_token(
         &resp,
+        None,
         None,
         now_epoch,
         TokenRequestMode::AuthorizationCodeExchange,
@@ -1434,6 +1458,7 @@ pub fn sanitize_oauth_diagnostic_text(
 fn parse_token_response(
     resp: &OAuthHttpResponse,
     previous_refresh_token: Option<&str>,
+    previous_scope: Option<&str>,
     now_epoch: i64,
     mode: TokenRequestMode<'_>,
     known_secrets: &[&str],
@@ -1441,6 +1466,7 @@ fn parse_token_response(
     let (tokens, _) = parse_token_response_with_id_token(
         resp,
         previous_refresh_token,
+        previous_scope,
         now_epoch,
         mode,
         known_secrets,
@@ -1451,6 +1477,7 @@ fn parse_token_response(
 fn parse_token_response_with_id_token(
     resp: &OAuthHttpResponse,
     previous_refresh_token: Option<&str>,
+    previous_scope: Option<&str>,
     now_epoch: i64,
     mode: TokenRequestMode<'_>,
     known_secrets: &[&str],
@@ -1470,6 +1497,18 @@ fn parse_token_response_with_id_token(
             .refresh_token
             .filter(|s| !s.is_empty())
             .or_else(|| previous_refresh_token.map(str::to_owned));
+        let scope = parsed
+            .scope
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .or_else(|| {
+                previous_scope
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+            });
         let email = parsed
             .id_token
             .as_deref()
@@ -1482,7 +1521,7 @@ fn parse_token_response_with_id_token(
                 token_type: parsed
                     .token_type
                     .unwrap_or_else(|| "Bearer".to_owned()),
-                scope: parsed.scope,
+                scope,
             },
             email,
         ));
@@ -1914,6 +1953,11 @@ impl SingleFlightTokenRefresher {
             ("client_id".to_owned(), config.client_id.clone()),
             ("refresh_token".to_owned(), refresh_token.to_owned()),
         ];
+        if let Some(scope) =
+            resolve_outlook_token_scope(config, stored.scope.as_deref())
+        {
+            form.push(("scope".to_owned(), scope));
+        }
         if let Some(secret) = config
             .client_secret
             .as_deref()
@@ -1953,6 +1997,7 @@ impl SingleFlightTokenRefresher {
         match parse_token_response(
             &resp,
             Some(refresh_token),
+            stored.scope.as_deref(),
             now,
             TokenRequestMode::RefreshToken { account_id },
             &known_secrets,

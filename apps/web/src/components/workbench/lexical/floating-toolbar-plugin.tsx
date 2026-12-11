@@ -20,7 +20,7 @@ import {
   UnderlineIcon,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
-import { OPEN_LINK_EDITOR_COMMAND } from "./editor-theme";
+import { OPEN_LINK_EDITOR_COMMAND, type LexicalEditorMode } from "./editor-theme";
 import { ToolbarIconButton } from "./toolbar-tooltip";
 
 interface FloatingToolbarState {
@@ -61,13 +61,16 @@ function isSameFloatingState(
 export interface FloatingTextFormatToolbarPluginProps {
   anchorElem: HTMLElement | null;
   suppressed?: boolean;
+  mode?: LexicalEditorMode;
 }
 
 export const FloatingTextFormatToolbarPlugin = memo(
   function FloatingTextFormatToolbarPlugin({
     anchorElem,
     suppressed,
+    mode = "email",
   }: FloatingTextFormatToolbarPluginProps) {
+    const isPromptMode = mode === "prompt";
     const { t } = useTranslation("composer");
     const [editor] = useLexicalComposerContext();
 
@@ -129,12 +132,14 @@ export const FloatingTextFormatToolbarPlugin = memo(
         isVisible: true,
         isBold: selection.hasFormat("bold"),
         isItalic: selection.hasFormat("italic"),
-        isUnderline: selection.hasFormat("underline"),
+        isUnderline: isPromptMode ? false : selection.hasFormat("underline"),
         isStrikethrough: selection.hasFormat("strikethrough"),
         isCode: selection.hasFormat("code"),
-        isLink: Boolean(
-          $findMatchingParent(anchorNode, (parent) => $isLinkNode(parent)),
-        ),
+        isLink: isPromptMode
+          ? false
+          : Boolean(
+              $findMatchingParent(anchorNode, (parent) => $isLinkNode(parent)),
+            ),
       };
 
       cancelPendingPosition();
@@ -158,7 +163,7 @@ export const FloatingTextFormatToolbarPlugin = memo(
           return;
         }
 
-        const toolbarWidth = 204;
+        const toolbarWidth = isPromptMode ? 140 : 204;
         const rawTop = rect.top - anchorRect.top - 40;
         const clampedTop =
           rawTop < 6 ? rect.bottom - anchorRect.top + 8 : rawTop;
@@ -177,7 +182,7 @@ export const FloatingTextFormatToolbarPlugin = memo(
           isSameFloatingState(prev, nextState) ? prev : nextState,
         );
       });
-    }, [anchorElem, cancelPendingPosition, hideToolbar, suppressed]);
+    }, [anchorElem, cancelPendingPosition, hideToolbar, isPromptMode, suppressed]);
 
     useEffect(() => {
       return mergeRegister(
@@ -227,15 +232,17 @@ export const FloatingTextFormatToolbarPlugin = memo(
         >
           <ItalicIcon className="size-3.5" aria-hidden="true" />
         </ToolbarIconButton>
-        <ToolbarIconButton
-          active={isUnderline}
-          label={t("modal.toolbar.underline")}
-          onClick={() =>
-            editor.dispatchCommand(FORMAT_TEXT_COMMAND, "underline")
-          }
-        >
-          <UnderlineIcon className="size-3.5" aria-hidden="true" />
-        </ToolbarIconButton>
+        {!isPromptMode && (
+          <ToolbarIconButton
+            active={isUnderline}
+            label={t("modal.toolbar.underline")}
+            onClick={() =>
+              editor.dispatchCommand(FORMAT_TEXT_COMMAND, "underline")
+            }
+          >
+            <UnderlineIcon className="size-3.5" aria-hidden="true" />
+          </ToolbarIconButton>
+        )}
         <ToolbarIconButton
           active={isStrikethrough}
           label={t("modal.toolbar.strikethrough")}
@@ -252,15 +259,17 @@ export const FloatingTextFormatToolbarPlugin = memo(
         >
           <Code2Icon className="size-3.5" aria-hidden="true" />
         </ToolbarIconButton>
-        <ToolbarIconButton
-          active={isLink}
-          label={t("modal.toolbar.link")}
-          onClick={() =>
-            editor.dispatchCommand(OPEN_LINK_EDITOR_COMMAND, undefined)
-          }
-        >
-          <LinkIcon className="size-3.5" aria-hidden="true" />
-        </ToolbarIconButton>
+        {!isPromptMode && (
+          <ToolbarIconButton
+            active={isLink}
+            label={t("modal.toolbar.link")}
+            onClick={() =>
+              editor.dispatchCommand(OPEN_LINK_EDITOR_COMMAND, undefined)
+            }
+          >
+            <LinkIcon className="size-3.5" aria-hidden="true" />
+          </ToolbarIconButton>
+        )}
       </div>,
       anchorElem,
     );

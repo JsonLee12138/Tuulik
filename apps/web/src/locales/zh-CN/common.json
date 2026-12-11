@@ -32,7 +32,7 @@
     "custom": "自定义邮局"
   },
   "authModes": {
-    "oauth2Pkce": "OAuth2 (PKCE) / 应用密码",
+    "oauth2Pkce": "浏览器授权登录",
     "appPassword": "客户端授权码",
     "basicTls": "基础 TLS 密码"
   },

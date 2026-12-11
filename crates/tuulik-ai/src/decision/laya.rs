@@ -77,6 +77,7 @@ impl LayaSidecarSlot {
             loopback_only: true,
             require_https_for_remote: false,
             max_response_bytes: MAX_HTTP_RESPONSE_BYTES,
+            ..HttpRequestPolicy::default()
         }
     }
 

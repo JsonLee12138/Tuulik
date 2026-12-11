@@ -6,10 +6,10 @@ use uuid::Uuid;
 
 use super::accounts::AccountSyncRecord;
 use super::{Storage, parse_db_enum};
-use crate::domain::{AuthMode, SyncStatus};
-use crate::dto_phase3::{
+use crate::bell::{
     FailedReplyDraftDto, SendQuickReplyRequest, SendQuickReplyResponseDto,
 };
+use crate::domain::{AuthMode, SyncStatus};
 use crate::error::CoreError;
 use crate::service::validate_message_id;
 use crate::triage::compute_subject_fingerprint;

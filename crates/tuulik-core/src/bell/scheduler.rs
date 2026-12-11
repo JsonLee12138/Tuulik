@@ -9,12 +9,12 @@ use super::digest_buffer::{
     DigestBufferItem, PendingDigestRow, build_digest_batch_payload,
     build_digest_summary_payload,
 };
+use super::dto::{NotificationPolicyDto, parse_hhmm_minutes};
 use crate::adapters::{
     DigestBatchPayload, NotificationPayload, NotificationSink,
     NotificationTarget, NotificationTargetKind,
 };
 use crate::domain::Urgency;
-use crate::dto_phase3::{NotificationPolicyDto, parse_hhmm_minutes};
 use crate::error::CoreError;
 use crate::storage::Storage;
 use crate::triage::HIGH_CONFIDENCE_OTP_THRESHOLD;

@@ -2,7 +2,44 @@
 //! Flutter FFI/RPC bindings.
 //!
 //! All externally serialized payloads enforce `camelCase` field names in
-//! strict alignment with `docs/ARCHITECTURE_DECISIONS.md` (Day-1 Contract).
+//! strict alignment with `docs/ARCHITECTURE_DECISIONS.md`.
+
+pub mod account;
+pub mod ai;
+pub mod compose;
+pub mod mail;
+
+pub use self::account::{
+    CancelOAuthLoginRequest, CancelOAuthLoginResponseDto, DeleteAccountRequest,
+    DeleteAccountResponseDto, OAuthLoginStatus, ReauthorizeAccountRequest,
+    StartOAuthLoginRequest, StartOAuthLoginResponseDto,
+    TestAccountConnectionRequest, TestAccountConnectionResponseDto,
+    UpdateAccountRequest,
+};
+pub use self::ai::{
+    AiEngineConfigDto, AiRoutingStatusDto, AiSlotKind,
+    CancelLayaDownloadResponseDto, CliPreset, DEFAULT_AI_CONFIDENCE_THRESHOLD,
+    DEFAULT_GENERATIVE_ENDPOINT, DEFAULT_GENERATIVE_MODEL,
+    DEFAULT_LAYA_ENDPOINT, DEFAULT_LAYA_MODEL, DecisionSlotConfigDto,
+    DecisionSlotProvider, DeleteLayaModelResponseDto, DownloadLayaModelRequest,
+    DownloadLayaModelResponseDto, GenerativeSlotConfigDto,
+    GenerativeSlotProvider, LayaMirrorSource, LayaModelVariant,
+    LayaRuntimeStatusDto, ListAiModelsRequest, ListAiModelsResponseDto,
+    ProbeAiSlotRequest, ProbeAiSlotResponseDto, validate_ai_engine_config,
+    validate_http_or_https_endpoint, validate_loopback_http_endpoint,
+};
+pub use self::compose::{
+    ComposeAttachmentDto, ComposeDraftDto, DeleteComposeDraftRequest,
+    DeleteComposeDraftResponseDto, DownloadAttachmentRequest,
+    DownloadAttachmentResponseDto, SaveComposeDraftRequest, SendMailRequest,
+    SendMailResponseDto,
+};
+pub use self::mail::{
+    AccountFolderCountsDto, BatchItemErrorDto, FolderCountsDto,
+    GetFolderCountsRequest, MarkNotSpamRequest, MessageBatchActionStatus,
+    MessageFolderActionResponseDto, ReportSpamRequest, RestoreMessagesRequest,
+    SetMessageStarredRequest, SetMessageStarredResponseDto,
+};
 
 use std::fmt;
 
@@ -397,22 +434,6 @@ pub struct ApprovalProposalSummaryDto {
     pub scheduled_window: Option<String>,
 }
 
-/// Day-1 Contract #5: `get_ai_routing_status`.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AiRoutingStatusDto {
-    pub decision_provider: String,
-    pub generative_provider: String,
-    pub l0_hit_rate_30d: f64,
-    pub ai_calls_30d: u64,
-    #[serde(default)]
-    pub prompt_tokens_30d: u64,
-    #[serde(default)]
-    pub completion_tokens_30d: u64,
-    #[serde(default)]
-    pub total_tokens_30d: u64,
-}
-
 /// Day-2 Credentials Contract: sanitized credential summary returned by
 /// `list_credentials` and `save_credential`.
 ///
@@ -634,6 +655,8 @@ pub struct MarkMessageReadResponseDto {
 #[serde(rename_all = "camelCase")]
 pub struct DetectMailProviderRequest {
     pub email: String,
+    #[serde(default)]
+    pub provider_id: Option<String>,
 }
 
 /// Phase 2 Contract #2 request payload: `create_account`.

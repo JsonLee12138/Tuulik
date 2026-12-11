@@ -502,6 +502,7 @@ impl DaemonBridge for HangingShutdownBridge {
     fn detect_mail_provider(
         &self,
         _email: &str,
+        _provider_id: Option<&str>,
     ) -> Result<ProviderDetectionDto, String> {
         Err("unused".to_owned())
     }
@@ -628,6 +629,12 @@ impl DaemonBridge for HangingShutdownBridge {
         &self,
         _run_id: &str,
     ) -> Result<tuulik_core::RollbackDistillationRunResponseDto, String> {
+        Err("unused".to_owned())
+    }
+    fn update_user_profile_prompt(
+        &self,
+        _req: &tuulik_core::UpdateUserProfilePromptRequest,
+    ) -> Result<tuulik_core::UpdateUserProfilePromptResponseDto, String> {
         Err("unused".to_owned())
     }
     fn plan_cleanup(
@@ -821,7 +828,7 @@ fn app_state_forwards_all_seven_phase2_commands_and_mail_protocol_over_live_ipc(
 
     // 1. detect_mail_provider
     let detected = state
-        .detect_mail_provider("dev@163.com")
+        .detect_mail_provider("dev@163.com", None)
         .expect("detect_mail_provider");
     assert_eq!(detected.provider_id, "netease_163");
     assert!(detected.requires_rfc2971_id);
@@ -1262,7 +1269,7 @@ fn app_state_forwards_all_eight_phase3a_commands_over_live_ipc() {
 }
 
 #[test]
-fn app_state_forwards_all_nine_phase3b_4a_commands_over_live_ipc() {
+fn app_state_forwards_analytics_distillation_cleanup_commands_over_live_ipc() {
     use tuulik_core::{
         ApprovalDecisionDto, BatchApprovalResultStatus, CleanupAction,
         CleanupExecutionStatus, CleanupScope, CoreError, DistillationTier,
@@ -1407,6 +1414,16 @@ fn app_state_forwards_all_nine_phase3b_4a_commands_over_live_ipc() {
         .rollback_distillation_run(&run.id)
         .expect("rollback_distillation_run");
     assert!(rb.rolled_back);
+    let updated_profile = state
+        .update_user_profile_prompt("- 重要账单优先归入财务".to_owned())
+        .expect("update_user_profile_prompt");
+    assert_eq!(
+        updated_profile
+            .active_profile
+            .as_ref()
+            .map(|p| p.prompt_text.as_str()),
+        Some("- 重要账单优先归入财务")
+    );
 
     // 6. plan_cleanup
     let plan = state
@@ -1569,7 +1586,7 @@ fn embedded_daemon_bridge_dispatches_in_process_shares_ipc_v2_and_refuses_lock_c
 
     // 3. In-process AppState commands dispatch directly on EmbeddedDaemonBridge.
     let detected = state
-        .detect_mail_provider("alice@qq.com")
+        .detect_mail_provider("alice@qq.com", None)
         .expect("detect qq");
     assert!(
         detected
@@ -1711,10 +1728,12 @@ fn embedded_daemon_bridge_dispatches_in_process_shares_ipc_v2_and_refuses_lock_c
     let oauth_req = state
         .start_oauth_login(&StartOAuthLoginRequest {
             provider_id: "gmail".to_owned(),
+            account_id: None,
             email_hint: None,
             client_id_override: None,
             client_secret_override: None,
             session_id: None,
+            open_browser: None,
         })
         .expect("oauth clientIdRequired");
     assert_eq!(oauth_req.status, OAuthLoginStatus::ClientIdRequired);
@@ -1871,10 +1890,12 @@ async fn embedded_bridge_live_executors_inside_spawn_blocking_never_panic() {
     let oauth = tokio::task::spawn_blocking(move || {
         b3.start_oauth_login(&StartOAuthLoginRequest {
             provider_id: provider_for_oauth.to_owned(),
+            account_id: None,
             email_hint: None,
             client_id_override: None,
             client_secret_override: None,
             session_id: None,
+            open_browser: None,
         })
     })
     .await

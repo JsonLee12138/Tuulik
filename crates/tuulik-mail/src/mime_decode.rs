@@ -395,8 +395,19 @@ pub fn parse_cn_tolerant_message(
                 ),
             };
             if !recovered.trim().is_empty() {
-                env.snippet = make_snippet(&recovered);
-                env.body_text = recovered;
+                let is_html = top_ct.as_deref().is_some_and(|ct| {
+                    ct.to_ascii_lowercase().contains("text/html")
+                });
+                let plain = if is_html {
+                    if env.body_html.is_none() {
+                        env.body_html = Some(recovered.clone());
+                    }
+                    tuulik_core::strip_html_to_plain_text(&recovered)
+                } else {
+                    recovered
+                };
+                env.snippet = make_snippet(&plain);
+                env.body_text = plain;
             }
         }
     }
@@ -919,4 +930,30 @@ pub fn extract_attachment_from_rfc5322(
     Err(crate::error::MailError::Encoding(format!(
         "attachment `{attachment_id}` not found in RFC 5322 message"
     )))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn html_only_email_strips_style_head_and_single_part_gbk_html_strips_tags()
+    {
+        let html_only = b"From: promo@shop.example\r\nSubject: Weekend Deal\r\nContent-Type: text/html; charset=utf-8\r\n\r\n<html><head><style>body{margin:0;font-family:Arial;}</style></head><body><p>50% off today only</p></body></html>";
+        let env = parse_cn_tolerant_message(html_only, None);
+        assert_eq!(env.body_text.trim(), "50% off today only");
+        assert!(!env.body_text.contains("font-family"));
+
+        // Single-part GBK HTML where `mail-parser` leaves U+FFFD or bare bytes
+        // recovered by fallback charset must still strip HTML & `<style>`.
+        let gbk_html = b"From: bill@cn.example\r\nSubject: Bill\r\nContent-Type: text/html; charset=gbk\r\n\r\n<html><head><style>.a{color:red;}</style></head><body><p>\xB6\xD4\xD5\xCB\xB5\xA5\xD2\xD1\xC9\xFA\xB3\xC9</p></body></html>";
+        let env_gbk = parse_cn_tolerant_message(gbk_html, Some("gbk"));
+        assert!(
+            env_gbk.body_text.contains("对账单已生成"),
+            "got body_text: {}",
+            env_gbk.body_text
+        );
+        assert!(!env_gbk.body_text.contains("<style>"));
+        assert!(!env_gbk.body_text.contains("color:red"));
+    }
 }

@@ -10,6 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use uuid::Uuid;
 
+use super::dto::DistillationRunSummaryDto;
 use super::{
     DAILY_MIN_CONFIDENCE, DAILY_MIN_SAMPLES, DistillApprovalSpec,
     DistillProposalSpec, DistillationApprovalPayload,
@@ -17,15 +18,16 @@ use super::{
     SECONDS_PER_DAY, category_default_urgency_tx, enqueue_distill_approval_tx,
     has_enabled_matching_rule, insert_completed_run_tx,
     insert_distill_proposal_tx, insert_distilled_rule_tx,
-    insert_running_run_tx, is_high_risk_rule_change, is_multipurpose_in_30d_tx,
-    is_zh_locale, load_analysis_rows_in_window, load_enabled_rules_tx,
+    insert_running_run_tx, is_high_risk_rule_change,
+    is_multipurpose_automated_sender, is_multipurpose_in_30d_tx,
+    is_public_or_platform_domain, is_zh_locale, load_analysis_rows_in_window,
+    load_enabled_rules_tx,
 };
 use crate::approval::BatchedApprovalPolicy;
 use crate::domain::{
     ApprovalKind, DistillationTier, RuleMatchType, RuleSource, TriageSource,
     Urgency,
 };
-use crate::dto_phase3b_4a::DistillationRunSummaryDto;
 use crate::error::CoreError;
 use crate::storage::Storage;
 
@@ -94,10 +96,11 @@ impl Storage {
             }
         }
 
-        let mut handled_senders: BTreeSet<String> = BTreeSet::new();
+        let mut handled_message_ids: BTreeSet<String> = BTreeSet::new();
 
-        // 1. Sender candidates.
-        for (sender, bucket) in &sender_buckets {
+        // 1. List-Id candidates FIRST (dedicated mailing lists / channels are
+        //    safe to auto-solidify when low-risk and single-purpose).
+        for (list_id, bucket) in &list_buckets {
             if let Some(ConsistentBucketEval {
                 category_id: cat,
                 urgency: urg,
@@ -105,154 +108,6 @@ impl Storage {
                 historical_urgencies: hist_urgs,
                 sample_ids,
             }) = evaluate_consistent_bucket(bucket, DAILY_MIN_SAMPLES)
-            {
-                if is_multipurpose_in_30d_tx(
-                    &tx,
-                    RuleMatchType::Sender,
-                    sender,
-                    since_30d,
-                    now_secs,
-                )? {
-                    blocked_multipurpose =
-                        blocked_multipurpose.saturating_add(1);
-                    handled_senders.insert(sender.clone());
-                    continue;
-                }
-                let sample_domain =
-                    bucket.first().map(|r| r.from_domain.as_str());
-                if has_enabled_matching_rule(
-                    &enabled_rules,
-                    RuleMatchType::Sender,
-                    sender,
-                    Some(sender),
-                    sample_domain,
-                    None,
-                    None,
-                ) {
-                    handled_senders.insert(sender.clone());
-                    continue;
-                }
-
-                let Some(cat_default_urg) =
-                    category_default_urgency_tx(&tx, &cat)?
-                else {
-                    continue;
-                };
-
-                if is_high_risk_rule_change(
-                    &cat,
-                    urg,
-                    cat_default_urg,
-                    &hist_urgs,
-                    None,
-                ) {
-                    let title = format!(
-                        "Daily distillation: sender `{sender}` -> {cat} ({})",
-                        urg.as_str()
-                    );
-                    let summary = format!(
-                        "High-risk rule proposal for `{sender}` ({} samples, avg confidence {avg_conf:.2}) -> {cat}/{}",
-                        bucket.len(),
-                        urg.as_str()
-                    );
-                    let mut payload = DistillationApprovalPayload {
-                        proposal_type: "add_l0".to_owned(),
-                        distillation_proposal_id: String::new(),
-                        run_id: run_id.clone(),
-                        match_type: Some(RuleMatchType::Sender),
-                        match_value: Some(sender.clone()),
-                        account_scope: None,
-                        target_category_id: Some(cat.clone()),
-                        target_urgency: Some(urg),
-                        rule_id: None,
-                        sender_email: Some(sender.clone()),
-                        message_id: sample_ids.first().cloned(),
-                        sample_message_ids: sample_ids,
-                    };
-                    let app_id = enqueue_distill_approval_tx(
-                        &tx,
-                        &DistillApprovalSpec {
-                            approval_policy,
-                            current_hhmm,
-                            now_secs,
-                            kind: ApprovalKind::HighRiskRuleChange,
-                            title: &title,
-                            affected_count: bucket.len() as u32,
-                            tier: DistillationTier::Daily,
-                            action_type: "add_l0",
-                            summary: &summary,
-                        },
-                        &mut payload,
-                    )?;
-                    if !app_id.is_empty() {
-                        rollback.queued_approval_ids.push(app_id);
-                        proposals_queued = proposals_queued.saturating_add(1);
-                    }
-                } else {
-                    let rule_id = insert_distilled_rule_tx(
-                        &tx,
-                        &NewDistilledRuleSpec {
-                            match_type: RuleMatchType::Sender,
-                            match_value: sender,
-                            account_scope: None,
-                            target_category_id: &cat,
-                            urgency_override: urg,
-                            source: RuleSource::DailyDistill,
-                            priority: 100,
-                            run_id: &run_id,
-                            now_secs,
-                        },
-                    )?;
-                    let payload_json = serde_json::json!({
-                        "ruleId": rule_id,
-                        "matchType": "sender",
-                        "matchValue": sender,
-                        "targetCategoryId": cat,
-                        "targetUrgency": urg,
-                        "sampleMessageIds": sample_ids,
-                    })
-                    .to_string();
-                    insert_distill_proposal_tx(
-                        &tx,
-                        &DistillProposalSpec {
-                            run_id: &run_id,
-                            tier: DistillationTier::Daily,
-                            action_type: "add_l0",
-                            summary: &format!(
-                                "Auto-solidified sender rule `{sender}` -> {cat}/{}",
-                                urg.as_str()
-                            ),
-                            payload_json: &payload_json,
-                            status: "auto_applied",
-                            now_secs,
-                        },
-                    )?;
-                    rollback.created_rule_ids.push(rule_id);
-                    rules_created = rules_created.saturating_add(1);
-                    enabled_rules = load_enabled_rules_tx(&tx)?;
-                }
-                handled_senders.insert(sender.clone());
-            }
-        }
-
-        // 2. List-Id candidates (for messages not already covered by a sender
-        //    rule).
-        for (list_id, bucket) in &list_buckets {
-            let remaining: Vec<&LedgerAnalysisRow> = bucket
-                .iter()
-                .copied()
-                .filter(|r| {
-                    !handled_senders
-                        .contains(&r.from_email.trim().to_ascii_lowercase())
-                })
-                .collect();
-            if let Some(ConsistentBucketEval {
-                category_id: cat,
-                urgency: urg,
-                avg_confidence: avg_conf,
-                historical_urgencies: hist_urgs,
-                sample_ids,
-            }) = evaluate_consistent_bucket(&remaining, DAILY_MIN_SAMPLES)
             {
                 if is_multipurpose_in_30d_tx(
                     &tx,
@@ -274,6 +129,9 @@ impl Storage {
                     Some(list_id),
                     None,
                 ) {
+                    for row in bucket {
+                        handled_message_ids.insert(row.message_id.clone());
+                    }
                     continue;
                 }
                 let Some(cat_default_urg) =
@@ -295,7 +153,7 @@ impl Storage {
                     );
                     let summary = format!(
                         "High-risk List-Id proposal `{list_id}` ({} samples, avg confidence {avg_conf:.2})",
-                        remaining.len()
+                        bucket.len()
                     );
                     let mut payload = DistillationApprovalPayload {
                         proposal_type: "add_l0".to_owned(),
@@ -319,7 +177,7 @@ impl Storage {
                             now_secs,
                             kind: ApprovalKind::HighRiskRuleChange,
                             title: &title,
-                            affected_count: remaining.len() as u32,
+                            affected_count: bucket.len() as u32,
                             tier: DistillationTier::Daily,
                             action_type: "add_l0",
                             summary: &summary,
@@ -373,23 +231,136 @@ impl Storage {
                     rules_created = rules_created.saturating_add(1);
                     enabled_rules = load_enabled_rules_tx(&tx)?;
                 }
-                for row in &remaining {
-                    handled_senders
-                        .insert(row.from_email.trim().to_ascii_lowercase());
+                for row in bucket {
+                    handled_message_ids.insert(row.message_id.clone());
                 }
             }
         }
 
-        // 3. Domain candidates (for domains with >= 2 distinct senders not
-        //    already handled by sender rules).
-        for (domain, bucket) in &domain_buckets {
+        // 2. Sender candidates (NEVER auto-solidified silently; automated &
+        //    public/platform senders or multi-subject senders are blocked, and
+        //    homogeneous single-purpose senders go to `approval_queue`).
+        for (sender, bucket) in &sender_buckets {
+            if is_multipurpose_automated_sender(sender) {
+                blocked_multipurpose = blocked_multipurpose.saturating_add(1);
+                continue;
+            }
             let remaining: Vec<&LedgerAnalysisRow> = bucket
                 .iter()
                 .copied()
-                .filter(|r| {
-                    !handled_senders
-                        .contains(&r.from_email.trim().to_ascii_lowercase())
-                })
+                .filter(|r| !handled_message_ids.contains(&r.message_id))
+                .collect();
+            if let Some(ConsistentBucketEval {
+                category_id: cat,
+                urgency: urg,
+                avg_confidence: avg_conf,
+                historical_urgencies: _,
+                sample_ids,
+            }) = evaluate_consistent_bucket(&remaining, DAILY_MIN_SAMPLES)
+            {
+                if is_multipurpose_in_30d_tx(
+                    &tx,
+                    RuleMatchType::Sender,
+                    sender,
+                    since_30d,
+                    now_secs,
+                )? {
+                    blocked_multipurpose =
+                        blocked_multipurpose.saturating_add(1);
+                    continue;
+                }
+                // Require subject-template homogeneity so mixed-topic senders
+                // are never proposed as bare sender rules.
+                let distinct_fps: BTreeSet<&str> = remaining
+                    .iter()
+                    .map(|r| r.subject_fingerprint.trim())
+                    .filter(|fp| !fp.is_empty())
+                    .collect();
+                if distinct_fps.len() >= 2 {
+                    blocked_multipurpose =
+                        blocked_multipurpose.saturating_add(1);
+                    continue;
+                }
+                let sample_domain =
+                    remaining.first().map(|r| r.from_domain.as_str());
+                if has_enabled_matching_rule(
+                    &enabled_rules,
+                    RuleMatchType::Sender,
+                    sender,
+                    Some(sender),
+                    sample_domain,
+                    None,
+                    None,
+                ) {
+                    for row in &remaining {
+                        handled_message_ids.insert(row.message_id.clone());
+                    }
+                    continue;
+                }
+
+                if category_default_urgency_tx(&tx, &cat)?.is_none() {
+                    continue;
+                }
+
+                let title = format!(
+                    "Daily distillation: sender `{sender}` -> {cat} ({})",
+                    urg.as_str()
+                );
+                let summary = format!(
+                    "Sender L0 rule proposal for `{sender}` ({} samples, avg confidence {avg_conf:.2}) -> {cat}/{}",
+                    remaining.len(),
+                    urg.as_str()
+                );
+                let mut payload = DistillationApprovalPayload {
+                    proposal_type: "add_l0".to_owned(),
+                    distillation_proposal_id: String::new(),
+                    run_id: run_id.clone(),
+                    match_type: Some(RuleMatchType::Sender),
+                    match_value: Some(sender.clone()),
+                    account_scope: None,
+                    target_category_id: Some(cat),
+                    target_urgency: Some(urg),
+                    rule_id: None,
+                    sender_email: Some(sender.clone()),
+                    message_id: sample_ids.first().cloned(),
+                    sample_message_ids: sample_ids,
+                };
+                let app_id = enqueue_distill_approval_tx(
+                    &tx,
+                    &DistillApprovalSpec {
+                        approval_policy,
+                        current_hhmm,
+                        now_secs,
+                        kind: ApprovalKind::HighRiskRuleChange,
+                        title: &title,
+                        affected_count: remaining.len() as u32,
+                        tier: DistillationTier::Daily,
+                        action_type: "add_l0",
+                        summary: &summary,
+                    },
+                    &mut payload,
+                )?;
+                if !app_id.is_empty() {
+                    rollback.queued_approval_ids.push(app_id);
+                    proposals_queued = proposals_queued.saturating_add(1);
+                }
+                for row in &remaining {
+                    handled_message_ids.insert(row.message_id.clone());
+                }
+            }
+        }
+
+        // 3. Domain candidates (for non-public domains with >= 2 distinct
+        //    senders not already handled; always queued for user approval).
+        for (domain, bucket) in &domain_buckets {
+            if is_public_or_platform_domain(domain) {
+                blocked_multipurpose = blocked_multipurpose.saturating_add(1);
+                continue;
+            }
+            let remaining: Vec<&LedgerAnalysisRow> = bucket
+                .iter()
+                .copied()
+                .filter(|r| !handled_message_ids.contains(&r.message_id))
                 .collect();
             let distinct_senders: BTreeSet<String> = remaining
                 .iter()
@@ -402,7 +373,7 @@ impl Storage {
                 category_id: cat,
                 urgency: urg,
                 avg_confidence: avg_conf,
-                historical_urgencies: hist_urgs,
+                historical_urgencies: _,
                 sample_ids,
             }) = evaluate_consistent_bucket(&remaining, DAILY_MIN_SAMPLES)
             {
@@ -428,106 +399,53 @@ impl Storage {
                 ) {
                     continue;
                 }
-                let Some(cat_default_urg) =
-                    category_default_urgency_tx(&tx, &cat)?
-                else {
+                if category_default_urgency_tx(&tx, &cat)?.is_none() {
                     continue;
-                };
+                }
 
-                if is_high_risk_rule_change(
-                    &cat,
-                    urg,
-                    cat_default_urg,
-                    &hist_urgs,
-                    None,
-                ) {
-                    let title = format!(
-                        "Daily distillation: domain `{domain}` -> {cat} ({})",
-                        urg.as_str()
-                    );
-                    let summary = format!(
-                        "High-risk domain proposal `{domain}` ({} samples, avg confidence {avg_conf:.2})",
-                        remaining.len()
-                    );
-                    let mut payload = DistillationApprovalPayload {
-                        proposal_type: "add_l0".to_owned(),
-                        distillation_proposal_id: String::new(),
-                        run_id: run_id.clone(),
-                        match_type: Some(RuleMatchType::Domain),
-                        match_value: Some(domain.clone()),
-                        account_scope: None,
-                        target_category_id: Some(cat),
-                        target_urgency: Some(urg),
-                        rule_id: None,
-                        sender_email: None,
-                        message_id: sample_ids.first().cloned(),
-                        sample_message_ids: sample_ids,
-                    };
-                    let app_id = enqueue_distill_approval_tx(
-                        &tx,
-                        &DistillApprovalSpec {
-                            approval_policy,
-                            current_hhmm,
-                            now_secs,
-                            kind: ApprovalKind::HighRiskRuleChange,
-                            title: &title,
-                            affected_count: remaining.len() as u32,
-                            tier: DistillationTier::Daily,
-                            action_type: "add_l0",
-                            summary: &summary,
-                        },
-                        &mut payload,
-                    )?;
-                    if !app_id.is_empty() {
-                        rollback.queued_approval_ids.push(app_id);
-                        proposals_queued = proposals_queued.saturating_add(1);
-                    }
-                } else {
-                    let rule_id = insert_distilled_rule_tx(
-                        &tx,
-                        &NewDistilledRuleSpec {
-                            match_type: RuleMatchType::Domain,
-                            match_value: domain,
-                            account_scope: None,
-                            target_category_id: &cat,
-                            urgency_override: urg,
-                            source: RuleSource::DailyDistill,
-                            priority: 90,
-                            run_id: &run_id,
-                            now_secs,
-                        },
-                    )?;
-                    let payload_json = serde_json::json!({
-                        "ruleId": rule_id,
-                        "matchType": "domain",
-                        "matchValue": domain,
-                        "targetCategoryId": cat,
-                        "targetUrgency": urg,
-                        "sampleMessageIds": sample_ids,
-                    })
-                    .to_string();
-                    insert_distill_proposal_tx(
-                        &tx,
-                        &DistillProposalSpec {
-                            run_id: &run_id,
-                            tier: DistillationTier::Daily,
-                            action_type: "add_l0",
-                            summary: &format!(
-                                "Auto-solidified domain rule `{domain}` -> {cat}/{}",
-                                urg.as_str()
-                            ),
-                            payload_json: &payload_json,
-                            status: "auto_applied",
-                            now_secs,
-                        },
-                    )?;
-                    rollback.created_rule_ids.push(rule_id);
-                    rules_created = rules_created.saturating_add(1);
-                    enabled_rules = load_enabled_rules_tx(&tx)?;
+                let title = format!(
+                    "Daily distillation: domain `{domain}` -> {cat} ({})",
+                    urg.as_str()
+                );
+                let summary = format!(
+                    "Domain L0 rule proposal `{domain}` ({} samples, avg confidence {avg_conf:.2})",
+                    remaining.len()
+                );
+                let mut payload = DistillationApprovalPayload {
+                    proposal_type: "add_l0".to_owned(),
+                    distillation_proposal_id: String::new(),
+                    run_id: run_id.clone(),
+                    match_type: Some(RuleMatchType::Domain),
+                    match_value: Some(domain.clone()),
+                    account_scope: None,
+                    target_category_id: Some(cat),
+                    target_urgency: Some(urg),
+                    rule_id: None,
+                    sender_email: None,
+                    message_id: sample_ids.first().cloned(),
+                    sample_message_ids: sample_ids,
+                };
+                let app_id = enqueue_distill_approval_tx(
+                    &tx,
+                    &DistillApprovalSpec {
+                        approval_policy,
+                        current_hhmm,
+                        now_secs,
+                        kind: ApprovalKind::HighRiskRuleChange,
+                        title: &title,
+                        affected_count: remaining.len() as u32,
+                        tier: DistillationTier::Daily,
+                        action_type: "add_l0",
+                        summary: &summary,
+                    },
+                    &mut payload,
+                )?;
+                if !app_id.is_empty() {
+                    rollback.queued_approval_ids.push(app_id);
+                    proposals_queued = proposals_queued.saturating_add(1);
                 }
                 for row in &remaining {
-                    handled_senders
-                        .insert(row.from_email.trim().to_ascii_lowercase());
+                    handled_message_ids.insert(row.message_id.clone());
                 }
             }
         }

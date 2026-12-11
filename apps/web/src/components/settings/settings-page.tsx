@@ -185,7 +185,9 @@ export function SettingsPage({
               </p>
             </div>
 
-            {activeTab === "general" && <GeneralSettingsPanel />}
+            {activeTab === "general" && (
+              <GeneralSettingsPanel onStartOnboardingTour={onReturnToInbox} />
+            )}
             {activeTab === "accounts" && <AccountsSettingsPanel />}
             {activeTab === "credentials" && <CredentialsPanel headingLevel={2} />}
             {activeTab === "ai" && (

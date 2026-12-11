@@ -4,15 +4,13 @@
 use serde::{Deserialize, Serialize};
 
 use crate::approval::ApprovalPolicyDto;
+use crate::cleanup::{CleanupAction, CleanupMessageErrorDto, MutationAction};
 use crate::domain::{ApprovalKind, ApprovalSource, ApprovalStatus, Urgency};
 use crate::dto::{AccountSummaryDto, MessageSearchHitDto};
-use crate::dto_phase3::{
+use crate::error::CoreError;
+use crate::triage::{
     CorrectionMemorySummaryDto, HardRuleMatchType, HardRuleSummaryDto,
 };
-use crate::dto_phase3b_4a::{
-    CleanupAction, CleanupMessageErrorDto, MutationAction,
-};
-use crate::error::CoreError;
 
 /// Structured MCP tool / backend error preserving a machine-readable uppercase
 /// error code alongside a human-readable diagnostic message.

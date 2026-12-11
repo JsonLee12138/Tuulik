@@ -579,4 +579,99 @@ mod tests {
             );
         }
     }
+
+    #[derive(Debug)]
+    struct StubAuthRunner {
+        outcome: Result<bool, &'static str>,
+        calls: AtomicUsize,
+    }
+
+    impl StubAuthRunner {
+        const fn allow() -> Self {
+            Self {
+                outcome: Ok(true),
+                calls: AtomicUsize::new(0),
+            }
+        }
+
+        const fn deny() -> Self {
+            Self {
+                outcome: Ok(false),
+                calls: AtomicUsize::new(0),
+            }
+        }
+
+        const fn error() -> Self {
+            Self {
+                outcome: Err("auth prompt timed out"),
+                calls: AtomicUsize::new(0),
+            }
+        }
+
+        fn call_count(&self) -> usize {
+            self.calls.load(Ordering::Acquire)
+        }
+    }
+
+    impl OsAuthCommandRunner for StubAuthRunner {
+        fn execute(
+            &self,
+            _plan: &OsAuthCommandPlan,
+        ) -> Result<bool, CoreError> {
+            self.calls.fetch_add(1, Ordering::AcqRel);
+            match self.outcome {
+                Ok(val) => Ok(val),
+                Err(msg) => Err(CoreError::Adapter(msg.to_owned())),
+            }
+        }
+    }
+
+    #[test]
+    fn desktop_os_auth_verifier_with_mock_runner_enforces_gui_and_fail_closed()
+    {
+        let challenge = OsAuthChallenge {
+            title: "Expunge".to_owned(),
+            reason: "Permanent delete".to_owned(),
+            affected_count: 2,
+        };
+
+        let mut gui_linux =
+            DesktopEnv::for_test(DesktopOs::Linux, AppChannel::compiled());
+        gui_linux.display = Some(":0".to_owned());
+        gui_linux.username = Some("alex".to_owned());
+        let allow_runner = Arc::new(StubAuthRunner::allow());
+        let verifier_allow = DesktopOsAuthVerifier::with_runner(
+            gui_linux.clone(),
+            allow_runner.clone(),
+        );
+        assert!(verifier_allow.verify(&challenge).expect("allow"));
+        assert_eq!(allow_runner.call_count(), 1);
+
+        let deny_runner = Arc::new(StubAuthRunner::deny());
+        let verifier_deny = DesktopOsAuthVerifier::with_runner(
+            gui_linux.clone(),
+            deny_runner.clone(),
+        );
+        assert!(!verifier_deny.verify(&challenge).expect("deny"));
+        assert_eq!(deny_runner.call_count(), 1);
+
+        let err_runner = Arc::new(StubAuthRunner::error());
+        let verifier_err =
+            DesktopOsAuthVerifier::with_runner(gui_linux, err_runner.clone());
+        assert!(verifier_err.verify(&challenge).is_err());
+        assert_eq!(err_runner.call_count(), 1);
+
+        // Headless session fails closed immediately WITHOUT invoking runner.
+        let headless =
+            DesktopEnv::for_test(DesktopOs::Linux, AppChannel::compiled());
+        let never_called = Arc::new(StubAuthRunner::allow());
+        let verifier_headless =
+            DesktopOsAuthVerifier::with_runner(headless, never_called.clone());
+        assert!(
+            !verifier_headless
+                .verify(&challenge)
+                .expect("headless closed")
+        );
+        assert_eq!(never_called.call_count(), 0);
+    }
 }

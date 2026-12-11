@@ -728,10 +728,12 @@ fn polish_sprint_ipc_commands_folder_filtering_probe_oauth_and_delete() {
     let oauth_req = client
         .start_oauth_login(&StartOAuthLoginRequest {
             provider_id: "gmail".to_owned(),
+            account_id: None,
             email_hint: None,
             client_id_override: None,
             client_secret_override: None,
             session_id: None,
+            open_browser: None,
         })
         .expect("oauth clientIdRequired");
     assert_eq!(oauth_req.status, OAuthLoginStatus::ClientIdRequired);
@@ -739,10 +741,12 @@ fn polish_sprint_ipc_commands_folder_filtering_probe_oauth_and_delete() {
     let oauth_ok = client
         .start_oauth_login(&StartOAuthLoginRequest {
             provider_id: "gmail".to_owned(),
+            account_id: None,
             email_hint: None,
             client_id_override: Some("cid-123".to_owned()),
             client_secret_override: None,
             session_id: None,
+            open_browser: None,
         })
         .expect("oauth ok");
     assert_eq!(oauth_ok.status, OAuthLoginStatus::Authorized);

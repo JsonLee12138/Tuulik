@@ -239,7 +239,7 @@ export function NotificationPolicyPanel() {
       hasError = true;
     }
 
-    // Always validate quiet hours time format even when quiet hours are toggled off (aligns with Rust dto_phase3.rs).
+    // Always validate quiet hours time format even when quiet hours are toggled off (aligns with Rust bell/dto.rs).
     if (
       !isValidTime24h(activePolicy.quietHoursStart) ||
       !isValidTime24h(activePolicy.quietHoursEnd)

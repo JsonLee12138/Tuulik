@@ -910,6 +910,8 @@ describe("Tuulik Transport Layer", () => {
           return distillationRunsResult.runs[0];
         case TUULIK_COMMANDS.rollbackDistillationRun:
           return rollbackResult;
+        case TUULIK_COMMANDS.updateUserProfilePrompt:
+          return { activeProfile: distillationRunsResult.activeProfile };
         case TUULIK_COMMANDS.planCleanup:
           return cleanupPlan;
         case TUULIK_COMMANDS.executeCleanup:
@@ -980,6 +982,15 @@ describe("Tuulik Transport Layer", () => {
     ).toEqual(batchResult);
     expect(await transport.unsubscribeSender({ messageId: "m1" })).toEqual(
       unsubscribeResult,
+    );
+    expect(
+      await transport.updateUserProfilePrompt({ promptText: "- Prefer receipts" }),
+    ).toEqual({
+      activeProfile: distillationRunsResult.activeProfile,
+    });
+    expect(invoker).toHaveBeenLastCalledWith(
+      TUULIK_COMMANDS.updateUserProfilePrompt,
+      { promptText: "- Prefer receipts" },
     );
 
     expect(invoker).toHaveBeenNthCalledWith(1, "record_message_behavior", {
@@ -1075,6 +1086,15 @@ describe("Tuulik Transport Layer", () => {
     expect(rollbackMonthly.restoredProfileVersion).toBe(3);
     const afterRollback = await transport.listDistillationRuns();
     expect(afterRollback.activeProfile?.version).toBe(3);
+
+    const manualUpdate = await transport.updateUserProfilePrompt({
+      promptText: "- Prioritize billing@partner.example invoices",
+    });
+    expect(manualUpdate.activeProfile?.version).toBe(4);
+    expect(manualUpdate.activeProfile?.sourceRunId).toBeNull();
+    expect((await transport.getAiConfig()).globalPreferencePrompt).toBe(
+      "- Prioritize billing@partner.example invoices",
+    );
 
     // 4. Plan cleanup (trash scope excludes starred & whitelist)
     const trashPlan = await transport.planCleanup({
@@ -1868,5 +1888,61 @@ describe("Tuulik Transport Layer", () => {
     const uninstalled = await mock.uninstallCliCommand();
     expect(uninstalled.installed).toBe(false);
     expect(uninstalled.installPath).toBeNull();
+  });
+
+  it("allows adding the same email across gmail and outlook while rejecting exact duplicates", async () => {
+    const mock = new BrowserMockTransport();
+
+    const gmail = await mock.createAccount({
+      email: "dual@gmail.com",
+      displayName: "Dual Gmail",
+      providerId: "gmail",
+      authMode: "oauth2Pkce",
+      imapHost: "imap.gmail.com",
+      secret: "gmail-token",
+    });
+    const outlook = await mock.createAccount({
+      email: "dual@gmail.com",
+      displayName: "Dual Outlook",
+      providerId: "outlook",
+      authMode: "oauth2Pkce",
+      imapHost: "outlook.office365.com",
+      secret: "outlook-token",
+    });
+
+    expect(gmail.id).not.toBe(outlook.id);
+    expect(gmail.providerId).toBe("gmail");
+    expect(outlook.providerId).toBe("outlook");
+
+    await expect(
+      mock.createAccount({
+        email: "dual@gmail.com",
+        displayName: "Duplicate Gmail",
+        providerId: "gmail",
+        authMode: "oauth2Pkce",
+        imapHost: "imap.gmail.com",
+        secret: "dup-token",
+      }),
+    ).rejects.toThrow(/已存在/);
+
+    const outlookDetection = await mock.detectMailProvider({
+      email: "lijunsong2@gmail.com",
+      providerId: "outlook",
+    });
+    expect(outlookDetection.providerId).toBe("outlook");
+    expect(outlookDetection.imapHost).toBe("outlook.office365.com");
+
+    const tauriInvoker = vi.fn(async () => outlookDetection);
+    const tauri = new TauriTransport(
+      tauriInvoker as <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>,
+    );
+    await tauri.detectMailProvider({
+      email: "lijunsong2@gmail.com",
+      providerId: "outlook",
+    });
+    expect(tauriInvoker).toHaveBeenCalledWith("detect_mail_provider", {
+      email: "lijunsong2@gmail.com",
+      providerId: "outlook",
+    });
   });
 });

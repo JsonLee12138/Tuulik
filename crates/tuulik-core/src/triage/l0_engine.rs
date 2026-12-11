@@ -9,8 +9,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use super::dto::{HardRuleMatchType, HardRuleSource};
 use crate::domain::Urgency;
-use crate::dto_phase3::{HardRuleMatchType, HardRuleSource};
 
 /// Stored L0 rule row hydrated with its target category's default urgency.
 #[derive(Clone, Debug, PartialEq, Eq)]

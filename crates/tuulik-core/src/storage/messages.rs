@@ -10,22 +10,22 @@ use zeroize::Zeroizing;
 
 use super::accounts::{AccountSyncRecord, SyncCheckpointRecord};
 use super::{Storage, parse_db_enum};
+use crate::cleanup::MessageUnsubscribeInfo;
 use crate::domain::{FolderRole, Urgency};
 use crate::dto::{
-    CategorySummaryDto, ListMessagesRequest, MessageAttachmentDto,
-    MessageDetailDto, MessageListResponseDto, MessageSummaryDto, NewAuditLog,
-    NewCategory, NewMessage, NewMessageRecord,
-};
-use crate::dto_phase3b_4a::MessageUnsubscribeInfo;
-use crate::dto_polish::{
-    AccountFolderCountsDto, BatchItemErrorDto, FolderCountsDto,
-    MessageBatchActionStatus, MessageFolderActionResponseDto,
-    SetMessageStarredResponseDto,
+    AccountFolderCountsDto, BatchItemErrorDto, CategorySummaryDto,
+    FolderCountsDto, ListMessagesRequest, MessageAttachmentDto,
+    MessageBatchActionStatus, MessageDetailDto, MessageFolderActionResponseDto,
+    MessageListResponseDto, MessageSummaryDto, NewAuditLog, NewCategory,
+    NewMessage, NewMessageRecord, SetMessageStarredResponseDto,
 };
 use crate::error::CoreError;
 use crate::sanitizer::sanitize_email_html;
 use crate::service::validate_message_id;
-use crate::triage::compute_subject_fingerprint;
+use crate::triage::{
+    CURRENT_TRIAGE_CLEAN_VERSION, clean_message_body_for_triage,
+    compute_subject_fingerprint,
+};
 
 /// Context needed to locate and decode a single email attachment over IMAP.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -155,15 +155,16 @@ impl Storage {
     /// Insert a message (FTS5 index is updated automatically via trigger).
     pub fn insert_message(&self, msg: &NewMessage) -> Result<(), CoreError> {
         let subject_fingerprint = compute_subject_fingerprint(&msg.subject);
+        let clean_body = clean_message_body_for_triage(&msg.body_text, None);
         self.conn.execute(
             "INSERT INTO messages (
                 id, account_id, remote_uid, thread_id, from_name, from_email,
                 from_domain, subject, subject_fingerprint, snippet, body_text,
-                is_read, is_starred, category_id, urgency, triage_source,
-                received_at, created_at
+                triage_body_clean, triage_clean_version, is_read, is_starred,
+                category_id, urgency, triage_source, received_at, created_at
             ) VALUES (
                 ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14,
-                ?15, ?16, ?17, ?17
+                ?15, ?16, ?17, ?18, ?19, ?19
             )",
             params![
                 msg.id,
@@ -177,6 +178,8 @@ impl Storage {
                 subject_fingerprint,
                 msg.snippet,
                 msg.body_text,
+                clean_body,
+                CURRENT_TRIAGE_CLEAN_VERSION,
                 i32::from(msg.is_read),
                 i32::from(msg.is_starred),
                 msg.category_id,
@@ -1556,6 +1559,10 @@ fn upsert_message_on_conn(
     let cc_json = serde_json::to_string(&msg.cc_emails)?;
     let attachments_json = serde_json::to_string(&msg.attachments)?;
     let subject_fingerprint = compute_subject_fingerprint(&msg.subject);
+    let clean_body = clean_message_body_for_triage(
+        &msg.body_text,
+        sanitized_html.as_deref().or(msg.body_html.as_deref()),
+    );
     let folder_role = msg.folder_role.unwrap_or(FolderRole::Inbox).as_str();
     let incoming_remote_msg_id = msg
         .remote_msg_id
@@ -1599,14 +1606,15 @@ fn upsert_message_on_conn(
                 thread_id, rfc_message_id, reply_to_email, in_reply_to,
                 references_header, from_name, from_email, from_domain, to_json,
                 cc_json, subject, subject_fingerprint, snippet, body_text,
-                body_html_sanitized, has_remote_images, remote_image_count,
-                attachments_json, list_id, list_unsubscribe, list_unsub_post,
-                folder_role, remote_msg_id, body_truncated, is_read, is_starred,
+                triage_body_clean, triage_clean_version, body_html_sanitized,
+                has_remote_images, remote_image_count, attachments_json,
+                list_id, list_unsubscribe, list_unsub_post, folder_role,
+                remote_msg_id, body_truncated, is_read, is_starred,
                 category_id, urgency, triage_source, received_at, created_at
             ) VALUES (
                 ?1, ?2, ?3, ?4, 1, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14,
                 ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27,
-                ?28, ?29, ?30, ?31, ?32, ?33, ?34, ?34
+                ?28, ?29, ?30, ?31, ?32, ?33, ?34, ?35, ?36, ?36
             )",
             params![
                 msg.id,
@@ -1627,6 +1635,8 @@ fn upsert_message_on_conn(
                 subject_fingerprint,
                 msg.snippet,
                 msg.body_text,
+                clean_body,
+                CURRENT_TRIAGE_CLEAN_VERSION,
                 sanitized_html,
                 i32::from(has_remote_images),
                 i64::try_from(remote_image_count).unwrap_or(i64::MAX),
@@ -1723,18 +1733,20 @@ fn upsert_message_on_conn(
              subject_fingerprint = ?16,
              snippet = ?17,
              body_text = ?18,
-             body_html_sanitized = ?19,
-             has_remote_images = ?20,
-             remote_image_count = ?21,
-             attachments_json = ?22,
-             list_id = COALESCE(?23, messages.list_id),
-             list_unsubscribe = COALESCE(?24, messages.list_unsubscribe),
-             list_unsub_post = COALESCE(?25, messages.list_unsub_post),
-             remote_msg_id = COALESCE(?26, messages.remote_msg_id),
-             body_truncated = ?27,
-             is_read = ?28,
-             is_starred = ?29,
-             received_at = ?30
+             triage_body_clean = ?19,
+             triage_clean_version = ?20,
+             body_html_sanitized = ?21,
+             has_remote_images = ?22,
+             remote_image_count = ?23,
+             attachments_json = ?24,
+             list_id = COALESCE(?25, messages.list_id),
+             list_unsubscribe = COALESCE(?26, messages.list_unsubscribe),
+             list_unsub_post = COALESCE(?27, messages.list_unsub_post),
+             remote_msg_id = COALESCE(?28, messages.remote_msg_id),
+             body_truncated = ?29,
+             is_read = ?30,
+             is_starred = ?31,
+             received_at = ?32
          WHERE id = ?1",
         params![
             target.id,
@@ -1755,6 +1767,8 @@ fn upsert_message_on_conn(
             subject_fingerprint,
             msg.snippet,
             msg.body_text,
+            clean_body,
+            CURRENT_TRIAGE_CLEAN_VERSION,
             sanitized_html,
             i32::from(has_remote_images),
             i64::try_from(remote_image_count).unwrap_or(i64::MAX),

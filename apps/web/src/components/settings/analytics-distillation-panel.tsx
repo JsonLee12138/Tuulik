@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import {
   ActivityIcon,
   AlertTriangleIcon,
@@ -8,8 +8,10 @@ import {
   CoinsIcon,
   HistoryIcon,
   Loader2Icon,
+  PencilIcon,
   RefreshCwIcon,
   RotateCcwIcon,
+  SaveIcon,
   SparklesIcon,
   UserCheckIcon,
 } from "lucide-react";
@@ -51,6 +53,7 @@ import {
   useAnalysisStats,
   useDistillationRuns,
   useRunDistillation,
+  useUpdateUserProfilePrompt,
 } from "@/services/queries/analytics";
 import { sanitizeCredentialError } from "@/services/queries/credentials";
 import type {
@@ -59,6 +62,11 @@ import type {
   RollbackDistillationRunResult,
 } from "@/services/transport";
 import { DistillationRollbackDialog } from "./distillation-rollback-dialog";
+import {
+  LexicalPromptEditor,
+  type LexicalPromptEditorHandle,
+} from "./lexical-prompt-editor";
+import { estimateProfileTokens } from "@/components/workbench/lexical/editor-theme";
 
 type WindowOptionDays = 7 | 30 | 90;
 
@@ -71,6 +79,7 @@ const DISTILL_TRIGGER_TIERS: readonly DistillationTier[] = [
 ];
 
 const MAX_PROFILE_TOKENS = 500;
+const MAX_PROFILE_CHARS = 4_000;
 
 function computeSharePercent(part: number, total: number): number {
   if (!Number.isFinite(part) || !Number.isFinite(total) || total <= 0 || part <= 0) {
@@ -138,11 +147,23 @@ export function AnalyticsDistillationPanel() {
     result: RollbackDistillationRunResult;
   } | null>(null);
   const [triggerError, setTriggerError] = useState<string | null>(null);
+  const [isEditingProfile, setIsEditingProfile] = useState(false);
+  const [draftMarkdown, setDraftMarkdown] = useState("");
+  const [editSessionKey, setEditSessionKey] = useState(0);
+  const [saveProfileError, setSaveProfileError] = useState<string | null>(null);
+  const promptEditorRef = useRef<LexicalPromptEditorHandle | null>(null);
 
   const statsQuery = useAnalysisStats(windowDays);
   const runsQuery = useDistillationRuns(20);
   const runDistillationMutation = useRunDistillation();
+  const updateProfileMutation = useUpdateUserProfilePrompt();
   const inFlightRef = useRef(false);
+
+  const liveDraftTokens = useMemo(
+    () => estimateProfileTokens(draftMarkdown.trim()),
+    [draftMarkdown],
+  );
+  const isOverCharLimit = draftMarkdown.trim().length > MAX_PROFILE_CHARS;
 
   const handleRunDistillation = async (tier: DistillationTier) => {
     if (runDistillationMutation.isPending || runningTier !== null || inFlightRef.current) {
@@ -171,6 +192,60 @@ export function AnalyticsDistillationPanel() {
     } finally {
       inFlightRef.current = false;
       setRunningTier(null);
+    }
+  };
+
+  const handleOpenProfileEditor = (initialText: string) => {
+    setDraftMarkdown(initialText);
+    setSaveProfileError(null);
+    setEditSessionKey((prev) => prev + 1);
+    setIsEditingProfile(true);
+  };
+
+  const handleCancelProfileEdit = () => {
+    setIsEditingProfile(false);
+    setSaveProfileError(null);
+    setDraftMarkdown("");
+  };
+
+  const handleSaveProfile = async () => {
+    if (updateProfileMutation.isPending) {
+      return;
+    }
+    const latestMarkdown =
+      promptEditorRef.current?.getMarkdown() ?? draftMarkdown;
+    const trimmed = latestMarkdown.trim();
+    if (trimmed.length > MAX_PROFILE_CHARS) {
+      setSaveProfileError(
+        t("analytics.profileOverCharError", { limit: MAX_PROFILE_CHARS }),
+      );
+      return;
+    }
+
+    setSaveProfileError(null);
+    try {
+      const result = await updateProfileMutation.mutateAsync({
+        promptText: trimmed,
+      });
+      setIsEditingProfile(false);
+      setDraftMarkdown("");
+      toast.add({
+        type: "success",
+        title: t("analytics.profileSaveSuccessTitle"),
+        description: result.activeProfile
+          ? t("analytics.profileSaveSuccessDescription", {
+              version: result.activeProfile.version,
+            })
+          : t("analytics.profileClearedSuccessDescription"),
+      });
+    } catch (error) {
+      setSaveProfileError(
+        sanitizeCredentialError(
+          error,
+          undefined,
+          t("queryErrors.userProfileUpdateFailed"),
+        ),
+      );
     }
   };
 
@@ -463,7 +538,7 @@ export function AnalyticsDistillationPanel() {
               )}
             </AlertDescription>
           </Alert>
-        ) : !activeProfile ? (
+        ) : !activeProfile && !isEditingProfile ? (
           <Empty className="rounded-xl border border-dashed border-border py-7">
             <EmptyHeader>
               <EmptyMedia variant="icon">
@@ -476,7 +551,7 @@ export function AnalyticsDistillationPanel() {
                 {t("analytics.profileEmptyDescription")}
               </EmptyDescription>
             </EmptyHeader>
-            <EmptyContent>
+            <EmptyContent className="flex flex-wrap items-center justify-center gap-2">
               <Button
                 type="button"
                 variant="outline"
@@ -497,6 +572,19 @@ export function AnalyticsDistillationPanel() {
                 )}
                 {t("analytics.triggers.monthly")}
               </Button>
+              <Button
+                type="button"
+                variant="default"
+                size="xs"
+                disabled={
+                  runDistillationMutation.isPending || runningTier !== null
+                }
+                onClick={() => handleOpenProfileEditor("")}
+                className="gap-1.5 text-xs"
+              >
+                <PencilIcon className="size-3" aria-hidden="true" />
+                {t("analytics.profileCreateManualButton")}
+              </Button>
             </EmptyContent>
           </Empty>
         ) : (
@@ -504,41 +592,187 @@ export function AnalyticsDistillationPanel() {
             <CardHeader className="gap-1.5 px-4 py-0">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex flex-wrap items-center gap-1.5">
-                  <Badge variant="secondary" className="h-5 rounded-sm px-1.5 text-[11px]">
-                    v{activeProfile.version}
-                  </Badge>
+                  {activeProfile && (
+                    <Badge
+                      variant="secondary"
+                      className="h-5 rounded-sm px-1.5 text-[11px]"
+                    >
+                      v{activeProfile.version}
+                    </Badge>
+                  )}
                   <Badge
                     variant="outline"
                     className={cn(
                       "h-5 rounded-sm px-1.5 text-[10px] tabular-nums",
-                      activeProfile.tokenCount <= MAX_PROFILE_TOKENS
+                      (isEditingProfile
+                        ? liveDraftTokens
+                        : (activeProfile?.tokenCount ?? 0)) <= MAX_PROFILE_TOKENS
                         ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-800 dark:text-emerald-200"
                         : "border-destructive/40 bg-destructive/10 text-destructive",
                     )}
                   >
-                    {activeProfile.tokenCount} / {MAX_PROFILE_TOKENS} Token{" "}
-                    {activeProfile.tokenCount <= MAX_PROFILE_TOKENS
+                    {isEditingProfile
+                      ? liveDraftTokens
+                      : (activeProfile?.tokenCount ?? 0)}{" "}
+                    / {MAX_PROFILE_TOKENS} Token{" "}
+                    {(isEditingProfile
+                      ? liveDraftTokens
+                      : (activeProfile?.tokenCount ?? 0)) <= MAX_PROFILE_TOKENS
                       ? t("analytics.profileCompliant")
                       : t("analytics.profileExceeded")}
                   </Badge>
+                  {activeProfile && (
+                    <Badge
+                      variant="outline"
+                      className="h-5 rounded-sm px-1.5 text-[10px]"
+                    >
+                      {activeProfile.sourceRunId
+                        ? t("analytics.profileDistilledBadge")
+                        : t("analytics.profileManualBadge")}
+                    </Badge>
+                  )}
                 </div>
-                <span className="text-[11px] tabular-nums text-muted-foreground">
-                  {t("analytics.profileUpdatedAt", {
-                    time: formatDateTimeLabel(activeProfile.createdAt),
-                  })}
-                </span>
+                <div className="flex flex-wrap items-center gap-2">
+                  {activeProfile && (
+                    <span className="text-[11px] tabular-nums text-muted-foreground">
+                      {t("analytics.profileUpdatedAt", {
+                        time: formatDateTimeLabel(activeProfile.createdAt),
+                      })}
+                    </span>
+                  )}
+                  {!isEditingProfile && activeProfile && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="xs"
+                      disabled={
+                        runDistillationMutation.isPending ||
+                        runningTier !== null
+                      }
+                      onClick={() =>
+                        handleOpenProfileEditor(activeProfile.promptText)
+                      }
+                      className="h-6.5 gap-1 px-2 text-[11px]"
+                    >
+                      <PencilIcon className="size-3" aria-hidden="true" />
+                      {t("analytics.profileEditButton")}
+                    </Button>
+                  )}
+                </div>
               </div>
-              <CardDescription className="text-[11px]">
-                {t("analytics.profileSourceRun")}
-                <code className="rounded bg-muted px-1 py-0.5 font-mono text-[10px] text-foreground">
-                  {activeProfile.sourceRunId ?? t("analytics.profileManualInit")}
-                </code>
+              <CardDescription className="space-y-0.5 text-[11px]">
+                {activeProfile && (
+                  <div>
+                    {t("analytics.profileSourceRun")}
+                    <code className="rounded bg-muted px-1 py-0.5 font-mono text-[10px] text-foreground">
+                      {activeProfile.sourceRunId ??
+                        t("analytics.profileManualInit")}
+                    </code>
+                  </div>
+                )}
+                <p className="text-[11px] text-muted-foreground">
+                  {t("analytics.profilePriorityNote")}
+                </p>
               </CardDescription>
             </CardHeader>
-            <CardContent className="px-4 py-0">
-              <pre className="whitespace-pre-wrap break-words rounded-lg border border-border/70 bg-muted/30 p-3 font-sans text-xs leading-relaxed text-foreground">
-                {activeProfile.promptText}
-              </pre>
+            <CardContent className="space-y-3 px-4 py-0">
+              {isEditingProfile ? (
+                <>
+                  {saveProfileError && (
+                    <Alert variant="destructive" className="py-2">
+                      <AlertTriangleIcon className="size-4" aria-hidden="true" />
+                      <AlertTitle className="text-xs font-semibold">
+                        {t("analytics.profileSaveErrorTitle")}
+                      </AlertTitle>
+                      <AlertDescription className="text-xs">
+                        {saveProfileError}
+                      </AlertDescription>
+                    </Alert>
+                  )}
+
+                  <LexicalPromptEditor
+                    key={editSessionKey}
+                    editorKey={editSessionKey}
+                    editorRef={promptEditorRef}
+                    initialMarkdown={draftMarkdown}
+                    ariaLabel={t("analytics.profileEditorLabel")}
+                    autoFocus
+                    placeholder={t("analytics.profileEditorPlaceholder")}
+                    disabled={updateProfileMutation.isPending}
+                    onChange={(nextMd) => {
+                      setDraftMarkdown(nextMd);
+                      if (saveProfileError) {
+                        setSaveProfileError(null);
+                      }
+                    }}
+                    onSubmitShortcut={() => void handleSaveProfile()}
+                  />
+
+                  {liveDraftTokens > MAX_PROFILE_TOKENS && !isOverCharLimit && (
+                    <p className="flex items-center gap-1.5 text-[11px] text-amber-700 dark:text-amber-300">
+                      <AlertTriangleIcon
+                        className="size-3.5 shrink-0"
+                        aria-hidden="true"
+                      />
+                      <span>
+                        {t("analytics.profileOverTokenWarning", {
+                          tokens: liveDraftTokens,
+                          limit: MAX_PROFILE_TOKENS,
+                        })}
+                      </span>
+                    </p>
+                  )}
+
+                  {isOverCharLimit && (
+                    <p className="text-[11px] text-destructive">
+                      {t("analytics.profileOverCharError", {
+                        limit: MAX_PROFILE_CHARS,
+                      })}
+                    </p>
+                  )}
+
+                  <div className="flex flex-wrap items-center justify-end gap-2">
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="xs"
+                      disabled={updateProfileMutation.isPending}
+                      onClick={handleCancelProfileEdit}
+                      className="h-7 px-2.5 text-xs"
+                    >
+                      {t("analytics.profileCancelButton")}
+                    </Button>
+                    <Button
+                      type="button"
+                      size="xs"
+                      disabled={
+                        updateProfileMutation.isPending || isOverCharLimit
+                      }
+                      onClick={() => void handleSaveProfile()}
+                      className="h-7 gap-1 px-2.5 text-xs"
+                    >
+                      {updateProfileMutation.isPending ? (
+                        <>
+                          <Loader2Icon
+                            className="size-3 animate-spin"
+                            aria-hidden="true"
+                          />
+                          {t("analytics.profileSavingButton")}
+                        </>
+                      ) : (
+                        <>
+                          <SaveIcon className="size-3" aria-hidden="true" />
+                          {t("analytics.profileSaveButton")}
+                        </>
+                      )}
+                    </Button>
+                  </div>
+                </>
+              ) : (
+                <pre className="whitespace-pre-wrap break-words rounded-lg border border-border/70 bg-muted/30 p-3 font-sans text-xs leading-relaxed text-foreground">
+                  {activeProfile?.promptText ?? ""}
+                </pre>
+              )}
             </CardContent>
           </Card>
         )}

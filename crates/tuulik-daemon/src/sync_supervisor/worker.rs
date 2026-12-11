@@ -255,6 +255,31 @@ impl WorkerContext {
         }
     }
 
+    async fn reload_account(&self, account: &mut AccountSyncRecord) {
+        if self.is_removed() {
+            return;
+        }
+        let service = self.service.clone();
+        let id = account.id.clone();
+        let Ok(Ok(records)) = tokio::task::spawn_blocking(move || {
+            service.list_account_sync_records(Some(&id))
+        })
+        .await
+        else {
+            return;
+        };
+        let Some(fresh) = records.into_iter().next() else {
+            return;
+        };
+        if let Ok(mut map) = self.statuses.write()
+            && let Some(entry) = map.get_mut(&account.id)
+        {
+            entry.email.clone_from(&fresh.email);
+            entry.provider_id.clone_from(&fresh.provider_id);
+        }
+        *account = fresh;
+    }
+
     async fn persist_account_sync_status(
         &self,
         account_id: &str,
@@ -313,8 +338,17 @@ pub(super) async fn run_wall_clock_watcher(
     }
 }
 
+pub fn format_account_notification_label(
+    account: &AccountSyncRecord,
+) -> String {
+    let provider_name =
+        tuulik_mail::ProviderRegistry::by_id(&account.provider_id)
+            .map_or(account.provider_id.as_str(), |p| p.display_name);
+    format!("{} ({provider_name})", account.email)
+}
+
 pub(super) async fn run_account_worker(
-    account: AccountSyncRecord,
+    mut account: AccountSyncRecord,
     mut ctx: WorkerContext,
 ) {
     let mut fsm = IdleStateMachine::new(ctx.config.backoff);
@@ -391,6 +425,7 @@ pub(super) async fn run_account_worker(
                 ctx.event_bus.publish(DaemonEvent::AuthExpired {
                     account_id: account.id.clone(),
                     email: account.email.clone(),
+                    provider_id: Some(account.provider_id.clone()),
                     reason,
                 });
                 next_action = wait_until_reauthorized_or_shutdown(
@@ -475,6 +510,7 @@ pub(super) async fn run_account_worker(
                     next_action = fsm.apply(IdleFsmEvent::NetworkDown, seed);
                     continue;
                 }
+                ctx.reload_account(&mut account).await;
                 next_action =
                     drive_connected_session(&account, &mut fsm, &mut ctx).await;
             }
@@ -517,11 +553,12 @@ async fn drive_connected_session(
                 "账号未配置有效的登录凭据，请重新登录后继续同步".to_owned();
             let is_manual =
                 ctx.manual_triggered_in_cycle.swap(false, Ordering::SeqCst);
+            let label = format_account_notification_label(account);
             ctx.notifier.notify_failure(
                 &ctx.service,
                 &ctx.event_bus,
                 &account.id,
-                &account.email,
+                &label,
                 SyncErrorKind::AuthExpired,
                 &reason,
                 is_manual,
@@ -536,11 +573,12 @@ async fn drive_connected_session(
                 crate::sync_supervisor::sanitize_raw_error_zh(&err.to_string());
             let is_manual =
                 ctx.manual_triggered_in_cycle.swap(false, Ordering::SeqCst);
+            let label = format_account_notification_label(account);
             ctx.notifier.notify_failure(
                 &ctx.service,
                 &ctx.event_bus,
                 &account.id,
-                &account.email,
+                &label,
                 SyncErrorKind::Unknown,
                 &reason,
                 is_manual,
@@ -555,11 +593,12 @@ async fn drive_connected_session(
             let reason = "读取账号凭据时出现异常，请稍后重试".to_owned();
             let is_manual =
                 ctx.manual_triggered_in_cycle.swap(false, Ordering::SeqCst);
+            let label = format_account_notification_label(account);
             ctx.notifier.notify_failure(
                 &ctx.service,
                 &ctx.event_bus,
                 &account.id,
-                &account.email,
+                &label,
                 SyncErrorKind::Unknown,
                 &reason,
                 is_manual,
@@ -583,11 +622,12 @@ async fn drive_connected_session(
                 "账号授权已过期或凭据无效，请重新登录后继续同步".to_owned();
             let is_manual =
                 ctx.manual_triggered_in_cycle.swap(false, Ordering::SeqCst);
+            let label = format_account_notification_label(account);
             ctx.notifier.notify_failure(
                 &ctx.service,
                 &ctx.event_bus,
                 &account.id,
-                &account.email,
+                &label,
                 SyncErrorKind::AuthExpired,
                 &reason,
                 is_manual,
@@ -601,11 +641,12 @@ async fn drive_connected_session(
             let (kind, reason) = classify_mail_error_zh(&err);
             let is_manual =
                 ctx.manual_triggered_in_cycle.swap(false, Ordering::SeqCst);
+            let label = format_account_notification_label(account);
             ctx.notifier.notify_failure(
                 &ctx.service,
                 &ctx.event_bus,
                 &account.id,
-                &account.email,
+                &label,
                 kind,
                 &reason,
                 is_manual,
@@ -627,11 +668,12 @@ async fn drive_connected_session(
             let (kind, reason) = classify_mail_error_zh(&err);
             let is_manual =
                 ctx.manual_triggered_in_cycle.swap(false, Ordering::SeqCst);
+            let label = format_account_notification_label(account);
             ctx.notifier.notify_failure(
                 &ctx.service,
                 &ctx.event_bus,
                 &account.id,
-                &account.email,
+                &label,
                 kind,
                 &reason,
                 is_manual,
@@ -672,11 +714,13 @@ async fn drive_connected_session(
                                 let is_manual = ctx
                                     .manual_triggered_in_cycle
                                     .swap(false, Ordering::SeqCst);
+                                let label =
+                                    format_account_notification_label(account);
                                 ctx.notifier.notify_failure(
                                     &ctx.service,
                                     &ctx.event_bus,
                                     &account.id,
-                                    &account.email,
+                                    &label,
                                     SyncErrorKind::AuthExpired,
                                     &reason,
                                     is_manual,
@@ -702,11 +746,13 @@ async fn drive_connected_session(
                                 let is_manual = ctx
                                     .manual_triggered_in_cycle
                                     .swap(false, Ordering::SeqCst);
+                                let label =
+                                    format_account_notification_label(account);
                                 ctx.notifier.notify_failure(
                                     &ctx.service,
                                     &ctx.event_bus,
                                     &account.id,
-                                    &account.email,
+                                    &label,
                                     kind,
                                     &reason,
                                     is_manual,
@@ -735,11 +781,12 @@ async fn drive_connected_session(
                         let is_manual = ctx
                             .manual_triggered_in_cycle
                             .swap(false, Ordering::SeqCst);
+                        let label = format_account_notification_label(account);
                         ctx.notifier.notify_failure(
                             &ctx.service,
                             &ctx.event_bus,
                             &account.id,
-                            &account.email,
+                            &label,
                             SyncErrorKind::AuthExpired,
                             &reason,
                             is_manual,
@@ -759,11 +806,12 @@ async fn drive_connected_session(
                         let is_manual = ctx
                             .manual_triggered_in_cycle
                             .swap(false, Ordering::SeqCst);
+                        let label = format_account_notification_label(account);
                         ctx.notifier.notify_failure(
                             &ctx.service,
                             &ctx.event_bus,
                             &account.id,
-                            &account.email,
+                            &label,
                             kind,
                             &reason,
                             is_manual,
@@ -786,11 +834,12 @@ async fn drive_connected_session(
                     "邮箱账号或授权码验证失败，请核对账号凭据后重试".to_owned();
                 let is_manual =
                     ctx.manual_triggered_in_cycle.swap(false, Ordering::SeqCst);
+                let label = format_account_notification_label(account);
                 ctx.notifier.notify_failure(
                     &ctx.service,
                     &ctx.event_bus,
                     &account.id,
-                    &account.email,
+                    &label,
                     SyncErrorKind::AuthExpired,
                     &reason,
                     is_manual,
@@ -809,11 +858,12 @@ async fn drive_connected_session(
             let (kind, reason) = classify_mail_error_zh(&err);
             let is_manual =
                 ctx.manual_triggered_in_cycle.swap(false, Ordering::SeqCst);
+            let label = format_account_notification_label(account);
             ctx.notifier.notify_failure(
                 &ctx.service,
                 &ctx.event_bus,
                 &account.id,
-                &account.email,
+                &label,
                 kind,
                 &reason,
                 is_manual,
@@ -1038,11 +1088,12 @@ async fn drive_connected_session(
                     "账号授权已过期或凭据无效，请重新登录后继续同步".to_owned();
                 let is_manual =
                     ctx.manual_triggered_in_cycle.swap(false, Ordering::SeqCst);
+                let label = format_account_notification_label(account);
                 ctx.notifier.notify_failure(
                     &ctx.service,
                     &ctx.event_bus,
                     &account.id,
-                    &account.email,
+                    &label,
                     SyncErrorKind::AuthExpired,
                     &reason,
                     is_manual,
@@ -1089,11 +1140,12 @@ async fn drive_connected_session(
                 let (kind, reason) = classify_mail_error_zh(&err);
                 let is_manual =
                     ctx.manual_triggered_in_cycle.swap(false, Ordering::SeqCst);
+                let label = format_account_notification_label(account);
                 ctx.notifier.notify_failure(
                     &ctx.service,
                     &ctx.event_bus,
                     &account.id,
-                    &account.email,
+                    &label,
                     kind,
                     &reason,
                     is_manual,
@@ -2671,6 +2723,7 @@ where
                     && target == account_id
                 {
                     ctx.clear_refresher_expired(account_id).await;
+                    let _ = int_tx.try_send(IdleInterrupt::NetworkChanged);
                     continue;
                 }
                 if let Some(intr) = map_signal_to_interrupt(account_id, sig) {

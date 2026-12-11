@@ -139,6 +139,7 @@ export function AiEnginePanel({
   const probeAiSlotMutation = useProbeAiSlot();
 
   const [draft, setDraft] = useState<AiEngineConfig | null>(null);
+  const [promptTouched, setPromptTouched] = useState(false);
   const [decisionInlineApiKey, setDecisionInlineApiKey] = useState("");
   const [generativeInlineApiKey, setGenerativeInlineApiKey] = useState("");
   const [saveError, setSaveError] = useState<string | null>(null);
@@ -207,6 +208,7 @@ export function AiEnginePanel({
 
   const handleReset = () => {
     setDraft(null);
+    setPromptTouched(false);
     setDecisionInlineApiKey("");
     setGenerativeInlineApiKey("");
     setSaveError(null);
@@ -334,13 +336,15 @@ export function AiEnginePanel({
             .map((item) => item.trim())
             .filter(Boolean),
         },
-        globalPreferencePrompt: activeConfig.globalPreferencePrompt.slice(
-          0,
-          MAX_GLOBAL_PREFERENCE_PROMPT_CHARS,
-        ),
+        globalPreferencePrompt: (promptTouched
+          ? activeConfig.globalPreferencePrompt
+          : (serverConfig?.globalPreferencePrompt ??
+            activeConfig.globalPreferencePrompt)
+        ).slice(0, MAX_GLOBAL_PREFERENCE_PROMPT_CHARS),
         otpBypassSilent: activeConfig.otpBypassSilent,
       });
       setDraft(null);
+      setPromptTouched(false);
       setDecisionInlineApiKey("");
       setGenerativeInlineApiKey("");
       toast.add({
@@ -528,6 +532,7 @@ export function AiEnginePanel({
               value={activeConfig.globalPreferencePrompt}
               onChange={(event) => {
                 const value = event.target.value;
+                setPromptTouched(true);
                 updateDraft((prev) => ({
                   ...prev,
                   globalPreferencePrompt: value,

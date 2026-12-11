@@ -4,7 +4,7 @@ use rusqlite::{OptionalExtension, params};
 use uuid::Uuid;
 
 use super::Storage;
-use crate::dto_compose::{
+use crate::dto::{
     ComposeAttachmentDto, ComposeDraftDto, SaveComposeDraftRequest,
 };
 use crate::error::CoreError;

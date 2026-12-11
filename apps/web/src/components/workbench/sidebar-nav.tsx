@@ -60,6 +60,7 @@ import {
   SYSTEM_FOLDER_LIST,
   getCategoryDotClass,
   getLocalizedSyncStatusMeta,
+  getProviderLabel,
   getUrgencyMeta,
 } from "@/lib/format";
 import {
@@ -421,6 +422,7 @@ export function SidebarNav({
                   type="button"
                   variant="outline"
                   size="sm"
+                  data-tour="sidebar-command-palette"
                   onClick={onOpenCommandPalette}
                   className="h-8 min-w-0 flex-1 justify-between bg-background/80 px-2.5 text-xs font-normal text-muted-foreground hover:text-foreground group-data-[collapsible=icon]:size-8 group-data-[collapsible=icon]:flex-none group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:px-0"
                 />
@@ -507,7 +509,10 @@ export function SidebarNav({
             className="flex w-full min-w-0 flex-col gap-1 overflow-x-hidden py-1.5"
           >
             {/* 5 Single-Open Accordion Mailbox Trees */}
-            <SidebarGroup className="py-1 group-data-[collapsible=icon]:items-center">
+            <SidebarGroup
+              data-tour="sidebar-mailboxes"
+              className="py-1 group-data-[collapsible=icon]:items-center"
+            >
               <SidebarGroupLabel className="flex items-center justify-between px-2.5 text-[11px] font-medium text-muted-foreground group-data-[collapsible=icon]:hidden">
                 <span>{t("folders:sidebar.accountsGroup")}</span>
                 {!isCollapsed && (
@@ -674,6 +679,15 @@ export function SidebarNav({
                                   const syncMeta = getLocalizedSyncStatusMeta(
                                     account.syncStatus,
                                   );
+                                  const hasDuplicateEmail =
+                                    (accounts ?? []).filter(
+                                      (item) =>
+                                        item.email.trim().toLowerCase() ===
+                                        account.email.trim().toLowerCase(),
+                                    ).length > 1;
+                                  const accountEmailLabel = hasDuplicateEmail
+                                    ? `${account.email} · ${getProviderLabel(account.providerId)}`
+                                    : account.email;
                                   const isSubActive =
                                     selectedFolder === folder.role &&
                                     selectedAccountId === account.id &&
@@ -696,11 +710,11 @@ export function SidebarNav({
                                           typeof accountCount === "number"
                                             ? t("folders:sidebar.folderAccountTooltip", {
                                                 account: account.displayName,
-                                                email: account.email,
+                                                email: accountEmailLabel,
                                                 label: folderLabel,
                                                 count: accountCount,
                                               })
-                                            : `${account.displayName} (${account.email})`
+                                            : `${account.displayName} (${accountEmailLabel})`
                                         }
                                         onClick={() =>
                                           onSelectFolderScope(folder.role, account.id)
@@ -729,7 +743,7 @@ export function SidebarNav({
                                             {account.displayName}
                                           </span>
                                           <span className="block truncate text-[10px] text-muted-foreground">
-                                            {account.email}
+                                            {accountEmailLabel}
                                           </span>
                                         </div>
                                         {typeof accountCount === "number" && (
@@ -754,7 +768,7 @@ export function SidebarNav({
                                           title={t("settings:accounts.reauthorize")}
                                           aria-label={t(
                                             "settings:accounts.reauthorizeAria",
-                                            { email: account.email },
+                                            { email: accountEmailLabel },
                                           )}
                                           onClick={() =>
                                             requestReauthorizeAccount(
@@ -857,7 +871,10 @@ export function SidebarNav({
             <Separator className="mx-2.5 w-auto bg-sidebar-border group-data-[collapsible=icon]:mx-2" />
 
             {/* AI Categories with Wind-Chime Urgency Badges */}
-            <SidebarGroup className="py-1 group-data-[collapsible=icon]:items-center">
+            <SidebarGroup
+              data-tour="sidebar-categories"
+              className="py-1 group-data-[collapsible=icon]:items-center"
+            >
               <SidebarGroupLabel className="flex items-center justify-between px-2.5 text-[11px] font-medium text-muted-foreground group-data-[collapsible=icon]:hidden">
                 <span>{t("folders:sidebar.categoriesGroup")}</span>
                 <div className="flex items-center gap-0.5">
@@ -1123,6 +1140,7 @@ export function SidebarNav({
               {isCollapsed ? (
                 <SidebarMenuButton
                   tooltip={t("sync:toolbar.batchTriageTooltip")}
+                  data-tour="sidebar-batch-triage"
                   disabled={isStartingBatchTriage || isBatchTriageRunning}
                   onClick={() => onStartBatchTriage("unclassified")}
                   className="h-8.5 justify-center gap-0 px-2.5"
@@ -1145,6 +1163,7 @@ export function SidebarNav({
               ) : (
                 <div
                   data-sidebar-batch-triage=""
+                  data-tour="sidebar-batch-triage"
                   className="flex h-8.5 w-full min-w-0 items-center rounded-md px-2.5 text-sm transition-colors hover:bg-sidebar-accent hover:text-sidebar-accent-foreground"
                 >
                   <Collapsible.Trigger
@@ -1301,6 +1320,7 @@ export function SidebarNav({
           <SidebarMenuItem>
             <SidebarMenuButton
               tooltip={t("folders:sidebar.settings")}
+              data-tour="sidebar-settings"
               onClick={onOpenSettings}
               className="h-8.5 justify-between px-2.5 group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:gap-0"
             >

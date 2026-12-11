@@ -74,7 +74,11 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Separator } from "@/components/ui/separator";
-import { OPEN_LINK_EDITOR_COMMAND, type EmailBlockType } from "./editor-theme";
+import {
+  OPEN_LINK_EDITOR_COMMAND,
+  type EmailBlockType,
+  type LexicalEditorMode,
+} from "./editor-theme";
 import { ToolbarIconButton } from "./toolbar-tooltip";
 
 interface ToolbarState {
@@ -171,13 +175,30 @@ const BLOCK_TYPE_OPTIONS: ReadonlyArray<EmailBlockType> = [
   "code",
 ];
 
+const PROMPT_BLOCK_TYPE_OPTIONS: ReadonlyArray<EmailBlockType> = [
+  "paragraph",
+  "h1",
+  "h2",
+  "h3",
+  "bullet",
+  "number",
+  "quote",
+  "code",
+];
+
 export interface EditorToolbarProps {
   disabled?: boolean;
+  mode?: LexicalEditorMode;
 }
 
 export const EditorToolbar = memo(function EditorToolbar({
   disabled,
+  mode = "email",
 }: EditorToolbarProps) {
+  const isPromptMode = mode === "prompt";
+  const blockTypeOptions = isPromptMode
+    ? PROMPT_BLOCK_TYPE_OPTIONS
+    : BLOCK_TYPE_OPTIONS;
   const { t } = useTranslation("composer");
   const [editor] = useLexicalComposerContext();
 
@@ -268,18 +289,20 @@ export const EditorToolbar = memo(function EditorToolbar({
       elementFormat,
       isBold: selection.hasFormat("bold"),
       isItalic: selection.hasFormat("italic"),
-      isUnderline: selection.hasFormat("underline"),
+      isUnderline: isPromptMode ? false : selection.hasFormat("underline"),
       isStrikethrough: selection.hasFormat("strikethrough"),
       isCode: selection.hasFormat("code"),
-      isLink: Boolean(
-        $findMatchingParent(anchorNode, (parent) => $isLinkNode(parent)),
-      ),
+      isLink: isPromptMode
+        ? false
+        : Boolean(
+            $findMatchingParent(anchorNode, (parent) => $isLinkNode(parent)),
+          ),
     };
 
     setToolbarState((prev) =>
       isSameToolbarState(prev, nextState) ? prev : nextState,
     );
-  }, []);
+  }, [isPromptMode]);
 
   useEffect(() => {
     return mergeRegister(
@@ -467,9 +490,11 @@ export const EditorToolbar = memo(function EditorToolbar({
         },
         { discrete: true },
       );
-      editor.dispatchCommand(FORMAT_ELEMENT_COMMAND, "");
+      if (!isPromptMode) {
+        editor.dispatchCommand(FORMAT_ELEMENT_COMMAND, "");
+      }
     });
-  }, [editor, ensureEditorSelectionAndRun]);
+  }, [editor, ensureEditorSelectionAndRun, isPromptMode]);
 
   const {
     blockType,
@@ -525,7 +550,7 @@ export const EditorToolbar = memo(function EditorToolbar({
           <SelectValue>{getBlockTypeLabel(blockType)}</SelectValue>
         </SelectTrigger>
         <SelectContent>
-          {BLOCK_TYPE_OPTIONS.map((kind) => (
+          {blockTypeOptions.map((kind) => (
             <SelectItem key={kind} value={kind}>
               {getBlockTypeLabel(kind)}
             </SelectItem>
@@ -551,14 +576,16 @@ export const EditorToolbar = memo(function EditorToolbar({
       >
         <ItalicIcon className="size-3.5" aria-hidden="true" />
       </ToolbarIconButton>
-      <ToolbarIconButton
-        active={isUnderline}
-        disabled={disabled}
-        label={t("modal.toolbar.underline")}
-        onClick={() => dispatchWithSelection(FORMAT_TEXT_COMMAND, "underline")}
-      >
-        <UnderlineIcon className="size-3.5" aria-hidden="true" />
-      </ToolbarIconButton>
+      {!isPromptMode && (
+        <ToolbarIconButton
+          active={isUnderline}
+          disabled={disabled}
+          label={t("modal.toolbar.underline")}
+          onClick={() => dispatchWithSelection(FORMAT_TEXT_COMMAND, "underline")}
+        >
+          <UnderlineIcon className="size-3.5" aria-hidden="true" />
+        </ToolbarIconButton>
+      )}
       <ToolbarIconButton
         active={isStrikethrough}
         disabled={disabled}
@@ -577,14 +604,16 @@ export const EditorToolbar = memo(function EditorToolbar({
       >
         <Code2Icon className="size-3.5" aria-hidden="true" />
       </ToolbarIconButton>
-      <ToolbarIconButton
-        active={isLink}
-        disabled={disabled}
-        label={t("modal.toolbar.link")}
-        onClick={() => dispatchWithSelection(OPEN_LINK_EDITOR_COMMAND, undefined)}
-      >
-        <LinkIcon className="size-3.5" aria-hidden="true" />
-      </ToolbarIconButton>
+      {!isPromptMode && (
+        <ToolbarIconButton
+          active={isLink}
+          disabled={disabled}
+          label={t("modal.toolbar.link")}
+          onClick={() => dispatchWithSelection(OPEN_LINK_EDITOR_COMMAND, undefined)}
+        >
+          <LinkIcon className="size-3.5" aria-hidden="true" />
+        </ToolbarIconButton>
+      )}
 
       <Separator orientation="vertical" className="mx-1 h-4" />
 
@@ -604,14 +633,16 @@ export const EditorToolbar = memo(function EditorToolbar({
       >
         <ListOrderedIcon className="size-3.5" aria-hidden="true" />
       </ToolbarIconButton>
-      <ToolbarIconButton
-        active={blockType === "check"}
-        disabled={disabled}
-        label={t("modal.toolbar.checkList")}
-        onClick={() => applyBlockType("check")}
-      >
-        <CheckSquareIcon className="size-3.5" aria-hidden="true" />
-      </ToolbarIconButton>
+      {!isPromptMode && (
+        <ToolbarIconButton
+          active={blockType === "check"}
+          disabled={disabled}
+          label={t("modal.toolbar.checkList")}
+          onClick={() => applyBlockType("check")}
+        >
+          <CheckSquareIcon className="size-3.5" aria-hidden="true" />
+        </ToolbarIconButton>
+      )}
       <ToolbarIconButton
         active={blockType === "quote"}
         disabled={disabled}
@@ -628,54 +659,58 @@ export const EditorToolbar = memo(function EditorToolbar({
       >
         <FileCode2Icon className="size-3.5" aria-hidden="true" />
       </ToolbarIconButton>
-      <ToolbarIconButton
-        disabled={disabled}
-        label={t("modal.toolbar.divider")}
-        onClick={() =>
-          dispatchWithSelection(INSERT_HORIZONTAL_RULE_COMMAND, undefined)
-        }
-      >
-        <MinusIcon className="size-3.5" aria-hidden="true" />
-      </ToolbarIconButton>
-      <ToolbarIconButton
-        disabled={disabled}
-        label={t("modal.toolbar.table")}
-        onClick={() =>
-          dispatchWithSelection(INSERT_TABLE_COMMAND, {
-            columns: "3",
-            rows: "3",
-          })
-        }
-      >
-        <TableIcon className="size-3.5" aria-hidden="true" />
-      </ToolbarIconButton>
+      {!isPromptMode && (
+        <>
+          <ToolbarIconButton
+            disabled={disabled}
+            label={t("modal.toolbar.divider")}
+            onClick={() =>
+              dispatchWithSelection(INSERT_HORIZONTAL_RULE_COMMAND, undefined)
+            }
+          >
+            <MinusIcon className="size-3.5" aria-hidden="true" />
+          </ToolbarIconButton>
+          <ToolbarIconButton
+            disabled={disabled}
+            label={t("modal.toolbar.table")}
+            onClick={() =>
+              dispatchWithSelection(INSERT_TABLE_COMMAND, {
+                columns: "3",
+                rows: "3",
+              })
+            }
+          >
+            <TableIcon className="size-3.5" aria-hidden="true" />
+          </ToolbarIconButton>
 
-      <Separator orientation="vertical" className="mx-1 h-4" />
+          <Separator orientation="vertical" className="mx-1 h-4" />
 
-      <ToolbarIconButton
-        active={elementFormat === "left"}
-        disabled={disabled}
-        label={t("modal.toolbar.alignLeft")}
-        onClick={() => dispatchWithSelection(FORMAT_ELEMENT_COMMAND, "left")}
-      >
-        <AlignLeftIcon className="size-3.5" aria-hidden="true" />
-      </ToolbarIconButton>
-      <ToolbarIconButton
-        active={elementFormat === "center"}
-        disabled={disabled}
-        label={t("modal.toolbar.alignCenter")}
-        onClick={() => dispatchWithSelection(FORMAT_ELEMENT_COMMAND, "center")}
-      >
-        <AlignCenterIcon className="size-3.5" aria-hidden="true" />
-      </ToolbarIconButton>
-      <ToolbarIconButton
-        active={elementFormat === "right"}
-        disabled={disabled}
-        label={t("modal.toolbar.alignRight")}
-        onClick={() => dispatchWithSelection(FORMAT_ELEMENT_COMMAND, "right")}
-      >
-        <AlignRightIcon className="size-3.5" aria-hidden="true" />
-      </ToolbarIconButton>
+          <ToolbarIconButton
+            active={elementFormat === "left"}
+            disabled={disabled}
+            label={t("modal.toolbar.alignLeft")}
+            onClick={() => dispatchWithSelection(FORMAT_ELEMENT_COMMAND, "left")}
+          >
+            <AlignLeftIcon className="size-3.5" aria-hidden="true" />
+          </ToolbarIconButton>
+          <ToolbarIconButton
+            active={elementFormat === "center"}
+            disabled={disabled}
+            label={t("modal.toolbar.alignCenter")}
+            onClick={() => dispatchWithSelection(FORMAT_ELEMENT_COMMAND, "center")}
+          >
+            <AlignCenterIcon className="size-3.5" aria-hidden="true" />
+          </ToolbarIconButton>
+          <ToolbarIconButton
+            active={elementFormat === "right"}
+            disabled={disabled}
+            label={t("modal.toolbar.alignRight")}
+            onClick={() => dispatchWithSelection(FORMAT_ELEMENT_COMMAND, "right")}
+          >
+            <AlignRightIcon className="size-3.5" aria-hidden="true" />
+          </ToolbarIconButton>
+        </>
+      )}
 
       <Separator orientation="vertical" className="mx-1 h-4" />
 

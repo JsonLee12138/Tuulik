@@ -48,6 +48,7 @@ use tuulik_core::{
     TriggerAccountSyncRequest, TriggerSyncResponseDto,
     UndoAuditActionResponseDto, UnsubscribeSenderResponseDto,
     UpdateAccountRequest, UpdateCategoryRequest,
+    UpdateUserProfilePromptRequest, UpdateUserProfilePromptResponseDto,
 };
 use tuulik_daemon::{
     DEFAULT_CONNECTION_PROBE_IPC_TIMEOUT, DEFAULT_OAUTH_IPC_TIMEOUT,
@@ -117,6 +118,7 @@ pub trait DaemonBridge: Send + Sync + fmt::Debug {
     fn detect_mail_provider(
         &self,
         email: &str,
+        provider_id: Option<&str>,
     ) -> Result<ProviderDetectionDto, String>;
     fn create_account(
         &self,
@@ -248,6 +250,10 @@ pub trait DaemonBridge: Send + Sync + fmt::Debug {
         &self,
         run_id: &str,
     ) -> Result<RollbackDistillationRunResponseDto, String>;
+    fn update_user_profile_prompt(
+        &self,
+        req: &UpdateUserProfilePromptRequest,
+    ) -> Result<UpdateUserProfilePromptResponseDto, String>;
     fn plan_cleanup(
         &self,
         req: &PlanCleanupRequest,
@@ -667,8 +673,9 @@ impl DaemonBridge for LiveDaemonBridge {
     fn detect_mail_provider(
         &self,
         email: &str,
+        provider_id: Option<&str>,
     ) -> Result<ProviderDetectionDto, String> {
-        self.execute(|client| client.detect_mail_provider(email))
+        self.execute(|client| client.detect_mail_provider(email, provider_id))
     }
 
     fn create_account(
@@ -886,6 +893,13 @@ impl DaemonBridge for LiveDaemonBridge {
         run_id: &str,
     ) -> Result<RollbackDistillationRunResponseDto, String> {
         self.execute(|client| client.rollback_distillation_run(run_id))
+    }
+
+    fn update_user_profile_prompt(
+        &self,
+        req: &UpdateUserProfilePromptRequest,
+    ) -> Result<UpdateUserProfilePromptResponseDto, String> {
+        self.execute(|client| client.update_user_profile_prompt(req))
     }
 
     fn plan_cleanup(

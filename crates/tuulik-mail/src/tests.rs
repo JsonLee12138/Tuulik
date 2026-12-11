@@ -582,6 +582,227 @@ async fn oauth2_invalid_grant_marks_auth_expired_without_retry_loop() {
     );
 }
 
+struct RecordingFormOAuthHttp {
+    requests: Mutex<Vec<Vec<(String, String)>>>,
+    response: OAuthHttpResponse,
+}
+
+impl RecordingFormOAuthHttp {
+    fn new(body: &str) -> Self {
+        Self {
+            requests: Mutex::new(Vec::new()),
+            response: OAuthHttpResponse {
+                status: 200,
+                body: body.to_owned(),
+            },
+        }
+    }
+
+    fn take_last_form(&self) -> Vec<(String, String)> {
+        self.requests
+            .lock()
+            .expect("lock requests")
+            .last()
+            .cloned()
+            .expect("at least one recorded OAuth POST")
+    }
+}
+
+impl OAuthHttpClient for RecordingFormOAuthHttp {
+    fn post_form<'a>(
+        &'a self,
+        _url: &'a str,
+        form_fields: &'a [(String, String)],
+    ) -> BoxOAuthFuture<'a, OAuthHttpResponse> {
+        let recorded = form_fields.to_vec();
+        let response = self.response.clone();
+        Box::pin(async move {
+            self.requests.lock().expect("lock requests").push(recorded);
+            Ok(response)
+        })
+    }
+}
+
+fn form_field<'a>(
+    fields: &'a [(String, String)],
+    key: &str,
+) -> Option<&'a str> {
+    fields
+        .iter()
+        .find_map(|(k, v)| (k == key).then_some(v.as_str()))
+}
+
+#[tokio::test]
+async fn outlook_code_exchange_sends_scope_while_gmail_omits_it() {
+    let pkce = PkceSession::generate();
+    let outlook_cfg = OAuthProviderConfig::outlook(
+        "outlook-cid",
+        "http://127.0.0.1:42100/oauth/callback",
+    );
+    let outlook_http = RecordingFormOAuthHttp::new(
+        r#"{"access_token":"ew.at","refresh_token":"M.rt","expires_in":3600,"token_type":"Bearer","scope":"https://outlook.office.com/IMAP.AccessAsUser.All offline_access"}"#,
+    );
+    let (tokens, _) = exchange_authorization_code_with_id_token(
+        &outlook_http,
+        &outlook_cfg,
+        &pkce,
+        "M.code.123",
+        1_700_000_000,
+    )
+    .await
+    .expect("outlook exchange");
+    assert_eq!(
+        tokens.scope.as_deref(),
+        Some("https://outlook.office.com/IMAP.AccessAsUser.All offline_access")
+    );
+    let outlook_form = outlook_http.take_last_form();
+    assert_eq!(
+        form_field(&outlook_form, "scope"),
+        Some(
+            "https://outlook.office.com/IMAP.AccessAsUser.All https://outlook.office.com/SMTP.Send offline_access openid email"
+        )
+    );
+
+    let gmail_cfg = OAuthProviderConfig::gmail(
+        "gmail-cid",
+        "http://127.0.0.1:42100/oauth/callback",
+    );
+    let gmail_http = RecordingFormOAuthHttp::new(
+        r#"{"access_token":"ya29.at","refresh_token":"1//rt","expires_in":3600,"token_type":"Bearer"}"#,
+    );
+    let _ = exchange_authorization_code_with_id_token(
+        &gmail_http,
+        &gmail_cfg,
+        &pkce,
+        "4/code.456",
+        1_700_000_000,
+    )
+    .await
+    .expect("gmail exchange");
+    let gmail_form = gmail_http.take_last_form();
+    assert_eq!(form_field(&gmail_form, "scope"), None);
+}
+
+#[tokio::test]
+async fn outlook_refresh_prefers_and_preserves_stored_scope_with_config_fallback()
+ {
+    let outlook_cfg = OAuthProviderConfig::outlook(
+        "outlook-cid",
+        "http://127.0.0.1:42100/oauth/callback",
+    );
+    let sink = Arc::new(RecordingAuthSink::default());
+
+    // Case 1: stored.scope present (narrower consented BYO subset) -> refresh
+    // request sends stored.scope and preserves it when response omits scope.
+    let store_with_scope = Arc::new(MemoryOAuthStore::default());
+    let narrowed_scope =
+        "https://outlook.office.com/IMAP.AccessAsUser.All offline_access";
+    store_with_scope
+        .save_token_set(
+            "acc-outlook-scoped",
+            &OAuthTokenSet {
+                access_token: "ew.old".to_owned(),
+                refresh_token: Some("M.rt1".to_owned()),
+                expires_at_epoch: 1_700_000_000,
+                token_type: "Bearer".to_owned(),
+                scope: Some(narrowed_scope.to_owned()),
+            },
+        )
+        .expect("seed scoped");
+    let scoped_http = Arc::new(RecordingFormOAuthHttp::new(
+        r#"{"access_token":"ew.new","refresh_token":"M.rt2","expires_in":3600,"token_type":"Bearer"}"#,
+    ));
+    let scoped_refresher = SingleFlightTokenRefresher::new(
+        scoped_http.clone(),
+        store_with_scope.clone(),
+        sink.clone(),
+    );
+    let refreshed = scoped_refresher
+        .get_valid_token(
+            "acc-outlook-scoped",
+            &outlook_cfg,
+            Some(1_700_000_100),
+        )
+        .await
+        .expect("refresh scoped outlook");
+    assert_eq!(refreshed.scope.as_deref(), Some(narrowed_scope));
+    let persisted = store_with_scope
+        .load_token_set("acc-outlook-scoped")
+        .expect("load")
+        .expect("present");
+    assert_eq!(persisted.scope.as_deref(), Some(narrowed_scope));
+    let scoped_form = scoped_http.take_last_form();
+    assert_eq!(form_field(&scoped_form, "scope"), Some(narrowed_scope));
+
+    // Case 2: stored.scope is None -> refresh request falls back to config.scopes.
+    let store_no_scope = Arc::new(MemoryOAuthStore::default());
+    store_no_scope
+        .save_token_set(
+            "acc-outlook-legacy",
+            &OAuthTokenSet {
+                access_token: "ew.old2".to_owned(),
+                refresh_token: Some("M.rt3".to_owned()),
+                expires_at_epoch: 1_700_000_000,
+                token_type: "Bearer".to_owned(),
+                scope: None,
+            },
+        )
+        .expect("seed legacy");
+    let fallback_http = Arc::new(RecordingFormOAuthHttp::new(
+        r#"{"access_token":"ew.new2","refresh_token":"M.rt4","expires_in":3600,"token_type":"Bearer"}"#,
+    ));
+    let fallback_refresher = SingleFlightTokenRefresher::new(
+        fallback_http.clone(),
+        store_no_scope,
+        sink.clone(),
+    );
+    let _ = fallback_refresher
+        .get_valid_token(
+            "acc-outlook-legacy",
+            &outlook_cfg,
+            Some(1_700_000_100),
+        )
+        .await
+        .expect("refresh legacy outlook");
+    let fallback_form = fallback_http.take_last_form();
+    assert_eq!(
+        form_field(&fallback_form, "scope"),
+        Some(
+            "https://outlook.office.com/IMAP.AccessAsUser.All https://outlook.office.com/SMTP.Send offline_access openid email"
+        )
+    );
+
+    // Case 3: Gmail refresh continues to omit scope.
+    let gmail_cfg = OAuthProviderConfig::gmail(
+        "gmail-cid",
+        "http://127.0.0.1:42100/oauth/callback",
+    );
+    let store_gmail = Arc::new(MemoryOAuthStore::default());
+    store_gmail
+        .save_token_set(
+            "acc-gmail",
+            &OAuthTokenSet {
+                access_token: "ya29.old".to_owned(),
+                refresh_token: Some("1//rt".to_owned()),
+                expires_at_epoch: 1_700_000_000,
+                token_type: "Bearer".to_owned(),
+                scope: Some("https://mail.google.com/".to_owned()),
+            },
+        )
+        .expect("seed gmail");
+    let gmail_http = Arc::new(RecordingFormOAuthHttp::new(
+        r#"{"access_token":"ya29.new","expires_in":3600,"token_type":"Bearer"}"#,
+    ));
+    let gmail_refresher =
+        SingleFlightTokenRefresher::new(gmail_http.clone(), store_gmail, sink);
+    let _ = gmail_refresher
+        .get_valid_token("acc-gmail", &gmail_cfg, Some(1_700_000_100))
+        .await
+        .expect("refresh gmail");
+    let gmail_form = gmail_http.take_last_form();
+    assert_eq!(form_field(&gmail_form, "scope"), None);
+}
+
 #[derive(Clone)]
 struct MockImapMsg {
     uid: u32,

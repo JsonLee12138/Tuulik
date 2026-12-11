@@ -158,6 +158,7 @@ export type AccountAuthMode = "oauth2Pkce" | "appPassword" | "basicTls";
 
 export interface DetectMailProviderInput {
   email: string;
+  providerId?: string;
 }
 
 export interface ProviderDetection {
@@ -717,6 +718,14 @@ export interface RollbackDistillationRunResult {
   restoredProfileVersion: number | null;
 }
 
+export interface UpdateUserProfilePromptInput {
+  promptText: string;
+}
+
+export interface UpdateUserProfilePromptResult {
+  activeProfile: UserProfilePrompt | null;
+}
+
 export type CleanupScope = "trash" | "category" | "selectedMessages";
 
 export type CleanupAction = "archive" | "trash" | "expunge";
@@ -913,10 +922,12 @@ export type OAuthLoginStatus =
 
 export interface StartOAuthLoginInput {
   providerId: string;
+  accountId?: string;
   emailHint?: string;
   clientIdOverride?: string;
   clientSecretOverride?: string;
   sessionId?: string;
+  openBrowser?: boolean;
 }
 
 export interface CancelOAuthLoginInput {
@@ -1264,6 +1275,7 @@ export type DaemonEventPayload =
       event: "authExpired";
       accountId: string;
       email: string;
+      providerId?: string;
       reason: string;
     }
   | {
@@ -1395,6 +1407,7 @@ export const TUULIK_COMMANDS = {
   listDistillationRuns: "list_distillation_runs",
   runDistillation: "run_distillation",
   rollbackDistillationRun: "rollback_distillation_run",
+  updateUserProfilePrompt: "update_user_profile_prompt",
   planCleanup: "plan_cleanup",
   executeCleanup: "execute_cleanup",
   resolveApprovalBatch: "resolve_approval_batch",
@@ -1498,6 +1511,9 @@ export interface TuulikTransport {
   rollbackDistillationRun(
     input: RollbackDistillationRunInput,
   ): Promise<RollbackDistillationRunResult>;
+  updateUserProfilePrompt(
+    input: UpdateUserProfilePromptInput,
+  ): Promise<UpdateUserProfilePromptResult>;
   planCleanup(input: PlanCleanupInput): Promise<CleanupPlan>;
   executeCleanup(input: ExecuteCleanupInput): Promise<CleanupExecutionResult>;
   resolveApprovalBatch(

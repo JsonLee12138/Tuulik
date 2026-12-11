@@ -69,6 +69,9 @@ function createTransportStub(overrides: Partial<TuulikTransport> = {}): TuulikTr
     listDistillationRuns: vi.fn((input) => mock.listDistillationRuns(input)),
     runDistillation: vi.fn((input) => mock.runDistillation(input)),
     rollbackDistillationRun: vi.fn((input) => mock.rollbackDistillationRun(input)),
+    updateUserProfilePrompt: vi.fn((input) =>
+      mock.updateUserProfilePrompt(input),
+    ),
     planCleanup: vi.fn((input) => mock.planCleanup(input)),
     executeCleanup: vi.fn((input) => mock.executeCleanup(input)),
     resolveApprovalBatch: vi.fn((input) => mock.resolveApprovalBatch(input)),
@@ -353,7 +356,10 @@ describe("CredentialsPanel (JSO-377)", () => {
       getAnalysisStats: (input) => baseTransport.getAnalysisStats(input),
       listDistillationRuns: (input) => baseTransport.listDistillationRuns(input),
       runDistillation: (input) => baseTransport.runDistillation(input),
-      rollbackDistillationRun: (input) => baseTransport.rollbackDistillationRun(input),
+      rollbackDistillationRun: (input) =>
+        baseTransport.rollbackDistillationRun(input),
+      updateUserProfilePrompt: (input) =>
+        baseTransport.updateUserProfilePrompt(input),
       planCleanup: (input) => baseTransport.planCleanup(input),
       executeCleanup: (input) => baseTransport.executeCleanup(input),
       resolveApprovalBatch: (input) => baseTransport.resolveApprovalBatch(input),

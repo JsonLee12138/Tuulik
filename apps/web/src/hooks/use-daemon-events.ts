@@ -3,7 +3,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useRouter } from "@tanstack/react-router";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { toast } from "@/components/ui/toast";
-import { formatDaemonNotificationDescription } from "@/lib/format";
+import { formatDaemonNotificationDescription, getProviderLabel } from "@/lib/format";
 import { getQuickReplyToastContent } from "@/lib/quick-reply-copy";
 import { i18n } from "@/lib/i18n";
 import { tuulikQueryKeys } from "@/services/queries/workbench";
@@ -475,7 +475,18 @@ export function useDaemonEvents(options: UseDaemonEventsOptions = {}): void {
             pendingRef.current.folderSyncStates = true;
           }
           break;
-        case "authExpired":
+        case "authExpired": {
+          const cachedAccounts = queryClient.getQueryData<AccountSummary[]>(
+            tuulikQueryKeys.accounts(),
+          );
+          const matchedAccount = cachedAccounts?.find(
+            (acc) => acc.id === payload.accountId,
+          );
+          const providerId = payload.providerId ?? matchedAccount?.providerId;
+          const emailLabel = providerId
+            ? `${payload.email} (${getProviderLabel(providerId)})`
+            : payload.email;
+
           queryClient.setQueryData<AccountSummary[]>(
             tuulikQueryKeys.accounts(),
             (previous) => {
@@ -504,7 +515,7 @@ export function useDaemonEvents(options: UseDaemonEventsOptions = {}): void {
             type: "error",
             timeout: 12_000,
             title: i18n.t("dialogs:reauthorize.toastTitle", {
-              email: payload.email,
+              email: emailLabel,
             }),
             description: formatDaemonNotificationDescription(
               "error",
@@ -518,6 +529,7 @@ export function useDaemonEvents(options: UseDaemonEventsOptions = {}): void {
             },
           });
           break;
+        }
         case "resyncRequired":
           pendingRef.current.all = true;
           break;

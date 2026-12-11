@@ -6,9 +6,11 @@ use rusqlite::{OptionalExtension, params};
 use super::{Storage, parse_db_enum};
 use crate::acp::{AcpAgentPreset, AcpConfigDto, validate_acp_config};
 use crate::adapters::DigestDeliveryMode;
-use crate::dto_phase3::{
+use crate::bell::NotificationPolicyDto;
+use crate::distillation::estimate_text_tokens;
+use crate::dto::{
     AiEngineConfigDto, CliPreset, DecisionSlotConfigDto, DecisionSlotProvider,
-    GenerativeSlotConfigDto, GenerativeSlotProvider, NotificationPolicyDto,
+    GenerativeSlotConfigDto, GenerativeSlotProvider,
 };
 use crate::error::CoreError;
 
@@ -96,6 +98,14 @@ impl Storage {
         let extra_args_json =
             serde_json::to_string(&config.generative_slot.cli_extra_args)?;
         let tx = self.conn.transaction()?;
+        let prev_global_prompt: String = tx
+            .query_row(
+                "SELECT global_preference_prompt FROM ai_config WHERE id = 1",
+                [],
+                |row| row.get(0),
+            )
+            .optional()?
+            .unwrap_or_default();
         tx.execute(
             "INSERT INTO ai_config (
                 id, decision_enabled, decision_provider, decision_endpoint,
@@ -153,31 +163,24 @@ impl Storage {
             params![i32::from(config.otp_bypass_silent), updated_at],
         )?;
 
-        // Sync active `user_profile_prompts` row if the global prompt changed.
-        let current_active: Option<String> = tx
-            .query_row(
-                "SELECT prompt_text
-                 FROM user_profile_prompts
-                 WHERE is_active = 1
-                 ORDER BY version DESC
-                 LIMIT 1",
-                [],
-                |row| row.get(0),
-            )
-            .optional()?;
-        if current_active.as_deref()
-            != Some(config.global_preference_prompt.as_str())
-        {
+        // Sync active `user_profile_prompts` row ONLY when the user explicitly
+        // changed `ai_config.global_preference_prompt` (never clobber an active
+        // distilled/manually edited profile when saving unrelated AI settings).
+        if prev_global_prompt != config.global_preference_prompt {
             tx.execute(
                 "UPDATE user_profile_prompts SET is_active = 0 WHERE is_active = 1",
                 [],
             )?;
-            if !config.global_preference_prompt.trim().is_empty() {
+            let trimmed = config.global_preference_prompt.trim();
+            if !trimmed.is_empty() {
+                let token_count =
+                    i64::try_from(estimate_text_tokens(trimmed)).unwrap_or(500);
                 tx.execute(
                     "INSERT INTO user_profile_prompts (
-                        prompt_text, distill_run_id, is_active, created_at
-                     ) VALUES (?1, NULL, 1, ?2)",
-                    params![config.global_preference_prompt, updated_at],
+                        prompt_text, distill_run_id, is_active, token_count,
+                        created_at
+                     ) VALUES (?1, NULL, 1, ?2, ?3)",
+                    params![trimmed, token_count, updated_at],
                 )?;
             }
         }

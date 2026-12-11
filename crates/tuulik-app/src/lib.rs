@@ -58,7 +58,7 @@ use crate::commands::{
     set_message_starred, start_oauth_login, test_account_connection,
     triage_all_messages, trigger_account_sync, undo_audit_action,
     uninstall_cli_command, uninstall_mcp_integration, unsubscribe_sender,
-    update_account, update_category,
+    update_account, update_category, update_user_profile_prompt,
 };
 use crate::daemon_launcher::{DaemonLaunchConfig, DaemonLauncher};
 use crate::embedded_runtime::{EmbeddedDaemonBridge, EmbeddedDaemonError};
@@ -210,6 +210,7 @@ pub fn build_tauri_app(state: AppState) -> tauri::Builder<tauri::Wry> {
             list_distillation_runs,
             run_distillation,
             rollback_distillation_run,
+            update_user_profile_prompt,
             plan_cleanup,
             execute_cleanup,
             resolve_approval_batch,

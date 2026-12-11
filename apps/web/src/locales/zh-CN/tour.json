@@ -1,0 +1,35 @@
+{
+  "actions": {
+    "next": "下一步",
+    "prev": "上一步",
+    "done": "完成引导",
+    "skip": "跳过引导",
+    "closeAria": "关闭引导"
+  },
+  "steps": {
+    "welcome": {
+      "title": "欢迎使用 Tuulik（风铃）",
+      "description": "这是一个注重隐私的多邮箱智能工作台。接下来将用简短几步带你了解核心功能，你可以随时点击「跳过引导」退出。"
+    },
+    "mailboxes": {
+      "title": "连接你的邮箱账号",
+      "description": "点击「添加账号」即可接入 Gmail、Outlook、QQ、网易 163、iCloud 或企业邮局，并在下方按文件夹统一浏览多账号邮件。"
+    },
+    "categories": {
+      "title": "风铃智能分类与分级提醒",
+      "description": "邮件会按紧急度自动归类：Instant 即时提醒重要动态，Digest 合并摘要通知，Silent 静默收纳推广内容；你也可以自定义分类与通知节奏。"
+    },
+    "batchTriage": {
+      "title": "一键 AI 智能整理",
+      "description": "连接邮箱后，可在这里一键对未分类、未读或全部邮件运行智能分类；日常手动调整分类也会持续优化后续归类准确度。"
+    },
+    "commandPalette": {
+      "title": "全局命令面板 ⌘K",
+      "description": "随时按 ⌘K 即可跨账号全文检索邮件、快速切换分类或文件夹、触发同步，并直达任意设置页。"
+    },
+    "settings": {
+      "title": "设置中心与随时重温",
+      "description": "在这里配置 AI 引擎、外部助手集成、外观主题与隐私选项。以后随时可以在「设置 → 通用与外观」中再次打开本引导。"
+    }
+  }
+}

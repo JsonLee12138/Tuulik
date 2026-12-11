@@ -259,6 +259,7 @@ mod tests {
         fn detect_mail_provider(
             &self,
             _email: &str,
+            _provider_id: Option<&str>,
         ) -> Result<ProviderDetectionDto, String> {
             Err("unused".to_owned())
         }
@@ -405,6 +406,13 @@ mod tests {
             &self,
             _run_id: &str,
         ) -> Result<tuulik_core::RollbackDistillationRunResponseDto, String>
+        {
+            Err("unused".to_owned())
+        }
+        fn update_user_profile_prompt(
+            &self,
+            _req: &tuulik_core::UpdateUserProfilePromptRequest,
+        ) -> Result<tuulik_core::UpdateUserProfilePromptResponseDto, String>
         {
             Err("unused".to_owned())
         }

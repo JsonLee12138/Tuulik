@@ -127,6 +127,8 @@ import {
   type UnsubscribeSenderResult,
   type UpdateAccountInput,
   type UpdateCategoryInput,
+  type UpdateUserProfilePromptInput,
+  type UpdateUserProfilePromptResult,
 } from "./types";
 
 export type TauriInvoker = <T>(
@@ -244,9 +246,13 @@ export class TauriTransport implements TuulikTransport {
   }
 
   detectMailProvider(input: DetectMailProviderInput): Promise<ProviderDetection> {
-    return this.invoker<ProviderDetection>(TUULIK_COMMANDS.detectMailProvider, {
-      email: input.email,
-    });
+    return this.invoker<ProviderDetection>(
+      TUULIK_COMMANDS.detectMailProvider,
+      compactArgs({
+        email: input.email,
+        providerId: input.providerId,
+      }),
+    );
   }
 
   createAccount(input: CreateAccountInput): Promise<AccountSummary> {
@@ -533,6 +539,17 @@ export class TauriTransport implements TuulikTransport {
     );
   }
 
+  updateUserProfilePrompt(
+    input: UpdateUserProfilePromptInput,
+  ): Promise<UpdateUserProfilePromptResult> {
+    return this.invoker<UpdateUserProfilePromptResult>(
+      TUULIK_COMMANDS.updateUserProfilePrompt,
+      {
+        promptText: input.promptText,
+      },
+    );
+  }
+
   planCleanup(input: PlanCleanupInput): Promise<CleanupPlan> {
     return this.invoker<CleanupPlan>(
       TUULIK_COMMANDS.planCleanup,
@@ -664,10 +681,12 @@ export class TauriTransport implements TuulikTransport {
       TUULIK_COMMANDS.startOAuthLogin,
       compactArgs({
         providerId: input.providerId,
+        accountId: input.accountId,
         emailHint: input.emailHint,
         clientIdOverride: input.clientIdOverride,
         clientSecretOverride: input.clientSecretOverride,
         sessionId: input.sessionId,
+        openBrowser: input.openBrowser,
       }),
     );
   }

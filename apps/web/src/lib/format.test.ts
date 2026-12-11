@@ -137,7 +137,7 @@ describe("Presentation format helpers", () => {
     expect(getProviderRegionLabel("china")).toBe("国内邮局");
     expect(getProviderRegionLabel("overseas")).toBe("海外邮局");
     expect(getProviderRegionLabel("custom")).toBe("自定义邮局");
-    expect(getAuthModeLabel("oauth2Pkce")).toBe("OAuth2 (PKCE) / 应用密码");
+    expect(getAuthModeLabel("oauth2Pkce")).toBe("浏览器授权登录");
     expect(getAuthModeLabel("appPassword")).toBe("客户端授权码");
     expect(getAuthModeLabel("basicTls")).toBe("基础 TLS 密码");
 
@@ -163,7 +163,7 @@ describe("Presentation format helpers", () => {
     expect(getProviderRegionLabel("china")).toBe("China");
     expect(getProviderRegionLabel("overseas")).toBe("Overseas");
     expect(getProviderRegionLabel("custom")).toBe("Custom");
-    expect(getAuthModeLabel("oauth2Pkce")).toBe("OAuth2 (PKCE) / App Password");
+    expect(getAuthModeLabel("oauth2Pkce")).toBe("Browser Sign-In");
     expect(getAuthModeLabel("appPassword")).toBe("App-Specific Auth Code");
     expect(getAuthModeLabel("basicTls")).toBe("Basic TLS Password");
   });

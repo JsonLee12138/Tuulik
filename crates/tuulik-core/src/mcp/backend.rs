@@ -17,8 +17,8 @@ use super::types::{
     McpToolError, McpTrashMessagesRequest, McpUpdateCategoryRequest,
 };
 use crate::approval::lookup_mcp_tool;
+use crate::cleanup::PlanCleanupRequest;
 use crate::domain::{McpAccessMode, McpToolTier};
-use crate::dto_phase3b_4a::PlanCleanupRequest;
 use crate::service::{TuulikService, unix_now_secs};
 use crate::storage::Storage;
 

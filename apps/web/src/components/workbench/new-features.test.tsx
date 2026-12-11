@@ -1,14 +1,21 @@
 import { QueryClient } from "@tanstack/react-query";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AppProviders } from "@/components/providers";
 import { EditAccountDialog } from "@/components/settings/edit-account-dialog";
 import { AccountsSettingsPanel } from "@/components/settings/accounts-settings-panel";
-import { resetBatchTriageStoreForTests } from "@/hooks/use-daemon-events";
+import { useBatchTriage } from "@/hooks/use-batch-triage";
+import {
+  resetBatchTriageStoreForTests,
+  useDaemonEvents,
+  type DaemonEventListener,
+} from "@/hooks/use-daemon-events";
+import { tuulikQueryKeys, useAccounts } from "@/services/queries/workbench";
 import { BrowserMockTransport, type AccountSummary } from "@/services/transport";
 import { ComposeMailDialog } from "./compose-mail-dialog";
 import { ReadingPane } from "./reading-pane";
+import { ReauthorizeAccountDialog } from "./reauthorize-account-dialog";
 import { TuulikWorkbench } from "./tuulik-workbench";
 
 function createTestQueryClient() {
@@ -355,5 +362,261 @@ describe("New Features Regression Coverage (Items #1 - #7)", () => {
     await user.click(ctxEdit);
     const dialog = await screen.findByRole("dialog", { name: "编辑邮箱配置" });
     expect(within(dialog).getByDisplayValue(first.email)).toBeDisabled();
+  });
+
+  it("disambiguates sender options with provider label when accounts share the same email", async () => {
+    const user = userEvent.setup();
+    const transport = new BrowserMockTransport();
+    const sharedAccounts = [
+      {
+        id: "acc-shared-gmail",
+        email: "shared@gmail.com",
+        displayName: "Shared",
+        providerId: "gmail",
+        syncStatus: "idle" as const,
+        unreadCount: 0,
+        lastSyncAt: null,
+      },
+      {
+        id: "acc-shared-outlook",
+        email: "shared@gmail.com",
+        displayName: "Shared",
+        providerId: "outlook",
+        syncStatus: "idle" as const,
+        unreadCount: 0,
+        lastSyncAt: null,
+      },
+    ];
+
+    render(
+      <AppProviders
+        queryClient={createTestQueryClient()}
+        transport={transport}
+        defaultThemePreference="light"
+      >
+        <ComposeMailDialog
+          open
+          onOpenChange={vi.fn()}
+          accounts={sharedAccounts}
+          defaultAccountId="acc-shared-gmail"
+        />
+      </AppProviders>,
+    );
+
+    const senderCombo = await screen.findByRole("combobox", { name: "发件账号" });
+    expect(senderCombo.textContent).toContain("Shared <shared@gmail.com> · Gmail");
+
+    await user.click(senderCombo);
+    expect(
+      await screen.findByRole("option", { name: /Shared <shared@gmail\.com> · Outlook/ }),
+    ).toBeInTheDocument();
+  });
+
+  it("keeps outlook providerId and server hosts in ReauthorizeAccountDialog even when email uses gmail domain", async () => {
+    const user = userEvent.setup();
+    const transport = new BrowserMockTransport();
+    const detectSpy = vi.spyOn(transport, "detectMailProvider");
+    const oauthSpy = vi.spyOn(transport, "startOAuthLogin");
+    const testConnSpy = vi.spyOn(transport, "testAccountConnection");
+
+    const outlookWithGmailAddress: AccountSummary = {
+      id: "acc-outlook-msa",
+      email: "lijunsong2@gmail.com",
+      displayName: "Outlook MSA",
+      providerId: "outlook",
+      syncStatus: "authExpired",
+      unreadCount: 0,
+      lastSyncAt: null,
+      lastError: "账号授权已过期或凭据无效，请重新登录后继续同步",
+      authMode: "oauth2Pkce",
+      imapHost: "outlook.office365.com",
+      imapPort: 993,
+      smtpHost: "smtp.office365.com",
+      smtpPort: 587,
+    };
+
+    render(
+      <AppProviders
+        queryClient={createTestQueryClient()}
+        transport={transport}
+        defaultThemePreference="light"
+      >
+        <ReauthorizeAccountDialog
+          open
+          onOpenChange={vi.fn()}
+          account={outlookWithGmailAddress}
+          reason={outlookWithGmailAddress.lastError}
+        />
+      </AppProviders>,
+    );
+
+    const dialog = await screen.findByRole("dialog", { name: "重新授权邮箱账号" });
+    expect(within(dialog).getByText("Outlook")).toBeInTheDocument();
+
+    await waitFor(() => {
+      expect(detectSpy).toHaveBeenCalledWith({
+        email: "lijunsong2@gmail.com",
+        providerId: "outlook",
+      });
+    });
+
+    // Backend-locked accountId + outlook providerId for OAuth login.
+    await user.click(
+      within(dialog).getByRole("button", { name: "使用浏览器授权登录" }),
+    );
+    await waitFor(() => {
+      expect(oauthSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          accountId: "acc-outlook-msa",
+          providerId: "outlook",
+          emailHint: "lijunsong2@gmail.com",
+        }),
+      );
+    });
+
+    await user.click(within(dialog).getByRole("button", { name: "测试连接" }));
+    await waitFor(() => {
+      expect(testConnSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          providerId: "outlook",
+          imapHost: "outlook.office365.com",
+          smtpHost: "smtp.office365.com",
+        }),
+      );
+    });
+  });
+
+  it("attributes authExpired daemon events strictly by accountId and labels provider when emails match", async () => {
+    const sharedAccounts: AccountSummary[] = [
+      {
+        id: "acc-gmail-1",
+        email: "lijunsong2@gmail.com",
+        displayName: "Gmail",
+        providerId: "gmail",
+        syncStatus: "idle",
+        unreadCount: 0,
+        lastSyncAt: null,
+      },
+      {
+        id: "acc-outlook-1",
+        email: "lijunsong2@gmail.com",
+        displayName: "Outlook",
+        providerId: "outlook",
+        syncStatus: "idle",
+        unreadCount: 0,
+        lastSyncAt: null,
+      },
+    ];
+    const transport = new BrowserMockTransport({ accounts: sharedAccounts });
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    queryClient.setQueryData(tuulikQueryKeys.accounts(), sharedAccounts);
+
+    let capturedHandler:
+      | Parameters<DaemonEventListener>[1]
+      | undefined;
+    const mockListen: DaemonEventListener = async (_eventName, handler) => {
+      capturedHandler = handler;
+      return () => {};
+    };
+
+    function DaemonEventsHarness() {
+      useAccounts();
+      useDaemonEvents({ enabled: true, listenFn: mockListen });
+      return null;
+    }
+
+    render(
+      <AppProviders
+        queryClient={queryClient}
+        transport={transport}
+        defaultThemePreference="light"
+      >
+        <DaemonEventsHarness />
+      </AppProviders>,
+    );
+
+    await waitFor(() => {
+      expect(capturedHandler).toBeDefined();
+    });
+
+    act(() => {
+      capturedHandler?.({
+        payload: {
+          event: "authExpired",
+          accountId: "acc-gmail-1",
+          email: "lijunsong2@gmail.com",
+          providerId: "gmail",
+          reason: "token revoked",
+        },
+      });
+    });
+
+    const updated = queryClient.getQueryData<AccountSummary[]>(
+      tuulikQueryKeys.accounts(),
+    );
+    expect(updated?.find((a) => a.id === "acc-gmail-1")?.syncStatus).toBe(
+      "authExpired",
+    );
+    expect(updated?.find((a) => a.id === "acc-outlook-1")?.syncStatus).toBe(
+      "idle",
+    );
+    expect(
+      await screen.findByText("lijunsong2@gmail.com (Gmail) 登录已过期"),
+    ).toBeInTheDocument();
+  });
+
+  it("shows warning toast with error reason instead of success when batch triage finishes with failures", async () => {
+    const transport = new BrowserMockTransport();
+    let capturedHandler:
+      | Parameters<DaemonEventListener>[1]
+      | undefined;
+    const mockListen: DaemonEventListener = async (_eventName, handler) => {
+      capturedHandler = handler;
+      return () => {};
+    };
+
+    function DaemonEventsHarness() {
+      useBatchTriage();
+      useDaemonEvents({ enabled: true, listenFn: mockListen });
+      return null;
+    }
+
+    render(
+      <AppProviders
+        queryClient={createTestQueryClient()}
+        transport={transport}
+        defaultThemePreference="light"
+      >
+        <DaemonEventsHarness />
+      </AppProviders>,
+    );
+
+    await waitFor(() => {
+      expect(capturedHandler).toBeDefined();
+    });
+
+    act(() => {
+      capturedHandler?.({
+        payload: {
+          event: "batchTriageProgress",
+          jobId: "triage-partial-1",
+          processed: 10,
+          total: 10,
+          succeeded: 2,
+          failed: 8,
+          done: true,
+          cancelled: false,
+          error: "provider output truncated (length, reasoning_only=true)",
+        },
+      });
+    });
+
+    expect(await screen.findByText("AI 批量分类部分失败")).toBeInTheDocument();
+    expect(
+      await screen.findByText(/原因：provider output truncated/),
+    ).toBeInTheDocument();
+    expect(screen.queryByText("AI 批量分类完成")).not.toBeInTheDocument();
   });
 });

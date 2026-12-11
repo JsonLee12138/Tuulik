@@ -50,8 +50,12 @@ export const tuulikQueryKeys = {
     [...tuulikQueryKeys.messages(), "detail", messageId] as const,
   messageSearch: (params: SearchMessagesInput) =>
     [...tuulikQueryKeys.messages(), "search", params] as const,
-  providerDetection: (email: string) =>
-    [...tuulikQueryKeys.all, "provider-detection", email.trim().toLowerCase()] as const,
+  providerDetection: (email: string, providerId?: string) => {
+    const normalizedProvider = providerId?.trim().toLowerCase();
+    return normalizedProvider
+      ? ([...tuulikQueryKeys.all, "provider-detection", email.trim().toLowerCase(), normalizedProvider] as const)
+      : ([...tuulikQueryKeys.all, "provider-detection", email.trim().toLowerCase()] as const);
+  },
   analysisStatsAll: () => [...tuulikQueryKeys.all, "analysis-stats"] as const,
   analysisStats: (windowDays: number) =>
     [...tuulikQueryKeys.all, "analysis-stats", windowDays] as const,

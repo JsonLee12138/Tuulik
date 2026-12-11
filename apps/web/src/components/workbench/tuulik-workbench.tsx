@@ -73,6 +73,7 @@ import { CommandPalette } from "./command-palette";
 import { ComposeMailDialog } from "./compose-mail-dialog";
 import { DigestBatchSheet } from "./digest-batch-sheet";
 import { MessageListPane } from "./message-list-pane";
+import { OnboardingTourController } from "./onboarding-tour-controller";
 import { ReadingPane } from "./reading-pane";
 import type { QuickReplyLaunchIntent } from "./quick-reply-composer";
 import { SidebarNav } from "./sidebar-nav";
@@ -86,6 +87,7 @@ import {
 
 export interface TuulikWorkbenchProps {
   onNavigateToSettings?: (tab: SettingsTab) => void;
+  autoStartOnboardingTour?: boolean;
 }
 
 const NOTIFICATION_PERMISSION_GUIDE_KEY = "tuulik.notificationPermissionGuideSeen";
@@ -377,6 +379,7 @@ function failScopeInMap(
 
 export function TuulikWorkbench({
   onNavigateToSettings,
+  autoStartOnboardingTour = import.meta.env.MODE !== "test",
 }: TuulikWorkbenchProps = {}) {
   const { t } = useTranslation(["workbench", "sync"]);
   const transport = useTuulikTransport();
@@ -473,6 +476,16 @@ export function TuulikWorkbench({
   const [cleanupRequest, setCleanupRequest] = useState<CleanupPlanRequest | null>(
     null,
   );
+  const isTourBlockedByModal =
+    commandOpen ||
+    composeOpen ||
+    addAccountOpen ||
+    editAccountTarget !== null ||
+    deleteAccountTarget !== null ||
+    digestBatchOpen ||
+    cleanupOpen ||
+    categoryEditorMode !== null ||
+    deleteCategoryTarget !== null;
   const {
     splitContainerRef,
     effectiveListWidthPx,
@@ -1682,6 +1695,11 @@ export function TuulikWorkbench({
           onOpenNotifications={() => openSettingsAt("notifications")}
           onOpenSettings={() => openSettingsAt("general")}
           onRetryLoad={handleRetryAll}
+        />
+
+        <OnboardingTourController
+          autoStartEnabled={autoStartOnboardingTour}
+          isBlockedByModal={isTourBlockedByModal}
         />
 
         <SidebarInset className="min-h-0 min-w-0 flex-1 overflow-hidden">

@@ -44,9 +44,11 @@ interface TestConnectionMetadata {
 
 interface StartOAuthMetadata {
   providerId: string;
+  accountId?: string;
   emailHint?: string;
   clientIdOverride?: string;
   sessionId?: string;
+  openBrowser?: boolean;
 }
 
 interface ReauthorizeAccountMetadata {
@@ -78,14 +80,24 @@ export function isDetectableEmail(email: string): boolean {
   return domain.includes(".") && !domain.startsWith(".") && !domain.endsWith(".");
 }
 
-export function useDetectMailProvider(email: string, enabled = true) {
+export function useDetectMailProvider(
+  email: string,
+  enabled = true,
+  providerId?: string,
+) {
   const transport = useTuulikTransport();
   const normalizedEmail = email.trim().toLowerCase();
+  const normalizedProvider = providerId?.trim() || undefined;
   const canDetect = enabled && isDetectableEmail(normalizedEmail);
 
   return useQuery<ProviderDetection, Error>({
-    queryKey: tuulikQueryKeys.providerDetection(normalizedEmail),
-    queryFn: () => transport.detectMailProvider({ email: normalizedEmail }),
+    queryKey: tuulikQueryKeys.providerDetection(normalizedEmail, normalizedProvider),
+    queryFn: () =>
+      transport.detectMailProvider(
+        normalizedProvider
+          ? { email: normalizedEmail, providerId: normalizedProvider }
+          : { email: normalizedEmail },
+      ),
     enabled: canDetect,
     staleTime: 60_000,
     retry: false,
@@ -310,9 +322,11 @@ export function useStartOAuthLogin() {
     ): Promise<SanitizedOAuthLoginResult> => {
       const metadata: StartOAuthMetadata = {
         providerId: input.providerId,
+        ...(input.accountId ? { accountId: input.accountId } : {}),
         emailHint: input.emailHint,
         clientIdOverride: input.clientIdOverride,
         sessionId: input.sessionId,
+        openBrowser: input.openBrowser,
       };
       pendingSecretsRef.current.set(metadata, input.clientSecretOverride);
       pendingCallbacksRef.current.set(metadata, options?.onTokenPayload);

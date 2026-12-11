@@ -17,14 +17,14 @@
     "displayNameLabel": "账号显示名称",
     "displayNamePlaceholder": "例如 网易工作邮箱 / 个人主邮箱",
     "displayNameRequired": "请输入账号显示名称",
-    "secretRequiredOauth": "请先点击「使用浏览器授权登录」完成 OAuth2 授权，或切换为应用专用密码",
+    "secretRequiredOauth": "请先点击「使用浏览器授权登录」完成授权，或切换为应用专用密码",
     "secretRequired": "请输入{{label}}",
     "imapPortInvalid": "IMAP 端口需为 1–65535 的整数",
     "smtpPortInvalid": "SMTP 端口需为 1–65535 的整数",
     "oauthClientIdRequired": "请填写自备 OAuth2 Client ID 后再发起浏览器授权。",
     "oauthClientSecretRequired": "Google 桌面端自备凭据授权必须填写 OAuth2 Client Secret（每次重试前需重新输入）。",
     "oauthMissingToken": "浏览器授权未返回有效令牌负载，请重新授权或改用客户端授权码。",
-    "oauthFailed": "浏览器 OAuth2 授权未能完成，请重试或改用应用专用密码。",
+    "oauthFailed": "浏览器授权登录未能完成，请重试或改用应用专用密码。",
     "testConnectionFailed": "连接测试未能完成，请检查网络、端口与授权凭据。",
     "authGuideEmailRequiredTitle": "请先填写邮箱地址",
     "authGuideEmailRequired": "请先填写邮箱地址，系统将自动识别邮局并打开对应的授权指引页面",
@@ -45,13 +45,13 @@
           "title": "Gmail",
           "subtitle": "Google OAuth2 / 应用专用密码",
           "badge": "OAuth2 推荐",
-          "setupHint": "推荐通过 Google OAuth2 (PKCE) 浏览器安全授权登录，或在 Google 账号开启两步验证后生成 16 位应用专用密码连接。"
+          "setupHint": "推荐通过 Google 浏览器授权登录，或在 Google 账号开启两步验证后生成 16 位应用专用密码连接。"
         },
         "outlook": {
           "title": "Outlook",
           "subtitle": "Microsoft 365 / Hotmail",
           "badge": "OAuth2 推荐",
-          "setupHint": "支持 Microsoft OAuth2 (PKCE) 浏览器安全授权或应用专用密码连接；已预置 Office365 IMAP/STARTTLS 端口。"
+          "setupHint": "支持 Microsoft 浏览器授权登录或应用专用密码连接；已预置 Office365 IMAP/STARTTLS 端口。"
         },
         "qq": {
           "title": "QQ 邮箱",
@@ -132,7 +132,7 @@
       "toggle": "高级配置（认证模式与自定义 IMAP / SMTP）",
       "authModeLabel": "认证方式",
       "authModes": {
-        "oauth2Pkce": "OAuth2 (PKCE) / 应用密码",
+        "oauth2Pkce": "浏览器授权登录",
         "appPassword": "客户端授权码",
         "basicTls": "基础 TLS 密码"
       },
@@ -163,19 +163,19 @@
       "secretHelperGmail": "Google 桌面端凭据必须填写 Client Secret；为避免明文留存，每次重试授权前需重新输入。",
       "secretHelperOutlook": "Microsoft 公共客户端请保持 Client Secret 留空。",
       "secretHelperDefault": "仅服务商要求机密客户端时填写；提交后会自动清空。",
-      "sectionTitle": "OAuth2 PKCE 浏览器安全授权",
-      "sectionDescription": "通过系统默认浏览器完成官方授权并由本地 127.0.0.1 临时回调接收令牌，无需输入账户主密码。",
+      "sectionTitle": "浏览器授权登录",
+      "sectionDescription": "通过系统默认浏览器完成授权登录。",
       "authorizingButton": "等待浏览器完成授权...",
       "reauthorizeButton": "重新授权登录",
       "authorizeButton": "使用浏览器授权登录",
       "useCustomCredentials": "使用自备 OAuth2 凭据",
-      "errorTitle": "OAuth2 授权失败",
-      "statusAriaLabel": "OAuth2 授权状态",
+      "errorTitle": "浏览器授权失败",
+      "statusAriaLabel": "浏览器授权状态",
       "authorizedTitle": "浏览器授权已就绪",
       "authorizedAccount": "授权账号：{{account}}",
       "expiresSuffix": " · 令牌有效期至 {{time}}",
       "cancelledTitle": "浏览器授权已取消",
-      "failedTitle": "OAuth2 授权未成功",
+      "failedTitle": "浏览器授权未成功",
       "fallbackAppPassword": "改用应用专用密码",
       "customPanelAriaLabel": "需要自备 OAuth Client ID",
       "clientIdRequiredTitle": "需要填写自备 OAuth2 Client ID",
@@ -185,8 +185,8 @@
       "clientIdPlaceholder": "例如 xxx.apps.googleusercontent.com",
       "retryWithCustomButton": "使用自备凭据重试授权",
       "resetCustomButton": "重置自备凭据",
-      "copyAuthUrl": "复制授权链接",
-      "authUrlCopied": "已复制授权链接",
+      "copyAuthUrl": "复制授权地址",
+      "authUrlCopied": "已复制授权地址",
       "reopenBrowser": "重新打开浏览器",
       "cancelWaiting": "取消等待"
     }

@@ -82,7 +82,9 @@ use tuulik_core::{
     TriggerAccountSyncRequest, TriggerSyncResponseDto, TuulikService,
     UndoAuditActionRequest, UndoAuditActionResponseDto, UnsubscribeMethod,
     UnsubscribeSenderRequest, UnsubscribeSenderResponseDto, UnsubscribeStatus,
-    UpdateAccountRequest, UpdateCategoryRequest, write_atomic_private,
+    UpdateAccountRequest, UpdateCategoryRequest,
+    UpdateUserProfilePromptRequest, UpdateUserProfilePromptResponseDto,
+    write_atomic_private,
 };
 use tuulik_mail::{
     DEFAULT_OAUTH_CALLBACK_TIMEOUT, DEFAULT_SMTP_SEND_TIMEOUT,
@@ -1048,9 +1050,22 @@ impl IpcDispatcher {
     pub fn detect_mail_provider(
         &self,
         email: &str,
+        provider_id: Option<&str>,
     ) -> Result<ProviderDetectionDto, IpcError> {
-        ProviderRegistry::detect_provider_dto(email)
-            .map_err(|err| IpcError::InvalidParams(err.to_string()))
+        let overrides = provider_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|id| ServerOverrides {
+                provider_id: Some(id.to_owned()),
+                ..ServerOverrides::default()
+            });
+        ProviderRegistry::detect_provider_dto_with_hooks(
+            email,
+            &[],
+            &[],
+            overrides.as_ref(),
+        )
+        .map_err(|err| IpcError::InvalidParams(err.to_string()))
     }
 
     pub fn create_account(
@@ -1280,12 +1295,58 @@ impl IpcDispatcher {
         }
     }
 
+    fn resolve_oauth_login_request(
+        &self,
+        req: &StartOAuthLoginRequest,
+    ) -> Result<StartOAuthLoginRequest, StartOAuthLoginResponseDto> {
+        let Some(account_id) = req
+            .account_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            return Ok(req.clone());
+        };
+        let account =
+            match self.service.list_account_sync_records(Some(account_id)) {
+                Ok(mut rows) => rows.pop(),
+                Err(err) => {
+                    return Err(StartOAuthLoginResponseDto {
+                        status: OAuthLoginStatus::Failed,
+                        email: None,
+                        access_token_expires_at: None,
+                        token_payload_json: None,
+                        message: format!(
+                            "failed loading account `{account_id}`: {err}"
+                        ),
+                    });
+                }
+            };
+        let Some(account) = account else {
+            return Err(StartOAuthLoginResponseDto {
+                status: OAuthLoginStatus::Failed,
+                email: None,
+                access_token_expires_at: None,
+                token_payload_json: None,
+                message: format!("account `{account_id}` not found"),
+            });
+        };
+        let mut resolved = req.clone();
+        resolved.provider_id = account.provider_id;
+        resolved.email_hint = Some(account.email);
+        Ok(resolved)
+    }
+
     pub async fn start_oauth_login_async(
         &self,
         req: &StartOAuthLoginRequest,
     ) -> StartOAuthLoginResponseDto {
+        let resolved = match self.resolve_oauth_login_request(req) {
+            Ok(resolved) => resolved,
+            Err(resp) => return resp,
+        };
         self.oauth_login_runner
-            .start_oauth_login_with_events(req, self.active_event_bus())
+            .start_oauth_login_with_events(&resolved, self.active_event_bus())
             .await
     }
 
@@ -1293,9 +1354,15 @@ impl IpcDispatcher {
         &self,
         req: &StartOAuthLoginRequest,
     ) -> StartOAuthLoginResponseDto {
+        let resolved = match self.resolve_oauth_login_request(req) {
+            Ok(resolved) => resolved,
+            Err(resp) => return resp,
+        };
         match block_on_isolated(
-            self.oauth_login_runner
-                .start_oauth_login_with_events(req, self.active_event_bus()),
+            self.oauth_login_runner.start_oauth_login_with_events(
+                &resolved,
+                self.active_event_bus(),
+            ),
         ) {
             Ok(resp) => resp,
             Err(err) => StartOAuthLoginResponseDto {
@@ -1649,6 +1716,7 @@ impl IpcDispatcher {
                 let mut base_succeeded = 0_u32;
                 let mut base_failed = 0_u32;
                 let mut cancelled = false;
+                let mut last_error: Option<String> = None;
 
                 loop {
                     if cancel_token.is_cancelled() {
@@ -1689,8 +1757,8 @@ impl IpcDispatcher {
                         .last()
                         .map(|last| (last.received_at, last.id.clone()));
 
-                    let (page_p, page_s, page_f, page_cancelled) =
-                        rt.block_on(pipeline.triage_messages_batch(
+                    let page_out = rt.block_on(
+                        pipeline.triage_messages_batch_with_diagnostics(
                             &page,
                             &cancel_token,
                             |p, s, f| {
@@ -1703,11 +1771,17 @@ impl IpcDispatcher {
                                     None,
                                 );
                             },
-                        ));
-                    base_processed = base_processed.saturating_add(page_p);
-                    base_succeeded = base_succeeded.saturating_add(page_s);
-                    base_failed = base_failed.saturating_add(page_f);
-                    if page_cancelled {
+                        ),
+                    );
+                    base_processed =
+                        base_processed.saturating_add(page_out.processed);
+                    base_succeeded =
+                        base_succeeded.saturating_add(page_out.succeeded);
+                    base_failed = base_failed.saturating_add(page_out.failed);
+                    if let Some(err) = page_out.last_error {
+                        last_error = Some(err);
+                    }
+                    if page_out.cancelled {
                         cancelled = true;
                         break;
                     }
@@ -1722,7 +1796,7 @@ impl IpcDispatcher {
                     base_failed,
                     true,
                     cancelled,
-                    None,
+                    if base_failed > 0 { last_error } else { None },
                 );
             })
         {
@@ -2018,6 +2092,13 @@ impl IpcDispatcher {
         run_id: &str,
     ) -> Result<RollbackDistillationRunResponseDto, CoreError> {
         self.service.rollback_distillation_run(run_id)
+    }
+
+    pub fn update_user_profile_prompt(
+        &self,
+        req: &UpdateUserProfilePromptRequest,
+    ) -> Result<UpdateUserProfilePromptResponseDto, CoreError> {
+        self.service.update_user_profile_prompt(req)
     }
 
     pub fn plan_cleanup(
@@ -2320,9 +2401,10 @@ impl IpcDispatcher {
             "detect_mail_provider" | "account.detect_provider" => {
                 let payload: DetectMailProviderRequest =
                     parse_ipc_params(params)?;
-                serde_json::to_value(
-                    self.detect_mail_provider(&payload.email)?,
-                )?
+                serde_json::to_value(self.detect_mail_provider(
+                    &payload.email,
+                    payload.provider_id.as_deref(),
+                )?)?
             }
             "test_account_connection" | "account.test_connection" => {
                 let payload: TestAccountConnectionRequest =
@@ -2573,6 +2655,11 @@ impl IpcDispatcher {
                 serde_json::to_value(
                     self.rollback_distillation_run(&req.run_id)?,
                 )?
+            }
+            "update_user_profile_prompt" | "distillation.update_profile" => {
+                let req: UpdateUserProfilePromptRequest =
+                    parse_ipc_params(params)?;
+                serde_json::to_value(self.update_user_profile_prompt(&req)?)?
             }
             "plan_cleanup" | "cleanup.plan" => {
                 let req: PlanCleanupRequest = parse_ipc_params(params)?;
@@ -2928,9 +3015,11 @@ impl IpcClient {
     pub fn detect_mail_provider(
         &mut self,
         email: &str,
+        provider_id: Option<&str>,
     ) -> Result<ProviderDetectionDto, IpcError> {
         let params = serde_json::to_value(DetectMailProviderRequest {
             email: email.to_owned(),
+            provider_id: provider_id.map(str::to_owned),
         })?;
         self.call("detect_mail_provider", params)
     }
@@ -3285,6 +3374,14 @@ impl IpcClient {
             run_id: run_id.to_owned(),
         })?;
         self.call("rollback_distillation_run", params)
+    }
+
+    pub fn update_user_profile_prompt(
+        &mut self,
+        req: &UpdateUserProfilePromptRequest,
+    ) -> Result<UpdateUserProfilePromptResponseDto, IpcError> {
+        let params = serde_json::to_value(req)?;
+        self.call("update_user_profile_prompt", params)
     }
 
     pub fn plan_cleanup(

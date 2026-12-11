@@ -3,7 +3,7 @@
 
 use rusqlite::params;
 
-use crate::dto_phase3b_4a::AnalysisStatsDto;
+use super::dto::AnalysisStatsDto;
 use crate::error::CoreError;
 use crate::storage::Storage;
 

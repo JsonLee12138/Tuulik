@@ -14,10 +14,12 @@
 //!   timed-out executions never leak orphan processes.
 
 use std::process::{Command, Stdio};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
+use tokio::sync::Notify;
 
 use super::{
     DiscoveredModel, GenerativeSlot, ModelLatencyResult, RawPromptResponse,
@@ -26,7 +28,7 @@ use super::{
 };
 use crate::error::AiError;
 use crate::http::{
-    CancelToken, DEFAULT_AI_HTTP_TIMEOUT, MAX_HTTP_RESPONSE_BYTES,
+    CancelToken, DEFAULT_AI_STREAM_IDLE_TIMEOUT, MAX_HTTP_RESPONSE_BYTES,
     run_async_blocking,
 };
 
@@ -135,7 +137,7 @@ impl AiCliSlot {
         Ok(Self {
             config,
             label,
-            timeout: DEFAULT_AI_HTTP_TIMEOUT,
+            timeout: DEFAULT_AI_STREAM_IDLE_TIMEOUT,
         })
     }
 
@@ -286,7 +288,7 @@ impl AiCliSlot {
             from_email: "probe@tuulik.local".to_owned(),
             subject: "CLI connectivity probe".to_owned(),
             body_preview: "ping".to_owned(),
-            max_output_tokens: 64,
+            max_output_tokens: Some(64),
             pre_rendered_user_prompt: None,
         };
         let started = Instant::now();
@@ -335,11 +337,15 @@ impl AiCliSlot {
         let mut stdout_pipe = child.stdout.take();
         let mut stderr_pipe = child.stderr.take();
         let stdin_payload = plan.stdin_payload.as_deref();
-        let max_pipe_bytes = (MAX_HTTP_RESPONSE_BYTES as u64).saturating_add(1);
+        let max_pipe_bytes = MAX_HTTP_RESPONSE_BYTES.saturating_add(1);
+        let idle_timeout = self.timeout.max(Duration::from_millis(50));
         let timeout_ms =
-            u64::try_from(self.timeout.as_millis()).unwrap_or(u64::MAX);
+            u64::try_from(idle_timeout.as_millis()).unwrap_or(u64::MAX);
+        let activity = Arc::new(Notify::new());
 
         let outcome = {
+            let act_out = Arc::clone(&activity);
+            let act_err = Arc::clone(&activity);
             let wait_fut = async {
                 let write_stdin = async {
                     if let Some(mut stdin) = stdin_pipe.take() {
@@ -350,24 +356,28 @@ impl AiCliSlot {
                     }
                 };
                 let read_stdout = async {
-                    let mut buf = Vec::new();
-                    if let Some(out) = stdout_pipe.take() {
-                        let _ = out
-                            .take(max_pipe_bytes)
-                            .read_to_end(&mut buf)
-                            .await;
+                    if let Some(mut out) = stdout_pipe.take() {
+                        read_pipe_with_activity(
+                            &mut out,
+                            max_pipe_bytes,
+                            &act_out,
+                        )
+                        .await
+                    } else {
+                        Vec::new()
                     }
-                    buf
                 };
                 let read_stderr = async {
-                    let mut buf = Vec::new();
-                    if let Some(err) = stderr_pipe.take() {
-                        let _ = err
-                            .take(max_pipe_bytes)
-                            .read_to_end(&mut buf)
-                            .await;
+                    if let Some(mut err) = stderr_pipe.take() {
+                        read_pipe_with_activity(
+                            &mut err,
+                            max_pipe_bytes,
+                            &act_err,
+                        )
+                        .await
+                    } else {
+                        Vec::new()
                     }
-                    buf
                 };
                 let (status_res, (), out, err) = tokio::join!(
                     child.wait(),
@@ -378,16 +388,23 @@ impl AiCliSlot {
                 (status_res, out, err)
             };
 
-            tokio::select! {
-                biased;
-                () = cancel.cancelled() => ChildOutcome::Cancelled,
-                res = tokio::time::timeout(self.timeout, wait_fut) => {
-                    match res {
-                        Ok((status, out, err)) => {
-                            ChildOutcome::Exited(status, out, err)
-                        }
-                        Err(_) => ChildOutcome::TimedOut,
+            tokio::pin!(wait_fut);
+            let idle_timer = tokio::time::sleep(idle_timeout);
+            tokio::pin!(idle_timer);
+
+            loop {
+                tokio::select! {
+                    biased;
+                    () = cancel.cancelled() => break ChildOutcome::Cancelled,
+                    (status, out, err) = &mut wait_fut => {
+                        break ChildOutcome::Exited(status, out, err);
                     }
+                    () = activity.notified() => {
+                        idle_timer
+                            .as_mut()
+                            .reset(tokio::time::Instant::now() + idle_timeout);
+                    }
+                    () = &mut idle_timer => break ChildOutcome::TimedOut,
                 }
             }
         };
@@ -490,6 +507,36 @@ impl GenerativeSlot for AiCliSlot {
                 .await
         })
     }
+}
+
+async fn read_pipe_with_activity<R>(
+    pipe: &mut R,
+    max_bytes: usize,
+    activity: &Notify,
+) -> Vec<u8>
+where
+    R: AsyncRead + Unpin,
+{
+    let mut out = Vec::new();
+    let mut chunk = [0_u8; 4096];
+    loop {
+        match pipe.read(&mut chunk).await {
+            Ok(0) | Err(_) => break,
+            Ok(n) => {
+                activity.notify_one();
+                let remaining = max_bytes.saturating_sub(out.len());
+                if remaining == 0 {
+                    break;
+                }
+                let take = n.min(remaining);
+                out.extend_from_slice(&chunk[..take]);
+                if out.len() >= max_bytes {
+                    break;
+                }
+            }
+        }
+    }
+    out
 }
 
 /// Reject NUL, newline, carriage return, or ASCII control characters in CLI

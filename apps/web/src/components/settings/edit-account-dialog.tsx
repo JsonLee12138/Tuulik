@@ -52,7 +52,11 @@ function EditAccountDialogForm({
   const { t } = useTranslation("settings");
   const { updateAccount, isPending: isSaving } = useUpdateAccount();
   const { testConnection, isPending: isTesting } = useTestAccountConnection();
-  const detectQuery = useDetectMailProvider(account.email, open && Boolean(account.email));
+  const detectQuery = useDetectMailProvider(
+    account.email,
+    open && Boolean(account.email),
+    account.providerId,
+  );
 
   const [displayName, setDisplayName] = useState(account.displayName);
   const [authMode, setAuthMode] = useState<AccountAuthMode>(

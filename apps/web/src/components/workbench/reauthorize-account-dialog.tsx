@@ -90,13 +90,19 @@ export interface ReauthorizeAccountDialogProps {
   onReauthorized?: (account: AccountSummary) => void;
 }
 
-export function ReauthorizeAccountDialog({
+function ReauthorizeAccountDialogForm({
   account,
   reason,
   open,
   onOpenChange,
   onReauthorized,
-}: ReauthorizeAccountDialogProps) {
+}: {
+  account: AccountSummary;
+  reason?: string | null;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  onReauthorized?: (account: AccountSummary) => void;
+}) {
   const { t } = useTranslation("dialogs");
   const baseId = useId();
   const transport = useTuulikTransport();
@@ -106,13 +112,14 @@ export function ReauthorizeAccountDialog({
   const cancelOAuthMutation = useCancelOAuthLogin();
 
   const detectionQuery = useDetectMailProvider(
-    account?.email ?? "",
-    open && Boolean(account?.email),
+    account.email,
+    open && Boolean(account.email),
+    account.providerId,
   );
   const detection = detectionQuery.data ?? null;
-  const preset = getProviderPresetById(
-    detection?.providerId ?? account?.providerId,
-  );
+  const effectiveProviderId =
+    account.providerId || detection?.providerId || "custom";
+  const preset = getProviderPresetById(effectiveProviderId);
 
   const supportedAuthModes = useMemo<ReadonlyArray<AccountAuthMode>>(() => {
     if (detection && detection.supportedAuthModes.length > 0) {
@@ -125,12 +132,24 @@ export function ReauthorizeAccountDialog({
   }, [detection, preset]);
 
   const defaultAuthMode: AccountAuthMode = useMemo(() => {
+    if (account.authMode && supportedAuthModes.includes(account.authMode)) {
+      return account.authMode;
+    }
     const candidate =
       detection?.recommendedAuth ?? preset?.recommendedAuth ?? supportedAuthModes[0];
     return candidate && supportedAuthModes.includes(candidate)
       ? candidate
       : (supportedAuthModes[0] ?? "appPassword");
-  }, [detection, preset, supportedAuthModes]);
+  }, [account.authMode, detection, preset, supportedAuthModes]);
+
+  const defaultImapHost =
+    account.imapHost || detection?.imapHost || preset?.imapHost || "";
+  const defaultImapPort =
+    account.imapPort ?? detection?.imapPort ?? preset?.imapPort;
+  const defaultSmtpHost =
+    account.smtpHost || detection?.smtpHost || preset?.smtpHost || "";
+  const defaultSmtpPort =
+    account.smtpPort ?? detection?.smtpPort ?? preset?.smtpPort;
 
   const [selectedAuthMode, setSelectedAuthMode] = useState<AccountAuthMode | null>(
     null,
@@ -168,11 +187,28 @@ export function ReauthorizeAccountDialog({
 
   const oauthTokenPayloadRef = useRef<string | null>(null);
   const activeOAuthSessionIdRef = useRef<string | null>(null);
+  const pendingAutoCopyAuthUrlRef = useRef(false);
   const oauthClientIdInputRef = useRef<HTMLInputElement | null>(null);
   const oauthClientSecretInputRef = useRef<HTMLInputElement | null>(null);
 
+  const copyTextToClipboard = useCallback(
+    async (url: string) => {
+      try {
+        await navigator.clipboard.writeText(url);
+        toast.add({
+          type: "success",
+          title: t("addAccount.oauth.authUrlCopied"),
+        });
+      } catch {
+        // Ignore clipboard failures cleanly.
+      }
+    },
+    [t],
+  );
+
   const resetEphemeralState = useCallback(() => {
     oauthTokenPayloadRef.current = null;
+    pendingAutoCopyAuthUrlRef.current = false;
     const sid = activeOAuthSessionIdRef.current;
     activeOAuthSessionIdRef.current = null;
     if (sid && transport.cancelOAuthLogin) {
@@ -211,6 +247,7 @@ export function ReauthorizeAccountDialog({
 
   useEffect(() => {
     return () => {
+      pendingAutoCopyAuthUrlRef.current = false;
       const sid = activeOAuthSessionIdRef.current;
       activeOAuthSessionIdRef.current = null;
       if (sid && transport.cancelOAuthLogin) {
@@ -223,15 +260,17 @@ export function ReauthorizeAccountDialog({
     const unsubscribe = subscribeOAuthUrlReady((evt) => {
       if (evt.sessionId && evt.sessionId === activeOAuthSessionIdRef.current) {
         setActiveAuthUrl(evt.authUrl);
+        if (pendingAutoCopyAuthUrlRef.current) {
+          pendingAutoCopyAuthUrlRef.current = false;
+          void copyTextToClipboard(evt.authUrl);
+        }
       }
     });
     return () => {
       unsubscribe();
     };
-  }, []);
+  }, [copyTextToClipboard]);
 
-  const effectiveProviderId =
-    detection?.providerId ?? account?.providerId ?? "custom";
   const secretCopy = getSecretFieldCopy(
     effectiveProviderId,
     effectiveAuthMode,
@@ -268,57 +307,61 @@ export function ReauthorizeAccountDialog({
     }
   }, [effectiveHelpUrl, t, transport]);
 
-  const handleStartOAuth = useCallback(async () => {
-    if (!account || isAuthorizingOAuth || isSaving) {
-      return;
-    }
-    const targetProviderId = effectiveProviderId;
-    const trimmedClientId = clientIdOverride.trim();
-    const enteredSecret = clientSecretOverride;
-    const trimmedSecret = enteredSecret.trim();
-
-    if (showCustomCredentials && (trimmedClientId.length > 0 || trimmedSecret.length > 0)) {
-      if (trimmedClientId.length === 0) {
-        setOauthError(t("addAccount.oauthClientIdRequired"));
-        oauthClientIdInputRef.current?.focus();
+  const handleStartOAuth = useCallback(
+    async (options?: { openBrowser?: boolean; autoCopyUrl?: boolean }) => {
+      if (!account || isAuthorizingOAuth || isSaving) {
         return;
       }
-      if (targetProviderId === "gmail" && trimmedSecret.length === 0) {
-        setOauthError(t("addAccount.oauthClientSecretRequired"));
-        oauthClientSecretInputRef.current?.focus();
-        return;
+      const targetProviderId = effectiveProviderId;
+      const trimmedClientId = clientIdOverride.trim();
+      const enteredSecret = clientSecretOverride;
+      const trimmedSecret = enteredSecret.trim();
+
+      if (showCustomCredentials && (trimmedClientId.length > 0 || trimmedSecret.length > 0)) {
+        if (trimmedClientId.length === 0) {
+          setOauthError(t("addAccount.oauthClientIdRequired"));
+          oauthClientIdInputRef.current?.focus();
+          return;
+        }
+        if (targetProviderId === "gmail" && trimmedSecret.length === 0) {
+          setOauthError(t("addAccount.oauthClientSecretRequired"));
+          oauthClientSecretInputRef.current?.focus();
+          return;
+        }
       }
-    }
 
-    setOauthError(null);
-    setSubmitError(null);
-    setSecretError(undefined);
-    setConnectionResult(null);
-    setConnectionError(null);
+      setOauthError(null);
+      setSubmitError(null);
+      setSecretError(undefined);
+      setConnectionResult(null);
+      setConnectionError(null);
 
-    const tokenBox: { value: string | null } = { value: null };
-    const sessionId =
-      typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
-        ? crypto.randomUUID()
-        : `reauth-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-    activeOAuthSessionIdRef.current = sessionId;
-    setActiveAuthUrl(null);
+      const tokenBox: { value: string | null } = { value: null };
+      const sessionId =
+        typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+          ? crypto.randomUUID()
+          : `reauth-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+      activeOAuthSessionIdRef.current = sessionId;
+      pendingAutoCopyAuthUrlRef.current = Boolean(options?.autoCopyUrl);
+      setActiveAuthUrl(null);
 
-    try {
-      const result = await startOAuthLogin(
-        {
-          providerId: targetProviderId,
-          emailHint: account.email,
-          clientIdOverride: trimmedClientId || undefined,
-          clientSecretOverride: trimmedSecret || undefined,
-          sessionId,
-        },
-        {
-          onTokenPayload: (payload) => {
-            tokenBox.value = payload;
+      try {
+        const result = await startOAuthLogin(
+          {
+            accountId: account.id,
+            providerId: targetProviderId,
+            emailHint: account.email,
+            clientIdOverride: trimmedClientId || undefined,
+            clientSecretOverride: trimmedSecret || undefined,
+            sessionId,
+            openBrowser: options?.openBrowser,
           },
-        },
-      );
+          {
+            onTokenPayload: (payload) => {
+              tokenBox.value = payload;
+            },
+          },
+        );
       setClientSecretOverride("");
 
       if (result.status === "authorized") {
@@ -360,36 +403,34 @@ export function ReauthorizeAccountDialog({
         ),
       );
     } finally {
+      pendingAutoCopyAuthUrlRef.current = false;
       activeOAuthSessionIdRef.current = null;
       setActiveAuthUrl(null);
       tokenBox.value = null;
     }
-  }, [
-    account,
-    clientIdOverride,
-    clientSecretOverride,
-    effectiveProviderId,
-    isAuthorizingOAuth,
-    isSaving,
-    showCustomCredentials,
-    startOAuthLogin,
-    t,
-  ]);
+    },
+    [
+      account,
+      clientIdOverride,
+      clientSecretOverride,
+      effectiveProviderId,
+      isAuthorizingOAuth,
+      isSaving,
+      showCustomCredentials,
+      startOAuthLogin,
+      t,
+    ],
+  );
 
   const handleCopyAuthUrl = useCallback(async () => {
-    if (!activeAuthUrl) {
+    if (activeAuthUrl) {
+      await copyTextToClipboard(activeAuthUrl);
       return;
     }
-    try {
-      await navigator.clipboard.writeText(activeAuthUrl);
-      toast.add({
-        type: "success",
-        title: t("addAccount.oauth.authUrlCopied"),
-      });
-    } catch {
-      // Ignore clipboard failures cleanly.
+    if (!isAuthorizingOAuth) {
+      await handleStartOAuth({ openBrowser: false, autoCopyUrl: true });
     }
-  }, [activeAuthUrl, t]);
+  }, [activeAuthUrl, copyTextToClipboard, handleStartOAuth, isAuthorizingOAuth]);
 
   const handleReopenAuthUrl = useCallback(async () => {
     if (!activeAuthUrl) {
@@ -469,16 +510,16 @@ export function ReauthorizeAccountDialog({
         email: account.email,
         providerId: effectiveProviderId,
         authMode: effectiveAuthMode,
-        imapHost: imapHost.trim() || detection?.imapHost || undefined,
+        imapHost: imapHost.trim() || defaultImapHost || undefined,
         imapPort:
           parsedImap !== undefined && !Number.isNaN(parsedImap)
             ? parsedImap
-            : detection?.imapPort,
-        smtpHost: smtpHost.trim() || detection?.smtpHost || undefined,
+            : defaultImapPort,
+        smtpHost: smtpHost.trim() || defaultSmtpHost || undefined,
         smtpPort:
           parsedSmtp !== undefined && !Number.isNaN(parsedSmtp)
             ? parsedSmtp
-            : detection?.smtpPort,
+            : defaultSmtpPort,
         secret: activeSecret,
       });
       setConnectionResult(res);
@@ -558,27 +599,14 @@ export function ReauthorizeAccountDialog({
     oauthClientSecret: `${baseId}-oauth-client-secret`,
   };
 
-  const expiredMessage = reason?.trim() || account?.lastError?.trim() || null;
+  const expiredMessage = reason?.trim() || account.lastError?.trim() || null;
 
   return (
-    <Dialog open={open} onOpenChange={handleDialogOpenChange}>
-      <DialogContent className="sm:max-w-lg">
-        <DialogHeader>
-          <DialogTitle className="flex items-center gap-2 text-base">
-            <KeyRoundIcon className="size-4 text-primary" aria-hidden="true" />
-            <span>{t("reauthorize.title")}</span>
-          </DialogTitle>
-          <DialogDescription className="text-xs">
-            {t("reauthorize.description")}
-          </DialogDescription>
-        </DialogHeader>
-
-        {account && (
-          <form
-            onSubmit={handleSubmit}
-            noValidate
-            className="flex min-h-0 flex-1 flex-col overflow-hidden"
-          >
+    <form
+      onSubmit={handleSubmit}
+      noValidate
+      className="flex min-h-0 flex-1 flex-col overflow-hidden"
+    >
             <DialogBody className="space-y-4">
               {submitError && (
                 <Alert variant="destructive">
@@ -666,9 +694,6 @@ export function ReauthorizeAccountDialog({
                   secretError={secretError}
                   isAuthorizing={isAuthorizingOAuth}
                   isSubmitting={isSaving}
-                  canFallbackToAppPassword={supportedAuthModes.includes(
-                    "appPassword",
-                  )}
                   onClientIdChange={setClientIdOverride}
                   onClientSecretChange={setClientSecretOverride}
                   onToggleCustomCredentials={() =>
@@ -690,10 +715,6 @@ export function ReauthorizeAccountDialog({
                     setClientSecretOverride("");
                   }}
                   onStartOAuth={() => void handleStartOAuth()}
-                  onFallbackToAppPassword={() =>
-                    setSelectedAuthMode("appPassword")
-                  }
-                  onOpenAuthGuide={() => void handleOpenAuthGuide()}
                   activeAuthUrl={activeAuthUrl}
                   onCopyAuthUrl={() => void handleCopyAuthUrl()}
                   onReopenAuthUrl={() => void handleReopenAuthUrl()}
@@ -728,13 +749,13 @@ export function ReauthorizeAccountDialog({
                 fieldIds={fieldIds}
                 authMode={effectiveAuthMode}
                 supportedAuthModes={supportedAuthModes}
-                imapHost={imapHost || (detection?.imapHost ?? "")}
+                imapHost={imapHost || defaultImapHost}
                 imapPort={
-                  imapPort || (detection?.imapPort ? String(detection.imapPort) : "")
+                  imapPort || (defaultImapPort ? String(defaultImapPort) : "")
                 }
-                smtpHost={smtpHost || (detection?.smtpHost ?? "")}
+                smtpHost={smtpHost || defaultSmtpHost}
                 smtpPort={
-                  smtpPort || (detection?.smtpPort ? String(detection.smtpPort) : "")
+                  smtpPort || (defaultSmtpPort ? String(defaultSmtpPort) : "")
                 }
                 imapPortError={imapPortError}
                 smtpPortError={smtpPortError}
@@ -799,6 +820,40 @@ export function ReauthorizeAccountDialog({
               </div>
             </DialogFooter>
           </form>
+  );
+}
+
+export function ReauthorizeAccountDialog({
+  account,
+  reason,
+  open,
+  onOpenChange,
+  onReauthorized,
+}: ReauthorizeAccountDialogProps) {
+  const { t } = useTranslation("dialogs");
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="sm:max-w-lg">
+        <DialogHeader>
+          <DialogTitle className="flex items-center gap-2 text-base">
+            <KeyRoundIcon className="size-4 text-primary" aria-hidden="true" />
+            <span>{t("reauthorize.title")}</span>
+          </DialogTitle>
+          <DialogDescription className="text-xs">
+            {t("reauthorize.description")}
+          </DialogDescription>
+        </DialogHeader>
+
+        {account && (
+          <ReauthorizeAccountDialogForm
+            key={`${account.id}-${open ? "open" : "closed"}`}
+            account={account}
+            reason={reason}
+            open={open}
+            onOpenChange={onOpenChange}
+            onReauthorized={onReauthorized}
+          />
         )}
       </DialogContent>
     </Dialog>

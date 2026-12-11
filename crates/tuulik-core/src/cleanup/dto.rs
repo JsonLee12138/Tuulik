@@ -1,166 +1,9 @@
-//! Phase 3B + 4A locked cross-end DTO contracts.
-//!
-//! Covers analytics ledger & behavior telemetry (`JSO-388`), 3-tier rule
-//! distillation & rollback (`JSO-389`), and `CleanupGuard` + idempotent outbox +
-//! batched approval + RFC 8058 unsubscribe (`JSO-390`).
-//!
-//! All externally serialized payloads enforce flat top-level `camelCase` field
-//! names across `tuulik-core`, `tuulik-daemon` Local IPC, and `tuulik-app`
-//! Tauri commands.
+//! Cleanup planning/execution, batched approval, remote outbox mutations,
+//! whitelist, and RFC 8058 unsubscribe DTO contracts.
 
 use serde::{Deserialize, Serialize};
 
-use crate::domain::{DistillationStatus, DistillationTier};
 use crate::dto::ApprovalDecisionDto;
-
-/// Locked behavior signal action for `record_message_behavior`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum MessageBehaviorAction {
-    Opened,
-    Archived,
-    Trashed,
-    Deleted,
-    Ignored,
-}
-
-impl MessageBehaviorAction {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Opened => "opened",
-            Self::Archived => "archived",
-            Self::Trashed => "trashed",
-            Self::Deleted => "deleted",
-            Self::Ignored => "ignored",
-        }
-    }
-
-    pub fn from_db(value: &str) -> Option<Self> {
-        match value {
-            "opened" => Some(Self::Opened),
-            "archived" => Some(Self::Archived),
-            "trashed" => Some(Self::Trashed),
-            "deleted" => Some(Self::Deleted),
-            "ignored" => Some(Self::Ignored),
-            _ => None,
-        }
-    }
-}
-
-/// Phase 3B Contract #1 request payload: `record_message_behavior`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct RecordMessageBehaviorRequest {
-    pub message_id: String,
-    pub action: MessageBehaviorAction,
-}
-
-/// Phase 3B Contract #1 response payload: `record_message_behavior`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct RecordMessageBehaviorResponseDto {
-    pub recorded: bool,
-}
-
-/// Phase 3B Contract #2 request payload: `get_analysis_stats`.
-#[derive(
-    Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize,
-)]
-#[serde(rename_all = "camelCase")]
-pub struct GetAnalysisStatsRequest {
-    #[serde(default)]
-    pub window_days: Option<u32>,
-}
-
-/// Phase 3B Contract #2 response payload: `get_analysis_stats`.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AnalysisStatsDto {
-    pub window_days: u32,
-    pub total_analyzed: u64,
-    pub l0_rule_hits: u64,
-    pub l1_decision_calls: u64,
-    pub l2_llm_calls: u64,
-    pub user_marks: u64,
-    pub corrected_count: u64,
-    pub l0_hit_rate: f64,
-    pub estimated_tokens_saved: u64,
-    pub total_prompt_tokens: u64,
-    pub total_completion_tokens: u64,
-    pub avg_latency_ms: f64,
-}
-
-/// Phase 3B Contract #3 request payload: `list_distillation_runs`.
-#[derive(
-    Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize,
-)]
-#[serde(rename_all = "camelCase")]
-pub struct ListDistillationRunsRequest {
-    #[serde(default)]
-    pub limit: Option<u32>,
-}
-
-/// Phase 3B Contract #3/#4 summary item for a distillation execution.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DistillationRunSummaryDto {
-    pub id: String,
-    pub tier: DistillationTier,
-    pub status: DistillationStatus,
-    pub records_analyzed: u64,
-    pub rules_created: u32,
-    pub rules_disabled: u32,
-    pub proposals_queued: u32,
-    pub rollback_available: bool,
-    pub rolled_back_at: Option<String>,
-    pub summary: String,
-    pub created_at: String,
-}
-
-/// Phase 3B Contract #3 active versioned user preference prompt DTO.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct UserProfilePromptDto {
-    pub id: String,
-    pub version: u32,
-    pub prompt_text: String,
-    pub token_count: u32,
-    pub source_run_id: Option<String>,
-    pub created_at: String,
-}
-
-/// Phase 3B Contract #3 response payload: `list_distillation_runs`.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ListDistillationRunsResponseDto {
-    pub runs: Vec<DistillationRunSummaryDto>,
-    pub active_profile: Option<UserProfilePromptDto>,
-}
-
-/// Phase 3B Contract #4 request payload: `run_distillation`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct RunDistillationRequest {
-    pub tier: DistillationTier,
-    #[serde(default)]
-    pub locale: Option<String>,
-}
-
-/// Phase 3B Contract #5 request payload: `rollback_distillation_run`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct RollbackDistillationRunRequest {
-    pub run_id: String,
-}
-
-/// Phase 3B Contract #5 response payload: `rollback_distillation_run`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct RollbackDistillationRunResponseDto {
-    pub rolled_back: bool,
-    pub restored_rules_count: u32,
-    pub restored_profile_version: Option<u32>,
-}
 
 /// Cleanup candidate selection scope for `plan_cleanup`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -199,7 +42,7 @@ impl CleanupAction {
     }
 }
 
-/// Phase 4A Contract #6 request payload: `plan_cleanup`.
+/// Request payload for `plan_cleanup`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PlanCleanupRequest {
@@ -229,7 +72,7 @@ pub struct CleanupSenderCountDto {
     pub count: u32,
 }
 
-/// Phase 4A Contract #6 response payload: `plan_cleanup`.
+/// Response payload for `plan_cleanup`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CleanupPlanDto {
@@ -262,7 +105,7 @@ pub struct CleanupMessageErrorDto {
     pub message: String,
 }
 
-/// Phase 4A Contract #7 request payload: `execute_cleanup`.
+/// Request payload for `execute_cleanup`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ExecuteCleanupRequest {
@@ -274,7 +117,7 @@ pub struct ExecuteCleanupRequest {
     pub urgent_interactive: Option<bool>,
 }
 
-/// Phase 4A Contract #7 response payload: `execute_cleanup`.
+/// Response payload for `execute_cleanup`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ExecuteCleanupResponseDto {
@@ -306,14 +149,14 @@ pub struct BatchApprovalItemResultDto {
     pub message: String,
 }
 
-/// Phase 4A Contract #8 request payload: `resolve_approval_batch`.
+/// Request payload for `resolve_approval_batch`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ResolveApprovalBatchRequest {
     pub decisions: Vec<ApprovalDecisionDto>,
 }
 
-/// Phase 4A Contract #8 response payload: `resolve_approval_batch`.
+/// Response payload for `resolve_approval_batch`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ResolveApprovalBatchResponseDto {
@@ -339,14 +182,14 @@ pub enum UnsubscribeMethod {
     None,
 }
 
-/// Phase 4A Contract #9 request payload: `unsubscribe_sender`.
+/// Request payload for `unsubscribe_sender`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UnsubscribeSenderRequest {
     pub message_id: String,
 }
 
-/// Phase 4A Contract #9 response payload: `unsubscribe_sender`.
+/// Response payload for `unsubscribe_sender`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UnsubscribeSenderResponseDto {

@@ -1,17 +1,19 @@
 //! `SQLite` DAO methods for the 3-layer triage pipeline (L0 rules, hit count
 //! updates, prompt inputs, and atomic message + `analysis_records` updates).
 
-use rusqlite::{OptionalExtension, params};
+use std::collections::{HashMap, HashSet};
+
+use rusqlite::{OptionalExtension, params, params_from_iter};
 use uuid::Uuid;
 
 use super::{Storage, parse_db_enum};
 use crate::domain::{TriageSource, Urgency};
-use crate::dto_phase3::{BatchTriageScope, HardRuleMatchType, HardRuleSource};
 use crate::error::CoreError;
+use crate::triage::{BatchTriageScope, HardRuleMatchType, HardRuleSource};
 use crate::triage::{
-    CategoryPromptRecord, CorrectionMemoryRecord, EnabledHardRule, L0EvalInput,
-    L0RuleMatch, TriageMessageSnapshot, TriagePersistenceUpdate,
-    evaluate_l0_rules,
+    CURRENT_TRIAGE_CLEAN_VERSION, CategoryPromptRecord, CorrectionMemoryRecord,
+    EnabledHardRule, L0EvalInput, L0RuleMatch, TriageMessageSnapshot,
+    TriagePersistenceUpdate, clean_message_body_for_triage, evaluate_l0_rules,
 };
 
 impl Storage {
@@ -104,17 +106,19 @@ impl Storage {
         &self,
     ) -> Result<Vec<CategoryPromptRecord>, CoreError> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, name, description_prompt, default_urgency
+            "SELECT id, name, description_prompt, default_urgency, is_builtin
              FROM categories
              ORDER BY sort_order ASC, name ASC",
         )?;
         let rows = stmt.query_map([], |row| {
             let urg_raw: String = row.get(3)?;
+            let builtin_i64: i64 = row.get(4)?;
             Ok(CategoryPromptRecord {
                 id: row.get(0)?,
                 name: row.get(1)?,
                 description_prompt: row.get(2)?,
                 default_urgency: parse_db_enum(3, &urg_raw, Urgency::from_db)?,
+                is_builtin: builtin_i64 != 0,
             })
         })?;
         rows.collect::<Result<Vec<_>, _>>().map_err(CoreError::from)
@@ -188,7 +192,8 @@ impl Storage {
                     m.id, m.account_id, m.remote_uid, m.from_email, m.from_domain,
                     m.list_id, m.subject, m.body_text, m.category_id, m.urgency,
                     m.triage_source, m.received_at,
-                    a.email, m.reply_to_email, m.list_unsubscribe
+                    a.email, m.reply_to_email, m.list_unsubscribe,
+                    m.triage_body_clean, m.triage_clean_version
                  FROM messages m
                  LEFT JOIN accounts a ON a.id = m.account_id
                  WHERE m.id = ?1 AND m.is_deleted_local = 0",
@@ -221,7 +226,8 @@ impl Storage {
                 m.id, m.account_id, m.remote_uid, m.from_email, m.from_domain,
                 m.list_id, m.subject, m.body_text, m.category_id, m.urgency,
                 m.triage_source, m.received_at,
-                a.email, m.reply_to_email, m.list_unsubscribe
+                a.email, m.reply_to_email, m.list_unsubscribe,
+                m.triage_body_clean, m.triage_clean_version
              FROM messages m
              LEFT JOIN accounts a ON a.id = m.account_id
              WHERE m.account_id = ?1
@@ -259,7 +265,8 @@ impl Storage {
                 m.id, m.account_id, m.remote_uid, m.from_email, m.from_domain,
                 m.list_id, m.subject, m.body_text, m.category_id, m.urgency,
                 m.triage_source, m.received_at,
-                a.email, m.reply_to_email, m.list_unsubscribe
+                a.email, m.reply_to_email, m.list_unsubscribe,
+                m.triage_body_clean, m.triage_clean_version
              FROM messages m
              LEFT JOIN accounts a ON a.id = m.account_id
              WHERE m.account_id = ?1 AND m.remote_uid = ?2 AND m.is_deleted_local = 0",
@@ -289,35 +296,8 @@ impl Storage {
         update: &TriagePersistenceUpdate,
     ) -> Result<String, CoreError> {
         let tx = self.conn.transaction()?;
-        let valid_category = match tx
-            .query_row(
-                "SELECT id FROM categories WHERE id = ?1",
-                params![update.category_id],
-                |r| r.get::<_, String>(0),
-            )
-            .optional()?
-        {
-            Some(id) => id,
-            None => {
-                if let Some(work_id) = tx
-                    .query_row(
-                        "SELECT id FROM categories WHERE id = 'work'",
-                        [],
-                        |r| r.get::<_, String>(0),
-                    )
-                    .optional()?
-                {
-                    work_id
-                } else {
-                    tx.query_row(
-                        "SELECT id FROM categories
-                         ORDER BY sort_order ASC, id ASC LIMIT 1",
-                        [],
-                        |r| r.get::<_, String>(0),
-                    )?
-                }
-            }
-        };
+        let valid_category =
+            resolve_category_id_in_tx(&tx, &update.category_id)?;
 
         let msg_list_id: Option<String> = tx
             .query_row(
@@ -488,7 +468,8 @@ impl Storage {
                 m.id, m.account_id, m.remote_uid, m.from_email,
                 m.from_domain, m.list_id, m.subject, m.body_text,
                 m.category_id, m.urgency, m.triage_source, m.received_at,
-                a.email, m.reply_to_email, m.list_unsubscribe
+                a.email, m.reply_to_email, m.list_unsubscribe,
+                m.triage_body_clean, m.triage_clean_version
              FROM messages m
              LEFT JOIN accounts a ON a.id = m.account_id
              WHERE m.is_deleted_local = 0
@@ -522,7 +503,8 @@ impl Storage {
                     m.id, m.account_id, m.remote_uid, m.from_email,
                     m.from_domain, m.list_id, m.subject, m.body_text,
                     m.category_id, m.urgency, m.triage_source, m.received_at,
-                    a.email, m.reply_to_email, m.list_unsubscribe
+                    a.email, m.reply_to_email, m.list_unsubscribe,
+                    m.triage_body_clean, m.triage_clean_version
                  FROM messages m
                  LEFT JOIN accounts a ON a.id = m.account_id
                  WHERE m.id = ?1 AND m.is_deleted_local = 0",
@@ -532,6 +514,147 @@ impl Storage {
             .optional()
             .map_err(CoreError::from)
     }
+
+    /// Ensure every requested message has an up-to-date AI cleaned body
+    /// cached at [`CURRENT_TRIAGE_CLEAN_VERSION`].
+    ///
+    /// Cache hits (`triage_clean_version == CURRENT_TRIAGE_CLEAN_VERSION` and
+    /// `triage_body_clean IS NOT NULL`) are returned verbatim without touching
+    /// disk; cache misses fall back to `body_html_sanitized` when `body_text`
+    /// is empty, clean once, and batch-update inside a single transaction.
+    pub fn ensure_triage_bodies_cleaned(
+        &mut self,
+        message_ids: &[String],
+    ) -> Result<HashMap<String, String>, CoreError> {
+        let mut unique_ids = Vec::new();
+        let mut seen = HashSet::new();
+        for id in message_ids {
+            if seen.insert(id.as_str()) {
+                unique_ids.push(id.clone());
+            }
+        }
+        if unique_ids.is_empty() {
+            return Ok(HashMap::new());
+        }
+
+        let mut out = HashMap::with_capacity(unique_ids.len());
+        let mut misses: Vec<(String, String)> = Vec::new();
+
+        for chunk in unique_ids.chunks(500) {
+            let placeholders = vec!["?"; chunk.len()].join(", ");
+            let sql = format!(
+                "SELECT id, body_text, body_html_sanitized, triage_body_clean,
+                        triage_clean_version
+                 FROM messages
+                 WHERE id IN ({placeholders})"
+            );
+            let mut stmt = self.conn.prepare(&sql)?;
+            let rows = stmt.query_map(params_from_iter(chunk.iter()), |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, Option<String>>(2)?,
+                    r.get::<_, Option<String>>(3)?,
+                    r.get::<_, i64>(4)?,
+                ))
+            })?;
+            for item in rows {
+                let (id, body_text, body_html, cached_opt, version) = item?;
+                if version == CURRENT_TRIAGE_CLEAN_VERSION
+                    && let Some(cached) = cached_opt
+                {
+                    out.insert(id, cached);
+                } else {
+                    let cleaned = clean_message_body_for_triage(
+                        &body_text,
+                        body_html.as_deref(),
+                    );
+                    out.insert(id.clone(), cleaned.clone());
+                    misses.push((id, cleaned));
+                }
+            }
+        }
+
+        if !misses.is_empty() {
+            let tx = self.conn.transaction()?;
+            {
+                let mut upd = tx.prepare(
+                    "UPDATE messages
+                     SET triage_body_clean = ?2, triage_clean_version = ?3
+                     WHERE id = ?1",
+                )?;
+                for (id, cleaned) in misses {
+                    upd.execute(params![
+                        id,
+                        cleaned,
+                        CURRENT_TRIAGE_CLEAN_VERSION,
+                    ])?;
+                }
+            }
+            tx.commit()?;
+        }
+
+        Ok(out)
+    }
+}
+
+fn resolve_category_id_in_tx(
+    tx: &rusqlite::Transaction<'_>,
+    candidate: &str,
+) -> Result<String, CoreError> {
+    let trimmed = candidate.trim();
+    if !trimmed.is_empty() {
+        if let Some(id) = tx
+            .query_row(
+                "SELECT id FROM categories WHERE id = ?1",
+                params![trimmed],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()?
+        {
+            return Ok(id);
+        }
+        if let Some(id) = tx
+            .query_row(
+                "SELECT id FROM categories WHERE lower(id) = lower(?1) LIMIT 1",
+                params![trimmed],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()?
+        {
+            return Ok(id);
+        }
+        if let Some(id) = tx
+            .query_row(
+                "SELECT id
+                 FROM categories
+                 WHERE lower(trim(name)) = lower(?1)
+                 ORDER BY is_builtin ASC, sort_order ASC, id ASC
+                 LIMIT 1",
+                params![trimmed],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()?
+        {
+            return Ok(id);
+        }
+    }
+
+    if let Some(work_id) = tx
+        .query_row("SELECT id FROM categories WHERE id = 'work'", [], |r| {
+            r.get::<_, String>(0)
+        })
+        .optional()?
+    {
+        return Ok(work_id);
+    }
+
+    tx.query_row(
+        "SELECT id FROM categories ORDER BY sort_order ASC, id ASC LIMIT 1",
+        [],
+        |r| r.get::<_, String>(0),
+    )
+    .map_err(CoreError::from)
 }
 
 fn map_triage_snapshot_row(
@@ -539,6 +662,8 @@ fn map_triage_snapshot_row(
 ) -> rusqlite::Result<TriageMessageSnapshot> {
     let urg_raw: String = row.get(9)?;
     let src_raw: String = row.get(10)?;
+    let cleaned_opt: Option<String> = row.get(15)?;
+    let clean_version: i64 = row.get(16)?;
     Ok(TriageMessageSnapshot {
         id: row.get(0)?,
         account_id: row.get(1)?,
@@ -548,6 +673,8 @@ fn map_triage_snapshot_row(
         list_id: row.get(5)?,
         subject: row.get(6)?,
         body_text: row.get(7)?,
+        cleaned_body: cleaned_opt.unwrap_or_default(),
+        clean_version,
         category_id: row.get(8)?,
         urgency: parse_db_enum(9, &urg_raw, Urgency::from_db)?,
         triage_source: parse_db_enum(10, &src_raw, TriageSource::from_db)?,

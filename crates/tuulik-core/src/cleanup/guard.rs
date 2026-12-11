@@ -7,7 +7,7 @@ use std::fmt::Write as _;
 use rusqlite::{OptionalExtension, ToSql, params, params_from_iter};
 use uuid::Uuid;
 
-use crate::dto_phase3b_4a::{
+use super::dto::{
     CleanupAction, CleanupPlanDto, CleanupScope, CleanupSenderCountDto,
     NewWhitelistEntry, PlanCleanupRequest, WhitelistEntryDto,
     WhitelistMatchType,

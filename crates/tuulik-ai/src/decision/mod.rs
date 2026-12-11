@@ -145,7 +145,7 @@ impl DecisionSlot for LightweightLlmDecisionSlot {
             from_email: input.from_email.clone(),
             subject: input.subject.clone(),
             body_preview: input.body_preview.clone(),
-            max_output_tokens: 128,
+            max_output_tokens: None,
             pre_rendered_user_prompt: None,
         };
         let response = self.generative.generate_structured(&prompt)?;

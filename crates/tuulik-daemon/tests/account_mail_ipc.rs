@@ -1,6 +1,6 @@
-//! Integration tests for Phase 2 (`JSO-381`) 7 locked cross-platform commands
-//! over real authenticated `tuulik-daemon` Local IPC, validating strict
-//! `camelCase` JSON keys and zero plaintext credential leakage.
+//! Integration tests for account onboarding, provider detection, sync trigger,
+//! and mail query/read commands over live authenticated `tuulik-daemon` Local IPC,
+//! validating strict `camelCase` JSON keys and zero plaintext credential leakage.
 
 use std::sync::Arc;
 

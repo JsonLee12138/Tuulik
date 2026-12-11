@@ -32,14 +32,11 @@ export interface OAuthLoginSectionProps {
   secretError?: string;
   isAuthorizing: boolean;
   isSubmitting: boolean;
-  canFallbackToAppPassword: boolean;
   onClientIdChange: (value: string) => void;
   onClientSecretChange: (value: string) => void;
   onToggleCustomCredentials: () => void;
   onResetCustomCredentials: () => void;
   onStartOAuth: () => void;
-  onFallbackToAppPassword: () => void;
-  onOpenAuthGuide?: () => void;
   activeAuthUrl?: string | null;
   onCopyAuthUrl?: () => void;
   onReopenAuthUrl?: () => void;
@@ -60,14 +57,11 @@ export function OAuthLoginSection({
   secretError,
   isAuthorizing,
   isSubmitting,
-  canFallbackToAppPassword,
   onClientIdChange,
   onClientSecretChange,
   onToggleCustomCredentials,
   onResetCustomCredentials,
   onStartOAuth,
-  onFallbackToAppPassword,
-  onOpenAuthGuide,
   activeAuthUrl,
   onCopyAuthUrl,
   onReopenAuthUrl,
@@ -78,10 +72,6 @@ export function OAuthLoginSection({
   const isOutlook = providerId === "outlook";
   const isCustomPanelOpen =
     showCustomCredentials || oauthState?.status === "clientIdRequired";
-  const hasFailureOrCancel =
-    oauthState?.status === "cancelled" ||
-    oauthState?.status === "failed" ||
-    Boolean(oauthError);
 
   const clientSecretLabel = isGmail
     ? t("addAccount.oauth.secretLabelGmail")
@@ -185,17 +175,17 @@ export function OAuthLoginSection({
           >
             {t("addAccount.oauth.useCustomCredentials")}
           </Button>
-          {onOpenAuthGuide && (
+          {!isAuthorizing && onCopyAuthUrl && (
             <Button
               type="button"
-              variant="link"
+              variant="ghost"
               size="xs"
-              disabled={isAuthorizing || isSubmitting}
-              onClick={onOpenAuthGuide}
-              className="h-auto gap-1 p-0 text-[11px] font-medium text-primary underline-offset-4 hover:underline"
+              disabled={isSubmitting}
+              onClick={onCopyAuthUrl}
+              className="h-6 gap-1 px-2 text-[11px] text-muted-foreground hover:text-foreground"
             >
-              <span>{t("addAccount.passwordSection.helpLink")}</span>
-              <ExternalLinkIcon className="size-3" aria-hidden="true" />
+              <CopyIcon className="size-3" aria-hidden="true" />
+              {t("addAccount.oauth.copyAuthUrl")}
             </Button>
           )}
         </div>
@@ -247,21 +237,6 @@ export function OAuthLoginSection({
           </AlertTitle>
           <AlertDescription className="text-xs">{oauthState.message}</AlertDescription>
         </Alert>
-      )}
-
-      {!isCustomPanelOpen && hasFailureOrCancel && canFallbackToAppPassword && (
-        <div className="flex flex-wrap items-center gap-2">
-          <Button
-            type="button"
-            variant="outline"
-            size="xs"
-            disabled={isAuthorizing || isSubmitting}
-            onClick={onFallbackToAppPassword}
-            className="h-7 bg-background px-2.5 text-[11px] text-foreground"
-          >
-            {t("addAccount.oauth.fallbackAppPassword")}
-          </Button>
-        </div>
       )}
 
       {isCustomPanelOpen && (
@@ -346,18 +321,6 @@ export function OAuthLoginSection({
             >
               {t("addAccount.oauth.resetCustomButton")}
             </Button>
-            {canFallbackToAppPassword && (
-              <Button
-                type="button"
-                variant="outline"
-                size="xs"
-                disabled={isAuthorizing || isSubmitting}
-                onClick={onFallbackToAppPassword}
-                className="h-7 bg-background px-2.5 text-[11px] text-foreground"
-              >
-                {t("addAccount.oauth.fallbackAppPassword")}
-              </Button>
-            )}
           </div>
         </div>
       )}

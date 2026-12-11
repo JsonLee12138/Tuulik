@@ -4,10 +4,20 @@
 //! - [`l0_engine`]: `< 5ms` zero-token deterministic hard-rule matcher and
 //!   subject fingerprinting.
 
+pub mod dto;
 pub mod l0_engine;
 pub mod mark_service;
 pub mod otp;
+pub mod text_clean;
 
+pub use self::dto::{
+    BatchTriageScope, BatchTriageStatusDto, CancelBatchTriageResponseDto,
+    CorrectionMemorySummaryDto, DeleteRuleRequest, DeleteRuleResponseDto,
+    HardRuleMatchType, HardRuleSource, HardRuleSummaryDto,
+    MarkMessageTriageRequest, MarkMessageTriageResponseDto,
+    RulesListResponseDto, TriageAllMessagesRequest,
+    TriageAllMessagesResponseDto, TriageMarkScope,
+};
 pub use self::l0_engine::{
     EnabledHardRule, L0EvalInput, L0RuleMatch, compute_subject_fingerprint,
     evaluate_l0_rules,
@@ -15,6 +25,11 @@ pub use self::l0_engine::{
 pub use self::otp::{
     HIGH_CONFIDENCE_OTP_THRESHOLD, OtpActionKind, OtpExtraction,
     extract_otp_heuristic,
+};
+pub use self::text_clean::{
+    CURRENT_TRIAGE_CLEAN_VERSION, MAX_CACHED_CLEAN_BODY_CHARS,
+    clean_body_for_triage, clean_message_body_for_triage,
+    strip_html_to_plain_text,
 };
 
 /// Persisted message fields loaded for triage pipeline evaluation.
@@ -28,6 +43,8 @@ pub struct TriageMessageSnapshot {
     pub list_id: Option<String>,
     pub subject: String,
     pub body_text: String,
+    pub cleaned_body: String,
+    pub clean_version: i64,
     pub category_id: String,
     pub urgency: crate::domain::Urgency,
     pub triage_source: crate::domain::TriageSource,
@@ -68,6 +85,7 @@ pub struct CategoryPromptRecord {
     pub name: String,
     pub description_prompt: String,
     pub default_urgency: crate::domain::Urgency,
+    pub is_builtin: bool,
 }
 
 /// Active `correction_memory` record loaded for Top-K few-shot recall.
@@ -87,12 +105,12 @@ pub struct CorrectionMemoryRecord {
 mod tests {
     use std::time::Instant;
 
+    use super::dto::{HardRuleMatchType, HardRuleSource};
     use super::{
         EnabledHardRule, L0EvalInput, OtpActionKind,
         compute_subject_fingerprint, evaluate_l0_rules, extract_otp_heuristic,
     };
     use crate::domain::Urgency;
-    use crate::dto_phase3::{HardRuleMatchType, HardRuleSource};
 
     #[test]
     fn otp_extracts_chinese_and_english_codes_with_action_hints() {
@@ -270,9 +288,9 @@ mod tests {
     #[test]
     fn mark_service_handles_all_four_scopes_multi_purpose_warning_and_delete_rule()
      {
+        use super::dto::{MarkMessageTriageRequest, TriageMarkScope};
         use crate::domain::{AuthMode, SyncStatus, TriageSource};
         use crate::dto::{NewAccount, NewMessage};
-        use crate::dto_phase3::{MarkMessageTriageRequest, TriageMarkScope};
         use crate::service::TuulikService;
 
         let service = TuulikService::new_in_memory().expect("svc");
@@ -443,12 +461,13 @@ mod tests {
     #[test]
     fn remarking_same_sender_supersedes_old_rule_and_preserves_original_predicted_urgency()
      {
+        use super::dto::{MarkMessageTriageRequest, TriageMarkScope};
         use crate::domain::{AuthMode, SyncStatus, TriageSource};
-        use crate::dto::{NewAccount, NewMessage};
-        use crate::dto_phase3::{
+        use crate::dto::{
             AiEngineConfigDto, DecisionSlotConfigDto, GenerativeSlotConfigDto,
-            GenerativeSlotProvider, MarkMessageTriageRequest, TriageMarkScope,
+            GenerativeSlotProvider,
         };
+        use crate::dto::{NewAccount, NewMessage};
         use crate::service::TuulikService;
 
         let service = TuulikService::new_in_memory().expect("svc");

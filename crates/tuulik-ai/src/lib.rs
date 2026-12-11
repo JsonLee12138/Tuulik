@@ -13,6 +13,7 @@ pub mod error;
 pub mod generative;
 pub mod http;
 pub mod prompt_builder;
+pub mod retry;
 pub mod router;
 
 #[cfg(feature = "ai-cli")]
@@ -50,7 +51,8 @@ pub use generative::{
     extract_structured_triage_json, sanitize_raw_generative_text,
 };
 pub use http::{
-    CancelToken, DEFAULT_AI_HTTP_TIMEOUT, HttpRequestPolicy, HttpResponse,
+    CancelToken, DEFAULT_AI_CONNECT_TIMEOUT, DEFAULT_AI_HTTP_TIMEOUT,
+    DEFAULT_AI_STREAM_IDLE_TIMEOUT, HttpRequestPolicy, HttpResponse,
     MAX_HTTP_RESPONSE_BYTES, is_allowed_loopback_hostname, redact_secret,
 };
 pub use prompt_builder::{
@@ -58,7 +60,12 @@ pub use prompt_builder::{
     DEFAULT_TOP_K_MEMORIES, L2PromptInput, MAX_CATEGORIES_TOKENS,
     MAX_FEW_SHOT_TOKENS, MAX_GLOBAL_PREFERENCE_TOKENS, MAX_L2_PROMPT_TOKENS,
     build_l2_prompt, estimate_tokens, recall_top_k_memories,
-    truncate_utf8_to_tokens,
+    sanitize_prompt_inline, tokenize_keywords, truncate_utf8_to_tokens,
+};
+pub use retry::{
+    DEFAULT_AI_MAX_RETRIES, DEFAULT_AI_RETRY_BASE_DELAY,
+    DEFAULT_AI_RETRY_MAX_DELAY, RetryPolicy, backoff_with_jitter,
+    run_with_retry,
 };
 pub use router::{
     AiRouter, DEFAULT_CONFIDENCE_THRESHOLD, RoutePath, RoutedTriageResult,

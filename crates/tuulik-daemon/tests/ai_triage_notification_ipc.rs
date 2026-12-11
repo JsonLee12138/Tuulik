@@ -1,7 +1,6 @@
-//! End-to-end Local IPC integration tests covering all 8 locked Phase 3A
-//! commands (`get_ai_config`, `save_ai_config`, `probe_ai_slot`, `list_rules`,
-//! `mark_message_triage`, `delete_rule`, `get_notification_policy`,
-//! `save_notification_policy`) against a live `DaemonServer`.
+//! End-to-end Local IPC integration tests covering AI engine configuration,
+//! slot probing, triage rule marking & deletion, and notification policy
+//! commands against a live `DaemonServer`.
 
 use std::io::{Read, Write};
 use std::net::TcpListener;

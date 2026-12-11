@@ -26,6 +26,7 @@ use super::types::{
     McpUpdateCategoryRequest, ReversibleMessageSnapshot,
     UndoAuditActionResponseDto, UndoAuditStatus,
 };
+use crate::analytics::MessageBehaviorAction;
 use crate::cleanup::guard::{
     MessageProtectionCheck, evaluate_message_protections_tx,
 };
@@ -34,22 +35,17 @@ use crate::cleanup::outbox::{
     ExpungeCleanupApprovalPayload, McpHighRiskUnsubscribePayload,
     compute_mutation_idempotency_key, enqueue_mutation_with_target_on_tx,
 };
+use crate::cleanup::{CleanupAction, CleanupMessageErrorDto, MutationAction};
 use crate::domain::{
     ApprovalKind, ApprovalSource, ApprovalStatus, TriageSource, Urgency,
 };
 use crate::dto::{MessageDetailDto, SearchMessagesRequest};
-use crate::dto_phase3::{
-    HardRuleMatchType, HardRuleSource, HardRuleSummaryDto,
-};
-use crate::dto_phase3b_4a::{
-    CleanupAction, CleanupMessageErrorDto, MessageBehaviorAction,
-    MutationAction,
-};
 use crate::error::CoreError;
 use crate::service::{
     format_local_hhmm, format_unix_rfc3339, validate_message_id,
 };
 use crate::storage::{Storage, parse_db_enum};
+use crate::triage::{HardRuleMatchType, HardRuleSource, HardRuleSummaryDto};
 
 const MAX_BODY_CHARS_MIN: usize = 256;
 const MAX_BODY_CHARS_DEFAULT: usize = 16_384;

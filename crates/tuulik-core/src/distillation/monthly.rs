@@ -11,6 +11,7 @@ use std::fmt::Write as _;
 use rusqlite::{OptionalExtension, params};
 use uuid::Uuid;
 
+use super::dto::DistillationRunSummaryDto;
 use super::weekly::load_rule_snapshot_tx;
 use super::{
     DORMANT_MIN_CLEAN_OR_IGNORE_RATIO, DORMANT_MIN_MESSAGES,
@@ -25,11 +26,9 @@ use super::{
 use crate::approval::BatchedApprovalPolicy;
 use crate::cleanup::guard::is_sender_whitelisted;
 use crate::domain::{ApprovalKind, DistillationTier, RuleMatchType, Urgency};
-use crate::dto_phase3::HardRuleMatchType;
-use crate::dto_phase3b_4a::DistillationRunSummaryDto;
 use crate::error::CoreError;
 use crate::storage::Storage;
-use crate::triage::EnabledHardRule;
+use crate::triage::{EnabledHardRule, HardRuleMatchType};
 
 /// Category volume snapshot in the 30-day monthly distillation window.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -46,10 +45,19 @@ pub struct MonthlyDomainStat {
     pub top_category_id: String,
 }
 
+/// Top subject-pattern behavior snapshot in the 30-day window.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MonthlySubjectStat {
+    pub subject_pattern: String,
+    pub category_id: String,
+    pub count: usize,
+}
+
 /// Recent user correction preference note used during monthly synthesis.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MonthlyCorrectionNote {
     pub sender_domain: String,
+    pub subject_pattern: String,
     pub from_category_id: Option<String>,
     pub to_category_id: String,
     pub user_note: Option<String>,
@@ -62,9 +70,12 @@ pub struct MonthlyProfileContext {
     pub total_records: usize,
     pub category_stats: Vec<MonthlyCategoryStat>,
     pub top_domains: Vec<MonthlyDomainStat>,
+    pub top_subject_patterns: Vec<MonthlySubjectStat>,
     pub correction_notes: Vec<MonthlyCorrectionNote>,
     pub active_rules_count: usize,
     pub previous_profile_prompt: Option<String>,
+    pub previous_profile_version: Option<u32>,
+    pub previous_profile_is_manual: bool,
 }
 
 /// Pre-synthesized monthly user profile produced outside `tuulik-core`.
@@ -72,6 +83,7 @@ pub struct MonthlyProfileContext {
 pub struct MonthlySynthesizedProfile {
     pub prompt_text: String,
     pub model_label: Option<String>,
+    pub expected_profile_version: Option<u32>,
 }
 
 impl Storage {
@@ -94,6 +106,8 @@ impl Storage {
         let mut cat_counts: BTreeMap<&str, usize> = BTreeMap::new();
         let mut domain_cats: BTreeMap<&str, BTreeMap<&str, usize>> =
             BTreeMap::new();
+        let mut subject_cats: BTreeMap<&str, BTreeMap<&str, usize>> =
+            BTreeMap::new();
         for row in &rows {
             *cat_counts
                 .entry(row.effective_category.as_str())
@@ -102,6 +116,14 @@ impl Storage {
             if !domain.is_empty() {
                 *domain_cats
                     .entry(domain)
+                    .or_default()
+                    .entry(row.effective_category.as_str())
+                    .or_insert(0) += 1;
+            }
+            let fp = row.subject_fingerprint.trim();
+            if fp.chars().count() >= 4 {
+                *subject_cats
+                    .entry(fp)
                     .or_default()
                     .entry(row.effective_category.as_str())
                     .or_insert(0) += 1;
@@ -143,21 +165,45 @@ impl Storage {
         });
         top_domains.truncate(12);
 
+        let mut top_subject_patterns: Vec<MonthlySubjectStat> = subject_cats
+            .into_iter()
+            .filter_map(|(fp, cats)| {
+                let total: usize = cats.values().sum();
+                let top_cat = cats
+                    .into_iter()
+                    .max_by(|a, b| a.1.cmp(&b.1).then_with(|| b.0.cmp(a.0)))
+                    .map(|(cat, _)| cat.to_owned())?;
+                Some(MonthlySubjectStat {
+                    subject_pattern: fp.to_owned(),
+                    category_id: top_cat,
+                    count: total,
+                })
+            })
+            .collect();
+        top_subject_patterns.sort_by(|a, b| {
+            b.count
+                .cmp(&a.count)
+                .then_with(|| a.subject_pattern.cmp(&b.subject_pattern))
+        });
+        top_subject_patterns.truncate(12);
+
         let mut mem_stmt = self.conn.prepare(
-            "SELECT from_domain, prev_category_id, target_category_id, user_reason
+            "SELECT from_domain, subject_fingerprint, prev_category_id,
+                    target_category_id, user_reason
              FROM correction_memory
              WHERE active = 1
              ORDER BY weight DESC, created_at DESC
-             LIMIT 8",
+             LIMIT 10",
         )?;
         let correction_notes = mem_stmt
             .query_map([], |r| {
-                let reason = r.get::<_, String>(3)?;
+                let reason = r.get::<_, String>(4)?;
                 let trimmed = reason.trim();
                 Ok(MonthlyCorrectionNote {
                     sender_domain: r.get(0)?,
-                    from_category_id: r.get(1)?,
-                    to_category_id: r.get(2)?,
+                    subject_pattern: r.get(1)?,
+                    from_category_id: r.get(2)?,
+                    to_category_id: r.get(3)?,
                     user_note: if trimmed.is_empty() {
                         None
                     } else {
@@ -175,27 +221,42 @@ impl Storage {
         let active_rules_count =
             usize::try_from(active_rules_raw.max(0)).unwrap_or(0);
 
-        let previous_profile_prompt = self
+        let active_row: Option<(i64, String, Option<String>)> = self
             .conn
             .query_row(
-                "SELECT prompt_text
+                "SELECT version, prompt_text, distill_run_id
                  FROM user_profile_prompts
                  WHERE is_active = 1
                  ORDER BY version DESC
                  LIMIT 1",
                 [],
-                |r| r.get::<_, String>(0),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
             .optional()?;
+        let (
+            previous_profile_version,
+            previous_profile_prompt,
+            previous_profile_is_manual,
+        ) = match active_row {
+            Some((ver, text, run_id)) => (
+                Some(u32::try_from(ver.max(1)).unwrap_or(u32::MAX)),
+                Some(text),
+                run_id.is_none(),
+            ),
+            None => (None, None, false),
+        };
 
         Ok(Some(MonthlyProfileContext {
             effective_messages,
             total_records: rows.len(),
             category_stats,
             top_domains,
+            top_subject_patterns,
             correction_notes,
             active_rules_count,
             previous_profile_prompt,
+            previous_profile_version,
+            previous_profile_is_manual,
         }))
     }
 
@@ -229,7 +290,8 @@ impl Storage {
         let mut rules_disabled = 0_u32;
         let mut proposals_queued = 0_u32;
 
-        // 1. Cold-start guard + monthly user profile synthesis (<= 500 tokens).
+        // 1. Cold-start guard + monthly user profile synthesis (<= 500 tokens),
+        //    honoring optimistic CAS and preserving manual edits on fallback.
         let zh = is_zh_locale(locale);
         let profile_note = if effective_messages < MONTHLY_MIN_MESSAGES_GUARD {
             if zh {
@@ -242,19 +304,24 @@ impl Storage {
                 )
             }
         } else {
-            let prev_active_version: Option<u32> = tx
+            let active_row: Option<(i64, String, Option<String>)> = tx
                 .query_row(
-                    "SELECT version
+                    "SELECT version, prompt_text, distill_run_id
                      FROM user_profile_prompts
                      WHERE is_active = 1
                      ORDER BY version DESC
                      LIMIT 1",
                     [],
-                    |r| r.get::<_, i64>(0),
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
                 )
-                .optional()?
-                .map(|v| u32::try_from(v.max(1)).unwrap_or(u32::MAX));
-            rollback.previous_active_profile_version = prev_active_version;
+                .optional()?;
+            let prev_active_version = active_row.as_ref().map(|(v, _, _)| {
+                u32::try_from((*v).max(1)).unwrap_or(u32::MAX)
+            });
+            let prev_is_manual =
+                active_row.as_ref().is_some_and(|(_, txt, rid)| {
+                    rid.is_none() && !txt.trim().is_empty()
+                });
 
             let ai_candidate = synthesized_profile.and_then(|item| {
                 let cleaned = item.prompt_text.trim();
@@ -267,111 +334,145 @@ impl Storage {
                             MAX_USER_PROFILE_TOKENS,
                         ),
                         item.model_label.clone(),
+                        item.expected_profile_version,
                     ))
                 }
             });
-            let (profile_prompt, ai_model_label) = match ai_candidate {
-                Some((prompt, model_label)) => (prompt, Some(model_label)),
-                None => (
-                    synthesize_monthly_profile_prompt(&tx, &rows, locale)?,
-                    None,
-                ),
-            };
-            let used_ai = ai_model_label.is_some();
-            let model_label = ai_model_label.flatten();
-            let token_count = estimate_text_tokens(&profile_prompt);
-            debug_assert!(token_count <= MAX_USER_PROFILE_TOKENS);
 
-            tx.execute(
-                "UPDATE user_profile_prompts
-                 SET is_active = 0
-                 WHERE is_active = 1",
-                [],
-            )?;
-            tx.execute(
-                "INSERT INTO user_profile_prompts (
-                    prompt_text, distill_run_id, is_active, token_count,
-                    created_at
-                 ) VALUES (?1, ?2, 1, ?3, ?4)",
-                params![
-                    profile_prompt,
-                    run_id,
-                    i64::try_from(token_count).unwrap_or(500),
-                    now_secs,
-                ],
-            )?;
-            let new_version = u32::try_from(tx.last_insert_rowid().max(1))
-                .unwrap_or(u32::MAX);
-            rollback.created_profile_version = Some(new_version);
-
-            let payload_json = serde_json::json!({
-                "version": new_version,
-                "tokenCount": token_count,
-                "effectiveMessages": effective_messages,
-                "aiSynthesized": used_ai,
-                "modelLabel": model_label,
-            })
-            .to_string();
-            let proposal_summary = if zh {
-                if used_ai {
+            if let Some((_, _, expected_ver)) = &ai_candidate
+                && *expected_ver != prev_active_version
+            {
+                let cur = prev_active_version.unwrap_or(0);
+                if zh {
+                    format!("检测到用户已手动更新偏好画像，保留最新版本 v{cur}")
+                } else {
                     format!(
-                        "AI 提炼用户偏好画像 v{new_version}（{token_count} tokens）"
+                        "detected concurrent profile edit; preserved active v{cur}"
+                    )
+                }
+            } else if ai_candidate.is_none() && prev_is_manual {
+                let cur = prev_active_version.unwrap_or(1);
+                if zh {
+                    format!("未启用 L2 AI，保留用户手动编辑的偏好画像 v{cur}")
+                } else {
+                    format!(
+                        "L2 AI unavailable; preserved manually edited profile v{cur}"
+                    )
+                }
+            } else {
+                rollback.previous_active_profile_version = prev_active_version;
+                let (profile_prompt, ai_model_label) = match ai_candidate {
+                    Some((prompt, model_label, _)) => {
+                        (prompt, Some(model_label))
+                    }
+                    None => (
+                        synthesize_monthly_profile_prompt(&tx, &rows, locale)?,
+                        None,
+                    ),
+                };
+                let used_ai = ai_model_label.is_some();
+                let model_label = ai_model_label.flatten();
+                let token_count = estimate_text_tokens(&profile_prompt);
+                debug_assert!(token_count <= MAX_USER_PROFILE_TOKENS);
+
+                tx.execute(
+                    "UPDATE user_profile_prompts
+                     SET is_active = 0
+                     WHERE is_active = 1",
+                    [],
+                )?;
+                tx.execute(
+                    "INSERT INTO user_profile_prompts (
+                        prompt_text, distill_run_id, is_active, token_count,
+                        created_at
+                     ) VALUES (?1, ?2, 1, ?3, ?4)",
+                    params![
+                        profile_prompt,
+                        run_id,
+                        i64::try_from(token_count).unwrap_or(500),
+                        now_secs,
+                    ],
+                )?;
+                let new_version = u32::try_from(tx.last_insert_rowid().max(1))
+                    .unwrap_or(u32::MAX);
+                rollback.created_profile_version = Some(new_version);
+
+                tx.execute(
+                    "UPDATE ai_config
+                     SET global_preference_prompt = ?1, updated_at = ?2
+                     WHERE id = 1",
+                    params![profile_prompt, now_secs],
+                )?;
+
+                let payload_json = serde_json::json!({
+                    "version": new_version,
+                    "tokenCount": token_count,
+                    "effectiveMessages": effective_messages,
+                    "aiSynthesized": used_ai,
+                    "modelLabel": model_label,
+                })
+                .to_string();
+                let proposal_summary = if zh {
+                    if used_ai {
+                        format!(
+                            "AI 提炼用户偏好画像 v{new_version}（{token_count} tokens）"
+                        )
+                    } else {
+                        format!(
+                            "本地统计生成用户偏好画像 v{new_version}（{token_count} tokens）"
+                        )
+                    }
+                } else if used_ai {
+                    format!(
+                        "AI-synthesized user preference profile v{new_version} ({token_count} tokens)"
                     )
                 } else {
                     format!(
-                        "本地统计生成用户偏好画像 v{new_version}（{token_count} tokens）"
+                        "Synthesized user preference profile v{new_version} ({token_count} tokens)"
                     )
-                }
-            } else if used_ai {
-                format!(
-                    "AI-synthesized user preference profile v{new_version} ({token_count} tokens)"
-                )
-            } else {
-                format!(
-                    "Synthesized user preference profile v{new_version} ({token_count} tokens)"
-                )
-            };
-            insert_distill_proposal_tx(
-                &tx,
-                &DistillProposalSpec {
-                    run_id: &run_id,
-                    tier: DistillationTier::Monthly,
-                    action_type: "update_profile",
-                    summary: &proposal_summary,
-                    payload_json: &payload_json,
-                    status: "auto_applied",
-                    now_secs,
-                },
-            )?;
+                };
+                insert_distill_proposal_tx(
+                    &tx,
+                    &DistillProposalSpec {
+                        run_id: &run_id,
+                        tier: DistillationTier::Monthly,
+                        action_type: "update_profile",
+                        summary: &proposal_summary,
+                        payload_json: &payload_json,
+                        status: "auto_applied",
+                        now_secs,
+                    },
+                )?;
 
-            if zh {
-                if used_ai {
+                if zh {
+                    if used_ai {
+                        match model_label.as_deref() {
+                            Some(label) if !label.is_empty() => format!(
+                                "已由 AI（{label}）提炼用户画像 v{new_version}（{token_count} tokens）"
+                            ),
+                            _ => format!(
+                                "已由 AI 提炼用户画像 v{new_version}（{token_count} tokens）"
+                            ),
+                        }
+                    } else {
+                        format!(
+                            "已更新本地统计用户画像 v{new_version}（{token_count} tokens，未启用 L2 AI）"
+                        )
+                    }
+                } else if used_ai {
                     match model_label.as_deref() {
                         Some(label) if !label.is_empty() => format!(
-                            "已由 AI（{label}）提炼用户画像 v{new_version}（{token_count} tokens）"
+                            "AI-synthesized user profile v{new_version} via {label} ({token_count} tokens)"
                         ),
                         _ => format!(
-                            "已由 AI 提炼用户画像 v{new_version}（{token_count} tokens）"
+                            "AI-synthesized user profile v{new_version} ({token_count} tokens)"
                         ),
                     }
                 } else {
                     format!(
-                        "已更新本地统计用户画像 v{new_version}（{token_count} tokens，未启用 L2 AI）"
+                        "updated user profile to v{new_version} ({token_count} tokens)"
                     )
                 }
-            } else if used_ai {
-                match model_label.as_deref() {
-                    Some(label) if !label.is_empty() => format!(
-                        "AI-synthesized user profile v{new_version} via {label} ({token_count} tokens)"
-                    ),
-                    _ => format!(
-                        "AI-synthesized user profile v{new_version} ({token_count} tokens)"
-                    ),
-                }
-            } else {
-                format!(
-                    "updated user profile to v{new_version} ({token_count} tokens)"
-                )
             }
         };
 
@@ -632,9 +733,9 @@ fn synthesize_monthly_profile_prompt(
     }
 
     let mut mem_stmt = tx.prepare(
-        "SELECT from_domain, target_category_id, user_reason
+        "SELECT from_domain, subject_fingerprint, target_category_id, user_reason
          FROM correction_memory
-         WHERE active = 1 AND TRIM(user_reason) != ''
+         WHERE active = 1 AND (TRIM(user_reason) != '' OR TRIM(subject_fingerprint) != '')
          ORDER BY weight DESC, created_at DESC
          LIMIT 4",
     )?;
@@ -644,6 +745,7 @@ fn synthesize_monthly_profile_prompt(
                 r.get::<_, String>(0)?,
                 r.get::<_, String>(1)?,
                 r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
             ))
         })?
         .collect::<Result<Vec<_>, _>>()?;
@@ -654,9 +756,17 @@ fn synthesize_monthly_profile_prompt(
         } else {
             "Key Corrections:\n"
         });
-        for (dom, cat, reason) in notes {
+        for (dom, subj, cat, reason) in notes {
+            let short_subj = truncate_text_to_tokens(subj.trim(), 20);
             let short_reason = truncate_text_to_tokens(reason.trim(), 24);
-            let _ = writeln!(prompt, "- {dom} -> {cat}: {short_reason}");
+            if short_reason.is_empty() {
+                let _ = writeln!(prompt, "- {dom} [{short_subj}] -> {cat}");
+            } else {
+                let _ = writeln!(
+                    prompt,
+                    "- {dom} [{short_subj}] -> {cat}: {short_reason}"
+                );
+            }
         }
     }
 

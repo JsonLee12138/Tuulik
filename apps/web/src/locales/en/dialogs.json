@@ -17,14 +17,14 @@
     "displayNameLabel": "Display name",
     "displayNamePlaceholder": "e.g. Work Mail / Personal Primary",
     "displayNameRequired": "Please enter an account display name",
-    "secretRequiredOauth": "Please complete browser OAuth2 authorization first or switch to an app password",
+    "secretRequiredOauth": "Please complete browser sign-in first or switch to an app password",
     "secretRequired": "Please enter {{label}}",
     "imapPortInvalid": "IMAP port must be an integer between 1 and 65535",
     "smtpPortInvalid": "SMTP port must be an integer between 1 and 65535",
     "oauthClientIdRequired": "Please enter your custom OAuth2 Client ID before starting browser authorization.",
     "oauthClientSecretRequired": "Google desktop custom credentials require an OAuth2 Client Secret (re-enter before retrying).",
     "oauthMissingToken": "Browser authorization did not return a valid token payload. Please retry or use an app password.",
-    "oauthFailed": "Browser OAuth2 authorization failed. Please retry or use an app password.",
+    "oauthFailed": "Browser sign-in failed. Please retry or use an app password.",
     "testConnectionFailed": "Connection test failed. Please check network, ports, and credentials.",
     "authGuideEmailRequiredTitle": "Enter your email first",
     "authGuideEmailRequired": "Please enter your email address first so Tuulik can identify your mail provider and open the matching guide.",
@@ -45,13 +45,13 @@
           "title": "Gmail",
           "subtitle": "Google OAuth2 / App Password",
           "badge": "OAuth2 Recommended",
-          "setupHint": "Sign in securely via Google OAuth2 (PKCE) in your browser, or enable 2-Step Verification and create a 16-character App Password."
+          "setupHint": "Sign in via Google browser sign-in, or enable 2-Step Verification and create a 16-character App Password."
         },
         "outlook": {
           "title": "Outlook",
           "subtitle": "Microsoft 365 / Hotmail",
           "badge": "OAuth2 Recommended",
-          "setupHint": "Supports Microsoft OAuth2 (PKCE) browser sign-in or App Passwords; preconfigured with Office365 IMAP/STARTTLS ports."
+          "setupHint": "Supports Microsoft browser sign-in or App Passwords; preconfigured with Office365 IMAP/STARTTLS ports."
         },
         "qq": {
           "title": "QQ Mail",
@@ -132,7 +132,7 @@
       "toggle": "Advanced Settings (Auth mode & custom IMAP / SMTP)",
       "authModeLabel": "Authentication method",
       "authModes": {
-        "oauth2Pkce": "OAuth2 (PKCE) / App Password",
+        "oauth2Pkce": "Browser Sign-In",
         "appPassword": "Client Auth Code",
         "basicTls": "Basic TLS Password"
       },
@@ -163,19 +163,19 @@
       "secretHelperGmail": "Google Desktop credentials require a Client Secret; re-enter before retrying authorization.",
       "secretHelperOutlook": "Leave Client Secret empty for Microsoft public clients.",
       "secretHelperDefault": "Only required for confidential clients; cleared immediately after submission.",
-      "sectionTitle": "OAuth2 PKCE Browser Authorization",
-      "sectionDescription": "Sign in via your default browser with a local 127.0.0.1 callback; no primary account password required.",
+      "sectionTitle": "Browser Sign-In",
+      "sectionDescription": "Sign in using your system default browser.",
       "authorizingButton": "Waiting for browser authorization...",
       "reauthorizeButton": "Re-authorize",
       "authorizeButton": "Sign in with browser",
       "useCustomCredentials": "Use custom OAuth2 credentials",
-      "errorTitle": "OAuth2 authorization failed",
-      "statusAriaLabel": "OAuth2 authorization status",
+      "errorTitle": "Browser sign-in failed",
+      "statusAriaLabel": "Browser sign-in status",
       "authorizedTitle": "Browser authorization ready",
       "authorizedAccount": "Authorized account: {{account}}",
       "expiresSuffix": " · Token valid until {{time}}",
       "cancelledTitle": "Browser authorization cancelled",
-      "failedTitle": "OAuth2 authorization failed",
+      "failedTitle": "Browser sign-in failed",
       "fallbackAppPassword": "Use app password instead",
       "customPanelAriaLabel": "Custom OAuth Client ID required",
       "clientIdRequiredTitle": "Custom OAuth2 Client ID Required",
@@ -185,8 +185,8 @@
       "clientIdPlaceholder": "e.g. xxx.apps.googleusercontent.com",
       "retryWithCustomButton": "Retry with custom credentials",
       "resetCustomButton": "Reset custom credentials",
-      "copyAuthUrl": "Copy auth link",
-      "authUrlCopied": "Auth link copied",
+      "copyAuthUrl": "Copy auth URL",
+      "authUrlCopied": "Auth URL copied",
       "reopenBrowser": "Reopen browser",
       "cancelWaiting": "Cancel waiting"
     }

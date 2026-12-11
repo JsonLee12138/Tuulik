@@ -1,7 +1,7 @@
 import { QueryClient } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi, beforeAll } from "vitest";
 import { AppProviders } from "@/components/providers";
 import {
   BrowserMockTransport,
@@ -10,6 +10,28 @@ import {
   type TuulikTransport,
 } from "@/services/transport";
 import { AnalyticsDistillationPanel } from "./analytics-distillation-panel";
+
+beforeAll(() => {
+  if (typeof Range !== "undefined" && !Range.prototype.getBoundingClientRect) {
+    Range.prototype.getBoundingClientRect = () => new DOMRect(16, 16, 120, 20);
+  }
+  if (typeof Range !== "undefined" && !Range.prototype.getClientRects) {
+    Range.prototype.getClientRects = () =>
+      [new DOMRect(16, 16, 120, 20)] as unknown as DOMRectList;
+  }
+  if (typeof globalThis.DragEvent === "undefined") {
+    (globalThis as Record<string, unknown>).DragEvent = class DragEvent extends Event {};
+  }
+  if (typeof globalThis.ClipboardEvent === "undefined") {
+    (globalThis as Record<string, unknown>).ClipboardEvent = class ClipboardEvent extends Event {
+      clipboardData: DataTransfer | null;
+      constructor(type: string, init?: ClipboardEventInit) {
+        super(type, init);
+        this.clipboardData = init?.clipboardData ?? null;
+      }
+    };
+  }
+});
 
 function createTestQueryClient() {
   return new QueryClient({
@@ -309,5 +331,111 @@ describe("Phase 3B AnalyticsDistillationPanel", () => {
         restoredProfileVersion: 3,
       });
     });
+  });
+
+  it("edits activeProfile in Lexical editor, saves manual version synced with aiConfig, and preserves draft on save error", async () => {
+    const user = userEvent.setup();
+    const transport = new BrowserMockTransport();
+    const updateSpy = vi.spyOn(transport, "updateUserProfilePrompt");
+
+    renderPanel(transport);
+
+    const profileSection = await screen.findByRole("region", {
+      name: "当前生效月度用户偏好画像",
+    });
+    expect(await within(profileSection).findByText("v3")).toBeInTheDocument();
+    expect(within(profileSection).getByText("AI 蒸馏")).toBeInTheDocument();
+
+    await user.click(
+      within(profileSection).getByRole("button", { name: "编辑偏好画像" }),
+    );
+
+    const editable = await within(profileSection).findByRole("textbox", {
+      name: "编辑月度用户偏好画像",
+    });
+    await waitFor(() => {
+      expect(editable.textContent).toContain("安全验证码");
+    });
+
+    await act(async () => {
+      await user.click(editable);
+      await user.keyboard(" 新增安全规则");
+    });
+
+    // Simulate transient save error first: alert shown and editor remains open with draft intact.
+    updateSpy.mockRejectedValueOnce(new Error("IPC write timeout"));
+    await user.click(
+      within(profileSection).getByRole("button", { name: "保存偏好画像" }),
+    );
+    expect(
+      await within(profileSection).findByText("保存偏好画像失败"),
+    ).toBeInTheDocument();
+    expect(
+      within(profileSection).getByRole("textbox", { name: "编辑月度用户偏好画像" }),
+    ).toBeInTheDocument();
+
+    // Retry save succeeds -> bumps version to v4, sets manual badge, and syncs aiConfig.
+    await user.click(
+      within(profileSection).getByRole("button", { name: "保存偏好画像" }),
+    );
+
+    await waitFor(() => {
+      expect(updateSpy).toHaveBeenCalledTimes(2);
+    });
+    expect(await within(profileSection).findByText("v4")).toBeInTheDocument();
+    expect(within(profileSection).getByText("手动编辑")).toBeInTheDocument();
+    expect(within(profileSection).getByText("手动初始化")).toBeInTheDocument();
+    expect((await transport.getAiConfig()).globalPreferencePrompt).toContain(
+      "新增安全规则",
+    );
+  });
+
+  it("allows creating a manual preference profile from empty state when activeProfile is null", async () => {
+    const user = userEvent.setup();
+    const transport = new BrowserMockTransport({
+      activeProfile: null,
+      distillationRuns: [],
+    });
+
+    renderPanel(transport);
+
+    const createBtn = await screen.findByRole("button", {
+      name: "手动编写偏好画像",
+    });
+    await user.click(createBtn);
+
+    const editable = await screen.findByRole("textbox", {
+      name: "编辑月度用户偏好画像",
+    });
+    await user.click(editable);
+    act(() => {
+      editable.dispatchEvent(
+        new ClipboardEvent("paste", {
+          bubbles: true,
+          cancelable: true,
+          clipboardData: {
+            types: ["text/plain"],
+            items: [],
+            files: [],
+            getData: (mime: string) =>
+              mime === "text/plain" ? "将银行账单归入 finance" : "",
+          } as unknown as DataTransfer,
+        }),
+      );
+    });
+    await waitFor(() => {
+      expect(editable.textContent).toContain("将银行账单归入 finance");
+    });
+
+    await user.click(screen.getByRole("button", { name: "保存偏好画像" }));
+
+    const profileSection = screen.getByRole("region", {
+      name: "当前生效月度用户偏好画像",
+    });
+    expect(await within(profileSection).findByText("v1")).toBeInTheDocument();
+    expect(within(profileSection).getByText("手动编辑")).toBeInTheDocument();
+    expect(
+      within(profileSection).getByText(/将银行账单归入 finance/),
+    ).toBeInTheDocument();
   });
 });

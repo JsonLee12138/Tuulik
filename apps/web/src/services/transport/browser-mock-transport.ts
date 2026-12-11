@@ -143,6 +143,8 @@ import type {
   UnsubscribeSenderResult,
   UpdateAccountInput,
   UpdateCategoryInput,
+  UpdateUserProfilePromptInput,
+  UpdateUserProfilePromptResult,
   UserProfilePrompt,
 } from "./types";
 
@@ -1246,10 +1248,54 @@ export function createDefaultMockMessages(): MessageDetail[] {
   ];
 }
 
-export function detectMockMailProvider(email: string): ProviderDetection {
+const PROVIDER_SYNTHETIC_DOMAINS: Record<string, string> = {
+  netease_163: "163.com",
+  netease_126: "126.com",
+  netease_yeah: "yeah.net",
+  qq: "qq.com",
+  gmail: "gmail.com",
+  outlook: "outlook.com",
+  icloud: "icloud.com",
+  yahoo: "yahoo.com",
+  fastmail: "fastmail.com",
+  feishu: "feishu.cn",
+  lark: "larksuite.com",
+  aliyun_personal: "aliyun.com",
+  alimail_qiye: "dingtalk.com",
+  tencent_exmail: "exmail.qq.com",
+  netease_qiye: "qiye.163.com",
+};
+
+export function detectMockMailProvider(
+  email: string,
+  providerIdOverride?: string,
+): ProviderDetection {
   const normalized = email.trim().toLowerCase();
   const atIndex = normalized.lastIndexOf("@");
-  const domain = atIndex >= 0 ? normalized.slice(atIndex + 1).trim() : "";
+  const rawDomain = atIndex >= 0 ? normalized.slice(atIndex + 1).trim() : "";
+  const trimmedOverride = providerIdOverride?.trim().toLowerCase();
+  if (trimmedOverride === "custom") {
+    return {
+      providerId: "custom",
+      displayName: rawDomain ? `${rawDomain} 自建邮局` : "自定义邮局",
+      region: "custom",
+      imapHost: rawDomain ? `imap.${rawDomain}` : "imap.example.com",
+      imapPort: 993,
+      smtpHost: rawDomain ? `smtp.${rawDomain}` : "smtp.example.com",
+      smtpPort: 465,
+      recommendedAuth: "basicTls",
+      supportedAuthModes: ["basicTls", "appPassword"],
+      oauthSupported: false,
+      authHelpUrl: null,
+      oauthHelpUrl: null,
+      requiresRfc2971Id: false,
+      maxConcurrentConnections: 2,
+      setupHint: "请填写自建邮局或企业邮局的 IMAP / SMTP 服务器地址与端口。",
+    };
+  }
+  const domain =
+    (trimmedOverride ? PROVIDER_SYNTHETIC_DOMAINS[trimmedOverride] : undefined) ??
+    rawDomain;
 
   if (domain === "163.com" || domain === "126.com" || domain === "yeah.net") {
     const providerId =
@@ -1324,7 +1370,7 @@ export function detectMockMailProvider(email: string): ProviderDetection {
       requiresRfc2971Id: false,
       maxConcurrentConnections: 4,
       setupHint:
-        "推荐通过 Google OAuth2 (PKCE) 浏览器安全授权登录，或在 Google 账号开启两步验证后生成 16 位应用专用密码连接。",
+        "推荐通过 Google 浏览器授权登录，或在 Google 账号开启两步验证后生成 16 位应用专用密码连接。",
     };
   }
 
@@ -1352,7 +1398,7 @@ export function detectMockMailProvider(email: string): ProviderDetection {
       requiresRfc2971Id: false,
       maxConcurrentConnections: 4,
       setupHint:
-        "支持 Microsoft OAuth2 (PKCE) 浏览器安全授权或应用专用密码连接；已预置 Office365 IMAP/STARTTLS 端口。",
+        "支持 Microsoft 浏览器授权登录或应用专用密码连接；已预置 Office365 IMAP/STARTTLS 端口。",
     };
   }
 
@@ -1799,6 +1845,20 @@ function cloneUserProfile(
   profile: UserProfilePrompt | null,
 ): UserProfilePrompt | null {
   return profile ? { ...profile } : null;
+}
+
+function estimateMockProfileTokens(text: string): number {
+  let asciiBytes = 0;
+  let nonAsciiTokens = 0;
+  for (const ch of text) {
+    const cp = ch.codePointAt(0) ?? 0;
+    if (cp <= 0x7f) {
+      asciiBytes += 1;
+    } else {
+      nonAsciiTokens += 2;
+    }
+  }
+  return nonAsciiTokens + Math.ceil(asciiBytes / 4);
 }
 
 function cloneAnalysisStats(stats: AnalysisStats): AnalysisStats {
@@ -2437,7 +2497,7 @@ export class BrowserMockTransport implements TuulikTransport {
   async detectMailProvider(input: DetectMailProviderInput): Promise<ProviderDetection> {
     await wait(this.delayMs);
     this.maybeThrow("detectMailProvider");
-    return detectMockMailProvider(input.email);
+    return detectMockMailProvider(input.email, input.providerId);
   }
 
   async createAccount(input: CreateAccountInput): Promise<AccountSummary> {
@@ -2457,19 +2517,28 @@ export class BrowserMockTransport implements TuulikTransport {
       throw new Error("请输入授权码、密码或访问令牌");
     }
 
+    const detected = detectMockMailProvider(email);
+    const providerId = (input.providerId?.trim() || detected.providerId).toLowerCase();
+    const imapHost = (input.imapHost?.trim() || detected.imapHost).toLowerCase();
+    const imapPort = input.imapPort && input.imapPort > 0 ? input.imapPort : detected.imapPort;
+    const smtpHost = (input.smtpHost?.trim() || detected.smtpHost).toLowerCase();
+    const smtpPort = input.smtpPort && input.smtpPort > 0 ? input.smtpPort : detected.smtpPort;
+
     const duplicate = this.accounts.some(
-      (account) => account.email.toLowerCase() === email,
+      (account) =>
+        account.email.toLowerCase() === email &&
+        account.providerId.toLowerCase() === providerId &&
+        (account.imapHost?.toLowerCase() ?? detectMockMailProvider(account.email).imapHost.toLowerCase()) ===
+          imapHost,
     );
     if (duplicate) {
-      throw new Error(`邮箱账号 ${email} 已存在，请勿重复添加`);
+      throw new Error(`邮箱账号 ${email}（${providerId} / ${imapHost}）已存在，请勿重复添加`);
     }
 
-    const detected = detectMockMailProvider(email);
-    const providerId = input.providerId?.trim() || detected.providerId;
-    const sanitizedSlug = email
+    const sanitizedSlug = `${email}-${providerId}`
       .replace(/[^a-z0-9]+/g, "-")
       .replace(/^-+|-+$/g, "")
-      .slice(0, 28);
+      .slice(0, 32);
     const id = `acc-${sanitizedSlug}-${this.accounts.length + 1}`;
 
     const created: AccountSummary = {
@@ -2481,6 +2550,11 @@ export class BrowserMockTransport implements TuulikTransport {
       unreadCount: 0,
       lastSyncAt: null,
       lastError: null,
+      authMode: input.authMode,
+      imapHost,
+      imapPort,
+      smtpHost,
+      smtpPort,
     };
 
     this.accounts = [...this.accounts, created];
@@ -2917,7 +2991,24 @@ export class BrowserMockTransport implements TuulikTransport {
       otpBypassSilent: Boolean(input.otpBypassSilent),
     };
 
+    const prevGlobalPrompt = this.aiConfig.globalPreferencePrompt.trim();
+    const nextGlobalPrompt = input.globalPreferencePrompt.trim();
     this.aiConfig = cloneAiEngineConfig(nextConfig);
+    if (nextGlobalPrompt !== prevGlobalPrompt) {
+      if (nextGlobalPrompt.length === 0) {
+        this.activeProfile = null;
+      } else {
+        const nextVersion = (this.activeProfile?.version ?? 0) + 1;
+        this.activeProfile = {
+          id: `profile-v${nextVersion}`,
+          version: nextVersion,
+          promptText: nextGlobalPrompt,
+          tokenCount: estimateMockProfileTokens(nextGlobalPrompt),
+          sourceRunId: null,
+          createdAt: new Date().toISOString(),
+        };
+      }
+    }
     this.notificationPolicy = {
       ...this.notificationPolicy,
       otpBypassSilent: nextConfig.otpBypassSilent,
@@ -3603,6 +3694,10 @@ export class BrowserMockTransport implements TuulikTransport {
         sourceRunId: runId,
         createdAt: nowIso,
       };
+      this.aiConfig = {
+        ...this.aiConfig,
+        globalPreferencePrompt: this.activeProfile.promptText,
+      };
       rulesCreated = 1;
       summary = isEn
         ? `Monthly distillation (${recordsAnalyzed} records): AI-synthesized user profile v${nextVersion} (152 tokens <= 500 ceiling).`
@@ -3666,6 +3761,10 @@ export class BrowserMockTransport implements TuulikTransport {
     if (snapshot) {
       this.hardRules = snapshot.hardRules.map((item) => ({ ...item }));
       this.activeProfile = cloneUserProfile(snapshot.activeProfile);
+      this.aiConfig = {
+        ...this.aiConfig,
+        globalPreferencePrompt: this.activeProfile?.promptText ?? "",
+      };
       restoredRulesCount = snapshot.restoredRulesCount;
       restoredProfileVersion = snapshot.restoredProfileVersion;
 
@@ -3688,6 +3787,45 @@ export class BrowserMockTransport implements TuulikTransport {
       rolledBack: true,
       restoredRulesCount,
       restoredProfileVersion,
+    };
+  }
+
+  async updateUserProfilePrompt(
+    input: UpdateUserProfilePromptInput,
+  ): Promise<UpdateUserProfilePromptResult> {
+    await wait(this.delayMs);
+    this.maybeThrow("updateUserProfilePrompt");
+
+    const trimmed = input.promptText.trim();
+    if (trimmed.length > 4000) {
+      throw new Error("偏好画像长度不能超过 4000 个字符");
+    }
+
+    if (trimmed.length === 0) {
+      this.activeProfile = null;
+      this.aiConfig = {
+        ...this.aiConfig,
+        globalPreferencePrompt: "",
+      };
+      return { activeProfile: null };
+    }
+
+    const nextVersion = (this.activeProfile?.version ?? 0) + 1;
+    const tokenCount = estimateMockProfileTokens(trimmed);
+    this.activeProfile = {
+      id: `profile-v${nextVersion}`,
+      version: nextVersion,
+      promptText: trimmed,
+      tokenCount,
+      sourceRunId: null,
+      createdAt: new Date().toISOString(),
+    };
+    this.aiConfig = {
+      ...this.aiConfig,
+      globalPreferencePrompt: trimmed,
+    };
+    return {
+      activeProfile: cloneUserProfile(this.activeProfile),
     };
   }
 
@@ -4354,16 +4492,21 @@ export class BrowserMockTransport implements TuulikTransport {
   private activeMockOAuthSessions = new Map<string, () => void>();
 
   async startOAuthLogin(input: StartOAuthLoginInput): Promise<StartOAuthLoginResult> {
+    const lockedAccount = input.accountId?.trim()
+      ? this.accounts.find((acc) => acc.id === input.accountId?.trim())
+      : undefined;
+    const effectiveProviderId = lockedAccount?.providerId || input.providerId;
+    const effectiveEmailHint = lockedAccount?.email ?? input.emailHint;
     const sid = input.sessionId?.trim();
     if (sid) {
       const mockAuthUrl =
-        input.providerId === "outlook"
+        effectiveProviderId === "outlook"
           ? "https://login.microsoftonline.com/common/oauth2/v2.0/authorize?client_id=mock&response_type=code"
-          : `https://accounts.google.com/o/oauth2/v2/auth?client_id=mock&login_hint=${encodeURIComponent(input.emailHint ?? "")}`;
+          : `https://accounts.google.com/o/oauth2/v2/auth?client_id=mock&login_hint=${encodeURIComponent(effectiveEmailHint ?? "")}`;
       this.emitDaemonEvent({
         event: "oauthUrlReady",
         sessionId: sid,
-        providerId: input.providerId,
+        providerId: effectiveProviderId,
         authUrl: mockAuthUrl,
       });
     }
@@ -4394,22 +4537,22 @@ export class BrowserMockTransport implements TuulikTransport {
     }
     this.maybeThrow("startOAuthLogin");
 
-    const providerOverride = this.oauthResultByProvider[input.providerId];
+    const providerOverride = this.oauthResultByProvider[effectiveProviderId];
     if (providerOverride && !input.clientIdOverride?.trim()) {
       return { ...providerOverride };
     }
 
-    const normalizedHint = input.emailHint?.trim().toLowerCase() ?? "";
+    const normalizedHint = effectiveEmailHint?.trim().toLowerCase() ?? "";
     const hasClientIdOverride = Boolean(input.clientIdOverride?.trim());
     const needsClientId =
       !hasClientIdOverride &&
-      (this.oauthClientIdRequiredProviders.has(input.providerId) ||
+      (this.oauthClientIdRequiredProviders.has(effectiveProviderId) ||
         normalizedHint.includes("byo"));
 
     if (needsClientId) {
       return {
         status: "clientIdRequired",
-        email: input.emailHint?.trim() || null,
+        email: effectiveEmailHint?.trim() || null,
         accessTokenExpiresAt: null,
         tokenPayloadJson: null,
         message:
@@ -4418,10 +4561,10 @@ export class BrowserMockTransport implements TuulikTransport {
     }
 
     const fallbackEmail =
-      input.providerId === "outlook"
+      effectiveProviderId === "outlook"
         ? "alex.work@outlook.com"
         : "alex.new@gmail.com";
-    const resolvedEmail = input.emailHint?.trim() || fallbackEmail;
+    const resolvedEmail = effectiveEmailHint?.trim() || fallbackEmail;
     const expiresAt = new Date(Date.now() + 3_600_000).toISOString();
 
     return {
@@ -4430,13 +4573,13 @@ export class BrowserMockTransport implements TuulikTransport {
       accessTokenExpiresAt: expiresAt,
       tokenPayloadJson: JSON.stringify({
         tokenType: "Bearer",
-        providerId: input.providerId,
+        providerId: effectiveProviderId,
         pkceVerified: true,
         issuedAt: new Date().toISOString(),
       }),
       message: hasClientIdOverride
-        ? "已使用自备 OAuth Client ID 完成浏览器 PKCE 授权。"
-        : "浏览器 OAuth2 PKCE 授权成功，已获取临时访问令牌。",
+        ? "已使用自备 OAuth Client ID 完成浏览器授权登录。"
+        : "浏览器授权登录成功，已获取临时访问令牌。",
     };
   }
 

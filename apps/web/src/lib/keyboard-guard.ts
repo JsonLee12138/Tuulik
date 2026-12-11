@@ -22,6 +22,7 @@ export const OPEN_OVERLAY_SELECTOR = [
   `[data-slot="sheet-content"]${OPEN_STATES_SUFFIX}`,
   `[role="menu"]${OPEN_STATES_SUFFIX}`,
   `[role="listbox"]${OPEN_STATES_SUFFIX}`,
+  `.driver-popover${OPEN_STATES_SUFFIX}`,
 ].join(", ");
 
 /**

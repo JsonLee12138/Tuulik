@@ -363,7 +363,7 @@ fn ai_cli_feature_builds_isolated_command_without_spawning() {
             from_email: "ops@example.com".to_owned(),
             subject: "Alert".to_owned(),
             body_preview: "CPU 99%".to_owned(),
-            max_output_tokens: 128,
+            max_output_tokens: Some(128),
             pre_rendered_user_prompt: None,
         })
         .expect("build cmd");
@@ -381,7 +381,7 @@ fn generate_raw_l2_and_sanitize_plain_text_work() {
         from_email: String::new(),
         subject: String::new(),
         body_preview: String::new(),
-        max_output_tokens: 450,
+        max_output_tokens: None,
         pre_rendered_user_prompt: Some("偏好重要工作邮件即时提醒".to_owned()),
     };
 

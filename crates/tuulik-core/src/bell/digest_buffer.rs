@@ -6,13 +6,13 @@ use std::collections::BTreeMap;
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
+use super::dto::{DigestBatchMessageDto, ListDigestBatchResponseDto};
 use super::scheduler::compute_reply_capable;
 use crate::adapters::{
     DigestBatchPayload, DigestDeliveryMode, NotificationActionIntent,
     NotificationPayload, NotificationTarget, NotificationTargetKind,
 };
 use crate::domain::Urgency;
-use crate::dto_phase3::{DigestBatchMessageDto, ListDigestBatchResponseDto};
 use crate::error::CoreError;
 use crate::storage::Storage;
 

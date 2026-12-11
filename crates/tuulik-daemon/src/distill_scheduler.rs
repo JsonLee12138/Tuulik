@@ -157,6 +157,7 @@ impl MonthlyProfileSynthesizer for LiveL2ProfileSynthesizer {
                 Ok(Some(MonthlySynthesizedProfile {
                     prompt_text: cleaned,
                     model_label: Some(model_label),
+                    expected_profile_version: ctx.previous_profile_version,
                 }))
             }
             Err(AiError::Unavailable { .. }) => Ok(None),
@@ -174,19 +175,19 @@ fn build_monthly_profile_synthesis_request(
         normalized.is_some_and(|l| l.to_ascii_lowercase().starts_with("zh"));
 
     let system_instruction = if is_zh {
-        "你是用户的个人邮件偏好分析助手。请严格使用简体中文，根据以下 30 天邮件行为与纠偏记录提炼一份简洁、可直接注入分类提示词的用户偏好画像（不超过 450 tokens）。请使用条目列出高频分类分布、优先发件人/域名、人工纠偏规则与清理习惯；仅输出纯文本，禁止输出 JSON、Markdown 代码块或开场白。".to_owned()
+        "你是用户的个人邮件偏好分析助手。请严格使用简体中文，根据以下 30 天邮件主题规律、人工纠偏记录与既有偏好画像，提炼一份简洁、可直接注入分类提示词的「内容与主题优先」用户偏好画像（不超过 450 tokens）。\n要求：\n1. 重点归纳按邮件正文主题/意图区分类别的规则，尤其是区分同一发件人发送的关键通知与营销推广，避免把域名或发件人一刀切归类。\n2. 若下方包含「User-Edited Baseline Profile（用户手动编辑基线）」，必须将其视为最高优先级：保留用户的明确规则与意图，仅在其基础上增量融合近 30 天的新趋势与最新人工纠偏。\n3. 仅输出简洁 Markdown 要点列表（- ...），禁止输出 JSON、代码块或开场白。".to_owned()
     } else if let Some(loc) = normalized.filter(|l| {
         !l.eq_ignore_ascii_case("en")
             && !l.to_ascii_lowercase().starts_with("en-")
     }) {
         format!(
-            "You are a personal email preference analyst. Synthesize a concise plain-text user mail preference profile (<= 450 tokens) strictly in language locale `{loc}` based on the 30-day telemetry and user corrections below. Use short bullet points for key categories, priority domains, correction habits, and cleanup preferences. Plain text only: no JSON, no markdown code fences, no preamble."
+            "You are a personal email preference analyst. Synthesize a concise, content-first user mail preference profile (<= 450 tokens) strictly in language locale `{loc}` based on the 30-day subject patterns, user corrections, and baseline profile below.\nRules:\n1. Prioritize content/topic/intent disambiguation (especially distinguishing critical alerts from promotions from the same sender) over blanket sender/domain rules.\n2. If a `User-Edited Baseline Profile` is present below, treat it as HIGHEST PRIORITY: preserve the user's explicit rules and intent, incrementally merging new 30-day patterns and corrections unless contradicted by newer explicit user corrections.\n3. Output clean Markdown bullet points only: no JSON, no markdown code fences, no preamble."
         )
     } else {
-        "You are a personal email preference analyst. Synthesize a concise plain-text user mail preference profile (<= 450 tokens) strictly in English based on the 30-day telemetry and user corrections below. Use short bullet points for key categories, priority domains, correction habits, and cleanup preferences. Plain text only: no JSON, no markdown code fences, no preamble.".to_owned()
+        "You are a personal email preference analyst. Synthesize a concise, content-first user mail preference profile (<= 450 tokens) strictly in English based on the 30-day subject patterns, user corrections, and baseline profile below.\nRules:\n1. Prioritize content/topic/intent disambiguation (especially distinguishing critical alerts from promotions from the same sender) over blanket sender/domain rules.\n2. If a `User-Edited Baseline Profile` is present below, treat it as HIGHEST PRIORITY: preserve the user's explicit rules and intent, incrementally merging new 30-day patterns and corrections unless contradicted by newer explicit user corrections.\n3. Output clean Markdown bullet points only: no JSON, no markdown code fences, no preamble.".to_owned()
     };
 
-    let mut prompt = String::with_capacity(512);
+    let mut prompt = String::with_capacity(1024);
     let _ = writeln!(
         prompt,
         "30d summary: effective_messages={}, total_records={}, active_l0_rules={}",
@@ -200,8 +201,21 @@ fn build_monthly_profile_synthesis_request(
         }
     }
 
+    if !ctx.top_subject_patterns.is_empty() {
+        prompt.push_str("Top subject patterns:\n");
+        for pat in ctx.top_subject_patterns.iter().take(12) {
+            let _ = writeln!(
+                prompt,
+                "- \"{}\" -> {} ({} msgs)",
+                pat.subject_pattern, pat.category_id, pat.count
+            );
+        }
+    }
+
     if !ctx.top_domains.is_empty() {
-        prompt.push_str("Top sender domains:\n");
+        prompt.push_str(
+            "Top sender domains (secondary context only — do not over-generalize into domain-wide rules):\n",
+        );
         for dom in ctx.top_domains.iter().take(10) {
             let _ = writeln!(
                 prompt,
@@ -215,20 +229,25 @@ fn build_monthly_profile_synthesis_request(
         prompt.push_str("User corrections:\n");
         for note in ctx.correction_notes.iter().take(8) {
             let from = note.from_category_id.as_deref().unwrap_or("unknown");
+            let subj: String = note.subject_pattern.chars().take(80).collect();
             match note.user_note.as_deref() {
                 Some(reason) => {
                     let short: String = reason.chars().take(120).collect();
                     let _ = writeln!(
                         prompt,
-                        "- {} ({} -> {}): {}",
-                        note.sender_domain, from, note.to_category_id, short
+                        "- {} | subject=\"{}\" ({} -> {}): {}",
+                        note.sender_domain,
+                        subj,
+                        from,
+                        note.to_category_id,
+                        short
                     );
                 }
                 None => {
                     let _ = writeln!(
                         prompt,
-                        "- {} ({} -> {})",
-                        note.sender_domain, from, note.to_category_id
+                        "- {} | subject=\"{}\" ({} -> {})",
+                        note.sender_domain, subj, from, note.to_category_id
                     );
                 }
             }
@@ -238,8 +257,18 @@ fn build_monthly_profile_synthesis_request(
     if let Some(prev) = ctx.previous_profile_prompt.as_deref() {
         let trimmed = prev.trim();
         if !trimmed.is_empty() {
-            let excerpt: String = trimmed.chars().take(600).collect();
-            let _ = writeln!(prompt, "Previous profile excerpt:\n{excerpt}");
+            let full_baseline: String = trimmed.chars().take(4_000).collect();
+            if ctx.previous_profile_is_manual {
+                let _ = writeln!(
+                    prompt,
+                    "User-Edited Baseline Profile (HIGHEST PRIORITY — preserve user's manual rules and evolve incrementally):\n{full_baseline}"
+                );
+            } else {
+                let _ = writeln!(
+                    prompt,
+                    "Previous Distilled Profile (evolve incrementally):\n{full_baseline}"
+                );
+            }
         }
     }
 
@@ -248,7 +277,7 @@ fn build_monthly_profile_synthesis_request(
         from_email: String::new(),
         subject: String::new(),
         body_preview: String::new(),
-        max_output_tokens: 450,
+        max_output_tokens: None,
         pre_rendered_user_prompt: Some(prompt),
     }
 }
@@ -702,6 +731,7 @@ mod tests {
             MonthlySynthesizedProfile {
                 prompt_text: "- 优先保留来自 work.example 的工作周报为摘要。\n- 低频营销邮件保持静默。".to_owned(),
                 model_label: Some("openai:gpt-4.1-mini".to_owned()),
+                expected_profile_version: None,
             },
         ))));
         let handle = DistillSchedulerHandle::with_dependencies(
@@ -767,6 +797,7 @@ mod tests {
             MonthlySynthesizedProfile {
                 prompt_text: "should never be called".to_owned(),
                 model_label: Some("openai:gpt-4.1-mini".to_owned()),
+                expected_profile_version: None,
             },
         ))));
         let handle = DistillSchedulerHandle::with_dependencies(
@@ -782,5 +813,116 @@ mod tests {
             .expect("cold-start run");
         assert_eq!(synth.calls.load(Ordering::SeqCst), 0);
         assert!(summary.summary.contains("冷启动跳过"));
+    }
+
+    #[test]
+    fn build_monthly_profile_synthesis_request_includes_full_manual_baseline_and_subject_patterns()
+     {
+        use tuulik_core::{
+            MonthlyCategoryStat, MonthlyCorrectionNote, MonthlyDomainStat,
+            MonthlySubjectStat,
+        };
+
+        let tail_marker = "CUSTOM_RULE_END_MARKER_MUST_NOT_BE_TRUNCATED";
+        let manual_baseline = format!(
+            "- Rule prefix: {}\n- Keep: {tail_marker}",
+            "detail ".repeat(140)
+        );
+        assert!(manual_baseline.chars().count() > 600);
+
+        let ctx = MonthlyProfileContext {
+            effective_messages: 42,
+            total_records: 42,
+            category_stats: vec![MonthlyCategoryStat {
+                category_id: "finance".to_owned(),
+                count: 15,
+            }],
+            top_domains: vec![MonthlyDomainStat {
+                sender_domain: "bank.example".to_owned(),
+                count: 12,
+                top_category_id: "finance".to_owned(),
+            }],
+            top_subject_patterns: vec![MonthlySubjectStat {
+                subject_pattern: "monthly statement".to_owned(),
+                category_id: "finance".to_owned(),
+                count: 9,
+            }],
+            correction_notes: vec![MonthlyCorrectionNote {
+                sender_domain: "bank.example".to_owned(),
+                subject_pattern: "weekend cashback offer".to_owned(),
+                from_category_id: Some("finance".to_owned()),
+                to_category_id: "promo".to_owned(),
+                user_note: Some(
+                    "Bank promos go to promo, not finance".to_owned(),
+                ),
+            }],
+            active_rules_count: 2,
+            previous_profile_prompt: Some(manual_baseline),
+            previous_profile_version: Some(3),
+            previous_profile_is_manual: true,
+        };
+
+        let req = build_monthly_profile_synthesis_request(&ctx, Some("en-US"));
+        let user_prompt = req.pre_rendered_user_prompt.expect("pre-rendered");
+        assert!(
+            user_prompt
+                .contains("User-Edited Baseline Profile (HIGHEST PRIORITY")
+        );
+        assert!(user_prompt.contains(tail_marker));
+        assert!(
+            user_prompt.contains("\"monthly statement\" -> finance (9 msgs)")
+        );
+        assert!(user_prompt.contains("subject=\"weekend cashback offer\""));
+        assert!(user_prompt.contains("Bank promos go to promo, not finance"));
+    }
+
+    #[derive(Debug)]
+    struct ToggleIdleProbe(std::sync::atomic::AtomicBool);
+
+    impl IdleWindowProbe for ToggleIdleProbe {
+        fn is_idle(&self) -> bool {
+            self.0.load(Ordering::Acquire)
+        }
+    }
+
+    #[tokio::test]
+    async fn distill_scheduler_respects_idle_window_tiers_and_graceful_shutdown()
+     {
+        let svc = TuulikService::new_in_memory()
+            .expect("service")
+            .into_shared();
+        let now = 1_780_000_000_i64;
+        let probe = Arc::new(ToggleIdleProbe(
+            std::sync::atomic::AtomicBool::new(false),
+        ));
+        let clock = Arc::new(FixedClock(now));
+        let handle = DistillSchedulerHandle::with_dependencies(
+            svc.clone(),
+            clock,
+            probe.clone(),
+            DistillSchedulerConfig::default(),
+        );
+
+        // Non-idle skips all ticks.
+        assert!(handle.tick_once().is_empty());
+
+        // Switching idle -> true runs overdue Daily, Weekly, and Monthly tiers.
+        probe.0.store(true, Ordering::Release);
+        let ran = handle.tick_once();
+        assert_eq!(ran.len(), 3);
+
+        // Subsequent immediate tick with identical clock skips already-satisfied
+        // tiers.
+        assert!(handle.tick_once().is_empty());
+
+        // Background loop obeys watch::Receiver graceful shutdown promptly.
+        let (tx, rx) = watch::channel(false);
+        let join =
+            spawn_distill_scheduler_loop(handle, Duration::from_mins(1), rx);
+        let _ = tx.send(true);
+        tokio::time::timeout(Duration::from_secs(2), join)
+            .await
+            .expect("scheduler loop exits promptly")
+            .expect("join ok");
     }
 }

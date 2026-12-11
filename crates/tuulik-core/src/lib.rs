@@ -16,10 +16,6 @@ pub mod credentials;
 pub mod distillation;
 pub mod domain;
 pub mod dto;
-pub mod dto_compose;
-pub mod dto_phase3;
-pub mod dto_phase3b_4a;
-pub mod dto_polish;
 pub mod error;
 pub mod mcp;
 pub mod sanitizer;
@@ -40,9 +36,12 @@ pub use adapters::{
     OsAuthVerifier, PlatformAdapters, ScheduledTask,
 };
 pub use analytics::{
-    DEFAULT_FALLBACK_L2_TOKENS_PER_MESSAGE, DEFAULT_LEDGER_RETENTION_DAYS,
-    DEFAULT_STATS_WINDOW_DAYS, LedgerArchiveOutcome, MAX_STATS_WINDOW_DAYS,
-    MIN_STATS_WINDOW_DAYS, MessageBehaviorRecord, RichAnalysisRecord,
+    AnalysisStatsDto, DEFAULT_FALLBACK_L2_TOKENS_PER_MESSAGE,
+    DEFAULT_LEDGER_RETENTION_DAYS, DEFAULT_STATS_WINDOW_DAYS,
+    GetAnalysisStatsRequest, LedgerArchiveOutcome, MAX_STATS_WINDOW_DAYS,
+    MIN_STATS_WINDOW_DAYS, MessageBehaviorAction, MessageBehaviorRecord,
+    RecordMessageBehaviorRequest, RecordMessageBehaviorResponseDto,
+    RichAnalysisRecord,
 };
 pub use approval::{
     ApprovalPolicyDto, ApprovalReviewTrigger, ApprovalSchedulerWake,
@@ -53,18 +52,30 @@ pub use approval::{
     lookup_mcp_tool, validate_save_approval_policy,
 };
 pub use bell::{
-    BellMailEvent, BellRouteOutcome, DigestBufferItem, DigestFlushOutcome,
-    MAX_NATIVE_DIGEST_STACK, PendingDigestRow, PreparedBellAction,
-    PreparedDigestBatch, PreparedDigestFlush, account_digest_thread_group_id,
-    build_digest_batch_payload, build_digest_summary_payload,
-    build_instant_payload, compute_reply_capable, dispatch_bell_event,
-    flush_digest_buffer_if_due, is_in_quiet_hours, prepare_bell_dispatch,
-    prepare_due_digest_batch, prepare_due_digest_flush,
+    BellMailEvent, BellRouteOutcome, DigestBatchMessageDto, DigestBufferItem,
+    DigestFlushOutcome, FailedReplyDraftDto, GetOutboundReplyRequest,
+    ListDigestBatchRequest, ListDigestBatchResponseDto,
+    MAX_NATIVE_DIGEST_STACK, NotificationPolicyDto, PendingDigestRow,
+    PreparedBellAction, PreparedDigestBatch, PreparedDigestFlush,
+    SendQuickReplyRequest, SendQuickReplyResponseDto,
+    account_digest_thread_group_id, build_digest_batch_payload,
+    build_digest_summary_payload, build_instant_payload, compute_reply_capable,
+    dispatch_bell_event, flush_digest_buffer_if_due, is_in_quiet_hours,
+    parse_hhmm_minutes, prepare_bell_dispatch, prepare_due_digest_batch,
+    prepare_due_digest_flush, validate_notification_policy,
 };
 pub use cleanup::approval_exec::McpUnsubscribePrepareOutcome;
 pub use cleanup::{
-    DEFAULT_MUTATION_MAX_RETRIES, McpHighRiskUnsubscribePayload,
-    MessageProtectionCheck, PreparedMcpUnsubscribe,
+    BatchApprovalItemResultDto, BatchApprovalResultStatus, CleanupAction,
+    CleanupExecutionStatus, CleanupMessageErrorDto, CleanupPlanDto,
+    CleanupScope, CleanupSenderCountDto, DEFAULT_MUTATION_MAX_RETRIES,
+    ExecuteCleanupRequest, ExecuteCleanupResponseDto,
+    McpHighRiskUnsubscribePayload, MessageProtectionCheck,
+    MessageUnsubscribeInfo, MutationAction, MutationQueueItem, MutationStatus,
+    NewWhitelistEntry, PlanCleanupRequest, PreparedMcpUnsubscribe,
+    ResolveApprovalBatchRequest, ResolveApprovalBatchResponseDto,
+    UnsubscribeMethod, UnsubscribeSenderRequest, UnsubscribeSenderResponseDto,
+    UnsubscribeStatus, WhitelistEntryDto, WhitelistMatchType,
     compute_mutation_backoff_secs, compute_mutation_idempotency_key,
     is_sender_whitelisted,
 };
@@ -77,14 +88,21 @@ pub use distillation::{
     DAILY_MIN_CONFIDENCE, DAILY_MIN_SAMPLES, DORMANT_MIN_CLEAN_OR_IGNORE_RATIO,
     DORMANT_MIN_MESSAGES, DORMANT_MIN_UNOPENED_RATIO,
     DistillationApprovalPayload, DistillationRollbackSnapshot,
-    MAX_ACTIVE_CORRECTION_MEMORIES, MAX_USER_PROFILE_TOKENS,
-    MONTHLY_MIN_MESSAGES_GUARD, RuleStateSnapshot, WEEKLY_FAILING_ERROR_RATE,
-    WEEKLY_FAILING_MIN_CORRECTIONS, estimate_text_tokens,
-    is_high_risk_rule_change, truncate_text_to_tokens,
+    DistillationRunSummaryDto, ListDistillationRunsRequest,
+    ListDistillationRunsResponseDto, MAX_ACTIVE_CORRECTION_MEMORIES,
+    MAX_MANUAL_USER_PROFILE_CHARS, MAX_USER_PROFILE_TOKENS,
+    MONTHLY_MIN_MESSAGES_GUARD, RollbackDistillationRunRequest,
+    RollbackDistillationRunResponseDto, RuleStateSnapshot,
+    RunDistillationRequest, UpdateUserProfilePromptRequest,
+    UpdateUserProfilePromptResponseDto, UserProfilePromptDto,
+    WEEKLY_FAILING_ERROR_RATE, WEEKLY_FAILING_MIN_CORRECTIONS,
+    estimate_text_tokens, is_high_risk_rule_change,
+    is_multipurpose_automated_sender, is_public_or_platform_domain,
+    truncate_text_to_tokens,
 };
 pub use distillation::{
     MonthlyCategoryStat, MonthlyCorrectionNote, MonthlyDomainStat,
-    MonthlyProfileContext, MonthlySynthesizedProfile,
+    MonthlyProfileContext, MonthlySubjectStat, MonthlySynthesizedProfile,
 };
 pub use domain::{
     ApprovalKind, ApprovalSource, ApprovalStatus, AuthMode, CredentialKind,
@@ -93,79 +111,46 @@ pub use domain::{
     SyncStatus, TriageSource, Urgency,
 };
 pub use dto::{
-    AccountSummaryDto, AccountSyncErrorDto, AiRoutingStatusDto,
-    ApprovalDecisionDto, ApprovalProposalSummaryDto, ApprovalResolutionDto,
-    AutostartStatusDto, CategorySummaryDto, CopyCredentialSecretResponseDto,
+    AccountFolderCountsDto, AccountSummaryDto, AccountSyncErrorDto,
+    AiEngineConfigDto, AiRoutingStatusDto, AiSlotKind, ApprovalDecisionDto,
+    ApprovalProposalSummaryDto, ApprovalResolutionDto, AutostartStatusDto,
+    BatchItemErrorDto, CancelLayaDownloadResponseDto, CancelOAuthLoginRequest,
+    CancelOAuthLoginResponseDto, CategorySummaryDto, CliPreset,
+    ComposeAttachmentDto, ComposeDraftDto, CopyCredentialSecretResponseDto,
     CopyMessageOtpResponseDto, CreateAccountRequest, CreateCategoryRequest,
-    CredentialSummaryDto, DTO_SCHEMA_VERSION, DaemonStatusDto,
-    DeleteCategoryRequest, DeleteCategoryResponseDto, DeleteCredentialRequest,
-    DeleteCredentialResponse, DetectMailProviderRequest, FolderSyncStateDto,
-    GetMessageDetailRequest, ListFolderSyncStatesRequest,
-    ListFolderSyncStatesResponseDto, ListMessagesRequest,
-    MarkMessageReadRequest, MarkMessageReadResponseDto, MessageAttachmentDto,
-    MessageDetailDto, MessageListResponseDto, MessageSearchHitDto,
-    MessageSummaryDto, NewAccount, NewAnalysisRecord, NewApprovalProposal,
-    NewAuditLog, NewCategory, NewCorrectionMemory, NewDistillationRun,
-    NewMessage, NewMessageRecord, NewRule, NewUserProfilePrompt,
-    ProviderDetectionDto, RenderMessageHtmlRequest, RenderedMessageHtmlDto,
-    SaveCredentialRequest, SearchMessagesRequest, SetAutostartEnabledRequest,
-    TraySyncSummaryDto, TriggerAccountSyncRequest, TriggerSyncRequest,
-    TriggerSyncResponseDto, UpdateCategoryRequest,
-};
-pub use dto_compose::{
-    ComposeAttachmentDto, ComposeDraftDto, DeleteComposeDraftRequest,
-    DeleteComposeDraftResponseDto, DownloadAttachmentRequest,
-    DownloadAttachmentResponseDto, SaveComposeDraftRequest, SendMailRequest,
-    SendMailResponseDto,
-};
-pub use dto_phase3::{
-    AiEngineConfigDto, AiSlotKind, BatchTriageScope, BatchTriageStatusDto,
-    CancelBatchTriageResponseDto, CancelLayaDownloadResponseDto, CliPreset,
-    CorrectionMemorySummaryDto, DEFAULT_AI_CONFIDENCE_THRESHOLD,
+    CredentialSummaryDto, DEFAULT_AI_CONFIDENCE_THRESHOLD,
     DEFAULT_GENERATIVE_ENDPOINT, DEFAULT_GENERATIVE_MODEL,
-    DEFAULT_LAYA_ENDPOINT, DEFAULT_LAYA_MODEL, DecisionSlotConfigDto,
-    DecisionSlotProvider, DeleteLayaModelResponseDto, DeleteRuleRequest,
-    DeleteRuleResponseDto, DigestBatchMessageDto, DownloadLayaModelRequest,
-    DownloadLayaModelResponseDto, FailedReplyDraftDto, GenerativeSlotConfigDto,
-    GenerativeSlotProvider, GetOutboundReplyRequest, HardRuleMatchType,
-    HardRuleSource, HardRuleSummaryDto, LayaMirrorSource, LayaModelVariant,
+    DEFAULT_LAYA_ENDPOINT, DEFAULT_LAYA_MODEL, DTO_SCHEMA_VERSION,
+    DaemonStatusDto, DecisionSlotConfigDto, DecisionSlotProvider,
+    DeleteAccountRequest, DeleteAccountResponseDto, DeleteCategoryRequest,
+    DeleteCategoryResponseDto, DeleteComposeDraftRequest,
+    DeleteComposeDraftResponseDto, DeleteCredentialRequest,
+    DeleteCredentialResponse, DeleteLayaModelResponseDto,
+    DetectMailProviderRequest, DownloadAttachmentRequest,
+    DownloadAttachmentResponseDto, DownloadLayaModelRequest,
+    DownloadLayaModelResponseDto, FolderCountsDto, FolderSyncStateDto,
+    GenerativeSlotConfigDto, GenerativeSlotProvider, GetFolderCountsRequest,
+    GetMessageDetailRequest, LayaMirrorSource, LayaModelVariant,
     LayaRuntimeStatusDto, ListAiModelsRequest, ListAiModelsResponseDto,
-    ListDigestBatchRequest, ListDigestBatchResponseDto,
-    MarkMessageTriageRequest, MarkMessageTriageResponseDto,
-    NotificationPolicyDto, ProbeAiSlotRequest, ProbeAiSlotResponseDto,
-    RulesListResponseDto, SendQuickReplyRequest, SendQuickReplyResponseDto,
-    TriageAllMessagesRequest, TriageAllMessagesResponseDto, TriageMarkScope,
-    parse_hhmm_minutes, validate_ai_engine_config,
+    ListFolderSyncStatesRequest, ListFolderSyncStatesResponseDto,
+    ListMessagesRequest, MarkMessageReadRequest, MarkMessageReadResponseDto,
+    MarkNotSpamRequest, MessageAttachmentDto, MessageBatchActionStatus,
+    MessageDetailDto, MessageFolderActionResponseDto, MessageListResponseDto,
+    MessageSearchHitDto, MessageSummaryDto, NewAccount, NewAnalysisRecord,
+    NewApprovalProposal, NewAuditLog, NewCategory, NewCorrectionMemory,
+    NewDistillationRun, NewMessage, NewMessageRecord, NewRule,
+    NewUserProfilePrompt, OAuthLoginStatus, ProbeAiSlotRequest,
+    ProbeAiSlotResponseDto, ProviderDetectionDto, ReauthorizeAccountRequest,
+    RenderMessageHtmlRequest, RenderedMessageHtmlDto, ReportSpamRequest,
+    RestoreMessagesRequest, SaveComposeDraftRequest, SaveCredentialRequest,
+    SearchMessagesRequest, SendMailRequest, SendMailResponseDto,
+    SetAutostartEnabledRequest, SetMessageStarredRequest,
+    SetMessageStarredResponseDto, StartOAuthLoginRequest,
+    StartOAuthLoginResponseDto, TestAccountConnectionRequest,
+    TestAccountConnectionResponseDto, TraySyncSummaryDto,
+    TriggerAccountSyncRequest, TriggerSyncRequest, TriggerSyncResponseDto,
+    UpdateAccountRequest, UpdateCategoryRequest, validate_ai_engine_config,
     validate_http_or_https_endpoint, validate_loopback_http_endpoint,
-    validate_notification_policy,
-};
-pub use dto_phase3b_4a::{
-    AnalysisStatsDto, BatchApprovalItemResultDto, BatchApprovalResultStatus,
-    CleanupAction, CleanupExecutionStatus, CleanupMessageErrorDto,
-    CleanupPlanDto, CleanupScope, CleanupSenderCountDto,
-    DistillationRunSummaryDto, ExecuteCleanupRequest,
-    ExecuteCleanupResponseDto, GetAnalysisStatsRequest,
-    ListDistillationRunsRequest, ListDistillationRunsResponseDto,
-    MessageBehaviorAction, MessageUnsubscribeInfo, MutationAction,
-    MutationQueueItem, MutationStatus, NewWhitelistEntry, PlanCleanupRequest,
-    RecordMessageBehaviorRequest, RecordMessageBehaviorResponseDto,
-    ResolveApprovalBatchRequest, ResolveApprovalBatchResponseDto,
-    RollbackDistillationRunRequest, RollbackDistillationRunResponseDto,
-    RunDistillationRequest, UnsubscribeMethod, UnsubscribeSenderRequest,
-    UnsubscribeSenderResponseDto, UnsubscribeStatus, UserProfilePromptDto,
-    WhitelistEntryDto, WhitelistMatchType,
-};
-pub use dto_polish::{
-    AccountFolderCountsDto, BatchItemErrorDto, CancelOAuthLoginRequest,
-    CancelOAuthLoginResponseDto, DeleteAccountRequest,
-    DeleteAccountResponseDto, FolderCountsDto, GetFolderCountsRequest,
-    MarkNotSpamRequest, MessageBatchActionStatus,
-    MessageFolderActionResponseDto, OAuthLoginStatus,
-    ReauthorizeAccountRequest, ReportSpamRequest, RestoreMessagesRequest,
-    SetMessageStarredRequest, SetMessageStarredResponseDto,
-    StartOAuthLoginRequest, StartOAuthLoginResponseDto,
-    TestAccountConnectionRequest, TestAccountConnectionResponseDto,
-    UpdateAccountRequest,
 };
 pub use error::CoreError;
 pub use mcp::{
@@ -204,10 +189,18 @@ pub use storage::{
     sanitize_account_error_message, sanitize_account_sync_error_for_display,
 };
 pub use triage::{
-    CategoryPromptRecord, CorrectionMemoryRecord, EnabledHardRule,
-    HIGH_CONFIDENCE_OTP_THRESHOLD, L0EvalInput, L0RuleMatch, OtpActionKind,
-    OtpExtraction, TriageMessageSnapshot, TriagePersistenceUpdate,
-    compute_subject_fingerprint, evaluate_l0_rules, extract_otp_heuristic,
+    BatchTriageScope, BatchTriageStatusDto, CURRENT_TRIAGE_CLEAN_VERSION,
+    CancelBatchTriageResponseDto, CategoryPromptRecord, CorrectionMemoryRecord,
+    CorrectionMemorySummaryDto, DeleteRuleRequest, DeleteRuleResponseDto,
+    EnabledHardRule, HIGH_CONFIDENCE_OTP_THRESHOLD, HardRuleMatchType,
+    HardRuleSource, HardRuleSummaryDto, L0EvalInput, L0RuleMatch,
+    MAX_CACHED_CLEAN_BODY_CHARS, MarkMessageTriageRequest,
+    MarkMessageTriageResponseDto, OtpActionKind, OtpExtraction,
+    RulesListResponseDto, TriageAllMessagesRequest,
+    TriageAllMessagesResponseDto, TriageMarkScope, TriageMessageSnapshot,
+    TriagePersistenceUpdate, clean_body_for_triage,
+    clean_message_body_for_triage, compute_subject_fingerprint,
+    evaluate_l0_rules, extract_otp_heuristic, strip_html_to_plain_text,
 };
 
 #[cfg(test)]

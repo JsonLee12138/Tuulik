@@ -72,7 +72,7 @@ pub fn parse_rfc5322_message(
         || {
             body_html
                 .as_deref()
-                .map(strip_html_tags_basic)
+                .map(tuulik_core::strip_html_to_plain_text)
                 .unwrap_or_default()
         },
         std::borrow::Cow::into_owned,
@@ -595,23 +595,6 @@ pub(crate) fn parse_fetch_item(
     }
     env.gmail_labels = gm_labels;
     Some(env)
-}
-
-fn strip_html_tags_basic(html: &str) -> String {
-    let mut out = String::with_capacity(html.len());
-    let mut in_tag = false;
-    for ch in html.chars() {
-        match ch {
-            '<' => in_tag = true,
-            '>' => {
-                in_tag = false;
-                out.push(' ');
-            }
-            _ if !in_tag => out.push(ch),
-            _ => {}
-        }
-    }
-    out
 }
 
 fn extract_first_address(

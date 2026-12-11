@@ -6,13 +6,13 @@ use std::collections::BTreeSet;
 use rusqlite::{OptionalExtension, params};
 use uuid::Uuid;
 
-use super::l0_engine::compute_subject_fingerprint;
-use crate::domain::{TriageSource, Urgency};
-use crate::dto_phase3::{
+use super::dto::{
     CorrectionMemorySummaryDto, DeleteRuleResponseDto, HardRuleMatchType,
     HardRuleSource, HardRuleSummaryDto, MarkMessageTriageRequest,
     MarkMessageTriageResponseDto, RulesListResponseDto, TriageMarkScope,
 };
+use super::l0_engine::compute_subject_fingerprint;
+use crate::domain::{TriageSource, Urgency};
 use crate::error::CoreError;
 use crate::service::{format_unix_rfc3339, validate_message_id};
 use crate::storage::Storage;

@@ -5,7 +5,7 @@
 
 use std::time::{Duration, Instant};
 
-use serde_json::Value;
+use serde_json::{Map, Value};
 use zeroize::Zeroizing;
 
 use super::{
@@ -15,11 +15,16 @@ use super::{
 };
 use crate::error::AiError;
 use crate::http::{
-    CancelToken, HttpRequestPolicy, MAX_HTTP_RESPONSE_BYTES,
+    CancelToken, HttpRequestPolicy, HttpResponse, MAX_HTTP_RESPONSE_BYTES,
     join_endpoint_path, redact_secret, run_async_blocking, send_http_request,
+};
+use crate::retry::{
+    DEFAULT_AI_RETRY_BASE_DELAY, DEFAULT_AI_RETRY_MAX_DELAY, RetryPolicy,
+    run_with_retry,
 };
 
 const ANTHROPIC_VERSION: &str = "2023-06-01";
+const DEFAULT_ANTHROPIC_MAX_TOKENS: u32 = 8_192;
 
 /// Cross-platform Direct API generative adapter (`OpenAI` / `Anthropic` /
 /// `OpenAI-compatible` / `Ollama`).
@@ -48,12 +53,36 @@ impl DirectApiSlot {
         &self.config
     }
 
-    fn policy(&self) -> HttpRequestPolicy {
+    /// Policy for bounded control-plane RPCs (`/models`, latency probe).
+    fn rpc_policy(&self) -> HttpRequestPolicy {
         HttpRequestPolicy {
             timeout: Duration::from_millis(self.config.timeout_ms.max(50)),
             loopback_only: false,
             require_https_for_remote: false,
             max_response_bytes: MAX_HTTP_RESPONSE_BYTES,
+            ..HttpRequestPolicy::default()
+        }
+    }
+
+    /// Phased connect + per-read stream idle watchdog for AI inference (no
+    /// total wall-clock ceiling unless `with_timeout_ms` explicitly overrode).
+    fn inference_policy(&self) -> HttpRequestPolicy {
+        if self.config.explicit_timeout_override {
+            let t = Duration::from_millis(self.config.timeout_ms.max(50));
+            return HttpRequestPolicy::streaming_inference(t, t);
+        }
+        let connect =
+            Duration::from_millis(self.config.connect_timeout_ms.max(50));
+        let idle =
+            Duration::from_millis(self.config.stream_idle_timeout_ms.max(50));
+        HttpRequestPolicy::streaming_inference(connect, idle)
+    }
+
+    const fn retry_policy(&self) -> RetryPolicy {
+        RetryPolicy {
+            max_retries: self.config.max_retries,
+            base_delay: DEFAULT_AI_RETRY_BASE_DELAY,
+            max_delay: DEFAULT_AI_RETRY_MAX_DELAY,
         }
     }
 
@@ -76,6 +105,32 @@ impl DirectApiSlot {
                 provider,
                 reason: redact_secret(&reason, secret),
             },
+            AiError::HttpStatus {
+                provider,
+                status,
+                reason,
+                retryable,
+            } => AiError::HttpStatus {
+                provider,
+                status,
+                reason: redact_secret(&reason, secret),
+                retryable,
+            },
+            AiError::RateLimited {
+                provider,
+                retry_after_ms,
+                reason,
+            } => AiError::RateLimited {
+                provider,
+                retry_after_ms,
+                reason: redact_secret(&reason, secret),
+            },
+            AiError::StreamDisconnected { provider, reason } => {
+                AiError::StreamDisconnected {
+                    provider,
+                    reason: redact_secret(&reason, secret),
+                }
+            }
             AiError::InvalidResponse(msg) => {
                 AiError::InvalidResponse(redact_secret(&msg, secret))
             }
@@ -120,43 +175,52 @@ impl DirectApiSlot {
         }
 
         let user_prompt = request.render_user_prompt();
-        let max_tokens = request.max_output_tokens.max(32);
+        let max_tokens = request.max_output_tokens.map(|n| n.max(32));
         let started = Instant::now();
+        let retry_policy = self.retry_policy();
 
         let (raw_text, prompt_tokens, completion_tokens) =
-            match self.config.protocol {
-                DirectApiProtocol::OpenAi
-                | DirectApiProtocol::OpenAiCompatible => {
-                    self.call_openai_chat(
-                        model,
-                        &request.system_instruction,
-                        &user_prompt,
-                        max_tokens,
-                        cancel,
-                    )
-                    .await?
+            run_with_retry(retry_policy, cancel, |_attempt| async {
+                match self.config.protocol {
+                    DirectApiProtocol::OpenAi
+                    | DirectApiProtocol::OpenAiCompatible => {
+                        self.call_openai_chat(
+                            model,
+                            &request.system_instruction,
+                            &user_prompt,
+                            max_tokens,
+                            cancel,
+                        )
+                        .await
+                    }
+                    DirectApiProtocol::Anthropic => {
+                        self.call_anthropic_messages(
+                            model,
+                            &request.system_instruction,
+                            &user_prompt,
+                            max_tokens,
+                            true,
+                            self.inference_policy(),
+                            cancel,
+                        )
+                        .await
+                    }
+                    DirectApiProtocol::Ollama => {
+                        self.call_ollama_chat_inner(
+                            model,
+                            &request.system_instruction,
+                            &user_prompt,
+                            max_tokens,
+                            true,
+                            ollama_json_format,
+                            self.inference_policy(),
+                            cancel,
+                        )
+                        .await
+                    }
                 }
-                DirectApiProtocol::Anthropic => {
-                    self.call_anthropic_messages(
-                        model,
-                        &request.system_instruction,
-                        &user_prompt,
-                        max_tokens,
-                        cancel,
-                    )
-                    .await?
-                }
-                DirectApiProtocol::Ollama => {
-                    self.call_ollama_chat_inner(
-                        model,
-                        &request.system_instruction,
-                        &user_prompt,
-                        ollama_json_format,
-                        cancel,
-                    )
-                    .await?
-                }
-            };
+            })
+            .await?;
 
         let latency_ms =
             u32::try_from(started.elapsed().as_millis()).unwrap_or(u32::MAX);
@@ -214,7 +278,7 @@ impl DirectApiSlot {
                     &url,
                     &[("Authorization", auth.as_str())],
                     None,
-                    self.policy(),
+                    self.rpc_policy(),
                     cancel,
                 )
                 .await
@@ -245,7 +309,7 @@ impl DirectApiSlot {
                         ("anthropic-version", ANTHROPIC_VERSION),
                     ],
                     None,
-                    self.policy(),
+                    self.rpc_policy(),
                     cancel,
                 )
                 .await
@@ -269,7 +333,7 @@ impl DirectApiSlot {
                     &url,
                     &[],
                     None,
-                    self.policy(),
+                    self.rpc_policy(),
                     cancel,
                 )
                 .await?;
@@ -317,7 +381,9 @@ impl DirectApiSlot {
                     model,
                     system_prompt,
                     user_prompt,
-                    256,
+                    Some(256),
+                    false,
+                    self.rpc_policy(),
                     cancel,
                     true,
                 )
@@ -328,7 +394,9 @@ impl DirectApiSlot {
                     model,
                     system_prompt,
                     user_prompt,
-                    256,
+                    Some(256),
+                    false,
+                    self.rpc_policy(),
                     cancel,
                 )
                 .await?
@@ -338,7 +406,10 @@ impl DirectApiSlot {
                     model,
                     system_prompt,
                     user_prompt,
+                    Some(256),
                     false,
+                    false,
+                    self.rpc_policy(),
                     cancel,
                 )
                 .await?
@@ -363,7 +434,7 @@ impl DirectApiSlot {
         model: &str,
         system_instruction: &str,
         user_prompt: &str,
-        max_tokens: u32,
+        max_tokens: Option<u32>,
         cancel: &CancelToken,
     ) -> Result<(String, u32, u32), AiError> {
         self.call_openai_chat_inner(
@@ -371,95 +442,149 @@ impl DirectApiSlot {
             system_instruction,
             user_prompt,
             max_tokens,
+            true,
+            self.inference_policy(),
             cancel,
             false,
         )
         .await
     }
 
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "OpenAI chat completion helper threads stream, policy, and reasoning flags cleanly"
+    )]
     async fn call_openai_chat_inner(
         &self,
         model: &str,
         system_instruction: &str,
         user_prompt: &str,
-        max_tokens: u32,
+        max_tokens: Option<u32>,
+        stream: bool,
+        policy: HttpRequestPolicy,
         cancel: &CancelToken,
         allow_reasoning_only: bool,
     ) -> Result<(String, u32, u32), AiError> {
         let base = self.config.base_url.trim().trim_end_matches('/');
         let url = join_endpoint_path(base, "/chat/completions");
-        let payload = serde_json::json!({
-            "model": model,
-            "messages": [
+        let mut payload_obj = Map::new();
+        payload_obj.insert("model".to_owned(), Value::String(model.to_owned()));
+        payload_obj.insert(
+            "messages".to_owned(),
+            serde_json::json!([
                 { "role": "system", "content": system_instruction },
                 { "role": "user", "content": user_prompt }
-            ],
-            "max_tokens": max_tokens,
-            "temperature": 0.0
-        });
-        let body = serde_json::to_vec(&payload).map_err(|err| {
-            AiError::InvalidConfig(format!(
-                "failed to serialize OpenAI request: {err}"
-            ))
-        })?;
+            ]),
+        );
+        payload_obj.insert("stream".to_owned(), Value::Bool(stream));
+        if stream {
+            payload_obj.insert(
+                "stream_options".to_owned(),
+                serde_json::json!({ "include_usage": true }),
+            );
+        }
+        if let Some(limit) = max_tokens {
+            payload_obj.insert(
+                "max_tokens".to_owned(),
+                Value::Number(serde_json::Number::from(limit)),
+            );
+        }
+        let body =
+            serde_json::to_vec(&Value::Object(payload_obj)).map_err(|err| {
+                AiError::InvalidConfig(format!(
+                    "failed to serialize OpenAI request: {err}"
+                ))
+            })?;
         let auth =
             Zeroizing::new(format!("Bearer {}", self.config.api_key().trim()));
-        let resp = send_http_request(
+        let accept = if stream {
+            "text/event-stream, application/json"
+        } else {
+            "application/json"
+        };
+        let mut resp = send_http_request(
             &self.label,
             "POST",
             &url,
             &[
                 ("Content-Type", "application/json"),
+                ("Accept", accept),
                 ("Authorization", auth.as_str()),
             ],
             Some(&body),
-            self.policy(),
+            policy,
             cancel,
         )
         .await
         .map_err(|err| self.sanitize_err(err))?;
 
-        if !(200..=299).contains(&resp.status) {
-            return Err(AiError::Unavailable {
-                provider: self.label.clone(),
-                reason: format!("HTTP {} from chat completions", resp.status),
-            });
+        // Older OpenAI-compatible proxies may reject `stream_options` with 400;
+        // retry once without `stream_options` before failing.
+        if stream
+            && resp.status == 400
+            && resp.body.to_ascii_lowercase().contains("stream_options")
+            && let Ok(mut fallback_obj) =
+                serde_json::from_slice::<Map<String, Value>>(&body)
+        {
+            fallback_obj.remove("stream_options");
+            if let Ok(fallback_body) =
+                serde_json::to_vec(&Value::Object(fallback_obj))
+            {
+                resp = send_http_request(
+                    &self.label,
+                    "POST",
+                    &url,
+                    &[
+                        ("Content-Type", "application/json"),
+                        ("Accept", accept),
+                        ("Authorization", auth.as_str()),
+                    ],
+                    Some(&fallback_body),
+                    policy,
+                    cancel,
+                )
+                .await
+                .map_err(|err| self.sanitize_err(err))?;
+            }
         }
-        let val: Value = serde_json::from_str(&resp.body).map_err(|err| {
-            AiError::InvalidResponse(format!(
-                "invalid OpenAI JSON envelope: {err}"
-            ))
-        })?;
-        let message = val.pointer("/choices/0/message").ok_or_else(|| {
-            AiError::InvalidResponse(
-                "OpenAI response missing choices[0].message".to_owned(),
+
+        if !(200..=299).contains(&resp.status) {
+            return Err(self.sanitize_err(map_http_status_error(
+                &self.label,
+                &resp,
+                "chat completions",
+            )));
+        }
+
+        if is_sse_payload(&resp) {
+            parse_openai_sse_response(
+                &self.label,
+                &resp.body,
+                allow_reasoning_only,
             )
-        })?;
-        let content =
-            extract_openai_message_text(message, allow_reasoning_only)
-                .ok_or_else(|| {
-                    AiError::InvalidResponse(
-                        "OpenAI response missing choices[0].message.content"
-                            .to_owned(),
-                    )
-                })?;
-        let prompt_tokens = val
-            .pointer("/usage/prompt_tokens")
-            .and_then(Value::as_u64)
-            .map_or(0, |v| u32::try_from(v).unwrap_or(u32::MAX));
-        let completion_tokens = val
-            .pointer("/usage/completion_tokens")
-            .and_then(Value::as_u64)
-            .map_or(0, |v| u32::try_from(v).unwrap_or(u32::MAX));
-        Ok((content, prompt_tokens, completion_tokens))
+            .map_err(|err| self.sanitize_err(err))
+        } else {
+            parse_openai_json_response(
+                &self.label,
+                &resp.body,
+                allow_reasoning_only,
+            )
+            .map_err(|err| self.sanitize_err(err))
+        }
     }
 
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "Anthropic messages helper threads stream and policy parameters cleanly"
+    )]
     async fn call_anthropic_messages(
         &self,
         model: &str,
         system_instruction: &str,
         user_prompt: &str,
-        max_tokens: u32,
+        max_tokens: Option<u32>,
+        stream: bool,
+        policy: HttpRequestPolicy,
         cancel: &CancelToken,
     ) -> Result<(String, u32, u32), AiError> {
         let base = self.config.base_url.trim().trim_end_matches('/');
@@ -468,9 +593,11 @@ impl DirectApiSlot {
         } else {
             join_endpoint_path(base, "/v1/messages")
         };
+        let effective_max = max_tokens.unwrap_or(DEFAULT_ANTHROPIC_MAX_TOKENS);
         let payload = serde_json::json!({
             "model": model,
-            "max_tokens": max_tokens,
+            "max_tokens": effective_max,
+            "stream": stream,
             "system": system_instruction,
             "messages": [
                 { "role": "user", "content": user_prompt }
@@ -481,83 +608,80 @@ impl DirectApiSlot {
                 "failed to serialize Anthropic request: {err}"
             ))
         })?;
+        let accept = if stream {
+            "text/event-stream, application/json"
+        } else {
+            "application/json"
+        };
         let resp = send_http_request(
             &self.label,
             "POST",
             &url,
             &[
                 ("Content-Type", "application/json"),
+                ("Accept", accept),
                 ("x-api-key", self.config.api_key().trim()),
                 ("anthropic-version", ANTHROPIC_VERSION),
             ],
             Some(&body),
-            self.policy(),
+            policy,
             cancel,
         )
         .await
         .map_err(|err| self.sanitize_err(err))?;
 
         if !(200..=299).contains(&resp.status) {
-            return Err(AiError::Unavailable {
-                provider: self.label.clone(),
-                reason: format!("HTTP {} from Anthropic messages", resp.status),
-            });
+            return Err(self.sanitize_err(map_http_status_error(
+                &self.label,
+                &resp,
+                "Anthropic messages",
+            )));
         }
-        let val: Value = serde_json::from_str(&resp.body).map_err(|err| {
-            AiError::InvalidResponse(format!(
-                "invalid Anthropic JSON envelope: {err}"
-            ))
-        })?;
-        let text = val
-            .get("content")
-            .and_then(Value::as_array)
-            .and_then(|blocks| {
-                let mut combined = String::new();
-                for block in blocks {
-                    if let Some(part) =
-                        block.get("text").and_then(Value::as_str)
-                    {
-                        combined.push_str(part);
-                    }
-                }
-                (!combined.is_empty()).then_some(combined)
-            })
-            .ok_or_else(|| {
-                AiError::InvalidResponse(
-                    "Anthropic response missing text content block".to_owned(),
-                )
-            })?;
-        let prompt_tokens = val
-            .pointer("/usage/input_tokens")
-            .and_then(Value::as_u64)
-            .map_or(0, |v| u32::try_from(v).unwrap_or(u32::MAX));
-        let completion_tokens = val
-            .pointer("/usage/output_tokens")
-            .and_then(Value::as_u64)
-            .map_or(0, |v| u32::try_from(v).unwrap_or(u32::MAX));
-        Ok((text, prompt_tokens, completion_tokens))
+
+        if is_sse_payload(&resp) {
+            parse_anthropic_sse_response(&self.label, &resp.body)
+                .map_err(|err| self.sanitize_err(err))
+        } else {
+            parse_anthropic_json_response(&self.label, &resp.body)
+                .map_err(|err| self.sanitize_err(err))
+        }
     }
 
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "Ollama chat helper threads stream, format, and policy parameters cleanly"
+    )]
     async fn call_ollama_chat_inner(
         &self,
         model: &str,
         system_instruction: &str,
         user_prompt: &str,
+        max_tokens: Option<u32>,
+        stream: bool,
         json_format: bool,
+        policy: HttpRequestPolicy,
         cancel: &CancelToken,
     ) -> Result<(String, u32, u32), AiError> {
         let base = self.config.base_url.trim().trim_end_matches('/');
         let url = join_endpoint_path(base, "/api/chat");
         let mut payload = serde_json::json!({
             "model": model,
-            "stream": false,
+            "stream": stream,
             "messages": [
                 { "role": "system", "content": system_instruction },
                 { "role": "user", "content": user_prompt }
             ]
         });
-        if json_format && let Some(obj) = payload.as_object_mut() {
-            obj.insert("format".to_owned(), serde_json::json!("json"));
+        if let Some(obj) = payload.as_object_mut() {
+            if json_format {
+                obj.insert("format".to_owned(), serde_json::json!("json"));
+            }
+            if let Some(limit) = max_tokens {
+                obj.insert(
+                    "options".to_owned(),
+                    serde_json::json!({ "num_predict": limit }),
+                );
+            }
         }
         let body = serde_json::to_vec(&payload).map_err(|err| {
             AiError::InvalidConfig(format!(
@@ -570,40 +694,20 @@ impl DirectApiSlot {
             &url,
             &[("Content-Type", "application/json")],
             Some(&body),
-            self.policy(),
+            policy,
             cancel,
         )
         .await?;
 
         if !(200..=299).contains(&resp.status) {
-            return Err(AiError::Unavailable {
-                provider: self.label.clone(),
-                reason: format!("HTTP {} from Ollama /api/chat", resp.status),
-            });
+            return Err(map_http_status_error(
+                &self.label,
+                &resp,
+                "Ollama /api/chat",
+            ));
         }
-        let val: Value = serde_json::from_str(&resp.body).map_err(|err| {
-            AiError::InvalidResponse(format!(
-                "invalid Ollama JSON envelope: {err}"
-            ))
-        })?;
-        let content = val
-            .pointer("/message/content")
-            .and_then(Value::as_str)
-            .ok_or_else(|| {
-                AiError::InvalidResponse(
-                    "Ollama response missing message.content".to_owned(),
-                )
-            })?
-            .to_owned();
-        let prompt_tokens = val
-            .get("prompt_eval_count")
-            .and_then(Value::as_u64)
-            .map_or(0, |v| u32::try_from(v).unwrap_or(u32::MAX));
-        let completion_tokens = val
-            .get("eval_count")
-            .and_then(Value::as_u64)
-            .map_or(0, |v| u32::try_from(v).unwrap_or(u32::MAX));
-        Ok((content, prompt_tokens, completion_tokens))
+
+        parse_ollama_chat_response(&self.label, &resp)
     }
 }
 
@@ -732,41 +836,519 @@ fn parse_ollama_models(
     out
 }
 
-fn extract_openai_message_text(
-    message: &Value,
+fn is_sse_payload(resp: &HttpResponse) -> bool {
+    if resp
+        .content_type
+        .as_deref()
+        .is_some_and(|ct| ct.to_ascii_lowercase().contains("text/event-stream"))
+    {
+        return true;
+    }
+    let trimmed = resp.body.trim_start();
+    trimmed.starts_with("data:") || trimmed.starts_with("event:")
+}
+
+fn extract_api_error_detail(body: &str) -> Option<String> {
+    let val = serde_json::from_str::<Value>(body).ok()?;
+    let msg = val
+        .pointer("/error/message")
+        .or_else(|| val.get("message"))
+        .or_else(|| val.get("error"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?;
+    let mut short = msg.to_owned();
+    if short.len() > 240
+        && let Some((idx, _)) = short.char_indices().nth(120)
+    {
+        short.truncate(idx);
+    }
+    Some(short)
+}
+
+fn map_http_status_error(
+    provider: &str,
+    resp: &HttpResponse,
+    op_label: &str,
+) -> AiError {
+    let detail = extract_api_error_detail(&resp.body);
+    let reason = detail.map_or_else(
+        || format!("HTTP {} from {op_label}", resp.status),
+        |msg| format!("HTTP {} from {op_label}: {msg}", resp.status),
+    );
+    if resp.status == 429 {
+        return AiError::RateLimited {
+            provider: provider.to_owned(),
+            retry_after_ms: resp.retry_after_ms,
+            reason,
+        };
+    }
+    let retryable = matches!(resp.status, 500 | 502 | 503 | 529);
+    AiError::HttpStatus {
+        provider: provider.to_owned(),
+        status: resp.status,
+        reason,
+        retryable,
+    }
+}
+
+fn parse_sse_inline_error(provider: &str, val: &Value) -> AiError {
+    let err_obj = val.get("error").unwrap_or(val);
+    let msg = err_obj
+        .get("message")
+        .and_then(Value::as_str)
+        .or_else(|| err_obj.as_str())
+        .unwrap_or("upstream SSE stream returned error")
+        .to_owned();
+    let status = err_obj
+        .get("status")
+        .and_then(Value::as_u64)
+        .and_then(|n| u16::try_from(n).ok());
+    if status == Some(429) {
+        return AiError::RateLimited {
+            provider: provider.to_owned(),
+            retry_after_ms: None,
+            reason: msg,
+        };
+    }
+    AiError::HttpStatus {
+        provider: provider.to_owned(),
+        status: status.unwrap_or(502),
+        reason: msg,
+        retryable: matches!(status, Some(500 | 502 | 503 | 529)),
+    }
+}
+
+fn parse_openai_sse_response(
+    provider: &str,
+    body: &str,
     allow_reasoning_only: bool,
-) -> Option<String> {
-    if let Some(content) = message.get("content") {
-        if let Some(s) = content.as_str()
-            && !s.trim().is_empty()
-        {
-            return Some(s.to_owned());
+) -> Result<(String, u32, u32), AiError> {
+    let mut content = String::new();
+    let mut reasoning = String::new();
+    let mut finish_reason: Option<String> = None;
+    let mut prompt_tokens = 0_u32;
+    let mut completion_tokens = 0_u32;
+    let mut saw_terminal = false;
+
+    for raw_line in body.lines() {
+        let trimmed = raw_line.trim();
+        if trimmed.is_empty() || trimmed.starts_with(':') {
+            continue;
         }
-        if let Some(parts) = content.as_array() {
-            let mut combined = String::new();
-            for part in parts {
-                if let Some(text) = part.get("text").and_then(Value::as_str) {
-                    combined.push_str(text);
-                } else if let Some(text) = part.as_str() {
-                    combined.push_str(text);
+        let Some(payload) = trimmed.strip_prefix("data:") else {
+            continue;
+        };
+        let data = payload.trim();
+        if data.is_empty() {
+            continue;
+        }
+        if data == "[DONE]" {
+            saw_terminal = true;
+            break;
+        }
+        let val: Value = serde_json::from_str(data).map_err(|err| {
+            AiError::InvalidResponse(format!(
+                "invalid OpenAI SSE JSON chunk: {err}"
+            ))
+        })?;
+        if val.get("error").is_some_and(|e| !e.is_null()) {
+            return Err(parse_sse_inline_error(provider, &val));
+        }
+        if let Some(p) =
+            val.pointer("/usage/prompt_tokens").and_then(Value::as_u64)
+        {
+            prompt_tokens = u32::try_from(p).unwrap_or(u32::MAX);
+        }
+        if let Some(c) = val
+            .pointer("/usage/completion_tokens")
+            .and_then(Value::as_u64)
+        {
+            completion_tokens = u32::try_from(c).unwrap_or(u32::MAX);
+        }
+        let Some(choice) = val
+            .get("choices")
+            .and_then(Value::as_array)
+            .and_then(|arr| arr.first())
+        else {
+            continue;
+        };
+        if let Some(delta) = choice.get("delta") {
+            append_openai_text_parts(delta.get("content"), &mut content);
+            if let Some(r) = delta
+                .get("reasoning_content")
+                .or_else(|| delta.get("reasoning"))
+                .and_then(Value::as_str)
+            {
+                reasoning.push_str(r);
+            }
+        } else if let Some(msg) = choice.get("message") {
+            append_openai_text_parts(msg.get("content"), &mut content);
+            if let Some(r) = msg
+                .get("reasoning_content")
+                .or_else(|| msg.get("reasoning"))
+                .and_then(Value::as_str)
+            {
+                reasoning.push_str(r);
+            }
+        }
+        if let Some(fr) = choice.get("finish_reason").and_then(Value::as_str) {
+            finish_reason = Some(fr.to_owned());
+            saw_terminal = true;
+        }
+    }
+
+    if !saw_terminal {
+        return Err(AiError::StreamDisconnected {
+            provider: provider.to_owned(),
+            reason: "OpenAI SSE stream ended before [DONE] or finish_reason"
+                .to_owned(),
+        });
+    }
+
+    finalize_openai_text(
+        provider,
+        content,
+        reasoning,
+        finish_reason.as_deref(),
+        allow_reasoning_only,
+        prompt_tokens,
+        completion_tokens,
+    )
+}
+
+fn parse_openai_json_response(
+    provider: &str,
+    body: &str,
+    allow_reasoning_only: bool,
+) -> Result<(String, u32, u32), AiError> {
+    let val: Value = serde_json::from_str(body).map_err(|err| {
+        AiError::InvalidResponse(format!("invalid OpenAI JSON envelope: {err}"))
+    })?;
+    let choice = val
+        .get("choices")
+        .and_then(Value::as_array)
+        .and_then(|arr| arr.first())
+        .ok_or_else(|| {
+            AiError::InvalidResponse(
+                "OpenAI response missing choices[0]".to_owned(),
+            )
+        })?;
+    let message = choice.get("message").ok_or_else(|| {
+        AiError::InvalidResponse(
+            "OpenAI response missing choices[0].message".to_owned(),
+        )
+    })?;
+    let finish_reason = choice.get("finish_reason").and_then(Value::as_str);
+    let mut content = String::new();
+    append_openai_text_parts(message.get("content"), &mut content);
+    let reasoning = message
+        .get("reasoning_content")
+        .or_else(|| message.get("reasoning"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_owned();
+    let prompt_tokens = val
+        .pointer("/usage/prompt_tokens")
+        .and_then(Value::as_u64)
+        .map_or(0, |v| u32::try_from(v).unwrap_or(u32::MAX));
+    let completion_tokens = val
+        .pointer("/usage/completion_tokens")
+        .and_then(Value::as_u64)
+        .map_or(0, |v| u32::try_from(v).unwrap_or(u32::MAX));
+
+    finalize_openai_text(
+        provider,
+        content,
+        reasoning,
+        finish_reason,
+        allow_reasoning_only,
+        prompt_tokens,
+        completion_tokens,
+    )
+}
+
+fn append_openai_text_parts(value: Option<&Value>, out: &mut String) {
+    let Some(val) = value else {
+        return;
+    };
+    if let Some(s) = val.as_str() {
+        out.push_str(s);
+        return;
+    }
+    if let Some(parts) = val.as_array() {
+        for part in parts {
+            if let Some(text) = part.get("text").and_then(Value::as_str) {
+                out.push_str(text);
+            } else if let Some(text) = part.as_str() {
+                out.push_str(text);
+            }
+        }
+    }
+}
+
+fn finalize_openai_text(
+    provider: &str,
+    content: String,
+    reasoning: String,
+    finish_reason: Option<&str>,
+    allow_reasoning_only: bool,
+    prompt_tokens: u32,
+    completion_tokens: u32,
+) -> Result<(String, u32, u32), AiError> {
+    if !content.trim().is_empty() {
+        return Ok((content, prompt_tokens, completion_tokens));
+    }
+    if allow_reasoning_only && !reasoning.trim().is_empty() {
+        return Ok((reasoning, prompt_tokens, completion_tokens));
+    }
+    if finish_reason == Some("length") {
+        return Err(AiError::ResponseTruncated {
+            provider: provider.to_owned(),
+            finish_reason: "length".to_owned(),
+            reasoning_only: !reasoning.trim().is_empty(),
+        });
+    }
+    if !content.is_empty() {
+        return Ok((content, prompt_tokens, completion_tokens));
+    }
+    Err(AiError::InvalidResponse(
+        "OpenAI response missing choices[0].message.content".to_owned(),
+    ))
+}
+
+fn parse_anthropic_sse_response(
+    provider: &str,
+    body: &str,
+) -> Result<(String, u32, u32), AiError> {
+    let mut text = String::new();
+    let mut stop_reason: Option<String> = None;
+    let mut saw_terminal = false;
+    let mut prompt_tokens = 0_u32;
+    let mut completion_tokens = 0_u32;
+
+    for raw_line in body.lines() {
+        let trimmed = raw_line.trim();
+        if trimmed.is_empty() || trimmed.starts_with(':') {
+            continue;
+        }
+        let Some(payload) = trimmed.strip_prefix("data:") else {
+            continue;
+        };
+        let data = payload.trim();
+        if data.is_empty() {
+            continue;
+        }
+        let val: Value = serde_json::from_str(data).map_err(|err| {
+            AiError::InvalidResponse(format!(
+                "invalid Anthropic SSE JSON event: {err}"
+            ))
+        })?;
+        match val.get("type").and_then(Value::as_str).unwrap_or("") {
+            "error" => return Err(parse_sse_inline_error(provider, &val)),
+            "message_start" => {
+                if let Some(inp) = val
+                    .pointer("/message/usage/input_tokens")
+                    .and_then(Value::as_u64)
+                {
+                    prompt_tokens = u32::try_from(inp).unwrap_or(u32::MAX);
                 }
             }
-            if !combined.trim().is_empty() {
-                return Some(combined);
+            "content_block_delta" => {
+                if let Some(delta) = val.get("delta") {
+                    let dtype =
+                        delta.get("type").and_then(Value::as_str).unwrap_or("");
+                    if (dtype == "text_delta" || dtype.is_empty())
+                        && let Some(piece) =
+                            delta.get("text").and_then(Value::as_str)
+                    {
+                        text.push_str(piece);
+                    }
+                }
+            }
+            "message_delta" => {
+                if let Some(sr) =
+                    val.pointer("/delta/stop_reason").and_then(Value::as_str)
+                {
+                    stop_reason = Some(sr.to_owned());
+                    saw_terminal = true;
+                }
+                if let Some(out) =
+                    val.pointer("/usage/output_tokens").and_then(Value::as_u64)
+                {
+                    completion_tokens = u32::try_from(out).unwrap_or(u32::MAX);
+                }
+            }
+            "message_stop" => {
+                saw_terminal = true;
+            }
+            _ => {}
+        }
+    }
+
+    if !saw_terminal {
+        return Err(AiError::StreamDisconnected {
+            provider: provider.to_owned(),
+            reason: "Anthropic SSE stream ended before message_stop".to_owned(),
+        });
+    }
+    if text.trim().is_empty() {
+        if stop_reason.as_deref() == Some("max_tokens") {
+            return Err(AiError::ResponseTruncated {
+                provider: provider.to_owned(),
+                finish_reason: "max_tokens".to_owned(),
+                reasoning_only: false,
+            });
+        }
+        return Err(AiError::InvalidResponse(
+            "Anthropic SSE stream returned empty text content".to_owned(),
+        ));
+    }
+    Ok((text, prompt_tokens, completion_tokens))
+}
+
+fn parse_anthropic_json_response(
+    provider: &str,
+    body: &str,
+) -> Result<(String, u32, u32), AiError> {
+    let val: Value = serde_json::from_str(body).map_err(|err| {
+        AiError::InvalidResponse(format!(
+            "invalid Anthropic JSON envelope: {err}"
+        ))
+    })?;
+    let stop_reason = val.get("stop_reason").and_then(Value::as_str);
+    let mut combined = String::new();
+    if let Some(blocks) = val.get("content").and_then(Value::as_array) {
+        for block in blocks {
+            if let Some(part) = block.get("text").and_then(Value::as_str) {
+                combined.push_str(part);
             }
         }
     }
-    if allow_reasoning_only {
-        for key in ["reasoning_content", "reasoning"] {
-            if let Some(s) = message.get(key).and_then(Value::as_str)
-                && !s.trim().is_empty()
-            {
-                return Some(s.to_owned());
-            }
+    if combined.trim().is_empty() {
+        if stop_reason == Some("max_tokens") {
+            return Err(AiError::ResponseTruncated {
+                provider: provider.to_owned(),
+                finish_reason: "max_tokens".to_owned(),
+                reasoning_only: false,
+            });
+        }
+        return Err(AiError::InvalidResponse(
+            "Anthropic response missing text content block".to_owned(),
+        ));
+    }
+    let prompt_tokens = val
+        .pointer("/usage/input_tokens")
+        .and_then(Value::as_u64)
+        .map_or(0, |v| u32::try_from(v).unwrap_or(u32::MAX));
+    let completion_tokens = val
+        .pointer("/usage/output_tokens")
+        .and_then(Value::as_u64)
+        .map_or(0, |v| u32::try_from(v).unwrap_or(u32::MAX));
+    Ok((combined, prompt_tokens, completion_tokens))
+}
+
+fn parse_ollama_chat_response(
+    provider: &str,
+    resp: &HttpResponse,
+) -> Result<(String, u32, u32), AiError> {
+    // Non-streaming mock / proxy fallback (single complete JSON object).
+    if let Ok(val) = serde_json::from_str::<Value>(&resp.body) {
+        if let Some(err_str) = val.get("error").and_then(Value::as_str) {
+            return Err(AiError::Unavailable {
+                provider: provider.to_owned(),
+                reason: err_str.to_owned(),
+            });
+        }
+        let content = val
+            .pointer("/message/content")
+            .and_then(Value::as_str)
+            .ok_or_else(|| {
+                AiError::InvalidResponse(
+                    "Ollama response missing message.content".to_owned(),
+                )
+            })?
+            .to_owned();
+        if content.trim().is_empty()
+            && val.get("done_reason").and_then(Value::as_str) == Some("length")
+        {
+            return Err(AiError::ResponseTruncated {
+                provider: provider.to_owned(),
+                finish_reason: "length".to_owned(),
+                reasoning_only: false,
+            });
+        }
+        let prompt_tokens = val
+            .get("prompt_eval_count")
+            .and_then(Value::as_u64)
+            .map_or(0, |v| u32::try_from(v).unwrap_or(u32::MAX));
+        let completion_tokens = val
+            .get("eval_count")
+            .and_then(Value::as_u64)
+            .map_or(0, |v| u32::try_from(v).unwrap_or(u32::MAX));
+        return Ok((content, prompt_tokens, completion_tokens));
+    }
+
+    // NDJSON streaming chunks (requiring terminal `"done": true`).
+    let mut combined = String::new();
+    let mut saw_done = false;
+    let mut done_reason: Option<String> = None;
+    let mut prompt_tokens = 0_u32;
+    let mut completion_tokens = 0_u32;
+
+    for raw_line in resp.body.lines() {
+        let trimmed = raw_line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let val: Value = serde_json::from_str(trimmed).map_err(|err| {
+            AiError::InvalidResponse(format!(
+                "invalid Ollama NDJSON chunk: {err}"
+            ))
+        })?;
+        if let Some(err_str) = val.get("error").and_then(Value::as_str) {
+            return Err(AiError::Unavailable {
+                provider: provider.to_owned(),
+                reason: err_str.to_owned(),
+            });
+        }
+        if let Some(piece) =
+            val.pointer("/message/content").and_then(Value::as_str)
+        {
+            combined.push_str(piece);
+        }
+        if let Some(p) = val.get("prompt_eval_count").and_then(Value::as_u64) {
+            prompt_tokens = u32::try_from(p).unwrap_or(u32::MAX);
+        }
+        if let Some(c) = val.get("eval_count").and_then(Value::as_u64) {
+            completion_tokens = u32::try_from(c).unwrap_or(u32::MAX);
+        }
+        if val.get("done").and_then(Value::as_bool) == Some(true) {
+            saw_done = true;
+            done_reason = val
+                .get("done_reason")
+                .and_then(Value::as_str)
+                .map(ToOwned::to_owned);
         }
     }
-    if let Some(s) = message.get("content").and_then(Value::as_str) {
-        return Some(s.to_owned());
+
+    if !saw_done {
+        return Err(AiError::StreamDisconnected {
+            provider: provider.to_owned(),
+            reason: "Ollama NDJSON stream ended before done=true".to_owned(),
+        });
     }
-    None
+    if combined.trim().is_empty() && done_reason.as_deref() == Some("length") {
+        return Err(AiError::ResponseTruncated {
+            provider: provider.to_owned(),
+            finish_reason: "length".to_owned(),
+            reasoning_only: false,
+        });
+    }
+    if combined.trim().is_empty() {
+        return Err(AiError::InvalidResponse(
+            "Ollama NDJSON stream returned empty message.content".to_owned(),
+        ));
+    }
+    Ok((combined, prompt_tokens, completion_tokens))
 }

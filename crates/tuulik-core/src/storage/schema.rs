@@ -1,6 +1,6 @@
 //! Schema DDL, built-in category seeds, and idempotent `SQLite` migrations.
 
-use rusqlite::params;
+use rusqlite::{OptionalExtension, params};
 
 use super::Storage;
 use crate::domain::Urgency;
@@ -20,6 +20,50 @@ const SCHEMA_VERSION_11: i64 = 11;
 const SCHEMA_VERSION_12: i64 = 12;
 const SCHEMA_VERSION_13: i64 = 13;
 const SCHEMA_VERSION_14: i64 = 14;
+const SCHEMA_VERSION_15: i64 = 15;
+const SCHEMA_VERSION_16: i64 = 16;
+const SCHEMA_VERSION_17: i64 = 17;
+
+const MIGRATION_V15_REBUILD_ACCOUNTS_SQL: &str = r"
+DROP TABLE IF EXISTS accounts_v15;
+
+CREATE TABLE accounts_v15 (
+    id              TEXT PRIMARY KEY,
+    email           TEXT NOT NULL,
+    display_name    TEXT NOT NULL,
+    provider_id     TEXT NOT NULL,
+    auth_mode       TEXT NOT NULL,
+    credential_ref  TEXT NOT NULL,
+    imap_host       TEXT NOT NULL,
+    imap_port       INTEGER NOT NULL,
+    smtp_host       TEXT NOT NULL,
+    smtp_port       INTEGER NOT NULL,
+    max_concurrency INTEGER NOT NULL DEFAULT 2,
+    idle_renew_secs INTEGER NOT NULL DEFAULT 360,
+    sync_status     TEXT NOT NULL DEFAULT 'idle',
+    last_sync_at    TEXT,
+    last_error      TEXT,
+    created_at      INTEGER NOT NULL,
+    updated_at      INTEGER NOT NULL,
+    UNIQUE(email, provider_id, imap_host)
+);
+
+INSERT INTO accounts_v15 (
+    id, email, display_name, provider_id, auth_mode,
+    credential_ref, imap_host, imap_port, smtp_host, smtp_port,
+    max_concurrency, idle_renew_secs, sync_status, last_sync_at,
+    last_error, created_at, updated_at
+)
+SELECT
+    id, email, display_name, LOWER(TRIM(provider_id)), auth_mode,
+    credential_ref, LOWER(TRIM(imap_host)), imap_port, smtp_host, smtp_port,
+    max_concurrency, idle_renew_secs, sync_status, last_sync_at,
+    last_error, created_at, updated_at
+FROM accounts;
+
+DROP TABLE accounts;
+ALTER TABLE accounts_v15 RENAME TO accounts;
+";
 
 const MIGRATION_V14_SQL: &str = r"
 CREATE TABLE IF NOT EXISTS compose_drafts (
@@ -776,7 +820,7 @@ const DEFAULT_CATEGORIES: &[(&str, &str, &str, Urgency, &str, i32)] = &[
     (
         "verification",
         "Verification & Security",
-        "One-time passwords, login codes, account activation, security alerts",
+        "One-time passcodes, login/2FA codes, account activation links, password resets, and suspicious-login security alerts",
         Urgency::Instant,
         "amber",
         10,
@@ -784,7 +828,7 @@ const DEFAULT_CATEGORIES: &[(&str, &str, &str, Urgency, &str, i32)] = &[
     (
         "work",
         "Work & Priority",
-        "Direct human work correspondence and urgent operational updates",
+        "Direct human work correspondence, actionable business requests, and urgent operational incidents (exclude bulk marketing or newsletters)",
         Urgency::Instant,
         "blue",
         20,
@@ -792,7 +836,7 @@ const DEFAULT_CATEGORIES: &[(&str, &str, &str, Urgency, &str, i32)] = &[
     (
         "finance",
         "Finance & Billing",
-        "Invoices, bank statements, payment receipts, billing notices",
+        "Invoices, bank/card statements, payment receipts, tax documents, and billing/renewal notices (exclude credit-card promos or upsells)",
         Urgency::Digest,
         "emerald",
         30,
@@ -800,7 +844,7 @@ const DEFAULT_CATEGORIES: &[(&str, &str, &str, Urgency, &str, i32)] = &[
     (
         "collab",
         "Collaboration",
-        "GitHub, Linear, Jira, issue and pull request notifications",
+        "Concrete code, PR, issue, comment, review, CI/CD, and project-task updates (exclude platform marketing, surveys, or billing notices)",
         Urgency::Digest,
         "violet",
         40,
@@ -808,7 +852,7 @@ const DEFAULT_CATEGORIES: &[(&str, &str, &str, Urgency, &str, i32)] = &[
     (
         "order",
         "Orders & Shipping",
-        "E-commerce order confirmations and parcel tracking updates",
+        "E-commerce order confirmations, shipping/parcel tracking, delivery, and refund updates (exclude store promotions or recommendations)",
         Urgency::Digest,
         "cyan",
         50,
@@ -816,7 +860,7 @@ const DEFAULT_CATEGORIES: &[(&str, &str, &str, Urgency, &str, i32)] = &[
     (
         "newsletter",
         "Newsletters",
-        "Subscribed digests, essays, and periodic editorial updates",
+        "Subscribed digests, editorial essays, release notes, and periodic content updates",
         Urgency::Silent,
         "slate",
         60,
@@ -824,7 +868,7 @@ const DEFAULT_CATEGORIES: &[(&str, &str, &str, Urgency, &str, i32)] = &[
     (
         "promo",
         "Promotions",
-        "Marketing campaigns, discounts, and promotional announcements",
+        "Marketing campaigns, discounts, product recommendations, surveys, event invites, and re-engagement emails even from known services",
         Urgency::Silent,
         "rose",
         70,
@@ -832,10 +876,53 @@ const DEFAULT_CATEGORIES: &[(&str, &str, &str, Urgency, &str, i32)] = &[
     (
         "spam",
         "Spam & Junk",
-        "Unsolicited junk mail and low-value automated noise",
+        "Unsolicited junk mail, phishing/scam attempts, and low-value automated noise",
         Urgency::Silent,
         "zinc",
         80,
+    ),
+];
+
+const V1_TO_V16_CATEGORY_PROMPT_UPDATES: &[(&str, &str, &str)] = &[
+    (
+        "verification",
+        "One-time passwords, login codes, account activation, security alerts",
+        "One-time passcodes, login/2FA codes, account activation links, password resets, and suspicious-login security alerts",
+    ),
+    (
+        "work",
+        "Direct human work correspondence and urgent operational updates",
+        "Direct human work correspondence, actionable business requests, and urgent operational incidents (exclude bulk marketing or newsletters)",
+    ),
+    (
+        "finance",
+        "Invoices, bank statements, payment receipts, billing notices",
+        "Invoices, bank/card statements, payment receipts, tax documents, and billing/renewal notices (exclude credit-card promos or upsells)",
+    ),
+    (
+        "collab",
+        "GitHub, Linear, Jira, issue and pull request notifications",
+        "Concrete code, PR, issue, comment, review, CI/CD, and project-task updates (exclude platform marketing, surveys, or billing notices)",
+    ),
+    (
+        "order",
+        "E-commerce order confirmations and parcel tracking updates",
+        "E-commerce order confirmations, shipping/parcel tracking, delivery, and refund updates (exclude store promotions or recommendations)",
+    ),
+    (
+        "newsletter",
+        "Subscribed digests, essays, and periodic editorial updates",
+        "Subscribed digests, editorial essays, release notes, and periodic content updates",
+    ),
+    (
+        "promo",
+        "Marketing campaigns, discounts, and promotional announcements",
+        "Marketing campaigns, discounts, product recommendations, surveys, event invites, and re-engagement emails even from known services",
+    ),
+    (
+        "spam",
+        "Unsolicited junk mail and low-value automated noise",
+        "Unsolicited junk mail, phishing/scam attempts, and low-value automated noise",
     ),
 ];
 
@@ -1045,6 +1132,143 @@ impl Storage {
             tx.commit()?;
         }
 
+        if current_version < SCHEMA_VERSION_15 {
+            // `PRAGMA foreign_keys` cannot be changed inside an active
+            // transaction; toggle it outside `migrate_v15_inner` so child
+            // rows referencing `accounts(id) ON DELETE CASCADE` are preserved.
+            self.conn.execute_batch("PRAGMA foreign_keys = OFF;")?;
+            let migration_res = self.migrate_v15_inner();
+            let restore_res =
+                self.conn.execute_batch("PRAGMA foreign_keys = ON;");
+            migration_res?;
+            restore_res?;
+        }
+
+        if current_version < SCHEMA_VERSION_16 {
+            let tx = self.conn.transaction()?;
+            for &(id, old_prompt, new_prompt) in
+                V1_TO_V16_CATEGORY_PROMPT_UPDATES
+            {
+                tx.execute(
+                    "UPDATE categories
+                     SET description_prompt = ?3
+                     WHERE id = ?1
+                       AND is_builtin = 1
+                       AND description_prompt = ?2",
+                    params![id, old_prompt, new_prompt],
+                )?;
+            }
+
+            let active_profile: Option<String> = tx
+                .query_row(
+                    "SELECT prompt_text
+                     FROM user_profile_prompts
+                     WHERE is_active = 1
+                     ORDER BY version DESC
+                     LIMIT 1",
+                    [],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if let Some(profile_text) = active_profile
+                && !profile_text.trim().is_empty()
+            {
+                tx.execute(
+                    "UPDATE ai_config
+                     SET global_preference_prompt = ?1
+                     WHERE id = 1
+                       AND TRIM(global_preference_prompt) = ''",
+                    params![profile_text],
+                )?;
+            }
+
+            let candidate_rules: Vec<(String, String, String)> = {
+                let mut stmt = tx.prepare(
+                    "SELECT id, match_type, match_value
+                     FROM rules
+                     WHERE enabled = 1
+                       AND pinned = 0
+                       AND source IN ('daily_distill', 'weekly_distill')
+                       AND match_type IN ('domain', 'sender')",
+                )?;
+                let rows = stmt.query_map([], |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                    ))
+                })?;
+                rows.collect::<Result<Vec<_>, _>>()?
+            };
+            for (rule_id, match_type, match_value) in candidate_rules {
+                let should_disable = match_type == "domain"
+                    || crate::distillation::is_multipurpose_automated_sender(
+                        &match_value,
+                    );
+                if should_disable {
+                    tx.execute(
+                        "UPDATE rules SET enabled = 0 WHERE id = ?1",
+                        params![rule_id],
+                    )?;
+                }
+            }
+
+            tx.execute(
+                "INSERT OR IGNORE INTO schema_migrations (version, applied_at)
+                 VALUES (?1, strftime('%s', 'now'))",
+                params![SCHEMA_VERSION_16],
+            )?;
+            tx.commit()?;
+        }
+
+        if current_version < SCHEMA_VERSION_17 {
+            let tx = self.conn.transaction()?;
+            if !table_has_column(&tx, "messages", "triage_body_clean")? {
+                tx.execute_batch(
+                    "ALTER TABLE messages ADD COLUMN triage_body_clean TEXT;",
+                )?;
+            }
+            if !table_has_column(&tx, "messages", "triage_clean_version")? {
+                tx.execute_batch(
+                    "ALTER TABLE messages
+                     ADD COLUMN triage_clean_version INTEGER NOT NULL DEFAULT 0;",
+                )?;
+            }
+            tx.execute(
+                "INSERT OR IGNORE INTO schema_migrations (version, applied_at)
+                 VALUES (?1, strftime('%s', 'now'))",
+                params![SCHEMA_VERSION_17],
+            )?;
+            tx.commit()?;
+        }
+
+        Ok(())
+    }
+
+    fn migrate_v15_inner(&mut self) -> Result<(), CoreError> {
+        let tx = self.conn.transaction()?;
+        tx.execute_batch(MIGRATION_V15_REBUILD_ACCOUNTS_SQL)?;
+
+        {
+            let mut fk_stmt = tx.prepare("PRAGMA foreign_key_check")?;
+            let mut fk_rows = fk_stmt.query([])?;
+            if let Some(row) = fk_rows.next()? {
+                let table: String = row.get(0)?;
+                let rowid: i64 = row.get(1)?;
+                let parent: String = row.get(2)?;
+                let fkid: i64 = row.get(3)?;
+                return Err(CoreError::Adapter(format!(
+                    "schema v15 foreign_key_check failed: table={table} rowid={rowid} parent={parent} fkid={fkid}"
+                )));
+            }
+        }
+
+        tx.execute(
+            "INSERT OR IGNORE INTO schema_migrations (version, applied_at)
+             VALUES (?1, strftime('%s', 'now'))",
+            params![SCHEMA_VERSION_15],
+        )?;
+        tx.commit()?;
         Ok(())
     }
 

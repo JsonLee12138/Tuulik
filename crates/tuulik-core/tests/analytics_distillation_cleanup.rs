@@ -204,7 +204,7 @@ fn new_service_with_auth(
 }
 
 #[test]
-fn jso388_ledger_explain_plan_behaviors_multiwindow_stats_and_archive() {
+fn ledger_explain_plan_behaviors_multiwindow_stats_and_archive() {
     let mut storage = Storage::open_in_memory().expect("db");
     let now = 1_780_000_000_i64;
     seed_account(&storage, "acc-1", "me@163.com", now - 400 * DAY_SECS);
@@ -509,7 +509,7 @@ fn jso388_ledger_explain_plan_behaviors_multiwindow_stats_and_archive() {
 }
 
 #[test]
-fn jso389_daily_distillation_safety_valve_and_multipurpose_guard() {
+fn daily_distillation_safety_valve_and_multipurpose_guard() {
     let mut storage = Storage::open_in_memory().expect("db");
     let now = 1_780_000_000_i64;
     let policy = BatchedApprovalPolicy::default();
@@ -671,7 +671,7 @@ fn jso389_daily_distillation_safety_valve_and_multipurpose_guard() {
             &mid,
             "acc-1",
             400 + i,
-            "alerts@bank.example",
+            "advisor@bank.example",
             "Fee reminder",
             "finance",
             Urgency::Silent,
@@ -685,7 +685,7 @@ fn jso389_daily_distillation_safety_valve_and_multipurpose_guard() {
             &format!("ar-down-{i}"),
             &mid,
             "acc-1",
-            "alerts@bank.example",
+            "advisor@bank.example",
             "Fee reminder",
             None,
             TriageSource::L2Llm,
@@ -710,13 +710,18 @@ fn jso389_daily_distillation_safety_valve_and_multipurpose_guard() {
 
     let rules = storage.list_enabled_hard_rules().expect("rules");
     assert!(rules.iter().any(|r| {
-        r.match_type == HardRuleMatchType::Sender
-            && r.match_value == "digest@substack.com"
+        r.match_type == HardRuleMatchType::ListId
+            && r.match_value == "tech.substack.com"
             && r.target_category_id == "newsletter"
     }));
+    assert!(!rules.iter().any(|r| r.match_value == "digest@substack.com"));
     assert!(!rules.iter().any(|r| r.match_value == "notify@pay.com"));
     assert!(!rules.iter().any(|r| r.match_value == "ceo@partner.org"));
-    assert!(!rules.iter().any(|r| r.match_value == "alerts@bank.example"));
+    assert!(
+        !rules
+            .iter()
+            .any(|r| r.match_value == "advisor@bank.example")
+    );
 
     let pending = storage.list_pending_approvals().expect("pending approvals");
     assert!(pending.len() >= 2);
@@ -728,7 +733,7 @@ fn jso389_daily_distillation_safety_valve_and_multipurpose_guard() {
 }
 
 #[test]
-fn jso389_weekly_pinned_protection_compaction_monthly_profile_and_rollback() {
+fn weekly_pinned_protection_compaction_monthly_profile_and_rollback() {
     let mut storage = Storage::open_in_memory().expect("db");
     let now = 1_780_000_000_i64;
     let policy = BatchedApprovalPolicy::default();
@@ -1105,8 +1110,7 @@ fn jso389_weekly_pinned_protection_compaction_monthly_profile_and_rollback() {
 }
 
 #[test]
-fn jso389_30_day_realistic_simulation_reaches_70pct_l0_with_zero_missilencing()
-{
+fn thirty_day_realistic_simulation_reaches_70pct_l0_with_zero_missilencing() {
     let mut storage = Storage::open_in_memory().expect("db");
     let start_day = 1_780_000_000_i64 - 30 * DAY_SECS;
     let policy = BatchedApprovalPolicy::default();
@@ -1146,14 +1150,14 @@ fn jso389_30_day_realistic_simulation_reaches_70pct_l0_with_zero_missilencing()
             "Your Cloud Receipt",
             "finance",
             Urgency::Digest,
-            None,
+            Some("receipts.billing-saas.io"),
         ),
         (
             "ship@logistics.cn",
             "Package dispatched",
             "order",
             Urgency::Digest,
-            None,
+            Some("tracking.logistics.cn"),
         ),
     ];
 
@@ -1320,7 +1324,7 @@ fn jso389_30_day_realistic_simulation_reaches_70pct_l0_with_zero_missilencing()
 }
 
 #[test]
-fn jso390_cleanup_guard_outbox_idempotency_and_os_auth_fail_closed() {
+fn cleanup_guard_outbox_idempotency_and_os_auth_fail_closed() {
     let mut storage = Storage::open_in_memory().expect("db");
     let now = 1_780_000_000_i64;
     seed_account(&storage, "acc-a", "a@163.com", now);
@@ -1597,7 +1601,7 @@ fn jso390_cleanup_guard_outbox_idempotency_and_os_auth_fail_closed() {
 }
 
 #[test]
-fn jso390_resolve_approval_batch_os_auth_allowed_error_and_outbox_lifecycle() {
+fn resolve_approval_batch_os_auth_allowed_error_and_outbox_lifecycle() {
     let dir = tempfile::tempdir().expect("tempdir");
     let db_path = dir.path().join("cleanup.db");
     let now = 1_780_000_000_i64;
@@ -1754,7 +1758,7 @@ fn jso390_resolve_approval_batch_os_auth_allowed_error_and_outbox_lifecycle() {
 }
 
 #[test]
-fn jso390_resolve_approval_batch_applies_approved_distillation_rule() {
+fn resolve_approval_batch_applies_approved_distillation_rule() {
     let storage = Storage::open_in_memory().expect("db");
     let now = 1_780_000_000_i64;
     seed_account(&storage, "acc-1", "me@163.com", now - DAY_SECS);
@@ -1765,7 +1769,7 @@ fn jso390_resolve_approval_batch_applies_approved_distillation_rule() {
             &mid,
             "acc-1",
             900 + i,
-            "alerts@pager.example",
+            "oncall@pager.example",
             &format!("Incident #{i}"),
             "work",
             Urgency::Instant,
@@ -1779,7 +1783,7 @@ fn jso390_resolve_approval_batch_applies_approved_distillation_rule() {
             &format!("ar-dvip-{i}"),
             &mid,
             "acc-1",
-            "alerts@pager.example",
+            "oncall@pager.example",
             &format!("Incident #{i}"),
             None,
             TriageSource::L2Llm,
@@ -1827,13 +1831,12 @@ fn jso390_resolve_approval_batch_applies_approved_distillation_rule() {
         rules
             .hard_rules
             .iter()
-            .any(|r| r.match_value == "alerts@pager.example")
+            .any(|r| r.match_value == "oncall@pager.example")
     );
 }
 
 #[test]
-fn jso389_weekly_demote_l0_requires_approval_reject_keeps_enabled_approve_disables()
- {
+fn weekly_demote_l0_requires_approval_reject_keeps_enabled_approve_disables() {
     let storage = Storage::open_in_memory().expect("db");
     let now = 1_780_000_000_i64;
     seed_account(&storage, "acc-1", "me@163.com", now - DAY_SECS);
@@ -1951,7 +1954,7 @@ fn jso389_weekly_demote_l0_requires_approval_reject_keeps_enabled_approve_disabl
 }
 
 #[test]
-fn jso389_monthly_rollback_non_latest_profile_keeps_only_latest_active() {
+fn monthly_rollback_non_latest_profile_keeps_only_latest_active() {
     let mut storage = Storage::open_in_memory().expect("db");
     let policy = BatchedApprovalPolicy::default();
     let now = 1_780_000_000_i64;
@@ -2026,8 +2029,7 @@ fn jso389_monthly_rollback_non_latest_profile_keeps_only_latest_active() {
 }
 
 #[test]
-fn jso390_cleanup_excludes_already_in_target_and_deterministic_replay_is_noop()
-{
+fn cleanup_excludes_already_in_target_and_deterministic_replay_is_noop() {
     let mut storage = Storage::open_in_memory().expect("db");
     let policy = BatchedApprovalPolicy::default();
     let now = 1_780_000_000_i64;
@@ -2179,7 +2181,7 @@ fn jso390_cleanup_excludes_already_in_target_and_deterministic_replay_is_noop()
 }
 
 #[test]
-fn jso390_cleanup_splits_by_account_and_source_folder_and_expunge_fail_closed_without_valid_uid()
+fn cleanup_splits_by_account_and_source_folder_and_expunge_fail_closed_without_valid_uid()
  {
     let storage = Storage::open_in_memory().expect("db");
     let now = 1_780_000_000_i64;
@@ -2324,7 +2326,7 @@ fn jso390_cleanup_splits_by_account_and_source_folder_and_expunge_fail_closed_wi
 }
 
 #[test]
-fn jso389_stats_u128_precision_and_approval_rule_scoping_and_unsub_dedup() {
+fn stats_u128_precision_and_approval_rule_scoping_and_unsub_dedup() {
     let storage = Storage::open_in_memory().expect("db");
     let now = 1_780_000_000_i64;
     seed_account(&storage, "acc-1", "one@163.com", now - DAY_SECS);
@@ -2503,5 +2505,253 @@ fn jso389_stats_u128_precision_and_approval_rule_scoping_and_unsub_dedup() {
             .count(),
         2,
         "suggest_unsub must keep only `rule-acc2-keep` plus 1 new acc-1 Silent rule"
+    );
+}
+
+#[test]
+fn daily_distillation_blocks_automated_and_public_senders_and_queues_homogeneous_sender_with_cooldown()
+ {
+    let storage = Storage::open_in_memory().expect("db");
+    let now = 1_780_000_000_i64;
+    seed_account(&storage, "acc-1", "me@163.com", now - 10 * DAY_SECS);
+
+    // 1. Generic automated sender `noreply@vendor.io` -> NEVER auto-solidified or proposed.
+    // 2. Public domain sender `friend@gmail.com` -> NEVER auto-solidified or proposed.
+    // 3. Custom sender with diverse subjects -> NEVER proposed as bare sender rule.
+    // 4. Homogeneous non-automated sender `ops@partner.io` -> queued for approval (NOT auto-applied).
+    let cases = [
+        (
+            "nr",
+            "noreply@vendor.io",
+            vec!["Notice #1", "Notice #2", "Notice #3"],
+        ),
+        (
+            "gm",
+            "friend@gmail.com",
+            vec!["Report #1", "Report #2", "Report #3"],
+        ),
+        (
+            "mix",
+            "person@corp.io",
+            vec!["Monthly report", "Lunch menu", "Server alert"],
+        ),
+        (
+            "ops",
+            "ops@partner.io",
+            vec!["Deploy digest #1", "Deploy digest #2", "Deploy digest #3"],
+        ),
+    ];
+
+    let mut uid = 100_i64;
+    for (prefix, sender, subjects) in cases {
+        for (idx, subj) in subjects.into_iter().enumerate() {
+            uid += 1;
+            let mid = format!("{prefix}-{idx}");
+            seed_message(
+                &storage,
+                &mid,
+                "acc-1",
+                uid,
+                sender,
+                subj,
+                "collab",
+                Urgency::Digest,
+                false,
+                false,
+                None,
+                now - i64::try_from(idx).unwrap_or(0) * 600,
+            );
+            record_ledger(
+                &storage,
+                &format!("ar-{prefix}-{idx}"),
+                &mid,
+                "acc-1",
+                sender,
+                subj,
+                None,
+                TriageSource::L2Llm,
+                None,
+                "collab",
+                Urgency::Digest,
+                0.96,
+                false,
+                180,
+                500,
+                70,
+                now - i64::try_from(idx).unwrap_or(0) * 600,
+            );
+        }
+    }
+
+    let svc = new_service_with_auth(storage, MockOsAuthVerifier::allow());
+    let run1 = svc
+        .run_distillation_at(DistillationTier::Daily, "02:30", now)
+        .expect("daily 1");
+    assert_eq!(run1.rules_created, 0);
+    assert_eq!(run1.proposals_queued, 1);
+
+    let pending = svc.list_pending_approvals().expect("pending");
+    assert_eq!(pending.len(), 1);
+    assert!(pending[0].title.contains("ops@partner.io"));
+
+    // Rejecting the `add_l0` sender proposal triggers a 30-day cooldown.
+    let rej = svc
+        .resolve_approval_batch(&ResolveApprovalBatchRequest {
+            decisions: vec![ApprovalDecisionDto {
+                proposal_id: pending[0].id.clone(),
+                approved: false,
+                reviewer_note: Some("do not lock sender".to_owned()),
+            }],
+        })
+        .expect("reject");
+    assert_eq!(rej.results[0].status, BatchApprovalResultStatus::Rejected);
+
+    let run2 = svc
+        .run_distillation_at(DistillationTier::Daily, "02:30", now + DAY_SECS)
+        .expect("daily 2 inside cooldown");
+    assert_eq!(run2.proposals_queued, 0);
+}
+
+#[test]
+fn monthly_distillation_cas_and_fallback_preserve_manual_profile_edits() {
+    let mut storage = Storage::open_in_memory().expect("db");
+    let policy = BatchedApprovalPolicy::default();
+    let now = 1_780_000_000_i64;
+    seed_account(&storage, "acc-1", "me@163.com", now - 20 * DAY_SECS);
+    for i in 0..32 {
+        let mid = format!("cas-{i}");
+        seed_message(
+            &storage,
+            &mid,
+            "acc-1",
+            200 + i,
+            &format!("peer{}@team.org", i % 4),
+            &format!("Project Update #{i}"),
+            "work",
+            Urgency::Digest,
+            false,
+            false,
+            None,
+            now - (i + 1) * 3_600,
+        );
+        record_ledger(
+            &storage,
+            &format!("ar-cas-{i}"),
+            &mid,
+            "acc-1",
+            &format!("peer{}@team.org", i % 4),
+            &format!("Project Update #{i}"),
+            None,
+            TriageSource::L2Llm,
+            None,
+            "work",
+            Urgency::Digest,
+            0.94,
+            false,
+            150,
+            500,
+            60,
+            now - (i + 1) * 3_600,
+        );
+    }
+
+    // 1. User manually saves a profile > 500 tokens (testing no debug_assert
+    //    panic & fallback preservation).
+    let long_manual =
+        format!("- 优先处理项目与财务邮件\n{}", "详细规则说明 ".repeat(260));
+    let manual = storage
+        .update_user_profile_prompt(&long_manual, now)
+        .expect("manual save")
+        .active_profile
+        .expect("active");
+
+    // 2. Local fallback (synthesized_profile = None) MUST preserve manual edit.
+    let fallback_run = storage
+        .run_distillation_with_options(
+            DistillationTier::Monthly,
+            &policy,
+            "02:30",
+            now + 60,
+            Some("zh-CN"),
+            None,
+        )
+        .expect("fallback monthly");
+    assert!(fallback_run.summary.contains("保留用户手动编辑的偏好画像"));
+    assert_eq!(
+        storage
+            .get_active_user_profile()
+            .expect("get")
+            .expect("still active")
+            .version,
+        manual.version
+    );
+
+    // 3. Stale expected_profile_version CAS skips overwriting user's edit.
+    let stale_synth = tuulik_core::MonthlySynthesizedProfile {
+        prompt_text: "- stale synthesized".to_owned(),
+        model_label: Some("openai:gpt-4.1-mini".to_owned()),
+        expected_profile_version: Some(manual.version.saturating_sub(1)),
+    };
+    let cas_skip = storage
+        .run_distillation_with_options(
+            DistillationTier::Monthly,
+            &policy,
+            "02:30",
+            now + 120,
+            Some("zh-CN"),
+            Some(&stale_synth),
+        )
+        .expect("cas skip");
+    assert!(cas_skip.summary.contains("保留最新版本"));
+    assert_eq!(
+        storage
+            .get_active_user_profile()
+            .expect("get")
+            .expect("still active")
+            .version,
+        manual.version
+    );
+
+    // 4. Matching expected_profile_version updates profile & syncs ai_config.
+    let fresh_synth = tuulik_core::MonthlySynthesizedProfile {
+        prompt_text: "- 保留手工规则并补充账单识别".to_owned(),
+        model_label: Some("openai:gpt-4.1-mini".to_owned()),
+        expected_profile_version: Some(manual.version),
+    };
+    let applied = storage
+        .run_distillation_with_options(
+            DistillationTier::Monthly,
+            &policy,
+            "02:30",
+            now + 180,
+            Some("zh-CN"),
+            Some(&fresh_synth),
+        )
+        .expect("cas match");
+    assert!(applied.summary.contains("AI"));
+    let updated_profile = storage
+        .get_active_user_profile()
+        .expect("get")
+        .expect("updated");
+    assert_eq!(updated_profile.prompt_text, "- 保留手工规则并补充账单识别");
+    assert_eq!(
+        storage
+            .get_ai_config()
+            .expect("cfg")
+            .global_preference_prompt,
+        "- 保留手工规则并补充账单识别"
+    );
+
+    // 5. Rollback restores manual profile and re-syncs ai_config.
+    let rb = storage
+        .rollback_distillation_run(&applied.id, now + 240)
+        .expect("rollback");
+    assert_eq!(rb.restored_profile_version, Some(manual.version));
+    assert_eq!(
+        storage
+            .get_ai_config()
+            .expect("cfg")
+            .global_preference_prompt,
+        long_manual.trim()
     );
 }

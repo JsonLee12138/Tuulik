@@ -91,6 +91,7 @@ export function useSaveAiConfig() {
         queryClient.invalidateQueries({ queryKey: tuulikQueryKeys.aiConfig() }),
         queryClient.invalidateQueries({ queryKey: tuulikQueryKeys.aiRoutingStatus() }),
         queryClient.invalidateQueries({ queryKey: tuulikQueryKeys.notificationPolicy() }),
+        queryClient.invalidateQueries({ queryKey: tuulikQueryKeys.distillationRunsAll() }),
       ]);
     },
   });

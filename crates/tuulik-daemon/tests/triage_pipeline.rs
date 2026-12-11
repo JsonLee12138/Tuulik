@@ -13,9 +13,9 @@ use tuulik_ai::{
     StructuredPromptResponse,
 };
 use tuulik_core::{
-    AuthMode, NewAccount, NewCorrectionMemory, NewMessageRecord, NewRule,
-    RuleMatchType, RuleSource, SyncStatus, TriageSource, TuulikService,
-    Urgency,
+    AuthMode, CreateCategoryRequest, NewAccount, NewCorrectionMemory,
+    NewMessageRecord, NewRule, RuleMatchType, RuleSource, SyncStatus,
+    TriageSource, TuulikService, UpdateUserProfilePromptRequest, Urgency,
 };
 use tuulik_daemon::{
     BellDispatchSink, DaemonEvent, DaemonEventBus, TriagePipeline,
@@ -546,6 +546,8 @@ struct BatchGenerativeSlot {
     serial_calls: AtomicUsize,
     canned_json: Mutex<String>,
     cancel_on_call: bool,
+    last_system: Mutex<Option<String>>,
+    last_user: Mutex<Option<String>>,
 }
 
 impl BatchGenerativeSlot {
@@ -555,6 +557,8 @@ impl BatchGenerativeSlot {
             serial_calls: AtomicUsize::new(0),
             canned_json: Mutex::new(canned_json.to_owned()),
             cancel_on_call,
+            last_system: Mutex::new(None),
+            last_user: Mutex::new(None),
         }
     }
 }
@@ -576,10 +580,14 @@ impl GenerativeSlot for BatchGenerativeSlot {
 
     fn generate_raw_with_cancel(
         &self,
-        _request: &StructuredPromptRequest,
+        request: &StructuredPromptRequest,
         cancel: &CancelToken,
     ) -> Result<RawPromptResponse, AiError> {
         self.raw_calls.fetch_add(1, Ordering::SeqCst);
+        *self.last_system.lock().expect("lock") =
+            Some(request.system_instruction.clone());
+        (*self.last_user.lock().expect("lock"))
+            .clone_from(&request.pre_rendered_user_prompt);
         if self.cancel_on_call || cancel.is_cancelled() {
             cancel.cancel();
             return Err(AiError::Cancelled);
@@ -854,4 +862,513 @@ async fn batch_triage_retries_omitted_item_once_before_completing() {
             .category_id,
         "work"
     );
+}
+
+#[tokio::test]
+async fn preference_profile_and_memory_bypass_high_confidence_l1_in_single_and_batch_when_l2_available()
+ {
+    let service = TuulikService::new_in_memory().expect("svc").into_shared();
+    // 1. Email covered by manual preference profile (`corp-portal.example`).
+    seed_account_and_msg(
+        &service,
+        "msg-pref-hit",
+        301,
+        "notify@corp-portal.example",
+        "corp-portal.example",
+        "Quarterly budget signoff",
+        "Please approve Q4 budget.",
+    );
+    // 2. Email covered by correction memory (`bank-card.example` + "statement").
+    seed_account_and_msg(
+        &service,
+        "msg-mem-hit",
+        302,
+        "noreply@bank-card.example",
+        "bank-card.example",
+        "Monthly Statement Available",
+        "Your statement is ready.",
+    );
+    // 3. Unrelated email with neither profile mention nor memory match -> uses high-conf L1.
+    seed_account_and_msg(
+        &service,
+        "msg-l1-ok",
+        303,
+        "news@unrelated.example",
+        "unrelated.example",
+        "Design trends 2026",
+        "Weekly design recap.",
+    );
+
+    service
+        .update_user_profile_prompt(&UpdateUserProfilePromptRequest {
+            prompt_text: "- Emails from corp-portal.example about budgets belong to finance.".to_owned(),
+        })
+        .expect("set user profile");
+    service
+        .add_correction_memory_for_triage(&NewCorrectionMemory {
+            id: "mem-bank-stmt".to_owned(),
+            from_email: Some("noreply@bank-card.example".to_owned()),
+            from_domain: "bank-card.example".to_owned(),
+            subject_fingerprint: "monthly statement".to_owned(),
+            user_reason: "Treat bank-card statements as finance".to_owned(),
+            target_category_id: "finance".to_owned(),
+            target_urgency: Some(Urgency::Digest),
+            created_at: 1_700_000_110,
+        })
+        .expect("add correction memory");
+
+    let l1_high_conf = Arc::new(StubDecisionSlot {
+        result: Ok(DecisionOutput {
+            category_id: "newsletter".to_owned(),
+            urgency: Urgency::Silent,
+            merge_eligible: false,
+            is_spam: false,
+            is_verification: false,
+            confidence: 0.99,
+            latency_ms: 3,
+            provider_name: "laya-stub".to_owned(),
+            prompt_tokens: 0,
+            completion_tokens: 0,
+        }),
+        calls: AtomicUsize::new(0),
+    });
+    let gen_single = Arc::new(CapturingGenerativeSlot::new(false));
+    let pipeline_single = TriagePipeline::new(
+        service.clone(),
+        Arc::new(RecordingBellSink::default()),
+    )
+    .with_router(Arc::new(AiRouter::new(
+        Some(l1_high_conf.clone()),
+        gen_single.clone(),
+        0.85,
+    )));
+
+    // Single path: `msg-pref-hit` bypasses L1 0.99 confidence and reaches L2.
+    let snap_pref = service
+        .get_message_for_triage("msg-pref-hit")
+        .expect("get")
+        .expect("snap");
+    let out_pref = pipeline_single
+        .triage_message_async(&snap_pref, false)
+        .await
+        .expect("triage pref");
+    assert_eq!(out_pref.source, TriageSource::L2Llm);
+    assert_eq!(out_pref.category_id, "finance");
+    assert_eq!(l1_high_conf.calls.load(Ordering::SeqCst), 0);
+    assert_eq!(gen_single.calls.load(Ordering::SeqCst), 1);
+
+    // Single path: `msg-l1-ok` still short-circuits via L1.
+    let snap_l1 = service
+        .get_message_for_triage("msg-l1-ok")
+        .expect("get")
+        .expect("snap");
+    let out_l1 = pipeline_single
+        .triage_message_async(&snap_l1, false)
+        .await
+        .expect("triage l1");
+    assert_eq!(out_l1.source, TriageSource::L1Decision);
+    assert_eq!(l1_high_conf.calls.load(Ordering::SeqCst), 1);
+
+    // Batch path: both `msg-pref-hit` and `msg-mem-hit` bypass L1 into Batch L2,
+    // while `msg-l1-ok` hits L1 in Pass 1.
+    let batch_gen = Arc::new(BatchGenerativeSlot::new(
+        r#"{"items":[
+            {"id":"msg-pref-hit","categoryId":"finance","urgency":"digest","confidence":0.95},
+            {"id":"msg-mem-hit","categoryId":"finance","urgency":"digest","confidence":0.96}
+        ]}"#,
+        false,
+    ));
+    let l1_batch = Arc::new(StubDecisionSlot {
+        result: Ok(DecisionOutput {
+            category_id: "newsletter".to_owned(),
+            urgency: Urgency::Silent,
+            merge_eligible: false,
+            is_spam: false,
+            is_verification: false,
+            confidence: 0.99,
+            latency_ms: 3,
+            provider_name: "laya-stub".to_owned(),
+            prompt_tokens: 0,
+            completion_tokens: 0,
+        }),
+        calls: AtomicUsize::new(0),
+    });
+    let pipeline_batch = TriagePipeline::new(
+        service.clone(),
+        Arc::new(RecordingBellSink::default()),
+    )
+    .with_router(Arc::new(AiRouter::new(
+        Some(l1_batch.clone()),
+        batch_gen.clone(),
+        0.85,
+    )));
+    let snaps: Vec<_> = ["msg-pref-hit", "msg-mem-hit", "msg-l1-ok"]
+        .into_iter()
+        .map(|id| {
+            service
+                .get_triage_snapshot_by_id(id)
+                .expect("load")
+                .expect("snap")
+        })
+        .collect();
+    let cancel = CancelToken::new();
+    let (processed, succeeded, failed, cancelled) = pipeline_batch
+        .triage_messages_batch(&snaps, &cancel, |_, _, _| {})
+        .await;
+    assert!(!cancelled);
+    assert_eq!((processed, succeeded, failed), (3, 3, 0));
+    assert_eq!(l1_batch.calls.load(Ordering::SeqCst), 1);
+    assert_eq!(batch_gen.raw_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        service
+            .get_message_for_triage("msg-mem-hit")
+            .expect("get")
+            .expect("some")
+            .triage_source,
+        TriageSource::L2Llm
+    );
+}
+
+#[tokio::test]
+async fn batch_l2_request_cleans_html_style_and_includes_subject_pattern_user_note_and_all_categories()
+ {
+    let service = TuulikService::new_in_memory().expect("svc").into_shared();
+    seed_account_and_msg(
+        &service,
+        "msg-clean-1",
+        401,
+        "alerts@vendor.example",
+        "vendor.example",
+        "Security Login Alert",
+        "<html><head><style>.hero{color:red;font-size:14px;}</style></head><body><p>New sign-in detected from Chrome on macOS.</p></body></html>",
+    );
+    service
+        .add_correction_memory_for_triage(&NewCorrectionMemory {
+            id: "mem-clean-1".to_owned(),
+            from_email: Some("alerts@vendor.example".to_owned()),
+            from_domain: "vendor.example".to_owned(),
+            subject_fingerprint: "security login alert".to_owned(),
+            user_reason: "Always classify login alerts as verification"
+                .to_owned(),
+            target_category_id: "verification".to_owned(),
+            target_urgency: Some(Urgency::Instant),
+            created_at: 1_700_000_200,
+        })
+        .expect("seed mem");
+
+    let batch_gen = Arc::new(BatchGenerativeSlot::new(
+        r#"{"items":[{"id":"msg-clean-1","categoryId":"verification","urgency":"instant","confidence":0.97}]}"#,
+        false,
+    ));
+    let pipeline = TriagePipeline::new(
+        service.clone(),
+        Arc::new(RecordingBellSink::default()),
+    )
+    .with_router(Arc::new(AiRouter::new(None, batch_gen.clone(), 0.85)));
+
+    let snap = service
+        .get_triage_snapshot_by_id("msg-clean-1")
+        .expect("get")
+        .expect("snap");
+    let cancel = CancelToken::new();
+    let (_p, s, f, c) = pipeline
+        .triage_messages_batch(&[snap], &cancel, |_, _, _| {})
+        .await;
+    assert!(!c);
+    assert_eq!((s, f), (1, 0));
+
+    let sys = batch_gen
+        .last_system
+        .lock()
+        .expect("lock")
+        .clone()
+        .expect("sys captured");
+    let user = batch_gen
+        .last_user
+        .lock()
+        .expect("lock")
+        .clone()
+        .expect("user captured");
+    assert!(sys.contains("subject=\"security login alert\""));
+    assert!(
+        sys.contains("note=\"Always classify login alerts as verification\"")
+    );
+    assert!(sys.contains("- `promo`"));
+    assert!(sys.contains("- `verification`"));
+    assert!(user.contains("New sign-in detected from Chrome on macOS."));
+    assert!(!user.contains("font-size:14px"));
+    assert!(!user.contains("<style>"));
+}
+
+#[tokio::test]
+async fn batch_triage_preserves_existing_category_on_l2_failure_and_surfaces_last_error()
+ {
+    struct FailingL2Slot;
+
+    impl GenerativeSlot for FailingL2Slot {
+        fn provider_name(&self) -> &'static str {
+            "failing-l2-stub"
+        }
+
+        fn generate_structured(
+            &self,
+            _request: &StructuredPromptRequest,
+        ) -> Result<StructuredPromptResponse, AiError> {
+            unreachable!()
+        }
+
+        fn generate_raw_with_cancel(
+            &self,
+            _request: &StructuredPromptRequest,
+            _cancel: &CancelToken,
+        ) -> Result<RawPromptResponse, AiError> {
+            Err(AiError::ResponseTruncated {
+                provider: "failing-l2-stub".to_owned(),
+                finish_reason: "length".to_owned(),
+                reasoning_only: true,
+            })
+        }
+
+        fn list_models(&self) -> Result<Vec<DiscoveredModel>, AiError> {
+            Ok(Vec::new())
+        }
+
+        fn benchmark_latency(
+            &self,
+            model_id: &str,
+        ) -> Result<ModelLatencyResult, AiError> {
+            Ok(ModelLatencyResult {
+                model_id: model_id.to_owned(),
+                latency_ms: 10,
+            })
+        }
+    }
+
+    let service = TuulikService::new_in_memory().expect("svc").into_shared();
+    seed_account_and_msg(
+        &service,
+        "msg-preserve-1",
+        501,
+        "promo@shop.example",
+        "shop.example",
+        "Flash Sale",
+        "Save 30%",
+    );
+    // Give message an existing real L2 classification (`promo`, 1 record).
+    service
+        .apply_triage_result(&tuulik_core::TriagePersistenceUpdate {
+            message_id: "msg-preserve-1".to_owned(),
+            account_id: "acc-1".to_owned(),
+            from_email: "promo@shop.example".to_owned(),
+            from_domain: "shop.example".to_owned(),
+            subject_fingerprint: "flash sale".to_owned(),
+            category_id: "promo".to_owned(),
+            urgency: Urgency::Silent,
+            merge_eligible: true,
+            source: TriageSource::L2Llm,
+            rule_id: None,
+            model_id: Some("prior".to_owned()),
+            confidence: 0.94,
+            ai_summary: None,
+            extracted_otp: None,
+            latency_ms: 50,
+            prompt_tokens: 10,
+            completion_tokens: 10,
+            created_at: 1_700_000_200,
+        })
+        .expect("prior classify");
+
+    let pipeline = TriagePipeline::new(
+        service.clone(),
+        Arc::new(RecordingBellSink::default()),
+    )
+    .with_router(Arc::new(AiRouter::new(
+        None,
+        Arc::new(FailingL2Slot),
+        0.85,
+    )));
+
+    let snap = service
+        .get_triage_snapshot_by_id("msg-preserve-1")
+        .expect("load")
+        .expect("snap");
+    let cancel = CancelToken::new();
+    let outcome = pipeline
+        .triage_messages_batch_with_diagnostics(&[snap], &cancel, |_, _, _| {})
+        .await;
+    assert_eq!(
+        (outcome.processed, outcome.succeeded, outcome.failed),
+        (1, 0, 1)
+    );
+    assert!(
+        outcome
+            .last_error
+            .as_deref()
+            .is_some_and(|e| e.contains("truncated"))
+    );
+
+    let after = service
+        .get_message_for_triage("msg-preserve-1")
+        .expect("get")
+        .expect("exists");
+    assert_eq!(after.category_id, "promo");
+    assert_eq!(after.triage_source, TriageSource::L2Llm);
+    assert_eq!(
+        service
+            .count_analysis_records_for_message("msg-preserve-1")
+            .expect("count"),
+        1
+    );
+}
+
+#[tokio::test]
+async fn batch_triage_bisects_failing_chunk_and_resolves_custom_category_by_name()
+ {
+    struct BisectAndCustomSlot {
+        calls: AtomicUsize,
+        captured_systems: Mutex<Vec<String>>,
+        captured_users: Mutex<Vec<String>>,
+    }
+
+    impl GenerativeSlot for BisectAndCustomSlot {
+        fn provider_name(&self) -> &'static str {
+            "bisect-custom-stub"
+        }
+
+        fn generate_structured(
+            &self,
+            _request: &StructuredPromptRequest,
+        ) -> Result<StructuredPromptResponse, AiError> {
+            unreachable!()
+        }
+
+        fn generate_raw_with_cancel(
+            &self,
+            request: &StructuredPromptRequest,
+            _cancel: &CancelToken,
+        ) -> Result<RawPromptResponse, AiError> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            self.captured_systems
+                .lock()
+                .expect("lock")
+                .push(request.system_instruction.clone());
+            let user =
+                request.pre_rendered_user_prompt.clone().unwrap_or_default();
+            self.captured_users.lock().expect("lock").push(user.clone());
+
+            // Fail whenever `msg-bad` appears alongside another message,
+            // forcing bisection down to singletons.
+            if user.contains("msg-bad") && user.contains("msg-good") {
+                return Err(AiError::ResponseTruncated {
+                    provider: "bisect-custom-stub".to_owned(),
+                    finish_reason: "length".to_owned(),
+                    reasoning_only: true,
+                });
+            }
+            if user.contains("msg-bad") {
+                return Err(AiError::ResponseTruncated {
+                    provider: "bisect-custom-stub".to_owned(),
+                    finish_reason: "length".to_owned(),
+                    reasoning_only: true,
+                });
+            }
+            // Return custom category by display name `"github发布通知"` to
+            // exercise name->id resolution too!
+            Ok(RawPromptResponse {
+                raw_text: r#"{"items":[{"id":"msg-good","categoryId":"github发布通知","urgency":"digest","confidence":0.95}]}"#.to_owned(),
+                prompt_tokens: 80,
+                completion_tokens: 20,
+                latency_ms: 40,
+            })
+        }
+
+        fn list_models(&self) -> Result<Vec<DiscoveredModel>, AiError> {
+            Ok(Vec::new())
+        }
+
+        fn benchmark_latency(
+            &self,
+            model_id: &str,
+        ) -> Result<ModelLatencyResult, AiError> {
+            Ok(ModelLatencyResult {
+                model_id: model_id.to_owned(),
+                latency_ms: 15,
+            })
+        }
+    }
+
+    let service = TuulikService::new_in_memory().expect("svc").into_shared();
+    seed_account_and_msg(
+        &service,
+        "msg-good",
+        601,
+        "notifications@github.com",
+        "github.com",
+        "[Repo] Run failed: CI",
+        "https://github.com/org/repo/actions/runs/123456789012345678901234567890123456789012345678901234567890 workflow failed.",
+    );
+    seed_account_and_msg(
+        &service,
+        "msg-bad",
+        602,
+        "other@example.com",
+        "example.com",
+        "Poison pill",
+        "Difficult email body",
+    );
+    let custom = service
+        .create_category(&CreateCategoryRequest {
+            id: Some("cat-custom-gh".to_owned()),
+            name: "github发布通知".to_owned(),
+            description_prompt: "github的cicd通知".to_owned(),
+            default_urgency: Urgency::Digest,
+            default_merge: Some(true),
+            color_token: Some("sky".to_owned()),
+            sort_order: Some(90),
+        })
+        .expect("custom cat");
+
+    let slot = Arc::new(BisectAndCustomSlot {
+        calls: AtomicUsize::new(0),
+        captured_systems: Mutex::new(Vec::new()),
+        captured_users: Mutex::new(Vec::new()),
+    });
+    let pipeline = TriagePipeline::new(
+        service.clone(),
+        Arc::new(RecordingBellSink::default()),
+    )
+    .with_router(Arc::new(AiRouter::new(None, slot.clone(), 0.85)));
+
+    let snaps = vec![
+        service
+            .get_triage_snapshot_by_id("msg-good")
+            .expect("get")
+            .expect("some"),
+        service
+            .get_triage_snapshot_by_id("msg-bad")
+            .expect("get")
+            .expect("some"),
+    ];
+    let cancel = CancelToken::new();
+    let outcome = pipeline
+        .triage_messages_batch_with_diagnostics(&snaps, &cancel, |_, _, _| {})
+        .await;
+    assert_eq!(
+        (outcome.processed, outcome.succeeded, outcome.failed),
+        (2, 1, 1)
+    );
+    assert_eq!(slot.calls.load(Ordering::SeqCst), 3);
+
+    let good_after = service
+        .get_message_for_triage("msg-good")
+        .expect("get")
+        .expect("exists");
+    assert_eq!(good_after.category_id, custom.id);
+    assert_eq!(good_after.triage_source, TriageSource::L2Llm);
+
+    let sys = &slot.captured_systems.lock().expect("lock")[0];
+    assert!(sys.contains("[CUSTOM]"));
+    assert!(sys.contains("Category Specificity Rule"));
+    let user = &slot.captured_users.lock().expect("lock")[0];
+    assert!(user.contains("[link:github.com]"));
 }

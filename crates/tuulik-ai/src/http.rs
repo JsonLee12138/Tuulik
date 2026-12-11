@@ -32,8 +32,20 @@ use crate::error::AiError;
 /// Hard response body ceiling (`2 MiB`) to prevent OOM on misbehaving servers.
 pub const MAX_HTTP_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
 
-/// Default request timeout for AI provider calls (`20s`).
+/// Default request timeout for short AI control-plane RPCs (`20s`).
 pub const DEFAULT_AI_HTTP_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// Default TCP/TLS connect timeout for AI inference requests (`60s`, aligned
+/// with Ruum `DEFAULT_CLOUD_CONNECT_TIMEOUT`).
+pub const DEFAULT_AI_CONNECT_TIMEOUT: Duration = Duration::from_mins(1);
+
+/// Default per-read stream idle watchdog for AI inference requests (`300s`,
+/// aligned with Codex `DEFAULT_STREAM_IDLE_TIMEOUT_MS` and Ruum CLI timeout).
+///
+/// Every received byte or SSE/NDJSON chunk resets this watchdog, with no total
+/// wall-clock timeout so slow self-hosted reasoning models are never killed
+/// mid-generation.
+pub const DEFAULT_AI_STREAM_IDLE_TIMEOUT: Duration = Duration::from_mins(5);
 
 /// Cooperative cancellation token shared across async AI HTTP and CLI calls.
 #[derive(Clone, Default)]
@@ -85,7 +97,16 @@ impl CancelToken {
 /// Security and timeout policy for an AI HTTP request.
 #[derive(Clone, Copy, Debug)]
 pub struct HttpRequestPolicy {
+    /// Total wall-clock timeout used when [`Self::idle_timeout`] is `None`
+    /// (short control-plane RPCs, model listings, sidecar calls).
     pub timeout: Duration,
+    /// Optional TCP/TLS/write connect-phase timeout when using phased streaming
+    /// timeouts. Defaults to [`DEFAULT_AI_CONNECT_TIMEOUT`].
+    pub connect_timeout: Option<Duration>,
+    /// Optional per-read stream idle watchdog. When `Some`, no total
+    /// wall-clock timeout is applied; instead each read/header wait is bounded
+    /// by this duration and resets on every incoming chunk.
+    pub idle_timeout: Option<Duration>,
     /// When `true`, only `http://` loopback targets (`localhost`, `127.0.0.1`,
     /// `[::1]`) are allowed AND every DNS-resolved IP must satisfy
     /// `IpAddr::is_loopback()`.
@@ -100,6 +121,27 @@ impl Default for HttpRequestPolicy {
     fn default() -> Self {
         Self {
             timeout: DEFAULT_AI_HTTP_TIMEOUT,
+            connect_timeout: None,
+            idle_timeout: None,
+            loopback_only: false,
+            require_https_for_remote: false,
+            max_response_bytes: MAX_HTTP_RESPONSE_BYTES,
+        }
+    }
+}
+
+impl HttpRequestPolicy {
+    /// Phased connect + per-read stream idle watchdog policy with NO total
+    /// wall-clock timeout (suitable for LLM streaming inference).
+    #[must_use]
+    pub const fn streaming_inference(
+        connect_timeout: Duration,
+        idle_timeout: Duration,
+    ) -> Self {
+        Self {
+            timeout: idle_timeout,
+            connect_timeout: Some(connect_timeout),
+            idle_timeout: Some(idle_timeout),
             loopback_only: false,
             require_https_for_remote: false,
             max_response_bytes: MAX_HTTP_RESPONSE_BYTES,
@@ -111,6 +153,8 @@ impl Default for HttpRequestPolicy {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HttpResponse {
     pub status: u16,
+    pub content_type: Option<String>,
+    pub retry_after_ms: Option<u64>,
     pub body: String,
 }
 
@@ -223,8 +267,11 @@ pub fn is_allowed_loopback_hostname(host: &str) -> bool {
         || host == "[::1]"
 }
 
-/// Execute an HTTP/1.1 request with strict timeout, cooperative cancellation,
-/// optional loopback DNS-rebinding defense, and zero automatic redirects.
+/// Execute an HTTP/1.1 request with bounded or phased streaming timeouts.
+///
+/// Applies either total `timeout` (short RPCs) or `connect_timeout` +
+/// per-read `idle_timeout` watchdog with cooperative cancellation, optional
+/// loopback DNS-rebinding defense, and zero redirects.
 pub async fn send_http_request(
     provider: &str,
     method: &str,
@@ -241,6 +288,23 @@ pub async fn send_http_request(
     let (is_https, host, port, path_and_query) =
         parse_and_validate_url(url, policy)?;
 
+    if let Some(idle_timeout) = policy.idle_timeout {
+        return send_http_streaming_inner(
+            provider,
+            method,
+            is_https,
+            &host,
+            port,
+            &path_and_query,
+            headers,
+            body,
+            policy,
+            idle_timeout,
+            cancel,
+        )
+        .await;
+    }
+
     let timeout_ms =
         u64::try_from(policy.timeout.as_millis()).unwrap_or(u64::MAX);
     let io_fut = send_http_inner(
@@ -253,6 +317,7 @@ pub async fn send_http_request(
         headers,
         body,
         policy,
+        cancel,
     );
 
     tokio::select! {
@@ -269,9 +334,9 @@ pub async fn send_http_request(
 
 #[allow(
     clippy::too_many_arguments,
-    reason = "internal HTTP wire helper passes parsed URL parts and policy cleanly"
+    reason = "phased HTTP connect + idle-timeout transport helper passes parsed URL parts cleanly"
 )]
-async fn send_http_inner(
+async fn send_http_streaming_inner(
     provider: &str,
     method: &str,
     is_https: bool,
@@ -281,10 +346,102 @@ async fn send_http_inner(
     headers: &[(&str, &str)],
     body: Option<&[u8]>,
     policy: HttpRequestPolicy,
+    idle_timeout: Duration,
+    cancel: &CancelToken,
 ) -> Result<HttpResponse, AiError> {
-    // Resolve host explicitly so loopback-only endpoints verify EVERY resolved
-    // IP address against `IpAddr::is_loopback()` before dialing (defeating DNS
-    // rebinding / dual-record SSRF bypasses).
+    let connect_limit = policy
+        .connect_timeout
+        .unwrap_or(DEFAULT_AI_CONNECT_TIMEOUT)
+        .max(Duration::from_millis(50));
+    let connect_ms = u64::try_from(connect_limit.as_millis()).unwrap_or(60_000);
+    let request_bytes = {
+        let host_header = format_host_header(host, port, is_https);
+        build_http1_request(
+            method,
+            path_and_query,
+            &host_header,
+            headers,
+            body,
+        )?
+    };
+
+    let raw_response = if is_https {
+        let mut tls = tokio::select! {
+            biased;
+            () = cancel.cancelled() => return Err(AiError::Cancelled),
+            res = tokio::time::timeout(connect_limit, async {
+                let tcp = resolve_and_connect(provider, is_https, host, port, policy).await?;
+                let connect_host = host.trim_start_matches('[').trim_end_matches(']');
+                let connector = build_rustls_connector(provider)?;
+                let server_name = ServerName::try_from(connect_host.to_owned())
+                    .map_err(|err| {
+                        AiError::InvalidConfig(format!(
+                            "invalid TLS server name `{host}`: {err}"
+                        ))
+                    })?;
+                let mut stream = connector.connect(server_name, tcp).await.map_err(|err| {
+                    AiError::Unavailable {
+                        provider: provider.to_owned(),
+                        reason: format!("TLS handshake failed: {err}"),
+                    }
+                })?;
+                write_http_request(provider, &mut stream, &request_bytes).await?;
+                Ok::<_, AiError>(stream)
+            }) => match res {
+                Ok(inner) => inner?,
+                Err(_) => return Err(AiError::Timeout { timeout_ms: connect_ms }),
+            }
+        };
+        read_http1_response_loop(
+            provider,
+            method,
+            &mut tls,
+            policy.max_response_bytes,
+            Some(idle_timeout),
+            cancel,
+        )
+        .await?
+    } else {
+        let mut tcp = tokio::select! {
+            biased;
+            () = cancel.cancelled() => return Err(AiError::Cancelled),
+            res = tokio::time::timeout(connect_limit, async {
+                let mut stream = resolve_and_connect(provider, is_https, host, port, policy).await?;
+                write_http_request(provider, &mut stream, &request_bytes).await?;
+                Ok::<_, AiError>(stream)
+            }) => match res {
+                Ok(inner) => inner?,
+                Err(_) => return Err(AiError::Timeout { timeout_ms: connect_ms }),
+            }
+        };
+        read_http1_response_loop(
+            provider,
+            method,
+            &mut tcp,
+            policy.max_response_bytes,
+            Some(idle_timeout),
+            cancel,
+        )
+        .await?
+    };
+
+    let response = parse_http1_response(&raw_response)?;
+    if (300..=399).contains(&response.status) {
+        return Err(AiError::SecurityRejected(format!(
+            "HTTP redirect ({}) rejected by policy (redirects disabled)",
+            response.status
+        )));
+    }
+    Ok(response)
+}
+
+async fn resolve_and_connect(
+    provider: &str,
+    is_https: bool,
+    host: &str,
+    port: u16,
+    policy: HttpRequestPolicy,
+) -> Result<TcpStream, AiError> {
     let connect_host = host.trim_start_matches('[').trim_end_matches(']');
     let resolved: Vec<SocketAddr> = lookup_host((connect_host, port))
         .await
@@ -314,8 +471,28 @@ async fn send_http_inner(
             "HTTP target `{host}` resolved to a non-loopback IP"
         )));
     }
+    connect_first_addr(provider, &resolved).await
+}
 
-    let mut tcp = connect_first_addr(provider, &resolved).await?;
+#[allow(
+    clippy::too_many_arguments,
+    reason = "internal HTTP wire helper passes parsed URL parts and policy cleanly"
+)]
+async fn send_http_inner(
+    provider: &str,
+    method: &str,
+    is_https: bool,
+    host: &str,
+    port: u16,
+    path_and_query: &str,
+    headers: &[(&str, &str)],
+    body: Option<&[u8]>,
+    policy: HttpRequestPolicy,
+    cancel: &CancelToken,
+) -> Result<HttpResponse, AiError> {
+    let mut tcp =
+        resolve_and_connect(provider, is_https, host, port, policy).await?;
+    let connect_host = host.trim_start_matches('[').trim_end_matches(']');
 
     let host_header = format_host_header(host, port, is_https);
     let request_bytes = build_http1_request(
@@ -347,6 +524,8 @@ async fn send_http_inner(
             &mut tls,
             &request_bytes,
             policy.max_response_bytes,
+            None,
+            cancel,
         )
         .await?
     } else {
@@ -356,6 +535,8 @@ async fn send_http_inner(
             &mut tcp,
             &request_bytes,
             policy.max_response_bytes,
+            None,
+            cancel,
         )
         .await?
     };
@@ -407,11 +588,19 @@ fn build_http1_request(
     headers: &[(&str, &str)],
     body: Option<&[u8]>,
 ) -> Result<Zeroizing<Vec<u8>>, AiError> {
+    let has_accept = headers
+        .iter()
+        .any(|(k, _)| k.eq_ignore_ascii_case("accept"));
+    let default_accept = if has_accept {
+        ""
+    } else {
+        "Accept: application/json\r\n"
+    };
     let mut head = Zeroizing::new(format!(
         "{method} {path_and_query} HTTP/1.1\r\n\
          Host: {host_header}\r\n\
          User-Agent: Tuulik/{}\r\n\
-         Accept: application/json\r\n\
+         {default_accept}\
          Accept-Encoding: identity\r\n\
          Connection: close\r\n",
         env!("CARGO_PKG_VERSION")
@@ -566,15 +755,13 @@ fn framing_satisfied_on_eof(
     }
 }
 
-async fn exchange_http1<S>(
+async fn write_http_request<S>(
     provider: &str,
-    method: &str,
     stream: &mut S,
     request_bytes: &[u8],
-    max_response_bytes: usize,
-) -> Result<Vec<u8>, AiError>
+) -> Result<(), AiError>
 where
-    S: AsyncRead + AsyncWrite + Unpin,
+    S: AsyncWrite + Unpin,
 {
     stream.write_all(request_bytes).await.map_err(|err| {
         AiError::Unavailable {
@@ -586,12 +773,69 @@ where
         provider: provider.to_owned(),
         reason: format!("HTTP request flush failed: {err}"),
     })?;
+    Ok(())
+}
 
+async fn exchange_http1<S>(
+    provider: &str,
+    method: &str,
+    stream: &mut S,
+    request_bytes: &[u8],
+    max_response_bytes: usize,
+    idle_timeout: Option<Duration>,
+    cancel: &CancelToken,
+) -> Result<Vec<u8>, AiError>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    write_http_request(provider, stream, request_bytes).await?;
+    read_http1_response_loop(
+        provider,
+        method,
+        stream,
+        max_response_bytes,
+        idle_timeout,
+        cancel,
+    )
+    .await
+}
+
+async fn read_http1_response_loop<S>(
+    provider: &str,
+    method: &str,
+    stream: &mut S,
+    max_response_bytes: usize,
+    idle_timeout: Option<Duration>,
+    cancel: &CancelToken,
+) -> Result<Vec<u8>, AiError>
+where
+    S: AsyncRead + Unpin,
+{
     let mut raw = Vec::new();
     let mut buf = [0_u8; 4096];
     let mut header_end: Option<(usize, BodyFraming)> = None;
     loop {
-        let n = match stream.read(&mut buf).await {
+        let read_res = if let Some(idle) = idle_timeout {
+            let idle_ms = u64::try_from(idle.as_millis()).unwrap_or(300_000);
+            tokio::select! {
+                biased;
+                () = cancel.cancelled() => return Err(AiError::Cancelled),
+                res = tokio::time::timeout(idle, stream.read(&mut buf)) => {
+                    match res {
+                        Ok(r) => r,
+                        Err(_) => return Err(AiError::Timeout { timeout_ms: idle_ms }),
+                    }
+                }
+            }
+        } else {
+            tokio::select! {
+                biased;
+                () = cancel.cancelled() => return Err(AiError::Cancelled),
+                res = stream.read(&mut buf) => res,
+            }
+        };
+
+        let n = match read_res {
             Ok(0) => break,
             Ok(n) => n,
             Err(err)
@@ -599,6 +843,12 @@ where
                     && framing_satisfied_on_eof(&raw, header_end) =>
             {
                 break;
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::UnexpectedEof => {
+                return Err(AiError::StreamDisconnected {
+                    provider: provider.to_owned(),
+                    reason: format!("HTTP stream hit unexpected EOF: {err}"),
+                });
             }
             Err(err) => {
                 return Err(AiError::Unavailable {
@@ -649,12 +899,38 @@ where
         }
     }
 
-    if let Some((body_start, BodyFraming::ContentLength(expected))) = header_end
-        && raw.len().saturating_sub(body_start) < expected
-    {
-        return Err(AiError::InvalidResponse(
-            "truncated HTTP response body".to_owned(),
-        ));
+    if let Some((body_start, framing)) = header_end {
+        match framing {
+            BodyFraming::ContentLength(expected)
+                if raw.len().saturating_sub(body_start) < expected =>
+            {
+                return Err(AiError::StreamDisconnected {
+                    provider: provider.to_owned(),
+                    reason:
+                        "truncated HTTP response body before Content-Length"
+                            .to_owned(),
+                });
+            }
+            BodyFraming::Chunked
+                if !is_chunked_body_complete(&raw[body_start..])? =>
+            {
+                return Err(AiError::StreamDisconnected {
+                    provider: provider.to_owned(),
+                    reason: "chunked HTTP stream closed before terminator"
+                        .to_owned(),
+                });
+            }
+            BodyFraming::Empty
+            | BodyFraming::UntilEof
+            | BodyFraming::ContentLength(_)
+            | BodyFraming::Chunked => {}
+        }
+    } else if raw.is_empty() {
+        return Err(AiError::StreamDisconnected {
+            provider: provider.to_owned(),
+            reason: "connection closed before HTTP headers were received"
+                .to_owned(),
+        });
     }
 
     Ok(raw)
@@ -718,12 +994,27 @@ fn parse_http1_response(raw: &[u8]) -> Result<HttpResponse, AiError> {
             ))
         })?;
 
-    let is_chunked = lines.any(|line| {
-        line.split_once(':').is_some_and(|(k, v)| {
-            k.trim().eq_ignore_ascii_case("transfer-encoding")
-                && v.to_ascii_lowercase().contains("chunked")
-        })
-    });
+    let mut is_chunked = false;
+    let mut content_type: Option<String> = None;
+    let mut retry_after_ms: Option<u64> = None;
+    for line in lines {
+        let Some((name, value)) = line.split_once(':') else {
+            continue;
+        };
+        let k = name.trim();
+        let v = value.trim();
+        if k.eq_ignore_ascii_case("transfer-encoding")
+            && v.to_ascii_lowercase().contains("chunked")
+        {
+            is_chunked = true;
+        } else if k.eq_ignore_ascii_case("content-type") && !v.is_empty() {
+            content_type = Some(v.to_owned());
+        } else if k.eq_ignore_ascii_case("retry-after")
+            && let Ok(secs) = v.parse::<u64>()
+        {
+            retry_after_ms = Some(secs.saturating_mul(1_000));
+        }
+    }
 
     let decoded = if is_chunked {
         decode_chunked_body(body_bytes)?
@@ -734,7 +1025,12 @@ fn parse_http1_response(raw: &[u8]) -> Result<HttpResponse, AiError> {
     let body = String::from_utf8(decoded).map_err(|_| {
         AiError::InvalidResponse("non-UTF-8 HTTP response body".to_owned())
     })?;
-    Ok(HttpResponse { status, body })
+    Ok(HttpResponse {
+        status,
+        content_type,
+        retry_after_ms,
+        body,
+    })
 }
 
 fn decode_chunked_body(mut input: &[u8]) -> Result<Vec<u8>, AiError> {

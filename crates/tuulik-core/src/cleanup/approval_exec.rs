@@ -6,12 +6,18 @@ use std::collections::BTreeMap;
 use rusqlite::{OptionalExtension, params};
 use uuid::Uuid;
 
+use super::dto::{
+    BatchApprovalItemResultDto, BatchApprovalResultStatus, CleanupAction,
+    MessageUnsubscribeInfo, MutationAction, UnsubscribeSenderResponseDto,
+    UnsubscribeStatus,
+};
 use super::guard::{MessageProtectionCheck, evaluate_message_protections_tx};
 use super::outbox::{
     CategoryDeleteApprovalPayload, CategoryUpdateApprovalPayload,
     ExpungeCleanupApprovalPayload, McpHighRiskUnsubscribePayload,
     compute_mutation_idempotency_key, enqueue_mutation_on_tx,
 };
+use crate::analytics::MessageBehaviorAction;
 use crate::distillation::DistillationApprovalPayload;
 use crate::domain::{
     ApprovalKind, ApprovalSource, ApprovalStatus, RuleMatchType, RuleSource,
@@ -19,11 +25,6 @@ use crate::domain::{
 };
 use crate::dto::{
     ApprovalDecisionDto, DeleteCategoryRequest, UpdateCategoryRequest,
-};
-use crate::dto_phase3b_4a::{
-    BatchApprovalItemResultDto, BatchApprovalResultStatus, CleanupAction,
-    MessageBehaviorAction, MessageUnsubscribeInfo, MutationAction,
-    UnsubscribeSenderResponseDto, UnsubscribeStatus,
 };
 use crate::error::CoreError;
 use crate::service::format_unix_rfc3339;

@@ -56,7 +56,9 @@ use tuulik_core::{
     TraySyncSummaryDto, TriageAllMessagesRequest, TriageAllMessagesResponseDto,
     TriageMarkScope, TriggerAccountSyncRequest, TriggerSyncResponseDto,
     UndoAuditActionResponseDto, UnsubscribeSenderResponseDto,
-    UpdateAccountRequest, UpdateCategoryRequest, Urgency,
+    UpdateAccountRequest, UpdateCategoryRequest,
+    UpdateUserProfilePromptRequest, UpdateUserProfilePromptResponseDto,
+    Urgency,
 };
 
 use crate::cli_install::{
@@ -199,8 +201,9 @@ impl AppState {
     pub fn detect_mail_provider(
         &self,
         email: &str,
+        provider_id: Option<&str>,
     ) -> Result<ProviderDetectionDto, String> {
-        self.bridge.detect_mail_provider(email)
+        self.bridge.detect_mail_provider(email, provider_id)
     }
 
     pub fn create_account(
@@ -386,6 +389,15 @@ impl AppState {
         run_id: &str,
     ) -> Result<RollbackDistillationRunResponseDto, String> {
         self.bridge.rollback_distillation_run(run_id)
+    }
+
+    pub fn update_user_profile_prompt(
+        &self,
+        prompt_text: String,
+    ) -> Result<UpdateUserProfilePromptResponseDto, String> {
+        self.bridge.update_user_profile_prompt(
+            &UpdateUserProfilePromptRequest { prompt_text },
+        )
     }
 
     pub fn plan_cleanup(
@@ -768,7 +780,7 @@ pub(crate) async fn copy_credential_secret_with_state(
 
 /// Phase 2 Contract #1: `detect_mail_provider`.
 ///
-/// Matches frontend `invoke('detect_mail_provider', { email })`.
+/// Matches frontend `invoke('detect_mail_provider', { email, providerId? })`.
 #[tauri::command]
 #[allow(
     clippy::needless_pass_by_value,
@@ -777,9 +789,13 @@ pub(crate) async fn copy_credential_secret_with_state(
 pub async fn detect_mail_provider(
     state: State<'_, AppState>,
     email: String,
+    provider_id: Option<String>,
 ) -> Result<ProviderDetectionDto, String> {
     let bridge = state.bridge.clone();
-    run_blocking_ipc(bridge, move |b| b.detect_mail_provider(&email)).await
+    run_blocking_ipc(bridge, move |b| {
+        b.detect_mail_provider(&email, provider_id.as_deref())
+    })
+    .await
 }
 
 /// Phase 2 Contract #2: `create_account`.
@@ -1460,6 +1476,23 @@ pub async fn rollback_distillation_run(
         .await
 }
 
+/// Update (or clear) the active user preference profile prompt manually.
+///
+/// Matches frontend `invoke('update_user_profile_prompt', { promptText })`.
+#[tauri::command]
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "Tauri command macro injects tauri::State<'_, AppState> by value"
+)]
+pub async fn update_user_profile_prompt(
+    state: State<'_, AppState>,
+    prompt_text: String,
+) -> Result<UpdateUserProfilePromptResponseDto, String> {
+    let req = UpdateUserProfilePromptRequest { prompt_text };
+    let bridge = state.bridge.clone();
+    run_blocking_ipc(bridge, move |b| b.update_user_profile_prompt(&req)).await
+}
+
 /// Phase 4A Contract #6: `plan_cleanup`.
 ///
 /// Matches frontend `invoke('plan_cleanup', { scope, accountId?, categoryId?,
@@ -1683,22 +1716,27 @@ pub async fn test_account_connection(
 #[tauri::command]
 #[allow(
     clippy::needless_pass_by_value,
-    reason = "Tauri command macro injects arguments and tauri::State by value"
+    clippy::too_many_arguments,
+    reason = "Tauri v2 flat camelCase command signature matches frontend contract"
 )]
 pub async fn start_oauth_login(
     state: State<'_, AppState>,
-    provider_id: String,
+    provider_id: Option<String>,
+    account_id: Option<String>,
     email_hint: Option<String>,
     client_id_override: Option<String>,
     client_secret_override: Option<String>,
     session_id: Option<String>,
+    open_browser: Option<bool>,
 ) -> Result<StartOAuthLoginResponseDto, String> {
     let req = StartOAuthLoginRequest {
-        provider_id,
+        provider_id: provider_id.unwrap_or_default(),
+        account_id,
         email_hint,
         client_id_override,
         client_secret_override,
         session_id,
+        open_browser,
     };
     let bridge = state.bridge.clone();
     run_blocking_ipc(bridge, move |b| {

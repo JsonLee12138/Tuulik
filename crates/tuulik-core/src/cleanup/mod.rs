@@ -4,10 +4,21 @@
 
 pub mod approval_exec;
 pub mod audit;
+pub mod dto;
 pub mod guard;
 pub mod outbox;
 
 pub use self::approval_exec::PreparedMcpUnsubscribe;
+pub use self::dto::{
+    BatchApprovalItemResultDto, BatchApprovalResultStatus, CleanupAction,
+    CleanupExecutionStatus, CleanupMessageErrorDto, CleanupPlanDto,
+    CleanupScope, CleanupSenderCountDto, ExecuteCleanupRequest,
+    ExecuteCleanupResponseDto, MessageUnsubscribeInfo, MutationAction,
+    MutationQueueItem, MutationStatus, NewWhitelistEntry, PlanCleanupRequest,
+    ResolveApprovalBatchRequest, ResolveApprovalBatchResponseDto,
+    UnsubscribeMethod, UnsubscribeSenderRequest, UnsubscribeSenderResponseDto,
+    UnsubscribeStatus, WhitelistEntryDto, WhitelistMatchType,
+};
 pub use self::guard::{MessageProtectionCheck, is_sender_whitelisted};
 pub use self::outbox::{
     DEFAULT_MUTATION_MAX_RETRIES, McpHighRiskUnsubscribePayload,

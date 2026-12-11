@@ -237,6 +237,15 @@ impl BrowserOpener for OsBrowserOpener {
 }
 
 /// Production [`OAuthLoginRunner`] binding a `127.0.0.1:0` PKCE callback
+struct NoopBrowserOpener;
+
+impl BrowserOpener for NoopBrowserOpener {
+    fn open_url(&self, _url: &str) -> Result<(), MailError> {
+        Ok(())
+    }
+}
+
+/// Interactive desktop `OAuth2` PKCE login runner binding a loopback callback
 /// server, opening the system browser, and exchanging the authorization code.
 #[derive(Clone)]
 pub struct LiveOAuthLoginRunner {
@@ -388,9 +397,17 @@ impl LiveOAuthLoginRunner {
             }
         };
 
+        let noop_opener = NoopBrowserOpener;
+        let browser_opener: &dyn BrowserOpener =
+            if req.open_browser == Some(false) {
+                &noop_opener
+            } else {
+                self.browser_opener.as_ref()
+            };
+
         let outcome = run_oauth_pkce_loopback_flow_with_hooks(
             self.http.as_ref(),
-            self.browser_opener.as_ref(),
+            browser_opener,
             provider_id,
             &client_id,
             client_secret.clone(),
