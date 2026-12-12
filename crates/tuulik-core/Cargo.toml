@@ -12,6 +12,7 @@ aes-gcm.workspace = true
 ammonia.workspace = true
 base64.workspace = true
 chrono.workspace = true
+cssparser.workspace = true
 hmac.workspace = true
 rand_core.workspace = true
 rusqlite.workspace = true

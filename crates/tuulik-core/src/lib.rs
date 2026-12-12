@@ -19,6 +19,7 @@ pub mod dto;
 pub mod error;
 pub mod mcp;
 pub mod sanitizer;
+mod sanitizer_css;
 pub mod service;
 pub mod storage;
 pub mod triage;
@@ -175,9 +176,11 @@ pub use mcp::{
     dispatch_storage_mcp_tool_with_gui,
 };
 pub use sanitizer::{
-    SanitizedHtmlResult, render_plaintext_as_email_document,
+    EmailRenderTheme, SanitizedHtmlResult, render_plaintext_as_email_document,
+    render_plaintext_as_email_document_with_theme,
     render_plaintext_as_html_fragment, render_sandboxed_email_document,
-    sanitize_email_html,
+    render_sandboxed_email_document_with_theme, sanitize_email_html,
+    wrap_email_document_with_theme,
 };
 pub use service::{ServiceRuntimeInfo, TuulikService, validate_message_id};
 pub use storage::{

@@ -1577,25 +1577,53 @@ async fn persist_and_publish_slice(
 
     let persist_service = ctx.service.clone();
     let persist_acc_id = account.id.clone();
-    let (ingested, sync_ts) = tokio::task::spawn_blocking(move || {
-        persist_sync_batch_with_role(
-            &persist_service,
-            &persist_acc_id,
-            &batch,
-            explicit_role,
-        )
-    })
-    .await
-    .map_err(|err| {
-        MailError::Transport(format!("persist batch task failed: {err}"))
-    })?
-    .map_err(MailError::from)?;
+    let check_folder = folder_name.to_owned();
+    let candidate_uids: Vec<u32> =
+        if !newly_arrived.is_empty() && !uid_validity_reset {
+            newly_arrived
+                .iter()
+                .map(|e| e.remote_uid)
+                .filter(|&u| u > 0)
+                .collect()
+        } else {
+            Vec::new()
+        };
+    let (ingested, sync_ts, existing_uids) =
+        tokio::task::spawn_blocking(move || {
+            let existing_uids = if candidate_uids.is_empty() {
+                std::collections::HashSet::new()
+            } else {
+                persist_service.list_existing_uids_in_folder(
+                    &persist_acc_id,
+                    &check_folder,
+                    &candidate_uids,
+                )?
+            };
+            let (ingested, sync_ts) = persist_sync_batch_with_role(
+                &persist_service,
+                &persist_acc_id,
+                &batch,
+                explicit_role,
+            )?;
+            Ok::<_, tuulik_core::CoreError>((ingested, sync_ts, existing_uids))
+        })
+        .await
+        .map_err(|err| {
+            MailError::Transport(format!("persist batch task failed: {err}"))
+        })?
+        .map_err(MailError::from)?;
 
-    if !newly_arrived.is_empty() || uid_validity_reset {
+    let effective_newly_arrived: Vec<FetchedEnvelope> = newly_arrived
+        .iter()
+        .filter(|e| !existing_uids.contains(&e.remote_uid))
+        .cloned()
+        .collect();
+
+    if !effective_newly_arrived.is_empty() || uid_validity_reset {
         let mut event = NewMailEvent::from_new_envelopes(
             &account.id,
             folder_name,
-            newly_arrived,
+            &effective_newly_arrived,
             0,
             uid_validity_reset,
             now_secs,
@@ -2911,6 +2939,208 @@ async fn wait_until_reauthorized_or_shutdown(
                     _ => {}
                 }
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+    use std::sync::atomic::{AtomicBool, AtomicU64};
+    use std::sync::{Arc, Mutex as StdMutex, RwLock as StdRwLock};
+
+    use tokio::sync::{broadcast, watch};
+    use tuulik_core::{
+        AccountSyncRecord, AuthMode, FolderRole, NewAccount, NewMessageRecord,
+        SyncStatus, TriageSource, TuulikService, Urgency,
+    };
+    use tuulik_mail::FetchedEnvelope;
+
+    use super::{WorkerContext, persist_and_publish_slice};
+    use crate::sync_runner::LiveImapSyncExecutor;
+    use crate::sync_supervisor::notifier::SyncErrorNotifier;
+    use crate::sync_supervisor::{
+        AlwaysReachableProbe, DaemonEvent, DaemonEventBus, SupervisorConfig,
+    };
+
+    #[tokio::test]
+    async fn persist_and_publish_slice_skips_mail_arrived_for_existing_uids() {
+        let service =
+            Arc::new(TuulikService::new_in_memory().expect("open service"));
+        service
+            .add_account(&NewAccount {
+                id: "acc-resync".to_owned(),
+                email: "resync@example.com".to_owned(),
+                display_name: "Resync".to_owned(),
+                provider_id: "custom".to_owned(),
+                auth_mode: AuthMode::BasicTls,
+                credential_ref: "mail/acc-resync".to_owned(),
+                imap_host: "imap.example.com".to_owned(),
+                imap_port: 993,
+                smtp_host: "smtp.example.com".to_owned(),
+                smtp_port: 465,
+                sync_status: SyncStatus::Idle,
+                last_sync_at: None,
+                created_at: 1_700_000_000,
+            })
+            .expect("insert account");
+
+        // Pre-seed UID 10 with legacy stripped HTML and custom triage category.
+        service
+            .upsert_message_record(&NewMessageRecord {
+                id: "msg-existing-10".to_owned(),
+                account_id: "acc-resync".to_owned(),
+                remote_uid: 10,
+                thread_id: "thr-10".to_owned(),
+                rfc_message_id: None,
+                reply_to_email: None,
+                in_reply_to: None,
+                references_header: None,
+                from_name: Some("Sender".to_owned()),
+                from_email: "sender@example.com".to_owned(),
+                from_domain: "example.com".to_owned(),
+                to_emails: vec!["resync@example.com".to_owned()],
+                cc_emails: Vec::new(),
+                subject: "Existing".to_owned(),
+                snippet: "Old".to_owned(),
+                body_text: "Old".to_owned(),
+                body_html: Some("<p>Old</p>".to_owned()),
+                attachments: Vec::new(),
+                list_id: None,
+                list_unsubscribe: None,
+                list_unsub_post: None,
+                folder_role: Some(FolderRole::Inbox),
+                remote_msg_id: None,
+                body_truncated: false,
+                category_id: "finance".to_owned(),
+                urgency: Urgency::Instant,
+                triage_source: TriageSource::UserMark,
+                is_read: false,
+                is_starred: false,
+                received_at: 1_700_000_001,
+            })
+            .expect("seed existing message");
+
+        let (_sig_tx, signal_rx) = broadcast::channel(8);
+        let (_cancel_tx, cancel_rx) = watch::channel(false);
+        let event_bus = DaemonEventBus::new(16);
+        let mut bus_rx = event_bus.subscribe();
+
+        let ctx = WorkerContext {
+            service: service.clone(),
+            executor: Arc::new(LiveImapSyncExecutor::new()),
+            config: SupervisorConfig::default(),
+            network_probe: Arc::new(AlwaysReachableProbe),
+            signal_rx,
+            event_bus,
+            statuses: Arc::new(StdRwLock::new(HashMap::new())),
+            pending_manual_syncs: Arc::new(StdMutex::new(HashMap::new())),
+            pending_priority_syncs: Arc::new(StdMutex::new(HashMap::new())),
+            manual_triggered_in_cycle: Arc::new(AtomicBool::new(false)),
+            notifier: Arc::new(SyncErrorNotifier::new()),
+            removed: Arc::new(AtomicBool::new(false)),
+            cancel_rx,
+            jitter_counter: Arc::new(AtomicU64::new(1)),
+        };
+
+        let account = AccountSyncRecord {
+            id: "acc-resync".to_owned(),
+            email: "resync@example.com".to_owned(),
+            display_name: "Resync".to_owned(),
+            provider_id: "custom".to_owned(),
+            auth_mode: AuthMode::BasicTls,
+            credential_ref: "mail/acc-resync".to_owned(),
+            imap_host: "imap.example.com".to_owned(),
+            imap_port: 993,
+            smtp_host: "smtp.example.com".to_owned(),
+            smtp_port: 465,
+            max_concurrency: 2,
+            sync_status: SyncStatus::Idle,
+            last_sync_at: None,
+        };
+
+        let existing_env = FetchedEnvelope {
+            remote_uid: 10,
+            message_id: None,
+            remote_msg_id: None,
+            reply_to_email: None,
+            in_reply_to: None,
+            references_header: None,
+            thread_id: None,
+            gmail_labels: Vec::new(),
+            from_name: Some("Sender".to_owned()),
+            from_email: "sender@example.com".to_owned(),
+            to_emails: vec!["resync@example.com".to_owned()],
+            cc_emails: Vec::new(),
+            subject: "Existing".to_owned(),
+            snippet: "Updated".to_owned(),
+            body_text: "Updated".to_owned(),
+            body_html: Some(
+                concat!(
+                    "<style>.b",
+                    "{color:red}</style><p class=\"b\">Updated</p>"
+                )
+                .to_owned(),
+            ),
+            attachments: Vec::new(),
+            list_id: None,
+            list_unsubscribe: None,
+            list_unsub_post: None,
+            is_read: false,
+            is_starred: false,
+            body_truncated: false,
+            internal_date_epoch: None,
+            received_at: 1_700_000_001,
+        };
+        let new_env = FetchedEnvelope {
+            remote_uid: 11,
+            subject: "Brand New".to_owned(),
+            ..existing_env.clone()
+        };
+
+        let envelopes = vec![existing_env.clone(), new_env.clone()];
+        let _ = persist_and_publish_slice(
+            &account,
+            "INBOX",
+            Some(FolderRole::Inbox),
+            Some(1),
+            false,
+            Some(11),
+            11,
+            true,
+            Some(10),
+            Some(0),
+            false,
+            &envelopes,
+            envelopes.clone(),
+            &ctx,
+        )
+        .await
+        .expect("persist slice");
+
+        // Existing UID 10 updated in place with preserved triage & new <style>.
+        let rendered = service
+            .render_message_html("msg-existing-10", false)
+            .expect("render updated");
+        assert!(
+            rendered
+                .html
+                .contains(concat!("<style>.b", "{color:red}</style>"))
+        );
+        let detail = service
+            .get_message_detail("msg-existing-10")
+            .expect("detail");
+        assert_eq!(detail.category_id, "finance");
+        assert_eq!(detail.urgency, Urgency::Instant);
+
+        // Only genuinely new UID 11 should be included in MailArrived.
+        let evt = bus_rx.try_recv().expect("MailArrived event");
+        match evt {
+            DaemonEvent::MailArrived(mail) => {
+                assert_eq!(mail.messages.len(), 1);
+                assert_eq!(mail.messages[0].remote_uid, 11);
+            }
+            other => panic!("unexpected daemon event: {other:?}"),
         }
     }
 }

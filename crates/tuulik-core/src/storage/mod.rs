@@ -69,6 +69,20 @@ impl Storage {
         Self::init(conn)
     }
 
+    #[cfg(test)]
+    pub(crate) fn open_up_to_version(
+        path: &Path,
+        max_version: i64,
+    ) -> Result<Self, CoreError> {
+        if let Some(parent) = path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(parent)?;
+        }
+        let conn = Connection::open(path)?;
+        Self::init_with_max_version(conn, max_version)
+    }
+
     /// Open an existing file-backed `SQLite` database strictly read-only
     /// (`SQLITE_OPEN_READ_ONLY` + `PRAGMA query_only = ON`) without creating
     /// directories, creating a database file, or running schema migrations.
@@ -135,6 +149,13 @@ impl Storage {
     }
 
     fn init(conn: Connection) -> Result<Self, CoreError> {
+        Self::init_with_max_version(conn, i64::MAX)
+    }
+
+    fn init_with_max_version(
+        conn: Connection,
+        max_version: i64,
+    ) -> Result<Self, CoreError> {
         conn.execute_batch(
             "PRAGMA journal_mode = WAL;
              PRAGMA synchronous = NORMAL;
@@ -144,7 +165,7 @@ impl Storage {
         )?;
 
         let mut storage = Self { conn };
-        storage.migrate()?;
+        storage.migrate_up_to(max_version)?;
         Ok(storage)
     }
 

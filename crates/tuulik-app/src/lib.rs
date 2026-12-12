@@ -117,6 +117,14 @@ pub fn build_tauri_app(state: AppState) -> tauri::Builder<tauri::Wry> {
                 .attach_runtime(app.handle().clone(), state.bridge.clone());
             setup_app_menu(app)?;
             setup_system_tray(app)?;
+            if !cfg!(test)
+                && let Err(err) = build_main_window(app.handle())
+            {
+                tracing::error!(
+                    error = %err,
+                    "failed to build initial main WebView window"
+                );
+            }
             if !cfg!(test) && !crate::notifications::os_notifications_disabled()
             {
                 let _ = thread::Builder::new()
@@ -698,6 +706,76 @@ fn refresh_tray_tooltip_async(app: &tauri::AppHandle) {
     }
 }
 
+/// Returns `true` when `url` is a safe external link (`http`, `https`, or
+/// `mailto`) permitted to launch in the user's system browser/client.
+pub fn is_safe_external_link_url(url: &url::Url) -> bool {
+    matches!(url.scheme(), "http" | "https" | "mailto")
+}
+
+/// Returns `true` when `url` is a permitted origin inside the main Tuulik
+/// `WebView` shell (app shell origins, `about:blank`/`about:srcdoc`, and the
+/// sandboxed `tuulik-mail://` email protocol).
+pub fn is_allowed_main_webview_navigation(url: &url::Url) -> bool {
+    let raw = url.as_str();
+    if raw == "about:blank" || raw == "about:srcdoc" {
+        return true;
+    }
+    let scheme = url.scheme();
+    let host = url.host_str().unwrap_or("");
+    match (scheme, host) {
+        ("tauri" | "tuulik-mail", _)
+        | ("http" | "https", "tauri.localhost" | "tuulik-mail.localhost") => {
+            true
+        }
+        ("http", "localhost" | "127.0.0.1") => url.port() == Some(1420),
+        _ => false,
+    }
+}
+
+fn build_main_window(
+    app: &tauri::AppHandle,
+) -> tauri::Result<tauri::WebviewWindow> {
+    let builder = app
+        .config()
+        .app
+        .windows
+        .iter()
+        .find(|cfg| cfg.label == MAIN_WINDOW_LABEL)
+        .map_or_else(
+            || {
+                Ok(WebviewWindowBuilder::new(
+                    app,
+                    MAIN_WINDOW_LABEL,
+                    WebviewUrl::default(),
+                )
+                .title("Tuulik")
+                .inner_size(1280.0, 820.0)
+                .min_inner_size(960.0, 640.0))
+            },
+            |cfg| WebviewWindowBuilder::from_config(app, cfg),
+        )?;
+
+    builder
+        .on_new_window(|url, _features| {
+            if is_safe_external_link_url(&url) {
+                let target = url.to_string();
+                drop(tauri::async_runtime::spawn_blocking(move || {
+                    if let Err(err) = tuulik_daemon::OsBrowserOpener::default()
+                        .open_external_url(&target)
+                    {
+                        tracing::warn!(
+                            error = %err,
+                            "failed opening external email link"
+                        );
+                    }
+                }));
+            }
+            tauri::webview::NewWindowResponse::Deny
+        })
+        .on_navigation(is_allowed_main_webview_navigation)
+        .build()
+}
+
 pub(crate) fn open_or_recreate_main_window(
     app: &tauri::AppHandle,
 ) -> Option<tauri::WebviewWindow> {
@@ -714,46 +792,21 @@ pub(crate) fn open_or_recreate_main_window(
                 None
             }
         }
-        OpenWindowAction::RecreateWebView => {
-            let created = app
-                .config()
-                .app
-                .windows
-                .iter()
-                .find(|cfg| cfg.label == MAIN_WINDOW_LABEL)
-                .map_or_else(
-                    || {
-                        WebviewWindowBuilder::new(
-                            app,
-                            MAIN_WINDOW_LABEL,
-                            WebviewUrl::default(),
-                        )
-                        .title("Tuulik")
-                        .inner_size(1280.0, 820.0)
-                        .min_inner_size(960.0, 640.0)
-                        .build()
-                    },
-                    |cfg| {
-                        WebviewWindowBuilder::from_config(app, cfg)
-                            .and_then(WebviewWindowBuilder::build)
-                    },
-                );
-            match created {
-                Ok(window) => {
-                    state.lifecycle.mark_main_window_opened();
-                    let _ = window.show();
-                    let _ = window.set_focus();
-                    Some(window)
-                }
-                Err(err) => {
-                    tracing::error!(
-                        error = %err,
-                        "failed to recreate main WebView window"
-                    );
-                    None
-                }
+        OpenWindowAction::RecreateWebView => match build_main_window(app) {
+            Ok(window) => {
+                state.lifecycle.mark_main_window_opened();
+                let _ = window.show();
+                let _ = window.set_focus();
+                Some(window)
             }
-        }
+            Err(err) => {
+                tracing::error!(
+                    error = %err,
+                    "failed to recreate main WebView window"
+                );
+                None
+            }
+        },
     }
 }
 

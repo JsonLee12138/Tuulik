@@ -1,24 +1,43 @@
 //! Zero-trust Rust HTML email sanitizer (`tuulik-core::sanitizer`).
 //!
 //! 100% cross-platform pure Rust (ADR-001):
-//! 1. Runs `ammonia` with a strict email HTML whitelist that eliminates
-//!    `<script>`, `<iframe>`, `<object>`, `<embed>`, `<form>`, `<input>`,
-//!    `<button>`, `<svg>`, `<math>`, `<style>`, `<meta>`, `<link>`, `<base>`,
-//!    all `on*` event attributes, and `javascript:` / `vbscript:` URLs.
-//! 2. Walks the canonicalized HTML output with a quote-aware tag processor to:
-//!    - strip remote `url(...)` / `expression(...)` / `@import` in inline
-//!      `style` attributes,
+//! 1. Runs `ammonia` (`html5ever`) with a strict email HTML whitelist that
+//!    eliminates `<script>`, `<iframe>`, `<object>`, `<embed>`, `<form>`,
+//!    `<input>`, `<button>`, `<svg>`, `<math>`, `<meta>`, `<link>`, `<base>`,
+//!    all `on*` event attributes, and `javascript:` / `vbscript:` URLs while
+//!    preserving parsed `<style>` elements for token-level CSS sanitization.
+//! 2. Sanitizes `<style>` blocks and inline `style` attributes via `cssparser`
+//!    (`@import` / `@font-face` / `url()` / `image()` / `expression()` /
+//!    `position` stripped; tracking-pixel hiding classes collected).
+//! 3. Walks the canonicalized HTML output with a quote-aware tag processor to:
 //!    - detect and completely strip 1×1 / zero-size / hidden tracking-pixel
-//!      `<img>` elements,
+//!      `<img>` elements (both inline and `<style>` class-hidden),
 //!    - count legitimate remote (`http://` / `https://`) images accurately,
 //!    - block remote image loading by default (`allow_remote_images = false`)
 //!      by removing `src`/`srcset` and rewriting to `data-tuulik-src="<url>"`,
 //!    - allow only safe `https://`, `cid:`, and raster `data:image/*` (never
-//!      `data:image/svg+xml`) when `allow_remote_images = true`.
+//!      `data:image/svg+xml`) when `allow_remote_images = true`,
+//!    - harden external `<a>` tags with `target="_blank"`, `rel="noopener
+//!      noreferrer"`, and native `title` URL previews.
 
 use std::collections::{HashMap, HashSet};
 
 use ammonia::Builder;
+
+use crate::sanitizer_css::{
+    MAX_EMAIL_CSS_BYTES, is_safe_html_color_attr, is_zero_opacity,
+    normalize_css_value, parse_css_dimension_px, sanitize_email_stylesheet,
+    sanitize_inline_style_css,
+};
+
+/// Theme hint passed from the frontend shell to `tuulik-mail://`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum EmailRenderTheme {
+    #[default]
+    Auto,
+    Light,
+    Dark,
+}
 
 /// Output of sanitizing an HTML email body.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -49,8 +68,22 @@ pub fn render_sandboxed_email_document(
     raw_html: &str,
     allow_remote_images: bool,
 ) -> SanitizedHtmlResult {
+    render_sandboxed_email_document_with_theme(
+        raw_html,
+        allow_remote_images,
+        EmailRenderTheme::Auto,
+    )
+}
+
+/// Render an untrusted HTML email body into a complete standalone sandboxed
+/// HTML5 document styled for `theme`.
+pub fn render_sandboxed_email_document_with_theme(
+    raw_html: &str,
+    allow_remote_images: bool,
+    theme: EmailRenderTheme,
+) -> SanitizedHtmlResult {
     let mut result = sanitize_email_html(raw_html, allow_remote_images);
-    result.html = wrap_email_document(&result.html);
+    result.html = wrap_email_document_with_theme(&result.html, theme, false);
     result
 }
 
@@ -76,12 +109,56 @@ pub fn render_plaintext_as_html_fragment(
 pub fn render_plaintext_as_email_document(
     body_text: &str,
 ) -> SanitizedHtmlResult {
+    render_plaintext_as_email_document_with_theme(
+        body_text,
+        EmailRenderTheme::Auto,
+    )
+}
+
+/// Render a plain-text email body safely as an HTML5 document styled for
+/// `theme`.
+pub fn render_plaintext_as_email_document_with_theme(
+    body_text: &str,
+    theme: EmailRenderTheme,
+) -> SanitizedHtmlResult {
     let mut result = render_plaintext_as_html_fragment(body_text);
-    result.html = wrap_email_document(&result.html);
+    result.html = wrap_email_document_with_theme(&result.html, theme, true);
     result
 }
 
-fn wrap_email_document(sanitized_body_fragment: &str) -> String {
+/// Wrap an already-sanitized email HTML fragment in a standalone HTML5 document
+/// matching `theme` and `is_plaintext` canvas rules.
+pub fn wrap_email_document_with_theme(
+    sanitized_body_fragment: &str,
+    theme: EmailRenderTheme,
+    is_plaintext: bool,
+) -> String {
+    let theme_css = if is_plaintext {
+        match theme {
+            EmailRenderTheme::Light => {
+                "html,body{margin:0;padding:16px 20px;background:#ffffff;color:#171717;color-scheme:light;}"
+            }
+            EmailRenderTheme::Dark => {
+                "html,body{margin:0;padding:16px 20px;background:#0d0f14;color:#e5e7eb;color-scheme:dark;}a{color:#60a5fa;}"
+            }
+            EmailRenderTheme::Auto => {
+                "html,body{margin:0;padding:16px 20px;background:#ffffff;color:#171717;color-scheme:light dark;}@media (prefers-color-scheme:dark){html,body{background:#0d0f14;color:#e5e7eb;}a{color:#60a5fa;}}"
+            }
+        }
+    } else {
+        match theme {
+            EmailRenderTheme::Light => {
+                "html,body{margin:0;padding:0;background:#ffffff;color:#171717;color-scheme:light;}#tuulik-email-canvas{box-sizing:border-box;max-width:100%;overflow-x:auto;padding:20px 24px;background:#ffffff;color:#171717;}"
+            }
+            EmailRenderTheme::Dark => {
+                "html,body{margin:0;padding:16px;background:#0d0f14;color-scheme:light;}#tuulik-email-canvas{box-sizing:border-box;max-width:100%;overflow-x:auto;padding:20px 24px;background:#ffffff;color:#171717;border-radius:10px;border:1px solid rgba(255,255,255,0.08);box-shadow:0 1px 4px rgba(0,0,0,0.35);}"
+            }
+            EmailRenderTheme::Auto => {
+                "html,body{margin:0;padding:0;background:#ffffff;color:#171717;color-scheme:light dark;}#tuulik-email-canvas{box-sizing:border-box;max-width:100%;overflow-x:auto;padding:20px 24px;background:#ffffff;color:#171717;}@media (prefers-color-scheme:dark){html,body{padding:16px;background:#0d0f14;color-scheme:light;}#tuulik-email-canvas{border-radius:10px;border:1px solid rgba(255,255,255,0.08);box-shadow:0 1px 4px rgba(0,0,0,0.35);}}"
+            }
+        }
+    };
+
     format!(
         "<!DOCTYPE html>\
 <html lang=\"en\">\
@@ -89,14 +166,16 @@ fn wrap_email_document(sanitized_body_fragment: &str) -> String {
 <meta charset=\"utf-8\">\
 <meta name=\"referrer\" content=\"no-referrer\">\
 <style>\
-:root{{color-scheme:light dark;}}\
-body{{margin:0;padding:16px;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;font-size:14px;line-height:1.6;word-break:break-word;}}\
+body{{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,'PingFang SC',sans-serif;font-size:14px;line-height:1.6;}}\
+p,li,blockquote,pre,a{{overflow-wrap:break-word;}}\
 img{{max-width:100%;height:auto;}}\
+table{{max-width:100%;}}\
 blockquote{{border-left:3px solid #cbd5e1;margin:8px 0;padding-left:12px;}}\
 pre,code{{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;}}\
+{theme_css}\
 </style>\
 </head>\
-<body>{sanitized_body_fragment}</body>\
+<body><div id=\"tuulik-email-canvas\">{sanitized_body_fragment}</div></body>\
 </html>"
     )
 }
@@ -105,44 +184,59 @@ fn run_ammonia_whitelist(raw_html: &str) -> String {
     let allowed_tags: HashSet<&str> = [
         "a",
         "abbr",
+        "address",
+        "article",
+        "aside",
         "b",
+        "bdi",
+        "bdo",
         "blockquote",
         "br",
         "caption",
+        "center",
+        "cite",
         "code",
         "col",
         "colgroup",
         "dd",
         "del",
         "details",
+        "dfn",
         "div",
         "dl",
         "dt",
         "em",
         "figcaption",
         "figure",
+        "font",
+        "footer",
         "h1",
         "h2",
         "h3",
         "h4",
         "h5",
         "h6",
+        "header",
         "hr",
         "i",
         "img",
         "ins",
         "kbd",
         "li",
+        "main",
         "mark",
+        "nav",
         "ol",
         "p",
         "pre",
         "q",
         "s",
         "samp",
+        "section",
         "small",
         "span",
         "strong",
+        "style",
         "sub",
         "summary",
         "sup",
@@ -152,25 +246,44 @@ fn run_ammonia_whitelist(raw_html: &str) -> String {
         "tfoot",
         "th",
         "thead",
+        "time",
         "tr",
         "u",
         "ul",
+        "wbr",
     ]
     .into_iter()
     .collect();
 
     let clean_content_tags: HashSet<&str> = [
-        "script", "style", "svg", "math", "iframe", "object", "embed", "form",
+        "script", "svg", "math", "iframe", "object", "embed", "form",
         "noscript", "template", "applet", "textarea", "select", "button",
     ]
     .into_iter()
     .collect();
 
-    let generic_attrs: HashSet<&str> =
-        ["style", "title", "dir", "lang"].into_iter().collect();
+    let generic_attrs: HashSet<&str> = [
+        "style",
+        "title",
+        "dir",
+        "lang",
+        "class",
+        "align",
+        "valign",
+        "bgcolor",
+        "role",
+        "aria-label",
+    ]
+    .into_iter()
+    .collect();
 
     let mut tag_attrs: HashMap<&str, HashSet<&str>> = HashMap::new();
-    tag_attrs.insert("a", ["href", "title", "target"].into_iter().collect());
+    tag_attrs.insert(
+        "a",
+        ["href", "title", "target", "class", "style"]
+            .into_iter()
+            .collect(),
+    );
     tag_attrs.insert(
         "img",
         [
@@ -181,6 +294,9 @@ fn run_ammonia_whitelist(raw_html: &str) -> String {
             "width",
             "height",
             "style",
+            "border",
+            "align",
+            "class",
         ]
         .into_iter()
         .collect(),
@@ -192,16 +308,26 @@ fn run_ammonia_whitelist(raw_html: &str) -> String {
             "cellpadding",
             "cellspacing",
             "width",
+            "height",
             "align",
+            "bgcolor",
             "style",
+            "class",
         ]
         .into_iter()
         .collect(),
     );
     tag_attrs.insert(
+        "tr",
+        ["align", "valign", "bgcolor", "height", "style", "class"]
+            .into_iter()
+            .collect(),
+    );
+    tag_attrs.insert(
         "td",
         [
-            "colspan", "rowspan", "width", "height", "align", "valign", "style",
+            "colspan", "rowspan", "width", "height", "align", "valign",
+            "bgcolor", "style", "class",
         ]
         .into_iter()
         .collect(),
@@ -209,7 +335,22 @@ fn run_ammonia_whitelist(raw_html: &str) -> String {
     tag_attrs.insert(
         "th",
         [
-            "colspan", "rowspan", "width", "height", "align", "valign", "style",
+            "colspan", "rowspan", "width", "height", "align", "valign",
+            "bgcolor", "style", "class",
+        ]
+        .into_iter()
+        .collect(),
+    );
+    tag_attrs.insert(
+        "font",
+        ["color", "size", "face", "style", "class"]
+            .into_iter()
+            .collect(),
+    );
+    tag_attrs.insert(
+        "hr",
+        [
+            "width", "size", "color", "align", "noshade", "style", "class",
         ]
         .into_iter()
         .collect(),
@@ -231,10 +372,80 @@ fn run_ammonia_whitelist(raw_html: &str) -> String {
         .to_string()
 }
 
+fn find_closing_style_tag(html: &str, start: usize) -> Option<(usize, usize)> {
+    let mut idx = start;
+    while idx < html.len() {
+        let rel_lt = html[idx..].find('<')?;
+        let lt = idx + rel_lt;
+        let rest = &html[lt..];
+        if rest.len() >= 7 && rest[..7].eq_ignore_ascii_case("</style") {
+            let after_name = &rest[7..];
+            if after_name.starts_with('>')
+                || after_name.starts_with(char::is_whitespace)
+            {
+                let end = rest.find('>').map_or(html.len(), |g| lt + g + 1);
+                return Some((lt, end));
+            }
+        }
+        idx = lt + 1;
+    }
+    None
+}
+
+fn collect_sanitized_styles(html: &str) -> (Vec<String>, HashSet<String>) {
+    let mut styles = Vec::new();
+    let mut hidden_classes = HashSet::new();
+    let mut budget_remaining = MAX_EMAIL_CSS_BYTES;
+
+    let mut i = 0_usize;
+    while i < html.len() {
+        let Some(rel_lt) = html[i..].find('<') else {
+            break;
+        };
+        let lt = i + rel_lt;
+        let Some(gt) = find_tag_end(html, lt) else {
+            break;
+        };
+        let raw_tag = &html[lt..=gt];
+        if !raw_tag.starts_with("</")
+            && !raw_tag.starts_with("<!")
+            && let Some(parsed) = parse_start_tag(raw_tag)
+            && parsed.name == "style"
+            && !parsed.self_closing
+        {
+            let content_start = gt + 1;
+            let (content_end, next_i) =
+                find_closing_style_tag(html, content_start)
+                    .unwrap_or((html.len(), html.len()));
+            let raw_css = &html[content_start..content_end];
+            let (cleaned, hidden) =
+                sanitize_email_stylesheet(raw_css, &mut budget_remaining);
+            styles.push(cleaned);
+            hidden_classes.extend(hidden);
+            i = next_i;
+            continue;
+        }
+        i = gt + 1;
+    }
+
+    (styles, hidden_classes)
+}
+
 fn postprocess_sanitized_html(
     html: &str,
     allow_remote_images: bool,
 ) -> SanitizedHtmlResult {
+    let has_style_tag = html
+        .as_bytes()
+        .windows(6)
+        .any(|w| w.eq_ignore_ascii_case(b"<style"));
+    let (sanitized_styles, hidden_classes) = if has_style_tag {
+        collect_sanitized_styles(html)
+    } else {
+        (Vec::new(), HashSet::new())
+    };
+    let mut style_cursor = 0_usize;
+
     let mut out = String::with_capacity(html.len());
     let mut remote_image_count = 0_usize;
     let mut stripped_tracking_pixels = 0_usize;
@@ -272,8 +483,25 @@ fn postprocess_sanitized_html(
             continue;
         };
 
+        if tag_name == "style" && !self_closing {
+            let content_start = gt + 1;
+            let (_, next_i) = find_closing_style_tag(html, content_start)
+                .unwrap_or((html.len(), html.len()));
+            if let Some(css) = sanitized_styles.get(style_cursor)
+                && !css.is_empty()
+            {
+                out.push_str("<style>");
+                out.push_str(css);
+                out.push_str("</style>");
+            }
+            style_cursor += 1;
+            i = next_i;
+            continue;
+        }
+
         if tag_name.eq_ignore_ascii_case("img") {
-            match process_img_tag(&attrs, allow_remote_images) {
+            match process_img_tag(&attrs, allow_remote_images, &hidden_classes)
+            {
                 ImgAction::StripTrackingPixel => {
                     stripped_tracking_pixels += 1;
                 }
@@ -314,6 +542,7 @@ enum ImgAction {
 fn process_img_tag(
     attrs: &[(String, String)],
     allow_remote_images: bool,
+    hidden_classes: &HashSet<String>,
 ) -> ImgAction {
     let src_val = find_attr(attrs, "src")
         .or_else(|| find_attr(attrs, "data-tuulik-src"))
@@ -321,9 +550,19 @@ fn process_img_tag(
     let width_attr = find_attr(attrs, "width");
     let height_attr = find_attr(attrs, "height");
     let style_attr = find_attr(attrs, "style");
+    let class_attr = find_attr(attrs, "class");
 
     let is_remote = src_val.is_some_and(is_http_or_https_url);
-    if is_remote && is_tracking_pixel(width_attr, height_attr, style_attr) {
+    let hidden_by_class = is_remote
+        && class_attr.is_some_and(|classes| {
+            classes
+                .split_whitespace()
+                .any(|cls| hidden_classes.contains(cls))
+        });
+    if is_remote
+        && (hidden_by_class
+            || is_tracking_pixel(width_attr, height_attr, style_attr))
+    {
         return ImgAction::StripTrackingPixel;
     }
 
@@ -376,6 +615,8 @@ fn sanitize_non_img_attrs(
     let mut out = Vec::with_capacity(attrs.len());
     let is_anchor = tag_name.eq_ignore_ascii_case("a");
     let mut has_rel = false;
+    let mut title_val: Option<String> = None;
+    let mut external_href: Option<String> = None;
 
     for (k, v) in attrs {
         let lower = k.to_ascii_lowercase();
@@ -389,9 +630,29 @@ fn sanitize_non_img_attrs(
             }
             continue;
         }
+        if matches!(lower.as_str(), "bgcolor" | "color") {
+            let trimmed = v.trim();
+            if is_safe_html_color_attr(trimmed) {
+                out.push((lower, trimmed.to_owned()));
+            }
+            continue;
+        }
         if is_anchor && lower == "href" {
-            if is_safe_link_href(v.trim()) {
-                out.push(("href".to_owned(), v.trim().to_owned()));
+            let trimmed = v.trim();
+            if is_safe_link_href(trimmed) {
+                if !trimmed.starts_with('#') {
+                    external_href = Some(trimmed.to_owned());
+                }
+                out.push(("href".to_owned(), trimmed.to_owned()));
+            }
+            continue;
+        }
+        if is_anchor && lower == "target" {
+            continue;
+        }
+        if is_anchor && lower == "title" {
+            if !v.trim().is_empty() {
+                title_val = Some(v.clone());
             }
             continue;
         }
@@ -403,89 +664,18 @@ fn sanitize_non_img_attrs(
         out.push((lower, v.clone()));
     }
 
-    if is_anchor && !has_rel {
-        out.push(("rel".to_owned(), "noopener noreferrer".to_owned()));
+    if is_anchor {
+        if !has_rel {
+            out.push(("rel".to_owned(), "noopener noreferrer".to_owned()));
+        }
+        if let Some(href) = external_href {
+            out.push(("target".to_owned(), "_blank".to_owned()));
+            out.push(("title".to_owned(), title_val.unwrap_or(href)));
+        } else if let Some(title) = title_val {
+            out.push(("title".to_owned(), title));
+        }
     }
     out
-}
-
-const SAFE_INLINE_CSS_PROPERTIES: &[&str] = &[
-    "color",
-    "background-color",
-    "font-family",
-    "font-size",
-    "font-weight",
-    "font-style",
-    "font-variant",
-    "line-height",
-    "letter-spacing",
-    "word-spacing",
-    "text-align",
-    "text-decoration",
-    "text-indent",
-    "text-transform",
-    "vertical-align",
-    "white-space",
-    "word-break",
-    "word-wrap",
-    "overflow-wrap",
-    "direction",
-    "margin",
-    "margin-top",
-    "margin-right",
-    "margin-bottom",
-    "margin-left",
-    "padding",
-    "padding-top",
-    "padding-right",
-    "padding-bottom",
-    "padding-left",
-    "border",
-    "border-top",
-    "border-right",
-    "border-bottom",
-    "border-left",
-    "border-width",
-    "border-style",
-    "border-color",
-    "border-radius",
-    "border-collapse",
-    "border-spacing",
-    "width",
-    "min-width",
-    "max-width",
-    "height",
-    "min-height",
-    "max-height",
-    "display",
-    "visibility",
-    "opacity",
-    "table-layout",
-    "box-sizing",
-    "float",
-    "clear",
-    "list-style-type",
-];
-
-fn normalize_css_value(raw: &str) -> String {
-    let lower = raw.trim().to_ascii_lowercase();
-    let mut stripped = lower.as_str();
-    loop {
-        let next = stripped
-            .trim_end()
-            .trim_end_matches("!important")
-            .trim_end();
-        if next.len() == stripped.len() {
-            break;
-        }
-        stripped = next;
-    }
-    stripped.trim().to_owned()
-}
-
-fn is_zero_opacity(val: &str) -> bool {
-    val.parse::<f64>()
-        .is_ok_and(|num| num.is_finite() && num <= 0.0)
 }
 
 fn is_tracking_pixel(
@@ -540,73 +730,8 @@ fn is_tracking_pixel(
     false
 }
 
-fn parse_css_dimension_px(raw: &str) -> Option<u32> {
-    let normalized = normalize_css_value(raw);
-    if normalized.is_empty() {
-        return None;
-    }
-
-    let num_end = normalized
-        .char_indices()
-        .find(|&(_, ch)| !matches!(ch, '0'..='9' | '.' | '+' | '-'))
-        .map_or(normalized.len(), |(idx, _)| idx);
-    let numeric = normalized.get(..num_end)?.trim();
-    let unit = normalized.get(num_end..)?.trim();
-    if numeric.is_empty() {
-        return None;
-    }
-
-    let float_val = numeric.parse::<f64>().ok()?;
-    if !float_val.is_finite() || float_val < 0.0 {
-        return None;
-    }
-    // Any CSS length/percentage unit with magnitude 0 (e.g. `0em`, `0rem`,
-    // `0%`, `0pt`, `0px`) represents a zero-sized hidden image.
-    if float_val == 0.0 {
-        return Some(0);
-    }
-    if matches!(unit, "" | "px" | "pt") {
-        return Some(float_val.ceil() as u32);
-    }
-    None
-}
-
 fn sanitize_inline_style(style: &str) -> String {
-    let mut kept = Vec::new();
-    for decl in style.split(';') {
-        let trimmed = decl.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        let Some((raw_prop, raw_val)) = trimmed.split_once(':') else {
-            continue;
-        };
-        let prop = raw_prop.trim().to_ascii_lowercase();
-        if !SAFE_INLINE_CSS_PROPERTIES.contains(&prop.as_str()) {
-            continue;
-        }
-        let lower_val = raw_val.trim().to_ascii_lowercase();
-        let compact: String =
-            lower_val.chars().filter(|c| !c.is_whitespace()).collect();
-        if compact.is_empty()
-            || compact.contains('\\')
-            || compact.contains("/*")
-            || compact.contains("url(")
-            || compact.contains("image-set(")
-            || compact.contains("cross-fade(")
-            || compact.contains("src(")
-            || compact.contains("expression(")
-            || compact.contains("javascript:")
-            || compact.contains("vbscript:")
-            || compact.contains("@import")
-            || compact.contains("behavior:")
-            || compact.contains("-moz-binding")
-        {
-            continue;
-        }
-        kept.push(format!("{prop}:{}", raw_val.trim()));
-    }
-    kept.join("; ")
+    sanitize_inline_style_css(style)
 }
 
 fn is_https_url(url: &str) -> bool {
@@ -801,8 +926,10 @@ fn unescape_basic_html_entities(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        render_plaintext_as_email_document, render_sandboxed_email_document,
-        sanitize_email_html,
+        EmailRenderTheme, render_plaintext_as_email_document,
+        render_plaintext_as_email_document_with_theme,
+        render_sandboxed_email_document,
+        render_sandboxed_email_document_with_theme, sanitize_email_html,
     };
 
     #[test]
@@ -981,5 +1108,80 @@ mod tests {
             res.html
                 .contains("data-tuulik-src=\"https://cdn.example.com/ok.png\"")
         );
+    }
+
+    #[test]
+    fn preserves_safe_styles_blocks_class_trackers_and_hardens_links() {
+        let html = r##"
+            <html><head>
+            <style>
+                @import url("https://evil.example/a.css");
+                @font-face { font-family: Evil; src: url("https://evil.example/f.woff2"); }
+                .btn { background: #2563eb; color: #ffffff; border-radius: 6px; padding: 8px 16px; }
+                .px { display: none; width: 1px; height: 1px; }
+                .evil { position: fixed; z-index: 9999; background: image("https://evil.example/x.png"); }
+                @media screen and (max-width: 600px) {
+                    .btn { width: 100%; }
+                    .desktop-only { display: none; }
+                }
+            </style>
+            <style>.break { content: "\3c/style><script>alert(1)</script>"; color: green; }</style>
+            </head><body>
+            <center><table bgcolor="#f3f4f6" width="600"><tr><td align="center">
+                <a class="btn" href="https://example.com/verify">Verify</a>
+                <a href="#section-1">Jump</a>
+                <img class="px" src="https://track.evil/open.png" alt="">
+                <img class="desktop-only" src="https://cdn.example.com/hero.png" width="600" height="300" alt="Hero">
+            </td></tr></table></center>
+            </body></html>
+        "##;
+
+        let res = sanitize_email_html(html, true);
+        let lower = res.html.to_ascii_lowercase();
+        assert!(res.html.contains("<style>"));
+        assert!(res.html.contains("background-color:#2563eb"));
+        assert!(res.html.contains("border-radius:6px"));
+        assert!(res.html.contains("@media screen and (max-width: 600px)"));
+        assert!(res.html.contains("<center>"));
+        assert!(res.html.contains("bgcolor=\"#f3f4f6\""));
+        assert!(res.html.contains("target=\"_blank\""));
+        assert!(res.html.contains("title=\"https://example.com/verify\""));
+        assert!(res.html.contains("href=\"#section-1\""));
+        assert!(!lower.contains("@import"));
+        assert!(!lower.contains("@font-face"));
+        assert!(!lower.contains("position"));
+        assert!(!lower.contains("z-index"));
+        assert!(!lower.contains("track.evil"));
+        assert!(!lower.contains("<script"));
+        assert_eq!(res.stripped_tracking_pixels, 1);
+        assert_eq!(res.remote_image_count, 1);
+        assert!(
+            res.html
+                .contains("src=\"https://cdn.example.com/hero.png\"")
+        );
+
+        // Sanitization must be idempotent across repeated runs.
+        let second = sanitize_email_html(&res.html, true);
+        assert_eq!(second.html, res.html);
+    }
+
+    #[test]
+    fn dark_theme_renders_html_on_light_paper_and_plaintext_in_dark_mode() {
+        let html_doc = render_sandboxed_email_document_with_theme(
+            "<p>Newsletter</p>",
+            false,
+            EmailRenderTheme::Dark,
+        );
+        assert!(html_doc.html.contains("id=\"tuulik-email-canvas\""));
+        assert!(html_doc.html.contains("background:#0d0f14"));
+        assert!(html_doc.html.contains("background:#ffffff;color:#171717"));
+        assert!(!html_doc.html.contains("body{word-break:break-word"));
+
+        let plain_doc = render_plaintext_as_email_document_with_theme(
+            "Hello plain world",
+            EmailRenderTheme::Dark,
+        );
+        assert!(plain_doc.html.contains("background:#0d0f14;color:#e5e7eb"));
+        assert!(plain_doc.html.contains("color-scheme:dark"));
     }
 }

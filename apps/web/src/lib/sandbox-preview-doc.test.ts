@@ -77,6 +77,15 @@ describe("buildSanitizedMessageUrl", () => {
       false,
     );
     expect(httpsLocal).toBe("https://tuulik-mail.localhost/messages/msg-3?mode=strict");
+
+    const themed = buildSanitizedMessageUrl(
+      "tuulik-mail://localhost/messages/msg-4?theme=auto",
+      true,
+      "dark",
+    );
+    expect(themed).toBe(
+      "tuulik-mail://localhost/messages/msg-4?theme=dark&remoteImages=1",
+    );
   });
 
   it("rejects protocol-relative URLs, external HTTP(S) domains, relative paths, and dangerous schemes", () => {

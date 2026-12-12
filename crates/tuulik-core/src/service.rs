@@ -732,6 +732,21 @@ impl TuulikService {
         self.lock_storage()?.delete_messages_for_account(account_id)
     }
 
+    /// Return the subset of `uids` already persisted in `(account_id,
+    /// remote_folder)`.
+    pub fn list_existing_uids_in_folder(
+        &self,
+        account_id: &str,
+        remote_folder: &str,
+        uids: &[u32],
+    ) -> Result<std::collections::HashSet<u32>, CoreError> {
+        self.lock_storage()?.list_existing_uids_in_folder(
+            account_id,
+            remote_folder,
+            uids,
+        )
+    }
+
     /// Phase 2 Contract #4: `list_messages`.
     pub fn list_messages(
         &self,
@@ -796,11 +811,14 @@ impl TuulikService {
             .get_message_html_source(id)?
             .ok_or_else(|| CoreError::NotFound(format!("message `{id}`")))?;
 
-        let rendered = match stored.body_html_sanitized.as_deref() {
+        let (rendered, is_plaintext) = match stored
+            .body_html_sanitized
+            .as_deref()
+        {
             Some(html) if !html.trim().is_empty() => {
-                sanitize_email_html(html, allow_remote_images)
+                (sanitize_email_html(html, allow_remote_images), false)
             }
-            _ => render_plaintext_as_html_fragment(&stored.body_text),
+            _ => (render_plaintext_as_html_fragment(&stored.body_text), true),
         };
 
         Ok(RenderedMessageHtmlDto {
@@ -808,6 +826,7 @@ impl TuulikService {
             html: rendered.html,
             has_remote_images: rendered.has_remote_images,
             remote_image_count: rendered.remote_image_count,
+            is_plaintext,
         })
     }
 

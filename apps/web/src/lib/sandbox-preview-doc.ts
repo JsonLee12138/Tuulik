@@ -32,6 +32,7 @@ function escapeHtml(text: string): string {
 export function buildSanitizedMessageUrl(
   rawUrl: string,
   allowRemoteImages: boolean,
+  theme?: ResolvedTheme,
 ): string | null {
   const trimmed = rawUrl.trim();
   if (!trimmed || trimmed.startsWith("//") || trimmed.startsWith("/\\")) {
@@ -48,6 +49,10 @@ export function buildSanitizedMessageUrl(
 
     if (!isCustomMailProtocol && !isLocalhostMailProtocol) {
       return null;
+    }
+
+    if (theme === "light" || theme === "dark") {
+      parsed.searchParams.set("theme", theme);
     }
 
     if (allowRemoteImages) {

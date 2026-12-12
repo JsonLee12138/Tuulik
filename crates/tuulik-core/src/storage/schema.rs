@@ -23,6 +23,7 @@ const SCHEMA_VERSION_14: i64 = 14;
 const SCHEMA_VERSION_15: i64 = 15;
 const SCHEMA_VERSION_16: i64 = 16;
 const SCHEMA_VERSION_17: i64 = 17;
+const SCHEMA_VERSION_18: i64 = 18;
 
 const MIGRATION_V15_REBUILD_ACCOUNTS_SQL: &str = r"
 DROP TABLE IF EXISTS accounts_v15;
@@ -927,7 +928,10 @@ const V1_TO_V16_CATEGORY_PROMPT_UPDATES: &[(&str, &str, &str)] = &[
 ];
 
 impl Storage {
-    pub(super) fn migrate(&mut self) -> Result<(), CoreError> {
+    pub(super) fn migrate_up_to(
+        &mut self,
+        max_version: i64,
+    ) -> Result<(), CoreError> {
         self.conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS schema_migrations (
                 version    INTEGER PRIMARY KEY,
@@ -1238,6 +1242,25 @@ impl Storage {
                 "INSERT OR IGNORE INTO schema_migrations (version, applied_at)
                  VALUES (?1, strftime('%s', 'now'))",
                 params![SCHEMA_VERSION_17],
+            )?;
+            tx.commit()?;
+        }
+
+        if current_version < SCHEMA_VERSION_18
+            && max_version >= SCHEMA_VERSION_18
+        {
+            let tx = self.conn.transaction()?;
+            // One-time cache invalidation so already-synced messages re-fetch
+            // sanitized `<style>` and parse-time `cid:` inline images cleanly
+            // while preserving `__absent__:` folder sentinels.
+            tx.execute(
+                "DELETE FROM sync_checkpoints WHERE folder NOT LIKE '__absent__:%'",
+                [],
+            )?;
+            tx.execute(
+                "INSERT OR IGNORE INTO schema_migrations (version, applied_at)
+                 VALUES (?1, strftime('%s', 'now'))",
+                params![SCHEMA_VERSION_18],
             )?;
             tx.commit()?;
         }

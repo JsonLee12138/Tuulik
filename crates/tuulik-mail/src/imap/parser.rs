@@ -2,7 +2,10 @@
 //! message envelopes.
 
 use std::borrow::Cow;
+use std::collections::{HashMap, HashSet};
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
 use mail_parser::{Address, MessageParser, MimeHeaders};
 
 use crate::imap::wire::{
@@ -67,7 +70,12 @@ pub fn parse_rfc5322_message(
     let references_header = extract_references_header(&msg);
     let received_at = msg.date().map_or(0, mail_parser::DateTime::to_timestamp);
 
-    let body_html = msg.body_html(0).map(std::borrow::Cow::into_owned);
+    let mut body_html = msg.body_html(0).map(std::borrow::Cow::into_owned);
+    let inlined_cids = if let Some(ref mut html) = body_html {
+        inline_cid_images_in_html(&msg, html)
+    } else {
+        HashSet::new()
+    };
     let body_text = msg.body_text(0).map_or_else(
         || {
             body_html
@@ -82,7 +90,17 @@ pub fn parse_rfc5322_message(
     let attachments = msg
         .attachments()
         .enumerate()
-        .map(|(idx, part)| {
+        .filter_map(|(idx, part)| {
+            let is_inline_disp =
+                !part.content_disposition().is_some_and(|cd| {
+                    cd.ctype().eq_ignore_ascii_case("attachment")
+                });
+            if is_inline_disp
+                && let Some(cid) = part.content_id()
+                && inlined_cids.contains(&normalize_content_id(cid))
+            {
+                return None;
+            }
             let filename = part.attachment_name().map_or_else(
                 || format!("attachment-{}", idx + 1),
                 str::to_owned,
@@ -94,12 +112,12 @@ pub fn parse_rfc5322_message(
                     None => ct.ctype().to_owned(),
                 },
             );
-            FetchedAttachmentMeta {
+            Some(FetchedAttachmentMeta {
                 id: format!("att-{}", idx + 1),
                 filename,
                 mime_type,
                 size_bytes: part.contents().len() as u64,
-            }
+            })
         })
         .collect();
 
@@ -931,4 +949,301 @@ fn parse_imap_list_tokens(raw: &str) -> Vec<String> {
         }
     }
     out
+}
+
+const MAX_INLINE_CID_IMAGE_BYTES: usize = 512 * 1024;
+const MAX_TOTAL_INLINE_CID_BYTES: usize = 2 * 1024 * 1024;
+
+fn safe_raster_image_mime(
+    part: &mail_parser::MessagePart<'_>,
+) -> Option<&'static str> {
+    let ct = part.content_type()?;
+    if !ct.ctype().eq_ignore_ascii_case("image") {
+        return None;
+    }
+    let sub = ct.subtype()?.trim().to_ascii_lowercase();
+    match sub.as_str() {
+        "png" => Some("image/png"),
+        "jpeg" | "jpg" => Some("image/jpeg"),
+        "gif" => Some("image/gif"),
+        "webp" => Some("image/webp"),
+        "bmp" => Some("image/bmp"),
+        _ => None,
+    }
+}
+
+fn normalize_content_id(raw: &str) -> String {
+    let trimmed = raw
+        .trim()
+        .trim_start_matches('<')
+        .trim_end_matches('>')
+        .trim();
+    let decoded = percent_decode_ascii(trimmed);
+    decoded.trim().to_ascii_lowercase()
+}
+
+fn percent_decode_ascii(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = String::with_capacity(input.len());
+    let mut i = 0_usize;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let Ok(hex) = std::str::from_utf8(&bytes[i + 1..i + 3])
+            && let Ok(val) = u8::from_str_radix(hex, 16)
+            && val.is_ascii()
+            && !val.is_ascii_control()
+        {
+            out.push(char::from(val));
+            i += 3;
+            continue;
+        }
+        if let Some(ch) = input[i..].chars().next() {
+            out.push(ch);
+            i += ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+    out
+}
+
+fn inline_cid_images_in_html(
+    msg: &mail_parser::Message<'_>,
+    html: &mut String,
+) -> HashSet<String> {
+    let mut inlined_cids = HashSet::new();
+    if !html
+        .as_bytes()
+        .windows(4)
+        .any(|w| w.eq_ignore_ascii_case(b"cid:"))
+    {
+        return inlined_cids;
+    }
+
+    let mut cid_parts: HashMap<String, (&'static str, &[u8])> = HashMap::new();
+    for part in &msg.parts {
+        let Some(raw_cid) = part.content_id() else {
+            continue;
+        };
+        let Some(mime) = safe_raster_image_mime(part) else {
+            continue;
+        };
+        let bytes = part.contents();
+        if bytes.is_empty() || bytes.len() > MAX_INLINE_CID_IMAGE_BYTES {
+            continue;
+        }
+        let key = normalize_content_id(raw_cid);
+        if !key.is_empty() {
+            cid_parts.entry(key).or_insert((mime, bytes));
+        }
+    }
+
+    if cid_parts.is_empty() {
+        return inlined_cids;
+    }
+
+    let mut encoded_cache: HashMap<String, String> = HashMap::new();
+    let mut total_inlined_bytes = 0_usize;
+    let mut out = String::with_capacity(html.len());
+    let mut cursor = 0_usize;
+    let mut changed = false;
+
+    while cursor < html.len() {
+        let Some(rel_src) = find_ascii_case_insensitive(&html[cursor..], "src")
+        else {
+            out.push_str(&html[cursor..]);
+            break;
+        };
+        let src_pos = cursor + rel_src;
+        let boundary_ok = src_pos > 0
+            && matches!(
+                html.as_bytes()[src_pos - 1],
+                b' ' | b'\t' | b'\r' | b'\n'
+            );
+        if !boundary_ok {
+            out.push_str(&html[cursor..src_pos + 3]);
+            cursor = src_pos + 3;
+            continue;
+        }
+
+        let after_src = &html[src_pos + 3..];
+        let ws_len = after_src
+            .bytes()
+            .take_while(|b| matches!(b, b' ' | b'\t' | b'\r' | b'\n'))
+            .count();
+        if !after_src[ws_len..].starts_with('=') {
+            out.push_str(&html[cursor..src_pos + 3]);
+            cursor = src_pos + 3;
+            continue;
+        }
+        let after_eq = &after_src[ws_len + 1..];
+        let ws2_len = after_eq
+            .bytes()
+            .take_while(|b| matches!(b, b' ' | b'\t' | b'\r' | b'\n'))
+            .count();
+        let val_start_abs = src_pos + 3 + ws_len + 1 + ws2_len;
+        let Some(quote_char) = html[val_start_abs..].chars().next() else {
+            out.push_str(&html[cursor..]);
+            break;
+        };
+        if quote_char != '"' && quote_char != '\'' {
+            out.push_str(&html[cursor..val_start_abs]);
+            cursor = val_start_abs;
+            continue;
+        }
+
+        let inner_start = val_start_abs + 1;
+        let Some(rel_end) = html[inner_start..].find(quote_char) else {
+            out.push_str(&html[cursor..]);
+            break;
+        };
+        let inner_end = inner_start + rel_end;
+        let raw_val = html[inner_start..inner_end].trim();
+
+        if let Some(cid_ref) = strip_prefix_ignore_ascii_case(raw_val, "cid:") {
+            let key = normalize_content_id(cid_ref);
+            let replacement = if let Some(cached) = encoded_cache.get(&key) {
+                Some(cached.as_str())
+            } else if let Some(&(mime, bytes)) = cid_parts.get(&key)
+                && total_inlined_bytes + bytes.len()
+                    <= MAX_TOTAL_INLINE_CID_BYTES
+            {
+                let data_uri =
+                    format!("data:{mime};base64,{}", STANDARD.encode(bytes));
+                total_inlined_bytes += bytes.len();
+                inlined_cids.insert(key.clone());
+                encoded_cache.insert(key.clone(), data_uri);
+                encoded_cache.get(&key).map(String::as_str)
+            } else {
+                None
+            };
+
+            if let Some(uri) = replacement {
+                out.push_str(&html[cursor..inner_start]);
+                out.push_str(uri);
+                out.push(quote_char);
+                cursor = inner_end + 1;
+                changed = true;
+                continue;
+            }
+        }
+
+        out.push_str(&html[cursor..=inner_end]);
+        cursor = inner_end + 1;
+    }
+
+    if changed {
+        *html = out;
+    }
+    inlined_cids
+}
+
+fn find_ascii_case_insensitive(haystack: &str, needle: &str) -> Option<usize> {
+    let n_bytes = needle.as_bytes();
+    haystack
+        .as_bytes()
+        .windows(n_bytes.len())
+        .position(|w| w.eq_ignore_ascii_case(n_bytes))
+}
+
+#[cfg(test)]
+mod tests {
+    use base64::Engine as _;
+    use base64::engine::general_purpose::STANDARD;
+
+    use super::{MAX_INLINE_CID_IMAGE_BYTES, parse_rfc5322_message};
+
+    #[test]
+    fn inlines_safe_raster_cid_images_and_keeps_attachment_indices_stable() {
+        let png_b64 = STANDARD.encode(b"\x89PNG\r\n\x1a\nlogo");
+        let svg_b64 = STANDARD.encode(b"<svg onload=alert(1)></svg>");
+        let pdf_b64 = STANDARD.encode(b"%PDF-1.4\nreport");
+
+        let raw = format!(
+            concat!(
+                "From: Sender <sender@example.com>\r\n",
+                "To: Me <me@example.com>\r\n",
+                "Subject: Inline Logo\r\n",
+                "MIME-Version: 1.0\r\n",
+                "Content-Type: multipart/mixed; boundary=\"mix\"\r\n\r\n",
+                "--mix\r\n",
+                "Content-Type: multipart/related; boundary=\"rel\"\r\n\r\n",
+                "--rel\r\n",
+                "Content-Type: text/html; charset=\"utf-8\"\r\n\r\n",
+                "<p>Logo: <img src=\"cid:logo%40tuulik.dev\" alt=\"Logo\">",
+                " <img src='CID:bad-svg@tuulik.dev' alt=\"Svg\"></p>\r\n",
+                "--rel\r\n",
+                "Content-Type: image/png; name=\"logo.png\"\r\n",
+                "Content-ID: <LOGO@tuulik.dev>\r\n",
+                "Content-Disposition: inline; filename=\"logo.png\"\r\n",
+                "Content-Transfer-Encoding: base64\r\n\r\n",
+                "{0}\r\n",
+                "--rel\r\n",
+                "Content-Type: image/svg+xml; name=\"evil.svg\"\r\n",
+                "Content-ID: <bad-svg@tuulik.dev>\r\n",
+                "Content-Disposition: inline; filename=\"evil.svg\"\r\n",
+                "Content-Transfer-Encoding: base64\r\n\r\n",
+                "{1}\r\n",
+                "--rel--\r\n",
+                "--mix\r\n",
+                "Content-Type: application/pdf; name=\"report.pdf\"\r\n",
+                "Content-Disposition: attachment; filename=\"report.pdf\"\r\n",
+                "Content-Transfer-Encoding: base64\r\n\r\n",
+                "{2}\r\n",
+                "--mix--\r\n"
+            ),
+            png_b64, svg_b64, pdf_b64,
+        );
+
+        let env = parse_rfc5322_message(raw.as_bytes(), None);
+        let html = env.body_html.expect("body_html");
+        assert!(
+            html.contains(&format!("data:image/png;base64,{png_b64}")),
+            "raster CID must be inlined: {html}"
+        );
+        assert!(
+            !html.contains("data:image/svg+xml"),
+            "SVG CID must never be inlined: {html}"
+        );
+        assert_eq!(env.attachments.len(), 2);
+        assert_eq!(env.attachments[0].filename, "evil.svg");
+        assert_eq!(env.attachments[1].filename, "report.pdf");
+        // Original 1-based attachment IDs must remain aligned with extract_attachment_from_rfc5322.
+        assert_eq!(env.attachments[1].id, "att-3");
+    }
+
+    #[test]
+    fn skips_oversized_cid_image_and_retains_it_as_downloadable_attachment() {
+        let big_bytes = vec![0xFF_u8; MAX_INLINE_CID_IMAGE_BYTES + 16];
+        let big_b64 = STANDARD.encode(&big_bytes);
+        let raw = format!(
+            concat!(
+                "From: Sender <sender@example.com>\r\n",
+                "To: Me <me@example.com>\r\n",
+                "Subject: Oversized Inline\r\n",
+                "MIME-Version: 1.0\r\n",
+                "Content-Type: multipart/related; boundary=\"rel\"\r\n\r\n",
+                "--rel\r\n",
+                "Content-Type: text/html; charset=\"utf-8\"\r\n\r\n",
+                "<img src=\"cid:big@tuulik.dev\" alt=\"Big\">\r\n",
+                "--rel\r\n",
+                "Content-Type: image/jpeg; name=\"big.jpg\"\r\n",
+                "Content-ID: <big@tuulik.dev>\r\n",
+                "Content-Disposition: inline; filename=\"big.jpg\"\r\n",
+                "Content-Transfer-Encoding: base64\r\n\r\n",
+                "{0}\r\n",
+                "--rel--\r\n"
+            ),
+            big_b64,
+        );
+
+        let env = parse_rfc5322_message(raw.as_bytes(), None);
+        let html = env.body_html.expect("body_html");
+        assert!(html.contains("cid:big@tuulik.dev"));
+        assert!(!html.contains("data:image/jpeg"));
+        assert_eq!(env.attachments.len(), 1);
+        assert_eq!(env.attachments[0].id, "att-1");
+        assert_eq!(env.attachments[0].filename, "big.jpg");
+    }
 }

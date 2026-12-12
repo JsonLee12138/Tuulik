@@ -238,8 +238,12 @@ export function ReadingPane({
     if (!detail) {
       return null;
     }
-    return buildSanitizedMessageUrl(detail.sanitizedHtmlUrl, allowRemoteImages);
-  }, [detail, allowRemoteImages]);
+    return buildSanitizedMessageUrl(
+      detail.sanitizedHtmlUrl,
+      allowRemoteImages,
+      resolvedTheme,
+    );
+  }, [detail, allowRemoteImages, resolvedTheme]);
 
   const useDirectSanitizedSrc =
     transport.mode === "tauri" && Boolean(resolvedHtmlUrl);
@@ -962,7 +966,7 @@ export function ReadingPane({
           {useDirectSanitizedSrc && resolvedHtmlUrl ? (
             <iframe
               key={detail.id}
-              sandbox=""
+              sandbox="allow-popups allow-popups-to-escape-sandbox"
               referrerPolicy="no-referrer"
               src={resolvedHtmlUrl}
               title={t("iframeTitle", { subject: detail.subject })}

@@ -906,6 +906,50 @@ impl Storage {
         Ok(deleted)
     }
 
+    /// Return the subset of `uids` that already exist locally in
+    /// `(account_id, remote_folder)` so re-sync refreshes skip duplicate
+    /// arrival notifications and triage.
+    pub fn list_existing_uids_in_folder(
+        &self,
+        account_id: &str,
+        remote_folder: &str,
+        uids: &[u32],
+    ) -> Result<std::collections::HashSet<u32>, CoreError> {
+        let mut existing = std::collections::HashSet::new();
+        if uids.is_empty() {
+            return Ok(existing);
+        }
+        let folder = if remote_folder.trim().is_empty() {
+            "INBOX"
+        } else {
+            remote_folder.trim()
+        };
+        let mut stmt = self.conn.prepare(
+            "SELECT 1
+             FROM messages
+             WHERE account_id = ?1
+               AND remote_folder = ?2
+               AND remote_uid = ?3
+               AND is_deleted_local = 0
+             LIMIT 1",
+        )?;
+        for &uid in uids {
+            if uid == 0 {
+                continue;
+            }
+            let found = stmt
+                .query_row(params![account_id, folder, i64::from(uid)], |_| {
+                    Ok(())
+                })
+                .optional()?
+                .is_some();
+            if found {
+                existing.insert(uid);
+            }
+        }
+        Ok(existing)
+    }
+
     /// Update `list_id`, `list_unsubscribe`, and `list_unsub_post` headers on an
     /// existing message row.
     pub fn set_message_list_headers(

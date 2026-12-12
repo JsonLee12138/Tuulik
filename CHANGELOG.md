@@ -2,6 +2,20 @@
 
 All notable changes to Tuulik are documented in this file.
 
+## [1.1.0] - 2026-12-12
+
+### Features
+
+- Upgrade zero-script email rendering with `cssparser`-backed `<style>` & inline CSS sanitization, expanded safe HTML tags/attributes, and tracking-pixel hiding class detection while keeping `script-src 'none'`.
+- Sync application light/dark theme to `tuulik-mail://` using a light paper card canvas for HTML emails in dark mode and native dark/light styling for plain-text emails.
+- Inline raster `cid:` images (`png`/`jpeg`/`gif`/`webp`/`bmp`, <= 512 KiB/image, <= 2 MiB/message) during RFC 5322 parsing and omit inlined parts from the attachment bar.
+- Enable zero-script external link opening (`target="_blank"`, `rel="noopener noreferrer"`, native `title` URL preview, `allow-popups allow-popups-to-escape-sandbox`, and Tauri `on_new_window`/`on_navigation` guards).
+- Add one-time Schema V18 sync checkpoint reset with silent existing-UID re-sync filtering so previously cached emails refresh HTML styles and inline images without duplicate notifications or re-triage.
+
+### Fixes
+
+- Remove `body { word-break: break-word; }` from the email wrapper stylesheet so multi-column HTML table layouts render without collapsing.
+
 ## [1.0.0] - 2026-12-11
 
 ### Features

@@ -99,7 +99,7 @@ fn sqlite_migration_creates_all_ten_tables_and_fts5() {
     let db_path = dir.path().join("tuulik.db");
 
     let storage = Storage::open(&db_path).expect("open db");
-    assert_eq!(storage.schema_version().expect("version"), 17);
+    assert_eq!(storage.schema_version().expect("version"), 18);
 
     let tables = storage.list_table_names().expect("tables");
     for required in [
@@ -133,7 +133,7 @@ fn sqlite_migration_creates_all_ten_tables_and_fts5() {
     // Re-opening runs migration idempotently.
     drop(storage);
     let reopened = Storage::open(&db_path).expect("reopen db");
-    assert_eq!(reopened.schema_version().expect("version"), 17);
+    assert_eq!(reopened.schema_version().expect("version"), 18);
 
     // Verify auxiliary tables accept writes cleanly.
     reopened
@@ -2201,7 +2201,7 @@ fn migration_v8_clears_legacy_trash_deleted_local_flag() {
     drop(storage);
 
     let migrated = Storage::open(&db_path).expect("migrate v7 -> v8");
-    assert_eq!(migrated.schema_version().expect("version"), 17);
+    assert_eq!(migrated.schema_version().expect("version"), 18);
     let list = migrated
         .list_messages(&crate::dto::ListMessagesRequest {
             folder_role: Some("trash".to_owned()),
@@ -2562,7 +2562,7 @@ fn sqlite_v9_migration_adds_account_folder_and_starred_keyset_indexes() {
     drop(storage);
 
     let migrated = Storage::open(&db_path).expect("migrate v8 -> v9");
-    assert_eq!(migrated.schema_version().expect("version"), 17);
+    assert_eq!(migrated.schema_version().expect("version"), 18);
     let idx_count: i64 = migrated
         .conn
         .query_row(
@@ -2856,7 +2856,7 @@ fn sqlite_v10_migration_upgrades_v9_idempotently_and_enforces_constraints() {
     // Simulate a genuine V9 SQLite database without any V10 columns, table, or indexes.
     {
         let storage = Storage::open(&db_path).expect("open fresh v12");
-        assert_eq!(storage.schema_version().expect("v16"), 17);
+        assert_eq!(storage.schema_version().expect("v16"), 18);
     }
     {
         let conn = Connection::open(&db_path).expect("raw sqlite");
@@ -2885,7 +2885,7 @@ fn sqlite_v10_migration_upgrades_v9_idempotently_and_enforces_constraints() {
 
     // 1. Upgrade V9 -> V12 cleanly.
     let mut migrated = Storage::open(&db_path).expect("migrate v9 -> v12");
-    assert_eq!(migrated.schema_version().expect("version"), 17);
+    assert_eq!(migrated.schema_version().expect("version"), 18);
 
     let tables = migrated.list_table_names().expect("tables");
     assert!(
@@ -3013,7 +3013,7 @@ fn sqlite_v10_migration_upgrades_v9_idempotently_and_enforces_constraints() {
         .expect("drop v10+ markers");
     drop(migrated);
     let reopened = Storage::open(&db_path).expect("idempotent re-migration");
-    assert_eq!(reopened.schema_version().expect("version"), 17);
+    assert_eq!(reopened.schema_version().expect("version"), 18);
 }
 
 #[test]
@@ -3818,7 +3818,7 @@ fn jso451_schema_v11_migrates_checkpoints_messages_fts_and_enforces_foreign_keys
     //    messages (including OTP + FTS5 + child rows), then downgrade to v10.
     {
         let mut storage = Storage::open(&db_path).expect("open fresh");
-        assert_eq!(storage.schema_version().expect("v16"), 17);
+        assert_eq!(storage.schema_version().expect("v16"), 18);
 
         storage
             .insert_account(&NewAccount {
@@ -3939,8 +3939,9 @@ fn jso451_schema_v11_migrates_checkpoints_messages_fts_and_enforces_foreign_keys
         .expect("downgrade to v10");
     }
 
-    // 2. Upgrade v10 -> v12.
-    let migrated = Storage::open(&db_path).expect("migrate v10 -> v12");
+    // 2. Upgrade v10 -> v17 (preserving pre-v18 checkpoint assertions).
+    let migrated =
+        Storage::open_up_to_version(&db_path, 17).expect("migrate v10 -> v17");
     assert_eq!(migrated.schema_version().expect("version"), 17);
 
     // Verify PRAGMA foreign_keys = ON was restored unconditionally.
@@ -4078,7 +4079,7 @@ fn jso451_schema_v11_migrates_checkpoints_messages_fts_and_enforces_foreign_keys
         .expect("drop v11 marker");
     drop(migrated);
     let reopened = Storage::open(&db_path).expect("idempotent v11 re-run");
-    assert_eq!(reopened.schema_version().expect("version"), 17);
+    assert_eq!(reopened.schema_version().expect("version"), 18);
     assert_eq!(
         reopened
             .get_message_otp_secret("msg-v10-fts")
@@ -6420,8 +6421,10 @@ fn schema_v15_migration_preserves_legacy_data_and_allows_same_email_across_provi
         .expect("downgrade accounts table to v14");
     }
 
-    // 2. Reopen via Storage::open to trigger V14 -> V15 migration.
-    let migrated = Storage::open(&db_path).expect("migrate v14 -> v15");
+    // 2. Reopen via Storage::open_up_to_version to trigger V14 -> V17
+    // migration without running v18's checkpoint clear.
+    let migrated =
+        Storage::open_up_to_version(&db_path, 17).expect("migrate v14 -> v17");
     assert_eq!(migrated.schema_version().expect("version"), 17);
     let fk_enabled: i64 = migrated
         .conn
@@ -6771,7 +6774,7 @@ fn migration_v16_upgrades_untouched_categories_backfills_prompt_and_disables_leg
     let db_path = dir.path().join("v15.db");
     {
         let storage = Storage::open(&db_path).expect("open db");
-        assert_eq!(storage.schema_version().expect("version"), 17);
+        assert_eq!(storage.schema_version().expect("version"), 18);
     }
 
     // Downgrade DB to simulate V15 with old V1 category prompts, an active
@@ -6816,7 +6819,7 @@ fn migration_v16_upgrades_untouched_categories_backfills_prompt_and_disables_leg
     }
 
     let migrated = Storage::open(&db_path).expect("migrate v15 -> v16");
-    assert_eq!(migrated.schema_version().expect("version"), 17);
+    assert_eq!(migrated.schema_version().expect("version"), 18);
 
     let cats = migrated.list_categories_for_prompt().expect("cats");
     let collab = cats.iter().find(|c| c.id == "collab").expect("collab");
@@ -7060,4 +7063,150 @@ fn apply_triage_result_resolves_category_by_name_preferring_custom() {
         .expect("get")
         .expect("exists");
     assert_eq!(snap.category_id, "cat-gh-cicd");
+}
+
+#[test]
+fn migration_v18_clears_real_sync_checkpoints_once_preserving_absent_and_triage()
+ {
+    let dir = TempDir::new().expect("tempdir");
+    let db_path = dir.path().join("v17.db");
+    {
+        let storage = Storage::open(&db_path).expect("open db");
+        assert_eq!(storage.schema_version().expect("version"), 18);
+        storage
+            .insert_account(&NewAccount {
+                id: "acc-v18".to_owned(),
+                email: "v18@example.com".to_owned(),
+                display_name: "V18".to_owned(),
+                provider_id: "custom".to_owned(),
+                auth_mode: AuthMode::BasicTls,
+                credential_ref: "mail/acc-v18".to_owned(),
+                imap_host: "imap.example.com".to_owned(),
+                imap_port: 993,
+                smtp_host: "smtp.example.com".to_owned(),
+                smtp_port: 465,
+                sync_status: SyncStatus::Idle,
+                last_sync_at: None,
+                created_at: 1_700_000_000,
+            })
+            .expect("acc");
+        storage
+            .upsert_message_record(&crate::NewMessageRecord {
+                id: "msg-v18-1".to_owned(),
+                account_id: "acc-v18".to_owned(),
+                remote_uid: 42,
+                thread_id: "thr-v18".to_owned(),
+                rfc_message_id: None,
+                reply_to_email: None,
+                in_reply_to: None,
+                references_header: None,
+                from_name: Some("Sender".to_owned()),
+                from_email: "sender@example.com".to_owned(),
+                from_domain: "example.com".to_owned(),
+                to_emails: vec!["v18@example.com".to_owned()],
+                cc_emails: Vec::new(),
+                subject: "Old cached email".to_owned(),
+                snippet: "Old".to_owned(),
+                body_text: "Old".to_owned(),
+                body_html: Some("<p>Old</p>".to_owned()),
+                attachments: Vec::new(),
+                list_id: None,
+                list_unsubscribe: None,
+                list_unsub_post: None,
+                folder_role: Some(FolderRole::Inbox),
+                remote_msg_id: None,
+                body_truncated: false,
+                category_id: "finance".to_owned(),
+                urgency: Urgency::Instant,
+                triage_source: TriageSource::UserMark,
+                is_read: false,
+                is_starred: true,
+                received_at: 1_700_000_001,
+            })
+            .expect("msg");
+        storage
+            .upsert_sync_checkpoint(&SyncCheckpointRecord {
+                account_id: "acc-v18".to_owned(),
+                folder: "INBOX".to_owned(),
+                uid_validity: Some(10),
+                highest_modseq: Some(99),
+                last_seen_uid: 42,
+                updated_at: 1_700_000_002,
+                initial_sync_completed: true,
+                backfill_oldest_uid: Some(1),
+                backfill_target_uid: Some(0),
+            })
+            .expect("inbox cp");
+        storage
+            .upsert_sync_checkpoint(&SyncCheckpointRecord {
+                account_id: "acc-v18".to_owned(),
+                folder: "__absent__:spam".to_owned(),
+                uid_validity: None,
+                highest_modseq: None,
+                last_seen_uid: 0,
+                updated_at: 1_700_000_003,
+                initial_sync_completed: true,
+                backfill_oldest_uid: None,
+                backfill_target_uid: Some(0),
+            })
+            .expect("absent cp");
+    }
+
+    // Simulate pre-v18 DB by deleting migration row 18.
+    {
+        let conn = rusqlite::Connection::open(&db_path).expect("raw sqlite");
+        conn.execute("DELETE FROM schema_migrations WHERE version >= 18", [])
+            .expect("downgrade to v17");
+    }
+
+    // Upgrading v17 -> v18 clears real sync_checkpoints once, keeps __absent__:,
+    // and preserves messages & triage decisions.
+    {
+        let upgraded = Storage::open(&db_path).expect("upgrade to v18");
+        assert_eq!(upgraded.schema_version().expect("version"), 18);
+        assert!(
+            upgraded
+                .get_sync_checkpoint("acc-v18", "INBOX")
+                .expect("query inbox cp")
+                .is_none(),
+            "real sync checkpoint must be cleared once on v18 migration"
+        );
+        assert!(
+            upgraded
+                .get_sync_checkpoint("acc-v18", "__absent__:spam")
+                .expect("query absent cp")
+                .is_some(),
+            "__absent__ sentinel must be preserved"
+        );
+        let detail = upgraded
+            .get_message_detail("msg-v18-1")
+            .expect("detail")
+            .expect("msg exists");
+        assert_eq!(detail.category_id, "finance");
+        assert_eq!(detail.urgency, Urgency::Instant);
+        assert!(detail.is_starred);
+
+        // Record a fresh checkpoint after upgrade.
+        upgraded
+            .upsert_sync_checkpoint(&SyncCheckpointRecord {
+                account_id: "acc-v18".to_owned(),
+                folder: "INBOX".to_owned(),
+                uid_validity: Some(10),
+                highest_modseq: Some(100),
+                last_seen_uid: 43,
+                updated_at: 1_700_000_010,
+                initial_sync_completed: true,
+                backfill_oldest_uid: Some(1),
+                backfill_target_uid: Some(0),
+            })
+            .expect("fresh cp");
+    }
+
+    // Reopening an already-v18 DB must NOT clear checkpoints again.
+    let reopened = Storage::open(&db_path).expect("reopen v18");
+    let cp = reopened
+        .get_sync_checkpoint("acc-v18", "INBOX")
+        .expect("query cp")
+        .expect("checkpoint must remain intact after v18");
+    assert_eq!(cp.last_seen_uid, 43);
 }

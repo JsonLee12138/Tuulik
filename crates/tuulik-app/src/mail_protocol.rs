@@ -11,7 +11,10 @@
 //!   [`tuulik_core::render_sandboxed_email_document`].
 
 use tauri::http::{Response, StatusCode, header};
-use tuulik_core::{render_sandboxed_email_document, validate_message_id};
+use tuulik_core::{
+    EmailRenderTheme, render_sandboxed_email_document_with_theme,
+    sanitize_email_html, validate_message_id, wrap_email_document_with_theme,
+};
 use url::Url;
 
 use crate::ipc_client::DaemonBridge;
@@ -33,6 +36,7 @@ pub const CSP_REMOTE_IMAGES_ALLOWED: &str = "default-src 'none'; base-uri 'none'
 pub struct MailProtocolTarget {
     pub message_id: String,
     pub allow_remote_images: bool,
+    pub theme: EmailRenderTheme,
 }
 
 /// Parse error for malformed or disallowed `tuulik-mail://` URLs.
@@ -76,7 +80,7 @@ pub fn parse_mail_protocol_url(
         (MAIL_PROTOCOL_SCHEME, "localhost")
         | ("http" | "https", "tuulik-mail.localhost") => {
             match segments.as_slice() {
-                ["message", id] | ["msg", id, "body"] => *id,
+                ["message" | "messages", id] | ["msg", id, "body"] => *id,
                 _ => {
                     return Err(MailProtocolError {
                         status: StatusCode::BAD_REQUEST,
@@ -109,15 +113,25 @@ pub fn parse_mail_protocol_url(
         })?;
 
     let mut allow_remote_images = false;
+    let mut theme = EmailRenderTheme::Auto;
     for (k, v) in url.query_pairs() {
         if k == "remoteImages" || k == "allow_remote" {
             allow_remote_images = v == "1" || v.eq_ignore_ascii_case("true");
+        } else if k == "theme" {
+            theme = if v.eq_ignore_ascii_case("light") {
+                EmailRenderTheme::Light
+            } else if v.eq_ignore_ascii_case("dark") {
+                EmailRenderTheme::Dark
+            } else {
+                EmailRenderTheme::Auto
+            };
         }
     }
 
     Ok(MailProtocolTarget {
         message_id: validated_id.to_owned(),
         allow_remote_images,
+        theme,
     })
 }
 
@@ -158,17 +172,25 @@ pub fn handle_mail_protocol_request(
 
     // Defense-in-depth: always pass the body through `tuulik-core`'s zero-trust
     // sanitizer before emitting the HTTP response bytes.
-    let doc = render_sandboxed_email_document(
-        &rendered.html,
-        target.allow_remote_images,
-    );
+    let html_bytes = if rendered.is_plaintext {
+        let cleaned = sanitize_email_html(&rendered.html, false);
+        wrap_email_document_with_theme(&cleaned.html, target.theme, true)
+            .into_bytes()
+    } else {
+        let doc = render_sandboxed_email_document_with_theme(
+            &rendered.html,
+            target.allow_remote_images,
+            target.theme,
+        );
+        doc.html.into_bytes()
+    };
     let csp = if target.allow_remote_images {
         CSP_REMOTE_IMAGES_ALLOWED
     } else {
         CSP_REMOTE_IMAGES_BLOCKED
     };
 
-    build_html_response(StatusCode::OK, csp, doc.html.into_bytes())
+    build_html_response(StatusCode::OK, csp, html_bytes)
 }
 
 fn build_error_response(
@@ -219,6 +241,7 @@ mod tests {
     #[derive(Debug, Default)]
     struct MockHtmlBridge {
         bodies: HashMap<String, String>,
+        plaintext_ids: std::collections::HashSet<String>,
     }
 
     impl DaemonBridge for MockHtmlBridge {
@@ -312,6 +335,7 @@ mod tests {
                     html: html.clone(),
                     has_remote_images: true,
                     remote_image_count: 1,
+                    is_plaintext: self.plaintext_ids.contains(message_id),
                 })
                 .ok_or_else(|| format!("not found: message `{message_id}`"))
         }
@@ -531,18 +555,20 @@ mod tests {
     #[test]
     fn parses_canonical_tauri_mapped_and_legacy_urls_and_rejects_invalid_ids() {
         let canonical = parse_mail_protocol_url(
-            "tuulik-mail://localhost/message/msg-123?remoteImages=0",
+            "tuulik-mail://localhost/message/msg-123?remoteImages=0&theme=dark",
         )
         .expect("canonical url");
         assert_eq!(canonical.message_id, "msg-123");
         assert!(!canonical.allow_remote_images);
+        assert_eq!(canonical.theme, tuulik_core::EmailRenderTheme::Dark);
 
         let mapped = parse_mail_protocol_url(
-            "http://tuulik-mail.localhost/message/msg_456?remoteImages=1",
+            "http://tuulik-mail.localhost/messages/msg_456?remoteImages=1&theme=light",
         )
         .expect("mapped url");
         assert_eq!(mapped.message_id, "msg_456");
         assert!(mapped.allow_remote_images);
+        assert_eq!(mapped.theme, tuulik_core::EmailRenderTheme::Light);
 
         let legacy = parse_mail_protocol_url(
             "tuulik-mail://msg/msg.789/body?allow_remote=1",
@@ -665,5 +691,41 @@ mod tests {
                 .expect("csp"),
             CSP_REMOTE_IMAGES_BLOCKED
         );
+    }
+
+    #[test]
+    fn preserves_styles_applies_theme_canvas_and_hardens_external_links() {
+        let mut bridge = MockHtmlBridge::default();
+        bridge.bodies.insert(
+            "msg-rich".to_owned(),
+            "<style>.cta{color:#ffffff;background:#2563eb}</style><p><a class=\"cta\" href=\"https://example.com/go\">Go</a></p>"
+                .to_owned(),
+        );
+        bridge.bodies.insert(
+            "msg-plain".to_owned(),
+            "<pre>Plain text body</pre>".to_owned(),
+        );
+        bridge.plaintext_ids.insert("msg-plain".to_owned());
+
+        let rich_dark = handle_mail_protocol_request(
+            "tuulik-mail://localhost/message/msg-rich?theme=dark",
+            &bridge,
+        );
+        let rich_html = String::from_utf8(rich_dark.into_body()).expect("utf8");
+        assert!(rich_html.contains(
+            "<style>.cta{color:#ffffff;background-color:#2563eb}</style>"
+        ));
+        assert!(rich_html.contains("target=\"_blank\""));
+        assert!(rich_html.contains("title=\"https://example.com/go\""));
+        assert!(rich_html.contains("background:#0d0f14"));
+        assert!(rich_html.contains("background:#ffffff;color:#171717"));
+
+        let plain_dark = handle_mail_protocol_request(
+            "tuulik-mail://localhost/message/msg-plain?theme=dark",
+            &bridge,
+        );
+        let plain_html =
+            String::from_utf8(plain_dark.into_body()).expect("utf8");
+        assert!(plain_html.contains("background:#0d0f14;color:#e5e7eb"));
     }
 }

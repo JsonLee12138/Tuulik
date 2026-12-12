@@ -2332,3 +2332,58 @@ fn jso_393_app_state_and_commands_roundtrip_approval_policy_and_review_wake() {
     );
     ext_server.shutdown();
 }
+
+#[test]
+fn main_webview_external_link_and_navigation_guards_are_fail_closed() {
+    for allowed in [
+        "https://example.com/path",
+        "http://example.com/path",
+        "mailto:support@example.com",
+    ] {
+        let parsed = url::Url::parse(allowed).expect("valid url");
+        assert!(
+            crate::is_safe_external_link_url(&parsed),
+            "expected safe external url: {allowed}"
+        );
+    }
+    for blocked in [
+        "javascript:alert(1)",
+        "file:///etc/passwd",
+        "data:text/html,<script>1</script>",
+        "tuulik-mail://localhost/message/m1",
+    ] {
+        let parsed = url::Url::parse(blocked).expect("valid url");
+        assert!(
+            !crate::is_safe_external_link_url(&parsed),
+            "must block unsafe external url: {blocked}"
+        );
+    }
+
+    for nav_ok in [
+        "http://localhost:1420/",
+        "tauri://localhost/index.html",
+        "https://tauri.localhost/",
+        "tuulik-mail://localhost/message/msg-1?theme=dark",
+        "http://tuulik-mail.localhost/message/msg-1",
+        "about:blank",
+        "about:srcdoc",
+    ] {
+        let parsed = url::Url::parse(nav_ok).expect("valid url");
+        assert!(
+            crate::is_allowed_main_webview_navigation(&parsed),
+            "expected allowed navigation: {nav_ok}"
+        );
+    }
+    for nav_blocked in [
+        "https://evil.example/phish",
+        "http://localhost:8080/",
+        "file:///etc/passwd",
+        "javascript:alert(1)",
+    ] {
+        let parsed = url::Url::parse(nav_blocked).expect("valid url");
+        assert!(
+            !crate::is_allowed_main_webview_navigation(&parsed),
+            "must block navigation: {nav_blocked}"
+        );
+    }
+}

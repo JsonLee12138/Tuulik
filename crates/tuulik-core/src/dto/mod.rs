@@ -796,6 +796,8 @@ pub struct RenderedMessageHtmlDto {
     pub html: String,
     pub has_remote_images: bool,
     pub remote_image_count: usize,
+    #[serde(default)]
+    pub is_plaintext: bool,
 }
 
 /// Rich message upsert payload used by sync ingestion and Phase 2 tests.

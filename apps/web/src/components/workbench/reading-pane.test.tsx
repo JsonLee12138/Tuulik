@@ -135,8 +135,11 @@ describe("ReadingPane (Phase 2 Sandboxed Reader)", () => {
     );
 
     const defaultIframe = await screen.findByTitle(/邮件正文：登录校验验证码 849216/);
+    expect(defaultIframe.getAttribute("sandbox")).toBe(
+      "allow-popups allow-popups-to-escape-sandbox",
+    );
     expect(defaultIframe.getAttribute("src")).toBe(
-      "tuulik-mail://localhost/messages/msg-otp-aliyun-01?theme=auto&remoteImages=1",
+      "tuulik-mail://localhost/messages/msg-otp-aliyun-01?theme=light&remoteImages=1",
     );
     expect(screen.queryByLabelText("远程图片防追踪提示")).not.toBeInTheDocument();
 
@@ -163,16 +166,18 @@ describe("ReadingPane (Phase 2 Sandboxed Reader)", () => {
 
     const iframe = screen.getByTitle(/邮件正文：登录校验验证码 849216/);
     expect(iframe.tagName).toBe("IFRAME");
-    expect(iframe.getAttribute("sandbox")).toBe("");
+    expect(iframe.getAttribute("sandbox")).toBe(
+      "allow-popups allow-popups-to-escape-sandbox",
+    );
     expect(iframe.getAttribute("referrerpolicy")).toBe("no-referrer");
     expect(iframe.getAttribute("src")).toBe(
-      "tuulik-mail://localhost/messages/msg-otp-aliyun-01?theme=auto",
+      "tuulik-mail://localhost/messages/msg-otp-aliyun-01?theme=light",
     );
 
-    // Click "加载远程图片" -> appends remoteImages=1 while preserving theme=auto
+    // Click "加载远程图片" -> appends remoteImages=1 while preserving theme=light
     await user.click(within(banner).getByRole("button", { name: "加载远程图片" }));
     expect(iframe.getAttribute("src")).toBe(
-      "tuulik-mail://localhost/messages/msg-otp-aliyun-01?theme=auto&remoteImages=1",
+      "tuulik-mail://localhost/messages/msg-otp-aliyun-01?theme=light&remoteImages=1",
     );
     expect(screen.getByLabelText("远程图片防追踪提示")).toHaveTextContent(
       "已仅对当前邮件临时允许加载 2 张远程图片",
@@ -198,7 +203,7 @@ describe("ReadingPane (Phase 2 Sandboxed Reader)", () => {
     expect(secondBanner).toHaveTextContent("已阻断 3 张远程图片（防追踪）");
     const secondIframe = screen.getByTitle(/Monthly invoice #CF-2026-1203/);
     expect(secondIframe.getAttribute("src")).toBe(
-      "tuulik-mail://localhost/messages/msg-finance-cloudflare-04?locale=en",
+      "tuulik-mail://localhost/messages/msg-finance-cloudflare-04?locale=en&theme=light",
     );
     expect(secondIframe.getAttribute("src")).not.toContain("remoteImages=1");
     expect(document.body.textContent).not.toMatch(
