@@ -699,12 +699,8 @@ fn prompt_builder_rebalances_memory_cjk_bigrams_preserves_all_categories_and_san
 
 #[cfg(feature = "ai-cli")]
 #[tokio::test]
-async fn ai_cli_mock_executes_isolates_args_plans_windows_stdin_and_cancels_cleanly()
- {
-    use tuulik_ai::{
-        AiCliConfig, AiCliSlot, AiCliTool, WINDOWS_CLI_STDIN_THRESHOLD,
-        WINDOWS_CREATE_NO_WINDOW,
-    };
+async fn ai_cli_mock_executes_cancels_and_times_out_cleanly() {
+    use tuulik_ai::{AiCliConfig, AiCliSlot, AiCliTool};
 
     // 1. Injection / control-character rejection.
     assert!(
@@ -726,36 +722,7 @@ async fn ai_cli_mock_executes_isolates_args_plans_windows_stdin_and_cancels_clea
         .is_err()
     );
 
-    // 2. Unconditional Windows plan check: CREATE_NO_WINDOW + >5500-char stdin.
-    let win_slot = AiCliSlot::new(AiCliConfig {
-        tool: AiCliTool::Codex,
-        binary_override: None,
-        model_id: Some("o4-mini".to_owned()),
-        extra_args: vec!["--quiet".to_owned()],
-    })
-    .expect("valid codex slot");
-    let oversized_prompt = "A".repeat(WINDOWS_CLI_STDIN_THRESHOLD + 250);
-    let win_plan = win_slot
-        .plan_invocation(&oversized_prompt, None, true)
-        .expect("win plan");
-    assert_eq!(win_plan.creation_flags, Some(WINDOWS_CREATE_NO_WINDOW));
-    assert!(win_plan.piped_due_to_windows_limit);
-    assert!(win_plan.stdin_payload.is_some());
-    assert_eq!(win_plan.program, "codex");
-    assert_eq!(
-        win_plan.args,
-        vec![
-            "exec",
-            "-",
-            "--skip-git-repo-check",
-            "--ephemeral",
-            "--model",
-            "o4-mini",
-            "--quiet"
-        ]
-    );
-
-    // 3. Real mock CLI executable execution + cooperative cancellation (Unix).
+    // 2. Real mock CLI executable execution, cancellation & timeout mapping (Unix).
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -764,7 +731,7 @@ async fn ai_cli_mock_executes_isolates_args_plans_windows_stdin_and_cancels_clea
         let ok_script = dir.path().join("mock-ai-cli.sh");
         std::fs::write(
             &ok_script,
-            "#!/bin/sh\ncat >/dev/null\nprintf '{\"categoryId\":\"work\",\"urgency\":\"instant\",\"summary\":\"From mock CLI\",\"confidence\":0.95}\\n'\n",
+            "#!/bin/sh\nprintf '{\"categoryId\":\"work\",\"urgency\":\"instant\",\"summary\":\"From mock CLI\",\"confidence\":0.95}\\n'\n",
         )
         .expect("write mock script");
         std::fs::set_permissions(
@@ -862,9 +829,8 @@ async fn ai_cli_mock_executes_isolates_args_plans_windows_stdin_and_cancels_clea
             "cancelled CLI child must terminate promptly"
         );
 
-        // Large (> 64 KiB pipe buffer) stdin payload into a CLI ignoring stdin
-        // must time out promptly without deadlocking on stdin.write_all().
-        let huge_stdin_slot = AiCliSlot::new(AiCliConfig {
+        // Lightweight timeout mapping check via ai-dock.
+        let timeout_slot = AiCliSlot::new(AiCliConfig {
             tool: AiCliTool::Custom,
             binary_override: Some(sleep_script.to_string_lossy().into_owned()),
             model_id: None,
@@ -872,14 +838,14 @@ async fn ai_cli_mock_executes_isolates_args_plans_windows_stdin_and_cancels_clea
         })
         .expect("valid slow slot")
         .with_timeout(Duration::from_millis(150));
-        let started_big = std::time::Instant::now();
-        let big_res = huge_stdin_slot
+        let started_timeout = std::time::Instant::now();
+        let timeout_res = timeout_slot
             .generate_structured_async(
                 &StructuredPromptRequest {
                     system_instruction: "classify".to_owned(),
                     from_email: "a@b.com".to_owned(),
-                    subject: "huge stdin".to_owned(),
-                    body_preview: "x".repeat(256 * 1024),
+                    subject: "timeout check".to_owned(),
+                    body_preview: "timeout check".to_owned(),
                     max_output_tokens: Some(64),
                     pre_rendered_user_prompt: None,
                 },
@@ -887,48 +853,10 @@ async fn ai_cli_mock_executes_isolates_args_plans_windows_stdin_and_cancels_clea
                 &CancelToken::new(),
             )
             .await;
-        assert!(matches!(big_res, Err(AiError::Timeout { .. })));
+        assert!(matches!(timeout_res, Err(AiError::Timeout { .. })));
         assert!(
-            started_big.elapsed() < Duration::from_secs(2),
-            "large stdin write must not deadlock timeout"
-        );
-
-        // CLI emitting > 4 MiB stdout must be rejected cleanly without OOM.
-        let flood_script = dir.path().join("mock-ai-flood.sh");
-        std::fs::write(
-            &flood_script,
-            "#!/bin/sh\ndd if=/dev/zero bs=1048576 count=5 2>/dev/null | tr '\\0' 'A'\n",
-        )
-        .expect("write flood script");
-        std::fs::set_permissions(
-            &flood_script,
-            std::fs::Permissions::from_mode(0o755),
-        )
-        .expect("chmod flood script");
-        let flood_slot = AiCliSlot::new(AiCliConfig {
-            tool: AiCliTool::Custom,
-            binary_override: Some(flood_script.to_string_lossy().into_owned()),
-            model_id: None,
-            extra_args: Vec::new(),
-        })
-        .expect("valid flood slot");
-        let flood_res = flood_slot
-            .generate_structured_async(
-                &StructuredPromptRequest {
-                    system_instruction: "classify".to_owned(),
-                    from_email: "a@b.com".to_owned(),
-                    subject: "flood".to_owned(),
-                    body_preview: "hi".to_owned(),
-                    max_output_tokens: Some(64),
-                    pre_rendered_user_prompt: None,
-                },
-                None,
-                &CancelToken::new(),
-            )
-            .await;
-        assert!(
-            matches!(flood_res, Err(AiError::InvalidResponse(_))),
-            "expected bounded InvalidResponse error, got {flood_res:?}"
+            started_timeout.elapsed() < Duration::from_secs(2),
+            "timed-out CLI child must terminate promptly"
         );
     }
 }

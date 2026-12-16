@@ -345,7 +345,7 @@ fn laya_sidecar_rejects_ssrf_bypasses_and_config_redacts_secrets() {
 
 #[cfg(feature = "ai-cli")]
 #[test]
-fn ai_cli_feature_builds_isolated_command_without_spawning() {
+fn ai_cli_config_validates_binary_and_rejects_model_flags() {
     use crate::cli_adapter::{AiCliConfig, AiCliSlot, AiCliTool};
 
     let slot = AiCliSlot::new(AiCliConfig {
@@ -357,26 +357,6 @@ fn ai_cli_feature_builds_isolated_command_without_spawning() {
     .expect("valid cli slot");
 
     assert_eq!(slot.provider_name(), "ai-cli:codex");
-    let cmd = slot
-        .build_command(&StructuredPromptRequest {
-            system_instruction: "classify".to_owned(),
-            from_email: "ops@example.com".to_owned(),
-            subject: "Alert".to_owned(),
-            body_preview: "CPU 99%".to_owned(),
-            max_output_tokens: Some(128),
-            pre_rendered_user_prompt: None,
-        })
-        .expect("build cmd");
-    assert_eq!(cmd.get_program(), "codex");
-    let args: Vec<_> = cmd
-        .get_args()
-        .map(|a| a.to_string_lossy().into_owned())
-        .collect();
-    assert_eq!(args.first().map(String::as_str), Some("exec"));
-    assert!(args.iter().any(|a| a == "--skip-git-repo-check"));
-    assert!(args.iter().any(|a| a == "--ephemeral"));
-    assert!(args.windows(2).any(|w| w == ["--model", "o4-mini"]));
-    assert!(args.iter().any(|a| a == "--quiet"));
 
     for forbidden in ["--model", "-m", "--model=gpt-5", "-m=o4-mini"] {
         let err = AiCliSlot::new(AiCliConfig {

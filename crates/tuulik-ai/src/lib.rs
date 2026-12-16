@@ -39,8 +39,7 @@ pub use error::AiError;
 #[cfg(feature = "ai-cli")]
 pub use generative::{
     AcpAgentBackend, AcpClientConfig, AiCliBackend, AiCliConfig, AiCliSlot,
-    AiCliTool, CliInvocationPlan, WINDOWS_CLI_STDIN_THRESHOLD,
-    WINDOWS_CREATE_NO_WINDOW,
+    AiCliTool,
 };
 pub use generative::{
     AgentBackend, AgentBackendKind, AgentTurnRequest, AgentTurnResponse,

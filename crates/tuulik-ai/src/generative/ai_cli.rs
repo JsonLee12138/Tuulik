@@ -5,7 +5,6 @@
 //! or desktop CLI dependencies.
 
 use std::collections::HashSet;
-use std::process::Command;
 use std::time::Duration;
 
 use ai_dock::{
@@ -26,14 +25,6 @@ use crate::error::AiError;
 use crate::http::{
     CancelToken, DEFAULT_AI_STREAM_IDLE_TIMEOUT, run_async_blocking,
 };
-
-/// Win32 `CREATE_NO_WINDOW` (`0x0800_0000`) process creation flag used to
-/// prevent desktop CLI invocations from flashing console windows on Windows.
-pub const WINDOWS_CREATE_NO_WINDOW: u32 = 0x0800_0000;
-
-/// Maximum prompt character count passed on Windows `CreateProcessW`
-/// command lines before piping the prompt through `stdin` instead.
-pub const WINDOWS_CLI_STDIN_THRESHOLD: usize = 5_500;
 
 /// Supported local AI CLI tool presets (including dynamic `ai-dock` spec IDs
 /// via [`Self::Other`]).
@@ -161,17 +152,6 @@ impl AiCliConfig {
     }
 }
 
-/// Platform-aware command & `stdin` execution plan returned by
-/// [`AiCliSlot::plan_invocation`].
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct CliInvocationPlan {
-    pub program: String,
-    pub args: Vec<String>,
-    pub stdin_payload: Option<String>,
-    pub piped_due_to_windows_limit: bool,
-    pub creation_flags: Option<u32>,
-}
-
 /// Desktop local CLI [`GenerativeSlot`] implementation backed by `ai-dock`.
 #[derive(Clone, Debug)]
 pub struct AiCliSlot {
@@ -262,99 +242,6 @@ impl AiCliSlot {
             extra_args: self.config.extra_args.clone(),
             env,
         })
-    }
-
-    /// Build a cross-platform invocation plan for a prompt without spawning.
-    ///
-    /// When `is_windows` is `true`, sets `creation_flags` to
-    /// [`WINDOWS_CREATE_NO_WINDOW`] and pipes prompts exceeding
-    /// [`WINDOWS_CLI_STDIN_THRESHOLD`] characters via `stdin` (avoiding the
-    /// Win32 `32,767`-character command-line length limit).
-    pub fn plan_invocation(
-        &self,
-        prompt: &str,
-        model_override: Option<&str>,
-        is_windows: bool,
-    ) -> Result<CliInvocationPlan, AiError> {
-        self.config.validate()?;
-        let program = self.config.resolved_binary()?.to_owned();
-        let effective_model = self.effective_model(model_override)?;
-
-        let piped_due_to_windows_limit =
-            is_windows && prompt.chars().count() > WINDOWS_CLI_STDIN_THRESHOLD;
-        let stdin_payload = piped_due_to_windows_limit
-            .then(|| compress_whitespace_for_stdin(prompt));
-
-        let mut args = Vec::new();
-        match self.config.tool {
-            AiCliTool::Agy => {
-                args.push("-p".to_owned());
-                if piped_due_to_windows_limit {
-                    args.push("-".to_owned());
-                } else {
-                    args.push(prompt.to_owned());
-                }
-                args.push("--disable-slash-commands".to_owned());
-            }
-            AiCliTool::Pi => {
-                args.push("-p".to_owned());
-                if piped_due_to_windows_limit {
-                    args.push("-".to_owned());
-                } else {
-                    args.push(prompt.to_owned());
-                }
-                args.push("--no-session".to_owned());
-                args.push("--offline".to_owned());
-            }
-            AiCliTool::Codex => {
-                args.push("exec".to_owned());
-                if piped_due_to_windows_limit {
-                    args.push("-".to_owned());
-                } else {
-                    args.push(prompt.to_owned());
-                }
-                args.push("--skip-git-repo-check".to_owned());
-                args.push("--ephemeral".to_owned());
-            }
-            AiCliTool::Custom | AiCliTool::Other(_) => {
-                if !piped_due_to_windows_limit {
-                    args.push(prompt.to_owned());
-                }
-            }
-        }
-
-        if let Some(model) = effective_model {
-            args.push("--model".to_owned());
-            args.push(model.to_owned());
-        }
-        args.extend(self.config.extra_args.iter().cloned());
-
-        Ok(CliInvocationPlan {
-            program,
-            args,
-            stdin_payload,
-            piped_due_to_windows_limit,
-            creation_flags: is_windows.then_some(WINDOWS_CREATE_NO_WINDOW),
-        })
-    }
-
-    /// Construct an isolated, argument-safe [`std::process::Command`] without
-    /// spawning it (`cargo xtask check-core` & unit tests verify this path).
-    pub fn build_command(
-        &self,
-        request: &StructuredPromptRequest,
-    ) -> Result<Command, AiError> {
-        let prompt = format!(
-            "{}\n\n{}",
-            request.system_instruction,
-            request.render_user_prompt()
-        );
-        let plan = self.plan_invocation(&prompt, None, cfg!(windows))?;
-        let mut cmd = Command::new(&plan.program);
-        cmd.args(&plan.args);
-        cmd.env("TUULIK_AI_FROM", sanitize_env_value(&request.from_email));
-        cmd.env("TUULIK_AI_SUBJECT", sanitize_env_value(&request.subject));
-        Ok(cmd)
     }
 
     /// Verify CLI executable availability and health via `ai-dock`.
@@ -667,26 +554,4 @@ pub fn validate_cli_arg(field: &str, value: &str) -> Result<(), AiError> {
 
 fn sanitize_env_value(raw: &str) -> String {
     raw.replace('\0', "")
-}
-
-fn compress_whitespace_for_stdin(prompt: &str) -> String {
-    let mut out = String::with_capacity(prompt.len());
-    let mut prev_blank = false;
-    for line in prompt.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            if !prev_blank {
-                out.push('\n');
-                prev_blank = true;
-            }
-        } else {
-            if !out.is_empty() && !out.ends_with('\n') {
-                out.push('\n');
-            }
-            out.push_str(trimmed);
-            out.push('\n');
-            prev_blank = false;
-        }
-    }
-    out
 }

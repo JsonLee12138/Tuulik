@@ -24,10 +24,7 @@ use zeroize::Zeroizing;
 #[cfg(feature = "ai-cli")]
 pub use self::acp::{AcpAgentBackend, AcpClientConfig};
 #[cfg(feature = "ai-cli")]
-pub use self::ai_cli::{
-    AiCliBackend, AiCliConfig, AiCliSlot, AiCliTool, CliInvocationPlan,
-    WINDOWS_CLI_STDIN_THRESHOLD, WINDOWS_CREATE_NO_WINDOW,
-};
+pub use self::ai_cli::{AiCliBackend, AiCliConfig, AiCliSlot, AiCliTool};
 pub use self::direct_api::{DirectApiBackend, DirectApiSlot};
 pub use self::dock_bridge::{
     detect_local_ai_tools, detect_local_ai_tools_async,

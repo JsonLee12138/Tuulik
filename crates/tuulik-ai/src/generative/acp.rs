@@ -523,13 +523,18 @@ fn validate_acp_field(field: &str, value: &str) -> Result<(), AiError> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    #[cfg(unix)]
     use std::fs;
+
+    #[cfg(unix)]
     use tempfile::TempDir;
+
+    use super::*;
 
     /// Write a mock ACP script without marking it executable; tests invoke
     /// `/bin/sh <script>` instead of direct shebang `execve` to avoid Linux
     /// `ETXTBSY` races across parallel test threads.
+    #[cfg(unix)]
     fn write_mock_acp_script(dir: &TempDir, body: &str) -> String {
         let path = dir.path().join("mock-acp.sh");
         fs::write(&path, body).expect("write mock script");
@@ -576,6 +581,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn acp_probe_and_execute_turn_stdio_roundtrip() {
         let dir = TempDir::new().expect("tempdir");
@@ -641,6 +647,7 @@ done
         assert_eq!(turn.output_text, "Ack ok");
     }
 
+    #[cfg(unix)]
     #[test]
     fn acp_timeout_kills_hanging_child() {
         let dir = TempDir::new().expect("tempdir");
@@ -669,6 +676,7 @@ exec sleep 10
         assert!(!probe.ok);
     }
 
+    #[cfg(unix)]
     #[test]
     fn acp_probe_surfaces_auth_methods_and_authenticate_roundtrip() {
         let dir = TempDir::new().expect("tempdir");
