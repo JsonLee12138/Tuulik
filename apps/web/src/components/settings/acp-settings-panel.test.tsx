@@ -1,5 +1,5 @@
 import { QueryClient } from "@tanstack/react-query";
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { AppProviders } from "@/components/providers";
@@ -15,11 +15,13 @@ function createTestQueryClient() {
 }
 
 describe("AcpSettingsPanel", () => {
-  it("supports preset defaults, OTP privacy warning, probe handshake, and saving config", async () => {
+  it("lists only detected agents + custom, supports model/permissionPolicy/test event, OTP warning, and saving config", async () => {
     const user = userEvent.setup();
     const transport = new BrowserMockTransport();
     const saveSpy = vi.spyOn(transport, "saveAcpConfig");
     const probeSpy = vi.spyOn(transport, "probeAcpConnection");
+    const listModelsSpy = vi.spyOn(transport, "listAcpModels");
+    const sendTestEventSpy = vi.spyOn(transport, "sendAcpTestEvent");
 
     render(
       <AppProviders
@@ -43,15 +45,71 @@ describe("AcpSettingsPanel", () => {
     expect(otpSwitch).toHaveAttribute("aria-checked", "false");
     expect(screen.queryByText("验证码转发已开启")).not.toBeInTheDocument();
 
+    // Wait for detected agent list and verify uninstalled agents (grok/gemini) are absent
+    await screen.findByText("Antigravity CLI (agy 1.5.25)");
     await user.click(enableSwitch);
     await user.click(
       screen.getByRole("combobox", { name: "选择 ACP Agent 预设" }),
     );
+    expect(
+      screen.queryByRole("option", { name: /grok/i }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("option", { name: /gemini/i }),
+    ).not.toBeInTheDocument();
+
+    // Selecting NeedsAdapter agent shows adapter installation command hint
     await user.click(
-      await screen.findByRole("option", { name: "Codex (codex-acp)" }),
+      await screen.findByRole("option", { name: "Claude Code ACP (需安装适配器)" }),
+    );
+    expect(
+      screen.getByText("npx -y @agentclientprotocol/claude-agent-acp"),
+    ).toBeInTheDocument();
+
+    // Switch to installed Codex ACP agent
+    await user.click(
+      screen.getByRole("combobox", { name: "选择 ACP Agent 预设" }),
+    );
+    await user.click(
+      await screen.findByRole("option", { name: "Codex CLI (codex-acp 0.1.0)" }),
+    );
+
+    // Advanced launch fields are collapsed by default for non-custom presets
+    expect(
+      screen.queryByRole("textbox", { name: "ACP 可执行命令" }),
+    ).not.toBeInTheDocument();
+    await user.click(
+      screen.getByRole("button", { name: /高级启动配置/ }),
     );
     expect(screen.getByRole("textbox", { name: "ACP 可执行命令" })).toHaveValue(
       "codex-acp",
+    );
+
+    // Refresh and select ACP model
+    await user.click(
+      screen.getByRole("button", { name: "检测当前 CLI 工具可用的模型列表" }),
+    );
+    await waitFor(() => {
+      expect(listModelsSpy).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          config: expect.objectContaining({
+            agentPreset: "codex",
+          }),
+        }),
+      );
+    });
+    const modelCombo = screen.getByRole("combobox", { name: "ACP 模型选择" });
+    await user.click(modelCombo);
+    const listbox = await screen.findByRole("listbox");
+    await user.click(within(listbox).getByRole("option", { name: /o4-mini/ }));
+    expect(modelCombo).toHaveValue("o4-mini");
+
+    // Select permission policy
+    await user.click(
+      screen.getByRole("combobox", { name: "选择 ACP 工具权限策略" }),
+    );
+    await user.click(
+      await screen.findByRole("option", { name: "允许只读工具" }),
     );
 
     await user.type(
@@ -65,12 +123,26 @@ describe("AcpSettingsPanel", () => {
     await user.click(otpSwitch);
     expect(screen.getByText("验证码转发已开启")).toBeInTheDocument();
 
+    // Probe handshake
     await user.click(
       screen.getByRole("button", { name: "测试 ACP 握手连接" }),
     );
     expect(await screen.findByText(/ACP 握手成功/)).toBeInTheDocument();
     expect(probeSpy).toHaveBeenCalledTimes(1);
 
+    // Send test event and verify agent response preview
+    await user.click(screen.getByRole("button", { name: "发送测试事件" }));
+    await waitFor(() => {
+      expect(sendTestEventSpy).toHaveBeenCalledTimes(1);
+    });
+    expect(
+      await screen.findByText(/ACP 测试事件已在 118ms 内收到响应/),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(/已收到测试邮件事件并完成响应/),
+    ).toBeInTheDocument();
+
+    // Save config
     await user.click(screen.getByRole("button", { name: "保存 ACP 配置" }));
     await waitFor(() => {
       expect(saveSpy).toHaveBeenCalledWith(
@@ -78,6 +150,8 @@ describe("AcpSettingsPanel", () => {
           enabled: true,
           agentPreset: "codex",
           command: "codex-acp",
+          model: "o4-mini",
+          permissionPolicy: "allowReadOnly",
           forwardAnalyzedNotifications: true,
           forwardEveryMessageUpdate: true,
           allowVerificationCodes: true,
@@ -88,7 +162,7 @@ describe("AcpSettingsPanel", () => {
     expect(await screen.findByText("ACP 配置已保存")).toBeInTheDocument();
   });
 
-  it("displays resolved executable path, authMethods, and performs interactive ACP sign-in", async () => {
+  it("hides auth section unless probe reports unauthenticated authMethods, then performs interactive ACP sign-in", async () => {
     const user = userEvent.setup();
     const transport = new BrowserMockTransport();
     const probeSpy = vi
@@ -141,6 +215,10 @@ describe("AcpSettingsPanel", () => {
     );
 
     await screen.findByRole("switch", { name: "启用 ACP 外部智能体转发" });
+    expect(
+      screen.queryByRole("combobox", { name: "选择 ACP 登录认证方式" }),
+    ).not.toBeInTheDocument();
+
     await user.click(screen.getByRole("button", { name: "测试 ACP 握手连接" }));
 
     expect(await screen.findByText("/Users/jsonlee/.local/bin/agy")).toBeInTheDocument();
@@ -160,5 +238,34 @@ describe("AcpSettingsPanel", () => {
     });
     expect(await screen.findByText("ACP 登录成功")).toBeInTheDocument();
     expect(await screen.findByText("已登录")).toBeInTheDocument();
+    expect(
+      screen.queryByRole("combobox", { name: "选择 ACP 登录认证方式" }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("auto-expands advanced launch fields when switching to custom preset", async () => {
+    const user = userEvent.setup();
+    const transport = new BrowserMockTransport();
+
+    render(
+      <AppProviders
+        queryClient={createTestQueryClient()}
+        transport={transport}
+        defaultThemePreference="light"
+        defaultLanguage="zh-CN"
+      >
+        <AcpSettingsPanel />
+      </AppProviders>,
+    );
+
+    await screen.findByText("Antigravity CLI (agy 1.5.25)");
+    await user.click(
+      screen.getByRole("combobox", { name: "选择 ACP Agent 预设" }),
+    );
+    await user.click(
+      await screen.findByRole("option", { name: "自定义命令" }),
+    );
+
+    expect(screen.getByRole("textbox", { name: "ACP 可执行命令" })).toBeInTheDocument();
   });
 });

@@ -31,29 +31,40 @@ fn spawn_blocking_mock_ai_server(expected_bearer: &'static str) -> String {
             let req = String::from_utf8_lossy(&buf[..n]);
             let first = req.lines().next().unwrap_or("");
             let path = first.split_whitespace().nth(1).unwrap_or("/");
-            let (status, body) = if path == "/v1/models" {
-                if req.contains(&format!(
-                    "Authorization: Bearer {expected_bearer}"
-                )) {
+            let (status, content_type, body) = if path == "/v1/models" {
+                let lower_req = req.to_ascii_lowercase();
+                let expected =
+                    format!("authorization: bearer {expected_bearer}")
+                        .to_ascii_lowercase();
+                if lower_req.contains(&expected) {
                     (
                         200,
+                        "application/json",
                         r#"{"data":[{"id":"gpt-4.1-mini"},{"id":"gpt-4.1-nano"}]}"#,
                     )
                 } else {
-                    (401, r#"{"error":"unauthorized"}"#)
+                    (401, "application/json", r#"{"error":"unauthorized"}"#)
                 }
             } else if path == "/v1/chat/completions" {
                 (
                     200,
-                    r#"{"choices":[{"message":{"content":"{\"categoryId\":\"work\",\"urgency\":\"digest\",\"summary\":\"ok\",\"confidence\":0.99}"}}]}"#,
+                    "text/event-stream",
+                    concat!(
+                        "data: {\"id\":\"cmpl-ipc\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"gpt-4.1-nano\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"{\\\"categoryId\\\":\\\"work\\\",\\\"urgency\\\":\\\"digest\\\",\\\"summary\\\":\\\"ok\\\",\\\"confidence\\\":0.99}\"},\"finish_reason\":\"stop\"}]}\n\n",
+                        "data: [DONE]\n\n"
+                    ),
                 )
             } else if path == "/laya/v1/models" {
-                (200, r#"{"data":[{"id":"laya-local-v1"}]}"#)
+                (
+                    200,
+                    "application/json",
+                    r#"{"data":[{"id":"laya-local-v1"}]}"#,
+                )
             } else {
-                (404, r#"{"error":"not found"}"#)
+                (404, "application/json", r#"{"error":"not found"}"#)
             };
             let resp = format!(
-                "HTTP/1.1 {status} OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                "HTTP/1.1 {status} OK\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                 body.len()
             );
             let _ = stream.write_all(resp.as_bytes());

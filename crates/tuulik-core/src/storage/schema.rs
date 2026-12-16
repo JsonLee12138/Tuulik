@@ -24,6 +24,7 @@ const SCHEMA_VERSION_15: i64 = 15;
 const SCHEMA_VERSION_16: i64 = 16;
 const SCHEMA_VERSION_17: i64 = 17;
 const SCHEMA_VERSION_18: i64 = 18;
+const SCHEMA_VERSION_19: i64 = 19;
 
 const MIGRATION_V15_REBUILD_ACCOUNTS_SQL: &str = r"
 DROP TABLE IF EXISTS accounts_v15;
@@ -1261,6 +1262,29 @@ impl Storage {
                 "INSERT OR IGNORE INTO schema_migrations (version, applied_at)
                  VALUES (?1, strftime('%s', 'now'))",
                 params![SCHEMA_VERSION_18],
+            )?;
+            tx.commit()?;
+        }
+
+        if current_version < SCHEMA_VERSION_19
+            && max_version >= SCHEMA_VERSION_19
+        {
+            let tx = self.conn.transaction()?;
+            if !table_has_column(&tx, "acp_config", "model")? {
+                tx.execute_batch(
+                    "ALTER TABLE acp_config ADD COLUMN model TEXT;",
+                )?;
+            }
+            if !table_has_column(&tx, "acp_config", "permission_policy")? {
+                tx.execute_batch(
+                    "ALTER TABLE acp_config
+                     ADD COLUMN permission_policy TEXT NOT NULL DEFAULT 'denyAll';",
+                )?;
+            }
+            tx.execute(
+                "INSERT OR IGNORE INTO schema_migrations (version, applied_at)
+                 VALUES (?1, strftime('%s', 'now'))",
+                params![SCHEMA_VERSION_19],
             )?;
             tx.commit()?;
         }

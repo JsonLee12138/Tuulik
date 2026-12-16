@@ -102,10 +102,16 @@ where
                 let (status, resp_body, extra_headers) =
                     h(&method, &path, &head);
                 let _ = body_str;
+                let has_content_type = extra_headers
+                    .iter()
+                    .any(|(k, _)| k.eq_ignore_ascii_case("content-type"));
                 let mut response = format!(
-                    "HTTP/1.1 {status} OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n",
+                    "HTTP/1.1 {status} OK\r\nContent-Length: {}\r\nConnection: close\r\n",
                     resp_body.len()
                 );
+                if !has_content_type {
+                    response.push_str("Content-Type: application/json\r\n");
+                }
                 for (k, v) in extra_headers {
                     use std::fmt::Write as _;
                     let _ = write!(response, "{k}: {v}\r\n");
@@ -255,35 +261,58 @@ async fn direct_api_supports_openai_anthropic_compat_and_ollama_and_parses_noisy
     assert_eq!(parsed.summary.as_deref(), Some("Monthly cloud invoice"));
     assert!((parsed.confidence - 0.94).abs() < 1e-5);
 
-    // 2. Mock server speaking OpenAI, Anthropic, and Ollama wire formats.
+    // 2. Mock server speaking OpenAI SSE, Anthropic SSE, and Ollama wire formats.
     let base = spawn_mock_http_server(|method, path, headers| {
+        let lower_headers = headers.to_ascii_lowercase();
+        let sse_headers = vec![
+            ("Content-Type".to_owned(), "text/event-stream".to_owned()),
+        ];
         if method == "POST" && path == "/v1/chat/completions" {
-            assert!(headers.contains("Authorization: Bearer sk-test-openai"));
-            (
-                200,
-                r#"{"choices":[{"message":{"content":"```json\n{\"categoryId\":\"work\",\"urgency\":\"instant\",\"summary\":\"Partner deal update\",\"confidence\":0.92}\n```"}}],"usage":{"prompt_tokens":120,"completion_tokens":24}}"#.to_owned(),
-                Vec::new(),
-            )
+            if lower_headers.contains("authorization:") {
+                assert!(
+                    lower_headers
+                        .contains("authorization: bearer sk-test-openai")
+                );
+                let sse = concat!(
+                    "data: {\"id\":\"cmpl-1\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"gpt-4.1-mini\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"```json\\n{\\\"categoryId\\\":\\\"work\\\",\\\"urgency\\\":\\\"instant\\\",\\\"summary\\\":\\\"Partner deal update\\\",\\\"confidence\\\":0.92}\\n```\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":120,\"completion_tokens\":24,\"total_tokens\":144}}\n\n",
+                    "data: [DONE]\n\n"
+                );
+                (200, sse.to_owned(), sse_headers)
+            } else {
+                let sse = concat!(
+                    "data: {\"id\":\"cmpl-oll\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"qwen2.5:7b\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"{\\\"categoryId\\\":\\\"newsletter\\\",\\\"urgency\\\":\\\"silent\\\",\\\"summary\\\":\\\"Weekly Rust digest\\\",\\\"confidence\\\":0.96}\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":64,\"completion_tokens\":16,\"total_tokens\":80}}\n\n",
+                    "data: [DONE]\n\n"
+                );
+                (200, sse.to_owned(), sse_headers)
+            }
         } else if method == "GET" && path == "/v1/models" {
-            (
-                200,
-                r#"{"data":[{"id":"gpt-4.1-mini"},{"id":"gpt-4.1"}]}"#.to_owned(),
-                Vec::new(),
-            )
+            if lower_headers.contains("authorization: bearer sk-test-openai") {
+                (
+                    200,
+                    r#"{"data":[{"id":"gpt-4.1-mini"},{"id":"gpt-4.1"}]}"#.to_owned(),
+                    Vec::new(),
+                )
+            } else {
+                (404, "{}".to_owned(), Vec::new())
+            }
         } else if method == "POST" && path == "/v1/messages" {
-            assert!(headers.contains("x-api-key: sk-ant-test"));
-            assert!(headers.contains("anthropic-version: 2023-06-01"));
-            (
-                200,
-                r#"{"content":[{"type":"text","text":"<think>reasoning</think>{\"categoryId\":\"collab\",\"urgency\":\"digest\",\"summary\":\"PR approved\",\"confidence\":0.89}"}],"usage":{"input_tokens":90,"output_tokens":18}}"#.to_owned(),
-                Vec::new(),
-            )
-        } else if method == "POST" && path == "/api/chat" {
-            (
-                200,
-                r#"{"message":{"role":"assistant","content":"{\"categoryId\":\"newsletter\",\"urgency\":\"silent\",\"summary\":\"Weekly Rust digest\",\"confidence\":0.96}"},"prompt_eval_count":64,"eval_count":16}"#.to_owned(),
-                Vec::new(),
-            )
+            assert!(lower_headers.contains("x-api-key: sk-ant-test"));
+            assert!(lower_headers.contains("anthropic-version: 2023-06-01"));
+            let sse = concat!(
+                "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_1\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"claude-3-5-haiku\",\"content\":[],\"usage\":{\"input_tokens\":90,\"output_tokens\":0}}}\n\n",
+                "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",
+                "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"<think>reasoning</think>{\\\"categoryId\\\":\\\"collab\\\",\\\"urgency\\\":\\\"digest\\\",\\\"summary\\\":\\\"PR approved\\\",\\\"confidence\\\":0.89}\"}}\n\n",
+                "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
+                "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\",\"stop_sequence\":null},\"usage\":{\"output_tokens\":18}}\n\n",
+                "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
+            );
+            (200, sse.to_owned(), sse_headers)
+        } else if method == "POST" && path == "/chat/completions" {
+            let sse = concat!(
+                "data: {\"id\":\"cmpl-oll\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"qwen2.5:7b\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"{\\\"categoryId\\\":\\\"newsletter\\\",\\\"urgency\\\":\\\"silent\\\",\\\"summary\\\":\\\"Weekly Rust digest\\\",\\\"confidence\\\":0.96}\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":64,\"completion_tokens\":16,\"total_tokens\":80}}\n\n",
+                "data: [DONE]\n\n"
+            );
+            (200, sse.to_owned(), sse_headers)
         } else if method == "GET" && path == "/api/tags" {
             (
                 200,
@@ -403,8 +432,11 @@ async fn probe_ai_slot_uses_credential_store_measures_latency_and_redacts_secret
         .expect("store ai secret");
 
     let base = spawn_mock_http_server(move |method, path, headers| {
+        let lower_headers = headers.to_ascii_lowercase();
         if method == "GET" && path == "/v1/models" {
-            assert!(headers.contains(&format!("Authorization: Bearer {api_secret}")));
+            assert!(
+                lower_headers.contains(&format!("authorization: bearer {}", api_secret.to_ascii_lowercase()))
+            );
             (
                 200,
                 r#"{"data":[{"id":"gpt-4.1-mini"},{"id":"gpt-4.1-nano"}]}"#
@@ -412,10 +444,14 @@ async fn probe_ai_slot_uses_credential_store_measures_latency_and_redacts_secret
                 Vec::new(),
             )
         } else if method == "POST" && path == "/v1/chat/completions" {
+            let sse = concat!(
+                "data: {\"id\":\"cmpl-probe\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"gpt-4.1-nano\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"{\\\"categoryId\\\":\\\"work\\\",\\\"urgency\\\":\\\"digest\\\",\\\"summary\\\":\\\"ok\\\",\\\"confidence\\\":0.99}\"},\"finish_reason\":\"stop\"}]}\n\n",
+                "data: [DONE]\n\n"
+            );
             (
                 200,
-                r#"{"choices":[{"message":{"content":"{\"categoryId\":\"work\",\"urgency\":\"digest\",\"summary\":\"ok\",\"confidence\":0.99}"}}]}"#.to_owned(),
-                Vec::new(),
+                sse.to_owned(),
+                vec![("Content-Type".to_owned(), "text/event-stream".to_owned())],
             )
         } else {
             (404, "{}".to_owned(), Vec::new())
@@ -706,7 +742,18 @@ async fn ai_cli_mock_executes_isolates_args_plans_windows_stdin_and_cancels_clea
     assert!(win_plan.piped_due_to_windows_limit);
     assert!(win_plan.stdin_payload.is_some());
     assert_eq!(win_plan.program, "codex");
-    assert_eq!(win_plan.args, vec!["--quiet", "--model", "o4-mini"]);
+    assert_eq!(
+        win_plan.args,
+        vec![
+            "exec",
+            "-",
+            "--skip-git-repo-check",
+            "--ephemeral",
+            "--model",
+            "o4-mini",
+            "--quiet"
+        ]
+    );
 
     // 3. Real mock CLI executable execution + cooperative cancellation (Unix).
     #[cfg(unix)]
@@ -846,11 +893,11 @@ async fn ai_cli_mock_executes_isolates_args_plans_windows_stdin_and_cancels_clea
             "large stdin write must not deadlock timeout"
         );
 
-        // CLI emitting > 2 MiB stdout must be rejected cleanly without OOM.
+        // CLI emitting > 4 MiB stdout must be rejected cleanly without OOM.
         let flood_script = dir.path().join("mock-ai-flood.sh");
         std::fs::write(
             &flood_script,
-            "#!/bin/sh\ndd if=/dev/zero bs=1048576 count=3 2>/dev/null | tr '\\0' 'A'\n",
+            "#!/bin/sh\ndd if=/dev/zero bs=1048576 count=5 2>/dev/null | tr '\\0' 'A'\n",
         )
         .expect("write flood script");
         std::fs::set_permissions(
@@ -937,10 +984,13 @@ async fn router_preserves_bounded_l2_prompt_verbatim_without_rewrapping() {
             if let Ok(mut guard) = captured_clone.lock() {
                 *guard = req_body;
             }
-            let resp_body = r#"{"choices":[{"message":{"content":"{\"categoryId\":\"work\",\"urgency\":\"digest\",\"summary\":\"Bounded ok\",\"confidence\":0.92}"}}],"usage":{"prompt_tokens":300,"completion_tokens":20}}"#;
+            let sse = concat!(
+                "data: {\"id\":\"cmpl-bounded\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"gpt-4.1-mini\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"{\\\"categoryId\\\":\\\"work\\\",\\\"urgency\\\":\\\"digest\\\",\\\"summary\\\":\\\"Bounded ok\\\",\\\"confidence\\\":0.92}\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":300,\"completion_tokens\":20,\"total_tokens\":320}}\n\n",
+                "data: [DONE]\n\n"
+            );
             let resp = format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{resp_body}",
-                resp_body.len()
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{sse}",
+                sse.len()
             );
             let _ = socket.write_all(resp.as_bytes()).await;
         }
@@ -1101,10 +1151,14 @@ async fn http1_transport_finishes_on_content_length_and_chunked_without_eof() {
 async fn router_degrades_gracefully_when_decision_slot_init_fails() {
     let base = spawn_mock_http_server(|method, path, _| {
         if method == "POST" && path == "/v1/chat/completions" {
+            let sse = concat!(
+                "data: {\"id\":\"cmpl-fallback\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"gpt-4.1-mini\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"{\\\"categoryId\\\":\\\"work\\\",\\\"urgency\\\":\\\"digest\\\",\\\"summary\\\":\\\"Fallback ok\\\",\\\"confidence\\\":0.91}\"},\"finish_reason\":\"stop\"}]}\n\n",
+                "data: [DONE]\n\n"
+            );
             (
                 200,
-                r#"{"choices":[{"message":{"content":"{\"categoryId\":\"work\",\"urgency\":\"digest\",\"summary\":\"Fallback ok\",\"confidence\":0.91}"}}]}"#.to_owned(),
-                Vec::new(),
+                sse.to_owned(),
+                vec![("Content-Type".to_owned(), "text/event-stream".to_owned())],
             )
         } else {
             (404, "{}".to_owned(), Vec::new())
@@ -1309,6 +1363,8 @@ async fn probe_ai_slot_accepts_reasoning_model_and_list_models_uses_inline_key()
             endpoint: format!("http://{addr}/v1"),
             credential_id: None,
             api_key: Some("sk-inline-secret".to_owned()),
+            cli_preset: None,
+            cli_command: None,
         },
         Some(&secret),
         &CancelToken::new(),
@@ -1413,7 +1469,11 @@ async fn direct_api_streams_sse_ndjson_omits_max_tokens_and_retries_accurately()
 
                 if path == "/truncated/chat/completions" {
                     trunc_c.fetch_add(1, Ordering::SeqCst);
-                    let sse = "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"still thinking...\"},\"finish_reason\":\"length\"}]}\n\ndata: [DONE]\n\n";
+                    let sse = concat!(
+                        "data: {\"id\":\"cmpl-trunc\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"gpt-4.1\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"reasoning_content\":\"still thinking...\"}}]}\n\n",
+                        "data: {\"id\":\"cmpl-trunc\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"gpt-4.1\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"length\"}]}\n\n",
+                        "data: [DONE]\n\n"
+                    );
                     let resp = format!(
                         "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{sse}",
                         sse.len()
@@ -1437,10 +1497,11 @@ async fn direct_api_streams_sse_ndjson_omits_max_tokens_and_retries_accurately()
                     assert!(body_part.contains(r#""stream":true"#));
                     assert!(body_part.contains(r#""max_tokens":8192"#));
                     let sse = concat!(
-                        "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":55}}}\n\n",
-                        "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"...\" }}\n\n",
-                        "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"{\\\"categoryId\\\":\\\"collab\\\",\\\"urgency\\\":\\\"digest\\\",\\\"confidence\\\":0.88}\"}}\n\n",
-                        "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":19}}\n\n",
+                        "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_ant\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"claude-3-7-sonnet\",\"content\":[],\"usage\":{\"input_tokens\":55,\"output_tokens\":0}}}\n\n",
+                        "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",
+                        "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"{\\\"categoryId\\\":\\\"collab\\\",\\\"urgency\\\":\\\"digest\\\",\\\"confidence\\\":0.88}\"}}\n\n",
+                        "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
+                        "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\",\"stop_sequence\":null},\"usage\":{\"output_tokens\":19}}\n\n",
                         "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
                     );
                     let resp = format!(
@@ -1451,16 +1512,19 @@ async fn direct_api_streams_sse_ndjson_omits_max_tokens_and_retries_accurately()
                     return;
                 }
 
-                if path == "/oll/api/chat" {
+                if path == "/oll/chat/completions"
+                    || path == "/oll/v1/chat/completions"
+                {
                     assert!(body_part.contains(r#""stream":true"#));
-                    assert!(!body_part.contains(r#""num_predict""#));
-                    let ndjson = concat!(
-                        "{\"message\":{\"content\":\"{\\\"categoryId\\\":\\\"promo\\\",\"}}\n",
-                        "{\"message\":{\"content\":\"\\\"urgency\\\":\\\"silent\\\",\\\"confidence\\\":0.92}\"},\"done\":true,\"done_reason\":\"stop\",\"prompt_eval_count\":44,\"eval_count\":12}\n"
+                    assert!(!body_part.contains(r#""max_tokens""#));
+                    let sse = concat!(
+                        "data: {\"id\":\"cmpl-oll-stream\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"qwen3:8b\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"{\\\"categoryId\\\":\\\"promo\\\",\"}}]}\n\n",
+                        "data: {\"id\":\"cmpl-oll-stream\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"qwen3:8b\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"\\\"urgency\\\":\\\"silent\\\",\\\"confidence\\\":0.92}\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":44,\"completion_tokens\":12,\"total_tokens\":56}}\n\n",
+                        "data: [DONE]\n\n"
                     );
                     let resp = format!(
-                        "HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{ndjson}",
-                        ndjson.len()
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{sse}",
+                        sse.len()
                     );
                     let _ = socket.write_all(resp.as_bytes()).await;
                     return;
@@ -1536,13 +1600,16 @@ async fn direct_api_streams_sse_ndjson_omits_max_tokens_and_retries_accurately()
         .generate_structured_async(&req, None, &CancelToken::new())
         .await
         .expect_err("truncated reasoning returns ResponseTruncated");
-    assert!(matches!(
-        trunc_err,
-        AiError::ResponseTruncated {
-            reasoning_only: true,
-            ..
-        }
-    ));
+    assert!(
+        matches!(
+            trunc_err,
+            AiError::ResponseTruncated {
+                reasoning_only: true,
+                ..
+            }
+        ),
+        "expected ResponseTruncated {{ reasoning_only: true }}, got: {trunc_err:?}"
+    );
     assert_eq!(trunc_calls.load(Ordering::SeqCst), 1);
 
     // 4. 401 Unauthorized fails fast with 0 retries.
@@ -1652,4 +1719,80 @@ fn prompt_builder_prioritizes_custom_categories_first_with_custom_tag() {
         .find("- collab (Collaboration")
         .expect("builtin pos");
     assert!(custom_pos < builtin_pos);
+}
+
+#[cfg(all(feature = "ai-cli", unix))]
+#[tokio::test]
+async fn ai_cli_discovers_models_and_probes_via_ai_dock() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = TempDir::new().expect("tempdir");
+    let custom_cli = dir.path().join("mock-custom-cli.sh");
+    std::fs::write(
+        &custom_cli,
+        "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then\n  printf 'mock-cli 1.0.0\\n'\n  exit 0\nfi\ncat >/dev/null || true\nprintf 'ok\\n'\n",
+    )
+    .expect("write custom mock cli");
+    std::fs::set_permissions(
+        &custom_cli,
+        std::fs::Permissions::from_mode(0o755),
+    )
+    .expect("chmod custom mock cli");
+
+    let custom_cmd = custom_cli.to_string_lossy().into_owned();
+    let listed = tuulik_ai::list_ai_models_with_secret(
+        &tuulik_core::ListAiModelsRequest {
+            slot: AiSlotKind::Generative,
+            provider: "aiCli".to_owned(),
+            endpoint: "cli://local".to_owned(),
+            credential_id: None,
+            api_key: None,
+            cli_preset: Some(tuulik_core::CliPreset::Custom),
+            cli_command: Some(custom_cmd.clone()),
+        },
+        None,
+        &CancelToken::new(),
+        Duration::from_secs(2),
+    )
+    .await
+    .expect("list_ai_models for custom CLI");
+    assert!(listed.models.is_empty());
+    assert!(
+        listed.note.as_deref().is_some_and(|n| !n.trim().is_empty()),
+        "expected explanatory note for custom CLI model discovery"
+    );
+
+    let cfg = AiEngineConfigDto {
+        decision_slot: DecisionSlotConfigDto {
+            enabled: false,
+            provider: DecisionSlotProvider::Disabled,
+            ..DecisionSlotConfigDto::default()
+        },
+        generative_slot: GenerativeSlotConfigDto {
+            provider: GenerativeSlotProvider::AiCli,
+            endpoint: String::new(),
+            model: String::new(),
+            credential_id: None,
+            cli_preset: Some(tuulik_core::CliPreset::Custom),
+            cli_command: Some(custom_cmd),
+            cli_extra_args: Vec::new(),
+        },
+        global_preference_prompt: String::new(),
+        otp_bypass_silent: true,
+    };
+
+    let probe = probe_ai_slot_async(
+        &cfg,
+        None,
+        &ProbeAiSlotRequest {
+            slot: AiSlotKind::Generative,
+            model_override: Some("custom-fast".to_owned()),
+        },
+        &CancelToken::new(),
+        Duration::from_secs(5),
+    )
+    .await;
+    assert!(probe.ok, "custom CLI probe failed: {}", probe.message);
+    assert_eq!(probe.model, "custom-fast");
+    assert!(probe.available_models.contains(&"custom-fast".to_owned()));
 }

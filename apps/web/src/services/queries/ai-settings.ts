@@ -12,6 +12,7 @@ import type {
   AuthenticateAcpResult,
   DeleteRuleInput,
   DeleteRuleResult,
+  ListAcpModelsInput,
   ListAiModelsInput,
   ListAiModelsResult,
   MarkMessageTriageInput,
@@ -22,6 +23,8 @@ import type {
   SaveAcpConfigInput,
   SaveAiConfigInput,
   SaveNotificationPolicyInput,
+  SendAcpTestEventInput,
+  SendAcpTestEventResult,
   TriageMarkResult,
   TuulikTransport,
 } from "@/services/transport";
@@ -59,6 +62,19 @@ export function acpConfigQueryOptions(transport: TuulikTransport) {
     queryKey: tuulikQueryKeys.acpConfig(),
     queryFn: () => transport.getAcpConfig(),
     staleTime: 30_000,
+  });
+}
+
+export function localAiToolsQueryOptions(transport: TuulikTransport) {
+  return queryOptions({
+    queryKey: tuulikQueryKeys.localAiTools(),
+    queryFn: async () => {
+      if (!transport.detectLocalAiTools) {
+        return { cliTools: [], acpAgents: [] };
+      }
+      return await transport.detectLocalAiTools();
+    },
+    staleTime: 60_000,
   });
 }
 
@@ -285,6 +301,57 @@ export function useListAiModels() {
             error,
             undefined,
             i18n.t("settings:queryErrors.aiSlotTestFailed"),
+          ),
+        );
+      }
+    },
+  });
+}
+
+export function useLocalAiTools() {
+  const transport = useTuulikTransport();
+  return useQuery(localAiToolsQueryOptions(transport));
+}
+
+export function useListAcpModels() {
+  const transport = useTuulikTransport();
+
+  return useMutation<ListAiModelsResult, Error, ListAcpModelsInput | void>({
+    mutationFn: async (input) => {
+      if (!transport.listAcpModels) {
+        return { models: [], latencyMs: 0, modelItems: [], note: null };
+      }
+      try {
+        return await transport.listAcpModels(input ?? undefined);
+      } catch (error) {
+        throw new Error(
+          sanitizeCredentialError(
+            error,
+            undefined,
+            i18n.t("settings:queryErrors.acpProbeFailed"),
+          ),
+        );
+      }
+    },
+  });
+}
+
+export function useSendAcpTestEvent() {
+  const transport = useTuulikTransport();
+
+  return useMutation<SendAcpTestEventResult, Error, SendAcpTestEventInput | void>({
+    mutationFn: async (input) => {
+      if (!transport.sendAcpTestEvent) {
+        throw new Error(i18n.t("settings:queryErrors.acpProbeFailed"));
+      }
+      try {
+        return await transport.sendAcpTestEvent(input ?? undefined);
+      } catch (error) {
+        throw new Error(
+          sanitizeCredentialError(
+            error,
+            undefined,
+            i18n.t("settings:queryErrors.acpProbeFailed"),
           ),
         );
       }

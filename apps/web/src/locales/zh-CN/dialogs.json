@@ -458,5 +458,17 @@
     "cleanupExecuteFailed": "执行批量清理失败，请稍后重试",
     "approvalsBatchFailed": "批量提交审批决定失败，请稍后重试",
     "unsubscribeFailed": "退订请求执行失败，请稍后重试"
+  },
+  "externalLink": {
+    "title": "即将离开 Tuulik 打开外部链接",
+    "description": "请确认目标地址安全后再决定如何处理此链接。",
+    "targetLabel": "目标链接地址",
+    "rememberChoice": "记住我的选择（可随时在通用设置中修改）",
+    "cancelButton": "取消",
+    "copyButton": "复制链接",
+    "openButton": "外部浏览器打开",
+    "toastCopiedTitle": "链接已复制到剪贴板",
+    "toastCopyFailedTitle": "复制链接失败",
+    "toastOpenFailedTitle": "打开外部浏览器失败"
   }
 }

@@ -458,5 +458,17 @@
     "cleanupExecuteFailed": "Failed to execute bulk cleanup. Please try again later.",
     "approvalsBatchFailed": "Failed to submit batch approval decisions. Please try again later.",
     "unsubscribeFailed": "Failed to execute unsubscribe request. Please try again later."
+  },
+  "externalLink": {
+    "title": "Open External Link?",
+    "description": "Verify the destination URL before choosing how to handle this link.",
+    "targetLabel": "Destination URL",
+    "rememberChoice": "Remember my choice (can be changed in General Settings)",
+    "cancelButton": "Cancel",
+    "copyButton": "Copy link",
+    "openButton": "Open in external browser",
+    "toastCopiedTitle": "Link copied to clipboard",
+    "toastCopyFailedTitle": "Failed to copy link",
+    "toastOpenFailedTitle": "Failed to open external browser"
   }
 }

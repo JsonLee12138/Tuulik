@@ -495,21 +495,15 @@ fn build_decision_slot(
 fn build_ai_cli_slot_from_config(
     config: &AiEngineConfigDto,
 ) -> Result<Arc<dyn GenerativeSlot>, AiError> {
-    use tuulik_core::CliPreset;
-
     use crate::generative::{AiCliConfig, AiCliSlot, AiCliTool};
 
-    let tool = match config.generative_slot.cli_preset {
-        Some(CliPreset::Agy) => AiCliTool::Agy,
-        Some(CliPreset::Pi) => AiCliTool::Pi,
-        Some(CliPreset::Codex) => AiCliTool::Codex,
-        Some(CliPreset::Custom) | None => AiCliTool::Custom,
-    };
+    let tool =
+        AiCliTool::from_core_preset(config.generative_slot.cli_preset.as_ref());
+    let trimmed_model = config.generative_slot.model.trim();
     let slot = AiCliSlot::new(AiCliConfig {
         tool,
         binary_override: config.generative_slot.cli_command.clone(),
-        model_id: (!config.generative_slot.model.trim().is_empty())
-            .then(|| config.generative_slot.model.clone()),
+        model_id: (!trimmed_model.is_empty()).then(|| trimmed_model.to_owned()),
         extra_args: config.generative_slot.cli_extra_args.clone(),
     })?;
     Ok(Arc::new(slot))

@@ -1,26 +1,22 @@
-//! Desktop-only local AI CLI adapter gated behind Cargo feature `ai-cli`
-//! (ADR-001 & ADR-003).
+//! Desktop-only local AI CLI backend (`AiCliSlot`) backed by `ai-dock`.
 //!
-//! Security & cross-OS invariants:
-//! - Strict `argv` execution via `tokio::process::Command::new(bin).args(...)`
-//!   — NEVER invokes `sh -c` or `cmd /C`.
-//! - Rejects empty commands, NUL bytes, newlines, and ASCII control characters
-//!   in executable paths, model IDs, and extra arguments.
-//! - Windows safety: unconditionally plans `CREATE_NO_WINDOW` (`0x0800_0000`)
-//!   and pipes prompts exceeding [`WINDOWS_CLI_STDIN_THRESHOLD`] (`5,500`
-//!   chars) via `stdin` to avoid Windows command-line length limits.
-//! - Cooperative cancellation via [`CancelToken`] with `kill_on_drop(true)`
-//!   and explicit `child.kill().await` + `child.wait().await` so canceled or
-//!   timed-out executions never leak orphan processes.
+//! Only compiled when the `ai-cli` Cargo feature is enabled. Core crates
+//! (`tuulik-ai` default features) stay 100% portable with zero `tokio::process`
+//! or desktop CLI dependencies.
 
-use std::process::{Command, Stdio};
-use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::collections::HashSet;
+use std::process::Command;
+use std::time::Duration;
 
-use serde::{Deserialize, Serialize};
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
-use tokio::sync::Notify;
+use ai_dock::{
+    IsolationPolicy, PermissionPolicy, ProbeOptions, ProviderProfile,
+    SessionMode, TaskDispatch, TaskInput,
+};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
+use super::dock_bridge::{
+    bridge_cancel_token, map_dock_error, shared_ai_dock, tokens_u32,
+};
 use super::{
     DiscoveredModel, GenerativeSlot, ModelLatencyResult, RawPromptResponse,
     StructuredPromptRequest, StructuredPromptResponse,
@@ -28,41 +24,90 @@ use super::{
 };
 use crate::error::AiError;
 use crate::http::{
-    CancelToken, DEFAULT_AI_STREAM_IDLE_TIMEOUT, MAX_HTTP_RESPONSE_BYTES,
-    run_async_blocking,
+    CancelToken, DEFAULT_AI_STREAM_IDLE_TIMEOUT, run_async_blocking,
 };
 
-enum ChildOutcome {
-    Exited(std::io::Result<std::process::ExitStatus>, Vec<u8>, Vec<u8>),
-    Cancelled,
-    TimedOut,
-}
-
-/// Windows subprocess flag preventing visible console flashes.
+/// Win32 `CREATE_NO_WINDOW` (`0x0800_0000`) process creation flag used to
+/// prevent desktop CLI invocations from flashing console windows on Windows.
 pub const WINDOWS_CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-/// Prompt character threshold above which Windows invocations pipe the prompt
-/// over `stdin` instead of passing it as a CLI argument.
+/// Maximum prompt character count passed on Windows `CreateProcessW`
+/// command lines before piping the prompt through `stdin` instead.
 pub const WINDOWS_CLI_STDIN_THRESHOLD: usize = 5_500;
 
-/// Supported local AI CLI tool presets aligned with Ruum's `ai_cli` design.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+/// Supported local AI CLI tool presets (including dynamic `ai-dock` spec IDs
+/// via [`Self::Other`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AiCliTool {
     Agy,
     Pi,
     Codex,
     Custom,
+    Other(String),
 }
 
 impl AiCliTool {
-    pub const fn default_binary(self) -> &'static str {
+    #[must_use]
+    pub const fn default_binary(&self) -> &str {
         match self {
             Self::Agy => "agy",
             Self::Pi => "pi",
             Self::Codex => "codex",
             Self::Custom => "",
+            Self::Other(id) => id.as_str(),
         }
+    }
+
+    #[must_use]
+    pub const fn spec_id(&self) -> &str {
+        match self {
+            Self::Agy => "agy",
+            Self::Pi => "pi",
+            Self::Codex => "codex",
+            Self::Custom => "custom",
+            Self::Other(id) => id.as_str(),
+        }
+    }
+
+    #[must_use]
+    pub fn from_core_preset(preset: Option<&tuulik_core::CliPreset>) -> Self {
+        match preset {
+            Some(tuulik_core::CliPreset::Agy) => Self::Agy,
+            Some(tuulik_core::CliPreset::Pi) => Self::Pi,
+            Some(tuulik_core::CliPreset::Codex) => Self::Codex,
+            Some(tuulik_core::CliPreset::Other(id)) => Self::Other(id.clone()),
+            Some(tuulik_core::CliPreset::Custom) | None => Self::Custom,
+        }
+    }
+}
+
+impl Serialize for AiCliTool {
+    fn serialize<S: Serializer>(
+        &self,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.spec_id())
+    }
+}
+
+impl<'de> Deserialize<'de> for AiCliTool {
+    fn deserialize<D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Self, D::Error> {
+        let raw = String::deserialize(deserializer)?;
+        let normalized = raw.trim().to_ascii_lowercase();
+        if normalized.is_empty() {
+            return Err(serde::de::Error::custom(
+                "AI CLI tool spec_id must not be empty",
+            ));
+        }
+        Ok(match normalized.as_str() {
+            "agy" => Self::Agy,
+            "pi" => Self::Pi,
+            "codex" => Self::Codex,
+            "custom" => Self::Custom,
+            _ => Self::Other(normalized),
+        })
     }
 }
 
@@ -71,8 +116,11 @@ impl AiCliTool {
 #[serde(rename_all = "camelCase")]
 pub struct AiCliConfig {
     pub tool: AiCliTool,
+    #[serde(default)]
     pub binary_override: Option<String>,
+    #[serde(default)]
     pub model_id: Option<String>,
+    #[serde(default)]
     pub extra_args: Vec<String>,
 }
 
@@ -93,22 +141,28 @@ impl AiCliConfig {
         Ok(bin)
     }
 
-    /// Validate executable path, model ID, and every extra argument against
-    /// command injection / control characters.
     pub fn validate(&self) -> Result<(), AiError> {
         let _ = self.resolved_binary()?;
-        if let Some(model) = &self.model_id {
+        if let Some(model) = self.model_id.as_deref()
+            && !model.trim().is_empty()
+        {
             validate_cli_arg("model_id", model)?;
         }
         for arg in &self.extra_args {
             validate_cli_arg("extra_args", arg)?;
+            if tuulik_core::is_cli_model_flag(arg) {
+                return Err(AiError::InvalidConfig(
+                    "cli extra_args must not include `--model` or `-m`; set `model_id` instead"
+                        .to_owned(),
+                ));
+            }
         }
         Ok(())
     }
 }
 
-/// Unconditionally testable subprocess invocation plan (verifies Windows
-/// `CREATE_NO_WINDOW` and `> 5,500` char `stdin` piping on every host OS).
+/// Platform-aware command & `stdin` execution plan returned by
+/// [`AiCliSlot::plan_invocation`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CliInvocationPlan {
     pub program: String,
@@ -118,7 +172,7 @@ pub struct CliInvocationPlan {
     pub creation_flags: Option<u32>,
 }
 
-/// Desktop local CLI [`GenerativeSlot`] implementation.
+/// Desktop local CLI [`GenerativeSlot`] implementation backed by `ai-dock`.
 #[derive(Clone, Debug)]
 pub struct AiCliSlot {
     config: AiCliConfig,
@@ -147,27 +201,16 @@ impl AiCliSlot {
         self
     }
 
+    #[must_use]
     pub const fn config(&self) -> &AiCliConfig {
         &self.config
     }
 
-    /// Build a deterministic [`CliInvocationPlan`] for either Unix or Windows.
-    ///
-    /// Never uses `sh -c` or `cmd /C`. On Windows, sets
-    /// [`WINDOWS_CREATE_NO_WINDOW`] and pipes prompts exceeding
-    /// [`WINDOWS_CLI_STDIN_THRESHOLD`] characters via `stdin` (avoiding the
-    /// `CreateProcess` command-line length ceiling). All prompts are delivered
-    /// over `stdin` so untrusted email text can never be parsed as CLI flags.
-    pub fn plan_invocation(
-        &self,
-        prompt: &str,
-        model_override: Option<&str>,
-        is_windows: bool,
-    ) -> Result<CliInvocationPlan, AiError> {
-        self.config.validate()?;
-        let program = self.config.resolved_binary()?.to_owned();
-        let mut args = self.config.extra_args.clone();
-        let effective_model = model_override
+    fn effective_model<'a>(
+        &'a self,
+        model_override: Option<&'a str>,
+    ) -> Result<Option<&'a str>, AiError> {
+        let model = model_override
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .or_else(|| {
@@ -177,19 +220,114 @@ impl AiCliSlot {
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
             });
-        if let Some(model) = effective_model {
-            validate_cli_arg("model_override", model)?;
-            args.push("--model".to_owned());
-            args.push(model.to_owned());
+        if let Some(m) = model {
+            validate_cli_arg("model_override", m)?;
         }
+        Ok(model)
+    }
+
+    fn build_profile(
+        &self,
+        model_override: Option<&str>,
+        request: Option<&StructuredPromptRequest>,
+    ) -> Result<ProviderProfile, AiError> {
+        self.config.validate()?;
+        let model = self.effective_model(model_override)?.map(str::to_owned);
+        let command_override = self
+            .config
+            .binary_override
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        let env = request.map_or_else(Vec::new, |req| {
+            vec![
+                (
+                    "TUULIK_AI_FROM".to_owned(),
+                    sanitize_env_value(&req.from_email),
+                ),
+                (
+                    "TUULIK_AI_SUBJECT".to_owned(),
+                    sanitize_env_value(&req.subject),
+                ),
+            ]
+        });
+
+        Ok(ProviderProfile::Cli {
+            spec_id: self.config.tool.spec_id().to_owned(),
+            command_override,
+            args_override: None,
+            model,
+            working_dir: None,
+            extra_args: self.config.extra_args.clone(),
+            env,
+        })
+    }
+
+    /// Build a cross-platform invocation plan for a prompt without spawning.
+    ///
+    /// When `is_windows` is `true`, sets `creation_flags` to
+    /// [`WINDOWS_CREATE_NO_WINDOW`] and pipes prompts exceeding
+    /// [`WINDOWS_CLI_STDIN_THRESHOLD`] characters via `stdin` (avoiding the
+    /// Win32 `32,767`-character command-line length limit).
+    pub fn plan_invocation(
+        &self,
+        prompt: &str,
+        model_override: Option<&str>,
+        is_windows: bool,
+    ) -> Result<CliInvocationPlan, AiError> {
+        self.config.validate()?;
+        let program = self.config.resolved_binary()?.to_owned();
+        let effective_model = self.effective_model(model_override)?;
 
         let piped_due_to_windows_limit =
             is_windows && prompt.chars().count() > WINDOWS_CLI_STDIN_THRESHOLD;
-        let stdin_payload = Some(if piped_due_to_windows_limit {
-            compress_whitespace_for_stdin(prompt)
-        } else {
-            prompt.to_owned()
-        });
+        let stdin_payload = piped_due_to_windows_limit
+            .then(|| compress_whitespace_for_stdin(prompt));
+
+        let mut args = Vec::new();
+        match self.config.tool {
+            AiCliTool::Agy => {
+                args.push("-p".to_owned());
+                if piped_due_to_windows_limit {
+                    args.push("-".to_owned());
+                } else {
+                    args.push(prompt.to_owned());
+                }
+                args.push("--disable-slash-commands".to_owned());
+            }
+            AiCliTool::Pi => {
+                args.push("-p".to_owned());
+                if piped_due_to_windows_limit {
+                    args.push("-".to_owned());
+                } else {
+                    args.push(prompt.to_owned());
+                }
+                args.push("--no-session".to_owned());
+                args.push("--offline".to_owned());
+            }
+            AiCliTool::Codex => {
+                args.push("exec".to_owned());
+                if piped_due_to_windows_limit {
+                    args.push("-".to_owned());
+                } else {
+                    args.push(prompt.to_owned());
+                }
+                args.push("--skip-git-repo-check".to_owned());
+                args.push("--ephemeral".to_owned());
+            }
+            AiCliTool::Custom | AiCliTool::Other(_) => {
+                if !piped_due_to_windows_limit {
+                    args.push(prompt.to_owned());
+                }
+            }
+        }
+
+        if let Some(model) = effective_model {
+            args.push("--model".to_owned());
+            args.push(model.to_owned());
+        }
+        args.extend(self.config.extra_args.iter().cloned());
 
         Ok(CliInvocationPlan {
             program,
@@ -200,22 +338,189 @@ impl AiCliSlot {
         })
     }
 
-    /// Build the subprocess [`Command`] without executing it (useful for unit
-    /// testing argument layout and escaping).
+    /// Construct an isolated, argument-safe [`std::process::Command`] without
+    /// spawning it (`cargo xtask check-core` & unit tests verify this path).
     pub fn build_command(
         &self,
         request: &StructuredPromptRequest,
     ) -> Result<Command, AiError> {
-        self.config.validate()?;
-        let binary = self.config.resolved_binary()?;
-        let mut cmd = Command::new(binary);
-        cmd.args(&self.config.extra_args);
-        if let Some(model) = &self.config.model_id {
-            cmd.args(["--model", model]);
-        }
+        let prompt = format!(
+            "{}\n\n{}",
+            request.system_instruction,
+            request.render_user_prompt()
+        );
+        let plan = self.plan_invocation(&prompt, None, cfg!(windows))?;
+        let mut cmd = Command::new(&plan.program);
+        cmd.args(&plan.args);
         cmd.env("TUULIK_AI_FROM", sanitize_env_value(&request.from_email));
         cmd.env("TUULIK_AI_SUBJECT", sanitize_env_value(&request.subject));
         Ok(cmd)
+    }
+
+    /// Verify CLI executable availability and health via `ai-dock`.
+    pub async fn test_connection_async(
+        &self,
+        cancel: &CancelToken,
+    ) -> Result<String, AiError> {
+        if cancel.is_cancelled() {
+            return Err(AiError::Cancelled);
+        }
+        let dock = shared_ai_dock()?;
+        let profile = self.build_profile(None, None)?;
+        let (dock_cancel, _guard) = bridge_cancel_token(cancel);
+        let opts = ProbeOptions::default()
+            .with_timeout(self.timeout.max(Duration::from_millis(50)))
+            .with_cancel(dock_cancel);
+
+        let conn = dock
+            .test_connection_with_options(&profile, opts)
+            .await
+            .map_err(|err| map_dock_error(err, &self.label, None))?;
+
+        if conn.ok {
+            Ok(conn.summary)
+        } else {
+            Err(AiError::Unavailable {
+                provider: self.label.clone(),
+                reason: if conn.summary.trim().is_empty() {
+                    "AI CLI binary is unavailable".to_owned()
+                } else {
+                    conn.summary
+                },
+            })
+        }
+    }
+
+    /// Discover supported models for the configured CLI preset (`agy`, `pi`,
+    /// `codex`) or return an empty list with an explanatory note (`custom`).
+    pub async fn discover_models_async(
+        &self,
+        cancel: &CancelToken,
+    ) -> Result<(Vec<DiscoveredModel>, Option<String>), AiError> {
+        if cancel.is_cancelled() {
+            return Err(AiError::Cancelled);
+        }
+        let dock = shared_ai_dock()?;
+        let profile = self.build_profile(None, None)?;
+        let (dock_cancel, _guard) = bridge_cancel_token(cancel);
+        let opts = ProbeOptions::default()
+            .with_timeout(self.timeout.max(Duration::from_millis(50)))
+            .with_cancel(dock_cancel);
+
+        let discovery = dock
+            .discover_models_with_options(&profile, opts)
+            .await
+            .map_err(|err| map_dock_error(err, &self.label, None))?;
+
+        let mut seen = HashSet::new();
+        let mut models = Vec::new();
+        for item in discovery.models {
+            let trimmed = item.id.trim().to_owned();
+            if trimmed.is_empty() || !seen.insert(trimmed.clone()) {
+                continue;
+            }
+            let display_name = if item.label.trim().is_empty() {
+                trimmed.clone()
+            } else {
+                item.label
+            };
+            models.push(DiscoveredModel {
+                id: trimmed,
+                display_name,
+            });
+        }
+
+        if let Some(configured) = self
+            .config
+            .model_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            && seen.insert(configured.to_owned())
+        {
+            models.push(DiscoveredModel {
+                id: configured.to_owned(),
+                display_name: configured.to_owned(),
+            });
+        }
+
+        Ok((models, discovery.note))
+    }
+
+    /// Measure CLI round-trip latency for `model_id` (or the CLI's default
+    /// model when `model_id` is empty).
+    pub async fn benchmark_latency_async(
+        &self,
+        model_id: &str,
+        cancel: &CancelToken,
+    ) -> Result<ModelLatencyResult, AiError> {
+        if cancel.is_cancelled() {
+            return Err(AiError::Cancelled);
+        }
+        let trimmed = model_id.trim();
+        let probe_target = if trimmed.is_empty() { "" } else { trimmed };
+        let dock = shared_ai_dock()?;
+        let profile = self.build_profile(
+            (!probe_target.is_empty()).then_some(probe_target),
+            None,
+        )?;
+        let (dock_cancel, _guard) = bridge_cancel_token(cancel);
+        let models = vec![probe_target.to_owned()];
+
+        let results = tokio::time::timeout(
+            self.timeout.max(Duration::from_millis(50)),
+            dock.benchmark_models(
+                &profile,
+                &models,
+                1,
+                Some(&dock_cancel),
+                |_| {},
+            ),
+        )
+        .await
+        .map_err(|_| AiError::Timeout {
+            timeout_ms: u64::try_from(self.timeout.as_millis())
+                .unwrap_or(u64::MAX),
+        })?;
+
+        if cancel.is_cancelled() {
+            return Err(AiError::Cancelled);
+        }
+
+        let Some(first) = results.into_iter().next() else {
+            return Err(AiError::Unavailable {
+                provider: self.label.clone(),
+                reason: "CLI latency probe returned no result".to_owned(),
+            });
+        };
+
+        if first.ok {
+            return Ok(ModelLatencyResult {
+                model_id: first.model,
+                latency_ms: u32::try_from(first.elapsed_ms).unwrap_or(u32::MAX),
+            });
+        }
+
+        let detail = first.detail;
+        let lower = detail.to_ascii_lowercase();
+        if lower.contains("cancel") {
+            return Err(AiError::Cancelled);
+        }
+        if lower.contains("timed out") || lower.contains("timeout") {
+            return Err(AiError::Timeout {
+                timeout_ms: u64::try_from(self.timeout.as_millis())
+                    .unwrap_or(u64::MAX),
+            });
+        }
+
+        Err(AiError::Unavailable {
+            provider: self.label.clone(),
+            reason: if detail.trim().is_empty() {
+                "CLI latency probe failed".to_owned()
+            } else {
+                detail
+            },
+        })
     }
 
     /// Asynchronously execute the configured local AI CLI binary and return raw
@@ -229,33 +534,48 @@ impl AiCliSlot {
         if cancel.is_cancelled() {
             return Err(AiError::Cancelled);
         }
-        let combined_prompt = format!(
-            "{}\n\n{}",
-            request.system_instruction,
-            request.render_user_prompt()
-        );
-        let plan = self.plan_invocation(
-            &combined_prompt,
-            model_override,
-            cfg!(windows),
-        )?;
+        let dock = shared_ai_dock()?;
+        let profile = self.build_profile(model_override, Some(request))?;
+        let (dock_cancel, _guard) = bridge_cancel_token(cancel);
+        let mut task = TaskDispatch::new(
+            "tuulik_cli_inference",
+            request.system_instruction.as_str(),
+        )
+        .with_input(TaskInput::text(request.render_user_prompt()))
+        .with_isolation(IsolationPolicy::Isolated)
+        .with_permissions(PermissionPolicy::DenyAll)
+        .with_session_mode(SessionMode::OneShot)
+        .with_timeout(self.timeout.max(Duration::from_millis(50)))
+        .with_cancel(dock_cancel);
+        if let Some(max_tokens) = request.max_output_tokens {
+            task = task.with_max_output_tokens(max_tokens.max(32));
+        }
 
-        let started = Instant::now();
-        let raw_text = self.run_planned_cli(&plan, request, cancel).await?;
-        let latency_ms =
-            u32::try_from(started.elapsed().as_millis()).unwrap_or(u32::MAX);
+        let res = dock
+            .dispatch(&profile, task)
+            .await
+            .map_err(|err| map_dock_error(err, &self.label, None))?;
+
+        if res.text.trim().is_empty() {
+            return Err(AiError::InvalidResponse(format!(
+                "AI CLI `{}` produced empty stdout",
+                self.label
+            )));
+        }
+
+        let (prompt_tokens, completion_tokens) = tokens_u32(res.usage);
+        let latency_ms = u32::try_from(res.latency_ms).unwrap_or(u32::MAX);
 
         Ok(RawPromptResponse {
-            raw_text,
-            prompt_tokens: 0,
-            completion_tokens: 0,
+            raw_text: res.text,
+            prompt_tokens,
+            completion_tokens,
             latency_ms,
         })
     }
 
-    /// Asynchronously execute the configured local AI CLI binary with strict
-    /// `argv` isolation, `kill_on_drop(true)`, cooperative cancellation, and
-    /// bounded timeout.
+    /// Asynchronously execute the local AI CLI binary and parse its structured
+    /// triage JSON output.
     pub async fn generate_structured_async(
         &self,
         request: &StructuredPromptRequest,
@@ -275,182 +595,6 @@ impl AiCliSlot {
             completion_tokens: raw.completion_tokens,
             latency_ms: raw.latency_ms,
         })
-    }
-
-    /// Measure real CLI round-trip latency for `probe_ai_slot`.
-    pub async fn benchmark_latency_async(
-        &self,
-        model_id: &str,
-        cancel: &CancelToken,
-    ) -> Result<ModelLatencyResult, AiError> {
-        let probe_req = StructuredPromptRequest {
-            system_instruction: "Return ONLY JSON: {\"categoryId\":\"work\",\"urgency\":\"digest\",\"summary\":\"ok\",\"confidence\":0.99}.".to_owned(),
-            from_email: "probe@tuulik.local".to_owned(),
-            subject: "CLI connectivity probe".to_owned(),
-            body_preview: "ping".to_owned(),
-            max_output_tokens: Some(64),
-            pre_rendered_user_prompt: None,
-        };
-        let started = Instant::now();
-        let _ = self
-            .generate_structured_async(&probe_req, Some(model_id), cancel)
-            .await?;
-        let latency_ms =
-            u32::try_from(started.elapsed().as_millis()).unwrap_or(u32::MAX);
-        Ok(ModelLatencyResult {
-            model_id: model_id.to_owned(),
-            latency_ms,
-        })
-    }
-
-    async fn run_planned_cli(
-        &self,
-        plan: &CliInvocationPlan,
-        request: &StructuredPromptRequest,
-        cancel: &CancelToken,
-    ) -> Result<String, AiError> {
-        let resolved =
-            super::exec_path::resolve_executable_and_path(&plan.program);
-        let mut cmd = tokio::process::Command::new(&resolved.program);
-        cmd.args(&plan.args)
-            .env("PATH", &resolved.path_env)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true)
-            .env("TUULIK_AI_FROM", sanitize_env_value(&request.from_email))
-            .env("TUULIK_AI_SUBJECT", sanitize_env_value(&request.subject));
-
-        #[cfg(windows)]
-        {
-            if let Some(flags) = plan.creation_flags {
-                cmd.creation_flags(flags);
-            }
-        }
-
-        let mut child = cmd.spawn().map_err(|err| AiError::Unavailable {
-            provider: self.label.clone(),
-            reason: format!("failed to spawn `{}`: {err}", plan.program),
-        })?;
-
-        let mut stdin_pipe = child.stdin.take();
-        let mut stdout_pipe = child.stdout.take();
-        let mut stderr_pipe = child.stderr.take();
-        let stdin_payload = plan.stdin_payload.as_deref();
-        let max_pipe_bytes = MAX_HTTP_RESPONSE_BYTES.saturating_add(1);
-        let idle_timeout = self.timeout.max(Duration::from_millis(50));
-        let timeout_ms =
-            u64::try_from(idle_timeout.as_millis()).unwrap_or(u64::MAX);
-        let activity = Arc::new(Notify::new());
-
-        let outcome = {
-            let act_out = Arc::clone(&activity);
-            let act_err = Arc::clone(&activity);
-            let wait_fut = async {
-                let write_stdin = async {
-                    if let Some(mut stdin) = stdin_pipe.take() {
-                        if let Some(payload) = stdin_payload {
-                            let _ = stdin.write_all(payload.as_bytes()).await;
-                        }
-                        let _ = stdin.shutdown().await;
-                    }
-                };
-                let read_stdout = async {
-                    if let Some(mut out) = stdout_pipe.take() {
-                        read_pipe_with_activity(
-                            &mut out,
-                            max_pipe_bytes,
-                            &act_out,
-                        )
-                        .await
-                    } else {
-                        Vec::new()
-                    }
-                };
-                let read_stderr = async {
-                    if let Some(mut err) = stderr_pipe.take() {
-                        read_pipe_with_activity(
-                            &mut err,
-                            max_pipe_bytes,
-                            &act_err,
-                        )
-                        .await
-                    } else {
-                        Vec::new()
-                    }
-                };
-                let (status_res, (), out, err) = tokio::join!(
-                    child.wait(),
-                    write_stdin,
-                    read_stdout,
-                    read_stderr
-                );
-                (status_res, out, err)
-            };
-
-            tokio::pin!(wait_fut);
-            let idle_timer = tokio::time::sleep(idle_timeout);
-            tokio::pin!(idle_timer);
-
-            loop {
-                tokio::select! {
-                    biased;
-                    () = cancel.cancelled() => break ChildOutcome::Cancelled,
-                    (status, out, err) = &mut wait_fut => {
-                        break ChildOutcome::Exited(status, out, err);
-                    }
-                    () = activity.notified() => {
-                        idle_timer
-                            .as_mut()
-                            .reset(tokio::time::Instant::now() + idle_timeout);
-                    }
-                    () = &mut idle_timer => break ChildOutcome::TimedOut,
-                }
-            }
-        };
-
-        match outcome {
-            ChildOutcome::Cancelled => {
-                let _ = child.kill().await;
-                let _ = child.wait().await;
-                Err(AiError::Cancelled)
-            }
-            ChildOutcome::TimedOut => {
-                let _ = child.kill().await;
-                let _ = child.wait().await;
-                Err(AiError::Timeout { timeout_ms })
-            }
-            ChildOutcome::Exited(status_res, stdout_bytes, stderr_bytes) => {
-                if stdout_bytes.len() > MAX_HTTP_RESPONSE_BYTES
-                    || stderr_bytes.len() > MAX_HTTP_RESPONSE_BYTES
-                {
-                    return Err(AiError::InvalidResponse(format!(
-                        "CLI output exceeded {MAX_HTTP_RESPONSE_BYTES} byte ceiling"
-                    )));
-                }
-                let status =
-                    status_res.map_err(|err| AiError::Unavailable {
-                        provider: self.label.clone(),
-                        reason: format!(
-                            "failed waiting on `{}`: {err}",
-                            plan.program
-                        ),
-                    })?;
-                if !status.success() {
-                    let stderr = String::from_utf8_lossy(&stderr_bytes);
-                    return Err(AiError::Unavailable {
-                        provider: self.label.clone(),
-                        reason: format!(
-                            "`{}` exited with {:?}: {}",
-                            plan.program,
-                            status.code(),
-                            stderr.trim()
-                        ),
-                    });
-                }
-                Ok(String::from_utf8_lossy(&stdout_bytes).into_owned())
-            }
-        }
     }
 }
 
@@ -485,15 +629,12 @@ impl GenerativeSlot for AiCliSlot {
     }
 
     fn list_models(&self) -> Result<Vec<DiscoveredModel>, AiError> {
-        Ok(self
-            .config
-            .model_id
-            .iter()
-            .map(|id| DiscoveredModel {
-                id: id.clone(),
-                display_name: id.clone(),
-            })
-            .collect())
+        let slot = self.clone();
+        run_async_blocking(async move {
+            slot.discover_models_async(&CancelToken::new())
+                .await
+                .map(|(models, _)| models)
+        })
     }
 
     fn benchmark_latency(
@@ -507,36 +648,6 @@ impl GenerativeSlot for AiCliSlot {
                 .await
         })
     }
-}
-
-async fn read_pipe_with_activity<R>(
-    pipe: &mut R,
-    max_bytes: usize,
-    activity: &Notify,
-) -> Vec<u8>
-where
-    R: AsyncRead + Unpin,
-{
-    let mut out = Vec::new();
-    let mut chunk = [0_u8; 4096];
-    loop {
-        match pipe.read(&mut chunk).await {
-            Ok(0) | Err(_) => break,
-            Ok(n) => {
-                activity.notify_one();
-                let remaining = max_bytes.saturating_sub(out.len());
-                if remaining == 0 {
-                    break;
-                }
-                let take = n.min(remaining);
-                out.extend_from_slice(&chunk[..take]);
-                if out.len() >= max_bytes {
-                    break;
-                }
-            }
-        }
-    }
-    out
 }
 
 /// Reject NUL, newline, carriage return, or ASCII control characters in CLI

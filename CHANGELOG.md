@@ -2,6 +2,19 @@
 
 All notable changes to Tuulik are documented in this file.
 
+## [1.2.0] - 2026-12-16
+
+### Features
+
+- Migrate generative AI Direct API (`AdkRuntime`), local AI CLI (`CliRuntime`), ACP agents (`AcpRuntime`), local tool detection, and MCP/Skills provisioning (`EnvProvisioner`) to `ai-dock 0.2.0`.
+- Filter AI CLI, ACP, and MCP settings lists to show only locally installed/detected tools plus Custom, keeping an active legacy preset visible only when already selected.
+- Upgrade ACP settings with dynamic model discovery and selection (`list_acp_models`), permission policies (`denyAll` / `allowReadOnly` / `allowAll`), test event dispatch (`send_acp_test_event`) with output preview, collapsible advanced launch settings, and Schema V19 (`acp_config.model`, `acp_config.permission_policy`).
+- Add an external link confirmation dialog, configurable external link action preference (`ask` / `open` / `copy`) in General Settings, and `mailto:` support for safe OS URL opening.
+
+### Improvements
+
+- Reject `--model` / `-m` flags in AI CLI extra arguments across backend validation (`is_cli_model_flag`) and frontend settings UI so model selection is managed solely by the dedicated model selector.
+
 ## [1.1.0] - 2026-12-12
 
 ### Features

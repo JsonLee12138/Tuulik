@@ -232,9 +232,7 @@ export function AiEnginePanel({
     const modelOverride =
       slot === "decision"
         ? activeConfig.decisionSlot.model.trim() || null
-        : activeConfig.generativeSlot.provider === "aiCli"
-          ? null
-          : activeConfig.generativeSlot.model.trim() || null;
+        : activeConfig.generativeSlot.model.trim() || null;
 
     const seq = seqRef.current + 1;
     seqRef.current = seq;

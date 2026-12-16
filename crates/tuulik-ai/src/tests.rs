@@ -368,8 +368,26 @@ fn ai_cli_feature_builds_isolated_command_without_spawning() {
         })
         .expect("build cmd");
     assert_eq!(cmd.get_program(), "codex");
-    let args: Vec<_> = cmd.get_args().collect();
-    assert_eq!(args, vec!["--quiet", "--model", "o4-mini"]);
+    let args: Vec<_> = cmd
+        .get_args()
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(args.first().map(String::as_str), Some("exec"));
+    assert!(args.iter().any(|a| a == "--skip-git-repo-check"));
+    assert!(args.iter().any(|a| a == "--ephemeral"));
+    assert!(args.windows(2).any(|w| w == ["--model", "o4-mini"]));
+    assert!(args.iter().any(|a| a == "--quiet"));
+
+    for forbidden in ["--model", "-m", "--model=gpt-5", "-m=o4-mini"] {
+        let err = AiCliSlot::new(AiCliConfig {
+            tool: AiCliTool::Codex,
+            binary_override: None,
+            model_id: None,
+            extra_args: vec![forbidden.to_owned()],
+        })
+        .expect_err("model flag in extra_args must be rejected");
+        assert!(matches!(err, AiError::InvalidConfig(_)));
+    }
 }
 
 #[test]

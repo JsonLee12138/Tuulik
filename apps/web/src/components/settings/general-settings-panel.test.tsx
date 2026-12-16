@@ -58,4 +58,34 @@ describe("GeneralSettingsPanel", () => {
     );
     expect(window.localStorage.getItem("tuulik.locale")).toBe("system");
   });
+
+  it("defaults external link preference to 'ask' and allows switching to 'open' and 'copy'", async () => {
+    const user = userEvent.setup();
+    window.localStorage.removeItem("tuulik.externalLinkAction");
+
+    renderWithProviders(<GeneralSettingsPanel />);
+
+    const askBtn = await screen.findByRole("button", {
+      name: /每次询问（默认）|Ask every time \(Default\)/,
+    });
+    expect(askBtn).toHaveAttribute("aria-pressed", "true");
+
+    await user.click(
+      screen.getByRole("button", {
+        name: /始终外部浏览器打开|Always open in browser/,
+      }),
+    );
+    expect(window.localStorage.getItem("tuulik.externalLinkAction")).toBe(
+      "open",
+    );
+
+    await user.click(
+      screen.getByRole("button", {
+        name: /始终复制链接|Always copy link/,
+      }),
+    );
+    expect(window.localStorage.getItem("tuulik.externalLinkAction")).toBe(
+      "copy",
+    );
+  });
 });

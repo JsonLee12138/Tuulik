@@ -174,16 +174,29 @@ describe("AiEnginePanel", () => {
       await screen.findByRole("option", { name: "本地 AI CLI" }),
     );
     expect(
-      screen.getByRole("combobox", { name: "AI CLI 预设" }),
-    ).toHaveTextContent("agy (Antigravity CLI)");
+      await screen.findByText("Antigravity CLI (agy 1.5.25)"),
+    ).toBeInTheDocument();
     expect(screen.getByLabelText("AI CLI 命令路径")).toHaveValue("agy");
 
     // Switch preset to codex & add extra CLI args
     await user.click(screen.getByRole("combobox", { name: "AI CLI 预设" }));
-    await user.click(await screen.findByRole("option", { name: "codex" }));
+    expect(screen.queryByRole("option", { name: /gemini/i })).not.toBeInTheDocument();
+    await user.click(
+      await screen.findByRole("option", { name: "Codex CLI (codex 0.1.0)" }),
+    );
     expect(screen.getByLabelText("AI CLI 命令路径")).toHaveValue("codex");
 
     const argInput = screen.getByLabelText("新增 CLI 附加参数");
+    await user.type(argInput, "--model");
+    await user.click(screen.getByRole("button", { name: "添加参数" }));
+    expect(
+      await screen.findByText(
+        "模型请直接在上方「模型标识」中选择，附加参数不允许填写 --model / -m",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "移除参数 --model" })).not.toBeInTheDocument();
+
+    await user.clear(argInput);
     await user.type(argInput, "--json");
     await user.click(screen.getByRole("button", { name: "添加参数" }));
     expect(screen.getByText("--json")).toBeInTheDocument();
@@ -296,8 +309,12 @@ describe("AiEnginePanel", () => {
       slot: "generative",
       modelOverride: null,
     });
-    expect(screen.getByText("探测到可用 CLI 目标：")).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "agy" })).not.toBeInTheDocument();
+    expect(
+      screen.getByText("探测到可用模型（点击快速选用）："),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "gemini-2.5-flash" }),
+    ).toBeInTheDocument();
 
     // 5. Adding cliExtraArgs invalidates probe result and disables probe until saved
     await user.type(screen.getByLabelText("新增 CLI 附加参数"), "--strict");
@@ -442,6 +459,82 @@ describe("AiEnginePanel", () => {
     });
     expect(
       await screen.findByText("正在取消 Laya 下载…"),
+    ).toBeInTheDocument();
+  });
+
+  it("discovers and selects CLI models for aiCli presets and clears stale options on preset switch", async () => {
+    const user = userEvent.setup();
+    const transport = new BrowserMockTransport();
+    const current = await transport.getAiConfig();
+    await transport.saveAiConfig({
+      ...current,
+      generativeSlot: {
+        ...current.generativeSlot,
+        provider: "aiCli",
+        cliPreset: "codex",
+        cliCommand: "codex",
+        model: "",
+      },
+    });
+    const listModelsSpy = vi.spyOn(transport, "listAiModels");
+    const probeSpy = vi.spyOn(transport, "probeAiSlot");
+
+    renderWithProviders(<AiEnginePanel />, transport);
+
+    const refreshCliBtn = await screen.findByRole("button", {
+      name: "检测当前 CLI 工具可用的模型列表",
+    });
+    await user.click(refreshCliBtn);
+
+    await waitFor(() => {
+      expect(listModelsSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          slot: "generative",
+          provider: "aiCli",
+          cliPreset: "codex",
+          cliCommand: "codex",
+        }),
+      );
+    });
+    expect(
+      await screen.findByText("已获取 3 个可选模型，可直接点选或手动输入。"),
+    ).toBeInTheDocument();
+
+    const genModelCombo = screen.getByRole("combobox", {
+      name: "System 2 模型标识",
+    });
+    await user.click(genModelCombo);
+    const listbox = await screen.findByRole("listbox");
+    await user.click(within(listbox).getByRole("option", { name: "o4-mini" }));
+    expect(genModelCombo).toHaveValue("o4-mini");
+
+    const genProbeBtn = screen.getByRole("button", {
+      name: "测试 System 2 连接与测速",
+    });
+    await user.click(genProbeBtn);
+    await waitFor(() => {
+      expect(probeSpy).toHaveBeenCalledWith({
+        slot: "generative",
+        modelOverride: "o4-mini",
+      });
+    });
+
+    const presetTrigger = screen.getByRole("combobox", { name: "AI CLI 预设" });
+    await user.click(presetTrigger);
+    await user.click(await screen.findByRole("option", { name: "自定义命令" }));
+
+    await waitFor(() => {
+      expect(listModelsSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          provider: "aiCli",
+          cliPreset: "custom",
+        }),
+      );
+    });
+    expect(
+      await screen.findByText(
+        "自定义 CLI 工具不支持自动枚举模型列表，请留空使用工具默认模型或手动输入。",
+      ),
     ).toBeInTheDocument();
   });
 });

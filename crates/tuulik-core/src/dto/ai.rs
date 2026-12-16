@@ -106,34 +106,66 @@ impl GenerativeSlotProvider {
     }
 }
 
-/// Supported desktop local AI CLI presets.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+/// Supported desktop local AI CLI presets (including dynamic `ai-dock` spec
+/// IDs via [`Self::Other`]).
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum CliPreset {
     Agy,
     Pi,
     Codex,
     Custom,
+    Other(String),
 }
 
 impl CliPreset {
-    pub const fn as_str(self) -> &'static str {
+    #[must_use]
+    pub const fn as_str(&self) -> &str {
         match self {
             Self::Agy => "agy",
             Self::Pi => "pi",
             Self::Codex => "codex",
             Self::Custom => "custom",
+            Self::Other(id) => id.as_str(),
         }
     }
 
     pub fn from_db(raw: &str) -> Option<Self> {
-        match raw {
-            "agy" => Some(Self::Agy),
-            "pi" => Some(Self::Pi),
-            "codex" => Some(Self::Codex),
-            "custom" => Some(Self::Custom),
-            _ => None,
+        let normalized = raw.trim().to_ascii_lowercase();
+        if normalized.is_empty()
+            || normalized.len() > 64
+            || normalized
+                .chars()
+                .any(|c| !(c.is_ascii_alphanumeric() || matches!(c, '-' | '_')))
+        {
+            return None;
         }
+        Some(match normalized.as_str() {
+            "agy" => Self::Agy,
+            "pi" => Self::Pi,
+            "codex" => Self::Codex,
+            "custom" => Self::Custom,
+            _ => Self::Other(normalized),
+        })
+    }
+}
+
+impl Serialize for CliPreset {
+    fn serialize<S: serde::Serializer>(
+        &self,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> Deserialize<'de> for CliPreset {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Self, D::Error> {
+        let raw = String::deserialize(deserializer)?;
+        Self::from_db(&raw).ok_or_else(|| {
+            serde::de::Error::custom(format!("invalid CLI preset `{raw}`"))
+        })
     }
 }
 
@@ -255,8 +287,20 @@ pub struct ProbeAiSlotResponseDto {
     pub available_models: Vec<String>,
 }
 
-/// Model catalog discovery request (`list_ai_models`) using either an
-/// inline unsaved API key (redacted from Debug/logs) or saved `credentialId`.
+/// Structured model option metadata returned by model discovery.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiModelOptionDto {
+    pub id: String,
+    pub label: String,
+    #[serde(default)]
+    pub provider: Option<String>,
+}
+
+/// Model catalog discovery request (`list_ai_models`).
+///
+/// Uses an inline unsaved API key (redacted from `Debug`/logs), a saved
+/// `credentialId`, or local CLI preset/command overrides when `provider == "aiCli"`.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ListAiModelsRequest {
@@ -267,6 +311,10 @@ pub struct ListAiModelsRequest {
     pub credential_id: Option<String>,
     #[serde(default)]
     pub api_key: Option<String>,
+    #[serde(default)]
+    pub cli_preset: Option<CliPreset>,
+    #[serde(default)]
+    pub cli_command: Option<String>,
 }
 
 impl fmt::Debug for ListAiModelsRequest {
@@ -277,6 +325,8 @@ impl fmt::Debug for ListAiModelsRequest {
             .field("endpoint", &self.endpoint)
             .field("credential_id", &self.credential_id)
             .field("api_key", &self.api_key.as_ref().map(|_| "[REDACTED]"))
+            .field("cli_preset", &self.cli_preset)
+            .field("cli_command", &self.cli_command)
             .finish()
     }
 }
@@ -287,6 +337,48 @@ impl fmt::Debug for ListAiModelsRequest {
 pub struct ListAiModelsResponseDto {
     pub models: Vec<String>,
     pub latency_ms: u64,
+    #[serde(default)]
+    pub model_items: Vec<AiModelOptionDto>,
+    #[serde(default)]
+    pub note: Option<String>,
+}
+
+/// Host installation status for a detected local AI CLI or ACP agent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum LocalToolInstallStatus {
+    Installed,
+    NeedsAdapter,
+    NotFound,
+}
+
+/// Metadata for a single host-detected local AI CLI tool or ACP agent.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DetectedLocalToolDto {
+    pub spec_id: String,
+    pub display_name: String,
+    pub status: LocalToolInstallStatus,
+    #[serde(default)]
+    pub path: Option<String>,
+    #[serde(default)]
+    pub version: Option<String>,
+    #[serde(default)]
+    pub adapter_hint: Option<String>,
+    #[serde(default)]
+    pub default_command: Option<String>,
+    #[serde(default)]
+    pub is_domestic: bool,
+}
+
+/// Host local AI CLI and ACP detection response (`detect_local_ai_tools`).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DetectLocalAiToolsResponseDto {
+    #[serde(default)]
+    pub cli_tools: Vec<DetectedLocalToolDto>,
+    #[serde(default)]
+    pub acp_agents: Vec<DetectedLocalToolDto>,
 }
 
 /// Supported ONNX quantization precision variants for the embedded Laya model.
@@ -548,7 +640,7 @@ pub fn validate_ai_engine_config(
                 validate_cli_token("generativeSlot.cliCommand", cmd)?;
             }
             if matches!(
-                config.generative_slot.cli_preset,
+                config.generative_slot.cli_preset.as_ref(),
                 None | Some(CliPreset::Custom)
             ) && config
                 .generative_slot
@@ -564,6 +656,12 @@ pub fn validate_ai_engine_config(
             }
             for arg in &config.generative_slot.cli_extra_args {
                 validate_cli_token("generativeSlot.cliExtraArgs", arg)?;
+                if is_cli_model_flag(arg) {
+                    return Err(CoreError::InvalidInput(
+                        "generativeSlot.cliExtraArgs must not include `--model` or `-m`; configure the model in generativeSlot.model instead"
+                            .to_owned(),
+                    ));
+                }
             }
         }
     }
@@ -600,6 +698,20 @@ fn validate_optional_cred_ref(field: &str, raw: &str) -> Result<(), CoreError> {
         )));
     }
     Ok(())
+}
+
+/// Returns `true` when `raw` specifies a CLI model flag (`--model`, `-m`,
+/// `--model=...`, or `-m=...`), which must be configured via `model` instead of
+/// trailing extra arguments.
+#[must_use]
+pub fn is_cli_model_flag(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    trimmed == "-m"
+        || trimmed.eq_ignore_ascii_case("--model")
+        || trimmed.starts_with("-m=")
+        || trimmed
+            .get(..8)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("--model="))
 }
 
 fn validate_cli_token(field: &str, raw: &str) -> Result<(), CoreError> {

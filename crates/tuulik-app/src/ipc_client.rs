@@ -20,11 +20,12 @@ use tuulik_core::{
     DeleteAccountResponseDto, DeleteCategoryRequest, DeleteCategoryResponseDto,
     DeleteComposeDraftRequest, DeleteComposeDraftResponseDto,
     DeleteCredentialResponse, DeleteLayaModelResponseDto,
-    DeleteRuleResponseDto, DistillationRunSummaryDto,
-    DownloadAttachmentRequest, DownloadAttachmentResponseDto,
-    DownloadLayaModelRequest, DownloadLayaModelResponseDto,
-    ExecuteCleanupRequest, ExecuteCleanupResponseDto, FailedReplyDraftDto,
-    FolderCountsDto, LayaRuntimeStatusDto, ListAiModelsRequest,
+    DeleteRuleResponseDto, DetectLocalAiToolsResponseDto,
+    DistillationRunSummaryDto, DownloadAttachmentRequest,
+    DownloadAttachmentResponseDto, DownloadLayaModelRequest,
+    DownloadLayaModelResponseDto, ExecuteCleanupRequest,
+    ExecuteCleanupResponseDto, FailedReplyDraftDto, FolderCountsDto,
+    LayaRuntimeStatusDto, ListAcpModelsRequest, ListAiModelsRequest,
     ListAiModelsResponseDto, ListAuditLogsRequest, ListAuditLogsResponseDto,
     ListDigestBatchResponseDto, ListDistillationRunsResponseDto,
     ListFolderSyncStatesRequest, ListFolderSyncStatesResponseDto,
@@ -44,7 +45,8 @@ use tuulik_core::{
     SetMessageStarredRequest, SetMessageStarredResponseDto,
     StartOAuthLoginRequest, StartOAuthLoginResponseDto,
     TestAccountConnectionRequest, TestAccountConnectionResponseDto,
-    TraySyncSummaryDto, TriageAllMessagesRequest, TriageAllMessagesResponseDto,
+    TestAcpEventRequest, TestAcpEventResponseDto, TraySyncSummaryDto,
+    TriageAllMessagesRequest, TriageAllMessagesResponseDto,
     TriggerAccountSyncRequest, TriggerSyncResponseDto,
     UndoAuditActionResponseDto, UnsubscribeSenderResponseDto,
     UpdateAccountRequest, UpdateCategoryRequest,
@@ -442,6 +444,23 @@ pub trait DaemonBridge: Send + Sync + fmt::Debug {
         _req: &AuthenticateAcpRequest,
     ) -> Result<AuthenticateAcpResponseDto, String> {
         Err("authenticate_acp_agent is not supported on this bridge".to_owned())
+    }
+    fn detect_local_ai_tools(
+        &self,
+    ) -> Result<DetectLocalAiToolsResponseDto, String> {
+        Err("detect_local_ai_tools is not supported on this bridge".to_owned())
+    }
+    fn list_acp_models(
+        &self,
+        _req: &ListAcpModelsRequest,
+    ) -> Result<ListAiModelsResponseDto, String> {
+        Err("list_acp_models is not supported on this bridge".to_owned())
+    }
+    fn send_acp_test_event(
+        &self,
+        _req: &TestAcpEventRequest,
+    ) -> Result<TestAcpEventResponseDto, String> {
+        Err("send_acp_test_event is not supported on this bridge".to_owned())
     }
     fn subscribe_events(&self) -> Option<GuiEventSubscription> {
         None
@@ -1141,6 +1160,30 @@ impl DaemonBridge for LiveDaemonBridge {
     ) -> Result<AuthenticateAcpResponseDto, String> {
         self.execute_isolated(DEFAULT_OAUTH_IPC_TIMEOUT, |client| {
             client.authenticate_acp_agent(req)
+        })
+    }
+
+    fn detect_local_ai_tools(
+        &self,
+    ) -> Result<DetectLocalAiToolsResponseDto, String> {
+        self.execute(tuulik_daemon::IpcClient::detect_local_ai_tools)
+    }
+
+    fn list_acp_models(
+        &self,
+        req: &ListAcpModelsRequest,
+    ) -> Result<ListAiModelsResponseDto, String> {
+        self.execute_isolated(DEFAULT_QUICK_REPLY_IPC_TIMEOUT, |client| {
+            client.list_acp_models(req)
+        })
+    }
+
+    fn send_acp_test_event(
+        &self,
+        req: &TestAcpEventRequest,
+    ) -> Result<TestAcpEventResponseDto, String> {
+        self.execute_isolated(DEFAULT_QUICK_REPLY_IPC_TIMEOUT, |client| {
+            client.send_acp_test_event(req)
         })
     }
 

@@ -53,6 +53,7 @@ import type {
   DeleteLayaModelResult,
   DeleteRuleInput,
   DeleteRuleResult,
+  DetectLocalAiToolsResult,
   DetectMailProviderInput,
   DigestBatchMessageDto,
   DistillationRunSummary,
@@ -70,6 +71,7 @@ import type {
   GetOutboundReplyInput,
   HardRuleSummary,
   LayaRuntimeStatus,
+  ListAcpModelsInput,
   ListAiModelsInput,
   ListAiModelsResult,
   ListAuditLogsInput,
@@ -120,6 +122,8 @@ import type {
   SaveCredentialInput,
   SaveNotificationPolicyInput,
   SearchMessagesInput,
+  SendAcpTestEventInput,
+  SendAcpTestEventResult,
   SendMailInput,
   SendMailResult,
   SendQuickReplyInput,
@@ -398,6 +402,8 @@ export const DEFAULT_MOCK_ACP_CONFIG: AcpConfig = {
   command: "agy",
   args: ["acp"],
   workingDir: null,
+  model: null,
+  permissionPolicy: "denyAll",
   systemPrompt: "",
   forwardAnalyzedNotifications: true,
   forwardEveryMessageUpdate: false,
@@ -2967,6 +2973,26 @@ export class BrowserMockTransport implements TuulikTransport {
       Math.max(0, Number.isFinite(input.decisionSlot.confidenceThreshold) ? input.decisionSlot.confidenceThreshold : 0.75),
     );
 
+    const sanitizedExtraArgs = input.generativeSlot.cliExtraArgs
+      .map((arg) => arg.trim())
+      .filter((arg) => arg.length > 0);
+    if (input.generativeSlot.provider === "aiCli") {
+      const forbiddenModelFlag = sanitizedExtraArgs.find((arg) => {
+        const lower = arg.toLowerCase();
+        return (
+          arg === "-m" ||
+          arg.startsWith("-m=") ||
+          lower === "--model" ||
+          lower.startsWith("--model=")
+        );
+      });
+      if (forbiddenModelFlag) {
+        throw new Error(
+          "generativeSlot.cliExtraArgs must not include --model or -m; configure the model in generativeSlot.model instead.",
+        );
+      }
+    }
+
     const nextConfig: AiEngineConfig = {
       decisionSlot: {
         enabled: input.decisionSlot.provider !== "disabled" && input.decisionSlot.enabled,
@@ -2983,9 +3009,7 @@ export class BrowserMockTransport implements TuulikTransport {
         credentialId: input.generativeSlot.credentialId?.trim() || null,
         cliPreset: input.generativeSlot.cliPreset,
         cliCommand: input.generativeSlot.cliCommand?.trim() || null,
-        cliExtraArgs: input.generativeSlot.cliExtraArgs
-          .map((arg) => arg.trim())
-          .filter((arg) => arg.length > 0),
+        cliExtraArgs: sanitizedExtraArgs,
       },
       globalPreferencePrompt: input.globalPreferencePrompt,
       otpBypassSilent: Boolean(input.otpBypassSilent),
@@ -3123,14 +3147,22 @@ export class BrowserMockTransport implements TuulikTransport {
       case "aiCli": {
         const presetLabel = gen.cliPreset ?? "custom";
         const commandLabel = gen.cliCommand || presetLabel;
+        const models =
+          presetLabel === "agy"
+            ? ["gemini-2.5-flash", "gemini-2.5-pro", "claude-sonnet-4"]
+            : presetLabel === "pi"
+              ? ["pi/default", "claude-sonnet-4", "gpt-4.1-mini"]
+              : presetLabel === "codex"
+                ? ["o4-mini", "gpt-5-codex", "o3"]
+                : [];
         return {
           ok: true,
           slot: "generative",
           provider: "aiCli",
-          model: overrideModel || commandLabel,
+          model: overrideModel || models[0] || commandLabel,
           latencyMs: 92,
           message: `本地 AI CLI（${commandLabel}）可执行文件检测通过。`,
-          availableModels: [commandLabel],
+          availableModels: models.length > 0 ? models : [commandLabel],
         };
       }
     }
@@ -3146,8 +3178,8 @@ export class BrowserMockTransport implements TuulikTransport {
     await wait(this.delayMs);
     this.maybeThrow("saveAcpConfig");
     const command = input.command.trim();
-    if (input.enabled && !command) {
-      throw new Error("启用 ACP 时必须填写 Agent 命令");
+    if (input.enabled && input.agentPreset === "custom" && !command) {
+      throw new Error("启用自定义 ACP 时必须填写 Agent 命令");
     }
     const next: AcpConfig = {
       enabled: Boolean(input.enabled),
@@ -3155,6 +3187,8 @@ export class BrowserMockTransport implements TuulikTransport {
       command,
       args: input.args.map((a) => a.trim()).filter(Boolean),
       workingDir: input.workingDir?.trim() || null,
+      model: input.model?.trim() || null,
+      permissionPolicy: input.permissionPolicy ?? "denyAll",
       systemPrompt: input.systemPrompt,
       forwardAnalyzedNotifications: Boolean(input.forwardAnalyzedNotifications),
       forwardEveryMessageUpdate: Boolean(input.forwardEveryMessageUpdate),
@@ -3215,6 +3249,30 @@ export class BrowserMockTransport implements TuulikTransport {
   async listAiModels(input: ListAiModelsInput): Promise<ListAiModelsResult> {
     await wait(this.delayMs);
     this.maybeThrow("listAiModels");
+    if (input.provider === "aiCli") {
+      const preset = input.cliPreset ?? "custom";
+      const cliModels: Record<string, string[]> = {
+        agy: ["gemini-2.5-flash", "gemini-2.5-pro", "claude-sonnet-4"],
+        pi: ["pi/default", "claude-sonnet-4", "gpt-4.1-mini"],
+        codex: ["o4-mini", "gpt-5-codex", "o3"],
+        custom: [],
+      };
+      const models = cliModels[preset] ?? [];
+      const modelItems = models.map((id) => ({
+        id,
+        label: id,
+        provider: "aiCli",
+      }));
+      return {
+        models,
+        latencyMs: 42,
+        modelItems,
+        note:
+          preset === "custom"
+            ? "自定义 CLI 工具不支持自动枚举模型列表，请留空使用工具默认模型或手动输入。"
+            : null,
+      };
+    }
     if (!input.endpoint.trim()) {
       throw new Error("API Base URL 不能为空");
     }
@@ -3231,9 +3289,16 @@ export class BrowserMockTransport implements TuulikTransport {
       jevApi: ["gpt-4.1-nano", "qwen-turbo-latest"],
       layaLocal: ["laya-modernbert-email-v1"],
     };
+    const models = byProvider[input.provider] ?? ["gpt-4.1-mini"];
     return {
-      models: byProvider[input.provider] ?? ["gpt-4.1-mini"],
+      models,
       latencyMs: 36,
+      modelItems: models.map((id) => ({
+        id,
+        label: id,
+        provider: input.provider,
+      })),
+      note: null,
     };
   }
 
@@ -3255,6 +3320,115 @@ export class BrowserMockTransport implements TuulikTransport {
       authenticated: true,
       methodId: input.methodId.trim(),
       message: `ACP 登录成功（${input.methodId.trim()}）。`,
+    };
+  }
+
+  async detectLocalAiTools(): Promise<DetectLocalAiToolsResult> {
+    await wait(this.delayMs);
+    this.maybeThrow("detectLocalAiTools");
+    return {
+      cliTools: [
+        {
+          specId: "agy",
+          displayName: "Antigravity CLI",
+          status: "installed",
+          path: "/usr/local/bin/agy",
+          version: "agy 1.5.25",
+          defaultCommand: "agy",
+        },
+        {
+          specId: "codex",
+          displayName: "Codex CLI",
+          status: "installed",
+          path: "/usr/local/bin/codex",
+          version: "codex 0.1.0",
+          defaultCommand: "codex",
+        },
+        {
+          specId: "claude",
+          displayName: "Claude Code",
+          status: "installed",
+          path: "/usr/local/bin/claude",
+          version: "claude 1.0.0",
+          defaultCommand: "claude",
+        },
+      ],
+      acpAgents: [
+        {
+          specId: "agy",
+          displayName: "Antigravity CLI",
+          status: "installed",
+          path: "/usr/local/bin/agy",
+          version: "agy 1.5.25",
+          defaultCommand: "agy",
+        },
+        {
+          specId: "codex",
+          displayName: "Codex CLI",
+          status: "installed",
+          path: "/usr/local/bin/codex-acp",
+          version: "codex-acp 0.1.0",
+          defaultCommand: "codex-acp",
+        },
+        {
+          specId: "claude",
+          displayName: "Claude Code ACP",
+          status: "needsAdapter",
+          path: "/usr/local/bin/claude",
+          adapterHint: "npx -y @agentclientprotocol/claude-agent-acp",
+          defaultCommand: "claude-agent-acp",
+        },
+      ],
+    };
+  }
+
+  async listAcpModels(input: ListAcpModelsInput = {}): Promise<ListAiModelsResult> {
+    await wait(this.delayMs);
+    this.maybeThrow("listAcpModels");
+    const cfg = input.config ?? this.acpConfig;
+    const byPreset: Record<string, string[]> = {
+      agy: ["gemini-2.5-flash", "gemini-2.5-pro", "claude-sonnet-4"],
+      codex: ["o4-mini", "gpt-5-codex", "o3"],
+      claude: ["claude-sonnet-4", "claude-opus-4", "claude-3-7-sonnet"],
+    };
+    const models = byPreset[cfg.agentPreset] ?? [];
+    return {
+      models,
+      latencyMs: 48,
+      modelItems: models.map((id) => ({
+        id,
+        label: id,
+        provider: cfg.agentPreset,
+      })),
+      note:
+        models.length === 0
+          ? "当前 ACP Agent 未通过会话配置声明可选模型，留空将使用 Agent 默认模型。"
+          : null,
+    };
+  }
+
+  async sendAcpTestEvent(
+    input: SendAcpTestEventInput = {},
+  ): Promise<SendAcpTestEventResult> {
+    await wait(this.delayMs);
+    this.maybeThrow("sendAcpTestEvent");
+    const cfg = input.config ?? this.acpConfig;
+    const command = cfg.command.trim() || cfg.agentPreset;
+    if (!command || command === "custom") {
+      return {
+        ok: false,
+        outputText: "",
+        latencyMs: 0,
+        message: "请先配置有效的 ACP Agent 命令。",
+      };
+    }
+    const modelNote = cfg.model?.trim() ? ` / ${cfg.model.trim()}` : "";
+    const policyNote = cfg.permissionPolicy ?? "denyAll";
+    return {
+      ok: true,
+      outputText: `[${command}${modelNote} | ${policyNote}] 已收到测试邮件事件并完成响应。`,
+      latencyMs: 118,
+      message: `ACP 测试事件已在 118ms 内收到响应。`,
     };
   }
 
@@ -5382,133 +5556,102 @@ export class BrowserMockTransport implements TuulikTransport {
     items: [
       {
         id: "agy",
-        name: "Antigravity (AGY)",
-        mode: "plugin",
+        name: "Antigravity CLI",
+        mode: "mcpAndSkill",
         detected: true,
         installed: false,
-        configPath: "~/.gemini/config/plugins/tuulik/mcp_config.json",
-        pluginPath: "~/.gemini/config/plugins/tuulik",
+        configPath: "~/.gemini/antigravity/mcp_config.json",
+        pluginPath: "~/.gemini/antigravity/skills/tuulik-mail",
         commandPreview: "tuulik mcp",
       },
       {
-        id: "claude-code",
+        id: "claude",
         name: "Claude Code",
-        mode: "plugin",
+        mode: "mcpAndSkill",
         detected: true,
         installed: false,
         configPath: "~/.claude.json",
-        pluginPath: "~/.claude/skills/tuulik",
+        pluginPath: "~/.claude/skills/tuulik-mail",
         commandPreview: "tuulik mcp",
       },
       {
         id: "codex",
-        name: "OpenAI Codex CLI",
-        mode: "plugin",
+        name: "Codex CLI",
+        mode: "mcpAndSkill",
         detected: true,
         installed: false,
         configPath: "~/.codex/config.toml",
-        pluginPath: "~/.codex/skills/tuulik",
+        pluginPath: "~/.codex/skills/tuulik-mail",
         commandPreview: "tuulik mcp",
       },
       {
         id: "cursor",
-        name: "Cursor",
-        mode: "plugin",
+        name: "Cursor Agent CLI",
+        mode: "mcpAndSkill",
         detected: false,
         installed: false,
         configPath: "~/.cursor/mcp.json",
-        pluginPath: "~/.cursor/skills/tuulik",
+        pluginPath: "~/.cursor/skills/tuulik-mail",
         commandPreview: "tuulik mcp",
       },
       {
-        id: "codebuddy",
-        name: "CodeBuddy",
-        mode: "plugin",
-        detected: false,
-        installed: false,
-        configPath: "~/.codebuddy/mcp.json",
-        pluginPath: "~/.codebuddy/skills/tuulik",
-        commandPreview: "tuulik mcp",
-      },
-      {
-        id: "gemini-cli",
+        id: "gemini",
         name: "Gemini CLI",
-        mode: "plugin",
-        detected: true,
-        installed: false,
-        configPath: "~/.gemini/extensions/tuulik/gemini-extension.json",
-        pluginPath: "~/.gemini/extensions/tuulik",
-        commandPreview: "tuulik mcp",
-      },
-      {
-        id: "trae",
-        name: "Trae",
         mode: "mcpAndSkill",
         detected: false,
         installed: false,
-        configPath: "~/.trae/mcp.json",
-        pluginPath: "~/.trae/skills/tuulik",
-        commandPreview: "tuulik mcp",
-      },
-      {
-        id: "kiro",
-        name: "Kiro",
-        mode: "mcpAndSkill",
-        detected: false,
-        installed: false,
-        configPath: "~/.kiro/settings/mcp.json",
-        pluginPath: "~/.kiro/skills/tuulik",
-        commandPreview: "tuulik mcp",
-      },
-      {
-        id: "claude-desktop",
-        name: "Claude Desktop",
-        mode: "mcpConfig",
-        detected: true,
-        installed: false,
-        configPath:
-          "~/Library/Application Support/Claude/claude_desktop_config.json",
-        pluginPath: null,
-        commandPreview: "tuulik mcp",
-      },
-      {
-        id: "windsurf",
-        name: "Windsurf",
-        mode: "mcpConfig",
-        detected: false,
-        installed: false,
-        configPath: "~/.codeium/windsurf/mcp_config.json",
-        pluginPath: null,
+        configPath: "~/.gemini/settings.json",
+        pluginPath: "~/.gemini/skills/tuulik-mail",
         commandPreview: "tuulik mcp",
       },
       {
         id: "opencode",
         name: "OpenCode",
-        mode: "mcpConfig",
+        mode: "mcpAndSkill",
         detected: false,
         installed: false,
         configPath: "~/.config/opencode/opencode.json",
-        pluginPath: null,
+        pluginPath: "~/.config/opencode/skills/tuulik-mail",
         commandPreview: "tuulik mcp",
       },
       {
-        id: "vscode",
-        name: "VS Code",
-        mode: "mcpConfig",
-        detected: true,
-        installed: false,
-        configPath: "~/Library/Application Support/Code/User/mcp.json",
-        pluginPath: null,
-        commandPreview: "tuulik mcp",
-      },
-      {
-        id: "zed",
-        name: "Zed",
-        mode: "mcpConfig",
+        id: "codebuddy",
+        name: "CodeBuddy / WorkBuddy",
+        mode: "mcpAndSkill",
         detected: false,
         installed: false,
-        configPath: "~/.config/zed/settings.json",
-        pluginPath: null,
+        configPath: "~/.codebuddy/settings.json",
+        pluginPath: "~/.codebuddy/skills/tuulik-mail",
+        commandPreview: "tuulik mcp",
+      },
+      {
+        id: "trae",
+        name: "Trae CLI",
+        mode: "mcpAndSkill",
+        detected: false,
+        installed: false,
+        configPath: "~/.trae/settings.json",
+        pluginPath: "~/.trae/skills/tuulik-mail",
+        commandPreview: "tuulik mcp",
+      },
+      {
+        id: "kiro",
+        name: "Kiro CLI",
+        mode: "mcpAndSkill",
+        detected: false,
+        installed: false,
+        configPath: "~/.kiro/settings/mcp.json",
+        pluginPath: "~/.kiro/skills/tuulik-mail",
+        commandPreview: "tuulik mcp",
+      },
+      {
+        id: "cline",
+        name: "Cline CLI",
+        mode: "mcpAndSkill",
+        detected: false,
+        installed: false,
+        configPath: "~/.cline/mcp_settings.json",
+        pluginPath: "~/.cline/skills/tuulik-mail",
         commandPreview: "tuulik mcp",
       },
     ],
@@ -5652,6 +5795,18 @@ export class BrowserMockTransport implements TuulikTransport {
     this.maybeThrow("openExternalUrl");
     if (typeof window !== "undefined" && typeof window.open === "function") {
       window.open(url, "_blank", "noopener,noreferrer");
+    }
+  }
+
+  async copyExternalUrl(url: string): Promise<void> {
+    await wait(this.delayMs);
+    this.maybeThrow("copyExternalUrl");
+    if (
+      typeof navigator !== "undefined" &&
+      navigator.clipboard &&
+      typeof navigator.clipboard.writeText === "function"
+    ) {
+      await navigator.clipboard.writeText(url);
     }
   }
 

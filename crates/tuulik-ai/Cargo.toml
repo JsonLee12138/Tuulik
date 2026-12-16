@@ -9,15 +9,16 @@ description = "Unified multi-AI engine combining DecisionSlot (Laya/Jev/fallback
 
 [features]
 default = []
-# Desktop-only local AI CLI subprocess adapter (Agy / Pi / Codex / Custom).
+# Desktop-only local AI CLI & ACP adapters (backed by `ai-dock`).
 # Disabled by default so mobile (Flutter FFI) builds stay 100% pure Rust with
 # zero subprocess dependencies.
-ai-cli = ["tokio/process"]
+ai-cli = ["tokio/process", "ai-dock/cli", "ai-dock/acp"]
 # Optional in-process ONNX Runtime engine (zero heavy native deps in
 # default or mobile builds).
 ort-local = ["dep:ort", "dep:tokenizers"]
 
 [dependencies]
+ai-dock = { workspace = true, features = ["adk"] }
 ort = { workspace = true, optional = true }
 rustls.workspace = true
 serde.workspace = true

@@ -17,15 +17,17 @@ pub use self::account::{
     UpdateAccountRequest,
 };
 pub use self::ai::{
-    AiEngineConfigDto, AiRoutingStatusDto, AiSlotKind,
+    AiEngineConfigDto, AiModelOptionDto, AiRoutingStatusDto, AiSlotKind,
     CancelLayaDownloadResponseDto, CliPreset, DEFAULT_AI_CONFIDENCE_THRESHOLD,
     DEFAULT_GENERATIVE_ENDPOINT, DEFAULT_GENERATIVE_MODEL,
     DEFAULT_LAYA_ENDPOINT, DEFAULT_LAYA_MODEL, DecisionSlotConfigDto,
-    DecisionSlotProvider, DeleteLayaModelResponseDto, DownloadLayaModelRequest,
-    DownloadLayaModelResponseDto, GenerativeSlotConfigDto,
-    GenerativeSlotProvider, LayaMirrorSource, LayaModelVariant,
-    LayaRuntimeStatusDto, ListAiModelsRequest, ListAiModelsResponseDto,
-    ProbeAiSlotRequest, ProbeAiSlotResponseDto, validate_ai_engine_config,
+    DecisionSlotProvider, DeleteLayaModelResponseDto,
+    DetectLocalAiToolsResponseDto, DetectedLocalToolDto,
+    DownloadLayaModelRequest, DownloadLayaModelResponseDto,
+    GenerativeSlotConfigDto, GenerativeSlotProvider, LayaMirrorSource,
+    LayaModelVariant, LayaRuntimeStatusDto, ListAiModelsRequest,
+    ListAiModelsResponseDto, LocalToolInstallStatus, ProbeAiSlotRequest,
+    ProbeAiSlotResponseDto, is_cli_model_flag, validate_ai_engine_config,
     validate_http_or_https_endpoint, validate_loopback_http_endpoint,
 };
 pub use self::compose::{

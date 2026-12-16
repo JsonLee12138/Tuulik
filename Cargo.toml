@@ -10,13 +10,14 @@ members = [
 ]
 
 [workspace.package]
-version = "1.1.0"
+version = "1.2.0"
 edition = "2024"
 rust-version = "1.97"
 license = "GPL-3.0-only"
 repository = "https://github.com/JsonLee12138/Tuulik.git"
 
 [workspace.dependencies]
+ai-dock = { version = "0.2.0", default-features = false }
 tuulik-core = { path = "crates/tuulik-core" }
 tuulik-mail = { path = "crates/tuulik-mail" }
 tuulik-ai = { path = "crates/tuulik-ai" }

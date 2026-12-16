@@ -362,7 +362,7 @@ export type GenerativeProvider =
   | "ollama"
   | "aiCli";
 
-export type AiCliPreset = "agy" | "pi" | "codex" | "custom";
+export type AiCliPreset = string;
 
 export type AiSlotKind = "decision" | "generative";
 
@@ -409,7 +409,9 @@ export interface AiProbeResult {
   availableModels: string[];
 }
 
-export type AcpAgentPreset = "agy" | "codex" | "claude" | "grok" | "custom";
+export type AcpAgentPreset = string;
+
+export type AcpPermissionPolicy = "denyAll" | "allowReadOnly" | "allowAll";
 
 export interface AcpConfig {
   enabled: boolean;
@@ -417,6 +419,8 @@ export interface AcpConfig {
   command: string;
   args: string[];
   workingDir: string | null;
+  model?: string | null;
+  permissionPolicy?: AcpPermissionPolicy;
   systemPrompt: string;
   forwardAnalyzedNotifications: boolean;
   forwardEveryMessageUpdate: boolean;
@@ -447,17 +451,27 @@ export interface ProbeAcpConnectionResult {
   resolvedCommand?: string | null;
 }
 
+export interface AiModelOption {
+  id: string;
+  label: string;
+  provider?: string | null;
+}
+
 export interface ListAiModelsInput {
   slot: AiSlotKind;
   provider: string;
   endpoint: string;
   credentialId?: string | null;
   apiKey?: string | null;
+  cliPreset?: AiCliPreset | null;
+  cliCommand?: string | null;
 }
 
 export interface ListAiModelsResult {
   models: string[];
   latencyMs: number;
+  modelItems?: AiModelOption[];
+  note?: string | null;
 }
 
 export interface AuthenticateAcpInput {
@@ -469,6 +483,40 @@ export interface AuthenticateAcpResult {
   ok: boolean;
   authenticated: boolean;
   methodId: string;
+  message: string;
+}
+
+export type LocalToolInstallStatus = "installed" | "needsAdapter" | "notFound";
+
+export interface DetectedLocalTool {
+  specId: string;
+  displayName: string;
+  status: LocalToolInstallStatus;
+  path?: string | null;
+  version?: string | null;
+  adapterHint?: string | null;
+  defaultCommand?: string | null;
+  isDomestic?: boolean;
+}
+
+export interface DetectLocalAiToolsResult {
+  cliTools: DetectedLocalTool[];
+  acpAgents: DetectedLocalTool[];
+}
+
+export interface ListAcpModelsInput {
+  config?: AcpConfig | null;
+}
+
+export interface SendAcpTestEventInput {
+  config?: AcpConfig | null;
+  samplePrompt?: string | null;
+}
+
+export interface SendAcpTestEventResult {
+  ok: boolean;
+  outputText: string;
+  latencyMs: number;
   message: string;
 }
 
@@ -1397,6 +1445,9 @@ export const TUULIK_COMMANDS = {
   saveAcpConfig: "save_acp_config",
   probeAcpConnection: "probe_acp_connection",
   authenticateAcpAgent: "authenticate_acp_agent",
+  detectLocalAiTools: "detect_local_ai_tools",
+  listAcpModels: "list_acp_models",
+  sendAcpTestEvent: "send_acp_test_event",
   listRules: "list_rules",
   markMessageTriage: "mark_message_triage",
   deleteRule: "delete_rule",
@@ -1451,6 +1502,7 @@ export const TUULIK_COMMANDS = {
   installMcpIntegration: "install_mcp_integration",
   uninstallMcpIntegration: "uninstall_mcp_integration",
   openExternalUrl: "open_external_url",
+  copyExternalUrl: "copy_external_url",
 } as const;
 
 export type TuulikCommandName = (typeof TUULIK_COMMANDS)[keyof typeof TUULIK_COMMANDS];
@@ -1495,6 +1547,9 @@ export interface TuulikTransport {
   saveAcpConfig(input: SaveAcpConfigInput): Promise<AcpConfig>;
   probeAcpConnection(input?: ProbeAcpConnectionInput): Promise<ProbeAcpConnectionResult>;
   authenticateAcpAgent(input: AuthenticateAcpInput): Promise<AuthenticateAcpResult>;
+  detectLocalAiTools?(): Promise<DetectLocalAiToolsResult>;
+  listAcpModels?(input?: ListAcpModelsInput): Promise<ListAiModelsResult>;
+  sendAcpTestEvent?(input?: SendAcpTestEventInput): Promise<SendAcpTestEventResult>;
   listRules(): Promise<RuleListResponse>;
   markMessageTriage(input: MarkMessageTriageInput): Promise<TriageMarkResult>;
   deleteRule(input: DeleteRuleInput): Promise<DeleteRuleResult>;
@@ -1569,6 +1624,7 @@ export interface TuulikTransport {
   installMcpIntegration?(clientId: string): Promise<McpIntegrationItem>;
   uninstallMcpIntegration?(clientId: string): Promise<McpIntegrationItem>;
   openExternalUrl?(url: string): Promise<void>;
+  copyExternalUrl?(url: string): Promise<void>;
   subscribeDaemonEvents?(
     handler: (event: { payload: DaemonEventPayload }) => void,
   ): Promise<() => void> | (() => void);

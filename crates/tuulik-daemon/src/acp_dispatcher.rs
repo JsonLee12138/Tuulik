@@ -318,6 +318,29 @@ async fn build_prompts_for_event(
     }
 }
 
+/// Format a simulated ACP notification event payload for Settings connectivity
+/// verification (`send_acp_test_event`).
+pub fn format_test_acp_event_prompt(
+    system_prompt: &str,
+    sample_prompt: Option<&str>,
+) -> String {
+    let custom = sample_prompt.map(str::trim).filter(|s| !s.is_empty());
+    let payload = json!({
+        "eventType": "analyzedNotification",
+        "isTestEvent": true,
+        "messageId": "acp-test-sample",
+        "accountId": "sample-account",
+        "fromEmail": "alice@example.com",
+        "subject": custom.unwrap_or("Q4 Release Verification"),
+        "categoryId": "work",
+        "categoryName": "Work",
+        "urgency": "instant",
+        "aiSummary": custom.unwrap_or("Tuulik test notification event for verifying ACP response."),
+        "otpCode": null,
+    });
+    format_acp_prompt(system_prompt, &payload)
+}
+
 fn format_acp_prompt(
     system_prompt: &str,
     event_payload: &serde_json::Value,
@@ -523,5 +546,21 @@ mod tests {
                 .await
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn format_test_acp_event_prompt_includes_metadata_and_custom_prompt() {
+        let default_prompt = format_test_acp_event_prompt("", None);
+        assert!(default_prompt.contains("\"isTestEvent\": true"));
+        assert!(default_prompt.contains("Q4 Release Verification"));
+        assert!(default_prompt.contains("\"otpCode\": null"));
+
+        let custom_prompt = format_test_acp_event_prompt(
+            "Be terse.",
+            Some("  Ping agent now  "),
+        );
+        assert!(custom_prompt.starts_with("Be terse.\n\nTuulik Email Event:"));
+        assert!(custom_prompt.contains("\"subject\": \"Ping agent now\""));
+        assert!(custom_prompt.contains("\"aiSummary\": \"Ping agent now\""));
     }
 }

@@ -43,6 +43,7 @@ import {
   type DeleteLayaModelResult,
   type DeleteRuleInput,
   type DeleteRuleResult,
+  type DetectLocalAiToolsResult,
   type DetectMailProviderInput,
   type DistillationRunSummary,
   type DownloadLayaModelInput,
@@ -57,6 +58,7 @@ import {
   type GetMessageDetailInput,
   type GetOutboundReplyInput,
   type LayaRuntimeStatus,
+  type ListAcpModelsInput,
   type ListAiModelsInput,
   type ListAiModelsResult,
   type ListAuditLogsInput,
@@ -104,6 +106,8 @@ import {
   type SaveCredentialInput,
   type SaveNotificationPolicyInput,
   type SearchMessagesInput,
+  type SendAcpTestEventInput,
+  type SendAcpTestEventResult,
   type SendMailInput,
   type SendMailResult,
   type SendQuickReplyInput,
@@ -357,6 +361,8 @@ export class TauriTransport implements TuulikTransport {
         endpoint: input.endpoint,
         credentialId: input.credentialId ?? null,
         apiKey: input.apiKey ?? null,
+        cliPreset: input.cliPreset ?? null,
+        cliCommand: input.cliCommand ?? null,
       }),
     );
   }
@@ -440,6 +446,33 @@ export class TauriTransport implements TuulikTransport {
       compactArgs({
         methodId: input.methodId,
         config: input.config ?? null,
+      }),
+    );
+  }
+
+  detectLocalAiTools(): Promise<DetectLocalAiToolsResult> {
+    return this.invoker<DetectLocalAiToolsResult>(
+      TUULIK_COMMANDS.detectLocalAiTools,
+    );
+  }
+
+  listAcpModels(input: ListAcpModelsInput = {}): Promise<ListAiModelsResult> {
+    return this.invoker<ListAiModelsResult>(
+      TUULIK_COMMANDS.listAcpModels,
+      compactArgs({
+        config: input.config ?? null,
+      }),
+    );
+  }
+
+  sendAcpTestEvent(
+    input: SendAcpTestEventInput = {},
+  ): Promise<SendAcpTestEventResult> {
+    return this.invoker<SendAcpTestEventResult>(
+      TUULIK_COMMANDS.sendAcpTestEvent,
+      compactArgs({
+        config: input.config ?? null,
+        samplePrompt: input.samplePrompt ?? null,
       }),
     );
   }
@@ -953,5 +986,9 @@ export class TauriTransport implements TuulikTransport {
 
   openExternalUrl(url: string): Promise<void> {
     return this.invoker<void>(TUULIK_COMMANDS.openExternalUrl, { url });
+  }
+
+  copyExternalUrl(url: string): Promise<void> {
+    return this.invoker<void>(TUULIK_COMMANDS.copyExternalUrl, { url });
   }
 }

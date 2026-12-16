@@ -47,7 +47,8 @@ pub use generative::{
     DirectApiBackend, DirectApiConfig, DirectApiProtocol, DirectApiSlot,
     DiscoveredModel, GenerativeSlot, ModelLatencyResult, ParsedBatchTriageItem,
     ParsedTriageJson, RawPromptResponse, StructuredPromptRequest,
-    StructuredPromptResponse, extract_batch_triage_json,
+    StructuredPromptResponse, detect_local_ai_tools,
+    detect_local_ai_tools_async, extract_batch_triage_json,
     extract_structured_triage_json, sanitize_raw_generative_text,
 };
 pub use http::{

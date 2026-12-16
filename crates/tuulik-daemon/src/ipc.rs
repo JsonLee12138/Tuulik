@@ -30,36 +30,39 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use thiserror::Error;
 use tuulik_ai::{
-    AcpAgentBackend, AcpClientConfig, CancelToken, DEFAULT_PROBE_TIMEOUT,
+    AcpAgentBackend, AcpClientConfig, AgentBackend, AgentTurnRequest,
+    CancelToken, DEFAULT_PROBE_TIMEOUT, detect_local_ai_tools,
     list_ai_models_sync_with_secret, probe_ai_slot_sync_with_secret,
 };
 use tuulik_core::{
-    AccountSummaryDto, AcpConfigDto, AiEngineConfigDto, AiRoutingStatusDto,
-    AnalysisStatsDto, ApprovalDecisionDto, ApprovalPolicyDto,
-    ApprovalProposalSummaryDto, ApprovalReviewTrigger, AuthenticateAcpRequest,
-    AuthenticateAcpResponseDto, AutostartStatusDto, BatchApprovalItemResultDto,
-    BatchApprovalResultStatus, BatchTriageStatusDto,
-    CancelBatchTriageResponseDto, CancelLayaDownloadResponseDto,
-    CancelOAuthLoginRequest, CancelOAuthLoginResponseDto, CategorySummaryDto,
-    CleanupPlanDto, ComposeDraftDto, CoreError, CreateAccountRequest,
-    CreateCategoryRequest, CredentialKind, CredentialSummaryDto,
-    DEFAULT_LAYA_ENDPOINT, DaemonStatusDto, DecisionSlotProvider,
-    DeleteAccountRequest, DeleteAccountResponseDto, DeleteCategoryRequest,
-    DeleteCategoryResponseDto, DeleteComposeDraftRequest,
-    DeleteComposeDraftResponseDto, DeleteCredentialRequest,
-    DeleteCredentialResponse, DeleteLayaModelResponseDto, DeleteRuleRequest,
-    DeleteRuleResponseDto, DetectMailProviderRequest,
+    AccountSummaryDto, AcpConfigDto, AiEngineConfigDto, AiModelOptionDto,
+    AiRoutingStatusDto, AnalysisStatsDto, ApprovalDecisionDto,
+    ApprovalPolicyDto, ApprovalProposalSummaryDto, ApprovalReviewTrigger,
+    AuthenticateAcpRequest, AuthenticateAcpResponseDto, AutostartStatusDto,
+    BatchApprovalItemResultDto, BatchApprovalResultStatus,
+    BatchTriageStatusDto, CancelBatchTriageResponseDto,
+    CancelLayaDownloadResponseDto, CancelOAuthLoginRequest,
+    CancelOAuthLoginResponseDto, CategorySummaryDto, CleanupPlanDto,
+    ComposeDraftDto, CoreError, CreateAccountRequest, CreateCategoryRequest,
+    CredentialKind, CredentialSummaryDto, DEFAULT_LAYA_ENDPOINT,
+    DaemonStatusDto, DecisionSlotProvider, DeleteAccountRequest,
+    DeleteAccountResponseDto, DeleteCategoryRequest, DeleteCategoryResponseDto,
+    DeleteComposeDraftRequest, DeleteComposeDraftResponseDto,
+    DeleteCredentialRequest, DeleteCredentialResponse,
+    DeleteLayaModelResponseDto, DeleteRuleRequest, DeleteRuleResponseDto,
+    DetectLocalAiToolsResponseDto, DetectMailProviderRequest,
     DistillationRunSummaryDto, DistillationTier, DownloadAttachmentRequest,
     DownloadAttachmentResponseDto, DownloadLayaModelRequest,
     DownloadLayaModelResponseDto, ExecuteCleanupRequest,
     ExecuteCleanupResponseDto, FailedReplyDraftDto, FolderCountsDto,
     GetAnalysisStatsRequest, GetFolderCountsRequest, GetMessageDetailRequest,
-    GetOutboundReplyRequest, LayaRuntimeStatusDto, ListAiModelsRequest,
-    ListAiModelsResponseDto, ListAuditLogsRequest, ListAuditLogsResponseDto,
-    ListDigestBatchRequest, ListDigestBatchResponseDto,
-    ListDistillationRunsRequest, ListDistillationRunsResponseDto,
-    ListFolderSyncStatesRequest, ListFolderSyncStatesResponseDto,
-    ListMessagesRequest, MarkMessageReadRequest, MarkMessageReadResponseDto,
+    GetOutboundReplyRequest, LayaRuntimeStatusDto, ListAcpModelsRequest,
+    ListAiModelsRequest, ListAiModelsResponseDto, ListAuditLogsRequest,
+    ListAuditLogsResponseDto, ListDigestBatchRequest,
+    ListDigestBatchResponseDto, ListDistillationRunsRequest,
+    ListDistillationRunsResponseDto, ListFolderSyncStatesRequest,
+    ListFolderSyncStatesResponseDto, ListMessagesRequest,
+    MarkMessageReadRequest, MarkMessageReadResponseDto,
     MarkMessageTriageRequest, MarkMessageTriageResponseDto, MarkNotSpamRequest,
     McpAccessMode, McpToolError, McpUnsubscribePrepareOutcome,
     MessageDetailDto, MessageFolderActionResponseDto, MessageListResponseDto,
@@ -78,7 +81,8 @@ use tuulik_core::{
     SetMessageStarredRequest, SetMessageStarredResponseDto,
     StartOAuthLoginRequest, StartOAuthLoginResponseDto,
     TestAccountConnectionRequest, TestAccountConnectionResponseDto,
-    TraySyncSummaryDto, TriageAllMessagesRequest, TriageAllMessagesResponseDto,
+    TestAcpEventRequest, TestAcpEventResponseDto, TraySyncSummaryDto,
+    TriageAllMessagesRequest, TriageAllMessagesResponseDto,
     TriggerAccountSyncRequest, TriggerSyncResponseDto, TuulikService,
     UndoAuditActionRequest, UndoAuditActionResponseDto, UnsubscribeMethod,
     UnsubscribeSenderRequest, UnsubscribeSenderResponseDto, UnsubscribeStatus,
@@ -1931,6 +1935,108 @@ impl IpcDispatcher {
         Ok(backend.authenticate(&req.method_id))
     }
 
+    pub fn detect_local_ai_tools(
+        &self,
+    ) -> Result<DetectLocalAiToolsResponseDto, CoreError> {
+        let _ = &self.service;
+        detect_local_ai_tools()
+            .map_err(|err| CoreError::Adapter(err.to_string()))
+    }
+
+    pub fn list_acp_models(
+        &self,
+        req: &ListAcpModelsRequest,
+    ) -> Result<ListAiModelsResponseDto, CoreError> {
+        let started = std::time::Instant::now();
+        let effective = match &req.config {
+            Some(cfg) => cfg.clone(),
+            None => self.service.get_acp_config()?,
+        };
+        let client_cfg = AcpClientConfig::from_acp_config(&effective)
+            .map_err(|err| CoreError::InvalidInput(err.to_string()))?;
+        let backend = AcpAgentBackend::new(client_cfg)
+            .map_err(|err| CoreError::InvalidInput(err.to_string()))?;
+        let (models, note) = backend
+            .discover_models()
+            .map_err(|err| CoreError::Adapter(err.to_string()))?;
+        let ids = models.iter().map(|m| m.id.clone()).collect();
+        let model_items = models
+            .into_iter()
+            .map(|m| AiModelOptionDto {
+                id: m.id,
+                label: m.display_name,
+                provider: Some(effective.agent_preset.as_str().to_owned()),
+            })
+            .collect();
+        Ok(ListAiModelsResponseDto {
+            models: ids,
+            latency_ms: u64::try_from(started.elapsed().as_millis())
+                .unwrap_or(u64::MAX),
+            model_items,
+            note,
+        })
+    }
+
+    pub fn send_acp_test_event(
+        &self,
+        req: &TestAcpEventRequest,
+    ) -> Result<TestAcpEventResponseDto, CoreError> {
+        let started = std::time::Instant::now();
+        let effective = match &req.config {
+            Some(cfg) => cfg.clone(),
+            None => self.service.get_acp_config()?,
+        };
+        let client_cfg = match AcpClientConfig::from_acp_config(&effective) {
+            Ok(cfg) => cfg,
+            Err(err) => {
+                return Ok(TestAcpEventResponseDto {
+                    ok: false,
+                    output_text: String::new(),
+                    latency_ms: 0,
+                    message: err.to_string(),
+                });
+            }
+        };
+        let backend = match AcpAgentBackend::new(client_cfg) {
+            Ok(backend) => backend,
+            Err(err) => {
+                return Ok(TestAcpEventResponseDto {
+                    ok: false,
+                    output_text: String::new(),
+                    latency_ms: 0,
+                    message: err.to_string(),
+                });
+            }
+        };
+        let prompt = crate::acp_dispatcher::format_test_acp_event_prompt(
+            &effective.system_prompt,
+            req.sample_prompt.as_deref(),
+        );
+        let turn_req = AgentTurnRequest {
+            session_id: format!("acp-test-{}", uuid::Uuid::new_v4()),
+            prompt,
+            allow_tools: false,
+        };
+        match backend.execute_turn(&turn_req) {
+            Ok(res) => Ok(TestAcpEventResponseDto {
+                ok: true,
+                output_text: res.output_text,
+                latency_ms: u64::from(res.latency_ms),
+                message: format!(
+                    "ACP test event responded in {}ms",
+                    res.latency_ms
+                ),
+            }),
+            Err(err) => Ok(TestAcpEventResponseDto {
+                ok: false,
+                output_text: String::new(),
+                latency_ms: u64::try_from(started.elapsed().as_millis())
+                    .unwrap_or(u64::MAX),
+                message: err.to_string(),
+            }),
+        }
+    }
+
     pub fn list_rules(&self) -> Result<RulesListResponseDto, CoreError> {
         self.service.list_rules()
     }
@@ -2568,6 +2674,28 @@ impl IpcDispatcher {
             "authenticate_acp_agent" | "acp.authenticate" => {
                 let payload: AuthenticateAcpRequest = parse_ipc_params(params)?;
                 serde_json::to_value(self.authenticate_acp_agent(&payload)?)?
+            }
+            "detect_local_ai_tools" | "ai.detect_local_tools" => {
+                serde_json::to_value(self.detect_local_ai_tools()?)?
+            }
+            "list_acp_models" | "acp.list_models" => {
+                let payload: ListAcpModelsRequest = if params.is_null() {
+                    ListAcpModelsRequest { config: None }
+                } else {
+                    parse_ipc_params(params)?
+                };
+                serde_json::to_value(self.list_acp_models(&payload)?)?
+            }
+            "send_acp_test_event" | "acp.send_test_event" => {
+                let payload: TestAcpEventRequest = if params.is_null() {
+                    TestAcpEventRequest {
+                        config: None,
+                        sample_prompt: None,
+                    }
+                } else {
+                    parse_ipc_params(params)?
+                };
+                serde_json::to_value(self.send_acp_test_event(&payload)?)?
             }
             "list_rules" | "triage.list_rules" => {
                 serde_json::to_value(self.list_rules()?)?
@@ -3217,6 +3345,34 @@ impl IpcClient {
         let params = serde_json::to_value(req)?;
         self.set_io_timeout(Some(DEFAULT_OAUTH_IPC_TIMEOUT))?;
         let res = self.call("authenticate_acp_agent", params);
+        let _ = self.set_io_timeout(Some(DEFAULT_IPC_IO_TIMEOUT));
+        res
+    }
+
+    pub fn detect_local_ai_tools(
+        &mut self,
+    ) -> Result<DetectLocalAiToolsResponseDto, IpcError> {
+        self.call("detect_local_ai_tools", Value::Null)
+    }
+
+    pub fn list_acp_models(
+        &mut self,
+        req: &ListAcpModelsRequest,
+    ) -> Result<ListAiModelsResponseDto, IpcError> {
+        let params = serde_json::to_value(req)?;
+        self.set_io_timeout(Some(DEFAULT_QUICK_REPLY_IPC_TIMEOUT))?;
+        let res = self.call("list_acp_models", params);
+        let _ = self.set_io_timeout(Some(DEFAULT_IPC_IO_TIMEOUT));
+        res
+    }
+
+    pub fn send_acp_test_event(
+        &mut self,
+        req: &TestAcpEventRequest,
+    ) -> Result<TestAcpEventResponseDto, IpcError> {
+        let params = serde_json::to_value(req)?;
+        self.set_io_timeout(Some(DEFAULT_QUICK_REPLY_IPC_TIMEOUT))?;
+        let res = self.call("send_acp_test_event", params);
         let _ = self.set_io_timeout(Some(DEFAULT_IPC_IO_TIMEOUT));
         res
     }

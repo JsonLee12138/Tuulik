@@ -6,9 +6,13 @@ import {
   BellIcon,
   CheckCircle2Icon,
   CompassIcon,
+  CopyIcon,
+  ExternalLinkIcon,
+  HelpCircleIcon,
   ImageIcon,
   LanguagesIcon,
   LaptopIcon,
+  Link2Icon,
   Loader2Icon,
   MoonIcon,
   PowerIcon,
@@ -38,6 +42,10 @@ import {
   requestOnboardingTourReplay,
   useOnboardingTourStatus,
 } from "@/lib/onboarding-tour";
+import {
+  useExternalLinkActionPreference,
+  type ExternalLinkActionPreference,
+} from "@/lib/external-link-preference";
 import { useAutoLoadRemoteImages } from "@/lib/remote-images-preference";
 import {
   readLanguagePreference,
@@ -145,6 +153,33 @@ export function GeneralSettingsPanel({
     useBreezePullSoundPreference();
   const [autoLoadRemoteImages, setAutoLoadRemoteImages] =
     useAutoLoadRemoteImages();
+  const [externalLinkAction, setExternalLinkAction] =
+    useExternalLinkActionPreference();
+  const externalLinkOptions: ReadonlyArray<{
+    value: ExternalLinkActionPreference;
+    label: string;
+    description: string;
+    icon: typeof Link2Icon;
+  }> = [
+    {
+      value: "ask",
+      label: t("settings:general.externalLinks.options.ask.label"),
+      description: t("settings:general.externalLinks.options.ask.description"),
+      icon: HelpCircleIcon,
+    },
+    {
+      value: "open",
+      label: t("settings:general.externalLinks.options.open.label"),
+      description: t("settings:general.externalLinks.options.open.description"),
+      icon: ExternalLinkIcon,
+    },
+    {
+      value: "copy",
+      label: t("settings:general.externalLinks.options.copy.label"),
+      description: t("settings:general.externalLinks.options.copy.description"),
+      icon: CopyIcon,
+    },
+  ];
   const [onboardingTourStatus] = useOnboardingTourStatus();
   const autostartQuery = useAutostartStatus();
   const setAutostartMutation = useSetAutostartEnabled();
@@ -825,6 +860,65 @@ export function GeneralSettingsPanel({
               onCheckedChange={(checked) => setAutoLoadRemoteImages(Boolean(checked))}
             />
           </div>
+        </CardContent>
+      </Card>
+
+      {/* External Link Click Behavior */}
+      <Card className="gap-4 py-4 shadow-none">
+        <CardHeader className="px-4 py-0 sm:px-5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Link2Icon className="size-4 text-foreground" aria-hidden="true" />
+              <CardTitle className="text-sm font-semibold">
+                {t("settings:general.externalLinks.title")}
+              </CardTitle>
+            </div>
+            <Badge
+              variant={externalLinkAction === "ask" ? "secondary" : "default"}
+              className="h-5 rounded-sm px-1.5 text-[11px]"
+            >
+              {t(`settings:general.externalLinks.badges.${externalLinkAction}`)}
+            </Badge>
+          </div>
+          <CardDescription className="text-xs">
+            {t("settings:general.externalLinks.description")}
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="grid grid-cols-1 gap-2.5 px-4 py-0 sm:grid-cols-3 sm:px-5">
+          {externalLinkOptions.map((option) => {
+            const Icon = option.icon;
+            const isActive = externalLinkAction === option.value;
+            return (
+              <button
+                key={option.value}
+                type="button"
+                aria-pressed={isActive}
+                onClick={() => setExternalLinkAction(option.value)}
+                className={cn(
+                  "flex flex-col items-start gap-1.5 rounded-lg border p-3.5 text-left transition-colors focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none",
+                  isActive
+                    ? "border-foreground bg-muted/60 text-foreground"
+                    : "border-border bg-background text-muted-foreground hover:bg-muted/35 hover:text-foreground",
+                )}
+              >
+                <div className="flex w-full items-center justify-between gap-1.5 text-xs font-medium text-foreground">
+                  <span className="flex items-center gap-1.5">
+                    <Icon className="size-3.5 shrink-0" aria-hidden="true" />
+                    <span>{option.label}</span>
+                  </span>
+                  {isActive && (
+                    <CheckCircle2Icon
+                      className="size-3.5 shrink-0 text-foreground"
+                      aria-hidden="true"
+                    />
+                  )}
+                </div>
+                <p className="text-[11px] leading-snug text-muted-foreground">
+                  {option.description}
+                </p>
+              </button>
+            );
+          })}
         </CardContent>
       </Card>
 

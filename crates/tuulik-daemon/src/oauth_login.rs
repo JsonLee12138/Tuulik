@@ -127,8 +127,8 @@ impl BrowserOpenPlan {
         Ok(Self { os, program, args })
     }
 
-    /// Construct a safe browser invocation command for a user-triggered external
-    /// link (`http://` or `https://` with non-empty host and no control chars).
+    /// Construct a safe browser/OS handler invocation command for a user-triggered
+    /// external link (`http://`, `https://`, or `mailto:` with no control chars).
     pub fn for_external_url(os: DesktopOs, url: &str) -> Result<Self, String> {
         let trimmed = url.trim();
         if trimmed.is_empty()
@@ -142,10 +142,15 @@ impl BrowserOpenPlan {
         if !parsed.username().is_empty() || parsed.password().is_some() {
             return Err("external URL must not contain userinfo".to_owned());
         }
-        let allowed = matches!(parsed.scheme(), "http" | "https")
-            && parsed.host().is_some();
+        let allowed = match parsed.scheme() {
+            "http" | "https" => parsed.host().is_some(),
+            "mailto" => !parsed.path().is_empty() || parsed.query().is_some(),
+            _ => false,
+        };
         if !allowed {
-            return Err("external URL must use http or https".to_owned());
+            return Err(
+                "external URL must use http, https, or mailto".to_owned()
+            );
         }
 
         let (program, args) = match os {
@@ -183,8 +188,8 @@ impl OsBrowserOpener {
         Self { os }
     }
 
-    /// Open a validated `http://` or `https://` external URL in the OS default
-    /// web browser without blocking.
+    /// Open a validated `http://`, `https://`, or `mailto:` external URL in
+    /// the OS default browser or mail handler without blocking.
     pub fn open_external_url(&self, url: &str) -> Result<(), String> {
         let plan = BrowserOpenPlan::for_external_url(self.os, url)?;
         let mut child = Command::new(&plan.program)

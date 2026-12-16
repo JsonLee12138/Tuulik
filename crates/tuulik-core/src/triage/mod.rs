@@ -611,5 +611,43 @@ mod tests {
             service.save_ai_config(&bad_cli).is_err(),
             "aiCli with neither cliPreset nor cliCommand must be rejected"
         );
+
+        for forbidden_arg in ["--model", "-m", "--model=gpt-5", "-m=o4-mini"] {
+            let cli_with_model_flag = AiEngineConfigDto {
+                decision_slot: DecisionSlotConfigDto::default(),
+                generative_slot: GenerativeSlotConfigDto {
+                    provider: GenerativeSlotProvider::AiCli,
+                    endpoint: String::new(),
+                    model: String::new(),
+                    credential_id: None,
+                    cli_preset: Some(crate::CliPreset::Codex),
+                    cli_command: Some("codex".to_owned()),
+                    cli_extra_args: vec![forbidden_arg.to_owned()],
+                },
+                global_preference_prompt: String::new(),
+                otp_bypass_silent: true,
+            };
+            assert!(
+                crate::validate_ai_engine_config(&cli_with_model_flag).is_err(),
+                "expected `{forbidden_arg}` in cliExtraArgs to be rejected"
+            );
+        }
+
+        let valid_cli = AiEngineConfigDto {
+            decision_slot: DecisionSlotConfigDto::default(),
+            generative_slot: GenerativeSlotConfigDto {
+                provider: GenerativeSlotProvider::AiCli,
+                endpoint: String::new(),
+                model: "o4-mini".to_owned(),
+                credential_id: None,
+                cli_preset: Some(crate::CliPreset::Codex),
+                cli_command: Some("codex".to_owned()),
+                cli_extra_args: vec!["--json".to_owned()],
+            },
+            global_preference_prompt: String::new(),
+            otp_bypass_silent: true,
+        };
+        crate::validate_ai_engine_config(&valid_cli)
+            .expect("non-model cliExtraArgs should pass");
     }
 }

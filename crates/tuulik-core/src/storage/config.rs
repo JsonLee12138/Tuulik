@@ -4,7 +4,9 @@
 use rusqlite::{OptionalExtension, params};
 
 use super::{Storage, parse_db_enum};
-use crate::acp::{AcpAgentPreset, AcpConfigDto, validate_acp_config};
+use crate::acp::{
+    AcpAgentPreset, AcpConfigDto, AcpPermissionPolicy, validate_acp_config,
+};
 use crate::adapters::DigestDeliveryMode;
 use crate::bell::NotificationPolicyDto;
 use crate::distillation::estimate_text_tokens;
@@ -146,7 +148,11 @@ impl Storage {
                 config.generative_slot.endpoint,
                 config.generative_slot.model,
                 config.generative_slot.credential_id,
-                config.generative_slot.cli_preset.map(CliPreset::as_str),
+                config
+                    .generative_slot
+                    .cli_preset
+                    .as_ref()
+                    .map(CliPreset::as_str),
                 config.generative_slot.cli_command,
                 extra_args_json,
                 config.global_preference_prompt,
@@ -315,7 +321,8 @@ impl Storage {
             .query_row(
                 "SELECT
                     enabled, agent_preset, command, args_json, working_dir,
-                    system_prompt, forward_analyzed_notifications,
+                    model, permission_policy, system_prompt,
+                    forward_analyzed_notifications,
                     forward_every_message_update, allow_verification_codes
                  FROM acp_config
                  WHERE id = 1",
@@ -324,11 +331,17 @@ impl Storage {
                     let enabled_i: i64 = r.get(0)?;
                     let preset_raw: String = r.get(1)?;
                     let args_json: String = r.get(3)?;
-                    let forward_notif: i64 = r.get(6)?;
-                    let forward_update: i64 = r.get(7)?;
-                    let allow_otp: i64 = r.get(8)?;
+                    let permission_raw: String = r.get(6)?;
+                    let forward_notif: i64 = r.get(8)?;
+                    let forward_update: i64 = r.get(9)?;
+                    let allow_otp: i64 = r.get(10)?;
                     let agent_preset =
                         parse_db_enum(1, &preset_raw, AcpAgentPreset::from_db)?;
+                    let permission_policy = parse_db_enum(
+                        6,
+                        &permission_raw,
+                        AcpPermissionPolicy::from_db,
+                    )?;
                     let args: Vec<String> =
                         serde_json::from_str(&args_json).unwrap_or_default();
                     Ok(AcpConfigDto {
@@ -337,7 +350,9 @@ impl Storage {
                         command: r.get(2)?,
                         args,
                         working_dir: r.get(4)?,
-                        system_prompt: r.get(5)?,
+                        model: r.get(5)?,
+                        permission_policy,
+                        system_prompt: r.get(7)?,
                         forward_analyzed_notifications: forward_notif != 0,
                         forward_every_message_update: forward_update != 0,
                         allow_verification_codes: allow_otp != 0,
@@ -359,11 +374,11 @@ impl Storage {
         self.conn.execute(
             "INSERT INTO acp_config (
                 id, enabled, agent_preset, command, args_json, working_dir,
-                system_prompt, forward_analyzed_notifications,
-                forward_every_message_update, allow_verification_codes,
-                updated_at
+                model, permission_policy, system_prompt,
+                forward_analyzed_notifications, forward_every_message_update,
+                allow_verification_codes, updated_at
              ) VALUES (
-                1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10
+                1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12
              )
              ON CONFLICT(id) DO UPDATE SET
                 enabled = excluded.enabled,
@@ -371,6 +386,8 @@ impl Storage {
                 command = excluded.command,
                 args_json = excluded.args_json,
                 working_dir = excluded.working_dir,
+                model = excluded.model,
+                permission_policy = excluded.permission_policy,
                 system_prompt = excluded.system_prompt,
                 forward_analyzed_notifications = excluded.forward_analyzed_notifications,
                 forward_every_message_update = excluded.forward_every_message_update,
@@ -382,6 +399,8 @@ impl Storage {
                 config.command,
                 args_json,
                 config.working_dir,
+                config.model,
+                config.permission_policy.as_str(),
                 config.system_prompt,
                 i32::from(config.forward_analyzed_notifications),
                 i32::from(config.forward_every_message_update),

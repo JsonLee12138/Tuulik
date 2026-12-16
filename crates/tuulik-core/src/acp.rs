@@ -2,18 +2,16 @@
 //! defaults, validation, and strict verification-code forwarding guard
 //! (ADR-001 / ADR-003).
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::error::CoreError;
 
 /// Maximum character length for the ACP global instruction prompt.
 pub const MAX_ACP_SYSTEM_PROMPT_CHARS: usize = 4_000;
 
-/// Supported ACP agent CLI presets selectable in Settings.
-#[derive(
-    Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize,
-)]
-#[serde(rename_all = "camelCase")]
+/// Supported ACP agent CLI presets selectable in Settings (including dynamic
+/// `ai-dock` spec IDs via [`Self::Other`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub enum AcpAgentPreset {
     #[default]
     Agy,
@@ -21,45 +19,115 @@ pub enum AcpAgentPreset {
     Claude,
     Grok,
     Custom,
+    Other(String),
 }
 
 impl AcpAgentPreset {
-    pub const fn as_str(self) -> &'static str {
+    #[must_use]
+    pub const fn as_str(&self) -> &str {
         match self {
             Self::Agy => "agy",
             Self::Codex => "codex",
             Self::Claude => "claude",
             Self::Grok => "grok",
             Self::Custom => "custom",
+            Self::Other(id) => id.as_str(),
         }
     }
 
     pub fn from_db(raw: &str) -> Option<Self> {
-        match raw.trim().to_ascii_lowercase().as_str() {
-            "agy" => Some(Self::Agy),
-            "codex" => Some(Self::Codex),
-            "claude" => Some(Self::Claude),
-            "grok" => Some(Self::Grok),
-            "custom" => Some(Self::Custom),
-            _ => None,
+        let normalized = raw.trim().to_ascii_lowercase();
+        if normalized.is_empty()
+            || normalized.len() > 64
+            || normalized
+                .chars()
+                .any(|c| !(c.is_ascii_alphanumeric() || matches!(c, '-' | '_')))
+        {
+            return None;
         }
+        Some(match normalized.as_str() {
+            "agy" => Self::Agy,
+            "codex" => Self::Codex,
+            "claude" => Self::Claude,
+            "grok" => Self::Grok,
+            "custom" => Self::Custom,
+            _ => Self::Other(normalized),
+        })
     }
 
-    pub const fn default_command(self) -> &'static str {
+    #[must_use]
+    pub const fn default_command(&self) -> &str {
         match self {
             Self::Agy => "agy",
             Self::Codex => "codex-acp",
-            Self::Claude => "claude-code-acp",
+            Self::Claude => "claude-agent-acp",
             Self::Grok => "grok",
-            Self::Custom => "",
+            Self::Custom | Self::Other(_) => "",
         }
     }
 
-    pub fn default_args(self) -> Vec<String> {
+    #[must_use]
+    pub fn default_args(&self) -> Vec<String> {
         match self {
             Self::Agy => vec!["acp".to_owned()],
             Self::Grok => vec!["--acp".to_owned()],
-            Self::Codex | Self::Claude | Self::Custom => Vec::new(),
+            Self::Codex | Self::Claude | Self::Custom | Self::Other(_) => {
+                Vec::new()
+            }
+        }
+    }
+}
+
+impl Serialize for AcpAgentPreset {
+    fn serialize<S: Serializer>(
+        &self,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> Deserialize<'de> for AcpAgentPreset {
+    fn deserialize<D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Self, D::Error> {
+        let raw = String::deserialize(deserializer)?;
+        Self::from_db(&raw).ok_or_else(|| {
+            serde::de::Error::custom(format!(
+                "invalid ACP agent preset `{raw}`"
+            ))
+        })
+    }
+}
+
+/// Tool execution permission policy enforced for ACP turns.
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize,
+)]
+#[serde(rename_all = "camelCase")]
+pub enum AcpPermissionPolicy {
+    #[default]
+    DenyAll,
+    AllowReadOnly,
+    AllowAll,
+}
+
+impl AcpPermissionPolicy {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::DenyAll => "denyAll",
+            Self::AllowReadOnly => "allowReadOnly",
+            Self::AllowAll => "allowAll",
+        }
+    }
+
+    pub fn from_db(raw: &str) -> Option<Self> {
+        match raw.trim() {
+            "denyAll" | "deny_all" => Some(Self::DenyAll),
+            "allowReadOnly" | "allow_read_only" => Some(Self::AllowReadOnly),
+            "allowAll" | "allow_all" => Some(Self::AllowAll),
+            _ => None,
         }
     }
 }
@@ -76,6 +144,10 @@ pub struct AcpConfigDto {
     #[serde(default)]
     pub working_dir: Option<String>,
     #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub permission_policy: AcpPermissionPolicy,
+    #[serde(default)]
     pub system_prompt: String,
     pub forward_analyzed_notifications: bool,
     pub forward_every_message_update: bool,
@@ -90,6 +162,8 @@ impl Default for AcpConfigDto {
             command: AcpAgentPreset::Agy.default_command().to_owned(),
             args: AcpAgentPreset::Agy.default_args(),
             working_dir: None,
+            model: None,
+            permission_policy: AcpPermissionPolicy::DenyAll,
             system_prompt: String::new(),
             forward_analyzed_notifications: true,
             forward_every_message_update: false,
@@ -145,8 +219,36 @@ pub struct AuthenticateAcpResponseDto {
     pub message: String,
 }
 
+/// Model catalog discovery request (`list_acp_models`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ListAcpModelsRequest {
+    #[serde(default)]
+    pub config: Option<AcpConfigDto>,
+}
+
+/// Simulated event dispatch request (`send_acp_test_event`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TestAcpEventRequest {
+    #[serde(default)]
+    pub config: Option<AcpConfigDto>,
+    #[serde(default)]
+    pub sample_prompt: Option<String>,
+}
+
+/// Simulated event dispatch response (`send_acp_test_event`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TestAcpEventResponseDto {
+    pub ok: bool,
+    pub output_text: String,
+    pub latency_ms: u64,
+    pub message: String,
+}
+
 /// Validate and normalize an [`AcpConfigDto`], rejecting control characters /
-/// NUL bytes in commands, arguments, and working directory.
+/// NUL bytes in commands, arguments, model, and working directory.
 pub fn validate_acp_config(
     raw: &AcpConfigDto,
 ) -> Result<AcpConfigDto, CoreError> {
@@ -157,9 +259,13 @@ pub fn validate_acp_config(
         trimmed_cmd.to_owned()
     };
 
-    if raw.enabled && command.is_empty() {
+    if raw.enabled
+        && raw.agent_preset == AcpAgentPreset::Custom
+        && command.is_empty()
+    {
         return Err(CoreError::InvalidInput(
-            "ACP command must not be empty when ACP is enabled".to_owned(),
+            "ACP command must not be empty when ACP uses `custom` preset"
+                .to_owned(),
         ));
     }
     if !command.is_empty() {
@@ -189,6 +295,19 @@ pub fn validate_acp_config(
         None => None,
     };
 
+    let model = match raw
+        .model
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(m) => {
+            validate_no_control_chars("model", m)?;
+            Some(m.to_owned())
+        }
+        None => None,
+    };
+
     let prompt_chars = raw.system_prompt.chars().count();
     if prompt_chars > MAX_ACP_SYSTEM_PROMPT_CHARS {
         return Err(CoreError::InvalidInput(format!(
@@ -203,10 +322,12 @@ pub fn validate_acp_config(
 
     Ok(AcpConfigDto {
         enabled: raw.enabled,
-        agent_preset: raw.agent_preset,
+        agent_preset: raw.agent_preset.clone(),
         command,
         args: clean_args,
         working_dir,
+        model,
+        permission_policy: raw.permission_policy,
         system_prompt: raw.system_prompt.clone(),
         forward_analyzed_notifications: raw.forward_analyzed_notifications,
         forward_every_message_update: raw.forward_every_message_update,

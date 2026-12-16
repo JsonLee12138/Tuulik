@@ -35,6 +35,7 @@ export const tuulikQueryKeys = {
   aiRoutingStatus: () => [...tuulikQueryKeys.all, "ai-routing-status"] as const,
   aiConfig: () => [...tuulikQueryKeys.all, "ai-config"] as const,
   layaRuntimeStatus: () => [...tuulikQueryKeys.all, "laya-runtime-status"] as const,
+  localAiTools: () => [...tuulikQueryKeys.all, "local-ai-tools"] as const,
   acpConfig: () => [...tuulikQueryKeys.all, "acp-config"] as const,
   rules: () => [...tuulikQueryKeys.all, "rules"] as const,
   notificationPolicy: () => [...tuulikQueryKeys.all, "notification-policy"] as const,

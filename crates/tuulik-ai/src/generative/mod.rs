@@ -13,8 +13,7 @@ pub mod acp;
 #[cfg(feature = "ai-cli")]
 pub mod ai_cli;
 pub mod direct_api;
-#[cfg(feature = "ai-cli")]
-pub(crate) mod exec_path;
+pub(crate) mod dock_bridge;
 
 use std::fmt;
 
@@ -30,6 +29,9 @@ pub use self::ai_cli::{
     WINDOWS_CLI_STDIN_THRESHOLD, WINDOWS_CREATE_NO_WINDOW,
 };
 pub use self::direct_api::{DirectApiBackend, DirectApiSlot};
+pub use self::dock_bridge::{
+    detect_local_ai_tools, detect_local_ai_tools_async,
+};
 use crate::error::AiError;
 use crate::http::{
     CancelToken, DEFAULT_AI_CONNECT_TIMEOUT, DEFAULT_AI_HTTP_TIMEOUT,

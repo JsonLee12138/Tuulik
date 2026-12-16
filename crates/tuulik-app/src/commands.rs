@@ -20,24 +20,25 @@ use tuulik_core::{
     AuthenticateAcpRequest, AuthenticateAcpResponseDto, AutostartStatusDto,
     BatchTriageScope, BatchTriageStatusDto, CancelBatchTriageResponseDto,
     CancelLayaDownloadResponseDto, CancelOAuthLoginResponseDto,
-    CategorySummaryDto, CleanupAction, CleanupPlanDto, CleanupScope,
+    CategorySummaryDto, CleanupAction, CleanupPlanDto, CleanupScope, CliPreset,
     ComposeAttachmentDto, ComposeDraftDto, CopyCredentialSecretResponseDto,
     CopyMessageOtpResponseDto, CreateAccountRequest, CreateCategoryRequest,
     CredentialKind, CredentialSummaryDto, DaemonStatusDto,
     DecisionSlotConfigDto, DeleteAccountResponseDto, DeleteCategoryRequest,
     DeleteCategoryResponseDto, DeleteComposeDraftRequest,
     DeleteComposeDraftResponseDto, DeleteCredentialResponse,
-    DeleteLayaModelResponseDto, DeleteRuleResponseDto, DigestDeliveryMode,
+    DeleteLayaModelResponseDto, DeleteRuleResponseDto,
+    DetectLocalAiToolsResponseDto, DigestDeliveryMode,
     DistillationRunSummaryDto, DistillationTier, DownloadAttachmentRequest,
     DownloadAttachmentResponseDto, DownloadLayaModelRequest,
     DownloadLayaModelResponseDto, ExecuteCleanupRequest,
     ExecuteCleanupResponseDto, FailedReplyDraftDto, FolderCountsDto,
     FolderRole, GenerativeSlotConfigDto, LayaMirrorSource, LayaModelVariant,
-    LayaRuntimeStatusDto, ListAiModelsRequest, ListAiModelsResponseDto,
-    ListAuditLogsRequest, ListAuditLogsResponseDto, ListDigestBatchResponseDto,
-    ListDistillationRunsResponseDto, ListFolderSyncStatesRequest,
-    ListFolderSyncStatesResponseDto, ListMessagesRequest,
-    MarkMessageReadResponseDto, MarkMessageTriageRequest,
+    LayaRuntimeStatusDto, ListAcpModelsRequest, ListAiModelsRequest,
+    ListAiModelsResponseDto, ListAuditLogsRequest, ListAuditLogsResponseDto,
+    ListDigestBatchResponseDto, ListDistillationRunsResponseDto,
+    ListFolderSyncStatesRequest, ListFolderSyncStatesResponseDto,
+    ListMessagesRequest, MarkMessageReadResponseDto, MarkMessageTriageRequest,
     MarkMessageTriageResponseDto, MarkNotSpamRequest, MessageBehaviorAction,
     MessageDetailDto, MessageFolderActionResponseDto, MessageListResponseDto,
     MessageSearchHitDto, NotificationPolicyDto, PlanCleanupRequest,
@@ -53,8 +54,9 @@ use tuulik_core::{
     SetMessageStarredRequest, SetMessageStarredResponseDto,
     StartOAuthLoginRequest, StartOAuthLoginResponseDto,
     TestAccountConnectionRequest, TestAccountConnectionResponseDto,
-    TraySyncSummaryDto, TriageAllMessagesRequest, TriageAllMessagesResponseDto,
-    TriageMarkScope, TriggerAccountSyncRequest, TriggerSyncResponseDto,
+    TestAcpEventRequest, TestAcpEventResponseDto, TraySyncSummaryDto,
+    TriageAllMessagesRequest, TriageAllMessagesResponseDto, TriageMarkScope,
+    TriggerAccountSyncRequest, TriggerSyncResponseDto,
     UndoAuditActionResponseDto, UnsubscribeSenderResponseDto,
     UpdateAccountRequest, UpdateCategoryRequest,
     UpdateUserProfilePromptRequest, UpdateUserProfilePromptResponseDto,
@@ -1097,6 +1099,7 @@ pub async fn save_acp_config(
 #[tauri::command]
 #[allow(
     clippy::needless_pass_by_value,
+    clippy::too_many_arguments,
     reason = "Tauri command macro injects arguments and tauri::State by value"
 )]
 pub async fn list_ai_models(
@@ -1106,6 +1109,8 @@ pub async fn list_ai_models(
     endpoint: String,
     credential_id: Option<String>,
     api_key: Option<String>,
+    cli_preset: Option<CliPreset>,
+    cli_command: Option<String>,
 ) -> Result<ListAiModelsResponseDto, String> {
     let request = ListAiModelsRequest {
         slot,
@@ -1113,6 +1118,8 @@ pub async fn list_ai_models(
         endpoint,
         credential_id,
         api_key,
+        cli_preset,
+        cli_command,
     };
     let bridge = state.bridge.clone();
     run_blocking_ipc(bridge, move |b| b.list_ai_models(&request)).await
@@ -1248,6 +1255,57 @@ pub async fn authenticate_acp_agent(
     let request = AuthenticateAcpRequest { method_id, config };
     let bridge = state.bridge.clone();
     run_blocking_ipc(bridge, move |b| b.authenticate_acp_agent(&request)).await
+}
+
+/// Detect locally installed AI CLI tools and ACP agents via `ai-dock`.
+#[tauri::command]
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "Tauri command macro injects tauri::State by value"
+)]
+pub async fn detect_local_ai_tools(
+    state: State<'_, AppState>,
+) -> Result<DetectLocalAiToolsResponseDto, String> {
+    let bridge = state.bridge.clone();
+    run_blocking_ipc(
+        bridge,
+        super::ipc_client::DaemonBridge::detect_local_ai_tools,
+    )
+    .await
+}
+
+/// Discover selectable models advertised by an ACP agent during `session/new`.
+#[tauri::command]
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "Tauri command macro injects arguments and tauri::State by value"
+)]
+pub async fn list_acp_models(
+    state: State<'_, AppState>,
+    config: Option<AcpConfigDto>,
+) -> Result<ListAiModelsResponseDto, String> {
+    let request = ListAcpModelsRequest { config };
+    let bridge = state.bridge.clone();
+    run_blocking_ipc(bridge, move |b| b.list_acp_models(&request)).await
+}
+
+/// Dispatch a simulated email notification event to the configured ACP agent.
+#[tauri::command]
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "Tauri command macro injects arguments and tauri::State by value"
+)]
+pub async fn send_acp_test_event(
+    state: State<'_, AppState>,
+    config: Option<AcpConfigDto>,
+    sample_prompt: Option<String>,
+) -> Result<TestAcpEventResponseDto, String> {
+    let request = TestAcpEventRequest {
+        config,
+        sample_prompt,
+    };
+    let bridge = state.bridge.clone();
+    run_blocking_ipc(bridge, move |b| b.send_acp_test_event(&request)).await
 }
 
 /// Phase 3A Contract #4: `list_rules`.
@@ -2336,8 +2394,8 @@ pub async fn uninstall_cli_command() -> Result<CliInstallStatusDto, String> {
     .map_err(|err| format!("CLI uninstall failed: {err}"))?
 }
 
-/// Open a validated `http://` or `https://` external guide/authorization URL in
-/// the host operating system's default browser.
+/// Open a validated `http://`, `https://`, or `mailto:` external URL in the
+/// host operating system's default browser or mail handler.
 #[tauri::command]
 pub async fn open_external_url(url: String) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
@@ -2347,35 +2405,63 @@ pub async fn open_external_url(url: String) -> Result<(), String> {
     .map_err(|err| format!("open external URL task failed: {err}"))?
 }
 
-/// Probe host detection and installation status for supported external MCP and
-/// plugin-capable AI agent tools.
+/// Copy a validated external URL (`http://`, `https://`, or `mailto:`) to the
+/// host OS clipboard.
 #[tauri::command]
-pub async fn list_mcp_integrations() -> Result<McpIntegrationsListDto, String> {
-    tauri::async_runtime::spawn_blocking(list_mcp_clients)
-        .await
-        .map_err(|err| format!("MCP integration probe failed: {err}"))?
+pub async fn copy_external_url(
+    state: State<'_, AppState>,
+    url: String,
+) -> Result<(), String> {
+    copy_external_url_with_state(&state, url).await
 }
 
-/// Install or update Tuulik's MCP server entry and skill/plugin bundle for an
-/// external AI agent client.
+pub(crate) async fn copy_external_url_with_state(
+    state: &AppState,
+    url: String,
+) -> Result<(), String> {
+    let trimmed = url.trim().to_owned();
+    if trimmed.is_empty()
+        || trimmed.chars().any(char::is_whitespace)
+        || trimmed.chars().any(char::is_control)
+    {
+        return Err("invalid external URL".to_owned());
+    }
+    let parsed = url::Url::parse(&trimmed)
+        .map_err(|err| format!("invalid external URL: {err}"))?;
+    if !crate::is_safe_external_link_url(&parsed) {
+        return Err("external URL must use http, https, or mailto".to_owned());
+    }
+    let sink = state.notification_sink.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        sink.copy_secret_to_clipboard_concealed(zeroize::Zeroizing::new(
+            trimmed,
+        ))
+    })
+    .await
+    .map_err(|err| format!("copy external URL task failed: {err}"))?
+}
+
+/// Probe host detection and installation status for supported external MCP and
+/// plugin-capable AI agent tools via `ai-dock`.
+#[tauri::command]
+pub async fn list_mcp_integrations() -> Result<McpIntegrationsListDto, String> {
+    list_mcp_clients().await
+}
+
+/// Install or update Tuulik's MCP server entry and skill bundle for an
+/// external AI agent client via `ai-dock`.
 #[tauri::command]
 pub async fn install_mcp_integration(
     client_id: String,
 ) -> Result<McpIntegrationItemDto, String> {
-    tauri::async_runtime::spawn_blocking(move || install_mcp_client(&client_id))
-        .await
-        .map_err(|err| format!("MCP integration install failed: {err}"))?
+    install_mcp_client(&client_id).await
 }
 
-/// Remove Tuulik's MCP server entry and plugin/skill bundle for an external AI
-/// agent client while keeping unrelated settings intact.
+/// Remove Tuulik's MCP server entry and skill bundle for an external AI agent
+/// client via `ai-dock` while keeping unrelated settings intact.
 #[tauri::command]
 pub async fn uninstall_mcp_integration(
     client_id: String,
 ) -> Result<McpIntegrationItemDto, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        uninstall_mcp_client(&client_id)
-    })
-    .await
-    .map_err(|err| format!("MCP integration uninstall failed: {err}"))?
+    uninstall_mcp_client(&client_id).await
 }

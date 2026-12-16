@@ -3,6 +3,7 @@ import { HeadContent, Outlet, Scripts, createRootRoute } from "@tanstack/react-r
 import { AppProviders } from "@/components/providers";
 import { NotificationNavigationProvider } from "@/contexts/notification-navigation";
 import { GlobalApprovalDialogHost } from "@/components/workbench/approval-confirm-dialog";
+import { GlobalExternalLinkDialogHost } from "@/components/workbench/external-link-confirm-dialog";
 import { GlobalReauthorizeDialogHost } from "@/components/workbench/reauthorize-account-dialog";
 import { useDaemonEvents } from "@/hooks/use-daemon-events";
 import { i18n } from "@/lib/i18n";
@@ -37,6 +38,7 @@ function RootComponent() {
           <Outlet />
           <GlobalApprovalDialogHost />
           <GlobalReauthorizeDialogHost />
+          <GlobalExternalLinkDialogHost />
         </NotificationNavigationProvider>
       </AppProviders>
     </RootDocument>

@@ -21,11 +21,12 @@ use tuulik_core::{
     DeleteAccountResponseDto, DeleteCategoryRequest, DeleteCategoryResponseDto,
     DeleteComposeDraftRequest, DeleteComposeDraftResponseDto,
     DeleteCredentialResponse, DeleteLayaModelResponseDto,
-    DeleteRuleResponseDto, DistillationRunSummaryDto,
-    DownloadAttachmentRequest, DownloadAttachmentResponseDto,
-    DownloadLayaModelRequest, DownloadLayaModelResponseDto,
-    ExecuteCleanupRequest, ExecuteCleanupResponseDto, FailedReplyDraftDto,
-    FolderCountsDto, LayaRuntimeStatusDto, ListAiModelsRequest,
+    DeleteRuleResponseDto, DetectLocalAiToolsResponseDto,
+    DistillationRunSummaryDto, DownloadAttachmentRequest,
+    DownloadAttachmentResponseDto, DownloadLayaModelRequest,
+    DownloadLayaModelResponseDto, ExecuteCleanupRequest,
+    ExecuteCleanupResponseDto, FailedReplyDraftDto, FolderCountsDto,
+    LayaRuntimeStatusDto, ListAcpModelsRequest, ListAiModelsRequest,
     ListAiModelsResponseDto, ListAuditLogsRequest, ListAuditLogsResponseDto,
     ListDigestBatchRequest, ListDigestBatchResponseDto,
     ListDistillationRunsResponseDto, ListFolderSyncStatesRequest,
@@ -46,7 +47,8 @@ use tuulik_core::{
     SetMessageStarredRequest, SetMessageStarredResponseDto,
     StartOAuthLoginRequest, StartOAuthLoginResponseDto,
     TestAccountConnectionRequest, TestAccountConnectionResponseDto,
-    TraySyncSummaryDto, TriageAllMessagesRequest, TriageAllMessagesResponseDto,
+    TestAcpEventRequest, TestAcpEventResponseDto, TraySyncSummaryDto,
+    TriageAllMessagesRequest, TriageAllMessagesResponseDto,
     TriggerAccountSyncRequest, TriggerSyncResponseDto, TuulikService,
     UndoAuditActionResponseDto, UnsubscribeSenderResponseDto,
     UpdateAccountRequest, UpdateCategoryRequest,
@@ -831,6 +833,32 @@ impl DaemonBridge for EmbeddedDaemonBridge {
     ) -> Result<AuthenticateAcpResponseDto, String> {
         self.dispatcher
             .authenticate_acp_agent(req)
+            .map_err(|err| err.to_string())
+    }
+
+    fn detect_local_ai_tools(
+        &self,
+    ) -> Result<DetectLocalAiToolsResponseDto, String> {
+        self.dispatcher
+            .detect_local_ai_tools()
+            .map_err(|err| err.to_string())
+    }
+
+    fn list_acp_models(
+        &self,
+        req: &ListAcpModelsRequest,
+    ) -> Result<ListAiModelsResponseDto, String> {
+        self.dispatcher
+            .list_acp_models(req)
+            .map_err(|err| err.to_string())
+    }
+
+    fn send_acp_test_event(
+        &self,
+        req: &TestAcpEventRequest,
+    ) -> Result<TestAcpEventResponseDto, String> {
+        self.dispatcher
+            .send_acp_test_event(req)
             .map_err(|err| err.to_string())
     }
 

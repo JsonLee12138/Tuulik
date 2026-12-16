@@ -626,10 +626,11 @@ describe("Full-Page /settings Route & Panels (JSO-413)", () => {
     expect(toolsToggle).toHaveAttribute("aria-expanded", "false");
     expect(screen.queryByText("list_accounts")).not.toBeInTheDocument();
 
-    const agyCard = screen.getByTestId("mcp-client-agy");
-    expect(within(agyCard).getByText("Antigravity (AGY)")).toBeInTheDocument();
+    const agyCard = await screen.findByTestId("mcp-client-agy");
+    expect(within(agyCard).getByText("Antigravity CLI")).toBeInTheDocument();
+    expect(screen.queryByTestId("mcp-client-cursor")).not.toBeInTheDocument();
 
-    await user.click(within(agyCard).getByRole("button", { name: /安装插件与 MCP/ }));
+    await user.click(within(agyCard).getByRole("button", { name: /安装 MCP 与技能/ }));
     expect(await within(agyCard).findByText("已集成")).toBeInTheDocument();
 
     await user.click(within(agyCard).getByRole("button", { name: /安全移除/ }));

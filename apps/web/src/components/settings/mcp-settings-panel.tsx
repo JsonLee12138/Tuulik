@@ -275,10 +275,11 @@ export function McpSettingsPanel() {
     );
   }
 
-  const items = data?.items ?? [];
+  const allItems = data?.items ?? [];
+  const visibleItems = allItems.filter((item) => item.detected || item.installed);
   const tools = data?.tools ?? [];
-  const installedCount = items.filter((item) => item.installed).length;
-  const detectedCount = items.filter((item) => item.detected).length;
+  const installedCount = visibleItems.filter((item) => item.installed).length;
+  const detectedCount = visibleItems.filter((item) => item.detected).length;
 
   return (
     <div className="space-y-6">
@@ -293,7 +294,7 @@ export function McpSettingsPanel() {
               <Badge variant="secondary">
                 {t("mcp.overview.installedBadge", {
                   installed: installedCount,
-                  total: items.length,
+                  total: visibleItems.length,
                 })}
               </Badge>
               <Badge variant="outline">
@@ -491,155 +492,186 @@ export function McpSettingsPanel() {
         </Card>
       )}
 
-      {MODE_ORDER.map((mode) => {
-        const groupItems = items.filter((item) => item.mode === mode);
-        if (groupItems.length === 0) {
-          return null;
-        }
-        const groupCopy = getModeGroupCopy(mode);
-
-        return (
-          <section key={mode} className="space-y-3">
-            <div className="space-y-0.5 px-1">
-              <div className="flex items-center gap-2">
-                <BlocksIcon className="size-4 text-primary" />
-                <h2 className="text-sm font-semibold text-foreground">
-                  {groupCopy.title}
-                </h2>
-                <Badge variant="secondary" className="text-[11px]">
-                  {groupItems.length}
-                </Badge>
-              </div>
+      {visibleItems.length === 0 ? (
+        <Card className="shadow-none">
+          <CardContent className="flex flex-col items-start justify-between gap-3 py-5 sm:flex-row sm:items-center">
+            <div className="space-y-1">
+              <p className="text-sm font-medium text-foreground">
+                {t("mcp.empty.title")}
+              </p>
               <p className="text-xs text-muted-foreground">
-                {groupCopy.description}
+                {t("mcp.empty.description")}
               </p>
             </div>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={integrationsQuery.isFetching}
+              onClick={() => {
+                void integrationsQuery.refetch();
+              }}
+            >
+              {integrationsQuery.isFetching ? (
+                <Loader2Icon className="mr-1.5 size-3.5 animate-spin" />
+              ) : (
+                <RefreshCwIcon className="mr-1.5 size-3.5" />
+              )}
+              {t("mcp.actions.refresh")}
+            </Button>
+          </CardContent>
+        </Card>
+      ) : (
+        MODE_ORDER.map((mode) => {
+          const groupItems = visibleItems.filter((item) => item.mode === mode);
+          if (groupItems.length === 0) {
+            return null;
+          }
+          const groupCopy = getModeGroupCopy(mode);
 
-            <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
-              {groupItems.map((item) => {
-                const isBusy =
-                  busyClientId === item.id ||
-                  (installMutation.isPending &&
-                    installMutation.variables === item.id) ||
-                  (uninstallMutation.isPending &&
-                    uninstallMutation.variables === item.id);
+          return (
+            <section key={mode} className="space-y-3">
+              <div className="space-y-0.5 px-1">
+                <div className="flex items-center gap-2">
+                  <BlocksIcon className="size-4 text-primary" />
+                  <h2 className="text-sm font-semibold text-foreground">
+                    {groupCopy.title}
+                  </h2>
+                  <Badge variant="secondary" className="text-[11px]">
+                    {groupItems.length}
+                  </Badge>
+                </div>
+                <p className="text-xs text-muted-foreground">
+                  {groupCopy.description}
+                </p>
+              </div>
 
-                return (
-                  <Card
-                    key={item.id}
-                    data-testid={`mcp-client-${item.id}`}
-                    className="flex flex-col justify-between"
-                  >
-                    <CardHeader className="pb-2">
-                      <div className="flex items-start justify-between gap-2">
-                        <div className="space-y-1">
-                          <CardTitle className="text-sm font-semibold">
-                            {item.name}
-                          </CardTitle>
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            <Badge variant="outline" className="text-[11px]">
-                              {groupCopy.badge}
-                            </Badge>
-                            {item.detected ? (
-                              <Badge variant="secondary" className="text-[11px]">
-                                {t("mcp.badges.detected")}
+              <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
+                {groupItems.map((item) => {
+                  const isBusy =
+                    busyClientId === item.id ||
+                    (installMutation.isPending &&
+                      installMutation.variables === item.id) ||
+                    (uninstallMutation.isPending &&
+                      uninstallMutation.variables === item.id);
+
+                  return (
+                    <Card
+                      key={item.id}
+                      data-testid={`mcp-client-${item.id}`}
+                      className="flex flex-col justify-between"
+                    >
+                      <CardHeader className="pb-2">
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="space-y-1">
+                            <CardTitle className="text-sm font-semibold">
+                              {item.name}
+                            </CardTitle>
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <Badge variant="outline" className="text-[11px]">
+                                {groupCopy.badge}
                               </Badge>
-                            ) : (
-                              <Badge
-                                variant="outline"
-                                className="text-[11px] text-muted-foreground"
-                              >
-                                {t("mcp.badges.notDetected")}
-                              </Badge>
-                            )}
-                            {item.installed && (
-                              <Badge className="gap-1 bg-emerald-600/15 text-[11px] text-emerald-700 hover:bg-emerald-600/15 dark:text-emerald-300">
-                                <CheckCircle2Icon className="size-3" />
-                                {t("mcp.badges.installed")}
-                              </Badge>
-                            )}
+                              {item.detected ? (
+                                <Badge variant="secondary" className="text-[11px]">
+                                  {t("mcp.badges.detected")}
+                                </Badge>
+                              ) : (
+                                <Badge
+                                  variant="outline"
+                                  className="text-[11px] text-muted-foreground"
+                                >
+                                  {t("mcp.badges.notDetected")}
+                                </Badge>
+                              )}
+                              {item.installed && (
+                                <Badge className="gap-1 bg-emerald-600/15 text-[11px] text-emerald-700 hover:bg-emerald-600/15 dark:text-emerald-300">
+                                  <CheckCircle2Icon className="size-3" />
+                                  {t("mcp.badges.installed")}
+                                </Badge>
+                              )}
+                            </div>
                           </div>
                         </div>
-                      </div>
-                    </CardHeader>
+                      </CardHeader>
 
-                    <CardContent className="space-y-3 pt-1">
-                      <div className="space-y-1.5 rounded-md border bg-muted/20 p-2.5 text-[11px]">
-                        <div className="flex items-start gap-1.5 text-muted-foreground">
-                          <FolderCogIcon className="mt-0.5 size-3.5 shrink-0" />
-                          <div className="min-w-0 flex-1 space-y-1">
-                            <div>
-                              <span className="font-medium text-foreground">
-                                {t("mcp.fields.configPath")}:{" "}
-                              </span>
-                              <span className="break-all font-mono">
-                                {item.configPath}
-                              </span>
-                            </div>
-                            {item.pluginPath && (
+                      <CardContent className="space-y-3 pt-1">
+                        <div className="space-y-1.5 rounded-md border bg-muted/20 p-2.5 text-[11px]">
+                          <div className="flex items-start gap-1.5 text-muted-foreground">
+                            <FolderCogIcon className="mt-0.5 size-3.5 shrink-0" />
+                            <div className="min-w-0 flex-1 space-y-1">
                               <div>
                                 <span className="font-medium text-foreground">
-                                  {t("mcp.fields.pluginPath")}:{" "}
+                                  {t("mcp.fields.configPath")}:{" "}
                                 </span>
                                 <span className="break-all font-mono">
-                                  {item.pluginPath}
+                                  {item.configPath}
                                 </span>
                               </div>
-                            )}
+                              {item.pluginPath && (
+                                <div>
+                                  <span className="font-medium text-foreground">
+                                    {t("mcp.fields.pluginPath")}:{" "}
+                                  </span>
+                                  <span className="break-all font-mono">
+                                    {item.pluginPath}
+                                  </span>
+                                </div>
+                              )}
+                            </div>
                           </div>
                         </div>
-                      </div>
 
-                      <div className="flex flex-wrap items-center justify-end gap-2">
-                        {item.installed && (
+                        <div className="flex flex-wrap items-center justify-end gap-2">
+                          {item.installed && (
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              disabled={isBusy}
+                              onClick={() => {
+                                void handleUninstallClient(item);
+                              }}
+                            >
+                              {isBusy ? (
+                                <Loader2Icon className="mr-1.5 size-3.5 animate-spin" />
+                              ) : (
+                                <Trash2Icon className="mr-1.5 size-3.5" />
+                              )}
+                              {t("mcp.actions.uninstall")}
+                            </Button>
+                          )}
                           <Button
                             type="button"
-                            variant="outline"
+                            variant={item.installed ? "outline" : "default"}
                             size="sm"
                             disabled={isBusy}
                             onClick={() => {
-                              void handleUninstallClient(item);
+                              void handleInstallClient(item);
                             }}
                           >
                             {isBusy ? (
                               <Loader2Icon className="mr-1.5 size-3.5 animate-spin" />
                             ) : (
-                              <Trash2Icon className="mr-1.5 size-3.5" />
+                              <DownloadIcon className="mr-1.5 size-3.5" />
                             )}
-                            {t("mcp.actions.uninstall")}
+                            {item.installed
+                              ? t("mcp.actions.reinstall")
+                              : item.mode === "plugin"
+                                ? t("mcp.actions.installPlugin")
+                                : item.mode === "mcpAndSkill"
+                                  ? t("mcp.actions.installMcpAndSkill")
+                                  : t("mcp.actions.installMcp")}
                           </Button>
-                        )}
-                        <Button
-                          type="button"
-                          variant={item.installed ? "outline" : "default"}
-                          size="sm"
-                          disabled={isBusy}
-                          onClick={() => {
-                            void handleInstallClient(item);
-                          }}
-                        >
-                          {isBusy ? (
-                            <Loader2Icon className="mr-1.5 size-3.5 animate-spin" />
-                          ) : (
-                            <DownloadIcon className="mr-1.5 size-3.5" />
-                          )}
-                          {item.installed
-                            ? t("mcp.actions.reinstall")
-                            : item.mode === "plugin"
-                              ? t("mcp.actions.installPlugin")
-                              : item.mode === "mcpAndSkill"
-                                ? t("mcp.actions.installMcpAndSkill")
-                                : t("mcp.actions.installMcp")}
-                        </Button>
-                      </div>
-                    </CardContent>
-                  </Card>
-                );
-              })}
-            </div>
-          </section>
-        );
-      })}
+                        </div>
+                      </CardContent>
+                    </Card>
+                  );
+                })}
+              </div>
+            </section>
+          );
+        })
+      )}
     </div>
   );
 }

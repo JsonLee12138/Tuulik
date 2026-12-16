@@ -1,6 +1,7 @@
-import { useState, type KeyboardEvent } from "react";
+import { useMemo, useState, type KeyboardEvent } from "react";
 import {
   PlusIcon,
+  RefreshCwIcon,
   SparklesIcon,
   TerminalIcon,
   XIcon,
@@ -24,6 +25,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { useLocalAiTools } from "@/services/queries/ai-settings";
 import {
   AI_CLI_PRESET_OPTIONS,
   GENERATIVE_PROVIDER_OPTIONS,
@@ -51,6 +53,17 @@ export interface GenerativeSlotCardProps {
   onOpenCredentialsTab?: () => void;
 }
 
+function isCliModelFlag(raw: string): boolean {
+  const trimmed = raw.trim();
+  const lower = trimmed.toLowerCase();
+  return (
+    trimmed === "-m" ||
+    trimmed.startsWith("-m=") ||
+    lower === "--model" ||
+    lower.startsWith("--model=")
+  );
+}
+
 export function GenerativeSlotCard({
   baseId,
   slot,
@@ -65,11 +78,53 @@ export function GenerativeSlotCard({
 }: GenerativeSlotCardProps) {
   const { t } = useTranslation("settings");
   const [newCliArg, setNewCliArg] = useState("");
+  const [cliArgError, setCliArgError] = useState<string | null>(null);
+  const localToolsQuery = useLocalAiTools();
   const isAiCli = slot.provider === "aiCli";
   const selectedCredential = credentials.find(
     (item) => item.id === slot.credentialId,
   );
   const supportsInlineApiKey = !isAiCli && slot.provider !== "ollama";
+
+  const detectedCliTools = useMemo(
+    () => localToolsQuery.data?.cliTools ?? [],
+    [localToolsQuery.data?.cliTools],
+  );
+
+  const cliPresetOptions = useMemo(() => {
+    const items = detectedCliTools.map((tool) => ({
+      value: tool.specId,
+      label: tool.version
+        ? `${tool.displayName} (${tool.version})`
+        : tool.displayName,
+      defaultCommand:
+        tool.defaultCommand ??
+        AI_CLI_PRESET_OPTIONS.find((item) => item.value === tool.specId)
+          ?.defaultCommand ??
+        tool.specId,
+    }));
+    const active = slot.cliPreset;
+    if (
+      active &&
+      active !== "custom" &&
+      !items.some((item) => item.value === active)
+    ) {
+      const fallbackCmd =
+        AI_CLI_PRESET_OPTIONS.find((item) => item.value === active)
+          ?.defaultCommand ?? active;
+      items.push({
+        value: active,
+        label: `${active} (${t("ai.generative.notDetected")})`,
+        defaultCommand: fallbackCmd,
+      });
+    }
+    items.push({
+      value: "custom",
+      label: t("ai.generative.cliPresets.custom"),
+      defaultCommand: "",
+    });
+    return items;
+  }, [detectedCliTools, slot.cliPreset, t]);
 
   const getProviderLabel = (provider: GenerativeProvider) => {
     switch (provider) {
@@ -103,22 +158,26 @@ export function GenerativeSlotCard({
       provider,
     };
     if (provider === "aiCli") {
-      const preset = nextSlot.cliPreset ?? "agy";
+      const firstDetected = detectedCliTools[0]?.specId;
+      const preset = nextSlot.cliPreset ?? firstDetected ?? "custom";
       const defaultCmd =
-        AI_CLI_PRESET_OPTIONS.find((item) => item.value === preset)
-          ?.defaultCommand ?? "";
+        cliPresetOptions.find((item) => item.value === preset)?.defaultCommand ??
+        "";
       nextSlot.cliPreset = preset;
       nextSlot.cliCommand = nextSlot.cliCommand || defaultCmd || null;
+      if (slot.provider !== "aiCli") {
+        nextSlot.model = "";
+      }
     }
     onChange(nextSlot, true);
   };
 
   const handleCliPresetChange = (preset: AiCliPreset) => {
-    const prevDefault = AI_CLI_PRESET_OPTIONS.find(
+    const prevDefault = cliPresetOptions.find(
       (item) => item.value === slot.cliPreset,
     )?.defaultCommand;
     const nextDefault =
-      AI_CLI_PRESET_OPTIONS.find((item) => item.value === preset)?.defaultCommand ??
+      cliPresetOptions.find((item) => item.value === preset)?.defaultCommand ??
       "";
     const currentCmd = slot.cliCommand?.trim() ?? "";
     const shouldReplaceCommand =
@@ -139,6 +198,11 @@ export function GenerativeSlotCard({
     if (!trimmed) {
       return;
     }
+    if (isCliModelFlag(trimmed)) {
+      setCliArgError(t("ai.generative.cliExtraArgModelForbidden"));
+      return;
+    }
+    setCliArgError(null);
     onChange(
       {
         ...slot,
@@ -226,12 +290,32 @@ export function GenerativeSlotCard({
 
           {isAiCli ? (
             <div className="space-y-1.5">
-              <label
-                htmlFor={ids.cliPreset}
-                className="block text-xs font-medium text-foreground"
-              >
-                {t("ai.generative.cliPresetLabel")}
-              </label>
+              <div className="flex items-center justify-between gap-2">
+                <label
+                  htmlFor={ids.cliPreset}
+                  className="block text-xs font-medium text-foreground"
+                >
+                  {t("ai.generative.cliPresetLabel")}
+                </label>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-xs"
+                  aria-label={t("ai.generative.redetectCliAria")}
+                  disabled={localToolsQuery.isFetching}
+                  onClick={() => void localToolsQuery.refetch()}
+                  className="size-5 text-muted-foreground hover:text-foreground"
+                >
+                  <RefreshCwIcon
+                    className={
+                      localToolsQuery.isFetching
+                        ? "size-3 animate-spin"
+                        : "size-3"
+                    }
+                    aria-hidden="true"
+                  />
+                </Button>
+              </div>
               <Select
                 value={slot.cliPreset ?? "custom"}
                 onValueChange={(nextValue) => {
@@ -246,19 +330,15 @@ export function GenerativeSlotCard({
                   className="h-8 w-full min-w-0 text-xs"
                 >
                   <SelectValue>
-                    {(slot.cliPreset ?? "custom") === "custom"
-                      ? t("ai.generative.cliPresets.custom")
-                      : AI_CLI_PRESET_OPTIONS.find(
-                          (option) => option.value === (slot.cliPreset ?? "custom"),
-                        )?.label ?? slot.cliPreset}
+                    {cliPresetOptions.find(
+                      (option) => option.value === (slot.cliPreset ?? "custom"),
+                    )?.label ?? slot.cliPreset}
                   </SelectValue>
                 </SelectTrigger>
                 <SelectContent>
-                  {AI_CLI_PRESET_OPTIONS.map((option) => (
+                  {cliPresetOptions.map((option) => (
                     <SelectItem key={option.value} value={option.value}>
-                      {option.value === "custom"
-                        ? t("ai.generative.cliPresets.custom")
-                        : option.label}
+                      {option.label}
                     </SelectItem>
                   ))}
                 </SelectContent>
@@ -352,7 +432,12 @@ export function GenerativeSlotCard({
                   id={ids.cliArgInput}
                   aria-label={t("ai.generative.cliExtraArgAria")}
                   value={newCliArg}
-                  onChange={(event) => setNewCliArg(event.target.value)}
+                  onChange={(event) => {
+                    setNewCliArg(event.target.value);
+                    if (cliArgError) {
+                      setCliArgError(null);
+                    }
+                  }}
                   onKeyDown={handleCliArgKeyDown}
                   placeholder={t("ai.generative.cliExtraArgPlaceholder")}
                   spellCheck={false}
@@ -370,6 +455,12 @@ export function GenerativeSlotCard({
                   {t("ai.generative.addArgButton")}
                 </Button>
               </div>
+
+              {cliArgError && (
+                <p role="alert" className="text-[11px] text-destructive">
+                  {cliArgError}
+                </p>
+              )}
 
               {slot.cliExtraArgs.length > 0 ? (
                 <div className="flex flex-wrap items-center gap-1.5 pt-1">
@@ -405,6 +496,29 @@ export function GenerativeSlotCard({
                   {t("ai.generative.noExtraArgs")}
                 </p>
               )}
+            </div>
+
+            <div className="space-y-1.5">
+              <label
+                htmlFor={ids.model}
+                className="block text-xs font-medium text-foreground"
+              >
+                {t("ai.generative.modelLabel")}
+              </label>
+              <AiModelCombobox
+                id={ids.model}
+                ariaLabel={t("ai.generative.modelAria")}
+                slot="generative"
+                provider={slot.provider}
+                endpoint=""
+                credentialId={null}
+                cliPreset={slot.cliPreset}
+                cliCommand={slot.cliCommand}
+                allowEmpty
+                value={slot.model}
+                placeholder={t("ai.generative.cliModelPlaceholder")}
+                onChange={(model) => onChange({ ...slot, model }, false)}
+              />
             </div>
           </div>
         ) : (
@@ -462,11 +576,9 @@ export function GenerativeSlotCard({
           probe={probe}
           selectedModel={slot.model}
           hasUnsavedSlotChanges={hasUnsavedSlotChanges}
-          allowModelSelection={!isAiCli}
+          allowModelSelection
           onProbe={onProbe}
-          onSelectModel={
-            isAiCli ? undefined : (model) => onChange({ ...slot, model }, false)
-          }
+          onSelectModel={(model) => onChange({ ...slot, model }, false)}
         />
       </CardContent>
     </Card>

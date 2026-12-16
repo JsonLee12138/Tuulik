@@ -2339,11 +2339,17 @@ fn main_webview_external_link_and_navigation_guards_are_fail_closed() {
         "https://example.com/path",
         "http://example.com/path",
         "mailto:support@example.com",
+        "mailto:support@example.com?subject=Help",
     ] {
         let parsed = url::Url::parse(allowed).expect("valid url");
         assert!(
             crate::is_safe_external_link_url(&parsed),
             "expected safe external url: {allowed}"
+        );
+        assert_eq!(
+            crate::classify_main_webview_navigation(&parsed),
+            crate::WebviewNavigationDecision::PromptExternalLink,
+            "expected external prompt decision: {allowed}"
         );
     }
     for blocked in [
@@ -2351,6 +2357,8 @@ fn main_webview_external_link_and_navigation_guards_are_fail_closed() {
         "file:///etc/passwd",
         "data:text/html,<script>1</script>",
         "tuulik-mail://localhost/message/m1",
+        "mailto:",
+        "https://user:pass@example.com/path",
     ] {
         let parsed = url::Url::parse(blocked).expect("valid url");
         assert!(
@@ -2373,12 +2381,18 @@ fn main_webview_external_link_and_navigation_guards_are_fail_closed() {
             crate::is_allowed_main_webview_navigation(&parsed),
             "expected allowed navigation: {nav_ok}"
         );
+        assert_eq!(
+            crate::classify_main_webview_navigation(&parsed),
+            crate::WebviewNavigationDecision::AllowInWebview,
+            "expected allow-in-webview decision: {nav_ok}"
+        );
     }
     for nav_blocked in [
-        "https://evil.example/phish",
         "http://localhost:8080/",
+        "https://user:pass@example.com/phish",
         "file:///etc/passwd",
         "javascript:alert(1)",
+        "mailto:",
     ] {
         let parsed = url::Url::parse(nav_blocked).expect("valid url");
         assert!(
@@ -2386,4 +2400,80 @@ fn main_webview_external_link_and_navigation_guards_are_fail_closed() {
             "must block navigation: {nav_blocked}"
         );
     }
+    for hard_blocked in [
+        "file:///etc/passwd",
+        "javascript:alert(1)",
+        "data:text/html,<script>1</script>",
+        "https://user:pass@example.com/phish",
+        "mailto:",
+    ] {
+        let parsed = url::Url::parse(hard_blocked).expect("valid url");
+        assert_eq!(
+            crate::classify_main_webview_navigation(&parsed),
+            crate::WebviewNavigationDecision::Block,
+            "expected hard block decision: {hard_blocked}"
+        );
+    }
+}
+
+#[test]
+fn copy_external_url_with_state_validates_and_copies_safe_urls_only() {
+    use crate::embedded_runtime::EmbeddedDaemonBridge;
+
+    let dir = TempDir::new().expect("tempdir");
+    let config = DaemonConfig::for_data_dir(dir.path().to_path_buf())
+        .with_file_root_key()
+        .with_supervisor_enabled(false);
+    let bridge =
+        Arc::new(EmbeddedDaemonBridge::start(config).expect("boot embedded"));
+    let clipboard = Arc::new(TestOtpClipboard::default());
+    let sink = crate::notifications::GuiNotificationSink::with_test_clipboard(
+        clipboard.clone(),
+    );
+    let state = AppState::with_notification_sink(bridge, sink);
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("tokio rt");
+    rt.block_on(async {
+        crate::commands::copy_external_url_with_state(
+            &state,
+            "https://example.com/reset?token=1".to_owned(),
+        )
+        .await
+        .expect("copy https url");
+        crate::commands::copy_external_url_with_state(
+            &state,
+            "mailto:support@example.com".to_owned(),
+        )
+        .await
+        .expect("copy mailto url");
+
+        for invalid in [
+            "javascript:alert(1)",
+            "file:///etc/passwd",
+            "mailto:",
+            "https://example.com/with space",
+            "",
+        ] {
+            assert!(
+                crate::commands::copy_external_url_with_state(
+                    &state,
+                    invalid.to_owned(),
+                )
+                .await
+                .is_err(),
+                "must reject invalid copy_external_url: {invalid}"
+            );
+        }
+    });
+
+    assert_eq!(
+        *clipboard.copied.lock().expect("lock"),
+        vec![
+            "https://example.com/reset?token=1",
+            "mailto:support@example.com",
+        ]
+    );
 }

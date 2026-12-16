@@ -34,9 +34,10 @@ use crate::commands::{
     AppState, ApprovalReviewWakePayload, authenticate_acp_agent,
     cancel_batch_triage, cancel_laya_download, cancel_oauth_login,
     consume_pending_approval_review, consume_pending_notification_target,
-    copy_credential_secret, copy_message_otp, create_account, create_category,
-    delete_account, delete_category, delete_compose_draft, delete_credential,
-    delete_laya_model, delete_rule, detect_mail_provider, download_laya_model,
+    copy_credential_secret, copy_external_url, copy_message_otp,
+    create_account, create_category, delete_account, delete_category,
+    delete_compose_draft, delete_credential, delete_laya_model, delete_rule,
+    detect_local_ai_tools, detect_mail_provider, download_laya_model,
     download_message_attachment, execute_cleanup, get_acp_config,
     get_ai_config, get_ai_routing_status, get_analysis_stats,
     get_approval_policy, get_autostart_status, get_batch_triage_status,
@@ -44,17 +45,18 @@ use crate::commands::{
     get_laya_runtime_status, get_message_detail, get_notification_policy,
     get_os_notification_permission_status, get_outbound_reply,
     install_cli_command, install_mcp_integration, list_accounts,
-    list_ai_models, list_audit_logs, list_categories, list_compose_drafts,
-    list_credentials, list_digest_batch_messages, list_distillation_runs,
-    list_folder_sync_states, list_mcp_integrations, list_messages,
-    list_pending_approvals, list_rules, mark_message_read, mark_message_triage,
-    mark_not_spam, open_external_url, open_os_notification_settings,
-    plan_cleanup, probe_acp_connection, probe_ai_slot, reauthorize_account,
-    record_message_behavior, report_spam, request_os_notification_permission,
-    resolve_approval_batch, restore_messages, rollback_distillation_run,
-    run_distillation, save_acp_config, save_ai_config, save_approval_policy,
-    save_compose_draft, save_credential, save_notification_policy,
-    search_messages, send_mail, send_quick_reply, set_autostart_enabled,
+    list_acp_models, list_ai_models, list_audit_logs, list_categories,
+    list_compose_drafts, list_credentials, list_digest_batch_messages,
+    list_distillation_runs, list_folder_sync_states, list_mcp_integrations,
+    list_messages, list_pending_approvals, list_rules, mark_message_read,
+    mark_message_triage, mark_not_spam, open_external_url,
+    open_os_notification_settings, plan_cleanup, probe_acp_connection,
+    probe_ai_slot, reauthorize_account, record_message_behavior, report_spam,
+    request_os_notification_permission, resolve_approval_batch,
+    restore_messages, rollback_distillation_run, run_distillation,
+    save_acp_config, save_ai_config, save_approval_policy, save_compose_draft,
+    save_credential, save_notification_policy, search_messages,
+    send_acp_test_event, send_mail, send_quick_reply, set_autostart_enabled,
     set_message_starred, start_oauth_login, test_account_connection,
     triage_all_messages, trigger_account_sync, undo_audit_action,
     uninstall_cli_command, uninstall_mcp_integration, unsubscribe_sender,
@@ -81,6 +83,23 @@ static TRAY_REFRESH_PENDING: AtomicBool = AtomicBool::new(false);
 pub const APP_MENU_COMMAND_PALETTE: &str = "app.command_palette";
 pub const EVENT_TOGGLE_COMMAND_PALETTE: &str =
     "tuulik://toggle-command-palette";
+pub const EVENT_EXTERNAL_LINK_REQUESTED: &str =
+    "tuulik://external-link-requested";
+
+/// Payload emitted when a user clicks an external link inside the main
+/// `WebView` or an embedded email `iframe`.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct ExternalLinkRequestedPayload {
+    pub url: String,
+}
+
+/// Decision for a main `WebView` navigation request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WebviewNavigationDecision {
+    AllowInWebview,
+    PromptExternalLink,
+    Block,
+}
 
 /// Upper bound waited on tray "退出" for best-effort graceful daemon shutdown
 /// so a hung daemon can never freeze GUI exit.
@@ -205,6 +224,9 @@ pub fn build_tauri_app(state: AppState) -> tauri::Builder<tauri::Wry> {
             save_acp_config,
             probe_acp_connection,
             authenticate_acp_agent,
+            detect_local_ai_tools,
+            list_acp_models,
+            send_acp_test_event,
             list_mcp_integrations,
             install_mcp_integration,
             uninstall_mcp_integration,
@@ -257,6 +279,7 @@ pub fn build_tauri_app(state: AppState) -> tauri::Builder<tauri::Wry> {
             install_cli_command,
             uninstall_cli_command,
             open_external_url,
+            copy_external_url,
         ])
 }
 
@@ -707,9 +730,44 @@ fn refresh_tray_tooltip_async(app: &tauri::AppHandle) {
 }
 
 /// Returns `true` when `url` is a safe external link (`http`, `https`, or
-/// `mailto`) permitted to launch in the user's system browser/client.
+/// `mailto`) permitted to be handled via the external-link confirmation flow.
 pub fn is_safe_external_link_url(url: &url::Url) -> bool {
-    matches!(url.scheme(), "http" | "https" | "mailto")
+    if !url.username().is_empty() || url.password().is_some() {
+        return false;
+    }
+    match url.scheme() {
+        "http" | "https" => url.host().is_some(),
+        "mailto" => !url.path().is_empty() || url.query().is_some(),
+        _ => false,
+    }
+}
+
+/// Classify a main `WebView` navigation target into internal allow, external
+/// link prompt, or hard block.
+pub fn classify_main_webview_navigation(
+    url: &url::Url,
+) -> WebviewNavigationDecision {
+    if is_allowed_main_webview_navigation(url) {
+        WebviewNavigationDecision::AllowInWebview
+    } else if is_safe_external_link_url(url) {
+        WebviewNavigationDecision::PromptExternalLink
+    } else {
+        WebviewNavigationDecision::Block
+    }
+}
+
+fn emit_external_link_requested(app: &tauri::AppHandle, url: &url::Url) {
+    if let Err(err) = app.emit(
+        EVENT_EXTERNAL_LINK_REQUESTED,
+        ExternalLinkRequestedPayload {
+            url: url.to_string(),
+        },
+    ) {
+        tracing::warn!(
+            error = %err,
+            "failed emitting external link confirmation event"
+        );
+    }
 }
 
 /// Returns `true` when `url` is a permitted origin inside the main Tuulik
@@ -755,24 +813,23 @@ fn build_main_window(
             |cfg| WebviewWindowBuilder::from_config(app, cfg),
         )?;
 
+    let app_for_new_window = app.clone();
+    let app_for_navigation = app.clone();
     builder
-        .on_new_window(|url, _features| {
+        .on_new_window(move |url, _features| {
             if is_safe_external_link_url(&url) {
-                let target = url.to_string();
-                drop(tauri::async_runtime::spawn_blocking(move || {
-                    if let Err(err) = tuulik_daemon::OsBrowserOpener::default()
-                        .open_external_url(&target)
-                    {
-                        tracing::warn!(
-                            error = %err,
-                            "failed opening external email link"
-                        );
-                    }
-                }));
+                emit_external_link_requested(&app_for_new_window, &url);
             }
             tauri::webview::NewWindowResponse::Deny
         })
-        .on_navigation(is_allowed_main_webview_navigation)
+        .on_navigation(move |url| match classify_main_webview_navigation(url) {
+            WebviewNavigationDecision::AllowInWebview => true,
+            WebviewNavigationDecision::PromptExternalLink => {
+                emit_external_link_requested(&app_for_navigation, url);
+                false
+            }
+            WebviewNavigationDecision::Block => false,
+        })
         .build()
 }
 

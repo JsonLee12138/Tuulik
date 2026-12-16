@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use tuulik_core::{
-    AI_CREDENTIAL_SERVICE, AiEngineConfigDto, AiSlotKind,
+    AI_CREDENTIAL_SERVICE, AiEngineConfigDto, AiModelOptionDto, AiSlotKind,
     CUSTOM_CREDENTIAL_SERVICE, DecisionSlotProvider, GenerativeSlotProvider,
     LazyCredentialStore, ListAiModelsRequest, ListAiModelsResponseDto,
     ProbeAiSlotRequest, ProbeAiSlotResponseDto, SecretString,
@@ -633,17 +633,11 @@ async fn probe_ai_cli_slot(
     cancel: &CancelToken,
     timeout: Duration,
 ) -> ProbeAiSlotResponseDto {
-    use tuulik_core::CliPreset;
-
     use crate::generative::{AiCliConfig, AiCliSlot, AiCliTool};
 
     let started = Instant::now();
-    let tool = match config.generative_slot.cli_preset {
-        Some(CliPreset::Agy) => AiCliTool::Agy,
-        Some(CliPreset::Pi) => AiCliTool::Pi,
-        Some(CliPreset::Codex) => AiCliTool::Codex,
-        Some(CliPreset::Custom) | None => AiCliTool::Custom,
-    };
+    let tool =
+        AiCliTool::from_core_preset(config.generative_slot.cli_preset.as_ref());
     let cli_cfg = AiCliConfig {
         tool,
         binary_override: config.generative_slot.cli_command.clone(),
@@ -664,17 +658,39 @@ async fn probe_ai_cli_slot(
             };
         }
     };
-    let available_models = if model.is_empty() {
-        Vec::new()
-    } else {
-        vec![model.to_owned()]
+    if let Err(err) = slot.test_connection_async(cancel).await {
+        return ProbeAiSlotResponseDto {
+            ok: false,
+            slot: AiSlotKind::Generative,
+            provider: provider.to_owned(),
+            model: model.to_owned(),
+            latency_ms: u64::try_from(started.elapsed().as_millis())
+                .unwrap_or(u64::MAX),
+            message: err.to_string(),
+            available_models: Vec::new(),
+        };
+    }
+
+    let mut available_models = match slot.discover_models_async(cancel).await {
+        Ok((discovered, _note)) => {
+            discovered.into_iter().map(|m| m.id).collect::<Vec<_>>()
+        }
+        Err(_) => Vec::new(),
     };
+    if !model.is_empty() && !available_models.iter().any(|id| id == model) {
+        available_models.push(model.to_owned());
+    }
+
     match slot.benchmark_latency_async(model, cancel).await {
         Ok(bench) => ProbeAiSlotResponseDto {
             ok: true,
             slot: AiSlotKind::Generative,
             provider: provider.to_owned(),
-            model: bench.model_id,
+            model: if bench.model_id.trim().is_empty() {
+                model.to_owned()
+            } else {
+                bench.model_id
+            },
             latency_ms: u64::from(bench.latency_ms),
             message: format!("verified AI CLI in {}ms", bench.latency_ms),
             available_models,
@@ -722,7 +738,7 @@ pub fn list_ai_models_sync_with_secret(
 }
 
 /// Async model catalog fetch (`list_ai_models`) using explicit endpoint and
-/// inline or stored secret.
+/// inline or stored secret (or local CLI discovery when `provider == "aiCli"`).
 pub async fn list_ai_models_with_secret(
     request: &ListAiModelsRequest,
     secret: Option<&SecretString>,
@@ -752,10 +768,13 @@ pub async fn list_ai_models_with_secret(
                     provider: "jevApi".to_owned(),
                     reason: redact_secret(&err.to_string(), Some(api_key)),
                 })?;
+                let model_items = plain_model_items(&models, provider);
                 Ok(ListAiModelsResponseDto {
                     models,
                     latency_ms: u64::try_from(started.elapsed().as_millis())
                         .unwrap_or(u64::MAX),
+                    model_items,
+                    note: None,
                 })
             }
             "layaLocal" => {
@@ -770,17 +789,26 @@ pub async fn list_ai_models_with_secret(
                 )
                 .await
                 .map_err(|_| AiError::Timeout { timeout_ms })??;
+                let model_items = plain_model_items(&models, provider);
                 Ok(ListAiModelsResponseDto {
                     models,
                     latency_ms: u64::try_from(started.elapsed().as_millis())
                         .unwrap_or(u64::MAX),
+                    model_items,
+                    note: None,
                 })
             }
             _ => Ok(ListAiModelsResponseDto {
                 models: Vec::new(),
                 latency_ms: 0,
+                model_items: Vec::new(),
+                note: None,
             }),
         };
+    }
+
+    if provider == "aiCli" {
+        return list_ai_cli_models(request, cancel, timeout, started).await;
     }
 
     let protocol = match provider {
@@ -792,6 +820,8 @@ pub async fn list_ai_models_with_secret(
             return Ok(ListAiModelsResponseDto {
                 models: Vec::new(),
                 latency_ms: 0,
+                model_items: Vec::new(),
+                note: None,
             });
         }
     };
@@ -810,18 +840,91 @@ pub async fn list_ai_models_with_secret(
             provider: provider.to_owned(),
             reason: redact_secret(&err.to_string(), Some(api_key)),
         })?;
-    let mut ids = models
+    let mut entries = models
         .into_iter()
-        .map(|m| m.id)
-        .filter(|id| id != "placeholder-probe-model")
+        .filter(|m| m.id != "placeholder-probe-model")
         .collect::<Vec<_>>();
-    ids.sort();
-    ids.dedup();
+    entries.sort_by(|a, b| a.id.cmp(&b.id));
+    entries.dedup_by(|a, b| a.id == b.id);
+    let ids = entries.iter().map(|m| m.id.clone()).collect::<Vec<_>>();
+    let model_items = entries
+        .into_iter()
+        .map(|m| AiModelOptionDto {
+            id: m.id,
+            label: m.display_name,
+            provider: Some(provider.to_owned()),
+        })
+        .collect();
     Ok(ListAiModelsResponseDto {
         models: ids,
         latency_ms: u64::try_from(started.elapsed().as_millis())
             .unwrap_or(u64::MAX),
+        model_items,
+        note: None,
     })
+}
+
+fn plain_model_items(ids: &[String], provider: &str) -> Vec<AiModelOptionDto> {
+    ids.iter()
+        .map(|id| AiModelOptionDto {
+            id: id.clone(),
+            label: id.clone(),
+            provider: Some(provider.to_owned()),
+        })
+        .collect()
+}
+
+#[cfg(feature = "ai-cli")]
+async fn list_ai_cli_models(
+    request: &ListAiModelsRequest,
+    cancel: &CancelToken,
+    timeout: Duration,
+    started: Instant,
+) -> Result<ListAiModelsResponseDto, AiError> {
+    use crate::generative::{AiCliConfig, AiCliSlot, AiCliTool};
+
+    let tool = AiCliTool::from_core_preset(request.cli_preset.as_ref());
+    let slot = AiCliSlot::new(AiCliConfig {
+        tool,
+        binary_override: request.cli_command.clone(),
+        model_id: None,
+        extra_args: Vec::new(),
+    })?
+    .with_timeout(timeout);
+
+    let (discovered, note) = slot.discover_models_async(cancel).await?;
+    let ids = discovered.iter().map(|m| m.id.clone()).collect::<Vec<_>>();
+    let model_items = discovered
+        .into_iter()
+        .map(|m| AiModelOptionDto {
+            id: m.id,
+            label: m.display_name,
+            provider: Some("aiCli".to_owned()),
+        })
+        .collect();
+    Ok(ListAiModelsResponseDto {
+        models: ids,
+        latency_ms: u64::try_from(started.elapsed().as_millis())
+            .unwrap_or(u64::MAX),
+        model_items,
+        note,
+    })
+}
+
+#[cfg(not(feature = "ai-cli"))]
+#[allow(
+    clippy::unused_async,
+    reason = "matches async signature of the `ai-cli` feature implementation"
+)]
+async fn list_ai_cli_models(
+    _request: &ListAiModelsRequest,
+    _cancel: &CancelToken,
+    _timeout: Duration,
+    _started: Instant,
+) -> Result<ListAiModelsResponseDto, AiError> {
+    Err(AiError::InvalidConfig(
+        "local AI CLI requires desktop `ai-cli` feature".to_owned(),
+    ))
 }
 
 #[cfg(not(feature = "ai-cli"))]

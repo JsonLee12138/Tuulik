@@ -165,6 +165,29 @@
       "toggleDescription": "关闭后将在每封含外链图片的邮件顶部显示防追踪提示，支持单封邮件按需放行。",
       "switchAria": "默认加载远程图片开关"
     },
+    "externalLinks": {
+      "title": "邮件外部链接打开方式",
+      "description": "设置点击邮件正文中的第三方链接或 mailto 地址时的默认处理习惯。",
+      "badges": {
+        "ask": "每次询问",
+        "open": "始终打开浏览器",
+        "copy": "始终复制链接"
+      },
+      "options": {
+        "ask": {
+          "label": "每次询问（默认）",
+          "description": "点击链接时先弹出确认框，可核对完整网址后决定取消、复制或打开浏览器。"
+        },
+        "open": {
+          "label": "始终外部浏览器打开",
+          "description": "跳过确认弹窗，直接交由系统默认浏览器或邮件客户端打开。"
+        },
+        "copy": {
+          "label": "始终复制链接",
+          "description": "跳过确认弹窗，直接将链接地址复制到系统剪贴板。"
+        }
+      }
+    },
     "onboarding": {
       "title": "基础教程与新手引导",
       "description": "快速了解多账号接入、风铃分级分类、一键智能整理与全局快捷键。",
@@ -344,6 +367,8 @@
       "providerAria": "System 2 生成式提供方",
       "cliPresetLabel": "CLI 工具预设",
       "cliPresetAria": "AI CLI 预设",
+      "redetectCliAria": "重新检测本机 CLI 工具",
+      "notDetected": "未检测到",
       "credentialAria": "System 2 关联凭据",
       "credentialEmpty": "不关联凭据（Ollama / 本地免密钥）",
       "inlineApiKeyAria": "直接输入 System 2 API Key",
@@ -352,7 +377,8 @@
       "cliCommandPlaceholder": "例如 agy / codex / /usr/local/bin/my-ai-cli",
       "cliExtraArgsLabel": "附加命令行参数（按参数逐项传入，避免 Shell 拼接）",
       "cliExtraArgAria": "新增 CLI 附加参数",
-      "cliExtraArgPlaceholder": "例如 --model 或 --json，按回车添加",
+      "cliExtraArgPlaceholder": "例如 --json 或 --reasoning-effort，按回车添加",
+      "cliExtraArgModelForbidden": "模型请直接在上方「模型标识」中选择，附加参数不允许填写 --model / -m",
       "addArgButton": "添加参数",
       "removeArgAria": "移除参数 {{arg}}",
       "noExtraArgs": "当前无附加参数。",
@@ -360,6 +386,7 @@
       "endpointAria": "System 2 API 端点",
       "modelLabel": "模型标识",
       "modelAria": "System 2 模型标识",
+      "cliModelPlaceholder": "留空使用 CLI 默认模型，或点选 / 输入模型名",
       "probeButtonAria": "测试 System 2 连接与测速",
       "providers": {
         "openai": "OpenAI",
@@ -391,8 +418,10 @@
     },
     "models": {
       "refreshTooltip": "根据当前 API Key 和端点拉取可用模型列表",
+      "cliRefreshTooltip": "检测当前 CLI 工具可用的模型列表",
       "loadingLabel": "正在拉取可用模型...",
       "emptyHint": "暂无远程模型列表，可直接手动输入模型 ID",
+      "cliEmptyHint": "当前 CLI 未发现可用模型列表，可留空使用 CLI 默认模型或手动输入",
       "countHint": "已获取 {{count}} 个可选模型，可直接点选或手动输入。"
     }
   },
@@ -414,11 +443,28 @@
     "enableSwitchAria": "启用 ACP 外部智能体转发",
     "presetLabel": "Agent 预设",
     "presetAria": "选择 ACP Agent 预设",
+    "redetectAgentsAria": "重新检测本机 ACP 智能体",
+    "needsAdapterBadge": "需安装适配器",
+    "notDetectedBadge": "未检测到",
+    "modelLabel": "模型选择（可选）",
+    "modelAria": "ACP 模型选择",
+    "modelPlaceholder": "留空使用 Agent 默认模型，或从列表选用",
+    "adapterHintTitle": "检测到基础 CLI，需补充安装 ACP 适配器",
+    "copyHintButton": "复制命令",
+    "hintCopied": "已复制适配器命令",
+    "hintCopyFailed": "复制失败，请手动复制命令",
+    "advancedLaunchToggle": "高级启动配置（命令 / 参数 / 工作目录）",
+    "sendTestEventButton": "发送测试事件",
+    "sendingTestEvent": "发送中...",
+    "permissionPolicyLabel": "工具执行权限策略",
+    "permissionPolicyAria": "选择 ACP 工具权限策略",
+    "permissionPolicyDesc": "控制外部 ACP Agent 接收邮件事件时允许调用的工具权限范围。",
+    "permissions": {
+      "denyAll": "仅接收通知（禁止调用工具）",
+      "allowReadOnly": "允许只读工具",
+      "allowAll": "允许全部工具调用"
+    },
     "presets": {
-      "agy": "AGY (agy acp)",
-      "codex": "Codex (codex-acp)",
-      "claude": "Claude Code (claude-code-acp)",
-      "grok": "Grok (grok --acp)",
       "custom": "自定义命令"
     },
     "commandLabel": "可执行命令",
@@ -828,6 +874,10 @@
     "cliWarning": {
       "title": "尚未在系统 PATH 中检测到 {{command}} 命令",
       "description": "外部 AI 工具通过 `{{command}} mcp` 启动 Tuulik MCP 服务。建议先一键安装命令行入口，再安装或刷新下方集成。"
+    },
+    "empty": {
+      "title": "本机暂未检测到已安装的 AI 客户端",
+      "description": "当前仅展示本机已安装的受支持客户端；安装受支持工具后点击右上角「重新检测」即可接入。"
     },
     "groups": {
       "plugin": {

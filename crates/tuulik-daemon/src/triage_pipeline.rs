@@ -73,7 +73,7 @@ fn is_generative_slot_ready(cfg: &tuulik_core::AiEngineConfigDto) -> bool {
     match l2_slot.provider {
         GenerativeSlotProvider::AiCli => {
             !matches!(
-                l2_slot.cli_preset,
+                l2_slot.cli_preset.as_ref(),
                 None | Some(tuulik_core::CliPreset::Custom)
             ) || l2_slot
                 .cli_command

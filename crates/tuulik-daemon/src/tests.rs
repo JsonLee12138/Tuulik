@@ -999,6 +999,65 @@ fn tri_platform_browser_open_plan_validates_scheme_and_control_bytes() {
     );
 }
 
+#[test]
+fn tri_platform_external_url_open_plan_allows_http_https_and_mailto_only() {
+    use crate::oauth_login::BrowserOpenPlan;
+
+    let mac_https = BrowserOpenPlan::for_external_url(
+        DesktopOs::MacOs,
+        "https://example.com/a?x=1",
+    )
+    .expect("mac https");
+    assert_eq!(mac_https.program, "open");
+    assert_eq!(mac_https.args, vec!["https://example.com/a?x=1"]);
+
+    let linux_http = BrowserOpenPlan::for_external_url(
+        DesktopOs::Linux,
+        "http://example.com/login",
+    )
+    .expect("linux http");
+    assert_eq!(linux_http.program, "xdg-open");
+    assert_eq!(linux_http.args, vec!["http://example.com/login"]);
+
+    let win_mailto = BrowserOpenPlan::for_external_url(
+        DesktopOs::Windows,
+        "mailto:support@example.com?subject=Hello",
+    )
+    .expect("windows mailto");
+    assert_eq!(win_mailto.program, "rundll32");
+    assert_eq!(
+        win_mailto.args,
+        vec![
+            "url.dll,FileProtocolHandler",
+            "mailto:support@example.com?subject=Hello",
+        ]
+    );
+
+    let mac_mailto = BrowserOpenPlan::for_external_url(
+        DesktopOs::MacOs,
+        "mailto:support@example.com",
+    )
+    .expect("mac mailto");
+    assert_eq!(mac_mailto.program, "open");
+    assert_eq!(mac_mailto.args, vec!["mailto:support@example.com"]);
+
+    for invalid in [
+        "mailto:",
+        "file:///etc/passwd",
+        "javascript:alert(1)",
+        "https://user:pass@example.com/path",
+        "https://example.com/with space",
+        "https://example.com/\n--evil",
+        "",
+    ] {
+        assert!(
+            BrowserOpenPlan::for_external_url(DesktopOs::MacOs, invalid)
+                .is_err(),
+            "must reject invalid external URL: {invalid}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn live_account_connection_tester_handles_success_auth_fail_and_redaction()
  {
