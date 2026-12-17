@@ -1,7 +1,7 @@
 import { QueryClient } from "@tanstack/react-query";
-import { render, screen } from "@testing-library/react";
+import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { AppProviders } from "@/components/providers";
 import { BrowserMockTransport, type TuulikTransport } from "@/services/transport";
 import { GeneralSettingsPanel } from "./general-settings-panel";
@@ -87,5 +87,35 @@ describe("GeneralSettingsPanel", () => {
     expect(window.localStorage.getItem("tuulik.externalLinkAction")).toBe(
       "copy",
     );
+  });
+
+  it("opens confirmation dialog and calls resetMessageCache on confirm", async () => {
+    const user = userEvent.setup();
+    const transport = new BrowserMockTransport();
+    const resetSpy = vi.spyOn(transport, "resetMessageCache");
+
+    renderWithProviders(<GeneralSettingsPanel />, transport);
+
+    await user.click(
+      await screen.findByRole("button", {
+        name: /清理缓存并重新同步|Clear Cache & Resync/,
+      }),
+    );
+
+    const confirmBtn = await screen.findByRole("button", {
+      name: /确认清理并同步|Clear & Resync/,
+    });
+    await user.click(confirmBtn);
+
+    await waitFor(() => {
+      expect(resetSpy).toHaveBeenCalledWith({});
+    });
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("button", {
+          name: /确认清理并同步|Clear & Resync/,
+        }),
+      ).not.toBeInTheDocument();
+    });
   });
 });

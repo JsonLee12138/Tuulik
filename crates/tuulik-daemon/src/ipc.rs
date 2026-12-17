@@ -71,7 +71,8 @@ use tuulik_core::{
     ProbeAiSlotRequest, ProbeAiSlotResponseDto, ProviderDetectionDto,
     ReauthorizeAccountRequest, RecordMessageBehaviorRequest,
     RecordMessageBehaviorResponseDto, RenderMessageHtmlRequest,
-    RenderedMessageHtmlDto, ReportSpamRequest, ResolveApprovalBatchRequest,
+    RenderedMessageHtmlDto, ReportSpamRequest, ResetMessageCacheRequest,
+    ResetMessageCacheResponseDto, ResolveApprovalBatchRequest,
     ResolveApprovalBatchResponseDto, RestoreMessagesRequest,
     RollbackDistillationRunRequest, RollbackDistillationRunResponseDto,
     RulesListResponseDto, RunDistillationRequest, SaveApprovalPolicyRequest,
@@ -1175,6 +1176,20 @@ impl IpcDispatcher {
                 req.account_id.as_deref(),
             )
         }
+    }
+
+    pub fn reset_message_cache(
+        &self,
+        req: &ResetMessageCacheRequest,
+    ) -> Result<ResetMessageCacheResponseDto, CoreError> {
+        let cleared_checkpoints = self
+            .service
+            .clear_sync_checkpoints(req.account_id.as_deref())?;
+        let sync = self.trigger_account_sync(req.account_id.as_deref())?;
+        Ok(ResetMessageCacheResponseDto {
+            cleared_checkpoints,
+            sync,
+        })
     }
 
     pub fn list_folder_sync_states(
@@ -2552,6 +2567,11 @@ impl IpcDispatcher {
                     self.trigger_account_sync_request(&payload)?,
                 )?
             }
+            "reset_message_cache" | "mail.reset_cache" => {
+                let payload: ResetMessageCacheRequest =
+                    parse_ipc_optional_params(params)?;
+                serde_json::to_value(self.reset_message_cache(&payload)?)?
+            }
             "list_folder_sync_states" | "account.folder_sync_states" => {
                 let payload: ListFolderSyncStatesRequest =
                     parse_ipc_optional_params(params)?;
@@ -3178,6 +3198,14 @@ impl IpcClient {
     ) -> Result<TriggerSyncResponseDto, IpcError> {
         let params = serde_json::to_value(req)?;
         self.call("trigger_account_sync", params)
+    }
+
+    pub fn reset_message_cache(
+        &mut self,
+        req: &ResetMessageCacheRequest,
+    ) -> Result<ResetMessageCacheResponseDto, IpcError> {
+        let params = serde_json::to_value(req)?;
+        self.call("reset_message_cache", params)
     }
 
     pub fn list_folder_sync_states(

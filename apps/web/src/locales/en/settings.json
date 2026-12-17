@@ -188,6 +188,22 @@
         }
       }
     },
+    "messageCache": {
+      "title": "Message Render Cache & Resync",
+      "description": "Reset local folder sync checkpoints and re-fetch message bodies to refresh HTML sanitization and link detection on older emails.",
+      "actionTitle": "Clear message render cache",
+      "actionDescription": "Preserves all accounts, credentials, AI categories, rules, drafts, and audit logs.",
+      "triggerButton": "Clear Cache & Resync",
+      "confirmTitle": "Clear message render cache?",
+      "confirmDescription": "This resets folder sync checkpoints and immediately re-fetches message bodies from your mail servers.",
+      "confirmPreservedNote": "Your accounts, encrypted credentials, AI triage classifications, rules, drafts, and audit logs stay intact. Re-syncing large mailboxes may take a few moments.",
+      "cancelButton": "Cancel",
+      "confirmButton": "Clear & Resync",
+      "toastSuccessTitle": "Cache cleared and resync started",
+      "toastSuccessDesc": "Reset {{count}} sync checkpoint(s) and refreshed message rendering.",
+      "toastErrorTitle": "Failed to clear message cache",
+      "toastErrorFallback": "Unable to reset message cache or trigger resync. Please try again."
+    },
     "onboarding": {
       "title": "Onboarding & Guided Tour",
       "description": "Review how to connect accounts, use wind-chime categories, run AI batch triage, and navigate with shortcuts.",

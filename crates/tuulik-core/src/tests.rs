@@ -7224,3 +7224,137 @@ fn migration_v18_clears_real_sync_checkpoints_once_preserving_absent_and_triage(
         .expect("checkpoint must remain intact after v18");
     assert_eq!(cp.last_seen_uid, 43);
 }
+
+#[test]
+fn clear_sync_checkpoints_preserves_absent_sentinels_and_triage_metadata() {
+    let dir = TempDir::new().expect("tempdir");
+    let db_path = dir.path().join("clear-cp.db");
+    let storage = Storage::open(&db_path).expect("open db");
+
+    for (id, email) in [("acc-a", "a@example.com"), ("acc-b", "b@example.com")]
+    {
+        storage
+            .insert_account(&NewAccount {
+                id: id.to_owned(),
+                email: email.to_owned(),
+                display_name: id.to_owned(),
+                provider_id: "custom".to_owned(),
+                auth_mode: AuthMode::BasicTls,
+                credential_ref: format!("mail/{id}"),
+                imap_host: "imap.example.com".to_owned(),
+                imap_port: 993,
+                smtp_host: "smtp.example.com".to_owned(),
+                smtp_port: 465,
+                sync_status: SyncStatus::Idle,
+                last_sync_at: None,
+                created_at: 1_700_000_000,
+            })
+            .expect("insert account");
+        storage
+            .upsert_sync_checkpoint(&SyncCheckpointRecord {
+                account_id: id.to_owned(),
+                folder: "INBOX".to_owned(),
+                uid_validity: Some(1),
+                highest_modseq: Some(10),
+                last_seen_uid: 50,
+                updated_at: 1_700_000_001,
+                initial_sync_completed: true,
+                backfill_oldest_uid: Some(1),
+                backfill_target_uid: Some(0),
+            })
+            .expect("inbox cp");
+        storage
+            .upsert_sync_checkpoint(&SyncCheckpointRecord {
+                account_id: id.to_owned(),
+                folder: "__absent__:spam".to_owned(),
+                uid_validity: None,
+                highest_modseq: None,
+                last_seen_uid: 0,
+                updated_at: 1_700_000_002,
+                initial_sync_completed: true,
+                backfill_oldest_uid: None,
+                backfill_target_uid: Some(0),
+            })
+            .expect("absent cp");
+    }
+
+    storage
+        .upsert_message_record(&crate::NewMessageRecord {
+            id: "msg-keep".to_owned(),
+            account_id: "acc-a".to_owned(),
+            remote_uid: 50,
+            thread_id: "thr-keep".to_owned(),
+            rfc_message_id: None,
+            reply_to_email: None,
+            in_reply_to: None,
+            references_header: None,
+            from_name: None,
+            from_email: "sender@example.com".to_owned(),
+            from_domain: "example.com".to_owned(),
+            to_emails: vec!["a@example.com".to_owned()],
+            cc_emails: Vec::new(),
+            subject: "Keep triage".to_owned(),
+            snippet: "Body".to_owned(),
+            body_text: "Body".to_owned(),
+            body_html: Some("<p>Body</p>".to_owned()),
+            attachments: Vec::new(),
+            list_id: None,
+            list_unsubscribe: None,
+            list_unsub_post: None,
+            folder_role: Some(FolderRole::Inbox),
+            remote_msg_id: None,
+            body_truncated: false,
+            category_id: "finance".to_owned(),
+            urgency: Urgency::Instant,
+            triage_source: TriageSource::UserMark,
+            is_read: false,
+            is_starred: true,
+            received_at: 1_700_000_003,
+        })
+        .expect("insert msg");
+
+    let cleared_a = storage
+        .clear_sync_checkpoints(Some("acc-a"))
+        .expect("clear acc-a");
+    assert_eq!(cleared_a, 1);
+    assert!(
+        storage
+            .get_sync_checkpoint("acc-a", "INBOX")
+            .expect("cp")
+            .is_none()
+    );
+    assert!(
+        storage
+            .get_sync_checkpoint("acc-a", "__absent__:spam")
+            .expect("absent")
+            .is_some()
+    );
+    assert!(
+        storage
+            .get_sync_checkpoint("acc-b", "INBOX")
+            .expect("acc-b intact")
+            .is_some()
+    );
+
+    let cleared_all = storage.clear_sync_checkpoints(None).expect("clear all");
+    assert_eq!(cleared_all, 1);
+    assert!(
+        storage
+            .get_sync_checkpoint("acc-b", "INBOX")
+            .expect("acc-b cleared")
+            .is_none()
+    );
+    assert!(
+        storage
+            .get_sync_checkpoint("acc-b", "__absent__:spam")
+            .expect("acc-b absent intact")
+            .is_some()
+    );
+
+    let detail = storage
+        .get_message_detail("msg-keep")
+        .expect("detail")
+        .expect("msg exists");
+    assert_eq!(detail.category_id, "finance");
+    assert!(detail.is_starred);
+}

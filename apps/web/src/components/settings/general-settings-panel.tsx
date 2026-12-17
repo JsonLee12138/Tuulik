@@ -7,6 +7,7 @@ import {
   CheckCircle2Icon,
   CompassIcon,
   CopyIcon,
+  DatabaseBackupIcon,
   ExternalLinkIcon,
   HelpCircleIcon,
   ImageIcon,
@@ -34,6 +35,15 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
+import {
+  Dialog,
+  DialogBody,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Switch } from "@/components/ui/switch";
 import { toast } from "@/components/ui/toast";
@@ -64,6 +74,7 @@ import {
   useUninstallCliCommand,
 } from "@/services/queries/cli-install";
 import { sanitizeCredentialError } from "@/services/queries/credentials";
+import { useResetMessageCache } from "@/services/queries/messages";
 
 function getPlatformDisplayName(
   platform: string,
@@ -186,6 +197,35 @@ export function GeneralSettingsPanel({
   const cliInstallQuery = useCliInstallStatus();
   const installCliMutation = useInstallCliCommand();
   const uninstallCliMutation = useUninstallCliCommand();
+  const resetMessageCacheMutation = useResetMessageCache();
+  const [cacheResetConfirmOpen, setCacheResetConfirmOpen] = useState(false);
+
+  const handleConfirmResetMessageCache = async () => {
+    if (resetMessageCacheMutation.isPending) {
+      return;
+    }
+    try {
+      const result = await resetMessageCacheMutation.mutateAsync({});
+      setCacheResetConfirmOpen(false);
+      toast.add({
+        type: "success",
+        title: t("settings:general.messageCache.toastSuccessTitle"),
+        description: t("settings:general.messageCache.toastSuccessDesc", {
+          count: result.clearedCheckpoints,
+        }),
+      });
+    } catch (error) {
+      toast.add({
+        type: "error",
+        title: t("settings:general.messageCache.toastErrorTitle"),
+        description: sanitizeCredentialError(
+          error,
+          undefined,
+          t("settings:general.messageCache.toastErrorFallback"),
+        ),
+      });
+    }
+  };
 
   const status = autostartQuery.data;
   const cliStatus = cliInstallQuery.data;
@@ -921,6 +961,103 @@ export function GeneralSettingsPanel({
           })}
         </CardContent>
       </Card>
+
+      {/* Local Message Render Cache */}
+      <Card className="gap-4 py-4 shadow-none">
+        <CardHeader className="px-4 py-0 sm:px-5">
+          <div className="flex items-center gap-2">
+            <DatabaseBackupIcon
+              className="size-4 text-foreground"
+              aria-hidden="true"
+            />
+            <CardTitle className="text-sm font-semibold">
+              {t("settings:general.messageCache.title")}
+            </CardTitle>
+          </div>
+          <CardDescription className="text-xs">
+            {t("settings:general.messageCache.description")}
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="px-4 py-0 sm:px-5">
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-muted/30 px-3.5 py-3">
+            <div className="min-w-0 space-y-0.5">
+              <span className="text-xs font-medium text-foreground">
+                {t("settings:general.messageCache.actionTitle")}
+              </span>
+              <p className="text-[11px] text-muted-foreground">
+                {t("settings:general.messageCache.actionDescription")}
+              </p>
+            </div>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={resetMessageCacheMutation.isPending}
+              onClick={() => setCacheResetConfirmOpen(true)}
+            >
+              {resetMessageCacheMutation.isPending ? (
+                <Loader2Icon
+                  className="size-3.5 animate-spin"
+                  aria-hidden="true"
+                />
+              ) : (
+                <RefreshCwIcon className="size-3.5" aria-hidden="true" />
+              )}
+              <span>{t("settings:general.messageCache.triggerButton")}</span>
+            </Button>
+          </div>
+        </CardContent>
+      </Card>
+
+      <Dialog
+        open={cacheResetConfirmOpen}
+        onOpenChange={(open) => {
+          if (!resetMessageCacheMutation.isPending) {
+            setCacheResetConfirmOpen(open);
+          }
+        }}
+      >
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2 text-base">
+              <DatabaseBackupIcon
+                className="size-4 text-primary"
+                aria-hidden="true"
+              />
+              <span>{t("settings:general.messageCache.confirmTitle")}</span>
+            </DialogTitle>
+            <DialogDescription className="text-xs">
+              {t("settings:general.messageCache.confirmDescription")}
+            </DialogDescription>
+          </DialogHeader>
+          <DialogBody className="text-xs leading-relaxed text-muted-foreground">
+            {t("settings:general.messageCache.confirmPreservedNote")}
+          </DialogBody>
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="outline"
+              disabled={resetMessageCacheMutation.isPending}
+              onClick={() => setCacheResetConfirmOpen(false)}
+            >
+              {t("settings:general.messageCache.cancelButton")}
+            </Button>
+            <Button
+              type="button"
+              disabled={resetMessageCacheMutation.isPending}
+              onClick={() => void handleConfirmResetMessageCache()}
+            >
+              {resetMessageCacheMutation.isPending && (
+                <Loader2Icon
+                  className="size-3.5 animate-spin"
+                  aria-hidden="true"
+                />
+              )}
+              <span>{t("settings:general.messageCache.confirmButton")}</span>
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       {/* Interface Language */}
       <Card className="gap-4 py-4 shadow-none">

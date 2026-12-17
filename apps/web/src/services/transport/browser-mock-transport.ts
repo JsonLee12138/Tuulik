@@ -108,6 +108,8 @@ import type {
   RecordMessageBehaviorInput,
   RecordMessageBehaviorResult,
   ReportSpamInput,
+  ResetMessageCacheInput,
+  ResetMessageCacheResult,
   ResolveApprovalBatchInput,
   ResolveApprovalBatchResult,
   RestoreMessagesInput,
@@ -2696,6 +2698,18 @@ export class BrowserMockTransport implements TuulikTransport {
       errors,
       acceptedAccounts: targetAccounts.map((acc) => acc.id),
       inProgressAccounts: [],
+    };
+  }
+
+  async resetMessageCache(
+    input: ResetMessageCacheInput = {},
+  ): Promise<ResetMessageCacheResult> {
+    const sync = await this.triggerAccountSync(
+      input.accountId ? { accountId: input.accountId } : {},
+    );
+    return {
+      clearedCheckpoints: Math.max(1, sync.syncedAccounts),
+      sync,
     };
   }
 

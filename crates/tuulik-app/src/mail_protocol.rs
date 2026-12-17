@@ -211,6 +211,7 @@ fn build_html_response(
     Response::builder()
         .status(status)
         .header(header::CONTENT_TYPE, "text/html; charset=utf-8")
+        .header(header::CACHE_CONTROL, "no-store")
         .header("X-Content-Type-Options", "nosniff")
         .header("Referrer-Policy", "no-referrer")
         .header("Content-Security-Policy", csp)
@@ -703,7 +704,7 @@ mod tests {
         );
         bridge.bodies.insert(
             "msg-plain".to_owned(),
-            "<pre>Plain text body</pre>".to_owned(),
+            "<pre>Plain text body https://example.com/plain</pre>".to_owned(),
         );
         bridge.plaintext_ids.insert("msg-plain".to_owned());
 
@@ -727,5 +728,8 @@ mod tests {
         let plain_html =
             String::from_utf8(plain_dark.into_body()).expect("utf8");
         assert!(plain_html.contains("background:#0d0f14;color:#e5e7eb"));
+        assert!(plain_html.contains(
+            "<a href=\"https://example.com/plain\" rel=\"noopener noreferrer\" target=\"_blank\" title=\"https://example.com/plain\">https://example.com/plain</a>"
+        ));
     }
 }

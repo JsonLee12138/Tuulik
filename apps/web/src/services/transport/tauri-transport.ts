@@ -92,6 +92,8 @@ import {
   type RecordMessageBehaviorInput,
   type RecordMessageBehaviorResult,
   type ReportSpamInput,
+  type ResetMessageCacheInput,
+  type ResetMessageCacheResult,
   type ResolveApprovalBatchInput,
   type ResolveApprovalBatchResult,
   type RestoreMessagesInput,
@@ -285,6 +287,17 @@ export class TauriTransport implements TuulikTransport {
         accountId: input.accountId,
         folderRole: input.folderRole,
         fetchOlder: input.fetchOlder,
+      }),
+    );
+  }
+
+  resetMessageCache(
+    input: ResetMessageCacheInput = {},
+  ): Promise<ResetMessageCacheResult> {
+    return this.invoker<ResetMessageCacheResult>(
+      TUULIK_COMMANDS.resetMessageCache,
+      compactArgs({
+        accountId: input.accountId,
       }),
     );
   }

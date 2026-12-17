@@ -797,6 +797,28 @@ impl TuulikService {
         Ok(ListFolderSyncStatesResponseDto { states })
     }
 
+    /// Clear real-folder sync checkpoints (optionally scoped to `account_id`)
+    /// so subsequent sync re-fetches and re-sanitizes cached message HTML
+    /// while preserving `__absent__:` sentinels and triage metadata.
+    pub fn clear_sync_checkpoints(
+        &self,
+        account_id: Option<&str>,
+    ) -> Result<u64, CoreError> {
+        let normalized = match account_id {
+            Some(raw) => {
+                let trimmed = raw.trim();
+                if trimmed.is_empty() {
+                    return Err(CoreError::InvalidInput(
+                        "account_id must not be blank".to_owned(),
+                    ));
+                }
+                Some(trimmed)
+            }
+            None => None,
+        };
+        self.lock_storage()?.clear_sync_checkpoints(normalized)
+    }
+
     /// Render a message's sanitized HTML document for `tuulik-mail://`.
     ///
     /// Always runs the zero-trust sanitizer before returning HTML.

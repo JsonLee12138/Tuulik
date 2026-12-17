@@ -2,10 +2,12 @@
 //!
 //! 100% cross-platform pure Rust (ADR-001):
 //! 1. Runs `ammonia` (`html5ever`) with a strict email HTML whitelist that
-//!    eliminates `<script>`, `<iframe>`, `<object>`, `<embed>`, `<form>`,
-//!    `<input>`, `<button>`, `<svg>`, `<math>`, `<meta>`, `<link>`, `<base>`,
+//!    eliminates `<script>`, `<iframe>`, `<object>`, `<embed>`, `<input>`,
+//!    `<textarea>`, `<select>`, `<svg>`, `<math>`, `<meta>`, `<link>`, `<base>`,
 //!    all `on*` event attributes, and `javascript:` / `vbscript:` URLs while
-//!    preserving parsed `<style>` elements for token-level CSS sanitization.
+//!    unwrapping `<button>`/`<form>` wrappers to preserve safe CTA text and
+//!    links, permitting `<map>`/`<area>` image maps, and preserving parsed
+//!    `<style>` elements for token-level CSS sanitization.
 //! 2. Sanitizes `<style>` blocks and inline `style` attributes via `cssparser`
 //!    (`@import` / `@font-face` / `url()` / `image()` / `expression()` /
 //!    `position` stripped; tracking-pixel hiding classes collected).
@@ -17,8 +19,11 @@
 //!      by removing `src`/`srcset` and rewriting to `data-tuulik-src="<url>"`,
 //!    - allow only safe `https://`, `cid:`, and raster `data:image/*` (never
 //!      `data:image/svg+xml`) when `allow_remote_images = true`,
-//!    - harden external `<a>` tags with `target="_blank"`, `rel="noopener
-//!      noreferrer"`, and native `title` URL previews.
+//!    - normalize `//` and `www.` links to `https://` and harden `<a>` / `<area>`
+//!      tags with `target="_blank"`, `rel="noopener noreferrer"`, and native
+//!      `title` URL previews,
+//!    - auto-linkify bare URLs and email addresses in plain text and non-anchor
+//!      HTML text nodes.
 
 use std::collections::{HashMap, HashSet};
 
@@ -88,13 +93,13 @@ pub fn render_sandboxed_email_document_with_theme(
 }
 
 /// Render a plain-text email body safely as an HTML fragment with full HTML
-/// entity escaping.
+/// entity escaping and auto-linkified external URLs / email addresses.
 pub fn render_plaintext_as_html_fragment(
     body_text: &str,
 ) -> SanitizedHtmlResult {
-    let escaped = escape_html_text(body_text);
+    let linked = linkify_text_to_html(body_text, true);
     let body = format!(
-        "<pre style=\"white-space:pre-wrap;word-break:break-word;font-family:inherit;margin:0\">{escaped}</pre>"
+        "<pre style=\"white-space:pre-wrap;word-break:break-word;font-family:inherit;margin:0\">{linked}</pre>"
     );
     SanitizedHtmlResult {
         html: body,
@@ -185,6 +190,7 @@ fn run_ammonia_whitelist(raw_html: &str) -> String {
         "a",
         "abbr",
         "address",
+        "area",
         "article",
         "aside",
         "b",
@@ -224,6 +230,7 @@ fn run_ammonia_whitelist(raw_html: &str) -> String {
         "kbd",
         "li",
         "main",
+        "map",
         "mark",
         "nav",
         "ol",
@@ -256,8 +263,8 @@ fn run_ammonia_whitelist(raw_html: &str) -> String {
     .collect();
 
     let clean_content_tags: HashSet<&str> = [
-        "script", "svg", "math", "iframe", "object", "embed", "form",
-        "noscript", "template", "applet", "textarea", "select", "button",
+        "script", "svg", "math", "iframe", "object", "embed", "noscript",
+        "template", "applet", "textarea", "select",
     ]
     .into_iter()
     .collect();
@@ -296,7 +303,17 @@ fn run_ammonia_whitelist(raw_html: &str) -> String {
             "style",
             "border",
             "align",
+            "usemap",
             "class",
+        ]
+        .into_iter()
+        .collect(),
+    );
+    tag_attrs.insert("map", ["name", "id", "class"].into_iter().collect());
+    tag_attrs.insert(
+        "area",
+        [
+            "shape", "coords", "href", "alt", "title", "target", "rel", "class",
         ]
         .into_iter()
         .collect(),
@@ -449,16 +466,28 @@ fn postprocess_sanitized_html(
     let mut out = String::with_capacity(html.len());
     let mut remote_image_count = 0_usize;
     let mut stripped_tracking_pixels = 0_usize;
+    let mut anchor_depth = 0_usize;
+    let mut skip_linkify_depth = 0_usize;
 
     let bytes = html.as_bytes();
     let mut i = 0_usize;
     while i < bytes.len() {
         let Some(rel_lt) = html[i..].find('<') else {
-            out.push_str(&html[i..]);
+            push_sanitized_text_segment(
+                &mut out,
+                &html[i..],
+                anchor_depth,
+                skip_linkify_depth,
+            );
             break;
         };
         let lt = i + rel_lt;
-        out.push_str(&html[i..lt]);
+        push_sanitized_text_segment(
+            &mut out,
+            &html[i..lt],
+            anchor_depth,
+            skip_linkify_depth,
+        );
 
         let Some(gt) = find_tag_end(html, lt) else {
             out.push_str(&html[lt..]);
@@ -466,7 +495,19 @@ fn postprocess_sanitized_html(
         };
 
         let raw_tag = &html[lt..=gt];
-        if raw_tag.starts_with("</") || raw_tag.starts_with("<!") {
+        if raw_tag.starts_with("</") {
+            if let Some(close_name) = parse_close_tag_name(raw_tag) {
+                if close_name.eq_ignore_ascii_case("a") {
+                    anchor_depth = anchor_depth.saturating_sub(1);
+                } else if is_skip_linkify_tag(close_name) {
+                    skip_linkify_depth = skip_linkify_depth.saturating_sub(1);
+                }
+            }
+            out.push_str(raw_tag);
+            i = gt + 1;
+            continue;
+        }
+        if raw_tag.starts_with("<!") {
             out.push_str(raw_tag);
             i = gt + 1;
             continue;
@@ -497,6 +538,14 @@ fn postprocess_sanitized_html(
             style_cursor += 1;
             i = next_i;
             continue;
+        }
+
+        if !self_closing {
+            if tag_name == "a" {
+                anchor_depth += 1;
+            } else if is_skip_linkify_tag(&tag_name) {
+                skip_linkify_depth += 1;
+            }
         }
 
         if tag_name.eq_ignore_ascii_case("img") {
@@ -577,6 +626,10 @@ fn process_img_tag(
             if !safe_style.is_empty() {
                 out_attrs.push(("style".to_owned(), safe_style));
             }
+        } else if lower == "usemap" {
+            if let Some(safe_usemap) = sanitize_usemap_attr(v) {
+                out_attrs.push(("usemap".to_owned(), safe_usemap));
+            }
         } else {
             out_attrs.push((lower, v.clone()));
         }
@@ -613,7 +666,8 @@ fn sanitize_non_img_attrs(
     attrs: &[(String, String)],
 ) -> Vec<(String, String)> {
     let mut out = Vec::with_capacity(attrs.len());
-    let is_anchor = tag_name.eq_ignore_ascii_case("a");
+    let is_link_tag = tag_name.eq_ignore_ascii_case("a")
+        || tag_name.eq_ignore_ascii_case("area");
     let mut has_rel = false;
     let mut title_val: Option<String> = None;
     let mut external_href: Option<String> = None;
@@ -637,26 +691,25 @@ fn sanitize_non_img_attrs(
             }
             continue;
         }
-        if is_anchor && lower == "href" {
-            let trimmed = v.trim();
-            if is_safe_link_href(trimmed) {
-                if !trimmed.starts_with('#') {
-                    external_href = Some(trimmed.to_owned());
+        if is_link_tag && lower == "href" {
+            if let Some(normalized) = normalize_safe_link_href(v) {
+                if !normalized.starts_with('#') {
+                    external_href = Some(normalized.clone());
                 }
-                out.push(("href".to_owned(), trimmed.to_owned()));
+                out.push(("href".to_owned(), normalized));
             }
             continue;
         }
-        if is_anchor && lower == "target" {
+        if is_link_tag && lower == "target" {
             continue;
         }
-        if is_anchor && lower == "title" {
+        if is_link_tag && lower == "title" {
             if !v.trim().is_empty() {
                 title_val = Some(v.clone());
             }
             continue;
         }
-        if is_anchor && lower == "rel" {
+        if is_link_tag && lower == "rel" {
             has_rel = true;
             out.push(("rel".to_owned(), "noopener noreferrer".to_owned()));
             continue;
@@ -664,7 +717,7 @@ fn sanitize_non_img_attrs(
         out.push((lower, v.clone()));
     }
 
-    if is_anchor {
+    if is_link_tag {
         if !has_rel {
             out.push(("rel".to_owned(), "noopener noreferrer".to_owned()));
         }
@@ -768,12 +821,408 @@ fn is_safe_inline_img_url(url: &str) -> bool {
     )
 }
 
-fn is_safe_link_href(href: &str) -> bool {
-    let lower = href.to_ascii_lowercase();
-    lower.starts_with("https://")
-        || lower.starts_with("http://")
-        || lower.starts_with("mailto:")
-        || lower.starts_with('#')
+fn sanitize_usemap_attr(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    let name = trimmed.strip_prefix('#')?;
+    if name.is_empty()
+        || !name.chars().all(|ch| {
+            ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-' | '.')
+        })
+    {
+        return None;
+    }
+    Some(trimmed.to_owned())
+}
+
+fn has_safe_http_authority(authority_and_rest: &str) -> bool {
+    let end = authority_and_rest
+        .find(['/', '?', '#'])
+        .unwrap_or(authority_and_rest.len());
+    let authority = &authority_and_rest[..end];
+    !authority.is_empty()
+        && !authority.contains('@')
+        && !authority.contains('\\')
+        && authority.as_bytes()[0].is_ascii_alphanumeric()
+}
+
+fn normalize_safe_link_href(raw: &str) -> Option<String> {
+    let stripped: String = raw
+        .chars()
+        .filter(|ch| !matches!(ch, '\r' | '\n' | '\t'))
+        .collect();
+    let trimmed = stripped.trim();
+    if trimmed.is_empty() || trimmed.chars().any(char::is_control) {
+        return None;
+    }
+
+    if trimmed.starts_with('#') {
+        return Some(trimmed.replace(' ', "%20"));
+    }
+
+    let normalized = if let Some(rest) = trimmed.strip_prefix("//") {
+        if rest.starts_with('/') || rest.starts_with('\\') {
+            return None;
+        }
+        let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+        let authority = &rest[..end];
+        if !has_safe_http_authority(rest) || !authority.contains('.') {
+            return None;
+        }
+        format!("https://{rest}")
+    } else if trimmed
+        .get(..8)
+        .is_some_and(|p| p.eq_ignore_ascii_case("https://"))
+    {
+        let rest = &trimmed[8..];
+        if !has_safe_http_authority(rest) {
+            return None;
+        }
+        format!("https://{rest}")
+    } else if trimmed
+        .get(..7)
+        .is_some_and(|p| p.eq_ignore_ascii_case("http://"))
+    {
+        let rest = &trimmed[7..];
+        if !has_safe_http_authority(rest) {
+            return None;
+        }
+        format!("http://{rest}")
+    } else if trimmed
+        .get(..7)
+        .is_some_and(|p| p.eq_ignore_ascii_case("mailto:"))
+    {
+        let rest = trimmed[7..].trim();
+        if rest.is_empty() {
+            return None;
+        }
+        format!("mailto:{rest}")
+    } else if trimmed
+        .get(..4)
+        .is_some_and(|p| p.eq_ignore_ascii_case("www."))
+    {
+        let rest = &trimmed[4..];
+        let end = trimmed.find(['/', '?', '#']).unwrap_or(trimmed.len());
+        let authority = &trimmed[..end];
+        if !has_safe_http_authority(trimmed)
+            || rest.is_empty()
+            || !rest.as_bytes()[0].is_ascii_alphanumeric()
+            || !authority[4..].contains('.')
+        {
+            return None;
+        }
+        format!("https://{trimmed}")
+    } else {
+        return None;
+    };
+
+    Some(normalized.replace(' ', "%20"))
+}
+
+const fn is_skip_linkify_tag(tag_name: &str) -> bool {
+    tag_name.eq_ignore_ascii_case("code")
+        || tag_name.eq_ignore_ascii_case("kbd")
+        || tag_name.eq_ignore_ascii_case("samp")
+}
+
+fn parse_close_tag_name(raw_tag: &str) -> Option<&str> {
+    let inner = raw_tag.strip_prefix("</")?.strip_suffix('>')?.trim();
+    if inner.is_empty() {
+        return None;
+    }
+    let name_end = inner.find(char::is_whitespace).unwrap_or(inner.len());
+    Some(&inner[..name_end])
+}
+
+fn may_contain_link_candidate(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    bytes.contains(&b'@')
+        || bytes.windows(4).any(|w| {
+            w.eq_ignore_ascii_case(b"http") || w.eq_ignore_ascii_case(b"www.")
+        })
+        || bytes.windows(7).any(|w| w.eq_ignore_ascii_case(b"mailto:"))
+}
+
+fn push_sanitized_text_segment(
+    out: &mut String,
+    segment: &str,
+    anchor_depth: usize,
+    skip_linkify_depth: usize,
+) {
+    if segment.is_empty() {
+        return;
+    }
+    if anchor_depth > 0
+        || skip_linkify_depth > 0
+        || !may_contain_link_candidate(segment)
+    {
+        out.push_str(segment);
+        return;
+    }
+    let unescaped = unescape_html_entities_single_pass(segment);
+    out.push_str(&linkify_text_to_html(&unescaped, false));
+}
+
+fn is_url_token_terminator(ch: char) -> bool {
+    ch.is_whitespace()
+        || ch.is_control()
+        || matches!(
+            ch,
+            '<' | '>'
+                | '"'
+                | '\''
+                | '`'
+                | '，'
+                | '。'
+                | '、'
+                | '；'
+                | '：'
+                | '！'
+                | '？'
+                | '（'
+                | '）'
+                | '【'
+                | '】'
+                | '《'
+                | '》'
+                | '「'
+                | '」'
+                | '『'
+                | '』'
+                | '“'
+                | '”'
+                | '‘'
+                | '’'
+        )
+        || ('\u{3400}'..='\u{4DBF}').contains(&ch)
+        || ('\u{4E00}'..='\u{9FFF}').contains(&ch)
+        || ('\u{F900}'..='\u{FAFF}').contains(&ch)
+        || ('\u{3040}'..='\u{30FF}').contains(&ch)
+}
+
+fn scan_url_token_end(text: &str, start: usize) -> usize {
+    for (offset, ch) in text[start..].char_indices() {
+        if is_url_token_terminator(ch) {
+            return start + offset;
+        }
+    }
+    text.len()
+}
+
+fn trim_trailing_url_punctuation(raw: &str) -> &str {
+    let mut end = raw.len();
+    loop {
+        let slice = &raw[..end];
+        let Some(last_ch) = slice.chars().next_back() else {
+            break;
+        };
+        if matches!(last_ch, '.' | ',' | ';' | ':' | '!' | '?') {
+            end -= last_ch.len_utf8();
+            continue;
+        }
+        let matching_open = match last_ch {
+            ')' => Some('('),
+            ']' => Some('['),
+            '}' => Some('{'),
+            _ => None,
+        };
+        if let Some(open_ch) = matching_open {
+            let opens = slice.chars().filter(|&c| c == open_ch).count();
+            let closes = slice.chars().filter(|&c| c == last_ch).count();
+            if closes > opens {
+                end -= last_ch.len_utf8();
+                continue;
+            }
+        }
+        break;
+    }
+    &raw[..end]
+}
+
+fn is_valid_url_prefix_boundary(text: &str, start: usize) -> bool {
+    let Some(prev) = text[..start].chars().next_back() else {
+        return true;
+    };
+    !prev.is_ascii_alphanumeric()
+}
+
+fn is_valid_www_prefix_boundary(text: &str, start: usize) -> bool {
+    let Some(prev) = text[..start].chars().next_back() else {
+        return true;
+    };
+    !prev.is_ascii_alphanumeric() && !matches!(prev, '.' | '/' | '@')
+}
+
+const fn is_email_local_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'%' | b'+' | b'-')
+}
+
+fn is_valid_email_boundary(text: &str, start: usize) -> bool {
+    let Some(prev) = text[..start].chars().next_back() else {
+        return true;
+    };
+    if prev.is_ascii() {
+        let b = prev as u8;
+        !is_email_local_byte(b) && !matches!(b, b':' | b'/' | b'@')
+    } else {
+        true
+    }
+}
+
+fn match_bare_email_end(text: &str, start: usize) -> Option<usize> {
+    if !is_valid_email_boundary(text, start) {
+        return None;
+    }
+    let bytes = text.as_bytes();
+    let mut local_end = start;
+    while local_end < bytes.len() && is_email_local_byte(bytes[local_end]) {
+        local_end += 1;
+    }
+    if local_end == start || bytes.get(local_end) != Some(&b'@') {
+        return None;
+    }
+    let local = &text[start..local_end];
+    if local.starts_with('.') || local.ends_with('.') || local.contains("..") {
+        return None;
+    }
+    let domain_start = local_end + 1;
+    let mut domain_end = domain_start;
+    while domain_end < bytes.len()
+        && (bytes[domain_end].is_ascii_alphanumeric()
+            || matches!(bytes[domain_end], b'.' | b'-'))
+    {
+        domain_end += 1;
+    }
+    while domain_end > domain_start
+        && matches!(bytes[domain_end - 1], b'.' | b'-')
+    {
+        domain_end -= 1;
+    }
+    let domain = &text[domain_start..domain_end];
+    if domain.is_empty()
+        || !domain.contains('.')
+        || domain.starts_with('.')
+        || domain.starts_with('-')
+        || domain.contains("..")
+    {
+        return None;
+    }
+    let tld = domain.rsplit('.').next()?;
+    if tld.len() < 2 || !tld.bytes().all(|b| b.is_ascii_alphabetic()) {
+        return None;
+    }
+    if text[domain_end..].starts_with('/') {
+        return None;
+    }
+    Some(domain_end)
+}
+
+fn push_escaped_text(out: &mut String, text: &str, escape_quotes: bool) {
+    if escape_quotes {
+        out.push_str(&escape_html_text(text));
+    } else {
+        out.push_str(&escape_html_body_text(text));
+    }
+}
+
+fn emit_link_anchor(
+    out: &mut String,
+    display_text: &str,
+    href: &str,
+    escape_quotes: bool,
+) {
+    let attrs = [
+        ("href".to_owned(), href.to_owned()),
+        ("rel".to_owned(), "noopener noreferrer".to_owned()),
+        ("target".to_owned(), "_blank".to_owned()),
+        ("title".to_owned(), href.to_owned()),
+    ];
+    write_tag(out, "a", &attrs, false);
+    push_escaped_text(out, display_text, escape_quotes);
+    out.push_str("</a>");
+}
+
+fn linkify_text_to_html(text: &str, escape_quotes: bool) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut plain_start = 0_usize;
+    let mut i = 0_usize;
+
+    while i < text.len() {
+        let rest = &text[i..];
+        let is_scheme_prefix = rest
+            .get(..8)
+            .is_some_and(|p| p.eq_ignore_ascii_case("https://"))
+            || rest
+                .get(..7)
+                .is_some_and(|p| p.eq_ignore_ascii_case("http://"))
+            || rest
+                .get(..7)
+                .is_some_and(|p| p.eq_ignore_ascii_case("mailto:"));
+        let is_www_prefix = !is_scheme_prefix
+            && rest
+                .get(..4)
+                .is_some_and(|p| p.eq_ignore_ascii_case("www."));
+
+        if (is_scheme_prefix && is_valid_url_prefix_boundary(text, i))
+            || (is_www_prefix && is_valid_www_prefix_boundary(text, i))
+        {
+            let raw_end = scan_url_token_end(text, i);
+            let candidate = trim_trailing_url_punctuation(&text[i..raw_end]);
+            let candidate_end = i + candidate.len();
+            if let Some(href) = normalize_safe_link_href(candidate) {
+                push_escaped_text(
+                    &mut out,
+                    &text[plain_start..i],
+                    escape_quotes,
+                );
+                emit_link_anchor(&mut out, candidate, &href, escape_quotes);
+                plain_start = candidate_end;
+                i = candidate_end;
+                continue;
+            }
+            // Advance past rejected scheme/host token so e.g. `https://user@evil.com`
+            // is never partially matched as a bare email `user@evil.com`.
+            i = raw_end.max(i + rest.chars().next().map_or(1, char::len_utf8));
+            continue;
+        }
+
+        if let Some(email_end) = match_bare_email_end(text, i) {
+            let email = &text[i..email_end];
+            if let Some(href) =
+                normalize_safe_link_href(&format!("mailto:{email}"))
+            {
+                push_escaped_text(
+                    &mut out,
+                    &text[plain_start..i],
+                    escape_quotes,
+                );
+                emit_link_anchor(&mut out, email, &href, escape_quotes);
+                plain_start = email_end;
+                i = email_end;
+                continue;
+            }
+        }
+
+        if rest.as_bytes()[0] < 0x80 && is_email_local_byte(rest.as_bytes()[0])
+        {
+            while i < text.len()
+                && text.as_bytes()[i] < 0x80
+                && is_email_local_byte(text.as_bytes()[i])
+            {
+                i += 1;
+            }
+            // If immediately followed by `@`, keep moving past `@` since
+            // `match_bare_email_end` already ruled out a valid email at `start`.
+            if i < text.len() && text.as_bytes()[i] == b'@' {
+                i += 1;
+            }
+            continue;
+        }
+
+        i += rest.chars().next().map_or(1, char::len_utf8);
+    }
+
+    push_escaped_text(&mut out, &text[plain_start..], escape_quotes);
+    out
 }
 
 fn find_attr<'a>(attrs: &'a [(String, String)], name: &str) -> Option<&'a str> {
@@ -899,6 +1348,19 @@ fn escape_html_attr(value: &str) -> String {
     out
 }
 
+fn escape_html_body_text(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for ch in value.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
 fn escape_html_text(value: &str) -> String {
     let mut out = String::with_capacity(value.len());
     for ch in value.chars() {
@@ -914,13 +1376,49 @@ fn escape_html_text(value: &str) -> String {
     out
 }
 
+fn unescape_html_entities_single_pass(value: &str) -> String {
+    if !value.contains('&') {
+        return value.to_owned();
+    }
+    let mut out = String::with_capacity(value.len());
+    let mut i = 0_usize;
+    while i < value.len() {
+        let rest = &value[i..];
+        if let Some((decoded, len)) = decode_entity_prefix(rest) {
+            out.push(decoded);
+            i += len;
+        } else if let Some(ch) = rest.chars().next() {
+            out.push(ch);
+            i += ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+    out
+}
+
+fn decode_entity_prefix(rest: &str) -> Option<(char, usize)> {
+    if rest.starts_with("&amp;") {
+        Some(('&', 5))
+    } else if rest.starts_with("&lt;") {
+        Some(('<', 4))
+    } else if rest.starts_with("&gt;") {
+        Some(('>', 4))
+    } else if rest.starts_with("&quot;") {
+        Some(('"', 6))
+    } else if rest.starts_with("&#34;") {
+        Some(('"', 5))
+    } else if rest.starts_with("&#39;") || rest.starts_with("&#x27;") {
+        Some(('\'', if rest.starts_with("&#39;") { 5 } else { 6 }))
+    } else if rest.starts_with("&apos;") {
+        Some(('\'', 6))
+    } else {
+        None
+    }
+}
+
 fn unescape_basic_html_entities(value: &str) -> String {
-    value
-        .replace("&quot;", "\"")
-        .replace("&#34;", "\"")
-        .replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&amp;", "&")
+    unescape_html_entities_single_pass(value)
 }
 
 #[cfg(test)]
@@ -1183,5 +1681,98 @@ mod tests {
         );
         assert!(plain_doc.html.contains("background:#0d0f14;color:#e5e7eb"));
         assert!(plain_doc.html.contains("color-scheme:dark"));
+    }
+
+    #[test]
+    fn linkifies_plaintext_and_html_text_nodes_with_idempotency() {
+        let plain = render_plaintext_as_email_document(
+            "请访问https://example.com/a?x=1&y=2，或 www.tuulik.app/docs。\nSee (https://en.wikipedia.org/wiki/Rust_(programming_language)).\nContact support@example.com or mailto:help@example.com?subject=Hi! <script>alert(1)</script>",
+        );
+        assert!(plain.html.contains(
+            r#"<a href="https://example.com/a?x=1&amp;y=2" rel="noopener noreferrer" target="_blank" title="https://example.com/a?x=1&amp;y=2">https://example.com/a?x=1&amp;y=2</a>"#
+        ));
+        assert!(plain.html.contains(
+            r#"<a href="https://www.tuulik.app/docs" rel="noopener noreferrer" target="_blank" title="https://www.tuulik.app/docs">www.tuulik.app/docs</a>"#
+        ));
+        assert!(plain.html.contains(
+            r#"<a href="https://en.wikipedia.org/wiki/Rust_(programming_language)" rel="noopener noreferrer" target="_blank" title="https://en.wikipedia.org/wiki/Rust_(programming_language)">https://en.wikipedia.org/wiki/Rust_(programming_language)</a>"#
+        ));
+        assert!(plain.html.contains(
+            r#"<a href="mailto:support@example.com" rel="noopener noreferrer" target="_blank" title="mailto:support@example.com">support@example.com</a>"#
+        ));
+        assert!(plain.html.contains(
+            r#"<a href="mailto:help@example.com?subject=Hi" rel="noopener noreferrer" target="_blank" title="mailto:help@example.com?subject=Hi">mailto:help@example.com?subject=Hi</a>"#
+        ));
+        assert!(plain.html.contains("&lt;script&gt;alert(1)&lt;/script&gt;"));
+
+        let html = r#"
+            <p>访问 https://example.com/go?a=1&amp;b=2 查看详情</p>
+            <p>现有链接：<a href="https://tuulik.app">support@tuulik.app</a></p>
+            <p>代码跳过：<code>https://skip.example.com</code></p>
+            <p>勿拆钓鱼：https://google.com@evil.com/phish</p>
+        "#;
+        let first = sanitize_email_html(html, true);
+        assert!(first.html.contains(
+            r#"<a href="https://example.com/go?a=1&amp;b=2" rel="noopener noreferrer" target="_blank" title="https://example.com/go?a=1&amp;b=2">https://example.com/go?a=1&amp;b=2</a>"#
+        ));
+        assert!(first.html.contains(
+            r#"<a href="https://tuulik.app" rel="noopener noreferrer" target="_blank" title="https://tuulik.app">support@tuulik.app</a>"#
+        ));
+        assert!(first.html.contains("<code>https://skip.example.com</code>"));
+        assert!(!first.html.contains("mailto:google.com@evil.com"));
+        assert!(!first.html.contains(r#"href="https://google.com@evil.com"#));
+
+        let second = sanitize_email_html(&first.html, true);
+        assert_eq!(second.html, first.html);
+    }
+
+    #[test]
+    fn normalizes_protocol_relative_www_whitespace_button_form_and_imagemaps() {
+        let html = r##"
+            <a href="//cdn.example.com/landing?x=1">ProtocolRelative</a>
+            <a href="www.example.com/deals">SchemelessWww</a>
+            <a href="https://example.com/a&#10;b?q=hello world">WrappedHref</a>
+            <a href="///etc/passwd">SlashSlashSlash</a>
+            <a href="//\evil.com">BackslashAuth</a>
+            <a href="https://user@evil.com/login">Userinfo</a>
+            <a href="https://example.com/cta"><button type="button">Verify Now</button></a>
+            <button><a href="https://example.com/inner">Inner CTA</a></button>
+            <form action="https://evil.test/submit"><input name="pw"><a href="https://example.com/ok">FormLink</a></form>
+            <img src="https://cdn.example.com/map.png" usemap="#promo-map" alt="Map">
+            <img src="https://cdn.example.com/bad.png" usemap="javascript:alert(1)" alt="BadMap">
+            <map name="promo-map">
+                <area shape="rect" coords="0,0,100,50" href="https://example.com/area1" alt="Area1">
+                <area shape="rect" coords="0,50,100,100" href="javascript:alert(1)" alt="BadArea">
+            </map>
+        "##;
+        let res = sanitize_email_html(html, true);
+        let lower = res.html.to_ascii_lowercase();
+
+        assert!(
+            res.html
+                .contains(r#"href="https://cdn.example.com/landing?x=1""#)
+        );
+        assert!(res.html.contains(r#"href="https://www.example.com/deals""#));
+        assert!(
+            res.html
+                .contains(r#"href="https://example.com/ab?q=hello%20world""#)
+        );
+        assert!(!res.html.contains("///etc/passwd"));
+        assert!(!res.html.contains(r#"href="//\evil.com"#));
+        assert!(!res.html.contains(r#"href="https://user@evil.com/login"#));
+        assert!(res.html.contains(r#"<a href="https://example.com/cta" rel="noopener noreferrer" target="_blank" title="https://example.com/cta">Verify Now</a>"#));
+        assert!(res.html.contains(r#"<a href="https://example.com/inner" rel="noopener noreferrer" target="_blank" title="https://example.com/inner">Inner CTA</a>"#));
+        assert!(res.html.contains(r#"<a href="https://example.com/ok" rel="noopener noreferrer" target="_blank" title="https://example.com/ok">FormLink</a>"#));
+        assert!(!lower.contains("<button"));
+        assert!(!lower.contains("<form"));
+        assert!(!lower.contains("<input"));
+        assert!(res.html.contains(r##"usemap="#promo-map""##));
+        assert!(!res.html.contains("usemap=\"javascript:"));
+        assert!(res.html.contains(r#"<map name="promo-map">"#));
+        assert!(res.html.contains(r#"<area shape="rect" coords="0,0,100,50" href="https://example.com/area1" alt="Area1" rel="noopener noreferrer" target="_blank" title="https://example.com/area1">"#));
+        assert!(!lower.contains("javascript:alert"));
+
+        let second = sanitize_email_html(&res.html, true);
+        assert_eq!(second.html, res.html);
     }
 }

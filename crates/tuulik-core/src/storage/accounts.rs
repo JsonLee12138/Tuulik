@@ -705,6 +705,30 @@ impl Storage {
         Ok(())
     }
 
+    /// Delete persisted real-folder sync checkpoints (preserving
+    /// `__absent__:<role>` folder sentinels) so the next sync re-fetches and
+    /// re-sanitizes cached email bodies without touching messages or triage.
+    pub fn clear_sync_checkpoints(
+        &self,
+        account_id: Option<&str>,
+    ) -> Result<u64, CoreError> {
+        let deleted =
+            match super::messages::normalize_optional_account_id(account_id) {
+                Some(acc_id) => self.conn.execute(
+                    "DELETE FROM sync_checkpoints
+                     WHERE account_id = ?1
+                       AND folder NOT LIKE '__absent__:%'",
+                    params![acc_id],
+                )?,
+                None => self.conn.execute(
+                    "DELETE FROM sync_checkpoints
+                     WHERE folder NOT LIKE '__absent__:%'",
+                    [],
+                )?,
+            };
+        Ok(u64::try_from(deleted).unwrap_or(u64::MAX))
+    }
+
     /// Query persisted folder sync/backfill states, optionally scoped to
     /// `account_id`.
     ///

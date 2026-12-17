@@ -1333,6 +1333,10 @@ mod tests {
             assert!(raw.contains("\"minWidth\": 960"));
             assert!(raw.contains("\"minHeight\": 640"));
             assert!(raw.contains("\"resizable\": true"));
+            // Omitting `"create": false` lets Tauri auto-create `"main"`
+            // before `setup()`, skipping `build_main_window` hooks
+            // (`on_navigation` / `on_new_window`).
+            assert!(raw.contains("\"create\": false"));
         }
     }
 

@@ -36,7 +36,8 @@ use tuulik_core::{
     ProbeAcpConnectionResponseDto, ProbeAiSlotRequest, ProbeAiSlotResponseDto,
     ProviderDetectionDto, ReauthorizeAccountRequest,
     RecordMessageBehaviorRequest, RecordMessageBehaviorResponseDto,
-    RenderedMessageHtmlDto, ReportSpamRequest, ResolveApprovalBatchRequest,
+    RenderedMessageHtmlDto, ReportSpamRequest, ResetMessageCacheRequest,
+    ResetMessageCacheResponseDto, ResolveApprovalBatchRequest,
     ResolveApprovalBatchResponseDto, RestoreMessagesRequest,
     RollbackDistillationRunResponseDto, RulesListResponseDto,
     RunDistillationRequest, SaveApprovalPolicyRequest, SaveComposeDraftRequest,
@@ -135,6 +136,13 @@ pub trait DaemonBridge: Send + Sync + fmt::Debug {
         req: &TriggerAccountSyncRequest,
     ) -> Result<TriggerSyncResponseDto, String> {
         self.trigger_account_sync(req.account_id.as_deref())
+    }
+    fn reset_message_cache(
+        &self,
+        req: &ResetMessageCacheRequest,
+    ) -> Result<ResetMessageCacheResponseDto, String> {
+        let _ = req;
+        Err("reset_message_cache is not supported by this bridge".to_owned())
     }
     fn list_folder_sync_states(
         &self,
@@ -719,6 +727,15 @@ impl DaemonBridge for LiveDaemonBridge {
     ) -> Result<TriggerSyncResponseDto, String> {
         self.execute_isolated(DEFAULT_SYNC_IPC_TIMEOUT, |client| {
             client.trigger_account_sync_request(req)
+        })
+    }
+
+    fn reset_message_cache(
+        &self,
+        req: &ResetMessageCacheRequest,
+    ) -> Result<ResetMessageCacheResponseDto, String> {
+        self.execute_isolated(DEFAULT_SYNC_IPC_TIMEOUT, |client| {
+            client.reset_message_cache(req)
         })
     }
 

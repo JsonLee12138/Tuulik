@@ -2,6 +2,17 @@
 
 All notable changes to Tuulik are documented in this file.
 
+## [1.2.1] - 2026-12-17
+
+### Fixes
+
+- Add `"create": false` to `packaging/tauri/tauri.dev.conf.json` and `packaging/tauri/tauri.stable.conf.json` so bundled desktop builds do not auto-create `main` before `build_main_window` attaches `on_navigation` and `on_new_window` external-link interception hooks.
+- Expand zero-script email link detection and normalization across HTML and plain-text views (protocol-relative `//`, `www.` domains, bare URLs and email addresses in text nodes, `href` whitespace cleanup, `<button>`/`<form>` wrapper preservation, `<map>`/`<area>` image maps, clickable plain-text reader links, and `Cache-Control: no-store` on `tuulik-mail://`).
+
+### Features
+
+- Add a "Clear Message Cache & Resync" (`reset_message_cache`) action in General Settings to reset sync checkpoints (preserving `__absent__:` sentinels and triage metadata) and re-fetch/re-sanitize cached emails on demand.
+
 ## [1.2.0] - 2026-12-16
 
 ### Features

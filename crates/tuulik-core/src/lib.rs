@@ -146,6 +146,7 @@ pub use dto::{
     NewRule, NewUserProfilePrompt, OAuthLoginStatus, ProbeAiSlotRequest,
     ProbeAiSlotResponseDto, ProviderDetectionDto, ReauthorizeAccountRequest,
     RenderMessageHtmlRequest, RenderedMessageHtmlDto, ReportSpamRequest,
+    ResetMessageCacheRequest, ResetMessageCacheResponseDto,
     RestoreMessagesRequest, SaveComposeDraftRequest, SaveCredentialRequest,
     SearchMessagesRequest, SendMailRequest, SendMailResponseDto,
     SetAutostartEnabledRequest, SetMessageStarredRequest,

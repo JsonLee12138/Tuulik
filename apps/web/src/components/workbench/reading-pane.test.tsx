@@ -574,4 +574,69 @@ describe("ReadingPane (Phase 2 Sandboxed Reader)", () => {
 
     expect(await screen.findByText("VIP 客户")).toBeInTheDocument();
   });
+
+  it("linkifies bare URLs and emails in plain-text view and routes clicks to external link confirmation", async () => {
+    const user = userEvent.setup();
+    window.localStorage.removeItem("tuulik.externalLinkAction");
+    const { subscribeExternalLinkRequested } = await import(
+      "@/lib/external-link-preference"
+    );
+    const requestedUrls: string[] = [];
+    const unsubscribe = subscribeExternalLinkRequested((url) => {
+      requestedUrls.push(url);
+    });
+
+    const base = createDefaultMockMessages();
+    const first = base[0];
+    if (!first) {
+      throw new Error("missing default mock message");
+    }
+    const transport = new BrowserMockTransport({
+      messages: base.map((msg, idx) =>
+        idx === 0
+          ? {
+              ...msg,
+              bodyText:
+                "请打开 https://example.com/reset-pw 或联系 help@tuulik.app。",
+            }
+          : msg,
+      ),
+    });
+
+    try {
+      render(
+        <AppProviders
+          queryClient={createTestQueryClient()}
+          transport={transport}
+          defaultThemePreference="light"
+          defaultLanguage="zh-CN"
+        >
+          <ReadingPane
+            messageId={first.id}
+            categoriesById={CATEGORIES_BY_ID}
+            onToggleRead={vi.fn()}
+          />
+        </AppProviders>,
+      );
+
+      await user.click(await screen.findByRole("button", { name: "纯文本" }));
+      const urlLink = await screen.findByRole("link", {
+        name: "https://example.com/reset-pw",
+      });
+      const emailLink = screen.getByRole("link", {
+        name: "help@tuulik.app",
+      });
+      expect(emailLink).toHaveAttribute("href", "mailto:help@tuulik.app");
+
+      await user.click(urlLink);
+      await user.click(emailLink);
+
+      expect(requestedUrls).toEqual([
+        "https://example.com/reset-pw",
+        "mailto:help@tuulik.app",
+      ]);
+    } finally {
+      unsubscribe();
+    }
+  });
 });

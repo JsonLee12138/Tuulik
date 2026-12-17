@@ -188,6 +188,22 @@
         }
       }
     },
+    "messageCache": {
+      "title": "邮件渲染缓存与重同步",
+      "description": "重置本地文件夹同步水位并重新拉取邮件正文，用于刷新旧邮件的 HTML 清洗结果与链接识别。",
+      "actionTitle": "清理邮件渲染缓存",
+      "actionDescription": "不会删除账号、密钥、AI 分类、规则、草稿或操作审计记录。",
+      "triggerButton": "清理缓存并重新同步",
+      "confirmTitle": "确认清理邮件渲染缓存？",
+      "confirmDescription": "将清空各邮箱文件夹的本地同步水位并立即从服务器重新拉取邮件正文。",
+      "confirmPreservedNote": "您的账号授权、本地密钥、AI 分拣分类、L0 规则、草稿箱与审计日志均会完整保留；邮件数量较多时重新同步可能需要数秒至数十秒。",
+      "cancelButton": "取消",
+      "confirmButton": "确认清理并同步",
+      "toastSuccessTitle": "已清理邮件缓存并触发重同步",
+      "toastSuccessDesc": "已重置 {{count}} 个同步检查点，正在使用最新渲染规则刷新邮件正文。",
+      "toastErrorTitle": "清理邮件缓存失败",
+      "toastErrorFallback": "重置邮件缓存或触发同步失败，请稍后重试。"
+    },
     "onboarding": {
       "title": "基础教程与新手引导",
       "description": "快速了解多账号接入、风铃分级分类、一键智能整理与全局快捷键。",

@@ -212,6 +212,15 @@ export interface TriggerAccountSyncResult {
   inProgressAccounts?: string[];
 }
 
+export interface ResetMessageCacheInput {
+  accountId?: string;
+}
+
+export interface ResetMessageCacheResult {
+  clearedCheckpoints: number;
+  sync: TriggerAccountSyncResult;
+}
+
 export interface FolderSyncState {
   accountId: string;
   folderRole: SyncFolderRole;
@@ -1503,6 +1512,7 @@ export const TUULIK_COMMANDS = {
   uninstallMcpIntegration: "uninstall_mcp_integration",
   openExternalUrl: "open_external_url",
   copyExternalUrl: "copy_external_url",
+  resetMessageCache: "reset_message_cache",
 } as const;
 
 export type TuulikCommandName = (typeof TUULIK_COMMANDS)[keyof typeof TUULIK_COMMANDS];
@@ -1528,6 +1538,7 @@ export interface TuulikTransport {
   detectMailProvider(input: DetectMailProviderInput): Promise<ProviderDetection>;
   createAccount(input: CreateAccountInput): Promise<AccountSummary>;
   triggerAccountSync(input?: TriggerAccountSyncInput): Promise<TriggerAccountSyncResult>;
+  resetMessageCache?(input?: ResetMessageCacheInput): Promise<ResetMessageCacheResult>;
   listMessages(input?: ListMessagesInput): Promise<ListMessagesResult>;
   searchMessages(input: SearchMessagesInput): Promise<MessageSearchHit[]>;
   getMessageDetail(input: GetMessageDetailInput): Promise<MessageDetail>;

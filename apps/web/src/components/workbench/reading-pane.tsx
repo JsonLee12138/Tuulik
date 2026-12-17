@@ -39,6 +39,8 @@ import {
   QuickReplyComposer,
   type QuickReplyLaunchIntent,
 } from "./quick-reply-composer";
+import { requestExternalLinkAction } from "@/lib/external-link-preference";
+import { tokenizePlainTextLinks } from "@/lib/linkify-plain-text";
 import { useAutoLoadRemoteImages } from "@/lib/remote-images-preference";
 import { toast } from "@/components/ui/toast";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
@@ -259,6 +261,11 @@ export function ReadingPane({
       currentLocale,
     );
   }, [detail, useDirectSanitizedSrc, resolvedTheme, allowRemoteImages, currentLocale]);
+
+  const plainTextSegments = useMemo(
+    () => (detail ? tokenizePlainTextLinks(detail.bodyText) : []),
+    [detail],
+  );
 
   const setRemoteImagesForCurrentMessage = (allow: boolean) => {
     if (!detail) {
@@ -957,7 +964,25 @@ export function ReadingPane({
         <ScrollArea className="min-h-0 flex-1 bg-background">
           <div className="max-w-3xl px-6 py-5">
             <pre className="whitespace-pre-wrap break-words font-sans text-sm leading-7 text-foreground">
-              {detail.bodyText}
+              {plainTextSegments.map((segment, index) =>
+                segment.kind === "link" ? (
+                  <a
+                    key={`${index}-${segment.href}`}
+                    href={segment.href}
+                    rel="noopener noreferrer"
+                    title={segment.href}
+                    onClick={(event) => {
+                      event.preventDefault();
+                      requestExternalLinkAction(segment.href);
+                    }}
+                    className="text-primary underline decoration-primary/50 underline-offset-2 hover:decoration-primary"
+                  >
+                    {segment.text}
+                  </a>
+                ) : (
+                  segment.text
+                ),
+              )}
             </pre>
           </div>
         </ScrollArea>

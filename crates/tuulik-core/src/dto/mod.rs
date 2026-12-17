@@ -740,6 +740,23 @@ pub struct TriggerSyncResponseDto {
     pub in_progress_accounts: Vec<String>,
 }
 
+/// Request payload for `reset_message_cache`: clears persisted real-folder
+/// sync checkpoints so the next sync re-fetches and re-sanitizes messages.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResetMessageCacheRequest {
+    #[serde(default)]
+    pub account_id: Option<String>,
+}
+
+/// Response payload for `reset_message_cache`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResetMessageCacheResponseDto {
+    pub cleared_checkpoints: u64,
+    pub sync: TriggerSyncResponseDto,
+}
+
 /// Sync/backfill checkpoint state for a single `(account_id, folder_role)`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

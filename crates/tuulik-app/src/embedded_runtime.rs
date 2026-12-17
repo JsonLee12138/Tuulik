@@ -38,7 +38,8 @@ use tuulik_core::{
     PlanCleanupRequest, ProbeAcpConnectionResponseDto, ProbeAiSlotRequest,
     ProbeAiSlotResponseDto, ProviderDetectionDto, ReauthorizeAccountRequest,
     RecordMessageBehaviorRequest, RecordMessageBehaviorResponseDto,
-    RenderedMessageHtmlDto, ReportSpamRequest, ResolveApprovalBatchRequest,
+    RenderedMessageHtmlDto, ReportSpamRequest, ResetMessageCacheRequest,
+    ResetMessageCacheResponseDto, ResolveApprovalBatchRequest,
     ResolveApprovalBatchResponseDto, RestoreMessagesRequest,
     RollbackDistillationRunResponseDto, RulesListResponseDto,
     RunDistillationRequest, SaveApprovalPolicyRequest, SaveComposeDraftRequest,
@@ -301,6 +302,15 @@ impl DaemonBridge for EmbeddedDaemonBridge {
     ) -> Result<TriggerSyncResponseDto, String> {
         self.dispatcher
             .trigger_account_sync_request(req)
+            .map_err(|err| err.to_string())
+    }
+
+    fn reset_message_cache(
+        &self,
+        req: &ResetMessageCacheRequest,
+    ) -> Result<ResetMessageCacheResponseDto, String> {
+        self.dispatcher
+            .reset_message_cache(req)
             .map_err(|err| err.to_string())
     }
 

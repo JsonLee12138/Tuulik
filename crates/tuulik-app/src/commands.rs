@@ -45,20 +45,20 @@ use tuulik_core::{
     ProbeAcpConnectionResponseDto, ProbeAiSlotRequest, ProbeAiSlotResponseDto,
     ProviderDetectionDto, ReauthorizeAccountRequest,
     RecordMessageBehaviorRequest, RecordMessageBehaviorResponseDto,
-    ReportSpamRequest, ResolveApprovalBatchRequest,
-    ResolveApprovalBatchResponseDto, RestoreMessagesRequest,
-    RollbackDistillationRunResponseDto, RulesListResponseDto,
-    RunDistillationRequest, SaveApprovalPolicyRequest, SaveComposeDraftRequest,
-    SaveCredentialRequest, SearchMessagesRequest, SendMailRequest,
-    SendMailResponseDto, SendQuickReplyRequest, SendQuickReplyResponseDto,
-    SetMessageStarredRequest, SetMessageStarredResponseDto,
-    StartOAuthLoginRequest, StartOAuthLoginResponseDto,
-    TestAccountConnectionRequest, TestAccountConnectionResponseDto,
-    TestAcpEventRequest, TestAcpEventResponseDto, TraySyncSummaryDto,
-    TriageAllMessagesRequest, TriageAllMessagesResponseDto, TriageMarkScope,
-    TriggerAccountSyncRequest, TriggerSyncResponseDto,
-    UndoAuditActionResponseDto, UnsubscribeSenderResponseDto,
-    UpdateAccountRequest, UpdateCategoryRequest,
+    ReportSpamRequest, ResetMessageCacheRequest, ResetMessageCacheResponseDto,
+    ResolveApprovalBatchRequest, ResolveApprovalBatchResponseDto,
+    RestoreMessagesRequest, RollbackDistillationRunResponseDto,
+    RulesListResponseDto, RunDistillationRequest, SaveApprovalPolicyRequest,
+    SaveComposeDraftRequest, SaveCredentialRequest, SearchMessagesRequest,
+    SendMailRequest, SendMailResponseDto, SendQuickReplyRequest,
+    SendQuickReplyResponseDto, SetMessageStarredRequest,
+    SetMessageStarredResponseDto, StartOAuthLoginRequest,
+    StartOAuthLoginResponseDto, TestAccountConnectionRequest,
+    TestAccountConnectionResponseDto, TestAcpEventRequest,
+    TestAcpEventResponseDto, TraySyncSummaryDto, TriageAllMessagesRequest,
+    TriageAllMessagesResponseDto, TriageMarkScope, TriggerAccountSyncRequest,
+    TriggerSyncResponseDto, UndoAuditActionResponseDto,
+    UnsubscribeSenderResponseDto, UpdateAccountRequest, UpdateCategoryRequest,
     UpdateUserProfilePromptRequest, UpdateUserProfilePromptResponseDto,
     Urgency,
 };
@@ -865,6 +865,22 @@ pub async fn trigger_account_sync(
     let bridge = state.bridge.clone();
     run_blocking_ipc(bridge, move |b| b.trigger_account_sync_request(&req))
         .await
+}
+
+/// Clear real-folder sync checkpoints and immediately trigger re-sync so
+/// cached message HTML bodies are refreshed with the latest sanitizer.
+#[tauri::command]
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "Tauri command macro injects arguments and tauri::State by value"
+)]
+pub async fn reset_message_cache(
+    state: State<'_, AppState>,
+    account_id: Option<String>,
+) -> Result<ResetMessageCacheResponseDto, String> {
+    let req = ResetMessageCacheRequest { account_id };
+    let bridge = state.bridge.clone();
+    run_blocking_ipc(bridge, move |b| b.reset_message_cache(&req)).await
 }
 
 /// PR 0 contract entry: `list_folder_sync_states`.

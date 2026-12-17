@@ -21,6 +21,8 @@ import type {
   MessageFolderRole,
   MessageSearchHit,
   ReportSpamInput,
+  ResetMessageCacheInput,
+  ResetMessageCacheResult,
   RestoreMessagesInput,
   SaveComposeDraftInput,
   SearchMessagesInput,
@@ -306,6 +308,40 @@ export function useTriggerAccountSync() {
       ) {
         return;
       }
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: tuulikQueryKeys.accounts() }),
+        queryClient.invalidateQueries({ queryKey: tuulikQueryKeys.categories() }),
+        queryClient.invalidateQueries({ queryKey: tuulikQueryKeys.folderCountsAll() }),
+        queryClient.invalidateQueries({
+          queryKey: tuulikQueryKeys.folderSyncStatesAll(),
+        }),
+        queryClient.invalidateQueries({ queryKey: tuulikQueryKeys.messages() }),
+        queryClient.invalidateQueries({ queryKey: tuulikQueryKeys.daemonStatus() }),
+      ]);
+    },
+  });
+}
+
+export function useResetMessageCache() {
+  const transport = useTuulikTransport();
+  const queryClient = useQueryClient();
+
+  return useMutation<
+    ResetMessageCacheResult,
+    Error,
+    ResetMessageCacheInput | undefined
+  >({
+    mutationFn: async (input) => {
+      if (!transport.resetMessageCache) {
+        throw new Error("resetMessageCache is unavailable in this transport");
+      }
+      try {
+        return await transport.resetMessageCache(input);
+      } catch (error) {
+        throw new Error(formatUserFacingSyncError(error));
+      }
+    },
+    onSuccess: async () => {
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: tuulikQueryKeys.accounts() }),
         queryClient.invalidateQueries({ queryKey: tuulikQueryKeys.categories() }),

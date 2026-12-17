@@ -2994,3 +2994,90 @@ async fn detect_mail_provider_and_start_oauth_login_respect_provider_and_account
     assert_eq!(seen[0].email_hint.as_deref(), Some("lijunsong2@gmail.com"));
     drop(seen);
 }
+
+#[test]
+fn reset_message_cache_clears_real_checkpoints_preserves_absent_and_triggers_sync()
+ {
+    use tempfile::TempDir;
+    use tuulik_core::{
+        AuthMode, CreateAccountRequest, ResetMessageCacheRequest,
+        SyncCheckpointRecord,
+    };
+
+    use crate::{DaemonConfig, DaemonServer, IpcClient};
+
+    let temp = TempDir::new().expect("tempdir");
+    let config = DaemonConfig::for_data_dir(temp.path().to_path_buf())
+        .with_file_root_key()
+        .with_supervisor_enabled(false);
+    let server = DaemonServer::start(config).expect("start daemon server");
+    let mut client = IpcClient::connect_from_data_dir(
+        server.endpoint(),
+        server.data_dir(),
+        "test-client",
+    )
+    .expect("connect ipc");
+    let acc = client
+        .create_account(&CreateAccountRequest {
+            email: "cache-reset@example.com".to_owned(),
+            display_name: "Cache Reset".to_owned(),
+            provider_id: Some("custom".to_owned()),
+            auth_mode: AuthMode::BasicTls,
+            imap_host: Some("imap.example.com".to_owned()),
+            imap_port: Some(993),
+            smtp_host: Some("smtp.example.com".to_owned()),
+            smtp_port: Some(465),
+            secret: "pw".to_owned(),
+        })
+        .expect("create account");
+
+    server
+        .service()
+        .upsert_sync_checkpoint(&SyncCheckpointRecord {
+            account_id: acc.id.clone(),
+            folder: "INBOX".to_owned(),
+            uid_validity: Some(1),
+            highest_modseq: Some(2),
+            last_seen_uid: 10,
+            updated_at: 1_700_000_000,
+            initial_sync_completed: true,
+            backfill_oldest_uid: Some(1),
+            backfill_target_uid: Some(0),
+        })
+        .expect("inbox cp");
+    server
+        .service()
+        .upsert_sync_checkpoint(&SyncCheckpointRecord {
+            account_id: acc.id.clone(),
+            folder: "__absent__:spam".to_owned(),
+            uid_validity: None,
+            highest_modseq: None,
+            last_seen_uid: 0,
+            updated_at: 1_700_000_001,
+            initial_sync_completed: true,
+            backfill_oldest_uid: None,
+            backfill_target_uid: Some(0),
+        })
+        .expect("absent cp");
+
+    let resp = client
+        .reset_message_cache(&ResetMessageCacheRequest { account_id: None })
+        .expect("reset_message_cache ipc");
+    assert_eq!(resp.cleared_checkpoints, 1);
+
+    assert!(
+        server
+            .service()
+            .get_sync_checkpoint(&acc.id, "INBOX")
+            .expect("query inbox")
+            .is_none()
+    );
+    assert!(
+        server
+            .service()
+            .get_sync_checkpoint(&acc.id, "__absent__:spam")
+            .expect("query absent")
+            .is_some()
+    );
+    server.shutdown();
+}

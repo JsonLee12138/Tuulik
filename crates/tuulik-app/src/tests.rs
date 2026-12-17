@@ -88,6 +88,7 @@ fn tauri_conf_preserves_day1_dev_url_frontend_dist_and_strict_csp() {
     let parsed: Value = serde_json::from_str(raw).expect("valid json");
     assert_eq!(parsed["build"]["devUrl"], "http://localhost:1420");
     assert_eq!(parsed["build"]["frontendDist"], "../../apps/web/dist");
+    assert_eq!(parsed["app"]["windows"][0]["create"], Value::Bool(false));
 
     let csp = parsed["app"]["security"]["csp"]
         .as_str()
@@ -2475,5 +2476,84 @@ fn copy_external_url_with_state_validates_and_copies_safe_urls_only() {
             "https://example.com/reset?token=1",
             "mailto:support@example.com",
         ]
+    );
+}
+
+#[test]
+fn embedded_bridge_reset_message_cache_clears_checkpoints_preserving_absent() {
+    use tuulik_core::{
+        AuthMode, CreateAccountRequest, ResetMessageCacheRequest,
+        SyncCheckpointRecord,
+    };
+
+    use crate::embedded_runtime::EmbeddedDaemonBridge;
+
+    let dir = TempDir::new().expect("tempdir");
+    let config = DaemonConfig::for_data_dir(dir.path().to_path_buf())
+        .with_file_root_key()
+        .with_supervisor_enabled(false);
+    let bridge = EmbeddedDaemonBridge::start(config).expect("boot embedded");
+
+    let acc = bridge
+        .create_account(&CreateAccountRequest {
+            email: "app-cache-reset@example.com".to_owned(),
+            display_name: "App Cache Reset".to_owned(),
+            provider_id: Some("custom".to_owned()),
+            auth_mode: AuthMode::BasicTls,
+            imap_host: Some("imap.example.com".to_owned()),
+            imap_port: Some(993),
+            smtp_host: Some("smtp.example.com".to_owned()),
+            smtp_port: Some(465),
+            secret: "pw".to_owned(),
+        })
+        .expect("create account");
+
+    bridge
+        .service()
+        .upsert_sync_checkpoint(&SyncCheckpointRecord {
+            account_id: acc.id.clone(),
+            folder: "INBOX".to_owned(),
+            uid_validity: Some(1),
+            highest_modseq: Some(2),
+            last_seen_uid: 10,
+            updated_at: 1_700_000_000,
+            initial_sync_completed: true,
+            backfill_oldest_uid: Some(1),
+            backfill_target_uid: Some(0),
+        })
+        .expect("inbox cp");
+    bridge
+        .service()
+        .upsert_sync_checkpoint(&SyncCheckpointRecord {
+            account_id: acc.id.clone(),
+            folder: "__absent__:spam".to_owned(),
+            uid_validity: None,
+            highest_modseq: None,
+            last_seen_uid: 0,
+            updated_at: 1_700_000_001,
+            initial_sync_completed: true,
+            backfill_oldest_uid: None,
+            backfill_target_uid: Some(0),
+        })
+        .expect("absent cp");
+
+    let resp = bridge
+        .reset_message_cache(&ResetMessageCacheRequest { account_id: None })
+        .expect("reset_message_cache");
+    assert_eq!(resp.cleared_checkpoints, 1);
+
+    assert!(
+        bridge
+            .service()
+            .get_sync_checkpoint(&acc.id, "INBOX")
+            .expect("query inbox")
+            .is_none()
+    );
+    assert!(
+        bridge
+            .service()
+            .get_sync_checkpoint(&acc.id, "__absent__:spam")
+            .expect("query absent")
+            .is_some()
     );
 }
