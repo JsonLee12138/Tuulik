@@ -695,8 +695,12 @@ async fn qq_concurrency_cap_coordinates_idle_and_concurrent_syncs_without_deadlo
 async fn imap_idle_manual_sync_interrupt_rejects_partial_buffered_line() {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let addr = listener.local_addr().expect("addr");
+    let (partial_sent_tx, partial_sent_rx) = tokio::sync::oneshot::channel();
+    let (test_done_tx, test_done_rx) = tokio::sync::oneshot::channel::<()>();
 
     tokio::spawn(async move {
+        let mut partial_sent_tx = Some(partial_sent_tx);
+        let mut test_done_rx = Some(test_done_rx);
         if let Ok((stream, _)) = listener.accept().await {
             let mut reader = BufReader::new(stream);
             let _ = reader.get_mut().write_all(b"* OK Ready\r\n").await;
@@ -718,11 +722,16 @@ async fn imap_idle_manual_sync_interrupt_rejects_partial_buffered_line() {
                         .await;
                 } else if upper.contains("IDLE") {
                     // Send continuation, then a partial (no `\n`) line so
-                    // client's `raw_buf` becomes non-empty before interrupt.
+                    // client's buffer becomes non-empty before interrupt.
                     let _ = reader.get_mut().write_all(b"+ idling\r\n").await;
                     let _ = reader.get_mut().write_all(b"* 5 EXI").await;
                     let _ = reader.get_mut().flush().await;
-                    tokio::time::sleep(Duration::from_secs(2)).await;
+                    if let Some(tx) = partial_sent_tx.take() {
+                        let _ = tx.send(());
+                    }
+                    if let Some(rx) = test_done_rx.take() {
+                        let _ = rx.await;
+                    }
                     break;
                 } else {
                     let _ = reader
@@ -748,6 +757,7 @@ async fn imap_idle_manual_sync_interrupt_rejects_partial_buffered_line() {
 
     let (tx, mut rx) = mpsc::channel(2);
     tokio::spawn(async move {
+        let _ = partial_sent_rx.await;
         tokio::time::sleep(Duration::from_millis(40)).await;
         let _ = tx.send(IdleInterrupt::ManualSync).await;
     });
@@ -756,6 +766,7 @@ async fn imap_idle_manual_sync_interrupt_rejects_partial_buffered_line() {
         .idle_once(&cfg, &mut rx)
         .await
         .expect_err("partial buffered line on ManualSync must fail closed");
+    drop(test_done_tx);
     assert!(
         matches!(err, tuulik_mail::MailError::Transport(_)),
         "expected Transport error, got {err:?}"
@@ -766,8 +777,10 @@ async fn imap_idle_manual_sync_interrupt_rejects_partial_buffered_line() {
 async fn imap_idle_manual_sync_interrupt_preserves_server_bye() {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let addr = listener.local_addr().expect("addr");
+    let (idling_tx, idling_rx) = tokio::sync::oneshot::channel();
 
     tokio::spawn(async move {
+        let mut idling_tx = Some(idling_tx);
         if let Ok((stream, _)) = listener.accept().await {
             let mut reader = BufReader::new(stream);
             let _ = reader.get_mut().write_all(b"* OK Ready\r\n").await;
@@ -789,6 +802,10 @@ async fn imap_idle_manual_sync_interrupt_preserves_server_bye() {
                         .await;
                 } else if upper.contains("IDLE") {
                     let _ = reader.get_mut().write_all(b"+ idling\r\n").await;
+                    let _ = reader.get_mut().flush().await;
+                    if let Some(tx) = idling_tx.take() {
+                        let _ = tx.send(());
+                    }
                     let mut done = String::new();
                     let _ = reader.read_line(&mut done).await;
                     let _ = reader
@@ -825,6 +842,7 @@ async fn imap_idle_manual_sync_interrupt_preserves_server_bye() {
 
     let (tx, mut rx) = mpsc::channel(2);
     tokio::spawn(async move {
+        let _ = idling_rx.await;
         tokio::time::sleep(Duration::from_millis(25)).await;
         let _ = tx.send(IdleInterrupt::ManualSync).await;
     });

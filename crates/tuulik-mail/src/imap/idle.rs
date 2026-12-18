@@ -445,7 +445,10 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> ImapSession<S> {
                     // keep waiting until heartbeat or real mailbox change.
                 }
                 WaitStep::Heartbeat => {
-                    if !raw_buf.is_empty() {
+                    let has_partial_line = !raw_buf.is_empty()
+                        || (!self.reader.buffer().is_empty()
+                            && !self.reader.buffer().contains(&b'\n'));
+                    if has_partial_line {
                         return Err(MailError::Transport(
                             "incomplete IMAP line buffered at IDLE heartbeat"
                                 .to_owned(),
@@ -492,7 +495,10 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> ImapSession<S> {
                         }
                     };
                     let done_timeout = config.io_timeout.min(max_done);
-                    if !raw_buf.is_empty() {
+                    let has_partial_line = !raw_buf.is_empty()
+                        || (!self.reader.buffer().is_empty()
+                            && !self.reader.buffer().contains(&b'\n'));
+                    if has_partial_line {
                         if sig == IdleInterrupt::ManualSync {
                             // Never reuse a session whose reader already
                             // consumed a partial line: force clean reconnect.
