@@ -197,6 +197,8 @@ jobs:
           TUULIK_OAUTH_ALLOW_PUBLIC_GMAIL_BUILTIN: ${{ vars.TUULIK_OAUTH_ALLOW_PUBLIC_GMAIL_BUILTIN == '1' && '1' || '0' }}
           TUULIK_OAUTH_GMAIL_CLIENT_ID: ${{ vars.TUULIK_OAUTH_ALLOW_PUBLIC_GMAIL_BUILTIN == '1' && secrets.TUULIK_OAUTH_GMAIL_CLIENT_ID || '' }}
           TUULIK_OAUTH_GMAIL_CLIENT_SECRET: ${{ vars.TUULIK_OAUTH_ALLOW_PUBLIC_GMAIL_BUILTIN == '1' && secrets.TUULIK_OAUTH_GMAIL_CLIENT_SECRET || '' }}
+          TUULIK_UPDATE_BASE_URL: ${{ vars.TUULIK_UPDATE_BASE_URL }}
+          TUULIK_UPDATE_PUBLIC_KEY: ${{ vars.TUULIK_UPDATE_PUBLIC_KEY }}
         run: |
           export TAURI_CONFIG="$(cat "packaging/tauri/tauri.${TUULIK_RELEASE_CHANNEL}.conf.json")"
           cargo build --release --locked \
@@ -383,6 +385,8 @@ jobs:
           TUULIK_OAUTH_ALLOW_PUBLIC_GMAIL_BUILTIN: ${{ vars.TUULIK_OAUTH_ALLOW_PUBLIC_GMAIL_BUILTIN == '1' && '1' || '0' }}
           TUULIK_OAUTH_GMAIL_CLIENT_ID: ${{ vars.TUULIK_OAUTH_ALLOW_PUBLIC_GMAIL_BUILTIN == '1' && secrets.TUULIK_OAUTH_GMAIL_CLIENT_ID || '' }}
           TUULIK_OAUTH_GMAIL_CLIENT_SECRET: ${{ vars.TUULIK_OAUTH_ALLOW_PUBLIC_GMAIL_BUILTIN == '1' && secrets.TUULIK_OAUTH_GMAIL_CLIENT_SECRET || '' }}
+          TUULIK_UPDATE_BASE_URL: ${{ vars.TUULIK_UPDATE_BASE_URL }}
+          TUULIK_UPDATE_PUBLIC_KEY: ${{ vars.TUULIK_UPDATE_PUBLIC_KEY }}
         run: |
           mkdir -p dist
           signed=false
@@ -492,6 +496,8 @@ jobs:
           TUULIK_OAUTH_ALLOW_PUBLIC_GMAIL_BUILTIN: ${{ vars.TUULIK_OAUTH_ALLOW_PUBLIC_GMAIL_BUILTIN == '1' && '1' || '0' }}
           TUULIK_OAUTH_GMAIL_CLIENT_ID: ${{ vars.TUULIK_OAUTH_ALLOW_PUBLIC_GMAIL_BUILTIN == '1' && secrets.TUULIK_OAUTH_GMAIL_CLIENT_ID || '' }}
           TUULIK_OAUTH_GMAIL_CLIENT_SECRET: ${{ vars.TUULIK_OAUTH_ALLOW_PUBLIC_GMAIL_BUILTIN == '1' && secrets.TUULIK_OAUTH_GMAIL_CLIENT_SECRET || '' }}
+          TUULIK_UPDATE_BASE_URL: ${{ vars.TUULIK_UPDATE_BASE_URL }}
+          TUULIK_UPDATE_PUBLIC_KEY: ${{ vars.TUULIK_UPDATE_PUBLIC_KEY }}
         run: |
           $ErrorActionPreference = "Stop"
           $env:TAURI_CONFIG = Get-Content -Raw -Path "packaging/tauri/tauri.$($env:TUULIK_RELEASE_CHANNEL).conf.json"

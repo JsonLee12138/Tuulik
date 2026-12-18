@@ -1,4 +1,5 @@
 import { useMemo, useState } from "react";
+import { Trash2Icon } from "@animateicons/react/lucide";
 import {
   ArrowRightIcon,
   BrainCircuitIcon,
@@ -6,9 +7,9 @@ import {
   LayersIcon,
   Loader2Icon,
   RefreshCwIcon,
-  Trash2Icon,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
+import { AnimatedIconButton } from "@/components/settings/animated-icon-button";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -342,7 +343,7 @@ export function RulesMemoryPanel({ daemonStatus }: RulesMemoryPanelProps) {
                       </div>
                     </div>
 
-                    <Button
+                    <AnimatedIconButton
                       type="button"
                       variant="outline"
                       size="xs"
@@ -352,14 +353,16 @@ export function RulesMemoryPanel({ daemonStatus }: RulesMemoryPanelProps) {
                         value: rule.matchValue,
                       })}
                       className="h-7 shrink-0 gap-1 border-destructive/30 px-2 text-xs text-destructive hover:bg-destructive/10 hover:text-destructive"
+                      renderIcon={(iconProps) =>
+                        isDeleting ? (
+                          <Loader2Icon className="size-3 animate-spin" aria-hidden="true" />
+                        ) : (
+                          <Trash2Icon size={12} className="size-3" {...iconProps} />
+                        )
+                      }
                     >
-                      {isDeleting ? (
-                        <Loader2Icon className="size-3 animate-spin" aria-hidden="true" />
-                      ) : (
-                        <Trash2Icon className="size-3" aria-hidden="true" />
-                      )}
                       {t("rules.revokeButton")}
-                    </Button>
+                    </AnimatedIconButton>
                   </div>
                 </li>
               );
@@ -489,7 +492,7 @@ export function RulesMemoryPanel({ daemonStatus }: RulesMemoryPanelProps) {
                       )}
                     </div>
 
-                    <Button
+                    <AnimatedIconButton
                       type="button"
                       variant="outline"
                       size="xs"
@@ -499,14 +502,16 @@ export function RulesMemoryPanel({ daemonStatus }: RulesMemoryPanelProps) {
                         pattern: memory.subjectPattern,
                       })}
                       className="h-7 shrink-0 gap-1 border-destructive/30 px-2 text-xs text-destructive hover:bg-destructive/10 hover:text-destructive"
+                      renderIcon={(iconProps) =>
+                        isDeleting ? (
+                          <Loader2Icon className="size-3 animate-spin" aria-hidden="true" />
+                        ) : (
+                          <Trash2Icon size={12} className="size-3" {...iconProps} />
+                        )
+                      }
                     >
-                      {isDeleting ? (
-                        <Loader2Icon className="size-3 animate-spin" aria-hidden="true" />
-                      ) : (
-                        <Trash2Icon className="size-3" aria-hidden="true" />
-                      )}
                       {t("rules.revokeButton")}
-                    </Button>
+                    </AnimatedIconButton>
                   </div>
                 </li>
               );

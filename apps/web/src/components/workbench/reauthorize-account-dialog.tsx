@@ -7,12 +7,11 @@ import {
   useState,
   type FormEvent,
 } from "react";
+import { GlobeIcon, KeyRoundIcon, PlugZapIcon } from "@animateicons/react/lucide";
 import {
   AlertTriangleIcon,
-  GlobeIcon,
-  KeyRoundIcon,
+  KeyRoundIcon as StaticKeyRoundIcon,
   Loader2Icon,
-  PlugZapIcon,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
@@ -28,6 +27,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { toast } from "@/components/ui/toast";
+import { useAnimatedIcon } from "@/hooks/use-animated-icon";
 import {
   consumePendingReauthorizeRequest,
   subscribeOAuthUrlReady,
@@ -90,6 +90,49 @@ export interface ReauthorizeAccountDialogProps {
   onReauthorized?: (account: AccountSummary) => void;
 }
 
+function ReauthModeToggleButton({
+  mode,
+  isSelected,
+  disabled,
+  label,
+  onClick,
+}: {
+  mode: AccountAuthMode;
+  isSelected: boolean;
+  disabled: boolean;
+  label: string;
+  onClick: () => void;
+}) {
+  const anim = useAnimatedIcon({
+    initial: false,
+    hover: true,
+    enabled: !disabled,
+  });
+
+  return (
+    <button
+      type="button"
+      aria-pressed={isSelected}
+      disabled={disabled}
+      onClick={onClick}
+      className={cn(
+        "inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-xs transition-colors focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none disabled:opacity-50",
+        isSelected
+          ? "border-foreground bg-muted font-medium text-foreground"
+          : "border-border bg-background text-muted-foreground hover:bg-muted/40 hover:text-foreground",
+      )}
+      {...anim.triggerProps}
+    >
+      {mode === "oauth2Pkce" ? (
+        <GlobeIcon size={14} className="size-3.5 shrink-0" {...anim.iconProps} />
+      ) : (
+        <KeyRoundIcon size={14} className="size-3.5 shrink-0" {...anim.iconProps} />
+      )}
+      <span>{label}</span>
+    </button>
+  );
+}
+
 function ReauthorizeAccountDialogForm({
   account,
   reason,
@@ -110,6 +153,11 @@ function ReauthorizeAccountDialogForm({
   const { testConnection, isPending: isTesting } = useTestAccountConnection();
   const { startOAuthLogin, isPending: isAuthorizingOAuth } = useStartOAuthLogin();
   const cancelOAuthMutation = useCancelOAuthLogin();
+  const testConnIcon = useAnimatedIcon({
+    initial: true,
+    hover: true,
+    enabled: !(isTesting || isSaving || isAuthorizingOAuth),
+  });
 
   const detectionQuery = useDetectMailProvider(
     account.email,
@@ -647,34 +695,21 @@ function ReauthorizeAccountDialogForm({
                     {t("addAccount.authModeLegend")}
                   </legend>
                   <div className="flex flex-wrap gap-1.5">
-                    {supportedAuthModes.map((mode) => {
-                      const isSelected = effectiveAuthMode === mode;
-                      const Icon =
-                        mode === "oauth2Pkce" ? GlobeIcon : KeyRoundIcon;
-                      return (
-                        <button
-                          key={mode}
-                          type="button"
-                          aria-pressed={isSelected}
-                          disabled={isSaving || isAuthorizingOAuth}
-                          onClick={() => {
-                            setSelectedAuthMode(mode);
-                            setSecretError(undefined);
-                            setConnectionResult(null);
-                            setConnectionError(null);
-                          }}
-                          className={cn(
-                            "inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-xs transition-colors focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none disabled:opacity-50",
-                            isSelected
-                              ? "border-foreground bg-muted font-medium text-foreground"
-                              : "border-border bg-background text-muted-foreground hover:bg-muted/40 hover:text-foreground",
-                          )}
-                        >
-                          <Icon className="size-3.5 shrink-0" aria-hidden="true" />
-                          <span>{getAuthModeChoiceLabel(mode)}</span>
-                        </button>
-                      );
-                    })}
+                    {supportedAuthModes.map((mode) => (
+                      <ReauthModeToggleButton
+                        key={mode}
+                        mode={mode}
+                        isSelected={effectiveAuthMode === mode}
+                        disabled={isSaving || isAuthorizingOAuth}
+                        label={getAuthModeChoiceLabel(mode)}
+                        onClick={() => {
+                          setSelectedAuthMode(mode);
+                          setSecretError(undefined);
+                          setConnectionResult(null);
+                          setConnectionError(null);
+                        }}
+                      />
+                    ))}
                   </div>
                 </fieldset>
               )}
@@ -778,6 +813,7 @@ function ReauthorizeAccountDialogForm({
                 disabled={isTesting || isSaving || isAuthorizingOAuth}
                 onClick={() => void handleTestConnection()}
                 className="gap-1.5"
+                {...testConnIcon.triggerProps}
               >
                 {isTesting ? (
                   <Loader2Icon
@@ -785,7 +821,7 @@ function ReauthorizeAccountDialogForm({
                     aria-hidden="true"
                   />
                 ) : (
-                  <PlugZapIcon className="size-3.5" aria-hidden="true" />
+                  <PlugZapIcon size={14} className="size-3.5" {...testConnIcon.iconProps} />
                 )}
                 <span>
                   {isTesting
@@ -837,7 +873,7 @@ export function ReauthorizeAccountDialog({
       <DialogContent className="sm:max-w-lg">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2 text-base">
-            <KeyRoundIcon className="size-4 text-primary" aria-hidden="true" />
+            <StaticKeyRoundIcon className="size-4 text-primary" aria-hidden="true" />
             <span>{t("reauthorize.title")}</span>
           </DialogTitle>
           <DialogDescription className="text-xs">

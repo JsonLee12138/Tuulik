@@ -74,9 +74,9 @@ use crate::dto::{
     NewAuditLog, NewCategory, NewMessage, NewMessageRecord, NewRule,
     ProviderDetectionDto, RenderedMessageHtmlDto, ReportSpamRequest,
     RestoreMessagesRequest, SaveComposeDraftRequest, SaveCredentialRequest,
-    SearchMessagesRequest, SetMessageStarredRequest,
+    SaveUpdateSettingsRequest, SearchMessagesRequest, SetMessageStarredRequest,
     SetMessageStarredResponseDto, UpdateAccountRequest, UpdateCategoryRequest,
-    validate_ai_engine_config,
+    UpdateSettingsDto, validate_ai_engine_config,
 };
 use crate::error::CoreError;
 use crate::sanitizer::{
@@ -213,6 +213,20 @@ impl TuulikService {
     ) -> Result<ApprovalPolicyDto, CoreError> {
         self.lock_storage()?
             .save_approval_policy(req, unix_now_secs())
+    }
+
+    /// Read the singleton persisted `update_settings` row from `SQLite`.
+    pub fn get_update_settings(&self) -> Result<UpdateSettingsDto, CoreError> {
+        self.lock_storage()?.get_update_settings(unix_now_secs())
+    }
+
+    /// Partially update `update_settings` in `SQLite`.
+    pub fn save_update_settings(
+        &self,
+        req: &SaveUpdateSettingsRequest,
+    ) -> Result<UpdateSettingsDto, CoreError> {
+        self.lock_storage()?
+            .save_update_settings(req, unix_now_secs())
     }
 
     /// Transition stale `pending_batch_review` proposals (`expires_at <= now`)

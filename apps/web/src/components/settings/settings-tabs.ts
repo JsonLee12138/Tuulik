@@ -11,8 +11,17 @@ export type SettingsTab =
   | "rules"
   | "analytics";
 
+export type SettingsTabGroup = "workspace" | "intelligence" | "triage";
+
+export const SETTINGS_TAB_GROUPS: ReadonlyArray<SettingsTabGroup> = [
+  "workspace",
+  "intelligence",
+  "triage",
+];
+
 export interface SettingsTabMeta {
   id: SettingsTab;
+  group: SettingsTabGroup;
   label: string;
   shortLabel: string;
   description: string;
@@ -45,6 +54,7 @@ export function getSettingsTabMeta(tab: SettingsTab): SettingsTabMeta {
     case "general":
       return {
         id: "general",
+        group: "workspace",
         label: i18n.t("settings:tabs.general.label"),
         shortLabel: i18n.t("settings:tabs.general.shortLabel"),
         description: i18n.t("settings:tabs.general.description"),
@@ -52,6 +62,7 @@ export function getSettingsTabMeta(tab: SettingsTab): SettingsTabMeta {
     case "accounts":
       return {
         id: "accounts",
+        group: "workspace",
         label: i18n.t("settings:tabs.accounts.label"),
         shortLabel: i18n.t("settings:tabs.accounts.shortLabel"),
         description: i18n.t("settings:tabs.accounts.description"),
@@ -59,6 +70,7 @@ export function getSettingsTabMeta(tab: SettingsTab): SettingsTabMeta {
     case "credentials":
       return {
         id: "credentials",
+        group: "workspace",
         label: i18n.t("settings:tabs.credentials.label"),
         shortLabel: i18n.t("settings:tabs.credentials.shortLabel"),
         description: i18n.t("settings:tabs.credentials.description"),
@@ -66,6 +78,7 @@ export function getSettingsTabMeta(tab: SettingsTab): SettingsTabMeta {
     case "ai":
       return {
         id: "ai",
+        group: "intelligence",
         label: i18n.t("settings:tabs.ai.label"),
         shortLabel: i18n.t("settings:tabs.ai.shortLabel"),
         description: i18n.t("settings:tabs.ai.description"),
@@ -73,6 +86,7 @@ export function getSettingsTabMeta(tab: SettingsTab): SettingsTabMeta {
     case "acp":
       return {
         id: "acp",
+        group: "intelligence",
         label: i18n.t("settings:tabs.acp.label"),
         shortLabel: i18n.t("settings:tabs.acp.shortLabel"),
         description: i18n.t("settings:tabs.acp.description"),
@@ -80,6 +94,7 @@ export function getSettingsTabMeta(tab: SettingsTab): SettingsTabMeta {
     case "mcp":
       return {
         id: "mcp",
+        group: "intelligence",
         label: i18n.t("settings:tabs.mcp.label"),
         shortLabel: i18n.t("settings:tabs.mcp.shortLabel"),
         description: i18n.t("settings:tabs.mcp.description"),
@@ -87,6 +102,7 @@ export function getSettingsTabMeta(tab: SettingsTab): SettingsTabMeta {
     case "notifications":
       return {
         id: "notifications",
+        group: "triage",
         label: i18n.t("settings:tabs.notifications.label"),
         shortLabel: i18n.t("settings:tabs.notifications.shortLabel"),
         description: i18n.t("settings:tabs.notifications.description"),
@@ -94,6 +110,7 @@ export function getSettingsTabMeta(tab: SettingsTab): SettingsTabMeta {
     case "rules":
       return {
         id: "rules",
+        group: "triage",
         label: i18n.t("settings:tabs.rules.label"),
         shortLabel: i18n.t("settings:tabs.rules.shortLabel"),
         description: i18n.t("settings:tabs.rules.description"),
@@ -101,6 +118,7 @@ export function getSettingsTabMeta(tab: SettingsTab): SettingsTabMeta {
     case "analytics":
       return {
         id: "analytics",
+        group: "triage",
         label: i18n.t("settings:tabs.analytics.label"),
         shortLabel: i18n.t("settings:tabs.analytics.shortLabel"),
         description: i18n.t("settings:tabs.analytics.description"),

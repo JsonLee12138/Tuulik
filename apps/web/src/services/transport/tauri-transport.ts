@@ -4,6 +4,8 @@ import {
   type AccountSummary,
   type AcpConfig,
   type AiEngineConfig,
+  type AppUpdateApplyDto,
+  type AppUpdateCheckDto,
   type AiProbeResult,
   type AiRoutingStatus,
   type AnalysisStats,
@@ -17,9 +19,11 @@ import {
   type BatchTriageStatus,
   type CancelBatchTriageResult,
   type CancelLayaDownloadResult,
+  type CancelLocalLlmDownloadResult,
   type CancelOAuthLoginInput,
   type CancelOAuthLoginResult,
   type CategorySummary,
+  type CheckForUpdatesInput,
   type CleanupExecutionResult,
   type CleanupPlan,
   type CliInstallStatus,
@@ -41,13 +45,18 @@ import {
   type DeleteCredentialInput,
   type DeleteCredentialResult,
   type DeleteLayaModelResult,
+  type DeleteLocalLlmInput,
+  type DeleteLocalLlmResult,
   type DeleteRuleInput,
   type DeleteRuleResult,
   type DetectLocalAiToolsResult,
   type DetectMailProviderInput,
   type DistillationRunSummary,
+  type DownloadAppUpdateResultDto,
   type DownloadLayaModelInput,
   type DownloadLayaModelResult,
+  type DownloadLocalLlmInput,
+  type DownloadLocalLlmResult,
   type DownloadMessageAttachmentInput,
   type DownloadMessageAttachmentResult,
   type ExecuteCleanupInput,
@@ -59,6 +68,7 @@ import {
   type GetOutboundReplyInput,
   type LayaRuntimeStatus,
   type ListAcpModelsInput,
+  type LocalLlmRuntimeStatus,
   type ListAiModelsInput,
   type ListAiModelsResult,
   type ListAuditLogsInput,
@@ -83,6 +93,7 @@ import {
   type NotificationPolicy,
   type OpenOsNotificationSettingsResult,
   type OsNotificationPermissionStatus,
+  type PendingUpdateWakeDto,
   type PlanCleanupInput,
   type ProbeAcpConnectionInput,
   type ProbeAcpConnectionResult,
@@ -107,6 +118,7 @@ import {
   type SaveComposeDraftInput,
   type SaveCredentialInput,
   type SaveNotificationPolicyInput,
+  type SaveUpdateSettingsInput,
   type SearchMessagesInput,
   type SendAcpTestEventInput,
   type SendAcpTestEventResult,
@@ -133,6 +145,7 @@ import {
   type UnsubscribeSenderResult,
   type UpdateAccountInput,
   type UpdateCategoryInput,
+  type UpdateSettingsDto,
   type UpdateUserProfilePromptInput,
   type UpdateUserProfilePromptResult,
 } from "./types";
@@ -428,6 +441,41 @@ export class TauriTransport implements TuulikTransport {
 
   deleteLayaModel(): Promise<DeleteLayaModelResult> {
     return this.invoker<DeleteLayaModelResult>(TUULIK_COMMANDS.deleteLayaModel);
+  }
+
+  getLocalLlmRuntimeStatus(): Promise<LocalLlmRuntimeStatus> {
+    return this.invoker<LocalLlmRuntimeStatus>(
+      TUULIK_COMMANDS.getLocalLlmRuntimeStatus,
+    );
+  }
+
+  downloadLocalLlm(
+    input: DownloadLocalLlmInput = {},
+  ): Promise<DownloadLocalLlmResult> {
+    return this.invoker<DownloadLocalLlmResult>(
+      TUULIK_COMMANDS.downloadLocalLlm,
+      compactArgs({
+        tier: input.tier,
+        mirror: input.mirror,
+      }),
+    );
+  }
+
+  cancelLocalLlmDownload(): Promise<CancelLocalLlmDownloadResult> {
+    return this.invoker<CancelLocalLlmDownloadResult>(
+      TUULIK_COMMANDS.cancelLocalLlmDownload,
+    );
+  }
+
+  deleteLocalLlm(
+    input: DeleteLocalLlmInput = {},
+  ): Promise<DeleteLocalLlmResult> {
+    return this.invoker<DeleteLocalLlmResult>(
+      TUULIK_COMMANDS.deleteLocalLlm,
+      compactArgs({
+        tier: input.tier ?? undefined,
+      }),
+    );
   }
 
   getAcpConfig(): Promise<AcpConfig> {
@@ -1003,5 +1051,59 @@ export class TauriTransport implements TuulikTransport {
 
   copyExternalUrl(url: string): Promise<void> {
     return this.invoker<void>(TUULIK_COMMANDS.copyExternalUrl, { url });
+  }
+
+  getUpdateSettings(): Promise<UpdateSettingsDto> {
+    return this.invoker<UpdateSettingsDto>(TUULIK_COMMANDS.getUpdateSettings);
+  }
+
+  saveUpdateSettings(
+    input: SaveUpdateSettingsInput,
+  ): Promise<UpdateSettingsDto> {
+    return this.invoker<UpdateSettingsDto>(
+      TUULIK_COMMANDS.saveUpdateSettings,
+      compactArgs({
+        autoCheck: input.autoCheck,
+        includeBeta: input.includeBeta,
+        skippedVersion: input.skippedVersion ?? undefined,
+        clearSkippedVersion: input.clearSkippedVersion,
+      }),
+    );
+  }
+
+  checkForUpdates(input: CheckForUpdatesInput = {}): Promise<AppUpdateCheckDto> {
+    return this.invoker<AppUpdateCheckDto>(
+      TUULIK_COMMANDS.checkForUpdates,
+      compactArgs({
+        includeBeta: input.includeBeta,
+        lang: input.lang,
+      }),
+    );
+  }
+
+  downloadAppUpdate(): Promise<DownloadAppUpdateResultDto> {
+    return this.invoker<DownloadAppUpdateResultDto>(
+      TUULIK_COMMANDS.downloadAppUpdate,
+    );
+  }
+
+  cancelAppUpdateDownload(): Promise<boolean> {
+    return this.invoker<boolean>(TUULIK_COMMANDS.cancelAppUpdateDownload);
+  }
+
+  applyAppUpdate(): Promise<AppUpdateApplyDto> {
+    return this.invoker<AppUpdateApplyDto>(TUULIK_COMMANDS.applyAppUpdate);
+  }
+
+  skipUpdateVersion(version: string): Promise<UpdateSettingsDto> {
+    return this.invoker<UpdateSettingsDto>(TUULIK_COMMANDS.skipUpdateVersion, {
+      version,
+    });
+  }
+
+  consumePendingUpdateEvent(): Promise<PendingUpdateWakeDto> {
+    return this.invoker<PendingUpdateWakeDto>(
+      TUULIK_COMMANDS.consumePendingUpdateEvent,
+    );
   }
 }

@@ -1,17 +1,20 @@
 import { useMemo, useState } from "react";
 import {
-  AlertTriangleIcon,
   KeyRoundIcon,
+  PencilIcon,
+  Trash2Icon,
+} from "@animateicons/react/lucide";
+import {
+  AlertTriangleIcon,
   Loader2Icon,
   MailIcon,
   MailPlusIcon,
-  PencilIcon,
-  PlusIcon,
   RefreshCwIcon,
   ShieldCheckIcon,
-  Trash2Icon,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
+import { AnimatedIconButton } from "@/components/settings/animated-icon-button";
+import { PlusIcon as AnimatedPlusIcon } from "@/lib/animated-icons";
 import { requestReauthorizeAccount } from "@/hooks/use-daemon-events";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -182,15 +185,17 @@ export function AccountsSettingsPanel() {
                   <span>{t("settings:accounts.syncAll")}</span>
                 </Button>
               )}
-              <Button
+              <AnimatedIconButton
                 type="button"
                 size="sm"
                 onClick={() => setAddAccountOpen(true)}
                 className="h-8 gap-1.5 text-xs"
+                renderIcon={(iconProps) => (
+                  <AnimatedPlusIcon size={14} className="size-3.5" {...iconProps} />
+                )}
               >
-                <PlusIcon className="size-3.5" aria-hidden="true" />
                 <span>{t("settings:accounts.addNew")}</span>
-              </Button>
+              </AnimatedIconButton>
             </div>
           </div>
           <CardDescription className="text-xs">
@@ -246,15 +251,17 @@ export function AccountsSettingsPanel() {
                 </EmptyDescription>
               </EmptyHeader>
               <EmptyContent>
-                <Button
+                <AnimatedIconButton
                   type="button"
                   size="sm"
                   onClick={() => setAddAccountOpen(true)}
                   className="gap-1.5"
+                  renderIcon={(iconProps) => (
+                    <AnimatedPlusIcon size={14} className="size-3.5" {...iconProps} />
+                  )}
                 >
-                  <PlusIcon className="size-3.5" aria-hidden="true" />
                   {t("settings:accounts.addFirst")}
-                </Button>
+                </AnimatedIconButton>
               </EmptyContent>
             </Empty>
           ) : (
@@ -326,7 +333,7 @@ export function AccountsSettingsPanel() {
 
                     <div className="flex shrink-0 items-center gap-1.5">
                       {account.syncStatus === "authExpired" && (
-                        <Button
+                        <AnimatedIconButton
                           type="button"
                           variant="default"
                           size="xs"
@@ -340,13 +347,19 @@ export function AccountsSettingsPanel() {
                             email: account.email,
                           })}
                           className="h-7 gap-1 px-2.5 text-[11px]"
+                          renderIcon={(iconProps) => (
+                            <KeyRoundIcon
+                              size={12}
+                              className="size-3"
+                              {...iconProps}
+                            />
+                          )}
                         >
-                          <KeyRoundIcon className="size-3" aria-hidden="true" />
                           <span>{t("settings:accounts.reauthorize")}</span>
-                        </Button>
+                        </AnimatedIconButton>
                       )}
 
-                      <Button
+                      <AnimatedIconButton
                         type="button"
                         variant="outline"
                         size="xs"
@@ -355,10 +368,12 @@ export function AccountsSettingsPanel() {
                           email: account.email,
                         })}
                         className="h-7 gap-1 px-2.5 text-[11px]"
+                        renderIcon={(iconProps) => (
+                          <PencilIcon size={12} className="size-3" {...iconProps} />
+                        )}
                       >
-                        <PencilIcon className="size-3" aria-hidden="true" />
                         <span>{t("settings:accounts.editAccount")}</span>
-                      </Button>
+                      </AnimatedIconButton>
 
                       <Button
                         type="button"
@@ -379,7 +394,7 @@ export function AccountsSettingsPanel() {
                         <span>{t("settings:accounts.syncNow")}</span>
                       </Button>
 
-                      <Button
+                      <AnimatedIconButton
                         type="button"
                         variant="ghost"
                         size="xs"
@@ -388,10 +403,12 @@ export function AccountsSettingsPanel() {
                           email: account.email,
                         })}
                         className="h-7 gap-1 px-2 text-[11px] text-destructive hover:bg-destructive/10 hover:text-destructive"
+                        renderIcon={(iconProps) => (
+                          <Trash2Icon size={12} className="size-3" {...iconProps} />
+                        )}
                       >
-                        <Trash2Icon className="size-3" aria-hidden="true" />
                         <span>{t("settings:accounts.deleteAccount")}</span>
-                      </Button>
+                      </AnimatedIconButton>
                     </div>
                   </li>
                 );

@@ -27,7 +27,8 @@ pub use self::acp::{AcpAgentBackend, AcpClientConfig};
 pub use self::ai_cli::{AiCliBackend, AiCliConfig, AiCliSlot, AiCliTool};
 pub use self::direct_api::{DirectApiBackend, DirectApiSlot};
 pub use self::dock_bridge::{
-    detect_local_ai_tools, detect_local_ai_tools_async,
+    LocalLlmBridge, detect_local_ai_tools, detect_local_ai_tools_async,
+    local_llm_bridge, register_local_llm_bridge,
 };
 use crate::error::AiError;
 use crate::http::{
@@ -44,6 +45,7 @@ pub enum DirectApiProtocol {
     Anthropic,
     OpenAiCompatible,
     Ollama,
+    LocalLlm,
 }
 
 /// Redacted Direct API configuration.
@@ -72,6 +74,15 @@ impl DirectApiConfig {
             return Err(AiError::InvalidConfig(
                 "direct API base_url must not be empty".to_owned(),
             ));
+        }
+        if protocol == DirectApiProtocol::LocalLlm {
+            tuulik_core::validate_loopback_http_endpoint(&base_url).map_err(
+                |err| {
+                    AiError::SecurityRejected(format!(
+                        "localLlm base_url must be a loopback http:// URL: {err}"
+                    ))
+                },
+            )?;
         }
         Ok(Self {
             protocol,

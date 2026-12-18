@@ -3,14 +3,17 @@ import { useTranslation } from "react-i18next";
 import {
   CheckIcon,
   CopyIcon,
+  PencilIcon,
+  Trash2Icon,
+} from "@animateicons/react/lucide";
+import {
   KeyRoundIcon,
   Loader2Icon,
-  PencilIcon,
   RefreshCwIcon,
   ShieldAlertIcon,
   ShieldCheckIcon,
-  Trash2Icon,
 } from "lucide-react";
+import { AnimatedIconButton } from "@/components/settings/animated-icon-button";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -256,7 +259,7 @@ export function CredentialList({
 
                       <div className="flex shrink-0 items-center gap-1">
                         {credential.configured && (
-                          <Button
+                          <AnimatedIconButton
                             type="button"
                             variant="outline"
                             size="xs"
@@ -265,26 +268,29 @@ export function CredentialList({
                               label: credential.label,
                             })}
                             onClick={() => void handleCopySecret(credential)}
+                            renderIcon={(iconProps) =>
+                              copySecretMutation.isPending ? (
+                                <Loader2Icon
+                                  className="size-3 animate-spin"
+                                  aria-hidden="true"
+                                />
+                              ) : copiedId === credential.id ? (
+                                <CheckIcon
+                                  size={12}
+                                  className="size-3 text-emerald-600 dark:text-emerald-400"
+                                  {...iconProps}
+                                />
+                              ) : (
+                                <CopyIcon size={12} className="size-3" {...iconProps} />
+                              )
+                            }
                           >
-                            {copySecretMutation.isPending ? (
-                              <Loader2Icon
-                                className="size-3 animate-spin"
-                                aria-hidden="true"
-                              />
-                            ) : copiedId === credential.id ? (
-                              <CheckIcon
-                                className="size-3 text-emerald-600 dark:text-emerald-400"
-                                aria-hidden="true"
-                              />
-                            ) : (
-                              <CopyIcon className="size-3" aria-hidden="true" />
-                            )}
                             {copiedId === credential.id
                               ? t("credentials.list.copiedButton")
                               : t("credentials.list.copyButton")}
-                          </Button>
+                          </AnimatedIconButton>
                         )}
-                        <Button
+                        <AnimatedIconButton
                           type="button"
                           variant="outline"
                           size="xs"
@@ -292,11 +298,13 @@ export function CredentialList({
                             label: credential.label,
                           })}
                           onClick={() => onEdit(credential)}
+                          renderIcon={(iconProps) => (
+                            <PencilIcon size={12} className="size-3" {...iconProps} />
+                          )}
                         >
-                          <PencilIcon className="size-3" aria-hidden="true" />
                           {t("credentials.list.updateButton")}
-                        </Button>
-                        <Button
+                        </AnimatedIconButton>
+                        <AnimatedIconButton
                           type="button"
                           variant="ghost"
                           size="xs"
@@ -305,10 +313,12 @@ export function CredentialList({
                           })}
                           onClick={() => onDelete(credential)}
                           className="text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
+                          renderIcon={(iconProps) => (
+                            <Trash2Icon size={12} className="size-3" {...iconProps} />
+                          )}
                         >
-                          <Trash2Icon className="size-3" aria-hidden="true" />
                           {t("common.delete")}
-                        </Button>
+                        </AnimatedIconButton>
                       </div>
                     </div>
                   </CardHeader>

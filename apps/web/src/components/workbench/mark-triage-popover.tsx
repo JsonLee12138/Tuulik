@@ -8,6 +8,7 @@ import {
   type ReactElement,
 } from "react";
 import { useTranslation } from "react-i18next";
+import { SparklesIcon, XIcon } from "@animateicons/react/lucide";
 import {
   AlertTriangleIcon,
   BellIcon,
@@ -15,9 +16,7 @@ import {
   BellRingIcon,
   CheckIcon,
   Loader2Icon,
-  SparklesIcon,
   TagIcon,
-  XIcon,
 } from "lucide-react";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -33,6 +32,7 @@ import {
 import { Textarea } from "@/components/ui/textarea";
 import { toast } from "@/components/ui/toast";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { useAnimatedIcon } from "@/hooks/use-animated-icon";
 import {
   getCategoryDotClass,
   getUrgencyMeta,
@@ -259,6 +259,12 @@ export function MarkTriagePopover({
     null,
   );
   const [switchingToSemantic, setSwitchingToSemantic] = useState(false);
+  const closeIcon = useAnimatedIcon({ initial: false, hover: true });
+  const semanticIcon = useAnimatedIcon({
+    initial: true,
+    hover: true,
+    enabled: !switchingToSemantic,
+  });
 
   const noteTextareaRef = useRef<HTMLTextAreaElement | null>(null);
   const popoverContentRef = useRef<HTMLDivElement | null>(null);
@@ -557,10 +563,11 @@ export function MarkTriagePopover({
                 aria-label={t("closeAria")}
                 onClick={() => handleOpenChange(false)}
                 className="absolute top-3 right-3 text-muted-foreground hover:text-foreground"
+                {...closeIcon.triggerProps}
               />
             }
           >
-            <XIcon className="size-3.5" aria-hidden="true" />
+            <XIcon size={14} className="size-3.5" {...closeIcon.iconProps} />
           </TooltipTrigger>
           <TooltipContent side="left">{t("closeAria")}</TooltipContent>
         </Tooltip>
@@ -584,11 +591,12 @@ export function MarkTriagePopover({
                   disabled={switchingToSemantic}
                   onClick={() => void handleSwitchToSemanticMemory()}
                   className="h-7 gap-1 px-2 text-[11px]"
+                  {...semanticIcon.triggerProps}
                 >
                   {switchingToSemantic ? (
                     <Loader2Icon className="size-3 animate-spin" aria-hidden="true" />
                   ) : (
-                    <SparklesIcon className="size-3" aria-hidden="true" />
+                    <SparklesIcon size={12} className="size-3" {...semanticIcon.iconProps} />
                   )}
                   {t("warning.switchToSemantic")}
                 </Button>

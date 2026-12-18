@@ -57,6 +57,7 @@ impl DirectApiSlot {
             DirectApiProtocol::Anthropic => "anthropic",
             DirectApiProtocol::OpenAiCompatible => "custom",
             DirectApiProtocol::Ollama => "ollama",
+            DirectApiProtocol::LocalLlm => "tuulik-local",
         }
     }
 
@@ -65,7 +66,8 @@ impl DirectApiSlot {
             DirectApiProtocol::Anthropic => ApiProtocol::Anthropic,
             DirectApiProtocol::OpenAi
             | DirectApiProtocol::OpenAiCompatible
-            | DirectApiProtocol::Ollama => ApiProtocol::OpenAi,
+            | DirectApiProtocol::Ollama
+            | DirectApiProtocol::LocalLlm => ApiProtocol::OpenAi,
         }
     }
 
@@ -75,6 +77,7 @@ impl DirectApiSlot {
             DirectApiProtocol::Anthropic => "Anthropic",
             DirectApiProtocol::OpenAiCompatible => "OpenAI-Compatible",
             DirectApiProtocol::Ollama => "Ollama",
+            DirectApiProtocol::LocalLlm => "Tuulik Local LLM",
         }
     }
 
@@ -84,8 +87,10 @@ impl DirectApiSlot {
     }
 
     fn require_key_if_needed(&self) -> Result<(), AiError> {
-        if self.config.protocol != DirectApiProtocol::Ollama
-            && self.config.api_key().trim().is_empty()
+        if !matches!(
+            self.config.protocol,
+            DirectApiProtocol::Ollama | DirectApiProtocol::LocalLlm
+        ) && self.config.api_key().trim().is_empty()
         {
             return Err(AiError::InvalidConfig(format!(
                 "{} API key must not be empty",
@@ -152,10 +157,20 @@ impl DirectApiSlot {
         let api_key = (!self.config.api_key().trim().is_empty())
             .then(|| self.config.api_key().to_owned());
 
+        let trimmed_url = self.config.base_url.trim();
+        let base_url_override = if self.config.protocol
+            == DirectApiProtocol::LocalLlm
+            && trimmed_url == tuulik_core::DEFAULT_LOCAL_LLM_ENDPOINT
+        {
+            None
+        } else {
+            Some(trimmed_url.to_owned())
+        };
+
         ProviderProfile::AdkApi {
             preset_id: self.preset_id().to_owned(),
             protocol_override: Some(self.api_protocol()),
-            base_url_override: Some(self.config.base_url.trim().to_owned()),
+            base_url_override,
             api_key,
             model,
             extra_headers: Vec::new(),
@@ -344,7 +359,10 @@ impl DirectApiSlot {
             })
             .collect();
 
-        if models.is_empty() && !self.config.model_id.trim().is_empty() {
+        if models.is_empty()
+            && self.config.protocol != DirectApiProtocol::LocalLlm
+            && !self.config.model_id.trim().is_empty()
+        {
             let fallback = self.config.model_id.trim().to_owned();
             models.push(DiscoveredModel {
                 id: fallback.clone(),

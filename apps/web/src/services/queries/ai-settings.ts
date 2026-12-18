@@ -105,6 +105,7 @@ export function useSaveAiConfig() {
       queryClient.setQueryData(tuulikQueryKeys.aiConfig(), saved);
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: tuulikQueryKeys.aiConfig() }),
+        queryClient.invalidateQueries({ queryKey: tuulikQueryKeys.localLlmRuntimeStatus() }),
         queryClient.invalidateQueries({ queryKey: tuulikQueryKeys.aiRoutingStatus() }),
         queryClient.invalidateQueries({ queryKey: tuulikQueryKeys.notificationPolicy() }),
         queryClient.invalidateQueries({ queryKey: tuulikQueryKeys.distillationRunsAll() }),

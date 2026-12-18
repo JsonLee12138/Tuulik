@@ -11,7 +11,9 @@ use crate::adapters::DigestDeliveryMode;
 use crate::bell::NotificationPolicyDto;
 use crate::distillation::estimate_text_tokens;
 use crate::dto::{
-    AiEngineConfigDto, CliPreset, DecisionSlotConfigDto, DecisionSlotProvider,
+    AiEngineConfigDto, CliPreset, DEFAULT_GENERATIVE_ENDPOINT,
+    DEFAULT_GENERATIVE_MODEL, DEFAULT_LOCAL_LLM_ENDPOINT,
+    DEFAULT_LOCAL_LLM_MODEL, DecisionSlotConfigDto, DecisionSlotProvider,
     GenerativeSlotConfigDto, GenerativeSlotProvider,
 };
 use crate::error::CoreError;
@@ -30,7 +32,7 @@ impl Storage {
                     generative_endpoint, generative_model,
                     generative_credential_id, cli_preset, cli_command,
                     cli_extra_args_json, global_preference_prompt,
-                    otp_bypass_silent
+                    otp_bypass_silent, updated_at
                  FROM ai_config
                  WHERE id = 1",
                 [],
@@ -41,17 +43,21 @@ impl Storage {
                     let cli_preset_raw: Option<String> = r.get(10)?;
                     let extra_args_json: String = r.get(12)?;
                     let otp_bypass: i64 = r.get(14)?;
+                    let updated_at: i64 = r.get(15)?;
 
                     let decision_provider = parse_db_enum(
                         1,
                         &dec_prov_raw,
                         DecisionSlotProvider::from_db,
                     )?;
-                    let generative_provider = parse_db_enum(
+                    let mut generative_provider = parse_db_enum(
                         6,
                         &gen_prov_raw,
                         GenerativeSlotProvider::from_db,
                     )?;
+                    let mut generative_endpoint: String = r.get(7)?;
+                    let mut generative_model: String = r.get(8)?;
+                    let generative_credential_id: Option<String> = r.get(9)?;
                     let cli_preset = match cli_preset_raw {
                         Some(raw) if !raw.is_empty() => {
                             Some(parse_db_enum(10, &raw, CliPreset::from_db)?)
@@ -61,6 +67,19 @@ impl Storage {
                     let cli_extra_args: Vec<String> =
                         serde_json::from_str(&extra_args_json)
                             .unwrap_or_default();
+
+                    if updated_at == 0
+                        && generative_provider == GenerativeSlotProvider::OpenAi
+                        && generative_credential_id.is_none()
+                        && generative_endpoint == DEFAULT_GENERATIVE_ENDPOINT
+                        && generative_model == DEFAULT_GENERATIVE_MODEL
+                    {
+                        generative_provider = GenerativeSlotProvider::LocalLlm;
+                        DEFAULT_LOCAL_LLM_ENDPOINT
+                            .clone_into(&mut generative_endpoint);
+                        DEFAULT_LOCAL_LLM_MODEL
+                            .clone_into(&mut generative_model);
+                    }
 
                     Ok(AiEngineConfigDto {
                         decision_slot: DecisionSlotConfigDto {
@@ -73,9 +92,9 @@ impl Storage {
                         },
                         generative_slot: GenerativeSlotConfigDto {
                             provider: generative_provider,
-                            endpoint: r.get(7)?,
-                            model: r.get(8)?,
-                            credential_id: r.get(9)?,
+                            endpoint: generative_endpoint,
+                            model: generative_model,
+                            credential_id: generative_credential_id,
                             cli_preset,
                             cli_command: r.get(11)?,
                             cli_extra_args,

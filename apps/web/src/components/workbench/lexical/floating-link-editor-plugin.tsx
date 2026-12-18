@@ -30,13 +30,14 @@ import {
 import {
   CheckIcon,
   ExternalLinkIcon,
-  Link2OffIcon,
   PencilIcon,
+  UnlinkIcon,
   XIcon,
-} from "lucide-react";
+} from "@animateicons/react/lucide";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { useAnimatedIcon } from "@/hooks/use-animated-icon";
 import { OPEN_LINK_EDITOR_COMMAND, sanitizeLinkUrl } from "./editor-theme";
 
 function getSelectedNode(selection: BaseSelection | null) {
@@ -77,6 +78,11 @@ export const FloatingLinkEditorPlugin = memo(function FloatingLinkEditorPlugin({
     top: 0,
     left: 0,
   });
+  const applyIcon = useAnimatedIcon({ initial: true, hover: true });
+  const cancelIcon = useAnimatedIcon({ initial: true, hover: true });
+  const openLinkIcon = useAnimatedIcon({ initial: true, hover: true });
+  const editIcon = useAnimatedIcon({ initial: true, hover: true });
+  const removeIcon = useAnimatedIcon({ initial: true, hover: true });
 
   useEffect(() => {
     isEditModeRef.current = isEditMode;
@@ -338,8 +344,9 @@ export const FloatingLinkEditorPlugin = memo(function FloatingLinkEditorPlugin({
               size="icon-xs"
               aria-label={t("modal.linkEditor.apply")}
               onClick={handleSubmit}
+              {...applyIcon.triggerProps}
             >
-              <CheckIcon className="size-3.5" aria-hidden="true" />
+              <CheckIcon size={14} className="size-3.5" {...applyIcon.iconProps} />
             </Button>
             <Button
               type="button"
@@ -347,8 +354,9 @@ export const FloatingLinkEditorPlugin = memo(function FloatingLinkEditorPlugin({
               size="icon-xs"
               aria-label={t("modal.linkEditor.cancel")}
               onClick={handleClose}
+              {...cancelIcon.triggerProps}
             >
-              <XIcon className="size-3.5" aria-hidden="true" />
+              <XIcon size={14} className="size-3.5" {...cancelIcon.iconProps} />
             </Button>
           </div>
           {urlError && (
@@ -362,9 +370,14 @@ export const FloatingLinkEditorPlugin = memo(function FloatingLinkEditorPlugin({
             target="_blank"
             rel="noopener noreferrer"
             className="flex min-w-0 flex-1 items-center gap-1 truncate font-mono text-[11px] text-primary hover:underline"
+            {...openLinkIcon.triggerProps}
           >
             <span className="truncate">{linkUrl}</span>
-            <ExternalLinkIcon className="size-3 shrink-0" aria-hidden="true" />
+            <ExternalLinkIcon
+              size={12}
+              className="size-3 shrink-0"
+              {...openLinkIcon.iconProps}
+            />
           </a>
           <div className="flex shrink-0 items-center gap-0.5">
             <Button
@@ -377,8 +390,9 @@ export const FloatingLinkEditorPlugin = memo(function FloatingLinkEditorPlugin({
                 setDraftUrl(linkUrl);
                 setIsEditMode(true);
               }}
+              {...editIcon.triggerProps}
             >
-              <PencilIcon className="size-3" aria-hidden="true" />
+              <PencilIcon size={12} className="size-3" {...editIcon.iconProps} />
             </Button>
             <Button
               type="button"
@@ -395,8 +409,13 @@ export const FloatingLinkEditorPlugin = memo(function FloatingLinkEditorPlugin({
                 });
                 setIsVisible(false);
               }}
+              {...removeIcon.triggerProps}
             >
-              <Link2OffIcon className="size-3 text-destructive" aria-hidden="true" />
+              <UnlinkIcon
+                size={12}
+                className="size-3 text-destructive"
+                {...removeIcon.iconProps}
+              />
             </Button>
           </div>
         </div>

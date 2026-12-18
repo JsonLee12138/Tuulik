@@ -1,11 +1,15 @@
 import { useTranslation } from "react-i18next";
 import {
+  MailOpenIcon,
+  ReplyIcon,
+} from "@animateicons/react/lucide";
+import {
   ClockIcon,
   InboxIcon,
-  MailOpenIcon,
+  MailOpenIcon as StaticMailOpenIcon,
   RefreshCwIcon,
-  ReplyIcon,
 } from "lucide-react";
+import { AnimatedIconButton } from "@/components/settings/animated-icon-button";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -131,7 +135,7 @@ export function DigestBatchSheet({
             <Empty className="border border-dashed border-border py-10">
               <EmptyHeader>
                 <EmptyMedia variant="icon">
-                  <MailOpenIcon className="size-5" aria-hidden="true" />
+                  <StaticMailOpenIcon className="size-5" aria-hidden="true" />
                 </EmptyMedia>
                 <EmptyTitle className="text-sm">
                   {t("digestSheet.emptyTitle")}
@@ -191,26 +195,30 @@ export function DigestBatchSheet({
                         </p>
                       )}
                       <div className="flex flex-wrap items-center justify-end gap-2">
-                        <Button
+                        <AnimatedIconButton
                           type="button"
                           variant="outline"
                           size="xs"
                           onClick={() => onOpenMessage(item)}
                           className="h-7 gap-1 text-xs"
+                          renderIcon={(iconProps) => (
+                            <MailOpenIcon size={14} className="size-3.5" {...iconProps} />
+                          )}
                         >
-                          <MailOpenIcon className="size-3.5" aria-hidden="true" />
                           {t("digestSheet.openMessage")}
-                        </Button>
+                        </AnimatedIconButton>
                         {item.replyCapable && (
-                          <Button
+                          <AnimatedIconButton
                             type="button"
                             size="xs"
                             onClick={() => onQuickReplyMessage(item)}
                             className="h-7 gap-1 text-xs"
+                            renderIcon={(iconProps) => (
+                              <ReplyIcon size={14} className="size-3.5" {...iconProps} />
+                            )}
                           >
-                            <ReplyIcon className="size-3.5" aria-hidden="true" />
                             {t("digestSheet.quickReply")}
-                          </Button>
+                          </AnimatedIconButton>
                         )}
                       </div>
                     </CardContent>

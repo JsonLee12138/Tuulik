@@ -88,7 +88,10 @@
     "aiUnavailable": "AI 分类暂不可用",
     "aiCalls": "· {{count}} 次调用",
     "aiTokens": "· {{tokens}} Token",
-    "l2Direct": "L2 直连"
+    "l2Direct": "L2 直连",
+    "updateAvailable": "有新版本 v{{version}}",
+    "updateDownloading": "更新下载中 {{percent}}%",
+    "updateReady": "重启安装 v{{version}}"
   },
   "schedule": {
     "unscheduled": "未计划",

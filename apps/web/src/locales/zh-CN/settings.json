@@ -68,12 +68,61 @@
     }
   },
   "general": {
+    "updates": {
+      "title": "软件更新",
+      "description": "检测并安装 Tuulik 桌面端新版本，支持后台静默检测与签名校验。",
+      "loadingLabel": "正在读取更新配置",
+      "currentVersion": "当前版本 v{{version}}",
+      "upToDateBadge": "已是最新版本",
+      "availableBadge": "发现新版本 v{{version}}",
+      "downloadingBadge": "正在下载 {{percent}}%",
+      "readyBadge": "待重启安装",
+      "checkButton": "检查更新",
+      "checkingButton": "正在检查...",
+      "viewUpdateButton": "查看更新 v{{version}}",
+      "autoCheckTitle": "自动检查更新",
+      "autoCheckDesc": "启动后定期安静检测新版本，有可用更新时在底部状态条轻提示。",
+      "includeBetaTitle": "接收 Beta 预览版更新",
+      "includeBetaDesc": "提前体验新特性；当有更高版本的正式版发布时将自动升级至正式版。",
+      "lastChecked": "上次检测：{{time}}",
+      "neverChecked": "尚未检测",
+      "skippedNote": "已跳过版本 v{{version}}",
+      "clearSkipped": "恢复提醒",
+      "saveErrorTitle": "保存更新偏好失败",
+      "saveErrorFallback": "无法保存软件更新设置，请稍后重试。",
+      "toastAutoCheckEnabled": "已开启自动检查更新",
+      "toastAutoCheckDisabled": "已关闭自动检查更新",
+      "toastBetaEnabled": "已开启 Beta 预览版通道",
+      "toastBetaDisabled": "已切回正式版通道",
+      "toastUpToDateTitle": "当前已是最新版本",
+      "toastUpToDateDesc": "Tuulik v{{version}} 已是当前通道的最新版本。",
+      "installKinds": {
+        "mac_app_bundle": "macOS 应用包",
+        "windows_inno": "Windows 安装器",
+        "windows_msi": "Windows MSI",
+        "windows_portable": "Windows 便携版",
+        "linux_appimage": "Linux AppImage",
+        "linux_tarball": "Linux 压缩包",
+        "linux_system_package": "系统软件包",
+        "cli_standalone": "命令行独立安装",
+        "development": "本地开发构建"
+      }
+    },
+    "sections": {
+      "appearance": "外观与交互",
+      "appearanceDesc": "调整主题配色、界面语言、微风提示音与功能引导。",
+      "privacy": "阅读与隐私",
+      "privacyDesc": "控制邮件远程图片加载与第三方链接打开策略。",
+      "system": "系统集成与维护",
+      "systemDesc": "管理开机自启动、终端命令行入口与本地邮件缓存。",
+      "technicalDetails": "查看技术详情",
+      "hideTechnicalDetails": "收起技术详情"
+    },
     "autostart": {
       "title": "开机自启动与后台同步",
       "unsupported": "当前平台不支持",
       "enabled": "已开启",
       "disabled": "未开启",
-      "description": "开机自动在后台保持多邮箱实时同步，关闭桌面窗口后仍可及时接收新邮件。",
       "loadingLabel": "正在读取开机自启动状态",
       "loadErrorTitle": "无法读取开机自启动状态",
       "loadErrorFallback": "暂时无法查询系统登录项状态，请稍后重试。",
@@ -100,7 +149,6 @@
     },
     "cliInstall": {
       "title": "命令行工具",
-      "description": "将 Tuulik 命令行入口注册到系统 PATH，方便在终端直接调用智能助手连接与日常检查。",
       "installed": "已安装",
       "notInstalled": "未安装",
       "unsupported": "当前不可用",
@@ -133,8 +181,6 @@
       "toastUninstalledDesc": "已移除 {{command}} 的系统路径注册。"
     },
     "interaction": {
-      "title": "交互与体验反馈",
-      "description": "调整列表下拉刷新时的风铃轻响与日常交互提示反馈。",
       "breezeSoundTitle": "下拉刷新风铃声效",
       "breezeSoundDescription": "在邮件列表下拉触发同步时播放轻柔的风铃提示音。"
     },
@@ -157,10 +203,8 @@
       }
     },
     "remoteImages": {
-      "title": "邮件正文远程图片加载",
       "enabledBadge": "默认加载",
       "disabledBadge": "默认阻断",
-      "description": "控制是否在打开邮件正文时自动加载外链图片；设为默认不加载可防止追踪像素。",
       "toggleTitle": "默认加载远程图片",
       "toggleDescription": "关闭后将在每封含外链图片的邮件顶部显示防追踪提示，支持单封邮件按需放行。",
       "switchAria": "默认加载远程图片开关"
@@ -189,8 +233,6 @@
       }
     },
     "messageCache": {
-      "title": "邮件渲染缓存与重同步",
-      "description": "重置本地文件夹同步水位并重新拉取邮件正文，用于刷新旧邮件的 HTML 清洗结果与链接识别。",
       "actionTitle": "清理邮件渲染缓存",
       "actionDescription": "不会删除账号、密钥、AI 分类、规则、草稿或操作审计记录。",
       "triggerButton": "清理缓存并重新同步",
@@ -206,8 +248,6 @@
     },
     "onboarding": {
       "title": "基础教程与新手引导",
-      "description": "快速了解多账号接入、风铃分级分类、一键智能整理与全局快捷键。",
-      "actionTitle": "工作台功能引导",
       "actionDescription": "重新在主工作台打开基础引导流程，支持随时跳过或逐步浏览。",
       "startButton": "开始基础引导",
       "replayButton": "重新查看引导",
@@ -331,6 +371,10 @@
         "jevApi": "Jev API",
         "disabled": "关闭"
       },
+      "providerHints": {
+        "layaLocal": "本地 ONNX 小模型，正文不出本机",
+        "jevApi": "高速远程结构化决策接口"
+      },
       "layaRuntime": {
         "title": "一键部署laya",
         "description": "本地决策模型, 增强AI思考速度",
@@ -409,7 +453,88 @@
         "anthropic": "Anthropic",
         "openaiCompatible": "OpenAI 兼容",
         "ollama": "Ollama 本地",
+        "localLlm": "内置本地模型",
         "aiCli": "本地 AI CLI"
+      },
+      "providerHints": {
+        "openai": "官方 OpenAI API",
+        "anthropic": "官方 Claude API",
+        "openaiCompatible": "自定义兼容接口或网关",
+        "ollama": "本机 Ollama 服务，免密钥",
+        "localLlm": "内置 Qwen3.5，免代理一键下载",
+        "aiCli": "调用本机桌面 AI CLI 工具"
+      },
+      "localLlm": {
+        "title": "免费内置本地大模型（Qwen3.5 GGUF + llama-server）",
+        "description": "零三方依赖一键下载即用，支持断点续传、国内魔搭直连、按需唤醒与空闲 5 分钟自动卸载省内存。",
+        "statusRunning": "推理运行中",
+        "statusSleeping": "休眠省内存 · 0 MB",
+        "statusNotInstalled": "未下载",
+        "mustDownloadNotice": "需先下载任意一档模型，下载完成后再点击下方「保存 AI 配置」正式启用；未下载前不可保存或测试该预设。",
+        "pendingSaveNotice": "已选中当前本地模型档位，请点击下方「保存 AI 配置」使其正式生效。",
+        "mirrorLabel": "下载源",
+        "mirrors": {
+          "modelScope": "魔搭 ModelScope（中国大陆推荐 · 免代理）",
+          "hfMirror": "HF-Mirror 国内加速镜像",
+          "huggingFace": "HuggingFace 官方源"
+        },
+        "recommendedBadge": "默认推荐",
+        "activeBadge": "当前启用",
+        "pendingSaveBadge": "已选择（待保存）",
+        "installedBadge": "已下载",
+        "notInstalledBadge": "未下载",
+        "downloadModel": "下载模型",
+        "switchTier": "选择此档位",
+        "downloadingButton": "正在下载...",
+        "cancelDownload": "取消下载",
+        "deleteTier": "删除",
+        "diskUsage": "已占用 {{size}}",
+        "progressLabel": "正在获取 {{stage}}（{{percent}}%）",
+        "stages": {
+          "preparing": "准备下载",
+          "runtime": "llama-server 运行时",
+          "model": "Qwen3.5 模型权重",
+          "starting": "验证本地推理服务",
+          "ready": "准备就绪",
+          "cancelled": "已取消",
+          "error": "下载异常"
+        },
+        "errorAlertTitle": "本地模型部署未能完成",
+        "errorHint": "支持断点续传，可尝试切换下载源（如魔搭 ModelScope 或 HF-Mirror）后继续下载。",
+        "unsupported": "当前运行模式不支持自动下载内置本地模型",
+        "toastReadyTitle": "本地模型下载完成",
+        "toastReadyDesc": "已完成校验并在表单中选中，请点击下方「保存 AI 配置」正式启用。",
+        "toastErrorTitle": "内置本地模型部署失败",
+        "toastCancelling": "正在取消下载（已下载部分会保留以便续传）…",
+        "toastCancelNone": "当前没有进行中的下载任务",
+        "toastCancelled": "已暂停本地模型下载",
+        "toastDeleted": "已删除本地模型文件",
+        "tiers": {
+          "lite": {
+            "name": "老旧机型",
+            "modelLabel": "Qwen3.5-0.8B · Q8_0",
+            "sizeLabel": "774 MB",
+            "ramLabel": "4–8 GB 内存",
+            "pros": "体积最小、下载极快，4–8 GB 老旧纯 CPU 电脑也可秒出；Q8_0 保住结构化 JSON 稳定。",
+            "cons": "参数较小，复杂多条件规则推理和长邮件深层归纳偏弱。"
+          },
+          "balanced": {
+            "name": "默认首选（8G）",
+            "modelLabel": "Qwen3.5-2B · Q4_K_M",
+            "sizeLabel": "1.22 GB",
+            "ramLabel": "8 GB+ 内存",
+            "pros": "8 GB 轻薄本可流畅运行，中英文理解、纠错记忆泛化与日常摘要全面均衡。",
+            "cons": "超长多轮邮件线程的深度总结略逊于 4B 高质档。"
+          },
+          "pro": {
+            "name": "高质主力（16G）",
+            "modelLabel": "Qwen3.5-4B · Q4_K_M",
+            "sizeLabel": "2.55 GB",
+            "ramLabel": "16 GB+ 内存",
+            "pros": "本地思考与摘要天花板性价比档，复杂自定义分类与规则蒸馏接近云端轻量模型。",
+            "cons": "下载体积较大；无独显/核显的纯 CPU 老电脑单封约 2–4 秒，8 GB 内存运行偏紧。"
+          }
+        }
       },
       "cliPresets": {
         "custom": "自定义命令"
@@ -800,7 +925,13 @@
     "headerTitle": "Tuulik 设置 · {{label}}",
     "sidebarAriaLabel": "设置分类导航",
     "menuAriaLabel": "设置菜单",
-    "eyebrow": "偏好与控制面板"
+    "eyebrow": "偏好与控制面板",
+    "updateAvailableDotAria": "有新版本可用"
+  },
+  "navGroups": {
+    "workspace": "常规与账户",
+    "intelligence": "智能与集成",
+    "triage": "通知与治理"
   },
   "tabs": {
     "general": {

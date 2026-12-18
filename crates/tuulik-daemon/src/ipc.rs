@@ -41,31 +41,35 @@ use tuulik_core::{
     AuthenticateAcpRequest, AuthenticateAcpResponseDto, AutostartStatusDto,
     BatchApprovalItemResultDto, BatchApprovalResultStatus,
     BatchTriageStatusDto, CancelBatchTriageResponseDto,
-    CancelLayaDownloadResponseDto, CancelOAuthLoginRequest,
-    CancelOAuthLoginResponseDto, CategorySummaryDto, CleanupPlanDto,
-    ComposeDraftDto, CoreError, CreateAccountRequest, CreateCategoryRequest,
-    CredentialKind, CredentialSummaryDto, DEFAULT_LAYA_ENDPOINT,
-    DaemonStatusDto, DecisionSlotProvider, DeleteAccountRequest,
-    DeleteAccountResponseDto, DeleteCategoryRequest, DeleteCategoryResponseDto,
+    CancelLayaDownloadResponseDto, CancelLocalLlmDownloadResponseDto,
+    CancelOAuthLoginRequest, CancelOAuthLoginResponseDto, CategorySummaryDto,
+    CleanupPlanDto, ComposeDraftDto, CoreError, CreateAccountRequest,
+    CreateCategoryRequest, CredentialKind, CredentialSummaryDto,
+    DEFAULT_LAYA_ENDPOINT, DEFAULT_LOCAL_LLM_ENDPOINT, DaemonStatusDto,
+    DecisionSlotProvider, DeleteAccountRequest, DeleteAccountResponseDto,
+    DeleteCategoryRequest, DeleteCategoryResponseDto,
     DeleteComposeDraftRequest, DeleteComposeDraftResponseDto,
     DeleteCredentialRequest, DeleteCredentialResponse,
-    DeleteLayaModelResponseDto, DeleteRuleRequest, DeleteRuleResponseDto,
+    DeleteLayaModelResponseDto, DeleteLocalLlmRequest,
+    DeleteLocalLlmResponseDto, DeleteRuleRequest, DeleteRuleResponseDto,
     DetectLocalAiToolsResponseDto, DetectMailProviderRequest,
     DistillationRunSummaryDto, DistillationTier, DownloadAttachmentRequest,
     DownloadAttachmentResponseDto, DownloadLayaModelRequest,
-    DownloadLayaModelResponseDto, ExecuteCleanupRequest,
+    DownloadLayaModelResponseDto, DownloadLocalLlmRequest,
+    DownloadLocalLlmResponseDto, ExecuteCleanupRequest,
     ExecuteCleanupResponseDto, FailedReplyDraftDto, FolderCountsDto,
-    GetAnalysisStatsRequest, GetFolderCountsRequest, GetMessageDetailRequest,
-    GetOutboundReplyRequest, LayaRuntimeStatusDto, ListAcpModelsRequest,
-    ListAiModelsRequest, ListAiModelsResponseDto, ListAuditLogsRequest,
-    ListAuditLogsResponseDto, ListDigestBatchRequest,
+    GenerativeSlotProvider, GetAnalysisStatsRequest, GetFolderCountsRequest,
+    GetMessageDetailRequest, GetOutboundReplyRequest, LayaRuntimeStatusDto,
+    ListAcpModelsRequest, ListAiModelsRequest, ListAiModelsResponseDto,
+    ListAuditLogsRequest, ListAuditLogsResponseDto, ListDigestBatchRequest,
     ListDigestBatchResponseDto, ListDistillationRunsRequest,
     ListDistillationRunsResponseDto, ListFolderSyncStatesRequest,
     ListFolderSyncStatesResponseDto, ListMessagesRequest,
-    MarkMessageReadRequest, MarkMessageReadResponseDto,
-    MarkMessageTriageRequest, MarkMessageTriageResponseDto, MarkNotSpamRequest,
-    McpAccessMode, McpToolError, McpUnsubscribePrepareOutcome,
-    MessageDetailDto, MessageFolderActionResponseDto, MessageListResponseDto,
+    LocalLlmRuntimeStatusDto, MarkMessageReadRequest,
+    MarkMessageReadResponseDto, MarkMessageTriageRequest,
+    MarkMessageTriageResponseDto, MarkNotSpamRequest, McpAccessMode,
+    McpToolError, McpUnsubscribePrepareOutcome, MessageDetailDto,
+    MessageFolderActionResponseDto, MessageListResponseDto,
     MessageSearchHitDto, MessageUnsubscribeInfo, NotificationPolicyDto,
     OAuthLoginStatus, PlanCleanupRequest, ProbeAcpConnectionResponseDto,
     ProbeAiSlotRequest, ProbeAiSlotResponseDto, ProviderDetectionDto,
@@ -76,20 +80,20 @@ use tuulik_core::{
     ResolveApprovalBatchResponseDto, RestoreMessagesRequest,
     RollbackDistillationRunRequest, RollbackDistillationRunResponseDto,
     RulesListResponseDto, RunDistillationRequest, SaveApprovalPolicyRequest,
-    SaveComposeDraftRequest, SaveCredentialRequest, SearchMessagesRequest,
-    SendMailRequest, SendMailResponseDto, SendQuickReplyRequest,
-    SendQuickReplyResponseDto, SetAutostartEnabledRequest,
-    SetMessageStarredRequest, SetMessageStarredResponseDto,
-    StartOAuthLoginRequest, StartOAuthLoginResponseDto,
-    TestAccountConnectionRequest, TestAccountConnectionResponseDto,
-    TestAcpEventRequest, TestAcpEventResponseDto, TraySyncSummaryDto,
-    TriageAllMessagesRequest, TriageAllMessagesResponseDto,
-    TriggerAccountSyncRequest, TriggerSyncResponseDto, TuulikService,
-    UndoAuditActionRequest, UndoAuditActionResponseDto, UnsubscribeMethod,
-    UnsubscribeSenderRequest, UnsubscribeSenderResponseDto, UnsubscribeStatus,
-    UpdateAccountRequest, UpdateCategoryRequest,
-    UpdateUserProfilePromptRequest, UpdateUserProfilePromptResponseDto,
-    write_atomic_private,
+    SaveComposeDraftRequest, SaveCredentialRequest, SaveUpdateSettingsRequest,
+    SearchMessagesRequest, SendMailRequest, SendMailResponseDto,
+    SendQuickReplyRequest, SendQuickReplyResponseDto,
+    SetAutostartEnabledRequest, SetMessageStarredRequest,
+    SetMessageStarredResponseDto, StartOAuthLoginRequest,
+    StartOAuthLoginResponseDto, TestAccountConnectionRequest,
+    TestAccountConnectionResponseDto, TestAcpEventRequest,
+    TestAcpEventResponseDto, TraySyncSummaryDto, TriageAllMessagesRequest,
+    TriageAllMessagesResponseDto, TriggerAccountSyncRequest,
+    TriggerSyncResponseDto, TuulikService, UndoAuditActionRequest,
+    UndoAuditActionResponseDto, UnsubscribeMethod, UnsubscribeSenderRequest,
+    UnsubscribeSenderResponseDto, UnsubscribeStatus, UpdateAccountRequest,
+    UpdateCategoryRequest, UpdateSettingsDto, UpdateUserProfilePromptRequest,
+    UpdateUserProfilePromptResponseDto, write_atomic_private,
 };
 use tuulik_mail::{
     DEFAULT_OAUTH_CALLBACK_TIMEOUT, DEFAULT_SMTP_SEND_TIMEOUT,
@@ -596,6 +600,7 @@ pub struct IpcDispatcher {
     approval_gui_launcher: Option<Arc<dyn ApprovalGuiLauncher>>,
     acp_dispatcher: Option<AcpDispatcher>,
     laya_manager: Option<Arc<crate::laya_manager::LayaManager>>,
+    local_llm_manager: Option<Arc<crate::local_llm_manager::LocalLlmManager>>,
     in_flight_unsubscribes: Arc<Mutex<HashSet<String>>>,
     batch_triage_state: Arc<Mutex<Option<ActiveBatchTriage>>>,
     attachment_cache_dir: Option<PathBuf>,
@@ -682,6 +687,7 @@ impl IpcDispatcher {
             approval_gui_launcher: None,
             acp_dispatcher: None,
             laya_manager: None,
+            local_llm_manager: None,
             in_flight_unsubscribes: Arc::new(Mutex::new(HashSet::new())),
             batch_triage_state: Arc::new(Mutex::new(None)),
             attachment_cache_dir: None,
@@ -711,6 +717,7 @@ impl IpcDispatcher {
             approval_gui_launcher: None,
             acp_dispatcher: None,
             laya_manager: None,
+            local_llm_manager: None,
             in_flight_unsubscribes: Arc::new(Mutex::new(HashSet::new())),
             batch_triage_state: Arc::new(Mutex::new(None)),
             attachment_cache_dir: None,
@@ -853,6 +860,25 @@ impl IpcDispatcher {
     pub fn shutdown_laya(&self) {
         if let Some(mgr) = &self.laya_manager {
             mgr.shutdown();
+        }
+    }
+
+    /// Attach a [`crate::local_llm_manager::LocalLlmManager`] to manage
+    /// zero-dependency local System 2 LLM weights and lazy `llama-server`.
+    #[must_use]
+    pub fn with_local_llm_manager(
+        mut self,
+        manager: Arc<crate::local_llm_manager::LocalLlmManager>,
+    ) -> Self {
+        self.local_llm_manager = Some(manager);
+        self
+    }
+
+    /// Stop any running local LLM child process or download during shutdown.
+    pub fn shutdown_local_llm(&self) {
+        if let Some(mgr) = &self.local_llm_manager {
+            mgr.cancel_download();
+            mgr.stop_server();
         }
     }
 
@@ -1413,6 +1439,31 @@ impl IpcDispatcher {
         &self,
         config: &AiEngineConfigDto,
     ) -> Result<AiEngineConfigDto, CoreError> {
+        if config.generative_slot.provider == GenerativeSlotProvider::LocalLlm {
+            let target_model = config.generative_slot.model.trim();
+            let model_opt = (!target_model.is_empty()).then_some(target_model);
+            let installed = self
+                .local_llm_manager
+                .as_ref()
+                .is_some_and(|mgr| mgr.is_model_installed(model_opt));
+            if !installed {
+                let existing = self.service.get_ai_config()?;
+                let non_generative_only_change = existing.generative_slot
+                    == config.generative_slot
+                    && (existing.decision_slot != config.decision_slot
+                        || existing.global_preference_prompt
+                            != config.global_preference_prompt
+                        || existing.otp_bypass_silent
+                            != config.otp_bypass_silent);
+                if !non_generative_only_change {
+                    return Err(CoreError::InvalidInput(
+                        "内置本地模型尚未下载，请先下载一档模型后再启用该预设"
+                            .to_owned(),
+                    ));
+                }
+            }
+        }
+
         let saved = self.service.save_ai_config(config)?;
         if let Some(mgr) = &self.laya_manager {
             if saved.decision_slot.enabled
@@ -1426,6 +1477,21 @@ impl IpcDispatcher {
                     );
                 }
             } else {
+                mgr.stop_server();
+            }
+        }
+        if let Some(mgr) = &self.local_llm_manager {
+            if saved.generative_slot.provider
+                == GenerativeSlotProvider::LocalLlm
+            {
+                if let Some(tier) = tuulik_core::LocalLlmTier::from_model_id(
+                    &saved.generative_slot.model,
+                ) && mgr.is_model_installed(Some(tier.model_id()))
+                {
+                    mgr.set_active_tier(Some(tier));
+                }
+            } else {
+                mgr.set_active_tier(None);
                 mgr.stop_server();
             }
         }
@@ -1485,6 +1551,67 @@ impl IpcDispatcher {
             mgr.delete_model().map_err(CoreError::Adapter)
         } else {
             Ok(DeleteLayaModelResponseDto { deleted: false })
+        }
+    }
+
+    pub fn get_local_llm_runtime_status(&self) -> LocalLlmRuntimeStatusDto {
+        if let Some(mgr) = &self.local_llm_manager {
+            mgr.status()
+        } else {
+            LocalLlmRuntimeStatusDto {
+                installed: false,
+                running: false,
+                downloading: false,
+                active_tier: None,
+                installed_tiers: Vec::new(),
+                downloading_tier: None,
+                endpoint: DEFAULT_LOCAL_LLM_ENDPOINT.to_owned(),
+                model_name: String::new(),
+                disk_bytes: 0,
+                runtime_ready: false,
+                last_error: None,
+                progress_stage: None,
+                progress_percent: None,
+                downloaded_bytes: None,
+                total_bytes: None,
+            }
+        }
+    }
+
+    pub fn download_local_llm(
+        &self,
+        req: &DownloadLocalLlmRequest,
+    ) -> DownloadLocalLlmResponseDto {
+        if let Some(mgr) = &self.local_llm_manager {
+            mgr.start_download(req)
+        } else {
+            DownloadLocalLlmResponseDto {
+                started: false,
+                message: "Local LLM manager is not initialized in this runtime"
+                    .to_owned(),
+            }
+        }
+    }
+
+    pub fn cancel_local_llm_download(
+        &self,
+    ) -> CancelLocalLlmDownloadResponseDto {
+        CancelLocalLlmDownloadResponseDto {
+            cancelled: self
+                .local_llm_manager
+                .as_ref()
+                .is_some_and(|mgr| mgr.cancel_download().cancelled),
+        }
+    }
+
+    pub fn delete_local_llm(
+        &self,
+        req: &DeleteLocalLlmRequest,
+    ) -> Result<DeleteLocalLlmResponseDto, CoreError> {
+        if let Some(mgr) = &self.local_llm_manager {
+            mgr.delete_model(req).map_err(CoreError::Adapter)
+        } else {
+            Ok(DeleteLocalLlmResponseDto { deleted: false })
         }
     }
 
@@ -2251,6 +2378,17 @@ impl IpcDispatcher {
         self.service.save_approval_policy(req)
     }
 
+    pub fn get_update_settings(&self) -> Result<UpdateSettingsDto, CoreError> {
+        self.service.get_update_settings()
+    }
+
+    pub fn save_update_settings(
+        &self,
+        req: &SaveUpdateSettingsRequest,
+    ) -> Result<UpdateSettingsDto, CoreError> {
+        self.service.save_update_settings(req)
+    }
+
     pub fn open_approval_review(
         &self,
     ) -> Result<OpenApprovalReviewResponseDto, CoreError> {
@@ -2674,6 +2812,22 @@ impl IpcDispatcher {
             "delete_laya_model" | "laya.delete" => {
                 serde_json::to_value(self.delete_laya_model()?)?
             }
+            "get_local_llm_runtime_status" | "local_llm.status" => {
+                serde_json::to_value(self.get_local_llm_runtime_status())?
+            }
+            "download_local_llm" | "local_llm.download" => {
+                let payload: DownloadLocalLlmRequest =
+                    parse_ipc_optional_params(params)?;
+                serde_json::to_value(self.download_local_llm(&payload))?
+            }
+            "cancel_local_llm_download" | "local_llm.cancel_download" => {
+                serde_json::to_value(self.cancel_local_llm_download())?
+            }
+            "delete_local_llm" | "local_llm.delete" => {
+                let payload: DeleteLocalLlmRequest =
+                    parse_ipc_optional_params(params)?;
+                serde_json::to_value(self.delete_local_llm(&payload)?)?
+            }
             "get_acp_config" | "acp.get_config" => {
                 serde_json::to_value(self.get_acp_config()?)?
             }
@@ -2828,6 +2982,13 @@ impl IpcDispatcher {
             "save_approval_policy" | "approval.save_policy" => {
                 let req: SaveApprovalPolicyRequest = parse_ipc_params(params)?;
                 serde_json::to_value(self.save_approval_policy(&req)?)?
+            }
+            "get_update_settings" | "update.get_settings" => {
+                serde_json::to_value(self.get_update_settings()?)?
+            }
+            "save_update_settings" | "update.save_settings" => {
+                let req: SaveUpdateSettingsRequest = parse_ipc_params(params)?;
+                serde_json::to_value(self.save_update_settings(&req)?)?
             }
             "ui.open_approval_review" | "open_approval_review" => {
                 serde_json::to_value(self.open_approval_review()?)?
@@ -3340,6 +3501,34 @@ impl IpcClient {
         self.call("delete_laya_model", Value::Null)
     }
 
+    pub fn get_local_llm_runtime_status(
+        &mut self,
+    ) -> Result<LocalLlmRuntimeStatusDto, IpcError> {
+        self.call("get_local_llm_runtime_status", Value::Null)
+    }
+
+    pub fn download_local_llm(
+        &mut self,
+        req: &DownloadLocalLlmRequest,
+    ) -> Result<DownloadLocalLlmResponseDto, IpcError> {
+        let params = serde_json::to_value(req)?;
+        self.call("download_local_llm", params)
+    }
+
+    pub fn cancel_local_llm_download(
+        &mut self,
+    ) -> Result<CancelLocalLlmDownloadResponseDto, IpcError> {
+        self.call("cancel_local_llm_download", Value::Null)
+    }
+
+    pub fn delete_local_llm(
+        &mut self,
+        req: &DeleteLocalLlmRequest,
+    ) -> Result<DeleteLocalLlmResponseDto, IpcError> {
+        let params = serde_json::to_value(req)?;
+        self.call("delete_local_llm", params)
+    }
+
     pub fn get_acp_config(&mut self) -> Result<AcpConfigDto, IpcError> {
         self.call("get_acp_config", Value::Null)
     }
@@ -3604,6 +3793,20 @@ impl IpcClient {
     ) -> Result<ApprovalPolicyDto, IpcError> {
         let params = serde_json::to_value(req)?;
         self.call("save_approval_policy", params)
+    }
+
+    pub fn get_update_settings(
+        &mut self,
+    ) -> Result<UpdateSettingsDto, IpcError> {
+        self.call("get_update_settings", Value::Null)
+    }
+
+    pub fn save_update_settings(
+        &mut self,
+        req: &SaveUpdateSettingsRequest,
+    ) -> Result<UpdateSettingsDto, IpcError> {
+        let params = serde_json::to_value(req)?;
+        self.call("save_update_settings", params)
     }
 
     pub fn open_approval_review(

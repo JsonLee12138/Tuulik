@@ -18,16 +18,20 @@ pub use self::account::{
 };
 pub use self::ai::{
     AiEngineConfigDto, AiModelOptionDto, AiRoutingStatusDto, AiSlotKind,
-    CancelLayaDownloadResponseDto, CliPreset, DEFAULT_AI_CONFIDENCE_THRESHOLD,
-    DEFAULT_GENERATIVE_ENDPOINT, DEFAULT_GENERATIVE_MODEL,
-    DEFAULT_LAYA_ENDPOINT, DEFAULT_LAYA_MODEL, DecisionSlotConfigDto,
-    DecisionSlotProvider, DeleteLayaModelResponseDto,
-    DetectLocalAiToolsResponseDto, DetectedLocalToolDto,
-    DownloadLayaModelRequest, DownloadLayaModelResponseDto,
-    GenerativeSlotConfigDto, GenerativeSlotProvider, LayaMirrorSource,
-    LayaModelVariant, LayaRuntimeStatusDto, ListAiModelsRequest,
-    ListAiModelsResponseDto, LocalToolInstallStatus, ProbeAiSlotRequest,
-    ProbeAiSlotResponseDto, is_cli_model_flag, validate_ai_engine_config,
+    CancelLayaDownloadResponseDto, CancelLocalLlmDownloadResponseDto,
+    CliPreset, DEFAULT_AI_CONFIDENCE_THRESHOLD, DEFAULT_GENERATIVE_ENDPOINT,
+    DEFAULT_GENERATIVE_MODEL, DEFAULT_LAYA_ENDPOINT, DEFAULT_LAYA_MODEL,
+    DEFAULT_LOCAL_LLM_ENDPOINT, DEFAULT_LOCAL_LLM_MODEL, DecisionSlotConfigDto,
+    DecisionSlotProvider, DeleteLayaModelResponseDto, DeleteLocalLlmRequest,
+    DeleteLocalLlmResponseDto, DetectLocalAiToolsResponseDto,
+    DetectedLocalToolDto, DownloadLayaModelRequest,
+    DownloadLayaModelResponseDto, DownloadLocalLlmRequest,
+    DownloadLocalLlmResponseDto, GenerativeSlotConfigDto,
+    GenerativeSlotProvider, LayaMirrorSource, LayaModelVariant,
+    LayaRuntimeStatusDto, ListAiModelsRequest, ListAiModelsResponseDto,
+    LocalLlmMirrorSource, LocalLlmRuntimeStatusDto, LocalLlmTier,
+    LocalToolInstallStatus, ProbeAiSlotRequest, ProbeAiSlotResponseDto,
+    is_cli_model_flag, validate_ai_engine_config,
     validate_http_or_https_endpoint, validate_loopback_http_endpoint,
 };
 pub use self::compose::{
@@ -1038,4 +1042,26 @@ pub struct NewAuditLog {
     pub os_auth_verified: bool,
     pub detail_json: String,
     pub created_at: i64,
+}
+
+/// Persisted self-update preferences and check throttle metadata.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateSettingsDto {
+    pub auto_check: bool,
+    pub include_beta: bool,
+    pub skipped_version: Option<String>,
+    pub last_checked_at_secs: Option<u64>,
+    pub client_id: String,
+}
+
+/// Partial update payload for `update_settings`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SaveUpdateSettingsRequest {
+    pub auto_check: Option<bool>,
+    pub include_beta: Option<bool>,
+    pub skipped_version: Option<String>,
+    pub clear_skipped_version: Option<bool>,
+    pub last_checked_at_secs: Option<u64>,
 }

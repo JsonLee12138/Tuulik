@@ -1,13 +1,14 @@
 import { useState } from "react";
+import { UndoIcon } from "@animateicons/react/lucide";
 import {
   CheckCircle2Icon,
   HistoryIcon,
   Loader2Icon,
   RefreshCwIcon,
   ShieldCheckIcon,
-  Undo2Icon,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
+import { AnimatedIconButton } from "@/components/settings/animated-icon-button";
 import type { TFunction } from "i18next";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -333,7 +334,7 @@ export function RecentAuditLogsCard() {
                   </div>
 
                   {entry.canUndo && entry.undoToken && !entry.undoneAt && (
-                    <Button
+                    <AnimatedIconButton
                       type="button"
                       variant="outline"
                       size="xs"
@@ -343,22 +344,21 @@ export function RecentAuditLogsCard() {
                         action: actionLabel,
                       })}
                       className="h-7 shrink-0 gap-1 px-2.5 text-xs"
-                    >
-                      {isUndoing ? (
-                        <>
+                      renderIcon={(iconProps) =>
+                        isUndoing ? (
                           <Loader2Icon
                             className="size-3 animate-spin"
                             aria-hidden="true"
                           />
-                          {t("rules.auditLogs.undoingButton")}
-                        </>
-                      ) : (
-                        <>
-                          <Undo2Icon className="size-3" aria-hidden="true" />
-                          {t("rules.auditLogs.undoButton")}
-                        </>
-                      )}
-                    </Button>
+                        ) : (
+                          <UndoIcon size={12} className="size-3" {...iconProps} />
+                        )
+                      }
+                    >
+                      {isUndoing
+                        ? t("rules.auditLogs.undoingButton")
+                        : t("rules.auditLogs.undoButton")}
+                    </AnimatedIconButton>
                   )}
                 </li>
               );

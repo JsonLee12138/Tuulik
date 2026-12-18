@@ -2,9 +2,9 @@ import { useEffect } from "react";
 import { useTranslation } from "react-i18next";
 import {
   ArrowLeftIcon,
-  BarChart3Icon,
   BellRingIcon,
   BotIcon,
+  ChartColumnIcon,
   CpuIcon,
   KeyRoundIcon,
   LayersIcon,
@@ -12,7 +12,7 @@ import {
   PlugIcon,
   SettingsIcon,
   SlidersHorizontalIcon,
-} from "lucide-react";
+} from "@animateicons/react/lucide";
 import { AcpSettingsPanel } from "@/components/settings/acp-settings-panel";
 import { AiEnginePanel } from "@/components/settings/ai-engine-panel";
 import { AnalyticsDistillationPanel } from "@/components/settings/analytics-distillation-panel";
@@ -23,30 +23,95 @@ import { McpSettingsPanel } from "@/components/settings/mcp-settings-panel";
 import { NotificationPolicyPanel } from "@/components/settings/notification-policy-panel";
 import { RulesMemoryPanel } from "@/components/settings/rules-memory-panel";
 import {
+  SETTINGS_TAB_GROUPS,
   getSettingsTabItems,
   getSettingsTabMeta,
   type SettingsTab,
+  type SettingsTabMeta,
 } from "@/components/settings/settings-tabs";
 import { Button } from "@/components/ui/button";
 import { Kbd } from "@/components/ui/kbd";
+import { useAnimatedIcon } from "@/hooks/use-animated-icon";
 import { shouldBlockGlobalShortcut } from "@/lib/keyboard-guard";
 import { cn } from "@/lib/utils";
+import { useAppUpdateStore } from "@/services/queries/app-update";
 import {
   useAiRoutingStatus,
   useDaemonStatus,
 } from "@/services/queries/workbench";
 
-const TAB_ICONS: Record<SettingsTab, typeof SlidersHorizontalIcon> = {
-  general: SlidersHorizontalIcon,
-  accounts: MailIcon,
-  credentials: KeyRoundIcon,
-  ai: CpuIcon,
-  acp: BotIcon,
-  mcp: PlugIcon,
-  notifications: BellRingIcon,
-  rules: LayersIcon,
-  analytics: BarChart3Icon,
-};
+function SettingsNavIcon({
+  tab,
+  iconProps,
+}: {
+  tab: SettingsTab;
+  iconProps: ReturnType<typeof useAnimatedIcon>["iconProps"];
+}) {
+  switch (tab) {
+    case "general":
+      return <SlidersHorizontalIcon size={16} className="size-4 shrink-0" {...iconProps} />;
+    case "accounts":
+      return <MailIcon size={16} className="size-4 shrink-0" {...iconProps} />;
+    case "credentials":
+      return <KeyRoundIcon size={16} className="size-4 shrink-0" {...iconProps} />;
+    case "ai":
+      return <CpuIcon size={16} className="size-4 shrink-0" {...iconProps} />;
+    case "acp":
+      return <BotIcon size={16} className="size-4 shrink-0" {...iconProps} />;
+    case "mcp":
+      return <PlugIcon size={16} className="size-4 shrink-0" {...iconProps} />;
+    case "notifications":
+      return <BellRingIcon size={16} className="size-4 shrink-0" {...iconProps} />;
+    case "rules":
+      return <LayersIcon size={16} className="size-4 shrink-0" {...iconProps} />;
+    case "analytics":
+      return <ChartColumnIcon size={16} className="size-4 shrink-0" {...iconProps} />;
+  }
+}
+
+function SettingsNavButton({
+  item,
+  isActive,
+  hasUpdateDot,
+  updateDotAria,
+  onSelect,
+}: {
+  item: SettingsTabMeta;
+  isActive: boolean;
+  hasUpdateDot: boolean;
+  updateDotAria: string;
+  onSelect: (tab: SettingsTab) => void;
+}) {
+  const anim = useAnimatedIcon({ initial: true, hover: true });
+
+  return (
+    <button
+      type="button"
+      aria-current={isActive ? "page" : undefined}
+      onClick={() => onSelect(item.id)}
+      {...anim.triggerProps}
+      className={cn(
+        "flex shrink-0 items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-medium transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:w-full",
+        isActive
+          ? "bg-accent text-accent-foreground shadow-2xs"
+          : "text-muted-foreground hover:bg-muted/60 hover:text-foreground",
+      )}
+    >
+      <SettingsNavIcon tab={item.id} iconProps={anim.iconProps} />
+      <span className="truncate md:hidden">{item.shortLabel}</span>
+      <span className="hidden min-w-0 flex-1 truncate md:inline">
+        {item.label}
+      </span>
+      {hasUpdateDot && (
+        <span
+          className="size-1.5 shrink-0 rounded-full bg-primary"
+          title={updateDotAria}
+          aria-label={updateDotAria}
+        />
+      )}
+    </button>
+  );
+}
 
 export interface SettingsPageProps {
   activeTab: SettingsTab;
@@ -62,8 +127,11 @@ export function SettingsPage({
   const { t } = useTranslation("settings");
   const aiRoutingQuery = useAiRoutingStatus({ enabled: activeTab === "ai" });
   const daemonQuery = useDaemonStatus({ enabled: activeTab === "rules" });
+  const updateSnapshot = useAppUpdateStore();
+  const returnIcon = useAnimatedIcon({ initial: true, hover: true });
   const tabItems = getSettingsTabItems();
   const activeMeta = getSettingsTabMeta(activeTab);
+  const hasAvailableUpdate = Boolean(updateSnapshot.availableUpdate);
 
   useEffect(() => {
     let blockedOnCapture = false;
@@ -118,15 +186,21 @@ export function SettingsPage({
             variant="outline"
             size="sm"
             onClick={onReturnToInbox}
+            {...returnIcon.triggerProps}
             className="h-8 shrink-0 gap-1.5 bg-background px-2.5 text-xs"
           >
-            <ArrowLeftIcon className="size-3.5" aria-hidden="true" />
+            <ArrowLeftIcon
+              size={14}
+              className="size-3.5"
+              {...returnIcon.iconProps}
+            />
             <span>{t("page.returnToInbox")}</span>
             <Kbd className="hidden h-4 px-1 text-[10px] sm:inline-flex">Esc</Kbd>
           </Button>
 
           <div className="flex min-w-0 items-center gap-2">
             <SettingsIcon
+              size={16}
               className="size-4 shrink-0 text-muted-foreground"
               aria-hidden="true"
             />
@@ -146,28 +220,31 @@ export function SettingsPage({
         >
           <nav
             aria-label={t("page.menuAriaLabel")}
-            className="flex gap-1 overflow-x-auto px-3 py-2 md:min-h-0 md:flex-1 md:flex-col md:overflow-x-visible md:overflow-y-auto md:p-3"
+            className="flex gap-1 overflow-x-auto px-3 py-2 md:min-h-0 md:flex-1 md:flex-col md:gap-4 md:overflow-x-visible md:overflow-y-auto md:p-3"
           >
-            {tabItems.map((item) => {
-              const Icon = TAB_ICONS[item.id];
-              const isActive = activeTab === item.id;
+            {SETTINGS_TAB_GROUPS.map((group) => {
+              const groupItems = tabItems.filter(
+                (item) => item.group === group,
+              );
               return (
-                <button
-                  key={item.id}
-                  type="button"
-                  aria-current={isActive ? "page" : undefined}
-                  onClick={() => onTabChange(item.id)}
-                  className={cn(
-                    "flex shrink-0 items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-medium transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:w-full",
-                    isActive
-                      ? "bg-accent text-accent-foreground shadow-2xs"
-                      : "text-muted-foreground hover:bg-muted/60 hover:text-foreground",
-                  )}
+                <div
+                  key={group}
+                  className="flex shrink-0 gap-1 md:flex-col md:gap-0.5"
                 >
-                  <Icon className="size-4 shrink-0" aria-hidden="true" />
-                  <span className="truncate md:hidden">{item.shortLabel}</span>
-                  <span className="hidden truncate md:inline">{item.label}</span>
-                </button>
+                  <p className="hidden px-3 pb-1 text-[10px] font-semibold tracking-wider text-muted-foreground/80 uppercase md:block">
+                    {t(`navGroups.${group}`)}
+                  </p>
+                  {groupItems.map((item) => (
+                    <SettingsNavButton
+                      key={item.id}
+                      item={item}
+                      isActive={activeTab === item.id}
+                      hasUpdateDot={item.id === "general" && hasAvailableUpdate}
+                      updateDotAria={t("page.updateAvailableDotAria")}
+                      onSelect={onTabChange}
+                    />
+                  ))}
+                </div>
               );
             })}
           </nav>

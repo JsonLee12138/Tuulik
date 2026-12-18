@@ -1,17 +1,20 @@
 import type { RefObject } from "react";
 import {
-  AlertTriangleIcon,
-  CheckCircle2Icon,
   CopyIcon,
   ExternalLinkIcon,
   GlobeIcon,
-  Loader2Icon,
   XIcon,
+} from "@animateicons/react/lucide";
+import {
+  AlertTriangleIcon,
+  CheckCircle2Icon,
+  Loader2Icon,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { useAnimatedIcon } from "@/hooks/use-animated-icon";
 import { formatDateTimeLabel } from "@/lib/format";
 import type { StartOAuthLoginResult } from "@/services/transport";
 
@@ -68,6 +71,19 @@ export function OAuthLoginSection({
   onCancelOAuth,
 }: OAuthLoginSectionProps) {
   const { t } = useTranslation("dialogs");
+  const authorizeIcon = useAnimatedIcon({
+    initial: true,
+    hover: true,
+    enabled: !(isAuthorizing || isSubmitting),
+  });
+  const copyActiveIcon = useAnimatedIcon({ initial: true, hover: true });
+  const reopenIcon = useAnimatedIcon({ initial: true, hover: true });
+  const cancelWaitingIcon = useAnimatedIcon({ initial: true, hover: true });
+  const copyIdleIcon = useAnimatedIcon({
+    initial: true,
+    hover: true,
+    enabled: !isSubmitting,
+  });
   const isGmail = providerId === "gmail";
   const isOutlook = providerId === "outlook";
   const isCustomPanelOpen =
@@ -105,6 +121,7 @@ export function OAuthLoginSection({
           disabled={isAuthorizing || isSubmitting}
           onClick={onStartOAuth}
           className="h-8 gap-1.5 text-xs"
+          {...authorizeIcon.triggerProps}
         >
           {isAuthorizing ? (
             <>
@@ -113,7 +130,7 @@ export function OAuthLoginSection({
             </>
           ) : (
             <>
-              <GlobeIcon className="size-3.5" aria-hidden="true" />
+              <GlobeIcon size={14} className="size-3.5" {...authorizeIcon.iconProps} />
               {oauthState?.status === "authorized"
                 ? t("addAccount.oauth.reauthorizeButton")
                 : t("addAccount.oauth.authorizeButton")}
@@ -131,8 +148,9 @@ export function OAuthLoginSection({
               size="xs"
               onClick={onCopyAuthUrl}
               className="h-7 gap-1 px-2 text-[11px]"
+              {...copyActiveIcon.triggerProps}
             >
-              <CopyIcon className="size-3" aria-hidden="true" />
+              <CopyIcon size={12} className="size-3" {...copyActiveIcon.iconProps} />
               {t("addAccount.oauth.copyAuthUrl")}
             </Button>
           )}
@@ -143,8 +161,13 @@ export function OAuthLoginSection({
               size="xs"
               onClick={onReopenAuthUrl}
               className="h-7 gap-1 px-2 text-[11px]"
+              {...reopenIcon.triggerProps}
             >
-              <ExternalLinkIcon className="size-3" aria-hidden="true" />
+              <ExternalLinkIcon
+                size={12}
+                className="size-3"
+                {...reopenIcon.iconProps}
+              />
               {t("addAccount.oauth.reopenBrowser")}
             </Button>
           )}
@@ -155,8 +178,9 @@ export function OAuthLoginSection({
               size="xs"
               onClick={onCancelOAuth}
               className="ml-auto h-7 gap-1 px-2 text-[11px] text-muted-foreground hover:text-foreground"
+              {...cancelWaitingIcon.triggerProps}
             >
-              <XIcon className="size-3" aria-hidden="true" />
+              <XIcon size={12} className="size-3" {...cancelWaitingIcon.iconProps} />
               {t("addAccount.oauth.cancelWaiting")}
             </Button>
           )}
@@ -183,8 +207,9 @@ export function OAuthLoginSection({
               disabled={isSubmitting}
               onClick={onCopyAuthUrl}
               className="h-6 gap-1 px-2 text-[11px] text-muted-foreground hover:text-foreground"
+              {...copyIdleIcon.triggerProps}
             >
-              <CopyIcon className="size-3" aria-hidden="true" />
+              <CopyIcon size={12} className="size-3" {...copyIdleIcon.iconProps} />
               {t("addAccount.oauth.copyAuthUrl")}
             </Button>
           )}

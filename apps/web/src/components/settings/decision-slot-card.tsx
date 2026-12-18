@@ -1,17 +1,19 @@
 import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
-  ActivityIcon,
-  AlertTriangleIcon,
-  DownloadCloudIcon,
-  Loader2Icon,
+  DownloadIcon,
   Trash2Icon,
   XIcon,
+} from "@animateicons/react/lucide";
+import {
+  ActivityIcon,
+  AlertTriangleIcon,
+  Loader2Icon,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
+import { AnimatedIconButton } from "@/components/settings/animated-icon-button";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
 import {
   Card,
   CardContent,
@@ -46,6 +48,7 @@ import type {
 import { useTuulikTransport } from "@/services/transport/context";
 import { AiModelCombobox } from "./ai-model-combobox";
 import { CredentialReferenceSelect } from "./credential-reference-select";
+import { ProviderRadioGroup } from "./provider-radio-group";
 import { SlotProbeBar, type SlotProbeState } from "./slot-probe-bar";
 
 function clampThreshold(value: number): number {
@@ -328,7 +331,6 @@ export function DecisionSlotCard({
 
   const ids = {
     enabled: `${baseId}-decision-enabled`,
-    provider: `${baseId}-decision-provider`,
     endpoint: `${baseId}-decision-endpoint`,
     model: `${baseId}-decision-model`,
     credential: `${baseId}-decision-credential`,
@@ -380,48 +382,76 @@ export function DecisionSlotCard({
       </CardHeader>
 
       <CardContent className="space-y-3.5 px-4 py-0">
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-          <div className="space-y-1.5">
-            <label
-              htmlFor={ids.provider}
-              className="block text-xs font-medium text-foreground"
-            >
-              {t("ai.decision.providerLabel")}
-            </label>
-            <Select
-              value={slot.provider}
-              onValueChange={(nextValue) => {
-                if (!nextValue) {
-                  return;
-                }
-                const provider = nextValue as DecisionProvider;
-                onChange(
-                  {
-                    ...slot,
-                    provider,
-                    enabled: provider !== "disabled",
-                  },
-                  true,
-                );
-              }}
-            >
-              <SelectTrigger
-                id={ids.provider}
-                aria-label={t("ai.decision.providerAria")}
-                className="h-8 w-full min-w-0 text-xs"
-              >
-                <SelectValue>{getProviderLabel(slot.provider)}</SelectValue>
-              </SelectTrigger>
-              <SelectContent>
-                {DECISION_PROVIDER_OPTIONS.map((option) => (
-                  <SelectItem key={option.value} value={option.value}>
-                    {getProviderLabel(option.value)}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
+        <ProviderRadioGroup<DecisionProvider>
+          label={t("ai.decision.providerLabel")}
+          ariaLabel={t("ai.decision.providerAria")}
+          value={slot.provider}
+          disabled={!isDecisionActive}
+          columnsClassName="grid-cols-1 sm:grid-cols-2"
+          options={DECISION_PROVIDER_OPTIONS.filter(
+            (option) => option.value !== "disabled",
+          ).map((option) => ({
+            value: option.value,
+            label: getProviderLabel(option.value),
+            description: t(`ai.decision.providerHints.${option.value}`),
+          }))}
+          onChange={(provider) =>
+            onChange(
+              {
+                ...slot,
+                provider,
+                enabled: true,
+              },
+              true,
+            )
+          }
+        />
 
+        {supportsInlineApiKey && onInlineApiKeyChange ? (
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <CredentialReferenceSelect
+              id={ids.credential}
+              ariaLabel={t("ai.decision.credentialAria")}
+              value={slot.credentialId}
+              disabled={!isDecisionActive}
+              emptyOptionLabel={t("ai.decision.credentialEmpty")}
+              credentials={credentials}
+              onChange={(nextCredentialId) =>
+                onChange({ ...slot, credentialId: nextCredentialId }, true)
+              }
+              onOpenCredentialsTab={onOpenCredentialsTab}
+            />
+            <div className="space-y-1.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label
+                  htmlFor={ids.inlineApiKey}
+                  className="block text-xs font-medium text-foreground"
+                >
+                  {t("ai.inlineApiKey.label")}
+                </label>
+                {selectedCredential?.maskedPreview && (
+                  <code className="rounded border border-border/70 bg-muted/40 px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
+                    {selectedCredential.maskedPreview}
+                  </code>
+                )}
+              </div>
+              <Input
+                id={ids.inlineApiKey}
+                type="password"
+                aria-label={t("ai.decision.inlineApiKeyAria")}
+                value={inlineApiKey}
+                autoComplete="off"
+                onChange={(event) => onInlineApiKeyChange(event.currentTarget.value)}
+                placeholder={
+                  selectedCredential?.configured
+                    ? t("ai.inlineApiKey.rotatePlaceholder")
+                    : t("ai.inlineApiKey.enterPlaceholder")
+                }
+                className="h-8 font-mono text-xs"
+              />
+            </div>
+          </div>
+        ) : (
           <CredentialReferenceSelect
             id={ids.credential}
             ariaLabel={t("ai.decision.credentialAria")}
@@ -434,38 +464,6 @@ export function DecisionSlotCard({
             }
             onOpenCredentialsTab={onOpenCredentialsTab}
           />
-        </div>
-
-        {supportsInlineApiKey && onInlineApiKeyChange && (
-          <div className="space-y-1.5">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <label
-                htmlFor={ids.inlineApiKey}
-                className="block text-xs font-medium text-foreground"
-              >
-                {t("ai.inlineApiKey.label")}
-              </label>
-              {selectedCredential?.maskedPreview && (
-                <code className="rounded border border-border/70 bg-muted/40 px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
-                  {selectedCredential.maskedPreview}
-                </code>
-              )}
-            </div>
-            <Input
-              id={ids.inlineApiKey}
-              type="password"
-              aria-label={t("ai.decision.inlineApiKeyAria")}
-              value={inlineApiKey}
-              autoComplete="off"
-              onChange={(event) => onInlineApiKeyChange(event.currentTarget.value)}
-              placeholder={
-                selectedCredential?.configured
-                  ? t("ai.inlineApiKey.rotatePlaceholder")
-                  : t("ai.inlineApiKey.enterPlaceholder")
-              }
-              className="h-8 font-mono text-xs"
-            />
-          </div>
         )}
 
         {slot.provider === "layaLocal" && (
@@ -601,21 +599,23 @@ export function DecisionSlotCard({
             )}
 
             <div className="flex flex-wrap items-center gap-2">
-              <Button
+              <AnimatedIconButton
                 type="button"
                 size="xs"
                 disabled={isDownloadingLaya || downloadMutation.isPending}
                 onClick={() => downloadMutation.mutate()}
                 className="h-7 gap-1.5 px-2.5 text-[11px]"
+                renderIcon={(iconProps) =>
+                  isDownloadingLaya || downloadMutation.isPending ? (
+                    <Loader2Icon
+                      className="size-3 animate-spin"
+                      aria-hidden="true"
+                    />
+                  ) : (
+                    <DownloadIcon size={12} className="size-3" {...iconProps} />
+                  )
+                }
               >
-                {isDownloadingLaya || downloadMutation.isPending ? (
-                  <Loader2Icon
-                    className="size-3 animate-spin"
-                    aria-hidden="true"
-                  />
-                ) : (
-                  <DownloadCloudIcon className="size-3" aria-hidden="true" />
-                )}
                 <span>
                   {isDownloadingLaya
                     ? t("ai.decision.layaRuntime.downloadingButton")
@@ -623,34 +623,38 @@ export function DecisionSlotCard({
                       ? t("ai.decision.layaRuntime.redownload")
                       : t("ai.decision.layaRuntime.downloadAndConfigure")}
                 </span>
-              </Button>
+              </AnimatedIconButton>
 
               {isDownloadingLaya && (
-                <Button
+                <AnimatedIconButton
                   type="button"
                   variant="outline"
                   size="xs"
                   disabled={cancelDownloadMutation.isPending}
                   onClick={() => cancelDownloadMutation.mutate()}
                   className="h-7 gap-1 px-2 text-[11px]"
+                  renderIcon={(iconProps) => (
+                    <XIcon size={12} className="size-3" {...iconProps} />
+                  )}
                 >
-                  <XIcon className="size-3" aria-hidden="true" />
                   <span>{t("ai.decision.layaRuntime.cancelDownload")}</span>
-                </Button>
+                </AnimatedIconButton>
               )}
 
               {layaStatus?.installed && !isDownloadingLaya && (
-                <Button
+                <AnimatedIconButton
                   type="button"
                   variant="ghost"
                   size="xs"
                   disabled={deleteModelMutation.isPending}
                   onClick={() => deleteModelMutation.mutate()}
                   className="ml-auto h-7 gap-1 px-2 text-[11px] text-destructive hover:bg-destructive/10 hover:text-destructive"
+                  renderIcon={(iconProps) => (
+                    <Trash2Icon size={12} className="size-3" {...iconProps} />
+                  )}
                 >
-                  <Trash2Icon className="size-3" aria-hidden="true" />
                   <span>{t("ai.decision.layaRuntime.deleteModel")}</span>
-                </Button>
+                </AnimatedIconButton>
               )}
             </div>
           </div>

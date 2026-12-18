@@ -44,11 +44,12 @@ pub use generative::{
 pub use generative::{
     AgentBackend, AgentBackendKind, AgentTurnRequest, AgentTurnResponse,
     DirectApiBackend, DirectApiConfig, DirectApiProtocol, DirectApiSlot,
-    DiscoveredModel, GenerativeSlot, ModelLatencyResult, ParsedBatchTriageItem,
-    ParsedTriageJson, RawPromptResponse, StructuredPromptRequest,
-    StructuredPromptResponse, detect_local_ai_tools,
+    DiscoveredModel, GenerativeSlot, LocalLlmBridge, ModelLatencyResult,
+    ParsedBatchTriageItem, ParsedTriageJson, RawPromptResponse,
+    StructuredPromptRequest, StructuredPromptResponse, detect_local_ai_tools,
     detect_local_ai_tools_async, extract_batch_triage_json,
-    extract_structured_triage_json, sanitize_raw_generative_text,
+    extract_structured_triage_json, local_llm_bridge,
+    register_local_llm_bridge, sanitize_raw_generative_text,
 };
 pub use http::{
     CancelToken, DEFAULT_AI_CONNECT_TIMEOUT, DEFAULT_AI_HTTP_TIMEOUT,

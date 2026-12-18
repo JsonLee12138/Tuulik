@@ -1,10 +1,12 @@
+"use client";
+
 import * as React from "react";
+import { XIcon } from "@animateicons/react/lucide";
 import { Dialog as SheetPrimitive } from "@animate-ui/react/primitives/base-ui/dialog";
 import { cn } from "@/lib/utils";
 
 import { Button } from "@/components/ui/button";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { XIcon } from "lucide-react";
+import { useAnimatedIcon } from "@/hooks/use-animated-icon";
 
 function Sheet({ ...props }: SheetPrimitive.Root.Props) {
   return <SheetPrimitive.Root data-slot="sheet" {...props} />;
@@ -45,6 +47,8 @@ function SheetContent({
   side?: "top" | "right" | "bottom" | "left";
   showCloseButton?: boolean;
 }) {
+  const closeIcon = useAnimatedIcon();
+
   return (
     <SheetPortal>
       <SheetOverlay />
@@ -59,20 +63,20 @@ function SheetContent({
       >
         {children}
         {showCloseButton && (
-          <Tooltip>
-            <TooltipTrigger
-              render={
-                <SheetPrimitive.Close
-                  data-slot="sheet-close"
-                  render={<Button variant="ghost" className="absolute top-3 right-3" size="icon-sm" />}
-                />
-              }
-            >
-              <XIcon />
-              <span className="sr-only">Close</span>
-            </TooltipTrigger>
-            <TooltipContent side="left">Close</TooltipContent>
-          </Tooltip>
+          <SheetPrimitive.Close
+            data-slot="sheet-close"
+            render={
+              <Button
+                variant="plain"
+                className="absolute top-3 right-3"
+                size="icon-sm"
+                {...closeIcon.triggerProps}
+              />
+            }
+          >
+            <XIcon {...closeIcon.iconProps} size={16} />
+            <span className="sr-only">Close</span>
+          </SheetPrimitive.Close>
         )}
       </SheetPrimitive.Popup>
     </SheetPortal>

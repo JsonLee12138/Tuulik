@@ -1477,7 +1477,10 @@ mod tests {
                 channel,
                 home: Some(home.clone()),
                 local_appdata: None,
-                path_var: Some("/usr/local/bin:/usr/bin:/bin".to_owned()),
+                path_var: Some(format!(
+                    "{}:/usr/bin:/bin",
+                    usr_local_bin.display()
+                )),
                 system_root: None,
                 appimage: None,
                 usr_local_bin: usr_local_bin.clone(),

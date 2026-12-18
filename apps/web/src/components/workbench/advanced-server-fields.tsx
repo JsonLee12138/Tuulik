@@ -1,4 +1,4 @@
-import { ChevronDownIcon, ChevronRightIcon } from "lucide-react";
+import { ChevronDownIcon, ChevronRightIcon } from "@animateicons/react/lucide";
 import { useTranslation } from "react-i18next";
 import { Input } from "@/components/ui/input";
 import {
@@ -8,6 +8,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { useAnimatedIcon } from "@/hooks/use-animated-icon";
 import type { AccountAuthMode } from "@/services/transport";
 
 export interface AdvancedServerFieldsProps {
@@ -53,6 +54,7 @@ export function AdvancedServerFields({
   onChangeField,
 }: AdvancedServerFieldsProps) {
   const { t } = useTranslation("dialogs");
+  const toggleIcon = useAnimatedIcon({ initial: false, hover: true });
 
   const getAuthModeOptionLabel = (mode: AccountAuthMode) => {
     switch (mode) {
@@ -72,12 +74,21 @@ export function AdvancedServerFields({
         aria-expanded={open}
         onClick={onToggleOpen}
         className="flex w-full items-center justify-between px-3 py-2 text-left text-xs font-medium text-foreground hover:bg-muted/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        {...toggleIcon.triggerProps}
       >
         <span>{t("addAccount.advanced.toggle")}</span>
         {open ? (
-          <ChevronDownIcon className="size-3.5 text-muted-foreground" aria-hidden="true" />
+          <ChevronDownIcon
+            size={14}
+            className="size-3.5 text-muted-foreground"
+            {...toggleIcon.iconProps}
+          />
         ) : (
-          <ChevronRightIcon className="size-3.5 text-muted-foreground" aria-hidden="true" />
+          <ChevronRightIcon
+            size={14}
+            className="size-3.5 text-muted-foreground"
+            {...toggleIcon.iconProps}
+          />
         )}
       </button>
 

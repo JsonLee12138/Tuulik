@@ -267,6 +267,39 @@ function notifyLayaDownloadListeners(event: LayaDownloadProgressEvent): void {
   }
 }
 
+export interface LocalLlmDownloadProgressEvent {
+  tier: string;
+  stage: string;
+  downloadedBytes: number;
+  totalBytes: number | null;
+  percent: number;
+  done: boolean;
+  error: string | null;
+}
+
+export type LocalLlmDownloadProgressListener = (
+  event: LocalLlmDownloadProgressEvent,
+) => void;
+
+const localLlmDownloadListeners = new Set<LocalLlmDownloadProgressListener>();
+
+export function subscribeLocalLlmDownloadProgress(
+  listener: LocalLlmDownloadProgressListener,
+): () => void {
+  localLlmDownloadListeners.add(listener);
+  return () => {
+    localLlmDownloadListeners.delete(listener);
+  };
+}
+
+function notifyLocalLlmDownloadListeners(
+  event: LocalLlmDownloadProgressEvent,
+): void {
+  for (const listener of Array.from(localLlmDownloadListeners)) {
+    listener(event);
+  }
+}
+
 export function requestReauthorizeAccount(
   accountId: string,
   reason?: string | null,
@@ -623,6 +656,30 @@ export function useDaemonEvents(options: UseDaemonEventsOptions = {}): void {
             void Promise.all([
               queryClient.invalidateQueries({
                 queryKey: tuulikQueryKeys.layaRuntimeStatus(),
+              }),
+              queryClient.invalidateQueries({
+                queryKey: tuulikQueryKeys.aiConfig(),
+              }),
+              queryClient.invalidateQueries({
+                queryKey: tuulikQueryKeys.aiRoutingStatus(),
+              }),
+            ]);
+          }
+          return;
+        case "localLlmDownloadProgress":
+          notifyLocalLlmDownloadListeners({
+            tier: payload.tier,
+            stage: payload.stage,
+            downloadedBytes: payload.downloadedBytes,
+            totalBytes: payload.totalBytes,
+            percent: payload.percent,
+            done: payload.done,
+            error: payload.error,
+          });
+          if (payload.done) {
+            void Promise.all([
+              queryClient.invalidateQueries({
+                queryKey: tuulikQueryKeys.localLlmRuntimeStatus(),
               }),
               queryClient.invalidateQueries({
                 queryKey: tuulikQueryKeys.aiConfig(),

@@ -1,20 +1,23 @@
 import { useMemo, useState, type FormEvent } from "react";
 import {
+  CopyIcon,
+  KeyRoundIcon,
+  PlugZapIcon,
+  SendIcon,
+} from "@animateicons/react/lucide";
+import {
   AlertTriangleIcon,
   BotIcon,
   CheckCircle2Icon,
   ChevronDownIcon,
-  CopyIcon,
   InfoIcon,
-  KeyRoundIcon,
   Loader2Icon,
-  PlugZapIcon,
   RefreshCwIcon,
   RotateCcwIcon,
-  SendIcon,
   ShieldAlertIcon,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
+import { AnimatedIconButton } from "@/components/settings/animated-icon-button";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -583,7 +586,7 @@ export function AcpSettingsPanel() {
                   <code className="rounded bg-background/80 px-1.5 py-0.5 font-mono text-[11px] text-foreground">
                     {selectedDetectedAgent.adapterHint}
                   </code>
-                  <Button
+                  <AnimatedIconButton
                     type="button"
                     variant="outline"
                     size="xs"
@@ -593,10 +596,12 @@ export function AcpSettingsPanel() {
                       )
                     }
                     className="h-6 gap-1 text-[11px]"
+                    renderIcon={(iconProps) => (
+                      <CopyIcon size={12} className="size-3" {...iconProps} />
+                    )}
                   >
-                    <CopyIcon className="size-3" aria-hidden="true" />
                     {t("acp.copyHintButton")}
-                  </Button>
+                  </AnimatedIconButton>
                 </AlertDescription>
               </Alert>
             )}
@@ -695,39 +700,43 @@ export function AcpSettingsPanel() {
           )}
 
           <div className="flex flex-wrap items-center gap-2 pt-1">
-            <Button
+            <AnimatedIconButton
               type="button"
               variant="outline"
               size="sm"
               disabled={probeMutation.isPending}
               onClick={() => void handleProbe()}
               className="h-8 gap-1.5 text-xs"
+              renderIcon={(iconProps) =>
+                probeMutation.isPending ? (
+                  <Loader2Icon className="size-3.5 animate-spin" aria-hidden="true" />
+                ) : (
+                  <PlugZapIcon size={14} className="size-3.5" {...iconProps} />
+                )
+              }
             >
-              {probeMutation.isPending ? (
-                <Loader2Icon className="size-3.5 animate-spin" aria-hidden="true" />
-              ) : (
-                <PlugZapIcon className="size-3.5" aria-hidden="true" />
-              )}
               {probeMutation.isPending ? t("acp.probing") : t("acp.probeButton")}
-            </Button>
+            </AnimatedIconButton>
 
-            <Button
+            <AnimatedIconButton
               type="button"
               variant="secondary"
               size="sm"
               disabled={sendTestEventMutation.isPending}
               onClick={() => void handleSendTestEvent()}
               className="h-8 gap-1.5 text-xs"
+              renderIcon={(iconProps) =>
+                sendTestEventMutation.isPending ? (
+                  <Loader2Icon className="size-3.5 animate-spin" aria-hidden="true" />
+                ) : (
+                  <SendIcon size={14} className="size-3.5" {...iconProps} />
+                )
+              }
             >
-              {sendTestEventMutation.isPending ? (
-                <Loader2Icon className="size-3.5 animate-spin" aria-hidden="true" />
-              ) : (
-                <SendIcon className="size-3.5" aria-hidden="true" />
-              )}
               {sendTestEventMutation.isPending
                 ? t("acp.sendingTestEvent")
                 : t("acp.sendTestEventButton")}
-            </Button>
+            </AnimatedIconButton>
 
             {probeResult && (
               <div role="status" className="flex flex-wrap items-center gap-2 text-xs">
@@ -852,7 +861,7 @@ export function AcpSettingsPanel() {
                     </SelectContent>
                   </Select>
                 </div>
-                <Button
+                <AnimatedIconButton
                   type="button"
                   variant="secondary"
                   size="sm"
@@ -861,19 +870,21 @@ export function AcpSettingsPanel() {
                   }
                   onClick={() => void handleAuthenticate()}
                   className="h-8 shrink-0 gap-1.5 text-xs"
+                  renderIcon={(iconProps) =>
+                    authenticateMutation.isPending ? (
+                      <Loader2Icon
+                        className="size-3.5 animate-spin"
+                        aria-hidden="true"
+                      />
+                    ) : (
+                      <KeyRoundIcon size={14} className="size-3.5" {...iconProps} />
+                    )
+                  }
                 >
-                  {authenticateMutation.isPending ? (
-                    <Loader2Icon
-                      className="size-3.5 animate-spin"
-                      aria-hidden="true"
-                    />
-                  ) : (
-                    <KeyRoundIcon className="size-3.5" aria-hidden="true" />
-                  )}
                   {authenticateMutation.isPending
                     ? t("acp.loggingIn")
                     : t("acp.loginButton")}
-                </Button>
+                </AnimatedIconButton>
               </div>
             </div>
           )}

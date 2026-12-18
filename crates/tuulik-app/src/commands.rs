@@ -12,33 +12,37 @@ use std::sync::{Arc, Mutex};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use serde::{Deserialize, Serialize};
-use tauri::State;
+use tauri::{AppHandle, Emitter, State};
 use tuulik_core::{
     AccountSummaryDto, AcpConfigDto, AiEngineConfigDto, AiRoutingStatusDto,
     AiSlotKind, AnalysisStatsDto, ApprovalDecisionDto, ApprovalPolicyDto,
     ApprovalProposalSummaryDto, ApprovalReviewTrigger, AuthMode,
     AuthenticateAcpRequest, AuthenticateAcpResponseDto, AutostartStatusDto,
     BatchTriageScope, BatchTriageStatusDto, CancelBatchTriageResponseDto,
-    CancelLayaDownloadResponseDto, CancelOAuthLoginResponseDto,
-    CategorySummaryDto, CleanupAction, CleanupPlanDto, CleanupScope, CliPreset,
-    ComposeAttachmentDto, ComposeDraftDto, CopyCredentialSecretResponseDto,
+    CancelLayaDownloadResponseDto, CancelLocalLlmDownloadResponseDto,
+    CancelOAuthLoginResponseDto, CategorySummaryDto, CleanupAction,
+    CleanupPlanDto, CleanupScope, CliPreset, ComposeAttachmentDto,
+    ComposeDraftDto, CopyCredentialSecretResponseDto,
     CopyMessageOtpResponseDto, CreateAccountRequest, CreateCategoryRequest,
     CredentialKind, CredentialSummaryDto, DaemonStatusDto,
     DecisionSlotConfigDto, DeleteAccountResponseDto, DeleteCategoryRequest,
     DeleteCategoryResponseDto, DeleteComposeDraftRequest,
     DeleteComposeDraftResponseDto, DeleteCredentialResponse,
-    DeleteLayaModelResponseDto, DeleteRuleResponseDto,
+    DeleteLayaModelResponseDto, DeleteLocalLlmRequest,
+    DeleteLocalLlmResponseDto, DeleteRuleResponseDto,
     DetectLocalAiToolsResponseDto, DigestDeliveryMode,
     DistillationRunSummaryDto, DistillationTier, DownloadAttachmentRequest,
     DownloadAttachmentResponseDto, DownloadLayaModelRequest,
-    DownloadLayaModelResponseDto, ExecuteCleanupRequest,
+    DownloadLayaModelResponseDto, DownloadLocalLlmRequest,
+    DownloadLocalLlmResponseDto, ExecuteCleanupRequest,
     ExecuteCleanupResponseDto, FailedReplyDraftDto, FolderCountsDto,
     FolderRole, GenerativeSlotConfigDto, LayaMirrorSource, LayaModelVariant,
     LayaRuntimeStatusDto, ListAcpModelsRequest, ListAiModelsRequest,
     ListAiModelsResponseDto, ListAuditLogsRequest, ListAuditLogsResponseDto,
     ListDigestBatchResponseDto, ListDistillationRunsResponseDto,
     ListFolderSyncStatesRequest, ListFolderSyncStatesResponseDto,
-    ListMessagesRequest, MarkMessageReadResponseDto, MarkMessageTriageRequest,
+    ListMessagesRequest, LocalLlmMirrorSource, LocalLlmRuntimeStatusDto,
+    LocalLlmTier, MarkMessageReadResponseDto, MarkMessageTriageRequest,
     MarkMessageTriageResponseDto, MarkNotSpamRequest, MessageBehaviorAction,
     MessageDetailDto, MessageFolderActionResponseDto, MessageListResponseDto,
     MessageSearchHitDto, NotificationPolicyDto, PlanCleanupRequest,
@@ -49,9 +53,9 @@ use tuulik_core::{
     ResolveApprovalBatchRequest, ResolveApprovalBatchResponseDto,
     RestoreMessagesRequest, RollbackDistillationRunResponseDto,
     RulesListResponseDto, RunDistillationRequest, SaveApprovalPolicyRequest,
-    SaveComposeDraftRequest, SaveCredentialRequest, SearchMessagesRequest,
-    SendMailRequest, SendMailResponseDto, SendQuickReplyRequest,
-    SendQuickReplyResponseDto, SetMessageStarredRequest,
+    SaveComposeDraftRequest, SaveCredentialRequest, SaveUpdateSettingsRequest,
+    SearchMessagesRequest, SendMailRequest, SendMailResponseDto,
+    SendQuickReplyRequest, SendQuickReplyResponseDto, SetMessageStarredRequest,
     SetMessageStarredResponseDto, StartOAuthLoginRequest,
     StartOAuthLoginResponseDto, TestAccountConnectionRequest,
     TestAccountConnectionResponseDto, TestAcpEventRequest,
@@ -59,8 +63,8 @@ use tuulik_core::{
     TriageAllMessagesResponseDto, TriageMarkScope, TriggerAccountSyncRequest,
     TriggerSyncResponseDto, UndoAuditActionResponseDto,
     UnsubscribeSenderResponseDto, UpdateAccountRequest, UpdateCategoryRequest,
-    UpdateUserProfilePromptRequest, UpdateUserProfilePromptResponseDto,
-    Urgency,
+    UpdateSettingsDto, UpdateUserProfilePromptRequest,
+    UpdateUserProfilePromptResponseDto, Urgency,
 };
 
 use crate::cli_install::{
@@ -78,6 +82,11 @@ use crate::mcp_install::{
 use crate::notifications::{
     GuiNotificationSink, NotificationNavigationEvent,
     OsNotificationPermissionStatus,
+};
+use crate::updater::{
+    AppUpdateApplyDto, AppUpdateCheckDto, AppUpdateManager,
+    DownloadAppUpdateResultDto, EVENT_UPDATE_PROGRESS, PendingUpdateWakeDto,
+    current_unix_secs, touch_last_checked_request,
 };
 
 /// Pending approval-review wake payload captured when Zero-WebView is
@@ -99,6 +108,7 @@ pub struct AppState {
     pub lifecycle: Arc<WindowLifecycleController>,
     pub notification_sink: Arc<GuiNotificationSink>,
     pub pending_approval_review: Arc<Mutex<Option<ApprovalReviewWakePayload>>>,
+    pub updater: Arc<AppUpdateManager>,
 }
 
 impl AppState {
@@ -142,6 +152,7 @@ impl AppState {
             lifecycle,
             notification_sink,
             pending_approval_review: Arc::new(Mutex::new(None)),
+            updater: Arc::new(AppUpdateManager::new()),
         }
     }
 
@@ -1239,6 +1250,62 @@ pub async fn delete_laya_model(
 ) -> Result<DeleteLayaModelResponseDto, String> {
     let bridge = state.bridge.clone();
     run_blocking_ipc(bridge, DaemonBridge::delete_laya_model).await
+}
+
+#[tauri::command]
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "Tauri command macro injects arguments and tauri::State by value"
+)]
+pub async fn get_local_llm_runtime_status(
+    state: State<'_, AppState>,
+) -> Result<LocalLlmRuntimeStatusDto, String> {
+    let bridge = state.bridge.clone();
+    run_blocking_ipc(bridge, DaemonBridge::get_local_llm_runtime_status).await
+}
+
+#[tauri::command]
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "Tauri command macro injects arguments and tauri::State by value"
+)]
+pub async fn download_local_llm(
+    state: State<'_, AppState>,
+    tier: Option<LocalLlmTier>,
+    mirror: Option<LocalLlmMirrorSource>,
+) -> Result<DownloadLocalLlmResponseDto, String> {
+    let request = DownloadLocalLlmRequest {
+        tier: tier.unwrap_or_default(),
+        mirror: mirror.unwrap_or_default(),
+    };
+    let bridge = state.bridge.clone();
+    run_blocking_ipc(bridge, move |b| b.download_local_llm(&request)).await
+}
+
+#[tauri::command]
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "Tauri command macro injects arguments and tauri::State by value"
+)]
+pub async fn cancel_local_llm_download(
+    state: State<'_, AppState>,
+) -> Result<CancelLocalLlmDownloadResponseDto, String> {
+    let bridge = state.bridge.clone();
+    run_blocking_ipc(bridge, DaemonBridge::cancel_local_llm_download).await
+}
+
+#[tauri::command]
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "Tauri command macro injects arguments and tauri::State by value"
+)]
+pub async fn delete_local_llm(
+    state: State<'_, AppState>,
+    tier: Option<LocalLlmTier>,
+) -> Result<DeleteLocalLlmResponseDto, String> {
+    let request = DeleteLocalLlmRequest { tier };
+    let bridge = state.bridge.clone();
+    run_blocking_ipc(bridge, move |b| b.delete_local_llm(&request)).await
 }
 
 /// Probe an ACP agent CLI over JSON-RPC 2.0 `initialize` + `session/new`.
@@ -2480,4 +2547,161 @@ pub async fn uninstall_mcp_integration(
     client_id: String,
 ) -> Result<McpIntegrationItemDto, String> {
     uninstall_mcp_client(&client_id).await
+}
+
+/// Read persisted self-update preferences (`autoCheck`, `includeBeta`,
+/// `skippedVersion`, `lastCheckedAtSecs`, `clientId`).
+#[tauri::command]
+pub async fn get_update_settings(
+    state: State<'_, AppState>,
+) -> Result<UpdateSettingsDto, String> {
+    let bridge = state.bridge.clone();
+    tauri::async_runtime::spawn_blocking(move || bridge.get_update_settings())
+        .await
+        .map_err(|err| format!("get_update_settings task failed: {err}"))?
+}
+
+/// Persist self-update preferences (`autoCheck`, `includeBeta`,
+/// `skippedVersion`, `clearSkippedVersion`).
+#[tauri::command]
+pub async fn save_update_settings(
+    state: State<'_, AppState>,
+    auto_check: Option<bool>,
+    include_beta: Option<bool>,
+    skipped_version: Option<String>,
+    clear_skipped_version: Option<bool>,
+) -> Result<UpdateSettingsDto, String> {
+    let bridge = state.bridge.clone();
+    let updater = state.updater.clone();
+    let req = SaveUpdateSettingsRequest {
+        auto_check,
+        include_beta,
+        skipped_version: skipped_version.clone(),
+        clear_skipped_version,
+        last_checked_at_secs: None,
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        let saved = bridge.save_update_settings(&req)?;
+        if let Some(ref version) = skipped_version {
+            updater.mark_version_skipped(version);
+        }
+        Ok(saved)
+    })
+    .await
+    .map_err(|err| format!("save_update_settings task failed: {err}"))?
+}
+
+/// Check for desktop application updates against the signed Worker (with
+/// automatic GitHub Releases fallback) and persist `lastCheckedAtSecs`.
+#[tauri::command]
+pub async fn check_for_updates(
+    state: State<'_, AppState>,
+    include_beta: Option<bool>,
+    lang: Option<String>,
+) -> Result<AppUpdateCheckDto, String> {
+    let bridge = state.bridge.clone();
+    let updater = state.updater.clone();
+    let lang = lang.unwrap_or_else(|| "en".to_owned());
+    tauri::async_runtime::spawn_blocking(move || {
+        let settings = bridge.get_update_settings()?;
+        let dto = updater.check(&settings, include_beta, &lang)?;
+        let _ = bridge.save_update_settings(&touch_last_checked_request(
+            current_unix_secs(),
+        ));
+        Ok(dto)
+    })
+    .await
+    .map_err(|err| format!("check_for_updates task failed: {err}"))?
+}
+
+/// Stream-download and SHA-256 verify the update asset discovered by
+/// `check_for_updates`, emitting throttled `tuulik://update-progress` events.
+#[tauri::command]
+pub async fn download_app_update(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<DownloadAppUpdateResultDto, String> {
+    let updater = state.updater.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        updater.download_cached_update(|progress| {
+            let _ = app.emit(EVENT_UPDATE_PROGRESS, progress);
+        })
+    })
+    .await
+    .map_err(|err| format!("download_app_update task failed: {err}"))?
+}
+
+/// Cancel an in-flight application update download.
+#[tauri::command]
+pub async fn cancel_app_update_download(
+    state: State<'_, AppState>,
+) -> Result<bool, String> {
+    Ok(state.updater.cancel_download())
+}
+
+/// Apply the verified downloaded update package and gracefully exit when a
+/// relaunch or external installer was spawned.
+#[tauri::command]
+pub async fn apply_app_update(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<AppUpdateApplyDto, String> {
+    let updater = state.updater.clone();
+    let lifecycle = state.lifecycle.clone();
+    let outcome = tauri::async_runtime::spawn_blocking(move || {
+        updater.apply_downloaded_update()
+    })
+    .await
+    .map_err(|err| format!("apply_app_update task failed: {err}"))??;
+
+    let should_exit = (outcome.kind == "restartRequired"
+        && outcome.spawned_relaunch)
+        || outcome.kind == "installerLaunched";
+    if should_exit {
+        let quit = lifecycle.on_tray_quit();
+        let exit_code = quit.exit_code;
+        std::thread::Builder::new()
+            .name("tuulik-update-exit".to_owned())
+            .spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(150));
+                app.exit(exit_code);
+            })
+            .ok();
+    }
+    Ok(outcome)
+}
+
+/// Persist `skippedVersion` so startup notifications stay quiet for this
+/// release until a newer version ships.
+#[tauri::command]
+pub async fn skip_update_version(
+    state: State<'_, AppState>,
+    version: String,
+) -> Result<UpdateSettingsDto, String> {
+    let trimmed = version.trim().to_owned();
+    if trimmed.is_empty() {
+        return Err("version must not be empty".to_owned());
+    }
+    let bridge = state.bridge.clone();
+    let updater = state.updater.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let saved =
+            bridge.save_update_settings(&SaveUpdateSettingsRequest {
+                skipped_version: Some(trimmed.clone()),
+                ..SaveUpdateSettingsRequest::default()
+            })?;
+        updater.mark_version_skipped(&trimmed);
+        Ok(saved)
+    })
+    .await
+    .map_err(|err| format!("skip_update_version task failed: {err}"))?
+}
+
+/// Consume pending background update state or menu/tray wake flag on frontend
+/// mount (preserving state across zero-WebView window destruction).
+#[tauri::command]
+pub async fn consume_pending_update_event(
+    state: State<'_, AppState>,
+) -> Result<PendingUpdateWakeDto, String> {
+    Ok(state.updater.consume_pending_wake())
 }

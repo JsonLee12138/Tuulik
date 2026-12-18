@@ -7,6 +7,8 @@ import type {
   AiProbeResult,
   AiRoutingStatus,
   AnalysisStats,
+  AppUpdateApplyDto,
+  AppUpdateCheckDto,
   ApprovalPolicy,
   ApprovalProposalSummary,
   ApprovalResolutionItem,
@@ -21,9 +23,11 @@ import type {
   BatchTriageStatus,
   CancelBatchTriageResult,
   CancelLayaDownloadResult,
+  CancelLocalLlmDownloadResult,
   CancelOAuthLoginInput,
   CancelOAuthLoginResult,
   CategorySummary,
+  CheckForUpdatesInput,
   CleanupAction,
   CleanupExecutionError,
   CleanupExecutionResult,
@@ -51,14 +55,19 @@ import type {
   DeleteCredentialInput,
   DeleteCredentialResult,
   DeleteLayaModelResult,
+  DeleteLocalLlmInput,
+  DeleteLocalLlmResult,
   DeleteRuleInput,
   DeleteRuleResult,
   DetectLocalAiToolsResult,
   DetectMailProviderInput,
   DigestBatchMessageDto,
   DistillationRunSummary,
+  DownloadAppUpdateResultDto,
   DownloadLayaModelInput,
   DownloadLayaModelResult,
+  DownloadLocalLlmInput,
+  DownloadLocalLlmResult,
   DownloadMessageAttachmentInput,
   DownloadMessageAttachmentResult,
   ExecuteCleanupInput,
@@ -72,6 +81,8 @@ import type {
   HardRuleSummary,
   LayaRuntimeStatus,
   ListAcpModelsInput,
+  LocalLlmRuntimeStatus,
+  LocalLlmTier,
   ListAiModelsInput,
   ListAiModelsResult,
   ListAuditLogsInput,
@@ -99,6 +110,7 @@ import type {
   NotificationPolicy,
   OpenOsNotificationSettingsResult,
   OsNotificationPermissionStatus,
+  PendingUpdateWakeDto,
   PlanCleanupInput,
   ProbeAcpConnectionInput,
   ProbeAcpConnectionResult,
@@ -123,6 +135,7 @@ import type {
   SaveComposeDraftInput,
   SaveCredentialInput,
   SaveNotificationPolicyInput,
+  SaveUpdateSettingsInput,
   SearchMessagesInput,
   SendAcpTestEventInput,
   SendAcpTestEventResult,
@@ -149,6 +162,7 @@ import type {
   UnsubscribeSenderResult,
   UpdateAccountInput,
   UpdateCategoryInput,
+  UpdateSettingsDto,
   UpdateUserProfilePromptInput,
   UpdateUserProfilePromptResult,
   UserProfilePrompt,
@@ -189,6 +203,9 @@ export interface BrowserMockTransportOptions {
   approvalOsAuthFailIds?: string[];
   autostartStatus?: AutostartStatus;
   cliInstallStatus?: CliInstallStatus;
+  updateSettings?: UpdateSettingsDto;
+  updateCheckOverride?: AppUpdateCheckDto | null;
+  pendingUpdateWake?: PendingUpdateWakeDto | null;
   oauthClientIdRequiredProviders?: string[];
   oauthResultByProvider?: Record<string, StartOAuthLoginResult>;
   testConnectionResultOverride?: TestAccountConnectionResult;
@@ -1800,6 +1817,44 @@ function getMockMultiPurposeWarning(
   return null;
 }
 
+function mockLocalLlmModelId(tier: LocalLlmTier): string {
+  switch (tier) {
+    case "lite":
+      return "qwen3.5-0.8b-q8_0";
+    case "balanced":
+      return "qwen3.5-2b-q4_k_m";
+    case "pro":
+      return "qwen3.5-4b-q4_k_m";
+  }
+}
+
+function mockLocalLlmTierBytes(tier: LocalLlmTier): number {
+  switch (tier) {
+    case "lite":
+      return 811_843_840;
+    case "balanced":
+      return 1_280_835_840;
+    case "pro":
+      return 2_740_937_888;
+  }
+}
+
+function mockLocalLlmTierFromModelId(modelId: string): LocalLlmTier | null {
+  switch (modelId.trim().toLowerCase()) {
+    case "qwen3.5-0.8b-q8_0":
+    case "lite":
+      return "lite";
+    case "qwen3.5-2b-q4_k_m":
+    case "balanced":
+      return "balanced";
+    case "qwen3.5-4b-q4_k_m":
+    case "pro":
+      return "pro";
+    default:
+      return null;
+  }
+}
+
 function buildRoutingSummaryFromConfig(
   current: AiRoutingStatus,
   config: AiEngineConfig,
@@ -1824,6 +1879,9 @@ function buildRoutingSummaryFromConfig(
       break;
     case "ollama":
       generativeProvider = `Ollama Local · ${config.generativeSlot.model || "qwen2.5:7b"}`;
+      break;
+    case "localLlm":
+      generativeProvider = `Local LLM · ${config.generativeSlot.model || "qwen3.5-2b-q4_k_m"}`;
       break;
     case "aiCli":
       generativeProvider = `AI CLI · ${config.generativeSlot.cliPreset ?? config.generativeSlot.cliCommand ?? "custom"}`;
@@ -1999,6 +2057,10 @@ export class BrowserMockTransport implements TuulikTransport {
   private readonly digestBatches: Record<string, DigestBatchMessageDto[]>;
   private autostartStatus: AutostartStatus;
   private cliInstallStatus: CliInstallStatus;
+  private updateSettings: UpdateSettingsDto;
+  private updateCheckOverride: AppUpdateCheckDto | null;
+  private pendingUpdateWake: PendingUpdateWakeDto;
+  private mockDownloadCancelled = false;
   private readonly persistAutostartToStorage: boolean;
   private readonly oauthClientIdRequiredProviders: Set<string>;
   private readonly oauthResultByProvider: Record<string, StartOAuthLoginResult>;
@@ -2136,6 +2198,20 @@ export class BrowserMockTransport implements TuulikTransport {
     };
     this.cliInstallStatus = {
       ...(options.cliInstallStatus ?? DEFAULT_MOCK_CLI_INSTALL_STATUS),
+    };
+    this.updateSettings = {
+      autoCheck: true,
+      includeBeta: false,
+      skippedVersion: null,
+      lastCheckedAtSecs: Math.floor(Date.now() / 1000) - 3600,
+      clientId: "mock-tuulik-client-id",
+      ...(options.updateSettings ?? {}),
+    };
+    this.updateCheckOverride = options.updateCheckOverride ?? null;
+    this.pendingUpdateWake = options.pendingUpdateWake ?? {
+      availableUpdate: null,
+      openDialog: false,
+      downloadedVersion: null,
     };
     this.oauthClientIdRequiredProviders = new Set(
       options.oauthClientIdRequiredProviders ?? [],
@@ -3007,6 +3083,43 @@ export class BrowserMockTransport implements TuulikTransport {
       }
     }
 
+    if (input.generativeSlot.provider === "localLlm") {
+      const targetModel = input.generativeSlot.model.trim();
+      const tier = mockLocalLlmTierFromModelId(targetModel);
+      const isInstalled =
+        this.mockLocalLlmStatus.installed &&
+        tier !== null &&
+        this.mockLocalLlmStatus.installedTiers.includes(tier);
+      if (!isInstalled) {
+        const nonGenerativeOnlyChange =
+          JSON.stringify(this.aiConfig.generativeSlot) ===
+            JSON.stringify(input.generativeSlot) &&
+          (JSON.stringify(this.aiConfig.decisionSlot) !==
+            JSON.stringify(input.decisionSlot) ||
+            this.aiConfig.globalPreferencePrompt !==
+              input.globalPreferencePrompt ||
+            Boolean(this.aiConfig.otpBypassSilent) !==
+              Boolean(input.otpBypassSilent));
+        if (!nonGenerativeOnlyChange) {
+          throw new Error(
+            "内置本地模型尚未下载，请先下载一档模型后再启用该预设。",
+          );
+        }
+      } else {
+        this.mockLocalLlmStatus = {
+          ...this.mockLocalLlmStatus,
+          activeTier: tier,
+          modelName: targetModel,
+        };
+      }
+    } else {
+      this.mockLocalLlmStatus = {
+        ...this.mockLocalLlmStatus,
+        activeTier: null,
+        running: false,
+      };
+    }
+
     const nextConfig: AiEngineConfig = {
       decisionSlot: {
         enabled: input.decisionSlot.provider !== "disabled" && input.decisionSlot.enabled,
@@ -3158,6 +3271,32 @@ export class BrowserMockTransport implements TuulikTransport {
           availableModels: models,
         };
       }
+      case "localLlm": {
+        const installedModels = this.mockLocalLlmStatus.installedTiers.map(
+          mockLocalLlmModelId,
+        );
+        if (!this.mockLocalLlmStatus.installed || installedModels.length === 0) {
+          return {
+            ok: false,
+            slot: "generative",
+            provider: "localLlm",
+            model: overrideModel || gen.model,
+            latencyMs: 0,
+            message: "内置本地模型尚未下载，请先下载一档模型后再测试或启用",
+            availableModels: [],
+          };
+        }
+        const resolvedModel = overrideModel || gen.model || installedModels[0]!;
+        return {
+          ok: true,
+          slot: "generative",
+          provider: "localLlm",
+          model: resolvedModel,
+          latencyMs: 210,
+          message: "内置本地模型 (llama-server) 就绪，结构化输出与摘要正常。",
+          availableModels: installedModels,
+        };
+      }
       case "aiCli": {
         const presetLabel = gen.cliPreset ?? "custom";
         const commandLabel = gen.cliCommand || presetLabel;
@@ -3300,6 +3439,7 @@ export class BrowserMockTransport implements TuulikTransport {
         "qwen-plus",
       ],
       ollama: ["qwen2.5:7b-instruct", "llama3.1:8b"],
+      localLlm: this.mockLocalLlmStatus.installedTiers.map(mockLocalLlmModelId),
       jevApi: ["gpt-4.1-nano", "qwen-turbo-latest"],
       layaLocal: ["laya-modernbert-email-v1"],
     };
@@ -5563,6 +5703,220 @@ export class BrowserMockTransport implements TuulikTransport {
     return { deleted: wasInstalled };
   }
 
+  private mockLocalLlmStatus: LocalLlmRuntimeStatus = {
+    installed: false,
+    running: false,
+    downloading: false,
+    activeTier: null,
+    installedTiers: [],
+    downloadingTier: null,
+    endpoint: "http://127.0.0.1:18422/v1",
+    modelName: "",
+    diskBytes: 0,
+    runtimeReady: false,
+    lastError: null,
+    progressStage: null,
+    progressPercent: null,
+    downloadedBytes: null,
+    totalBytes: null,
+  };
+  private mockLocalLlmCancelled = false;
+
+  async getLocalLlmRuntimeStatus(): Promise<LocalLlmRuntimeStatus> {
+    await wait(this.delayMs);
+    this.maybeThrow("getLocalLlmRuntimeStatus");
+    return {
+      ...this.mockLocalLlmStatus,
+      installedTiers: [...this.mockLocalLlmStatus.installedTiers],
+    };
+  }
+
+  async downloadLocalLlm(
+    input: DownloadLocalLlmInput = {},
+  ): Promise<DownloadLocalLlmResult> {
+    await wait(this.delayMs);
+    this.maybeThrow("downloadLocalLlm");
+    if (this.mockLocalLlmStatus.downloading) {
+      return { started: false, message: "本地模型正在下载中，请勿重复启动" };
+    }
+    const tier = input.tier ?? "balanced";
+    const modelName = mockLocalLlmModelId(tier);
+    const totalBytes = mockLocalLlmTierBytes(tier);
+    this.mockLocalLlmCancelled = false;
+    this.mockLocalLlmStatus = {
+      ...this.mockLocalLlmStatus,
+      downloading: true,
+      downloadingTier: tier,
+      lastError: null,
+      progressStage: "model",
+      progressPercent: 18,
+      downloadedBytes: Math.round(totalBytes * 0.18),
+      totalBytes,
+    };
+    this.emitDaemonEvent({
+      event: "localLlmDownloadProgress",
+      tier: modelName,
+      stage: "model",
+      downloadedBytes: Math.round(totalBytes * 0.18),
+      totalBytes,
+      percent: 18,
+      done: false,
+      error: null,
+    });
+    setTimeout(() => {
+      if (this.mockLocalLlmCancelled) {
+        this.mockLocalLlmStatus = {
+          ...this.mockLocalLlmStatus,
+          downloading: false,
+          downloadingTier: null,
+          lastError: null,
+          progressStage: null,
+          progressPercent: null,
+          downloadedBytes: null,
+          totalBytes: null,
+        };
+        this.emitDaemonEvent({
+          event: "localLlmDownloadProgress",
+          tier: modelName,
+          stage: "cancelled",
+          downloadedBytes: 0,
+          totalBytes: null,
+          percent: 0,
+          done: true,
+          error: null,
+        });
+        return;
+      }
+      const nextTiers = this.mockLocalLlmStatus.installedTiers.includes(tier)
+        ? this.mockLocalLlmStatus.installedTiers
+        : [...this.mockLocalLlmStatus.installedTiers, tier];
+      const diskBytes = nextTiers.reduce(
+        (sum, t) => sum + mockLocalLlmTierBytes(t),
+        25_000_000,
+      );
+      this.mockLocalLlmStatus = {
+        installed: true,
+        running: true,
+        downloading: false,
+        activeTier: this.mockLocalLlmStatus.activeTier,
+        installedTiers: nextTiers,
+        downloadingTier: null,
+        endpoint: "http://127.0.0.1:18422/v1",
+        modelName,
+        diskBytes,
+        runtimeReady: true,
+        lastError: null,
+        progressStage: null,
+        progressPercent: null,
+        downloadedBytes: null,
+        totalBytes: null,
+      };
+      this.emitDaemonEvent({
+        event: "localLlmDownloadProgress",
+        tier: modelName,
+        stage: "ready",
+        downloadedBytes: 0,
+        totalBytes: null,
+        percent: 100,
+        done: true,
+        error: null,
+      });
+    }, 120);
+
+    return {
+      started: true,
+      message: `已开始下载 ${modelName}`,
+    };
+  }
+
+  async cancelLocalLlmDownload(): Promise<CancelLocalLlmDownloadResult> {
+    this.mockLocalLlmCancelled = true;
+    return { cancelled: this.mockLocalLlmStatus.downloading };
+  }
+
+  async deleteLocalLlm(
+    input: DeleteLocalLlmInput = {},
+  ): Promise<DeleteLocalLlmResult> {
+    await wait(this.delayMs);
+    this.maybeThrow("deleteLocalLlm");
+    const targetTier = input.tier ?? null;
+    if (targetTier) {
+      const had = this.mockLocalLlmStatus.installedTiers.includes(targetTier);
+      const remaining = this.mockLocalLlmStatus.installedTiers.filter(
+        (t) => t !== targetTier,
+      );
+      const nextActive =
+        this.mockLocalLlmStatus.activeTier === targetTier
+          ? (remaining[0] ?? null)
+          : this.mockLocalLlmStatus.activeTier;
+      this.mockLocalLlmStatus = {
+        ...this.mockLocalLlmStatus,
+        installed: remaining.length > 0 && this.mockLocalLlmStatus.runtimeReady,
+        running: remaining.length > 0 ? this.mockLocalLlmStatus.running : false,
+        activeTier: nextActive,
+        installedTiers: remaining,
+        modelName: nextActive ? mockLocalLlmModelId(nextActive) : "",
+        diskBytes:
+          remaining.length > 0
+            ? remaining.reduce((s, t) => s + mockLocalLlmTierBytes(t), 25_000_000)
+            : 25_000_000,
+      };
+      if (this.aiConfig.generativeSlot.provider === "localLlm") {
+        if (nextActive) {
+          this.aiConfig = {
+            ...this.aiConfig,
+            generativeSlot: {
+              ...this.aiConfig.generativeSlot,
+              model: mockLocalLlmModelId(nextActive),
+            },
+          };
+        } else {
+          this.aiConfig = {
+            ...this.aiConfig,
+            generativeSlot: {
+              ...this.aiConfig.generativeSlot,
+              provider: "openai",
+              endpoint: "https://api.openai.com/v1",
+              model: "gpt-4.1-mini",
+            },
+          };
+        }
+      }
+      return { deleted: had };
+    }
+    const wasInstalled =
+      this.mockLocalLlmStatus.installed || this.mockLocalLlmStatus.runtimeReady;
+    this.mockLocalLlmStatus = {
+      installed: false,
+      running: false,
+      downloading: false,
+      activeTier: null,
+      installedTiers: [],
+      downloadingTier: null,
+      endpoint: "http://127.0.0.1:18422/v1",
+      modelName: "",
+      diskBytes: 0,
+      runtimeReady: false,
+      lastError: null,
+      progressStage: null,
+      progressPercent: null,
+      downloadedBytes: null,
+      totalBytes: null,
+    };
+    if (this.aiConfig.generativeSlot.provider === "localLlm") {
+      this.aiConfig = {
+        ...this.aiConfig,
+        generativeSlot: {
+          ...this.aiConfig.generativeSlot,
+          provider: "openai",
+          endpoint: "https://api.openai.com/v1",
+          model: "gpt-4.1-mini",
+        },
+      };
+    }
+    return { deleted: wasInstalled };
+  }
+
   private mockMcpIntegrations: McpIntegrationsList = {
     cliInstalled: true,
     cliCommandName: "tuulik",
@@ -5926,6 +6280,147 @@ export class BrowserMockTransport implements TuulikTransport {
       dataBase64,
       savedPath: null,
     };
+  }
+
+  async getUpdateSettings(): Promise<UpdateSettingsDto> {
+    await wait(this.delayMs);
+    this.maybeThrow("getUpdateSettings");
+    return { ...this.updateSettings };
+  }
+
+  async saveUpdateSettings(
+    input: SaveUpdateSettingsInput,
+  ): Promise<UpdateSettingsDto> {
+    await wait(this.delayMs);
+    this.maybeThrow("saveUpdateSettings");
+    const nextSkipped = input.clearSkippedVersion
+      ? null
+      : input.skippedVersion !== undefined
+        ? input.skippedVersion?.trim() || null
+        : this.updateSettings.skippedVersion;
+    this.updateSettings = {
+      ...this.updateSettings,
+      ...(input.autoCheck !== undefined ? { autoCheck: input.autoCheck } : {}),
+      ...(input.includeBeta !== undefined ? { includeBeta: input.includeBeta } : {}),
+      skippedVersion: nextSkipped,
+    };
+    return { ...this.updateSettings };
+  }
+
+  async checkForUpdates(
+    input: CheckForUpdatesInput = {},
+  ): Promise<AppUpdateCheckDto> {
+    await wait(this.delayMs);
+    this.maybeThrow("checkForUpdates");
+    const includeBeta = input.includeBeta ?? this.updateSettings.includeBeta;
+    this.updateSettings = {
+      ...this.updateSettings,
+      lastCheckedAtSecs: Math.floor(Date.now() / 1000),
+    };
+    if (this.updateCheckOverride) {
+      return {
+        ...this.updateCheckOverride,
+        skippedByUser:
+          this.updateCheckOverride.updateAvailable &&
+          this.updateSettings.skippedVersion === this.updateCheckOverride.latestVersion,
+      };
+    }
+    return {
+      currentVersion: "1.2.1",
+      latestVersion: includeBeta ? "1.3.0-beta.1" : "1.2.1",
+      updateAvailable: includeBeta,
+      channel: includeBeta ? "beta" : "stable",
+      resolvedChannel: includeBeta ? "beta" : "stable",
+      isPrerelease: includeBeta,
+      installKind: "mac_app_bundle",
+      canSelfUpdate: true,
+      usedFallback: false,
+      upgradeCommand:
+        "curl -fsSL https://tuulik-updates.jsonlee12138.com/install.sh | sh",
+      releaseUrl: "https://github.com/JsonLee12138/Tuulik/releases",
+      publishedAt: "2026-12-17T08:00:00Z",
+      notes: includeBeta
+        ? "### Features\n- Preview release with desktop updater and Jolio v0.1.2 polish."
+        : "",
+      asset: includeBeta
+        ? {
+            filename: "tuulik-1.3.0-beta.1-aarch64-macos.app.zip",
+            size: 46_137_344,
+            sha256: "0".repeat(64),
+          }
+        : null,
+      skippedByUser:
+        includeBeta && this.updateSettings.skippedVersion === "1.3.0-beta.1",
+    };
+  }
+
+  async downloadAppUpdate(): Promise<DownloadAppUpdateResultDto> {
+    this.mockDownloadCancelled = false;
+    await wait(this.delayMs);
+    this.maybeThrow("downloadAppUpdate");
+    if (this.mockDownloadCancelled) {
+      throw new Error("download cancelled");
+    }
+    const version = this.updateCheckOverride?.latestVersion ?? "1.3.0-beta.1";
+    const size = this.updateCheckOverride?.asset?.size ?? 46_137_344;
+    this.pendingUpdateWake = {
+      ...this.pendingUpdateWake,
+      downloadedVersion: version,
+    };
+    return {
+      version,
+      filePath: `/tmp/tuulik-updates/v${version}/tuulik.app.zip`,
+      size,
+    };
+  }
+
+  async cancelAppUpdateDownload(): Promise<boolean> {
+    this.mockDownloadCancelled = true;
+    return true;
+  }
+
+  async applyAppUpdate(): Promise<AppUpdateApplyDto> {
+    await wait(this.delayMs);
+    this.maybeThrow("applyAppUpdate");
+    return {
+      kind: "restartRequired",
+      message: "Updated Tuulik; restarting...",
+      spawnedRelaunch: true,
+      command: null,
+      url: null,
+    };
+  }
+
+  async skipUpdateVersion(version: string): Promise<UpdateSettingsDto> {
+    await wait(this.delayMs);
+    this.maybeThrow("skipUpdateVersion");
+    this.updateSettings = {
+      ...this.updateSettings,
+      skippedVersion: version.trim() || null,
+    };
+    if (this.pendingUpdateWake.availableUpdate?.latestVersion === version.trim()) {
+      this.pendingUpdateWake = {
+        ...this.pendingUpdateWake,
+        availableUpdate: null,
+      };
+    }
+    return { ...this.updateSettings };
+  }
+
+  async consumePendingUpdateEvent(): Promise<PendingUpdateWakeDto> {
+    await wait(this.delayMs);
+    const snapshot: PendingUpdateWakeDto = {
+      availableUpdate: this.pendingUpdateWake.availableUpdate
+        ? { ...this.pendingUpdateWake.availableUpdate }
+        : null,
+      openDialog: this.pendingUpdateWake.openDialog,
+      downloadedVersion: this.pendingUpdateWake.downloadedVersion,
+    };
+    this.pendingUpdateWake = {
+      ...this.pendingUpdateWake,
+      openDialog: false,
+    };
+    return snapshot;
   }
 }
 

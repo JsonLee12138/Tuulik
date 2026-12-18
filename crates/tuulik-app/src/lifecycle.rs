@@ -29,6 +29,9 @@ pub const TRAY_MENU_OPEN_MAIN: &str = "open_main";
 /// Tray menu item ID for triggering immediate sync across all accounts.
 pub const TRAY_MENU_SYNC_ALL: &str = "sync_all_now";
 
+/// Tray menu item ID for checking desktop application updates.
+pub const TRAY_MENU_CHECK_UPDATES: &str = "check_updates";
+
 /// Tray menu item ID for explicitly quitting Tuulik.
 pub const TRAY_MENU_QUIT: &str = "quit";
 

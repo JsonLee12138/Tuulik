@@ -3,17 +3,20 @@ import { useTranslation } from "react-i18next";
 import {
   ArchiveIcon,
   BellOffIcon,
-  ChevronDownIcon,
-  ChevronUpIcon,
   FilterIcon,
-  Loader2Icon,
   Trash2Icon,
   XIcon,
+} from "@animateicons/react/lucide";
+import {
+  ChevronDownIcon,
+  ChevronUpIcon,
+  Loader2Icon,
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { useAnimatedIcon } from "@/hooks/use-animated-icon";
 import { getLocalizedCategoryName } from "@/lib/i18n-labels";
 import { handleRadioGroupKeyDown } from "@/lib/radiogroup-key";
 import { cn } from "@/lib/utils";
@@ -52,6 +55,13 @@ export function CategoryCleanupBar({
   onRequestCleanup,
 }: CategoryCleanupBarProps) {
   const { t } = useTranslation("list");
+  const filterIcon = useAnimatedIcon({ initial: true, hover: true });
+  const previewTrashIcon = useAnimatedIcon({ initial: true, hover: true });
+  const clearSenderIcon = useAnimatedIcon({ initial: true, hover: true });
+  const batchArchiveIcon = useAnimatedIcon({ initial: true, hover: true });
+  const batchTrashIcon = useAnimatedIcon({ initial: true, hover: true });
+  const batchExpungeIcon = useAnimatedIcon({ initial: true, hover: true });
+  const batchUnsubIcon = useAnimatedIcon({ initial: true, hover: true });
   const scopeResetKey = `${activeAccount?.id ?? "all"}:${activeCategory?.id ?? "all"}`;
   const [prevScopeKey, setPrevScopeKey] = useState(scopeResetKey);
   const [expanded, setExpanded] = useState(false);
@@ -177,9 +187,14 @@ export function CategoryCleanupBar({
             size="xs"
             aria-expanded={expanded}
             onClick={() => setExpanded((prev) => !prev)}
+            {...filterIcon.triggerProps}
             className="h-6.5 gap-1 px-2 text-[11px] font-medium"
           >
-            <FilterIcon className="size-3 shrink-0" aria-hidden="true" />
+            <FilterIcon
+              size={12}
+              className="size-3 shrink-0"
+              {...filterIcon.iconProps}
+            />
             <span>{t("cleanupBar.toggleButton")}</span>
             {expanded ? (
               <ChevronUpIcon className="size-3 shrink-0" aria-hidden="true" />
@@ -219,9 +234,14 @@ export function CategoryCleanupBar({
             size="xs"
             disabled={!canTriggerCleanup}
             onClick={() => triggerCleanup("trash")}
+            {...previewTrashIcon.triggerProps}
             className="h-6.5 gap-1 px-2 text-[11px]"
           >
-            <Trash2Icon className="size-3" aria-hidden="true" />
+            <Trash2Icon
+              size={12}
+              className="size-3"
+              {...previewTrashIcon.iconProps}
+            />
             <span>{t("cleanupBar.previewCleanup")}</span>
           </Button>
         </div>
@@ -372,11 +392,12 @@ export function CategoryCleanupBar({
                           disabled={hasManualSelection}
                           aria-label={t("cleanupBar.clearSender")}
                           onClick={() => setSenderEmail("")}
+                          {...clearSenderIcon.triggerProps}
                           className="absolute top-1/2 right-1 -translate-y-1/2"
                         />
                       }
                     >
-                      <XIcon className="size-3" aria-hidden="true" />
+                      <XIcon size={12} className="size-3" {...clearSenderIcon.iconProps} />
                     </TooltipTrigger>
                     <TooltipContent side="top">
                       {t("cleanupBar.clearSender")}
@@ -415,9 +436,14 @@ export function CategoryCleanupBar({
                 size="xs"
                 disabled={!canTriggerCleanup}
                 onClick={() => triggerCleanup("archive")}
+                {...batchArchiveIcon.triggerProps}
                 className="h-7 gap-1 px-2 text-[11px]"
               >
-                <ArchiveIcon className="size-3" aria-hidden="true" />
+                <ArchiveIcon
+                  size={12}
+                  className="size-3"
+                  {...batchArchiveIcon.iconProps}
+                />
                 <span>{t("cleanupBar.batchArchive")}</span>
               </Button>
               <Button
@@ -426,9 +452,14 @@ export function CategoryCleanupBar({
                 size="xs"
                 disabled={!canTriggerCleanup}
                 onClick={() => triggerCleanup("trash")}
+                {...batchTrashIcon.triggerProps}
                 className="h-7 gap-1 px-2 text-[11px]"
               >
-                <Trash2Icon className="size-3" aria-hidden="true" />
+                <Trash2Icon
+                  size={12}
+                  className="size-3"
+                  {...batchTrashIcon.iconProps}
+                />
                 <span>{t("cleanupBar.batchTrash")}</span>
               </Button>
               <Button
@@ -437,9 +468,14 @@ export function CategoryCleanupBar({
                 size="xs"
                 disabled={!canTriggerCleanup}
                 onClick={() => triggerCleanup("expunge")}
+                {...batchExpungeIcon.triggerProps}
                 className="h-7 gap-1 border-destructive/30 px-2 text-[11px] text-destructive hover:bg-destructive/10 hover:text-destructive"
               >
-                <Trash2Icon className="size-3" aria-hidden="true" />
+                <Trash2Icon
+                  size={12}
+                  className="size-3"
+                  {...batchExpungeIcon.iconProps}
+                />
                 <span>{t("cleanupBar.batchExpunge")}</span>
               </Button>
               <Button
@@ -448,12 +484,17 @@ export function CategoryCleanupBar({
                 size="xs"
                 disabled={!targetUnsubscribeId || isUnsubscribing}
                 onClick={() => void handleUnsubscribe()}
+                {...batchUnsubIcon.triggerProps}
                 className="h-7 gap-1 px-2 text-[11px]"
               >
                 {isUnsubscribing ? (
                   <Loader2Icon className="size-3 animate-spin" aria-hidden="true" />
                 ) : (
-                  <BellOffIcon className="size-3" aria-hidden="true" />
+                  <BellOffIcon
+                    size={12}
+                    className="size-3"
+                    {...batchUnsubIcon.iconProps}
+                  />
                 )}
                 <span>{t("cleanupBar.quickUnsubscribe")}</span>
               </Button>

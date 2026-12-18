@@ -1,15 +1,15 @@
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { ReplyIcon, SendIcon } from "@animateicons/react/lucide";
 import {
   AlertCircleIcon,
   AlertTriangleIcon,
   ChevronDownIcon,
   Loader2Icon,
-  ReplyIcon,
-  SendIcon,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { toast } from "@/components/ui/toast";
+import { useAnimatedIcon } from "@/hooks/use-animated-icon";
 import { cn } from "@/lib/utils";
 import {
   MAX_QUICK_REPLY_CHARS,
@@ -52,6 +52,8 @@ export function QuickReplyComposer({
   onConsumeQuickReplyIntent,
 }: QuickReplyComposerProps) {
   const { t } = useTranslation("composer");
+  const replyIcon = useAnimatedIcon({ initial: true, hover: true });
+  const sendIcon = useAnimatedIcon({ initial: true, hover: true });
   const transport = useTuulikTransport();
   const sendMutation = useSendQuickReply();
 
@@ -264,9 +266,14 @@ export function QuickReplyComposer({
               textareaRef.current?.focus();
             });
           }}
+          {...replyIcon.triggerProps}
           className="flex w-full items-center gap-2 rounded-lg border border-border/80 bg-background px-3 py-2 text-left text-xs text-muted-foreground transition-colors hover:border-primary/40 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
         >
-          <ReplyIcon className="size-3.5 shrink-0" />
+          <ReplyIcon
+            size={14}
+            className="size-3.5 shrink-0"
+            {...replyIcon.iconProps}
+          />
           <span className="truncate">
             {t("collapsedTrigger", { recipient: recipientLabel })}
           </span>
@@ -357,6 +364,7 @@ export function QuickReplyComposer({
             size="sm"
             onClick={() => void handleSend()}
             disabled={isSending || loadingDraft || isEmpty || isTooLong}
+            {...sendIcon.triggerProps}
             className="gap-1.5"
           >
             {isSending ? (
@@ -366,7 +374,11 @@ export function QuickReplyComposer({
               </>
             ) : (
               <>
-                <SendIcon className="size-3.5" />
+                <SendIcon
+                  size={14}
+                  className="size-3.5"
+                  {...sendIcon.iconProps}
+                />
                 <span>
                   {confirmationNeeded ? t("confirmResend") : t("sendReply")}
                 </span>

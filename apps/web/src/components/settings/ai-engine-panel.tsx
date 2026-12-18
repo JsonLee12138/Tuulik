@@ -1,4 +1,5 @@
 import { useId, useMemo, useRef, useState, type FormEvent } from "react";
+import { useQuery } from "@tanstack/react-query";
 import {
   LayersIcon,
   Loader2Icon,
@@ -39,15 +40,23 @@ import {
   useCredentials,
   useSaveCredential,
 } from "@/services/queries/credentials";
+import { tuulikQueryKeys } from "@/services/queries/workbench";
+import { useTuulikTransport } from "@/services/transport/context";
 import type {
   AiEngineConfig,
   AiRoutingStatus,
   AiSlotKind,
   DecisionSlotConfig,
   GenerativeSlotConfig,
+  LocalLlmRuntimeStatus,
 } from "@/services/transport";
 import { DecisionSlotCard } from "./decision-slot-card";
-import { GenerativeSlotCard } from "./generative-slot-card";
+import {
+  GenerativeSlotCard,
+  LOCAL_LLM_ENDPOINT,
+  isLocalLlmModelInstalled,
+  localLlmTierFromModelId,
+} from "./generative-slot-card";
 import type { SlotProbeState } from "./slot-probe-bar";
 
 const MAX_GLOBAL_PREFERENCE_PROMPT_CHARS = 4000;
@@ -132,6 +141,7 @@ export function AiEnginePanel({
 }: AiEnginePanelProps) {
   const { t, i18n } = useTranslation("settings");
   const baseId = useId();
+  const transport = useTuulikTransport();
   const aiConfigQuery = useAiConfig();
   const credentialsQuery = useCredentials();
   const { saveCredential, isPending: isSavingCredential } = useSaveCredential();
@@ -152,11 +162,66 @@ export function AiEnginePanel({
 
   const serverConfig = aiConfigQuery.data;
   const activeConfig = draft ?? serverConfig ?? null;
+
+  const localLlmStatusQuery = useQuery<LocalLlmRuntimeStatus>({
+    queryKey: tuulikQueryKeys.localLlmRuntimeStatus(),
+    queryFn: () =>
+      transport.getLocalLlmRuntimeStatus
+        ? transport.getLocalLlmRuntimeStatus()
+        : Promise.resolve({
+            installed: false,
+            running: false,
+            downloading: false,
+            activeTier: null,
+            installedTiers: [],
+            downloadingTier: null,
+            endpoint: "http://127.0.0.1:18422/v1",
+            modelName: "",
+            diskBytes: 0,
+            runtimeReady: false,
+            lastError: null,
+            progressStage: null,
+            progressPercent: null,
+            downloadedBytes: null,
+            totalBytes: null,
+          }),
+    enabled: activeConfig?.generativeSlot.provider === "localLlm",
+    staleTime: 10_000,
+    refetchInterval: (query) => (query.state.data?.downloading ? 1500 : false),
+  });
+
+  const selectedLocalLlmTier =
+    activeConfig?.generativeSlot.provider === "localLlm"
+      ? localLlmTierFromModelId(activeConfig.generativeSlot.model)
+      : null;
+  const isSelectedLocalLlmInstalled =
+    activeConfig?.generativeSlot.provider !== "localLlm" ||
+    isLocalLlmModelInstalled(
+      localLlmStatusQuery.data,
+      activeConfig.generativeSlot.model,
+    );
+  const needsLocalLlmActivation = Boolean(
+    activeConfig?.generativeSlot.provider === "localLlm" &&
+      isSelectedLocalLlmInstalled &&
+      selectedLocalLlmTier !== null &&
+      localLlmStatusQuery.data?.activeTier !== selectedLocalLlmTier,
+  );
+  const isUninstalledLocalLlm = !isSelectedLocalLlmInstalled;
+  const isGenerativeSlotChanged =
+    Boolean(activeConfig && serverConfig) &&
+    JSON.stringify(activeConfig?.generativeSlot) !==
+      JSON.stringify(serverConfig?.generativeSlot);
+  const isLocalLlmPresetReady = !(
+    isUninstalledLocalLlm &&
+    (serverConfig?.generativeSlot.provider !== "localLlm" ||
+      isGenerativeSlotChanged)
+  );
   const hasInlineKeyChanges =
     decisionInlineApiKey.trim().length > 0 ||
     generativeInlineApiKey.trim().length > 0;
   const isDirty = Boolean(
     hasInlineKeyChanges ||
+      needsLocalLlmActivation ||
       (draft && serverConfig && !areConfigsEqual(draft, serverConfig)),
   );
 
@@ -223,7 +288,10 @@ export function AiEnginePanel({
     if (slot === "decision" && hasUnsavedDecisionProbeConfig) {
       return;
     }
-    if (slot === "generative" && hasUnsavedGenerativeProbeConfig) {
+    if (
+      slot === "generative" &&
+      (hasUnsavedGenerativeProbeConfig || needsLocalLlmActivation)
+    ) {
       return;
     }
 
@@ -265,7 +333,12 @@ export function AiEnginePanel({
 
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (!activeConfig || saveAiConfigMutation.isPending || isSavingCredential) {
+    if (
+      !activeConfig ||
+      saveAiConfigMutation.isPending ||
+      isSavingCredential ||
+      !isLocalLlmPresetReady
+    ) {
       return;
     }
 
@@ -294,7 +367,8 @@ export function AiEnginePanel({
       if (
         trimmedGenerativeKey.length > 0 &&
         activeConfig.generativeSlot.provider !== "aiCli" &&
-        activeConfig.generativeSlot.provider !== "ollama"
+        activeConfig.generativeSlot.provider !== "ollama" &&
+        activeConfig.generativeSlot.provider !== "localLlm"
       ) {
         const existingGenCred = generativeCredId
           ? (credentialsQuery.data ?? []).find((c) => c.id === generativeCredId)
@@ -480,9 +554,11 @@ export function AiEnginePanel({
         slot={activeConfig.generativeSlot}
         credentials={sortedCredentials}
         probe={generativeProbe}
+        localLlmStatus={localLlmStatusQuery.data}
         hasUnsavedSlotChanges={
           hasUnsavedGenerativeProbeConfig ||
-          generativeInlineApiKey.trim().length > 0
+          generativeInlineApiKey.trim().length > 0 ||
+          needsLocalLlmActivation
         }
         inlineApiKey={generativeInlineApiKey}
         onInlineApiKeyChange={setGenerativeInlineApiKey}
@@ -494,6 +570,24 @@ export function AiEnginePanel({
         }}
         onProbe={() => void handleProbeSlot("generative")}
         onOpenCredentialsTab={onOpenCredentialsTab}
+        onLocalLlmReady={(modelId) => {
+          if (activeConfig?.generativeSlot.provider === "localLlm") {
+            invalidateSlotProbe("generative");
+            updateDraft((prev) => ({
+              ...prev,
+              generativeSlot: {
+                ...prev.generativeSlot,
+                provider: "localLlm",
+                endpoint: LOCAL_LLM_ENDPOINT,
+                model: modelId,
+                credentialId: null,
+                cliPreset: null,
+                cliCommand: null,
+                cliExtraArgs: [],
+              },
+            }));
+          }
+        }}
       />
 
       <Card className="gap-3.5 py-4 shadow-none">
@@ -603,7 +697,12 @@ export function AiEnginePanel({
           <Button
             type="submit"
             size="sm"
-            disabled={!isDirty || saveAiConfigMutation.isPending || isSavingCredential}
+            disabled={
+              !isDirty ||
+              !isLocalLlmPresetReady ||
+              saveAiConfigMutation.isPending ||
+              isSavingCredential
+            }
             className="h-8 gap-1.5 text-xs"
           >
             {saveAiConfigMutation.isPending || isSavingCredential ? (

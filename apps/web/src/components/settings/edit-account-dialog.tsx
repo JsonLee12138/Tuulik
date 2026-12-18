@@ -1,12 +1,13 @@
 import { useState, type FormEvent } from "react";
+import { PlugZapIcon } from "@animateicons/react/lucide";
 import {
   AlertTriangleIcon,
   CheckCircle2Icon,
   Loader2Icon,
-  PlugZapIcon,
   Settings2Icon,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
+import { AnimatedIconButton } from "@/components/settings/animated-icon-button";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import {
@@ -342,23 +343,25 @@ function EditAccountDialogForm({
       </DialogBody>
 
       <DialogFooter className="sm:justify-between">
-        <Button
+        <AnimatedIconButton
           type="button"
           variant="outline"
           size="sm"
           disabled={isTesting || isSaving}
           onClick={() => void handleTest()}
           className="gap-1.5"
+          renderIcon={(iconProps) =>
+            isTesting ? (
+              <Loader2Icon className="size-3.5 animate-spin" aria-hidden="true" />
+            ) : (
+              <PlugZapIcon size={14} className="size-3.5" {...iconProps} />
+            )
+          }
         >
-          {isTesting ? (
-            <Loader2Icon className="size-3.5 animate-spin" aria-hidden="true" />
-          ) : (
-            <PlugZapIcon className="size-3.5" aria-hidden="true" />
-          )}
           {isTesting
             ? t("accounts.editDialog.testingButton")
             : t("accounts.editDialog.testButton")}
-        </Button>
+        </AnimatedIconButton>
 
         <div className="flex items-center gap-2">
           <Button

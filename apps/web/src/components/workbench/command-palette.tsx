@@ -1,24 +1,22 @@
 import { useEffect, useMemo, useState } from "react";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import {
-  BarChart3Icon,
   BellRingIcon,
-  CheckSquareIcon,
+  ChartColumnIcon,
   CpuIcon,
   InboxIcon,
   KeyRoundIcon,
   LayersIcon,
-  Loader2Icon,
   MailIcon,
   MoonIcon,
-  PenSquareIcon,
-  PlusIcon,
-  RefreshCwIcon,
   SearchIcon,
   SparklesIcon,
+  SquareCheckIcon,
+  SquarePenIcon,
   SunIcon,
   TagIcon,
-} from "lucide-react";
+} from "@animateicons/react/lucide";
+import { Loader2Icon, RefreshCwIcon } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -31,8 +29,10 @@ import {
   CommandList,
   CommandSeparator,
   CommandShortcut,
+  type CommandIcon,
 } from "@/components/ui/command";
 import { useDebouncedValue } from "@/hooks/use-debounced-value";
+import { PlusIcon as AnimatedPlusIcon } from "@/lib/animated-icons";
 import {
   formatRelativeTime,
   formatSenderName,
@@ -71,6 +71,15 @@ export interface CommandPaletteProps {
   onOpenRules?: () => void;
   onOpenSettings: () => void;
   onToggleBatchMode: () => void;
+}
+
+interface QuickCommandItem {
+  id: string;
+  label: string;
+  keywords: string;
+  shortcut: string;
+  icon: CommandIcon;
+  onSelect: () => void;
 }
 
 function matchesKeyword(haystack: string, keyword: string): boolean {
@@ -180,7 +189,7 @@ export function CommandPalette({
     handleOpenChange(false);
   };
 
-  const quickCommands = [
+  const allQuickCommands: QuickCommandItem[] = [
     ...(onOpenCompose
       ? [
           {
@@ -188,9 +197,11 @@ export function CommandPalette({
             label: t("dialogs:commandPalette.commands.compose"),
             keywords: "写邮件 新邮件 发送 compose new email write",
             shortcut: "Compose",
-            icon: PenSquareIcon,
+            icon: (iconProps) => (
+              <SquarePenIcon {...iconProps} size={16} className="size-4 shrink-0" />
+            ),
             onSelect: onOpenCompose,
-          },
+          } satisfies QuickCommandItem,
         ]
       : []),
     {
@@ -198,7 +209,9 @@ export function CommandPalette({
       label: t("dialogs:commandPalette.commands.unified"),
       keywords: "全部邮件 all mail inbox",
       shortcut: "All Mail",
-      icon: InboxIcon,
+      icon: (iconProps) => (
+        <InboxIcon {...iconProps} size={16} className="size-4 shrink-0" />
+      ),
       onSelect: () => onSelectFolderScope("inbox", null),
     },
     {
@@ -206,7 +219,9 @@ export function CommandPalette({
       label: t("dialogs:commandPalette.commands.addAccount"),
       keywords: "添加邮箱账号 新增账号 add account imap 163 qq gmail outlook",
       shortcut: "Account",
-      icon: PlusIcon,
+      icon: (iconProps) => (
+        <AnimatedPlusIcon {...iconProps} size={16} className="size-4 shrink-0" />
+      ),
       onSelect: onOpenAddAccount,
     },
     {
@@ -214,7 +229,7 @@ export function CommandPalette({
       label: t("dialogs:commandPalette.commands.syncNow"),
       keywords: "同步 刷新 sync refresh imap",
       shortcut: "Sync",
-      icon: RefreshCwIcon,
+      icon: <RefreshCwIcon className="size-4 shrink-0" aria-hidden="true" />,
       onSelect: onTriggerSync,
     },
     ...(onRunBatchTriage
@@ -224,9 +239,11 @@ export function CommandPalette({
             label: t("dialogs:commandPalette.commands.batchTriage"),
             keywords: "ai 分类 全部 整理 classify triage batch",
             shortcut: "AI",
-            icon: SparklesIcon,
+            icon: (iconProps) => (
+              <SparklesIcon {...iconProps} size={16} className="size-4 shrink-0" />
+            ),
             onSelect: onRunBatchTriage,
-          },
+          } satisfies QuickCommandItem,
         ]
       : []),
     {
@@ -234,7 +251,9 @@ export function CommandPalette({
       label: t("dialogs:commandPalette.commands.aiRouting"),
       keywords: "ai 引擎 规则蒸馏 laya routing 测速",
       shortcut: "L0/L1/L2",
-      icon: CpuIcon,
+      icon: (iconProps) => (
+        <CpuIcon {...iconProps} size={16} className="size-4 shrink-0" />
+      ),
       onSelect: onOpenAiRouting,
     },
     ...(onOpenAnalytics
@@ -244,9 +263,11 @@ export function CommandPalette({
             label: t("dialogs:commandPalette.commands.analytics"),
             keywords: "分析 台账 成本 节省 token 蒸馏 回滚 画像 analytics distillation",
             shortcut: "Analytics",
-            icon: BarChart3Icon,
+            icon: (iconProps) => (
+              <ChartColumnIcon {...iconProps} size={16} className="size-4 shrink-0" />
+            ),
             onSelect: onOpenAnalytics,
-          },
+          } satisfies QuickCommandItem,
         ]
       : []),
     ...(onOpenNotifications
@@ -256,9 +277,11 @@ export function CommandPalette({
             label: t("dialogs:commandPalette.commands.notifications"),
             keywords: "风铃 通知 摘要 免打扰 digest quiet notifications",
             shortcut: "Notify",
-            icon: BellRingIcon,
+            icon: (iconProps) => (
+              <BellRingIcon {...iconProps} size={16} className="size-4 shrink-0" />
+            ),
             onSelect: onOpenNotifications,
-          },
+          } satisfies QuickCommandItem,
         ]
       : []),
     ...(onOpenRules
@@ -268,9 +291,11 @@ export function CommandPalette({
             label: t("dialogs:commandPalette.commands.rules"),
             keywords: "规则 硬规则 纠错 记忆 rules memory",
             shortcut: "Rules",
-            icon: LayersIcon,
+            icon: (iconProps) => (
+              <LayersIcon {...iconProps} size={16} className="size-4 shrink-0" />
+            ),
             onSelect: onOpenRules,
-          },
+          } satisfies QuickCommandItem,
         ]
       : []),
     {
@@ -278,10 +303,14 @@ export function CommandPalette({
       label: t("dialogs:commandPalette.commands.settings"),
       keywords: "设置 凭据管理 密钥 settings credentials",
       shortcut: "Settings",
-      icon: KeyRoundIcon,
+      icon: (iconProps) => (
+        <KeyRoundIcon {...iconProps} size={16} className="size-4 shrink-0" />
+      ),
       onSelect: onOpenSettings,
     },
-  ].filter((item) =>
+  ];
+
+  const quickCommands = allQuickCommands.filter((item) =>
     matchesKeyword(`${item.label} ${item.keywords}`, normalizedKeyword),
   );
 
@@ -387,22 +416,27 @@ export function CommandPalette({
                     <CommandItem
                       key={hit.id}
                       value={`search-hit-${hit.id}`}
+                      icon={
+                        !hit.isRead
+                          ? (
+                              <span className="mt-1 flex shrink-0 items-center">
+                                <span
+                                  aria-label={t("dialogs:commandPalette.unreadDotLabel")}
+                                  className="size-1.5 rounded-full bg-foreground"
+                                />
+                              </span>
+                            )
+                          : (iconProps) => (
+                              <SearchIcon
+                                {...iconProps}
+                                size={14}
+                                className="mt-0.5 size-3.5 shrink-0 text-muted-foreground"
+                              />
+                            )
+                      }
                       onSelect={() => runAndClose(() => onSelectSearchHit(hit))}
                       className="flex items-start gap-2.5 py-2"
                     >
-                      <span className="mt-1 flex shrink-0 items-center">
-                        {!hit.isRead ? (
-                          <span
-                            aria-label={t("dialogs:commandPalette.unreadDotLabel")}
-                            className="size-1.5 rounded-full bg-foreground"
-                          />
-                        ) : (
-                          <SearchIcon
-                            className="size-3.5 text-muted-foreground"
-                            aria-hidden="true"
-                          />
-                        )}
-                      </span>
                       <div className="flex min-w-0 flex-1 flex-col gap-0.5">
                         <div className="flex items-center justify-between gap-2">
                           <span className="truncate text-xs font-medium text-foreground">
@@ -449,20 +483,17 @@ export function CommandPalette({
 
           {quickCommands.length > 0 && (
             <CommandGroup heading={t("dialogs:commandPalette.quickGroup")}>
-              {quickCommands.map((cmd) => {
-                const Icon = cmd.icon;
-                return (
-                  <CommandItem
-                    key={cmd.id}
-                    value={cmd.id}
-                    onSelect={() => runAndClose(cmd.onSelect)}
-                  >
-                    <Icon aria-hidden="true" />
-                    <span>{cmd.label}</span>
-                    <CommandShortcut>{cmd.shortcut}</CommandShortcut>
-                  </CommandItem>
-                );
-              })}
+              {quickCommands.map((cmd) => (
+                <CommandItem
+                  key={cmd.id}
+                  value={cmd.id}
+                  icon={cmd.icon}
+                  onSelect={() => runAndClose(cmd.onSelect)}
+                >
+                  <span>{cmd.label}</span>
+                  <CommandShortcut>{cmd.shortcut}</CommandShortcut>
+                </CommandItem>
+              ))}
             </CommandGroup>
           )}
 
@@ -474,11 +505,13 @@ export function CommandPalette({
                   <CommandItem
                     key={account.id}
                     value={`account-${account.id}`}
+                    icon={(iconProps) => (
+                      <MailIcon {...iconProps} size={16} className="size-4 shrink-0" />
+                    )}
                     onSelect={() =>
                       runAndClose(() => onSelectFolderScope("inbox", account.id))
                     }
                   >
-                    <MailIcon aria-hidden="true" />
                     <span className="truncate">{account.displayName}</span>
                     <span className="truncate text-xs text-muted-foreground">
                       {account.email}
@@ -502,9 +535,11 @@ export function CommandPalette({
                   <CommandItem
                     key={category.id}
                     value={`category-${category.id}`}
+                    icon={(iconProps) => (
+                      <TagIcon {...iconProps} size={16} className="size-4 shrink-0" />
+                    )}
                     onSelect={() => runAndClose(() => onSelectCategory(category.id))}
                   >
-                    <TagIcon aria-hidden="true" />
                     <span>
                       {getLocalizedCategoryName(category.id, category.name)}
                     </span>
@@ -524,13 +559,15 @@ export function CommandPalette({
                 {showThemeCommand && (
                   <CommandItem
                     value="toggle-theme"
+                    icon={(iconProps) =>
+                      resolvedTheme === "dark" ? (
+                        <SunIcon {...iconProps} size={16} className="size-4 shrink-0" />
+                      ) : (
+                        <MoonIcon {...iconProps} size={16} className="size-4 shrink-0" />
+                      )
+                    }
                     onSelect={() => runAndClose(toggleTheme)}
                   >
-                    {resolvedTheme === "dark" ? (
-                      <SunIcon aria-hidden="true" />
-                    ) : (
-                      <MoonIcon aria-hidden="true" />
-                    )}
                     <span>
                       {resolvedTheme === "dark"
                         ? t("dialogs:commandPalette.switchLight")
@@ -542,9 +579,11 @@ export function CommandPalette({
                 {showBatchCommand && (
                   <CommandItem
                     value="toggle-batch"
+                    icon={(iconProps) => (
+                      <SquareCheckIcon {...iconProps} size={16} className="size-4 shrink-0" />
+                    )}
                     onSelect={() => runAndClose(onToggleBatchMode)}
                   >
-                    <CheckSquareIcon aria-hidden="true" />
                     <span>
                       {batchMode
                         ? t("dialogs:commandPalette.exitBatch")

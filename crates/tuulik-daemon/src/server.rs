@@ -511,6 +511,7 @@ impl DaemonServerHandle {
 
     fn stop_inner(&mut self) {
         self.dispatcher.shutdown_laya();
+        self.dispatcher.shutdown_local_llm();
         if let Some(sup) = &self.supervisor_handle {
             sup.shutdown();
         }
@@ -872,10 +873,19 @@ impl DaemonServer {
         let laya_manager = Arc::new(crate::laya_manager::LayaManager::new(
             config.data_dir.clone(),
             service.clone(),
-            Some(laya_bus),
+            Some(laya_bus.clone()),
         ));
         laya_manager.autostart_if_configured();
         raw_dispatcher = raw_dispatcher.with_laya_manager(laya_manager);
+        let local_llm_manager =
+            Arc::new(crate::local_llm_manager::LocalLlmManager::new(
+                config.data_dir.clone(),
+                service.clone(),
+                Some(laya_bus),
+            ));
+        tuulik_ai::register_local_llm_bridge(local_llm_manager.clone());
+        raw_dispatcher =
+            raw_dispatcher.with_local_llm_manager(local_llm_manager);
         if let Some(executor) = config.sync_executor_override {
             raw_dispatcher = raw_dispatcher.with_sync_executor(executor);
         }

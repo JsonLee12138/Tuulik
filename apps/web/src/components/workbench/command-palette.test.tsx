@@ -165,4 +165,85 @@ describe("CommandPalette (Phase 2 FTS5 Real-Time Search)", () => {
     await user.click(screen.getByText("切换到全部邮件"));
     expect(onSelectFolderScope).toHaveBeenCalledWith("inbox", null);
   });
+
+  it("renders animated icons on CommandInput and non-refresh items while keeping sync icon static", () => {
+    render(
+      <AppProviders
+        queryClient={createTestQueryClient()}
+        transport={new BrowserMockTransport()}
+        defaultThemePreference="light"
+      >
+        <CommandPalette
+          open
+          onOpenChange={vi.fn()}
+          accounts={DEFAULT_MOCK_ACCOUNTS}
+          categories={DEFAULT_MOCK_CATEGORIES}
+          batchMode={false}
+          onSelectFolderScope={vi.fn()}
+          onSelectCategory={vi.fn()}
+          onSelectSearchHit={vi.fn()}
+          onOpenAddAccount={vi.fn()}
+          onTriggerSync={vi.fn()}
+          onOpenAiRouting={vi.fn()}
+          onOpenSettings={vi.fn()}
+          onToggleBatchMode={vi.fn()}
+        />
+      </AppProviders>,
+    );
+
+    const inputWrapper = document.querySelector('[data-slot="command-input-wrapper"]');
+    expect(inputWrapper).not.toBeNull();
+    expect(
+      inputWrapper?.querySelector('[data-slot="animated-icon"][data-animated-hover="true"]'),
+    ).not.toBeNull();
+
+    const unifiedItem = screen.getByText("切换到全部邮件").closest('[data-slot="command-item"]');
+    expect(unifiedItem).not.toBeNull();
+    expect(
+      unifiedItem?.querySelector('[data-slot="animated-icon"][data-animated-hover="true"]'),
+    ).not.toBeNull();
+
+    const addAccountItem = screen.getByText("添加邮箱账号").closest('[data-slot="command-item"]');
+    expect(
+      addAccountItem?.querySelector('[data-slot="animated-icon"][data-animated-hover="true"]'),
+    ).not.toBeNull();
+
+    const firstAccount = DEFAULT_MOCK_ACCOUNTS[0];
+    expect(firstAccount).toBeDefined();
+    const accountItem = document.querySelector(
+      `[data-slot="command-item"][data-value="account-${firstAccount?.id}"]`,
+    );
+    expect(
+      accountItem?.querySelector('[data-slot="animated-icon"][data-animated-hover="true"]'),
+    ).not.toBeNull();
+
+    const firstCategory = DEFAULT_MOCK_CATEGORIES[0];
+    expect(firstCategory).toBeDefined();
+    const categoryItem = document.querySelector(
+      `[data-slot="command-item"][data-value="category-${firstCategory?.id}"]`,
+    );
+    expect(
+      categoryItem?.querySelector('[data-slot="animated-icon"][data-animated-hover="true"]'),
+    ).not.toBeNull();
+
+    const themeItem = document.querySelector(
+      '[data-slot="command-item"][data-value="toggle-theme"]',
+    );
+    expect(
+      themeItem?.querySelector('[data-slot="animated-icon"][data-animated-hover="true"]'),
+    ).not.toBeNull();
+
+    const batchItem = document.querySelector(
+      '[data-slot="command-item"][data-value="toggle-batch"]',
+    );
+    expect(
+      batchItem?.querySelector('[data-slot="animated-icon"][data-animated-hover="true"]'),
+    ).not.toBeNull();
+
+    const syncItem = screen.getByText("立即同步所有邮箱账号").closest('[data-slot="command-item"]');
+    expect(syncItem).not.toBeNull();
+    expect(syncItem?.getAttribute("data-value")).toBe("sync-now");
+    expect(syncItem?.querySelector("svg")).not.toBeNull();
+    expect(syncItem?.querySelector('[data-slot="animated-icon"]')).toBeNull();
+  });
 });

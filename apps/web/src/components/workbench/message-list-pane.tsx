@@ -10,14 +10,15 @@ import {
 import { useVirtualizer } from "@tanstack/react-virtual";
 import {
   ArrowUpIcon,
-  CheckSquareIcon,
   InboxIcon,
-  Loader2Icon,
-  PlusIcon,
-  RefreshCwIcon,
   SearchIcon,
+  SquareCheckIcon,
   Trash2Icon,
   XIcon,
+} from "@animateicons/react/lucide";
+import {
+  Loader2Icon,
+  RefreshCwIcon,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { Badge } from "@/components/ui/badge";
@@ -39,6 +40,8 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
+import { useAnimatedIcon } from "@/hooks/use-animated-icon";
+import { PlusIcon as AnimatedPlusIcon } from "@/lib/animated-icons";
 import { formatUserFacingSyncError, getUrgencyMeta } from "@/lib/format";
 import {
   getLocalizedCategoryName,
@@ -226,6 +229,11 @@ export function MessageListPane({
   const isSearchActive = trimmedSearch.length > 0;
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const [newTopCount, setNewTopCount] = useState(0);
+  const batchModeIcon = useAnimatedIcon({ initial: true, hover: true });
+  const newTopIcon = useAnimatedIcon({ initial: true, hover: true });
+  const clearSearchIcon = useAnimatedIcon({ initial: true, hover: true });
+  const emptyTrashIcon = useAnimatedIcon({ initial: true, hover: true });
+  const addAccountEmptyIcon = useAnimatedIcon({ initial: true, hover: true });
 
   const filterResetKey = `${activeFolder}|${activeAccount?.id ?? "all"}|${activeCategory?.id ?? "all"}|${unreadOnly ? 1 : 0}|${trimmedSearch}`;
   const prevFilterKeyRef = useRef(filterResetKey);
@@ -628,9 +636,14 @@ export function MessageListPane({
               size="sm"
               aria-pressed={batchMode}
               onClick={onToggleBatchMode}
+              {...batchModeIcon.triggerProps}
               className="h-7 gap-1.5 px-2 text-xs"
             >
-              <CheckSquareIcon className="size-3.5" aria-hidden="true" />
+              <SquareCheckIcon
+                size={14}
+                className="size-3.5"
+                {...batchModeIcon.iconProps}
+              />
               <span className="hidden sm:inline">
                 {batchMode ? t("pane.exitBatch") : t("pane.enterBatch")}
               </span>
@@ -669,11 +682,12 @@ export function MessageListPane({
                         size="icon-xs"
                         aria-label={t("pane.clearSearch")}
                         onClick={() => onSearchChange("")}
+                        {...clearSearchIcon.triggerProps}
                         className="absolute top-1/2 right-1 -translate-y-1/2"
                       />
                     }
                   >
-                    <XIcon className="size-3" aria-hidden="true" />
+                    <XIcon size={12} className="size-3" {...clearSearchIcon.iconProps} />
                   </TooltipTrigger>
                   <TooltipContent side="bottom">{t("pane.clearSearch")}</TooltipContent>
                 </Tooltip>
@@ -742,9 +756,10 @@ export function MessageListPane({
                 size="xs"
                 disabled={totalCount === 0}
                 onClick={onEmptyTrash}
+                {...emptyTrashIcon.triggerProps}
                 className="ml-auto h-6 gap-1 border-destructive/30 px-2 text-[11px] text-destructive hover:bg-destructive/10 hover:text-destructive"
               >
-                <Trash2Icon className="size-3" aria-hidden="true" />
+                <Trash2Icon size={12} className="size-3" {...emptyTrashIcon.iconProps} />
                 <span>{t("pane.emptyTrash")}</span>
               </Button>
             )}
@@ -799,9 +814,10 @@ export function MessageListPane({
               size="xs"
               variant="secondary"
               onClick={handleJumpToTop}
+              {...newTopIcon.triggerProps}
               className="pointer-events-auto h-7 gap-1 rounded-full border border-border/80 bg-background/95 px-3 text-[11px] font-medium shadow-sm backdrop-blur-sm hover:bg-accent"
             >
-              <ArrowUpIcon className="size-3" aria-hidden="true" />
+              <ArrowUpIcon size={12} className="size-3" {...newTopIcon.iconProps} />
               <span>{t("pane.newTopBanner", { count: newTopCount })}</span>
             </Button>
           </div>
@@ -944,8 +960,13 @@ export function MessageListPane({
                     variant={hasActiveFilters ? "ghost" : "default"}
                     size="sm"
                     onClick={onOpenAddAccount}
+                    {...addAccountEmptyIcon.triggerProps}
                   >
-                    <PlusIcon className="size-3.5" aria-hidden="true" />
+                    <AnimatedPlusIcon
+                      size={14}
+                      className="size-3.5"
+                      {...addAccountEmptyIcon.iconProps}
+                    />
                     {t("pane.addAccount")}
                   </Button>
                 </div>

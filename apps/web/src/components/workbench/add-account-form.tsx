@@ -7,18 +7,15 @@ import {
   useState,
   type FormEvent,
 } from "react";
-import {
-  GlobeIcon,
-  KeyRoundIcon,
-  Loader2Icon,
-  PlugZapIcon,
-} from "lucide-react";
+import { GlobeIcon, KeyRoundIcon, PlugZapIcon } from "@animateicons/react/lucide";
+import { Loader2Icon } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { DialogBody, DialogFooter } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { toast } from "@/components/ui/toast";
+import { useAnimatedIcon } from "@/hooks/use-animated-icon";
 import { useDebouncedValue } from "@/hooks/use-debounced-value";
 import { subscribeOAuthUrlReady } from "@/hooks/use-daemon-events";
 import { cn } from "@/lib/utils";
@@ -102,6 +99,49 @@ function parseOptionalPort(raw: string): number | undefined {
   return parsed;
 }
 
+function AuthModeToggleButton({
+  mode,
+  isSelected,
+  disabled,
+  label,
+  onClick,
+}: {
+  mode: AccountAuthMode;
+  isSelected: boolean;
+  disabled: boolean;
+  label: string;
+  onClick: () => void;
+}) {
+  const anim = useAnimatedIcon({
+    initial: false,
+    hover: true,
+    enabled: !disabled,
+  });
+
+  return (
+    <button
+      type="button"
+      aria-pressed={isSelected}
+      disabled={disabled}
+      onClick={onClick}
+      className={cn(
+        "inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-xs transition-colors focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none disabled:opacity-50",
+        isSelected
+          ? "border-foreground bg-muted font-medium text-foreground"
+          : "border-border bg-background text-muted-foreground hover:bg-muted/40 hover:text-foreground",
+      )}
+      {...anim.triggerProps}
+    >
+      {mode === "oauth2Pkce" ? (
+        <GlobeIcon size={14} className="size-3.5 shrink-0" {...anim.iconProps} />
+      ) : (
+        <KeyRoundIcon size={14} className="size-3.5 shrink-0" {...anim.iconProps} />
+      )}
+      <span>{label}</span>
+    </button>
+  );
+}
+
 export function AddAccountForm({
   onClose,
   onAccountCreated,
@@ -115,6 +155,11 @@ export function AddAccountForm({
   const { startOAuthLogin, isPending: isAuthorizingOAuth } =
     useStartOAuthLogin();
   const cancelOAuthMutation = useCancelOAuthLogin();
+  const testConnIcon = useAnimatedIcon({
+    initial: true,
+    hover: true,
+    enabled: !(isTestingConnection || isCreating || isAuthorizingOAuth),
+  });
 
   const [formState, setFormState] = useState<AccountFormState>(INITIAL_ACCOUNT_FORM);
   const [selectedPresetId, setSelectedPresetId] = useState<string | null>(null);
@@ -911,28 +956,16 @@ export function AddAccountForm({
           {t("addAccount.authModeLegend")}
         </legend>
         <div className="flex flex-wrap gap-1.5">
-          {supportedAuthModes.map((mode) => {
-            const isSelected = effectiveAuthMode === mode;
-            const Icon = mode === "oauth2Pkce" ? GlobeIcon : KeyRoundIcon;
-            return (
-              <button
-                key={mode}
-                type="button"
-                aria-pressed={isSelected}
-                disabled={isCreating}
-                onClick={() => handleSelectAuthMode(mode)}
-                className={cn(
-                  "inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-xs transition-colors focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none disabled:opacity-50",
-                  isSelected
-                    ? "border-foreground bg-muted font-medium text-foreground"
-                    : "border-border bg-background text-muted-foreground hover:bg-muted/40 hover:text-foreground",
-                )}
-              >
-                <Icon className="size-3.5 shrink-0" aria-hidden="true" />
-                <span>{getAuthModeChoiceLabel(mode)}</span>
-              </button>
-            );
-          })}
+          {supportedAuthModes.map((mode) => (
+            <AuthModeToggleButton
+              key={mode}
+              mode={mode}
+              isSelected={effectiveAuthMode === mode}
+              disabled={isCreating}
+              label={getAuthModeChoiceLabel(mode)}
+              onClick={() => handleSelectAuthMode(mode)}
+            />
+          ))}
         </div>
       </fieldset>
 
@@ -1040,6 +1073,7 @@ export function AddAccountForm({
           disabled={isTestingConnection || isCreating || isAuthorizingOAuth}
           onClick={() => void handleTestConnection()}
           className="gap-1.5"
+          {...testConnIcon.triggerProps}
         >
           {isTestingConnection ? (
             <>
@@ -1048,7 +1082,7 @@ export function AddAccountForm({
             </>
           ) : (
             <>
-              <PlugZapIcon className="size-3.5" aria-hidden="true" />
+              <PlugZapIcon size={14} className="size-3.5" {...testConnIcon.iconProps} />
               {t("addAccount.testConnection")}
             </>
           )}

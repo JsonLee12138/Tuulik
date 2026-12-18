@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import { CopyIcon, ExternalLinkIcon, Link2Icon } from "lucide-react";
+import { CopyIcon, ExternalLinkIcon } from "@animateicons/react/lucide";
+import { Link2Icon } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -14,6 +15,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { toast } from "@/components/ui/toast";
+import { useAnimatedIcon } from "@/hooks/use-animated-icon";
 import {
   EVENT_EXTERNAL_LINK_REQUESTED,
   copyExternalLink,
@@ -44,6 +46,16 @@ function ExternalLinkConfirmDialogBody({
   const transport = useTuulikTransport();
   const [rememberChoice, setRememberChoice] = useState(false);
   const [busyAction, setBusyAction] = useState<"copy" | "open" | null>(null);
+  const copyIcon = useAnimatedIcon({
+    initial: true,
+    hover: true,
+    enabled: busyAction === null,
+  });
+  const openIcon = useAnimatedIcon({
+    initial: true,
+    hover: true,
+    enabled: busyAction === null,
+  });
 
   const handleCopy = async () => {
     if (busyAction) {
@@ -127,16 +139,18 @@ function ExternalLinkConfirmDialogBody({
           variant="secondary"
           disabled={busyAction !== null}
           onClick={() => void handleCopy()}
+          {...copyIcon.triggerProps}
         >
-          <CopyIcon className="size-3.5" aria-hidden="true" />
+          <CopyIcon size={14} className="size-3.5" {...copyIcon.iconProps} />
           <span>{t("externalLink.copyButton")}</span>
         </Button>
         <Button
           type="button"
           disabled={busyAction !== null}
           onClick={() => void handleOpen()}
+          {...openIcon.triggerProps}
         >
-          <ExternalLinkIcon className="size-3.5" aria-hidden="true" />
+          <ExternalLinkIcon size={14} className="size-3.5" {...openIcon.iconProps} />
           <span>{t("externalLink.openButton")}</span>
         </Button>
       </DialogFooter>

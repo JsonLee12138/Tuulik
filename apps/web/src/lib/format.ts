@@ -562,6 +562,11 @@ export const GENERATIVE_PROVIDER_OPTIONS: ReadonlyArray<{
   label: string;
   hint: string;
 }> = [
+  {
+    value: "localLlm",
+    label: "内置本地模型",
+    hint: "免费内置 Qwen3.5 GGUF + llama-server，零依赖即下即用",
+  },
   { value: "openai", label: "OpenAI", hint: "官方 OpenAI Responses / Chat API" },
   { value: "anthropic", label: "Anthropic", hint: "官方 Claude Messages API" },
   {

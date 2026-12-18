@@ -1,17 +1,19 @@
 import { useId, useState, type FormEvent, type KeyboardEvent } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { XIcon } from "@animateicons/react/lucide";
 import {
   BellRingIcon,
   ClockIcon,
   Loader2Icon,
   MoonIcon,
-  PlusIcon,
   RefreshCwIcon,
   RotateCcwIcon,
   ShieldCheckIcon,
-  XIcon,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
+import { AnimatedIconButton } from "@/components/settings/animated-icon-button";
+import { useAnimatedIcon } from "@/hooks/use-animated-icon";
+import { PlusIcon as AnimatedPlusIcon } from "@/lib/animated-icons";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -583,17 +585,19 @@ export function NotificationPolicyPanel() {
                 placeholder={t("notifications.digest.fixedTimesPlaceholder")}
                 className="h-8 max-w-44 font-mono text-xs tabular-nums"
               />
-              <Button
+              <AnimatedIconButton
                 type="button"
                 variant="outline"
                 size="sm"
                 onClick={handleAddFixedTime}
                 disabled={newFixedTime.trim().length === 0}
                 className="h-8 gap-1 px-2.5 text-xs"
+                renderIcon={(iconProps) => (
+                  <AnimatedPlusIcon size={14} className="size-3.5" {...iconProps} />
+                )}
               >
-                <PlusIcon className="size-3.5" aria-hidden="true" />
                 {t("notifications.digest.addTimeButton")}
-              </Button>
+              </AnimatedIconButton>
             </div>
 
             {fixedTimeError && (
@@ -614,16 +618,12 @@ export function NotificationPolicyPanel() {
                     className="h-6 gap-1.5 rounded-md px-2 font-mono text-xs tabular-nums"
                   >
                     <span>{timeStr}</span>
-                    <button
-                      type="button"
-                      aria-label={t("notifications.digest.removeTimeAria", {
+                    <RemoveFixedTimeChipButton
+                      ariaLabel={t("notifications.digest.removeTimeAria", {
                         time: timeStr,
                       })}
-                      onClick={() => handleRemoveFixedTime(timeStr)}
-                      className="rounded-xs text-muted-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-                    >
-                      <XIcon className="size-3" aria-hidden="true" />
-                    </button>
+                      onRemove={() => handleRemoveFixedTime(timeStr)}
+                    />
                   </Badge>
                 ))}
               </div>
@@ -843,5 +843,27 @@ export function NotificationPolicyPanel() {
       </div>
       </form>
     </div>
+  );
+}
+
+function RemoveFixedTimeChipButton({
+  ariaLabel,
+  onRemove,
+}: {
+  ariaLabel: string;
+  onRemove: () => void;
+}) {
+  const xAnim = useAnimatedIcon({ initial: true, hover: true });
+
+  return (
+    <button
+      type="button"
+      aria-label={ariaLabel}
+      onClick={onRemove}
+      {...xAnim.triggerProps}
+      className="rounded-xs text-muted-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+    >
+      <XIcon size={12} className="size-3" {...xAnim.iconProps} />
+    </button>
   );
 }

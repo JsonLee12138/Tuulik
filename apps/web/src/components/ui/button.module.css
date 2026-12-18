@@ -1,0 +1,54 @@
+@property --outline-sweep {
+  syntax: "<angle>";
+  inherits: false;
+  initial-value: 0deg;
+}
+
+.outlineSweep::before {
+  content: "";
+  position: absolute;
+  inset: -1px;
+  border-radius: inherit;
+  padding: 1px;
+  pointer-events: none;
+  --outline-sweep: 0deg;
+  --_outline-stroke: var(
+    --outline-stroke,
+    color-mix(in oklch, var(--_outline-base, var(--border)) 80%, var(--foreground) 20%)
+  );
+  --_outline-head: var(--outline-head, var(--_outline-stroke));
+  --_outline-head-size: var(--outline-head-size, 0deg);
+  background: conic-gradient(
+    from 0deg,
+    var(--_outline-stroke) 0deg,
+    var(--_outline-stroke) max(0deg, calc(var(--outline-sweep) - var(--_outline-head-size) - 12deg)),
+    var(--_outline-head) max(0deg, calc(var(--outline-sweep) - 12deg)),
+    transparent var(--outline-sweep),
+    transparent 360deg
+  );
+  -webkit-mask:
+    linear-gradient(#fff 0 0) content-box,
+    linear-gradient(#fff 0 0);
+  -webkit-mask-composite: xor;
+  mask:
+    linear-gradient(#fff 0 0) content-box,
+    linear-gradient(#fff 0 0);
+  mask-composite: exclude;
+  transition: --outline-sweep 0.8s cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+.outlineSweep:is(:hover, [aria-expanded="true"]):not(:disabled):not([aria-disabled="true"]):not(
+    [data-disabled]
+  )::before {
+  --outline-sweep: calc(372deg + var(--_outline-head-size));
+}
+
+.outlineSweep[aria-invalid="true"]::before {
+  --_outline-stroke: var(--destructive);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .outlineSweep::before {
+    transition-duration: 0.01ms;
+  }
+}

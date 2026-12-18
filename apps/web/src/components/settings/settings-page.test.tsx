@@ -180,6 +180,9 @@ describe("Full-Page /settings Route & Panels (JSO-413)", () => {
     const autostartCard = screen
       .getByText("开机自启动与后台同步")
       .closest('[data-slot="card"]') as HTMLElement;
+    await user.click(
+      within(autostartCard).getAllByRole("button", { name: "查看技术详情" })[0]!,
+    );
     expect(within(autostartCard).getByText("macOS")).toBeInTheDocument();
     expect(
       screen.getByText("~/Library/LaunchAgents/dev.tuulik.daemon.plist"),
@@ -387,11 +390,13 @@ describe("Full-Page /settings Route & Panels (JSO-413)", () => {
     fireEvent.keyDown(promptTextarea, { key: "Escape" });
     expect(router.state.location.pathname).toBe("/settings");
 
-    const decisionProviderSelect = screen.getByLabelText("System 1 决策提供方");
-    act(() => {
-      decisionProviderSelect.focus();
+    const decisionCredentialSelect = screen.getByRole("combobox", {
+      name: "System 1 关联凭据",
     });
-    fireEvent.keyDown(decisionProviderSelect, { key: "Escape" });
+    act(() => {
+      decisionCredentialSelect.focus();
+    });
+    fireEvent.keyDown(decisionCredentialSelect, { key: "Escape" });
     expect(router.state.location.pathname).toBe("/settings");
 
     // 4. Focus a contentEditable region -> Esc must NOT navigate away

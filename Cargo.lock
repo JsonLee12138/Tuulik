@@ -4350,6 +4350,22 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f8dcc9c7d52a811697d2151c701e0d08956f92b0e24136cf4cf27b57a6a0d9bf"
 
 [[package]]
+name = "r-updater"
+version = "1.3.0"
+dependencies = [
+ "base64 0.22.1",
+ "dunce",
+ "ed25519-dalek",
+ "semver",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "ureq",
+ "url",
+]
+
+[[package]]
 name = "rand"
 version = "0.8.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6193,7 +6209,7 @@ checksum = "e421abadd41a4225275504ea4d6566923418b7f05506fbc9c0fe86ba7396114b"
 
 [[package]]
 name = "tuulik-ai"
-version = "1.2.1"
+version = "1.3.0"
 dependencies = [
  "ai-dock",
  "ort",
@@ -6214,7 +6230,7 @@ dependencies = [
 
 [[package]]
 name = "tuulik-app"
-version = "1.2.1"
+version = "1.3.0"
 dependencies = [
  "ai-dock",
  "base64 0.22.1",
@@ -6224,6 +6240,7 @@ dependencies = [
  "objc2-app-kit",
  "objc2-foundation",
  "objc2-user-notifications",
+ "r-updater",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -6246,7 +6263,7 @@ dependencies = [
 
 [[package]]
 name = "tuulik-core"
-version = "1.2.1"
+version = "1.3.0"
 dependencies = [
  "aes-gcm",
  "ammonia",
@@ -6268,7 +6285,7 @@ dependencies = [
 
 [[package]]
 name = "tuulik-daemon"
-version = "1.2.1"
+version = "1.3.0"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -6297,7 +6314,7 @@ dependencies = [
 
 [[package]]
 name = "tuulik-mail"
-version = "1.2.1"
+version = "1.3.0"
 dependencies = [
  "base64 0.22.1",
  "encoding_rs",
@@ -7345,7 +7362,7 @@ dependencies = [
 
 [[package]]
 name = "xtask"
-version = "1.2.1"
+version = "1.3.0"
 dependencies = [
  "base64 0.22.1",
  "ed25519-dalek",

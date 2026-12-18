@@ -15,25 +15,27 @@ use tuulik_core::{
     AnalysisStatsDto, ApprovalPolicyDto, ApprovalProposalSummaryDto,
     AuthenticateAcpRequest, AuthenticateAcpResponseDto, AutostartStatusDto,
     BatchTriageStatusDto, CancelBatchTriageResponseDto,
-    CancelLayaDownloadResponseDto, CancelOAuthLoginResponseDto,
-    CategorySummaryDto, CleanupPlanDto, ComposeDraftDto, CreateAccountRequest,
-    CreateCategoryRequest, CredentialSummaryDto, DaemonStatusDto,
-    DeleteAccountResponseDto, DeleteCategoryRequest, DeleteCategoryResponseDto,
+    CancelLayaDownloadResponseDto, CancelLocalLlmDownloadResponseDto,
+    CancelOAuthLoginResponseDto, CategorySummaryDto, CleanupPlanDto,
+    ComposeDraftDto, CreateAccountRequest, CreateCategoryRequest,
+    CredentialSummaryDto, DaemonStatusDto, DeleteAccountResponseDto,
+    DeleteCategoryRequest, DeleteCategoryResponseDto,
     DeleteComposeDraftRequest, DeleteComposeDraftResponseDto,
     DeleteCredentialResponse, DeleteLayaModelResponseDto,
-    DeleteRuleResponseDto, DetectLocalAiToolsResponseDto,
-    DistillationRunSummaryDto, DownloadAttachmentRequest,
-    DownloadAttachmentResponseDto, DownloadLayaModelRequest,
-    DownloadLayaModelResponseDto, ExecuteCleanupRequest,
-    ExecuteCleanupResponseDto, FailedReplyDraftDto, FolderCountsDto,
-    LayaRuntimeStatusDto, ListAcpModelsRequest, ListAiModelsRequest,
-    ListAiModelsResponseDto, ListAuditLogsRequest, ListAuditLogsResponseDto,
-    ListDigestBatchRequest, ListDigestBatchResponseDto,
-    ListDistillationRunsResponseDto, ListFolderSyncStatesRequest,
-    ListFolderSyncStatesResponseDto, ListMessagesRequest,
-    MarkMessageReadResponseDto, MarkMessageTriageRequest,
-    MarkMessageTriageResponseDto, MarkNotSpamRequest, MessageDetailDto,
-    MessageFolderActionResponseDto, MessageListResponseDto,
+    DeleteLocalLlmRequest, DeleteLocalLlmResponseDto, DeleteRuleResponseDto,
+    DetectLocalAiToolsResponseDto, DistillationRunSummaryDto,
+    DownloadAttachmentRequest, DownloadAttachmentResponseDto,
+    DownloadLayaModelRequest, DownloadLayaModelResponseDto,
+    DownloadLocalLlmRequest, DownloadLocalLlmResponseDto,
+    ExecuteCleanupRequest, ExecuteCleanupResponseDto, FailedReplyDraftDto,
+    FolderCountsDto, LayaRuntimeStatusDto, ListAcpModelsRequest,
+    ListAiModelsRequest, ListAiModelsResponseDto, ListAuditLogsRequest,
+    ListAuditLogsResponseDto, ListDigestBatchRequest,
+    ListDigestBatchResponseDto, ListDistillationRunsResponseDto,
+    ListFolderSyncStatesRequest, ListFolderSyncStatesResponseDto,
+    ListMessagesRequest, LocalLlmRuntimeStatusDto, MarkMessageReadResponseDto,
+    MarkMessageTriageRequest, MarkMessageTriageResponseDto, MarkNotSpamRequest,
+    MessageDetailDto, MessageFolderActionResponseDto, MessageListResponseDto,
     MessageSearchHitDto, NotificationPolicyDto, NotificationSink,
     PlanCleanupRequest, ProbeAcpConnectionResponseDto, ProbeAiSlotRequest,
     ProbeAiSlotResponseDto, ProviderDetectionDto, ReauthorizeAccountRequest,
@@ -43,17 +45,18 @@ use tuulik_core::{
     ResolveApprovalBatchResponseDto, RestoreMessagesRequest,
     RollbackDistillationRunResponseDto, RulesListResponseDto,
     RunDistillationRequest, SaveApprovalPolicyRequest, SaveComposeDraftRequest,
-    SaveCredentialRequest, SearchMessagesRequest, SendMailRequest,
-    SendMailResponseDto, SendQuickReplyRequest, SendQuickReplyResponseDto,
-    SetMessageStarredRequest, SetMessageStarredResponseDto,
-    StartOAuthLoginRequest, StartOAuthLoginResponseDto,
-    TestAccountConnectionRequest, TestAccountConnectionResponseDto,
-    TestAcpEventRequest, TestAcpEventResponseDto, TraySyncSummaryDto,
-    TriageAllMessagesRequest, TriageAllMessagesResponseDto,
-    TriggerAccountSyncRequest, TriggerSyncResponseDto, TuulikService,
-    UndoAuditActionResponseDto, UnsubscribeSenderResponseDto,
-    UpdateAccountRequest, UpdateCategoryRequest,
-    UpdateUserProfilePromptRequest, UpdateUserProfilePromptResponseDto,
+    SaveCredentialRequest, SaveUpdateSettingsRequest, SearchMessagesRequest,
+    SendMailRequest, SendMailResponseDto, SendQuickReplyRequest,
+    SendQuickReplyResponseDto, SetMessageStarredRequest,
+    SetMessageStarredResponseDto, StartOAuthLoginRequest,
+    StartOAuthLoginResponseDto, TestAccountConnectionRequest,
+    TestAccountConnectionResponseDto, TestAcpEventRequest,
+    TestAcpEventResponseDto, TraySyncSummaryDto, TriageAllMessagesRequest,
+    TriageAllMessagesResponseDto, TriggerAccountSyncRequest,
+    TriggerSyncResponseDto, TuulikService, UndoAuditActionResponseDto,
+    UnsubscribeSenderResponseDto, UpdateAccountRequest, UpdateCategoryRequest,
+    UpdateSettingsDto, UpdateUserProfilePromptRequest,
+    UpdateUserProfilePromptResponseDto,
 };
 use tuulik_daemon::{
     DaemonConfig, DaemonEventBus, DaemonServer, DaemonServerHandle,
@@ -485,6 +488,34 @@ impl DaemonBridge for EmbeddedDaemonBridge {
             .map_err(|err| err.to_string())
     }
 
+    fn get_local_llm_runtime_status(
+        &self,
+    ) -> Result<LocalLlmRuntimeStatusDto, String> {
+        Ok(self.dispatcher.get_local_llm_runtime_status())
+    }
+
+    fn download_local_llm(
+        &self,
+        req: &DownloadLocalLlmRequest,
+    ) -> Result<DownloadLocalLlmResponseDto, String> {
+        Ok(self.dispatcher.download_local_llm(req))
+    }
+
+    fn cancel_local_llm_download(
+        &self,
+    ) -> Result<CancelLocalLlmDownloadResponseDto, String> {
+        Ok(self.dispatcher.cancel_local_llm_download())
+    }
+
+    fn delete_local_llm(
+        &self,
+        req: &DeleteLocalLlmRequest,
+    ) -> Result<DeleteLocalLlmResponseDto, String> {
+        self.dispatcher
+            .delete_local_llm(req)
+            .map_err(|err| err.to_string())
+    }
+
     fn save_notification_policy(
         &self,
         policy: &NotificationPolicyDto,
@@ -778,6 +809,21 @@ impl DaemonBridge for EmbeddedDaemonBridge {
     ) -> Result<ApprovalPolicyDto, String> {
         self.dispatcher
             .save_approval_policy(req)
+            .map_err(|err| err.to_string())
+    }
+
+    fn get_update_settings(&self) -> Result<UpdateSettingsDto, String> {
+        self.dispatcher
+            .get_update_settings()
+            .map_err(|err| err.to_string())
+    }
+
+    fn save_update_settings(
+        &self,
+        req: &SaveUpdateSettingsRequest,
+    ) -> Result<UpdateSettingsDto, String> {
+        self.dispatcher
+            .save_update_settings(req)
             .map_err(|err| err.to_string())
     }
 

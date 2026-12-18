@@ -454,8 +454,27 @@ async fn probe_generative_with_secret(
             Some(DirectApiProtocol::OpenAiCompatible)
         }
         GenerativeSlotProvider::Ollama => Some(DirectApiProtocol::Ollama),
+        GenerativeSlotProvider::LocalLlm => Some(DirectApiProtocol::LocalLlm),
         GenerativeSlotProvider::AiCli => None,
     };
+
+    if config.generative_slot.provider == GenerativeSlotProvider::LocalLlm {
+        let model_opt = (!model.trim().is_empty()).then_some(model.as_str());
+        let is_installed = crate::generative::local_llm_bridge()
+            .is_some_and(|bridge| bridge.is_installed(model_opt));
+        if !is_installed {
+            return ProbeAiSlotResponseDto {
+                ok: false,
+                slot: AiSlotKind::Generative,
+                provider,
+                model,
+                latency_ms: 0,
+                message: "内置本地模型尚未下载，请先下载一档模型后再测试或启用"
+                    .to_owned(),
+                available_models: Vec::new(),
+            };
+        }
+    }
 
     if let Some(proto) = protocol {
         let api_key = secret.map_or("", SecretString::expose);
@@ -809,6 +828,30 @@ pub async fn list_ai_models_with_secret(
 
     if provider == "aiCli" {
         return list_ai_cli_models(request, cancel, timeout, started).await;
+    }
+
+    if provider == "localLlm" {
+        let entries = crate::generative::local_llm_bridge()
+            .map_or_else(Vec::new, |bridge| bridge.installed_models());
+        let ids = entries.iter().map(|m| m.id.clone()).collect::<Vec<_>>();
+        let note = ids
+            .is_empty()
+            .then(|| "内置本地模型尚未下载，请先下载任意一档模型".to_owned());
+        let model_items = entries
+            .into_iter()
+            .map(|m| AiModelOptionDto {
+                id: m.id,
+                label: m.display_name,
+                provider: Some(provider.to_owned()),
+            })
+            .collect();
+        return Ok(ListAiModelsResponseDto {
+            models: ids,
+            latency_ms: u64::try_from(started.elapsed().as_millis())
+                .unwrap_or(u64::MAX),
+            model_items,
+            note,
+        });
     }
 
     let protocol = match provider {

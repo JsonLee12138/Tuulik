@@ -22,6 +22,12 @@ pub const DEFAULT_GENERATIVE_ENDPOINT: &str = "https://api.openai.com/v1";
 /// Default System 2 model identifier.
 pub const DEFAULT_GENERATIVE_MODEL: &str = "gpt-4.1-mini";
 
+/// Default local System 2 LLM (`llama-server`) loopback OpenAI-compatible base URL.
+pub const DEFAULT_LOCAL_LLM_ENDPOINT: &str = "http://127.0.0.1:18422/v1";
+
+/// Default local System 2 LLM tier model identifier (`Qwen3.5-2B-Q4_K_M`, 8G RAM).
+pub const DEFAULT_LOCAL_LLM_MODEL: &str = "qwen3.5-2b-q4_k_m";
+
 /// Routing summary status returned by `get_ai_routing_status`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -77,6 +83,8 @@ pub enum GenerativeSlotProvider {
     OpenAiCompatible,
     #[serde(rename = "ollama")]
     Ollama,
+    #[serde(rename = "localLlm")]
+    LocalLlm,
     #[serde(rename = "aiCli")]
     AiCli,
 }
@@ -88,6 +96,7 @@ impl GenerativeSlotProvider {
             Self::Anthropic => "anthropic",
             Self::OpenAiCompatible => "openaiCompatible",
             Self::Ollama => "ollama",
+            Self::LocalLlm => "localLlm",
             Self::AiCli => "aiCli",
         }
     }
@@ -100,6 +109,7 @@ impl GenerativeSlotProvider {
                 Some(Self::OpenAiCompatible)
             }
             "ollama" => Some(Self::Ollama),
+            "localLlm" | "local_llm" => Some(Self::LocalLlm),
             "aiCli" | "ai_cli" => Some(Self::AiCli),
             _ => None,
         }
@@ -215,9 +225,9 @@ pub struct GenerativeSlotConfigDto {
 impl Default for GenerativeSlotConfigDto {
     fn default() -> Self {
         Self {
-            provider: GenerativeSlotProvider::OpenAi,
-            endpoint: DEFAULT_GENERATIVE_ENDPOINT.to_owned(),
-            model: DEFAULT_GENERATIVE_MODEL.to_owned(),
+            provider: GenerativeSlotProvider::LocalLlm,
+            endpoint: DEFAULT_LOCAL_LLM_ENDPOINT.to_owned(),
+            model: DEFAULT_LOCAL_LLM_MODEL.to_owned(),
             credential_id: None,
             cli_preset: None,
             cli_command: None,
@@ -460,6 +470,186 @@ pub struct DeleteLayaModelResponseDto {
     pub deleted: bool,
 }
 
+/// Supported 3-tier local System 2 LLM presets (`Qwen3.5` GGUF).
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize,
+)]
+#[serde(rename_all = "camelCase")]
+pub enum LocalLlmTier {
+    /// Legacy / low-RAM machines (`Qwen3.5-0.8B-Q8_0`, ~774 MB).
+    Lite,
+    /// Default balanced preset for 8 GB+ machines (`Qwen3.5-2B-Q4_K_M`, ~1.22 GB).
+    #[default]
+    Balanced,
+    /// High-quality preset for 16 GB+ machines (`Qwen3.5-4B-Q4_K_M`, ~2.55 GB).
+    Pro,
+}
+
+impl LocalLlmTier {
+    /// All supported tiers in ascending resource order.
+    pub const ALL: [Self; 3] = [Self::Lite, Self::Balanced, Self::Pro];
+
+    /// Canonical model identifier exposed over `ai-dock` and `generativeSlot.model`.
+    pub const fn model_id(self) -> &'static str {
+        match self {
+            Self::Lite => "qwen3.5-0.8b-q8_0",
+            Self::Balanced => "qwen3.5-2b-q4_k_m",
+            Self::Pro => "qwen3.5-4b-q4_k_m",
+        }
+    }
+
+    /// Upstream repository path shared on `ModelScope` and `HuggingFace`.
+    pub const fn repo_id(self) -> &'static str {
+        match self {
+            Self::Lite => "unsloth/Qwen3.5-0.8B-GGUF",
+            Self::Balanced => "unsloth/Qwen3.5-2B-GGUF",
+            Self::Pro => "unsloth/Qwen3.5-4B-GGUF",
+        }
+    }
+
+    /// Exact GGUF filename inside the repository.
+    pub const fn filename(self) -> &'static str {
+        match self {
+            Self::Lite => "Qwen3.5-0.8B-Q8_0.gguf",
+            Self::Balanced => "Qwen3.5-2B-Q4_K_M.gguf",
+            Self::Pro => "Qwen3.5-4B-Q4_K_M.gguf",
+        }
+    }
+
+    /// Exact verified byte size of the GGUF artifact.
+    pub const fn size_bytes(self) -> u64 {
+        match self {
+            Self::Lite => 811_843_840,
+            Self::Balanced => 1_280_835_840,
+            Self::Pro => 2_740_937_888,
+        }
+    }
+
+    /// Exact SHA-256 hex digest verified against `ModelScope` / `HuggingFace`.
+    pub const fn sha256(self) -> &'static str {
+        match self {
+            Self::Lite => {
+                "0ad885ffd4bb022fc4f0d33a3308fa108ef8613159d3b3a67e23abca056b7a6c"
+            }
+            Self::Balanced => {
+                "aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223"
+            }
+            Self::Pro => {
+                "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4"
+            }
+        }
+    }
+
+    /// Minimum recommended host RAM in GiB.
+    pub const fn recommended_ram_gb(self) -> u32 {
+        match self {
+            Self::Lite => 4,
+            Self::Balanced => 8,
+            Self::Pro => 16,
+        }
+    }
+
+    /// Resolve a tier from its canonical `model_id` or GGUF filename.
+    pub fn from_model_id(raw: &str) -> Option<Self> {
+        let key = raw.trim().to_ascii_lowercase();
+        match key.as_str() {
+            "qwen3.5-0.8b-q8_0" | "qwen3.5-0.8b-q8_0.gguf" | "lite" => {
+                Some(Self::Lite)
+            }
+            "qwen3.5-2b-q4_k_m" | "qwen3.5-2b-q4_k_m.gguf" | "balanced" => {
+                Some(Self::Balanced)
+            }
+            "qwen3.5-4b-q4_k_m" | "qwen3.5-4b-q4_k_m.gguf" | "pro" => {
+                Some(Self::Pro)
+            }
+            _ => None,
+        }
+    }
+}
+
+/// Download mirror source for local System 2 LLM weights and `llama-server`.
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize,
+)]
+#[serde(rename_all = "camelCase")]
+pub enum LocalLlmMirrorSource {
+    #[default]
+    ModelScope,
+    HfMirror,
+    HuggingFace,
+}
+
+/// Runtime status of the embedded local System 2 LLM (`llama-server`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalLlmRuntimeStatusDto {
+    pub installed: bool,
+    pub running: bool,
+    pub downloading: bool,
+    pub active_tier: Option<LocalLlmTier>,
+    #[serde(default)]
+    pub installed_tiers: Vec<LocalLlmTier>,
+    #[serde(default)]
+    pub downloading_tier: Option<LocalLlmTier>,
+    pub endpoint: String,
+    pub model_name: String,
+    pub disk_bytes: u64,
+    pub runtime_ready: bool,
+    pub last_error: Option<String>,
+    #[serde(default)]
+    pub progress_stage: Option<String>,
+    #[serde(default)]
+    pub progress_percent: Option<u8>,
+    #[serde(default)]
+    pub downloaded_bytes: Option<u64>,
+    #[serde(default)]
+    pub total_bytes: Option<u64>,
+}
+
+/// Request payload for `download_local_llm`.
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize,
+)]
+#[serde(rename_all = "camelCase")]
+pub struct DownloadLocalLlmRequest {
+    #[serde(default)]
+    pub tier: LocalLlmTier,
+    #[serde(default)]
+    pub mirror: LocalLlmMirrorSource,
+}
+
+/// Response payload for `download_local_llm`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DownloadLocalLlmResponseDto {
+    pub started: bool,
+    pub message: String,
+}
+
+/// Response payload for `cancel_local_llm_download`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CancelLocalLlmDownloadResponseDto {
+    pub cancelled: bool,
+}
+
+/// Request payload for `delete_local_llm`.
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize,
+)]
+#[serde(rename_all = "camelCase")]
+pub struct DeleteLocalLlmRequest {
+    #[serde(default)]
+    pub tier: Option<LocalLlmTier>,
+}
+
+/// Response payload for `delete_local_llm`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeleteLocalLlmResponseDto {
+    pub deleted: bool,
+}
+
 /// Validate that a URL targets strictly loopback over `http://` (`localhost`,
 /// `127.0.0.1`, or `[::1]`) with no userinfo, whitespace, or invalid port.
 pub fn validate_loopback_http_endpoint(raw: &str) -> Result<(), CoreError> {
@@ -635,6 +825,20 @@ pub fn validate_ai_engine_config(
                 false,
             )?;
         }
+        GenerativeSlotProvider::LocalLlm => {
+            validate_loopback_http_endpoint(&config.generative_slot.endpoint)
+                .map_err(|err| {
+                CoreError::InvalidInput(format!(
+                    "generativeSlot.endpoint invalid for localLlm: {err}"
+                ))
+            })?;
+            if config.generative_slot.model.trim().is_empty() {
+                return Err(CoreError::InvalidInput(
+                    "generativeSlot.model is required when provider is `localLlm`"
+                        .to_owned(),
+                ));
+            }
+        }
         GenerativeSlotProvider::AiCli => {
             if let Some(cmd) = &config.generative_slot.cli_command {
                 validate_cli_token("generativeSlot.cliCommand", cmd)?;
@@ -725,4 +929,70 @@ fn validate_cli_token(field: &str, raw: &str) -> Result<(), CoreError> {
         )));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn generative_provider_local_llm_roundtrips_db_and_serde() {
+        assert_eq!(GenerativeSlotProvider::LocalLlm.as_str(), "localLlm");
+        assert_eq!(
+            GenerativeSlotProvider::from_db("localLlm"),
+            Some(GenerativeSlotProvider::LocalLlm)
+        );
+        assert_eq!(
+            GenerativeSlotProvider::from_db("local_llm"),
+            Some(GenerativeSlotProvider::LocalLlm)
+        );
+        let json = serde_json::to_string(&GenerativeSlotProvider::LocalLlm)
+            .expect("serialize");
+        assert_eq!(json, "\"localLlm\"");
+    }
+
+    #[test]
+    fn local_llm_tier_metadata_and_lookup_work() {
+        for tier in LocalLlmTier::ALL {
+            assert_eq!(
+                LocalLlmTier::from_model_id(tier.model_id()),
+                Some(tier)
+            );
+            assert_eq!(
+                LocalLlmTier::from_model_id(tier.filename()),
+                Some(tier)
+            );
+            assert_eq!(tier.sha256().len(), 64);
+            assert!(tier.size_bytes() > 500_000_000);
+        }
+        assert_eq!(LocalLlmTier::default(), LocalLlmTier::Balanced);
+        assert_eq!(LocalLlmTier::Balanced.model_id(), DEFAULT_LOCAL_LLM_MODEL);
+    }
+
+    #[test]
+    fn generative_slot_default_targets_built_in_local_llm() {
+        let slot = GenerativeSlotConfigDto::default();
+        assert_eq!(slot.provider, GenerativeSlotProvider::LocalLlm);
+        assert_eq!(slot.endpoint, DEFAULT_LOCAL_LLM_ENDPOINT);
+        assert_eq!(slot.model, DEFAULT_LOCAL_LLM_MODEL);
+        assert!(slot.credential_id.is_none());
+    }
+
+    #[test]
+    fn validate_ai_config_enforces_loopback_and_model_for_local_llm() {
+        let mut cfg = AiEngineConfigDto::default();
+        cfg.generative_slot.provider = GenerativeSlotProvider::LocalLlm;
+        cfg.generative_slot.endpoint = DEFAULT_LOCAL_LLM_ENDPOINT.to_owned();
+        cfg.generative_slot.model = DEFAULT_LOCAL_LLM_MODEL.to_owned();
+        validate_ai_engine_config(&cfg).expect("valid localLlm config");
+
+        let mut remote_cfg = cfg.clone();
+        remote_cfg.generative_slot.endpoint =
+            "https://example.com/v1".to_owned();
+        assert!(validate_ai_engine_config(&remote_cfg).is_err());
+
+        let mut empty_model_cfg = cfg;
+        empty_model_cfg.generative_slot.model = "   ".to_owned();
+        assert!(validate_ai_engine_config(&empty_model_cfg).is_err());
+    }
 }

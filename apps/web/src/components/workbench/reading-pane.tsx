@@ -1,26 +1,28 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
-  AlertTriangleIcon,
   ArchiveIcon,
   ArrowLeftIcon,
   BellOffIcon,
-  Code2Icon,
+  CodeXmlIcon,
   CopyIcon,
   DownloadIcon,
   FileTextIcon,
-  ImageIcon,
-  ImageOffIcon,
-  Loader2Icon,
   MailIcon,
   MailOpenIcon,
-  PaperclipIcon,
-  RefreshCwIcon,
   ShieldCheckIcon,
   StarIcon,
   TagIcon,
   Trash2Icon,
-  Undo2Icon,
+  TriangleAlertIcon,
+  UndoIcon,
+} from "@animateicons/react/lucide";
+import {
+  ImageIcon,
+  ImageOffIcon,
+  Loader2Icon,
+  PaperclipIcon,
+  RefreshCwIcon,
 } from "lucide-react";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -35,6 +37,7 @@ import {
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Separator } from "@/components/ui/separator";
 import { Skeleton } from "@/components/ui/skeleton";
+import { useAnimatedIcon } from "@/hooks/use-animated-icon";
 import {
   QuickReplyComposer,
   type QuickReplyLaunchIntent,
@@ -267,6 +270,19 @@ export function ReadingPane({
     [detail],
   );
 
+  const backIcon = useAnimatedIcon({ initial: true, hover: true });
+  const htmlViewIcon = useAnimatedIcon({ initial: true, hover: true });
+  const plainViewIcon = useAnimatedIcon({ initial: true, hover: true });
+  const readToggleIcon = useAnimatedIcon({ initial: true, hover: true });
+  const triageIcon = useAnimatedIcon({ initial: true, hover: true });
+  const unsubscribeIcon = useAnimatedIcon({ initial: true, hover: true });
+  const starIcon = useAnimatedIcon({ initial: true, hover: true });
+  const restoreIcon = useAnimatedIcon({ initial: true, hover: true });
+  const notSpamIcon = useAnimatedIcon({ initial: true, hover: true });
+  const archiveIcon = useAnimatedIcon({ initial: true, hover: true });
+  const reportSpamIcon = useAnimatedIcon({ initial: true, hover: true });
+  const trashIcon = useAnimatedIcon({ initial: true, hover: true });
+
   const setRemoteImagesForCurrentMessage = (allow: boolean) => {
     if (!detail) {
       return;
@@ -353,9 +369,10 @@ export function ReadingPane({
               variant="ghost"
               size="sm"
               onClick={onBackToList}
+              {...backIcon.triggerProps}
               className="h-7 gap-1 px-2 text-xs"
             >
-              <ArrowLeftIcon className="size-3.5" aria-hidden="true" />
+              <ArrowLeftIcon size={14} className="size-3.5" {...backIcon.iconProps} />
               {t("backToList")}
             </Button>
           </div>
@@ -418,9 +435,10 @@ export function ReadingPane({
               variant="ghost"
               size="sm"
               onClick={onBackToList}
+              {...backIcon.triggerProps}
               className="h-7 gap-1 px-2 text-xs"
             >
-              <ArrowLeftIcon className="size-3.5" aria-hidden="true" />
+              <ArrowLeftIcon size={14} className="size-3.5" {...backIcon.iconProps} />
               {t("backToList")}
             </Button>
           )}
@@ -452,10 +470,15 @@ export function ReadingPane({
                     aria-pressed={viewMode === "html"}
                     aria-label={t("viewMode.html")}
                     onClick={() => setViewMode("html")}
+                    {...htmlViewIcon.triggerProps}
                   />
                 }
               >
-                <Code2Icon className="size-3.5" aria-hidden="true" />
+                <CodeXmlIcon
+                  size={14}
+                  className="size-3.5"
+                  {...htmlViewIcon.iconProps}
+                />
               </TooltipTrigger>
               <TooltipContent side="bottom">{t("viewMode.htmlTooltip")}</TooltipContent>
             </Tooltip>
@@ -469,10 +492,15 @@ export function ReadingPane({
                     aria-pressed={viewMode === "plain"}
                     aria-label={t("viewMode.plain")}
                     onClick={() => setViewMode("plain")}
+                    {...plainViewIcon.triggerProps}
                   />
                 }
               >
-                <FileTextIcon className="size-3.5" aria-hidden="true" />
+                <FileTextIcon
+                  size={14}
+                  className="size-3.5"
+                  {...plainViewIcon.iconProps}
+                />
               </TooltipTrigger>
               <TooltipContent side="bottom">{t("viewMode.plainTooltip")}</TooltipContent>
             </Tooltip>
@@ -489,13 +517,22 @@ export function ReadingPane({
                     detail.isRead ? t("actions.markUnread") : t("actions.markRead")
                   }
                   onClick={() => onToggleRead(detail.id, !detail.isRead)}
+                  {...readToggleIcon.triggerProps}
                 />
               }
             >
               {detail.isRead ? (
-                <MailIcon className="size-3.5" aria-hidden="true" />
+                <MailIcon
+                  size={14}
+                  className="size-3.5"
+                  {...readToggleIcon.iconProps}
+                />
               ) : (
-                <MailOpenIcon className="size-3.5" aria-hidden="true" />
+                <MailOpenIcon
+                  size={14}
+                  className="size-3.5"
+                  {...readToggleIcon.iconProps}
+                />
               )}
             </TooltipTrigger>
             <TooltipContent side="bottom">
@@ -524,8 +561,9 @@ export function ReadingPane({
                 variant="ghost"
                 size="icon-sm"
                 aria-label={t("actions.markTriage")}
+                {...triageIcon.triggerProps}
               >
-                <TagIcon className="size-3.5" aria-hidden="true" />
+                <TagIcon size={14} className="size-3.5" {...triageIcon.iconProps} />
               </Button>
             }
           />
@@ -541,13 +579,18 @@ export function ReadingPane({
                   aria-busy={isUnsubscribing}
                   onClick={() => void handleUnsubscribeSender()}
                   aria-label={t("actions.unsubscribe")}
+                  {...unsubscribeIcon.triggerProps}
                 />
               }
             >
               {isUnsubscribing ? (
                 <Loader2Icon className="size-3.5 animate-spin" aria-hidden="true" />
               ) : (
-                <BellOffIcon className="size-3.5" aria-hidden="true" />
+                <BellOffIcon
+                  size={14}
+                  className="size-3.5"
+                  {...unsubscribeIcon.iconProps}
+                />
               )}
             </TooltipTrigger>
             <TooltipContent side="bottom">
@@ -570,17 +613,19 @@ export function ReadingPane({
                       detail.isStarred ? t("actions.unstar") : t("actions.star")
                     }
                     onClick={() => onToggleStar(detail.id, !detail.isStarred)}
+                    {...starIcon.triggerProps}
                   />
                 }
               >
                 <StarIcon
+                  size={14}
                   className={cn(
                     "size-3.5",
                     detail.isStarred
-                      ? "fill-amber-400 text-amber-500"
+                      ? "[&_path]:fill-amber-400 text-amber-500"
                       : "text-muted-foreground",
                   )}
-                  aria-hidden="true"
+                  {...starIcon.iconProps}
                 />
               </TooltipTrigger>
               <TooltipContent side="bottom">
@@ -616,10 +661,15 @@ export function ReadingPane({
                             onClick={() =>
                               onRestoreMessage(detail.id, effectiveFolder)
                             }
+                            {...restoreIcon.triggerProps}
                           />
                         }
                       >
-                        <Undo2Icon className="size-3.5" aria-hidden="true" />
+                        <UndoIcon
+                          size={14}
+                          className="size-3.5"
+                          {...restoreIcon.iconProps}
+                        />
                       </TooltipTrigger>
                       <TooltipContent side="bottom">
                         {effectiveFolder === "archive"
@@ -639,10 +689,15 @@ export function ReadingPane({
                           size="icon-sm"
                           aria-label={t("actions.notSpam")}
                           onClick={() => onMarkNotSpam(detail.id)}
+                          {...notSpamIcon.triggerProps}
                         />
                       }
                     >
-                      <ShieldCheckIcon className="size-3.5" aria-hidden="true" />
+                      <ShieldCheckIcon
+                        size={14}
+                        className="size-3.5"
+                        {...notSpamIcon.iconProps}
+                      />
                     </TooltipTrigger>
                     <TooltipContent side="bottom">{t("actions.notSpamTooltip")}</TooltipContent>
                   </Tooltip>
@@ -680,10 +735,15 @@ export function ReadingPane({
                                 );
                               }
                             }}
+                            {...archiveIcon.triggerProps}
                           />
                         }
                       >
-                        <ArchiveIcon className="size-3.5" aria-hidden="true" />
+                        <ArchiveIcon
+                          size={14}
+                          className="size-3.5"
+                          {...archiveIcon.iconProps}
+                        />
                       </TooltipTrigger>
                       <TooltipContent side="bottom">{t("actions.archiveTooltip")}</TooltipContent>
                     </Tooltip>
@@ -701,10 +761,15 @@ export function ReadingPane({
                             size="icon-sm"
                             aria-label={t("actions.reportSpam")}
                             onClick={() => onReportSpam(detail.id)}
+                            {...reportSpamIcon.triggerProps}
                           />
                         }
                       >
-                        <AlertTriangleIcon className="size-3.5" aria-hidden="true" />
+                        <TriangleAlertIcon
+                          size={14}
+                          className="size-3.5"
+                          {...reportSpamIcon.iconProps}
+                        />
                       </TooltipTrigger>
                       <TooltipContent side="bottom">{t("actions.reportSpamTooltip")}</TooltipContent>
                     </Tooltip>
@@ -740,10 +805,11 @@ export function ReadingPane({
                               );
                             }
                           }}
+                          {...trashIcon.triggerProps}
                         />
                       }
                     >
-                      <Trash2Icon className="size-3.5" aria-hidden="true" />
+                      <Trash2Icon size={14} className="size-3.5" {...trashIcon.iconProps} />
                     </TooltipTrigger>
                     <TooltipContent side="bottom">{t("actions.trashTooltip")}</TooltipContent>
                   </Tooltip>
@@ -775,11 +841,12 @@ export function ReadingPane({
                               );
                             }
                           }}
+                          {...trashIcon.triggerProps}
                           className="text-destructive hover:bg-destructive/10 hover:text-destructive"
                         />
                       }
                     >
-                      <Trash2Icon className="size-3.5" aria-hidden="true" />
+                      <Trash2Icon size={14} className="size-3.5" {...trashIcon.iconProps} />
                     </TooltipTrigger>
                     <TooltipContent side="bottom">{t("actions.expungeTooltip")}</TooltipContent>
                   </Tooltip>
@@ -849,48 +916,20 @@ export function ReadingPane({
               <PaperclipIcon className="size-3" aria-hidden="true" />
               {t("header.attachmentsCount", { count: detail.attachments.length })}
             </span>
-            {detail.attachments.map((attachment) => {
-              const isDownloading = downloadingAttachmentId === attachment.id;
-              return (
-                <button
-                  key={attachment.id}
-                  type="button"
-                  disabled={downloadingAttachmentId !== null}
-                  onClick={() =>
-                    void handleDownloadAttachment(
-                      attachment.id,
-                      attachment.filename,
-                    )
-                  }
-                  aria-label={
-                    isDownloading
-                      ? t("header.downloadingAttachment", {
-                          filename: attachment.filename,
-                        })
-                      : attachment.filename
-                  }
-                  className="inline-flex max-w-full cursor-pointer items-center gap-1.5 rounded-md border border-border bg-muted/40 px-2 py-1 text-[11px] text-foreground transition-colors hover:border-primary/40 hover:bg-accent disabled:cursor-wait disabled:opacity-70"
-                >
-                  {isDownloading ? (
-                    <Loader2Icon
-                      className="size-3 shrink-0 animate-spin text-primary"
-                      aria-hidden="true"
-                    />
-                  ) : (
-                    <DownloadIcon
-                      className="size-3 shrink-0 text-muted-foreground"
-                      aria-hidden="true"
-                    />
-                  )}
-                  <span className="truncate font-medium">
-                    {attachment.filename}
-                  </span>
-                  <span className="shrink-0 text-[10px] text-muted-foreground">
-                    {attachment.mimeType} · {formatBytes(attachment.sizeBytes)}
-                  </span>
-                </button>
-              );
-            })}
+            {detail.attachments.map((attachment) => (
+              <AttachmentDownloadButton
+                key={attachment.id}
+                attachment={attachment}
+                isDownloading={downloadingAttachmentId === attachment.id}
+                disabled={downloadingAttachmentId !== null}
+                downloadingLabel={t("header.downloadingAttachment", {
+                  filename: attachment.filename,
+                })}
+                onDownload={() =>
+                  void handleDownloadAttachment(attachment.id, attachment.filename)
+                }
+              />
+            ))}
           </div>
         )}
 
@@ -1020,6 +1059,55 @@ export function ReadingPane({
   );
 }
 
+function AttachmentDownloadButton({
+  attachment,
+  isDownloading,
+  disabled,
+  downloadingLabel,
+  onDownload,
+}: {
+  attachment: {
+    id: string;
+    filename: string;
+    mimeType: string;
+    sizeBytes: number;
+  };
+  isDownloading: boolean;
+  disabled: boolean;
+  downloadingLabel: string;
+  onDownload: () => void;
+}) {
+  const downloadIcon = useAnimatedIcon({ initial: false, hover: true });
+
+  return (
+    <button
+      type="button"
+      disabled={disabled}
+      onClick={onDownload}
+      {...downloadIcon.triggerProps}
+      aria-label={isDownloading ? downloadingLabel : attachment.filename}
+      className="inline-flex max-w-full cursor-pointer items-center gap-1.5 rounded-md border border-border bg-muted/40 px-2 py-1 text-[11px] text-foreground transition-colors hover:border-primary/40 hover:bg-accent disabled:cursor-wait disabled:opacity-70"
+    >
+      {isDownloading ? (
+        <Loader2Icon
+          className="size-3 shrink-0 animate-spin text-primary"
+          aria-hidden="true"
+        />
+      ) : (
+        <DownloadIcon
+          size={12}
+          className="size-3 shrink-0 text-muted-foreground"
+          {...downloadIcon.iconProps}
+        />
+      )}
+      <span className="truncate font-medium">{attachment.filename}</span>
+      <span className="shrink-0 text-[10px] text-muted-foreground">
+        {attachment.mimeType} · {formatBytes(attachment.sizeBytes)}
+      </span>
+    </button>
+  );
+}
+
 const OTP_FALLBACK_TOAST_ID = "tuulik-otp-copied-fallback-toast";
 const OTP_FALLBACK_TOAST_TIMEOUT_MS = 3_000;
 
@@ -1027,6 +1115,7 @@ function CopyOtpButton({ messageId }: { messageId: string }) {
   const { t } = useTranslation("otp");
   const transport = useTuulikTransport();
   const [copyingMessageId, setCopyingMessageId] = useState<string | null>(null);
+  const copyOtpIcon = useAnimatedIcon({ initial: true, hover: true });
   const latestMessageIdRef = useRef(messageId);
   const isCopying = copyingMessageId === messageId;
 
@@ -1094,12 +1183,13 @@ function CopyOtpButton({ messageId }: { messageId: string }) {
       disabled={isCopying}
       onClick={() => void handleCopy()}
       aria-label={t("copyAction.label")}
+      {...copyOtpIcon.triggerProps}
       className="h-7 shrink-0 gap-1 px-2 text-[11px] whitespace-nowrap"
     >
       {isCopying ? (
         <Loader2Icon className="size-3 animate-spin" aria-hidden="true" />
       ) : (
-        <CopyIcon className="size-3" aria-hidden="true" />
+        <CopyIcon size={12} className="size-3" {...copyOtpIcon.iconProps} />
       )}
       <span>{isCopying ? t("copyAction.copying") : t("copyAction.label")}</span>
     </Button>

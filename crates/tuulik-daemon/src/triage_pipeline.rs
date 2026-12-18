@@ -96,6 +96,15 @@ fn is_generative_slot_ready(cfg: &tuulik_core::AiEngineConfigDto) -> bool {
                 validate_loopback_http_endpoint(&l2_slot.endpoint).is_ok();
             has_endpoint_model && (has_cred || is_loopback)
         }
+        GenerativeSlotProvider::LocalLlm => {
+            let has_endpoint_model = !l2_slot.endpoint.trim().is_empty()
+                && !l2_slot.model.trim().is_empty();
+            let is_loopback =
+                validate_loopback_http_endpoint(&l2_slot.endpoint).is_ok();
+            let active = tuulik_ai::local_llm_bridge()
+                .is_some_and(|b| b.is_active(Some(l2_slot.model.trim())));
+            has_endpoint_model && is_loopback && active
+        }
     }
 }
 

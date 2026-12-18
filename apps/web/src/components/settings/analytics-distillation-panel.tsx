@@ -1,5 +1,10 @@
 import { useMemo, useRef, useState } from "react";
 import {
+  PencilIcon,
+  SaveIcon,
+  SparklesIcon,
+} from "@animateicons/react/lucide";
+import {
   ActivityIcon,
   AlertTriangleIcon,
   BarChart3Icon,
@@ -8,14 +13,13 @@ import {
   CoinsIcon,
   HistoryIcon,
   Loader2Icon,
-  PencilIcon,
   RefreshCwIcon,
   RotateCcwIcon,
-  SaveIcon,
-  SparklesIcon,
+  SparklesIcon as StaticSparklesIcon,
   UserCheckIcon,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
+import { AnimatedIconButton } from "@/components/settings/animated-icon-button";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -542,7 +546,7 @@ export function AnalyticsDistillationPanel() {
           <Empty className="rounded-xl border border-dashed border-border py-7">
             <EmptyHeader>
               <EmptyMedia variant="icon">
-                <SparklesIcon className="size-4" aria-hidden="true" />
+                <StaticSparklesIcon className="size-4" aria-hidden="true" />
               </EmptyMedia>
               <EmptyTitle className="text-xs">
                 {t("analytics.profileEmptyTitle")}
@@ -552,7 +556,7 @@ export function AnalyticsDistillationPanel() {
               </EmptyDescription>
             </EmptyHeader>
             <EmptyContent className="flex flex-wrap items-center justify-center gap-2">
-              <Button
+              <AnimatedIconButton
                 type="button"
                 variant="outline"
                 size="xs"
@@ -561,18 +565,20 @@ export function AnalyticsDistillationPanel() {
                 }
                 onClick={() => void handleRunDistillation("monthly")}
                 className="gap-1.5 text-xs"
+                renderIcon={(iconProps) =>
+                  runningTier === "monthly" ? (
+                    <Loader2Icon
+                      className="size-3 animate-spin"
+                      aria-hidden="true"
+                    />
+                  ) : (
+                    <SparklesIcon size={12} className="size-3" {...iconProps} />
+                  )
+                }
               >
-                {runningTier === "monthly" ? (
-                  <Loader2Icon
-                    className="size-3 animate-spin"
-                    aria-hidden="true"
-                  />
-                ) : (
-                  <SparklesIcon className="size-3" aria-hidden="true" />
-                )}
                 {t("analytics.triggers.monthly")}
-              </Button>
-              <Button
+              </AnimatedIconButton>
+              <AnimatedIconButton
                 type="button"
                 variant="default"
                 size="xs"
@@ -581,10 +587,12 @@ export function AnalyticsDistillationPanel() {
                 }
                 onClick={() => handleOpenProfileEditor("")}
                 className="gap-1.5 text-xs"
+                renderIcon={(iconProps) => (
+                  <PencilIcon size={12} className="size-3" {...iconProps} />
+                )}
               >
-                <PencilIcon className="size-3" aria-hidden="true" />
                 {t("analytics.profileCreateManualButton")}
-              </Button>
+              </AnimatedIconButton>
             </EmptyContent>
           </Empty>
         ) : (
@@ -641,7 +649,7 @@ export function AnalyticsDistillationPanel() {
                     </span>
                   )}
                   {!isEditingProfile && activeProfile && (
-                    <Button
+                    <AnimatedIconButton
                       type="button"
                       variant="outline"
                       size="xs"
@@ -653,10 +661,12 @@ export function AnalyticsDistillationPanel() {
                         handleOpenProfileEditor(activeProfile.promptText)
                       }
                       className="h-6.5 gap-1 px-2 text-[11px]"
+                      renderIcon={(iconProps) => (
+                        <PencilIcon size={12} className="size-3" {...iconProps} />
+                      )}
                     >
-                      <PencilIcon className="size-3" aria-hidden="true" />
                       {t("analytics.profileEditButton")}
-                    </Button>
+                    </AnimatedIconButton>
                   )}
                 </div>
               </div>
@@ -742,7 +752,7 @@ export function AnalyticsDistillationPanel() {
                     >
                       {t("analytics.profileCancelButton")}
                     </Button>
-                    <Button
+                    <AnimatedIconButton
                       type="button"
                       size="xs"
                       disabled={
@@ -750,22 +760,21 @@ export function AnalyticsDistillationPanel() {
                       }
                       onClick={() => void handleSaveProfile()}
                       className="h-7 gap-1 px-2.5 text-xs"
-                    >
-                      {updateProfileMutation.isPending ? (
-                        <>
+                      renderIcon={(iconProps) =>
+                        updateProfileMutation.isPending ? (
                           <Loader2Icon
                             className="size-3 animate-spin"
                             aria-hidden="true"
                           />
-                          {t("analytics.profileSavingButton")}
-                        </>
-                      ) : (
-                        <>
-                          <SaveIcon className="size-3" aria-hidden="true" />
-                          {t("analytics.profileSaveButton")}
-                        </>
-                      )}
-                    </Button>
+                        ) : (
+                          <SaveIcon size={12} className="size-3" {...iconProps} />
+                        )
+                      }
+                    >
+                      {updateProfileMutation.isPending
+                        ? t("analytics.profileSavingButton")
+                        : t("analytics.profileSaveButton")}
+                    </AnimatedIconButton>
                   </div>
                 </>
               ) : (
@@ -820,7 +829,7 @@ export function AnalyticsDistillationPanel() {
           {DISTILL_TRIGGER_TIERS.map((tier) => {
             const isThisRunning = runningTier === tier;
             return (
-              <Button
+              <AnimatedIconButton
                 key={tier}
                 type="button"
                 variant="outline"
@@ -830,19 +839,21 @@ export function AnalyticsDistillationPanel() {
                 }
                 onClick={() => void handleRunDistillation(tier)}
                 className="h-7.5 gap-1.5 px-2.5 text-xs"
+                renderIcon={(iconProps) =>
+                  isThisRunning ? (
+                    <Loader2Icon
+                      className="size-3 animate-spin"
+                      aria-hidden="true"
+                    />
+                  ) : (
+                    <SparklesIcon size={12} className="size-3" {...iconProps} />
+                  )
+                }
               >
-                {isThisRunning ? (
-                  <Loader2Icon
-                    className="size-3 animate-spin"
-                    aria-hidden="true"
-                  />
-                ) : (
-                  <SparklesIcon className="size-3" aria-hidden="true" />
-                )}
                 <span>
                   {isThisRunning ? t("analytics.runningButton") : getTriggerLabel(tier)}
                 </span>
-              </Button>
+              </AnimatedIconButton>
             );
           })}
         </div>

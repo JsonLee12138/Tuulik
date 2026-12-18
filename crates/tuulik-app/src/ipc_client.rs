@@ -14,24 +14,27 @@ use tuulik_core::{
     AnalysisStatsDto, ApprovalPolicyDto, ApprovalProposalSummaryDto,
     AuthenticateAcpRequest, AuthenticateAcpResponseDto, AutostartStatusDto,
     BatchTriageStatusDto, CancelBatchTriageResponseDto,
-    CancelLayaDownloadResponseDto, CancelOAuthLoginResponseDto,
-    CategorySummaryDto, CleanupPlanDto, ComposeDraftDto, CreateAccountRequest,
-    CreateCategoryRequest, CredentialSummaryDto, DaemonStatusDto,
-    DeleteAccountResponseDto, DeleteCategoryRequest, DeleteCategoryResponseDto,
+    CancelLayaDownloadResponseDto, CancelLocalLlmDownloadResponseDto,
+    CancelOAuthLoginResponseDto, CategorySummaryDto, CleanupPlanDto,
+    ComposeDraftDto, CreateAccountRequest, CreateCategoryRequest,
+    CredentialSummaryDto, DaemonStatusDto, DeleteAccountResponseDto,
+    DeleteCategoryRequest, DeleteCategoryResponseDto,
     DeleteComposeDraftRequest, DeleteComposeDraftResponseDto,
     DeleteCredentialResponse, DeleteLayaModelResponseDto,
-    DeleteRuleResponseDto, DetectLocalAiToolsResponseDto,
-    DistillationRunSummaryDto, DownloadAttachmentRequest,
-    DownloadAttachmentResponseDto, DownloadLayaModelRequest,
-    DownloadLayaModelResponseDto, ExecuteCleanupRequest,
-    ExecuteCleanupResponseDto, FailedReplyDraftDto, FolderCountsDto,
-    LayaRuntimeStatusDto, ListAcpModelsRequest, ListAiModelsRequest,
-    ListAiModelsResponseDto, ListAuditLogsRequest, ListAuditLogsResponseDto,
-    ListDigestBatchResponseDto, ListDistillationRunsResponseDto,
-    ListFolderSyncStatesRequest, ListFolderSyncStatesResponseDto,
-    ListMessagesRequest, MarkMessageReadResponseDto, MarkMessageTriageRequest,
-    MarkMessageTriageResponseDto, MarkNotSpamRequest, MessageDetailDto,
-    MessageFolderActionResponseDto, MessageListResponseDto,
+    DeleteLocalLlmRequest, DeleteLocalLlmResponseDto, DeleteRuleResponseDto,
+    DetectLocalAiToolsResponseDto, DistillationRunSummaryDto,
+    DownloadAttachmentRequest, DownloadAttachmentResponseDto,
+    DownloadLayaModelRequest, DownloadLayaModelResponseDto,
+    DownloadLocalLlmRequest, DownloadLocalLlmResponseDto,
+    ExecuteCleanupRequest, ExecuteCleanupResponseDto, FailedReplyDraftDto,
+    FolderCountsDto, LayaRuntimeStatusDto, ListAcpModelsRequest,
+    ListAiModelsRequest, ListAiModelsResponseDto, ListAuditLogsRequest,
+    ListAuditLogsResponseDto, ListDigestBatchResponseDto,
+    ListDistillationRunsResponseDto, ListFolderSyncStatesRequest,
+    ListFolderSyncStatesResponseDto, ListMessagesRequest,
+    LocalLlmRuntimeStatusDto, MarkMessageReadResponseDto,
+    MarkMessageTriageRequest, MarkMessageTriageResponseDto, MarkNotSpamRequest,
+    MessageDetailDto, MessageFolderActionResponseDto, MessageListResponseDto,
     MessageSearchHitDto, NotificationPolicyDto, PlanCleanupRequest,
     ProbeAcpConnectionResponseDto, ProbeAiSlotRequest, ProbeAiSlotResponseDto,
     ProviderDetectionDto, ReauthorizeAccountRequest,
@@ -41,17 +44,18 @@ use tuulik_core::{
     ResolveApprovalBatchResponseDto, RestoreMessagesRequest,
     RollbackDistillationRunResponseDto, RulesListResponseDto,
     RunDistillationRequest, SaveApprovalPolicyRequest, SaveComposeDraftRequest,
-    SaveCredentialRequest, SearchMessagesRequest, SendMailRequest,
-    SendMailResponseDto, SendQuickReplyRequest, SendQuickReplyResponseDto,
-    SetMessageStarredRequest, SetMessageStarredResponseDto,
-    StartOAuthLoginRequest, StartOAuthLoginResponseDto,
-    TestAccountConnectionRequest, TestAccountConnectionResponseDto,
-    TestAcpEventRequest, TestAcpEventResponseDto, TraySyncSummaryDto,
-    TriageAllMessagesRequest, TriageAllMessagesResponseDto,
-    TriggerAccountSyncRequest, TriggerSyncResponseDto,
-    UndoAuditActionResponseDto, UnsubscribeSenderResponseDto,
-    UpdateAccountRequest, UpdateCategoryRequest,
-    UpdateUserProfilePromptRequest, UpdateUserProfilePromptResponseDto,
+    SaveCredentialRequest, SaveUpdateSettingsRequest, SearchMessagesRequest,
+    SendMailRequest, SendMailResponseDto, SendQuickReplyRequest,
+    SendQuickReplyResponseDto, SetMessageStarredRequest,
+    SetMessageStarredResponseDto, StartOAuthLoginRequest,
+    StartOAuthLoginResponseDto, TestAccountConnectionRequest,
+    TestAccountConnectionResponseDto, TestAcpEventRequest,
+    TestAcpEventResponseDto, TraySyncSummaryDto, TriageAllMessagesRequest,
+    TriageAllMessagesResponseDto, TriggerAccountSyncRequest,
+    TriggerSyncResponseDto, UndoAuditActionResponseDto,
+    UnsubscribeSenderResponseDto, UpdateAccountRequest, UpdateCategoryRequest,
+    UpdateSettingsDto, UpdateUserProfilePromptRequest,
+    UpdateUserProfilePromptResponseDto,
 };
 use tuulik_daemon::{
     DEFAULT_CONNECTION_PROBE_IPC_TIMEOUT, DEFAULT_OAUTH_IPC_TIMEOUT,
@@ -226,6 +230,34 @@ pub trait DaemonBridge: Send + Sync + fmt::Debug {
     fn delete_laya_model(&self) -> Result<DeleteLayaModelResponseDto, String> {
         Ok(DeleteLayaModelResponseDto { deleted: false })
     }
+    fn get_local_llm_runtime_status(
+        &self,
+    ) -> Result<LocalLlmRuntimeStatusDto, String> {
+        Err(
+            "get_local_llm_runtime_status is not supported on this DaemonBridge"
+                .to_owned(),
+        )
+    }
+    fn download_local_llm(
+        &self,
+        req: &DownloadLocalLlmRequest,
+    ) -> Result<DownloadLocalLlmResponseDto, String> {
+        let _ = req;
+        Err("download_local_llm is not supported on this DaemonBridge"
+            .to_owned())
+    }
+    fn cancel_local_llm_download(
+        &self,
+    ) -> Result<CancelLocalLlmDownloadResponseDto, String> {
+        Ok(CancelLocalLlmDownloadResponseDto { cancelled: false })
+    }
+    fn delete_local_llm(
+        &self,
+        req: &DeleteLocalLlmRequest,
+    ) -> Result<DeleteLocalLlmResponseDto, String> {
+        let _ = req;
+        Ok(DeleteLocalLlmResponseDto { deleted: false })
+    }
     fn list_rules(&self) -> Result<RulesListResponseDto, String>;
     fn mark_message_triage(
         &self,
@@ -399,6 +431,15 @@ pub trait DaemonBridge: Send + Sync + fmt::Debug {
         _req: &SaveApprovalPolicyRequest,
     ) -> Result<ApprovalPolicyDto, String> {
         Err("save_approval_policy is not supported on this bridge".to_owned())
+    }
+    fn get_update_settings(&self) -> Result<UpdateSettingsDto, String> {
+        Err("get_update_settings is not supported on this bridge".to_owned())
+    }
+    fn save_update_settings(
+        &self,
+        _req: &SaveUpdateSettingsRequest,
+    ) -> Result<UpdateSettingsDto, String> {
+        Err("save_update_settings is not supported on this bridge".to_owned())
     }
     /// Retrieve plaintext OTP secret in-process only.
     ///
@@ -869,6 +910,32 @@ impl DaemonBridge for LiveDaemonBridge {
         self.execute(IpcClient::delete_laya_model)
     }
 
+    fn get_local_llm_runtime_status(
+        &self,
+    ) -> Result<LocalLlmRuntimeStatusDto, String> {
+        self.execute(IpcClient::get_local_llm_runtime_status)
+    }
+
+    fn download_local_llm(
+        &self,
+        req: &DownloadLocalLlmRequest,
+    ) -> Result<DownloadLocalLlmResponseDto, String> {
+        self.execute(|client| client.download_local_llm(req))
+    }
+
+    fn cancel_local_llm_download(
+        &self,
+    ) -> Result<CancelLocalLlmDownloadResponseDto, String> {
+        self.execute(IpcClient::cancel_local_llm_download)
+    }
+
+    fn delete_local_llm(
+        &self,
+        req: &DeleteLocalLlmRequest,
+    ) -> Result<DeleteLocalLlmResponseDto, String> {
+        self.execute(|client| client.delete_local_llm(req))
+    }
+
     fn mark_message_triage(
         &self,
         req: &MarkMessageTriageRequest,
@@ -1140,6 +1207,17 @@ impl DaemonBridge for LiveDaemonBridge {
         req: &SaveApprovalPolicyRequest,
     ) -> Result<ApprovalPolicyDto, String> {
         self.execute(|client| client.save_approval_policy(req))
+    }
+
+    fn get_update_settings(&self) -> Result<UpdateSettingsDto, String> {
+        self.execute(IpcClient::get_update_settings)
+    }
+
+    fn save_update_settings(
+        &self,
+        req: &SaveUpdateSettingsRequest,
+    ) -> Result<UpdateSettingsDto, String> {
+        self.execute(|client| client.save_update_settings(req))
     }
 
     fn get_acp_config(&self) -> Result<AcpConfigDto, String> {

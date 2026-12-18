@@ -470,5 +470,51 @@
     "toastCopiedTitle": "链接已复制到剪贴板",
     "toastCopyFailedTitle": "复制链接失败",
     "toastOpenFailedTitle": "打开外部浏览器失败"
+  },
+  "appUpdate": {
+    "titleChecking": "正在检查更新",
+    "titleAvailable": "发现 Tuulik 新版本",
+    "titleUpToDate": "当前已是最新版本",
+    "titleDownloading": "正在下载更新",
+    "titleReady": "更新包已准备就绪",
+    "titleInstalling": "正在安装更新",
+    "titleError": "更新检查或下载遇到问题",
+    "descriptionAvailable": "建议更新至最新签名版本，获取最新功能、性能改进与安全修复。",
+    "descriptionUpToDate": "当前版本 v{{version}} 已是最新。",
+    "descriptionManual": "当前安装方式需通过终端命令或发布页手动完成更新。",
+    "betaBadge": "Beta 预览版",
+    "stableBadge": "正式版",
+    "fallbackBadge": "GitHub 回退源",
+    "publishedAt": "发布于 {{date}}",
+    "changelogTitle": "更新内容",
+    "changelogEmpty": "此版本未附带详细更新日志。",
+    "upgradeCommandLabel": "升级命令",
+    "downloadingStatus": "正在下载并校验安装包…",
+    "readyStatus": "安装包已通过 SHA-256 校验，重启应用即可完成替换升级。",
+    "installingStatus": "正在替换应用文件并准备重启，请稍候…",
+    "checkingStatus": "正在连接签名更新服务…",
+    "actions": {
+      "skipVersion": "跳过此版本",
+      "later": "稍后提醒",
+      "close": "关闭",
+      "checkAgain": "重新检查",
+      "downloadAndUpdate": "下载并更新",
+      "cancelDownload": "取消下载",
+      "continueInBackground": "后台继续",
+      "restartAndInstall": "立即重启并安装",
+      "copyCommand": "复制升级命令",
+      "copiedCommand": "已复制命令",
+      "openRelease": "打开发布页",
+      "retry": "重试"
+    },
+    "toasts": {
+      "commandCopied": "已复制升级命令到剪贴板",
+      "skipped": "已跳过 v{{version}}，后续更高版本仍会提醒"
+    },
+    "errors": {
+      "checkFailed": "检查更新失败，请检查网络连接后重试。",
+      "downloadFailed": "下载或校验更新包失败，请重试或前往发布页下载。",
+      "applyFailed": "安装更新失败，可重试或前往发布页手动安装。"
+    }
   }
 }

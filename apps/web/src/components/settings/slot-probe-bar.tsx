@@ -1,13 +1,13 @@
+import { ZapIcon } from "@animateicons/react/lucide";
 import {
   CheckCircle2Icon,
   InfoIcon,
   Loader2Icon,
   XCircleIcon,
-  ZapIcon,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
+import { AnimatedIconButton } from "@/components/settings/animated-icon-button";
 import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
 import { formatLatencyMs } from "@/lib/format";
 import type { AiProbeResult, AiSlotKind } from "@/services/transport";
 
@@ -23,6 +23,7 @@ export interface SlotProbeBarProps {
   probe: SlotProbeState;
   selectedModel: string;
   hasUnsavedSlotChanges: boolean;
+  probeDisabled?: boolean;
   allowModelSelection?: boolean;
   onProbe: () => void;
   onSelectModel?: (model: string) => void;
@@ -34,6 +35,7 @@ export function SlotProbeBar({
   probe,
   selectedModel,
   hasUnsavedSlotChanges,
+  probeDisabled = false,
   allowModelSelection = true,
   onProbe,
   onSelectModel,
@@ -45,27 +47,24 @@ export function SlotProbeBar({
     <div className="space-y-2 rounded-lg border border-border bg-muted/25 p-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <span className="text-xs text-muted-foreground">{t("ai.probe.title")}</span>
-        <Button
+        <AnimatedIconButton
           type="button"
           variant="outline"
           size="xs"
-          disabled={isProbing || hasUnsavedSlotChanges}
+          disabled={isProbing || hasUnsavedSlotChanges || probeDisabled}
           onClick={onProbe}
           aria-label={buttonAriaLabel}
           className="h-7 gap-1.5 px-2.5 text-xs"
-        >
-          {isProbing ? (
-            <>
+          renderIcon={(iconProps) =>
+            isProbing ? (
               <Loader2Icon className="size-3 animate-spin" aria-hidden="true" />
-              {t("ai.probe.probingButton")}
-            </>
-          ) : (
-            <>
-              <ZapIcon className="size-3" aria-hidden="true" />
-              {t("ai.probe.probeButton")}
-            </>
-          )}
-        </Button>
+            ) : (
+              <ZapIcon size={12} className="size-3" {...iconProps} />
+            )
+          }
+        >
+          {isProbing ? t("ai.probe.probingButton") : t("ai.probe.probeButton")}
+        </AnimatedIconButton>
       </div>
 
       {hasUnsavedSlotChanges && (

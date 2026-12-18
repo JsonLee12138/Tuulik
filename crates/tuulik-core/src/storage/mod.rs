@@ -16,6 +16,7 @@ mod outbound_replies;
 mod schema;
 pub mod search;
 mod triage;
+mod update_settings;
 
 use std::path::Path;
 

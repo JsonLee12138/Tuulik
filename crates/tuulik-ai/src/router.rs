@@ -136,7 +136,8 @@ impl AiRouter {
                 credential_store,
                 config.generative_slot.credential_id.as_deref(),
             )?,
-            GenerativeSlotProvider::AiCli => None,
+            GenerativeSlotProvider::LocalLlm
+            | GenerativeSlotProvider::AiCli => None,
         };
 
         Self::from_engine_config_with_secrets(
@@ -184,7 +185,8 @@ impl AiRouter {
             GenerativeSlotProvider::OpenAi
             | GenerativeSlotProvider::Anthropic
             | GenerativeSlotProvider::OpenAiCompatible
-            | GenerativeSlotProvider::Ollama => {
+            | GenerativeSlotProvider::Ollama
+            | GenerativeSlotProvider::LocalLlm => {
                 let proto = match config.generative_slot.provider {
                     GenerativeSlotProvider::OpenAi => DirectApiProtocol::OpenAi,
                     GenerativeSlotProvider::Anthropic => {
@@ -194,6 +196,9 @@ impl AiRouter {
                         DirectApiProtocol::OpenAiCompatible
                     }
                     GenerativeSlotProvider::Ollama => DirectApiProtocol::Ollama,
+                    GenerativeSlotProvider::LocalLlm => {
+                        DirectApiProtocol::LocalLlm
+                    }
                     GenerativeSlotProvider::AiCli => {
                         return Err(AiError::InvalidConfig(
                             "unexpected aiCli variant".to_owned(),

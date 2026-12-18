@@ -369,6 +369,7 @@ export type GenerativeProvider =
   | "anthropic"
   | "openaiCompatible"
   | "ollama"
+  | "localLlm"
   | "aiCli";
 
 export type AiCliPreset = string;
@@ -1064,6 +1065,50 @@ export interface DeleteLayaModelResult {
   deleted: boolean;
 }
 
+export type LocalLlmTier = "lite" | "balanced" | "pro";
+
+export type LocalLlmMirrorSource = "modelScope" | "hfMirror" | "huggingFace";
+
+export interface LocalLlmRuntimeStatus {
+  installed: boolean;
+  running: boolean;
+  downloading: boolean;
+  activeTier: LocalLlmTier | null;
+  installedTiers: LocalLlmTier[];
+  downloadingTier: LocalLlmTier | null;
+  endpoint: string;
+  modelName: string;
+  diskBytes: number;
+  runtimeReady: boolean;
+  lastError: string | null;
+  progressStage?: string | null;
+  progressPercent?: number | null;
+  downloadedBytes?: number | null;
+  totalBytes?: number | null;
+}
+
+export interface DownloadLocalLlmInput {
+  tier?: LocalLlmTier;
+  mirror?: LocalLlmMirrorSource;
+}
+
+export interface DownloadLocalLlmResult {
+  started: boolean;
+  message: string;
+}
+
+export interface CancelLocalLlmDownloadResult {
+  cancelled: boolean;
+}
+
+export interface DeleteLocalLlmInput {
+  tier?: LocalLlmTier | null;
+}
+
+export interface DeleteLocalLlmResult {
+  deleted: boolean;
+}
+
 export type McpIntegrationMode = "plugin" | "mcpAndSkill" | "mcpConfig";
 
 export interface McpIntegrationItem {
@@ -1197,6 +1242,99 @@ export interface StartOAuthLoginResult {
   accessTokenExpiresAt: string | null;
   tokenPayloadJson: string | null;
   message: string;
+}
+
+export type AppUpdateChannel = "stable" | "beta";
+
+export type AppInstallKind =
+  | "mac_app_bundle"
+  | "windows_inno"
+  | "windows_msi"
+  | "windows_portable"
+  | "linux_appimage"
+  | "linux_tarball"
+  | "linux_system_package"
+  | "cli_standalone"
+  | "development";
+
+export interface UpdateSettingsDto {
+  autoCheck: boolean;
+  includeBeta: boolean;
+  skippedVersion: string | null;
+  lastCheckedAtSecs: number | null;
+  clientId: string;
+}
+
+export interface SaveUpdateSettingsInput {
+  autoCheck?: boolean;
+  includeBeta?: boolean;
+  skippedVersion?: string | null;
+  clearSkippedVersion?: boolean;
+}
+
+export interface CheckForUpdatesInput {
+  includeBeta?: boolean;
+  lang?: string;
+}
+
+export interface AppUpdateAssetDto {
+  filename: string;
+  size: number;
+  sha256: string;
+}
+
+export interface AppUpdateCheckDto {
+  currentVersion: string;
+  latestVersion: string;
+  updateAvailable: boolean;
+  channel: AppUpdateChannel;
+  resolvedChannel: AppUpdateChannel;
+  isPrerelease: boolean;
+  installKind: AppInstallKind;
+  canSelfUpdate: boolean;
+  usedFallback: boolean;
+  upgradeCommand: string;
+  releaseUrl: string | null;
+  publishedAt: string | null;
+  notes: string;
+  asset: AppUpdateAssetDto | null;
+  skippedByUser: boolean;
+}
+
+export type AppUpdateProgressPhase =
+  | "downloading"
+  | "verifying"
+  | "ready"
+  | "cancelled"
+  | "failed";
+
+export interface AppUpdateProgressEventDto {
+  phase: AppUpdateProgressPhase;
+  version: string;
+  downloadedBytes: number;
+  totalBytes: number;
+  percent: number;
+  message: string | null;
+}
+
+export interface DownloadAppUpdateResultDto {
+  version: string;
+  filePath: string;
+  size: number;
+}
+
+export interface AppUpdateApplyDto {
+  kind: "restartRequired" | "installerLaunched" | "manualActionRequired";
+  message: string | null;
+  spawnedRelaunch: boolean;
+  command: string | null;
+  url: string | null;
+}
+
+export interface PendingUpdateWakeDto {
+  availableUpdate: AppUpdateCheckDto | null;
+  openDialog: boolean;
+  downloadedVersion: string | null;
 }
 
 export interface DeleteAccountInput {
@@ -1393,6 +1531,16 @@ export type DaemonEventPayload =
       percent: number;
       done: boolean;
       error: string | null;
+    }
+  | {
+      event: "localLlmDownloadProgress";
+      tier: string;
+      stage: string;
+      downloadedBytes: number;
+      totalBytes: number | null;
+      percent: number;
+      done: boolean;
+      error: string | null;
     };
 
 export type NotificationTargetKind = "message" | "digest" | "account";
@@ -1450,6 +1598,10 @@ export const TUULIK_COMMANDS = {
   downloadLayaModel: "download_laya_model",
   cancelLayaDownload: "cancel_laya_download",
   deleteLayaModel: "delete_laya_model",
+  getLocalLlmRuntimeStatus: "get_local_llm_runtime_status",
+  downloadLocalLlm: "download_local_llm",
+  cancelLocalLlmDownload: "cancel_local_llm_download",
+  deleteLocalLlm: "delete_local_llm",
   getAcpConfig: "get_acp_config",
   saveAcpConfig: "save_acp_config",
   probeAcpConnection: "probe_acp_connection",
@@ -1513,6 +1665,14 @@ export const TUULIK_COMMANDS = {
   openExternalUrl: "open_external_url",
   copyExternalUrl: "copy_external_url",
   resetMessageCache: "reset_message_cache",
+  getUpdateSettings: "get_update_settings",
+  saveUpdateSettings: "save_update_settings",
+  checkForUpdates: "check_for_updates",
+  downloadAppUpdate: "download_app_update",
+  cancelAppUpdateDownload: "cancel_app_update_download",
+  applyAppUpdate: "apply_app_update",
+  skipUpdateVersion: "skip_update_version",
+  consumePendingUpdateEvent: "consume_pending_update_event",
 } as const;
 
 export type TuulikCommandName = (typeof TUULIK_COMMANDS)[keyof typeof TUULIK_COMMANDS];
@@ -1554,6 +1714,10 @@ export interface TuulikTransport {
   downloadLayaModel?(input?: DownloadLayaModelInput): Promise<DownloadLayaModelResult>;
   cancelLayaDownload?(): Promise<CancelLayaDownloadResult>;
   deleteLayaModel?(): Promise<DeleteLayaModelResult>;
+  getLocalLlmRuntimeStatus?(): Promise<LocalLlmRuntimeStatus>;
+  downloadLocalLlm?(input?: DownloadLocalLlmInput): Promise<DownloadLocalLlmResult>;
+  cancelLocalLlmDownload?(): Promise<CancelLocalLlmDownloadResult>;
+  deleteLocalLlm?(input?: DeleteLocalLlmInput): Promise<DeleteLocalLlmResult>;
   getAcpConfig(): Promise<AcpConfig>;
   saveAcpConfig(input: SaveAcpConfigInput): Promise<AcpConfig>;
   probeAcpConnection(input?: ProbeAcpConnectionInput): Promise<ProbeAcpConnectionResult>;
@@ -1636,6 +1800,14 @@ export interface TuulikTransport {
   uninstallMcpIntegration?(clientId: string): Promise<McpIntegrationItem>;
   openExternalUrl?(url: string): Promise<void>;
   copyExternalUrl?(url: string): Promise<void>;
+  getUpdateSettings?(): Promise<UpdateSettingsDto>;
+  saveUpdateSettings?(input: SaveUpdateSettingsInput): Promise<UpdateSettingsDto>;
+  checkForUpdates?(input?: CheckForUpdatesInput): Promise<AppUpdateCheckDto>;
+  downloadAppUpdate?(): Promise<DownloadAppUpdateResultDto>;
+  cancelAppUpdateDownload?(): Promise<boolean>;
+  applyAppUpdate?(): Promise<AppUpdateApplyDto>;
+  skipUpdateVersion?(version: string): Promise<UpdateSettingsDto>;
+  consumePendingUpdateEvent?(): Promise<PendingUpdateWakeDto>;
   subscribeDaemonEvents?(
     handler: (event: { payload: DaemonEventPayload }) => void,
   ): Promise<() => void> | (() => void);

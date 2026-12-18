@@ -1,13 +1,13 @@
 "use client";
 
 import * as React from "react";
+import { XIcon } from "@animateicons/react/lucide";
 import { Toast as ToastPrimitive } from "@animate-ui/react/primitives/base-ui/toast";
 import { cn } from "@/lib/utils";
 
 import { Button } from "@/components/ui/button";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { useAnimatedIcon } from "@/hooks/use-animated-icon";
 import {
-  XIcon,
   CircleCheckIcon,
   InfoIcon,
   TriangleAlertIcon,
@@ -30,7 +30,7 @@ function ToastViewport({ className, ...props }: ToastPrimitive.Viewport.Props) {
     <ToastPrimitive.Viewport
       data-slot="toast-viewport"
       className={cn(
-        "pointer-events-none fixed inset-x-4 bottom-4 z-50 mx-auto w-auto max-w-sm outline-none sm:right-4 sm:left-auto sm:mx-0 sm:w-full",
+        "pointer-events-none fixed inset-x-4 bottom-4 z-[100] mx-auto w-auto max-w-sm outline-none sm:right-4 sm:left-auto sm:mx-0 sm:w-full",
         className,
       )}
       {...props}
@@ -107,29 +107,27 @@ function ToastAction({
 function ToastClose({
   className,
   children,
-  render = <Button variant="ghost" size="icon-sm" />,
+  render = <Button variant="plain" size="icon-sm" />,
+  onMouseEnter,
+  onMouseLeave,
   ...props
 }: ToastPrimitive.Close.Props) {
+  const closeIcon = useAnimatedIcon({ initial: false, hover: true });
+
   return (
-    <Tooltip>
-      <TooltipTrigger
-        render={
-          <ToastPrimitive.Close
-            data-slot="toast-close"
-            aria-label="Close toast"
-            render={render}
-            className={cn(
-              "relative shrink-0 text-muted-foreground after:absolute after:-inset-2 after:content-[''] hover:text-foreground",
-              className,
-            )}
-            {...props}
-          />
-        }
-      >
-        {children ?? <XIcon aria-hidden="true" />}
-      </TooltipTrigger>
-      <TooltipContent side="left">Close</TooltipContent>
-    </Tooltip>
+    <ToastPrimitive.Close
+      data-slot="toast-close"
+      aria-label="Close toast"
+      render={render}
+      className={cn(
+        "relative shrink-0 after:absolute after:-inset-2 after:content-['']",
+        className,
+      )}
+      {...closeIcon.getTriggerProps({ onMouseEnter, onMouseLeave })}
+      {...props}
+    >
+      {children ?? <XIcon {...closeIcon.iconProps} size={16} />}
+    </ToastPrimitive.Close>
   );
 }
 
@@ -188,12 +186,19 @@ function ToastList() {
   ));
 }
 
-function Toaster({ children, toastManager = toast, ...props }: ToastPrimitive.Provider.Props) {
+function Toaster({
+  children,
+  toastManager = toast,
+  viewportClassName,
+  ...props
+}: ToastPrimitive.Provider.Props & {
+  viewportClassName?: string;
+}) {
   return (
     <ToastProvider toastManager={toastManager} {...props}>
       {children}
       <ToastPortal>
-        <ToastViewport>
+        <ToastViewport className={viewportClassName}>
           <ToastList />
         </ToastViewport>
       </ToastPortal>

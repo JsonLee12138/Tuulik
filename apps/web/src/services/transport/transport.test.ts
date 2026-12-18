@@ -1945,4 +1945,49 @@ describe("Tuulik Transport Layer", () => {
       providerId: "outlook",
     });
   });
+
+  it("manages update settings, update checks, and skipped versions across mock and Tauri transports", async () => {
+    const mock = new BrowserMockTransport();
+    const initial = await mock.getUpdateSettings();
+    expect(initial.autoCheck).toBe(true);
+    expect(initial.includeBeta).toBe(false);
+    expect(initial.skippedVersion).toBeNull();
+
+    const saved = await mock.saveUpdateSettings({
+      autoCheck: false,
+      includeBeta: true,
+    });
+    expect(saved.autoCheck).toBe(false);
+    expect(saved.includeBeta).toBe(true);
+
+    const skipped = await mock.skipUpdateVersion("1.9.0");
+    expect(skipped.skippedVersion).toBe("1.9.0");
+
+    const stableCheck = await mock.checkForUpdates({
+      includeBeta: false,
+      lang: "zh-CN",
+    });
+    expect(stableCheck.updateAvailable).toBe(false);
+
+    const betaCheck = await mock.checkForUpdates({
+      includeBeta: true,
+      lang: "zh-CN",
+    });
+    expect(betaCheck.updateAvailable).toBe(true);
+
+    const invoker = vi.fn().mockResolvedValue(saved);
+    const tauri = new TauriTransport(
+      invoker as <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>,
+    );
+    await tauri.getUpdateSettings();
+    await tauri.saveUpdateSettings({ autoCheck: false });
+    await tauri.skipUpdateVersion("1.9.0");
+    expect(invoker).toHaveBeenNthCalledWith(1, "get_update_settings");
+    expect(invoker).toHaveBeenNthCalledWith(2, "save_update_settings", {
+      autoCheck: false,
+    });
+    expect(invoker).toHaveBeenNthCalledWith(3, "skip_update_version", {
+      version: "1.9.0",
+    });
+  });
 });

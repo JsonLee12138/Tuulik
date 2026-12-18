@@ -2,6 +2,18 @@
 
 All notable changes to Tuulik are documented in this file.
 
+## [1.3.0] - 2026-12-18
+
+### Features
+
+- Add the reusable tri-platform signed self-update crate (`r-updater`) and in-app Software Updates experience (`tuulik-app` updater commands, Schema V20 `update_settings`, General Settings update card, and workbench update dialog) with strict Ed25519 manifest verification, streaming SHA-256 checks, GitHub Releases fallback, and opt-in Beta prerelease channel semantics where newer stable releases supersede beta builds.
+- Add a zero-dependency local System 2 LLM runtime (`local_llm_manager` + `LocalLlmBridge`) powered by prebuilt `llama-server` and 3-tier `Qwen3.5` GGUF presets (`0.8B` Lite / `2B` Balanced / `4B` Pro) with resumable ModelScope, HF-Mirror, and HuggingFace downloads, SHA-256 verification, lazy on-demand startup, idle memory unload, and `localLlm` as the default generative AI provider.
+- Wire `TUULIK_UPDATE_BASE_URL` and `TUULIK_UPDATE_PUBLIC_KEY` into Linux, macOS, and Windows release builds in `.github/workflows/release.yml`.
+
+### Improvements
+
+- Reorganize Settings navigation into grouped sections (`Workspace`, `Intelligence`, `Triage & Governance`), streamline General Settings into Appearance, Reading & Privacy, Software Updates, and System & Maintenance sections, and upgrade Base UI primitives (`combobox`, `select`, `command`, `alert-dialog`, `collapsible`, `spinner`, `tag`), scroll-fade styling, and `@animateicons/react` animated icons across the workbench and settings UI.
+
 ## [1.2.1] - 2026-12-17
 
 ### Fixes

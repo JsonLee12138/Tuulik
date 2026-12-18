@@ -13,6 +13,7 @@ pub mod idle_fsm;
 pub mod ipc;
 pub mod laya_manager;
 pub mod legacy_migration;
+pub mod local_llm_manager;
 pub mod lock;
 pub mod mcp_backend;
 pub mod notification;
@@ -72,6 +73,7 @@ pub use crate::ipc::{
     write_bounded_line,
 };
 pub use crate::laya_manager::LayaManager;
+pub use crate::local_llm_manager::LocalLlmManager;
 pub use crate::lock::{DAEMON_LOCK_FILE_NAME, InstanceLock};
 pub use crate::mcp_backend::{HybridMcpBackend, HybridMcpConfig};
 pub use crate::notification::{

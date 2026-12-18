@@ -8,17 +8,20 @@ import {
   type KeyboardEvent,
 } from "react";
 import {
-  AlertTriangleIcon,
   FileTextIcon,
-  Loader2Icon,
   PaperclipIcon,
-  PenSquareIcon,
   SaveIcon,
   SendIcon,
   Trash2Icon,
   XIcon,
+} from "@animateicons/react/lucide";
+import {
+  AlertTriangleIcon,
+  Loader2Icon,
+  PenSquareIcon,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
+import { AnimatedIconButton } from "@/components/settings/animated-icon-button";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -40,6 +43,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { toast } from "@/components/ui/toast";
+import { useAnimatedIcon } from "@/hooks/use-animated-icon";
 import { formatBytes, formatRelativeTime, getProviderLabel } from "@/lib/format";
 import {
   useComposeDrafts,
@@ -97,6 +101,35 @@ function mergeRecipientTokens(values: string[], rawText: string): string[] {
     }
   }
   return next;
+}
+
+function ChipRemoveButton({
+  disabled,
+  ariaLabel,
+  onClick,
+}: {
+  disabled?: boolean;
+  ariaLabel: string;
+  onClick: () => void;
+}) {
+  const anim = useAnimatedIcon({
+    initial: false,
+    hover: true,
+    enabled: !disabled,
+  });
+
+  return (
+    <button
+      type="button"
+      disabled={disabled}
+      aria-label={ariaLabel}
+      onClick={onClick}
+      className="rounded-sm text-muted-foreground hover:text-foreground"
+      {...anim.triggerProps}
+    >
+      <XIcon size={12} className="size-3" {...anim.iconProps} />
+    </button>
+  );
 }
 
 function RecipientChipField({
@@ -163,15 +196,11 @@ function RecipientChipField({
             className="h-6 gap-1 rounded-md px-2 text-xs font-normal"
           >
             <span>{addr}</span>
-            <button
-              type="button"
+            <ChipRemoveButton
               disabled={disabled}
-              aria-label={`Remove ${addr}`}
+              ariaLabel={`Remove ${addr}`}
               onClick={() => onChange(values.filter((item) => item !== addr))}
-              className="rounded-sm text-muted-foreground hover:text-foreground"
-            >
-              <XIcon className="size-3" aria-hidden="true" />
-            </button>
+            />
           </Badge>
         ))}
         <input
@@ -558,6 +587,28 @@ export function ComposeMailDialog({
     (sum, item) => sum + item.sizeBytes,
     0,
   );
+  const saveDraftDisabled =
+    !effectiveAccountId ||
+    !hasContent ||
+    saveDraftMutation.isPending ||
+    sendMailMutation.isPending;
+  const sendDisabled = sendMailMutation.isPending || accounts.length === 0;
+  const draftsIcon = useAnimatedIcon({ initial: true, hover: true });
+  const attachIcon = useAnimatedIcon({
+    initial: true,
+    hover: true,
+    enabled: !sendMailMutation.isPending,
+  });
+  const saveDraftIcon = useAnimatedIcon({
+    initial: true,
+    hover: true,
+    enabled: !saveDraftDisabled,
+  });
+  const sendIcon = useAnimatedIcon({
+    initial: true,
+    hover: true,
+    enabled: !sendDisabled,
+  });
 
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
@@ -577,8 +628,9 @@ export function ComposeMailDialog({
               size="xs"
               onClick={() => setShowDraftsPanel((prev) => !prev)}
               className="h-7 gap-1 px-2 text-[11px]"
+              {...draftsIcon.triggerProps}
             >
-              <FileTextIcon className="size-3" aria-hidden="true" />
+              <FileTextIcon size={12} className="size-3" {...draftsIcon.iconProps} />
               <span>{t("modal.draftsToggle", { count: drafts.length })}</span>
             </Button>
           </div>
@@ -627,15 +679,21 @@ export function ComposeMailDialog({
                       >
                         {t("modal.restoreDraft")}
                       </Button>
-                      <Button
+                      <AnimatedIconButton
                         type="button"
                         variant="ghost"
                         size="icon-xs"
+                        animateInitial={false}
                         aria-label={t("modal.deleteDraft")}
                         onClick={() => void handleDeleteDraft(draft.id)}
-                      >
-                        <Trash2Icon className="size-3.5 text-destructive" aria-hidden="true" />
-                      </Button>
+                        renderIcon={(iconProps) => (
+                          <Trash2Icon
+                            size={14}
+                            className="size-3.5 text-destructive"
+                            {...iconProps}
+                          />
+                        )}
+                      />
                     </div>
                   </div>
                 ))
@@ -813,8 +871,9 @@ export function ComposeMailDialog({
                   disabled={sendMailMutation.isPending}
                   onClick={() => fileInputRef.current?.click()}
                   className="h-7 gap-1 px-2 text-xs"
+                  {...attachIcon.triggerProps}
                 >
-                  <PaperclipIcon className="size-3.5" aria-hidden="true" />
+                  <PaperclipIcon size={14} className="size-3.5" {...attachIcon.iconProps} />
                   <span>{t("modal.attachButton")}</span>
                 </Button>
                 <span className="text-[11px] text-muted-foreground">
@@ -842,9 +901,9 @@ export function ComposeMailDialog({
                     <span className="text-muted-foreground">
                       {formatBytes(att.sizeBytes)}
                     </span>
-                    <button
-                      type="button"
-                      aria-label={t("modal.removeAttachment", {
+                    <ChipRemoveButton
+                      disabled={sendMailMutation.isPending}
+                      ariaLabel={t("modal.removeAttachment", {
                         name: att.filename,
                       })}
                       onClick={() => {
@@ -853,10 +912,7 @@ export function ComposeMailDialog({
                         );
                         setDirty(true);
                       }}
-                      className="text-muted-foreground hover:text-foreground"
-                    >
-                      <XIcon className="size-3" aria-hidden="true" />
-                    </button>
+                    />
                   </Badge>
                 ))}
               </div>
@@ -877,16 +933,15 @@ export function ComposeMailDialog({
               type="button"
               variant="outline"
               size="sm"
-              disabled={
-                !effectiveAccountId || !hasContent || saveDraftMutation.isPending || sendMailMutation.isPending
-              }
+              disabled={saveDraftDisabled}
               onClick={() => void persistDraft()}
               className="gap-1.5"
+              {...saveDraftIcon.triggerProps}
             >
               {saveDraftMutation.isPending ? (
                 <Loader2Icon className="size-3.5 animate-spin" aria-hidden="true" />
               ) : (
-                <SaveIcon className="size-3.5" aria-hidden="true" />
+                <SaveIcon size={14} className="size-3.5" {...saveDraftIcon.iconProps} />
               )}
               {saveDraftMutation.isPending
                 ? t("modal.savingDraft")
@@ -912,14 +967,15 @@ export function ComposeMailDialog({
             <Button
               type="button"
               size="sm"
-              disabled={sendMailMutation.isPending || accounts.length === 0}
+              disabled={sendDisabled}
               onClick={() => void handleSend()}
               className="gap-1.5"
+              {...sendIcon.triggerProps}
             >
               {sendMailMutation.isPending ? (
                 <Loader2Icon className="size-3.5 animate-spin" aria-hidden="true" />
               ) : (
-                <SendIcon className="size-3.5" aria-hidden="true" />
+                <SendIcon size={14} className="size-3.5" {...sendIcon.iconProps} />
               )}
               {sendMailMutation.isPending
                 ? t("modal.sendingButton")

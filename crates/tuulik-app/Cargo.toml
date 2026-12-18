@@ -22,6 +22,7 @@ tauri-build.workspace = true
 [dependencies]
 ai-dock = { workspace = true, features = ["cli", "acp"] }
 base64.workspace = true
+r-updater.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

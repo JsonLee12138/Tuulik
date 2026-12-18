@@ -189,6 +189,16 @@ pub enum DaemonEvent {
         done: bool,
         error: Option<String>,
     },
+    #[serde(rename_all = "camelCase")]
+    LocalLlmDownloadProgress {
+        tier: String,
+        stage: String,
+        downloaded_bytes: u64,
+        total_bytes: Option<u64>,
+        percent: u8,
+        done: bool,
+        error: Option<String>,
+    },
 }
 
 /// Live per-account status snapshot maintained lock-free across `.await` points.

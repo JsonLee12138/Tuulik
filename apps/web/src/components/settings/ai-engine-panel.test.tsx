@@ -3,6 +3,7 @@ import { fireEvent, render, screen, waitFor, within } from "@testing-library/rea
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { AppProviders } from "@/components/providers";
+import { useDaemonEvents } from "@/hooks/use-daemon-events";
 import {
   BrowserMockTransport,
   DEFAULT_MOCK_AI_ROUTING,
@@ -22,6 +23,11 @@ function createTestQueryClient() {
   });
 }
 
+function DaemonEventsHost() {
+  useDaemonEvents();
+  return null;
+}
+
 function renderWithProviders(
   ui: React.ReactElement,
   transport: TuulikTransport = new BrowserMockTransport(),
@@ -35,6 +41,7 @@ function renderWithProviders(
         transport={transport}
         defaultThemePreference="light"
       >
+        <DaemonEventsHost />
         {ui}
       </AppProviders>,
     ),
@@ -50,24 +57,58 @@ describe("AiEnginePanel", () => {
     expect(await screen.findByText("决策模型")).toBeInTheDocument();
     expect(screen.getByText("大模型")).toBeInTheDocument();
 
-    // Zero ACP option in generative slot dropdown
-    const genSelect = screen.getByRole("combobox", {
-      name: "System 2 生成式提供方",
-    });
-    await userEvent.click(genSelect);
-    const genListbox = await screen.findByRole("listbox");
-    const optionLabels = within(genListbox)
-      .getAllByRole("option")
-      .map((opt) => opt.textContent?.trim());
-    expect(optionLabels).toEqual([
+    // Provider radio groups render expected options with roving tabIndex (zero ACP)
+    const expectedGenLabels = [
+      "内置本地模型",
       "OpenAI",
       "Anthropic",
       "OpenAI 兼容",
       "Ollama 本地",
       "本地 AI CLI",
-    ]);
-    await userEvent.keyboard("{Escape}");
+    ];
+    const genGroup = screen.getByRole("radiogroup", {
+      name: "System 2 生成式提供方",
+    });
+    const genRadios = within(genGroup).getAllByRole("radio");
+    expect(genRadios).toHaveLength(expectedGenLabels.length);
+    expectedGenLabels.forEach((label, index) => {
+      expect(genRadios[index]).toHaveAccessibleName(label);
+      const isSelected = label === "OpenAI";
+      expect(genRadios[index]).toHaveAttribute(
+        "aria-checked",
+        isSelected ? "true" : "false",
+      );
+      expect(genRadios[index]).toHaveAttribute(
+        "tabindex",
+        isSelected ? "0" : "-1",
+      );
+    });
+
+    const expectedDecisionLabels = ["Laya 内置本地模型", "Jev API"];
+    const decisionGroup = screen.getByRole("radiogroup", {
+      name: "System 1 决策提供方",
+    });
+    const decisionRadios = within(decisionGroup).getAllByRole("radio");
+    expect(decisionRadios).toHaveLength(expectedDecisionLabels.length);
+    expectedDecisionLabels.forEach((label, index) => {
+      expect(decisionRadios[index]).toHaveAccessibleName(label);
+    });
+    expect(
+      within(decisionGroup).queryByRole("radio", { name: "关闭" }),
+    ).not.toBeInTheDocument();
     expect(document.body.textContent?.toLowerCase()).not.toContain("acp");
+
+    // Top-right Decision switch is the single on/off toggle and disables radios cleanly
+    const decisionSwitch = screen.getByRole("switch", {
+      name: "启用 System 1 快速决策槽位",
+    });
+    expect(decisionSwitch).toBeChecked();
+    await userEvent.click(decisionSwitch);
+    expect(decisionSwitch).not.toBeChecked();
+    decisionRadios.forEach((radio) => expect(radio).toBeDisabled());
+    await userEvent.click(decisionSwitch);
+    expect(decisionSwitch).toBeChecked();
+    decisionRadios.forEach((radio) => expect(radio).toBeEnabled());
 
     // API key input stays masked (password) and empty (never echoes stored secrets)
     const passwordInputs = document.querySelectorAll('input[type="password"]');
@@ -111,7 +152,7 @@ describe("AiEnginePanel", () => {
       );
 
     renderWithProviders(<AiEnginePanel />, transport);
-    await screen.findByRole("combobox", { name: "System 1 决策提供方" });
+    await screen.findByRole("radiogroup", { name: "System 1 决策提供方" });
 
     // Trigger first slow probe on System 1
     await user.click(
@@ -124,9 +165,10 @@ describe("AiEnginePanel", () => {
 
     // Switch provider before first probe resolves -> must invalidate stale response
     await user.click(
-      screen.getByRole("combobox", { name: "System 1 决策提供方" }),
+      within(
+        screen.getByRole("radiogroup", { name: "System 1 决策提供方" }),
+      ).getByRole("radio", { name: "Jev API" }),
     );
-    await user.click(await screen.findByRole("option", { name: "Jev API" }));
 
     resolveStaleProbe({
       ok: true,
@@ -164,14 +206,13 @@ describe("AiEnginePanel", () => {
     const saveSpy = vi.spyOn(transport, "saveAiConfig");
 
     renderWithProviders(<AiEnginePanel />, transport);
-    await screen.findByRole("combobox", { name: "System 2 生成式提供方" });
+    const genGroup = await screen.findByRole("radiogroup", {
+      name: "System 2 生成式提供方",
+    });
 
     // Switch System 2 to aiCli
     await user.click(
-      screen.getByRole("combobox", { name: "System 2 生成式提供方" }),
-    );
-    await user.click(
-      await screen.findByRole("option", { name: "本地 AI CLI" }),
+      within(genGroup).getByRole("radio", { name: "本地 AI CLI" }),
     );
     expect(
       await screen.findByText("Antigravity CLI (agy 1.5.25)"),
@@ -242,7 +283,7 @@ describe("AiEnginePanel", () => {
     const probeSpy = vi.spyOn(transport, "probeAiSlot");
 
     renderWithProviders(<AiEnginePanel />, transport);
-    await screen.findByRole("combobox", { name: "System 1 决策提供方" });
+    await screen.findByRole("radiogroup", { name: "System 1 决策提供方" });
 
     // 1. Editing ONLY model keeps probe enabled and passes modelOverride
     const decisionModelInput = screen.getByLabelText("System 1 模型标识");
@@ -293,10 +334,9 @@ describe("AiEnginePanel", () => {
 
     // 4. Switch System 2 to aiCli, save config, then probe -> must pass modelOverride: null and render read-only target badge
     await user.click(
-      screen.getByRole("combobox", { name: "System 2 生成式提供方" }),
-    );
-    await user.click(
-      await screen.findByRole("option", { name: "本地 AI CLI" }),
+      within(
+        screen.getByRole("radiogroup", { name: "System 2 生成式提供方" }),
+      ).getByRole("radio", { name: "本地 AI CLI" }),
     );
     await user.click(screen.getByRole("button", { name: "保存 AI 配置" }));
     expect(await screen.findByText("AI 引擎配置已保存")).toBeInTheDocument();
@@ -334,7 +374,7 @@ describe("AiEnginePanel", () => {
       });
 
     renderWithProviders(<AiEnginePanel />, transport);
-    await screen.findByRole("combobox", { name: "System 2 生成式提供方" });
+    await screen.findByRole("radiogroup", { name: "System 2 生成式提供方" });
 
     const refreshButtons = screen.getAllByRole("button", {
       name: "根据当前 API Key 和端点拉取可用模型列表",
@@ -536,5 +576,190 @@ describe("AiEnginePanel", () => {
         "自定义 CLI 工具不支持自动枚举模型列表，请留空使用工具默认模型或手动输入。",
       ),
     ).toBeInTheDocument();
+  });
+
+  it("renders 3-tier built-in local LLM cards, blocks saving/probing until downloaded, and enables preset after download", async () => {
+    const user = userEvent.setup();
+    const transport = new BrowserMockTransport();
+    const saveSpy = vi.spyOn(transport, "saveAiConfig");
+
+    renderWithProviders(<AiEnginePanel />, transport);
+    const genGroup = await screen.findByRole("radiogroup", {
+      name: "System 2 生成式提供方",
+    });
+
+    // Switch System 2 to built-in localLlm
+    await user.click(
+      within(genGroup).getByRole("radio", { name: "内置本地模型" }),
+    );
+
+    // Verify all 3 tiers + pros/cons + ModelScope default mirror are rendered
+    expect(screen.getByTestId("local-llm-tier-lite")).toBeInTheDocument();
+    expect(screen.getByTestId("local-llm-tier-balanced")).toBeInTheDocument();
+    expect(screen.getByTestId("local-llm-tier-pro")).toBeInTheDocument();
+    expect(screen.getByText("老旧机型")).toBeInTheDocument();
+    expect(screen.getByText("默认首选（8G）")).toBeInTheDocument();
+    expect(screen.getByText("高质主力（16G）")).toBeInTheDocument();
+    expect(
+      screen.getByText(/体积最小、下载极快，4–8 GB 老旧纯 CPU 电脑也可秒出/),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(/8 GB 轻薄本可流畅运行，中英文理解、纠错记忆泛化与日常摘要全面均衡/),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(/本地思考与摘要天花板性价比档/),
+    ).toBeInTheDocument();
+
+    // Must-download guard blocks both Save and Probe before any tier is downloaded
+    const mustDownloadMsg =
+      "需先下载任意一档模型，下载完成后再点击下方「保存 AI 配置」正式启用；未下载前不可保存或测试该预设。";
+    expect(screen.getByText(mustDownloadMsg)).toBeInTheDocument();
+    const saveBtn = screen.getByRole("button", { name: "保存 AI 配置" });
+    const genProbeBtn = screen.getByRole("button", {
+      name: "测试 System 2 连接与测速",
+    });
+    expect(saveBtn).toBeDisabled();
+    expect(genProbeBtn).toBeDisabled();
+    expect(saveSpy).not.toHaveBeenCalled();
+
+    // Trigger download for default balanced tier -> selects in draft without saving
+    await user.click(
+      screen.getByRole("button", { name: "下载模型 默认首选（8G）" }),
+    );
+
+    expect(await screen.findByText("本地模型下载完成")).toBeInTheDocument();
+    expect(await screen.findByText("已选择（待保存）")).toBeInTheDocument();
+    expect(screen.queryByText("当前启用")).not.toBeInTheDocument();
+    await waitFor(() => {
+      expect(screen.queryByText(mustDownloadMsg)).not.toBeInTheDocument();
+    });
+    expect(saveSpy).not.toHaveBeenCalled();
+    expect(saveBtn).toBeEnabled();
+    expect(genProbeBtn).toBeDisabled();
+
+    // Saving explicitly activates the downloaded tier and enables Probe
+    await user.click(saveBtn);
+    await waitFor(() => {
+      expect(saveSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          generativeSlot: expect.objectContaining({
+            provider: "localLlm",
+            model: "qwen3.5-2b-q4_k_m",
+          }),
+        }),
+      );
+    });
+    expect(await screen.findByText("当前启用")).toBeInTheDocument();
+
+    // Probe becomes enabled and succeeds
+    await waitFor(() => {
+      expect(genProbeBtn).toBeEnabled();
+    });
+    await user.click(genProbeBtn);
+    expect(await screen.findByText("210 ms")).toBeInTheDocument();
+
+    // Deleting the installed tier re-engages the un-downloaded state
+    await user.click(
+      screen.getByRole("button", { name: "删除 默认首选（8G）" }),
+    );
+    expect(
+      await screen.findByText("已删除本地模型文件"),
+    ).toBeInTheDocument();
+  });
+
+  it("supports WAI-ARIA arrow-key navigation and roving tabIndex in provider radio groups", async () => {
+    renderWithProviders(<AiEnginePanel />);
+
+    const genGroup = await screen.findByRole("radiogroup", {
+      name: "System 2 生成式提供方",
+    });
+    const openAiRadio = within(genGroup).getByRole("radio", { name: "OpenAI" });
+    const anthropicRadio = within(genGroup).getByRole("radio", {
+      name: "Anthropic",
+    });
+
+    expect(openAiRadio).toHaveAttribute("aria-checked", "true");
+    expect(openAiRadio).toHaveAttribute("tabindex", "0");
+    expect(anthropicRadio).toHaveAttribute("tabindex", "-1");
+
+    openAiRadio.focus();
+    fireEvent.keyDown(openAiRadio, { key: "ArrowRight" });
+
+    expect(anthropicRadio).toHaveAttribute("aria-checked", "true");
+    expect(anthropicRadio).toHaveAttribute("tabindex", "0");
+    expect(openAiRadio).toHaveAttribute("aria-checked", "false");
+    expect(openAiRadio).toHaveAttribute("tabindex", "-1");
+    expect(anthropicRadio).toHaveFocus();
+  });
+
+  it("defaults System 2 to built-in localLlm, allows non-generative saves without download, and resets fields when switching to OpenAI", async () => {
+    const user = userEvent.setup();
+    const transport = new BrowserMockTransport();
+    const baseCfg = await transport.getAiConfig();
+    const untouchedLocalDefault = {
+      ...baseCfg,
+      decisionSlot: {
+        ...baseCfg.decisionSlot,
+        enabled: false,
+      },
+      generativeSlot: {
+        provider: "localLlm" as const,
+        endpoint: "http://127.0.0.1:18422/v1",
+        model: "qwen3.5-2b-q4_k_m",
+        credentialId: null,
+        cliPreset: null,
+        cliCommand: null,
+        cliExtraArgs: [],
+      },
+    };
+    vi.spyOn(transport, "getAiConfig").mockResolvedValue(untouchedLocalDefault);
+    const saveSpy = vi
+      .spyOn(transport, "saveAiConfig")
+      .mockResolvedValueOnce({
+        ...untouchedLocalDefault,
+        globalPreferencePrompt: "验证码永远秒达",
+      });
+
+    renderWithProviders(<AiEnginePanel />, transport);
+
+    const genGroup = await screen.findByRole("radiogroup", {
+      name: "System 2 生成式提供方",
+    });
+    const localRadio = within(genGroup).getByRole("radio", {
+      name: "内置本地模型",
+    });
+    expect(localRadio).toHaveAttribute("aria-checked", "true");
+
+    const genProbeBtn = screen.getByRole("button", {
+      name: "测试 System 2 连接与测速",
+    });
+    expect(genProbeBtn).toBeDisabled();
+
+    // Editing only global preference prompt must stay savable without downloading first
+    const promptArea = screen.getByLabelText("全局分类与提醒偏好说明");
+    await user.clear(promptArea);
+    await user.type(promptArea, "验证码永远秒达");
+    const saveBtn = screen.getByRole("button", { name: "保存 AI 配置" });
+    expect(saveBtn).toBeEnabled();
+    await user.click(saveBtn);
+    await waitFor(() => {
+      expect(saveSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          globalPreferencePrompt: "验证码永远秒达",
+          generativeSlot: expect.objectContaining({
+            provider: "localLlm",
+          }),
+        }),
+      );
+    });
+
+    // Switching away from built-in localLlm to OpenAI resets endpoint & model defaults cleanly
+    await user.click(within(genGroup).getByRole("radio", { name: "OpenAI" }));
+    expect(screen.getByLabelText("System 2 API 端点")).toHaveValue(
+      "https://api.openai.com/v1",
+    );
+    expect(screen.getByLabelText("System 2 模型标识")).toHaveValue(
+      "gpt-4.1-mini",
+    );
   });
 });

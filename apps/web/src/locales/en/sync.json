@@ -88,7 +88,10 @@
     "aiUnavailable": "AI triage unavailable",
     "aiCalls": "· {{count}} calls",
     "aiTokens": "· {{tokens}} tokens",
-    "l2Direct": "L2 Direct"
+    "l2Direct": "L2 Direct",
+    "updateAvailable": "Update v{{version}}",
+    "updateDownloading": "Updating {{percent}}%",
+    "updateReady": "Restart for v{{version}}"
   },
   "schedule": {
     "unscheduled": "Unscheduled",

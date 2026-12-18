@@ -25,6 +25,7 @@ const SCHEMA_VERSION_16: i64 = 16;
 const SCHEMA_VERSION_17: i64 = 17;
 const SCHEMA_VERSION_18: i64 = 18;
 const SCHEMA_VERSION_19: i64 = 19;
+const SCHEMA_VERSION_20: i64 = 20;
 
 const MIGRATION_V15_REBUILD_ACCOUNTS_SQL: &str = r"
 DROP TABLE IF EXISTS accounts_v15;
@@ -503,9 +504,9 @@ CREATE TABLE IF NOT EXISTS ai_config (
     decision_model           TEXT NOT NULL DEFAULT 'laya-modernbert-email-v1',
     decision_credential_id   TEXT,
     confidence_threshold     REAL NOT NULL DEFAULT 0.85,
-    generative_provider      TEXT NOT NULL DEFAULT 'openai',
-    generative_endpoint      TEXT NOT NULL DEFAULT 'https://api.openai.com/v1',
-    generative_model         TEXT NOT NULL DEFAULT 'gpt-4.1-mini',
+    generative_provider      TEXT NOT NULL DEFAULT 'localLlm',
+    generative_endpoint      TEXT NOT NULL DEFAULT 'http://127.0.0.1:18422/v1',
+    generative_model         TEXT NOT NULL DEFAULT 'qwen3.5-2b-q4_k_m',
     generative_credential_id TEXT,
     cli_preset               TEXT,
     cli_command              TEXT,
@@ -1285,6 +1286,29 @@ impl Storage {
                 "INSERT OR IGNORE INTO schema_migrations (version, applied_at)
                  VALUES (?1, strftime('%s', 'now'))",
                 params![SCHEMA_VERSION_19],
+            )?;
+            tx.commit()?;
+        }
+
+        if current_version < SCHEMA_VERSION_20
+            && max_version >= SCHEMA_VERSION_20
+        {
+            let tx = self.conn.transaction()?;
+            tx.execute_batch(
+                "CREATE TABLE IF NOT EXISTS update_settings (
+                    id                   INTEGER PRIMARY KEY CHECK (id = 1),
+                    auto_check           INTEGER NOT NULL DEFAULT 1,
+                    include_beta         INTEGER NOT NULL DEFAULT 0,
+                    skipped_version      TEXT,
+                    last_checked_at_secs INTEGER,
+                    client_id            TEXT NOT NULL,
+                    updated_at           INTEGER NOT NULL
+                );",
+            )?;
+            tx.execute(
+                "INSERT OR IGNORE INTO schema_migrations (version, applied_at)
+                 VALUES (?1, strftime('%s', 'now'))",
+                params![SCHEMA_VERSION_20],
             )?;
             tx.commit()?;
         }

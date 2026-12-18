@@ -1,20 +1,23 @@
 import { useState } from "react";
 import {
+  CopyIcon,
+  DownloadIcon,
+  Trash2Icon,
+} from "@animateicons/react/lucide";
+import {
   BlocksIcon,
   CheckCircle2Icon,
   ChevronDownIcon,
-  CopyIcon,
-  DownloadIcon,
   FolderCogIcon,
   Loader2Icon,
   PlugIcon,
   RefreshCwIcon,
   TerminalIcon,
-  Trash2Icon,
   TriangleAlertIcon,
   WrenchIcon,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
+import { AnimatedIconButton } from "@/components/settings/animated-icon-button";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -338,7 +341,7 @@ export function McpSettingsPanel() {
                 </Badge>
               )}
             </div>
-            <Button
+            <AnimatedIconButton
               type="button"
               variant="ghost"
               size="sm"
@@ -348,10 +351,12 @@ export function McpSettingsPanel() {
                   `${data?.cliCommandName ?? "tuulik"} mcp`,
                 );
               }}
+              renderIcon={(iconProps) => (
+                <CopyIcon size={12} className="mr-1 size-3" {...iconProps} />
+              )}
             >
-              <CopyIcon className="mr-1 size-3" />
               {t("mcp.actions.copyCommand")}
-            </Button>
+            </AnimatedIconButton>
           </div>
 
           {!cliInstalled && (
@@ -368,21 +373,27 @@ export function McpSettingsPanel() {
                     command: data?.cliCommandName ?? "tuulik",
                   })}
                 </span>
-                <Button
+                <AnimatedIconButton
                   type="button"
                   size="sm"
                   disabled={installCliMutation.isPending}
                   onClick={() => {
                     void handleInstallCli();
                   }}
+                  renderIcon={(iconProps) =>
+                    installCliMutation.isPending ? (
+                      <Loader2Icon className="mr-1.5 size-3.5 animate-spin" />
+                    ) : (
+                      <DownloadIcon
+                        size={14}
+                        className="mr-1.5 size-3.5"
+                        {...iconProps}
+                      />
+                    )
+                  }
                 >
-                  {installCliMutation.isPending ? (
-                    <Loader2Icon className="mr-1.5 size-3.5 animate-spin" />
-                  ) : (
-                    <DownloadIcon className="mr-1.5 size-3.5" />
-                  )}
                   {t("mcp.actions.installCli")}
-                </Button>
+                </AnimatedIconButton>
               </AlertDescription>
             </Alert>
           )}
@@ -623,7 +634,7 @@ export function McpSettingsPanel() {
 
                         <div className="flex flex-wrap items-center justify-end gap-2">
                           {item.installed && (
-                            <Button
+                            <AnimatedIconButton
                               type="button"
                               variant="outline"
                               size="sm"
@@ -631,16 +642,22 @@ export function McpSettingsPanel() {
                               onClick={() => {
                                 void handleUninstallClient(item);
                               }}
+                              renderIcon={(iconProps) =>
+                                isBusy ? (
+                                  <Loader2Icon className="mr-1.5 size-3.5 animate-spin" />
+                                ) : (
+                                  <Trash2Icon
+                                    size={14}
+                                    className="mr-1.5 size-3.5"
+                                    {...iconProps}
+                                  />
+                                )
+                              }
                             >
-                              {isBusy ? (
-                                <Loader2Icon className="mr-1.5 size-3.5 animate-spin" />
-                              ) : (
-                                <Trash2Icon className="mr-1.5 size-3.5" />
-                              )}
                               {t("mcp.actions.uninstall")}
-                            </Button>
+                            </AnimatedIconButton>
                           )}
-                          <Button
+                          <AnimatedIconButton
                             type="button"
                             variant={item.installed ? "outline" : "default"}
                             size="sm"
@@ -648,12 +665,18 @@ export function McpSettingsPanel() {
                             onClick={() => {
                               void handleInstallClient(item);
                             }}
+                            renderIcon={(iconProps) =>
+                              isBusy ? (
+                                <Loader2Icon className="mr-1.5 size-3.5 animate-spin" />
+                              ) : (
+                                <DownloadIcon
+                                  size={14}
+                                  className="mr-1.5 size-3.5"
+                                  {...iconProps}
+                                />
+                              )
+                            }
                           >
-                            {isBusy ? (
-                              <Loader2Icon className="mr-1.5 size-3.5 animate-spin" />
-                            ) : (
-                              <DownloadIcon className="mr-1.5 size-3.5" />
-                            )}
                             {item.installed
                               ? t("mcp.actions.reinstall")
                               : item.mode === "plugin"
@@ -661,7 +684,7 @@ export function McpSettingsPanel() {
                                 : item.mode === "mcpAndSkill"
                                   ? t("mcp.actions.installMcpAndSkill")
                                   : t("mcp.actions.installMcp")}
-                          </Button>
+                          </AnimatedIconButton>
                         </div>
                       </CardContent>
                     </Card>

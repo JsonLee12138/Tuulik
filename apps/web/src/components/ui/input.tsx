@@ -1,9 +1,12 @@
 "use client";
 
 import * as React from "react";
+import { EyeIcon, EyeOffIcon } from "@animateicons/react/lucide";
 import { Input as InputPrimitive } from "@base-ui/react/input";
-import { EyeIcon, EyeOffIcon, XIcon } from "lucide-react";
-import { cn } from "@/lib/utils";
+import { XIcon } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { useAnimatedIcon } from "@/hooks/use-animated-icon";
+import { cn, isFunction } from "@/lib/utils";
 
 const NON_CLEARABLE_TYPES = new Set([
   "button",
@@ -23,9 +26,6 @@ const BASE_INPUT_CLASSES =
 
 const WRAPPER_CLASSES =
   "flex h-8 w-full min-w-0 items-center rounded-lg border border-input bg-transparent transition-colors dark:bg-input/30 has-[>input:focus-visible]:border-ring has-[>input:focus-visible]:ring-3 has-[>input:focus-visible]:ring-ring/50 has-[>input:disabled]:pointer-events-none has-[>input:disabled]:cursor-not-allowed has-[>input:disabled]:bg-input/50 has-[>input:disabled]:opacity-50 dark:has-[>input:disabled]:bg-input/80 has-[>input[aria-invalid=true]]:border-destructive has-[>input[aria-invalid=true]]:ring-3 has-[>input[aria-invalid=true]]:ring-destructive/20 dark:has-[>input[aria-invalid=true]]:border-destructive/50 dark:has-[>input[aria-invalid=true]]:ring-destructive/40";
-
-const ACTION_BUTTON_CLASSES =
-  "inline-flex size-5 shrink-0 items-center justify-center rounded-sm bg-transparent text-muted-foreground/70 transition-colors hover:text-foreground active:text-foreground/65 focus-visible:text-foreground focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none";
 
 export interface InputProps extends React.ComponentProps<"input"> {
   /** Callback fired by the underlying Base UI Input primitive when the value changes. */
@@ -56,21 +56,34 @@ function Input({
   ...restProps
 }: InputProps) {
   const inputRef = React.useRef<HTMLInputElement | null>(null);
+
+  const passwordIcon = useAnimatedIcon({
+    initial: false,
+    hover: true,
+    click: true,
+    enabled: !disabled,
+  });
+
   const [uncontrolledValue, setUncontrolledValue] = React.useState(() =>
     defaultValue !== undefined && defaultValue !== null ? String(defaultValue) : "",
   );
+
   const [showPassword, setShowPassword] = React.useState(false);
   const [prevDisabled, setPrevDisabled] = React.useState(disabled);
 
   if (disabled !== prevDisabled) {
     setPrevDisabled(disabled);
+
     if (disabled) {
       setShowPassword(false);
     }
   }
 
   const normalizedType = type?.toLowerCase();
-  const canClear = Boolean(clearable) && !(normalizedType && NON_CLEARABLE_TYPES.has(normalizedType));
+
+  const canClear =
+    Boolean(clearable) && !(normalizedType && NON_CLEARABLE_TYPES.has(normalizedType));
+
   const hasPasswordToggle = normalizedType === "password" && passwordToggle !== false;
   const isControlled = value !== undefined;
 
@@ -78,10 +91,11 @@ function Input({
     (node: HTMLElement | null) => {
       const inputEl = node instanceof HTMLInputElement ? node : null;
       inputRef.current = inputEl;
-      if (typeof ref === "function") {
+
+      if (isFunction(ref)) {
         ref(inputEl);
-      } else if (ref && typeof ref === "object") {
-        (ref as React.RefObject<HTMLInputElement | null>).current = inputEl;
+      } else if (ref) {
+        ref.current = inputEl;
       }
     },
     [ref],
@@ -93,6 +107,7 @@ function Input({
     }
 
     const form = inputRef.current?.form;
+
     if (!form) {
       return;
     }
@@ -101,6 +116,7 @@ function Input({
       if (hasPasswordToggle) {
         setShowPassword(false);
       }
+
       if (!isControlled) {
         queueMicrotask(() => {
           if (inputRef.current) {
@@ -111,6 +127,7 @@ function Input({
     };
 
     form.addEventListener("reset", handleReset);
+
     return () => {
       form.removeEventListener("reset", handleReset);
     };
@@ -146,17 +163,20 @@ function Input({
     if (!isControlled) {
       setUncontrolledValue(event.currentTarget.value);
     }
+
     onChange?.(event);
   };
 
   const handleClear = (event: React.MouseEvent<HTMLButtonElement>) => {
     event.stopPropagation();
     const el = inputRef.current;
+
     if (!el || disabled || readOnly) {
       return;
     }
 
     const valueDescriptor = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value");
+
     if (valueDescriptor?.set) {
       valueDescriptor.set.call(el, "");
     } else {
@@ -164,9 +184,11 @@ function Input({
     }
 
     el.dispatchEvent(new Event("input", { bubbles: true }));
+
     if (!isControlled) {
       setUncontrolledValue("");
     }
+
     onClear?.();
     el.focus();
   };
@@ -200,32 +222,36 @@ function Input({
       {(showClear || showPasswordToggle) && (
         <div data-slot="input-actions" className="flex shrink-0 items-center gap-1 pr-2">
           {showClear && (
-            <button
+            <Button
               type="button"
+              variant="plain"
+              size="icon-xs"
               data-slot="input-clear"
               aria-label="Clear input"
               onClick={handleClear}
-              className={ACTION_BUTTON_CLASSES}
+              className="size-5 rounded-sm focus-visible:ring-1 [&_svg:not([class*='size-'])]:size-3.5"
             >
-              {clearIcon ?? <XIcon className="size-3.5" aria-hidden="true" />}
-            </button>
+              {clearIcon ?? <XIcon aria-hidden="true" />}
+            </Button>
           )}
           {showPasswordToggle && (
-            <button
+            <Button
               type="button"
+              variant="plain"
+              size="icon-xs"
               data-slot="input-password-toggle"
               aria-label={isPasswordVisible ? "Hide password" : "Show password"}
               aria-pressed={isPasswordVisible}
               onMouseDown={(event) => event.preventDefault()}
-              onClick={handleTogglePassword}
-              className={ACTION_BUTTON_CLASSES}
+              className="size-5 rounded-sm focus-visible:ring-1 [&_svg:not([class*='size-'])]:size-3.5"
+              {...passwordIcon.getTriggerProps({ onClick: handleTogglePassword })}
             >
               {isPasswordVisible ? (
-                <EyeOffIcon className="size-3.5" aria-hidden="true" />
+                <EyeOffIcon {...passwordIcon.iconProps} size={14} className="size-3.5" />
               ) : (
-                <EyeIcon className="size-3.5" aria-hidden="true" />
+                <EyeIcon {...passwordIcon.iconProps} size={14} className="size-3.5" />
               )}
-            </button>
+            </Button>
           )}
         </div>
       )}
