@@ -1,9 +1,4 @@
-import {
-  queryOptions,
-  useMutation,
-  useQuery,
-  useQueryClient,
-} from "@tanstack/react-query";
+import { queryOptions, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type {
   AcpConfig,
   AiEngineConfig,
@@ -33,7 +28,7 @@ import { i18n } from "@/lib/i18n";
 import { sanitizeCredentialError } from "./credentials";
 import { tuulikQueryKeys } from "./workbench";
 
-export function aiConfigQueryOptions(transport: TuulikTransport) {
+function aiConfigQueryOptions(transport: TuulikTransport) {
   return queryOptions({
     queryKey: tuulikQueryKeys.aiConfig(),
     queryFn: () => transport.getAiConfig(),
@@ -41,7 +36,7 @@ export function aiConfigQueryOptions(transport: TuulikTransport) {
   });
 }
 
-export function rulesQueryOptions(transport: TuulikTransport) {
+function rulesQueryOptions(transport: TuulikTransport) {
   return queryOptions({
     queryKey: tuulikQueryKeys.rules(),
     queryFn: () => transport.listRules(),
@@ -49,7 +44,7 @@ export function rulesQueryOptions(transport: TuulikTransport) {
   });
 }
 
-export function notificationPolicyQueryOptions(transport: TuulikTransport) {
+function notificationPolicyQueryOptions(transport: TuulikTransport) {
   return queryOptions({
     queryKey: tuulikQueryKeys.notificationPolicy(),
     queryFn: () => transport.getNotificationPolicy(),
@@ -57,7 +52,7 @@ export function notificationPolicyQueryOptions(transport: TuulikTransport) {
   });
 }
 
-export function acpConfigQueryOptions(transport: TuulikTransport) {
+function acpConfigQueryOptions(transport: TuulikTransport) {
   return queryOptions({
     queryKey: tuulikQueryKeys.acpConfig(),
     queryFn: () => transport.getAcpConfig(),
@@ -65,13 +60,14 @@ export function acpConfigQueryOptions(transport: TuulikTransport) {
   });
 }
 
-export function localAiToolsQueryOptions(transport: TuulikTransport) {
+function localAiToolsQueryOptions(transport: TuulikTransport) {
   return queryOptions({
     queryKey: tuulikQueryKeys.localAiTools(),
     queryFn: async () => {
       if (!transport.detectLocalAiTools) {
         return { cliTools: [], acpAgents: [] };
       }
+
       return await transport.detectLocalAiTools();
     },
     staleTime: 60_000,
@@ -80,6 +76,7 @@ export function localAiToolsQueryOptions(transport: TuulikTransport) {
 
 export function useAiConfig() {
   const transport = useTuulikTransport();
+
   return useQuery(aiConfigQueryOptions(transport));
 }
 
@@ -136,6 +133,7 @@ export function useProbeAiSlot() {
 
 export function useRules() {
   const transport = useTuulikTransport();
+
   return useQuery(rulesQueryOptions(transport));
 }
 
@@ -168,6 +166,7 @@ export function useDeleteRule() {
 
 export function useNotificationPolicy() {
   const transport = useTuulikTransport();
+
   return useQuery(notificationPolicyQueryOptions(transport));
 }
 
@@ -239,6 +238,7 @@ export function useMarkMessageTriage() {
 
 export function useAcpConfig() {
   const transport = useTuulikTransport();
+
   return useQuery(acpConfigQueryOptions(transport));
 }
 
@@ -278,11 +278,7 @@ export function useProbeAcpConnection() {
         return await transport.probeAcpConnection(input ?? undefined);
       } catch (error) {
         throw new Error(
-          sanitizeCredentialError(
-            error,
-            undefined,
-            i18n.t("settings:queryErrors.acpProbeFailed"),
-          ),
+          sanitizeCredentialError(error, undefined, i18n.t("settings:queryErrors.acpProbeFailed")),
         );
       }
     },
@@ -311,6 +307,7 @@ export function useListAiModels() {
 
 export function useLocalAiTools() {
   const transport = useTuulikTransport();
+
   return useQuery(localAiToolsQueryOptions(transport));
 }
 
@@ -322,15 +319,12 @@ export function useListAcpModels() {
       if (!transport.listAcpModels) {
         return { models: [], latencyMs: 0, modelItems: [], note: null };
       }
+
       try {
         return await transport.listAcpModels(input ?? undefined);
       } catch (error) {
         throw new Error(
-          sanitizeCredentialError(
-            error,
-            undefined,
-            i18n.t("settings:queryErrors.acpProbeFailed"),
-          ),
+          sanitizeCredentialError(error, undefined, i18n.t("settings:queryErrors.acpProbeFailed")),
         );
       }
     },
@@ -345,15 +339,12 @@ export function useSendAcpTestEvent() {
       if (!transport.sendAcpTestEvent) {
         throw new Error(i18n.t("settings:queryErrors.acpProbeFailed"));
       }
+
       try {
         return await transport.sendAcpTestEvent(input ?? undefined);
       } catch (error) {
         throw new Error(
-          sanitizeCredentialError(
-            error,
-            undefined,
-            i18n.t("settings:queryErrors.acpProbeFailed"),
-          ),
+          sanitizeCredentialError(error, undefined, i18n.t("settings:queryErrors.acpProbeFailed")),
         );
       }
     },
@@ -369,11 +360,7 @@ export function useAuthenticateAcpAgent() {
         return await transport.authenticateAcpAgent(input);
       } catch (error) {
         throw new Error(
-          sanitizeCredentialError(
-            error,
-            undefined,
-            i18n.t("settings:queryErrors.acpProbeFailed"),
-          ),
+          sanitizeCredentialError(error, undefined, i18n.t("settings:queryErrors.acpProbeFailed")),
         );
       }
     },

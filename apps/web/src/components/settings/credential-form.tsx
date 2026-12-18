@@ -15,10 +15,7 @@ import {
 import { toast } from "@/components/ui/toast";
 import { CREDENTIAL_KIND_OPTIONS } from "@/lib/format";
 import { cn } from "@/lib/utils";
-import {
-  sanitizeCredentialError,
-  useSaveCredential,
-} from "@/services/queries/credentials";
+import { sanitizeCredentialError, useSaveCredential } from "@/services/queries/credentials";
 import type { CredentialKind, CredentialSummary } from "@/services/transport";
 
 interface CredentialFormState {
@@ -30,6 +27,7 @@ interface CredentialFormState {
 }
 
 type CredentialFieldName = keyof CredentialFormState;
+
 type CredentialFormErrors = Partial<Record<CredentialFieldName, string>>;
 
 const INITIAL_FORM_STATE: CredentialFormState = {
@@ -48,6 +46,7 @@ function buildInitialState(credential: CredentialSummary | null): CredentialForm
   if (!credential) {
     return INITIAL_FORM_STATE;
   }
+
   return {
     id: credential.id,
     label: credential.label,
@@ -62,21 +61,27 @@ function validateCredentialForm(
   t: (key: string) => string,
 ): CredentialFormErrors {
   const errors: CredentialFormErrors = {};
+
   if (state.id.trim().length === 0) {
     errors.id = t("settings:credentials.form.idRequired");
   }
+
   if (state.label.trim().length === 0) {
     errors.label = t("settings:credentials.form.labelRequired");
   }
+
   if (!VALID_CREDENTIAL_KINDS.has(state.kind)) {
     errors.kind = t("settings:credentials.form.kindRequired");
   }
+
   if (state.accountOrProvider.trim().length === 0) {
     errors.accountOrProvider = t("settings:credentials.form.providerRequired");
   }
+
   if (state.secret.trim().length === 0) {
     errors.secret = t("settings:credentials.form.secretRequired");
   }
+
   return errors;
 }
 
@@ -102,6 +107,7 @@ export function CredentialForm({
   const [formState, setFormState] = useState<CredentialFormState>(() =>
     buildInitialState(initialCredential),
   );
+
   const [secretInputKey, setSecretInputKey] = useState(0);
   const [fieldErrors, setFieldErrors] = useState<CredentialFormErrors>({});
   const [submitError, setSubmitError] = useState<string | null>(null);
@@ -138,13 +144,16 @@ export function CredentialForm({
     if (!autoFocusSecret) {
       return;
     }
+
     if (focusRafRef.current !== null) {
       cancelAnimationFrame(focusRafRef.current);
     }
+
     focusRafRef.current = requestAnimationFrame(() => {
       focusRafRef.current = null;
       secretInputRef.current?.focus();
     });
+
     return () => {
       if (focusRafRef.current !== null) {
         cancelAnimationFrame(focusRafRef.current);
@@ -153,19 +162,19 @@ export function CredentialForm({
     };
   }, [autoFocusSecret]);
 
-  const updateField = <K extends CredentialFieldName>(
-    field: K,
-    value: CredentialFormState[K],
-  ) => {
+  const updateField = <K extends CredentialFieldName>(field: K, value: CredentialFormState[K]) => {
     setFormState((prev) => ({ ...prev, [field]: value }));
     setFieldErrors((prev) => {
       if (!prev[field]) {
         return prev;
       }
+
       const next = { ...prev };
       delete next[field];
+
       return next;
     });
+
     if (submitError) {
       setSubmitError(null);
     }
@@ -187,14 +196,17 @@ export function CredentialForm({
 
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+
     if (submittingRef.current || isSaving) {
       return;
     }
 
     const errors = validateCredentialForm(formState, t);
+
     if (Object.keys(errors).length > 0) {
       setFieldErrors(errors);
       focusFirstInvalidField(errors);
+
       return;
     }
 
@@ -230,11 +242,7 @@ export function CredentialForm({
       });
     } catch (error) {
       setSubmitError(
-        sanitizeCredentialError(
-          error,
-          submittedSecret,
-          t("credentials.form.saveErrorFallback"),
-        ),
+        sanitizeCredentialError(error, submittedSecret, t("credentials.form.saveErrorFallback")),
       );
     } finally {
       submittingRef.current = false;
@@ -250,9 +258,7 @@ export function CredentialForm({
               id={formHeadingId}
               className="text-sm font-semibold leading-snug text-card-foreground"
             >
-              {isEditing
-                ? t("credentials.form.editTitle")
-                : t("credentials.form.createTitle")}
+              {isEditing ? t("credentials.form.editTitle") : t("credentials.form.createTitle")}
             </HeadingTag>
             {isEditing && (
               <Button
@@ -287,10 +293,7 @@ export function CredentialForm({
 
             <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
               <div className="space-y-1.5">
-                <label
-                  htmlFor={fieldIds.id}
-                  className="block text-xs font-medium text-foreground"
-                >
+                <label htmlFor={fieldIds.id} className="block text-xs font-medium text-foreground">
                   {t("credentials.form.idLabel")}
                 </label>
                 <Input
@@ -335,11 +338,7 @@ export function CredentialForm({
                   aria-describedby={fieldErrors.label ? errorIds.label : undefined}
                 />
                 {fieldErrors.label && (
-                  <p
-                    id={errorIds.label}
-                    role="alert"
-                    className="text-xs text-destructive"
-                  >
+                  <p id={errorIds.label} role="alert" className="text-xs text-destructive">
                     {fieldErrors.label}
                   </p>
                 )}
@@ -357,8 +356,13 @@ export function CredentialForm({
                 <Select
                   value={formState.kind}
                   onValueChange={(next) => {
-                    if (next !== null) {
-                      updateField("kind", next as CredentialKind);
+                    if (
+                      next === "mailPassword" ||
+                      next === "mailOauthToken" ||
+                      next === "aiApiKey" ||
+                      next === "custom"
+                    ) {
+                      updateField("kind", next);
                     }
                   }}
                   disabled={isSaving}
@@ -391,6 +395,7 @@ export function CredentialForm({
                   <SelectContent>
                     {CREDENTIAL_KIND_OPTIONS.map((option) => {
                       let kindLabel = option.label;
+
                       switch (option.value) {
                         case "mailPassword":
                           kindLabel = t("credentials.kinds.mailPassword");
@@ -405,6 +410,7 @@ export function CredentialForm({
                           kindLabel = t("credentials.kinds.custom");
                           break;
                       }
+
                       return (
                         <SelectItem key={option.value} value={option.value}>
                           {kindLabel}
@@ -432,17 +438,13 @@ export function CredentialForm({
                   id={fieldIds.accountOrProvider}
                   name="accountOrProvider"
                   value={formState.accountOrProvider}
-                  onChange={(event) =>
-                    updateField("accountOrProvider", event.target.value)
-                  }
+                  onChange={(event) => updateField("accountOrProvider", event.target.value)}
                   placeholder={t("credentials.form.providerPlaceholder")}
                   disabled={isSaving}
                   autoComplete="off"
                   aria-invalid={Boolean(fieldErrors.accountOrProvider)}
                   aria-describedby={
-                    fieldErrors.accountOrProvider
-                      ? errorIds.accountOrProvider
-                      : undefined
+                    fieldErrors.accountOrProvider ? errorIds.accountOrProvider : undefined
                   }
                 />
                 {fieldErrors.accountOrProvider && (

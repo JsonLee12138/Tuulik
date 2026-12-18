@@ -1,7 +1,7 @@
 import { QueryClient } from "@tanstack/react-query";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vite-plus/test";
 import { AppProviders } from "@/components/providers";
 import {
   BrowserMockTransport,
@@ -9,17 +9,7 @@ import {
   type TuulikTransport,
 } from "@/services/transport";
 import { RulesMemoryPanel } from "./rules-memory-panel";
-
-function createTestQueryClient() {
-  return new QueryClient({
-    defaultOptions: {
-      queries: {
-        retry: false,
-        gcTime: 0,
-      },
-    },
-  });
-}
+import { createTestQueryClient } from "@/test/render";
 
 function renderWithProviders(
   ui: React.ReactElement,
@@ -29,11 +19,7 @@ function renderWithProviders(
   return {
     queryClient,
     ...render(
-      <AppProviders
-        queryClient={queryClient}
-        transport={transport}
-        defaultThemePreference="light"
-      >
+      <AppProviders queryClient={queryClient} transport={transport} defaultThemePreference="light">
         {ui}
       </AppProviders>,
     ),
@@ -46,14 +32,12 @@ describe("RulesMemoryPanel", () => {
     const transport = new BrowserMockTransport();
     const deleteSpy = vi.spyOn(transport, "deleteRule");
 
-    renderWithProviders(
-      <RulesMemoryPanel daemonStatus={DEFAULT_MOCK_DAEMON_STATUS} />,
-      transport,
-    );
+    renderWithProviders(<RulesMemoryPanel daemonStatus={DEFAULT_MOCK_DAEMON_STATUS} />, transport);
 
     const rulesSection = await screen.findByRole("region", {
       name: "L0 本地硬规则",
     });
+
     expect(within(rulesSection).getByText("billing@cloudflare.com")).toBeInTheDocument();
     expect(within(rulesSection).getByText("用户标记")).toBeInTheDocument();
     expect(within(rulesSection).getByText("日蒸馏")).toBeInTheDocument();
@@ -63,28 +47,26 @@ describe("RulesMemoryPanel", () => {
     const memoriesSection = screen.getByRole("region", {
       name: "AI 语义纠错记忆",
     });
+
     expect(within(memoriesSection).getByText("notice.aliyun.com")).toBeInTheDocument();
     expect(
       within(memoriesSection).getByText(/阿里云账单与发票通知归入账单与云资源/),
     ).toBeInTheDocument();
 
     // Delete first hard rule
-    await user.click(
-      screen.getByRole("button", { name: "撤销规则：billing@cloudflare.com" }),
-    );
+    await user.click(screen.getByRole("button", { name: "撤销规则：billing@cloudflare.com" }));
     await waitFor(() => {
       expect(deleteSpy).toHaveBeenCalledWith({ ruleId: "rule-billing-cloudflare" });
     });
     await waitFor(() => {
-      expect(
-        within(rulesSection).queryByText("billing@cloudflare.com"),
-      ).not.toBeInTheDocument();
+      expect(within(rulesSection).queryByText("billing@cloudflare.com")).not.toBeInTheDocument();
     });
     expect(await screen.findByText("已撤销 L0 本地硬规则")).toBeInTheDocument();
   });
 
   it("renders empty states, handles null originalCategoryId/userNote, and revokes semantic memory via delete_rule", async () => {
     const user = userEvent.setup();
+
     const emptyTransport = new BrowserMockTransport({
       hardRules: [],
       correctionMemories: [],
@@ -111,6 +93,7 @@ describe("RulesMemoryPanel", () => {
         },
       ],
     });
+
     const deleteSpy = vi.spyOn(nullFieldsTransport, "deleteRule");
 
     renderWithProviders(<RulesMemoryPanel />, nullFieldsTransport);
@@ -118,9 +101,7 @@ describe("RulesMemoryPanel", () => {
     expect(screen.getByText("Weekly summary")).toBeInTheDocument();
     expect(screen.getByText("未分类")).toBeInTheDocument();
 
-    await user.click(
-      screen.getByRole("button", { name: "撤销语义记忆：Weekly summary" }),
-    );
+    await user.click(screen.getByRole("button", { name: "撤销语义记忆：Weekly summary" }));
     await waitFor(() => {
       expect(deleteSpy).toHaveBeenCalledWith({ ruleId: "mem-null-fields" });
     });
@@ -130,6 +111,7 @@ describe("RulesMemoryPanel", () => {
 
   it("renders recent audit logs and invokes undoAuditAction from RulesMemoryPanel", async () => {
     const user = userEvent.setup();
+
     const transport = new BrowserMockTransport({
       auditLogs: [
         {
@@ -170,6 +152,7 @@ describe("RulesMemoryPanel", () => {
         },
       ],
     });
+
     const undoSpy = vi.spyOn(transport, "undoAuditAction");
 
     renderWithProviders(<RulesMemoryPanel />, transport);
@@ -182,9 +165,7 @@ describe("RulesMemoryPanel", () => {
       /undo_token|approval_queue|SQLite|\bIPC\b|\bRPC\b|Gui User|Mcp Trash Messages|Expunge Messages|\bSystem\b/,
     );
 
-    await user.click(
-      screen.getByRole("button", { name: "撤销操作：批量移至回收站" }),
-    );
+    await user.click(screen.getByRole("button", { name: "撤销操作：批量移至回收站" }));
     await waitFor(() => {
       expect(undoSpy).toHaveBeenCalledWith({ undoToken: "undo-tok-123" });
     });

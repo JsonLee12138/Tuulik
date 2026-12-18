@@ -73,18 +73,17 @@ interface UpdateAccountMetadata {
 export function isDetectableEmail(email: string): boolean {
   const trimmed = email.trim();
   const atIndex = trimmed.indexOf("@");
+
   if (atIndex <= 0) {
     return false;
   }
+
   const domain = trimmed.slice(atIndex + 1);
+
   return domain.includes(".") && !domain.startsWith(".") && !domain.endsWith(".");
 }
 
-export function useDetectMailProvider(
-  email: string,
-  enabled = true,
-  providerId?: string,
-) {
+export function useDetectMailProvider(email: string, enabled = true, providerId?: string) {
   const transport = useTuulikTransport();
   const normalizedEmail = email.trim().toLowerCase();
   const normalizedProvider = providerId?.trim() || undefined;
@@ -120,6 +119,7 @@ export function useCreateAccount() {
     mutationFn: async (metadata) => {
       const secret = pendingSecretsRef.current.get(metadata) ?? "";
       pendingSecretsRef.current.delete(metadata);
+
       try {
         return await transport.createAccount({
           ...metadata,
@@ -127,11 +127,7 @@ export function useCreateAccount() {
         });
       } catch (error) {
         throw new Error(
-          sanitizeCredentialError(
-            error,
-            secret,
-            i18n.t("settings:queryErrors.accountAddFailed"),
-          ),
+          sanitizeCredentialError(error, secret, i18n.t("settings:queryErrors.accountAddFailed")),
         );
       }
     },
@@ -168,6 +164,7 @@ export function useCreateAccount() {
 
       inFlightRef.current = true;
       pendingSecretsRef.current.set(metadata, input.secret);
+
       try {
         return await mutateAsync(metadata);
       } finally {
@@ -193,15 +190,12 @@ export function useTestAccountConnection() {
   const transport = useTuulikTransport();
   const pendingSecretsRef = useRef<WeakMap<TestConnectionMetadata, string>>(new WeakMap());
 
-  const mutation = useMutation<
-    TestAccountConnectionResult,
-    Error,
-    TestConnectionMetadata
-  >({
+  const mutation = useMutation<TestAccountConnectionResult, Error, TestConnectionMetadata>({
     gcTime: 0,
     mutationFn: async (metadata) => {
       const secret = pendingSecretsRef.current.get(metadata) ?? "";
       pendingSecretsRef.current.delete(metadata);
+
       try {
         return await transport.testAccountConnection({
           ...metadata,
@@ -232,7 +226,9 @@ export function useTestAccountConnection() {
         smtpHost: input.smtpHost,
         smtpPort: input.smtpPort,
       };
+
       pendingSecretsRef.current.set(metadata, input.secret);
+
       try {
         return await mutateAsync(metadata);
       } finally {
@@ -249,10 +245,7 @@ export function useTestAccountConnection() {
   };
 }
 
-export type SanitizedOAuthLoginResult = Omit<
-  StartOAuthLoginResult,
-  "tokenPayloadJson"
-> & {
+export type SanitizedOAuthLoginResult = Omit<StartOAuthLoginResult, "tokenPayloadJson"> & {
   tokenPayloadJson: null;
 };
 
@@ -267,51 +260,51 @@ export interface StartOAuthLoginOptions {
  */
 export function useStartOAuthLogin() {
   const transport = useTuulikTransport();
-  const pendingSecretsRef = useRef<WeakMap<StartOAuthMetadata, string | undefined>>(
-    new WeakMap(),
-  );
+  const pendingSecretsRef = useRef<WeakMap<StartOAuthMetadata, string | undefined>>(new WeakMap());
+
   const pendingCallbacksRef = useRef<
     WeakMap<StartOAuthMetadata, ((payload: string | null) => void) | undefined>
   >(new WeakMap());
 
-  const mutation = useMutation<SanitizedOAuthLoginResult, Error, StartOAuthMetadata>(
-    {
-      gcTime: 0,
-      mutationFn: async (metadata) => {
-        const clientSecretOverride = pendingSecretsRef.current.get(metadata);
-        const onTokenPayload = pendingCallbacksRef.current.get(metadata);
-        pendingSecretsRef.current.delete(metadata);
-        pendingCallbacksRef.current.delete(metadata);
-        try {
-          const rawResult = await transport.startOAuthLogin({
-            ...metadata,
+  const mutation = useMutation<SanitizedOAuthLoginResult, Error, StartOAuthMetadata>({
+    gcTime: 0,
+    mutationFn: async (metadata) => {
+      const clientSecretOverride = pendingSecretsRef.current.get(metadata);
+      const onTokenPayload = pendingCallbacksRef.current.get(metadata);
+      pendingSecretsRef.current.delete(metadata);
+      pendingCallbacksRef.current.delete(metadata);
+
+      try {
+        const rawResult = await transport.startOAuthLogin({
+          ...metadata,
+          clientSecretOverride,
+        });
+
+        onTokenPayload?.(rawResult.tokenPayloadJson ?? null);
+
+        return {
+          status: rawResult.status,
+          email: rawResult.email,
+          accessTokenExpiresAt: rawResult.accessTokenExpiresAt,
+          tokenPayloadJson: null,
+          message: sanitizeCredentialError(
+            rawResult.message,
             clientSecretOverride,
-          });
-          onTokenPayload?.(rawResult.tokenPayloadJson ?? null);
-          return {
-            status: rawResult.status,
-            email: rawResult.email,
-            accessTokenExpiresAt: rawResult.accessTokenExpiresAt,
-            tokenPayloadJson: null,
-            message: sanitizeCredentialError(
-              rawResult.message,
-              clientSecretOverride,
-              i18n.t("settings:queryErrors.oauthAbnormal"),
-            ),
-          };
-        } catch (error) {
-          onTokenPayload?.(null);
-          throw new Error(
-            sanitizeCredentialError(
-              error,
-              clientSecretOverride,
-              i18n.t("settings:queryErrors.oauthFailed"),
-            ),
-          );
-        }
-      },
+            i18n.t("settings:queryErrors.oauthAbnormal"),
+          ),
+        };
+      } catch (error) {
+        onTokenPayload?.(null);
+        throw new Error(
+          sanitizeCredentialError(
+            error,
+            clientSecretOverride,
+            i18n.t("settings:queryErrors.oauthFailed"),
+          ),
+        );
+      }
     },
-  );
+  });
 
   const { mutateAsync, isPending, reset } = mutation;
 
@@ -322,14 +315,19 @@ export function useStartOAuthLogin() {
     ): Promise<SanitizedOAuthLoginResult> => {
       const metadata: StartOAuthMetadata = {
         providerId: input.providerId,
-        ...(input.accountId ? { accountId: input.accountId } : {}),
         emailHint: input.emailHint,
         clientIdOverride: input.clientIdOverride,
         sessionId: input.sessionId,
         openBrowser: input.openBrowser,
       };
+
+      if (input.accountId) {
+        metadata.accountId = input.accountId;
+      }
+
       pendingSecretsRef.current.set(metadata, input.clientSecretOverride);
       pendingCallbacksRef.current.set(metadata, options?.onTokenPayload);
+
       try {
         return await mutateAsync(metadata);
       } finally {
@@ -349,12 +347,14 @@ export function useStartOAuthLogin() {
 
 export function useCancelOAuthLogin() {
   const transport = useTuulikTransport();
+
   return useMutation<CancelOAuthLoginResult, Error, CancelOAuthLoginInput>({
     gcTime: 0,
     mutationFn: async (input) => {
       if (!transport.cancelOAuthLogin) {
         return { cancelled: false };
       }
+
       return transport.cancelOAuthLogin(input);
     },
   });
@@ -363,9 +363,7 @@ export function useCancelOAuthLogin() {
 export function useReauthorizeAccount() {
   const transport = useTuulikTransport();
   const queryClient = useQueryClient();
-  const pendingSecretsRef = useRef<WeakMap<ReauthorizeAccountMetadata, string>>(
-    new WeakMap(),
-  );
+  const pendingSecretsRef = useRef<WeakMap<ReauthorizeAccountMetadata, string>>(new WeakMap());
   const inFlightRef = useRef(false);
 
   const mutation = useMutation<AccountSummary, Error, ReauthorizeAccountMetadata>({
@@ -373,21 +371,19 @@ export function useReauthorizeAccount() {
     mutationFn: async (metadata) => {
       const secret = pendingSecretsRef.current.get(metadata) ?? "";
       pendingSecretsRef.current.delete(metadata);
+
       try {
         if (!transport.reauthorizeAccount) {
           throw new Error("Reauthorize is not supported by active transport");
         }
+
         return await transport.reauthorizeAccount({
           ...metadata,
           secret,
         });
       } catch (error) {
         throw new Error(
-          sanitizeCredentialError(
-            error,
-            secret,
-            i18n.t("settings:queryErrors.accountAddFailed"),
-          ),
+          sanitizeCredentialError(error, secret, i18n.t("settings:queryErrors.accountAddFailed")),
         );
       }
     },
@@ -408,6 +404,7 @@ export function useReauthorizeAccount() {
       if (inFlightRef.current) {
         throw new Error(i18n.t("settings:queryErrors.accountAddInFlight"));
       }
+
       const metadata: ReauthorizeAccountMetadata = {
         accountId: input.accountId,
         authMode: input.authMode,
@@ -416,8 +413,10 @@ export function useReauthorizeAccount() {
         smtpHost: input.smtpHost,
         smtpPort: input.smtpPort,
       };
+
       inFlightRef.current = true;
       pendingSecretsRef.current.set(metadata, input.secret);
+
       try {
         return await mutateAsync(metadata);
       } finally {
@@ -438,9 +437,7 @@ export function useReauthorizeAccount() {
 export function useUpdateAccount() {
   const transport = useTuulikTransport();
   const queryClient = useQueryClient();
-  const pendingSecretsRef = useRef<WeakMap<UpdateAccountMetadata, string>>(
-    new WeakMap(),
-  );
+  const pendingSecretsRef = useRef<WeakMap<UpdateAccountMetadata, string>>(new WeakMap());
   const inFlightRef = useRef(false);
 
   const mutation = useMutation<AccountSummary, Error, UpdateAccountMetadata>({
@@ -448,21 +445,22 @@ export function useUpdateAccount() {
     mutationFn: async (metadata) => {
       const secret = pendingSecretsRef.current.get(metadata);
       pendingSecretsRef.current.delete(metadata);
+
       try {
         if (!transport.updateAccount) {
           throw new Error("Account editing is not supported by active transport");
         }
-        return await transport.updateAccount({
-          ...metadata,
-          ...(secret ? { secret } : {}),
-        });
+
+        const payload: UpdateAccountInput = { ...metadata };
+
+        if (secret) {
+          payload.secret = secret;
+        }
+
+        return await transport.updateAccount(payload);
       } catch (error) {
         throw new Error(
-          sanitizeCredentialError(
-            error,
-            secret,
-            i18n.t("settings:queryErrors.accountAddFailed"),
-          ),
+          sanitizeCredentialError(error, secret, i18n.t("settings:queryErrors.accountAddFailed")),
         );
       }
     },
@@ -484,6 +482,7 @@ export function useUpdateAccount() {
       if (inFlightRef.current) {
         throw new Error(i18n.t("settings:queryErrors.accountAddInFlight"));
       }
+
       const metadata: UpdateAccountMetadata = {
         accountId: input.accountId,
         displayName: input.displayName,
@@ -493,10 +492,13 @@ export function useUpdateAccount() {
         smtpHost: input.smtpHost,
         smtpPort: input.smtpPort,
       };
+
       inFlightRef.current = true;
+
       if (input.secret?.trim()) {
         pendingSecretsRef.current.set(metadata, input.secret.trim());
       }
+
       try {
         return await mutateAsync(metadata);
       } finally {

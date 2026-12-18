@@ -38,6 +38,7 @@ import type {
 import { useTuulikTransport } from "@/services/transport/context";
 import { formatUserFacingSyncError } from "@/lib/format";
 import { i18n } from "@/lib/i18n";
+import { isDataRecord, isString } from "@/lib/utils";
 import { formatQuickReplyError } from "@/lib/quick-reply-copy";
 import { sanitizeCredentialError } from "./credentials";
 import { tuulikQueryKeys } from "./workbench";
@@ -45,17 +46,14 @@ import { tuulikQueryKeys } from "./workbench";
 export const DEFAULT_MESSAGE_PAGE_SIZE = 40;
 
 export type MessageListPageParam = string | null;
-export type MessageListInfiniteData = InfiniteData<
-  ListMessagesResult,
-  MessageListPageParam
->;
 
-export function useInfiniteMessages(
-  filters: Omit<ListMessagesInput, "offset" | "cursor"> = {},
-) {
+export type MessageListInfiniteData = InfiniteData<ListMessagesResult, MessageListPageParam>;
+
+export function useInfiniteMessages(filters: Omit<ListMessagesInput, "offset" | "cursor"> = {}) {
   const transport = useTuulikTransport();
   const limit = filters.limit ?? DEFAULT_MESSAGE_PAGE_SIZE;
   const folderRole = filters.folderRole ?? "inbox";
+
   const normalizedFilters: Omit<ListMessagesInput, "offset" | "cursor"> = {
     accountId: filters.accountId,
     categoryId: filters.categoryId,
@@ -86,6 +84,7 @@ export function useInfiniteMessages(
       if (!lastPage.hasMore || !lastPage.nextCursor) {
         return undefined;
       }
+
       return lastPage.nextCursor;
     },
     staleTime: 15_000,
@@ -94,12 +93,14 @@ export function useInfiniteMessages(
 
 export function useMessageDetail(messageId: string | null) {
   const transport = useTuulikTransport();
+
   return useQuery<MessageDetail, Error>({
     queryKey: tuulikQueryKeys.messageDetail(messageId ?? ""),
     queryFn: () => {
       if (!messageId) {
         throw new Error(i18n.t("sync:queryErrors.missingMessageId"));
       }
+
       return transport.getMessageDetail({ messageId });
     },
     enabled: Boolean(messageId),
@@ -107,12 +108,10 @@ export function useMessageDetail(messageId: string | null) {
   });
 }
 
-export function useSearchMessages(
-  params: SearchMessagesInput,
-  enabled = true,
-) {
+export function useSearchMessages(params: SearchMessagesInput, enabled = true) {
   const transport = useTuulikTransport();
   const trimmedQuery = params.query.trim();
+
   const normalizedParams: SearchMessagesInput = {
     query: trimmedQuery,
     accountId: params.accountId,
@@ -132,10 +131,7 @@ interface MarkReadRollbackContext {
   previousIsRead: boolean;
 }
 
-const MARK_MESSAGE_READ_MUTATION_KEY = [
-  ...tuulikQueryKeys.messages(),
-  "mark-read",
-] as const;
+const MARK_MESSAGE_READ_MUTATION_KEY = [...tuulikQueryKeys.messages(), "mark-read"] as const;
 
 export function useMarkMessageRead() {
   const transport = useTuulikTransport();
@@ -149,22 +145,23 @@ export function useMarkMessageRead() {
     const lists = queryClient.getQueriesData<MessageListInfiniteData>({
       queryKey: listPrefix,
     });
+
     for (const [queryKey, data] of lists) {
       if (!data) {
         continue;
       }
+
       queryClient.setQueryData<MessageListInfiniteData>(queryKey, {
         ...data,
         pages: data.pages.map((page) => ({
           ...page,
-          items: page.items.map((item) =>
-            item.id === messageId ? { ...item, isRead } : item,
-          ),
+          items: page.items.map((item) => (item.id === messageId ? { ...item, isRead } : item)),
         })),
       });
     }
 
     const detail = queryClient.getQueryData<MessageDetail>(detailKey);
+
     if (detail) {
       queryClient.setQueryData<MessageDetail>(detailKey, {
         ...detail,
@@ -175,36 +172,27 @@ export function useMarkMessageRead() {
     const searches = queryClient.getQueriesData<MessageSearchHit[]>({
       queryKey: searchPrefix,
     });
+
     for (const [queryKey, hits] of searches) {
       if (!hits) {
         continue;
       }
+
       queryClient.setQueryData<MessageSearchHit[]>(
         queryKey,
-        hits.map((hit) =>
-          hit.id === messageId ? { ...hit, isRead } : hit,
-        ),
+        hits.map((hit) => (hit.id === messageId ? { ...hit, isRead } : hit)),
       );
     }
   };
 
-  return useMutation<
-    MarkMessageReadResult,
-    Error,
-    MarkMessageReadInput,
-    MarkReadRollbackContext
-  >({
+  return useMutation<MarkMessageReadResult, Error, MarkMessageReadInput, MarkReadRollbackContext>({
     mutationKey: MARK_MESSAGE_READ_MUTATION_KEY,
     mutationFn: async (input) => {
       try {
         return await transport.markMessageRead(input);
       } catch (error) {
         throw new Error(
-          sanitizeCredentialError(
-            error,
-            undefined,
-            i18n.t("sync:queryErrors.markReadFailed"),
-          ),
+          sanitizeCredentialError(error, undefined, i18n.t("sync:queryErrors.markReadFailed")),
         );
       }
     },
@@ -226,10 +214,12 @@ export function useMarkMessageRead() {
         const lists = queryClient.getQueriesData<MessageListInfiniteData>({
           queryKey: listPrefix,
         });
+
         for (const [, data] of lists) {
           const found = data?.pages
             .flatMap((page) => page.items)
             .find((item) => item.id === variables.messageId);
+
           if (found) {
             previousIsRead = found.isRead;
             break;
@@ -241,8 +231,10 @@ export function useMarkMessageRead() {
         const searches = queryClient.getQueriesData<MessageSearchHit[]>({
           queryKey: searchPrefix,
         });
+
         for (const [, hits] of searches) {
           const found = hits?.find((hit) => hit.id === variables.messageId);
+
           if (found) {
             previousIsRead = found.isRead;
             break;
@@ -258,6 +250,7 @@ export function useMarkMessageRead() {
       if (!context) {
         return;
       }
+
       // Targeted per-message rollback avoids clobbering concurrent mutations on other messages.
       applyReadStateForMessage(variables.messageId, context.previousIsRead);
     },
@@ -266,6 +259,7 @@ export function useMarkMessageRead() {
       if (queryClient.isMutating({ mutationKey: MARK_MESSAGE_READ_MUTATION_KEY }) > 1) {
         return;
       }
+
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: tuulikQueryKeys.accounts() }),
         queryClient.invalidateQueries({ queryKey: tuulikQueryKeys.categories() }),
@@ -288,11 +282,7 @@ export function useTriggerAccountSync() {
   const transport = useTuulikTransport();
   const queryClient = useQueryClient();
 
-  return useMutation<
-    TriggerAccountSyncResult,
-    Error,
-    TriggerAccountSyncInput | undefined
-  >({
+  return useMutation<TriggerAccountSyncResult, Error, TriggerAccountSyncInput | undefined>({
     mutationFn: async (input) => {
       try {
         return await transport.triggerAccountSync(input);
@@ -308,6 +298,7 @@ export function useTriggerAccountSync() {
       ) {
         return;
       }
+
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: tuulikQueryKeys.accounts() }),
         queryClient.invalidateQueries({ queryKey: tuulikQueryKeys.categories() }),
@@ -326,15 +317,12 @@ export function useResetMessageCache() {
   const transport = useTuulikTransport();
   const queryClient = useQueryClient();
 
-  return useMutation<
-    ResetMessageCacheResult,
-    Error,
-    ResetMessageCacheInput | undefined
-  >({
+  return useMutation<ResetMessageCacheResult, Error, ResetMessageCacheInput | undefined>({
     mutationFn: async (input) => {
       if (!transport.resetMessageCache) {
         throw new Error("resetMessageCache is unavailable in this transport");
       }
+
       try {
         return await transport.resetMessageCache(input);
       } catch (error) {
@@ -370,6 +358,7 @@ function pruneMessagesFromListCaches(
   if (appliedIds.length === 0) {
     return;
   }
+
   const appliedSet = new Set(appliedIds);
   const listPrefix = [...tuulikQueryKeys.messages(), "list"] as const;
   const searchPrefix = [...tuulikQueryKeys.messages(), "search"] as const;
@@ -377,29 +366,39 @@ function pruneMessagesFromListCaches(
   const lists = queryClient.getQueriesData<MessageListInfiniteData>({
     queryKey: listPrefix,
   });
+
   for (const [queryKey, previous] of lists) {
     if (!previous) {
       continue;
     }
+
     const shouldPrune = options.onlyWhen ? options.onlyWhen(queryKey) : true;
+
     if (!shouldPrune) {
       if (options.updateFolderRoleTo) {
         const nextRole = options.updateFolderRoleTo;
         let changed = false;
+
         const nextPages = previous.pages.map((page) => {
           let pageChanged = false;
+
           const nextItems = page.items.map((item) => {
             if (appliedSet.has(item.id) && item.folderRole !== nextRole) {
               pageChanged = true;
+
               return { ...item, folderRole: nextRole };
             }
+
             return item;
           });
+
           if (pageChanged) {
             changed = true;
           }
+
           return pageChanged ? { ...page, items: nextItems } : page;
         });
+
         if (changed) {
           queryClient.setQueryData<MessageListInfiniteData>(queryKey, {
             ...previous,
@@ -407,17 +406,23 @@ function pruneMessagesFromListCaches(
           });
         }
       }
+
       continue;
     }
+
     let totalRemoved = 0;
+
     const filteredPages = previous.pages.map((page) => {
       const nextItems = page.items.filter((item) => !appliedSet.has(item.id));
       totalRemoved += page.items.length - nextItems.length;
+
       return { page, nextItems };
     });
+
     if (totalRemoved === 0) {
       continue;
     }
+
     queryClient.setQueryData<MessageListInfiniteData>(queryKey, {
       ...previous,
       pages: filteredPages.map(({ page, nextItems }) => ({
@@ -429,16 +434,15 @@ function pruneMessagesFromListCaches(
   }
 
   if (options.pruneSearch !== false) {
-    queryClient.setQueriesData<MessageSearchHit[]>(
-      { queryKey: searchPrefix },
-      (previous) => {
-        if (!previous) {
-          return previous;
-        }
-        const next = previous.filter((hit) => !appliedSet.has(hit.id));
-        return next.length === previous.length ? previous : next;
-      },
-    );
+    queryClient.setQueriesData<MessageSearchHit[]>({ queryKey: searchPrefix }, (previous) => {
+      if (!previous) {
+        return previous;
+      }
+
+      const next = previous.filter((hit) => !appliedSet.has(hit.id));
+
+      return next.length === previous.length ? previous : next;
+    });
   }
 }
 
@@ -450,6 +454,7 @@ function updateCachedDetailsFolderRole(
   for (const id of appliedIds) {
     const detailKey = tuulikQueryKeys.messageDetail(id);
     const detail = queryClient.getQueryData<MessageDetail>(detailKey);
+
     if (detail && detail.folderRole !== folderRole) {
       queryClient.setQueryData<MessageDetail>(detailKey, {
         ...detail,
@@ -463,10 +468,7 @@ interface StarRollbackContext {
   previousStarredById: Map<string, boolean>;
 }
 
-const SET_MESSAGE_STARRED_MUTATION_KEY = [
-  ...tuulikQueryKeys.messages(),
-  "set-starred",
-] as const;
+const SET_MESSAGE_STARRED_MUTATION_KEY = [...tuulikQueryKeys.messages(), "set-starred"] as const;
 
 export function useSetMessageStarred() {
   const transport = useTuulikTransport();
@@ -474,19 +476,23 @@ export function useSetMessageStarred() {
 
   const applyStarState = (starredById: Map<string, boolean>) => {
     const listPrefix = [...tuulikQueryKeys.messages(), "list"] as const;
+
     const lists = queryClient.getQueriesData<MessageListInfiniteData>({
       queryKey: listPrefix,
     });
+
     for (const [queryKey, data] of lists) {
       if (!data) {
         continue;
       }
+
       queryClient.setQueryData<MessageListInfiniteData>(queryKey, {
         ...data,
         pages: data.pages.map((page) => ({
           ...page,
           items: page.items.map((item) => {
             const nextStar = starredById.get(item.id);
+
             return nextStar === undefined ? item : { ...item, isStarred: nextStar };
           }),
         })),
@@ -496,6 +502,7 @@ export function useSetMessageStarred() {
     for (const [messageId, isStarred] of starredById.entries()) {
       const detailKey = tuulikQueryKeys.messageDetail(messageId);
       const detail = queryClient.getQueryData<MessageDetail>(detailKey);
+
       if (detail) {
         queryClient.setQueryData<MessageDetail>(detailKey, {
           ...detail,
@@ -505,23 +512,14 @@ export function useSetMessageStarred() {
     }
   };
 
-  return useMutation<
-    SetMessageStarredResult,
-    Error,
-    SetMessageStarredInput,
-    StarRollbackContext
-  >({
+  return useMutation<SetMessageStarredResult, Error, SetMessageStarredInput, StarRollbackContext>({
     mutationKey: SET_MESSAGE_STARRED_MUTATION_KEY,
     mutationFn: async (input) => {
       try {
         return await transport.setMessageStarred(input);
       } catch (error) {
         throw new Error(
-          sanitizeCredentialError(
-            error,
-            undefined,
-            i18n.t("sync:queryErrors.toggleStarFailed"),
-          ),
+          sanitizeCredentialError(error, undefined, i18n.t("sync:queryErrors.toggleStarFailed")),
         );
       }
     },
@@ -538,6 +536,7 @@ export function useSetMessageStarred() {
       ]);
 
       const previousStarredById = new Map<string, boolean>();
+
       const lists = queryClient.getQueriesData<MessageListInfiniteData>({
         queryKey: listPrefix,
       });
@@ -546,26 +545,32 @@ export function useSetMessageStarred() {
         const detail = queryClient.getQueryData<MessageDetail>(
           tuulikQueryKeys.messageDetail(messageId),
         );
+
         if (detail !== undefined) {
           previousStarredById.set(messageId, detail.isStarred);
           continue;
         }
+
         let foundInList: boolean | undefined;
+
         for (const [, data] of lists) {
           const match = data?.pages
             .flatMap((page) => page.items)
             .find((item) => item.id === messageId);
+
           if (match) {
             foundInList = match.isStarred;
             break;
           }
         }
+
         previousStarredById.set(messageId, foundInList ?? !variables.isStarred);
       }
 
       const nextMap = new Map<string, boolean>(
         variables.messageIds.map((id) => [id, variables.isStarred]),
       );
+
       applyStarState(nextMap);
 
       return { previousStarredById };
@@ -576,11 +581,10 @@ export function useSetMessageStarred() {
       }
     },
     onSettled: async (_data, _error, variables) => {
-      if (
-        queryClient.isMutating({ mutationKey: SET_MESSAGE_STARRED_MUTATION_KEY }) > 1
-      ) {
+      if (queryClient.isMutating({ mutationKey: SET_MESSAGE_STARRED_MUTATION_KEY }) > 1) {
         return;
       }
+
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: tuulikQueryKeys.folderCountsAll() }),
         queryClient.invalidateQueries({
@@ -641,8 +645,13 @@ export function useRestoreMessages() {
         pruneSearch: false,
         updateFolderRoleTo: dest,
         onlyWhen: (queryKey) => {
-          const filters = queryKey[3] as { folderRole?: string } | undefined;
-          const role = filters?.folderRole ?? "inbox";
+          const rawFilter = queryKey[3];
+
+          const role =
+            isDataRecord(rawFilter) && isString(rawFilter.folderRole)
+              ? rawFilter.folderRole
+              : "inbox";
+
           return role !== dest && role !== "starred" && role !== "all";
         },
       });
@@ -662,11 +671,7 @@ export function useReportSpam() {
         return await transport.reportSpam(input);
       } catch (error) {
         throw new Error(
-          sanitizeCredentialError(
-            error,
-            undefined,
-            i18n.t("sync:queryErrors.reportSpamFailed"),
-          ),
+          sanitizeCredentialError(error, undefined, i18n.t("sync:queryErrors.reportSpamFailed")),
         );
       }
     },
@@ -677,8 +682,14 @@ export function useReportSpam() {
         pruneSearch: true,
         updateFolderRoleTo: "spam",
         onlyWhen: (queryKey) => {
-          const filters = queryKey[3] as { folderRole?: string } | undefined;
-          return filters?.folderRole !== "spam";
+          const rawFilter = queryKey[3];
+
+          const folderRole =
+            isDataRecord(rawFilter) && isString(rawFilter.folderRole)
+              ? rawFilter.folderRole
+              : undefined;
+
+          return folderRole !== "spam";
         },
       });
       updateCachedDetailsFolderRole(queryClient, appliedIds, "spam");
@@ -697,11 +708,7 @@ export function useMarkNotSpam() {
         return await transport.markNotSpam(input);
       } catch (error) {
         throw new Error(
-          sanitizeCredentialError(
-            error,
-            undefined,
-            i18n.t("sync:queryErrors.markNotSpamFailed"),
-          ),
+          sanitizeCredentialError(error, undefined, i18n.t("sync:queryErrors.markNotSpamFailed")),
         );
       }
     },
@@ -712,8 +719,14 @@ export function useMarkNotSpam() {
         pruneSearch: false,
         updateFolderRoleTo: "inbox",
         onlyWhen: (queryKey) => {
-          const filters = queryKey[3] as { folderRole?: string } | undefined;
-          return filters?.folderRole === "spam";
+          const rawFilter = queryKey[3];
+
+          const folderRole =
+            isDataRecord(rawFilter) && isString(rawFilter.folderRole)
+              ? rawFilter.folderRole
+              : undefined;
+
+          return folderRole === "spam";
         },
       });
       updateCachedDetailsFolderRole(queryClient, appliedIds, "inbox");
@@ -731,9 +744,7 @@ export function useSendQuickReply() {
       try {
         return await transport.sendQuickReply(input);
       } catch (error) {
-        throw new Error(
-          formatQuickReplyError(error, i18n.t("sync:queryErrors.quickReplyFailed")),
-        );
+        throw new Error(formatQuickReplyError(error, i18n.t("sync:queryErrors.quickReplyFailed")));
       }
     },
     onSuccess: async (result) => {
@@ -751,12 +762,14 @@ export function useSendQuickReply() {
 
 export function useComposeDrafts(enabled = true) {
   const transport = useTuulikTransport();
+
   return useQuery<ComposeDraft[]>({
     queryKey: tuulikQueryKeys.composeDrafts(),
     queryFn: async () => {
       if (!transport.listComposeDrafts) {
         return [];
       }
+
       return transport.listComposeDrafts();
     },
     enabled,
@@ -773,6 +786,7 @@ export function useSaveComposeDraft() {
       if (!transport.saveComposeDraft) {
         throw new Error("Compose draft storage is not supported by active transport");
       }
+
       return transport.saveComposeDraft(input);
     },
     onSuccess: async () => {
@@ -792,6 +806,7 @@ export function useDeleteComposeDraft() {
       if (!transport.deleteComposeDraft) {
         return { deleted: false };
       }
+
       return transport.deleteComposeDraft(input);
     },
     onSuccess: async () => {
@@ -811,6 +826,7 @@ export function useSendMail() {
       if (!transport.sendMail) {
         throw new Error("Compose send is not supported by active transport");
       }
+
       return transport.sendMail(input);
     },
     onSuccess: async () => {
@@ -826,17 +842,12 @@ export function useSendMail() {
 export function useDownloadMessageAttachment() {
   const transport = useTuulikTransport();
 
-  return useMutation<
-    DownloadMessageAttachmentResult,
-    Error,
-    DownloadMessageAttachmentInput
-  >({
+  return useMutation<DownloadMessageAttachmentResult, Error, DownloadMessageAttachmentInput>({
     mutationFn: async (input) => {
       if (!transport.downloadMessageAttachment) {
-        throw new Error(
-          "Attachment download is not supported by active transport",
-        );
+        throw new Error("Attachment download is not supported by active transport");
       }
+
       return transport.downloadMessageAttachment(input);
     },
   });

@@ -40,10 +40,13 @@ function isCjkOrWhitespaceOrDelimiter(ch: string): boolean {
   if (STOP_DELIMITERS.has(ch) || /\s/.test(ch)) {
     return true;
   }
+
   const code = ch.codePointAt(0) ?? 0;
+
   if (code < 0x20 || code === 0x7f) {
     return true;
   }
+
   return (
     (code >= 0x3400 && code <= 0x4dbf) ||
     (code >= 0x4e00 && code <= 0x9fff) ||
@@ -54,35 +57,45 @@ function isCjkOrWhitespaceOrDelimiter(ch: string): boolean {
 
 function scanUrlTokenEnd(text: string, start: number): number {
   let i = start;
+
   while (i < text.length) {
     const cp = text.codePointAt(i);
+
     if (cp === undefined) {
       break;
     }
+
     const ch = String.fromCodePoint(cp);
+
     if (isCjkOrWhitespaceOrDelimiter(ch)) {
       break;
     }
+
     i += ch.length;
   }
+
   return i;
 }
 
 function countChar(text: string, target: string): number {
   let count = 0;
+
   for (let i = 0; i < text.length; i += 1) {
     if (text[i] === target) {
       count += 1;
     }
   }
+
   return count;
 }
 
 function trimTrailingUrlPunctuation(raw: string): string {
   let end = raw.length;
+
   while (end > 0) {
     const slice = raw.slice(0, end);
     const last = slice[slice.length - 1] ?? "";
+
     if (
       last === "." ||
       last === "," ||
@@ -94,21 +107,24 @@ function trimTrailingUrlPunctuation(raw: string): string {
       end -= 1;
       continue;
     }
-    const openMatch =
-      last === ")" ? "(" : last === "]" ? "[" : last === "}" ? "{" : null;
+
+    const openMatch = last === ")" ? "(" : last === "]" ? "[" : last === "}" ? "{" : null;
+
     if (openMatch && countChar(slice, last) > countChar(slice, openMatch)) {
       end -= 1;
       continue;
     }
+
     break;
   }
+
   return raw.slice(0, end);
 }
 
 function hasSafeHttpAuthority(authorityAndRest: string): boolean {
   const slashIdx = authorityAndRest.search(/[/?#]/);
-  const authority =
-    slashIdx === -1 ? authorityAndRest : authorityAndRest.slice(0, slashIdx);
+  const authority = slashIdx === -1 ? authorityAndRest : authorityAndRest.slice(0, slashIdx);
+
   return (
     authority.length > 0 &&
     !authority.includes("@") &&
@@ -119,26 +135,36 @@ function hasSafeHttpAuthority(authorityAndRest: string): boolean {
 
 function normalizeSafeHref(raw: string): string | null {
   const trimmed = raw.trim();
+
   if (!trimmed) {
     return null;
   }
+
   const lower = trimmed.toLowerCase();
+
   if (lower.startsWith("https://")) {
     const rest = trimmed.slice(8);
+
     return hasSafeHttpAuthority(rest) ? `https://${rest}` : null;
   }
+
   if (lower.startsWith("http://")) {
     const rest = trimmed.slice(7);
+
     return hasSafeHttpAuthority(rest) ? `http://${rest}` : null;
   }
+
   if (lower.startsWith("mailto:")) {
     const rest = trimmed.slice(7).trim();
+
     return rest.length > 0 ? `mailto:${rest}` : null;
   }
+
   if (lower.startsWith("www.")) {
     const rest = trimmed.slice(4);
     const slashIdx = trimmed.search(/[/?#]/);
     const authority = slashIdx === -1 ? trimmed : trimmed.slice(0, slashIdx);
+
     if (
       !hasSafeHttpAuthority(trimmed) ||
       !ALNUM_RE.test(rest[0] ?? "") ||
@@ -146,8 +172,10 @@ function normalizeSafeHref(raw: string): string | null {
     ) {
       return null;
     }
+
     return `https://${trimmed}`;
   }
+
   return null;
 }
 
@@ -155,6 +183,7 @@ function isValidUrlBoundary(text: string, index: number): boolean {
   if (index === 0) {
     return true;
   }
+
   return !ALNUM_RE.test(text[index - 1] ?? "");
 }
 
@@ -162,7 +191,9 @@ function isValidWwwBoundary(text: string, index: number): boolean {
   if (index === 0) {
     return true;
   }
+
   const prev = text[index - 1] ?? "";
+
   return !ALNUM_RE.test(prev) && prev !== "." && prev !== "/" && prev !== "@";
 }
 
@@ -170,42 +201,46 @@ function isValidEmailBoundary(text: string, index: number): boolean {
   if (index === 0) {
     return true;
   }
+
   const prev = text[index - 1] ?? "";
-  return (
-    !EMAIL_LOCAL_RE.test(prev) && prev !== ":" && prev !== "/" && prev !== "@"
-  );
+
+  return !EMAIL_LOCAL_RE.test(prev) && prev !== ":" && prev !== "/" && prev !== "@";
 }
 
 function matchBareEmailEnd(text: string, start: number): number | null {
   if (!isValidEmailBoundary(text, start)) {
     return null;
   }
+
   let localEnd = start;
+
   while (localEnd < text.length && EMAIL_LOCAL_RE.test(text[localEnd] ?? "")) {
     localEnd += 1;
   }
+
   if (localEnd === start || text[localEnd] !== "@") {
     return null;
   }
+
   const local = text.slice(start, localEnd);
+
   if (local.startsWith(".") || local.endsWith(".") || local.includes("..")) {
     return null;
   }
+
   const domainStart = localEnd + 1;
   let domainEnd = domainStart;
-  while (
-    domainEnd < text.length &&
-    DOMAIN_CHAR_RE.test(text[domainEnd] ?? "")
-  ) {
+
+  while (domainEnd < text.length && DOMAIN_CHAR_RE.test(text[domainEnd] ?? "")) {
     domainEnd += 1;
   }
-  while (
-    domainEnd > domainStart &&
-    (text[domainEnd - 1] === "." || text[domainEnd - 1] === "-")
-  ) {
+
+  while (domainEnd > domainStart && (text[domainEnd - 1] === "." || text[domainEnd - 1] === "-")) {
     domainEnd -= 1;
   }
+
   const domain = text.slice(domainStart, domainEnd);
+
   if (
     !domain ||
     !domain.includes(".") ||
@@ -215,19 +250,24 @@ function matchBareEmailEnd(text: string, start: number): number | null {
   ) {
     return null;
   }
+
   const lastDot = domain.lastIndexOf(".");
   const tld = domain.slice(lastDot + 1);
+
   if (tld.length < 2) {
     return null;
   }
+
   for (let i = 0; i < tld.length; i += 1) {
     if (!ALPHA_RE.test(tld[i] ?? "")) {
       return null;
     }
   }
+
   if (text[domainEnd] === "/") {
     return null;
   }
+
   return domainEnd;
 }
 
@@ -235,6 +275,7 @@ export function tokenizePlainTextLinks(text: string): PlainTextSegment[] {
   if (!text) {
     return [];
   }
+
   const segments: PlainTextSegment[] = [];
   let plainStart = 0;
   let i = 0;
@@ -247,10 +288,12 @@ export function tokenizePlainTextLinks(text: string): PlainTextSegment[] {
 
   while (i < text.length) {
     const restLower = text.slice(i, i + 8).toLowerCase();
+
     const isSchemePrefix =
       restLower.startsWith("https://") ||
       restLower.startsWith("http://") ||
       restLower.startsWith("mailto:");
+
     const isWwwPrefix = !isSchemePrefix && restLower.startsWith("www.");
 
     if (
@@ -260,6 +303,7 @@ export function tokenizePlainTextLinks(text: string): PlainTextSegment[] {
       const rawEnd = scanUrlTokenEnd(text, i);
       const candidate = trimTrailingUrlPunctuation(text.slice(i, rawEnd));
       const href = normalizeSafeHref(candidate);
+
       if (href) {
         pushPlain(i);
         segments.push({ kind: "link", text: candidate, href });
@@ -267,14 +311,17 @@ export function tokenizePlainTextLinks(text: string): PlainTextSegment[] {
         i = plainStart;
         continue;
       }
+
       i = Math.max(rawEnd, i + 1);
       continue;
     }
 
     const emailEnd = matchBareEmailEnd(text, i);
+
     if (emailEnd !== null) {
       const email = text.slice(i, emailEnd);
       const href = normalizeSafeHref(`mailto:${email}`);
+
       if (href) {
         pushPlain(i);
         segments.push({ kind: "link", text: email, href });
@@ -288,9 +335,11 @@ export function tokenizePlainTextLinks(text: string): PlainTextSegment[] {
       while (i < text.length && EMAIL_LOCAL_RE.test(text[i] ?? "")) {
         i += 1;
       }
+
       if (text[i] === "@") {
         i += 1;
       }
+
       continue;
     }
 
@@ -299,5 +348,6 @@ export function tokenizePlainTextLinks(text: string): PlainTextSegment[] {
   }
 
   pushPlain(text.length);
+
   return segments;
 }

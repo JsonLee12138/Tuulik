@@ -1,30 +1,16 @@
-import { QueryClient } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { AppProviders } from "@/components/providers";
 import { BrowserMockTransport, type TuulikTransport } from "@/services/transport";
 import { TuulikWorkbench } from "./tuulik-workbench";
-
-function createTestQueryClient() {
-  return new QueryClient({
-    defaultOptions: {
-      queries: {
-        retry: false,
-        gcTime: 0,
-      },
-    },
-  });
-}
+import { createTestQueryClient } from "@/test/render";
 
 function renderWorkbench(transport: TuulikTransport = new BrowserMockTransport()) {
   const queryClient = createTestQueryClient();
+
   return render(
-    <AppProviders
-      queryClient={queryClient}
-      transport={transport}
-      defaultThemePreference="light"
-    >
+    <AppProviders queryClient={queryClient} transport={transport} defaultThemePreference="light">
       <TuulikWorkbench />
     </AppProviders>,
   );
@@ -65,6 +51,7 @@ describe("Gmail system folders, reversible actions, shortcuts, and undo toasts",
     const starBtn = within(listRegion).getByRole("button", {
       name: "加星标：登录校验验证码 849216（5 分钟内有效）",
     });
+
     await user.click(starBtn);
 
     await waitFor(() => {
@@ -138,21 +125,20 @@ describe("Gmail system folders, reversible actions, shortcuts, and undo toasts",
 
     const toastTitle = await screen.findByText("已归档 1 封邮件");
     const toastCard = toastTitle.closest('[data-slot="toast"]');
-    expect(toastCard).not.toBeNull();
+
+    if (!(toastCard instanceof HTMLElement)) {
+      throw new Error("Expected toast card element");
+    }
 
     // Undo restores the message back to Inbox
-    await user.click(
-      within(toastCard as HTMLElement).getByRole("button", { name: "撤销" }),
-    );
+    await user.click(within(toastCard).getByRole("button", { name: "撤销" }));
 
     expect(
       await within(listRegion).findByText("登录校验验证码 849216（5 分钟内有效）"),
     ).toBeInTheDocument();
 
     // Also test shortcut `e` archive & confirm it appears in Archive folder
-    await user.click(
-      within(listRegion).getByText("登录校验验证码 849216（5 分钟内有效）"),
-    );
+    await user.click(within(listRegion).getByText("登录校验验证码 849216（5 分钟内有效）"));
     fireEvent.keyDown(window, { key: "e" });
 
     await waitFor(() => {
@@ -177,9 +163,7 @@ describe("Gmail system folders, reversible actions, shortcuts, and undo toasts",
     await within(listRegion).findByText("登录校验验证码 849216（5 分钟内有效）");
 
     // Trash via shortcut `#`
-    await user.click(
-      within(listRegion).getByText("登录校验验证码 849216（5 分钟内有效）"),
-    );
+    await user.click(within(listRegion).getByText("登录校验验证码 849216（5 分钟内有效）"));
     fireEvent.keyDown(window, { key: "#" });
 
     await waitFor(() => {
@@ -253,9 +237,7 @@ describe("Gmail system folders, reversible actions, shortcuts, and undo toasts",
     await within(listRegion).findByText("登录校验验证码 849216（5 分钟内有效）");
 
     // Batch bar is not visible before checking any row
-    expect(
-      screen.queryByRole("region", { name: "批量操作栏" }),
-    ).not.toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "批量操作栏" })).not.toBeInTheDocument();
 
     // Clicking a row checkbox directly opens the batch toolbar without clicking "批量选择"
     await user.click(
@@ -349,9 +331,7 @@ describe("Gmail system folders, reversible actions, shortcuts, and undo toasts",
       }),
     );
     await user.click(within(nav).getByRole("button", { name: /^已加星标/ }));
-    await user.click(
-      await within(listRegion).findByText("登录校验验证码 849216（5 分钟内有效）"),
-    );
+    await user.click(await within(listRegion).findByText("登录校验验证码 849216（5 分钟内有效）"));
 
     // Archive it while inside Starred view -> stays visible in Starred, row & reader switch to 取消归档
     await user.click(
@@ -363,15 +343,18 @@ describe("Gmail system folders, reversible actions, shortcuts, and undo toasts",
     const unarchiveBtn = await within(listRegion).findByRole("button", {
       name: "取消归档：登录校验验证码 849216（5 分钟内有效）",
     });
+
     expect(unarchiveBtn).toBeInTheDocument();
     expect(
       within(listRegion).queryByRole("button", {
         name: "归档：登录校验验证码 849216（5 分钟内有效）",
       }),
     ).not.toBeInTheDocument();
+
     const readerRegion = await screen.findByRole("region", {
       name: "邮件阅读区",
     });
+
     expect(
       await within(readerRegion).findByRole("button", { name: "取消归档" }),
     ).toBeInTheDocument();
@@ -391,7 +374,12 @@ describe("Gmail system folders, reversible actions, shortcuts, and undo toasts",
     await user.click(within(batchBar).getByRole("button", { name: "移至回收站" }));
 
     const trashToastTitle = await screen.findByText("已将 2 封邮件移至回收站");
-    const toastCard = trashToastTitle.closest('[data-slot="toast"]') as HTMLElement;
+    const toastCard = trashToastTitle.closest('[data-slot="toast"]');
+
+    if (!(toastCard instanceof HTMLElement)) {
+      throw new Error("Expected trash toast card element");
+    }
+
     restoreSpy.mockClear();
     await user.click(within(toastCard).getByRole("button", { name: "撤销" }));
 
@@ -455,7 +443,12 @@ describe("Gmail system folders, reversible actions, shortcuts, and undo toasts",
 
     // Undo restores ONLY the originally-unread message back to unread
     const toastTitle = await screen.findByText("已将 1 封邮件标为已读");
-    const toastCard = toastTitle.closest('[data-slot="toast"]') as HTMLElement;
+    const toastCard = toastTitle.closest('[data-slot="toast"]');
+
+    if (!(toastCard instanceof HTMLElement)) {
+      throw new Error("Expected mark-read toast card element");
+    }
+
     markReadSpy.mockClear();
     await user.click(within(toastCard).getByRole("button", { name: "撤销" }));
 

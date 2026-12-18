@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, renderHook, waitFor } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vite-plus/test";
 import {
   BrowserMockTransport,
   type ListMessagesResult,
@@ -35,18 +35,13 @@ function createWrapper(queryClient: QueryClient, transport: TuulikTransport) {
   return function Wrapper({ children }: { children: ReactNode }) {
     return (
       <QueryClientProvider client={queryClient}>
-        <TransportProvider transport={transport}>
-          {children}
-        </TransportProvider>
+        <TransportProvider transport={transport}>{children}</TransportProvider>
       </QueryClientProvider>
     );
   };
 }
 
-function makeSummary(
-  id: string,
-  overrides: Partial<MessageSummary> = {},
-): MessageSummary {
+function makeSummary(id: string, overrides: Partial<MessageSummary> = {}): MessageSummary {
   return {
     id,
     accountId: "acc-1",
@@ -80,7 +75,9 @@ function seedTwoPageCache(
     unreadOnly: undefined,
     limit: DEFAULT_MESSAGE_PAGE_SIZE,
   };
+
   const key = tuulikQueryKeys.messageList(filters);
+
   const data: MessageListInfiniteData = {
     pages: [
       {
@@ -98,7 +95,9 @@ function seedTwoPageCache(
     ],
     pageParams: [null, "v1:1700000100:bS0x"],
   };
+
   queryClient.setQueryData<MessageListInfiniteData>(key, data);
+
   return key;
 }
 
@@ -108,10 +107,9 @@ describe("Keyset cursor pagination and 13-site MessageListInfiniteData cache mig
     const listSpy = vi.spyOn(transport, "listMessages");
     const queryClient = createTestClient();
 
-    const { result } = renderHook(
-      () => useInfiniteMessages({ folderRole: "inbox", limit: 5 }),
-      { wrapper: createWrapper(queryClient, transport) },
-    );
+    const { result } = renderHook(() => useInfiniteMessages({ folderRole: "inbox", limit: 5 }), {
+      wrapper: createWrapper(queryClient, transport),
+    });
 
     await waitFor(() => expect(result.current.isSuccess).toBe(true));
     expect(result.current.data?.pageParams).toEqual([null]);
@@ -136,12 +134,12 @@ describe("Keyset cursor pagination and 13-site MessageListInfiniteData cache mig
       cursor: firstCursor,
     });
 
-    await expect(
-      transport.listMessages({ cursor: firstCursor, offset: 5 }),
-    ).rejects.toThrow("cannot specify both cursor and non-zero offset");
-    await expect(
-      transport.listMessages({ cursor: "v2:100:abc" }),
-    ).rejects.toThrow("invalid message cursor");
+    await expect(transport.listMessages({ cursor: firstCursor, offset: 5 })).rejects.toThrow(
+      "cannot specify both cursor and non-zero offset",
+    );
+    await expect(transport.listMessages({ cursor: "v2:100:abc" })).rejects.toThrow(
+      "invalid message cursor",
+    );
   });
 
   it("optimistically updates and rolls back isRead across cursor-paginated pages", async () => {
@@ -154,6 +152,7 @@ describe("Keyset cursor pagination and 13-site MessageListInfiniteData cache mig
         }),
     );
     const queryClient = createTestClient();
+
     const inboxKey = seedTwoPageCache(
       queryClient,
       "inbox",
@@ -198,6 +197,7 @@ describe("Keyset cursor pagination and 13-site MessageListInfiniteData cache mig
         }),
     );
     const queryClient = createTestClient();
+
     const inboxKey = seedTwoPageCache(
       queryClient,
       "inbox",
@@ -234,6 +234,7 @@ describe("Keyset cursor pagination and 13-site MessageListInfiniteData cache mig
 
   it("updates cursor caches for archive & trash via useExecuteCleanup and preserves cache on failure", async () => {
     const transport = new BrowserMockTransport();
+
     const execSpy = vi
       .spyOn(transport, "executeCleanup")
       .mockResolvedValueOnce({
@@ -255,6 +256,7 @@ describe("Keyset cursor pagination and 13-site MessageListInfiniteData cache mig
       .mockRejectedValueOnce(new Error("trash failed"));
 
     const queryClient = createTestClient();
+
     const inboxKey = seedTwoPageCache(
       queryClient,
       "inbox",
@@ -262,6 +264,7 @@ describe("Keyset cursor pagination and 13-site MessageListInfiniteData cache mig
       [makeSummary("m-trash")],
       2,
     );
+
     const starredKey = seedTwoPageCache(
       queryClient,
       "starred",
@@ -269,6 +272,7 @@ describe("Keyset cursor pagination and 13-site MessageListInfiniteData cache mig
       [],
       1,
     );
+
     const allKey = seedTwoPageCache(
       queryClient,
       "all",
@@ -312,13 +316,7 @@ describe("Keyset cursor pagination and 13-site MessageListInfiniteData cache mig
     expect(allAfterTrash?.pages[1]?.total).toBe(1);
 
     // Failed cleanup does not prune remaining items.
-    const allFailKey = seedTwoPageCache(
-      queryClient,
-      "all",
-      [makeSummary("m-keep")],
-      [],
-      1,
-    );
+    const allFailKey = seedTwoPageCache(queryClient, "all", [makeSummary("m-keep")], [], 1);
     await expect(
       act(async () => {
         await result.current.mutateAsync({
@@ -361,6 +359,7 @@ describe("Keyset cursor pagination and 13-site MessageListInfiniteData cache mig
       .mockRejectedValueOnce(new Error("not-spam failed"));
 
     const queryClient = createTestClient();
+
     const trashKey = seedTwoPageCache(
       queryClient,
       "trash",
@@ -368,6 +367,7 @@ describe("Keyset cursor pagination and 13-site MessageListInfiniteData cache mig
       [makeSummary("m-r2", { folderRole: "trash" })],
       2,
     );
+
     const inboxKey = seedTwoPageCache(
       queryClient,
       "inbox",
@@ -375,6 +375,7 @@ describe("Keyset cursor pagination and 13-site MessageListInfiniteData cache mig
       [makeSummary("m-s2")],
       2,
     );
+
     const spamKey = seedTwoPageCache(
       queryClient,
       "spam",
@@ -382,6 +383,7 @@ describe("Keyset cursor pagination and 13-site MessageListInfiniteData cache mig
       [makeSummary("m-ns2", { folderRole: "spam" })],
       2,
     );
+
     const allKey = seedTwoPageCache(
       queryClient,
       "all",
@@ -423,12 +425,10 @@ describe("Keyset cursor pagination and 13-site MessageListInfiniteData cache mig
       queryClient.getQueryData<MessageListInfiniteData>(inboxKey)?.pages[0]?.items,
     ).toHaveLength(0);
     // Gmail "All Mail" excludes spam: reportSpam must prune folderRole="all" cache immediately
-    expect(
-      queryClient.getQueryData<MessageListInfiniteData>(allKey)?.pages[0]?.items,
-    ).toHaveLength(0);
-    expect(
-      queryClient.getQueryData<MessageListInfiniteData>(allKey)?.pages[0]?.total,
-    ).toBe(1);
+    expect(queryClient.getQueryData<MessageListInfiniteData>(allKey)?.pages[0]?.items).toHaveLength(
+      0,
+    );
+    expect(queryClient.getQueryData<MessageListInfiniteData>(allKey)?.pages[0]?.total).toBe(1);
     await expect(
       act(async () => {
         await spamHook.result.current.mutateAsync({ messageIds: ["m-s2"] });
@@ -462,5 +462,7 @@ type _AssertCursorType = MessageListInfiniteData extends {
 }
   ? true
   : never;
+
 const _assertCursorType: _AssertCursorType = true;
-void _assertCursorType;
+
+expect(_assertCursorType).toBe(true);

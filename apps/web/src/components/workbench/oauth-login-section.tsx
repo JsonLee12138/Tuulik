@@ -1,15 +1,6 @@
 import type { RefObject } from "react";
-import {
-  CopyIcon,
-  ExternalLinkIcon,
-  GlobeIcon,
-  XIcon,
-} from "@animateicons/react/lucide";
-import {
-  AlertTriangleIcon,
-  CheckCircle2Icon,
-  Loader2Icon,
-} from "lucide-react";
+import { CopyIcon, ExternalLinkIcon, GlobeIcon, XIcon } from "@animateicons/react/lucide";
+import { AlertTriangleIcon, CheckCircle2Icon, Loader2Icon } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -71,32 +62,37 @@ export function OAuthLoginSection({
   onCancelOAuth,
 }: OAuthLoginSectionProps) {
   const { t } = useTranslation("dialogs");
+
   const authorizeIcon = useAnimatedIcon({
     initial: true,
     hover: true,
     enabled: !(isAuthorizing || isSubmitting),
   });
+
   const copyActiveIcon = useAnimatedIcon({ initial: true, hover: true });
   const reopenIcon = useAnimatedIcon({ initial: true, hover: true });
   const cancelWaitingIcon = useAnimatedIcon({ initial: true, hover: true });
+
   const copyIdleIcon = useAnimatedIcon({
     initial: true,
     hover: true,
     enabled: !isSubmitting,
   });
+
   const isGmail = providerId === "gmail";
   const isOutlook = providerId === "outlook";
-  const isCustomPanelOpen =
-    showCustomCredentials || oauthState?.status === "clientIdRequired";
+  const isCustomPanelOpen = showCustomCredentials || oauthState?.status === "clientIdRequired";
 
   const clientSecretLabel = isGmail
     ? t("addAccount.oauth.secretLabelGmail")
     : t("addAccount.oauth.secretLabelOptional");
+
   const clientSecretPlaceholder = isGmail
     ? t("addAccount.oauth.secretPlaceholderGmail")
     : isOutlook
       ? t("addAccount.oauth.secretPlaceholderOutlook")
       : t("addAccount.oauth.secretPlaceholderDefault");
+
   const clientSecretHelper = isGmail
     ? t("addAccount.oauth.secretHelperGmail")
     : isOutlook
@@ -163,11 +159,7 @@ export function OAuthLoginSection({
               className="h-7 gap-1 px-2 text-[11px]"
               {...reopenIcon.triggerProps}
             >
-              <ExternalLinkIcon
-                size={12}
-                className="size-3"
-                {...reopenIcon.iconProps}
-              />
+              <ExternalLinkIcon size={12} className="size-3" {...reopenIcon.iconProps} />
               {t("addAccount.oauth.reopenBrowser")}
             </Button>
           )}
@@ -285,10 +277,7 @@ export function OAuthLoginSection({
 
           <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
             <div className="space-y-1">
-              <label
-                htmlFor={fieldIds.oauthClientId}
-                className="block text-[11px] font-medium"
-              >
+              <label htmlFor={fieldIds.oauthClientId} className="block text-[11px] font-medium">
                 {t("addAccount.oauth.clientIdLabel")}
               </label>
               <Input
@@ -303,10 +292,7 @@ export function OAuthLoginSection({
               />
             </div>
             <div className="space-y-1">
-              <label
-                htmlFor={fieldIds.oauthClientSecret}
-                className="block text-[11px] font-medium"
-              >
+              <label htmlFor={fieldIds.oauthClientSecret} className="block text-[11px] font-medium">
                 {clientSecretLabel}
               </label>
               <Input
@@ -320,9 +306,7 @@ export function OAuthLoginSection({
                 spellCheck={false}
                 className="h-8 bg-background text-xs text-foreground"
               />
-              <p className="text-[11px] leading-snug opacity-85">
-                {clientSecretHelper}
-              </p>
+              <p className="text-[11px] leading-snug opacity-85">{clientSecretHelper}</p>
             </div>
           </div>
 

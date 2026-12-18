@@ -1,9 +1,5 @@
-import { describe, expect, it } from "vitest";
-import {
-  hasOpenModalOverlay,
-  isEditableTarget,
-  shouldBlockGlobalShortcut,
-} from "./keyboard-guard";
+import { describe, expect, it } from "vite-plus/test";
+import { hasOpenModalOverlay, isEditableTarget, shouldBlockGlobalShortcut } from "./keyboard-guard";
 
 describe("keyboard-guard", () => {
   it("blocks form controls and ARIA text inputs", () => {

@@ -1,10 +1,5 @@
 import { ZapIcon } from "@animateicons/react/lucide";
-import {
-  CheckCircle2Icon,
-  InfoIcon,
-  Loader2Icon,
-  XCircleIcon,
-} from "lucide-react";
+import { CheckCircle2Icon, InfoIcon, Loader2Icon, XCircleIcon } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { AnimatedIconButton } from "@/components/settings/animated-icon-button";
 import { Badge } from "@/components/ui/badge";
@@ -120,14 +115,10 @@ export function SlotProbeBar({
                 <XCircleIcon className="size-3.5 shrink-0" aria-hidden="true" />
               )}
               <span>
-                {probe.result.ok
-                  ? t("ai.probe.okLabel")
-                  : t("ai.probe.unavailableLabel")}
+                {probe.result.ok ? t("ai.probe.okLabel") : t("ai.probe.unavailableLabel")}
               </span>
               {probe.result.model && (
-                <span className="font-mono text-[11px] opacity-80">
-                  ({probe.result.model})
-                </span>
+                <span className="font-mono text-[11px] opacity-80">({probe.result.model})</span>
               )}
             </span>
             <Badge
@@ -138,9 +129,7 @@ export function SlotProbeBar({
             </Badge>
           </div>
 
-          <p className="text-[11px] leading-relaxed opacity-90">
-            {probe.result.message}
-          </p>
+          <p className="text-[11px] leading-relaxed opacity-90">{probe.result.message}</p>
 
           {probe.result.availableModels.length > 0 && (
             <div className="space-y-1 pt-0.5">
@@ -162,7 +151,9 @@ export function SlotProbeBar({
                       </Badge>
                     );
                   }
+
                   const isCurrent = selectedModel.trim() === modelName;
+
                   return (
                     <button
                       key={modelName}

@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 import { getSafeMailtoHref } from "./safe-mailto";
 
 describe("getSafeMailtoHref", () => {
@@ -6,14 +6,12 @@ describe("getSafeMailtoHref", () => {
     expect(getSafeMailtoHref("mailto:unsubscribe@example.com")).toBe(
       "mailto:unsubscribe@example.com",
     );
-    expect(
-      getSafeMailtoHref("  MAILTO:leave@list.example.org?subject=unsubscribe  "),
-    ).toBe("mailto:leave@list.example.org?subject=unsubscribe");
-    expect(
-      getSafeMailtoHref(
-        "mailto:leave1@example.com, leave2@example.org?subject=bye",
-      ),
-    ).toBe("mailto:leave1@example.com, leave2@example.org?subject=bye");
+    expect(getSafeMailtoHref("  MAILTO:leave@list.example.org?subject=unsubscribe  ")).toBe(
+      "mailto:leave@list.example.org?subject=unsubscribe",
+    );
+    expect(getSafeMailtoHref("mailto:leave1@example.com, leave2@example.org?subject=bye")).toBe(
+      "mailto:leave1@example.com, leave2@example.org?subject=bye",
+    );
   });
 
   it("rejects unsafe protocols, empty values, control chars, encoded CRLF, and invalid mailto recipients", () => {

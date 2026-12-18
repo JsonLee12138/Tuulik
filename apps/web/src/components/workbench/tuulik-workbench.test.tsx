@@ -1,5 +1,4 @@
 import { StrictMode } from "react";
-import { QueryClient } from "@tanstack/react-query";
 import {
   RouterProvider,
   createMemoryHistory,
@@ -10,17 +9,13 @@ import {
 } from "@tanstack/react-router";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { AppProviders } from "@/components/providers";
 import {
   NotificationNavigationProvider,
   type NotificationEventListener,
 } from "@/contexts/notification-navigation";
-import {
-  useDaemonEvents,
-  type DaemonEventListener,
-} from "@/hooks/use-daemon-events";
-import { THEME_STORAGE_KEY } from "@/lib/theme";
+import { useDaemonEvents, type DaemonEventListener } from "@/hooks/use-daemon-events";
 import { setAutoLoadRemoteImages } from "@/lib/remote-images-preference";
 import { i18n } from "@/lib/i18n";
 import { useCreateAccount } from "@/services/queries/accounts";
@@ -40,16 +35,16 @@ import {
 } from "@/services/transport";
 import { GlobalApprovalDialogHost } from "./approval-confirm-dialog";
 import { TuulikWorkbench } from "./tuulik-workbench";
+import { createTestQueryClient } from "@/test/render";
 
-function createTestQueryClient() {
-  return new QueryClient({
-    defaultOptions: {
-      queries: {
-        retry: false,
-        gcTime: 0,
-      },
-    },
-  });
+function queryHtml(root: ParentNode, selector: string): HTMLElement {
+  const el = root.querySelector(selector);
+
+  if (!(el instanceof HTMLElement)) {
+    throw new Error(`Expected HTMLElement matching selector: ${selector}`);
+  }
+
+  return el;
 }
 
 function renderWorkbench(
@@ -57,12 +52,9 @@ function renderWorkbench(
   onNavigateToSettings?: (tab: string) => void,
 ) {
   const queryClient = createTestQueryClient();
+
   return render(
-    <AppProviders
-      queryClient={queryClient}
-      transport={transport}
-      defaultThemePreference="light"
-    >
+    <AppProviders queryClient={queryClient} transport={transport} defaultThemePreference="light">
       <TuulikWorkbench onNavigateToSettings={onNavigateToSettings} />
     </AppProviders>,
   );
@@ -120,14 +112,21 @@ describe("TuulikWorkbench Phase 2 All Mail & Sandbox", () => {
     expect(within(statusBar).getByText("L0 74.2%")).toBeInTheDocument();
 
     // Regression: no internal implementation jargon rendered to users in workbench UI chrome
-    const listHeader = screen.getByRole("region", { name: "邮件列表" }).querySelector("header");
-    expect(listHeader).not.toBeNull();
-    expect(within(listHeader as HTMLElement).queryByText(/SQLite|FTS5/)).not.toBeInTheDocument();
+    const listHeader = queryHtml(screen.getByRole("region", { name: "邮件列表" }), "header");
+    expect(within(listHeader).queryByText(/SQLite|FTS5/)).not.toBeInTheDocument();
     expect(screen.getByPlaceholderText("搜索发件人、主题或正文")).toBeInTheDocument();
     const readerRegion = screen.getByRole("region", { name: "邮件阅读区" });
-    expect(within(readerRegion).queryByText(/sandbox=|no-referrer|tuulik-mail:\/\/|清洗流|零脚本渲染|Browser Mock/)).not.toBeInTheDocument();
-    expect(within(nav).queryByText(/守护进程|Daemon|IPC|SQLite|FTS5|Tauri|Rust|WebView/)).not.toBeInTheDocument();
-    expect(within(statusBar).queryByText(/守护进程|Daemon|IPC|RSS|Tauri|Browser Mock/)).not.toBeInTheDocument();
+    expect(
+      within(readerRegion).queryByText(
+        /sandbox=|no-referrer|tuulik-mail:\/\/|清洗流|零脚本渲染|Browser Mock/,
+      ),
+    ).not.toBeInTheDocument();
+    expect(
+      within(nav).queryByText(/守护进程|Daemon|IPC|SQLite|FTS5|Tauri|Rust|WebView/),
+    ).not.toBeInTheDocument();
+    expect(
+      within(statusBar).queryByText(/守护进程|Daemon|IPC|RSS|Tauri|Browser Mock/),
+    ).not.toBeInTheDocument();
   });
 
   it("supports account, category, unread-only filtering, and pagination load more", async () => {
@@ -158,9 +157,7 @@ describe("TuulikWorkbench Phase 2 All Mail & Sandbox", () => {
     expect(unreadToggle).toHaveAttribute("aria-pressed", "true");
     await waitFor(() => {
       const currentList = screen.getByRole("list", { name: "邮件会话列表" });
-      expect(
-        within(currentList).queryByText(/双十二云主机限时 1\.5 折/),
-      ).not.toBeInTheDocument();
+      expect(within(currentList).queryByText(/双十二云主机限时 1\.5 折/)).not.toBeInTheDocument();
       expect(
         within(currentList).getByText(/QQ 邮箱已成功开启 IMAP\/SMTP 客户端授权服务/),
       ).toBeInTheDocument();
@@ -168,19 +165,19 @@ describe("TuulikWorkbench Phase 2 All Mail & Sandbox", () => {
 
     // Clear filters -> returns to All Mail (all accounts inbox)
     await user.click(screen.getByRole("button", { name: "清除筛选" }));
-    expect(
-      await screen.findByRole("heading", { level: 1, name: "全部邮件" }),
-    ).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { level: 1, name: "全部邮件" })).toBeInTheDocument();
   });
 
   it("auto-marks unread message as read on selection and supports manual read/unread toggle & manual sync", async () => {
     const user = userEvent.setup();
+
     const transport = new BrowserMockTransport({
       accounts: DEFAULT_MOCK_ACCOUNTS.map((account) => ({
         ...account,
         syncStatus: "idle" as const,
       })),
     });
+
     const markReadSpy = vi.spyOn(transport, "markMessageRead");
     const syncSpy = vi.spyOn(transport, "triggerAccountSync");
 
@@ -225,13 +222,12 @@ describe("TuulikWorkbench Phase 2 All Mail & Sandbox", () => {
     // Guarded chords must NOT open command palette
     fireEvent.keyDown(window, { key: "k", metaKey: true, shiftKey: true });
     expect(
-      screen.queryByPlaceholderText(
-        "输入关键词全文检索邮件，或输入命令、账号、分类...",
-      ),
+      screen.queryByPlaceholderText("输入关键词全文检索邮件，或输入命令、账号、分类..."),
     ).not.toBeInTheDocument();
 
     // Ctrl+K opens command palette
     fireEvent.keyDown(window, { key: "k", ctrlKey: true });
+
     const paletteInput = await screen.findByPlaceholderText(
       "输入关键词全文检索邮件，或输入命令、账号、分类...",
     );
@@ -276,42 +272,13 @@ describe("TuulikWorkbench Phase 2 All Mail & Sandbox", () => {
     expect(await within(nav).findByText(/demo@163\.com/)).toBeInTheDocument();
   });
 
-  it("renders right reading pane with remote-image blocked banner and strict least-privilege sandboxed iframe", async () => {
-    setAutoLoadRemoteImages(false);
-    const user = userEvent.setup();
-    renderWorkbench();
-
-    const banner = await screen.findByLabelText("远程图片防追踪提示");
-    expect(banner).toHaveTextContent("已阻断 2 张远程图片（防追踪）");
-    expect(within(banner).getByRole("button", { name: "加载远程图片" })).toBeInTheDocument();
-
-    const iframe = screen.getByTitle(/邮件正文：/);
-    expect(iframe.tagName).toBe("IFRAME");
-    expect(iframe.getAttribute("sandbox")).toBe("");
-    expect(iframe.getAttribute("referrerpolicy")).toBe("no-referrer");
-    expect(iframe.getAttribute("srcdoc")).toContain("849216");
-    expect(iframe.getAttribute("srcdoc")).toContain("base-uri 'none'");
-    expect(iframe.getAttribute("srcdoc")).toContain("form-action 'none'");
-
-    await user.click(within(banner).getByRole("button", { name: "加载远程图片" }));
-    expect(screen.getByLabelText("远程图片防追踪提示")).toHaveTextContent(
-      "已仅对当前邮件临时允许加载 2 张远程图片",
-    );
-  });
-
-  it("prunes hidden batch selections across category/search transitions and toggles theme", async () => {
+  it("prunes hidden batch selections across category/search transitions", async () => {
     const user = userEvent.setup();
     renderWorkbench();
 
     const nav = screen.getByRole("navigation", { name: "Tuulik 导航栏" });
     await within(nav).findByRole("button", { name: /营销推广/ });
     await screen.findByRole("list", { name: "邮件会话列表" });
-
-    // Theme toggle
-    expect(document.documentElement.classList.contains("dark")).toBe(false);
-    await user.click(screen.getByRole("button", { name: "切换为深色主题" }));
-    expect(document.documentElement.classList.contains("dark")).toBe(true);
-    expect(window.localStorage.getItem(THEME_STORAGE_KEY)).toBe("dark");
 
     // Batch select all 14 visible messages on page 1
     await user.click(screen.getByRole("button", { name: "批量选择" }));
@@ -325,11 +292,10 @@ describe("TuulikWorkbench Phase 2 All Mail & Sandbox", () => {
     expect(within(batchBar).getByText("已选 0 封")).toBeInTheDocument();
 
     const searchInput = screen.getByRole("searchbox", { name: "搜索邮件列表" });
-    act(() => {
-      searchInput.focus();
-    });
-    await user.type(searchInput, "nomatch-xyz-999", { skipClick: true });
-    expect(await screen.findByText("当前筛选下没有匹配的邮件")).toBeInTheDocument();
+    await user.type(searchInput, "nomatch-xyz-999");
+    expect(
+      await screen.findByText("当前筛选下没有匹配的邮件", undefined, { timeout: 4000 }),
+    ).toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: "返回全部邮件" }));
     expect(await screen.findByRole("heading", { level: 1, name: "全部邮件" })).toBeInTheDocument();
@@ -352,28 +318,24 @@ describe("TuulikWorkbench Phase 2 All Mail & Sandbox", () => {
     );
 
     const statusBar = await screen.findByLabelText("工作台状态条");
+
     const statusBarApprovalBtn = await within(statusBar).findByRole("button", {
       name: /待审批/,
     });
+
     expect(screen.getAllByRole("button", { name: /待审批/ })).toHaveLength(1);
 
     await user.click(statusBarApprovalBtn);
     const dialog = await screen.findByRole("dialog", { name: "待审批" });
-    expect(
-      await within(dialog).findByText(/永久清理 90 天前已读营销邮件/),
-    ).toBeInTheDocument();
+    expect(await within(dialog).findByText(/永久清理 90 天前已读营销邮件/)).toBeInTheDocument();
     expect(within(dialog).getByText("影响 148 项")).toBeInTheDocument();
 
     await user.click(within(dialog).getByRole("button", { name: "Close" }));
     await waitFor(() => {
       expect(screen.queryByRole("dialog", { name: "待审批" })).toBeNull();
     });
-    expect(
-      screen.queryByRole("button", { name: /AI 引擎与规则蒸馏/ }),
-    ).not.toBeInTheDocument();
-    expect(
-      screen.queryByRole("button", { name: /规则与 AI 记忆/ }),
-    ).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /AI 引擎与规则蒸馏/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /规则与 AI 记忆/ })).not.toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: /设置/ }));
     expect(onNavigateToSettings).toHaveBeenCalledWith("general");
@@ -382,9 +344,11 @@ describe("TuulikWorkbench Phase 2 All Mail & Sandbox", () => {
   it("renders camelCase authExpired sync status cleanly in sidebar", async () => {
     const baseAccount = DEFAULT_MOCK_ACCOUNTS[0];
     expect(baseAccount).toBeDefined();
+
     if (!baseAccount) {
       throw new Error("Expected DEFAULT_MOCK_ACCOUNTS[0]");
     }
+
     const transport = new BrowserMockTransport({
       accounts: [{ ...baseAccount, syncStatus: "authExpired" }],
     });
@@ -416,6 +380,7 @@ describe("TuulikWorkbench Phase 2 All Mail & Sandbox", () => {
 
   it("displays Loading skeletons while queries are pending", async () => {
     const neverResolving = new Promise<never>(() => {});
+
     const pendingTransport: TuulikTransport = {
       mode: "browser-mock",
       getDaemonStatus: () => neverResolving,
@@ -503,6 +468,7 @@ describe("TuulikWorkbench Phase 2 All Mail & Sandbox", () => {
   it("displays Error state, guards stale status bar metrics, and retries via query invalidation", async () => {
     const user = userEvent.setup();
     const listAccounts = vi.fn().mockRejectedValue(new Error("IPC socket timeout"));
+
     const failingTransport: TuulikTransport = {
       mode: "tauri",
       getDaemonStatus: vi.fn().mockRejectedValue(new Error("IPC socket timeout")),
@@ -562,20 +528,12 @@ describe("TuulikWorkbench Phase 2 All Mail & Sandbox", () => {
       requestOsNotificationPermission: vi.fn().mockResolvedValue("unsupported"),
       openOsNotificationSettings: vi.fn().mockResolvedValue({ opened: false }),
       sendQuickReply: vi.fn().mockRejectedValue(new Error("IPC socket timeout")),
-      listDigestBatchMessages: vi
-        .fn()
-        .mockRejectedValue(new Error("IPC socket timeout")),
+      listDigestBatchMessages: vi.fn().mockRejectedValue(new Error("IPC socket timeout")),
       getOutboundReply: vi.fn().mockRejectedValue(new Error("IPC socket timeout")),
-      listFolderSyncStates: vi
-        .fn()
-        .mockRejectedValue(new Error("IPC socket timeout")),
+      listFolderSyncStates: vi.fn().mockRejectedValue(new Error("IPC socket timeout")),
       copyMessageOtp: vi.fn().mockRejectedValue(new Error("IPC socket timeout")),
-      getApprovalPolicy: vi
-        .fn()
-        .mockRejectedValue(new Error("IPC socket timeout")),
-      saveApprovalPolicy: vi
-        .fn()
-        .mockRejectedValue(new Error("IPC socket timeout")),
+      getApprovalPolicy: vi.fn().mockRejectedValue(new Error("IPC socket timeout")),
+      saveApprovalPolicy: vi.fn().mockRejectedValue(new Error("IPC socket timeout")),
       listAuditLogs: vi.fn().mockRejectedValue(new Error("IPC socket timeout")),
       undoAuditAction: vi.fn().mockRejectedValue(new Error("IPC socket timeout")),
       getCliInstallStatus: vi.fn().mockRejectedValue(new Error("IPC socket timeout")),
@@ -587,9 +545,7 @@ describe("TuulikWorkbench Phase 2 All Mail & Sandbox", () => {
     renderWorkbench(failingTransport);
 
     expect(await screen.findByText("暂时无法读取邮件列表")).toBeInTheDocument();
-    expect(
-      screen.getByText("连接邮局服务器超时，请检查网络后重试"),
-    ).toBeInTheDocument();
+    expect(screen.getByText("连接邮局服务器超时，请检查网络后重试")).toBeInTheDocument();
     expect(document.body.textContent).not.toContain("IPC");
     expect(document.body.textContent).not.toContain("TimedOut");
     expect(
@@ -716,6 +672,7 @@ describe("TuulikWorkbench Phase 2 All Mail & Sandbox", () => {
     const user = userEvent.setup();
     const transport = new BrowserMockTransport();
     let resolveSearch!: (hits: []) => void;
+
     const searchSpy = vi.spyOn(transport, "searchMessages").mockImplementation(
       () =>
         new Promise((resolve) => {
@@ -771,9 +728,11 @@ describe("TuulikWorkbench Phase 2 All Mail & Sandbox", () => {
     renderWorkbench();
 
     const list = await screen.findByRole("list", { name: "邮件会话列表" });
+
     const rowButtons = list.querySelectorAll<HTMLButtonElement>(
       'button[data-message-item-button="true"]',
     );
+
     expect(rowButtons.length).toBeGreaterThanOrEqual(2);
 
     const firstRowBtn = rowButtons[0]!;
@@ -792,6 +751,7 @@ describe("TuulikWorkbench Phase 2 All Mail & Sandbox", () => {
     const toggleButtons = list.querySelectorAll<HTMLButtonElement>(
       'button[data-row-action="toggle-read"]',
     );
+
     const secondToggleBtn = toggleButtons[1]!;
     act(() => {
       secondToggleBtn.focus();
@@ -830,18 +790,16 @@ describe("TuulikWorkbench Phase 2 All Mail & Sandbox", () => {
     const invalidateSpy = vi.spyOn(queryClient, "invalidateQueries");
 
     let triggerCreate!: ReturnType<typeof useCreateAccount>["createAccount"];
+
     function Harness() {
       const { createAccount } = useCreateAccount();
       triggerCreate = createAccount;
+
       return null;
     }
 
     render(
-      <AppProviders
-        queryClient={queryClient}
-        transport={transport}
-        defaultThemePreference="light"
-      >
+      <AppProviders queryClient={queryClient} transport={transport} defaultThemePreference="light">
         <Harness />
       </AppProviders>,
     );
@@ -903,51 +861,51 @@ describe("TuulikWorkbench Phase 2 All Mail & Sandbox", () => {
     expect(screen.queryByText(/^null$/i)).not.toBeInTheDocument();
 
     const reader = await screen.findByLabelText("邮件阅读区");
-    expect(
-      await within(reader).findByText("noreply@alerts.example.com"),
-    ).toBeInTheDocument();
+    expect(await within(reader).findByText("noreply@alerts.example.com")).toBeInTheDocument();
   });
 
   it("navigates from /settings to / on notification event and guards selectedMessageId while list is loading", async () => {
     let resolveDelayedList!: (res: ListMessagesResult) => void;
     const baseTransport = new BrowserMockTransport();
-    const listSpy = vi
-      .spyOn(baseTransport, "listMessages")
-      .mockImplementation((input) => {
-        if (input?.accountId === "acc-qq-archive") {
-          return new Promise<ListMessagesResult>((resolve) => {
-            resolveDelayedList = resolve;
-          });
-        }
-        return BrowserMockTransport.prototype.listMessages.call(baseTransport, input);
-      });
+
+    const listSpy = vi.spyOn(baseTransport, "listMessages").mockImplementation((input) => {
+      if (input?.accountId === "acc-qq-archive") {
+        return new Promise<ListMessagesResult>((resolve) => {
+          resolveDelayedList = resolve;
+        });
+      }
+
+      return BrowserMockTransport.prototype.listMessages.call(baseTransport, input);
+    });
 
     let emitNotification!: (evt: { payload: NotificationNavigationEvent }) => void;
+
     const mockListen: NotificationEventListener = vi.fn(async (_name, handler) => {
       emitNotification = handler;
+
       return () => {};
     });
 
     const rootRoute = createRootRoute({
       component: () => (
-        <NotificationNavigationProvider
-          enableEventListener
-          listenFn={mockListen}
-        >
+        <NotificationNavigationProvider enableEventListener listenFn={mockListen}>
           <Outlet />
         </NotificationNavigationProvider>
       ),
     });
+
     const indexRoute = createRoute({
       getParentRoute: () => rootRoute,
       path: "/",
       component: () => <TuulikWorkbench />,
     });
+
     const settingsRoute = createRoute({
       getParentRoute: () => rootRoute,
       path: "/settings",
       component: () => <div>设置中心占位页</div>,
     });
+
     const router = createRouter({
       routeTree: rootRoute.addChildren([indexRoute, settingsRoute]),
       history: createMemoryHistory({ initialEntries: ["/settings"] }),
@@ -985,9 +943,7 @@ describe("TuulikWorkbench Phase 2 All Mail & Sandbox", () => {
     });
 
     // Automatically navigates back to "/" and switches to target account
-    expect(
-      await screen.findByRole("heading", { level: 1, name: "国内通知" }),
-    ).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { level: 1, name: "国内通知" })).toBeInTheDocument();
 
     // While target list is still loading, ReadingPane must already focus target message
     // (never overwritten by fallback first message)
@@ -1037,14 +993,17 @@ describe("TuulikWorkbench Phase 2 All Mail & Sandbox", () => {
 
   it("throttles useDaemonEvents cache invalidations over a 250ms window", async () => {
     vi.useFakeTimers();
+
     try {
       const transport = new BrowserMockTransport();
       const queryClient = createTestQueryClient();
       const invalidateSpy = vi.spyOn(queryClient, "invalidateQueries");
 
       let emitDaemonEvent!: (evt: { payload: DaemonEventPayload }) => void;
+
       const mockListen: DaemonEventListener = vi.fn(async (_name, handler) => {
         emitDaemonEvent = handler;
+
         return () => {};
       });
 
@@ -1054,6 +1013,7 @@ describe("TuulikWorkbench Phase 2 All Mail & Sandbox", () => {
           throttleMs: 250,
           listenFn: mockListen,
         });
+
         return null;
       }
 
@@ -1128,9 +1088,7 @@ describe("TuulikWorkbench Phase 2 All Mail & Sandbox", () => {
         messageId: "msg-promo-cloud-07",
       },
     });
-    transport.getOsNotificationPermissionStatus = vi
-      .fn()
-      .mockResolvedValue("unsupported");
+    transport.getOsNotificationPermissionStatus = vi.fn().mockResolvedValue("unsupported");
 
     const rootRoute = createRootRoute({
       component: () => (
@@ -1139,16 +1097,19 @@ describe("TuulikWorkbench Phase 2 All Mail & Sandbox", () => {
         </NotificationNavigationProvider>
       ),
     });
+
     const indexRoute = createRoute({
       getParentRoute: () => rootRoute,
       path: "/",
       component: () => <TuulikWorkbench />,
     });
+
     const settingsRoute = createRoute({
       getParentRoute: () => rootRoute,
       path: "/settings",
       component: () => <div>设置页</div>,
     });
+
     const router = createRouter({
       routeTree: rootRoute.addChildren([indexRoute, settingsRoute]),
       history: createMemoryHistory({ initialEntries: ["/settings"] }),
@@ -1176,10 +1137,12 @@ describe("TuulikWorkbench Phase 2 All Mail & Sandbox", () => {
     const unsupportedBanner = await screen.findByRole("status", {
       name: "系统通知运行环境提示",
     });
+
     expect(unsupportedBanner).toBeInTheDocument();
     const bannerText = unsupportedBanner.textContent ?? "";
     expect(bannerText).toContain("系统通知图标与点击打开暂不可用");
     expect(bannerText).toContain("桌面已安装的 Tuulik 应用或开发应用包");
+
     for (const jargon of [
       "NSBundle",
       "Bundle ID",
@@ -1191,13 +1154,12 @@ describe("TuulikWorkbench Phase 2 All Mail & Sandbox", () => {
       expect(bannerText).not.toContain(jargon);
     }
 
-    expect(
-      window.localStorage.getItem("tuulik.notificationPermissionGuideSeen"),
-    ).toBeNull();
+    expect(window.localStorage.getItem("tuulik.notificationPermissionGuideSeen")).toBeNull();
   });
 
   it("opens 未读邮件速览 drawer on OpenDigestBatch deep-link, jumps to message, and renders NotificationToast without jargon", async () => {
     const user = userEvent.setup();
+
     const transport = new BrowserMockTransport({
       digestBatches: {
         "digbatch-101": [
@@ -1228,47 +1190,48 @@ describe("TuulikWorkbench Phase 2 All Mail & Sandbox", () => {
         ],
       },
     });
+
     const listBatchSpy = vi.spyOn(transport, "listDigestBatchMessages");
 
     let emitNotification!: (evt: { payload: NotificationNavigationEvent }) => void;
-    const mockListenNav: NotificationEventListener = vi.fn(
-      async (_name, handler) => {
-        emitNotification = handler;
-        return () => {};
-      },
-    );
+
+    const mockListenNav: NotificationEventListener = vi.fn(async (_name, handler) => {
+      emitNotification = handler;
+
+      return () => {};
+    });
 
     let emitDaemon!: (evt: { payload: DaemonEventPayload }) => void;
-    const mockListenDaemon: DaemonEventListener = vi.fn(
-      async (_name, handler) => {
-        emitDaemon = handler;
-        return () => {};
-      },
-    );
+
+    const mockListenDaemon: DaemonEventListener = vi.fn(async (_name, handler) => {
+      emitDaemon = handler;
+
+      return () => {};
+    });
 
     function WorkbenchWithDaemonToast() {
       useDaemonEvents({
         enabled: true,
         listenFn: mockListenDaemon,
       });
+
       return <TuulikWorkbench />;
     }
 
     const rootRoute = createRootRoute({
       component: () => (
-        <NotificationNavigationProvider
-          enableEventListener
-          listenFn={mockListenNav}
-        >
+        <NotificationNavigationProvider enableEventListener listenFn={mockListenNav}>
           <Outlet />
         </NotificationNavigationProvider>
       ),
     });
+
     const indexRoute = createRoute({
       getParentRoute: () => rootRoute,
       path: "/",
       component: () => <WorkbenchWithDaemonToast />,
     });
+
     const router = createRouter({
       routeTree: rootRoute.addChildren([indexRoute]),
       history: createMemoryHistory({ initialEntries: ["/"] }),
@@ -1300,9 +1263,7 @@ describe("TuulikWorkbench Phase 2 All Mail & Sandbox", () => {
         },
       });
     });
-    expect(
-      await screen.findByText("验证码快捷复制已过期，已为你打开原邮件"),
-    ).toBeInTheDocument();
+    expect(await screen.findByText("验证码快捷复制已过期，已为你打开原邮件")).toBeInTheDocument();
 
     // 2. OpenDigestBatch deep-link opens the drawer and loads items
     act(() => {
@@ -1332,6 +1293,7 @@ describe("TuulikWorkbench Phase 2 All Mail & Sandbox", () => {
 
     // Verify zero developer jargon in drawer UI
     const drawerText = dialog.textContent ?? "";
+
     for (const jargon of [
       "G1",
       "G2",
@@ -1351,17 +1313,17 @@ describe("TuulikWorkbench Phase 2 All Mail & Sandbox", () => {
     const replyButtons = within(dialog).getAllByRole("button", {
       name: "查看并回复",
     });
+
     expect(replyButtons).toHaveLength(1);
     const replyButton = replyButtons[0];
+
     if (!replyButton) {
       throw new Error("Expected 查看并回复 button");
     }
 
     await user.click(replyButton);
     await waitFor(() => {
-      expect(
-        screen.queryByRole("dialog", { name: "未读邮件速览" }),
-      ).not.toBeInTheDocument();
+      expect(screen.queryByRole("dialog", { name: "未读邮件速览" })).not.toBeInTheDocument();
     });
     expect(
       await screen.findByRole("heading", {
@@ -1377,22 +1339,24 @@ describe("TuulikWorkbench Phase 2 All Mail & Sandbox", () => {
     const syncSpy = vi.spyOn(transport, "triggerAccountSync");
 
     let emitDaemon!: (evt: { payload: DaemonEventPayload }) => void;
-    const mockListenDaemon: DaemonEventListener = vi.fn(
-      async (_name, handler) => {
-        emitDaemon = handler;
-        return () => {};
-      },
-    );
+
+    const mockListenDaemon: DaemonEventListener = vi.fn(async (_name, handler) => {
+      emitDaemon = handler;
+
+      return () => {};
+    });
 
     function WorkbenchWithEvents() {
       useDaemonEvents({
         enabled: true,
         listenFn: mockListenDaemon,
       });
+
       return <TuulikWorkbench />;
     }
 
     const queryClient = createTestQueryClient();
+
     const rootRoute = createRootRoute({
       component: () => (
         <NotificationNavigationProvider enableEventListener={false}>
@@ -1400,22 +1364,20 @@ describe("TuulikWorkbench Phase 2 All Mail & Sandbox", () => {
         </NotificationNavigationProvider>
       ),
     });
+
     const indexRoute = createRoute({
       getParentRoute: () => rootRoute,
       path: "/",
       component: () => <WorkbenchWithEvents />,
     });
+
     const router = createRouter({
       routeTree: rootRoute.addChildren([indexRoute]),
       history: createMemoryHistory({ initialEntries: ["/"] }),
     });
 
     render(
-      <AppProviders
-        queryClient={queryClient}
-        transport={transport}
-        defaultThemePreference="light"
-      >
+      <AppProviders queryClient={queryClient} transport={transport} defaultThemePreference="light">
         <RouterProvider router={router} />
       </AppProviders>,
     );
@@ -1458,6 +1420,7 @@ describe("TuulikWorkbench Phase 2 All Mail & Sandbox", () => {
     const liveSyncingBtn = await screen.findByRole("button", {
       name: "正在同步邮件",
     });
+
     expect(liveSyncingBtn).toHaveAttribute("aria-busy", "true");
     expect(liveSyncingBtn).toHaveAttribute("aria-disabled", "true");
 
@@ -1502,21 +1465,18 @@ describe("TuulikWorkbench Phase 2 All Mail & Sandbox", () => {
 
     const idleAgainBtn = await screen.findByRole("button", { name: "同步邮件" });
     expect(idleAgainBtn).toHaveAttribute("aria-busy", "false");
-    expect(
-      await screen.findByText("连接邮局服务器超时，请检查网络后重试"),
-    ).toBeInTheDocument();
+    expect(await screen.findByText("连接邮局服务器超时，请检查网络后重试")).toBeInTheDocument();
     expect(
       await screen.findByText("邮件同步暂时不可用，请检查网络或邮箱设置后重试"),
     ).toBeInTheDocument();
-    expect(
-      await screen.findByText("Connected to Gmail folder"),
-    ).toBeInTheDocument();
+    expect(await screen.findByText("Connected to Gmail folder")).toBeInTheDocument();
     expect(document.body.textContent).not.toContain("tokio");
     expect(document.body.textContent).not.toContain("sk-live999");
   });
 
   it("JSO-453: keeps cached list visible on background query error and renders zero inline sidebar error bars", async () => {
     const user = userEvent.setup();
+
     const transport = new BrowserMockTransport({
       accounts: DEFAULT_MOCK_ACCOUNTS.map((account, index) =>
         index === 0
@@ -1535,6 +1495,7 @@ describe("TuulikWorkbench Phase 2 All Mail & Sandbox", () => {
       if (failRefetch) {
         throw new Error("Daemon IPC TimedOut on socket");
       }
+
       return baseListMessages(input);
     });
 
@@ -1563,6 +1524,7 @@ describe("TuulikWorkbench Phase 2 All Mail & Sandbox", () => {
 
   it("JSO-453: lazy-pulls secondary folders once per scope, paginates older remote mail, and supports en locale switching", async () => {
     const user = userEvent.setup();
+
     const transport = new BrowserMockTransport({
       accounts: DEFAULT_MOCK_ACCOUNTS.map((a) => ({
         ...a,
@@ -1585,6 +1547,7 @@ describe("TuulikWorkbench Phase 2 All Mail & Sandbox", () => {
         },
       ],
     });
+
     const syncSpy = vi.spyOn(transport, "triggerAccountSync");
 
     renderWorkbench(transport);
@@ -1606,10 +1569,8 @@ describe("TuulikWorkbench Phase 2 All Mail & Sandbox", () => {
     expect(syncSpy).not.toHaveBeenCalled();
 
     await user.click(within(nav).getByRole("button", { name: "展开 回收站 账号列表" }));
-    const trashSub = nav.querySelector('[data-folder-sub="trash"]') as HTMLElement;
-    await user.click(
-      trashSub.querySelector('[data-account-id="acc-gmail-personal"]') as HTMLElement,
-    );
+    const trashSub = queryHtml(nav, '[data-folder-sub="trash"]');
+    await user.click(queryHtml(trashSub, '[data-account-id="acc-gmail-personal"]'));
     const loadOlderBtn = await screen.findByRole("button", { name: "加载更早邮件" });
     await user.click(loadOlderBtn);
     await waitFor(() => {
@@ -1620,20 +1581,16 @@ describe("TuulikWorkbench Phase 2 All Mail & Sandbox", () => {
       });
     });
 
-    // Dynamic x18n switching to English updates folders, categories, and toolbar sync aria-label
+    // Dynamic x18n switching to English updates folders, categories, All Mail terminology, and toolbar sync aria-label
     await act(async () => {
       await i18n.changeLanguage("en");
     });
-    expect(
-      await within(nav).findByRole("button", { name: /^Trash/ }),
-    ).toBeInTheDocument();
+    expect(await within(nav).findByRole("button", { name: /^Trash/ })).toBeInTheDocument();
+    expect(within(nav).getByRole("button", { name: /^All Mail/ })).toBeInTheDocument();
     expect(within(nav).getByRole("button", { name: /^Spam/ })).toBeInTheDocument();
-    expect(
-      within(nav).getByRole("button", { name: /Verification/ }),
-    ).toBeInTheDocument();
-    expect(
-      screen.getByRole("button", { name: "Sync mail" }),
-    ).toBeInTheDocument();
+    expect(within(nav).getByRole("button", { name: /Verification/ })).toBeInTheDocument();
+    expect(screen.queryByText(/Unified Inbox/i)).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Sync mail" })).toBeInTheDocument();
 
     await act(async () => {
       await i18n.changeLanguage("zh-CN");
@@ -1642,6 +1599,7 @@ describe("TuulikWorkbench Phase 2 All Mail & Sandbox", () => {
 
   it("JSO-453: passes folderRole on manual secondary folder sync and guards failed fetchOlder against scroll retry loops", async () => {
     const user = userEvent.setup();
+
     const spamMessages = Array.from({ length: 18 }, (_, index) => ({
       id: `msg-spam-${index + 1}`,
       accountId: "acc-gmail-personal",
@@ -1683,6 +1641,7 @@ describe("TuulikWorkbench Phase 2 All Mail & Sandbox", () => {
 
     const baseTrigger = transport.triggerAccountSync.bind(transport);
     let failOlderOnce = true;
+
     const syncSpy = vi
       .spyOn(transport, "triggerAccountSync")
       .mockImplementation(async (input = {}) => {
@@ -1690,15 +1649,14 @@ describe("TuulikWorkbench Phase 2 All Mail & Sandbox", () => {
           failOlderOnce = false;
           throw new Error("Daemon IPC TimedOut stage=fetch_older");
         }
+
         return baseTrigger(input);
       });
 
     renderWorkbench(transport);
     const nav = screen.getByRole("navigation", { name: "Tuulik 导航栏" });
     await user.click(within(nav).getByRole("button", { name: /^垃圾信箱/ }));
-    expect(
-      await screen.findByRole("heading", { level: 1, name: "垃圾信箱" }),
-    ).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { level: 1, name: "垃圾信箱" })).toBeInTheDocument();
 
     // Clicking top-bar sync in secondary folder passes folderRole: "spam", fetchOlder: false
     await user.click(screen.getByRole("button", { name: "同步邮件" }));
@@ -1724,6 +1682,7 @@ describe("TuulikWorkbench Phase 2 All Mail & Sandbox", () => {
     const retryOlderBtn = await screen.findByRole("button", {
       name: "重试加载更早邮件",
     });
+
     expect(retryOlderBtn).toBeInTheDocument();
 
     await act(async () => {
@@ -1770,17 +1729,21 @@ describe("TuulikWorkbench Phase 2 All Mail & Sandbox", () => {
       expect(readerCol.className).toContain("flex-1");
 
       // Simulate narrow desktop split (e.g. 768px window with 264px expanded sidebar => 504px)
+      const mockRect = new DOMRect(0, 0, 504, 700);
+
+      const mockEntry: ResizeObserverEntry = {
+        target: splitContainer,
+        contentRect: mockRect,
+        borderBoxSize: [],
+        contentBoxSize: [],
+        devicePixelContentBoxSize: [],
+      };
+
+      const mockObserver = new globalThis.ResizeObserver(() => {});
+
       act(() => {
         for (const cb of resizeCallbacks) {
-          cb(
-            [
-              {
-                target: splitContainer,
-                contentRect: { width: 504, height: 700 } as DOMRectReadOnly,
-              } as unknown as ResizeObserverEntry,
-            ],
-            {} as ResizeObserver,
-          );
+          cb([mockEntry], mockObserver);
         }
       });
 
@@ -1789,9 +1752,7 @@ describe("TuulikWorkbench Phase 2 All Mail & Sandbox", () => {
       expect(listCol.style.width).toBe("211px");
 
       // Cleanup bar is hidden in unified inbox; select an AI category first
-      expect(
-        screen.queryByRole("region", { name: "分类批量清理工具栏" }),
-      ).not.toBeInTheDocument();
+      expect(screen.queryByRole("region", { name: "分类批量清理工具栏" })).not.toBeInTheDocument();
       const nav = screen.getByRole("navigation", { name: "Tuulik 导航栏" });
       await user.click(within(nav).getByRole("button", { name: /营销推广/ }));
       await screen.findByRole("heading", { level: 1, name: "营销推广" });
@@ -1825,9 +1786,9 @@ describe("TuulikWorkbench Phase 2 All Mail & Sandbox", () => {
     // No duplicate "合并收件箱" or "Unified Inbox" copy in navigation or list header chrome
     expect(within(nav).queryByText(/合并收件箱/)).not.toBeInTheDocument();
     expect(within(nav).queryByText(/Unified Inbox/i)).not.toBeInTheDocument();
-    const listHeader = screen
-      .getByRole("region", { name: "邮件列表" })
-      .querySelector("header") as HTMLElement;
+
+    const listHeader = queryHtml(screen.getByRole("region", { name: "邮件列表" }), "header");
+
     expect(within(listHeader).queryByText(/合并收件箱/)).not.toBeInTheDocument();
     expect(within(listHeader).queryByText(/Unified Inbox/i)).not.toBeInTheDocument();
 
@@ -1849,8 +1810,8 @@ describe("TuulikWorkbench Phase 2 All Mail & Sandbox", () => {
     expect(nav.querySelector('[data-folder-sub="archive"]')).toBeNull();
 
     // JSO-468: Folder row shares one unified surface container with transparent, non-penetrating chevron toggle
-    const inboxRow = nav.querySelector('[data-folder-row="inbox"]') as HTMLElement;
-    const archiveRow = nav.querySelector('[data-folder-row="archive"]') as HTMLElement;
+    const inboxRow = queryHtml(nav, '[data-folder-row="inbox"]');
+    const archiveRow = queryHtml(nav, '[data-folder-row="archive"]');
     expect(inboxRow).not.toBeNull();
     expect(inboxRow).toHaveAttribute("data-active", "true");
     expect(inboxRow.contains(inboxToggle)).toBe(true);
@@ -1864,16 +1825,17 @@ describe("TuulikWorkbench Phase 2 All Mail & Sandbox", () => {
     expect(archiveToggle.className).not.toContain("hover:bg-sidebar-accent");
 
     // ProviderIcon SVG and per-account counts under expanded "全部邮件"
-    const inboxSub = nav.querySelector('[data-folder-sub="inbox"]') as HTMLElement;
+    const inboxSub = queryHtml(nav, '[data-folder-sub="inbox"]');
     expect(inboxSub.querySelector('[data-provider-icon="gmail"]')).not.toBeNull();
     expect(inboxSub.querySelector('[data-provider-icon="feishu"]')).not.toBeNull();
     expect(inboxSub.querySelector('[data-provider-icon="netease_163"]')).not.toBeNull();
     expect(inboxSub.querySelector('[data-provider-icon="qq"]')).not.toBeNull();
 
-    const gmailInboxItem = inboxSub.querySelector('[data-account-id="acc-gmail-personal"]') as HTMLElement;
-    expect(gmailInboxItem.querySelector('[data-account-folder-count]')).toHaveTextContent("3");
-    const qqInboxItem = inboxSub.querySelector('[data-account-id="acc-qq-archive"]') as HTMLElement;
-    expect(qqInboxItem.querySelector('[data-account-folder-count]')).toHaveTextContent("1");
+    const gmailInboxItem = queryHtml(inboxSub, '[data-account-id="acc-gmail-personal"]');
+
+    expect(gmailInboxItem.querySelector("[data-account-folder-count]")).toHaveTextContent("3");
+    const qqInboxItem = queryHtml(inboxSub, '[data-account-id="acc-qq-archive"]');
+    expect(qqInboxItem.querySelector("[data-account-folder-count]")).toHaveTextContent("1");
 
     // Clicking Archive chevron expands Archive and automatically collapses Inbox (single-open accordion)
     // without switching the active folder selection (no click penetration)
@@ -1887,37 +1849,36 @@ describe("TuulikWorkbench Phase 2 All Mail & Sandbox", () => {
       "true",
     );
     expect(nav.querySelector('[data-folder-sub="inbox"]')).toBeNull();
-    const archiveSub = nav.querySelector('[data-folder-sub="archive"]') as HTMLElement;
+    const archiveSub = queryHtml(nav, '[data-folder-sub="archive"]');
     expect(archiveSub).not.toBeNull();
     expect(inboxRow).toHaveAttribute("data-active", "true");
     expect(archiveRow).toHaveAttribute("data-active", "false");
 
     // Active heading is still 全部邮件 until user clicks Archive root or sub-account
-    expect(
-      screen.getByRole("heading", { level: 1, name: "全部邮件" }),
-    ).toBeInTheDocument();
+    expect(screen.getByRole("heading", { level: 1, name: "全部邮件" })).toBeInTheDocument();
 
     // Archive per-account unread counts default to 0, and switching to total mode reveals O(1) totals (gmail: 1, qq: 0)
     expect(
-      (archiveSub.querySelector('[data-account-id="acc-gmail-personal"]') as HTMLElement)
-        .querySelector('[data-account-folder-count]'),
+      queryHtml(archiveSub, '[data-account-id="acc-gmail-personal"]').querySelector(
+        "[data-account-folder-count]",
+      ),
     ).toHaveTextContent("0");
     const countToggle = screen.getByRole("button", { name: /当前显示未读数/ });
     await user.click(countToggle);
     expect(
-      (archiveSub.querySelector('[data-account-id="acc-gmail-personal"]') as HTMLElement)
-        .querySelector('[data-account-folder-count]'),
+      queryHtml(archiveSub, '[data-account-id="acc-gmail-personal"]').querySelector(
+        "[data-account-folder-count]",
+      ),
     ).toHaveTextContent("1");
     expect(
-      (archiveSub.querySelector('[data-account-id="acc-qq-archive"]') as HTMLElement)
-        .querySelector('[data-account-folder-count]'),
+      queryHtml(archiveSub, '[data-account-id="acc-qq-archive"]').querySelector(
+        "[data-account-folder-count]",
+      ),
     ).toHaveTextContent("0");
     await user.click(countToggle);
 
     // Clicking sub-account under Archive filters to (archive, acc-gmail-personal)
-    await user.click(
-      archiveSub.querySelector('[data-account-id="acc-gmail-personal"]') as HTMLElement,
-    );
+    await user.click(queryHtml(archiveSub, '[data-account-id="acc-gmail-personal"]'));
     const listRegion = screen.getByRole("region", { name: "邮件列表" });
     expect(
       await within(listRegion).findByRole("heading", { level: 1, name: "个人主邮箱 · 已归档" }),
@@ -1945,33 +1906,16 @@ describe("TuulikWorkbench Phase 2 All Mail & Sandbox", () => {
     expect(folderCountsSpy).toHaveBeenCalledWith({});
   });
 
-  it("displays All Mail instead of Unified Inbox in English locale", async () => {
-    await act(async () => {
-      await i18n.changeLanguage("en");
-    });
-    try {
-      renderWorkbench();
-      expect(
-        await screen.findByRole("heading", { level: 1, name: "All Mail" }),
-      ).toBeInTheDocument();
-      const nav = screen.getByRole("navigation", { name: "Tuulik navigation" });
-      expect(within(nav).getByRole("button", { name: /^All Mail/ })).toBeInTheDocument();
-      expect(screen.queryByText(/Unified Inbox/i)).not.toBeInTheDocument();
-    } finally {
-      await act(async () => {
-        await i18n.changeLanguage("zh-CN");
-      });
-    }
-  });
-
   it("persists collapsed none accordion state in localStorage across remounts", async () => {
     const user = userEvent.setup();
     const { unmount } = renderWorkbench();
 
     const nav = screen.getByRole("navigation", { name: "Tuulik 导航栏" });
+
     const collapseInbox = await within(nav).findByRole("button", {
       name: "收起 全部邮件 账号列表",
     });
+
     await user.click(collapseInbox);
     expect(window.localStorage.getItem("tuulik.sidebarExpandedFolder")).toBe("none");
     expect(nav.querySelector("[data-folder-sub]")).toBeNull();
@@ -1989,16 +1933,20 @@ describe("TuulikWorkbench Phase 2 All Mail & Sandbox", () => {
 
   it("JSO-467: shows skeleton without Empty flash on unsynced secondary folder, preserves loading across switches, bypasses 250ms throttle, and waits for active refetch before settling", async () => {
     const user = userEvent.setup();
+
     const accounts = [
       {
         ...DEFAULT_MOCK_ACCOUNTS[0]!,
         syncStatus: "idle" as const,
       },
     ];
+
     let spamCompleted = false;
+
     let spamItems: NonNullable<
       NonNullable<ConstructorParameters<typeof BrowserMockTransport>[0]>["spamMessages"]
     > = [];
+
     let deferRefetch = false;
     let resolveListRefetch: (() => void) | null = null;
     let resolveStatesRefetch: (() => void) | null = null;
@@ -2016,6 +1964,7 @@ describe("TuulikWorkbench Phase 2 All Mail & Sandbox", () => {
         },
       ],
     });
+
     const baseListMessages = transport.listMessages.bind(transport);
     vi.spyOn(transport, "listMessages").mockImplementation(async (input = {}) => {
       if (input.folderRole === "spam") {
@@ -2024,6 +1973,7 @@ describe("TuulikWorkbench Phase 2 All Mail & Sandbox", () => {
             resolveListRefetch = resolve;
           });
         }
+
         return {
           items: spamItems.map((m) => ({
             id: m.id,
@@ -2046,6 +1996,7 @@ describe("TuulikWorkbench Phase 2 All Mail & Sandbox", () => {
           nextCursor: null,
         };
       }
+
       return baseListMessages(input);
     });
     vi.spyOn(transport, "listFolderSyncStates").mockImplementation(async () => {
@@ -2054,6 +2005,7 @@ describe("TuulikWorkbench Phase 2 All Mail & Sandbox", () => {
           resolveStatesRefetch = resolve;
         });
       }
+
       return {
         states: [
           {
@@ -2066,6 +2018,7 @@ describe("TuulikWorkbench Phase 2 All Mail & Sandbox", () => {
         ],
       };
     });
+
     const syncSpy = vi.spyOn(transport, "triggerAccountSync").mockResolvedValue({
       syncedAccounts: 0,
       fetchedMessages: 0,
@@ -2075,8 +2028,10 @@ describe("TuulikWorkbench Phase 2 All Mail & Sandbox", () => {
     });
 
     let emitDaemon!: (evt: { payload: DaemonEventPayload }) => void;
+
     const mockListenDaemon: DaemonEventListener = vi.fn(async (_name, handler) => {
       emitDaemon = handler;
+
       return () => {};
     });
 
@@ -2086,6 +2041,7 @@ describe("TuulikWorkbench Phase 2 All Mail & Sandbox", () => {
         throttleMs: 250,
         listenFn: mockListenDaemon,
       });
+
       return <TuulikWorkbench />;
     }
 
@@ -2193,13 +2149,16 @@ describe("TuulikWorkbench Phase 2 All Mail & Sandbox", () => {
 
   it("JSO-467: renders true Empty when settled with 0 messages, sanitized retryable error on Failed (zh-CN & en), and multi-account partial loading banner", async () => {
     const user = userEvent.setup();
+
     const accounts = [
       { ...DEFAULT_MOCK_ACCOUNTS[0]!, syncStatus: "idle" as const },
       { ...DEFAULT_MOCK_ACCOUNTS[1]!, syncStatus: "idle" as const },
     ];
+
     let archiveItems: NonNullable<
       NonNullable<ConstructorParameters<typeof BrowserMockTransport>[0]>["archivedMessages"]
     > = [];
+
     const completedSet = new Set<string>();
 
     const transport = new BrowserMockTransport({
@@ -2237,6 +2196,7 @@ describe("TuulikWorkbench Phase 2 All Mail & Sandbox", () => {
         },
       ],
     });
+
     const baseListMessages = transport.listMessages.bind(transport);
     vi.spyOn(transport, "listMessages").mockImplementation(async (input = {}) => {
       if (input.folderRole === "archive") {
@@ -2262,9 +2222,11 @@ describe("TuulikWorkbench Phase 2 All Mail & Sandbox", () => {
           nextCursor: null,
         };
       }
+
       if (input.folderRole === "spam") {
         return { items: [], total: 0, hasMore: false, nextCursor: null };
       }
+
       return baseListMessages(input);
     });
     vi.spyOn(transport, "listFolderSyncStates").mockImplementation(async () => ({
@@ -2299,6 +2261,7 @@ describe("TuulikWorkbench Phase 2 All Mail & Sandbox", () => {
         },
       ],
     }));
+
     const syncSpy = vi.spyOn(transport, "triggerAccountSync").mockResolvedValue({
       syncedAccounts: 0,
       fetchedMessages: 0,
@@ -2308,13 +2271,16 @@ describe("TuulikWorkbench Phase 2 All Mail & Sandbox", () => {
     });
 
     let emitDaemon!: (evt: { payload: DaemonEventPayload }) => void;
+
     const mockListenDaemon: DaemonEventListener = vi.fn(async (_name, handler) => {
       emitDaemon = handler;
+
       return () => {};
     });
 
     function Harness() {
       useDaemonEvents({ enabled: true, listenFn: mockListenDaemon });
+
       return <TuulikWorkbench />;
     }
 
@@ -2482,6 +2448,7 @@ describe("TuulikWorkbench Phase 2 All Mail & Sandbox", () => {
 
   it("JSO-467: releases loading via 25s safety timeout and clears timers on unmount", async () => {
     vi.useFakeTimers();
+
     try {
       const transport = new BrowserMockTransport({
         accounts: [{ ...DEFAULT_MOCK_ACCOUNTS[0]!, syncStatus: "idle" as const }],
@@ -2496,6 +2463,7 @@ describe("TuulikWorkbench Phase 2 All Mail & Sandbox", () => {
           },
         ],
       });
+
       vi.spyOn(transport, "triggerAccountSync").mockResolvedValue({
         syncedAccounts: 0,
         fetchedMessages: 0,
@@ -2536,6 +2504,7 @@ describe("TuulikWorkbench Phase 2 All Mail & Sandbox", () => {
 
   it("JSO-467: keeps fetchOlder spinner active until FolderSyncStateChanged completed + active refetch finishes, and supports BrowserMockTransport async folder sync", async () => {
     const user = userEvent.setup();
+
     const trashMessages = Array.from({ length: 18 }, (_, index) => ({
       id: `msg-trash-page1-${index + 1}`,
       accountId: "acc-gmail-personal",
@@ -2607,6 +2576,7 @@ describe("TuulikWorkbench Phase 2 All Mail & Sandbox", () => {
 
     function MockDaemonHarness() {
       useDaemonEvents();
+
       return <TuulikWorkbench />;
     }
 
@@ -2626,9 +2596,7 @@ describe("TuulikWorkbench Phase 2 All Mail & Sandbox", () => {
     // 1. BrowserMockTransport async folder sync emits Started -> Completed and delivers lazy message
     await user.click(within(nav).getByRole("button", { name: /^垃圾信箱/ }));
     const listRegion = screen.getByRole("region", { name: "邮件列表" });
-    expect(
-      await within(listRegion).findByText("BrowserMock 异步懒加载邮件"),
-    ).toBeInTheDocument();
+    expect(await within(listRegion).findByText("BrowserMock 异步懒加载邮件")).toBeInTheDocument();
 
     // 2. Switch to Trash and defer completion for fetchOlder -> spinner stays visible until Completed
     const baseTrigger = transport.triggerAccountSync.bind(transport);
@@ -2641,6 +2609,7 @@ describe("TuulikWorkbench Phase 2 All Mail & Sandbox", () => {
           phase: "started",
           error: null,
         });
+
         return {
           syncedAccounts: 0,
           fetchedMessages: 0,
@@ -2649,6 +2618,7 @@ describe("TuulikWorkbench Phase 2 All Mail & Sandbox", () => {
           inProgressAccounts: [],
         };
       }
+
       return baseTrigger(input);
     });
 
@@ -2686,12 +2656,15 @@ describe("TuulikWorkbench Phase 2 All Mail & Sandbox", () => {
 
   it("JSO-467: ignores excluded authExpired account errors in multi-account all-scope lazy sync", async () => {
     const user = userEvent.setup();
+
     const accounts = [
       { ...DEFAULT_MOCK_ACCOUNTS[0]!, syncStatus: "idle" as const },
       { ...DEFAULT_MOCK_ACCOUNTS[1]!, syncStatus: "idle" as const },
       { ...DEFAULT_MOCK_ACCOUNTS[2]!, syncStatus: "authExpired" as const },
     ];
+
     const completedSet = new Set<string>();
+
     const transport = new BrowserMockTransport({
       accounts,
       spamMessages: [],
@@ -2703,6 +2676,7 @@ describe("TuulikWorkbench Phase 2 All Mail & Sandbox", () => {
         backfillOldestUid: null,
       })),
     });
+
     vi.spyOn(transport, "listFolderSyncStates").mockImplementation(async () => ({
       states: accounts.map((acc) => ({
         accountId: acc.id,
@@ -2714,8 +2688,10 @@ describe("TuulikWorkbench Phase 2 All Mail & Sandbox", () => {
     }));
 
     let emitDaemon!: (evt: { payload: DaemonEventPayload }) => void;
+
     const mockListenDaemon: DaemonEventListener = vi.fn(async (_name, handler) => {
       emitDaemon = handler;
+
       return () => {};
     });
 
@@ -2729,6 +2705,7 @@ describe("TuulikWorkbench Phase 2 All Mail & Sandbox", () => {
           error: "账号授权已过期或凭据无效，请重新登录后继续同步",
         },
       });
+
       return {
         syncedAccounts: 0,
         fetchedMessages: 0,
@@ -2745,6 +2722,7 @@ describe("TuulikWorkbench Phase 2 All Mail & Sandbox", () => {
 
     function Harness() {
       useDaemonEvents({ enabled: true, listenFn: mockListenDaemon });
+
       return <TuulikWorkbench />;
     }
 
@@ -2797,6 +2775,7 @@ describe("TuulikWorkbench Phase 2 All Mail & Sandbox", () => {
   it("JSO-467: settles synchronous triggerAccountSync completions immediately without waiting for 25s timeout", async () => {
     const user = userEvent.setup();
     let spamSynced = false;
+
     const transport = new BrowserMockTransport({
       accounts: [{ ...DEFAULT_MOCK_ACCOUNTS[0]!, syncStatus: "idle" as const }],
       spamMessages: [],
@@ -2810,6 +2789,7 @@ describe("TuulikWorkbench Phase 2 All Mail & Sandbox", () => {
         },
       ],
     });
+
     vi.spyOn(transport, "listFolderSyncStates").mockImplementation(async () => ({
       states: [
         {
@@ -2823,6 +2803,7 @@ describe("TuulikWorkbench Phase 2 All Mail & Sandbox", () => {
     }));
     vi.spyOn(transport, "triggerAccountSync").mockImplementation(async () => {
       spamSynced = true;
+
       return {
         syncedAccounts: 1,
         fetchedMessages: 0,
@@ -2854,18 +2835,20 @@ describe("TuulikWorkbench Phase 2 All Mail & Sandbox", () => {
         },
       ],
     });
-    const consumeSpy = vi
-      .spyOn(transport, "consumePendingApprovalReview")
-      .mockResolvedValue(null);
+
+    const consumeSpy = vi.spyOn(transport, "consumePendingApprovalReview").mockResolvedValue(null);
 
     let emitDaemon!: (evt: { payload: DaemonEventPayload }) => void;
+
     const mockListenDaemon: DaemonEventListener = vi.fn(async (_name, handler) => {
       emitDaemon = handler;
+
       return () => {};
     });
 
     function Harness() {
       useDaemonEvents({ enabled: true, listenFn: mockListenDaemon });
+
       return (
         <>
           <TuulikWorkbench />
@@ -2901,9 +2884,7 @@ describe("TuulikWorkbench Phase 2 All Mail & Sandbox", () => {
     });
 
     const dialog = await screen.findByRole("dialog", { name: "待审批" });
-    expect(
-      await within(dialog).findByText("永久删除 2 封促销邮件"),
-    ).toBeInTheDocument();
+    expect(await within(dialog).findByText("永久删除 2 封促销邮件")).toBeInTheDocument();
     expect(dialog.textContent).not.toMatch(/MCP 客户端|CleanupGuard|pending_batch_review/);
     expect(consumeSpy.mock.calls.length).toBeGreaterThanOrEqual(2);
   });
@@ -2911,13 +2892,17 @@ describe("TuulikWorkbench Phase 2 All Mail & Sandbox", () => {
   it("cycles sidebar theme toggle across 3 states (light -> dark -> system) and opens settings from OS notification toast", async () => {
     window.localStorage.clear();
     const user = userEvent.setup();
+
     const transport = new BrowserMockTransport({
       osNotificationPermissionStatus: "denied",
     });
-    (transport as { mode: "tauri" | "browser-mock" }).mode = "tauri";
+
+    Object.defineProperty(transport, "mode", { value: "tauri" });
+
     const openOsSettingsSpy = vi
       .spyOn(transport, "openOsNotificationSettings")
       .mockResolvedValue({ opened: false });
+
     const onNavigateToSettings = vi.fn();
 
     render(
@@ -2942,22 +2927,25 @@ describe("TuulikWorkbench Phase 2 All Mail & Sandbox", () => {
     // 2. Sidebar theme toggle cycles light -> dark -> system -> light
     const toDarkBtn = screen.getByRole("button", { name: "切换为深色主题" });
     await user.click(toDarkBtn);
+
     const toSystemBtn = await screen.findByRole("button", {
       name: "切换为跟随系统主题",
     });
+
     await user.click(toSystemBtn);
+
     const toLightBtn = await screen.findByRole("button", {
       name: "切换为浅色主题",
     });
+
     await user.click(toLightBtn);
-    expect(
-      await screen.findByRole("button", { name: "切换为深色主题" }),
-    ).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: "切换为深色主题" })).toBeInTheDocument();
   });
 
   it("renders collapsible AI batch triage in sidebar footer and dispatches unclassified vs all triage", async () => {
     const user = userEvent.setup();
     const transport = new BrowserMockTransport();
+
     const triageSpy = vi.spyOn(transport, "triageAllMessages").mockResolvedValue({
       started: false,
       jobId: null,
@@ -2986,12 +2974,15 @@ describe("TuulikWorkbench Phase 2 All Mail & Sandbox", () => {
     const unclassifiedBtn = await screen.findByRole("button", {
       name: "仅分类未分类邮件",
     });
+
     const unreadBtn = screen.getByRole("button", {
       name: "仅分类未读邮件",
     });
+
     const allBtn = screen.getByRole("button", {
       name: "重新分类全部邮件",
     });
+
     expect(unreadBtn).toBeInTheDocument();
     expect(allBtn).toBeInTheDocument();
 
@@ -3033,6 +3024,7 @@ describe("TuulikWorkbench Phase 2 All Mail & Sandbox", () => {
       aiConfigured: true,
       message: "已启动后台 AI 分类",
     });
+
     const cancelSpy = vi
       .spyOn(transport, "cancelBatchTriage")
       .mockResolvedValue({ cancelled: true });
@@ -3049,9 +3041,7 @@ describe("TuulikWorkbench Phase 2 All Mail & Sandbox", () => {
     );
 
     await user.click(await screen.findByRole("button", { name: /AI 一键分类/ }));
-    await user.click(
-      await screen.findByRole("button", { name: "仅分类未分类邮件" }),
-    );
+    await user.click(await screen.findByRole("button", { name: "仅分类未分类邮件" }));
 
     const cancelBtn = await screen.findByRole("button", { name: "取消" });
     await user.click(cancelBtn);

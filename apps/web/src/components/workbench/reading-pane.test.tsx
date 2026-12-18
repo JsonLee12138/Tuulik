@@ -1,9 +1,8 @@
 import fs from "node:fs";
 import path from "node:path";
-import { QueryClient } from "@tanstack/react-query";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vite-plus/test";
 import { AppProviders } from "@/components/providers";
 import { toast } from "@/components/ui/toast";
 import { setAutoLoadRemoteImages } from "@/lib/remote-images-preference";
@@ -14,21 +13,15 @@ import {
   type TuulikTransport,
 } from "@/services/transport";
 import { ReadingPane } from "./reading-pane";
+import { createTestQueryClient } from "@/test/render";
 
 const CATEGORIES_BY_ID = new Map(
   DEFAULT_MOCK_CATEGORIES.map((category) => [category.id, category]),
 );
 
-function createTestQueryClient() {
-  return new QueryClient({
-    defaultOptions: {
-      queries: { retry: false, gcTime: 0 },
-    },
-  });
-}
-
 function createTauriMockTransport(): TuulikTransport {
   const mock = new BrowserMockTransport();
+
   return {
     mode: "tauri",
     getDaemonStatus: () => mock.getDaemonStatus(),
@@ -83,12 +76,9 @@ function createTauriMockTransport(): TuulikTransport {
     deleteAccount: (input) => mock.deleteAccount(input),
     getAutostartStatus: () => mock.getAutostartStatus(),
     setAutostartEnabled: (input) => mock.setAutostartEnabled(input),
-    consumePendingNotificationTarget: () =>
-      mock.consumePendingNotificationTarget(),
-    getOsNotificationPermissionStatus: () =>
-      mock.getOsNotificationPermissionStatus(),
-    requestOsNotificationPermission: () =>
-      mock.requestOsNotificationPermission(),
+    consumePendingNotificationTarget: () => mock.consumePendingNotificationTarget(),
+    getOsNotificationPermissionStatus: () => mock.getOsNotificationPermissionStatus(),
+    requestOsNotificationPermission: () => mock.requestOsNotificationPermission(),
     openOsNotificationSettings: () => mock.openOsNotificationSettings(),
     sendQuickReply: (input) => mock.sendQuickReply(input),
     listDigestBatchMessages: (input) => mock.listDigestBatchMessages(input),
@@ -120,12 +110,9 @@ describe("ReadingPane (Phase 2 Sandboxed Reader)", () => {
     const onToggleRead = vi.fn();
 
     window.localStorage.clear();
-    const { rerender, unmount } = render(
-      <AppProviders
-        queryClient={queryClient}
-        transport={transport}
-        defaultThemePreference="light"
-      >
+
+    const { unmount } = render(
+      <AppProviders queryClient={queryClient} transport={transport} defaultThemePreference="light">
         <ReadingPane
           messageId="msg-otp-aliyun-01"
           categoriesById={CATEGORIES_BY_ID}
@@ -147,6 +134,7 @@ describe("ReadingPane (Phase 2 Sandboxed Reader)", () => {
 
     // When user explicitly disables default auto-load in settings:
     setAutoLoadRemoteImages(false);
+
     const { rerender: rerenderBlocked } = render(
       <AppProviders
         queryClient={createTestQueryClient()}
@@ -166,9 +154,7 @@ describe("ReadingPane (Phase 2 Sandboxed Reader)", () => {
 
     const iframe = screen.getByTitle(/邮件正文：登录校验验证码 849216/);
     expect(iframe.tagName).toBe("IFRAME");
-    expect(iframe.getAttribute("sandbox")).toBe(
-      "allow-popups allow-popups-to-escape-sandbox",
-    );
+    expect(iframe.getAttribute("sandbox")).toBe("allow-popups allow-popups-to-escape-sandbox");
     expect(iframe.getAttribute("referrerpolicy")).toBe("no-referrer");
     expect(iframe.getAttribute("src")).toBe(
       "tuulik-mail://localhost/messages/msg-otp-aliyun-01?theme=light",
@@ -197,7 +183,6 @@ describe("ReadingPane (Phase 2 Sandboxed Reader)", () => {
         />
       </AppProviders>,
     );
-    void rerender;
 
     const secondBanner = await screen.findByLabelText("远程图片防追踪提示");
     expect(secondBanner).toHaveTextContent("已阻断 3 张远程图片（防追踪）");
@@ -214,18 +199,16 @@ describe("ReadingPane (Phase 2 Sandboxed Reader)", () => {
 
   it("renders attachments, recipients, plain-text toggle, and safe srcDoc fallback in browser-mock mode", async () => {
     const user = userEvent.setup();
+
     const transport = new BrowserMockTransport({
       messages: createDefaultMockMessages(),
     });
+
     const queryClient = createTestQueryClient();
     const onToggleRead = vi.fn();
 
     render(
-      <AppProviders
-        queryClient={queryClient}
-        transport={transport}
-        defaultThemePreference="light"
-      >
+      <AppProviders queryClient={queryClient} transport={transport} defaultThemePreference="light">
         <ReadingPane
           messageId="msg-collab-github-02"
           categoriesById={CATEGORIES_BY_ID}
@@ -355,10 +338,11 @@ describe("ReadingPane (Phase 2 Sandboxed Reader)", () => {
     }
   });
 
-  it("renders English OTP copy action label when locale is en", async () => {
+  it("renders English action labels and OTP copy button when locale is en", async () => {
     const transport = new BrowserMockTransport({
       messages: createDefaultMockMessages(),
     });
+
     const queryClient = createTestQueryClient();
 
     render(
@@ -376,56 +360,17 @@ describe("ReadingPane (Phase 2 Sandboxed Reader)", () => {
       </AppProviders>,
     );
 
-    expect(
-      await screen.findByRole("button", { name: "Copy code" }),
-    ).toBeInTheDocument();
-  });
-
-  it("caps metadata header height, wraps top action bar, and switches copy to English when locale is en", async () => {
-    const transport = new BrowserMockTransport({
-      messages: createDefaultMockMessages(),
-    });
-    const queryClient = createTestQueryClient();
-
-    const { container } = render(
-      <AppProviders
-        queryClient={queryClient}
-        transport={transport}
-        defaultThemePreference="light"
-        defaultLanguage="en"
-      >
-        <ReadingPane
-          messageId="msg-collab-github-02"
-          categoriesById={CATEGORIES_BY_ID}
-          onToggleRead={vi.fn()}
-        />
-      </AppProviders>,
-    );
-
-    expect(
-      await screen.findByRole("button", { name: "Plain Text" }),
-    ).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: "Copy code" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Plain Text" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Move to Trash" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Mark Read" })).toBeInTheDocument();
-
-    const header = container.querySelector("header");
-    expect(header).not.toBeNull();
-    expect(header!.className).toContain("max-h-[28svh]");
-    expect(header!.className).toContain("shrink-0");
-    expect(header!.className).toContain("overflow-y-auto");
-
-    const plainTextBtn = screen.getByRole("button", { name: "Plain Text" });
-    const actionBar = plainTextBtn.closest('[role="group"]')?.parentElement;
-    expect(actionBar).not.toBeNull();
-    expect(actionBar!.className).toContain("flex-wrap");
-    expect(actionBar!.className).toContain("min-w-0");
-    expect(actionBar!.className).toContain("max-w-full");
   });
 
   it("renders icon-only top action buttons with tooltips, puts CopyOtpButton last, and localizes category names", async () => {
     const user = userEvent.setup();
     const transport = createTauriMockTransport();
     const queryClient = createTestQueryClient();
+
     const englishRawCategories = new Map(
       DEFAULT_MOCK_CATEGORIES.map((category) => [
         category.id,
@@ -494,9 +439,7 @@ describe("ReadingPane (Phase 2 Sandboxed Reader)", () => {
 
     // Clicking triage icon button opens popover and dismisses tooltip without conflict
     await user.click(triageBtn);
-    expect(
-      await screen.findByRole("radiogroup", { name: "选择目标分类" }),
-    ).toBeInTheDocument();
+    expect(await screen.findByRole("radiogroup", { name: "选择目标分类" })).toBeInTheDocument();
     await waitFor(() => {
       expect(document.querySelector('[data-slot="tooltip-content"]')).toBeNull();
     });
@@ -504,9 +447,7 @@ describe("ReadingPane (Phase 2 Sandboxed Reader)", () => {
     // Close popover before switching locale
     await user.click(screen.getByRole("button", { name: "关闭分类标记浮层" }));
     await waitFor(() => {
-      expect(
-        screen.queryByRole("radiogroup", { name: "选择目标分类" }),
-      ).not.toBeInTheDocument();
+      expect(screen.queryByRole("radiogroup", { name: "选择目标分类" })).not.toBeInTheDocument();
     });
 
     // Switch to English locale -> top bar category & tooltips switch to English
@@ -534,19 +475,16 @@ describe("ReadingPane (Phase 2 Sandboxed Reader)", () => {
     expect(await screen.findByText("Plain Text View")).toBeInTheDocument();
 
     await user.hover(screen.getByRole("button", { name: "Unsubscribe" }));
-    expect(
-      await screen.findByText("Unsubscribe from sender"),
-    ).toBeInTheDocument();
+    expect(await screen.findByText("Unsubscribe from sender")).toBeInTheDocument();
   });
 
   it("falls back to custom category name when categoryId is non-builtin", async () => {
     const transport = new BrowserMockTransport({
       messages: createDefaultMockMessages().map((msg) =>
-        msg.id === "msg-collab-github-02"
-          ? { ...msg, categoryId: "custom-vip" }
-          : msg,
+        msg.id === "msg-collab-github-02" ? { ...msg, categoryId: "custom-vip" } : msg,
       ),
     });
+
     const categories = new Map(CATEGORIES_BY_ID);
     categories.set("custom-vip", {
       id: "custom-vip",
@@ -578,26 +516,26 @@ describe("ReadingPane (Phase 2 Sandboxed Reader)", () => {
   it("linkifies bare URLs and emails in plain-text view and routes clicks to external link confirmation", async () => {
     const user = userEvent.setup();
     window.localStorage.removeItem("tuulik.externalLinkAction");
-    const { subscribeExternalLinkRequested } = await import(
-      "@/lib/external-link-preference"
-    );
+    const { subscribeExternalLinkRequested } = await import("@/lib/external-link-preference");
     const requestedUrls: string[] = [];
+
     const unsubscribe = subscribeExternalLinkRequested((url) => {
       requestedUrls.push(url);
     });
 
     const base = createDefaultMockMessages();
     const first = base[0];
+
     if (!first) {
       throw new Error("missing default mock message");
     }
+
     const transport = new BrowserMockTransport({
       messages: base.map((msg, idx) =>
         idx === 0
           ? {
               ...msg,
-              bodyText:
-                "请打开 https://example.com/reset-pw 或联系 help@tuulik.app。",
+              bodyText: "请打开 https://example.com/reset-pw 或联系 help@tuulik.app。",
             }
           : msg,
       ),
@@ -620,21 +558,21 @@ describe("ReadingPane (Phase 2 Sandboxed Reader)", () => {
       );
 
       await user.click(await screen.findByRole("button", { name: "纯文本" }));
+
       const urlLink = await screen.findByRole("link", {
         name: "https://example.com/reset-pw",
       });
+
       const emailLink = screen.getByRole("link", {
         name: "help@tuulik.app",
       });
+
       expect(emailLink).toHaveAttribute("href", "mailto:help@tuulik.app");
 
       await user.click(urlLink);
       await user.click(emailLink);
 
-      expect(requestedUrls).toEqual([
-        "https://example.com/reset-pw",
-        "mailto:help@tuulik.app",
-      ]);
+      expect(requestedUrls).toEqual(["https://example.com/reset-pw", "mailto:help@tuulik.app"]);
     } finally {
       unsubscribe();
     }

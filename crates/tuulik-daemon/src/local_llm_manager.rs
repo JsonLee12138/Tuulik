@@ -1453,19 +1453,18 @@ fn ensure_runtime_soname_links(runtime_dir: &Path) {
     }
 }
 
+#[cfg(unix)]
 fn set_executable_if_unix(path: &Path) {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        if let Ok(meta) = fs::metadata(path) {
-            let mut perms = meta.permissions();
-            perms.set_mode(0o755);
-            let _ = fs::set_permissions(path, perms);
-        }
+    use std::os::unix::fs::PermissionsExt;
+    if let Ok(meta) = fs::metadata(path) {
+        let mut perms = meta.permissions();
+        perms.set_mode(0o755);
+        let _ = fs::set_permissions(path, perms);
     }
-    #[cfg(not(unix))]
-    let _ = path;
 }
+
+#[cfg(not(unix))]
+const fn set_executable_if_unix(_path: &Path) {}
 
 fn extract_llama_runtime(
     archive_path: &Path,

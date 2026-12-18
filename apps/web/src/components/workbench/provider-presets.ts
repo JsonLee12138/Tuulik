@@ -1,4 +1,5 @@
 import { i18n } from "@/lib/i18n";
+import { isString } from "@/lib/utils";
 import type { AccountAuthMode, ProviderRegion } from "@/services/transport";
 
 export interface ProviderPreset {
@@ -127,9 +128,7 @@ export const PROVIDER_QUICK_PRESETS: ReadonlyArray<ProviderPreset> = [
   },
 ];
 
-export function getLocalizedProviderPresetCopy(
-  providerId: string,
-): LocalizedProviderPresetCopy {
+export function getLocalizedProviderPresetCopy(providerId: string): LocalizedProviderPresetCopy {
   switch (providerId) {
     case "gmail":
       return {
@@ -183,24 +182,19 @@ export function getProviderPresetById(
   if (!providerId) {
     return null;
   }
-  return (
-    PROVIDER_QUICK_PRESETS.find((preset) => preset.providerId === providerId) ?? null
-  );
+
+  return PROVIDER_QUICK_PRESETS.find((preset) => preset.providerId === providerId) ?? null;
 }
 
-const PRESET_DOMAIN_ALIASES: Record<string, ReadonlySet<string>> = {
-  gmail: new Set(["gmail.com", "googlemail.com"]),
-  outlook: new Set([
-    "outlook.com",
-    "hotmail.com",
-    "live.com",
-    "msn.com",
-    "office365.com",
-  ]),
-  qq: new Set(["qq.com", "foxmail.com"]),
-  netease_163: new Set(["163.com", "126.com", "yeah.net"]),
-  icloud: new Set(["icloud.com", "me.com", "mac.com"]),
-};
+const PRESET_DOMAIN_ALIASES = new Map<string, ReadonlySet<string>>(
+  Object.entries({
+    gmail: new Set(["gmail.com", "googlemail.com"]),
+    outlook: new Set(["outlook.com", "hotmail.com", "live.com", "msn.com", "office365.com"]),
+    qq: new Set(["qq.com", "foxmail.com"]),
+    netease_163: new Set(["163.com", "126.com", "yeah.net"]),
+    icloud: new Set(["icloud.com", "me.com", "mac.com"]),
+  }),
+);
 
 export function doesPresetMatchEmail(
   preset: ProviderPreset | null,
@@ -209,34 +203,43 @@ export function doesPresetMatchEmail(
   if (!preset) {
     return false;
   }
+
   const atIndex = normalizedEmail.lastIndexOf("@");
+
   if (atIndex < 0) {
     return true;
   }
+
   const domain = normalizedEmail.slice(atIndex + 1).trim();
+
   if (!domain || !domain.includes(".")) {
     return true;
   }
+
   if (preset.providerId === "custom") {
     return true;
   }
-  const aliases = PRESET_DOMAIN_ALIASES[preset.providerId];
+
+  const aliases = PRESET_DOMAIN_ALIASES.get(preset.providerId);
+
   return aliases ? aliases.has(domain) : domain === preset.domainHint;
 }
 
 export function getSafeHelpUrl(url: string | null | undefined): string | null {
-  if (!url || typeof url !== "string") {
+  if (!isString(url)) {
     return null;
   }
+
   const trimmed = url.trim();
+
   if (!trimmed) {
     return null;
   }
+
   try {
     const parsed = new URL(trimmed);
-    return parsed.protocol === "https:" || parsed.protocol === "http:"
-      ? parsed.toString()
-      : null;
+
+    return parsed.protocol === "https:" || parsed.protocol === "http:" ? parsed.toString() : null;
   } catch {
     return null;
   }
@@ -270,9 +273,7 @@ export function getSecretFieldCopy(
       label: i18n.t("dialogs:addAccount.secretFields.basicTls.label"),
       placeholder: i18n.t("dialogs:addAccount.secretFields.basicTls.placeholder"),
       guidanceTitle: i18n.t("dialogs:addAccount.secretFields.basicTls.guidanceTitle"),
-      guidanceText:
-        setupHint ||
-        i18n.t("dialogs:addAccount.secretFields.basicTls.guidanceText"),
+      guidanceText: setupHint || i18n.t("dialogs:addAccount.secretFields.basicTls.guidanceText"),
     };
   }
 
@@ -312,9 +313,7 @@ export function getSecretFieldCopy(
       label: i18n.t("dialogs:addAccount.secretFields.gmail.label"),
       placeholder: i18n.t("dialogs:addAccount.secretFields.gmail.placeholder"),
       guidanceTitle: i18n.t("dialogs:addAccount.secretFields.gmail.guidanceTitle"),
-      guidanceText:
-        setupHint ||
-        i18n.t("dialogs:addAccount.secretFields.gmail.guidanceText"),
+      guidanceText: setupHint || i18n.t("dialogs:addAccount.secretFields.gmail.guidanceText"),
     };
   }
 
@@ -323,9 +322,7 @@ export function getSecretFieldCopy(
       label: i18n.t("dialogs:addAccount.secretFields.outlook.label"),
       placeholder: i18n.t("dialogs:addAccount.secretFields.outlook.placeholder"),
       guidanceTitle: i18n.t("dialogs:addAccount.secretFields.outlook.guidanceTitle"),
-      guidanceText:
-        setupHint ||
-        i18n.t("dialogs:addAccount.secretFields.outlook.guidanceText"),
+      guidanceText: setupHint || i18n.t("dialogs:addAccount.secretFields.outlook.guidanceText"),
     };
   }
 
@@ -333,8 +330,6 @@ export function getSecretFieldCopy(
     label: i18n.t("dialogs:addAccount.secretFields.default.label"),
     placeholder: i18n.t("dialogs:addAccount.secretFields.default.placeholder"),
     guidanceTitle: i18n.t("dialogs:addAccount.secretFields.default.guidanceTitle"),
-    guidanceText:
-      setupHint ||
-      i18n.t("dialogs:addAccount.secretFields.default.guidanceText"),
+    guidanceText: setupHint || i18n.t("dialogs:addAccount.secretFields.default.guidanceText"),
   };
 }

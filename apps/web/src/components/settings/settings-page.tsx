@@ -35,10 +35,7 @@ import { useAnimatedIcon } from "@/hooks/use-animated-icon";
 import { shouldBlockGlobalShortcut } from "@/lib/keyboard-guard";
 import { cn } from "@/lib/utils";
 import { useAppUpdateStore } from "@/services/queries/app-update";
-import {
-  useAiRoutingStatus,
-  useDaemonStatus,
-} from "@/services/queries/workbench";
+import { useAiRoutingStatus, useDaemonStatus } from "@/services/queries/workbench";
 
 function SettingsNavIcon({
   tab,
@@ -99,9 +96,7 @@ function SettingsNavButton({
     >
       <SettingsNavIcon tab={item.id} iconProps={anim.iconProps} />
       <span className="truncate md:hidden">{item.shortLabel}</span>
-      <span className="hidden min-w-0 flex-1 truncate md:inline">
-        {item.label}
-      </span>
+      <span className="hidden min-w-0 flex-1 truncate md:inline">{item.label}</span>
       {hasUpdateDot && (
         <span
           className="size-1.5 shrink-0 rounded-full bg-primary"
@@ -119,11 +114,7 @@ export interface SettingsPageProps {
   onReturnToInbox: () => void;
 }
 
-export function SettingsPage({
-  activeTab,
-  onTabChange,
-  onReturnToInbox,
-}: SettingsPageProps) {
+export function SettingsPage({ activeTab, onTabChange, onReturnToInbox }: SettingsPageProps) {
   const { t } = useTranslation("settings");
   const aiRoutingQuery = useAiRoutingStatus({ enabled: activeTab === "ai" });
   const daemonQuery = useDaemonStatus({ enabled: activeTab === "rules" });
@@ -139,8 +130,10 @@ export function SettingsPage({
     const handleCaptureKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "Escape") {
         blockedOnCapture = false;
+
         return;
       }
+
       blockedOnCapture = shouldBlockGlobalShortcut(event.target);
     };
 
@@ -159,15 +152,18 @@ export function SettingsPage({
       ) {
         return;
       }
+
       if (wasBlocked || shouldBlockGlobalShortcut(event.target)) {
         return;
       }
+
       event.preventDefault();
       onReturnToInbox();
     };
 
     window.addEventListener("keydown", handleCaptureKeyDown, { capture: true });
     window.addEventListener("keydown", handleKeyDown);
+
     return () => {
       window.removeEventListener("keydown", handleCaptureKeyDown, {
         capture: true,
@@ -189,11 +185,7 @@ export function SettingsPage({
             {...returnIcon.triggerProps}
             className="h-8 shrink-0 gap-1.5 bg-background px-2.5 text-xs"
           >
-            <ArrowLeftIcon
-              size={14}
-              className="size-3.5"
-              {...returnIcon.iconProps}
-            />
+            <ArrowLeftIcon size={14} className="size-3.5" {...returnIcon.iconProps} />
             <span>{t("page.returnToInbox")}</span>
             <Kbd className="hidden h-4 px-1 text-[10px] sm:inline-flex">Esc</Kbd>
           </Button>
@@ -223,14 +215,10 @@ export function SettingsPage({
             className="flex gap-1 overflow-x-auto px-3 py-2 md:min-h-0 md:flex-1 md:flex-col md:gap-4 md:overflow-x-visible md:overflow-y-auto md:p-3"
           >
             {SETTINGS_TAB_GROUPS.map((group) => {
-              const groupItems = tabItems.filter(
-                (item) => item.group === group,
-              );
+              const groupItems = tabItems.filter((item) => item.group === group);
+
               return (
-                <div
-                  key={group}
-                  className="flex shrink-0 gap-1 md:flex-col md:gap-0.5"
-                >
+                <div key={group} className="flex shrink-0 gap-1 md:flex-col md:gap-0.5">
                   <p className="hidden px-3 pb-1 text-[10px] font-semibold tracking-wider text-muted-foreground/80 uppercase md:block">
                     {t(`navGroups.${group}`)}
                   </p>
@@ -276,9 +264,7 @@ export function SettingsPage({
             {activeTab === "acp" && <AcpSettingsPanel />}
             {activeTab === "mcp" && <McpSettingsPanel />}
             {activeTab === "notifications" && <NotificationPolicyPanel />}
-            {activeTab === "rules" && (
-              <RulesMemoryPanel daemonStatus={daemonQuery.data} />
-            )}
+            {activeTab === "rules" && <RulesMemoryPanel daemonStatus={daemonQuery.data} />}
             {activeTab === "analytics" && <AnalyticsDistillationPanel />}
           </div>
         </main>

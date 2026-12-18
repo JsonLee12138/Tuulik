@@ -1,9 +1,5 @@
 import { CodeHighlightNode, CodeNode } from "@lexical/code";
-import {
-  AutoLinkNode,
-  createLinkMatcherWithRegExp,
-  LinkNode,
-} from "@lexical/link";
+import { AutoLinkNode, createLinkMatcherWithRegExp, LinkNode } from "@lexical/link";
 import { ListItemNode, ListNode } from "@lexical/list";
 import {
   BOLD_ITALIC_STAR,
@@ -28,12 +24,7 @@ import {
 } from "@lexical/react/LexicalHorizontalRuleNode";
 import { HeadingNode, QuoteNode } from "@lexical/rich-text";
 import { TableCellNode, TableNode, TableRowNode } from "@lexical/table";
-import {
-  createCommand,
-  type EditorThemeClasses,
-  type Klass,
-  type LexicalNode,
-} from "lexical";
+import { createCommand, type EditorThemeClasses, type Klass, type LexicalNode } from "lexical";
 
 export type LexicalEditorMode = "email" | "prompt";
 
@@ -47,16 +38,20 @@ export function estimateProfileTokens(text: string): number {
   if (!text) {
     return 0;
   }
+
   let asciiBytes = 0;
   let nonAsciiTokens = 0;
+
   for (const ch of text) {
     const cp = ch.codePointAt(0) ?? 0;
+
     if (cp <= 0x7f) {
       asciiBytes += 1;
     } else {
       nonAsciiTokens += 2;
     }
   }
+
   return nonAsciiTokens + Math.ceil(asciiBytes / 4);
 }
 
@@ -71,9 +66,7 @@ export type EmailBlockType =
   | "quote"
   | "code";
 
-export const OPEN_LINK_EDITOR_COMMAND = createCommand<void>(
-  "TUULIK_OPEN_LINK_EDITOR_COMMAND",
-);
+export const OPEN_LINK_EDITOR_COMMAND = createCommand<void>("TUULIK_OPEN_LINK_EDITOR_COMMAND");
 
 export const EMAIL_EDITOR_THEME: EditorThemeClasses = {
   paragraph: "tuulik-lexical-paragraph",
@@ -134,11 +127,13 @@ const HR_MARKDOWN_TRANSFORMER: ElementTransformer = {
   regExp: /^(---|\*\*\*|___)\s?$/,
   replace: (parentNode, _1, _2, isImport) => {
     const line = $createHorizontalRuleNode();
+
     if (isImport || parentNode.getNextSibling() != null) {
       parentNode.replace(line);
     } else {
       parentNode.insertBefore(line);
     }
+
     line.selectNext();
   },
   type: "element",
@@ -174,27 +169,32 @@ export const PROMPT_MARKDOWN_TRANSFORMERS: Array<Transformer> = [
   INLINE_CODE,
 ];
 
-const SAFE_URL_PATTERN =
-  /^((https?:|mailto:|tel:)|[^a-z]*([a-z0-9-]+\.)+[a-z]{2,})/i;
+const SAFE_URL_PATTERN = /^((https?:|mailto:|tel:)|[^a-z]*([a-z0-9-]+\.)+[a-z]{2,})/i;
 const DANGEROUS_URL_PATTERN = /^\s*(javascript|vbscript|data):/i;
 
 export function sanitizeLinkUrl(raw: string): string | null {
   const trimmed = raw.trim();
+
   if (!trimmed) {
     return "";
   }
+
   if (DANGEROUS_URL_PATTERN.test(trimmed)) {
     return null;
   }
+
   if (/^(https?:|mailto:|tel:)/i.test(trimmed)) {
     return trimmed;
   }
+
   if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmed)) {
     return `mailto:${trimmed}`;
   }
+
   if (SAFE_URL_PATTERN.test(trimmed)) {
     return `https://${trimmed}`;
   }
+
   return null;
 }
 
@@ -202,6 +202,7 @@ export function validateUrl(url: string): boolean {
   if (DANGEROUS_URL_PATTERN.test(url)) {
     return false;
   }
+
   return /^(https?:|mailto:|tel:)/i.test(url.trim());
 }
 

@@ -42,6 +42,7 @@ import { useTuulikTransport } from "@/services/transport/context";
 
 function renderInlineMarkdownCode(text: string): ReactNode[] {
   const parts = text.split(/(`[^`]+`)/g);
+
   return parts.map((part, idx) => {
     if (part.startsWith("`") && part.endsWith("`") && part.length >= 2) {
       return (
@@ -53,6 +54,7 @@ function renderInlineMarkdownCode(text: string): ReactNode[] {
         </code>
       );
     }
+
     return <span key={idx}>{part}</span>;
   });
 }
@@ -74,6 +76,7 @@ function ReleaseNotesView({ notes, emptyLabel }: { notes: string; emptyLabel: st
       {lines.map((line, index) => {
         if (line.startsWith("### ") || line.startsWith("## ") || line.startsWith("# ")) {
           const heading = line.replace(/^#{1,3}\s+/, "");
+
           return (
             <h4
               key={index}
@@ -83,8 +86,10 @@ function ReleaseNotesView({ notes, emptyLabel }: { notes: string; emptyLabel: st
             </h4>
           );
         }
+
         if (line.startsWith("- ") || line.startsWith("* ")) {
           const item = line.slice(2).trim();
+
           return (
             <div key={index} className="flex items-start gap-2 pl-1">
               <span
@@ -95,6 +100,7 @@ function ReleaseNotesView({ notes, emptyLabel }: { notes: string; emptyLabel: st
             </div>
           );
         }
+
         return (
           <p key={index} className="text-muted-foreground">
             {renderInlineMarkdownCode(line)}
@@ -105,12 +111,9 @@ function ReleaseNotesView({ notes, emptyLabel }: { notes: string; emptyLabel: st
   );
 }
 
-function ReleaseSummaryHeader({
-  info,
-}: {
-  info: AppUpdateCheckDto;
-}) {
+function ReleaseSummaryHeader({ info }: { info: AppUpdateCheckDto }) {
   const { t } = useTranslation(["dialogs", "settings"]);
+
   const installKindLabel = t(`settings:general.updates.installKinds.${info.installKind}`, {
     defaultValue: info.installKind,
   });
@@ -208,6 +211,7 @@ export function AppUpdateDialog() {
       if (navigator.clipboard?.writeText) {
         await navigator.clipboard.writeText(command);
       }
+
       setCopiedCommand(true);
       toast.add({
         type: "success",
@@ -266,9 +270,7 @@ export function AppUpdateDialog() {
               <AlertTitle className="text-xs font-semibold">
                 {t("dialogs:appUpdate.titleError")}
               </AlertTitle>
-              <AlertDescription className="text-xs">
-                {uiState.message}
-              </AlertDescription>
+              <AlertDescription className="text-xs">{uiState.message}</AlertDescription>
             </Alert>
           )}
 
@@ -283,8 +285,8 @@ export function AppUpdateDialog() {
                   {t("dialogs:appUpdate.downloadingStatus")}
                 </span>
                 <span className="font-mono text-muted-foreground tabular-nums">
-                  {formatBytes(uiState.downloadedBytes)} /{" "}
-                  {formatBytes(uiState.totalBytes)} ({uiState.percent}%)
+                  {formatBytes(uiState.downloadedBytes)} / {formatBytes(uiState.totalBytes)} (
+                  {uiState.percent}%)
                 </span>
               </div>
               <Progress value={uiState.percent} />
@@ -304,21 +306,19 @@ export function AppUpdateDialog() {
             </div>
           )}
 
-          {activeInfo &&
-            uiState.phase !== "upToDate" &&
-            uiState.phase !== "checking" && (
-              <div className="space-y-1.5">
-                <p className="text-[11px] font-medium text-muted-foreground">
-                  {t("dialogs:appUpdate.changelogTitle")}
-                </p>
-                <ScrollArea className="h-44 rounded-lg border border-border bg-muted/20 p-3">
-                  <ReleaseNotesView
-                    notes={activeInfo.notes}
-                    emptyLabel={t("dialogs:appUpdate.changelogEmpty")}
-                  />
-                </ScrollArea>
-              </div>
-            )}
+          {activeInfo && uiState.phase !== "upToDate" && uiState.phase !== "checking" && (
+            <div className="space-y-1.5">
+              <p className="text-[11px] font-medium text-muted-foreground">
+                {t("dialogs:appUpdate.changelogTitle")}
+              </p>
+              <ScrollArea className="h-44 rounded-lg border border-border bg-muted/20 p-3">
+                <ReleaseNotesView
+                  notes={activeInfo.notes}
+                  emptyLabel={t("dialogs:appUpdate.changelogEmpty")}
+                />
+              </ScrollArea>
+            </div>
+          )}
 
           {activeInfo &&
             !activeInfo.canSelfUpdate &&
@@ -360,12 +360,7 @@ export function AppUpdateDialog() {
                 {t("dialogs:appUpdate.actions.skipVersion")}
               </Button>
               <div className="flex flex-wrap items-center gap-2">
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  onClick={closeAppUpdateDialog}
-                >
+                <Button type="button" variant="outline" size="sm" onClick={closeAppUpdateDialog}>
                   {t("dialogs:appUpdate.actions.later")}
                 </Button>
                 {uiState.info.canSelfUpdate ? (
@@ -399,8 +394,7 @@ export function AppUpdateDialog() {
                         type="button"
                         size="sm"
                         {...copyAnim.getTriggerProps({
-                          onClick: () =>
-                            void handleCopyCommand(uiState.info.upgradeCommand),
+                          onClick: () => void handleCopyCommand(uiState.info.upgradeCommand),
                         })}
                       >
                         {copiedCommand ? (
@@ -439,12 +433,7 @@ export function AppUpdateDialog() {
 
           {uiState.phase === "readyToInstall" && (
             <div className="ml-auto flex items-center gap-2">
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                onClick={closeAppUpdateDialog}
-              >
+              <Button type="button" variant="outline" size="sm" onClick={closeAppUpdateDialog}>
                 {t("dialogs:appUpdate.actions.later")}
               </Button>
               <Button
@@ -506,12 +495,7 @@ export function AppUpdateDialog() {
             uiState.phase === "checking" ||
             uiState.phase === "upToDate") && (
             <div className="ml-auto flex items-center gap-2">
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                onClick={closeAppUpdateDialog}
-              >
+              <Button type="button" variant="outline" size="sm" onClick={closeAppUpdateDialog}>
                 {t("dialogs:appUpdate.actions.close")}
               </Button>
               <Button
@@ -524,11 +508,7 @@ export function AppUpdateDialog() {
                   });
                 }}
               >
-                <RefreshCwIcon
-                  className="size-3.5"
-                  data-icon="inline-start"
-                  aria-hidden="true"
-                />
+                <RefreshCwIcon className="size-3.5" data-icon="inline-start" aria-hidden="true" />
                 <span>{t("dialogs:appUpdate.actions.checkAgain")}</span>
               </Button>
             </div>

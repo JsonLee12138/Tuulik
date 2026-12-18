@@ -1,11 +1,4 @@
-import {
-  memo,
-  useCallback,
-  useEffect,
-  useMemo,
-  useState,
-  type ReactNode,
-} from "react";
+import { memo, useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { $createCodeNode } from "@lexical/code";
 import {
@@ -89,26 +82,26 @@ function getDynamicTableOptions(
   t: TFunction<"composer">,
 ): SlashCommandOption[] {
   const match = queryString.match(/^([1-9]\d?)(?:\s*[xX*×]\s*([1-9]\d?))?$/);
+
   if (!match) {
     return [];
   }
+
   const rows = Math.min(10, Math.max(1, Number(match[1])));
   const cols = match[2] ? Math.min(10, Math.max(1, Number(match[2]))) : rows;
+
   return [
-    new SlashCommandOption(
-      t("modal.slashCommands.dynamicTableTitle", { rows, cols }),
-      {
-        description: t("modal.slashCommands.tableDesc"),
-        icon: <TableIcon className="size-4" aria-hidden="true" />,
-        keywords: ["table", "表格", `${rows}x${cols}`],
-        onSelect: () => {
-          editor.dispatchCommand(INSERT_TABLE_COMMAND, {
-            columns: String(cols),
-            rows: String(rows),
-          });
-        },
+    new SlashCommandOption(t("modal.slashCommands.dynamicTableTitle", { rows, cols }), {
+      description: t("modal.slashCommands.tableDesc"),
+      icon: <TableIcon className="size-4" aria-hidden="true" />,
+      keywords: ["table", "表格", `${rows}x${cols}`],
+      onSelect: () => {
+        editor.dispatchCommand(INSERT_TABLE_COMMAND, {
+          columns: String(cols),
+          rows: String(rows),
+        });
       },
-    ),
+    }),
   ];
 }
 
@@ -118,6 +111,7 @@ function getBaseSlashOptions(
   mode: LexicalEditorMode,
 ): SlashCommandOption[] {
   const isPromptMode = mode === "prompt";
+
   const applyAlignment = (format: ElementFormatType) => {
     editor.dispatchCommand(FORMAT_ELEMENT_COMMAND, format);
   };
@@ -130,6 +124,7 @@ function getBaseSlashOptions(
       onSelect: () => {
         editor.update(() => {
           const selection = $getSelection();
+
           if ($isRangeSelection(selection)) {
             $setBlocksType(selection, () => $createParagraphNode());
           }
@@ -144,6 +139,7 @@ function getBaseSlashOptions(
       onSelect: () => {
         editor.update(() => {
           const selection = $getSelection();
+
           if ($isRangeSelection(selection)) {
             $setBlocksType(selection, () => $createHeadingNode("h1"));
           }
@@ -158,6 +154,7 @@ function getBaseSlashOptions(
       onSelect: () => {
         editor.update(() => {
           const selection = $getSelection();
+
           if ($isRangeSelection(selection)) {
             $setBlocksType(selection, () => $createHeadingNode("h2"));
           }
@@ -172,6 +169,7 @@ function getBaseSlashOptions(
       onSelect: () => {
         editor.update(() => {
           const selection = $getSelection();
+
           if ($isRangeSelection(selection)) {
             $setBlocksType(selection, () => $createHeadingNode("h3"));
           }
@@ -204,6 +202,7 @@ function getBaseSlashOptions(
       onSelect: () => {
         editor.update(() => {
           const selection = $getSelection();
+
           if ($isRangeSelection(selection)) {
             $setBlocksType(selection, () => $createQuoteNode());
           }
@@ -218,6 +217,7 @@ function getBaseSlashOptions(
       onSelect: () => {
         editor.update(() => {
           const selection = $getSelection();
+
           if ($isRangeSelection(selection)) {
             if (selection.isCollapsed()) {
               $setBlocksType(selection, () => $createCodeNode());
@@ -227,6 +227,7 @@ function getBaseSlashOptions(
               selection.insertNodes([codeNode]);
               codeNode.selectEnd();
               const nextSelection = $getSelection();
+
               if ($isRangeSelection(nextSelection)) {
                 nextSelection.insertRawText(textContent);
               }
@@ -314,19 +315,15 @@ export const SlashCommandPlugin = memo(function SlashCommandPlugin({
     minLength: 0,
   });
 
-  const baseOptions = useMemo(
-    () => getBaseSlashOptions(editor, t, mode),
-    [editor, mode, t],
-  );
+  const baseOptions = useMemo(() => getBaseSlashOptions(editor, t, mode), [editor, mode, t]);
 
   const options = useMemo(() => {
     if (!queryString) {
       return baseOptions;
     }
-    const regex = new RegExp(
-      queryString.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"),
-      "i",
-    );
+
+    const regex = new RegExp(queryString.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i");
+
     return [
       ...(isPromptMode ? [] : getDynamicTableOptions(editor, queryString, t)),
       ...baseOptions.filter(
@@ -346,10 +343,12 @@ export const SlashCommandPlugin = memo(function SlashCommandPlugin({
     if (!isOpen) {
       return;
     }
+
     return editor.registerCommand(
       KEY_ESCAPE_COMMAND,
       (event) => {
         event?.stopPropagation();
+
         return false;
       },
       COMMAND_PRIORITY_HIGH,
@@ -386,9 +385,11 @@ export const SlashCommandPlugin = memo(function SlashCommandPlugin({
         { selectedIndex, selectOptionAndCleanUp, setHighlightedIndex },
       ) => {
         const container = anchorElementRef.current;
+
         if (!container || options.length === 0) {
           return null;
         }
+
         return createPortal(
           <div
             role="listbox"
@@ -398,6 +399,7 @@ export const SlashCommandPlugin = memo(function SlashCommandPlugin({
           >
             {options.map((option, index) => {
               const isSelected = selectedIndex === index;
+
               return (
                 <button
                   key={option.key}
@@ -413,9 +415,7 @@ export const SlashCommandPlugin = memo(function SlashCommandPlugin({
                   }}
                   className={cn(
                     "flex w-full items-center gap-2.5 rounded-md px-2 py-1.5 text-left text-xs transition-colors",
-                    isSelected
-                      ? "bg-accent text-accent-foreground"
-                      : "hover:bg-accent/60",
+                    isSelected ? "bg-accent text-accent-foreground" : "hover:bg-accent/60",
                   )}
                 >
                   <span className="flex size-7 shrink-0 items-center justify-center rounded border border-border/70 bg-background text-muted-foreground">

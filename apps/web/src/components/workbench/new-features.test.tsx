@@ -1,7 +1,7 @@
 import { QueryClient } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import { AppProviders } from "@/components/providers";
 import { EditAccountDialog } from "@/components/settings/edit-account-dialog";
 import { AccountsSettingsPanel } from "@/components/settings/accounts-settings-panel";
@@ -17,17 +17,7 @@ import { ComposeMailDialog } from "./compose-mail-dialog";
 import { ReadingPane } from "./reading-pane";
 import { ReauthorizeAccountDialog } from "./reauthorize-account-dialog";
 import { TuulikWorkbench } from "./tuulik-workbench";
-
-function createTestQueryClient() {
-  return new QueryClient({
-    defaultOptions: {
-      queries: {
-        retry: false,
-        gcTime: 0,
-      },
-    },
-  });
-}
+import { createTestQueryClient } from "@/test/render";
 
 afterEach(() => {
   resetBatchTriageStoreForTests();
@@ -57,9 +47,7 @@ describe("New Features Regression Coverage (Items #1 - #7)", () => {
       </AppProviders>,
     );
 
-    expect(
-      await screen.findByText(/AI 正在分类 42 \/ 120 封邮件/),
-    ).toBeInTheDocument();
+    expect(await screen.findByText(/AI 正在分类 42 \/ 120 封邮件/)).toBeInTheDocument();
     expect(screen.getByText("42/120")).toBeInTheDocument();
   });
 
@@ -93,13 +81,15 @@ describe("New Features Regression Coverage (Items #1 - #7)", () => {
     const toggleBtn = await screen.findByRole("button", {
       name: /当前显示未读数/,
     });
+
     expect(toggleBtn).toHaveAttribute("aria-pressed", "false");
 
     await user.click(toggleBtn);
     await waitFor(() => {
-      expect(
-        screen.getByRole("button", { name: /当前显示全部数量/ }),
-      ).toHaveAttribute("aria-pressed", "true");
+      expect(screen.getByRole("button", { name: /当前显示全部数量/ })).toHaveAttribute(
+        "aria-pressed",
+        "true",
+      );
     });
     expect(window.localStorage.getItem("tuulik.sidebarCountMode")).toBe("total");
     expect(await screen.findByText("25")).toBeInTheDocument();
@@ -127,9 +117,7 @@ describe("New Features Regression Coverage (Items #1 - #7)", () => {
       </AppProviders>,
     );
 
-    const toInput = await screen.findByPlaceholderText(
-      /输入邮箱后按 Enter 添加/,
-    );
+    const toInput = await screen.findByPlaceholderText(/输入邮箱后按 Enter 添加/);
     const senderCombo = screen.getByRole("combobox", { name: "发件账号" });
     expect(senderCombo.textContent).toContain(
       `${accounts[0]!.displayName} <${accounts[0]!.email}>`,
@@ -149,11 +137,16 @@ describe("New Features Regression Coverage (Items #1 - #7)", () => {
     const editorBox = screen.getByRole("textbox", {
       name: /在此输入邮件正文/,
     });
+
     expect(editorBox).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "加粗" })).toBeInTheDocument();
 
-    const fileInput = document.querySelector('input[type="file"]') as HTMLInputElement;
-    expect(fileInput).not.toBeNull();
+    const fileInput = document.querySelector('input[type="file"]');
+
+    if (!(fileInput instanceof HTMLInputElement)) {
+      throw new Error("Expected file input element");
+    }
+
     await user.upload(
       fileInput,
       new File(["report body"], "weekly-report.txt", { type: "text/plain" }),
@@ -242,13 +235,13 @@ describe("New Features Regression Coverage (Items #1 - #7)", () => {
     const msgs = await transport.listMessages({ limit: 10 });
     const msgWithAtt = msgs.items.find((m) => m.hasAttachments) ?? msgs.items[0]!;
     const detail = await transport.getMessageDetail({ messageId: msgWithAtt.id });
+
     if (detail.attachments.length === 0) {
       return;
     }
+
     const downloadSpy = vi.spyOn(transport, "downloadMessageAttachment");
-    const createObjectUrlSpy = vi
-      .spyOn(URL, "createObjectURL")
-      .mockReturnValue("blob:mock-att");
+    const createObjectUrlSpy = vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:mock-att");
     const revokeSpy = vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
 
     render(
@@ -257,18 +250,16 @@ describe("New Features Regression Coverage (Items #1 - #7)", () => {
         transport={transport}
         defaultThemePreference="light"
       >
-        <ReadingPane
-          messageId={detail.id}
-          categoriesById={new Map()}
-          onToggleRead={vi.fn()}
-        />
+        <ReadingPane messageId={detail.id} categoriesById={new Map()} onToggleRead={vi.fn()} />
       </AppProviders>,
     );
 
     const firstAtt = detail.attachments[0]!;
+
     const attBtn = await screen.findByRole("button", {
       name: firstAtt.filename,
     });
+
     await user.click(attBtn);
 
     await waitFor(() => {
@@ -295,11 +286,7 @@ describe("New Features Regression Coverage (Items #1 - #7)", () => {
         transport={transport}
         defaultThemePreference="light"
       >
-        <EditAccountDialog
-          account={target}
-          open
-          onOpenChange={vi.fn()}
-        />
+        <EditAccountDialog account={target} open onOpenChange={vi.fn()} />
       </AppProviders>,
     );
 
@@ -338,10 +325,9 @@ describe("New Features Regression Coverage (Items #1 - #7)", () => {
     const editBtn = await screen.findByRole("button", {
       name: `编辑账号：${first.email}`,
     });
+
     await user.click(editBtn);
-    expect(
-      await screen.findByRole("dialog", { name: "编辑邮箱配置" }),
-    ).toBeInTheDocument();
+    expect(await screen.findByRole("dialog", { name: "编辑邮箱配置" })).toBeInTheDocument();
     unmount();
 
     render(
@@ -356,9 +342,11 @@ describe("New Features Regression Coverage (Items #1 - #7)", () => {
 
     const subRow = await screen.findByText(first.email);
     fireEvent.contextMenu(subRow);
+
     const ctxEdit = await screen.findByRole("menuitem", {
       name: "编辑邮箱配置",
     });
+
     await user.click(ctxEdit);
     const dialog = await screen.findByRole("dialog", { name: "编辑邮箱配置" });
     expect(within(dialog).getByDisplayValue(first.email)).toBeDisabled();
@@ -367,6 +355,7 @@ describe("New Features Regression Coverage (Items #1 - #7)", () => {
   it("disambiguates sender options with provider label when accounts share the same email", async () => {
     const user = userEvent.setup();
     const transport = new BrowserMockTransport();
+
     const sharedAccounts = [
       {
         id: "acc-shared-gmail",
@@ -461,9 +450,7 @@ describe("New Features Regression Coverage (Items #1 - #7)", () => {
     });
 
     // Backend-locked accountId + outlook providerId for OAuth login.
-    await user.click(
-      within(dialog).getByRole("button", { name: "使用浏览器授权登录" }),
-    );
+    await user.click(within(dialog).getByRole("button", { name: "使用浏览器授权登录" }));
     await waitFor(() => {
       expect(oauthSpy).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -507,32 +494,32 @@ describe("New Features Regression Coverage (Items #1 - #7)", () => {
         lastSyncAt: null,
       },
     ];
+
     const transport = new BrowserMockTransport({ accounts: sharedAccounts });
+
     const queryClient = new QueryClient({
       defaultOptions: { queries: { retry: false } },
     });
+
     queryClient.setQueryData(tuulikQueryKeys.accounts(), sharedAccounts);
 
-    let capturedHandler:
-      | Parameters<DaemonEventListener>[1]
-      | undefined;
+    let capturedHandler: Parameters<DaemonEventListener>[1] | undefined;
+
     const mockListen: DaemonEventListener = async (_eventName, handler) => {
       capturedHandler = handler;
+
       return () => {};
     };
 
     function DaemonEventsHarness() {
       useAccounts();
       useDaemonEvents({ enabled: true, listenFn: mockListen });
+
       return null;
     }
 
     render(
-      <AppProviders
-        queryClient={queryClient}
-        transport={transport}
-        defaultThemePreference="light"
-      >
+      <AppProviders queryClient={queryClient} transport={transport} defaultThemePreference="light">
         <DaemonEventsHarness />
       </AppProviders>,
     );
@@ -553,33 +540,26 @@ describe("New Features Regression Coverage (Items #1 - #7)", () => {
       });
     });
 
-    const updated = queryClient.getQueryData<AccountSummary[]>(
-      tuulikQueryKeys.accounts(),
-    );
-    expect(updated?.find((a) => a.id === "acc-gmail-1")?.syncStatus).toBe(
-      "authExpired",
-    );
-    expect(updated?.find((a) => a.id === "acc-outlook-1")?.syncStatus).toBe(
-      "idle",
-    );
-    expect(
-      await screen.findByText("lijunsong2@gmail.com (Gmail) 登录已过期"),
-    ).toBeInTheDocument();
+    const updated = queryClient.getQueryData<AccountSummary[]>(tuulikQueryKeys.accounts());
+    expect(updated?.find((a) => a.id === "acc-gmail-1")?.syncStatus).toBe("authExpired");
+    expect(updated?.find((a) => a.id === "acc-outlook-1")?.syncStatus).toBe("idle");
+    expect(await screen.findByText("lijunsong2@gmail.com (Gmail) 登录已过期")).toBeInTheDocument();
   });
 
   it("shows warning toast with error reason instead of success when batch triage finishes with failures", async () => {
     const transport = new BrowserMockTransport();
-    let capturedHandler:
-      | Parameters<DaemonEventListener>[1]
-      | undefined;
+    let capturedHandler: Parameters<DaemonEventListener>[1] | undefined;
+
     const mockListen: DaemonEventListener = async (_eventName, handler) => {
       capturedHandler = handler;
+
       return () => {};
     };
 
     function DaemonEventsHarness() {
       useBatchTriage();
       useDaemonEvents({ enabled: true, listenFn: mockListen });
+
       return null;
     }
 
@@ -614,9 +594,7 @@ describe("New Features Regression Coverage (Items #1 - #7)", () => {
     });
 
     expect(await screen.findByText("AI 批量分类部分失败")).toBeInTheDocument();
-    expect(
-      await screen.findByText(/原因：provider output truncated/),
-    ).toBeInTheDocument();
+    expect(await screen.findByText(/原因：provider output truncated/)).toBeInTheDocument();
     expect(screen.queryByText("AI 批量分类完成")).not.toBeInTheDocument();
   });
 });

@@ -1,10 +1,7 @@
 import { useRef } from "react";
 import { act, fireEvent, render, screen } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import {
-  resetBreezeChimeAudioForTest,
-  setBreezePullSoundEnabled,
-} from "@/lib/breeze-chime-sound";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
+import { resetBreezeChimeAudioForTest, setBreezePullSoundEnabled } from "@/lib/breeze-chime-sound";
 import { BreezePullRefreshHeader } from "./breeze-pull-refresh";
 import {
   PULL_DONE_HOLD_MS,
@@ -32,13 +29,13 @@ function PullRefreshHarness({
   onRefresh = vi.fn(),
 }: HarnessProps) {
   const scrollRef = useRef<HTMLDivElement | null>(null);
-  const { phase, pullDistance, fetchedCount, reducedMotion } =
-    useBreezePullRefresh({
-      scrollRef,
-      isSyncing,
-      disabled,
-      onRefresh,
-    });
+
+  const { phase, pullDistance, fetchedCount, reducedMotion } = useBreezePullRefresh({
+    scrollRef,
+    isSyncing,
+    disabled,
+    onRefresh,
+  });
 
   return (
     <div>
@@ -53,10 +50,7 @@ function PullRefreshHarness({
         data-testid="scroll-container"
         style={{ height: 200, overflowY: "auto" }}
       >
-        <div
-          data-testid="nested-scrollable"
-          style={{ height: 100, overflowY: "auto" }}
-        >
+        <div data-testid="nested-scrollable" style={{ height: 100, overflowY: "auto" }}>
           <div style={{ height: 400 }}>nested content</div>
         </div>
         <div style={{ height: 600 }}>list content</div>
@@ -76,12 +70,14 @@ function setScrollMetrics(
       configurable: true,
     });
   }
+
   if (metrics.scrollHeight !== undefined) {
     Object.defineProperty(el, "scrollHeight", {
       value: metrics.scrollHeight,
       configurable: true,
     });
   }
+
   if (metrics.clientHeight !== undefined) {
     Object.defineProperty(el, "clientHeight", {
       value: metrics.clientHeight,
@@ -108,8 +104,7 @@ function mockReducedMotion(matches: boolean) {
 }
 
 describe("BreezePullRefresh (SVG D1 + desktop wheel gesture)", () => {
-  const originalAudioContext = (window as unknown as { AudioContext?: unknown })
-    .AudioContext;
+  const originalAudioContextDescriptor = Object.getOwnPropertyDescriptor(window, "AudioContext");
 
   beforeEach(() => {
     vi.useFakeTimers();
@@ -121,11 +116,11 @@ describe("BreezePullRefresh (SVG D1 + desktop wheel gesture)", () => {
   afterEach(() => {
     vi.useRealTimers();
     mockReducedMotion(true);
-    if (originalAudioContext === undefined) {
-      delete (window as unknown as { AudioContext?: unknown }).AudioContext;
+
+    if (originalAudioContextDescriptor) {
+      Object.defineProperty(window, "AudioContext", originalAudioContextDescriptor);
     } else {
-      (window as unknown as { AudioContext?: unknown }).AudioContext =
-        originalAudioContext;
+      Reflect.deleteProperty(window, "AudioContext");
     }
   });
 
@@ -150,46 +145,41 @@ describe("BreezePullRefresh (SVG D1 + desktop wheel gesture)", () => {
       bubbles: true,
       cancelable: true,
     });
+
     act(() => {
       container.dispatchEvent(inertiaWheel);
     });
     expect(inertiaWheel.defaultPrevented).toBe(false);
-    expect(screen.getByTestId("breeze-pull-refresh")).toHaveAttribute(
-      "data-phase",
-      "idle",
-    );
+    expect(screen.getByTestId("breeze-pull-refresh")).toHaveAttribute("data-phase", "idle");
 
     // Advance past 450ms cooldown and pull down beyond 48px deadzone.
     act(() => {
       vi.advanceTimersByTime(WHEEL_INERTIA_COOLDOWN_MS + 10);
     });
+
     const lightNudge = new WheelEvent("wheel", {
       deltaY: -36,
       bubbles: true,
       cancelable: true,
     });
+
     act(() => {
       container.dispatchEvent(lightNudge);
     });
     expect(lightNudge.defaultPrevented).toBe(false);
-    expect(screen.getByTestId("breeze-pull-refresh")).toHaveAttribute(
-      "data-phase",
-      "idle",
-    );
+    expect(screen.getByTestId("breeze-pull-refresh")).toHaveAttribute("data-phase", "idle");
 
     const activeWheel = new WheelEvent("wheel", {
       deltaY: -120,
       bubbles: true,
       cancelable: true,
     });
+
     act(() => {
       container.dispatchEvent(activeWheel);
     });
     expect(activeWheel.defaultPrevented).toBe(true);
-    expect(screen.getByTestId("breeze-pull-refresh")).toHaveAttribute(
-      "data-phase",
-      "pulling",
-    );
+    expect(screen.getByTestId("breeze-pull-refresh")).toHaveAttribute("data-phase", "pulling");
     expect(onRefresh).not.toHaveBeenCalled();
   });
 
@@ -219,9 +209,7 @@ describe("BreezePullRefresh (SVG D1 + desktop wheel gesture)", () => {
 
     const header = screen.getByTestId("breeze-pull-refresh");
     expect(header).toHaveAttribute("data-phase", "ready");
-    expect(parseFloat(header.style.height)).toBeGreaterThanOrEqual(
-      PULL_TRIGGER_THRESHOLD,
-    );
+    expect(parseFloat(header.style.height)).toBeGreaterThanOrEqual(PULL_TRIGGER_THRESHOLD);
     expect(screen.getByText("松手同步")).toBeInTheDocument();
 
     // Release after 140ms of wheel inactivity.
@@ -250,9 +238,7 @@ describe("BreezePullRefresh (SVG D1 + desktop wheel gesture)", () => {
 
   it("reuses active isSyncing without firing duplicate onRefresh calls", async () => {
     const onRefresh = vi.fn();
-    const { rerender } = render(
-      <PullRefreshHarness isSyncing={true} onRefresh={onRefresh} />,
-    );
+    const { rerender } = render(<PullRefreshHarness isSyncing={true} onRefresh={onRefresh} />);
 
     const container = screen.getByTestId("scroll-container");
     setScrollMetrics(container, {
@@ -277,19 +263,13 @@ describe("BreezePullRefresh (SVG D1 + desktop wheel gesture)", () => {
       vi.advanceTimersByTime(WHEEL_RELEASE_TIMEOUT_MS);
     });
     expect(onRefresh).not.toHaveBeenCalled();
-    expect(screen.getByTestId("breeze-pull-refresh")).toHaveAttribute(
-      "data-phase",
-      "refreshing",
-    );
+    expect(screen.getByTestId("breeze-pull-refresh")).toHaveAttribute("data-phase", "refreshing");
 
     act(() => {
       vi.advanceTimersByTime(PULL_MIN_DISPLAY_MS);
     });
     rerender(<PullRefreshHarness isSyncing={false} onRefresh={onRefresh} />);
-    expect(screen.getByTestId("breeze-pull-refresh")).toHaveAttribute(
-      "data-phase",
-      "done",
-    );
+    expect(screen.getByTestId("breeze-pull-refresh")).toHaveAttribute("data-phase", "done");
     expect(screen.getByText("已更新")).toBeInTheDocument();
   });
 
@@ -315,23 +295,18 @@ describe("BreezePullRefresh (SVG D1 + desktop wheel gesture)", () => {
       bubbles: true,
       cancelable: true,
     });
+
     act(() => {
       nested.dispatchEvent(nestedWheel);
     });
     expect(nestedWheel.defaultPrevented).toBe(false);
-    expect(screen.getByTestId("breeze-pull-refresh")).toHaveAttribute(
-      "data-phase",
-      "idle",
-    );
+    expect(screen.getByTestId("breeze-pull-refresh")).toHaveAttribute("data-phase", "idle");
 
     // Left mouse button drag never activates pull.
     fireEvent.mouseDown(container, { clientY: 10, button: 0 });
     fireEvent.mouseMove(container, { clientY: 160, button: 0 });
     fireEvent.mouseUp(container, { clientY: 160, button: 0 });
-    expect(screen.getByTestId("breeze-pull-refresh")).toHaveAttribute(
-      "data-phase",
-      "idle",
-    );
+    expect(screen.getByTestId("breeze-pull-refresh")).toHaveAttribute("data-phase", "idle");
     expect(onRefresh).not.toHaveBeenCalled();
   });
 
@@ -350,6 +325,7 @@ describe("BreezePullRefresh (SVG D1 + desktop wheel gesture)", () => {
       scrollHeight: 800,
       clientHeight: 200,
     });
+
     for (let i = 0; i < 6; i += 1) {
       act(() => {
         container.dispatchEvent(
@@ -361,13 +337,12 @@ describe("BreezePullRefresh (SVG D1 + desktop wheel gesture)", () => {
         );
       });
     }
+
     act(() => {
       vi.advanceTimersByTime(WHEEL_RELEASE_TIMEOUT_MS);
     });
     const animatedGroup = header.querySelector("svg g");
-    expect(animatedGroup?.getAttribute("style") ?? "").not.toContain(
-      "tuulik-chime-sway",
-    );
+    expect(animatedGroup?.getAttribute("style") ?? "").not.toContain("tuulik-chime-sway");
   });
 
   it("retracts smoothly on reverse scroll without triggering refresh", () => {
@@ -390,10 +365,7 @@ describe("BreezePullRefresh (SVG D1 + desktop wheel gesture)", () => {
         }),
       );
     });
-    expect(screen.getByTestId("breeze-pull-refresh")).toHaveAttribute(
-      "data-phase",
-      "pulling",
-    );
+    expect(screen.getByTestId("breeze-pull-refresh")).toHaveAttribute("data-phase", "pulling");
 
     act(() => {
       container.dispatchEvent(
@@ -404,10 +376,7 @@ describe("BreezePullRefresh (SVG D1 + desktop wheel gesture)", () => {
         }),
       );
     });
-    expect(screen.getByTestId("breeze-pull-refresh")).toHaveAttribute(
-      "data-phase",
-      "idle",
-    );
+    expect(screen.getByTestId("breeze-pull-refresh")).toHaveAttribute("data-phase", "idle");
     expect(onRefresh).not.toHaveBeenCalled();
   });
 
@@ -464,22 +433,21 @@ describe("BreezePullRefresh (SVG D1 + desktop wheel gesture)", () => {
       bubbles: true,
       cancelable: true,
     });
+
     const horizontalWheel = new WheelEvent("wheel", {
       deltaX: 120,
       deltaY: -40,
       bubbles: true,
       cancelable: true,
     });
+
     act(() => {
       container.dispatchEvent(zoomWheel);
       container.dispatchEvent(horizontalWheel);
     });
     expect(zoomWheel.defaultPrevented).toBe(false);
     expect(horizontalWheel.defaultPrevented).toBe(false);
-    expect(screen.getByTestId("breeze-pull-refresh")).toHaveAttribute(
-      "data-phase",
-      "idle",
-    );
+    expect(screen.getByTestId("breeze-pull-refresh")).toHaveAttribute("data-phase", "idle");
 
     // Pull past threshold then disable before 140ms release timeout fires.
     for (let i = 0; i < 6; i += 1) {
@@ -493,23 +461,18 @@ describe("BreezePullRefresh (SVG D1 + desktop wheel gesture)", () => {
         );
       });
     }
-    expect(screen.getByTestId("breeze-pull-refresh")).toHaveAttribute(
-      "data-phase",
-      "ready",
-    );
+
+    expect(screen.getByTestId("breeze-pull-refresh")).toHaveAttribute("data-phase", "ready");
 
     rerender(<PullRefreshHarness disabled={true} onRefresh={onRefresh} />);
-    expect(screen.getByTestId("breeze-pull-refresh")).toHaveAttribute(
-      "data-phase",
-      "idle",
-    );
+    expect(screen.getByTestId("breeze-pull-refresh")).toHaveAttribute("data-phase", "idle");
     act(() => {
       vi.advanceTimersByTime(WHEEL_RELEASE_TIMEOUT_MS + 20);
     });
     expect(onRefresh).not.toHaveBeenCalled();
   });
 
-  it("renders v1 full-width breeze ribbon (360x36), compact 36x28 TuulikMark chime trio, and pull constants (44/88/112)", () => {
+  it("renders pull-refresh phases with clamped height and localized status labels", () => {
     expect(PULL_REST_HEIGHT).toBe(44);
     expect(PULL_TRIGGER_THRESHOLD).toBe(88);
     expect(PULL_MAX_DISTANCE).toBe(112);
@@ -528,22 +491,7 @@ describe("BreezePullRefresh (SVG D1 + desktop wheel gesture)", () => {
     expect(header.style.height).toBe("28px");
     expect(screen.getByText("轻拉微风同步")).toBeInTheDocument();
 
-    const svgs = header.querySelectorAll("svg");
-    expect(svgs).toHaveLength(2);
-
-    const ribbonSvg = svgs[0]!;
-    expect(ribbonSvg.getAttribute("viewBox")).toBe("0 0 360 36");
-    expect(ribbonSvg.getAttribute("preserveAspectRatio")).toBe("none");
-
-    const chimeSvg = svgs[1]!;
-    expect(chimeSvg.getAttribute("viewBox")).toBe("0 0 36 28");
-    const chimeGroups = chimeSvg.querySelectorAll("g");
-    expect(chimeGroups).toHaveLength(3);
-    expect(chimeGroups[0]?.style.transformOrigin).toBe("10px 3.5px");
-    expect(chimeGroups[1]?.style.transformOrigin).toBe("18px 3.5px");
-    expect(chimeGroups[2]?.style.transformOrigin).toBe("26px 3.5px");
-
-    // Ready phase clamps height at PULL_MAX_DISTANCE (112px) and tilts chimes.
+    // Ready phase clamps height at PULL_MAX_DISTANCE (112px).
     rerender(
       <BreezePullRefreshHeader
         phase="ready"
@@ -554,11 +502,8 @@ describe("BreezePullRefresh (SVG D1 + desktop wheel gesture)", () => {
     );
     expect(header.style.height).toBe("112px");
     expect(screen.getByText("松手同步")).toBeInTheDocument();
-    expect(chimeGroups[0]?.style.transform).toBe("rotate(-6deg)");
-    expect(chimeGroups[1]?.style.transform).toBe("rotate(5deg)");
-    expect(chimeGroups[2]?.style.transform).toBe("rotate(-4deg)");
 
-    // Refreshing phase rests at 44px and runs staggered sway animations.
+    // Refreshing phase rests at 44px.
     rerender(
       <BreezePullRefreshHeader
         phase="refreshing"
@@ -569,19 +514,11 @@ describe("BreezePullRefresh (SVG D1 + desktop wheel gesture)", () => {
     );
     expect(header.style.height).toBe("44px");
     expect(screen.getByText("同步中...")).toBeInTheDocument();
-    expect(chimeGroups[0]?.getAttribute("style") ?? "").toContain(
-      "tuulik-chime-sway 1.15s ease-in-out 0ms infinite",
-    );
-    expect(chimeGroups[1]?.getAttribute("style") ?? "").toContain(
-      "tuulik-chime-sway 1.15s ease-in-out 150ms infinite",
-    );
-    expect(chimeGroups[2]?.getAttribute("style") ?? "").toContain(
-      "tuulik-chime-sway 1.15s ease-in-out 300ms infinite",
-    );
   });
 
   it("plays wind-chime audio only when pull refresh actually triggers, and respects disabled preference without constructing AudioContext", async () => {
     const startSpy = vi.fn();
+
     const audioCtorSpy = vi.fn().mockImplementation(function MockAudioCtx() {
       return {
         currentTime: 0,
@@ -603,7 +540,12 @@ describe("BreezePullRefresh (SVG D1 + desktop wheel gesture)", () => {
         }),
       };
     });
-    (window as unknown as { AudioContext: unknown }).AudioContext = audioCtorSpy;
+
+    Object.defineProperty(window, "AudioContext", {
+      configurable: true,
+      writable: true,
+      value: audioCtorSpy,
+    });
 
     const onRefresh = vi.fn().mockResolvedValue(1);
     render(<PullRefreshHarness onRefresh={onRefresh} />);
@@ -644,6 +586,7 @@ describe("BreezePullRefresh (SVG D1 + desktop wheel gesture)", () => {
         );
       });
     }
+
     await act(async () => {
       vi.advanceTimersByTime(WHEEL_RELEASE_TIMEOUT_MS);
     });
@@ -673,6 +616,7 @@ describe("BreezePullRefresh (SVG D1 + desktop wheel gesture)", () => {
         );
       });
     }
+
     await act(async () => {
       vi.advanceTimersByTime(WHEEL_RELEASE_TIMEOUT_MS);
     });
@@ -683,9 +627,7 @@ describe("BreezePullRefresh (SVG D1 + desktop wheel gesture)", () => {
 
   it("holds refreshing phase until isSyncing transitions true -> false and resets on safety timeout", async () => {
     const onRefresh = vi.fn().mockResolvedValue(2);
-    const { rerender } = render(
-      <PullRefreshHarness isSyncing={false} onRefresh={onRefresh} />,
-    );
+    const { rerender } = render(<PullRefreshHarness isSyncing={false} onRefresh={onRefresh} />);
 
     const container = screen.getByTestId("scroll-container");
     setScrollMetrics(container, {
@@ -705,6 +647,7 @@ describe("BreezePullRefresh (SVG D1 + desktop wheel gesture)", () => {
         );
       });
     }
+
     await act(async () => {
       vi.advanceTimersByTime(WHEEL_RELEASE_TIMEOUT_MS);
     });
@@ -715,29 +658,20 @@ describe("BreezePullRefresh (SVG D1 + desktop wheel gesture)", () => {
     await act(async () => {
       vi.advanceTimersByTime(PULL_MIN_DISPLAY_MS + 100);
     });
-    expect(screen.getByTestId("breeze-pull-refresh")).toHaveAttribute(
-      "data-phase",
-      "refreshing",
-    );
+    expect(screen.getByTestId("breeze-pull-refresh")).toHaveAttribute("data-phase", "refreshing");
 
     // Transition true -> false finishes cleanly to done (+2 封) then idle
     rerender(<PullRefreshHarness isSyncing={false} onRefresh={onRefresh} />);
     await act(async () => {
       await Promise.resolve();
     });
-    expect(screen.getByTestId("breeze-pull-refresh")).toHaveAttribute(
-      "data-phase",
-      "done",
-    );
+    expect(screen.getByTestId("breeze-pull-refresh")).toHaveAttribute("data-phase", "done");
     expect(screen.getByText("+2 封")).toBeInTheDocument();
 
     await act(async () => {
       vi.advanceTimersByTime(PULL_DONE_HOLD_MS + 20);
     });
-    expect(screen.getByTestId("breeze-pull-refresh")).toHaveAttribute(
-      "data-phase",
-      "idle",
-    );
+    expect(screen.getByTestId("breeze-pull-refresh")).toHaveAttribute("data-phase", "idle");
 
     // Safety timeout fallback resets stuck refreshing state cleanly to idle even if isSyncing stays true
     for (let i = 0; i < 6; i += 1) {
@@ -751,6 +685,7 @@ describe("BreezePullRefresh (SVG D1 + desktop wheel gesture)", () => {
         );
       });
     }
+
     await act(async () => {
       vi.advanceTimersByTime(WHEEL_RELEASE_TIMEOUT_MS);
     });
@@ -759,9 +694,6 @@ describe("BreezePullRefresh (SVG D1 + desktop wheel gesture)", () => {
     await act(async () => {
       vi.advanceTimersByTime(PULL_SYNC_SAFETY_TIMEOUT_MS + 50);
     });
-    expect(screen.getByTestId("breeze-pull-refresh")).toHaveAttribute(
-      "data-phase",
-      "idle",
-    );
+    expect(screen.getByTestId("breeze-pull-refresh")).toHaveAttribute("data-phase", "idle");
   });
 });

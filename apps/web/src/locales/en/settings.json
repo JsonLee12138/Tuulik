@@ -1005,7 +1005,6 @@
     "distillationTriggerFailed": "Failed to trigger rule distillation. Please try again later.",
     "distillationRollbackFailed": "Failed to roll back distillation batch. Please try again later.",
     "userProfileUpdateFailed": "Failed to save user preference profile. Please try again later.",
-    "approvalPolicySaveFailed": "Failed to save review schedule policy. Please try again later.",
     "auditUndoFailed": "Failed to undo recorded action. Please try again later.",
     "cliInstallFailed": "Failed to install command-line tool. Check permissions and try again.",
     "cliUninstallFailed": "Failed to uninstall command-line tool. Check permissions and try again."

@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import vm from "node:vm";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { THEME_STORAGE_KEY } from "./theme";
 
 const WEB_ROOT = path.resolve(import.meta.dirname, "../..");
@@ -9,8 +10,7 @@ const ROOT_ROUTE_PATH = path.join(WEB_ROOT, "src/routes/__root.tsx");
 
 function runThemeInitScript() {
   const source = fs.readFileSync(THEME_INIT_PATH, "utf8");
-  const executor = new Function(source);
-  executor();
+  vm.runInThisContext(source);
 }
 
 describe("External CSP-compliant theme-init.js", () => {

@@ -1,16 +1,14 @@
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { SettingsPage } from "@/components/settings/settings-page";
-import {
-  parseSettingsTab,
-  type SettingsTab,
-} from "@/components/settings/settings-tabs";
+import { parseSettingsTab, type SettingsTab } from "@/components/settings/settings-tabs";
+import type { DataRecord } from "@/lib/utils";
 
 export interface SettingsRouteSearch {
   tab: SettingsTab;
 }
 
 export const Route = createFileRoute("/settings")({
-  validateSearch: (search: Record<string, unknown>): SettingsRouteSearch => ({
+  validateSearch: (search: DataRecord): SettingsRouteSearch => ({
     tab: parseSettingsTab(search.tab),
   }),
   component: SettingsRoute,

@@ -8,31 +8,32 @@ export interface LocalizedFolderMeta {
   emptyDescription: string;
 }
 
-const KNOWN_BUILTIN_CATEGORY_NAMES: Record<string, ReadonlySet<string>> = {
-  verification: new Set(["验证码与安全告警", "Verification & Security"]),
-  work: new Set(["核心工作往来", "核心工作", "Work & Priority"]),
-  finance: new Set(["账单与云资源", "Finance & Billing"]),
-  collab: new Set(["代码与协作动态", "Collaboration"]),
-  order: new Set(["订单与物流", "Orders & Shipping"]),
-  newsletter: new Set(["订阅与技术周刊", "Newsletters"]),
-  promo: new Set(["营销推广", "Promotions"]),
-  spam: new Set(["垃圾与欺诈", "垃圾邮件", "Spam & Junk"]),
-};
+const KNOWN_BUILTIN_CATEGORY_NAMES = new Map<string, ReadonlySet<string>>(
+  Object.entries({
+    verification: new Set(["验证码与安全告警", "Verification & Security"]),
+    work: new Set(["核心工作往来", "核心工作", "Work & Priority"]),
+    finance: new Set(["账单与云资源", "Finance & Billing"]),
+    collab: new Set(["代码与协作动态", "Collaboration"]),
+    order: new Set(["订单与物流", "Orders & Shipping"]),
+    newsletter: new Set(["订阅与技术周刊", "Newsletters"]),
+    promo: new Set(["营销推广", "Promotions"]),
+    spam: new Set(["垃圾与欺诈", "垃圾邮件", "Spam & Junk"]),
+  }),
+);
 
 /**
  * Resolves the localized display name for Tuulik's 8 built-in categories
  * using static `switch` cases so `@x18n/cli` tracks every key cleanly.
  * Customized or user-created category names pass through untouched.
  */
-export function getLocalizedCategoryName(
-  categoryId: string,
-  fallbackName?: string | null,
-): string {
+export function getLocalizedCategoryName(categoryId: string, fallbackName?: string | null): string {
   const trimmed = fallbackName?.trim();
-  const knownNames = KNOWN_BUILTIN_CATEGORY_NAMES[categoryId];
+  const knownNames = KNOWN_BUILTIN_CATEGORY_NAMES.get(categoryId);
+
   if (knownNames && trimmed && !knownNames.has(trimmed)) {
     return trimmed;
   }
+
   switch (categoryId) {
     case "verification":
       return i18n.t("categories:builtIn.verification");
@@ -88,9 +89,7 @@ export function getLocalizedFolderLabel(
 /**
  * Resolves localized folder label and empty-state copy for workbench folder views.
  */
-export function getLocalizedFolderMeta(
-  role: FolderFilterRole,
-): LocalizedFolderMeta {
+export function getLocalizedFolderMeta(role: FolderFilterRole): LocalizedFolderMeta {
   switch (role) {
     case "inbox":
       return {

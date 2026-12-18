@@ -1,7 +1,7 @@
 import { QueryClient } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { AppProviders } from "@/components/providers";
 import { sanitizeCredentialError, useSaveCredential } from "@/services/queries/credentials";
 import {
@@ -16,20 +16,11 @@ import {
   type TuulikTransport,
 } from "@/services/transport";
 import { CredentialsPanel } from "./credentials-panel";
-
-function createTestQueryClient() {
-  return new QueryClient({
-    defaultOptions: {
-      queries: {
-        retry: false,
-        gcTime: 0,
-      },
-    },
-  });
-}
+import { createTestQueryClient } from "@/test/render";
 
 function createTransportStub(overrides: Partial<TuulikTransport> = {}): TuulikTransport {
   const mock = new BrowserMockTransport();
+
   return {
     mode: "tauri",
     getDaemonStatus: vi.fn().mockResolvedValue(DEFAULT_MOCK_DAEMON_STATUS),
@@ -69,9 +60,7 @@ function createTransportStub(overrides: Partial<TuulikTransport> = {}): TuulikTr
     listDistillationRuns: vi.fn((input) => mock.listDistillationRuns(input)),
     runDistillation: vi.fn((input) => mock.runDistillation(input)),
     rollbackDistillationRun: vi.fn((input) => mock.rollbackDistillationRun(input)),
-    updateUserProfilePrompt: vi.fn((input) =>
-      mock.updateUserProfilePrompt(input),
-    ),
+    updateUserProfilePrompt: vi.fn((input) => mock.updateUserProfilePrompt(input)),
     planCleanup: vi.fn((input) => mock.planCleanup(input)),
     executeCleanup: vi.fn((input) => mock.executeCleanup(input)),
     resolveApprovalBatch: vi.fn((input) => mock.resolveApprovalBatch(input)),
@@ -86,20 +75,12 @@ function createTransportStub(overrides: Partial<TuulikTransport> = {}): TuulikTr
     deleteAccount: vi.fn((input) => mock.deleteAccount(input)),
     getAutostartStatus: vi.fn(() => mock.getAutostartStatus()),
     setAutostartEnabled: vi.fn((input) => mock.setAutostartEnabled(input)),
-    consumePendingNotificationTarget: vi.fn(() =>
-      mock.consumePendingNotificationTarget(),
-    ),
-    getOsNotificationPermissionStatus: vi.fn(() =>
-      mock.getOsNotificationPermissionStatus(),
-    ),
-    requestOsNotificationPermission: vi.fn(() =>
-      mock.requestOsNotificationPermission(),
-    ),
+    consumePendingNotificationTarget: vi.fn(() => mock.consumePendingNotificationTarget()),
+    getOsNotificationPermissionStatus: vi.fn(() => mock.getOsNotificationPermissionStatus()),
+    requestOsNotificationPermission: vi.fn(() => mock.requestOsNotificationPermission()),
     openOsNotificationSettings: vi.fn(() => mock.openOsNotificationSettings()),
     sendQuickReply: vi.fn((input) => mock.sendQuickReply(input)),
-    listDigestBatchMessages: vi.fn((input) =>
-      mock.listDigestBatchMessages(input),
-    ),
+    listDigestBatchMessages: vi.fn((input) => mock.listDigestBatchMessages(input)),
     getOutboundReply: vi.fn((input) => mock.getOutboundReply(input)),
     listFolderSyncStates: vi.fn((input) => mock.listFolderSyncStates(input)),
     copyMessageOtp: vi.fn((input) => mock.copyMessageOtp(input)),
@@ -110,9 +91,7 @@ function createTransportStub(overrides: Partial<TuulikTransport> = {}): TuulikTr
     getCliInstallStatus: vi.fn(() => mock.getCliInstallStatus()),
     installCliCommand: vi.fn(() => mock.installCliCommand()),
     uninstallCliCommand: vi.fn(() => mock.uninstallCliCommand()),
-    consumePendingApprovalReview: vi.fn(() =>
-      mock.consumePendingApprovalReview(),
-    ),
+    consumePendingApprovalReview: vi.fn(() => mock.consumePendingApprovalReview()),
     ...overrides,
   };
 }
@@ -125,11 +104,7 @@ function renderCredentialsPanel(
   return {
     queryClient,
     ...render(
-      <AppProviders
-        queryClient={queryClient}
-        transport={transport}
-        defaultThemePreference="light"
-      >
+      <AppProviders queryClient={queryClient} transport={transport} defaultThemePreference="light">
         <CredentialsPanel headingLevel={headingLevel} />
       </AppProviders>,
     ),
@@ -139,10 +114,12 @@ function renderCredentialsPanel(
 function assertNoSecretInMutationCache(queryClient: QueryClient, secret: string) {
   for (const mutation of queryClient.getMutationCache().getAll()) {
     expect(JSON.stringify(mutation.state)).not.toContain(secret);
+
     const errorMessage =
       mutation.state.error instanceof Error
         ? mutation.state.error.message
         : String(mutation.state.error ?? "");
+
     expect(errorMessage).not.toContain(secret);
   }
 }
@@ -160,6 +137,7 @@ describe("sanitizeCredentialError", () => {
   it("redacts OAuth key=value and JSON secrets without corrupting natural-language diagnostics (JSO-414 #6)", () => {
     const kvInput =
       "failed: client_secret=cs-val-1&access_token=ya29.tok2&refresh_token=1//ref3&id_token=eyJ.a.b";
+
     const kvSanitized = sanitizeCredentialError(kvInput);
     expect(kvSanitized).toBe(
       "failed: client_secret=[已脱敏]&access_token=[已脱敏]&refresh_token=[已脱敏]&id_token=[已脱敏]",
@@ -167,6 +145,7 @@ describe("sanitizeCredentialError", () => {
 
     const jsonInput =
       'upstream {"client_secret":"cs-json-1","access_token": "ya29.json2","refresh_token":"1//json3","id_token":"eyJ.json4"}';
+
     const jsonSanitized = sanitizeCredentialError(jsonInput);
     expect(jsonSanitized).not.toContain("cs-json-1");
     expect(jsonSanitized).not.toContain("ya29.json2");
@@ -178,12 +157,10 @@ describe("sanitizeCredentialError", () => {
     expect(jsonSanitized).toContain('"id_token":"[已脱敏]"');
 
     // Must preserve natural-language OAuth diagnostics intact.
-    expect(sanitizeCredentialError("invalid token: expired")).toBe(
-      "invalid token: expired",
+    expect(sanitizeCredentialError("invalid token: expired")).toBe("invalid token: expired");
+    expect(sanitizeCredentialError("token endpoint HTTP 400 (invalid_client: bad)")).toBe(
+      "token endpoint HTTP 400 (invalid_client: bad)",
     );
-    expect(
-      sanitizeCredentialError("token endpoint HTTP 400 (invalid_client: bad)"),
-    ).toBe("token endpoint HTTP 400 (invalid_client: bad)");
   });
 });
 
@@ -209,6 +186,7 @@ describe("CredentialsPanel (JSO-377)", () => {
         configured: false,
       },
     ];
+
     const transport = new BrowserMockTransport({ credentials: fixtures });
 
     const { unmount } = renderCredentialsPanel(transport, createTestQueryClient(), 2);
@@ -230,16 +208,20 @@ describe("CredentialsPanel (JSO-377)", () => {
 
     // headingLevel={3} renders real <h3> for Sheet context beneath <h2> SheetTitle
     renderCredentialsPanel(transport, createTestQueryClient(), 3);
-    expect(await screen.findByRole("heading", { level: 3, name: "已配置凭据" })).toBeInTheDocument();
+    expect(
+      await screen.findByRole("heading", { level: 3, name: "已配置凭据" }),
+    ).toBeInTheDocument();
     expect(screen.getByRole("heading", { level: 3, name: "新增加密凭据" })).toBeInTheDocument();
   });
 
   it("displays loading skeleton, empty guidance, and error alert with retry (including raw Tauri string errors)", async () => {
     // 1. Loading state
     const neverResolving = new Promise<never>(() => {});
+
     const loadingTransport = createTransportStub({
       listCredentials: () => neverResolving,
     });
+
     const { unmount: unmountLoading } = renderCredentialsPanel(loadingTransport);
     await act(async () => {
       await Promise.resolve();
@@ -255,10 +237,12 @@ describe("CredentialsPanel (JSO-377)", () => {
 
     // 3. Error state with raw Tauri v2 string rejection + retry
     const user = userEvent.setup();
+
     const listCredentials = vi
       .fn<() => Promise<CredentialSummary[]>>()
       .mockRejectedValueOnce("系统钥匙串已锁定")
       .mockResolvedValueOnce(DEFAULT_MOCK_CREDENTIALS);
+
     const errorTransport = createTransportStub({ listCredentials });
 
     renderCredentialsPanel(errorTransport);
@@ -309,6 +293,7 @@ describe("CredentialsPanel (JSO-377)", () => {
     let resolveSave!: (value: CredentialSummary) => void;
     let pendingSummary: CredentialSummary | undefined;
     const baseTransport = new BrowserMockTransport();
+
     const saveSpy = vi.fn((input) => {
       return new Promise<CredentialSummary>((resolve) => {
         resolveSave = resolve;
@@ -356,10 +341,8 @@ describe("CredentialsPanel (JSO-377)", () => {
       getAnalysisStats: (input) => baseTransport.getAnalysisStats(input),
       listDistillationRuns: (input) => baseTransport.listDistillationRuns(input),
       runDistillation: (input) => baseTransport.runDistillation(input),
-      rollbackDistillationRun: (input) =>
-        baseTransport.rollbackDistillationRun(input),
-      updateUserProfilePrompt: (input) =>
-        baseTransport.updateUserProfilePrompt(input),
+      rollbackDistillationRun: (input) => baseTransport.rollbackDistillationRun(input),
+      updateUserProfilePrompt: (input) => baseTransport.updateUserProfilePrompt(input),
       planCleanup: (input) => baseTransport.planCleanup(input),
       executeCleanup: (input) => baseTransport.executeCleanup(input),
       resolveApprovalBatch: (input) => baseTransport.resolveApprovalBatch(input),
@@ -374,17 +357,12 @@ describe("CredentialsPanel (JSO-377)", () => {
       deleteAccount: (input) => baseTransport.deleteAccount(input),
       getAutostartStatus: () => baseTransport.getAutostartStatus(),
       setAutostartEnabled: (input) => baseTransport.setAutostartEnabled(input),
-      consumePendingNotificationTarget: () =>
-        baseTransport.consumePendingNotificationTarget(),
-      getOsNotificationPermissionStatus: () =>
-        baseTransport.getOsNotificationPermissionStatus(),
-      requestOsNotificationPermission: () =>
-        baseTransport.requestOsNotificationPermission(),
-      openOsNotificationSettings: () =>
-        baseTransport.openOsNotificationSettings(),
+      consumePendingNotificationTarget: () => baseTransport.consumePendingNotificationTarget(),
+      getOsNotificationPermissionStatus: () => baseTransport.getOsNotificationPermissionStatus(),
+      requestOsNotificationPermission: () => baseTransport.requestOsNotificationPermission(),
+      openOsNotificationSettings: () => baseTransport.openOsNotificationSettings(),
       sendQuickReply: (input) => baseTransport.sendQuickReply(input),
-      listDigestBatchMessages: (input) =>
-        baseTransport.listDigestBatchMessages(input),
+      listDigestBatchMessages: (input) => baseTransport.listDigestBatchMessages(input),
       getOutboundReply: (input) => baseTransport.getOutboundReply(input),
       listFolderSyncStates: (input) => baseTransport.listFolderSyncStates(input),
       copyMessageOtp: (input) => baseTransport.copyMessageOtp(input),
@@ -395,8 +373,7 @@ describe("CredentialsPanel (JSO-377)", () => {
       getCliInstallStatus: () => baseTransport.getCliInstallStatus(),
       installCliCommand: () => baseTransport.installCliCommand(),
       uninstallCliCommand: () => baseTransport.uninstallCliCommand(),
-      consumePendingApprovalReview: () =>
-        baseTransport.consumePendingApprovalReview(),
+      consumePendingApprovalReview: () => baseTransport.consumePendingApprovalReview(),
     };
 
     const { queryClient } = renderCredentialsPanel(transport);
@@ -454,7 +431,12 @@ describe("CredentialsPanel (JSO-377)", () => {
     expect(JSON.stringify(window.localStorage)).not.toContain(secretPlaintext);
     expect(JSON.stringify(window.sessionStorage)).not.toContain(secretPlaintext);
     expect(
-      JSON.stringify(queryClient.getQueryCache().getAll().map((q) => q.state.data)),
+      JSON.stringify(
+        queryClient
+          .getQueryCache()
+          .getAll()
+          .map((q) => q.state.data),
+      ),
     ).not.toContain(secretPlaintext);
     assertNoSecretInMutationCache(queryClient, secretPlaintext);
 
@@ -466,18 +448,21 @@ describe("CredentialsPanel (JSO-377)", () => {
 
   it("isolates secrets via WeakMap and blocks concurrent overlapping useSaveCredential calls", async () => {
     let resolveFirst!: (summary: CredentialSummary) => void;
+
     const saveCredentialMock = vi.fn(
       () =>
         new Promise<CredentialSummary>((resolve) => {
           resolveFirst = resolve;
         }),
     );
+
     const transport = createTransportStub({ saveCredential: saveCredentialMock });
     let capturedSave!: ReturnType<typeof useSaveCredential>["saveCredential"];
 
     function Harness() {
       const { saveCredential } = useSaveCredential();
       capturedSave = saveCredential;
+
       return null;
     }
 
@@ -578,6 +563,7 @@ describe("CredentialsPanel (JSO-377)", () => {
   it("sanitizes both Error and raw Tauri string save failures before they reach MutationCache", async () => {
     const user = userEvent.setup();
     const leakedSecret = "sk-must-never-echo-4499";
+
     const transport = createTransportStub({
       saveCredential: vi.fn().mockRejectedValue(`Keychain rejected value: ${leakedSecret}`),
     });
@@ -641,6 +627,7 @@ describe("CredentialsPanel (JSO-377)", () => {
     const alreadyMissingTransport = createTransportStub({
       deleteCredential: vi.fn().mockResolvedValue({ deleted: false }),
     });
+
     renderCredentialsPanel(alreadyMissingTransport);
     await screen.findByRole("list", { name: "已配置凭据列表" });
 
@@ -653,6 +640,7 @@ describe("CredentialsPanel (JSO-377)", () => {
 
   it("displays raw Tauri string error inside confirmation dialog when deletion fails", async () => {
     const user = userEvent.setup();
+
     const transport = createTransportStub({
       deleteCredential: vi.fn().mockRejectedValue("OS keychain locked"),
     });
@@ -680,6 +668,7 @@ describe("CredentialsPanel (JSO-377)", () => {
     const copyBtn = within(list).getByRole("button", {
       name: "复制凭据 OpenAI 直连 API Key",
     });
+
     await user.click(copyBtn);
 
     await waitFor(() => {

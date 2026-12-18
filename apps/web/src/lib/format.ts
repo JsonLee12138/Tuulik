@@ -1,4 +1,5 @@
 import { i18n } from "@/lib/i18n";
+import { isNumber } from "@/lib/utils";
 import { sanitizeCredentialError } from "@/services/queries/credentials";
 import type {
   AccountSyncStatus,
@@ -12,33 +13,38 @@ import type {
   DistillationTier,
   FolderFilterRole,
   GenerativeProvider,
-  HardRuleMatchType,
-  HardRuleSource,
   MessageFolderRole,
-  TriageMarkScope,
   UrgencyLevel,
 } from "@/services/transport";
 
 const CJK_PATTERN = /[\u4e00-\u9fff]/;
+
 const FORBIDDEN_SYNC_INTERNAL_PATTERN =
   /(?:ipc|timedout|timed\s*out|io_kind|imap|smtp|sqlite|fts5|daemon|tauri|rust|webview|nsbundle|osascript|tokio|reqwest|hyper|uidvalidity|auth_failed|stage=)/i;
 
 function resolveTrustedSyncFallback(fallback?: string): string {
   const generic = i18n.t("sync:errors.generic");
+
   if (!fallback) {
     return generic;
   }
+
   const trimmed = fallback.trim();
+
   if (trimmed.length === 0 || FORBIDDEN_SYNC_INTERNAL_PATTERN.test(trimmed)) {
     return generic;
   }
+
   const scrubbed = sanitizeCredentialError(trimmed, undefined, "");
+
   if (scrubbed.trim() !== trimmed || scrubbed.includes("[已脱敏]")) {
     return generic;
   }
+
   if (!i18n.language.startsWith("zh") && CJK_PATTERN.test(trimmed)) {
     return generic;
   }
+
   return trimmed;
 }
 
@@ -48,15 +54,14 @@ function resolveTrustedSyncFallback(fallback?: string): string {
  * `TimedOut`, `io_kind`, `IMAP`, `SQLite`, `Daemon`, `stage=`, etc.) from
  * reaching end users.
  */
-export function formatUserFacingSyncError(
-  raw: unknown,
-  fallback?: string,
-): string {
+export function formatUserFacingSyncError(cause: unknown, fallback?: string): string {
   const defaultFallback = resolveTrustedSyncFallback(fallback);
-  const sanitized = sanitizeCredentialError(raw, undefined, "").trim();
+  const sanitized = sanitizeCredentialError(cause, undefined, "").trim();
+
   if (sanitized.length === 0) {
     return defaultFallback;
   }
+
   const normalized = sanitized.toLowerCase();
 
   if (
@@ -132,16 +137,14 @@ export function formatUserFacingSyncError(
     return i18n.t("sync:errors.folderUnavailable");
   }
 
-  if (
-    FORBIDDEN_SYNC_INTERNAL_PATTERN.test(sanitized) ||
-    sanitized.includes("[已脱敏]")
-  ) {
+  if (FORBIDDEN_SYNC_INTERNAL_PATTERN.test(sanitized) || sanitized.includes("[已脱敏]")) {
     return defaultFallback;
   }
 
   if (i18n.language.startsWith("zh")) {
     return CJK_PATTERN.test(sanitized) ? sanitized : defaultFallback;
   }
+
   return CJK_PATTERN.test(sanitized) ? defaultFallback : sanitized;
 }
 
@@ -156,13 +159,17 @@ export function formatDaemonNotificationDescription(
   description: string | null | undefined,
 ): string | undefined {
   const trimmed = description?.trim() ?? "";
+
   if (trimmed.length === 0) {
     return undefined;
   }
+
   if (toastType === "error" || toastType === "warning") {
     return formatUserFacingSyncError(trimmed);
   }
+
   const scrubbed = sanitizeCredentialError(trimmed, undefined, "").trim();
+
   if (
     scrubbed.length === 0 ||
     scrubbed.includes("[已脱敏]") ||
@@ -170,6 +177,7 @@ export function formatDaemonNotificationDescription(
   ) {
     return i18n.t("sync:toast.safeInfoFallback");
   }
+
   return scrubbed;
 }
 
@@ -177,14 +185,18 @@ export function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) {
     return "0 B";
   }
+
   const units = ["B", "KB", "MB", "GB"] as const;
   let value = bytes;
   let unitIndex = 0;
+
   while (value >= 1024 && unitIndex < units.length - 1) {
     value /= 1024;
     unitIndex += 1;
   }
+
   const decimals = unitIndex >= 2 ? 1 : 0;
+
   return `${value.toFixed(decimals)} ${units[unitIndex]}`;
 }
 
@@ -196,7 +208,9 @@ export function hitRateToPercent(ratio: number): number {
   if (!Number.isFinite(ratio) || ratio <= 0) {
     return 0;
   }
+
   const clamped = Math.min(1, ratio);
+
   return clamped * 100;
 }
 
@@ -208,18 +222,24 @@ export function formatScheduleLabel(value: string | null): string {
   if (!value) {
     return i18n.t("sync:schedule.unscheduled");
   }
+
   const trimmed = value.trim();
+
   if (!trimmed) {
     return i18n.t("sync:schedule.unscheduled");
   }
+
   const parsed = new Date(trimmed);
+
   if (Number.isNaN(parsed.getTime())) {
     return trimmed;
   }
+
   const month = String(parsed.getMonth() + 1).padStart(2, "0");
   const day = String(parsed.getDate()).padStart(2, "0");
   const hours = String(parsed.getHours()).padStart(2, "0");
   const minutes = String(parsed.getMinutes()).padStart(2, "0");
+
   return `${month}-${day} ${hours}:${minutes}`;
 }
 
@@ -227,103 +247,122 @@ export function formatApprovalWindow(value: string | null): string {
   if (!value || value.trim().length === 0) {
     return i18n.t("sync:schedule.pendingApprovalWindow");
   }
+
   return formatScheduleLabel(value.trim());
 }
 
-export function formatSenderName(
-  fromName: string | null | undefined,
-  fromEmail: string,
-): string {
+export function formatSenderName(fromName: string | null | undefined, fromEmail: string): string {
   return fromName?.trim() || fromEmail;
 }
 
-export function parseTimestampInput(value: string | number): Date | null {
-  if (typeof value === "number") {
+function parseTimestampInput(value: string | number): Date | null {
+  if (isNumber(value)) {
     if (!Number.isFinite(value)) {
       return null;
     }
+
     const ms = Math.abs(value) < 1e12 ? value * 1000 : value;
     const parsed = new Date(ms);
+
     return Number.isNaN(parsed.getTime()) ? null : parsed;
   }
 
   const trimmed = value.trim();
+
   if (!trimmed) {
     return null;
   }
+
   if (/^-?\d+(\.\d+)?$/.test(trimmed)) {
     const numeric = Number(trimmed);
+
     if (!Number.isFinite(numeric)) {
       return null;
     }
+
     const ms = Math.abs(numeric) < 1e12 ? numeric * 1000 : numeric;
     const parsed = new Date(ms);
+
     return Number.isNaN(parsed.getTime()) ? null : parsed;
   }
 
   const parsed = new Date(trimmed);
+
   return Number.isNaN(parsed.getTime()) ? null : parsed;
 }
 
-export function formatRelativeTime(
-  isoValue: string | number,
-  nowMs: number = Date.now(),
-): string {
+export function formatRelativeTime(isoValue: string | number, nowMs: number = Date.now()): string {
   const parsed = parseTimestampInput(isoValue);
+
   if (!parsed) {
     return String(isoValue);
   }
+
   const targetMs = parsed.getTime();
 
   const diffMs = nowMs - targetMs;
+
   if (diffMs < 0) {
     return formatDateTimeLabel(isoValue);
   }
+
   if (diffMs < 60_000) {
     return i18n.t("common:time.justNow");
   }
+
   const diffMinutes = Math.floor(diffMs / 60_000);
+
   if (diffMinutes < 60) {
     return i18n.t("common:time.minutesAgo", { count: diffMinutes });
   }
+
   const diffHours = Math.floor(diffMinutes / 60);
   const nowDate = new Date(nowMs);
+
   const isSameDay =
     parsed.getFullYear() === nowDate.getFullYear() &&
     parsed.getMonth() === nowDate.getMonth() &&
     parsed.getDate() === nowDate.getDate();
+
   if (isSameDay && diffHours < 24) {
     return i18n.t("common:time.hoursAgo", { count: diffHours });
   }
 
   const yesterday = new Date(nowDate);
   yesterday.setDate(nowDate.getDate() - 1);
+
   const isYesterday =
     parsed.getFullYear() === yesterday.getFullYear() &&
     parsed.getMonth() === yesterday.getMonth() &&
     parsed.getDate() === yesterday.getDate();
+
   if (isYesterday) {
     return i18n.t("common:time.yesterday");
   }
 
   const month = String(parsed.getMonth() + 1).padStart(2, "0");
   const day = String(parsed.getDate()).padStart(2, "0");
+
   if (parsed.getFullYear() === nowDate.getFullYear()) {
     return `${month}-${day}`;
   }
+
   return `${parsed.getFullYear()}-${month}-${day}`;
 }
 
 export function formatDateTimeLabel(isoValue: string | number): string {
   const parsed = parseTimestampInput(isoValue);
+
   if (!parsed) {
     return String(isoValue);
   }
+
   const year = parsed.getFullYear();
   const month = String(parsed.getMonth() + 1).padStart(2, "0");
   const day = String(parsed.getDate()).padStart(2, "0");
   const hours = String(parsed.getHours()).padStart(2, "0");
   const minutes = String(parsed.getMinutes()).padStart(2, "0");
+
   return `${year}-${month}-${day} ${hours}:${minutes}`;
 }
 
@@ -391,7 +430,7 @@ export interface SyncStatusMeta {
   dotClass: string;
 }
 
-export const SYNC_STATUS_META: Record<AccountSyncStatus, SyncStatusMeta> = {
+const SYNC_STATUS_META: Record<AccountSyncStatus, SyncStatusMeta> = {
   idle: { label: "已连接", dotClass: "bg-emerald-500" },
   syncing: { label: "同步中", dotClass: "bg-sky-500" },
   error: { label: "连接异常", dotClass: "bg-destructive" },
@@ -403,9 +442,10 @@ const FALLBACK_SYNC_STATUS_META: SyncStatusMeta = {
   dotClass: "bg-neutral-400",
 };
 
+const SYNC_STATUS_META_MAP = new Map<string, SyncStatusMeta>(Object.entries(SYNC_STATUS_META));
+
 export function getSyncStatusMeta(status: string): SyncStatusMeta {
-  return (SYNC_STATUS_META as Record<string, SyncStatusMeta | undefined>)[status] ??
-    FALLBACK_SYNC_STATUS_META;
+  return SYNC_STATUS_META_MAP.get(status) ?? FALLBACK_SYNC_STATUS_META;
 }
 
 export function getLocalizedSyncStatusMeta(status: string): SyncStatusMeta {
@@ -429,7 +469,7 @@ export interface UrgencyMeta {
   badgeClass: string;
 }
 
-export const URGENCY_META: Record<UrgencyLevel, UrgencyMeta> = {
+const URGENCY_META: Record<UrgencyLevel, UrgencyMeta> = {
   instant: {
     shortLabel: "Instant",
     zhLabel: "秒达",
@@ -445,8 +485,7 @@ export const URGENCY_META: Record<UrgencyLevel, UrgencyMeta> = {
   silent: {
     shortLabel: "Silent",
     zhLabel: "静默",
-    badgeClass:
-      "border-border bg-muted/70 text-muted-foreground dark:bg-muted/50",
+    badgeClass: "border-border bg-muted/70 text-muted-foreground dark:bg-muted/50",
   },
 };
 
@@ -456,26 +495,29 @@ const FALLBACK_URGENCY_META: UrgencyMeta = {
   badgeClass: "border-border bg-muted/70 text-muted-foreground",
 };
 
+const URGENCY_META_MAP = new Map<string, UrgencyMeta>(Object.entries(URGENCY_META));
+
 export function getUrgencyMeta(urgency: string): UrgencyMeta {
-  return (URGENCY_META as Record<string, UrgencyMeta | undefined>)[urgency] ??
-    FALLBACK_URGENCY_META;
+  return URGENCY_META_MAP.get(urgency) ?? FALLBACK_URGENCY_META;
 }
 
-const CATEGORY_DOT_CLASSES: Record<string, string> = {
-  rose: "bg-rose-500",
-  sky: "bg-sky-500",
-  indigo: "bg-indigo-500",
-  amber: "bg-amber-500",
-  teal: "bg-teal-500",
-  emerald: "bg-emerald-500",
-  slate: "bg-neutral-400 dark:bg-neutral-500",
-};
+const CATEGORY_DOT_CLASSES = new Map<string, string>(
+  Object.entries({
+    rose: "bg-rose-500",
+    sky: "bg-sky-500",
+    indigo: "bg-indigo-500",
+    amber: "bg-amber-500",
+    teal: "bg-teal-500",
+    emerald: "bg-emerald-500",
+    slate: "bg-neutral-400 dark:bg-neutral-500",
+  }),
+);
 
 export function getCategoryDotClass(colorToken: string): string {
-  return CATEGORY_DOT_CLASSES[colorToken] ?? "bg-neutral-400";
+  return CATEGORY_DOT_CLASSES.get(colorToken) ?? "bg-neutral-400";
 }
 
-export const APPROVAL_KIND_LABELS: Record<ApprovalProposalKind, string> = {
+const APPROVAL_KIND_LABELS: Record<ApprovalProposalKind, string> = {
   expungeMessages: "高危永久删除 · 需系统身份验证",
   bulkCrossCategoryDelete: "跨分类批量删除 · 需系统身份验证",
   highRiskUnsubscribe: "高风险退订 / 静默",
@@ -484,26 +526,30 @@ export const APPROVAL_KIND_LABELS: Record<ApprovalProposalKind, string> = {
   deleteCategory: "删除 AI 分类",
 };
 
+const APPROVAL_KIND_LABELS_MAP = new Map<string, string>(Object.entries(APPROVAL_KIND_LABELS));
+
 export function getApprovalKindLabel(kind: string): string {
-  return (APPROVAL_KIND_LABELS as Record<string, string | undefined>)[kind] ?? kind;
+  return APPROVAL_KIND_LABELS_MAP.get(kind) ?? kind;
 }
 
 export function isDestructiveApprovalKind(kind: string): boolean {
   return kind === "expungeMessages" || kind === "bulkCrossCategoryDelete";
 }
 
-const APPROVAL_SOURCE_LABELS: Record<string, string> = {
-  mcpClient: "外部智能助手",
-  daemonDistill: "自动蒸馏",
-  bulkCleanup: "批量清理保护",
-  userWorkflow: "用户工作流",
-};
+const APPROVAL_SOURCE_LABELS = new Map<string, string>(
+  Object.entries({
+    mcpClient: "外部智能助手",
+    daemonDistill: "自动蒸馏",
+    bulkCleanup: "批量清理保护",
+    userWorkflow: "用户工作流",
+  }),
+);
 
 export function getApprovalSourceLabel(source: string): string {
-  return APPROVAL_SOURCE_LABELS[source] ?? source;
+  return APPROVAL_SOURCE_LABELS.get(source) ?? source;
 }
 
-export const CREDENTIAL_KIND_LABELS: Record<CredentialKind, string> = {
+const CREDENTIAL_KIND_LABELS: Record<CredentialKind, string> = {
   mailPassword: "邮箱密码",
   mailOauthToken: "邮箱 OAuth 令牌",
   aiApiKey: "AI API Key",
@@ -520,8 +566,10 @@ export const CREDENTIAL_KIND_OPTIONS: ReadonlyArray<{
   { value: "custom", label: CREDENTIAL_KIND_LABELS.custom },
 ];
 
+const CREDENTIAL_KIND_LABELS_MAP = new Map<string, string>(Object.entries(CREDENTIAL_KIND_LABELS));
+
 export function getCredentialKindLabel(kind: string): string {
-  return (CREDENTIAL_KIND_LABELS as Record<string, string | undefined>)[kind] ?? kind;
+  return CREDENTIAL_KIND_LABELS_MAP.get(kind) ?? kind;
 }
 
 export function isUrgencyLevel(value: string | null | undefined): value is UrgencyLevel {
@@ -532,6 +580,7 @@ export function formatLatencyMs(latencyMs: number): string {
   if (!Number.isFinite(latencyMs) || latencyMs < 0) {
     return "0 ms";
   }
+
   return `${Math.round(latencyMs)} ms`;
 }
 
@@ -593,65 +642,11 @@ export const AI_CLI_PRESET_OPTIONS: ReadonlyArray<{
   { value: "custom", label: "自定义命令", defaultCommand: "" },
 ];
 
-export const HARD_RULE_MATCH_TYPE_LABELS: Record<HardRuleMatchType, string> = {
-  sender: "发件人",
-  domain: "域名",
-  listId: "邮件列表",
-  subjectKeyword: "主题关键词",
-};
-
-export function getHardRuleMatchTypeLabel(matchType: string): string {
-  return (
-    (HARD_RULE_MATCH_TYPE_LABELS as Record<string, string | undefined>)[matchType] ??
-    matchType
-  );
-}
-
-export const HARD_RULE_SOURCE_LABELS: Record<HardRuleSource, string> = {
-  userMark: "用户标记",
-  dailyDistill: "日蒸馏",
-  weeklyDistill: "周蒸馏",
-  monthlyDistill: "月蒸馏",
-  mcpClient: "外部智能助手",
-};
-
-export function getHardRuleSourceLabel(source: string): string {
-  return (
-    (HARD_RULE_SOURCE_LABELS as Record<string, string | undefined>)[source] ?? source
-  );
-}
-
-export const TRIAGE_SCOPE_OPTIONS: ReadonlyArray<{
-  value: TriageMarkScope;
-  label: string;
-  description: string;
-}> = [
-  {
-    value: "singleMessage",
-    label: "仅本封",
-    description: "只调整当前这一封邮件的分类与提醒方式",
-  },
-  {
-    value: "senderRule",
-    label: "按发件人固定 L0 规则",
-    description: "后续来自同一发件人地址的邮件自动命中 L0 规则",
-  },
-  {
-    value: "domainRule",
-    label: "按域名固定 L0 规则",
-    description: "后续来自该发件域名的邮件自动命中 L0 规则",
-  },
-  {
-    value: "semanticMemory",
-    label: "教给 AI 记住此类语义",
-    description: "写入语义纠错记忆，适合同一平台区分不同主题场景",
-  },
-];
-
 export function formatTokenCount(count: number): string {
   if (!Number.isFinite(count) || count <= 0) {
     return "0";
   }
+
   return new Intl.NumberFormat("en-US").format(Math.round(count));
 }
 
@@ -663,7 +658,7 @@ export interface CleanupActionMeta {
   isDestructive: boolean;
 }
 
-export const CLEANUP_ACTION_META: Record<CleanupAction, CleanupActionMeta> = {
+const CLEANUP_ACTION_META: Record<CleanupAction, CleanupActionMeta> = {
   archive: {
     value: "archive",
     label: "批量归档",
@@ -687,12 +682,12 @@ export const CLEANUP_ACTION_META: Record<CleanupAction, CleanupActionMeta> = {
   },
 };
 
+const CLEANUP_ACTION_META_MAP = new Map<string, CleanupActionMeta>(
+  Object.entries(CLEANUP_ACTION_META),
+);
+
 export function getCleanupActionMeta(action: string): CleanupActionMeta {
-  return (
-    (CLEANUP_ACTION_META as Record<string, CleanupActionMeta | undefined>)[
-      action
-    ] ?? CLEANUP_ACTION_META.trash
-  );
+  return CLEANUP_ACTION_META_MAP.get(action) ?? CLEANUP_ACTION_META.trash;
 }
 
 export interface DistillationTierMeta {
@@ -700,10 +695,7 @@ export interface DistillationTierMeta {
   badgeClass: string;
 }
 
-export const DISTILLATION_TIER_META: Record<
-  DistillationTier,
-  DistillationTierMeta
-> = {
+const DISTILLATION_TIER_META: Record<DistillationTier, DistillationTierMeta> = {
   daily: {
     label: "日蒸馏",
     badgeClass:
@@ -721,11 +713,16 @@ export const DISTILLATION_TIER_META: Record<
   },
 };
 
+const DISTILLATION_TIER_META_MAP = new Map<string, DistillationTierMeta>(
+  Object.entries(DISTILLATION_TIER_META),
+);
+
 export function getDistillationTierMeta(tier: string): DistillationTierMeta {
   return (
-    (DISTILLATION_TIER_META as Record<string, DistillationTierMeta | undefined>)[
-      tier
-    ] ?? { label: tier, badgeClass: "border-border bg-muted text-muted-foreground" }
+    DISTILLATION_TIER_META_MAP.get(tier) ?? {
+      label: tier,
+      badgeClass: "border-border bg-muted text-muted-foreground",
+    }
   );
 }
 
@@ -734,10 +731,7 @@ export interface DistillationStatusMeta {
   badgeClass: string;
 }
 
-export const DISTILLATION_STATUS_META: Record<
-  DistillationRunStatus,
-  DistillationStatusMeta
-> = {
+const DISTILLATION_STATUS_META: Record<DistillationRunStatus, DistillationStatusMeta> = {
   running: {
     label: "执行中",
     badgeClass:
@@ -750,21 +744,17 @@ export const DISTILLATION_STATUS_META: Record<
   },
   failed: {
     label: "执行失败",
-    badgeClass:
-      "border-destructive/30 bg-destructive/10 text-destructive",
+    badgeClass: "border-destructive/30 bg-destructive/10 text-destructive",
   },
 };
 
-export function getDistillationStatusMeta(
-  status: string,
-): DistillationStatusMeta {
+const DISTILLATION_STATUS_META_MAP = new Map<string, DistillationStatusMeta>(
+  Object.entries(DISTILLATION_STATUS_META),
+);
+
+export function getDistillationStatusMeta(status: string): DistillationStatusMeta {
   return (
-    (
-      DISTILLATION_STATUS_META as Record<
-        string,
-        DistillationStatusMeta | undefined
-      >
-    )[status] ?? {
+    DISTILLATION_STATUS_META_MAP.get(status) ?? {
       label: status,
       badgeClass: "border-border bg-muted text-muted-foreground",
     }
@@ -776,10 +766,7 @@ export interface ApprovalResolutionMeta {
   badgeClass: string;
 }
 
-export const APPROVAL_RESOLUTION_META: Record<
-  ApprovalResolutionStatus,
-  ApprovalResolutionMeta
-> = {
+const APPROVAL_RESOLUTION_META: Record<ApprovalResolutionStatus, ApprovalResolutionMeta> = {
   approved: {
     label: "已批准",
     badgeClass:
@@ -800,16 +787,13 @@ export const APPROVAL_RESOLUTION_META: Record<
   },
 };
 
-export function getApprovalResolutionMeta(
-  status: string,
-): ApprovalResolutionMeta {
+const APPROVAL_RESOLUTION_META_MAP = new Map<string, ApprovalResolutionMeta>(
+  Object.entries(APPROVAL_RESOLUTION_META),
+);
+
+export function getApprovalResolutionMeta(status: string): ApprovalResolutionMeta {
   return (
-    (
-      APPROVAL_RESOLUTION_META as Record<
-        string,
-        ApprovalResolutionMeta | undefined
-      >
-    )[status] ?? {
+    APPROVAL_RESOLUTION_META_MAP.get(status) ?? {
       label: status,
       badgeClass: "border-border bg-muted text-muted-foreground",
     }
@@ -828,8 +812,7 @@ export const SYSTEM_FOLDER_LIST: readonly FolderMeta[] = [
     role: "inbox",
     label: "全部邮件",
     emptyTitle: "收件箱暂时为空",
-    emptyDescription:
-      "当前筛选条件下没有可展示的邮件；可以清除过滤条件或同步全部账号。",
+    emptyDescription: "当前筛选条件下没有可展示的邮件；可以清除过滤条件或同步全部账号。",
   },
   {
     role: "starred",
@@ -886,11 +869,13 @@ export function resolveEffectiveMessageFolder(
   ) {
     return messageFolderRole;
   }
+
   return activeFolder;
 }
 
 export function formatDecisionProviderLabel(provider: string): string {
   const normalized = provider.trim().toLowerCase();
+
   if (
     !normalized ||
     normalized === "disabled" ||
@@ -899,5 +884,6 @@ export function formatDecisionProviderLabel(provider: string): string {
   ) {
     return i18n.t("sync:statusBar.l2Direct");
   }
+
   return provider;
 }

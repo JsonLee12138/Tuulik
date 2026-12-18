@@ -11,6 +11,7 @@ import {
   ComboboxList,
 } from "@/components/ui/combobox";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { isString } from "@/lib/utils";
 import { useListAiModels } from "@/services/queries/ai-settings";
 import type {
   AiCliPreset,
@@ -64,12 +65,14 @@ export function AiModelCombobox({
 }: AiModelComboboxProps) {
   const { t } = useTranslation("settings");
   const listModelsMutation = useListAiModels();
+
   const [remoteResult, setRemoteResult] = useState<{
     signature: string;
     models: AiModelOption[];
     note: string | null;
     error: string | null;
   } | null>(null);
+
   const lastFetchedSignatureRef = useRef<string | null>(null);
   const requestSeqRef = useRef(0);
 
@@ -79,8 +82,10 @@ export function AiModelCombobox({
   const trimmedApiKey = inlineApiKey?.trim() || "";
   const trimmedCliCommand = cliCommand?.trim() || "";
   const effectiveCliPreset = cliPreset ?? "custom";
+
   const hasAuthMaterial =
     Boolean(credentialId) || trimmedApiKey.length > 0 || !PROVIDER_REQUIRES_KEY.has(provider);
+
   const canFetch = fetchModelsOverride
     ? !disabled && (canFetchOverride ?? true)
     : !disabled &&
@@ -95,7 +100,7 @@ export function AiModelCombobox({
       slot,
       provider,
       provider === "aiCli" ? "cli://local" : trimmedEndpoint,
-      provider === "aiCli" ? "" : credentialId ?? "",
+      provider === "aiCli" ? "" : (credentialId ?? ""),
       provider === "aiCli" ? "" : trimmedApiKey,
       provider === "aiCli" ? effectiveCliPreset : "",
       provider === "aiCli" ? trimmedCliCommand : "",
@@ -105,8 +110,10 @@ export function AiModelCombobox({
     () => (canFetch && remoteResult?.signature === requestSignature ? remoteResult.models : []),
     [canFetch, remoteResult, requestSignature],
   );
+
   const remoteNote =
     canFetch && remoteResult?.signature === requestSignature ? remoteResult.note : null;
+
   const fetchError =
     canFetch && remoteResult?.signature === requestSignature ? remoteResult.error : null;
 
@@ -114,11 +121,14 @@ export function AiModelCombobox({
     if (!canFetch) {
       return;
     }
+
     if (!force && lastFetchedSignatureRef.current === requestSignature) {
       return;
     }
+
     lastFetchedSignatureRef.current = requestSignature;
     const requestSeq = ++requestSeqRef.current;
+
     try {
       const result = fetchModelsOverride
         ? await fetchModelsOverride()
@@ -127,22 +137,20 @@ export function AiModelCombobox({
             provider,
             endpoint: provider === "aiCli" ? "cli://local" : trimmedEndpoint,
             credentialId: provider === "aiCli" ? null : credentialId,
-            apiKey:
-              provider === "aiCli"
-                ? null
-                : trimmedApiKey.length > 0
-                  ? trimmedApiKey
-                  : null,
+            apiKey: provider === "aiCli" ? null : trimmedApiKey.length > 0 ? trimmedApiKey : null,
             cliPreset: provider === "aiCli" ? effectiveCliPreset : null,
             cliCommand: provider === "aiCli" ? trimmedCliCommand || null : null,
           });
+
       if (requestSeqRef.current !== requestSeq) {
         return;
       }
+
       const normalizedItems: AiModelOption[] =
         result.modelItems && result.modelItems.length > 0
           ? result.modelItems
           : result.models.map((modelId) => ({ id: modelId, label: modelId }));
+
       setRemoteResult({
         signature: requestSignature,
         models: normalizedItems,
@@ -153,6 +161,7 @@ export function AiModelCombobox({
       if (requestSeqRef.current !== requestSeq) {
         return;
       }
+
       setRemoteResult({
         signature: requestSignature,
         models: [],
@@ -166,30 +175,39 @@ export function AiModelCombobox({
     }
   };
 
+  const fetchModelsRef = useRef(fetchModels);
+
+  useEffect(() => {
+    fetchModelsRef.current = fetchModels;
+  });
+
   useEffect(() => {
     if (!canFetch) {
       requestSeqRef.current += 1;
       lastFetchedSignatureRef.current = null;
+
       return;
     }
+
     const timer = window.setTimeout(() => {
-      void fetchModels(false);
+      void fetchModelsRef.current(false);
     }, 450);
+
     return () => {
       requestSeqRef.current += 1;
       window.clearTimeout(timer);
     };
-    // Intentionally keyed on normalized requestSignature + canFetch to avoid redundant calls while typing.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [canFetch, requestSignature]);
 
   const itemLabelMap = useMemo(() => {
     const map = new Map<string, string>();
+
     for (const item of remoteModelItems) {
       if (!map.has(item.id)) {
         map.set(item.id, item.label);
       }
     }
+
     return map;
   }, [remoteModelItems]);
 
@@ -197,6 +215,7 @@ export function AiModelCombobox({
     const trimmedCurrent = value.trim();
     const remoteIds = remoteModelItems.map((item) => item.id);
     const merged = trimmedCurrent ? [trimmedCurrent, ...remoteIds] : remoteIds;
+
     return Array.from(new Set(merged));
   }, [remoteModelItems, value]);
 
@@ -208,7 +227,7 @@ export function AiModelCombobox({
           value={value.trim() ? value : null}
           inputValue={value}
           onValueChange={(nextValue) => {
-            if (typeof nextValue === "string") {
+            if (isString(nextValue)) {
               onChange(nextValue);
             } else if (nextValue === null && allowEmpty) {
               onChange("");
@@ -238,6 +257,7 @@ export function AiModelCombobox({
               {comboboxItems.map((modelId) => {
                 const label = itemLabelMap.get(modelId);
                 const showLabel = label && label !== modelId;
+
                 return (
                   <ComboboxItem key={modelId} value={modelId} className="font-mono text-xs">
                     <span>{modelId}</span>
@@ -273,9 +293,7 @@ export function AiModelCombobox({
             }
           >
             <RefreshCwIcon
-              className={
-                isDiscoveryPending ? "size-3.5 animate-spin" : "size-3.5"
-              }
+              className={isDiscoveryPending ? "size-3.5 animate-spin" : "size-3.5"}
               aria-hidden="true"
             />
           </TooltipTrigger>

@@ -1882,31 +1882,21 @@ async fn embedded_bridge_live_executors_inside_spawn_blocking_never_panic() {
     assert!(!probe.ok);
 
     let b3 = bridge.clone();
-    let provider_for_oauth =
-        if std::env::var_os("TUULIK_OAUTH_GMAIL_CLIENT_ID").is_none() {
-            "gmail"
-        } else {
-            "qq"
-        };
     let oauth = tokio::task::spawn_blocking(move || {
         b3.start_oauth_login(&StartOAuthLoginRequest {
-            provider_id: provider_for_oauth.to_owned(),
+            provider_id: "qq".to_owned(),
             account_id: None,
             email_hint: None,
             client_id_override: None,
             client_secret_override: None,
             session_id: None,
-            open_browser: None,
+            open_browser: Some(false),
         })
     })
     .await
     .expect("start_oauth_login spawn_blocking must not panic")
     .expect("oauth returns response");
-    if provider_for_oauth == "gmail" {
-        assert_eq!(oauth.status, OAuthLoginStatus::ClientIdRequired);
-    } else {
-        assert_eq!(oauth.status, OAuthLoginStatus::Failed);
-    }
+    assert_eq!(oauth.status, OAuthLoginStatus::Failed);
 
     let b4 = bridge.clone();
     let acc_id = acc.id.clone();

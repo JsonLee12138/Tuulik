@@ -1,7 +1,6 @@
-import { QueryClient } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it, vi, beforeAll } from "vitest";
+import { describe, expect, it, vi, beforeAll } from "vite-plus/test";
 import { AppProviders } from "@/components/providers";
 import {
   BrowserMockTransport,
@@ -10,39 +9,45 @@ import {
   type TuulikTransport,
 } from "@/services/transport";
 import { AnalyticsDistillationPanel } from "./analytics-distillation-panel";
+import { createTestQueryClient } from "@/test/render";
 
 beforeAll(() => {
   if (typeof Range !== "undefined" && !Range.prototype.getBoundingClientRect) {
     Range.prototype.getBoundingClientRect = () => new DOMRect(16, 16, 120, 20);
   }
+
   if (typeof Range !== "undefined" && !Range.prototype.getClientRects) {
-    Range.prototype.getClientRects = () =>
-      [new DOMRect(16, 16, 120, 20)] as unknown as DOMRectList;
-  }
-  if (typeof globalThis.DragEvent === "undefined") {
-    (globalThis as Record<string, unknown>).DragEvent = class DragEvent extends Event {};
-  }
-  if (typeof globalThis.ClipboardEvent === "undefined") {
-    (globalThis as Record<string, unknown>).ClipboardEvent = class ClipboardEvent extends Event {
-      clipboardData: DataTransfer | null;
-      constructor(type: string, init?: ClipboardEventInit) {
-        super(type, init);
-        this.clipboardData = init?.clipboardData ?? null;
-      }
+    Range.prototype.getClientRects = () => {
+      const rect = new DOMRect(16, 16, 120, 20);
+
+      return Object.assign([rect], {
+        item: (index: number) => (index === 0 ? rect : null),
+      });
     };
   }
-});
 
-function createTestQueryClient() {
-  return new QueryClient({
-    defaultOptions: {
-      queries: {
-        retry: false,
-        gcTime: 0,
+  if (typeof globalThis.DragEvent === "undefined") {
+    Object.defineProperty(globalThis, "DragEvent", {
+      configurable: true,
+      writable: true,
+      value: class DragEvent extends Event {},
+    });
+  }
+
+  if (typeof globalThis.ClipboardEvent === "undefined") {
+    Object.defineProperty(globalThis, "ClipboardEvent", {
+      configurable: true,
+      writable: true,
+      value: class ClipboardEvent extends Event {
+        clipboardData: DataTransfer | null;
+        constructor(type: string, init?: ClipboardEventInit) {
+          super(type, init);
+          this.clipboardData = init?.clipboardData ?? null;
+        }
       },
-    },
-  });
-}
+    });
+  }
+});
 
 function renderPanel(transport: TuulikTransport = new BrowserMockTransport()) {
   return render(
@@ -59,6 +64,7 @@ function renderPanel(transport: TuulikTransport = new BrowserMockTransport()) {
 describe("Phase 3B AnalyticsDistillationPanel", () => {
   it("switches 7/30/90 analysis windows, clamps out-of-range l0HitRate, and renders token metrics", async () => {
     const user = userEvent.setup();
+
     const transport = new BrowserMockTransport({
       analysisStatsByWindow: {
         7: {
@@ -77,6 +83,7 @@ describe("Phase 3B AnalyticsDistillationPanel", () => {
         },
       },
     });
+
     const statsSpy = vi.spyOn(transport, "getAnalysisStats");
 
     renderPanel(transport);
@@ -84,6 +91,7 @@ describe("Phase 3B AnalyticsDistillationPanel", () => {
     const statsSection = await screen.findByRole("region", {
       name: "分析台账成本报表",
     });
+
     expect(
       await within(statsSection).findByText("L0 本地硬规则拦截率（近 30 天）"),
     ).toBeInTheDocument();
@@ -121,17 +129,15 @@ describe("Phase 3B AnalyticsDistillationPanel", () => {
     const profileSection = await screen.findByRole("region", {
       name: "当前生效月度用户偏好画像",
     });
+
     expect(await within(profileSection).findByText("v3")).toBeInTheDocument();
-    expect(
-      within(profileSection).getByText("138 / 500 Token · 合规"),
-    ).toBeInTheDocument();
+    expect(within(profileSection).getByText("138 / 500 Token · 合规")).toBeInTheDocument();
 
     const distillSection = screen.getByRole("region", {
       name: "规则蒸馏审阅与一键回滚",
     });
-    await user.click(
-      within(distillSection).getByRole("button", { name: "立即执行日蒸馏" }),
-    );
+
+    await user.click(within(distillSection).getByRole("button", { name: "立即执行日蒸馏" }));
     await waitFor(() => {
       expect(runSpy).toHaveBeenCalledWith({
         tier: "daily",
@@ -139,9 +145,7 @@ describe("Phase 3B AnalyticsDistillationPanel", () => {
       });
     });
 
-    await user.click(
-      within(distillSection).getByRole("button", { name: "立即执行月蒸馏" }),
-    );
+    await user.click(within(distillSection).getByRole("button", { name: "立即执行月蒸馏" }));
     await waitFor(() => {
       expect(runSpy).toHaveBeenCalledWith({
         tier: "monthly",
@@ -151,27 +155,21 @@ describe("Phase 3B AnalyticsDistillationPanel", () => {
     expect(await within(profileSection).findByText("v4")).toBeInTheDocument();
 
     // Rollback latest monthly run via alertdialog secondary confirmation
-    const rollbackButtons = await within(distillSection).findAllByRole(
-      "button",
-      {
-        name: /一键回滚批次：distill-monthly-/,
-      },
-    );
+    const rollbackButtons = await within(distillSection).findAllByRole("button", {
+      name: /一键回滚批次：distill-monthly-/,
+    });
+
     await user.click(rollbackButtons[0]!);
 
     const dialog = await screen.findByRole("alertdialog");
-    expect(
-      within(dialog).getByText("确认回滚规则蒸馏批次"),
-    ).toBeInTheDocument();
+    expect(within(dialog).getByText("确认回滚规则蒸馏批次")).toBeInTheDocument();
     await user.click(within(dialog).getByRole("button", { name: "确认回滚" }));
 
     await waitFor(() => {
       expect(rollbackSpy).toHaveBeenCalledTimes(1);
     });
     expect(await within(profileSection).findByText("v3")).toBeInTheDocument();
-    expect(
-      await within(distillSection).findByText(/恢复规则数：1 条/),
-    ).toBeInTheDocument();
+    expect(await within(distillSection).findByText(/恢复规则数：1 条/)).toBeInTheDocument();
   });
 
   it("renders empty activeProfile state with monthly distillation CTA when activeProfile is null", async () => {
@@ -182,19 +180,14 @@ describe("Phase 3B AnalyticsDistillationPanel", () => {
 
     renderPanel(transport);
 
-    expect(
-      await screen.findByText("尚未生成月度用户偏好画像"),
-    ).toBeInTheDocument();
-    expect(
-      screen.getByText("暂无规则蒸馏历史记录"),
-    ).toBeInTheDocument();
-    expect(
-      screen.getAllByRole("button", { name: "立即执行月蒸馏" }).length,
-    ).toBe(2);
+    expect(await screen.findByText("尚未生成月度用户偏好画像")).toBeInTheDocument();
+    expect(screen.getByText("暂无规则蒸馏历史记录")).toBeInTheDocument();
+    expect(screen.getAllByRole("button", { name: "立即执行月蒸馏" }).length).toBe(2);
   });
 
   it("warns when activeProfile exceeds 500 tokens, triggers weekly distillation, and hides rollback when unavailable", async () => {
     const user = userEvent.setup();
+
     const transport = new BrowserMockTransport({
       activeProfile: {
         id: "profile-overlimit",
@@ -220,13 +213,12 @@ describe("Phase 3B AnalyticsDistillationPanel", () => {
         },
       ],
     });
+
     const runSpy = vi.spyOn(transport, "runDistillation");
 
     renderPanel(transport);
 
-    expect(
-      await screen.findByText("540 / 500 Token · 超出上限"),
-    ).toBeInTheDocument();
+    expect(await screen.findByText("540 / 500 Token · 超出上限")).toBeInTheDocument();
     expect(
       screen.queryByRole("button", { name: "一键回滚批次：run-no-rollback" }),
     ).not.toBeInTheDocument();
@@ -238,9 +230,11 @@ describe("Phase 3B AnalyticsDistillationPanel", () => {
         locale: expect.any(String),
       });
     });
+
     const distillSection = screen.getByRole("region", {
       name: "规则蒸馏审阅与一键回滚",
     });
+
     expect(
       await within(distillSection).findByText(
         /周蒸馏完成：识别 1 条低准确率规则并入队 1 条审阅提案/,
@@ -253,6 +247,7 @@ describe("Phase 3B AnalyticsDistillationPanel", () => {
     const transport = new BrowserMockTransport();
 
     let resolveRun!: (value: DistillationRunSummary) => void;
+
     const runSpy = vi.spyOn(transport, "runDistillation").mockImplementation(
       () =>
         new Promise<DistillationRunSummary>((res) => {
@@ -261,23 +256,24 @@ describe("Phase 3B AnalyticsDistillationPanel", () => {
     );
 
     let resolveRollback!: (value: RollbackDistillationRunResult) => void;
-    const rollbackSpy = vi
-      .spyOn(transport, "rollbackDistillationRun")
-      .mockImplementation(
-        () =>
-          new Promise<RollbackDistillationRunResult>((res) => {
-            resolveRollback = res;
-          }),
-      );
+
+    const rollbackSpy = vi.spyOn(transport, "rollbackDistillationRun").mockImplementation(
+      () =>
+        new Promise<RollbackDistillationRunResult>((res) => {
+          resolveRollback = res;
+        }),
+    );
 
     renderPanel(transport);
 
     const distillSection = await screen.findByRole("region", {
       name: "规则蒸馏审阅与一键回滚",
     });
+
     await within(distillSection).findAllByRole("button", {
       name: /一键回滚批次：distill-monthly-/,
     });
+
     const dailyBtn = within(distillSection).getByRole("button", {
       name: "立即执行日蒸馏",
     });
@@ -309,9 +305,11 @@ describe("Phase 3B AnalyticsDistillationPanel", () => {
     const rollbackBtns = await within(distillSection).findAllByRole("button", {
       name: /一键回滚批次：distill-monthly-/,
     });
+
     await user.click(rollbackBtns[0]!);
 
     const dialog = await screen.findByRole("alertdialog");
+
     const confirmRollbackBtn = within(dialog).getByRole("button", {
       name: "确认回滚",
     });
@@ -343,16 +341,16 @@ describe("Phase 3B AnalyticsDistillationPanel", () => {
     const profileSection = await screen.findByRole("region", {
       name: "当前生效月度用户偏好画像",
     });
+
     expect(await within(profileSection).findByText("v3")).toBeInTheDocument();
     expect(within(profileSection).getByText("AI 蒸馏")).toBeInTheDocument();
 
-    await user.click(
-      within(profileSection).getByRole("button", { name: "编辑偏好画像" }),
-    );
+    await user.click(within(profileSection).getByRole("button", { name: "编辑偏好画像" }));
 
     const editable = await within(profileSection).findByRole("textbox", {
       name: "编辑月度用户偏好画像",
     });
+
     await waitFor(() => {
       expect(editable.textContent).toContain("安全验证码");
     });
@@ -364,20 +362,14 @@ describe("Phase 3B AnalyticsDistillationPanel", () => {
 
     // Simulate transient save error first: alert shown and editor remains open with draft intact.
     updateSpy.mockRejectedValueOnce(new Error("IPC write timeout"));
-    await user.click(
-      within(profileSection).getByRole("button", { name: "保存偏好画像" }),
-    );
-    expect(
-      await within(profileSection).findByText("保存偏好画像失败"),
-    ).toBeInTheDocument();
+    await user.click(within(profileSection).getByRole("button", { name: "保存偏好画像" }));
+    expect(await within(profileSection).findByText("保存偏好画像失败")).toBeInTheDocument();
     expect(
       within(profileSection).getByRole("textbox", { name: "编辑月度用户偏好画像" }),
     ).toBeInTheDocument();
 
     // Retry save succeeds -> bumps version to v4, sets manual badge, and syncs aiConfig.
-    await user.click(
-      within(profileSection).getByRole("button", { name: "保存偏好画像" }),
-    );
+    await user.click(within(profileSection).getByRole("button", { name: "保存偏好画像" }));
 
     await waitFor(() => {
       expect(updateSpy).toHaveBeenCalledTimes(2);
@@ -385,13 +377,12 @@ describe("Phase 3B AnalyticsDistillationPanel", () => {
     expect(await within(profileSection).findByText("v4")).toBeInTheDocument();
     expect(within(profileSection).getByText("手动编辑")).toBeInTheDocument();
     expect(within(profileSection).getByText("手动初始化")).toBeInTheDocument();
-    expect((await transport.getAiConfig()).globalPreferencePrompt).toContain(
-      "新增安全规则",
-    );
+    expect((await transport.getAiConfig()).globalPreferencePrompt).toContain("新增安全规则");
   });
 
   it("allows creating a manual preference profile from empty state when activeProfile is null", async () => {
     const user = userEvent.setup();
+
     const transport = new BrowserMockTransport({
       activeProfile: null,
       distillationRuns: [],
@@ -402,24 +393,22 @@ describe("Phase 3B AnalyticsDistillationPanel", () => {
     const createBtn = await screen.findByRole("button", {
       name: "手动编写偏好画像",
     });
+
     await user.click(createBtn);
 
     const editable = await screen.findByRole("textbox", {
       name: "编辑月度用户偏好画像",
     });
+
     await user.click(editable);
     act(() => {
+      const clipboardData = new DataTransfer();
+      clipboardData.setData("text/plain", "将银行账单归入 finance");
       editable.dispatchEvent(
         new ClipboardEvent("paste", {
           bubbles: true,
           cancelable: true,
-          clipboardData: {
-            types: ["text/plain"],
-            items: [],
-            files: [],
-            getData: (mime: string) =>
-              mime === "text/plain" ? "将银行账单归入 finance" : "",
-          } as unknown as DataTransfer,
+          clipboardData,
         }),
       );
     });
@@ -432,10 +421,9 @@ describe("Phase 3B AnalyticsDistillationPanel", () => {
     const profileSection = screen.getByRole("region", {
       name: "当前生效月度用户偏好画像",
     });
+
     expect(await within(profileSection).findByText("v1")).toBeInTheDocument();
     expect(within(profileSection).getByText("手动编辑")).toBeInTheDocument();
-    expect(
-      within(profileSection).getByText(/将银行账单归入 finance/),
-    ).toBeInTheDocument();
+    expect(within(profileSection).getByText(/将银行账单归入 finance/)).toBeInTheDocument();
   });
 });

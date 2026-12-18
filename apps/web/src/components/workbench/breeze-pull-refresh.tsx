@@ -22,17 +22,16 @@ export function BreezePullRefreshHeader({
 }: BreezePullRefreshHeaderProps) {
   const { t } = useTranslation("sync");
   const isVisible = phase !== "idle" || pullDistance > 0.5;
+
   const height =
     phase === "refreshing" || phase === "done"
       ? PULL_REST_HEIGHT
       : Math.max(0, Math.min(PULL_MAX_DISTANCE, pullDistance));
+
   const progress = Math.max(0, Math.min(1, height / PULL_TRIGGER_THRESHOLD));
   const ribbonSag = 4 + Math.min(18, height * 0.24);
-  const rippleAmp = reducedMotion
-    ? 0
-    : phase === "refreshing"
-      ? 2.4
-      : progress * 1.6;
+  const rippleAmp = reducedMotion ? 0 : phase === "refreshing" ? 2.4 : progress * 1.6;
+
   const statusLabel =
     phase === "done"
       ? fetchedCount && fetchedCount > 0
@@ -44,8 +43,7 @@ export function BreezePullRefreshHeader({
           ? t("pullRefresh.releaseHint")
           : t("pullRefresh.pullHint");
 
-  const isAnimated =
-    !reducedMotion && (phase === "refreshing" || phase === "ready");
+  const isAnimated = !reducedMotion && (phase === "refreshing" || phase === "ready");
   const dropLeft = 7 + progress * 6;
   const dropMid = 10 + progress * 9;
   const dropRight = 8.5 + progress * 7.5;
@@ -90,25 +88,13 @@ export function BreezePullRefreshHeader({
 
       {/* Wind-chime trio echoing TuulikMark */}
       <div className="relative z-10 flex items-center gap-2 px-3">
-        <svg
-          viewBox="0 0 36 28"
-          aria-hidden="true"
-          className="h-6 w-7 shrink-0 text-foreground/85"
-        >
-          <path
-            d="M4 3.5h28"
-            stroke="currentColor"
-            strokeWidth="1.5"
-            strokeLinecap="round"
-          />
+        <svg viewBox="0 0 36 28" aria-hidden="true" className="h-6 w-7 shrink-0 text-foreground/85">
+          <path d="M4 3.5h28" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
           <g
             style={{
               transformBox: "view-box",
               transformOrigin: "10px 3.5px",
-              transform:
-                phase === "ready" && !reducedMotion
-                  ? "rotate(-6deg)"
-                  : undefined,
+              transform: phase === "ready" && !reducedMotion ? "rotate(-6deg)" : undefined,
               animation:
                 isAnimated && phase === "refreshing"
                   ? "tuulik-chime-sway 1.15s ease-in-out 0ms infinite"
@@ -130,10 +116,7 @@ export function BreezePullRefreshHeader({
             style={{
               transformBox: "view-box",
               transformOrigin: "18px 3.5px",
-              transform:
-                phase === "ready" && !reducedMotion
-                  ? "rotate(5deg)"
-                  : undefined,
+              transform: phase === "ready" && !reducedMotion ? "rotate(5deg)" : undefined,
               animation:
                 isAnimated && phase === "refreshing"
                   ? "tuulik-chime-sway 1.15s ease-in-out 150ms infinite"
@@ -155,10 +138,7 @@ export function BreezePullRefreshHeader({
             style={{
               transformBox: "view-box",
               transformOrigin: "26px 3.5px",
-              transform:
-                phase === "ready" && !reducedMotion
-                  ? "rotate(-4deg)"
-                  : undefined,
+              transform: phase === "ready" && !reducedMotion ? "rotate(-4deg)" : undefined,
               animation:
                 isAnimated && phase === "refreshing"
                   ? "tuulik-chime-sway 1.15s ease-in-out 300ms infinite"
@@ -178,9 +158,7 @@ export function BreezePullRefreshHeader({
           </g>
         </svg>
         <span
-          aria-live={
-            phase === "refreshing" || phase === "done" ? "polite" : "off"
-          }
+          aria-live={phase === "refreshing" || phase === "done" ? "polite" : "off"}
           className="text-[11px] font-medium tracking-tight text-muted-foreground"
         >
           {isVisible ? statusLabel : ""}

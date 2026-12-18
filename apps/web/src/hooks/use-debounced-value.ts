@@ -7,9 +7,11 @@ export function useDebouncedValue<T>(value: T, delayMs: number): T {
     if (delayMs <= 0) {
       return;
     }
+
     const timer = window.setTimeout(() => {
       setDebounced(value);
     }, delayMs);
+
     return () => {
       window.clearTimeout(timer);
     };

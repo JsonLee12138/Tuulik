@@ -33,25 +33,14 @@ import { Textarea } from "@/components/ui/textarea";
 import { toast } from "@/components/ui/toast";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useAnimatedIcon } from "@/hooks/use-animated-icon";
-import {
-  getCategoryDotClass,
-  getUrgencyMeta,
-  isUrgencyLevel,
-} from "@/lib/format";
+import { getCategoryDotClass, getUrgencyMeta, isUrgencyLevel } from "@/lib/format";
 import { getLocalizedCategoryName } from "@/lib/i18n-labels";
 import { cn } from "@/lib/utils";
-import {
-  useDeleteRule,
-  useMarkMessageTriage,
-} from "@/services/queries/ai-settings";
+import { useDeleteRule, useMarkMessageTriage } from "@/services/queries/ai-settings";
 import { sanitizeCredentialError } from "@/services/queries/credentials";
-import type {
-  CategorySummary,
-  TriageMarkScope,
-  UrgencyLevel,
-} from "@/services/transport";
+import type { CategorySummary, TriageMarkScope, UrgencyLevel } from "@/services/transport";
 
-export interface TriageTargetMessage {
+interface TriageTargetMessage {
   id: string;
   subject: string;
   fromName: string | null;
@@ -104,6 +93,7 @@ function handleRadioGroupKeyDown<T>(
   if (values.length === 0) {
     return;
   }
+
   const baseIndex = currentIndex >= 0 ? currentIndex : 0;
   let nextIndex: number | null = null;
 
@@ -128,14 +118,14 @@ function handleRadioGroupKeyDown<T>(
 
   event.preventDefault();
   const nextValue = values[nextIndex];
+
   if (nextValue === undefined) {
     return;
   }
+
   onSelect(nextValue);
 
-  const radios = event.currentTarget.querySelectorAll<HTMLButtonElement>(
-    '[role="radio"]',
-  );
+  const radios = event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="radio"]');
   radios[nextIndex]?.focus();
 }
 
@@ -232,13 +222,17 @@ export function MarkTriagePopover({
     if (urgencyValue === null) {
       if (categoryDefault) {
         const meta = getUrgencyMeta(categoryDefault);
+
         return t("urgency.followCategoryDefaultWithLabel", {
           label: meta.shortLabel,
         });
       }
+
       return t("urgency.followCategoryDefault");
     }
+
     const meta = getUrgencyMeta(urgencyValue);
+
     return t("urgency.display", {
       shortLabel: meta.shortLabel,
       zhLabel: getUrgencySubText(urgencyValue),
@@ -255,11 +249,10 @@ export function MarkTriagePopover({
   const [scope, setScope] = useState<TriageMarkScope>("singleMessage");
   const [userNote, setUserNote] = useState("");
   const [submitError, setSubmitError] = useState<string | null>(null);
-  const [warningState, setWarningState] = useState<MultiPurposeWarningState | null>(
-    null,
-  );
+  const [warningState, setWarningState] = useState<MultiPurposeWarningState | null>(null);
   const [switchingToSemantic, setSwitchingToSemantic] = useState(false);
   const closeIcon = useAnimatedIcon({ initial: false, hover: true });
+
   const semanticIcon = useAnimatedIcon({
     initial: true,
     hover: true,
@@ -270,6 +263,7 @@ export function MarkTriagePopover({
   const popoverContentRef = useRef<HTMLDivElement | null>(null);
   const activeMessageIdRef = useRef(message.id);
   const submitSeqRef = useRef(0);
+
   const sessionBaselineRef = useRef<TriageBaseline>({
     categoryId: message.categoryId,
     urgency: initialUrgency,
@@ -310,6 +304,7 @@ export function MarkTriagePopover({
 
   const handleOpenChange = (nextOpen: boolean) => {
     submitSeqRef.current += 1;
+
     if (nextOpen) {
       setTooltipOpen(false);
       resetFormFromMessage();
@@ -318,34 +313,36 @@ export function MarkTriagePopover({
       setSubmitError(null);
       setSwitchingToSemantic(false);
     }
+
     setOpen(nextOpen);
   };
 
-  const selectedCategory =
-    categories.find((cat) => cat.id === categoryId) ?? categories[0];
+  const selectedCategory = categories.find((cat) => cat.id === categoryId) ?? categories[0];
 
   const handleSwitchToSemanticMemory = async () => {
     if (!warningState || switchingToSemantic) {
       return;
     }
+
     const targetMessageId = message.id;
     const seq = submitSeqRef.current + 1;
     submitSeqRef.current = seq;
     setSwitchingToSemantic(true);
     setSubmitError(null);
+
     try {
       toast.close(warningState.toastId);
+
       if (warningState.createdRuleId) {
         await deleteRuleMutation.mutateAsync({
           ruleId: warningState.createdRuleId,
         });
       }
-      if (
-        activeMessageIdRef.current !== targetMessageId ||
-        submitSeqRef.current !== seq
-      ) {
+
+      if (activeMessageIdRef.current !== targetMessageId || submitSeqRef.current !== seq) {
         return;
       }
+
       setScope("semanticMemory");
       setWarningState(null);
       requestAnimationFrame(() => {
@@ -354,24 +351,13 @@ export function MarkTriagePopover({
         }
       });
     } catch (error) {
-      if (
-        activeMessageIdRef.current !== targetMessageId ||
-        submitSeqRef.current !== seq
-      ) {
+      if (activeMessageIdRef.current !== targetMessageId || submitSeqRef.current !== seq) {
         return;
       }
-      setSubmitError(
-        sanitizeCredentialError(
-          error,
-          undefined,
-          t("undoRuleDeleteFallback"),
-        ),
-      );
+
+      setSubmitError(sanitizeCredentialError(error, undefined, t("undoRuleDeleteFallback")));
     } finally {
-      if (
-        activeMessageIdRef.current === targetMessageId &&
-        submitSeqRef.current === seq
-      ) {
+      if (activeMessageIdRef.current === targetMessageId && submitSeqRef.current === seq) {
         setSwitchingToSemantic(false);
       }
     }
@@ -379,6 +365,7 @@ export function MarkTriagePopover({
 
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+
     if (markTriageMutation.isPending) {
       return;
     }
@@ -402,24 +389,18 @@ export function MarkTriagePopover({
       });
 
       const isStaleSession =
-        activeMessageIdRef.current !== submittedMessageId ||
-        submitSeqRef.current !== seq;
+        activeMessageIdRef.current !== submittedMessageId || submitSeqRef.current !== seq;
 
       const targetCat = categories.find((cat) => cat.id === result.categoryId);
-      const targetCatName = getLocalizedCategoryName(
-        result.categoryId,
-        targetCat?.name,
-      );
-      const urgencyText = formatUrgencyDisplay(
-        result.urgency,
-        targetCat?.defaultUrgency,
-      );
+      const targetCatName = getLocalizedCategoryName(result.categoryId, targetCat?.name);
+      const urgencyText = formatUrgencyDisplay(result.urgency, targetCat?.defaultUrgency);
+
       const scopeLabel =
-        scopeOptions.find((item) => item.value === result.scope)?.label ??
-        result.scope;
+        scopeOptions.find((item) => item.value === result.scope)?.label ?? result.scope;
 
       const createdArtifactId = result.createdRuleId ?? result.createdMemoryId;
       let undone = false;
+
       const toastId = toast.add({
         type: "success",
         title: t("toast.updatedTitle", { category: targetCatName }),
@@ -434,6 +415,7 @@ export function MarkTriagePopover({
             if (undone) {
               return;
             }
+
             undone = true;
             toast.close(toastId);
             void (async () => {
@@ -443,6 +425,7 @@ export function MarkTriagePopover({
                     ruleId: createdArtifactId,
                   });
                 }
+
                 await markTriageMutation.mutateAsync({
                   messageId: submittedMessageId,
                   categoryId: baseline.categoryId,
@@ -491,15 +474,11 @@ export function MarkTriagePopover({
         setOpen(false);
       }
     } catch (error) {
-      if (
-        activeMessageIdRef.current !== submittedMessageId ||
-        submitSeqRef.current !== seq
-      ) {
+      if (activeMessageIdRef.current !== submittedMessageId || submitSeqRef.current !== seq) {
         return;
       }
-      setSubmitError(
-        sanitizeCredentialError(error, undefined, t("submitErrorFallback")),
-      );
+
+      setSubmitError(sanitizeCredentialError(error, undefined, t("submitErrorFallback")));
     }
   };
 
@@ -578,9 +557,7 @@ export function MarkTriagePopover({
             className="border-amber-500/40 bg-amber-500/10 text-amber-950 dark:border-amber-400/35 dark:bg-amber-400/10 dark:text-amber-100"
           >
             <AlertTriangleIcon className="size-4 text-amber-600 dark:text-amber-300" />
-            <AlertTitle className="text-xs font-semibold">
-              {t("warning.title")}
-            </AlertTitle>
+            <AlertTitle className="text-xs font-semibold">{t("warning.title")}</AlertTitle>
             <AlertDescription className="mt-1 space-y-2.5 text-xs leading-relaxed text-amber-900/90 dark:text-amber-100/90">
               <p>{warningState.warning}</p>
               <div className="flex flex-wrap items-center gap-1.5">
@@ -625,9 +602,7 @@ export function MarkTriagePopover({
         <form onSubmit={handleSubmit} className="space-y-3.5">
           {/* 1. Target Category */}
           <fieldset className="space-y-1.5">
-            <legend className="text-xs font-medium text-foreground">
-              {t("category.legend")}
-            </legend>
+            <legend className="text-xs font-medium text-foreground">{t("category.legend")}</legend>
             {categories.length === 0 ? (
               <p className="rounded-md border border-dashed border-border px-2.5 py-2 text-xs text-muted-foreground">
                 {t("category.empty")}
@@ -637,17 +612,13 @@ export function MarkTriagePopover({
                 role="radiogroup"
                 aria-label={t("category.ariaLabel")}
                 onKeyDown={(event) =>
-                  handleRadioGroupKeyDown(
-                    event,
-                    categoryValues,
-                    selectedCategoryIdx,
-                    setCategoryId,
-                  )
+                  handleRadioGroupKeyDown(event, categoryValues, selectedCategoryIdx, setCategoryId)
                 }
                 className="grid grid-cols-2 gap-1.5"
               >
                 {categories.map((cat, index) => {
                   const isSelected = categoryId === cat.id;
+
                   return (
                     <button
                       key={cat.id}
@@ -675,9 +646,7 @@ export function MarkTriagePopover({
                           {getLocalizedCategoryName(cat.id, cat.name)}
                         </span>
                       </span>
-                      {isSelected && (
-                        <CheckIcon className="size-3 shrink-0" aria-hidden="true" />
-                      )}
+                      {isSelected && <CheckIcon className="size-3 shrink-0" aria-hidden="true" />}
                     </button>
                   );
                 })}
@@ -707,18 +676,14 @@ export function MarkTriagePopover({
               role="radiogroup"
               aria-label={t("urgency.ariaLabel")}
               onKeyDown={(event) =>
-                handleRadioGroupKeyDown(
-                  event,
-                  urgencyValues,
-                  selectedUrgencyIdx,
-                  setUrgency,
-                )
+                handleRadioGroupKeyDown(event, urgencyValues, selectedUrgencyIdx, setUrgency)
               }
               className="grid grid-cols-2 gap-1.5"
             >
               {urgencyChoices.map((choice, index) => {
                 const Icon = choice.icon;
                 const isSelected = urgency === choice.value;
+
                 return (
                   <button
                     key={choice.value ?? "default"}
@@ -749,24 +714,18 @@ export function MarkTriagePopover({
 
           {/* 3. Scope */}
           <fieldset className="space-y-1.5">
-            <legend className="text-xs font-medium text-foreground">
-              {t("scope.legend")}
-            </legend>
+            <legend className="text-xs font-medium text-foreground">{t("scope.legend")}</legend>
             <div
               role="radiogroup"
               aria-label={t("scope.ariaLabel")}
               onKeyDown={(event) =>
-                handleRadioGroupKeyDown(
-                  event,
-                  scopeValues,
-                  selectedScopeIdx,
-                  setScope,
-                )
+                handleRadioGroupKeyDown(event, scopeValues, selectedScopeIdx, setScope)
               }
               className="space-y-1.5"
             >
               {scopeOptions.map((option, index) => {
                 const isSelected = scope === option.value;
+
                 return (
                   <button
                     key={option.value}
@@ -810,10 +769,7 @@ export function MarkTriagePopover({
           {/* Optional semantic memory note */}
           {scope === "semanticMemory" && (
             <div className="space-y-1.5">
-              <label
-                htmlFor={noteFieldId}
-                className="block text-xs font-medium text-foreground"
-              >
+              <label htmlFor={noteFieldId} className="block text-xs font-medium text-foreground">
                 {t("note.label")}
               </label>
               <Textarea

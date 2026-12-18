@@ -39,47 +39,24 @@ import {
 } from "@/components/ui/alert-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card";
-import {
-  Collapsible,
-  CollapsibleContent,
-  CollapsibleTrigger,
-} from "@/components/ui/collapsible";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
 import { toast } from "@/components/ui/toast";
-import {
-  type AnimatedIconProps,
-  useAnimatedIcon,
-} from "@/hooks/use-animated-icon";
+import { type AnimatedIconProps, useAnimatedIcon } from "@/hooks/use-animated-icon";
 import { useBreezePullSoundPreference } from "@/lib/breeze-chime-sound";
 import {
   useExternalLinkActionPreference,
   type ExternalLinkActionPreference,
 } from "@/lib/external-link-preference";
-import {
-  readLanguagePreference,
-  setAppLanguage,
-  type LanguagePreference,
-} from "@/lib/i18n";
-import {
-  requestOnboardingTourReplay,
-  useOnboardingTourStatus,
-} from "@/lib/onboarding-tour";
+import { readLanguagePreference, setAppLanguage, type LanguagePreference } from "@/lib/i18n";
+import { requestOnboardingTourReplay, useOnboardingTourStatus } from "@/lib/onboarding-tour";
 import { useAutoLoadRemoteImages } from "@/lib/remote-images-preference";
 import { useTheme, type ThemePreference } from "@/lib/theme";
 import { cn } from "@/lib/utils";
-import {
-  useAutostartStatus,
-  useSetAutostartEnabled,
-} from "@/services/queries/autostart";
+import { useAutostartStatus, useSetAutostartEnabled } from "@/services/queries/autostart";
 import {
   useCliInstallStatus,
   useInstallCliCommand,
@@ -88,11 +65,9 @@ import {
 import { sanitizeCredentialError } from "@/services/queries/credentials";
 import { useResetMessageCache } from "@/services/queries/messages";
 
-function getPlatformDisplayName(
-  platform: string,
-  unknownLabel: string,
-): string {
+function getPlatformDisplayName(platform: string, unknownLabel: string): string {
   const normalized = platform.trim().toLowerCase();
+
   switch (normalized) {
     case "macos":
     case "darwin":
@@ -108,9 +83,11 @@ function getPlatformDisplayName(
 
 function parentDirOf(filePath: string): string {
   const slashIdx = Math.max(filePath.lastIndexOf("/"), filePath.lastIndexOf("\\"));
+
   if (slashIdx <= 0) {
     return filePath;
   }
+
   return filePath.slice(0, slashIdx);
 }
 
@@ -148,15 +125,10 @@ function PreferenceOptionButton({
           <span>{label}</span>
         </span>
         {isActive && (
-          <CheckCircle2Icon
-            className="size-3.5 shrink-0 text-foreground"
-            aria-hidden="true"
-          />
+          <CheckCircle2Icon className="size-3.5 shrink-0 text-foreground" aria-hidden="true" />
         )}
       </div>
-      <p className="text-[11px] leading-snug text-muted-foreground">
-        {description}
-      </p>
+      <p className="text-[11px] leading-snug text-muted-foreground">{description}</p>
     </button>
   );
 }
@@ -165,14 +137,14 @@ export interface GeneralSettingsPanelProps {
   onStartOnboardingTour?: () => void;
 }
 
-export function GeneralSettingsPanel({
-  onStartOnboardingTour,
-}: GeneralSettingsPanelProps = {}) {
+export function GeneralSettingsPanel({ onStartOnboardingTour }: GeneralSettingsPanelProps = {}) {
   const { t } = useTranslation(["common", "settings"]);
   const { preference, setPreference } = useTheme();
-  const [languagePreference, setLanguagePreference] = useState<LanguagePreference>(
-    () => readLanguagePreference(),
+
+  const [languagePreference, setLanguagePreference] = useState<LanguagePreference>(() =>
+    readLanguagePreference(),
   );
+
   const breezeSwitchId = useId();
   const remoteImagesSwitchId = useId();
   const autostartSwitchId = useId();
@@ -207,6 +179,7 @@ export function GeneralSettingsPanel({
       icon: "dark",
     },
   ];
+
   const languageOptions: ReadonlyArray<{
     value: LanguagePreference;
     label: string;
@@ -228,12 +201,11 @@ export function GeneralSettingsPanel({
       description: t("common:language.options.en.description"),
     },
   ];
-  const [breezeSoundEnabled, setBreezeSoundEnabled] =
-    useBreezePullSoundPreference();
-  const [autoLoadRemoteImages, setAutoLoadRemoteImages] =
-    useAutoLoadRemoteImages();
-  const [externalLinkAction, setExternalLinkAction] =
-    useExternalLinkActionPreference();
+
+  const [breezeSoundEnabled, setBreezeSoundEnabled] = useBreezePullSoundPreference();
+  const [autoLoadRemoteImages, setAutoLoadRemoteImages] = useAutoLoadRemoteImages();
+  const [externalLinkAction, setExternalLinkAction] = useExternalLinkActionPreference();
+
   const externalLinkOptions: ReadonlyArray<{
     value: ExternalLinkActionPreference;
     label: string;
@@ -259,6 +231,7 @@ export function GeneralSettingsPanel({
       icon: "copy",
     },
   ];
+
   const [onboardingTourStatus] = useOnboardingTourStatus();
   const autostartQuery = useAutostartStatus();
   const setAutostartMutation = useSetAutostartEnabled();
@@ -272,6 +245,7 @@ export function GeneralSettingsPanel({
     if (resetMessageCacheMutation.isPending) {
       return;
     }
+
     try {
       const result = await resetMessageCacheMutation.mutateAsync({});
       setCacheResetConfirmOpen(false);
@@ -297,14 +271,15 @@ export function GeneralSettingsPanel({
 
   const status = autostartQuery.data;
   const cliStatus = cliInstallQuery.data;
-  const cliActionPending =
-    installCliMutation.isPending || uninstallCliMutation.isPending;
+  const cliActionPending = installCliMutation.isPending || uninstallCliMutation.isPending;
 
   const handleInstallCli = async () => {
     if (!cliStatus?.supported || cliActionPending) {
       return;
     }
+
     uninstallCliMutation.reset();
+
     try {
       const updated = await installCliMutation.mutateAsync();
       toast.add({
@@ -332,7 +307,9 @@ export function GeneralSettingsPanel({
     if (cliActionPending) {
       return;
     }
+
     installCliMutation.reset();
+
     try {
       const updated = await uninstallCliMutation.mutateAsync();
       toast.add({
@@ -359,6 +336,7 @@ export function GeneralSettingsPanel({
     if (!status?.supported || setAutostartMutation.isPending) {
       return;
     }
+
     try {
       const updated = await setAutostartMutation.mutateAsync({ enabled: nextEnabled });
       toast.add({
@@ -454,6 +432,7 @@ export function GeneralSettingsPanel({
             <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
               {languageOptions.map((option) => {
                 const isActive = languagePreference === option.value;
+
                 return (
                   <button
                     key={option.value}
@@ -498,10 +477,7 @@ export function GeneralSettingsPanel({
                 {breezeSoundEnabled ? (
                   <Volume2Icon className="size-3.5 text-foreground" aria-hidden="true" />
                 ) : (
-                  <VolumeXIcon
-                    className="size-3.5 text-muted-foreground"
-                    aria-hidden="true"
-                  />
+                  <VolumeXIcon className="size-3.5 text-muted-foreground" aria-hidden="true" />
                 )}
                 <span className="text-xs font-medium text-foreground">
                   {t("settings:general.interaction.breezeSoundTitle")}
@@ -528,9 +504,7 @@ export function GeneralSettingsPanel({
                   {t("settings:general.onboarding.title")}
                 </span>
                 <Badge
-                  variant={
-                    onboardingTourStatus === "completed" ? "default" : "secondary"
-                  }
+                  variant={onboardingTourStatus === "completed" ? "default" : "secondary"}
                   className="h-4.5 rounded-sm px-1.5 text-[10px]"
                 >
                   {onboardingTourStatus === "completed"
@@ -554,11 +528,7 @@ export function GeneralSettingsPanel({
                 onStartOnboardingTour?.();
               }}
             >
-              <CompassIcon
-                size={14}
-                className="size-3.5"
-                {...tourIcon.iconProps}
-              />
+              <CompassIcon size={14} className="size-3.5" {...tourIcon.iconProps} />
               <span>
                 {onboardingTourStatus === "unseen"
                   ? t("settings:general.onboarding.startButton")
@@ -611,9 +581,7 @@ export function GeneralSettingsPanel({
               id={remoteImagesSwitchId}
               aria-label={t("settings:general.remoteImages.switchAria")}
               checked={autoLoadRemoteImages}
-              onCheckedChange={(checked) =>
-                setAutoLoadRemoteImages(Boolean(checked))
-              }
+              onCheckedChange={(checked) => setAutoLoadRemoteImages(Boolean(checked))}
             />
           </label>
 
@@ -652,11 +620,7 @@ export function GeneralSettingsPanel({
                         {...iconProps}
                       />
                     ) : option.icon === "open" ? (
-                      <ExternalLinkIcon
-                        size={14}
-                        className="size-3.5 shrink-0"
-                        {...iconProps}
-                      />
+                      <ExternalLinkIcon size={14} className="size-3.5 shrink-0" {...iconProps} />
                     ) : (
                       <CopyIcon size={14} className="size-3.5 shrink-0" {...iconProps} />
                     )
@@ -744,9 +708,7 @@ export function GeneralSettingsPanel({
                   htmlFor={autostartSwitchId}
                   className={cn(
                     "flex items-center justify-between gap-4 -mx-2 px-2 py-1.5 rounded-md transition-colors",
-                    status.supported
-                      ? "cursor-pointer hover:bg-muted/25"
-                      : "opacity-80",
+                    status.supported ? "cursor-pointer hover:bg-muted/25" : "opacity-80",
                   )}
                 >
                   <div className="min-w-0 space-y-0.5">
@@ -773,9 +735,7 @@ export function GeneralSettingsPanel({
                     aria-label={t("settings:general.autostart.switchAria")}
                     checked={status.enabled}
                     disabled={!status.supported || setAutostartMutation.isPending}
-                    onCheckedChange={(checked) =>
-                      void handleToggleAutostart(Boolean(checked))
-                    }
+                    onCheckedChange={(checked) => void handleToggleAutostart(Boolean(checked))}
                   />
                 </label>
 
@@ -1019,9 +979,7 @@ export function GeneralSettingsPanel({
                       {cliStatus.platform === "windows"
                         ? t("settings:general.cliInstall.pathWarningWindows")
                         : t("settings:general.cliInstall.pathWarningUnix", {
-                            dir: parentDirOf(
-                              cliStatus.installPath ?? cliStatus.targetPath,
-                            ),
+                            dir: parentDirOf(cliStatus.installPath ?? cliStatus.targetPath),
                           })}
                     </AlertDescription>
                   </Alert>
@@ -1112,10 +1070,7 @@ export function GeneralSettingsPanel({
           <div className="flex flex-wrap items-center justify-between gap-3 pt-4">
             <div className="min-w-0 space-y-0.5">
               <div className="flex items-center gap-1.5">
-                <DatabaseBackupIcon
-                  className="size-3.5 text-muted-foreground"
-                  aria-hidden="true"
-                />
+                <DatabaseBackupIcon className="size-3.5 text-muted-foreground" aria-hidden="true" />
                 <span className="text-xs font-medium text-foreground">
                   {t("settings:general.messageCache.actionTitle")}
                 </span>
@@ -1131,11 +1086,7 @@ export function GeneralSettingsPanel({
               loading={resetMessageCacheMutation.isPending}
               onClick={() => setCacheResetConfirmOpen(true)}
             >
-              <RefreshCwIcon
-                className="size-3.5"
-                data-icon="inline-start"
-                aria-hidden="true"
-              />
+              <RefreshCwIcon className="size-3.5" data-icon="inline-start" aria-hidden="true" />
               <span>{t("settings:general.messageCache.triggerButton")}</span>
             </Button>
           </div>
@@ -1153,10 +1104,7 @@ export function GeneralSettingsPanel({
         <AlertDialogContent className="sm:max-w-md">
           <AlertDialogHeader>
             <AlertDialogTitle className="flex items-center gap-2 text-base">
-              <DatabaseBackupIcon
-                className="size-4 text-primary"
-                aria-hidden="true"
-              />
+              <DatabaseBackupIcon className="size-4 text-primary" aria-hidden="true" />
               <span>{t("settings:general.messageCache.confirmTitle")}</span>
             </AlertDialogTitle>
             <AlertDialogDescription className="text-xs leading-relaxed">

@@ -1,12 +1,13 @@
 import "@testing-library/jest-dom/vitest";
 import { cleanup } from "@testing-library/react";
 import { MotionGlobalConfig } from "motion/react";
-import { afterEach, vi } from "vitest";
+import { afterEach, vi } from "vite-plus/test";
 import { applyDocumentLanguage, DEFAULT_LOCALE, i18n } from "@/lib/i18n";
+import { isFunction, isNumber } from "@/lib/utils";
 
 MotionGlobalConfig.skipAnimations = true;
 
-if (typeof navigator !== "undefined") {
+if (globalThis.navigator !== undefined) {
   Object.defineProperty(navigator, "language", {
     configurable: true,
     value: DEFAULT_LOCALE,
@@ -18,6 +19,7 @@ if (typeof navigator !== "undefined") {
 }
 
 applyDocumentLanguage(DEFAULT_LOCALE);
+
 if (i18n.language !== DEFAULT_LOCALE) {
   void i18n.changeLanguage(DEFAULT_LOCALE);
 }
@@ -25,12 +27,13 @@ if (i18n.language !== DEFAULT_LOCALE) {
 afterEach(() => {
   cleanup();
   applyDocumentLanguage(DEFAULT_LOCALE);
+
   if (i18n.language !== DEFAULT_LOCALE) {
     void i18n.changeLanguage(DEFAULT_LOCALE);
   }
 });
 
-if (typeof window !== "undefined" && !window.matchMedia) {
+if (globalThis.window !== undefined && !window.matchMedia) {
   Object.defineProperty(window, "matchMedia", {
     writable: true,
     value: vi.fn().mockImplementation((query: string) => ({
@@ -46,16 +49,17 @@ if (typeof window !== "undefined" && !window.matchMedia) {
   });
 }
 
-if (typeof globalThis.ResizeObserver === "undefined") {
+if (globalThis.ResizeObserver === undefined) {
   class ResizeObserverStub {
     observe() {}
     unobserve() {}
     disconnect() {}
   }
+
   globalThis.ResizeObserver = ResizeObserverStub;
 }
 
-if (typeof globalThis.IntersectionObserver === "undefined") {
+if (globalThis.IntersectionObserver === undefined) {
   class IntersectionObserverStub {
     root = null;
     rootMargin = "0px";
@@ -67,39 +71,46 @@ if (typeof globalThis.IntersectionObserver === "undefined") {
       return [];
     }
   }
-  globalThis.IntersectionObserver =
-    IntersectionObserverStub as unknown as typeof IntersectionObserver;
+
+  Object.defineProperty(globalThis, "IntersectionObserver", {
+    configurable: true,
+    writable: true,
+    value: IntersectionObserverStub,
+  });
 }
 
-if (typeof HTMLElement !== "undefined" && !HTMLElement.prototype.scrollIntoView) {
-  HTMLElement.prototype.scrollIntoView = vi.fn();
-}
+if (globalThis.HTMLElement !== undefined) {
+  if (!HTMLElement.prototype.scrollIntoView) {
+    HTMLElement.prototype.scrollIntoView = vi.fn();
+  }
 
-if (typeof HTMLElement !== "undefined" && !HTMLElement.prototype.scrollTo) {
   HTMLElement.prototype.scrollTo = function scrollTo(
     optionsOrX?: ScrollToOptions | number,
     y?: number,
   ) {
-    const nextTop =
-      typeof optionsOrX === "number"
-        ? (y ?? 0)
-        : (optionsOrX?.top ?? this.scrollTop);
+    const nextTop = isNumber(optionsOrX) ? (y ?? 0) : (optionsOrX?.top ?? this.scrollTop);
     this.scrollTop = nextTop;
     this.dispatchEvent(new Event("scroll"));
   };
 }
 
-if (typeof window !== "undefined") {
+if (globalThis.window !== undefined) {
   window.scrollTo = vi.fn();
+
+  if (!isFunction(window.prompt)) {
+    window.prompt = vi.fn(() => null);
+  }
 }
 
-if (typeof Element !== "undefined" && !Element.prototype.getAnimations) {
-  Element.prototype.getAnimations = () => [];
-}
+if (globalThis.Element !== undefined) {
+  if (!Element.prototype.getAnimations) {
+    Element.prototype.getAnimations = () => [];
+  }
 
-if (typeof Element !== "undefined" && !Element.prototype.animate) {
-  Element.prototype.animate = () =>
-    ({
+  Object.defineProperty(Element.prototype, "animate", {
+    configurable: true,
+    writable: true,
+    value: () => ({
       playState: "running",
       pause() {},
       play() {},
@@ -109,23 +120,71 @@ if (typeof Element !== "undefined" && !Element.prototype.animate) {
       addEventListener() {},
       removeEventListener() {},
       finished: Promise.resolve(),
-    }) as unknown as Animation;
+    }),
+  });
+
+  const elementProto: { replaceWith: (this: Element, ...nodes: (Node | string)[]) => void } =
+    Element.prototype;
+
+  const originalReplaceWith = elementProto.replaceWith;
+
+  elementProto.replaceWith = function replaceWith(...nodes: (Node | string)[]) {
+    if (nodes.length === 1 && nodes[0] === this) {
+      return;
+    }
+
+    originalReplaceWith.call(this, ...nodes);
+  };
 }
 
-if (typeof globalThis.SVGGeometryElement === "undefined" && typeof SVGElement !== "undefined") {
-  globalThis.SVGGeometryElement = SVGElement as unknown as typeof SVGGeometryElement;
+if (globalThis.SVGGeometryElement === undefined && globalThis.SVGElement !== undefined) {
+  Object.defineProperty(globalThis, "SVGGeometryElement", {
+    configurable: true,
+    writable: true,
+    value: SVGElement,
+  });
 }
 
-if (typeof globalThis.DOMMatrix === "undefined") {
-  class DOMMatrixStub {
-    a = 1;
-    b = 0;
-    c = 0;
-    d = 1;
-    e = 0;
-    f = 0;
-    m41 = 0;
-    m42 = 0;
+class DOMMatrixStub {
+  a = 1;
+  b = 0;
+  c = 0;
+  d = 1;
+  e = 0;
+  f = 0;
+  m41 = 0;
+  m42 = 0;
+}
+
+Object.defineProperty(globalThis, "DOMMatrix", {
+  configurable: true,
+  writable: true,
+  value: DOMMatrixStub,
+});
+
+if (isFunction(globalThis.WheelEvent)) {
+  const OriginalWheelEvent = globalThis.WheelEvent;
+
+  class PatchedWheelEvent extends OriginalWheelEvent {
+    constructor(type: string, eventInitDict?: WheelEventInit) {
+      super(type, eventInitDict);
+
+      if (eventInitDict) {
+        for (const key of ["ctrlKey", "metaKey", "shiftKey", "altKey"] as const) {
+          if (eventInitDict[key] !== undefined) {
+            Object.defineProperty(this, key, {
+              configurable: true,
+              value: Boolean(eventInitDict[key]),
+            });
+          }
+        }
+      }
+    }
   }
-  globalThis.DOMMatrix = DOMMatrixStub as unknown as typeof DOMMatrix;
+
+  Object.defineProperty(globalThis, "WheelEvent", {
+    configurable: true,
+    writable: true,
+    value: PatchedWheelEvent,
+  });
 }

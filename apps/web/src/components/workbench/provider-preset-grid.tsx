@@ -40,7 +40,9 @@ export function ProviderPresetGrid({
               detectedProviderId === preset.providerId ||
               (preset.providerId === "netease_163" &&
                 Boolean(detectedProviderId?.startsWith("netease_")));
+
           const copy = getLocalizedProviderPresetCopy(preset.providerId);
+
           return (
             <button
               key={preset.providerId}
@@ -56,9 +58,7 @@ export function ProviderPresetGrid({
               )}
             >
               <div className="flex w-full items-center justify-between gap-1">
-                <span className="truncate text-xs font-semibold text-foreground">
-                  {copy.title}
-                </span>
+                <span className="truncate text-xs font-semibold text-foreground">{copy.title}</span>
                 <Badge variant="outline" className="h-4 shrink-0 px-1 text-[9px]">
                   {copy.badgeText}
                 </Badge>

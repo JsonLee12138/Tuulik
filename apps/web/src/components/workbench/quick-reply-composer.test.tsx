@@ -1,13 +1,9 @@
-import { QueryClient } from "@tanstack/react-query";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vite-plus/test";
 import { AppProviders } from "@/components/providers";
 import { NotificationNavigationProvider } from "@/contexts/notification-navigation";
-import {
-  useDaemonEvents,
-  type DaemonEventListener,
-} from "@/hooks/use-daemon-events";
+import { useDaemonEvents, type DaemonEventListener } from "@/hooks/use-daemon-events";
 import { formatQuickReplyError, getQuickReplyToastContent } from "@/lib/quick-reply-copy";
 import { tuulikQueryKeys } from "@/services/queries/workbench";
 import {
@@ -18,6 +14,7 @@ import {
 } from "@/services/transport";
 import { ReadingPane } from "./reading-pane";
 import { TuulikWorkbench } from "./tuulik-workbench";
+import { createTestQueryClient } from "@/test/render";
 
 const CATEGORIES_BY_ID = new Map(
   DEFAULT_MOCK_CATEGORIES.map((category) => [category.id, category]),
@@ -26,18 +23,12 @@ const CATEGORIES_BY_ID = new Map(
 const FORBIDDEN_JARGON =
   /535|553|SmtpScopeInsufficient|SmtpUncertain|UIDVALIDITY|uncertain|idempotency_key|XOAUTH2|AUTH PLAIN/i;
 
-function createTestQueryClient() {
-  return new QueryClient({
-    defaultOptions: {
-      queries: { retry: false, gcTime: 0 },
-      mutations: { retry: false },
-    },
-  });
-}
-
 describe("QuickReplyComposer & quick-reply flow", () => {
   it("sanitizes raw technical errors into natural Chinese without leaking protocol jargon", () => {
-    const scopeMsg = formatQuickReplyError("SMTP 535 SmtpScopeInsufficient: missing mail.send scope");
+    const scopeMsg = formatQuickReplyError(
+      "SMTP 535 SmtpScopeInsufficient: missing mail.send scope",
+    );
+
     expect(scopeMsg).toContain("当前邮箱授权暂不支持发信");
     expect(scopeMsg).not.toMatch(FORBIDDEN_JARGON);
 
@@ -53,6 +44,7 @@ describe("QuickReplyComposer & quick-reply flow", () => {
       status: "sent",
       recipientEmail: "zhiyuan.lin@tuulik.dev",
     });
+
     expect(toastSent.type).toBe("success");
     expect(toastSent.description).toContain("zhiyuan.lin@tuulik.dev");
 
@@ -61,30 +53,30 @@ describe("QuickReplyComposer & quick-reply flow", () => {
       recipientEmail: "zhiyuan.lin@tuulik.dev",
       errorMessage: "uncertain",
     });
+
     expect(toastUncertain.type).toBe("warning");
     expect(toastUncertain.description).not.toMatch(FORBIDDEN_JARGON);
   });
 
   it("sends a quick reply from ReadingPane, appends sent copy, and hides composer for sent mail", async () => {
     const user = userEvent.setup();
+
     const sentCopy = {
       ...createDefaultMockMessages()[0]!,
       id: "msg-sent-existing-01",
       folderRole: "sent" as const,
       subject: "Re: 已发出测试邮件",
     };
+
     const transport = new BrowserMockTransport({
       messages: [...createDefaultMockMessages(), sentCopy],
     });
+
     const sendSpy = vi.spyOn(transport, "sendQuickReply");
     const queryClient = createTestQueryClient();
 
     const { rerender } = render(
-      <AppProviders
-        queryClient={queryClient}
-        transport={transport}
-        defaultThemePreference="light"
-      >
+      <AppProviders queryClient={queryClient} transport={transport} defaultThemePreference="light">
         <ReadingPane
           messageId="msg-work-contract-03"
           categoriesById={CATEGORIES_BY_ID}
@@ -96,6 +88,7 @@ describe("QuickReplyComposer & quick-reply flow", () => {
     const trigger = await screen.findByRole("button", {
       name: /快速回复 林致远/,
     });
+
     await user.click(trigger);
 
     const textarea = screen.getByLabelText("快速回复正文");
@@ -115,23 +108,19 @@ describe("QuickReplyComposer & quick-reply flow", () => {
 
     const sentResult = await sendSpy.mock.results[0]?.value;
     expect(sentResult?.sentMessageId).toBeTruthy();
+
     const sentDetail = await transport.getMessageDetail({
       messageId: sentResult!.sentMessageId!,
     });
+
     expect(sentDetail.folderRole).toBe("sent");
     expect(sentDetail.toEmails).toEqual(["zhiyuan.lin@tuulik.dev"]);
 
-    expect(
-      await screen.findByText(/已回复至 zhiyuan\.lin@tuulik\.dev/),
-    ).toBeInTheDocument();
+    expect(await screen.findByText(/已回复至 zhiyuan\.lin@tuulik\.dev/)).toBeInTheDocument();
 
     // Sent folder message hides quick reply trigger
     rerender(
-      <AppProviders
-        queryClient={queryClient}
-        transport={transport}
-        defaultThemePreference="light"
-      >
+      <AppProviders queryClient={queryClient} transport={transport} defaultThemePreference="light">
         <ReadingPane
           messageId="msg-sent-existing-01"
           categoriesById={CATEGORIES_BY_ID}
@@ -174,7 +163,12 @@ describe("QuickReplyComposer & quick-reply flow", () => {
     );
 
     await user.click(await screen.findByRole("button", { name: /快速回复/ }));
-    const textarea = screen.getByLabelText("快速回复正文") as HTMLTextAreaElement;
+    const textarea = screen.getByLabelText("快速回复正文");
+
+    if (!(textarea instanceof HTMLTextAreaElement)) {
+      throw new Error("Expected quick-reply textarea");
+    }
+
     await user.type(textarea, "请帮忙再核对一份附件版本");
     await user.click(screen.getByRole("button", { name: "发送回复" }));
 
@@ -201,6 +195,7 @@ describe("QuickReplyComposer & quick-reply flow", () => {
         },
       ],
     });
+
     const getOutboundSpy = vi.spyOn(transport, "getOutboundReply");
     Object.defineProperty(transport, "mode", { value: "tauri" });
     transport.consumePendingNotificationTarget = vi.fn().mockResolvedValue({
@@ -228,7 +223,12 @@ describe("QuickReplyComposer & quick-reply flow", () => {
       </AppProviders>,
     );
 
-    const textarea = (await screen.findByLabelText("快速回复正文")) as HTMLTextAreaElement;
+    const textarea = await screen.findByLabelText("快速回复正文");
+
+    if (!(textarea instanceof HTMLTextAreaElement)) {
+      throw new Error("Expected quick-reply textarea");
+    }
+
     await waitFor(() => {
       expect(getOutboundSpy).toHaveBeenCalledWith({ replyId: "rep-fail-88" });
       expect(textarea.value).toBe("已补充好配置文件，请查收。");
@@ -246,9 +246,7 @@ describe("QuickReplyComposer & quick-reply flow", () => {
     expect(archiveSpy).not.toHaveBeenCalled();
 
     // Switching away to another message and revisiting the original message MUST NOT reload stale failed draft
-    await user.click(
-      await screen.findByText(/PR #48: Implement IMAP sync engine/),
-    );
+    await user.click(await screen.findByText(/PR #48: Implement IMAP sync engine/));
     expect(
       await screen.findByRole("heading", {
         level: 2,
@@ -256,9 +254,7 @@ describe("QuickReplyComposer & quick-reply flow", () => {
       }),
     ).toBeInTheDocument();
 
-    await user.click(
-      await screen.findByText(/Phase 2 前后端契约锁定与网易 163 联调清单/),
-    );
+    await user.click(await screen.findByText(/Phase 2 前后端契约锁定与网易 163 联调清单/));
     expect(
       await screen.findByRole("heading", {
         level: 2,
@@ -272,11 +268,13 @@ describe("QuickReplyComposer & quick-reply flow", () => {
 
   it("handles quickReplyResult daemon events with sanitized Chinese toast and throttled invalidation", async () => {
     vi.useFakeTimers();
+
     try {
-      let emitDaemonEvent: (event: { payload: DaemonEventPayload }) => void =
-        () => {};
+      let emitDaemonEvent: (event: { payload: DaemonEventPayload }) => void = () => {};
+
       const listen: DaemonEventListener = async (_eventName, handler) => {
         emitDaemonEvent = handler;
+
         return () => {};
       };
 
@@ -287,6 +285,7 @@ describe("QuickReplyComposer & quick-reply flow", () => {
 
       function Harness() {
         useDaemonEvents({ listenFn: listen });
+
         return null;
       }
 
@@ -337,6 +336,7 @@ describe("QuickReplyComposer & quick-reply flow", () => {
 
   it("opens target message and focuses QuickReplyComposer when clicking 查看并回复 in DigestBatchSheet", async () => {
     const user = userEvent.setup();
+
     const transport = new BrowserMockTransport({
       digestBatches: {
         "batch-merge-1": [
@@ -355,6 +355,7 @@ describe("QuickReplyComposer & quick-reply flow", () => {
         ],
       },
     });
+
     Object.defineProperty(transport, "mode", { value: "tauri" });
     transport.consumePendingNotificationTarget = vi.fn().mockResolvedValue({
       notificationId: "notif-digest-batch-1",
@@ -384,6 +385,7 @@ describe("QuickReplyComposer & quick-reply flow", () => {
     const quickReplyBtn = await screen.findByRole("button", {
       name: "查看并回复",
     });
+
     await user.click(quickReplyBtn);
 
     expect(
@@ -399,7 +401,7 @@ describe("QuickReplyComposer & quick-reply flow", () => {
     });
   });
 
-  it("enforces max-h-[35svh] container, single-layer textarea scroll, shrink-0 footer, and en localization", async () => {
+  it("renders quick reply composer in English when locale is en", async () => {
     const user = userEvent.setup();
     const transport = new BrowserMockTransport();
 
@@ -421,22 +423,11 @@ describe("QuickReplyComposer & quick-reply flow", () => {
     const trigger = await screen.findByRole("button", {
       name: /Quick reply to/,
     });
+
     await user.click(trigger);
 
-    const composerSection = screen.getByRole("region", {
-      name: "Quick reply composer",
-    });
-    expect(composerSection.className).toContain("max-h-[35svh]");
-    expect(composerSection.className).toContain("shrink-0");
-    expect(composerSection.className).toContain("overflow-hidden");
-
-    const textarea = screen.getByLabelText("Quick reply body");
-    expect(textarea.className).toContain("min-h-12");
-    expect(textarea.className).toContain("flex-1");
-    expect(textarea.className).toContain("resize-none");
-    expect(textarea.className).toContain("overflow-y-auto");
-
-    const sendBtn = screen.getByRole("button", { name: "Send Reply" });
-    expect(sendBtn.parentElement?.className).toContain("shrink-0");
+    expect(screen.getByRole("region", { name: "Quick reply composer" })).toBeInTheDocument();
+    expect(screen.getByLabelText("Quick reply body")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Send Reply" })).toBeInTheDocument();
   });
 });

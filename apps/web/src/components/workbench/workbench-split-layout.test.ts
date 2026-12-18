@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it } from "vite-plus/test";
 import {
   MESSAGE_LIST_DEFAULT_WIDTH_PX,
   MESSAGE_LIST_MAX_WIDTH_PX,
@@ -26,6 +26,7 @@ describe("workbench-split-layout", () => {
       sidebarWidthPx: expandedSidebarPx,
       preferredListWidthPx,
     });
+
     const collapsed = computeSplitWidths({
       viewportWidthPx: 1440,
       sidebarWidthPx: collapsedSidebarPx,
@@ -46,18 +47,14 @@ describe("workbench-split-layout", () => {
     // Narrow 720px container -> leaves >= READING_PANE_MIN_WIDTH_PX for reading pane
     const narrowClamped = clampMessageListWidth(500, 720);
     expect(narrowClamped).toBe(720 - READING_PANE_MIN_WIDTH_PX - 1);
-    expect(720 - narrowClamped - 1).toBeGreaterThanOrEqual(
-      READING_PANE_MIN_WIDTH_PX,
-    );
+    expect(720 - narrowClamped - 1).toBeGreaterThanOrEqual(READING_PANE_MIN_WIDTH_PX);
   });
 
   it("persists and restores clamped message-list width in localStorage", () => {
     expect(readStoredMessageListWidth()).toBe(MESSAGE_LIST_DEFAULT_WIDTH_PX);
 
     saveStoredMessageListWidth(488);
-    expect(window.localStorage.getItem(MESSAGE_LIST_WIDTH_STORAGE_KEY)).toBe(
-      "488",
-    );
+    expect(window.localStorage.getItem(MESSAGE_LIST_WIDTH_STORAGE_KEY)).toBe("488");
     expect(readStoredMessageListWidth()).toBe(488);
 
     // Corrupted storage falls back to default
@@ -80,9 +77,9 @@ describe("workbench-split-layout", () => {
   });
 
   it("exposes isNarrowDesktopSplitWidth helper for containers below 621px", async () => {
-    const { isNarrowDesktopSplitWidth, getMinMessageListWidth } = await import(
-      "./workbench-split-layout"
-    );
+    const { isNarrowDesktopSplitWidth, getMinMessageListWidth } =
+      await import("./workbench-split-layout");
+
     expect(isNarrowDesktopSplitWidth(504)).toBe(true);
     expect(isNarrowDesktopSplitWidth(621)).toBe(false);
     expect(getMinMessageListWidth(504)).toBe(211);

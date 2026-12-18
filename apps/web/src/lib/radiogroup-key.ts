@@ -13,6 +13,7 @@ export function handleRadioGroupKeyDown<T>(
   if (values.length === 0) {
     return;
   }
+
   const baseIndex = currentIndex >= 0 ? currentIndex : 0;
   let nextIndex: number | null = null;
 
@@ -37,13 +38,13 @@ export function handleRadioGroupKeyDown<T>(
 
   event.preventDefault();
   const nextValue = values[nextIndex];
+
   if (nextValue === undefined) {
     return;
   }
+
   onSelect(nextValue);
 
-  const radios = event.currentTarget.querySelectorAll<HTMLButtonElement>(
-    '[role="radio"]',
-  );
+  const radios = event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="radio"]');
   radios[nextIndex]?.focus();
 }

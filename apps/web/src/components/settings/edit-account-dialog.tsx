@@ -1,11 +1,6 @@
 import { useState, type FormEvent } from "react";
 import { PlugZapIcon } from "@animateicons/react/lucide";
-import {
-  AlertTriangleIcon,
-  CheckCircle2Icon,
-  Loader2Icon,
-  Settings2Icon,
-} from "lucide-react";
+import { AlertTriangleIcon, CheckCircle2Icon, Loader2Icon, Settings2Icon } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { AnimatedIconButton } from "@/components/settings/animated-icon-button";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
@@ -33,6 +28,7 @@ import {
   useTestAccountConnection,
   useUpdateAccount,
 } from "@/services/queries/accounts";
+import type { UpdateAccountInput } from "@/services/transport";
 import type { AccountAuthMode, AccountSummary } from "@/services/transport";
 
 export interface EditAccountDialogProps {
@@ -53,6 +49,7 @@ function EditAccountDialogForm({
   const { t } = useTranslation("settings");
   const { updateAccount, isPending: isSaving } = useUpdateAccount();
   const { testConnection, isPending: isTesting } = useTestAccountConnection();
+
   const detectQuery = useDetectMailProvider(
     account.email,
     open && Boolean(account.email),
@@ -60,55 +57,55 @@ function EditAccountDialogForm({
   );
 
   const [displayName, setDisplayName] = useState(account.displayName);
-  const [authMode, setAuthMode] = useState<AccountAuthMode>(
-    account.authMode ?? "appPassword",
-  );
-  const [imapHostOverride, setImapHostOverride] = useState<string | null>(
-    account.imapHost ?? null,
-  );
+  const [authMode, setAuthMode] = useState<AccountAuthMode>(account.authMode ?? "appPassword");
+  const [imapHostOverride, setImapHostOverride] = useState<string | null>(account.imapHost ?? null);
+
   const [imapPortOverride, setImapPortOverride] = useState<string | null>(
     account.imapPort ? String(account.imapPort) : null,
   );
-  const [smtpHostOverride, setSmtpHostOverride] = useState<string | null>(
-    account.smtpHost ?? null,
-  );
+
+  const [smtpHostOverride, setSmtpHostOverride] = useState<string | null>(account.smtpHost ?? null);
+
   const [smtpPortOverride, setSmtpPortOverride] = useState<string | null>(
     account.smtpPort ? String(account.smtpPort) : null,
   );
+
   const [secret, setSecret] = useState("");
+
   const [testNotice, setTestNotice] = useState<{
     type: "success" | "error";
     title: string;
     message: string;
   } | null>(null);
+
   const [saveError, setSaveError] = useState<string | null>(null);
 
   const imapHost = imapHostOverride ?? detectQuery.data?.imapHost ?? "";
-  const imapPort =
-    imapPortOverride ?? String(detectQuery.data?.imapPort ?? 993);
+  const imapPort = imapPortOverride ?? String(detectQuery.data?.imapPort ?? 993);
   const smtpHost = smtpHostOverride ?? detectQuery.data?.smtpHost ?? "";
-  const smtpPort =
-    smtpPortOverride ?? String(detectQuery.data?.smtpPort ?? 465);
+  const smtpPort = smtpPortOverride ?? String(detectQuery.data?.smtpPort ?? 465);
 
   const parsePort = (raw: string, fallback: number): number => {
     const parsed = Number.parseInt(raw.trim(), 10);
-    return Number.isFinite(parsed) && parsed > 0 && parsed <= 65535
-      ? parsed
-      : fallback;
+
+    return Number.isFinite(parsed) && parsed > 0 && parsed <= 65535 ? parsed : fallback;
   };
 
   const handleTest = async () => {
     setTestNotice(null);
     setSaveError(null);
     const trimmedSecret = secret.trim();
+
     if (!trimmedSecret) {
       setTestNotice({
         type: "error",
         title: t("accounts.editDialog.testFailedTitle"),
         message: t("accounts.editDialog.testRequiresSecret"),
       });
+
       return;
     }
+
     try {
       const res = await testConnection({
         email: account.email,
@@ -120,6 +117,7 @@ function EditAccountDialogForm({
         smtpPort: parsePort(smtpPort, 465),
         secret: trimmedSecret,
       });
+
       setTestNotice({
         type: res.ok ? "success" : "error",
         title: res.ok
@@ -138,12 +136,17 @@ function EditAccountDialogForm({
 
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+
     if (isSaving) {
       return;
     }
+
     setSaveError(null);
+
     try {
-      await updateAccount({
+      const trimmedSecret = secret.trim();
+
+      const payload: UpdateAccountInput = {
         accountId: account.id,
         displayName: displayName.trim() || account.displayName,
         authMode,
@@ -151,8 +154,13 @@ function EditAccountDialogForm({
         imapPort: parsePort(imapPort, 993),
         smtpHost: smtpHost.trim() || undefined,
         smtpPort: parsePort(smtpPort, 465),
-        ...(secret.trim() ? { secret: secret.trim() } : {}),
-      });
+      };
+
+      if (trimmedSecret) {
+        payload.secret = trimmedSecret;
+      }
+
+      await updateAccount(payload);
       toast.add({
         type: "success",
         title: t("accounts.editDialog.toastSavedTitle"),
@@ -167,21 +175,13 @@ function EditAccountDialogForm({
   };
 
   return (
-    <form
-      onSubmit={(e) => void handleSubmit(e)}
-      className="flex min-h-0 flex-1 flex-col"
-    >
+    <form onSubmit={(e) => void handleSubmit(e)} className="flex min-h-0 flex-1 flex-col">
       <DialogBody className="space-y-4">
         <div className="space-y-1.5">
           <label className="text-xs font-medium text-foreground">
             {t("accounts.editDialog.emailLabel")}
           </label>
-          <Input
-            value={account.email}
-            readOnly
-            disabled
-            className="font-mono text-xs"
-          />
+          <Input value={account.email} readOnly disabled className="font-mono text-xs" />
         </div>
 
         <div className="space-y-1.5">
@@ -223,19 +223,14 @@ function EditAccountDialogForm({
               <SelectItem value="appPassword">
                 {t("accounts.editDialog.authModeAppPassword")}
               </SelectItem>
-              <SelectItem value="oauth2Pkce">
-                {t("accounts.editDialog.authModeOAuth")}
-              </SelectItem>
+              <SelectItem value="oauth2Pkce">{t("accounts.editDialog.authModeOAuth")}</SelectItem>
             </SelectContent>
           </Select>
         </div>
 
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
           <div className="space-y-1.5 sm:col-span-2">
-            <label
-              htmlFor="edit-account-imap-host"
-              className="text-xs font-medium text-foreground"
-            >
+            <label htmlFor="edit-account-imap-host" className="text-xs font-medium text-foreground">
               {t("accounts.editDialog.imapHostLabel")}
             </label>
             <Input
@@ -246,10 +241,7 @@ function EditAccountDialogForm({
             />
           </div>
           <div className="space-y-1.5">
-            <label
-              htmlFor="edit-account-imap-port"
-              className="text-xs font-medium text-foreground"
-            >
+            <label htmlFor="edit-account-imap-port" className="text-xs font-medium text-foreground">
               {t("accounts.editDialog.imapPortLabel")}
             </label>
             <Input
@@ -266,10 +258,7 @@ function EditAccountDialogForm({
 
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
           <div className="space-y-1.5 sm:col-span-2">
-            <label
-              htmlFor="edit-account-smtp-host"
-              className="text-xs font-medium text-foreground"
-            >
+            <label htmlFor="edit-account-smtp-host" className="text-xs font-medium text-foreground">
               {t("accounts.editDialog.smtpHostLabel")}
             </label>
             <Input
@@ -280,10 +269,7 @@ function EditAccountDialogForm({
             />
           </div>
           <div className="space-y-1.5">
-            <label
-              htmlFor="edit-account-smtp-port"
-              className="text-xs font-medium text-foreground"
-            >
+            <label htmlFor="edit-account-smtp-port" className="text-xs font-medium text-foreground">
               {t("accounts.editDialog.smtpPortLabel")}
             </label>
             <Input
@@ -299,10 +285,7 @@ function EditAccountDialogForm({
         </div>
 
         <div className="space-y-1.5">
-          <label
-            htmlFor="edit-account-secret"
-            className="text-xs font-medium text-foreground"
-          >
+          <label htmlFor="edit-account-secret" className="text-xs font-medium text-foreground">
             {t("accounts.editDialog.secretLabel")}
           </label>
           <Input
@@ -322,12 +305,8 @@ function EditAccountDialogForm({
             ) : (
               <CheckCircle2Icon className="size-4" aria-hidden="true" />
             )}
-            <AlertTitle className="text-xs font-semibold">
-              {testNotice.title}
-            </AlertTitle>
-            <AlertDescription className="text-xs">
-              {testNotice.message}
-            </AlertDescription>
+            <AlertTitle className="text-xs font-semibold">{testNotice.title}</AlertTitle>
+            <AlertDescription className="text-xs">{testNotice.message}</AlertDescription>
           </Alert>
         )}
 
@@ -358,9 +337,7 @@ function EditAccountDialogForm({
             )
           }
         >
-          {isTesting
-            ? t("accounts.editDialog.testingButton")
-            : t("accounts.editDialog.testButton")}
+          {isTesting ? t("accounts.editDialog.testingButton") : t("accounts.editDialog.testButton")}
         </AnimatedIconButton>
 
         <div className="flex items-center gap-2">
@@ -374,12 +351,8 @@ function EditAccountDialogForm({
             {t("common.cancel")}
           </Button>
           <Button type="submit" size="sm" disabled={isSaving} className="gap-1.5">
-            {isSaving && (
-              <Loader2Icon className="size-3.5 animate-spin" aria-hidden="true" />
-            )}
-            {isSaving
-              ? t("accounts.editDialog.savingButton")
-              : t("accounts.editDialog.saveButton")}
+            {isSaving && <Loader2Icon className="size-3.5 animate-spin" aria-hidden="true" />}
+            {isSaving ? t("accounts.editDialog.savingButton") : t("accounts.editDialog.saveButton")}
           </Button>
         </div>
       </DialogFooter>
@@ -387,15 +360,13 @@ function EditAccountDialogForm({
   );
 }
 
-export function EditAccountDialog({
-  account,
-  open,
-  onOpenChange,
-}: EditAccountDialogProps) {
+export function EditAccountDialog({ account, open, onOpenChange }: EditAccountDialogProps) {
   const { t } = useTranslation("settings");
+
   if (!account) {
     return null;
   }
+
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="sm:max-w-lg">

@@ -52,9 +52,7 @@ export function UnsubscribeResultBanner({
       >
         <XIcon className="size-3.5" aria-hidden="true" />
       </TooltipTrigger>
-      <TooltipContent side="bottom">
-        {t("unsubscribe.dismissAria")}
-      </TooltipContent>
+      <TooltipContent side="bottom">{t("unsubscribe.dismissAria")}</TooltipContent>
     </Tooltip>
   ) : null;
 
@@ -68,9 +66,7 @@ export function UnsubscribeResultBanner({
         <div className="flex min-w-0 flex-1 items-start gap-2">
           <AlertTriangleIcon className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
           <div className="min-w-0 flex-1 space-y-1.5">
-            <AlertTitle className="text-xs font-semibold">
-              {t("unsubscribe.errorTitle")}
-            </AlertTitle>
+            <AlertTitle className="text-xs font-semibold">{t("unsubscribe.errorTitle")}</AlertTitle>
             <AlertDescription className="text-xs">{error}</AlertDescription>
             {onRetry && (
               <Button
@@ -134,6 +130,7 @@ export function UnsubscribeResultBanner({
 
   if (result.status === "mailtoRequired") {
     const safeMailtoHref = getSafeMailtoHref(result.target);
+
     return (
       <Alert
         role="status"
@@ -217,9 +214,7 @@ export function UnsubscribeResultBanner({
       <div className="flex min-w-0 flex-1 items-start gap-2">
         <AlertTriangleIcon className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
         <div className="min-w-0 flex-1 space-y-1.5">
-          <AlertTitle className="text-xs font-semibold">
-            {t("unsubscribe.failedTitle")}
-          </AlertTitle>
+          <AlertTitle className="text-xs font-semibold">{t("unsubscribe.failedTitle")}</AlertTitle>
           <AlertDescription className="text-xs">{result.message}</AlertDescription>
           {onRetry && (
             <Button

@@ -1005,7 +1005,6 @@
     "distillationTriggerFailed": "手动执行规则蒸馏失败，请稍后重试",
     "distillationRollbackFailed": "回滚规则蒸馏批次失败，请稍后重试",
     "userProfileUpdateFailed": "保存用户偏好画像失败，请稍后重试",
-    "approvalPolicySaveFailed": "保存定时审阅策略失败，请稍后重试",
     "auditUndoFailed": "撤销操作记录失败，请稍后重试",
     "cliInstallFailed": "安装命令行工具失败，请检查权限后重试",
     "cliUninstallFailed": "卸载命令行工具失败，请检查权限后重试"

@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vite-plus/test";
 import {
   formatApprovalWindow,
   formatBytes,
@@ -200,8 +200,7 @@ describe("Presentation format helpers", () => {
     expect(getFolderMeta("spam").label).toBe("垃圾信箱");
     expect(getCleanupActionMeta("trash").label).toBe("移至回收站");
 
-    const forbidden =
-      /(?:ipc|timedout|io_kind|imap|sqlite|daemon|stage=)/i;
+    const forbidden = /(?:ipc|timedout|io_kind|imap|sqlite|daemon|stage=)/i;
 
     const samples = [
       "IMAP login failed: 535 Authentication failed token=ghp_supersecret",
@@ -221,18 +220,12 @@ describe("Presentation format helpers", () => {
     expect(formatUserFacingSyncError(samples[0])).toBe(
       "邮箱登录凭证已失效，请在设置中重新授权或更新密码",
     );
-    expect(formatUserFacingSyncError(samples[1])).toBe(
-      "连接邮局服务器超时，请检查网络后重试",
-    );
+    expect(formatUserFacingSyncError(samples[1])).toBe("连接邮局服务器超时，请检查网络后重试");
     expect(formatUserFacingSyncError(samples[2])).toBe(
       "网络连接异常，无法连接到邮局服务器，请稍后重试",
     );
-    expect(formatUserFacingSyncError(samples[3])).toBe(
-      "请求过于频繁或邮箱服务繁忙，请稍后再试",
-    );
-    expect(formatUserFacingSyncError(samples[4])).toBe(
-      "目标邮箱文件夹暂不可用，请稍后刷新重试",
-    );
+    expect(formatUserFacingSyncError(samples[3])).toBe("请求过于频繁或邮箱服务繁忙，请稍后再试");
+    expect(formatUserFacingSyncError(samples[4])).toBe("目标邮箱文件夹暂不可用，请稍后刷新重试");
 
     await i18n.changeLanguage("en");
     expect(formatUserFacingSyncError(samples[1])).toBe(
@@ -252,17 +245,16 @@ describe("Presentation format helpers", () => {
     expect(safeErr).not.toContain("tokio");
 
     // Info/success daemon notifications preserve benign words ("Connected", "folder")
-    expect(
-      formatDaemonNotificationDescription("info", "Connected to Gmail folder"),
-    ).toBe("Connected to Gmail folder");
-    expect(
-      formatDaemonNotificationDescription("error", "Connected to Gmail folder"),
-    ).toBe("网络连接异常，无法连接到邮局服务器，请稍后重试");
-    expect(
-      formatDaemonNotificationDescription("info", rawDanger),
-    ).toBe("同步状态已更新");
+    expect(formatDaemonNotificationDescription("info", "Connected to Gmail folder")).toBe(
+      "Connected to Gmail folder",
+    );
+    expect(formatDaemonNotificationDescription("error", "Connected to Gmail folder")).toBe(
+      "网络连接异常，无法连接到邮局服务器，请稍后重试",
+    );
+    expect(formatDaemonNotificationDescription("info", rawDanger)).toBe("同步状态已更新");
 
     await i18n.changeLanguage("en");
+
     try {
       expect(formatScheduleLabel(null)).toBe("Unscheduled");
       expect(formatApprovalWindow(null)).toBe("Pending review window");

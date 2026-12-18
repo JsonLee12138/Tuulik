@@ -13,13 +13,7 @@ import type { TFunction } from "i18next";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import {
   Empty,
   EmptyDescription,
@@ -34,10 +28,7 @@ import { useAuditLogs, useUndoAuditAction } from "@/services/queries/cleanup";
 import { sanitizeCredentialError } from "@/services/queries/credentials";
 import type { AuditLogSummary } from "@/services/transport";
 
-function formatFriendlyAuditAction(
-  t: TFunction<"settings">,
-  action: string,
-): string {
+function formatFriendlyAuditAction(t: TFunction<"settings">, action: string): string {
   switch (action) {
     case "approval.expired":
       return t("rules.auditLogs.actions.approvalExpired");
@@ -170,8 +161,10 @@ export function RecentAuditLogsCard() {
     if (!entry.undoToken || undoingAuditId) {
       return;
     }
+
     setUndoingAuditId(entry.id);
     const label = formatFriendlyAuditAction(t, entry.action);
+
     try {
       await undoMutation.mutateAsync({ undoToken: entry.undoToken });
       toast.add({
@@ -200,10 +193,7 @@ export function RecentAuditLogsCard() {
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="space-y-0.5">
             <CardTitle className="flex items-center gap-1.5 text-sm font-semibold">
-              <HistoryIcon
-                className="size-4 text-muted-foreground"
-                aria-hidden="true"
-              />
+              <HistoryIcon className="size-4 text-muted-foreground" aria-hidden="true" />
               {t("rules.auditLogs.title")}
             </CardTitle>
             <CardDescription className="text-xs">
@@ -229,11 +219,7 @@ export function RecentAuditLogsCard() {
 
       <CardContent className="px-4 py-0">
         {auditLogsQuery.isLoading ? (
-          <div
-            role="status"
-            aria-label={t("rules.auditLogs.loadingLabel")}
-            className="space-y-2"
-          >
+          <div role="status" aria-label={t("rules.auditLogs.loadingLabel")} className="space-y-2">
             <Skeleton className="h-14 w-full rounded-lg" />
             <Skeleton className="h-14 w-full rounded-lg" />
           </div>
@@ -254,9 +240,7 @@ export function RecentAuditLogsCard() {
               <EmptyMedia variant="icon">
                 <HistoryIcon className="size-4" aria-hidden="true" />
               </EmptyMedia>
-              <EmptyTitle className="text-sm">
-                {t("rules.auditLogs.emptyTitle")}
-              </EmptyTitle>
+              <EmptyTitle className="text-sm">{t("rules.auditLogs.emptyTitle")}</EmptyTitle>
               <EmptyDescription className="text-xs">
                 {t("rules.auditLogs.emptyDescription")}
               </EmptyDescription>
@@ -268,6 +252,7 @@ export function RecentAuditLogsCard() {
               const actionLabel = formatFriendlyAuditAction(t, entry.action);
               const actorLabel = formatFriendlyActor(t, entry.actor);
               const isUndoing = undoingAuditId === entry.id;
+
               return (
                 <li
                   key={entry.id}
@@ -275,9 +260,7 @@ export function RecentAuditLogsCard() {
                 >
                   <div className="min-w-0 space-y-1">
                     <div className="flex flex-wrap items-center gap-1.5">
-                      <span className="text-xs font-medium text-foreground">
-                        {actionLabel}
-                      </span>
+                      <span className="text-xs font-medium text-foreground">{actionLabel}</span>
                       {entry.affectedCount > 0 && (
                         <Badge
                           variant="secondary"
@@ -327,9 +310,7 @@ export function RecentAuditLogsCard() {
                         {actorLabel}
                       </span>
                       <span>·</span>
-                      <span className="tabular-nums">
-                        {formatDateTimeLabel(entry.createdAt)}
-                      </span>
+                      <span className="tabular-nums">{formatDateTimeLabel(entry.createdAt)}</span>
                     </div>
                   </div>
 
@@ -346,10 +327,7 @@ export function RecentAuditLogsCard() {
                       className="h-7 shrink-0 gap-1 px-2.5 text-xs"
                       renderIcon={(iconProps) =>
                         isUndoing ? (
-                          <Loader2Icon
-                            className="size-3 animate-spin"
-                            aria-hidden="true"
-                          />
+                          <Loader2Icon className="size-3 animate-spin" aria-hidden="true" />
                         ) : (
                           <UndoIcon size={12} className="size-3" {...iconProps} />
                         )

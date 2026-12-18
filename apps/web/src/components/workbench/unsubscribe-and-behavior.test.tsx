@@ -1,7 +1,6 @@
-import { QueryClient } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vite-plus/test";
 import { AppProviders } from "@/components/providers";
 import { SidebarProvider } from "@/components/ui/sidebar";
 import {
@@ -13,14 +12,17 @@ import {
 import { CategoryCleanupBar } from "./category-cleanup-bar";
 import { MessageListPane } from "./message-list-pane";
 import { ReadingPane } from "./reading-pane";
+import { createTestQueryClient } from "@/test/render";
 
 function createDeferredPromise<T>() {
   let resolve!: (value: T) => void;
-  let reject!: (reason?: unknown) => void;
+  let reject!: (cause?: unknown) => void;
+
   const promise = new Promise<T>((res, rej) => {
     resolve = res;
     reject = rej;
   });
+
   return { promise, resolve, reject };
 }
 
@@ -63,17 +65,10 @@ const CATEGORIES_BY_ID = new Map(
   DEFAULT_MOCK_CATEGORIES.map((category) => [category.id, category]),
 );
 
-function createTestQueryClient() {
-  return new QueryClient({
-    defaultOptions: {
-      queries: { retry: false, gcTime: 0 },
-    },
-  });
-}
-
 describe("Phase 3B/4A RFC 8058 Unsubscribe & Silent Behavior Telemetry", () => {
   it("silently reports opened behavior once per message across re-renders and swallows telemetry failures", async () => {
     const transport = new BrowserMockTransport();
+
     const behaviorSpy = vi
       .spyOn(transport, "recordMessageBehavior")
       .mockRejectedValueOnce(new Error("telemetry write blocked"))
@@ -83,11 +78,7 @@ describe("Phase 3B/4A RFC 8058 Unsubscribe & Silent Behavior Telemetry", () => {
     const onToggleRead = vi.fn();
 
     const { rerender } = render(
-      <AppProviders
-        queryClient={queryClient}
-        transport={transport}
-        defaultThemePreference="light"
-      >
+      <AppProviders queryClient={queryClient} transport={transport} defaultThemePreference="light">
         <ReadingPane
           messageId="msg-otp-aliyun-01"
           categoriesById={CATEGORIES_BY_ID}
@@ -114,11 +105,7 @@ describe("Phase 3B/4A RFC 8058 Unsubscribe & Silent Behavior Telemetry", () => {
 
     // Re-rendering with same messageId must NOT re-report
     rerender(
-      <AppProviders
-        queryClient={queryClient}
-        transport={transport}
-        defaultThemePreference="light"
-      >
+      <AppProviders queryClient={queryClient} transport={transport} defaultThemePreference="light">
         <ReadingPane
           messageId="msg-otp-aliyun-01"
           categoriesById={CATEGORIES_BY_ID}
@@ -130,11 +117,7 @@ describe("Phase 3B/4A RFC 8058 Unsubscribe & Silent Behavior Telemetry", () => {
 
     // Switching to another message reports once for the new message
     rerender(
-      <AppProviders
-        queryClient={queryClient}
-        transport={transport}
-        defaultThemePreference="light"
-      >
+      <AppProviders queryClient={queryClient} transport={transport} defaultThemePreference="light">
         <ReadingPane
           messageId="msg-newsletter-rust-05"
           categoriesById={CATEGORIES_BY_ID}
@@ -154,6 +137,7 @@ describe("Phase 3B/4A RFC 8058 Unsubscribe & Silent Behavior Telemetry", () => {
 
   it("handles all 4 unsubscribe outcomes and strictly blocks non-mailto URIs", async () => {
     const user = userEvent.setup();
+
     const transport = new BrowserMockTransport({
       unsubscribeResults: {
         "msg-work-contract-03": {
@@ -170,14 +154,11 @@ describe("Phase 3B/4A RFC 8058 Unsubscribe & Silent Behavior Telemetry", () => {
         },
       },
     });
+
     const queryClient = createTestQueryClient();
 
     const { rerender } = render(
-      <AppProviders
-        queryClient={queryClient}
-        transport={transport}
-        defaultThemePreference="light"
-      >
+      <AppProviders queryClient={queryClient} transport={transport} defaultThemePreference="light">
         <ReadingPane
           messageId="msg-newsletter-rust-05"
           categoriesById={CATEGORIES_BY_ID}
@@ -191,17 +172,11 @@ describe("Phase 3B/4A RFC 8058 Unsubscribe & Silent Behavior Telemetry", () => {
       name: /This Week in Rust #681/,
     });
     await user.click(screen.getByRole("button", { name: "退订发件人" }));
-    expect(
-      await screen.findByText("已通过 RFC 8058 一键退订"),
-    ).toBeInTheDocument();
+    expect(await screen.findByText("已通过 RFC 8058 一键退订")).toBeInTheDocument();
 
     // 2. Valid mailtoRequired -> safe mailto: link
     rerender(
-      <AppProviders
-        queryClient={queryClient}
-        transport={transport}
-        defaultThemePreference="light"
-      >
+      <AppProviders queryClient={queryClient} transport={transport} defaultThemePreference="light">
         <ReadingPane
           messageId="msg-newsletter-tanstack-11"
           categoriesById={CATEGORIES_BY_ID}
@@ -214,18 +189,16 @@ describe("Phase 3B/4A RFC 8058 Unsubscribe & Silent Behavior Telemetry", () => {
       name: /TanStack Query v5/,
     });
     await user.click(screen.getByRole("button", { name: "退订发件人" }));
+
     const mailtoLink = await screen.findByRole("link", {
       name: "打开邮件客户端退订",
     });
+
     expect(mailtoLink.getAttribute("href")).toMatch(/^mailto:unsubscribe@tanstack\.com/);
 
     // 3. Unsafe protocol in mailtoRequired -> blocked, NO anchor rendered
     rerender(
-      <AppProviders
-        queryClient={queryClient}
-        transport={transport}
-        defaultThemePreference="light"
-      >
+      <AppProviders queryClient={queryClient} transport={transport} defaultThemePreference="light">
         <ReadingPane
           messageId="msg-work-contract-03"
           categoriesById={CATEGORIES_BY_ID}
@@ -238,20 +211,12 @@ describe("Phase 3B/4A RFC 8058 Unsubscribe & Silent Behavior Telemetry", () => {
       name: /Phase 2 前后端契约锁定/,
     });
     await user.click(screen.getByRole("button", { name: "退订发件人" }));
-    expect(
-      await screen.findByText(/已拦截不安全的退订协议/),
-    ).toBeInTheDocument();
-    expect(
-      screen.queryByRole("link", { name: "打开邮件客户端退订" }),
-    ).not.toBeInTheDocument();
+    expect(await screen.findByText(/已拦截不安全的退订协议/)).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "打开邮件客户端退订" })).not.toBeInTheDocument();
 
     // 4. Unsupported outcome
     rerender(
-      <AppProviders
-        queryClient={queryClient}
-        transport={transport}
-        defaultThemePreference="light"
-      >
+      <AppProviders queryClient={queryClient} transport={transport} defaultThemePreference="light">
         <ReadingPane
           messageId="msg-otp-aliyun-01"
           categoriesById={CATEGORIES_BY_ID}
@@ -268,11 +233,7 @@ describe("Phase 3B/4A RFC 8058 Unsubscribe & Silent Behavior Telemetry", () => {
 
     // 5. Failed outcome + retry
     rerender(
-      <AppProviders
-        queryClient={queryClient}
-        transport={transport}
-        defaultThemePreference="light"
-      >
+      <AppProviders queryClient={queryClient} transport={transport} defaultThemePreference="light">
         <ReadingPane
           messageId="msg-collab-github-02"
           categoriesById={CATEGORIES_BY_ID}
@@ -304,11 +265,7 @@ describe("Phase 3B/4A RFC 8058 Unsubscribe & Silent Behavior Telemetry", () => {
 
     // 1. ReadingPane target switch guard
     const readerView = render(
-      <AppProviders
-        queryClient={queryClient}
-        transport={transport}
-        defaultThemePreference="light"
-      >
+      <AppProviders queryClient={queryClient} transport={transport} defaultThemePreference="light">
         <ReadingPane
           messageId="msg-newsletter-rust-05"
           categoriesById={CATEGORIES_BY_ID}
@@ -323,11 +280,7 @@ describe("Phase 3B/4A RFC 8058 Unsubscribe & Silent Behavior Telemetry", () => {
     expect(unsubBtnA).toBeDisabled();
 
     readerView.rerender(
-      <AppProviders
-        queryClient={queryClient}
-        transport={transport}
-        defaultThemePreference="light"
-      >
+      <AppProviders queryClient={queryClient} transport={transport} defaultThemePreference="light">
         <ReadingPane
           messageId="msg-newsletter-tanstack-11"
           categoriesById={CATEGORIES_BY_ID}
@@ -370,11 +323,7 @@ describe("Phase 3B/4A RFC 8058 Unsubscribe & Silent Behavior Telemetry", () => {
     vi.spyOn(transport, "unsubscribeSender").mockImplementation(() => slowBarA.promise);
 
     const barView = render(
-      <AppProviders
-        queryClient={barClient}
-        transport={transport}
-        defaultThemePreference="light"
-      >
+      <AppProviders queryClient={barClient} transport={transport} defaultThemePreference="light">
         <CategoryCleanupBar
           activeAccount={null}
           activeCategory={null}
@@ -384,17 +333,14 @@ describe("Phase 3B/4A RFC 8058 Unsubscribe & Silent Behavior Telemetry", () => {
         />
       </AppProviders>,
     );
+
     await user.click(screen.getByRole("button", { name: "批量清理与退订" }));
     const quickUnsubBtn = screen.getByRole("button", { name: "快捷退订" });
     await user.click(quickUnsubBtn);
     expect(quickUnsubBtn).toBeDisabled();
 
     barView.rerender(
-      <AppProviders
-        queryClient={barClient}
-        transport={transport}
-        defaultThemePreference="light"
-      >
+      <AppProviders queryClient={barClient} transport={transport} defaultThemePreference="light">
         <CategoryCleanupBar
           activeAccount={null}
           activeCategory={null}
@@ -453,47 +399,34 @@ describe("Phase 3B/4A RFC 8058 Unsubscribe & Silent Behavior Telemetry", () => {
     };
 
     const listView = render(
-      <AppProviders
-        queryClient={listClient}
-        transport={transport}
-        defaultThemePreference="light"
-      >
+      <AppProviders queryClient={listClient} transport={transport} defaultThemePreference="light">
         <SidebarProvider>
-          <MessageListPane
-            {...listProps}
-            selectedIds={new Set(["msg-newsletter-rust-05"])}
-          />
+          <MessageListPane {...listProps} selectedIds={new Set(["msg-newsletter-rust-05"])} />
         </SidebarProvider>
       </AppProviders>,
     );
 
     const batchBar = screen.getByRole("region", { name: "批量操作栏" });
+
     const batchUnsubBtn = within(batchBar).getByRole("button", {
       name: "退订发件人",
     });
+
     await user.click(batchUnsubBtn);
     expect(batchUnsubBtn).toBeDisabled();
 
     listView.rerender(
-      <AppProviders
-        queryClient={listClient}
-        transport={transport}
-        defaultThemePreference="light"
-      >
+      <AppProviders queryClient={listClient} transport={transport} defaultThemePreference="light">
         <SidebarProvider>
-          <MessageListPane
-            {...listProps}
-            selectedIds={new Set(["msg-newsletter-tanstack-11"])}
-          />
+          <MessageListPane {...listProps} selectedIds={new Set(["msg-newsletter-tanstack-11"])} />
         </SidebarProvider>
       </AppProviders>,
     );
 
     expect(
-      within(screen.getByRole("region", { name: "批量操作栏" })).getByRole(
-        "button",
-        { name: "退订发件人" },
-      ),
+      within(screen.getByRole("region", { name: "批量操作栏" })).getByRole("button", {
+        name: "退订发件人",
+      }),
     ).toBeEnabled();
 
     await act(async () => {
@@ -528,8 +461,6 @@ describe("Phase 3B/4A RFC 8058 Unsubscribe & Silent Behavior Telemetry", () => {
         />
       </AppProviders>,
     );
-    expect(
-      await screen.findByText("Unsubscribed via RFC 8058 One-Click"),
-    ).toBeInTheDocument();
+    expect(await screen.findByText("Unsubscribed via RFC 8058 One-Click")).toBeInTheDocument();
   });
 });

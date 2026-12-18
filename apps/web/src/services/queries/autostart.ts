@@ -9,7 +9,7 @@ import { i18n } from "@/lib/i18n";
 import { sanitizeCredentialError } from "./credentials";
 import { tuulikQueryKeys } from "./workbench";
 
-export function autostartStatusQueryOptions(transport: TuulikTransport) {
+function autostartStatusQueryOptions(transport: TuulikTransport) {
   return queryOptions<AutostartStatus, Error>({
     queryKey: tuulikQueryKeys.autostartStatus(),
     queryFn: () => transport.getAutostartStatus(),
@@ -19,6 +19,7 @@ export function autostartStatusQueryOptions(transport: TuulikTransport) {
 
 export function useAutostartStatus() {
   const transport = useTuulikTransport();
+
   return useQuery(autostartStatusQueryOptions(transport));
 }
 
@@ -41,10 +42,7 @@ export function useSetAutostartEnabled() {
       }
     },
     onSuccess: async (updated) => {
-      queryClient.setQueryData<AutostartStatus>(
-        tuulikQueryKeys.autostartStatus(),
-        updated,
-      );
+      queryClient.setQueryData<AutostartStatus>(tuulikQueryKeys.autostartStatus(), updated);
       await queryClient.invalidateQueries({
         queryKey: tuulikQueryKeys.autostartStatus(),
       });

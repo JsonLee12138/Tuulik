@@ -31,10 +31,7 @@ export interface AdvancedServerFieldsProps {
   smtpPortError?: string;
   disabled: boolean;
   onSelectAuthMode: (mode: AccountAuthMode) => void;
-  onChangeField: (
-    field: "imapHost" | "imapPort" | "smtpHost" | "smtpPort",
-    value: string,
-  ) => void;
+  onChangeField: (field: "imapHost" | "imapPort" | "smtpHost" | "smtpPort", value: string) => void;
 }
 
 export function AdvancedServerFields({
@@ -104,8 +101,10 @@ export function AdvancedServerFields({
             <Select
               value={authMode}
               onValueChange={(next) => {
-                if (next !== null) {
-                  onSelectAuthMode(next as AccountAuthMode);
+                const matched = supportedAuthModes.find((mode) => mode === next);
+
+                if (matched) {
+                  onSelectAuthMode(matched);
                 }
               }}
               disabled={disabled}

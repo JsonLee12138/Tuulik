@@ -27,6 +27,7 @@ export const Route = createRootRoute({
 
 function DaemonEventsBridge() {
   useDaemonEvents();
+
   return null;
 }
 

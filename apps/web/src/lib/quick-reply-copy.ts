@@ -9,15 +9,12 @@ const FORBIDDEN_INTERNAL_PATTERN =
 const CJK_PATTERN = /[\u4e00-\u9fff]/;
 
 export function countQuickReplyChars(text: string): number {
-  return [...text].length;
+  return Array.from(text).length;
 }
 
-export function formatQuickReplyError(
-  raw: unknown,
-  fallback?: string,
-): string {
+export function formatQuickReplyError(cause: unknown, fallback?: string): string {
   const resolvedFallback = fallback ?? i18n.t("composer:errors.sendFailedFallback");
-  const sanitized = sanitizeCredentialError(raw, undefined, resolvedFallback).trim();
+  const sanitized = sanitizeCredentialError(cause, undefined, resolvedFallback).trim();
   const normalized = sanitized.toLowerCase();
 
   if (
@@ -113,6 +110,7 @@ export function getQuickReplyToastContent(payload: {
 }): QuickReplyToastContent {
   if (payload.status === "sent") {
     const recipient = payload.recipientEmail?.trim();
+
     return {
       type: "success",
       title: i18n.t("composer:toasts.sentTitle"),

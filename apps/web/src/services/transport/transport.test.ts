@@ -1,4 +1,5 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
+import type { DataValue } from "@/lib/utils";
 import {
   BrowserMockTransport,
   DEFAULT_MOCK_ACCOUNTS,
@@ -12,6 +13,15 @@ import {
   createTuulikTransport,
   isTauriRuntime,
 } from "./index";
+import type { TauriCommandArgs, TauriInvoker } from "./tauri-transport";
+
+function asTauriInvoker(
+  invoker: (command: string, args?: TauriCommandArgs) => Promise<DataValue | object>,
+): TauriInvoker {
+  return (command, args) =>
+    // SAFETY: Mock Tauri invokers return the test fixture shaped for each command's generic `T`.
+    (args === undefined ? invoker(command) : invoker(command, args)) as Promise<never>;
+}
 
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn(),
@@ -34,12 +44,14 @@ describe("Tuulik Transport Layer", () => {
     const tauriTransport = createTuulikTransport({
       window: { __TAURI_INTERNALS__: {} },
     });
+
     expect(tauriTransport).toBeInstanceOf(TauriTransport);
     expect(tauriTransport.mode).toBe("tauri");
 
     const browserTransport = createTuulikTransport({
       window: {},
     });
+
     expect(browserTransport).toBeInstanceOf(BrowserMockTransport);
     expect(browserTransport.mode).toBe("browser-mock");
   });
@@ -77,35 +89,25 @@ describe("Tuulik Transport Layer", () => {
       }
     });
 
-    const transport = new TauriTransport(
-      invoker as <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>,
-    );
+    const transport = new TauriTransport(asTauriInvoker(invoker));
 
-    const [
-      daemon,
-      accounts,
-      categories,
-      approvals,
-      aiRouting,
-      credentials,
-      saved,
-      deleted,
-    ] = await Promise.all([
-      transport.getDaemonStatus(),
-      transport.listAccounts(),
-      transport.listCategories(),
-      transport.listPendingApprovals(),
-      transport.getAiRoutingStatus(),
-      transport.listCredentials(),
-      transport.saveCredential({
-        id: "ai.anthropic.primary",
-        label: "Anthropic API Key",
-        kind: "aiApiKey",
-        accountOrProvider: "Anthropic",
-        secret: "sk-ant-test-value",
-      }),
-      transport.deleteCredential({ id: "ai.anthropic.primary" }),
-    ]);
+    const [daemon, accounts, categories, approvals, aiRouting, credentials, saved, deleted] =
+      await Promise.all([
+        transport.getDaemonStatus(),
+        transport.listAccounts(),
+        transport.listCategories(),
+        transport.listPendingApprovals(),
+        transport.getAiRoutingStatus(),
+        transport.listCredentials(),
+        transport.saveCredential({
+          id: "ai.anthropic.primary",
+          label: "Anthropic API Key",
+          kind: "aiApiKey",
+          accountOrProvider: "Anthropic",
+          secret: "sk-ant-test-value",
+        }),
+        transport.deleteCredential({ id: "ai.anthropic.primary" }),
+      ]);
 
     expect(invoker).toHaveBeenCalledTimes(8);
     expect(invoker).toHaveBeenNthCalledWith(1, "get_daemon_status");
@@ -165,9 +167,8 @@ describe("Tuulik Transport Layer", () => {
   it("propagates Tauri invoke errors without swallowing them", async () => {
     const ipcError = new Error("daemon socket disconnected");
     const invoker = vi.fn().mockRejectedValue(ipcError);
-    const transport = new TauriTransport(
-      invoker as <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>,
-    );
+
+    const transport = new TauriTransport(asTauriInvoker(invoker));
 
     await expect(transport.getDaemonStatus()).rejects.toThrow("daemon socket disconnected");
     await expect(transport.listAccounts()).rejects.toThrow("daemon socket disconnected");
@@ -211,6 +212,7 @@ describe("Tuulik Transport Layer", () => {
     expect(firstAccounts[0]).not.toBe(secondAccounts[0]);
 
     const secretToken = "sk-live-never-persist-9981";
+
     const saved = await transport.saveCredential({
       id: "ai.custom.local",
       label: "本地推理密钥",
@@ -348,9 +350,7 @@ describe("Tuulik Transport Layer", () => {
       }
     });
 
-    const transport = new TauriTransport(
-      invoker as <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>,
-    );
+    const transport = new TauriTransport(asTauriInvoker(invoker));
 
     expect(await transport.detectMailProvider({ email: "demo@163.com" })).toEqual(
       providerDetection,
@@ -368,9 +368,7 @@ describe("Tuulik Transport Layer", () => {
         secret: "auth-code-16chars",
       }),
     ).toEqual(createdAccount);
-    expect(await transport.triggerAccountSync({ accountId: "acc-demo-163" })).toEqual(
-      syncResult,
-    );
+    expect(await transport.triggerAccountSync({ accountId: "acc-demo-163" })).toEqual(syncResult);
     expect(await transport.triggerAccountSync()).toEqual(syncResult);
     expect(
       await transport.listMessages({
@@ -389,9 +387,9 @@ describe("Tuulik Transport Layer", () => {
       }),
     ).toEqual(searchHits);
     expect(await transport.getMessageDetail({ messageId: "msg-1" })).toEqual(detail);
-    expect(
-      await transport.markMessageRead({ messageId: "msg-1", isRead: true }),
-    ).toEqual({ updated: true });
+    expect(await transport.markMessageRead({ messageId: "msg-1", isRead: true })).toEqual({
+      updated: true,
+    });
 
     expect(invoker).toHaveBeenNthCalledWith(1, "detect_mail_provider", {
       email: "demo@163.com",
@@ -456,6 +454,7 @@ describe("Tuulik Transport Layer", () => {
 
     // Account creation never retains secret & triggers initial sync welcome message
     const secret = "NE163-TOP-SECRET-AUTH-9988";
+
     const created = await transport.createAccount({
       email: "demo@163.com",
       displayName: "网易测试账号",
@@ -463,6 +462,7 @@ describe("Tuulik Transport Layer", () => {
       authMode: "appPassword",
       secret,
     });
+
     expect(JSON.stringify(created)).not.toContain(secret);
     const accountsAfterCreate = await transport.listAccounts();
     expect(accountsAfterCreate.some((acc) => acc.id === created.id)).toBe(true);
@@ -495,9 +495,11 @@ describe("Tuulik Transport Layer", () => {
     // Detail + mark read updates unread status & account counters
     const target = page1.items.find((item) => !item.isRead);
     expect(target).toBeDefined();
+
     if (!target) {
       throw new Error("Expected at least one unread mock message");
     }
+
     const detail = await transport.getMessageDetail({ messageId: target.id });
     expect(detail.id).toBe(target.id);
     expect(detail.sanitizedHtmlUrl).toContain("tuulik-mail://");
@@ -506,6 +508,7 @@ describe("Tuulik Transport Layer", () => {
       messageId: target.id,
       isRead: true,
     });
+
     expect(markResult).toEqual({ updated: true });
 
     const detailAfter = await transport.getMessageDetail({ messageId: target.id });
@@ -617,15 +620,13 @@ describe("Tuulik Transport Layer", () => {
       }
     });
 
-    const transport = new TauriTransport(
-      invoker as <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>,
-    );
+    const transport = new TauriTransport(asTauriInvoker(invoker));
 
     expect(await transport.getAiConfig()).toEqual(aiConfig);
     expect(await transport.saveAiConfig(aiConfig)).toEqual(aiConfig);
-    expect(
-      await transport.probeAiSlot({ slot: "generative", modelOverride: "agy" }),
-    ).toEqual(probeResult);
+    expect(await transport.probeAiSlot({ slot: "generative", modelOverride: "agy" })).toEqual(
+      probeResult,
+    );
     expect(await transport.probeAiSlot({ slot: "decision" })).toEqual(probeResult);
     expect(await transport.listRules()).toEqual(rulesResponse);
     expect(
@@ -641,9 +642,7 @@ describe("Tuulik Transport Layer", () => {
       deleted: true,
     });
     expect(await transport.getNotificationPolicy()).toEqual(notificationPolicy);
-    expect(await transport.saveNotificationPolicy(notificationPolicy)).toEqual(
-      notificationPolicy,
-    );
+    expect(await transport.saveNotificationPolicy(notificationPolicy)).toEqual(notificationPolicy);
 
     expect(invoker).toHaveBeenNthCalledWith(1, "get_ai_config");
     expect(invoker).toHaveBeenNthCalledWith(2, "save_ai_config", aiConfig);
@@ -665,11 +664,7 @@ describe("Tuulik Transport Layer", () => {
       ruleId: "rule-user-1",
     });
     expect(invoker).toHaveBeenNthCalledWith(8, "get_notification_policy");
-    expect(invoker).toHaveBeenNthCalledWith(
-      9,
-      "save_notification_policy",
-      notificationPolicy,
-    );
+    expect(invoker).toHaveBeenNthCalledWith(9, "save_notification_policy", notificationPolicy);
   });
 
   it("supports all 8 Phase 3A stateful operations in BrowserMockTransport", async () => {
@@ -683,6 +678,7 @@ describe("Tuulik Transport Layer", () => {
       slot: "decision",
       modelOverride: "laya-triage-3b-mlx",
     });
+
     expect(decisionProbe.ok).toBe(true);
     expect(decisionProbe.latencyMs).toBeGreaterThan(0);
     expect(decisionProbe.model).toBe("laya-triage-3b-mlx");
@@ -704,6 +700,7 @@ describe("Tuulik Transport Layer", () => {
       },
       otpBypassSilent: false,
     });
+
     expect(savedAi.decisionSlot.enabled).toBe(false);
     expect((await transport.probeAiSlot({ slot: "decision" })).ok).toBe(false);
     expect((await transport.probeAiSlot({ slot: "generative" })).provider).toBe("ollama");
@@ -719,6 +716,7 @@ describe("Tuulik Transport Layer", () => {
       otpBypassQuietHours: true,
       otpBypassSilent: true,
     });
+
     expect(savedPolicy.digestFixedTimes).toEqual(["09:00", "18:30"]);
     expect((await transport.getAiConfig()).otpBypassSilent).toBe(true);
 
@@ -733,12 +731,14 @@ describe("Tuulik Transport Layer", () => {
       urgency: "instant",
       scope: "senderRule",
     });
+
     expect(markResult.createdRuleId).toBeTruthy();
     expect(markResult.multiPurposeSenderWarning).toContain("notifications@github.com");
 
     const updatedDetail = await transport.getMessageDetail({
       messageId: "msg-collab-github-02",
     });
+
     expect(updatedDetail.categoryId).toBe("work");
     expect(updatedDetail.urgency).toBe("instant");
 
@@ -751,16 +751,16 @@ describe("Tuulik Transport Layer", () => {
     );
 
     const rulesAfterMark = await transport.listRules();
-    expect(
-      rulesAfterMark.hardRules.some((rule) => rule.id === markResult.createdRuleId),
-    ).toBe(true);
+    expect(rulesAfterMark.hardRules.some((rule) => rule.id === markResult.createdRuleId)).toBe(
+      true,
+    );
 
-    expect(
-      await transport.deleteRule({ ruleId: markResult.createdRuleId! }),
-    ).toEqual({ deleted: true });
-    expect(
-      await transport.deleteRule({ ruleId: markResult.createdRuleId! }),
-    ).toEqual({ deleted: false });
+    expect(await transport.deleteRule({ ruleId: markResult.createdRuleId! })).toEqual({
+      deleted: true,
+    });
+    expect(await transport.deleteRule({ ruleId: markResult.createdRuleId! })).toEqual({
+      deleted: false,
+    });
 
     // Semantic memory creation (with note and with null userNote)
     const memResult = await transport.markMessageTriage({
@@ -770,8 +770,10 @@ describe("Tuulik Transport Layer", () => {
       scope: "semanticMemory",
       userNote: "云服务月度账单统一归入账单与云资源",
     });
+
     expect(memResult.createdMemoryId).toBeTruthy();
     expect(memResult.multiPurposeSenderWarning).toBeNull();
+
     const memNoNoteResult = await transport.markMessageTriage({
       messageId: "msg-work-contract-03",
       categoryId: "work",
@@ -779,6 +781,7 @@ describe("Tuulik Transport Layer", () => {
       scope: "semanticMemory",
       userNote: null,
     });
+
     expect(memNoNoteResult.createdMemoryId).toBeTruthy();
     const rulesAfterMem = await transport.listRules();
     expect(
@@ -790,23 +793,20 @@ describe("Tuulik Transport Layer", () => {
     ).toBe(true);
     expect(
       rulesAfterMem.correctionMemories.some(
-        (mem) =>
-          mem.id === memNoNoteResult.createdMemoryId && mem.userNote === null,
+        (mem) => mem.id === memNoNoteResult.createdMemoryId && mem.userNote === null,
       ),
     ).toBe(true);
 
     // deleteRule also removes correctionMemories by ID (matching Rust delete_rule)
-    expect(
-      await transport.deleteRule({ ruleId: memResult.createdMemoryId! }),
-    ).toEqual({ deleted: true });
-    expect(
-      await transport.deleteRule({ ruleId: memResult.createdMemoryId! }),
-    ).toEqual({ deleted: false });
+    expect(await transport.deleteRule({ ruleId: memResult.createdMemoryId! })).toEqual({
+      deleted: true,
+    });
+    expect(await transport.deleteRule({ ruleId: memResult.createdMemoryId! })).toEqual({
+      deleted: false,
+    });
     const rulesAfterDeleteMem = await transport.listRules();
     expect(
-      rulesAfterDeleteMem.correctionMemories.some(
-        (mem) => mem.id === memResult.createdMemoryId,
-      ),
+      rulesAfterDeleteMem.correctionMemories.some((mem) => mem.id === memResult.createdMemoryId),
     ).toBe(false);
   });
 
@@ -925,24 +925,18 @@ describe("Tuulik Transport Layer", () => {
       }
     });
 
-    const transport = new TauriTransport(
-      invoker as <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>,
-    );
+    const transport = new TauriTransport(asTauriInvoker(invoker));
 
-    expect(
-      await transport.recordMessageBehavior({ messageId: "m1", action: "opened" }),
-    ).toEqual({ recorded: true });
+    expect(await transport.recordMessageBehavior({ messageId: "m1", action: "opened" })).toEqual({
+      recorded: true,
+    });
     expect(await transport.getAnalysisStats({ windowDays: 7 })).toEqual(analysisStats);
     expect(await transport.getAnalysisStats()).toEqual(analysisStats);
-    expect(await transport.listDistillationRuns({ limit: 15 })).toEqual(
-      distillationRunsResult,
-    );
+    expect(await transport.listDistillationRuns({ limit: 15 })).toEqual(distillationRunsResult);
     expect(await transport.runDistillation({ tier: "weekly" })).toEqual(
       distillationRunsResult.runs[0],
     );
-    expect(await transport.rollbackDistillationRun({ runId: "run-1" })).toEqual(
-      rollbackResult,
-    );
+    expect(await transport.rollbackDistillationRun({ runId: "run-1" })).toEqual(rollbackResult);
     expect(
       await transport.planCleanup({
         scope: "category",
@@ -980,18 +974,13 @@ describe("Tuulik Transport Layer", () => {
         ],
       }),
     ).toEqual(batchResult);
-    expect(await transport.unsubscribeSender({ messageId: "m1" })).toEqual(
-      unsubscribeResult,
-    );
-    expect(
-      await transport.updateUserProfilePrompt({ promptText: "- Prefer receipts" }),
-    ).toEqual({
+    expect(await transport.unsubscribeSender({ messageId: "m1" })).toEqual(unsubscribeResult);
+    expect(await transport.updateUserProfilePrompt({ promptText: "- Prefer receipts" })).toEqual({
       activeProfile: distillationRunsResult.activeProfile,
     });
-    expect(invoker).toHaveBeenLastCalledWith(
-      TUULIK_COMMANDS.updateUserProfilePrompt,
-      { promptText: "- Prefer receipts" },
-    );
+    expect(invoker).toHaveBeenLastCalledWith(TUULIK_COMMANDS.updateUserProfilePrompt, {
+      promptText: "- Prefer receipts",
+    });
 
     expect(invoker).toHaveBeenNthCalledWith(1, "record_message_behavior", {
       messageId: "m1",
@@ -1082,6 +1071,7 @@ describe("Tuulik Transport Layer", () => {
     const rollbackMonthly = await transport.rollbackDistillationRun({
       runId: monthlyRun.id,
     });
+
     expect(rollbackMonthly.rolledBack).toBe(true);
     expect(rollbackMonthly.restoredProfileVersion).toBe(3);
     const afterRollback = await transport.listDistillationRuns();
@@ -1090,6 +1080,7 @@ describe("Tuulik Transport Layer", () => {
     const manualUpdate = await transport.updateUserProfilePrompt({
       promptText: "- Prioritize billing@partner.example invoices",
     });
+
     expect(manualUpdate.activeProfile?.version).toBe(4);
     expect(manualUpdate.activeProfile?.sourceRunId).toBeNull();
     expect((await transport.getAiConfig()).globalPreferencePrompt).toBe(
@@ -1101,6 +1092,7 @@ describe("Tuulik Transport Layer", () => {
       scope: "trash",
       action: "expunge",
     });
+
     expect(trashPlan.candidateCount).toBe(4);
     expect(trashPlan.eligibleCount).toBe(2);
     expect(trashPlan.excludedStarredCount).toBe(1);
@@ -1117,13 +1109,12 @@ describe("Tuulik Transport Layer", () => {
       messageIds: trashPlan.eligibleMessageIds,
       reason: "清理过期垃圾箱广告",
     });
+
     expect(execQueued.status).toBe("queuedForReview");
     expect(execQueued.queuedProposalId).toBeTruthy();
 
     const approvals = await transport.listPendingApprovals();
-    expect(
-      approvals.some((item) => item.id === execQueued.queuedProposalId),
-    ).toBe(true);
+    expect(approvals.some((item) => item.id === execQueued.queuedProposalId)).toBe(true);
 
     const resolved = await transport.resolveApprovalBatch({
       decisions: [
@@ -1134,6 +1125,7 @@ describe("Tuulik Transport Layer", () => {
         },
       ],
     });
+
     expect(resolved.results[0]).toMatchObject({
       proposalId: execQueued.queuedProposalId,
       status: "executed",
@@ -1144,18 +1136,21 @@ describe("Tuulik Transport Layer", () => {
       scope: "trash",
       action: "expunge",
     });
+
     expect(trashPlanAfter.eligibleCount).toBe(0);
 
     // 6. Unsubscribe sender across RFC 8058, mailtoRequired, and unsupported
     const rfcUnsub = await transport.unsubscribeSender({
       messageId: "msg-newsletter-rust-05",
     });
+
     expect(rfcUnsub.status).toBe("unsubscribed");
     expect(rfcUnsub.method).toBe("rfc8058OneClick");
 
     const mailtoUnsub = await transport.unsubscribeSender({
       messageId: "msg-newsletter-tanstack-11",
     });
+
     expect(mailtoUnsub.status).toBe("mailtoRequired");
     expect(mailtoUnsub.method).toBe("mailto");
     expect(mailtoUnsub.target).toMatch(/^mailto:/);
@@ -1163,6 +1158,7 @@ describe("Tuulik Transport Layer", () => {
     const unsupportedUnsub = await transport.unsubscribeSender({
       messageId: "msg-otp-aliyun-01",
     });
+
     expect(unsupportedUnsub.status).toBe("unsupported");
   });
 
@@ -1175,25 +1171,29 @@ describe("Tuulik Transport Layer", () => {
       spamTotal: 2,
       trashTotal: 4,
     };
+
     const batchMutation = {
       status: "completed" as const,
       affectedCount: 1,
       auditId: "audit-1",
       errors: [],
     };
+
     const testConnection = {
       ok: true,
       imapLatencyMs: 42,
       detectedCapabilities: ["IMAP4rev1", "IDLE", "ID (RFC 2971)"],
       message: "连接测试成功",
     };
+
     const oauthLogin = {
       status: "authorized" as const,
       email: "alice@gmail.com",
       accessTokenExpiresAt: "2026-12-04T12:00:00Z",
-      tokenPayloadJson: "{\"tokenType\":\"Bearer\"}",
+      tokenPayloadJson: '{"tokenType":"Bearer"}',
       message: "OK",
     };
+
     const autostartStatus = {
       enabled: true,
       supported: true,
@@ -1229,14 +1229,10 @@ describe("Tuulik Transport Layer", () => {
       }
     });
 
-    const transport = new TauriTransport(
-      invoker as <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>,
-    );
+    const transport = new TauriTransport(asTauriInvoker(invoker));
 
     await transport.listMessages({ folderRole: "inbox", limit: 10, offset: 0 });
-    expect(await transport.getFolderCounts({ accountId: "acc-1" })).toEqual(
-      folderCounts,
-    );
+    expect(await transport.getFolderCounts({ accountId: "acc-1" })).toEqual(folderCounts);
     expect(await transport.getFolderCounts()).toEqual(folderCounts);
     expect(
       await transport.setMessageStarred({
@@ -1250,12 +1246,8 @@ describe("Tuulik Transport Layer", () => {
         targetFolder: "inbox",
       }),
     ).toEqual(batchMutation);
-    expect(await transport.reportSpam({ messageIds: ["m1"] })).toEqual(
-      batchMutation,
-    );
-    expect(await transport.markNotSpam({ messageIds: ["m1"] })).toEqual(
-      batchMutation,
-    );
+    expect(await transport.reportSpam({ messageIds: ["m1"] })).toEqual(batchMutation);
+    expect(await transport.markNotSpam({ messageIds: ["m1"] })).toEqual(batchMutation);
     expect(
       await transport.testAccountConnection({
         email: "demo@163.com",
@@ -1280,9 +1272,7 @@ describe("Tuulik Transport Layer", () => {
       deleted: true,
     });
     expect(await transport.getAutostartStatus()).toEqual(autostartStatus);
-    expect(await transport.setAutostartEnabled({ enabled: true })).toEqual(
-      autostartStatus,
-    );
+    expect(await transport.setAutostartEnabled({ enabled: true })).toEqual(autostartStatus);
 
     expect(invoker).toHaveBeenNthCalledWith(1, "list_messages", {
       folderRole: "inbox",
@@ -1415,11 +1405,10 @@ describe("Tuulik Transport Layer", () => {
       folderRole: "all",
       limit: 50,
     });
+
     expect(allMailList.total).toBe(16);
     expect(
-      allMailList.items.every(
-        (item) => item.folderRole !== "spam" && item.folderRole !== "trash",
-      ),
+      allMailList.items.every((item) => item.folderRole !== "spam" && item.folderRole !== "trash"),
     ).toBe(true);
 
     const inboxList = await transport.listMessages({ limit: 50 });
@@ -1429,15 +1418,15 @@ describe("Tuulik Transport Layer", () => {
       folderRole: "archive",
       limit: 50,
     });
+
     expect(archiveList.total).toBe(2);
-    expect(archiveList.items.every((item) => item.folderRole === "archive")).toBe(
-      true,
-    );
+    expect(archiveList.items.every((item) => item.folderRole === "archive")).toBe(true);
 
     const starredList = await transport.listMessages({
       folderRole: "starred",
       limit: 50,
     });
+
     expect(starredList.total).toBe(3);
 
     // Star an unread inbox message -> starredTotal becomes 4
@@ -1463,6 +1452,7 @@ describe("Tuulik Transport Layer", () => {
       messageIds: ["msg-otp-aliyun-01"],
       targetFolder: "inbox",
     });
+
     expect(restored.status).toBe("completed");
     expect((await transport.getFolderCounts()).inboxTotal).toBe(14);
 
@@ -1482,12 +1472,14 @@ describe("Tuulik Transport Layer", () => {
 
     // 3. Connection test & secret redaction
     const testSecret = "SECRET-AUTH-TOKEN-0001";
+
     const okConn = await transport.testAccountConnection({
       email: "demo@163.com",
       providerId: "netease_163",
       authMode: "appPassword",
       secret: testSecret,
     });
+
     expect(okConn.ok).toBe(true);
     expect(okConn.imapLatencyMs).toBeGreaterThan(0);
     expect(okConn.detectedCapabilities).toContain("ID (RFC 2971)");
@@ -1499,6 +1491,7 @@ describe("Tuulik Transport Layer", () => {
       authMode: "appPassword",
       secret: "INVALID-PASS-999",
     });
+
     expect(badConn.ok).toBe(false);
     expect(JSON.stringify(badConn)).not.toContain("INVALID-PASS-999");
 
@@ -1507,6 +1500,7 @@ describe("Tuulik Transport Layer", () => {
       providerId: "gmail",
       emailHint: "alice@gmail.com",
     });
+
     expect(gmailOAuth.status).toBe("authorized");
     expect(gmailOAuth.email).toBe("alice@gmail.com");
 
@@ -1514,6 +1508,7 @@ describe("Tuulik Transport Layer", () => {
       providerId: "outlook",
       emailHint: "bob@outlook.com",
     });
+
     expect(outlookNeedsClientId.status).toBe("clientIdRequired");
 
     const outlookWithOverride = await transport.startOAuthLogin({
@@ -1521,6 +1516,7 @@ describe("Tuulik Transport Layer", () => {
       emailHint: "bob@outlook.com",
       clientIdOverride: "byo-client-id-123",
     });
+
     expect(outlookWithOverride.status).toBe("authorized");
 
     // 5. Autostart state persistence across fresh BrowserMockTransport instances
@@ -1533,9 +1529,7 @@ describe("Tuulik Transport Layer", () => {
     expect((await reloadedTransport.getAutostartStatus()).enabled).toBe(true);
 
     await reloadedTransport.setAutostartEnabled({ enabled: false });
-    expect((await new BrowserMockTransport().getAutostartStatus()).enabled).toBe(
-      false,
-    );
+    expect((await new BrowserMockTransport().getAutostartStatus()).enabled).toBe(false);
 
     // 6. Delete account removes account & cascades messages
     expect(await transport.deleteAccount({ accountId: "acc-qq-archive" })).toEqual({
@@ -1558,10 +1552,12 @@ describe("Tuulik Transport Layer", () => {
       rfcMessageId: "<rep-1@tuulik.local>",
       errorMessage: null,
     };
+
     const batchResult = {
       batchId: "batch-1",
       items: [],
     };
+
     const failedDraft = {
       replyId: "rep-err",
       accountId: "acc-1",
@@ -1587,9 +1583,8 @@ describe("Tuulik Transport Layer", () => {
       }
     });
 
-    const tauri = new TauriTransport(
-      invoker as <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>,
-    );
+    const tauri = new TauriTransport(asTauriInvoker(invoker));
+
     expect(
       await tauri.sendQuickReply({
         parentMessageId: "msg-1",
@@ -1597,17 +1592,11 @@ describe("Tuulik Transport Layer", () => {
         idempotencyKey: "idem-1",
       }),
     ).toEqual(replyResult);
-    expect(
-      await tauri.listDigestBatchMessages({ batchId: "batch-1" }),
-    ).toEqual(batchResult);
-    expect(await tauri.getOutboundReply({ replyId: "rep-err" })).toEqual(
-      failedDraft,
-    );
+    expect(await tauri.listDigestBatchMessages({ batchId: "batch-1" })).toEqual(batchResult);
+    expect(await tauri.getOutboundReply({ replyId: "rep-err" })).toEqual(failedDraft);
 
     const mock = new BrowserMockTransport();
-    expect((await mock.getNotificationPolicy()).digestDeliveryMode).toBe(
-      "nativeThreadStack",
-    );
+    expect((await mock.getNotificationPolicy()).digestDeliveryMode).toBe("nativeThreadStack");
     expect(await mock.listDigestBatchMessages({ batchId: "batch-9" })).toEqual({
       batchId: "batch-9",
       items: [],
@@ -1629,9 +1618,11 @@ describe("Tuulik Transport Layer", () => {
         },
       ],
     });
+
     const seededDraft = await mockWithSeed.getOutboundReply({
       replyId: "rep-failed-1",
     });
+
     expect(seededDraft?.bodyText).toBe("草稿内容保留用于重试");
 
     const sentFirst = await mockWithSeed.sendQuickReply({
@@ -1639,6 +1630,7 @@ describe("Tuulik Transport Layer", () => {
       bodyText: "收到，今晚 20:00 准时联调。",
       idempotencyKey: "idem-key-1",
     });
+
     expect(sentFirst.status).toBe("sent");
     expect(sentFirst.recipientEmail).toBe("zhiyuan.lin@tuulik.dev");
     expect(sentFirst.sentMessageId).toBeTruthy();
@@ -1648,11 +1640,13 @@ describe("Tuulik Transport Layer", () => {
       bodyText: "收到，今晚 20:00 准时联调。",
       idempotencyKey: "idem-key-1",
     });
+
     expect(sentDup).toEqual(sentFirst);
 
     const sentDetail = await mockWithSeed.getMessageDetail({
       messageId: sentFirst.sentMessageId!,
     });
+
     expect(sentDetail.folderRole).toBe("sent");
     expect(sentDetail.toEmails).toEqual(["zhiyuan.lin@tuulik.dev"]);
 
@@ -1676,6 +1670,7 @@ describe("Tuulik Transport Layer", () => {
         },
       ],
     };
+
     const syncResult = {
       syncedAccounts: 0,
       fetchedMessages: 0,
@@ -1683,6 +1678,7 @@ describe("Tuulik Transport Layer", () => {
       acceptedAccounts: ["acc-1"],
       inProgressAccounts: [],
     };
+
     const copyOtpResult = {
       copied: true,
       nativeNoticeSent: true,
@@ -1702,9 +1698,7 @@ describe("Tuulik Transport Layer", () => {
       }
     });
 
-    const tauri = new TauriTransport(
-      invoker as <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>,
-    );
+    const tauri = new TauriTransport(asTauriInvoker(invoker));
 
     expect(
       await tauri.triggerAccountSync({
@@ -1713,12 +1707,8 @@ describe("Tuulik Transport Layer", () => {
         fetchOlder: true,
       }),
     ).toEqual(syncResult);
-    expect(await tauri.listFolderSyncStates({ accountId: "acc-1" })).toEqual(
-      folderStates,
-    );
-    expect(await tauri.copyMessageOtp({ messageId: "msg-otp-1" })).toEqual(
-      copyOtpResult,
-    );
+    expect(await tauri.listFolderSyncStates({ accountId: "acc-1" })).toEqual(folderStates);
+    expect(await tauri.copyMessageOtp({ messageId: "msg-otp-1" })).toEqual(copyOtpResult);
 
     expect(invoker).toHaveBeenNthCalledWith(1, "trigger_account_sync", {
       accountId: "acc-1",
@@ -1740,10 +1730,9 @@ describe("Tuulik Transport Layer", () => {
     const otpDetail = await mock.getMessageDetail({
       messageId: "msg-otp-aliyun-01",
     });
+
     expect(otpDetail.bodyTruncated).toBe(false);
-    expect(
-      await mock.copyMessageOtp({ messageId: "msg-otp-aliyun-01" }),
-    ).toEqual({
+    expect(await mock.copyMessageOtp({ messageId: "msg-otp-aliyun-01" })).toEqual({
       copied: true,
       nativeNoticeSent: false,
       fallbackToastRequired: true,
@@ -1763,12 +1752,14 @@ describe("Tuulik Transport Layer", () => {
       lastThresholdPromptEpoch: null,
       updatedAt: 1733500000,
     };
+
     const savedPolicy = {
       ...initialPolicy,
       reviewWindows: ["08:30", "20:00"],
       batchThreshold: 3,
       allowUrgentInteractive: true,
     };
+
     const wakePayload = {
       trigger: "scheduledWindow" as const,
       proposalIds: ["prop-1"],
@@ -1789,9 +1780,7 @@ describe("Tuulik Transport Layer", () => {
       }
     });
 
-    const tauri = new TauriTransport(
-      invoker as <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>,
-    );
+    const tauri = new TauriTransport(asTauriInvoker(invoker));
 
     expect(await tauri.getApprovalPolicy()).toEqual(initialPolicy);
     expect(
@@ -1815,14 +1804,12 @@ describe("Tuulik Transport Layer", () => {
       thresholdCooldownSecs: 1800,
       proposalTtlSecs: 86400,
     });
-    expect(invoker).toHaveBeenNthCalledWith(
-      3,
-      "consume_pending_approval_review",
-    );
+    expect(invoker).toHaveBeenNthCalledWith(3, "consume_pending_approval_review");
 
     const mock = new BrowserMockTransport();
     const policy = await mock.getApprovalPolicy();
     expect(policy.thresholdCooldownSecs).toBe(1800);
+
     const updated = await mock.saveApprovalPolicy({
       reviewWindows: ["10:00"],
       batchThreshold: 4,
@@ -1831,6 +1818,7 @@ describe("Tuulik Transport Layer", () => {
       thresholdCooldownSecs: 1800,
       proposalTtlSecs: 172800,
     });
+
     expect(updated.reviewWindows).toEqual(["10:00"]);
     expect(updated.batchThreshold).toBe(4);
     expect(updated.allowUrgentInteractive).toBe(true);
@@ -1849,6 +1837,7 @@ describe("Tuulik Transport Layer", () => {
       shadowedBy: null,
       unavailableReason: null,
     };
+
     const uninstalledStatus = {
       ...installedStatus,
       installed: false,
@@ -1869,9 +1858,8 @@ describe("Tuulik Transport Layer", () => {
       }
     });
 
-    const tauri = new TauriTransport(
-      invoker as <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>,
-    );
+    const tauri = new TauriTransport(asTauriInvoker(invoker));
+
     expect(await tauri.getCliInstallStatus()).toEqual(uninstalledStatus);
     expect(await tauri.installCliCommand()).toEqual(installedStatus);
     expect(await tauri.uninstallCliCommand()).toEqual(uninstalledStatus);
@@ -1901,6 +1889,7 @@ describe("Tuulik Transport Layer", () => {
       imapHost: "imap.gmail.com",
       secret: "gmail-token",
     });
+
     const outlook = await mock.createAccount({
       email: "dual@gmail.com",
       displayName: "Dual Outlook",
@@ -1929,13 +1918,14 @@ describe("Tuulik Transport Layer", () => {
       email: "lijunsong2@gmail.com",
       providerId: "outlook",
     });
+
     expect(outlookDetection.providerId).toBe("outlook");
     expect(outlookDetection.imapHost).toBe("outlook.office365.com");
 
     const tauriInvoker = vi.fn(async () => outlookDetection);
-    const tauri = new TauriTransport(
-      tauriInvoker as <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>,
-    );
+
+    const tauri = new TauriTransport(asTauriInvoker(tauriInvoker));
+
     await tauri.detectMailProvider({
       email: "lijunsong2@gmail.com",
       providerId: "outlook",
@@ -1957,6 +1947,7 @@ describe("Tuulik Transport Layer", () => {
       autoCheck: false,
       includeBeta: true,
     });
+
     expect(saved.autoCheck).toBe(false);
     expect(saved.includeBeta).toBe(true);
 
@@ -1967,18 +1958,20 @@ describe("Tuulik Transport Layer", () => {
       includeBeta: false,
       lang: "zh-CN",
     });
+
     expect(stableCheck.updateAvailable).toBe(false);
 
     const betaCheck = await mock.checkForUpdates({
       includeBeta: true,
       lang: "zh-CN",
     });
+
     expect(betaCheck.updateAvailable).toBe(true);
 
     const invoker = vi.fn().mockResolvedValue(saved);
-    const tauri = new TauriTransport(
-      invoker as <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>,
-    );
+
+    const tauri = new TauriTransport(asTauriInvoker(invoker));
+
     await tauri.getUpdateSettings();
     await tauri.saveUpdateSettings({ autoCheck: false });
     await tauri.skipUpdateVersion("1.9.0");

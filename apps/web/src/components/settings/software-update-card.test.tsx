@@ -1,7 +1,7 @@
 import { QueryClient } from "@tanstack/react-query";
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { AppProviders } from "@/components/providers";
 import { SoftwareUpdateCard } from "@/components/settings/software-update-card";
 import { AppUpdateDialog } from "@/components/workbench/app-update-dialog";
@@ -11,17 +11,7 @@ import {
   type AppUpdateCheckDto,
   type TuulikTransport,
 } from "@/services/transport";
-
-function createTestQueryClient() {
-  return new QueryClient({
-    defaultOptions: {
-      queries: {
-        retry: false,
-        gcTime: 0,
-      },
-    },
-  });
-}
+import { createTestQueryClient } from "@/test/render";
 
 function makeAvailableUpdate(): AppUpdateCheckDto {
   return {
@@ -52,11 +42,7 @@ function renderCard(
   queryClient: QueryClient = createTestQueryClient(),
 ) {
   return render(
-    <AppProviders
-      queryClient={queryClient}
-      transport={transport}
-      defaultThemePreference="light"
-    >
+    <AppProviders queryClient={queryClient} transport={transport} defaultThemePreference="light">
       <SoftwareUpdateCard />
       <AppUpdateDialog />
     </AppProviders>,
@@ -78,6 +64,7 @@ describe("SoftwareUpdateCard", () => {
     const autoCheckSwitch = await screen.findByRole("switch", {
       name: "自动检查更新",
     });
+
     const betaSwitch = screen.getByRole("switch", {
       name: "接收 Beta 预览版更新",
     });
@@ -99,6 +86,7 @@ describe("SoftwareUpdateCard", () => {
   it("opens AppUpdateDialog when manual check finds a newer version", async () => {
     const user = userEvent.setup();
     const transport = new BrowserMockTransport();
+
     const checkSpy = vi
       .spyOn(transport, "checkForUpdates")
       .mockResolvedValue(makeAvailableUpdate());
@@ -109,9 +97,7 @@ describe("SoftwareUpdateCard", () => {
     await user.click(checkBtn);
 
     await waitFor(() => {
-      expect(checkSpy).toHaveBeenCalledWith(
-        expect.objectContaining({ includeBeta: false }),
-      );
+      expect(checkSpy).toHaveBeenCalledWith(expect.objectContaining({ includeBeta: false }));
     });
     expect(await screen.findByText("发现 Tuulik 新版本")).toBeInTheDocument();
   });
@@ -132,8 +118,6 @@ describe("SoftwareUpdateCard", () => {
     await user.click(checkBtn);
 
     expect(await screen.findByText("当前已是最新版本")).toBeInTheDocument();
-    expect(
-      document.querySelector('[data-slot="dialog-content"]'),
-    ).not.toBeInTheDocument();
+    expect(document.querySelector('[data-slot="dialog-content"]')).not.toBeInTheDocument();
   });
 });

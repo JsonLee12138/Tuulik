@@ -1,9 +1,5 @@
 import { useState } from "react";
-import {
-  CopyIcon,
-  DownloadIcon,
-  Trash2Icon,
-} from "@animateicons/react/lucide";
+import { CopyIcon, DownloadIcon, Trash2Icon } from "@animateicons/react/lucide";
 import {
   BlocksIcon,
   CheckCircle2Icon,
@@ -21,13 +17,7 @@ import { AnimatedIconButton } from "@/components/settings/animated-icon-button";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
 import { toast } from "@/components/ui/toast";
 import { cn } from "@/lib/utils";
@@ -47,11 +37,7 @@ import type {
 import { useQueryClient } from "@tanstack/react-query";
 import { tuulikQueryKeys } from "@/services/queries/workbench";
 
-const MODE_ORDER: ReadonlyArray<McpIntegrationMode> = [
-  "plugin",
-  "mcpAndSkill",
-  "mcpConfig",
-];
+const MODE_ORDER: ReadonlyArray<McpIntegrationMode> = ["plugin", "mcpAndSkill", "mcpConfig"];
 
 const TOOL_TIER_ORDER: ReadonlyArray<McpToolTier> = [
   "l1ReadOnly",
@@ -59,15 +45,23 @@ const TOOL_TIER_ORDER: ReadonlyArray<McpToolTier> = [
   "l3HighRiskApproval",
 ];
 
+interface ModeGroupCopy {
+  title: string;
+  description: string;
+  badge: string;
+}
+
+interface ToolTierCopy {
+  badge: string;
+  title: string;
+  description: string;
+}
+
 export function McpSettingsPanel() {
   const { t } = useTranslation("settings");
   const queryClient = useQueryClient();
 
-  function getModeGroupCopy(mode: McpIntegrationMode): {
-    title: string;
-    description: string;
-    badge: string;
-  } {
+  function getModeGroupCopy(mode: McpIntegrationMode): ModeGroupCopy {
     switch (mode) {
       case "plugin":
         return {
@@ -89,6 +83,7 @@ export function McpSettingsPanel() {
         };
     }
   }
+
   const integrationsQuery = useMcpIntegrations();
   const cliStatusQuery = useCliInstallStatus();
   const installCliMutation = useInstallCliCommand();
@@ -97,11 +92,7 @@ export function McpSettingsPanel() {
   const [busyClientId, setBusyClientId] = useState<string | null>(null);
   const [toolsExpanded, setToolsExpanded] = useState(false);
 
-  function getToolTierCopy(tier: McpToolTier): {
-    badge: string;
-    title: string;
-    description: string;
-  } {
+  function getToolTierCopy(tier: McpToolTier): ToolTierCopy {
     switch (tier) {
       case "l1ReadOnly":
         return {
@@ -170,8 +161,7 @@ export function McpSettingsPanel() {
   }
 
   const data = integrationsQuery.data ?? null;
-  const cliInstalled =
-    cliStatusQuery.data?.installed ?? data?.cliInstalled ?? false;
+  const cliInstalled = cliStatusQuery.data?.installed ?? data?.cliInstalled ?? false;
 
   async function handleInstallCli() {
     try {
@@ -193,6 +183,7 @@ export function McpSettingsPanel() {
 
   async function handleInstallClient(item: McpIntegrationItem) {
     setBusyClientId(item.id);
+
     try {
       const updated = await installMutation.mutateAsync(item.id);
       toast.add({
@@ -213,6 +204,7 @@ export function McpSettingsPanel() {
 
   async function handleUninstallClient(item: McpIntegrationItem) {
     setBusyClientId(item.id);
+
     try {
       const updated = await uninstallMutation.mutateAsync(item.id);
       toast.add({
@@ -291,9 +283,7 @@ export function McpSettingsPanel() {
           <div className="space-y-1.5">
             <div className="flex flex-wrap items-center gap-2">
               <PlugIcon className="size-4 text-primary" />
-              <CardTitle className="text-base">
-                {t("mcp.overview.title")}
-              </CardTitle>
+              <CardTitle className="text-base">{t("mcp.overview.title")}</CardTitle>
               <Badge variant="secondary">
                 {t("mcp.overview.installedBadge", {
                   installed: installedCount,
@@ -329,9 +319,7 @@ export function McpSettingsPanel() {
           <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border bg-muted/30 px-3 py-2.5 text-xs">
             <div className="flex items-center gap-2">
               <TerminalIcon className="size-4 text-muted-foreground" />
-              <span className="font-medium text-foreground">
-                {t("mcp.overview.commandLabel")}
-              </span>
+              <span className="font-medium text-foreground">{t("mcp.overview.commandLabel")}</span>
               <code className="rounded bg-background px-1.5 py-0.5 font-mono text-foreground">
                 {`${data?.cliCommandName ?? "tuulik"} mcp`}
               </code>
@@ -347,9 +335,7 @@ export function McpSettingsPanel() {
               size="sm"
               className="h-7 px-2 text-xs"
               onClick={() => {
-                void handleCopyCommand(
-                  `${data?.cliCommandName ?? "tuulik"} mcp`,
-                );
+                void handleCopyCommand(`${data?.cliCommandName ?? "tuulik"} mcp`);
               }}
               renderIcon={(iconProps) => (
                 <CopyIcon size={12} className="mr-1 size-3" {...iconProps} />
@@ -384,11 +370,7 @@ export function McpSettingsPanel() {
                     installCliMutation.isPending ? (
                       <Loader2Icon className="mr-1.5 size-3.5 animate-spin" />
                     ) : (
-                      <DownloadIcon
-                        size={14}
-                        className="mr-1.5 size-3.5"
-                        {...iconProps}
-                      />
+                      <DownloadIcon size={14} className="mr-1.5 size-3.5" {...iconProps} />
                     )
                   }
                 >
@@ -422,24 +404,21 @@ export function McpSettingsPanel() {
                   </Badge>
                   {TOOL_TIER_ORDER.map((tier) => {
                     const count = tools.filter((tool) => tool.tier === tier).length;
+
                     if (count === 0) {
                       return null;
                     }
+
                     const tierCopy = getToolTierCopy(tier);
+
                     return (
-                      <Badge
-                        key={tier}
-                        variant="outline"
-                        className="text-[11px] font-normal"
-                      >
+                      <Badge key={tier} variant="outline" className="text-[11px] font-normal">
                         {`${tierCopy.badge} · ${count}`}
                       </Badge>
                     );
                   })}
                 </div>
-                <p className="text-xs text-muted-foreground">
-                  {t("mcp.tools.description")}
-                </p>
+                <p className="text-xs text-muted-foreground">{t("mcp.tools.description")}</p>
               </div>
               <span className="inline-flex shrink-0 items-center gap-1 pt-0.5 text-xs font-medium text-muted-foreground">
                 {toolsExpanded ? t("mcp.tools.collapse") : t("mcp.tools.expand")}
@@ -454,16 +433,16 @@ export function McpSettingsPanel() {
           </CardHeader>
 
           {toolsExpanded && (
-            <CardContent
-              id="mcp-tools-catalog-panel"
-              className="space-y-5 border-t pt-4"
-            >
+            <CardContent id="mcp-tools-catalog-panel" className="space-y-5 border-t pt-4">
               {TOOL_TIER_ORDER.map((tier) => {
                 const tierTools = tools.filter((tool) => tool.tier === tier);
+
                 if (tierTools.length === 0) {
                   return null;
                 }
+
                 const tierCopy = getToolTierCopy(tier);
+
                 return (
                   <div key={tier} className="space-y-2.5">
                     <div className="flex flex-wrap items-center gap-2">
@@ -476,9 +455,7 @@ export function McpSettingsPanel() {
                       <span className="text-xs font-semibold text-foreground">
                         {tierCopy.title}
                       </span>
-                      <span className="text-xs text-muted-foreground">
-                        {tierCopy.description}
-                      </span>
+                      <span className="text-xs text-muted-foreground">{tierCopy.description}</span>
                     </div>
                     <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                       {tierTools.map((tool) => (
@@ -507,12 +484,8 @@ export function McpSettingsPanel() {
         <Card className="shadow-none">
           <CardContent className="flex flex-col items-start justify-between gap-3 py-5 sm:flex-row sm:items-center">
             <div className="space-y-1">
-              <p className="text-sm font-medium text-foreground">
-                {t("mcp.empty.title")}
-              </p>
-              <p className="text-xs text-muted-foreground">
-                {t("mcp.empty.description")}
-              </p>
+              <p className="text-sm font-medium text-foreground">{t("mcp.empty.title")}</p>
+              <p className="text-xs text-muted-foreground">{t("mcp.empty.description")}</p>
             </div>
             <Button
               type="button"
@@ -535,9 +508,11 @@ export function McpSettingsPanel() {
       ) : (
         MODE_ORDER.map((mode) => {
           const groupItems = visibleItems.filter((item) => item.mode === mode);
+
           if (groupItems.length === 0) {
             return null;
           }
+
           const groupCopy = getModeGroupCopy(mode);
 
           return (
@@ -545,26 +520,20 @@ export function McpSettingsPanel() {
               <div className="space-y-0.5 px-1">
                 <div className="flex items-center gap-2">
                   <BlocksIcon className="size-4 text-primary" />
-                  <h2 className="text-sm font-semibold text-foreground">
-                    {groupCopy.title}
-                  </h2>
+                  <h2 className="text-sm font-semibold text-foreground">{groupCopy.title}</h2>
                   <Badge variant="secondary" className="text-[11px]">
                     {groupItems.length}
                   </Badge>
                 </div>
-                <p className="text-xs text-muted-foreground">
-                  {groupCopy.description}
-                </p>
+                <p className="text-xs text-muted-foreground">{groupCopy.description}</p>
               </div>
 
               <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
                 {groupItems.map((item) => {
                   const isBusy =
                     busyClientId === item.id ||
-                    (installMutation.isPending &&
-                      installMutation.variables === item.id) ||
-                    (uninstallMutation.isPending &&
-                      uninstallMutation.variables === item.id);
+                    (installMutation.isPending && installMutation.variables === item.id) ||
+                    (uninstallMutation.isPending && uninstallMutation.variables === item.id);
 
                   return (
                     <Card
@@ -575,9 +544,7 @@ export function McpSettingsPanel() {
                       <CardHeader className="pb-2">
                         <div className="flex items-start justify-between gap-2">
                           <div className="space-y-1">
-                            <CardTitle className="text-sm font-semibold">
-                              {item.name}
-                            </CardTitle>
+                            <CardTitle className="text-sm font-semibold">{item.name}</CardTitle>
                             <div className="flex flex-wrap items-center gap-1.5">
                               <Badge variant="outline" className="text-[11px]">
                                 {groupCopy.badge}
@@ -614,18 +581,14 @@ export function McpSettingsPanel() {
                                 <span className="font-medium text-foreground">
                                   {t("mcp.fields.configPath")}:{" "}
                                 </span>
-                                <span className="break-all font-mono">
-                                  {item.configPath}
-                                </span>
+                                <span className="break-all font-mono">{item.configPath}</span>
                               </div>
                               {item.pluginPath && (
                                 <div>
                                   <span className="font-medium text-foreground">
                                     {t("mcp.fields.pluginPath")}:{" "}
                                   </span>
-                                  <span className="break-all font-mono">
-                                    {item.pluginPath}
-                                  </span>
+                                  <span className="break-all font-mono">{item.pluginPath}</span>
                                 </div>
                               )}
                             </div>

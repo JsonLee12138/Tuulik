@@ -1,10 +1,5 @@
 import { useMemo, useState, type FormEvent } from "react";
-import {
-  CopyIcon,
-  KeyRoundIcon,
-  PlugZapIcon,
-  SendIcon,
-} from "@animateicons/react/lucide";
+import { CopyIcon, KeyRoundIcon, PlugZapIcon, SendIcon } from "@animateicons/react/lucide";
 import {
   AlertTriangleIcon,
   BotIcon,
@@ -21,13 +16,7 @@ import { AnimatedIconButton } from "@/components/settings/animated-icon-button";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import {
   Select,
@@ -61,12 +50,19 @@ import type {
 } from "@/services/transport";
 import { AiModelCombobox } from "./ai-model-combobox";
 
-const ACP_KNOWN_DEFAULTS: Record<string, { command: string; args: string[] }> = {
-  agy: { command: "agy", args: ["acp"] },
-  codex: { command: "codex-acp", args: [] },
-  claude: { command: "claude-agent-acp", args: [] },
-  grok: { command: "grok", args: ["--acp"] },
-};
+interface AcpKnownDefaults {
+  command: string;
+  args: string[];
+}
+
+const ACP_KNOWN_DEFAULTS = new Map<string, AcpKnownDefaults>(
+  Object.entries({
+    agy: { command: "agy", args: ["acp"] },
+    codex: { command: "codex-acp", args: [] },
+    claude: { command: "claude-agent-acp", args: [] },
+    grok: { command: "grok", args: ["--acp"] },
+  }),
+);
 
 const ACP_PERMISSION_ORDER: ReadonlyArray<AcpPermissionPolicy> = [
   "denyAll",
@@ -99,22 +95,17 @@ export function AcpSettingsPanel() {
 
   const [draft, setDraft] = useState<AcpConfig | null>(null);
   const [argsText, setArgsText] = useState<string | null>(null);
-  const [selectedAuthMethodId, setSelectedAuthMethodId] = useState<string | null>(
-    null,
-  );
+  const [selectedAuthMethodId, setSelectedAuthMethodId] = useState<string | null>(null);
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
-  const [probeResult, setProbeResult] =
-    useState<ProbeAcpConnectionResult | null>(null);
+  const [probeResult, setProbeResult] = useState<ProbeAcpConnectionResult | null>(null);
   const [probeError, setProbeError] = useState<string | null>(null);
-  const [testEventResult, setTestEventResult] =
-    useState<SendAcpTestEventResult | null>(null);
+  const [testEventResult, setTestEventResult] = useState<SendAcpTestEventResult | null>(null);
   const [testEventError, setTestEventError] = useState<string | null>(null);
 
   const serverConfig = acpQuery.data ?? null;
   const activeConfig = draft ?? serverConfig;
-  const resolvedArgsInput =
-    argsText ?? (activeConfig ? activeConfig.args.join(" ") : "");
+  const resolvedArgsInput = argsText ?? (activeConfig ? activeConfig.args.join(" ") : "");
 
   const detectedAgents = useMemo(
     () => localToolsQuery.data?.acpAgents ?? [],
@@ -138,6 +129,7 @@ export function AcpSettingsPanel() {
     }));
 
     const activePreset = activeConfig?.agentPreset;
+
     if (
       activePreset &&
       activePreset !== "custom" &&
@@ -153,35 +145,27 @@ export function AcpSettingsPanel() {
       specId: "custom",
       label: t("acp.presets.custom"),
     });
+
     return items;
   }, [activeConfig?.agentPreset, detectedAgents, t]);
 
   const selectedDetectedAgent = useMemo(
-    () =>
-      detectedAgents.find(
-        (agent) => agent.specId === activeConfig?.agentPreset,
-      ) ?? null,
+    () => detectedAgents.find((agent) => agent.specId === activeConfig?.agentPreset) ?? null,
     [activeConfig?.agentPreset, detectedAgents],
   );
 
   const availableAuthMethods = useMemo(
-    () =>
-      probeResult?.ok && !probeResult.authenticated
-        ? probeResult.authMethods
-        : [],
+    () => (probeResult?.ok && !probeResult.authenticated ? probeResult.authMethods : []),
     [probeResult],
   );
+
   const effectiveAuthMethodId =
-    selectedAuthMethodId &&
-    availableAuthMethods.some((m) => m.id === selectedAuthMethodId)
+    selectedAuthMethodId && availableAuthMethods.some((m) => m.id === selectedAuthMethodId)
       ? selectedAuthMethodId
       : (availableAuthMethods[0]?.id ?? "");
 
-  const isDirty = Boolean(
-    draft && serverConfig && !areAcpConfigsEqual(draft, serverConfig),
-  );
-  const showAdvanced =
-    advancedOpen || activeConfig?.agentPreset === "custom";
+  const isDirty = Boolean(draft && serverConfig && !areAcpConfigsEqual(draft, serverConfig));
+  const showAdvanced = advancedOpen || activeConfig?.agentPreset === "custom";
 
   const getPermissionLabel = (policy: AcpPermissionPolicy): string => {
     switch (policy) {
@@ -198,6 +182,7 @@ export function AcpSettingsPanel() {
     if (!activeConfig) {
       return;
     }
+
     setSaveError(null);
     setProbeResult(null);
     setProbeError(null);
@@ -208,13 +193,14 @@ export function AcpSettingsPanel() {
 
   const handlePresetChange = (preset: AcpAgentPreset) => {
     const matched = detectedAgents.find((agent) => agent.specId === preset);
-    const known = ACP_KNOWN_DEFAULTS[preset];
+    const known = ACP_KNOWN_DEFAULTS.get(preset);
+
     const nextCmd =
       preset === "custom"
-        ? activeConfig?.command ?? ""
-        : matched?.defaultCommand ?? known?.command ?? "";
-    const nextArgs =
-      preset === "custom" ? [] : [...(known?.args ?? [])];
+        ? (activeConfig?.command ?? "")
+        : (matched?.defaultCommand ?? known?.command ?? "");
+
+    const nextArgs = preset === "custom" ? [] : [...(known?.args ?? [])];
 
     setArgsText(nextArgs.join(" "));
     updateDraft((prev) => ({
@@ -222,16 +208,18 @@ export function AcpSettingsPanel() {
       agentPreset: preset,
       command: nextCmd,
       args: nextArgs,
-      model: preset === prev.agentPreset ? prev.model ?? null : null,
+      model: preset === prev.agentPreset ? (prev.model ?? null) : null,
     }));
   };
 
   const handleArgsInputChange = (raw: string) => {
     setArgsText(raw);
+
     const parsedArgs = raw
       .split(/\s+/)
       .map((part) => part.trim())
       .filter(Boolean);
+
     updateDraft((prev) => ({
       ...prev,
       args: parsedArgs,
@@ -252,19 +240,15 @@ export function AcpSettingsPanel() {
     if (!activeConfig || probeMutation.isPending) {
       return;
     }
+
     setProbeError(null);
     setProbeResult(null);
+
     try {
       const result = await probeMutation.mutateAsync({ config: activeConfig });
       setProbeResult(result);
     } catch (error) {
-      setProbeError(
-        sanitizeCredentialError(
-          error,
-          undefined,
-          t("acp.probeErrorFallback"),
-        ),
-      );
+      setProbeError(sanitizeCredentialError(error, undefined, t("acp.probeErrorFallback")));
     }
   };
 
@@ -272,21 +256,18 @@ export function AcpSettingsPanel() {
     if (!activeConfig || sendTestEventMutation.isPending) {
       return;
     }
+
     setTestEventError(null);
     setTestEventResult(null);
+
     try {
       const result = await sendTestEventMutation.mutateAsync({
         config: activeConfig,
       });
+
       setTestEventResult(result);
     } catch (error) {
-      setTestEventError(
-        sanitizeCredentialError(
-          error,
-          undefined,
-          t("acp.probeErrorFallback"),
-        ),
-      );
+      setTestEventError(sanitizeCredentialError(error, undefined, t("acp.probeErrorFallback")));
     }
   };
 
@@ -306,18 +287,16 @@ export function AcpSettingsPanel() {
   };
 
   const handleAuthenticate = async () => {
-    if (
-      !activeConfig ||
-      !effectiveAuthMethodId ||
-      authenticateMutation.isPending
-    ) {
+    if (!activeConfig || !effectiveAuthMethodId || authenticateMutation.isPending) {
       return;
     }
+
     try {
       const authResult = await authenticateMutation.mutateAsync({
         methodId: effectiveAuthMethodId,
         config: activeConfig,
       });
+
       if (authResult.ok && authResult.authenticated) {
         toast.add({
           type: "success",
@@ -336,21 +315,20 @@ export function AcpSettingsPanel() {
       toast.add({
         type: "error",
         title: t("acp.loginErrorTitle"),
-        description: sanitizeCredentialError(
-          error,
-          undefined,
-          t("acp.probeErrorFallback"),
-        ),
+        description: sanitizeCredentialError(error, undefined, t("acp.probeErrorFallback")),
       });
     }
   };
 
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+
     if (!activeConfig || saveMutation.isPending) {
       return;
     }
+
     setSaveError(null);
+
     try {
       await saveMutation.mutateAsync({
         ...activeConfig,
@@ -369,13 +347,7 @@ export function AcpSettingsPanel() {
         description: t("acp.toastSavedDescription"),
       });
     } catch (error) {
-      setSaveError(
-        sanitizeCredentialError(
-          error,
-          undefined,
-          t("acp.saveErrorFallback"),
-        ),
-      );
+      setSaveError(sanitizeCredentialError(error, undefined, t("acp.saveErrorFallback")));
     }
   };
 
@@ -392,23 +364,10 @@ export function AcpSettingsPanel() {
     return (
       <Alert variant="destructive">
         <AlertTriangleIcon className="size-4" aria-hidden="true" />
-        <AlertTitle className="text-xs font-semibold">
-          {t("acp.loadErrorTitle")}
-        </AlertTitle>
+        <AlertTitle className="text-xs font-semibold">{t("acp.loadErrorTitle")}</AlertTitle>
         <AlertDescription className="mt-1 space-y-2 text-xs">
-          <p>
-            {sanitizeCredentialError(
-              acpQuery.error,
-              undefined,
-              t("acp.loadErrorFallback"),
-            )}
-          </p>
-          <Button
-            type="button"
-            variant="outline"
-            size="xs"
-            onClick={() => void acpQuery.refetch()}
-          >
+          <p>{sanitizeCredentialError(acpQuery.error, undefined, t("acp.loadErrorFallback"))}</p>
+          <Button type="button" variant="outline" size="xs" onClick={() => void acpQuery.refetch()}>
             {t("common.reload")}
           </Button>
         </AlertDescription>
@@ -417,8 +376,8 @@ export function AcpSettingsPanel() {
   }
 
   const canQueryModels =
-    activeConfig.agentPreset !== "custom" ||
-    activeConfig.command.trim().length > 0;
+    activeConfig.agentPreset !== "custom" || activeConfig.command.trim().length > 0;
+
   const acpModelSignature = JSON.stringify([
     "acp",
     activeConfig.agentPreset,
@@ -431,9 +390,7 @@ export function AcpSettingsPanel() {
       {saveError && (
         <Alert variant="destructive">
           <AlertTriangleIcon className="size-4" aria-hidden="true" />
-          <AlertTitle className="text-xs font-semibold">
-            {t("acp.saveErrorTitle")}
-          </AlertTitle>
+          <AlertTitle className="text-xs font-semibold">{t("acp.saveErrorTitle")}</AlertTitle>
           <AlertDescription className="text-xs">{saveError}</AlertDescription>
         </Alert>
       )}
@@ -444,9 +401,7 @@ export function AcpSettingsPanel() {
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <BotIcon className="size-4 text-foreground" aria-hidden="true" />
-              <CardTitle className="text-sm font-semibold">
-                {t("acp.title")}
-              </CardTitle>
+              <CardTitle className="text-sm font-semibold">{t("acp.title")}</CardTitle>
             </div>
             <Badge
               variant={activeConfig.enabled ? "default" : "secondary"}
@@ -455,9 +410,7 @@ export function AcpSettingsPanel() {
               {activeConfig.enabled ? t("acp.enabled") : t("acp.disabled")}
             </Badge>
           </div>
-          <CardDescription className="text-xs">
-            {t("acp.description")}
-          </CardDescription>
+          <CardDescription className="text-xs">{t("acp.description")}</CardDescription>
         </CardHeader>
 
         <CardContent className="space-y-4 px-4 py-0 sm:px-5">
@@ -501,11 +454,7 @@ export function AcpSettingsPanel() {
                   className="size-5 text-muted-foreground hover:text-foreground"
                 >
                   <RefreshCwIcon
-                    className={
-                      localToolsQuery.isFetching
-                        ? "size-3 animate-spin"
-                        : "size-3"
-                    }
+                    className={localToolsQuery.isFetching ? "size-3 animate-spin" : "size-3"}
                     aria-hidden="true"
                   />
                 </Button>
@@ -524,9 +473,8 @@ export function AcpSettingsPanel() {
                   className="h-8.5 w-full text-xs"
                 >
                   <SelectValue>
-                    {agentSelectOptions.find(
-                      (opt) => opt.specId === activeConfig.agentPreset,
-                    )?.label ?? activeConfig.agentPreset}
+                    {agentSelectOptions.find((opt) => opt.specId === activeConfig.agentPreset)
+                      ?.label ?? activeConfig.agentPreset}
                   </SelectValue>
                 </SelectTrigger>
                 <SelectContent>
@@ -540,10 +488,7 @@ export function AcpSettingsPanel() {
             </div>
 
             <div className="space-y-1.5">
-              <label
-                htmlFor="acp-model"
-                className="block text-xs font-medium text-foreground"
-              >
+              <label htmlFor="acp-model" className="block text-xs font-medium text-foreground">
                 {t("acp.modelLabel")}
               </label>
               <AiModelCombobox
@@ -590,11 +535,7 @@ export function AcpSettingsPanel() {
                     type="button"
                     variant="outline"
                     size="xs"
-                    onClick={() =>
-                      void handleCopyHint(
-                        selectedDetectedAgent.adapterHint ?? "",
-                      )
-                    }
+                    onClick={() => void handleCopyHint(selectedDetectedAgent.adapterHint ?? "")}
                     className="h-6 gap-1 text-[11px]"
                     renderIcon={(iconProps) => (
                       <CopyIcon size={12} className="size-3" {...iconProps} />
@@ -653,19 +594,14 @@ export function AcpSettingsPanel() {
                 </div>
 
                 <div className="space-y-1.5">
-                  <label
-                    htmlFor="acp-args"
-                    className="block text-xs font-medium text-foreground"
-                  >
+                  <label htmlFor="acp-args" className="block text-xs font-medium text-foreground">
                     {t("acp.argsLabel")}
                   </label>
                   <Input
                     id="acp-args"
                     aria-label={t("acp.argsAria")}
                     value={resolvedArgsInput}
-                    onChange={(event) =>
-                      handleArgsInputChange(event.currentTarget.value)
-                    }
+                    onChange={(event) => handleArgsInputChange(event.currentTarget.value)}
                     placeholder="acp"
                     spellCheck={false}
                     className="h-8.5 font-mono text-xs"
@@ -743,9 +679,7 @@ export function AcpSettingsPanel() {
                 <span
                   className={cn(
                     "inline-flex items-center gap-1.5",
-                    probeResult.ok
-                      ? "text-emerald-700 dark:text-emerald-300"
-                      : "text-destructive",
+                    probeResult.ok ? "text-emerald-700 dark:text-emerald-300" : "text-destructive",
                   )}
                 >
                   {probeResult.ok ? (
@@ -847,9 +781,8 @@ export function AcpSettingsPanel() {
                       className="h-8 w-full text-xs"
                     >
                       <SelectValue>
-                        {availableAuthMethods.find(
-                          (m) => m.id === effectiveAuthMethodId,
-                        )?.name ?? effectiveAuthMethodId}
+                        {availableAuthMethods.find((m) => m.id === effectiveAuthMethodId)?.name ??
+                          effectiveAuthMethodId}
                       </SelectValue>
                     </SelectTrigger>
                     <SelectContent>
@@ -865,25 +798,18 @@ export function AcpSettingsPanel() {
                   type="button"
                   variant="secondary"
                   size="sm"
-                  disabled={
-                    !effectiveAuthMethodId || authenticateMutation.isPending
-                  }
+                  disabled={!effectiveAuthMethodId || authenticateMutation.isPending}
                   onClick={() => void handleAuthenticate()}
                   className="h-8 shrink-0 gap-1.5 text-xs"
                   renderIcon={(iconProps) =>
                     authenticateMutation.isPending ? (
-                      <Loader2Icon
-                        className="size-3.5 animate-spin"
-                        aria-hidden="true"
-                      />
+                      <Loader2Icon className="size-3.5 animate-spin" aria-hidden="true" />
                     ) : (
                       <KeyRoundIcon size={14} className="size-3.5" {...iconProps} />
                     )
                   }
                 >
-                  {authenticateMutation.isPending
-                    ? t("acp.loggingIn")
-                    : t("acp.loginButton")}
+                  {authenticateMutation.isPending ? t("acp.loggingIn") : t("acp.loginButton")}
                 </AnimatedIconButton>
               </div>
             </div>
@@ -894,12 +820,8 @@ export function AcpSettingsPanel() {
       {/* Card 2: Permission Policy, Forwarding & System Prompt */}
       <Card className="gap-4 py-4 shadow-none">
         <CardHeader className="px-4 py-0 sm:px-5">
-          <CardTitle className="text-sm font-semibold">
-            {t("acp.eventsTitle")}
-          </CardTitle>
-          <CardDescription className="text-xs">
-            {t("acp.eventsDescription")}
-          </CardDescription>
+          <CardTitle className="text-sm font-semibold">{t("acp.eventsTitle")}</CardTitle>
+          <CardDescription className="text-xs">{t("acp.eventsDescription")}</CardDescription>
         </CardHeader>
 
         <CardContent className="space-y-3 px-4 py-0 sm:px-5">
@@ -912,18 +834,16 @@ export function AcpSettingsPanel() {
                 >
                   {t("acp.permissionPolicyLabel")}
                 </label>
-                <p className="text-[11px] text-muted-foreground">
-                  {t("acp.permissionPolicyDesc")}
-                </p>
+                <p className="text-[11px] text-muted-foreground">{t("acp.permissionPolicyDesc")}</p>
               </div>
               <div className="sm:w-56">
                 <Select
                   value={activeConfig.permissionPolicy ?? "denyAll"}
                   onValueChange={(next) => {
-                    if (next !== null) {
+                    if (next === "denyAll" || next === "allowReadOnly" || next === "allowAll") {
                       updateDraft((prev) => ({
                         ...prev,
-                        permissionPolicy: next as AcpPermissionPolicy,
+                        permissionPolicy: next,
                       }));
                     }
                   }}
@@ -934,9 +854,7 @@ export function AcpSettingsPanel() {
                     className="h-8 w-full text-xs"
                   >
                     <SelectValue>
-                      {getPermissionLabel(
-                        activeConfig.permissionPolicy ?? "denyAll",
-                      )}
+                      {getPermissionLabel(activeConfig.permissionPolicy ?? "denyAll")}
                     </SelectValue>
                   </SelectTrigger>
                   <SelectContent>
@@ -977,9 +895,7 @@ export function AcpSettingsPanel() {
               <span className="text-xs font-medium text-foreground">
                 {t("acp.forwardUpdatesLabel")}
               </span>
-              <p className="text-[11px] text-muted-foreground">
-                {t("acp.forwardUpdatesDesc")}
-              </p>
+              <p className="text-[11px] text-muted-foreground">{t("acp.forwardUpdatesDesc")}</p>
             </div>
             <Switch
               aria-label={t("acp.forwardUpdatesLabel")}
@@ -1004,9 +920,7 @@ export function AcpSettingsPanel() {
                   {t("acp.allowOtpLabel")}
                 </span>
               </div>
-              <p className="text-[11px] text-muted-foreground">
-                {t("acp.allowOtpDesc")}
-              </p>
+              <p className="text-[11px] text-muted-foreground">{t("acp.allowOtpDesc")}</p>
             </div>
             <Switch
               aria-label={t("acp.allowOtpLabel")}
@@ -1026,12 +940,8 @@ export function AcpSettingsPanel() {
                 className="size-4 text-rose-600 dark:text-rose-400"
                 aria-hidden="true"
               />
-              <AlertTitle className="text-xs font-semibold">
-                {t("acp.otpWarningTitle")}
-              </AlertTitle>
-              <AlertDescription className="text-xs">
-                {t("acp.otpWarningDesc")}
-              </AlertDescription>
+              <AlertTitle className="text-xs font-semibold">{t("acp.otpWarningTitle")}</AlertTitle>
+              <AlertDescription className="text-xs">{t("acp.otpWarningDesc")}</AlertDescription>
             </Alert>
           )}
 

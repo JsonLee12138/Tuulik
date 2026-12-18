@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 import { tokenizePlainTextLinks } from "./linkify-plain-text";
 
 describe("tokenizePlainTextLinks", () => {
@@ -44,6 +44,7 @@ describe("tokenizePlainTextLinks", () => {
     const segments = tokenizePlainTextLinks(
       "Ignore https://google.com@evil.com/login and v1.2.3 release notes.",
     );
+
     expect(segments.some((seg) => seg.kind === "link")).toBe(false);
   });
 });

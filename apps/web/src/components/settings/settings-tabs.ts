@@ -1,4 +1,5 @@
 import { i18n } from "@/lib/i18n";
+import { isString, type DataValue } from "@/lib/utils";
 
 export type SettingsTab =
   | "general"
@@ -27,7 +28,7 @@ export interface SettingsTabMeta {
   description: string;
 }
 
-export const SETTINGS_TAB_IDS: ReadonlyArray<SettingsTab> = [
+const SETTINGS_TAB_IDS: ReadonlyArray<SettingsTab> = [
   "general",
   "accounts",
   "credentials",
@@ -39,14 +40,14 @@ export const SETTINGS_TAB_IDS: ReadonlyArray<SettingsTab> = [
   "analytics",
 ];
 
-const VALID_SETTINGS_TAB_SET = new Set<SettingsTab>(SETTINGS_TAB_IDS);
+const VALID_SETTINGS_TAB_SET = new Set<string>(SETTINGS_TAB_IDS);
 
-export function isSettingsTab(value: unknown): value is SettingsTab {
-  return typeof value === "string" && VALID_SETTINGS_TAB_SET.has(value as SettingsTab);
-}
+export function parseSettingsTab(value: DataValue | undefined): SettingsTab {
+  if (!isString(value) || !VALID_SETTINGS_TAB_SET.has(value)) {
+    return "general";
+  }
 
-export function parseSettingsTab(value: unknown): SettingsTab {
-  return isSettingsTab(value) ? value : "general";
+  return SETTINGS_TAB_IDS.find((tab) => tab === value) ?? "general";
 }
 
 export function getSettingsTabMeta(tab: SettingsTab): SettingsTabMeta {

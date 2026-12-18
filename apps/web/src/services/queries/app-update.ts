@@ -8,6 +8,7 @@ import {
 } from "@tanstack/react-query";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { i18n } from "@/lib/i18n";
+import { isString } from "@/lib/utils";
 import {
   isTauriRuntime,
   type AppUpdateApplyDto,
@@ -22,11 +23,11 @@ import { useTuulikTransport } from "@/services/transport/context";
 import { sanitizeCredentialError } from "./credentials";
 import { tuulikQueryKeys } from "./workbench";
 
-export const EVENT_UPDATE_AVAILABLE = "tuulik://update-available";
-export const EVENT_UPDATE_PROGRESS = "tuulik://update-progress";
-export const EVENT_OPEN_UPDATE_DIALOG = "tuulik://open-update-dialog";
+const EVENT_UPDATE_AVAILABLE = "tuulik://update-available";
+const EVENT_UPDATE_PROGRESS = "tuulik://update-progress";
+const EVENT_OPEN_UPDATE_DIALOG = "tuulik://open-update-dialog";
 
-export type AppUpdateUiState =
+type AppUpdateUiState =
   | { phase: "idle" }
   | { phase: "checking"; previousInfo: AppUpdateCheckDto | null }
   | { phase: "upToDate"; info: AppUpdateCheckDto }
@@ -64,10 +65,9 @@ const DEFAULT_SNAPSHOT: AppUpdateStoreSnapshot = {
 let currentSnapshot: AppUpdateStoreSnapshot = DEFAULT_SNAPSHOT;
 const storeListeners = new Set<() => void>();
 
-function setStoreSnapshot(
-  updater: (prev: AppUpdateStoreSnapshot) => AppUpdateStoreSnapshot,
-): void {
+function setStoreSnapshot(updater: (prev: AppUpdateStoreSnapshot) => AppUpdateStoreSnapshot): void {
   currentSnapshot = updater(currentSnapshot);
+
   for (const listener of Array.from(storeListeners)) {
     listener();
   }
@@ -75,6 +75,7 @@ function setStoreSnapshot(
 
 export function resetAppUpdateStoreForTests(): void {
   currentSnapshot = DEFAULT_SNAPSHOT;
+
   for (const listener of Array.from(storeListeners)) {
     listener();
   }
@@ -82,6 +83,7 @@ export function resetAppUpdateStoreForTests(): void {
 
 function subscribeStore(listener: () => void): () => void {
   storeListeners.add(listener);
+
   return () => {
     storeListeners.delete(listener);
   };
@@ -92,11 +94,7 @@ function getStoreSnapshot(): AppUpdateStoreSnapshot {
 }
 
 export function useAppUpdateStore(): AppUpdateStoreSnapshot {
-  return useSyncExternalStore(
-    subscribeStore,
-    getStoreSnapshot,
-    getStoreSnapshot,
-  );
+  return useSyncExternalStore(subscribeStore, getStoreSnapshot, getStoreSnapshot);
 }
 
 export function openAppUpdateDialog(): void {
@@ -113,41 +111,43 @@ export function closeAppUpdateDialog(): void {
   }));
 }
 
-export function applyUpdateProgressEvent(
-  event: AppUpdateProgressEventDto,
-): void {
+export function applyUpdateProgressEvent(event: AppUpdateProgressEventDto): void {
   setStoreSnapshot((prev) => {
     const info =
       prev.uiState.phase === "idle" || prev.uiState.phase === "checking"
         ? prev.availableUpdate
         : prev.uiState.info;
+
     if (!info) {
       return prev;
     }
+
     if (event.phase === "ready") {
       return {
         ...prev,
         uiState: { phase: "readyToInstall", info },
       };
     }
+
     if (event.phase === "cancelled") {
       return {
         ...prev,
         uiState: { phase: "available", info },
       };
     }
+
     if (event.phase === "failed") {
       return {
         ...prev,
         uiState: {
           phase: "error",
-          message:
-            event.message ?? i18n.t("dialogs:appUpdate.errors.downloadFailed"),
+          message: event.message ?? i18n.t("dialogs:appUpdate.errors.downloadFailed"),
           info,
           retryAction: "download",
         },
       };
     }
+
     return {
       ...prev,
       uiState: {
@@ -166,6 +166,7 @@ export function applyAvailableUpdateEvent(dto: AppUpdateCheckDto): void {
     if (!dto.updateAvailable || dto.skippedByUser) {
       return prev;
     }
+
     if (
       prev.uiState.phase === "downloading" ||
       prev.uiState.phase === "readyToInstall" ||
@@ -173,6 +174,7 @@ export function applyAvailableUpdateEvent(dto: AppUpdateCheckDto): void {
     ) {
       return { ...prev, availableUpdate: dto };
     }
+
     return {
       ...prev,
       availableUpdate: dto,
@@ -189,9 +191,9 @@ export async function checkForAppUpdatesAction(
   if (!transport.checkForUpdates) {
     return null;
   }
+
   const previousInfo =
-    currentSnapshot.uiState.phase === "idle" ||
-    currentSnapshot.uiState.phase === "checking"
+    currentSnapshot.uiState.phase === "idle" || currentSnapshot.uiState.phase === "checking"
       ? currentSnapshot.availableUpdate
       : currentSnapshot.uiState.info;
 
@@ -203,23 +205,26 @@ export async function checkForAppUpdatesAction(
 
   try {
     const lang = options.lang ?? (i18n.resolvedLanguage || i18n.language || "en");
+
     const dto = await transport.checkForUpdates({
       includeBeta: options.includeBeta,
       lang,
     });
+
     if (queryClient) {
       await queryClient.invalidateQueries({
         queryKey: tuulikQueryKeys.updateSettings(),
       });
     }
+
     setStoreSnapshot((prev) => ({
       ...prev,
-      availableUpdate:
-        dto.updateAvailable && !dto.skippedByUser ? dto : null,
+      availableUpdate: dto.updateAvailable && !dto.skippedByUser ? dto : null,
       uiState: dto.updateAvailable
         ? { phase: "available", info: dto }
         : { phase: "upToDate", info: dto },
     }));
+
     return dto;
   } catch (error) {
     const message = sanitizeCredentialError(
@@ -227,6 +232,7 @@ export async function checkForAppUpdatesAction(
       undefined,
       i18n.t("dialogs:appUpdate.errors.checkFailed"),
     );
+
     setStoreSnapshot((prev) => ({
       ...prev,
       uiState: {
@@ -236,24 +242,25 @@ export async function checkForAppUpdatesAction(
         retryAction: "check",
       },
     }));
+
     return null;
   }
 }
 
-export async function startAppUpdateDownloadAction(
-  transport: TuulikTransport,
-): Promise<void> {
+export async function startAppUpdateDownloadAction(transport: TuulikTransport): Promise<void> {
   if (!transport.downloadAppUpdate) {
     return;
   }
+
   const info =
-    currentSnapshot.uiState.phase === "idle" ||
-    currentSnapshot.uiState.phase === "checking"
+    currentSnapshot.uiState.phase === "idle" || currentSnapshot.uiState.phase === "checking"
       ? currentSnapshot.availableUpdate
       : currentSnapshot.uiState.info;
+
   if (!info) {
     return;
   }
+
   setStoreSnapshot((prev) => ({
     ...prev,
     uiState: {
@@ -264,26 +271,34 @@ export async function startAppUpdateDownloadAction(
       percent: 0,
     },
   }));
+
   try {
     await transport.downloadAppUpdate();
     setStoreSnapshot((prev) => {
-      if (prev.uiState.phase === "available" && prev.uiState.info.latestVersion === info.latestVersion) {
+      if (
+        prev.uiState.phase === "available" &&
+        prev.uiState.info.latestVersion === info.latestVersion
+      ) {
         return prev;
       }
+
       return {
         ...prev,
         uiState: { phase: "readyToInstall", info },
       };
     });
   } catch (error) {
-    const rawMsg = error instanceof Error ? error.message : String(error ?? "");
+    const rawMsg = error instanceof Error ? error.message : isString(error) ? error : "";
+
     if (rawMsg.toLowerCase().includes("cancel")) {
       setStoreSnapshot((prev) => ({
         ...prev,
         uiState: { phase: "available", info },
       }));
+
       return;
     }
+
     setStoreSnapshot((prev) => ({
       ...prev,
       uiState: {
@@ -300,18 +315,18 @@ export async function startAppUpdateDownloadAction(
   }
 }
 
-export async function cancelAppUpdateDownloadAction(
-  transport: TuulikTransport,
-): Promise<void> {
+export async function cancelAppUpdateDownloadAction(transport: TuulikTransport): Promise<void> {
   if (transport.cancelAppUpdateDownload) {
     await transport.cancelAppUpdateDownload();
   }
+
   setStoreSnapshot((prev) => {
-    const info =
-      prev.uiState.phase === "downloading" ? prev.uiState.info : prev.availableUpdate;
+    const info = prev.uiState.phase === "downloading" ? prev.uiState.info : prev.availableUpdate;
+
     if (!info) {
       return { ...prev, uiState: { phase: "idle" } };
     }
+
     return {
       ...prev,
       uiState: { phase: "available", info },
@@ -325,18 +340,21 @@ export async function applyReadyAppUpdateAction(
   if (!transport.applyAppUpdate) {
     return null;
   }
+
   const info =
-    currentSnapshot.uiState.phase === "readyToInstall" ||
-    currentSnapshot.uiState.phase === "error"
+    currentSnapshot.uiState.phase === "readyToInstall" || currentSnapshot.uiState.phase === "error"
       ? currentSnapshot.uiState.info
       : currentSnapshot.availableUpdate;
+
   if (!info) {
     return null;
   }
+
   setStoreSnapshot((prev) => ({
     ...prev,
     uiState: { phase: "installing", info },
   }));
+
   try {
     const outcome = await transport.applyAppUpdate();
     setStoreSnapshot((prev) => ({
@@ -347,6 +365,7 @@ export async function applyReadyAppUpdateAction(
           ? { phase: "available", info }
           : { phase: "installing", info },
     }));
+
     return outcome;
   } catch (error) {
     setStoreSnapshot((prev) => ({
@@ -362,6 +381,7 @@ export async function applyReadyAppUpdateAction(
         retryAction: "apply",
       },
     }));
+
     return null;
   }
 }
@@ -374,11 +394,9 @@ export async function skipAvailableUpdateVersionAction(
   if (!transport.skipUpdateVersion) {
     return;
   }
+
   const updated = await transport.skipUpdateVersion(version);
-  queryClient.setQueryData<UpdateSettingsDto>(
-    tuulikQueryKeys.updateSettings(),
-    updated,
-  );
+  queryClient.setQueryData<UpdateSettingsDto>(tuulikQueryKeys.updateSettings(), updated);
   setStoreSnapshot((prev) => ({
     ...prev,
     dialogOpen: false,
@@ -401,6 +419,7 @@ export function bindAppUpdateDesktopEvents(
         if (cancelled) {
           return;
         }
+
         if (wake.availableUpdate && !wake.availableUpdate.skippedByUser) {
           if (
             wake.downloadedVersion &&
@@ -417,6 +436,7 @@ export function bindAppUpdateDesktopEvents(
             }));
           } else {
             applyAvailableUpdateEvent(wake.availableUpdate);
+
             if (wake.openDialog) {
               openAppUpdateDialog();
             }
@@ -455,8 +475,10 @@ export function bindAppUpdateDesktopEvents(
           for (const fn of fns) {
             fn();
           }
+
           return;
         }
+
         unlisteners.push(...fns);
       })
       .catch(() => {
@@ -466,13 +488,14 @@ export function bindAppUpdateDesktopEvents(
 
   return () => {
     cancelled = true;
+
     for (const unlisten of unlisteners) {
       unlisten();
     }
   };
 }
 
-export function updateSettingsQueryOptions(transport: TuulikTransport) {
+function updateSettingsQueryOptions(transport: TuulikTransport) {
   return queryOptions<UpdateSettingsDto, Error>({
     queryKey: tuulikQueryKeys.updateSettings(),
     queryFn: () => {
@@ -485,6 +508,7 @@ export function updateSettingsQueryOptions(transport: TuulikTransport) {
           clientId: "mock",
         });
       }
+
       return transport.getUpdateSettings();
     },
     staleTime: 30_000,
@@ -493,6 +517,7 @@ export function updateSettingsQueryOptions(transport: TuulikTransport) {
 
 export function useUpdateSettings() {
   const transport = useTuulikTransport();
+
   return useQuery(updateSettingsQueryOptions(transport));
 }
 
@@ -505,13 +530,11 @@ export function useSaveUpdateSettings() {
       if (!transport.saveUpdateSettings) {
         throw new Error("saveUpdateSettings is not available");
       }
+
       return transport.saveUpdateSettings(input);
     },
     onSuccess: (updated) => {
-      queryClient.setQueryData<UpdateSettingsDto>(
-        tuulikQueryKeys.updateSettings(),
-        updated,
-      );
+      queryClient.setQueryData<UpdateSettingsDto>(tuulikQueryKeys.updateSettings(), updated);
     },
   });
 }

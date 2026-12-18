@@ -17,13 +17,7 @@ import {
   TriangleAlertIcon,
   UndoIcon,
 } from "@animateicons/react/lucide";
-import {
-  ImageIcon,
-  ImageOffIcon,
-  Loader2Icon,
-  PaperclipIcon,
-  RefreshCwIcon,
-} from "lucide-react";
+import { ImageIcon, ImageOffIcon, Loader2Icon, PaperclipIcon, RefreshCwIcon } from "lucide-react";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -38,10 +32,7 @@ import { ScrollArea } from "@/components/ui/scroll-area";
 import { Separator } from "@/components/ui/separator";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useAnimatedIcon } from "@/hooks/use-animated-icon";
-import {
-  QuickReplyComposer,
-  type QuickReplyLaunchIntent,
-} from "./quick-reply-composer";
+import { QuickReplyComposer, type QuickReplyLaunchIntent } from "./quick-reply-composer";
 import { requestExternalLinkAction } from "@/lib/external-link-preference";
 import { tokenizePlainTextLinks } from "@/lib/linkify-plain-text";
 import { useAutoLoadRemoteImages } from "@/lib/remote-images-preference";
@@ -56,23 +47,13 @@ import {
   resolveEffectiveMessageFolder,
 } from "@/lib/format";
 import { getLocalizedCategoryName } from "@/lib/i18n-labels";
-import {
-  buildSandboxedMessageSrcDoc,
-  buildSanitizedMessageUrl,
-} from "@/lib/sandbox-preview-doc";
+import { buildSandboxedMessageSrcDoc, buildSanitizedMessageUrl } from "@/lib/sandbox-preview-doc";
 import { useTheme } from "@/lib/theme";
 import { cn } from "@/lib/utils";
 import { useRecordMessageBehavior } from "@/services/queries/cleanup";
 import { sanitizeCredentialError } from "@/services/queries/credentials";
-import {
-  useDownloadMessageAttachment,
-  useMessageDetail,
-} from "@/services/queries/messages";
-import type {
-  CategorySummary,
-  FolderFilterRole,
-  TuulikTransport,
-} from "@/services/transport";
+import { useDownloadMessageAttachment, useMessageDetail } from "@/services/queries/messages";
+import type { CategorySummary, FolderFilterRole, TuulikTransport } from "@/services/transport";
 import { useTuulikTransport } from "@/services/transport/context";
 import type { CleanupPlanRequest } from "./confirm-cleanup-dialog";
 import { MarkTriagePopover } from "./mark-triage-popover";
@@ -126,6 +107,7 @@ export function ReadingPane({
   const { resolvedTheme } = useTheme();
   const detailQuery = useMessageDetail(messageId);
   const { mutateAsync: recordBehavior } = useRecordMessageBehavior();
+
   const {
     result: unsubResult,
     error: unsubError,
@@ -133,48 +115,50 @@ export function ReadingPane({
     trigger: handleUnsubscribeSender,
     dismiss: dismissUnsubscribe,
   } = useTargetUnsubscribe(messageId);
+
   const [viewMode, setViewMode] = useState<ReadingViewMode>("html");
   const { mutateAsync: downloadAttachment } = useDownloadMessageAttachment();
-  const [downloadingAttachmentId, setDownloadingAttachmentId] = useState<
-    string | null
-  >(null);
+  const [downloadingAttachmentId, setDownloadingAttachmentId] = useState<string | null>(null);
   // Per-message consent map: allowing remote images on one message never leaks to other messages.
-  const [allowedRemoteImageIds, setAllowedRemoteImageIds] = useState<Set<string>>(
-    () => new Set(),
-  );
+  const [allowedRemoteImageIds, setAllowedRemoteImageIds] = useState<Set<string>>(() => new Set());
 
   const detail = detailQuery.data ?? null;
 
-  const handleDownloadAttachment = async (
-    attachmentId: string,
-    attachmentFilename: string,
-  ) => {
+  const handleDownloadAttachment = async (attachmentId: string, attachmentFilename: string) => {
     if (!detail?.id || downloadingAttachmentId) {
       return;
     }
+
     setDownloadingAttachmentId(attachmentId);
+
     try {
       const res = await downloadAttachment({
         messageId: detail.id,
         attachmentId,
       });
+
       if (res.savedPath) {
         toast.add({
           type: "success",
           title: t("header.downloadSuccessTitle"),
           description: t("header.downloadSavedToPath", { path: res.savedPath }),
         });
+
         return;
       }
+
       if (res.dataBase64) {
         const binary = window.atob(res.dataBase64);
         const bytes = new Uint8Array(binary.length);
+
         for (let i = 0; i < binary.length; i += 1) {
           bytes[i] = binary.charCodeAt(i);
         }
+
         const blob = new Blob([bytes], {
           type: res.mimeType || "application/octet-stream",
         });
+
         const url = URL.createObjectURL(blob);
         const link = document.createElement("a");
         link.href = url;
@@ -195,11 +179,7 @@ export function ReadingPane({
       toast.add({
         type: "error",
         title: t("header.downloadFailedTitle"),
-        description: sanitizeCredentialError(
-          error,
-          undefined,
-          t("header.downloadFailedFallback"),
-        ),
+        description: sanitizeCredentialError(error, undefined, t("header.downloadFailedFallback")),
       });
     } finally {
       setDownloadingAttachmentId(null);
@@ -211,58 +191,54 @@ export function ReadingPane({
     if (!detail?.id) {
       return;
     }
+
     let reportedSet = reportedOpenedByTransport.get(transport);
+
     if (!reportedSet) {
       reportedSet = new Set<string>();
       reportedOpenedByTransport.set(transport, reportedSet);
     }
+
     if (reportedSet.has(detail.id)) {
       return;
     }
+
     if (reportedSet.size >= MAX_REPORTED_OPENED_CACHE) {
       const oldestKey = reportedSet.values().next().value;
+
       if (oldestKey !== undefined) {
         reportedSet.delete(oldestKey);
       }
     }
+
     reportedSet.add(detail.id);
     void recordBehavior({ messageId: detail.id, action: "opened" }).catch(() => {
       // Silent best-effort telemetry: never interrupt reading on transient failure.
     });
   }, [detail?.id, recordBehavior, transport]);
   const [autoLoadRemoteImages] = useAutoLoadRemoteImages();
+
   const allowRemoteImages =
-    autoLoadRemoteImages ||
-    (detail ? allowedRemoteImageIds.has(detail.id) : false);
-  const categoryList = useMemo(
-    () => Array.from(categoriesById.values()),
-    [categoriesById],
-  );
+    autoLoadRemoteImages || (detail ? allowedRemoteImageIds.has(detail.id) : false);
+
+  const categoryList = useMemo(() => Array.from(categoriesById.values()), [categoriesById]);
 
   const resolvedHtmlUrl = useMemo(() => {
     if (!detail) {
       return null;
     }
-    return buildSanitizedMessageUrl(
-      detail.sanitizedHtmlUrl,
-      allowRemoteImages,
-      resolvedTheme,
-    );
+
+    return buildSanitizedMessageUrl(detail.sanitizedHtmlUrl, allowRemoteImages, resolvedTheme);
   }, [detail, allowRemoteImages, resolvedTheme]);
 
-  const useDirectSanitizedSrc =
-    transport.mode === "tauri" && Boolean(resolvedHtmlUrl);
+  const useDirectSanitizedSrc = transport.mode === "tauri" && Boolean(resolvedHtmlUrl);
 
   const fallbackSrcDoc = useMemo(() => {
     if (!detail || useDirectSanitizedSrc) {
       return "";
     }
-    return buildSandboxedMessageSrcDoc(
-      detail,
-      resolvedTheme,
-      allowRemoteImages,
-      currentLocale,
-    );
+
+    return buildSandboxedMessageSrcDoc(detail, resolvedTheme, allowRemoteImages, currentLocale);
   }, [detail, useDirectSanitizedSrc, resolvedTheme, allowRemoteImages, currentLocale]);
 
   const plainTextSegments = useMemo(
@@ -287,13 +263,16 @@ export function ReadingPane({
     if (!detail) {
       return;
     }
+
     setAllowedRemoteImageIds((prev) => {
       const next = new Set(prev);
+
       if (allow) {
         next.add(detail.id);
       } else {
         next.delete(detail.id);
       }
+
       return next;
     });
   };
@@ -310,9 +289,7 @@ export function ReadingPane({
               <MailOpenIcon className="size-5" aria-hidden="true" />
             </EmptyMedia>
             <EmptyTitle className="text-sm">{t("emptyTitle")}</EmptyTitle>
-            <EmptyDescription className="text-xs">
-              {t("emptyDescription")}
-            </EmptyDescription>
+            <EmptyDescription className="text-xs">{t("emptyDescription")}</EmptyDescription>
           </EmptyHeader>
         </Empty>
       </section>
@@ -357,6 +334,7 @@ export function ReadingPane({
       undefined,
       t("loadErrorFallback"),
     );
+
     return (
       <section
         aria-label={t("regionLabel")}
@@ -397,6 +375,7 @@ export function ReadingPane({
   }
 
   const urgency = getUrgencyMeta(detail.urgency);
+
   const urgencyLabel = (() => {
     switch (detail.urgency) {
       case "instant":
@@ -409,6 +388,7 @@ export function ReadingPane({
         return t("urgencyZh.fallback");
     }
   })();
+
   const categoryMeta = categoriesById.get(detail.categoryId);
   const senderDisplayName = formatSenderName(detail.fromName, detail.fromEmail);
   const senderInitial = senderDisplayName.slice(0, 1).toUpperCase();
@@ -422,10 +402,7 @@ export function ReadingPane({
   };
 
   return (
-    <section
-      aria-label={t("regionLabel")}
-      className="flex h-full min-h-0 flex-col bg-background"
-    >
+    <section aria-label={t("regionLabel")} className="flex h-full min-h-0 flex-col bg-background">
       {/* Top Action Bar */}
       <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-2">
         <div className="flex min-w-0 items-center gap-2">
@@ -474,11 +451,7 @@ export function ReadingPane({
                   />
                 }
               >
-                <CodeXmlIcon
-                  size={14}
-                  className="size-3.5"
-                  {...htmlViewIcon.iconProps}
-                />
+                <CodeXmlIcon size={14} className="size-3.5" {...htmlViewIcon.iconProps} />
               </TooltipTrigger>
               <TooltipContent side="bottom">{t("viewMode.htmlTooltip")}</TooltipContent>
             </Tooltip>
@@ -496,11 +469,7 @@ export function ReadingPane({
                   />
                 }
               >
-                <FileTextIcon
-                  size={14}
-                  className="size-3.5"
-                  {...plainViewIcon.iconProps}
-                />
+                <FileTextIcon size={14} className="size-3.5" {...plainViewIcon.iconProps} />
               </TooltipTrigger>
               <TooltipContent side="bottom">{t("viewMode.plainTooltip")}</TooltipContent>
             </Tooltip>
@@ -513,32 +482,20 @@ export function ReadingPane({
                   type="button"
                   variant="ghost"
                   size="icon-sm"
-                  aria-label={
-                    detail.isRead ? t("actions.markUnread") : t("actions.markRead")
-                  }
+                  aria-label={detail.isRead ? t("actions.markUnread") : t("actions.markRead")}
                   onClick={() => onToggleRead(detail.id, !detail.isRead)}
                   {...readToggleIcon.triggerProps}
                 />
               }
             >
               {detail.isRead ? (
-                <MailIcon
-                  size={14}
-                  className="size-3.5"
-                  {...readToggleIcon.iconProps}
-                />
+                <MailIcon size={14} className="size-3.5" {...readToggleIcon.iconProps} />
               ) : (
-                <MailOpenIcon
-                  size={14}
-                  className="size-3.5"
-                  {...readToggleIcon.iconProps}
-                />
+                <MailOpenIcon size={14} className="size-3.5" {...readToggleIcon.iconProps} />
               )}
             </TooltipTrigger>
             <TooltipContent side="bottom">
-              {detail.isRead
-                ? t("actions.markUnreadTooltip")
-                : t("actions.markReadTooltip")}
+              {detail.isRead ? t("actions.markUnreadTooltip") : t("actions.markReadTooltip")}
             </TooltipContent>
           </Tooltip>
 
@@ -586,11 +543,7 @@ export function ReadingPane({
               {isUnsubscribing ? (
                 <Loader2Icon className="size-3.5 animate-spin" aria-hidden="true" />
               ) : (
-                <BellOffIcon
-                  size={14}
-                  className="size-3.5"
-                  {...unsubscribeIcon.iconProps}
-                />
+                <BellOffIcon size={14} className="size-3.5" {...unsubscribeIcon.iconProps} />
               )}
             </TooltipTrigger>
             <TooltipContent side="bottom">
@@ -609,9 +562,7 @@ export function ReadingPane({
                     variant="ghost"
                     size="icon-sm"
                     aria-pressed={detail.isStarred}
-                    aria-label={
-                      detail.isStarred ? t("actions.unstar") : t("actions.star")
-                    }
+                    aria-label={detail.isStarred ? t("actions.unstar") : t("actions.star")}
                     onClick={() => onToggleStar(detail.id, !detail.isStarred)}
                     {...starIcon.triggerProps}
                   />
@@ -629,18 +580,13 @@ export function ReadingPane({
                 />
               </TooltipTrigger>
               <TooltipContent side="bottom">
-                {detail.isStarred
-                  ? t("actions.unstarTooltip")
-                  : t("actions.starTooltip")}
+                {detail.isStarred ? t("actions.unstarTooltip") : t("actions.starTooltip")}
               </TooltipContent>
             </Tooltip>
           )}
 
           {(() => {
-            const effectiveFolder = resolveEffectiveMessageFolder(
-              detail.folderRole,
-              activeFolder,
-            );
+            const effectiveFolder = resolveEffectiveMessageFolder(detail.folderRole, activeFolder);
 
             return (
               <>
@@ -658,18 +604,12 @@ export function ReadingPane({
                                 ? t("actions.unarchive")
                                 : t("actions.restoreToInbox")
                             }
-                            onClick={() =>
-                              onRestoreMessage(detail.id, effectiveFolder)
-                            }
+                            onClick={() => onRestoreMessage(detail.id, effectiveFolder)}
                             {...restoreIcon.triggerProps}
                           />
                         }
                       >
-                        <UndoIcon
-                          size={14}
-                          className="size-3.5"
-                          {...restoreIcon.iconProps}
-                        />
+                        <UndoIcon size={14} className="size-3.5" {...restoreIcon.iconProps} />
                       </TooltipTrigger>
                       <TooltipContent side="bottom">
                         {effectiveFolder === "archive"
@@ -693,11 +633,7 @@ export function ReadingPane({
                         />
                       }
                     >
-                      <ShieldCheckIcon
-                        size={14}
-                        className="size-3.5"
-                        {...notSpamIcon.iconProps}
-                      />
+                      <ShieldCheckIcon size={14} className="size-3.5" {...notSpamIcon.iconProps} />
                     </TooltipTrigger>
                     <TooltipContent side="bottom">{t("actions.notSpamTooltip")}</TooltipContent>
                   </Tooltip>
@@ -739,41 +675,35 @@ export function ReadingPane({
                           />
                         }
                       >
-                        <ArchiveIcon
-                          size={14}
-                          className="size-3.5"
-                          {...archiveIcon.iconProps}
-                        />
+                        <ArchiveIcon size={14} className="size-3.5" {...archiveIcon.iconProps} />
                       </TooltipTrigger>
                       <TooltipContent side="bottom">{t("actions.archiveTooltip")}</TooltipContent>
                     </Tooltip>
                   )}
 
-                {effectiveFolder !== "spam" &&
-                  effectiveFolder !== "trash" &&
-                  onReportSpam && (
-                    <Tooltip>
-                      <TooltipTrigger
-                        render={
-                          <Button
-                            type="button"
-                            variant="ghost"
-                            size="icon-sm"
-                            aria-label={t("actions.reportSpam")}
-                            onClick={() => onReportSpam(detail.id)}
-                            {...reportSpamIcon.triggerProps}
-                          />
-                        }
-                      >
-                        <TriangleAlertIcon
-                          size={14}
-                          className="size-3.5"
-                          {...reportSpamIcon.iconProps}
+                {effectiveFolder !== "spam" && effectiveFolder !== "trash" && onReportSpam && (
+                  <Tooltip>
+                    <TooltipTrigger
+                      render={
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="icon-sm"
+                          aria-label={t("actions.reportSpam")}
+                          onClick={() => onReportSpam(detail.id)}
+                          {...reportSpamIcon.triggerProps}
                         />
-                      </TooltipTrigger>
-                      <TooltipContent side="bottom">{t("actions.reportSpamTooltip")}</TooltipContent>
-                    </Tooltip>
-                  )}
+                      }
+                    >
+                      <TriangleAlertIcon
+                        size={14}
+                        className="size-3.5"
+                        {...reportSpamIcon.iconProps}
+                      />
+                    </TooltipTrigger>
+                    <TooltipContent side="bottom">{t("actions.reportSpamTooltip")}</TooltipContent>
+                  </Tooltip>
+                )}
 
                 {effectiveFolder !== "trash" ? (
                   <Tooltip>
@@ -855,9 +785,7 @@ export function ReadingPane({
             );
           })()}
 
-          {detail.hasOtp === true && (
-            <CopyOtpButton key={detail.id} messageId={detail.id} />
-          )}
+          {detail.hasOtp === true && <CopyOtpButton key={detail.id} messageId={detail.id} />}
         </div>
       </div>
 
@@ -925,9 +853,7 @@ export function ReadingPane({
                 downloadingLabel={t("header.downloadingAttachment", {
                   filename: attachment.filename,
                 })}
-                onDownload={() =>
-                  void handleDownloadAttachment(attachment.id, attachment.filename)
-                }
+                onDownload={() => void handleDownloadAttachment(attachment.id, attachment.filename)}
               />
             ))}
           </div>
@@ -1089,10 +1015,7 @@ function AttachmentDownloadButton({
       className="inline-flex max-w-full cursor-pointer items-center gap-1.5 rounded-md border border-border bg-muted/40 px-2 py-1 text-[11px] text-foreground transition-colors hover:border-primary/40 hover:bg-accent disabled:cursor-wait disabled:opacity-70"
     >
       {isDownloading ? (
-        <Loader2Icon
-          className="size-3 shrink-0 animate-spin text-primary"
-          aria-hidden="true"
-        />
+        <Loader2Icon className="size-3 shrink-0 animate-spin text-primary" aria-hidden="true" />
       ) : (
         <DownloadIcon
           size={12}
@@ -1127,13 +1050,17 @@ function CopyOtpButton({ messageId }: { messageId: string }) {
     if (isCopying) {
       return;
     }
+
     const targetMessageId = messageId;
     setCopyingMessageId(targetMessageId);
+
     try {
       const result = await transport.copyMessageOtp({ messageId: targetMessageId });
+
       if (latestMessageIdRef.current !== targetMessageId) {
         return;
       }
+
       if (!result.copied) {
         toast.add({
           id: OTP_FALLBACK_TOAST_ID,
@@ -1142,8 +1069,10 @@ function CopyOtpButton({ messageId }: { messageId: string }) {
           description: t("copyToast.unavailableDescription"),
           timeout: OTP_FALLBACK_TOAST_TIMEOUT_MS,
         });
+
         return;
       }
+
       if (result.fallbackToastRequired || !result.nativeNoticeSent) {
         toast.add({
           id: OTP_FALLBACK_TOAST_ID,
@@ -1157,21 +1086,16 @@ function CopyOtpButton({ messageId }: { messageId: string }) {
       if (latestMessageIdRef.current !== targetMessageId) {
         return;
       }
+
       toast.add({
         id: OTP_FALLBACK_TOAST_ID,
         type: "error",
         title: t("copyToast.errorTitle"),
-        description: sanitizeCredentialError(
-          error,
-          undefined,
-          t("copyToast.errorDescription"),
-        ),
+        description: sanitizeCredentialError(error, undefined, t("copyToast.errorDescription")),
         timeout: OTP_FALLBACK_TOAST_TIMEOUT_MS,
       });
     } finally {
-      setCopyingMessageId((current) =>
-        current === targetMessageId ? null : current,
-      );
+      setCopyingMessageId((current) => (current === targetMessageId ? null : current));
     }
   };
 

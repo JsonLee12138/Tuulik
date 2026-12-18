@@ -46,10 +46,7 @@ export interface ConfirmCleanupDialogProps {
   sessionKey: number;
   request: CleanupPlanRequest | null;
   onOpenChange: (open: boolean) => void;
-  onCleanupApplied?: (
-    result: CleanupExecutionResult,
-    appliedMessageIds: string[],
-  ) => void;
+  onCleanupApplied?: (result: CleanupExecutionResult, appliedMessageIds: string[]) => void;
 }
 
 export function ConfirmCleanupDialog({
@@ -68,6 +65,7 @@ export function ConfirmCleanupDialog({
 
   const action = request?.action ?? "trash";
   const scopeLabel = request?.scopeLabel?.trim() || t("confirmCleanup.titleTrash");
+
   const title =
     action === "expunge"
       ? t("confirmCleanup.titleExpunge")
@@ -79,8 +77,10 @@ export function ConfirmCleanupDialog({
     if (!request || isConfirming) {
       return;
     }
+
     setIsConfirming(true);
     setErrorMessage(null);
+
     try {
       const planInput: PlanCleanupInput = {
         scope: request.scope,
@@ -93,7 +93,9 @@ export function ConfirmCleanupDialog({
         readOnly: request.readOnly ?? undefined,
         action: request.action,
       };
+
       const plan = await transport.planCleanup(planInput);
+
       if (plan.eligibleMessageIds.length === 0) {
         toast.add({
           type: "info",
@@ -101,6 +103,7 @@ export function ConfirmCleanupDialog({
           description: t("confirmCleanup.emptyDescription"),
         });
         onOpenChange(false);
+
         return;
       }
 
@@ -112,10 +115,8 @@ export function ConfirmCleanupDialog({
       });
 
       let finalCount = result.affectedCount;
-      if (
-        result.status === "queuedForReview" &&
-        result.queuedProposalId
-      ) {
+
+      if (result.status === "queuedForReview" && result.queuedProposalId) {
         const resolved = await resolveApprovalMutation.mutateAsync({
           decisions: [
             {
@@ -125,12 +126,13 @@ export function ConfirmCleanupDialog({
             },
           ],
         });
+
         const firstRes = resolved.results[0];
+
         if (firstRes?.status === "failed") {
-          throw new Error(
-            firstRes.message || t("confirmCleanup.errorTitle"),
-          );
+          throw new Error(firstRes.message || t("confirmCleanup.errorTitle"));
         }
+
         finalCount = plan.eligibleMessageIds.length;
       }
 
@@ -152,9 +154,7 @@ export function ConfirmCleanupDialog({
       });
       onOpenChange(false);
     } catch (error) {
-      setErrorMessage(
-        formatCleanupError(error, t("confirmCleanup.errorTitle")),
-      );
+      setErrorMessage(formatCleanupError(error, t("confirmCleanup.errorTitle")));
     } finally {
       setIsConfirming(false);
     }
@@ -164,6 +164,7 @@ export function ConfirmCleanupDialog({
     if (!nextOpen) {
       setErrorMessage(null);
     }
+
     onOpenChange(nextOpen);
   };
 
@@ -174,9 +175,7 @@ export function ConfirmCleanupDialog({
           <DialogTitle className="flex items-center gap-2 text-sm font-semibold">
             <Trash2Icon
               className={
-                action === "expunge"
-                  ? "size-4 text-destructive"
-                  : "size-4 text-muted-foreground"
+                action === "expunge" ? "size-4 text-destructive" : "size-4 text-muted-foreground"
               }
               aria-hidden="true"
             />
@@ -199,9 +198,7 @@ export function ConfirmCleanupDialog({
           {errorMessage && (
             <Alert variant="destructive">
               <AlertTriangleIcon className="size-4" aria-hidden="true" />
-              <AlertDescription className="text-xs">
-                {errorMessage}
-              </AlertDescription>
+              <AlertDescription className="text-xs">{errorMessage}</AlertDescription>
             </Alert>
           )}
         </DialogBody>
@@ -224,12 +221,8 @@ export function ConfirmCleanupDialog({
             onClick={() => void handleConfirm()}
             className="gap-1.5"
           >
-            {isConfirming && (
-              <Loader2Icon className="size-3.5 animate-spin" aria-hidden="true" />
-            )}
-            {isConfirming
-              ? t("confirmCleanup.executing")
-              : t("confirmCleanup.confirmButton")}
+            {isConfirming && <Loader2Icon className="size-3.5 animate-spin" aria-hidden="true" />}
+            {isConfirming ? t("confirmCleanup.executing") : t("confirmCleanup.confirmButton")}
           </Button>
         </DialogFooter>
       </DialogContent>

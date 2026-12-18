@@ -10,7 +10,7 @@ import { ThemeProvider, type ThemePreference } from "@/lib/theme";
 import type { TuulikTransport } from "@/services/transport";
 import { TransportProvider } from "@/services/transport/context";
 
-export function createAppQueryClient() {
+function createAppQueryClient() {
   return new QueryClient({
     defaultOptions: {
       queries: {

@@ -5,7 +5,7 @@ import { useTuulikTransport } from "@/services/transport/context";
 import { sanitizeCredentialError } from "./credentials";
 import { tuulikQueryKeys } from "./workbench";
 
-export function cliInstallStatusQueryOptions(transport: TuulikTransport) {
+function cliInstallStatusQueryOptions(transport: TuulikTransport) {
   return queryOptions<CliInstallStatus, Error>({
     queryKey: tuulikQueryKeys.cliInstallStatus(),
     queryFn: () => transport.getCliInstallStatus(),
@@ -15,6 +15,7 @@ export function cliInstallStatusQueryOptions(transport: TuulikTransport) {
 
 export function useCliInstallStatus() {
   const transport = useTuulikTransport();
+
   return useQuery(cliInstallStatusQueryOptions(transport));
 }
 
@@ -37,10 +38,7 @@ export function useInstallCliCommand() {
       }
     },
     onSuccess: async (updated) => {
-      queryClient.setQueryData<CliInstallStatus>(
-        tuulikQueryKeys.cliInstallStatus(),
-        updated,
-      );
+      queryClient.setQueryData<CliInstallStatus>(tuulikQueryKeys.cliInstallStatus(), updated);
       await queryClient.invalidateQueries({
         queryKey: tuulikQueryKeys.cliInstallStatus(),
       });
@@ -67,10 +65,7 @@ export function useUninstallCliCommand() {
       }
     },
     onSuccess: async (updated) => {
-      queryClient.setQueryData<CliInstallStatus>(
-        tuulikQueryKeys.cliInstallStatus(),
-        updated,
-      );
+      queryClient.setQueryData<CliInstallStatus>(tuulikQueryKeys.cliInstallStatus(), updated);
       await queryClient.invalidateQueries({
         queryKey: tuulikQueryKeys.cliInstallStatus(),
       });

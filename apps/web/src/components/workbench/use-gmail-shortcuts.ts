@@ -28,6 +28,7 @@ export function useGmailShortcuts(options: UseGmailShortcutsOptions) {
   useEffect(() => {
     function handleKeyDown(event: KeyboardEvent) {
       const current = latestRef.current;
+
       if (
         current.disabled ||
         current.targetMessageIds.length === 0 ||
@@ -57,6 +58,7 @@ export function useGmailShortcuts(options: UseGmailShortcutsOptions) {
           event.preventDefault();
           current.onArchive(ids);
         }
+
         return;
       }
 
@@ -65,29 +67,30 @@ export function useGmailShortcuts(options: UseGmailShortcutsOptions) {
           event.preventDefault();
           current.onTrash(ids);
         }
+
         return;
       }
 
       if (key === "!") {
-        if (
-          current.activeFolder !== "spam" &&
-          current.activeFolder !== "trash"
-        ) {
+        if (current.activeFolder !== "spam" && current.activeFolder !== "trash") {
           event.preventDefault();
           current.onReportSpam(ids);
         }
+
         return;
       }
 
       if (!event.shiftKey && lower === "s") {
         event.preventDefault();
         current.onToggleStar(ids);
+
         return;
       }
 
       if (event.shiftKey && lower === "i") {
         event.preventDefault();
         current.onMarkRead(ids);
+
         return;
       }
 
@@ -98,6 +101,7 @@ export function useGmailShortcuts(options: UseGmailShortcutsOptions) {
     }
 
     window.addEventListener("keydown", handleKeyDown);
+
     return () => {
       window.removeEventListener("keydown", handleKeyDown);
     };

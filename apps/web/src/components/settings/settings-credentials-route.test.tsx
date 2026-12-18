@@ -12,10 +12,11 @@ import {
 } from "@tanstack/react-router";
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 import { AppProviders } from "@/components/providers";
 import { SettingsPage } from "@/components/settings/settings-page";
 import { parseSettingsTab } from "@/components/settings/settings-tabs";
+import type { DataRecord } from "@/lib/utils";
 import { Route as SettingsRouteDef } from "@/routes/settings";
 import { Route as SettingsCredentialsRedirectDef } from "@/routes/settings_.credentials";
 import { BrowserMockTransport } from "@/services/transport";
@@ -34,12 +35,13 @@ function createTestSettingsRouter(initialEntry = "/settings/credentials") {
   const settingsRoute = createRoute({
     getParentRoute: () => rootRoute,
     path: "/settings",
-    validateSearch: (search: Record<string, unknown>) => ({
+    validateSearch: (search: DataRecord) => ({
       tab: parseSettingsTab(search.tab),
     }),
     component: function SettingsTestComponent() {
       const { tab } = settingsRoute.useSearch();
       const navigate = useNavigate();
+
       return (
         <SettingsPage
           activeTab={tab}
@@ -68,16 +70,10 @@ function createTestSettingsRouter(initialEntry = "/settings/credentials") {
         replace: true,
       });
     },
-    component: () => (
-      <Navigate to="/settings" search={{ tab: "credentials" }} replace />
-    ),
+    component: () => <Navigate to="/settings" search={{ tab: "credentials" }} replace />,
   });
 
-  const routeTree = rootRoute.addChildren([
-    indexRoute,
-    settingsRoute,
-    credentialsRedirectRoute,
-  ]);
+  const routeTree = rootRoute.addChildren([indexRoute, settingsRoute, credentialsRedirectRoute]);
 
   return createRouter({
     routeTree,
@@ -92,6 +88,7 @@ describe("/settings/credentials redirect route", () => {
 
     const user = userEvent.setup();
     const router = createTestSettingsRouter("/settings/credentials");
+
     const queryClient = new QueryClient({
       defaultOptions: {
         queries: { retry: false, gcTime: 0 },
@@ -119,9 +116,7 @@ describe("/settings/credentials redirect route", () => {
     expect(
       await screen.findByRole("heading", { level: 2, name: "已配置凭据" }),
     ).toBeInTheDocument();
-    expect(
-      screen.getByRole("heading", { level: 2, name: "新增加密凭据" }),
-    ).toBeInTheDocument();
+    expect(screen.getByRole("heading", { level: 2, name: "新增加密凭据" })).toBeInTheDocument();
     expect(screen.queryByRole("heading", { level: 3 })).not.toBeInTheDocument();
     expect(await screen.findByText("个人主邮箱 OAuth 令牌")).toBeInTheDocument();
 

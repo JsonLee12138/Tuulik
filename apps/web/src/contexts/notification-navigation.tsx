@@ -1,16 +1,7 @@
-import {
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  type ReactNode,
-} from "react";
-import { useRouter } from "@tanstack/react-router";
+import { useCallback, useEffect, useMemo, useRef, type ReactNode } from "react";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import {
-  isTauriRuntime,
-  type NotificationNavigationEvent,
-} from "@/services/transport";
+import { useOptionalRouter } from "@/hooks/use-optional-router";
+import { isTauriRuntime, type NotificationNavigationEvent } from "@/services/transport";
 import { requestReauthorizeAccount } from "@/hooks/use-daemon-events";
 import { useTuulikTransport } from "@/services/transport/context";
 import {
@@ -19,7 +10,7 @@ import {
   type NotificationNavigationListener,
 } from "./notification-navigation-context";
 
-export const NOTIFICATION_NAVIGATE_EVENT = "tuulik://notification-navigate";
+const NOTIFICATION_NAVIGATE_EVENT = "tuulik://notification-navigate";
 const MAX_SEEN_NOTIFICATION_IDS = 256;
 
 export type NotificationEventListener = (
@@ -39,9 +30,7 @@ export function NotificationNavigationProvider({
   listenFn = listen,
 }: NotificationNavigationProviderProps) {
   const transport = useTuulikTransport();
-  const maybeRouter = useRouter({ warn: false }) as
-    | ReturnType<typeof useRouter>
-    | undefined;
+  const maybeRouter = useOptionalRouter();
 
   const pendingRef = useRef<NotificationNavigationEvent | null>(null);
   const listenersRef = useRef<Set<NotificationNavigationListener>>(new Set());
@@ -56,13 +45,17 @@ export function NotificationNavigationProvider({
     if (seenIdsRef.current.has(notificationId)) {
       return false;
     }
+
     if (seenIdsRef.current.size >= MAX_SEEN_NOTIFICATION_IDS) {
       const oldest = seenIdsRef.current.values().next().value;
+
       if (oldest !== undefined) {
         seenIdsRef.current.delete(oldest);
       }
     }
+
     seenIdsRef.current.add(notificationId);
+
     return true;
   }, []);
 
@@ -72,11 +65,9 @@ export function NotificationNavigationProvider({
         return;
       }
 
-      if (
-        event.target.actionIntent === "reauthorizeAccount" &&
-        event.target.accountId
-      ) {
+      if (event.target.actionIntent === "reauthorizeAccount" && event.target.accountId) {
         requestReauthorizeAccount(event.target.accountId);
+
         return;
       }
 
@@ -88,10 +79,12 @@ export function NotificationNavigationProvider({
         for (const listener of listenersRef.current) {
           listener(event);
         }
+
         return;
       }
 
       pendingRef.current = event;
+
       if (router?.navigate && !isAtRoot) {
         void router.navigate({ to: "/" });
       }
@@ -101,29 +94,30 @@ export function NotificationNavigationProvider({
 
   const peekPendingNavigation = useCallback(() => pendingRef.current, []);
 
-  const subscribeNavigation = useCallback(
-    (listener: NotificationNavigationListener) => {
-      listenersRef.current.add(listener);
-      let active = true;
-      if (pendingRef.current) {
-        queueMicrotask(() => {
-          if (!active) {
-            return;
-          }
-          const pending = pendingRef.current;
-          if (pending) {
-            pendingRef.current = null;
-            listener(pending);
-          }
-        });
-      }
-      return () => {
-        active = false;
-        listenersRef.current.delete(listener);
-      };
-    },
-    [],
-  );
+  const subscribeNavigation = useCallback((listener: NotificationNavigationListener) => {
+    listenersRef.current.add(listener);
+    let active = true;
+
+    if (pendingRef.current) {
+      queueMicrotask(() => {
+        if (!active) {
+          return;
+        }
+
+        const pending = pendingRef.current;
+
+        if (pending) {
+          pendingRef.current = null;
+          listener(pending);
+        }
+      });
+    }
+
+    return () => {
+      active = false;
+      listenersRef.current.delete(listener);
+    };
+  }, []);
 
   useEffect(() => {
     let disposed = false;
@@ -142,21 +136,19 @@ export function NotificationNavigationProvider({
       });
 
     // 2. Live warm-window click events emitted by `tuulik-app`.
-    const shouldListen =
-      enableEventListener ?? (transport.mode === "tauri" || isTauriRuntime());
+    const shouldListen = enableEventListener ?? (transport.mode === "tauri" || isTauriRuntime());
+
     if (shouldListen) {
-      void listenFn(
-        NOTIFICATION_NAVIGATE_EVENT,
-        (event) => {
-          if (disposed || !event?.payload) {
-            return;
-          }
-          // Clear Rust's pending slot so a future Zero-WebView rebuild will not
-          // re-consume an event already delivered to the open window.
-          void transport.consumePendingNotificationTarget().catch(() => {});
-          dispatchNavigation(event.payload);
-        },
-      )
+      void listenFn(NOTIFICATION_NAVIGATE_EVENT, (event) => {
+        if (disposed || !event?.payload) {
+          return;
+        }
+
+        // Clear Rust's pending slot so a future Zero-WebView rebuild will not
+        // re-consume an event already delivered to the open window.
+        void transport.consumePendingNotificationTarget().catch(() => {});
+        dispatchNavigation(event.payload);
+      })
         .then((fn) => {
           if (disposed) {
             fn();
@@ -171,6 +163,7 @@ export function NotificationNavigationProvider({
 
     return () => {
       disposed = true;
+
       if (unlisten) {
         unlisten();
       }

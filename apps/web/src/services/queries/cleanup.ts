@@ -1,23 +1,14 @@
-import {
-  queryOptions,
-  useMutation,
-  useQuery,
-  useQueryClient,
-} from "@tanstack/react-query";
+import { queryOptions, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type {
-  ApprovalPolicy,
   CleanupExecutionResult,
-  CleanupPlan,
   ExecuteCleanupInput,
   ListAuditLogsInput,
   MessageDetail,
   MessageSearchHit,
-  PlanCleanupInput,
   RecordMessageBehaviorInput,
   RecordMessageBehaviorResult,
   ResolveApprovalBatchInput,
   ResolveApprovalBatchResult,
-  SaveApprovalPolicyInput,
   TuulikTransport,
   UndoAuditActionInput,
   UndoAuditActionResult,
@@ -26,35 +17,42 @@ import type {
 } from "@/services/transport";
 import { useTuulikTransport } from "@/services/transport/context";
 import { i18n } from "@/lib/i18n";
+import { isDataRecord, isString } from "@/lib/utils";
 import { sanitizeCredentialError } from "./credentials";
 import type { MessageListInfiniteData } from "./messages";
 import { tuulikQueryKeys } from "./workbench";
 
 const CJK_PATTERN = /[\u4e00-\u9fff]/;
+
 const FORBIDDEN_CLEANUP_INTERNAL_PATTERN =
   /(?:ipc|tauri|rust|sqlite|rusqlite|sql|tokio|reqwest|hyper|imap|smtp|uidvalidity|\buid\b|coreerror|invalidinput|not_found|pending_batch_review|panic|stack|traceback|serde|\.rs:\d+)/i;
+
 const FORBIDDEN_ZH_ENGLISH_PHRASE_PATTERN =
   /\b(?:failed|exception|invalid|required|cannot|unable|unexpected|backend|internal|error)\b/i;
 
 function resolveTrustedCleanupFallback(fallback?: string): string {
   const generic = i18n.t("dialogs:queryErrors.cleanupPreviewFailed");
+
   if (!fallback) {
     return generic;
   }
+
   const trimmed = fallback.trim();
-  if (
-    trimmed.length === 0 ||
-    FORBIDDEN_CLEANUP_INTERNAL_PATTERN.test(trimmed)
-  ) {
+
+  if (trimmed.length === 0 || FORBIDDEN_CLEANUP_INTERNAL_PATTERN.test(trimmed)) {
     return generic;
   }
+
   const scrubbed = sanitizeCredentialError(trimmed, undefined, "");
+
   if (scrubbed.trim() !== trimmed || scrubbed.includes("[已脱敏]")) {
     return generic;
   }
+
   if (!i18n.language.startsWith("zh") && CJK_PATTERN.test(trimmed)) {
     return generic;
   }
+
   return trimmed;
 }
 
@@ -63,12 +61,14 @@ function resolveTrustedCleanupFallback(fallback?: string): string {
  * localized copy (`zh-CN` / `en`) while redacting credentials and preventing
  * raw backend/English validation strings from leaking to end users.
  */
-export function formatCleanupError(err: unknown, fallback?: string): string {
+export function formatCleanupError(cause: unknown, fallback?: string): string {
   const resolvedFallback = resolveTrustedCleanupFallback(fallback);
-  const sanitized = sanitizeCredentialError(err, undefined, "").trim();
+  const sanitized = sanitizeCredentialError(cause, undefined, "").trim();
+
   if (sanitized.length === 0) {
     return resolvedFallback;
   }
+
   const normalized = sanitized
     .replace(
       /\b(?:client_secret|access_token|refresh_token|id_token|code_verifier|auth[_-]?code|api[_-]?key|password|passwd|secret|token)\s*(?:=|:)\s*\[已脱敏\]/gi,
@@ -100,10 +100,7 @@ export function formatCleanupError(err: unknown, fallback?: string): string {
     return i18n.t("dialogs:cleanupErrors.emptyTarget");
   }
 
-  if (
-    normalized.includes("unreadonly and readonly") ||
-    normalized.includes("不能同时筛选")
-  ) {
+  if (normalized.includes("unreadonly and readonly") || normalized.includes("不能同时筛选")) {
     return i18n.t("dialogs:cleanupErrors.readFilterConflict");
   }
 
@@ -202,10 +199,7 @@ export function formatCleanupError(err: unknown, fallback?: string): string {
     return i18n.t("dialogs:cleanupErrors.serviceBusy");
   }
 
-  if (
-    sanitized.includes("[已脱敏]") ||
-    FORBIDDEN_CLEANUP_INTERNAL_PATTERN.test(sanitized)
-  ) {
+  if (sanitized.includes("[已脱敏]") || FORBIDDEN_CLEANUP_INTERNAL_PATTERN.test(sanitized)) {
     return resolvedFallback;
   }
 
@@ -213,37 +207,11 @@ export function formatCleanupError(err: unknown, fallback?: string): string {
     if (!CJK_PATTERN.test(sanitized) || FORBIDDEN_ZH_ENGLISH_PHRASE_PATTERN.test(sanitized)) {
       return resolvedFallback;
     }
+
     return sanitized;
   }
-  return CJK_PATTERN.test(sanitized) ? resolvedFallback : sanitized;
-}
 
-export function cleanupPlanQueryOptions(
-  transport: TuulikTransport,
-  input: PlanCleanupInput,
-  nonce: number,
-) {
-  return queryOptions<CleanupPlan, Error>({
-    queryKey: [...tuulikQueryKeys.cleanupPlan(), nonce, input] as const,
-    queryFn: async () => {
-      try {
-        return await transport.planCleanup(input);
-      } catch (error) {
-        throw new Error(
-          sanitizeCredentialError(
-            error,
-            undefined,
-            i18n.t("dialogs:queryErrors.cleanupPreviewFailed"),
-          ),
-        );
-      }
-    },
-    staleTime: 0,
-    gcTime: 0,
-    retry: false,
-    refetchOnWindowFocus: false,
-    refetchOnReconnect: false,
-  });
+  return CJK_PATTERN.test(sanitized) ? resolvedFallback : sanitized;
 }
 
 export function useExecuteCleanup() {
@@ -270,9 +238,7 @@ export function useExecuteCleanup() {
 
       if (result.status !== "queuedForReview") {
         const failedIds = new Set(result.errors.map((err) => err.messageId));
-        const appliedIds = variables.messageIds.filter(
-          (id) => !failedIds.has(id),
-        );
+        const appliedIds = variables.messageIds.filter((id) => !failedIds.has(id));
         const appliedSet = new Set(appliedIds);
 
         if (appliedSet.size > 0) {
@@ -281,35 +247,49 @@ export function useExecuteCleanup() {
           const lists = queryClient.getQueriesData<MessageListInfiniteData>({
             queryKey: listPrefix,
           });
+
           for (const [queryKey, previous] of lists) {
             if (!previous) {
               continue;
             }
-            const filters = queryKey[3] as { folderRole?: string } | undefined;
-            const role = filters?.folderRole ?? "inbox";
+
+            const rawFilter = queryKey[3];
+
+            const role =
+              isDataRecord(rawFilter) && isString(rawFilter.folderRole)
+                ? rawFilter.folderRole
+                : "inbox";
 
             if (isArchive && (role === "starred" || role === "all")) {
               let changed = false;
+
               const nextPages = previous.pages.map((page) => {
                 let pageChanged = false;
+
                 const nextItems = page.items.map((item) => {
                   if (appliedSet.has(item.id) && item.folderRole !== "archive") {
                     pageChanged = true;
+
                     return { ...item, folderRole: "archive" as const };
                   }
+
                   return item;
                 });
+
                 if (pageChanged) {
                   changed = true;
                 }
+
                 return pageChanged ? { ...page, items: nextItems } : page;
               });
+
               if (changed) {
                 queryClient.setQueryData<MessageListInfiniteData>(queryKey, {
                   ...previous,
                   pages: nextPages,
                 });
               }
+
               continue;
             }
 
@@ -318,16 +298,18 @@ export function useExecuteCleanup() {
             }
 
             let totalRemoved = 0;
+
             const filteredPages = previous.pages.map((page) => {
-              const nextItems = page.items.filter(
-                (item) => !appliedSet.has(item.id),
-              );
+              const nextItems = page.items.filter((item) => !appliedSet.has(item.id));
               totalRemoved += page.items.length - nextItems.length;
+
               return { page, nextItems };
             });
+
             if (totalRemoved === 0) {
               continue;
             }
+
             queryClient.setQueryData<MessageListInfiniteData>(queryKey, {
               ...previous,
               pages: filteredPages.map(({ page, nextItems }) => ({
@@ -345,7 +327,9 @@ export function useExecuteCleanup() {
                 if (!previous) {
                   return previous;
                 }
+
                 const next = previous.filter((hit) => !appliedSet.has(hit.id));
+
                 return next.length === previous.length ? previous : next;
               },
             );
@@ -360,12 +344,14 @@ export function useExecuteCleanup() {
             for (const appliedId of appliedIds) {
               const detailKey = tuulikQueryKeys.messageDetail(appliedId);
               const cachedDetail = queryClient.getQueryData<MessageDetail>(detailKey);
+
               if (cachedDetail && cachedDetail.folderRole !== "archive") {
                 queryClient.setQueryData<MessageDetail>(detailKey, {
                   ...cachedDetail,
                   folderRole: "archive",
                 });
               }
+
               await queryClient.invalidateQueries({
                 queryKey: detailKey,
                 exact: true,
@@ -451,50 +437,7 @@ export function useRecordMessageBehavior() {
   });
 }
 
-export function approvalPolicyQueryOptions(transport: TuulikTransport) {
-  return queryOptions({
-    queryKey: tuulikQueryKeys.approvalPolicy(),
-    queryFn: () => transport.getApprovalPolicy(),
-    staleTime: 30_000,
-  });
-}
-
-export function useApprovalPolicy() {
-  const transport = useTuulikTransport();
-  return useQuery(approvalPolicyQueryOptions(transport));
-}
-
-export function useSaveApprovalPolicy() {
-  const transport = useTuulikTransport();
-  const queryClient = useQueryClient();
-
-  return useMutation<ApprovalPolicy, Error, SaveApprovalPolicyInput>({
-    mutationFn: async (input) => {
-      try {
-        return await transport.saveApprovalPolicy(input);
-      } catch (error) {
-        throw new Error(
-          sanitizeCredentialError(
-            error,
-            undefined,
-            i18n.t("settings:queryErrors.approvalPolicySaveFailed"),
-          ),
-        );
-      }
-    },
-    onSuccess: async (updated) => {
-      queryClient.setQueryData(tuulikQueryKeys.approvalPolicy(), updated);
-      await queryClient.invalidateQueries({
-        queryKey: tuulikQueryKeys.approvalPolicy(),
-      });
-    },
-  });
-}
-
-export function auditLogsQueryOptions(
-  transport: TuulikTransport,
-  filters: ListAuditLogsInput = {},
-) {
+function auditLogsQueryOptions(transport: TuulikTransport, filters: ListAuditLogsInput = {}) {
   return queryOptions({
     queryKey: tuulikQueryKeys.auditLogs(filters),
     queryFn: () => transport.listAuditLogs(filters),
@@ -504,6 +447,7 @@ export function auditLogsQueryOptions(
 
 export function useAuditLogs(filters: ListAuditLogsInput = {}) {
   const transport = useTuulikTransport();
+
   return useQuery(auditLogsQueryOptions(transport, filters));
 }
 
@@ -517,11 +461,7 @@ export function useUndoAuditAction() {
         return await transport.undoAuditAction(input);
       } catch (error) {
         throw new Error(
-          sanitizeCredentialError(
-            error,
-            undefined,
-            i18n.t("settings:queryErrors.auditUndoFailed"),
-          ),
+          sanitizeCredentialError(error, undefined, i18n.t("settings:queryErrors.auditUndoFailed")),
         );
       }
     },

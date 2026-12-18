@@ -33,6 +33,7 @@ export function CredentialReferenceSelect({
   onOpenCredentialsTab,
 }: CredentialReferenceSelectProps) {
   const { t } = useTranslation("settings");
+
   const getKindLabel = (kind: string) => {
     switch (kind) {
       case "mailPassword":
@@ -47,9 +48,10 @@ export function CredentialReferenceSelect({
         return kind;
     }
   };
-  const hasUnlistedSavedRef =
-    Boolean(value) && !credentials.some((cred) => cred.id === value);
+
+  const hasUnlistedSavedRef = Boolean(value) && !credentials.some((cred) => cred.id === value);
   const selectedCredential = credentials.find((cred) => cred.id === value);
+
   const selectedLabel = !value
     ? emptyOptionLabel
     : selectedCredential
@@ -80,20 +82,15 @@ export function CredentialReferenceSelect({
           if (next === null) {
             return;
           }
+
           onChange(next === EMPTY_CREDENTIAL_SENTINEL ? null : next);
         }}
       >
-        <SelectTrigger
-          id={id}
-          aria-label={ariaLabel}
-          className="h-8 w-full min-w-0 text-xs"
-        >
+        <SelectTrigger id={id} aria-label={ariaLabel} className="h-8 w-full min-w-0 text-xs">
           <SelectValue>{selectedLabel}</SelectValue>
         </SelectTrigger>
         <SelectContent>
-          <SelectItem value={EMPTY_CREDENTIAL_SENTINEL}>
-            {emptyOptionLabel}
-          </SelectItem>
+          <SelectItem value={EMPTY_CREDENTIAL_SENTINEL}>{emptyOptionLabel}</SelectItem>
           {hasUnlistedSavedRef && value && (
             <SelectItem value={value}>
               {t("credentials.select.configuredRef", { id: value })}

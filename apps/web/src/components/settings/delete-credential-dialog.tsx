@@ -13,10 +13,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { toast } from "@/components/ui/toast";
-import {
-  sanitizeCredentialError,
-  useDeleteCredential,
-} from "@/services/queries/credentials";
+import { sanitizeCredentialError, useDeleteCredential } from "@/services/queries/credentials";
 import type { CredentialSummary } from "@/services/transport";
 
 export interface DeleteCredentialDialogProps {
@@ -36,6 +33,7 @@ export function DeleteCredentialDialog({
   const [prevTargetId, setPrevTargetId] = useState<string | null>(target?.id ?? null);
 
   const currentTargetId = target?.id ?? null;
+
   if (currentTargetId !== prevTargetId) {
     setPrevTargetId(currentTargetId);
     setDeleteError(null);
@@ -82,11 +80,7 @@ export function DeleteCredentialDialog({
       }
     } catch (error) {
       setDeleteError(
-        sanitizeCredentialError(
-          error,
-          undefined,
-          t("deleteCredential.errorFallback"),
-        ),
+        sanitizeCredentialError(error, undefined, t("deleteCredential.errorFallback")),
       );
     }
   };

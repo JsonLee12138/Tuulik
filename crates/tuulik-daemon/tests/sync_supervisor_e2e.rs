@@ -3335,15 +3335,16 @@ async fn folder_sync_state_changed_emits_sanitized_failed_on_secondary_folder_er
 
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let addr = listener.local_addr().expect("addr");
+    let inbox_done = Arc::new(AtomicBool::new(false));
     tokio::spawn(async move {
         while let Ok((stream, _)) = listener.accept().await {
+            let inbox_done = Arc::clone(&inbox_done);
             tokio::spawn(async move {
                 let mut reader = BufReader::new(stream);
                 let _ = reader
                     .get_mut()
                     .write_all(b"* OK [CAPABILITY IMAP4rev1 IDLE] ready\r\n")
                     .await;
-                let mut cur = "INBOX".to_owned();
                 let mut line = String::new();
                 while let Ok(n) = reader.read_line(&mut line).await {
                     if n == 0 {
@@ -3365,7 +3366,7 @@ async fn folder_sync_state_changed_emits_sanitized_failed_on_secondary_folder_er
                             .await;
                     } else if upper.starts_with("LIST ") {
                         // Drop/fail LIST when searching secondary folders after initial INBOX sync.
-                        if cur == "INBOX_DONE" {
+                        if inbox_done.load(Ordering::SeqCst) {
                             let _ = reader
                                 .get_mut()
                                 .write_all(
@@ -3396,7 +3397,7 @@ async fn folder_sync_state_changed_emits_sanitized_failed_on_secondary_folder_er
                                 .as_bytes(),
                             )
                             .await;
-                        cur = "INBOX_DONE".to_owned();
+                        inbox_done.store(true, Ordering::SeqCst);
                     } else if upper.starts_with("IDLE") {
                         let _ =
                             reader.get_mut().write_all(b"+ idling\r\n").await;

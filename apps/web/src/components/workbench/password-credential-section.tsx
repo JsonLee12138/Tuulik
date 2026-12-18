@@ -28,18 +28,18 @@ export function PasswordCredentialSection({
   onOpenAuthGuide,
 }: PasswordCredentialSectionProps) {
   const { t } = useTranslation("dialogs");
+
   const helpGuideIcon = useAnimatedIcon({
     initial: true,
     hover: true,
     enabled: !disabled,
   });
+
   return (
     <div className="space-y-2.5">
       <div className="rounded-lg border border-border/80 bg-muted/30 px-3 py-2.5 text-xs">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <span className="font-medium text-foreground">
-            {secretCopy.guidanceTitle}
-          </span>
+          <span className="font-medium text-foreground">{secretCopy.guidanceTitle}</span>
           {showHelpGuide && onOpenAuthGuide && (
             <Button
               type="button"
@@ -55,16 +55,11 @@ export function PasswordCredentialSection({
             </Button>
           )}
         </div>
-        <p className="mt-1 leading-relaxed text-muted-foreground">
-          {secretCopy.guidanceText}
-        </p>
+        <p className="mt-1 leading-relaxed text-muted-foreground">{secretCopy.guidanceText}</p>
       </div>
 
       <div className="space-y-1.5">
-        <label
-          htmlFor={secretInputId}
-          className="block text-xs font-medium text-foreground"
-        >
+        <label htmlFor={secretInputId} className="block text-xs font-medium text-foreground">
           {secretCopy.label}
         </label>
         <Input
@@ -83,11 +78,7 @@ export function PasswordCredentialSection({
           aria-describedby={secretError ? `${secretInputId}-err` : undefined}
         />
         {secretError && (
-          <p
-            id={`${secretInputId}-err`}
-            role="alert"
-            className="text-xs text-destructive"
-          >
+          <p id={`${secretInputId}-err`} role="alert" className="text-xs text-destructive">
             {secretError}
           </p>
         )}

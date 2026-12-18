@@ -1,21 +1,11 @@
 import { QueryClient } from "@tanstack/react-query";
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vite-plus/test";
 import { AppProviders } from "@/components/providers";
 import { BrowserMockTransport, type TuulikTransport } from "@/services/transport";
 import { GeneralSettingsPanel } from "./general-settings-panel";
-
-function createTestQueryClient() {
-  return new QueryClient({
-    defaultOptions: {
-      queries: {
-        retry: false,
-        gcTime: 0,
-      },
-    },
-  });
-}
+import { createTestQueryClient } from "@/test/render";
 
 function renderWithProviders(
   ui: React.ReactElement,
@@ -25,11 +15,7 @@ function renderWithProviders(
   return {
     queryClient,
     ...render(
-      <AppProviders
-        queryClient={queryClient}
-        transport={transport}
-        defaultThemePreference="light"
-      >
+      <AppProviders queryClient={queryClient} transport={transport} defaultThemePreference="light">
         {ui}
       </AppProviders>,
     ),
@@ -46,6 +32,7 @@ describe("GeneralSettingsPanel", () => {
     const followSystemLangBtn = await screen.findByRole("button", {
       name: /跟随系统.*自动匹配当前操作系统首选语言/,
     });
+
     expect(followSystemLangBtn).toHaveAttribute("aria-pressed", "true");
 
     await user.click(screen.getByRole("button", { name: /English/ }));
@@ -68,6 +55,7 @@ describe("GeneralSettingsPanel", () => {
     const askBtn = await screen.findByRole("button", {
       name: /每次询问（默认）|Ask every time \(Default\)/,
     });
+
     expect(askBtn).toHaveAttribute("aria-pressed", "true");
 
     await user.click(
@@ -75,18 +63,14 @@ describe("GeneralSettingsPanel", () => {
         name: /始终外部浏览器打开|Always open in browser/,
       }),
     );
-    expect(window.localStorage.getItem("tuulik.externalLinkAction")).toBe(
-      "open",
-    );
+    expect(window.localStorage.getItem("tuulik.externalLinkAction")).toBe("open");
 
     await user.click(
       screen.getByRole("button", {
         name: /始终复制链接|Always copy link/,
       }),
     );
-    expect(window.localStorage.getItem("tuulik.externalLinkAction")).toBe(
-      "copy",
-    );
+    expect(window.localStorage.getItem("tuulik.externalLinkAction")).toBe("copy");
   });
 
   it("opens confirmation dialog and calls resetMessageCache on confirm", async () => {
@@ -105,6 +89,7 @@ describe("GeneralSettingsPanel", () => {
     const confirmBtn = await screen.findByRole("button", {
       name: /确认清理并同步|Clear & Resync/,
     });
+
     await user.click(confirmBtn);
 
     await waitFor(() => {

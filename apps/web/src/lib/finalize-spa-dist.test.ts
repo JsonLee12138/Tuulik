@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vite-plus/test";
 import {
   countExecutableInlineScripts,
   externalizeInlineScripts,
@@ -15,12 +15,14 @@ function createTempDist(html: string) {
   tempDirs.push(dir);
   const indexHtmlPath = path.join(dir, "index.html");
   fs.writeFileSync(indexHtmlPath, html, "utf8");
+
   return { dir, indexHtmlPath };
 }
 
 afterEach(() => {
   while (tempDirs.length > 0) {
     const dir = tempDirs.pop();
+
     if (dir && fs.existsSync(dir)) {
       fs.rmSync(dir, { recursive: true, force: true });
     }
@@ -65,20 +67,29 @@ describe("finalize-spa-dist externalizeInlineScripts", () => {
 
     // Existing external scripts and non-executable data blocks remain intact
     expect(outputHtml).toContain('<script src="/theme-init.js"></script>');
-    expect(outputHtml).toContain('<script type="importmap">{"imports":{"a":"/assets/a.js"}}</script>');
-    expect(outputHtml).toContain('<script type="application/json" id="boot-data">{"ok":true}</script>');
+    expect(outputHtml).toContain(
+      '<script type="importmap">{"imports":{"a":"/assets/a.js"}}</script>',
+    );
+    expect(outputHtml).toContain(
+      '<script type="application/json" id="boot-data">{"ok":true}</script>',
+    );
     expect(outputHtml).toContain('<script type="speculationrules">{"prerender":[]}</script>');
     expect(outputHtml).toContain('<script type="module" src="/assets/app.js"></script>');
 
     // Extracted scripts exist under assets/ and preserve attributes
     const extractedFiles = fs.readdirSync(path.join(dir, "assets"));
     expect(extractedFiles).toHaveLength(2);
-    expect(outputHtml).toMatch(/<script data-tsr-stream-part="" src="\/assets\/spa-boot-[a-f0-9]{12}\.js"><\/script>/);
-    expect(outputHtml).toMatch(/<script type="module" src="\/assets\/spa-boot-[a-f0-9]{12}\.js"><\/script>/);
+    expect(outputHtml).toMatch(
+      /<script data-tsr-stream-part="" src="\/assets\/spa-boot-[a-f0-9]{12}\.js"><\/script>/,
+    );
+    expect(outputHtml).toMatch(
+      /<script type="module" src="\/assets\/spa-boot-[a-f0-9]{12}\.js"><\/script>/,
+    );
 
     const combinedContent = extractedFiles
       .map((file) => fs.readFileSync(path.join(dir, "assets", file), "utf8"))
       .join("\n");
+
     expect(combinedContent).toContain("window.__BOOT__=1;");
     expect(combinedContent).toContain('console.info("mod");');
   });

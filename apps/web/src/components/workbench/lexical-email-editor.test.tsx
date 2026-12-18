@@ -2,38 +2,39 @@ import { createRef } from "react";
 import { QueryClient } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vite-plus/test";
 import { AppProviders } from "@/components/providers";
+import { isDataRecord, isString } from "@/lib/utils";
 import { BrowserMockTransport } from "@/services/transport";
-import {
-  LexicalEmailEditor,
-  type LexicalEmailEditorHandle,
-} from "./lexical-email-editor";
+import { LexicalEmailEditor, type LexicalEmailEditorHandle } from "./lexical-email-editor";
 
 beforeAll(() => {
   if (typeof Range !== "undefined" && !Range.prototype.getBoundingClientRect) {
     Range.prototype.getBoundingClientRect = () => new DOMRect(16, 16, 120, 20);
   }
+
   if (typeof Range !== "undefined" && !Range.prototype.getClientRects) {
-    Range.prototype.getClientRects = () =>
-      [new DOMRect(16, 16, 120, 20)] as unknown as DOMRectList;
+    Range.prototype.getClientRects = () => {
+      const rect = new DOMRect(16, 16, 120, 20);
+
+      return Object.assign([rect], {
+        item: (index: number) => (index === 0 ? rect : null),
+      });
+    };
   }
 });
 
-function renderEditor(
-  props: Partial<React.ComponentProps<typeof LexicalEmailEditor>> = {},
-) {
+function renderEditor(props: Partial<React.ComponentProps<typeof LexicalEmailEditor>> = {}) {
   const editorRef = createRef<LexicalEmailEditorHandle>();
+
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, gcTime: 0 } },
   });
+
   const transport = new BrowserMockTransport();
+
   const result = render(
-    <AppProviders
-      queryClient={queryClient}
-      transport={transport}
-      defaultThemePreference="light"
-    >
+    <AppProviders queryClient={queryClient} transport={transport} defaultThemePreference="light">
       <LexicalEmailEditor
         editorKey={props.editorKey ?? "test-editor"}
         editorRef={props.editorRef ?? editorRef}
@@ -46,6 +47,7 @@ function renderEditor(
       />
     </AppProviders>,
   );
+
   return { ...result, editorRef: props.editorRef ?? editorRef };
 }
 
@@ -56,6 +58,7 @@ afterEach(() => {
 describe("LexicalEmailEditor (Playground smoothness & slash commands)", () => {
   it("hydrates initial HTML, provides synchronous getContent(), and shows localized block type labels", async () => {
     const user = userEvent.setup();
+
     const { container, editorRef } = renderEditor({
       initialHtml: "<p>Hello <strong>Tuulik</strong></p>",
     });
@@ -112,6 +115,7 @@ describe("LexicalEmailEditor (Playground smoothness & slash commands)", () => {
     const user = userEvent.setup();
     const parentEscapeSpy = vi.fn();
     const editorRef = createRef<LexicalEmailEditorHandle>();
+
     const queryClient = new QueryClient({
       defaultOptions: { queries: { retry: false, gcTime: 0 } },
     });
@@ -180,9 +184,7 @@ describe("LexicalEmailEditor (Playground smoothness & slash commands)", () => {
 
     expect(promptSpy).not.toHaveBeenCalled();
     const linkEditor = await screen.findByTestId("lexical-link-editor");
-    const urlInput = within(linkEditor).getByPlaceholderText(
-      /输入链接或邮箱/,
-    );
+    const urlInput = within(linkEditor).getByPlaceholderText(/输入链接或邮箱/);
     await user.clear(urlInput);
     await user.type(urlInput, "tuulik.app{Enter}");
 
@@ -215,10 +217,11 @@ describe("LexicalEmailEditor (Playground smoothness & slash commands)", () => {
     await waitFor(
       () => {
         expect(onChange).toHaveBeenCalled();
-        const lastCall = onChange.mock.calls.at(-1)?.[0] as
-          | { html: string; text: string }
-          | undefined;
-        expect(lastCall?.html).toContain("<table");
+
+        const lastCall = onChange.mock.calls.at(-1)?.[0];
+        const html = isDataRecord(lastCall) && isString(lastCall.html) ? lastCall.html : "";
+
+        expect(html).toContain("<table");
       },
       { timeout: 1000 },
     );
@@ -355,9 +358,7 @@ describe("LexicalEmailEditor (Playground smoothness & slash commands)", () => {
     });
 
     // Blurring editor to document.body & clearing DOM selection still executes Bullet List on 1st click
-    const contentEditable = container.querySelector<HTMLElement>(
-      '[contenteditable="true"]',
-    );
+    const contentEditable = container.querySelector<HTMLElement>('[contenteditable="true"]');
     expect(contentEditable).not.toBeNull();
     act(() => {
       contentEditable?.focus();

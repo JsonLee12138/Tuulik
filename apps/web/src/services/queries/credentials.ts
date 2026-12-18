@@ -12,6 +12,7 @@ import type {
 } from "@/services/transport";
 import { useTuulikTransport } from "@/services/transport/context";
 import { i18n } from "@/lib/i18n";
+import { isString } from "@/lib/utils";
 import { tuulikQueryKeys } from "./workbench";
 
 interface CredentialSaveMetadata {
@@ -25,18 +26,22 @@ const SENSITIVE_CREDENTIAL_KEYS =
   "client_secret|access_token|refresh_token|id_token|code_verifier|auth[_-]?code|api[_-]?key|password|passwd|secret|token";
 
 const BEARER_TOKEN_PATTERN = /\bBearer\s+[A-Za-z0-9._~+/-]+=*/gi;
+
 const JSON_CREDENTIAL_PATTERN = new RegExp(
   `"(${SENSITIVE_CREDENTIAL_KEYS})"[ \\t]*:[ \\t]*"(?:\\\\.|[^"\\\\])*"`,
   "gi",
 );
+
 const KV_EQUALS_CREDENTIAL_PATTERN = new RegExp(
   `(^|[^A-Za-z0-9_-])(${SENSITIVE_CREDENTIAL_KEYS})=(?:"(?:\\\\.|[^"\\\\])*"|'(?:\\\\.|[^'\\\\])*'|[^\\s&;,'"}\\])]+)`,
   "gi",
 );
+
 const KV_COLON_CREDENTIAL_PATTERN = new RegExp(
   `(^|[,;{\\r\\n][ \\t]*)(${SENSITIVE_CREDENTIAL_KEYS})[ \\t]*:[ \\t]*(?:"(?:\\\\.|[^"\\\\])*"|'(?:\\\\.|[^'\\\\])*'|[^\\s,;}\\]]+)`,
   "gi",
 );
+
 const OPENAI_KEY_PATTERN = /\bsk-[A-Za-z0-9_-]{8,}\b/g;
 
 /**
@@ -45,25 +50,26 @@ const OPENAI_KEY_PATTERN = /\bsk-[A-Za-z0-9_-]{8,}\b/g;
  * reflection of a plaintext secret before displaying or caching errors (ADR-001).
  */
 export function sanitizeCredentialError(
-  error: unknown,
+  cause: unknown,
   secret?: string,
   fallback?: string,
 ): string {
   const resolvedFallback = fallback ?? i18n.t("settings:queryErrors.operationFailed");
   let raw: string;
-  if (typeof error === "string" && error.trim().length > 0) {
-    raw = error.trim();
-  } else if (error instanceof Error && error.message.trim().length > 0) {
-    raw = error.message.trim();
+
+  if (isString(cause) && cause.trim().length > 0) {
+    raw = cause.trim();
+  } else if (cause instanceof Error && cause.message.trim().length > 0) {
+    raw = cause.message.trim();
   } else {
     raw = resolvedFallback;
   }
 
   let sanitized = raw;
+
   if (secret) {
-    const candidates = new Set<string>(
-      [secret, secret.trim()].filter((item) => item.length > 0),
-    );
+    const candidates = new Set<string>([secret, secret.trim()].filter((item) => item.length > 0));
+
     for (const candidate of candidates) {
       if (sanitized.includes(candidate)) {
         sanitized = sanitized.split(candidate).join("[已脱敏]");
@@ -82,7 +88,7 @@ export function sanitizeCredentialError(
   return sanitized;
 }
 
-export function credentialsQueryOptions(transport: TuulikTransport) {
+function credentialsQueryOptions(transport: TuulikTransport) {
   return queryOptions({
     queryKey: tuulikQueryKeys.credentials(),
     queryFn: () => transport.listCredentials(),
@@ -92,6 +98,7 @@ export function credentialsQueryOptions(transport: TuulikTransport) {
 
 export function useCredentials() {
   const transport = useTuulikTransport();
+
   return useQuery(credentialsQueryOptions(transport));
 }
 
@@ -119,6 +126,7 @@ export function useSaveCredential() {
     mutationFn: async (metadata) => {
       const secret = pendingSecretsRef.current.get(metadata) ?? "";
       pendingSecretsRef.current.delete(metadata);
+
       try {
         return await transport.saveCredential({
           ...metadata,
@@ -158,6 +166,7 @@ export function useSaveCredential() {
 
       inFlightRef.current = true;
       pendingSecretsRef.current.set(metadata, input.secret);
+
       try {
         return await mutateAsync(metadata);
       } finally {

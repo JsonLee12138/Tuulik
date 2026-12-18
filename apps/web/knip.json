@@ -1,0 +1,13 @@
+{
+  "$schema": "https://unpkg.com/knip@6/schema.json",
+  "entry": ["src/routes/**/*.{ts,tsx}", "x18n.config.ts"],
+  "project": ["src/**/*.{ts,tsx,css}", "scripts/**/*.mjs"],
+  "ignore": [
+    "src/components/ui/**",
+    "src/lib/options.ts",
+    "src/lib/utils.ts",
+    "src/lib/animated-icons.tsx",
+    "src/hooks/use-animated-icon.ts"
+  ],
+  "ignoreDependencies": ["@x18n/core"]
+}

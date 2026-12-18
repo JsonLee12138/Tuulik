@@ -1,5 +1,5 @@
 import { render } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 import {
   CANONICAL_MAIL_PROVIDER_IDS,
   normalizeMailProviderId,
@@ -72,16 +72,15 @@ describe("normalizeMailProviderId", () => {
 
 describe("ProviderIcon", () => {
   it("renders inline SVG with zero external URLs for every canonical provider and unknown fallback", () => {
-    const inputs: Array<{ raw: string | null | undefined; expected: CanonicalMailProviderId }> =
-      [
-        ...CANONICAL_MAIL_PROVIDER_IDS.map((id) => ({ raw: id, expected: id })),
-        { raw: "exmail", expected: "tencent_exmail" },
-        { raw: "alimail", expected: "alimail_qiye" },
-        { raw: "lark", expected: "feishu" },
-        { raw: "unknown_provider", expected: "custom" },
-        { raw: null, expected: "custom" },
-        { raw: undefined, expected: "custom" },
-      ];
+    const inputs: Array<{ raw: string | null | undefined; expected: CanonicalMailProviderId }> = [
+      ...CANONICAL_MAIL_PROVIDER_IDS.map((id) => ({ raw: id, expected: id })),
+      { raw: "exmail", expected: "tencent_exmail" },
+      { raw: "alimail", expected: "alimail_qiye" },
+      { raw: "lark", expected: "feishu" },
+      { raw: "unknown_provider", expected: "custom" },
+      { raw: null, expected: "custom" },
+      { raw: undefined, expected: "custom" },
+    ];
 
     for (const { raw, expected } of inputs) {
       const { container, unmount } = render(<ProviderIcon providerId={raw} />);
@@ -93,9 +92,7 @@ describe("ProviderIcon", () => {
       expect(svg?.getAttribute("viewBox")).toBe("0 0 24 24");
       expect(svg?.getAttribute("width")).toBe("16");
       expect(svg?.getAttribute("height")).toBe("16");
-      expect(
-        svg?.querySelectorAll("path, rect, circle, ellipse").length,
-      ).toBeGreaterThan(0);
+      expect(svg?.querySelectorAll("path, rect, circle, ellipse").length).toBeGreaterThan(0);
 
       expect(container.querySelector("img")).toBeNull();
       expect(container.innerHTML).not.toMatch(/https?:\/\//i);
@@ -140,9 +137,7 @@ describe("ProviderIcon", () => {
       </div>,
     );
 
-    const defsElements = Array.from(
-      container.querySelectorAll("svg defs [id]"),
-    );
+    const defsElements = Array.from(container.querySelectorAll("svg defs [id]"));
     expect(defsElements.length).toBeGreaterThan(0);
 
     const ids = defsElements.map((el) => el.getAttribute("id"));
@@ -150,12 +145,10 @@ describe("ProviderIcon", () => {
     expect(new Set(ids).size).toBe(ids.length);
 
     const html = container.innerHTML;
-    const urlRefs = Array.from(
-      html.matchAll(/url\(#([^)]+)\)/g),
-      (match) => match[1] ?? "",
-    );
+    const urlRefs = Array.from(html.matchAll(/url\(#([^)]+)\)/g), (match) => match[1] ?? "");
     expect(urlRefs.length).toBeGreaterThan(0);
     const idSet = new Set(ids);
+
     for (const ref of urlRefs) {
       expect(ref.length).toBeGreaterThan(0);
       expect(idSet.has(ref)).toBe(true);

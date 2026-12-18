@@ -6,13 +6,7 @@ import { useTranslation } from "react-i18next";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Switch } from "@/components/ui/switch";
 import { toast } from "@/components/ui/toast";
@@ -34,9 +28,11 @@ export function SoftwareUpdateCard() {
   const { t } = useTranslation("settings");
   const transport = useTuulikTransport();
   const queryClient = useQueryClient();
+
   const cachedDaemonVersion = queryClient.getQueryData<DaemonStatus>(
     tuulikQueryKeys.daemonStatus(),
   )?.daemonVersion;
+
   const settingsQuery = useUpdateSettings();
   const saveMutation = useSaveUpdateSettings();
   const updateSnapshot = useAppUpdateStore();
@@ -48,6 +44,7 @@ export function SoftwareUpdateCard() {
 
   const settings = settingsQuery.data;
   const activeUpdate = updateSnapshot.availableUpdate;
+
   const currentVersion =
     activeUpdate?.currentVersion ??
     (updateSnapshot.uiState.phase === "upToDate"
@@ -64,9 +61,7 @@ export function SoftwareUpdateCard() {
 
   const lastCheckedLabel = settings?.lastCheckedAtSecs
     ? t("general.updates.lastChecked", {
-        time: formatRelativeTime(
-          new Date(settings.lastCheckedAtSecs * 1000).toISOString(),
-        ),
+        time: formatRelativeTime(new Date(settings.lastCheckedAtSecs * 1000).toISOString()),
       })
     : t("general.updates.neverChecked");
 
@@ -74,6 +69,7 @@ export function SoftwareUpdateCard() {
     if (saveMutation.isPending) {
       return;
     }
+
     try {
       await saveMutation.mutateAsync({ autoCheck: next });
       toast.add({
@@ -99,6 +95,7 @@ export function SoftwareUpdateCard() {
     if (saveMutation.isPending) {
       return;
     }
+
     try {
       await saveMutation.mutateAsync({ includeBeta: next });
       toast.add({
@@ -124,14 +121,18 @@ export function SoftwareUpdateCard() {
     if (isChecking) {
       return;
     }
+
     const result = await checkForAppUpdatesAction(transport, queryClient, {
       includeBeta: settings?.includeBeta,
       openDialog: false,
     });
+
     if (!result) {
       openAppUpdateDialog();
+
       return;
     }
+
     if (result.updateAvailable) {
       openAppUpdateDialog();
     } else {
@@ -156,9 +157,7 @@ export function SoftwareUpdateCard() {
               aria-hidden="true"
               isAnimated={false}
             />
-            <CardTitle className="text-sm font-semibold">
-              {t("general.updates.title")}
-            </CardTitle>
+            <CardTitle className="text-sm font-semibold">{t("general.updates.title")}</CardTitle>
           </div>
           <div className="flex flex-wrap items-center gap-1.5">
             {installKind && (
@@ -186,18 +185,12 @@ export function SoftwareUpdateCard() {
             </Badge>
           </div>
         </div>
-        <CardDescription className="text-xs">
-          {t("general.updates.description")}
-        </CardDescription>
+        <CardDescription className="text-xs">{t("general.updates.description")}</CardDescription>
       </CardHeader>
 
       <CardContent className="space-y-3 px-4 py-0 sm:px-5">
         {settingsQuery.isLoading ? (
-          <div
-            className="space-y-2.5"
-            role="status"
-            aria-label={t("general.updates.loadingLabel")}
-          >
+          <div className="space-y-2.5" role="status" aria-label={t("general.updates.loadingLabel")}>
             <Skeleton className="h-12 w-full rounded-lg" />
             <Skeleton className="h-20 w-full rounded-lg" />
           </div>
@@ -217,13 +210,10 @@ export function SoftwareUpdateCard() {
                         {t("general.updates.skippedNote", {
                           version: settings.skippedVersion,
                         })}
-                      </span>
-                      {" "}
+                      </span>{" "}
                       <button
                         type="button"
-                        onClick={() =>
-                          void saveMutation.mutateAsync({ clearSkippedVersion: true })
-                        }
+                        onClick={() => void saveMutation.mutateAsync({ clearSkippedVersion: true })}
                         className="font-medium text-primary underline-offset-2 hover:underline"
                       >
                         {t("general.updates.clearSkipped")}
@@ -257,11 +247,7 @@ export function SoftwareUpdateCard() {
                   loadingText={t("general.updates.checkingButton")}
                   onClick={() => void handleCheckNow()}
                 >
-                  <RefreshCwIcon
-                    className="size-3.5"
-                    data-icon="inline-start"
-                    aria-hidden="true"
-                  />
+                  <RefreshCwIcon className="size-3.5" data-icon="inline-start" aria-hidden="true" />
                   <span>{t("general.updates.checkButton")}</span>
                 </Button>
               </div>
@@ -301,9 +287,7 @@ export function SoftwareUpdateCard() {
                   aria-label={t("general.updates.autoCheckTitle")}
                   checked={settings?.autoCheck ?? true}
                   disabled={saveMutation.isPending}
-                  onCheckedChange={(checked) =>
-                    void handleToggleAutoCheck(Boolean(checked))
-                  }
+                  onCheckedChange={(checked) => void handleToggleAutoCheck(Boolean(checked))}
                 />
               </label>
 
@@ -324,9 +308,7 @@ export function SoftwareUpdateCard() {
                   aria-label={t("general.updates.includeBetaTitle")}
                   checked={settings?.includeBeta ?? false}
                   disabled={saveMutation.isPending}
-                  onCheckedChange={(checked) =>
-                    void handleToggleBeta(Boolean(checked))
-                  }
+                  onCheckedChange={(checked) => void handleToggleBeta(Boolean(checked))}
                 />
               </label>
             </div>

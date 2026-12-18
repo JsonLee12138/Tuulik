@@ -16,8 +16,10 @@ export function TransportProvider({ transport, children }: TransportProviderProp
 
 export function useTuulikTransport(): TuulikTransport {
   const transport = useContext(TransportContext);
+
   if (!transport) {
     throw new Error("useTuulikTransport must be used within a TransportProvider");
   }
+
   return transport;
 }

@@ -1,19 +1,11 @@
-import { QueryClient } from "@tanstack/react-query";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { AppProviders } from "@/components/providers";
+import { isDataRecord } from "@/lib/utils";
 import { BrowserMockTransport, type TuulikTransport } from "@/services/transport";
 import { AddAccountDialog } from "./add-account-dialog";
-
-function createTestQueryClient() {
-  return new QueryClient({
-    defaultOptions: {
-      queries: { retry: false, gcTime: 0 },
-      mutations: { retry: false },
-    },
-  });
-}
+import { createTestQueryClient } from "@/test/render";
 
 function renderDialog(
   transport: TuulikTransport = new BrowserMockTransport(),
@@ -21,19 +13,13 @@ function renderDialog(
   onAccountCreated = vi.fn(),
 ) {
   const queryClient = createTestQueryClient();
+
   const utils = render(
-    <AppProviders
-      queryClient={queryClient}
-      transport={transport}
-      defaultThemePreference="light"
-    >
-      <AddAccountDialog
-        open
-        onOpenChange={onOpenChange}
-        onAccountCreated={onAccountCreated}
-      />
+    <AppProviders queryClient={queryClient} transport={transport} defaultThemePreference="light">
+      <AddAccountDialog open onOpenChange={onOpenChange} onAccountCreated={onAccountCreated} />
     </AppProviders>,
   );
+
   return { ...utils, queryClient, onOpenChange, onAccountCreated };
 }
 
@@ -71,9 +57,7 @@ describe("AddAccountDialog (Phase 2)", () => {
       expect(displayNameInput).toHaveValue("QQ 邮箱");
     });
     expect(screen.queryByLabelText("邮局自动识别结果")).not.toBeInTheDocument();
-    expect(
-      screen.getByText(/请填写 16 位邮箱授权码，而非 QQ 登录密码/),
-    ).toBeInTheDocument();
+    expect(screen.getByText(/请填写 16 位邮箱授权码，而非 QQ 登录密码/)).toBeInTheDocument();
 
     // gmail.com -> silently selects OAuth2 PKCE without rendering overseas/IMAP-SMTP hint card
     await user.clear(emailInput);
@@ -84,9 +68,7 @@ describe("AddAccountDialog (Phase 2)", () => {
     expect(screen.queryByLabelText("邮局自动识别结果")).not.toBeInTheDocument();
     expect(screen.queryByText("海外邮局")).not.toBeInTheDocument();
     expect(screen.queryByText(/imap\.gmail\.com:993/)).not.toBeInTheDocument();
-    expect(
-      screen.getByRole("button", { name: "使用浏览器授权登录" }),
-    ).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "使用浏览器授权登录" })).toBeInTheDocument();
 
     // Custom domain -> silently fills custom IMAP/SMTP inputs in Advanced
     await user.clear(emailInput);
@@ -182,6 +164,7 @@ describe("AddAccountDialog (Phase 2)", () => {
       .getMutationCache()
       .getAll()
       .map((item) => item.state.error?.message ?? "");
+
     expect(mutationErrors.join(" ")).not.toContain(leakedSecret);
   });
 
@@ -218,6 +201,7 @@ describe("AddAccountDialog (Phase 2)", () => {
           resolveSecondDetect = resolve;
         });
       }
+
       return realDetect(input);
     });
 
@@ -258,11 +242,7 @@ describe("AddAccountDialog (Phase 2)", () => {
     const queryClient = createTestQueryClient();
 
     const { rerender } = render(
-      <AppProviders
-        queryClient={queryClient}
-        transport={transport}
-        defaultThemePreference="light"
-      >
+      <AppProviders queryClient={queryClient} transport={transport} defaultThemePreference="light">
         <AddAccountDialog open onOpenChange={vi.fn()} />
       </AppProviders>,
     );
@@ -273,11 +253,7 @@ describe("AddAccountDialog (Phase 2)", () => {
 
     // Externally close dialog -> AddAccountForm unmounts
     rerender(
-      <AppProviders
-        queryClient={queryClient}
-        transport={transport}
-        defaultThemePreference="light"
-      >
+      <AppProviders queryClient={queryClient} transport={transport} defaultThemePreference="light">
         <AddAccountDialog open={false} onOpenChange={vi.fn()} />
       </AppProviders>,
     );
@@ -285,11 +261,7 @@ describe("AddAccountDialog (Phase 2)", () => {
 
     // Reopen dialog -> completely fresh empty form
     rerender(
-      <AppProviders
-        queryClient={queryClient}
-        transport={transport}
-        defaultThemePreference="light"
-      >
+      <AppProviders queryClient={queryClient} transport={transport} defaultThemePreference="light">
         <AddAccountDialog open onOpenChange={vi.fn()} />
       </AppProviders>,
     );
@@ -357,19 +329,14 @@ describe("AddAccountDialog (Phase 2)", () => {
       "aria-pressed",
       "true",
     );
-    expect(
-      screen.getByText(/请填写 16 位邮箱授权码，而非 QQ 登录密码/),
-    ).toBeInTheDocument();
-    const openExternalSpy = vi.spyOn(transport, "openExternalUrl");
+    expect(screen.getByText(/请填写 16 位邮箱授权码，而非 QQ 登录密码/)).toBeInTheDocument();
+    const openExternalSpy = vi.spyOn(transport, "openExternalUrl").mockResolvedValue(undefined);
     const helpBtn = screen.getByRole("button", { name: "获取授权指引" });
     await user.click(helpBtn);
     expect(openExternalSpy).not.toHaveBeenCalled();
     expect(
-      (
-        await screen.findAllByText(
-          /请先填写邮箱地址，系统将自动识别邮局并打开对应的授权指引页面/,
-        )
-      ).length,
+      (await screen.findAllByText(/请先填写邮箱地址，系统将自动识别邮局并打开对应的授权指引页面/))
+        .length,
     ).toBeGreaterThanOrEqual(1);
 
     // Fill email -> clicking 获取授权指引 opens matched provider URL
@@ -391,17 +358,11 @@ describe("AddAccountDialog (Phase 2)", () => {
     expect(screen.queryByText("OAuth2 PKCE 浏览器安全授权")).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "获取授权指引" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "改用应用专用密码" })).not.toBeInTheDocument();
-    expect(
-      screen.getByRole("button", { name: "使用浏览器授权登录" }),
-    ).toBeInTheDocument();
-    expect(
-      screen.getByRole("button", { name: "复制授权地址" }),
-    ).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "使用浏览器授权登录" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "复制授权地址" })).toBeInTheDocument();
 
     // Click Custom IMAP preset -> keeps Advanced Settings collapsed by default
-    await user.click(
-      within(presetGrid).getByRole("button", { name: /企业邮 & 其他 IMAP/ }),
-    );
+    await user.click(within(presetGrid).getByRole("button", { name: /企业邮 & 其他 IMAP/ }));
     expect(screen.queryByLabelText("IMAP 主机")).not.toBeInTheDocument();
     await user.click(
       screen.getByRole("button", { name: /高级配置（认证模式与自定义 IMAP \/ SMTP）/ }),
@@ -412,9 +373,11 @@ describe("AddAccountDialog (Phase 2)", () => {
 
   it("completes Gmail OAuth2 PKCE browser flow and handles clientIdRequired override & appPassword fallback", async () => {
     const user = userEvent.setup();
+
     const transport = new BrowserMockTransport({
       oauthClientIdRequiredProviders: ["outlook"],
     });
+
     const oauthSpy = vi.spyOn(transport, "startOAuthLogin");
     const createSpy = vi.spyOn(transport, "createAccount");
 
@@ -436,9 +399,11 @@ describe("AddAccountDialog (Phase 2)", () => {
     expect(cacheDump).not.toContain("pkceVerified");
     expect(cacheDump).not.toContain("mock-access");
     expect(cacheDump).not.toContain("mock-refresh");
+
     for (const mutation of mutationsBeforeCreate) {
-      const data = mutation.state.data as { tokenPayloadJson?: unknown } | undefined;
-      if (data && "tokenPayloadJson" in data) {
+      const data = mutation.state.data;
+
+      if (isDataRecord(data) && "tokenPayloadJson" in data) {
         expect(data.tokenPayloadJson).toBeNull();
       }
     }
@@ -463,19 +428,12 @@ describe("AddAccountDialog (Phase 2)", () => {
     await user.type(screen.getByLabelText("邮箱地址"), "bob@outlook.com");
     await user.click(screen.getByRole("button", { name: "使用浏览器授权登录" }));
 
-    expect(
-      await screen.findByText("需要填写自备 OAuth2 Client ID"),
-    ).toBeInTheDocument();
+    expect(await screen.findByText("需要填写自备 OAuth2 Client ID")).toBeInTheDocument();
 
     const byoSecret = "BYO-CLIENT-SECRET-888";
     await user.type(screen.getByLabelText("OAuth2 Client ID"), "custom-client-id");
-    await user.type(
-      screen.getByLabelText("OAuth2 Client Secret（可选）"),
-      byoSecret,
-    );
-    await user.click(
-      screen.getByRole("button", { name: "使用自备凭据重试授权" }),
-    );
+    await user.type(screen.getByLabelText("OAuth2 Client Secret（可选）"), byoSecret);
+    await user.click(screen.getByRole("button", { name: "使用自备凭据重试授权" }));
 
     await waitFor(() => {
       expect(oauthSpy).toHaveBeenLastCalledWith(
@@ -490,8 +448,12 @@ describe("AddAccountDialog (Phase 2)", () => {
     expect(document.body.textContent).not.toContain(byoSecret);
 
     const outlookCacheDump = JSON.stringify(
-      second.queryClient.getMutationCache().getAll().map((m) => m.state),
+      second.queryClient
+        .getMutationCache()
+        .getAll()
+        .map((m) => m.state),
     );
+
     expect(outlookCacheDump).not.toContain(byoSecret);
     expect(outlookCacheDump).not.toContain("pkceVerified");
 
@@ -499,15 +461,9 @@ describe("AddAccountDialog (Phase 2)", () => {
     await user.clear(screen.getByLabelText("邮箱地址"));
     await user.type(screen.getByLabelText("邮箱地址"), "byo-test@outlook.com");
     await user.click(screen.getByRole("button", { name: "使用浏览器授权登录" }));
-    expect(
-      await screen.findByText("需要填写自备 OAuth2 Client ID"),
-    ).toBeInTheDocument();
-    expect(
-      screen.queryByRole("button", { name: "改用应用专用密码" }),
-    ).not.toBeInTheDocument();
-    await user.click(
-      screen.getByRole("button", { name: "客户端授权码 / 应用密码" }),
-    );
+    expect(await screen.findByText("需要填写自备 OAuth2 Client ID")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "改用应用专用密码" })).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "客户端授权码 / 应用密码" }));
     expect(screen.getByLabelText("应用专用密码")).toBeInTheDocument();
   });
 
@@ -531,9 +487,7 @@ describe("AddAccountDialog (Phase 2)", () => {
     await user.type(screen.getByLabelText("账号显示名称"), "损坏令牌测试");
     await user.click(screen.getByRole("button", { name: "使用浏览器授权登录" }));
 
-    expect(
-      await screen.findByText(/浏览器授权未返回有效令牌负载/),
-    ).toBeInTheDocument();
+    expect(await screen.findByText(/浏览器授权未返回有效令牌负载/)).toBeInTheDocument();
     expect(screen.queryByText("浏览器授权已就绪")).not.toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: "确认添加并同步" }));
@@ -548,9 +502,7 @@ describe("AddAccountDialog (Phase 2)", () => {
       message: "Blank payload",
     });
     await user.click(screen.getByRole("button", { name: "使用浏览器授权登录" }));
-    expect(
-      await screen.findByText(/浏览器授权未返回有效令牌负载/),
-    ).toBeInTheDocument();
+    expect(await screen.findByText(/浏览器授权未返回有效令牌负载/)).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "确认添加并同步" }));
     expect(createSpy).not.toHaveBeenCalled();
   });
@@ -568,9 +520,7 @@ describe("AddAccountDialog (Phase 2)", () => {
     });
 
     const presetGrid = screen.getByLabelText("主流服务商快捷卡片");
-    await user.click(
-      within(presetGrid).getByRole("button", { name: /企业邮 & 其他 IMAP/ }),
-    );
+    await user.click(within(presetGrid).getByRole("button", { name: /企业邮 & 其他 IMAP/ }));
 
     const authModesGroup = screen.getByRole("group", { name: "登录认证方式" });
     const buttons = within(authModesGroup).getAllByRole("button");
@@ -604,9 +554,7 @@ describe("AddAccountDialog (Phase 2)", () => {
     renderDialog(transport);
     const grid2 = screen.getByLabelText("主流服务商快捷卡片");
     await user.click(within(grid2).getByRole("button", { name: /Gmail/ }));
-    expect(
-      screen.getByRole("button", { name: "使用浏览器授权登录" }),
-    ).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "使用浏览器授权登录" })).toBeInTheDocument();
 
     await user.click(
       screen.getByRole("button", { name: /高级配置（认证模式与自定义 IMAP \/ SMTP）/ }),
@@ -620,9 +568,10 @@ describe("AddAccountDialog (Phase 2)", () => {
       const group2 = screen.getByRole("group", { name: "登录认证方式" });
       expect(within(group2).getAllByRole("button")).toHaveLength(1);
     });
-    expect(
-      screen.getByRole("button", { name: /客户端授权码 \/ 应用密码/ }),
-    ).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByRole("button", { name: /客户端授权码 \/ 应用密码/ })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
     expect(screen.queryByRole("button", { name: "使用浏览器授权登录" })).not.toBeInTheDocument();
     expect(screen.getByLabelText("客户端授权码")).toBeInTheDocument();
     expect(screen.getByLabelText("IMAP 端口")).toHaveValue("1993");
@@ -642,9 +591,7 @@ describe("AddAccountDialog (Phase 2)", () => {
 
     // Failed connection test with leaked secret sanitization & user-friendly error
     const badSecret = "INVALID-SECRET-3344";
-    testSpy.mockRejectedValueOnce(
-      new Error(`IMAP auth rejected with secret ${badSecret}`),
-    );
+    testSpy.mockRejectedValueOnce(new Error(`IMAP auth rejected with secret ${badSecret}`));
     await user.type(screen.getByLabelText("客户端授权码"), badSecret);
     await user.click(screen.getByRole("button", { name: "测试连接" }));
 
@@ -709,9 +656,11 @@ describe("AddAccountDialog (Phase 2)", () => {
 
   it("sanitizes rawResult.message from startOAuthLogin before storing in MutationCache (JSO-414 #7)", async () => {
     const user = userEvent.setup();
+
     const transport = new BrowserMockTransport({
       oauthClientIdRequiredProviders: ["gmail"],
     });
+
     const secretOverride = "GOCSPX-RAW-RESULT-LEAK-9988";
     const startSpy = vi.spyOn(transport, "startOAuthLogin");
     startSpy
@@ -735,9 +684,7 @@ describe("AddAccountDialog (Phase 2)", () => {
     await user.click(within(presetGrid).getByRole("button", { name: /Gmail/ }));
     await user.click(screen.getByRole("button", { name: "使用浏览器授权登录" }));
 
-    expect(
-      await screen.findByText("需要填写自备 OAuth2 Client ID"),
-    ).toBeInTheDocument();
+    expect(await screen.findByText("需要填写自备 OAuth2 Client ID")).toBeInTheDocument();
     await user.type(
       screen.getByLabelText("OAuth2 Client ID"),
       "my-gmail-cid.apps.googleusercontent.com",
@@ -746,9 +693,7 @@ describe("AddAccountDialog (Phase 2)", () => {
       screen.getByLabelText("OAuth2 Client Secret（Google 桌面端必填）"),
       secretOverride,
     );
-    await user.click(
-      screen.getByRole("button", { name: "使用自备凭据重试授权" }),
-    );
+    await user.click(screen.getByRole("button", { name: "使用自备凭据重试授权" }));
 
     expect(await screen.findByText("浏览器授权未成功")).toBeInTheDocument();
     expect(document.body.textContent).not.toContain(secretOverride);
@@ -757,8 +702,12 @@ describe("AddAccountDialog (Phase 2)", () => {
     expect(document.body.textContent).toContain("[已脱敏]");
 
     const cacheDump = JSON.stringify(
-      queryClient.getMutationCache().getAll().map((m) => m.state),
+      queryClient
+        .getMutationCache()
+        .getAll()
+        .map((m) => m.state),
     );
+
     expect(cacheDump).not.toContain(secretOverride);
     expect(cacheDump).not.toContain("ya29.raw-leak-11");
     expect(cacheDump).toContain("[已脱敏]");
@@ -766,9 +715,11 @@ describe("AddAccountDialog (Phase 2)", () => {
 
   it("keeps BYO panel open across failed/cancelled/catch, enforces Gmail secret validation on both buttons, supports retry & reset, and preserves Outlook label (JSO-414 #8)", async () => {
     const user = userEvent.setup();
+
     const transport = new BrowserMockTransport({
       oauthClientIdRequiredProviders: ["gmail", "outlook"],
     });
+
     const startSpy = vi.spyOn(transport, "startOAuthLogin");
     startSpy
       // 1. Initial Gmail click -> clientIdRequired
@@ -817,9 +768,7 @@ describe("AddAccountDialog (Phase 2)", () => {
     await user.click(screen.getByRole("button", { name: "使用浏览器授权登录" }));
 
     const clientIdInput = await screen.findByLabelText("OAuth2 Client ID");
-    const secretInput = screen.getByLabelText(
-      "OAuth2 Client Secret（Google 桌面端必填）",
-    );
+    const secretInput = screen.getByLabelText("OAuth2 Client Secret（Google 桌面端必填）");
     await user.type(clientIdInput, "gmail-byo-cid");
 
     // Both top button and panel button block empty Gmail Client Secret and focus it.
@@ -830,31 +779,21 @@ describe("AddAccountDialog (Phase 2)", () => {
     ).toBeInTheDocument();
     expect(document.activeElement).toBe(secretInput);
 
-    await user.click(
-      screen.getByRole("button", { name: "使用自备凭据重试授权" }),
-    );
+    await user.click(screen.getByRole("button", { name: "使用自备凭据重试授权" }));
     expect(startSpy).toHaveBeenCalledTimes(1);
     expect(document.activeElement).toBe(secretInput);
 
     // Submit with secret -> failed: BYO panel stays visible, Client ID retained, Secret cleared.
     await user.type(secretInput, "bad-gmail-secret-1");
-    await user.click(
-      screen.getByRole("button", { name: "使用自备凭据重试授权" }),
-    );
+    await user.click(screen.getByRole("button", { name: "使用自备凭据重试授权" }));
     expect(await screen.findByText("浏览器授权未成功")).toBeInTheDocument();
     expect(screen.getByLabelText("OAuth2 Client ID")).toHaveValue("gmail-byo-cid");
-    expect(
-      screen.getByLabelText("OAuth2 Client Secret（Google 桌面端必填）"),
-    ).toHaveValue("");
-    expect(
-      screen.queryByRole("button", { name: "改用应用专用密码" }),
-    ).not.toBeInTheDocument();
+    expect(screen.getByLabelText("OAuth2 Client Secret（Google 桌面端必填）")).toHaveValue("");
+    expect(screen.queryByRole("button", { name: "改用应用专用密码" })).not.toBeInTheDocument();
 
     // Re-enter secret -> cancelled: BYO panel stays visible, Secret cleared.
     await user.type(secretInput, "bad-gmail-secret-2");
-    await user.click(
-      screen.getByRole("button", { name: "使用自备凭据重试授权" }),
-    );
+    await user.click(screen.getByRole("button", { name: "使用自备凭据重试授权" }));
     expect(await screen.findByText("浏览器授权已取消")).toBeInTheDocument();
     expect(screen.getByLabelText("OAuth2 Client ID")).toHaveValue("gmail-byo-cid");
     expect(secretInput).toHaveValue("");
@@ -862,17 +801,13 @@ describe("AddAccountDialog (Phase 2)", () => {
     // Re-enter secret -> catch rejection: BYO panel STILL stays visible even when oauthState=null.
     await user.type(secretInput, "bad-gmail-secret-3");
     await user.click(screen.getByRole("button", { name: "使用浏览器授权登录" }));
-    expect(
-      await screen.findByText("IPC timeout waiting for daemon"),
-    ).toBeInTheDocument();
+    expect(await screen.findByText("IPC timeout waiting for daemon")).toBeInTheDocument();
     expect(screen.getByLabelText("OAuth2 Client ID")).toHaveValue("gmail-byo-cid");
     expect(secretInput).toHaveValue("");
 
     // Re-enter secret and retry -> succeeds!
     await user.type(secretInput, "good-gmail-secret-4");
-    await user.click(
-      screen.getByRole("button", { name: "使用自备凭据重试授权" }),
-    );
+    await user.click(screen.getByRole("button", { name: "使用自备凭据重试授权" }));
     expect(await screen.findByText("浏览器授权已就绪")).toBeInTheDocument();
     expect(screen.getByLabelText("邮箱地址")).toHaveValue("retry-ok@gmail.com");
 
@@ -891,21 +826,16 @@ describe("AddAccountDialog (Phase 2)", () => {
     await user.click(screen.getByRole("button", { name: "使用浏览器授权登录" }));
 
     expect(
-      await screen.findByLabelText(
-        "OAuth2 Client Secret（可选）",
-        {},
-        { timeout: 3000 },
-      ),
+      await screen.findByLabelText("OAuth2 Client Secret（可选）", {}, { timeout: 3000 }),
     ).toBeInTheDocument();
-    expect(
-      screen.getByText(/Microsoft 公共客户端请保持 Client Secret 留空/),
-    ).toBeInTheDocument();
+    expect(screen.getByText(/Microsoft 公共客户端请保持 Client Secret 留空/)).toBeInTheDocument();
   });
 
   it("localizes provider presets, auth mode choices, and secret field guidance in en locale", async () => {
     const user = userEvent.setup();
     const { setAppLanguage } = await import("@/lib/i18n");
     let unmountDialog: (() => void) | undefined;
+
     try {
       setAppLanguage("en");
       const transport = new BrowserMockTransport();
@@ -920,9 +850,7 @@ describe("AddAccountDialog (Phase 2)", () => {
       expect(screen.getByLabelText("Display name")).toHaveValue("QQ Mail");
       expect(screen.getByLabelText("Client auth code")).toBeInTheDocument();
       expect(screen.getByText("QQ Mail authorization code")).toBeInTheDocument();
-      expect(
-        screen.getByRole("button", { name: "Auth code / App password" }),
-      ).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Auth code / App password" })).toBeInTheDocument();
 
       await user.type(screen.getByLabelText("Email address"), "demo@qq.com");
       await user.type(screen.getByLabelText("Client auth code"), "EN-TEST-AUTH-1234");
@@ -938,8 +866,10 @@ describe("AddAccountDialog (Phase 2)", () => {
 
   it("starts silent OAuth (openBrowser=false) and copies auth URL on idle 复制授权地址 click", async () => {
     const { useDaemonEvents } = await import("@/hooks/use-daemon-events");
+
     function DaemonEventsBridge() {
       useDaemonEvents();
+
       return null;
     }
 
@@ -955,11 +885,7 @@ describe("AddAccountDialog (Phase 2)", () => {
     const queryClient = createTestQueryClient();
 
     render(
-      <AppProviders
-        queryClient={queryClient}
-        transport={transport}
-        defaultThemePreference="light"
-      >
+      <AppProviders queryClient={queryClient} transport={transport} defaultThemePreference="light">
         <DaemonEventsBridge />
         <AddAccountDialog open onOpenChange={vi.fn()} onAccountCreated={vi.fn()} />
       </AppProviders>,
@@ -985,9 +911,7 @@ describe("AddAccountDialog (Phase 2)", () => {
         expect.stringContaining("https://accounts.google.com/o/oauth2/v2/auth"),
       );
     });
-    expect(
-      (await screen.findAllByText("已复制授权地址")).length,
-    ).toBeGreaterThanOrEqual(1);
+    expect((await screen.findAllByText("已复制授权地址")).length).toBeGreaterThanOrEqual(1);
     expect(await screen.findByText("浏览器授权已就绪")).toBeInTheDocument();
   });
 });

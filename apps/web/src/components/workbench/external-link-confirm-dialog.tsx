@@ -24,6 +24,7 @@ import {
   setExternalLinkActionPreference,
   subscribeExternalLinkRequested,
 } from "@/lib/external-link-preference";
+import { isString } from "@/lib/utils";
 import { isTauriRuntime } from "@/services/transport";
 import { useTuulikTransport } from "@/services/transport/context";
 
@@ -35,22 +36,18 @@ interface ExternalLinkConfirmDialogProps {
   onOpenChange: (open: boolean) => void;
 }
 
-function ExternalLinkConfirmDialogBody({
-  url,
-  onClose,
-}: {
-  url: string;
-  onClose: () => void;
-}) {
+function ExternalLinkConfirmDialogBody({ url, onClose }: { url: string; onClose: () => void }) {
   const { t } = useTranslation("dialogs");
   const transport = useTuulikTransport();
   const [rememberChoice, setRememberChoice] = useState(false);
   const [busyAction, setBusyAction] = useState<"copy" | "open" | null>(null);
+
   const copyIcon = useAnimatedIcon({
     initial: true,
     hover: true,
     enabled: busyAction === null,
   });
+
   const openIcon = useAnimatedIcon({
     initial: true,
     hover: true,
@@ -61,12 +58,16 @@ function ExternalLinkConfirmDialogBody({
     if (busyAction) {
       return;
     }
+
     setBusyAction("copy");
+
     try {
       await copyExternalLink(url, transport);
+
       if (rememberChoice) {
         setExternalLinkActionPreference("copy");
       }
+
       toast.add({
         type: "success",
         title: t("externalLink.toastCopiedTitle"),
@@ -87,12 +88,16 @@ function ExternalLinkConfirmDialogBody({
     if (busyAction) {
       return;
     }
+
     setBusyAction("open");
+
     try {
       await openExternalLink(url, transport);
+
       if (rememberChoice) {
         setExternalLinkActionPreference("open");
       }
+
       onClose();
     } catch {
       toast.add({
@@ -126,12 +131,7 @@ function ExternalLinkConfirmDialogBody({
       </DialogBody>
 
       <DialogFooter>
-        <Button
-          type="button"
-          variant="outline"
-          disabled={busyAction !== null}
-          onClick={onClose}
-        >
+        <Button type="button" variant="outline" disabled={busyAction !== null} onClick={onClose}>
           {t("externalLink.cancelButton")}
         </Button>
         <Button
@@ -158,11 +158,7 @@ function ExternalLinkConfirmDialogBody({
   );
 }
 
-export function ExternalLinkConfirmDialog({
-  url,
-  open,
-  onOpenChange,
-}: ExternalLinkConfirmDialogProps) {
+function ExternalLinkConfirmDialog({ url, open, onOpenChange }: ExternalLinkConfirmDialogProps) {
   const { t } = useTranslation("dialogs");
 
   return (
@@ -173,9 +169,7 @@ export function ExternalLinkConfirmDialog({
             <Link2Icon className="size-4 text-primary" aria-hidden="true" />
             <span>{t("externalLink.title")}</span>
           </DialogTitle>
-          <DialogDescription className="text-xs">
-            {t("externalLink.description")}
-          </DialogDescription>
+          <DialogDescription className="text-xs">{t("externalLink.description")}</DialogDescription>
         </DialogHeader>
 
         {url && (
@@ -199,17 +193,22 @@ export function GlobalExternalLinkDialogHost() {
   const handleIncomingUrl = useCallback(
     (rawUrl: string) => {
       const trimmed = rawUrl.trim();
+
       if (!trimmed) {
         return;
       }
+
       const now = Date.now();
       const prev = lastHandledRef.current;
+
       if (prev && prev.url === trimmed && now - prev.at < DEDUPE_WINDOW_MS) {
         return;
       }
+
       lastHandledRef.current = { url: trimmed, at: now };
 
       const pref = getExternalLinkActionPreference();
+
       if (pref === "open") {
         void openExternalLink(trimmed, transport).catch(() => {
           toast.add({
@@ -217,8 +216,10 @@ export function GlobalExternalLinkDialogHost() {
             title: t("externalLink.toastOpenFailedTitle"),
           });
         });
+
         return;
       }
+
       if (pref === "copy") {
         void copyExternalLink(trimmed, transport)
           .then(() => {
@@ -234,16 +235,17 @@ export function GlobalExternalLinkDialogHost() {
               title: t("externalLink.toastCopyFailedTitle"),
             });
           });
+
         return;
       }
+
       setPendingUrl(trimmed);
     },
     [t, transport],
   );
 
   useEffect(() => {
-    const unsubscribeInMemory =
-      subscribeExternalLinkRequested(handleIncomingUrl);
+    const unsubscribeInMemory = subscribeExternalLinkRequested(handleIncomingUrl);
 
     if (!isTauriRuntime()) {
       return unsubscribeInMemory;
@@ -252,7 +254,7 @@ export function GlobalExternalLinkDialogHost() {
     let cancelled = false;
     let unlistenTauri: UnlistenFn | null = null;
     void listen<{ url?: string }>(EVENT_EXTERNAL_LINK_REQUESTED, (event) => {
-      if (typeof event.payload?.url === "string") {
+      if (isString(event.payload?.url)) {
         handleIncomingUrl(event.payload.url);
       }
     })

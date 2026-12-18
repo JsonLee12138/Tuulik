@@ -1,5 +1,4 @@
 import { StrictMode } from "react";
-import { QueryClient } from "@tanstack/react-query";
 import {
   Outlet,
   RouterProvider,
@@ -11,10 +10,11 @@ import {
 } from "@tanstack/react-router";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { AppProviders } from "@/components/providers";
 import { SettingsPage } from "@/components/settings/settings-page";
 import { parseSettingsTab } from "@/components/settings/settings-tabs";
+import type { DataRecord } from "@/lib/utils";
 import {
   clearPendingOnboardingTourReplay,
   ONBOARDING_TOUR_STORAGE_KEY,
@@ -23,17 +23,7 @@ import {
 } from "@/lib/onboarding-tour";
 import { BrowserMockTransport } from "@/services/transport";
 import { TuulikWorkbench } from "./tuulik-workbench";
-
-function createTestQueryClient() {
-  return new QueryClient({
-    defaultOptions: {
-      queries: {
-        retry: false,
-        gcTime: 0,
-      },
-    },
-  });
-}
+import { createTestQueryClient } from "@/test/render";
 
 function renderTourWorkbench(options?: {
   autoStartOnboardingTour?: boolean;
@@ -41,82 +31,10 @@ function renderTourWorkbench(options?: {
 }) {
   const queryClient = createTestQueryClient();
   const transport = options?.transport ?? new BrowserMockTransport();
-  return render(
-    <AppProviders
-      queryClient={queryClient}
-      transport={transport}
-      defaultThemePreference="light"
-    >
-      <TuulikWorkbench
-        autoStartOnboardingTour={options?.autoStartOnboardingTour ?? true}
-      />
-    </AppProviders>,
-  );
-}
-
-function renderFullAppRouter(initialEntry = "/settings?tab=general") {
-  const rootRoute = createRootRoute({
-    component: () => <Outlet />,
-  });
-
-  const indexRoute = createRoute({
-    getParentRoute: () => rootRoute,
-    path: "/",
-    component: function WorkbenchRouteView() {
-      const navigate = useNavigate();
-      return (
-        <TuulikWorkbench
-          autoStartOnboardingTour={false}
-          onNavigateToSettings={(tab) => {
-            void navigate({
-              to: "/settings",
-              search: { tab },
-            });
-          }}
-        />
-      );
-    },
-  });
-
-  const settingsRoute = createRoute({
-    getParentRoute: () => rootRoute,
-    path: "/settings",
-    validateSearch: (search: Record<string, unknown>) => ({
-      tab: parseSettingsTab(search.tab),
-    }),
-    component: function SettingsRouteView() {
-      const { tab } = settingsRoute.useSearch();
-      const navigate = useNavigate();
-      return (
-        <SettingsPage
-          activeTab={tab}
-          onTabChange={(nextTab) => {
-            void navigate({
-              to: "/settings",
-              search: { tab: nextTab },
-              replace: true,
-            });
-          }}
-          onReturnToInbox={() => {
-            void navigate({ to: "/" });
-          }}
-        />
-      );
-    },
-  });
-
-  const router = createRouter({
-    routeTree: rootRoute.addChildren([indexRoute, settingsRoute]),
-    history: createMemoryHistory({ initialEntries: [initialEntry] }),
-  });
 
   return render(
-    <AppProviders
-      queryClient={createTestQueryClient()}
-      transport={new BrowserMockTransport()}
-      defaultThemePreference="light"
-    >
-      <RouterProvider router={router} />
+    <AppProviders queryClient={queryClient} transport={transport} defaultThemePreference="light">
+      <TuulikWorkbench autoStartOnboardingTour={options?.autoStartOnboardingTour ?? true} />
     </AppProviders>,
   );
 }
@@ -137,9 +55,11 @@ describe("Onboarding Tour (driver.js)", () => {
 
   afterEach(() => {
     clearPendingOnboardingTourReplay();
+
     for (const el of document.querySelectorAll(".driver-layer, .driver-popover")) {
       el.remove();
     }
+
     document.body.classList.remove(
       "driver-active",
       "driver-fade",
@@ -161,9 +81,7 @@ describe("Onboarding Tour (driver.js)", () => {
     expect(firstDialog).toHaveClass("driver-popover", "tuulik-tour-popover");
     expect(within(firstDialog).getByText("欢迎使用 Tuulik（风铃）")).toBeInTheDocument();
     expect(within(firstDialog).getByText("1 / 6")).toBeInTheDocument();
-    expect(
-      within(firstDialog).getByRole("button", { name: "跳过引导" }),
-    ).toBeInTheDocument();
+    expect(within(firstDialog).getByRole("button", { name: "跳过引导" })).toBeInTheDocument();
 
     const expectedTitles = [
       "连接你的邮箱账号",
@@ -179,16 +97,10 @@ describe("Onboarding Tour (driver.js)", () => {
       await user.click(nextBtn);
 
       const updatedDialog = await screen.findByRole("dialog");
-      expect(
-        within(updatedDialog).getByText(expectedTitles[i]!),
-      ).toBeInTheDocument();
-      expect(
-        within(updatedDialog).getByText(`${i + 2} / 6`),
-      ).toBeInTheDocument();
+      expect(within(updatedDialog).getByText(expectedTitles[i]!)).toBeInTheDocument();
+      expect(within(updatedDialog).getByText(`${i + 2} / 6`)).toBeInTheDocument();
       // Every single step including the last must show the Skip button
-      expect(
-        within(updatedDialog).getByRole("button", { name: "跳过引导" }),
-      ).toBeInTheDocument();
+      expect(within(updatedDialog).getByRole("button", { name: "跳过引导" })).toBeInTheDocument();
       expect(updatedDialog.textContent).not.toMatch(
         /守护进程|Daemon|IPC|SQLite|FTS5|Tauri|Rust|WebView|Browser Mock/,
       );
@@ -201,9 +113,7 @@ describe("Onboarding Tour (driver.js)", () => {
     await waitFor(() => {
       expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     });
-    expect(window.localStorage.getItem(ONBOARDING_TOUR_STORAGE_KEY)).toBe(
-      "completed",
-    );
+    expect(window.localStorage.getItem(ONBOARDING_TOUR_STORAGE_KEY)).toBe("completed");
 
     // Remounting must NOT auto-start again
     view.unmount();
@@ -218,15 +128,11 @@ describe("Onboarding Tour (driver.js)", () => {
     const user = userEvent.setup();
     const view1 = renderTourWorkbench();
     const welcomeDialog = await screen.findByRole("dialog");
-    await user.click(
-      within(welcomeDialog).getByRole("button", { name: "跳过引导" }),
-    );
+    await user.click(within(welcomeDialog).getByRole("button", { name: "跳过引导" }));
     await waitFor(() => {
       expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     });
-    expect(window.localStorage.getItem(ONBOARDING_TOUR_STORAGE_KEY)).toBe(
-      "skipped",
-    );
+    expect(window.localStorage.getItem(ONBOARDING_TOUR_STORAGE_KEY)).toBe("skipped");
     view1.unmount();
 
     const viewAfterSkip = renderTourWorkbench();
@@ -237,64 +143,31 @@ describe("Onboarding Tour (driver.js)", () => {
     viewAfterSkip.unmount();
   });
 
-  it("allows skipping directly on a middle step without validation", async () => {
-    const user = userEvent.setup();
-    const view = renderTourWorkbench();
-    await screen.findByRole("dialog");
-    await user.click(screen.getByRole("button", { name: "下一步" }));
-    await user.click(screen.getByRole("button", { name: "下一步" }));
-    const step3Dialog = await screen.findByRole("dialog");
-    expect(within(step3Dialog).getByText("3 / 6")).toBeInTheDocument();
-    await user.click(
-      within(step3Dialog).getByRole("button", { name: "跳过引导" }),
-    );
-    await waitFor(() => {
-      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-    });
-    expect(window.localStorage.getItem(ONBOARDING_TOUR_STORAGE_KEY)).toBe(
-      "skipped",
-    );
-    view.unmount();
-  });
+  it.each([
+    { label: "middle step", stepsToAdvance: 2, progressText: "3 / 6" },
+    { label: "final step", stepsToAdvance: 5, progressText: "6 / 6" },
+  ])(
+    "allows skipping directly on the $label without validation",
+    async ({ stepsToAdvance, progressText }) => {
+      const user = userEvent.setup();
+      const view = renderTourWorkbench();
 
-  it("allows skipping directly on the final step without validation", async () => {
-    const user = userEvent.setup();
-    const view = renderTourWorkbench();
-    await screen.findByRole("dialog");
-    for (let i = 0; i < 5; i++) {
-      await user.click(screen.getByRole("button", { name: "下一步" }));
-    }
-    const step6Dialog = await screen.findByRole("dialog");
-    expect(within(step6Dialog).getByText("6 / 6")).toBeInTheDocument();
-    await user.click(
-      within(step6Dialog).getByRole("button", { name: "跳过引导" }),
-    );
-    await waitFor(() => {
-      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-    });
-    expect(window.localStorage.getItem(ONBOARDING_TOUR_STORAGE_KEY)).toBe(
-      "skipped",
-    );
-    view.unmount();
-  });
+      for (let i = 0; i < stepsToAdvance; i++) {
+        const dialog = await screen.findByRole("dialog");
+        expect(within(dialog).getByText(`${i + 1} / 6`)).toBeInTheDocument();
+        await user.click(within(dialog).getByRole("button", { name: "下一步" }));
+      }
 
-  it("replays the guided tour from Settings → General even after previously skipping", async () => {
-    const user = userEvent.setup();
-    setOnboardingTourStatus("skipped");
-
-    renderFullAppRouter("/settings?tab=general");
-
-    expect(
-      await screen.findByText("基础教程与新手引导"),
-    ).toBeInTheDocument();
-    expect(screen.getByText("已跳过")).toBeInTheDocument();
-
-    await user.click(screen.getByRole("button", { name: "重新查看引导" }));
-
-    const tourDialog = await screen.findByRole("dialog");
-    expect(within(tourDialog).getByText("欢迎使用 Tuulik（风铃）")).toBeInTheDocument();
-    expect(within(tourDialog).getByText("1 / 6")).toBeInTheDocument();
-  });
+      const targetDialog = await screen.findByRole("dialog");
+      expect(await within(targetDialog).findByText(progressText)).toBeInTheDocument();
+      await user.click(within(targetDialog).getByRole("button", { name: "跳过引导" }));
+      await waitFor(() => {
+        expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+      });
+      expect(window.localStorage.getItem(ONBOARDING_TOUR_STORAGE_KEY)).toBe("skipped");
+      view.unmount();
+    },
+  );
 
   it("blocks Gmail single-key shortcuts while tour is active and auto-expands collapsed sidebar", async () => {
     const user = userEvent.setup();
@@ -319,9 +192,7 @@ describe("Onboarding Tour (driver.js)", () => {
     expect(within(step2Dialog).getByText("连接你的邮箱账号")).toBeInTheDocument();
 
     // Skip tour, collapse sidebar manually, then trigger replay -> sidebar auto-expands
-    await user.click(
-      within(step2Dialog).getByRole("button", { name: "跳过引导" }),
-    );
+    await user.click(within(step2Dialog).getByRole("button", { name: "跳过引导" }));
     await waitFor(() => {
       expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     });
@@ -329,6 +200,7 @@ describe("Onboarding Tour (driver.js)", () => {
     const toggleSidebarBtn = screen.getByRole("button", {
       name: "展开或折叠侧边栏",
     });
+
     await user.click(toggleSidebarBtn);
 
     const sidebarWrapper = document.querySelector('[data-slot="sidebar"]');
@@ -364,23 +236,17 @@ describe("Onboarding Tour (driver.js)", () => {
 
     const welcomeDialog = await screen.findByRole("dialog");
     expect(within(welcomeDialog).getByText("欢迎使用 Tuulik（风铃）")).toBeInTheDocument();
-    expect(
-      within(welcomeDialog).getByRole("button", { name: "跳过引导" }),
-    ).toBeInTheDocument();
+    expect(within(welcomeDialog).getByRole("button", { name: "跳过引导" })).toBeInTheDocument();
 
     await user.click(within(welcomeDialog).getByRole("button", { name: "下一步" }));
     const step2Dialog = await screen.findByRole("dialog");
     expect(within(step2Dialog).getByText("连接你的邮箱账号")).toBeInTheDocument();
-    expect(
-      within(step2Dialog).getByRole("button", { name: "跳过引导" }),
-    ).toBeInTheDocument();
+    expect(within(step2Dialog).getByRole("button", { name: "跳过引导" })).toBeInTheDocument();
 
     await user.click(within(step2Dialog).getByRole("button", { name: "上一步" }));
     const backDialog = await screen.findByRole("dialog");
     expect(within(backDialog).getByText("欢迎使用 Tuulik（风铃）")).toBeInTheDocument();
-    expect(
-      within(backDialog).getByRole("button", { name: "跳过引导" }),
-    ).toBeInTheDocument();
+    expect(within(backDialog).getByRole("button", { name: "跳过引导" })).toBeInTheDocument();
     strictView.unmount();
 
     // Also verify Settings -> General replay under StrictMode
@@ -390,11 +256,13 @@ describe("Onboarding Tour (driver.js)", () => {
     const rootRoute = createRootRoute({
       component: () => <Outlet />,
     });
+
     const indexRoute = createRoute({
       getParentRoute: () => rootRoute,
       path: "/",
       component: function StrictWorkbenchRoute() {
         const navigate = useNavigate();
+
         return (
           <TuulikWorkbench
             autoStartOnboardingTour={false}
@@ -405,15 +273,17 @@ describe("Onboarding Tour (driver.js)", () => {
         );
       },
     });
+
     const settingsRoute = createRoute({
       getParentRoute: () => rootRoute,
       path: "/settings",
-      validateSearch: (search: Record<string, unknown>) => ({
+      validateSearch: (search: DataRecord) => ({
         tab: parseSettingsTab(search.tab),
       }),
       component: function StrictSettingsRoute() {
         const { tab } = settingsRoute.useSearch();
         const navigate = useNavigate();
+
         return (
           <SettingsPage
             activeTab={tab}
@@ -431,6 +301,7 @@ describe("Onboarding Tour (driver.js)", () => {
         );
       },
     });
+
     const router = createRouter({
       routeTree: rootRoute.addChildren([indexRoute, settingsRoute]),
       history: createMemoryHistory({ initialEntries: ["/settings?tab=general"] }),
@@ -448,9 +319,7 @@ describe("Onboarding Tour (driver.js)", () => {
       </StrictMode>,
     );
 
-    await user.click(
-      await screen.findByRole("button", { name: "重新查看引导" }),
-    );
+    await user.click(await screen.findByRole("button", { name: "重新查看引导" }));
     const replayedDialog = await screen.findByRole("dialog");
     expect(within(replayedDialog).getByText("欢迎使用 Tuulik（风铃）")).toBeInTheDocument();
     strictRouterView.unmount();

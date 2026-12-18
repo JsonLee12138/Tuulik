@@ -23,21 +23,27 @@ function isElementAvailableForTour(selector: string): boolean {
   if (typeof document === "undefined") {
     return false;
   }
+
   const el = document.querySelector(selector);
+
   if (!(el instanceof HTMLElement) || !el.isConnected) {
     return false;
   }
+
   if (el.closest("[hidden]") !== null) {
     return false;
   }
+
   const style = window.getComputedStyle(el);
+
   return style.display !== "none" && style.visibility !== "hidden";
 }
 
 function prefersReducedMotion(): boolean {
-  if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
+  if (typeof window === "undefined" || !("matchMedia" in window)) {
     return true;
   }
+
   return window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 }
 
@@ -52,6 +58,7 @@ export function OnboardingTourController({
   const outcomeRef = useRef<TourFinishOutcome>(null);
   const launchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const hasAttemptedAutoStartRef = useRef(false);
+
   const latestStateRef = useRef({
     autoStartEnabled,
     isBlockedByModal,
@@ -78,9 +85,11 @@ export function OnboardingTourController({
   const abortActiveTour = useCallback(() => {
     clearLaunchTimer();
     const activeDriver = driverRef.current;
+
     if (!activeDriver) {
       return;
     }
+
     outcomeRef.current = "aborted";
     activeDriver.destroy();
     driverRef.current = null;
@@ -157,9 +166,9 @@ export function OnboardingTourController({
       },
     ];
 
-    const availableTargeted = targetedCandidates
-      .filter((candidate) => isElementAvailableForTour(candidate.selector))
-      .map((candidate) => candidate.step);
+    const availableTargeted = targetedCandidates.flatMap((candidate) =>
+      isElementAvailableForTour(candidate.selector) ? [candidate.step] : [],
+    );
 
     return [welcomeStep, ...availableTargeted];
   }, [t]);
@@ -167,9 +176,11 @@ export function OnboardingTourController({
   const startTourNow = useCallback(
     (forceReplay: boolean) => {
       const current = latestStateRef.current;
+
       if (current.isBlockedByModal || hasOpenModalOverlay()) {
         return;
       }
+
       if (forceReplay) {
         if (!consumeOnboardingTourReplay()) {
           return;
@@ -189,6 +200,7 @@ export function OnboardingTourController({
       }
 
       const steps = buildSteps();
+
       if (steps.length === 0) {
         return;
       }
@@ -212,9 +224,8 @@ export function OnboardingTourController({
         disableActiveInteraction: true,
         animate: !prefersReducedMotion(),
         onPopoverRender: (popover, { driver: activeDriver }) => {
-          const existingSkip = popover.wrapper.querySelectorAll(
-            '[data-tuulik-tour-skip="true"]',
-          );
+          const existingSkip = popover.wrapper.querySelectorAll('[data-tuulik-tour-skip="true"]');
+
           for (const node of existingSkip) {
             node.remove();
           }
@@ -237,8 +248,10 @@ export function OnboardingTourController({
             outcomeRef.current = "completed";
             setOnboardingTourStatus("completed");
             activeDriver.destroy();
+
             return;
           }
+
           activeDriver.moveNext();
         },
         onCloseClick: (_element, _step, { driver: activeDriver }) => {
@@ -250,11 +263,12 @@ export function OnboardingTourController({
           const recordedOutcome = outcomeRef.current;
           driverRef.current = null;
           outcomeRef.current = null;
+
           if (recordedOutcome === "aborted" || recordedOutcome !== null) {
             return;
           }
-          const resolved: OnboardingTourOutcome =
-            reason === "done" ? "completed" : "skipped";
+
+          const resolved: OnboardingTourOutcome = reason === "done" ? "completed" : "skipped";
           setOnboardingTourStatus(resolved);
         },
       });
@@ -269,23 +283,19 @@ export function OnboardingTourController({
     (forceReplay: boolean) => {
       clearLaunchTimer();
       const current = latestStateRef.current;
+
       if (current.isBlockedByModal || hasOpenModalOverlay()) {
         return;
       }
 
       const needsSidebarExpand = !current.isMobile && !current.open;
+
       if (needsSidebarExpand) {
         setOpen(true);
       }
 
       const delayMs =
-        import.meta.env.MODE === "test"
-          ? 0
-          : needsSidebarExpand
-            ? 240
-            : forceReplay
-              ? 40
-              : 240;
+        import.meta.env.MODE === "test" ? 0 : needsSidebarExpand ? 240 : forceReplay ? 40 : 240;
 
       launchTimerRef.current = setTimeout(() => {
         launchTimerRef.current = null;
@@ -315,7 +325,9 @@ export function OnboardingTourController({
         scheduleTourStart(true);
       }
     };
+
     window.addEventListener(ONBOARDING_TOUR_REPLAY_EVENT, handleReplay);
+
     return () => {
       window.removeEventListener(ONBOARDING_TOUR_REPLAY_EVENT, handleReplay);
     };
@@ -326,10 +338,13 @@ export function OnboardingTourController({
     if (isBlockedByModal) {
       return;
     }
+
     if (hasPendingOnboardingTourReplay()) {
       scheduleTourStart(true);
+
       return;
     }
+
     if (
       !hasAttemptedAutoStartRef.current &&
       autoStartEnabled &&

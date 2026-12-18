@@ -1,11 +1,6 @@
 import { MailPlusIcon } from "lucide-react";
 import { useTranslation } from "react-i18next";
-import {
-  Dialog,
-  DialogContent,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import type { AccountSummary } from "@/services/transport";
 import { AddAccountForm } from "./add-account-form";
 
@@ -15,12 +10,9 @@ export interface AddAccountDialogProps {
   onAccountCreated?: (account: AccountSummary) => void;
 }
 
-export function AddAccountDialog({
-  open,
-  onOpenChange,
-  onAccountCreated,
-}: AddAccountDialogProps) {
+export function AddAccountDialog({ open, onOpenChange, onAccountCreated }: AddAccountDialogProps) {
   const { t } = useTranslation("dialogs");
+
   // Unmount synchronously when closed so AnimatePresence never retains a password input in the DOM during exit transitions.
   if (!open) {
     return null;
@@ -36,10 +28,7 @@ export function AddAccountDialog({
           </DialogTitle>
         </DialogHeader>
 
-        <AddAccountForm
-          onClose={() => onOpenChange(false)}
-          onAccountCreated={onAccountCreated}
-        />
+        <AddAccountForm onClose={() => onOpenChange(false)} onAccountCreated={onAccountCreated} />
       </DialogContent>
     </Dialog>
   );

@@ -8,10 +8,7 @@ import {
   type KeyboardEvent,
   type RefObject,
 } from "react";
-import {
-  $convertFromMarkdownString,
-  $convertToMarkdownString,
-} from "@lexical/markdown";
+import { $convertFromMarkdownString, $convertToMarkdownString } from "@lexical/markdown";
 import { LexicalComposer } from "@lexical/react/LexicalComposer";
 import { useLexicalComposerContext } from "@lexical/react/LexicalComposerContext";
 import { ContentEditable } from "@lexical/react/LexicalContentEditable";
@@ -22,7 +19,7 @@ import { MarkdownShortcutPlugin } from "@lexical/react/LexicalMarkdownShortcutPl
 import { OnChangePlugin } from "@lexical/react/LexicalOnChangePlugin";
 import { RichTextPlugin } from "@lexical/react/LexicalRichTextPlugin";
 import { TabIndentationPlugin } from "@lexical/react/LexicalTabIndentationPlugin";
-import { $getRoot, type EditorState } from "lexical";
+import { $getRoot, type EditorState, type LexicalEditor } from "lexical";
 import { cn } from "@/lib/utils";
 import {
   EMAIL_EDITOR_THEME,
@@ -57,6 +54,7 @@ function EditableSyncPlugin({ disabled }: { disabled?: boolean }) {
 
   useEffect(() => {
     const nextEditable = !disabled;
+
     if (editor.isEditable() !== nextEditable) {
       editor.setEditable(nextEditable);
     }
@@ -79,20 +77,25 @@ function HydrateInitialMarkdownPlugin({
     if (hydratedRef.current) {
       return;
     }
+
     hydratedRef.current = true;
     const raw = initialMarkdown ?? "";
+
     if (!raw.trim()) {
       if (autoFocus) {
         editor.focus();
       }
+
       return;
     }
+
     editor.update(
       () => {
         $convertFromMarkdownString(raw, PROMPT_MARKDOWN_TRANSFORMERS);
       },
       { tag: TUULIK_HYDRATE_TAG },
     );
+
     if (autoFocus) {
       editor.focus();
     }
@@ -127,17 +130,17 @@ function PromptControllerPlugin({
     editor.getEditorState().read(() => {
       // `*_UNDERSCORE` transformers are excluded in `PROMPT_MARKDOWN_TRANSFORMERS`,
       // so escaping `_` would only corrupt literal email/domain identifiers.
-      md = $convertToMarkdownString(PROMPT_MARKDOWN_TRANSFORMERS).replace(
-        /\\_/g,
-        "_",
-      );
+      md = $convertToMarkdownString(PROMPT_MARKDOWN_TRANSFORMERS).replace(/\\_/g, "_");
+
       if (!md.trim()) {
         const plain = $getRoot().getTextContent();
+
         if (!plain.trim()) {
           md = "";
         }
       }
     });
+
     return md;
   }, [editor]);
 
@@ -145,32 +148,34 @@ function PromptControllerPlugin({
     if (!editorRef) {
       return;
     }
+
     editorRef.current = {
       getMarkdown: readMarkdown,
       focus: () => {
         editor.focus();
       },
     };
+
     return () => {
       editorRef.current = null;
     };
   }, [editor, editorRef, readMarkdown]);
 
   const handleLexicalChange = useCallback(
-    (editorState: EditorState, _editor: unknown, tags: Set<string>) => {
+    (editorState: EditorState, _editor: LexicalEditor, tags: Set<string>) => {
       if (tags.has(TUULIK_HYDRATE_TAG)) {
         return;
       }
+
       onEditRef.current?.();
+
       if (!onChangeRef.current) {
         return;
       }
+
       let md = "";
       editorState.read(() => {
-        md = $convertToMarkdownString(PROMPT_MARKDOWN_TRANSFORMERS).replace(
-          /\\_/g,
-          "_",
-        );
+        md = $convertToMarkdownString(PROMPT_MARKDOWN_TRANSFORMERS).replace(/\\_/g, "_");
       });
       onChangeRef.current(md);
     },
@@ -192,8 +197,7 @@ export const LexicalPromptEditor = memo(function LexicalPromptEditor({
   onEdit,
   onSubmitShortcut,
 }: LexicalPromptEditorProps) {
-  const [floatingAnchorElem, setFloatingAnchorElem] =
-    useState<HTMLDivElement | null>(null);
+  const [floatingAnchorElem, setFloatingAnchorElem] = useState<HTMLDivElement | null>(null);
   const [isSlashMenuOpen, setIsSlashMenuOpen] = useState(false);
   const onSubmitShortcutRef = useRef(onSubmitShortcut);
 
@@ -217,8 +221,10 @@ export const LexicalPromptEditor = memo(function LexicalPromptEditor({
     if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
       event.preventDefault();
       onSubmitShortcutRef.current?.();
+
       return;
     }
+
     if (event.key === "Escape" && isSlashMenuOpen) {
       event.stopPropagation();
     }
@@ -269,15 +275,8 @@ export const LexicalPromptEditor = memo(function LexicalPromptEditor({
             anchorElem={floatingAnchorElem}
             suppressed={isSlashMenuOpen}
           />
-          <HydrateInitialMarkdownPlugin
-            initialMarkdown={initialMarkdown}
-            autoFocus={autoFocus}
-          />
-          <PromptControllerPlugin
-            editorRef={editorRef}
-            onChange={onChange}
-            onEdit={onEdit}
-          />
+          <HydrateInitialMarkdownPlugin initialMarkdown={initialMarkdown} autoFocus={autoFocus} />
+          <PromptControllerPlugin editorRef={editorRef} onChange={onChange} onEdit={onEdit} />
         </div>
       </div>
     </LexicalComposer>

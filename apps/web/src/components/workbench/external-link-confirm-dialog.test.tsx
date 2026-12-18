@@ -1,35 +1,21 @@
-import { QueryClient } from "@tanstack/react-query";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { AppProviders } from "@/components/providers";
 import { requestExternalLinkAction } from "@/lib/external-link-preference";
 import { BrowserMockTransport, type TuulikTransport } from "@/services/transport";
 import { GlobalExternalLinkDialogHost } from "./external-link-confirm-dialog";
+import { createTestQueryClient } from "@/test/render";
 
 const STORAGE_KEY = "tuulik.externalLinkAction";
 
-function createTestQueryClient() {
-  return new QueryClient({
-    defaultOptions: {
-      queries: {
-        retry: false,
-        gcTime: 0,
-      },
-    },
-  });
-}
-
 function renderHost(transport: TuulikTransport = new BrowserMockTransport()) {
   const queryClient = createTestQueryClient();
+
   return {
     transport,
     ...render(
-      <AppProviders
-        queryClient={queryClient}
-        transport={transport}
-        defaultThemePreference="light"
-      >
+      <AppProviders queryClient={queryClient} transport={transport} defaultThemePreference="light">
         <GlobalExternalLinkDialogHost />
       </AppProviders>,
     ),
@@ -63,9 +49,7 @@ describe("GlobalExternalLinkDialogHost", () => {
       requestExternalLinkAction("https://example.com/verify?token=abc");
     });
 
-    expect(
-      await screen.findByText("https://example.com/verify?token=abc"),
-    ).toBeInTheDocument();
+    expect(await screen.findByText("https://example.com/verify?token=abc")).toBeInTheDocument();
 
     const checkbox = screen.getByRole("checkbox");
     expect(checkbox).not.toBeChecked();
@@ -75,9 +59,7 @@ describe("GlobalExternalLinkDialogHost", () => {
     await user.click(screen.getByRole("button", { name: /^取消$|^Cancel$/ }));
 
     await waitFor(() => {
-      expect(
-        screen.queryByText("https://example.com/verify?token=abc"),
-      ).not.toBeInTheDocument();
+      expect(screen.queryByText("https://example.com/verify?token=abc")).not.toBeInTheDocument();
     });
     expect(openSpy).not.toHaveBeenCalled();
     expect(writeText).not.toHaveBeenCalled();
@@ -101,9 +83,7 @@ describe("GlobalExternalLinkDialogHost", () => {
 
     await screen.findByText("https://example.com/copy-me");
     await user.click(screen.getByRole("checkbox"));
-    await user.click(
-      screen.getByRole("button", { name: /复制链接|Copy link/ }),
-    );
+    await user.click(screen.getByRole("button", { name: /复制链接|Copy link/ }));
 
     await waitFor(() => {
       expect(writeText).toHaveBeenCalledWith("https://example.com/copy-me");
@@ -156,9 +136,7 @@ describe("GlobalExternalLinkDialogHost", () => {
   it("skips dialog and falls back to transport.copyExternalUrl when navigator clipboard rejects under 'copy' preference", async () => {
     window.localStorage.setItem(STORAGE_KEY, "copy");
     const transport = new BrowserMockTransport();
-    const copyFallbackSpy = vi
-      .spyOn(transport, "copyExternalUrl")
-      .mockResolvedValue(undefined);
+    const copyFallbackSpy = vi.spyOn(transport, "copyExternalUrl").mockResolvedValue(undefined);
     const writeText = vi.fn().mockRejectedValue(new Error("not focused"));
     Object.defineProperty(navigator, "clipboard", {
       configurable: true,
@@ -172,12 +150,8 @@ describe("GlobalExternalLinkDialogHost", () => {
     });
 
     await waitFor(() => {
-      expect(copyFallbackSpy).toHaveBeenCalledWith(
-        "https://example.com/direct-copy",
-      );
+      expect(copyFallbackSpy).toHaveBeenCalledWith("https://example.com/direct-copy");
     });
-    expect(
-      screen.queryByRole("button", { name: /复制链接|Copy link/ }),
-    ).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /复制链接|Copy link/ })).not.toBeInTheDocument();
   });
 });

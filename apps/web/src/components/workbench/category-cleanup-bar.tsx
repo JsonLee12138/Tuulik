@@ -7,11 +7,7 @@ import {
   Trash2Icon,
   XIcon,
 } from "@animateicons/react/lucide";
-import {
-  ChevronDownIcon,
-  ChevronUpIcon,
-  Loader2Icon,
-} from "lucide-react";
+import { ChevronDownIcon, ChevronUpIcon, Loader2Icon } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -20,11 +16,7 @@ import { useAnimatedIcon } from "@/hooks/use-animated-icon";
 import { getLocalizedCategoryName } from "@/lib/i18n-labels";
 import { handleRadioGroupKeyDown } from "@/lib/radiogroup-key";
 import { cn } from "@/lib/utils";
-import type {
-  AccountSummary,
-  CategorySummary,
-  CleanupAction,
-} from "@/services/transport";
+import type { AccountSummary, CategorySummary, CleanupAction } from "@/services/transport";
 import type { CleanupPlanRequest } from "./confirm-cleanup-dialog";
 import { UnsubscribeResultBanner } from "./unsubscribe-result-banner";
 import { useTargetUnsubscribe } from "./use-target-unsubscribe";
@@ -33,11 +25,7 @@ type ReadFilterState = "all" | "unread" | "read";
 
 const OLDER_THAN_VALUES: ReadonlyArray<number | null> = [null, 7, 30, 90];
 
-const READ_FILTER_VALUES: ReadonlyArray<ReadFilterState> = [
-  "all",
-  "unread",
-  "read",
-];
+const READ_FILTER_VALUES: ReadonlyArray<ReadFilterState> = ["all", "unread", "read"];
 
 export interface CategoryCleanupBarProps {
   activeAccount: AccountSummary | null;
@@ -70,9 +58,7 @@ export function CategoryCleanupBar({
   const [senderEmail, setSenderEmail] = useState("");
 
   const targetUnsubscribeId =
-    selectedIds.size === 1
-      ? (Array.from(selectedIds)[0] ?? null)
-      : activeMessageId;
+    selectedIds.size === 1 ? (Array.from(selectedIds)[0] ?? null) : activeMessageId;
 
   const {
     result: unsubResult,
@@ -91,16 +77,14 @@ export function CategoryCleanupBar({
 
   const hasManualSelection = selectedIds.size > 0;
   const trimmedSender = senderEmail.trim();
+
   const hasCleanupFilters = Boolean(
     olderThanDays !== null || readFilter !== "all" || trimmedSender.length > 0,
   );
 
   const olderThanOptions = OLDER_THAN_VALUES.map((value) => ({
     value,
-    label:
-      value === null
-        ? t("cleanupBar.allTime")
-        : t("cleanupBar.daysAgo", { days: value }),
+    label: value === null ? t("cleanupBar.allTime") : t("cleanupBar.daysAgo", { days: value }),
   }));
 
   const readFilterOptions: ReadonlyArray<{
@@ -127,13 +111,13 @@ export function CategoryCleanupBar({
 
   const categoryId = activeCategory?.id?.trim() ?? "";
   const canTriggerCleanup = selectedIds.size > 0 || categoryId.length > 0;
+
   const localizedCategoryName = activeCategory
     ? getLocalizedCategoryName(activeCategory.id, activeCategory.name)
     : null;
+
   const scopeTitle =
-    localizedCategoryName ??
-    activeAccount?.displayName ??
-    t("cleanupBar.noCategorySelected");
+    localizedCategoryName ?? activeAccount?.displayName ?? t("cleanupBar.noCategorySelected");
 
   const triggerCleanup = (action: CleanupAction) => {
     if (selectedIds.size > 0) {
@@ -147,6 +131,7 @@ export function CategoryCleanupBar({
           count: selectedIds.size,
         }),
       });
+
       return;
     }
 
@@ -190,11 +175,7 @@ export function CategoryCleanupBar({
             {...filterIcon.triggerProps}
             className="h-6.5 gap-1 px-2 text-[11px] font-medium"
           >
-            <FilterIcon
-              size={12}
-              className="size-3 shrink-0"
-              {...filterIcon.iconProps}
-            />
+            <FilterIcon size={12} className="size-3 shrink-0" {...filterIcon.iconProps} />
             <span>{t("cleanupBar.toggleButton")}</span>
             {expanded ? (
               <ChevronUpIcon className="size-3 shrink-0" aria-hidden="true" />
@@ -215,13 +196,14 @@ export function CategoryCleanupBar({
           )}
           {readFilter !== "all" && (
             <Badge variant="outline" className="h-5 rounded-sm px-1.5 text-[10px]">
-              {readFilter === "unread"
-                ? t("cleanupBar.readUnread")
-                : t("cleanupBar.readRead")}
+              {readFilter === "unread" ? t("cleanupBar.readUnread") : t("cleanupBar.readRead")}
             </Badge>
           )}
           {trimmedSender.length > 0 && (
-            <Badge variant="outline" className="h-5 max-w-36 truncate rounded-sm px-1.5 text-[10px]">
+            <Badge
+              variant="outline"
+              className="h-5 max-w-36 truncate rounded-sm px-1.5 text-[10px]"
+            >
               {t("cleanupBar.senderBadge", { sender: trimmedSender })}
             </Badge>
           )}
@@ -237,11 +219,7 @@ export function CategoryCleanupBar({
             {...previewTrashIcon.triggerProps}
             className="h-6.5 gap-1 px-2 text-[11px]"
           >
-            <Trash2Icon
-              size={12}
-              className="size-3"
-              {...previewTrashIcon.iconProps}
-            />
+            <Trash2Icon size={12} className="size-3" {...previewTrashIcon.iconProps} />
             <span>{t("cleanupBar.previewCleanup")}</span>
           </Button>
         </div>
@@ -263,10 +241,7 @@ export function CategoryCleanupBar({
           {/* Time & Read filters + Sender filter */}
           <fieldset
             disabled={hasManualSelection}
-            className={cn(
-              "m-0 space-y-2 border-0 p-0",
-              hasManualSelection && "opacity-60",
-            )}
+            className={cn("m-0 space-y-2 border-0 p-0", hasManualSelection && "opacity-60")}
           >
             <div className="flex flex-wrap items-center gap-2">
               <div
@@ -276,6 +251,7 @@ export function CategoryCleanupBar({
                   if (hasManualSelection) {
                     return;
                   }
+
                   handleRadioGroupKeyDown(
                     event,
                     OLDER_THAN_VALUES,
@@ -287,9 +263,11 @@ export function CategoryCleanupBar({
               >
                 {olderThanOptions.map((opt, index) => {
                   const isSelected = olderThanDays === opt.value;
+
                   const activeIndex = olderThanOptions.findIndex(
                     (item) => item.value === olderThanDays,
                   );
+
                   return (
                     <button
                       key={String(opt.value)}
@@ -297,9 +275,7 @@ export function CategoryCleanupBar({
                       role="radio"
                       aria-checked={isSelected}
                       disabled={hasManualSelection}
-                      tabIndex={
-                        index === (activeIndex >= 0 ? activeIndex : 0) ? 0 : -1
-                      }
+                      tabIndex={index === (activeIndex >= 0 ? activeIndex : 0) ? 0 : -1}
                       onClick={() => {
                         if (!hasManualSelection) {
                           setOlderThanDays(opt.value);
@@ -325,6 +301,7 @@ export function CategoryCleanupBar({
                   if (hasManualSelection) {
                     return;
                   }
+
                   handleRadioGroupKeyDown(
                     event,
                     READ_FILTER_VALUES,
@@ -336,9 +313,11 @@ export function CategoryCleanupBar({
               >
                 {readFilterOptions.map((opt, index) => {
                   const isSelected = readFilter === opt.value;
+
                   const activeIndex = readFilterOptions.findIndex(
                     (item) => item.value === readFilter,
                   );
+
                   return (
                     <button
                       key={opt.value}
@@ -347,9 +326,7 @@ export function CategoryCleanupBar({
                       aria-label={opt.ariaLabel}
                       aria-checked={isSelected}
                       disabled={hasManualSelection}
-                      tabIndex={
-                        index === (activeIndex >= 0 ? activeIndex : 0) ? 0 : -1
-                      }
+                      tabIndex={index === (activeIndex >= 0 ? activeIndex : 0) ? 0 : -1}
                       onClick={() => {
                         if (!hasManualSelection) {
                           setReadFilter(opt.value);
@@ -399,9 +376,7 @@ export function CategoryCleanupBar({
                     >
                       <XIcon size={12} className="size-3" {...clearSenderIcon.iconProps} />
                     </TooltipTrigger>
-                    <TooltipContent side="top">
-                      {t("cleanupBar.clearSender")}
-                    </TooltipContent>
+                    <TooltipContent side="top">{t("cleanupBar.clearSender")}</TooltipContent>
                   </Tooltip>
                 )}
               </div>
@@ -439,11 +414,7 @@ export function CategoryCleanupBar({
                 {...batchArchiveIcon.triggerProps}
                 className="h-7 gap-1 px-2 text-[11px]"
               >
-                <ArchiveIcon
-                  size={12}
-                  className="size-3"
-                  {...batchArchiveIcon.iconProps}
-                />
+                <ArchiveIcon size={12} className="size-3" {...batchArchiveIcon.iconProps} />
                 <span>{t("cleanupBar.batchArchive")}</span>
               </Button>
               <Button
@@ -455,11 +426,7 @@ export function CategoryCleanupBar({
                 {...batchTrashIcon.triggerProps}
                 className="h-7 gap-1 px-2 text-[11px]"
               >
-                <Trash2Icon
-                  size={12}
-                  className="size-3"
-                  {...batchTrashIcon.iconProps}
-                />
+                <Trash2Icon size={12} className="size-3" {...batchTrashIcon.iconProps} />
                 <span>{t("cleanupBar.batchTrash")}</span>
               </Button>
               <Button
@@ -471,11 +438,7 @@ export function CategoryCleanupBar({
                 {...batchExpungeIcon.triggerProps}
                 className="h-7 gap-1 border-destructive/30 px-2 text-[11px] text-destructive hover:bg-destructive/10 hover:text-destructive"
               >
-                <Trash2Icon
-                  size={12}
-                  className="size-3"
-                  {...batchExpungeIcon.iconProps}
-                />
+                <Trash2Icon size={12} className="size-3" {...batchExpungeIcon.iconProps} />
                 <span>{t("cleanupBar.batchExpunge")}</span>
               </Button>
               <Button
@@ -490,11 +453,7 @@ export function CategoryCleanupBar({
                 {isUnsubscribing ? (
                   <Loader2Icon className="size-3 animate-spin" aria-hidden="true" />
                 ) : (
-                  <BellOffIcon
-                    size={12}
-                    className="size-3"
-                    {...batchUnsubIcon.iconProps}
-                  />
+                  <BellOffIcon size={12} className="size-3" {...batchUnsubIcon.iconProps} />
                 )}
                 <span>{t("cleanupBar.quickUnsubscribe")}</span>
               </Button>

@@ -86,6 +86,7 @@ function matchesKeyword(haystack: string, keyword: string): boolean {
   if (!keyword) {
     return true;
   }
+
   return haystack.toLowerCase().includes(keyword);
 }
 
@@ -117,20 +118,19 @@ export function CommandPalette({
   const trimmedDebounced = debouncedQuery.trim();
   const normalizedKeyword = trimmedInput.toLowerCase();
 
-  const searchQuery = useSearchMessages(
-    { query: trimmedDebounced, limit: 12 },
-    open,
-  );
+  const searchQuery = useSearchMessages({ query: trimmedDebounced, limit: 12 }, open);
 
   const handleOpenChange = (nextOpen: boolean) => {
     if (!nextOpen) {
       setSearchValue("");
     }
+
     onOpenChange(nextOpen);
   };
 
   useEffect(() => {
     const tauriMode = isTauriRuntime();
+
     if (!tauriMode) {
       const handleKeyDown = (event: KeyboardEvent) => {
         if (
@@ -142,15 +142,20 @@ export function CommandPalette({
         ) {
           return;
         }
+
         if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
           event.preventDefault();
+
           if (open) {
             setSearchValue("");
           }
+
           onOpenChange(!open);
         }
       };
+
       window.addEventListener("keydown", handleKeyDown);
+
       return () => window.removeEventListener("keydown", handleKeyDown);
     }
 
@@ -160,6 +165,7 @@ export function CommandPalette({
       if (open) {
         setSearchValue("");
       }
+
       onOpenChange(!open);
     })
       .then((fn) => {
@@ -209,9 +215,7 @@ export function CommandPalette({
       label: t("dialogs:commandPalette.commands.unified"),
       keywords: "全部邮件 all mail inbox",
       shortcut: "All Mail",
-      icon: (iconProps) => (
-        <InboxIcon {...iconProps} size={16} className="size-4 shrink-0" />
-      ),
+      icon: (iconProps) => <InboxIcon {...iconProps} size={16} className="size-4 shrink-0" />,
       onSelect: () => onSelectFolderScope("inbox", null),
     },
     {
@@ -251,9 +255,7 @@ export function CommandPalette({
       label: t("dialogs:commandPalette.commands.aiRouting"),
       keywords: "ai 引擎 规则蒸馏 laya routing 测速",
       shortcut: "L0/L1/L2",
-      icon: (iconProps) => (
-        <CpuIcon {...iconProps} size={16} className="size-4 shrink-0" />
-      ),
+      icon: (iconProps) => <CpuIcon {...iconProps} size={16} className="size-4 shrink-0" />,
       onSelect: onOpenAiRouting,
     },
     ...(onOpenAnalytics
@@ -303,9 +305,7 @@ export function CommandPalette({
       label: t("dialogs:commandPalette.commands.settings"),
       keywords: "设置 凭据管理 密钥 settings credentials",
       shortcut: "Settings",
-      icon: (iconProps) => (
-        <KeyRoundIcon {...iconProps} size={16} className="size-4 shrink-0" />
-      ),
+      icon: (iconProps) => <KeyRoundIcon {...iconProps} size={16} className="size-4 shrink-0" />,
       onSelect: onOpenSettings,
     },
   ];
@@ -323,6 +323,7 @@ export function CommandPalette({
 
   const filteredCategories = categories.filter((category) => {
     const localized = getLocalizedCategoryName(category.id, category.name);
+
     return matchesKeyword(
       `${localized} ${category.name} ${category.defaultUrgency}`,
       normalizedKeyword,
@@ -333,6 +334,7 @@ export function CommandPalette({
     "切换为浅色主题 切换为深色主题 主题 明暗 theme dark light",
     normalizedKeyword,
   );
+
   const showBatchCommand = matchesKeyword(
     "进入批量选择模式 退出批量选择模式 批量 batch",
     normalizedKeyword,
@@ -341,13 +343,16 @@ export function CommandPalette({
   const isSearching =
     trimmedInput.length > 0 &&
     (trimmedInput !== trimmedDebounced || searchQuery.isPending || searchQuery.isFetching);
+
   const searchHits = trimmedDebounced.length > 0 ? (searchQuery.data ?? []) : [];
+
   const hasAnyStaticMatches =
     quickCommands.length > 0 ||
     filteredAccounts.length > 0 ||
     filteredCategories.length > 0 ||
     showThemeCommand ||
     showBatchCommand;
+
   const showEmptyAll =
     trimmedInput.length > 0 &&
     !isSearching &&
@@ -379,9 +384,7 @@ export function CommandPalette({
                   className="flex items-center gap-2 px-2 py-4 text-xs text-muted-foreground"
                 >
                   <Loader2Icon className="size-3.5 animate-spin" aria-hidden="true" />
-                  <span>
-                    {t("dialogs:commandPalette.searching", { query: trimmedInput })}
-                  </span>
+                  <span>{t("dialogs:commandPalette.searching", { query: trimmedInput })}</span>
                 </div>
               ) : searchQuery.error ? (
                 <div
@@ -407,32 +410,30 @@ export function CommandPalette({
               ) : searchHits.length > 0 ? (
                 searchHits.map((hit) => {
                   const category = categoriesById.get(hit.categoryId);
-                  const categoryLabel = getLocalizedCategoryName(
-                    hit.categoryId,
-                    category?.name,
-                  );
+                  const categoryLabel = getLocalizedCategoryName(hit.categoryId, category?.name);
                   const urgency = getUrgencyMeta(hit.urgency);
+
                   return (
                     <CommandItem
                       key={hit.id}
                       value={`search-hit-${hit.id}`}
                       icon={
-                        !hit.isRead
-                          ? (
-                              <span className="mt-1 flex shrink-0 items-center">
-                                <span
-                                  aria-label={t("dialogs:commandPalette.unreadDotLabel")}
-                                  className="size-1.5 rounded-full bg-foreground"
-                                />
-                              </span>
-                            )
-                          : (iconProps) => (
-                              <SearchIcon
-                                {...iconProps}
-                                size={14}
-                                className="mt-0.5 size-3.5 shrink-0 text-muted-foreground"
-                              />
-                            )
+                        !hit.isRead ? (
+                          <span className="mt-1 flex shrink-0 items-center">
+                            <span
+                              aria-label={t("dialogs:commandPalette.unreadDotLabel")}
+                              className="size-1.5 rounded-full bg-foreground"
+                            />
+                          </span>
+                        ) : (
+                          (iconProps) => (
+                            <SearchIcon
+                              {...iconProps}
+                              size={14}
+                              className="mt-0.5 size-3.5 shrink-0 text-muted-foreground"
+                            />
+                          )
+                        )
                       }
                       onSelect={() => runAndClose(() => onSelectSearchHit(hit))}
                       className="flex items-start gap-2.5 py-2"
@@ -454,9 +455,7 @@ export function CommandPalette({
                           <span className="truncate">{hit.snippet}</span>
                         </div>
                         <div className="mt-0.5 flex items-center gap-1.5">
-                          <span className="text-[10px] text-muted-foreground">
-                            {categoryLabel}
-                          </span>
+                          <span className="text-[10px] text-muted-foreground">{categoryLabel}</span>
                           <Badge
                             variant="outline"
                             className={cn(
@@ -508,14 +507,10 @@ export function CommandPalette({
                     icon={(iconProps) => (
                       <MailIcon {...iconProps} size={16} className="size-4 shrink-0" />
                     )}
-                    onSelect={() =>
-                      runAndClose(() => onSelectFolderScope("inbox", account.id))
-                    }
+                    onSelect={() => runAndClose(() => onSelectFolderScope("inbox", account.id))}
                   >
                     <span className="truncate">{account.displayName}</span>
-                    <span className="truncate text-xs text-muted-foreground">
-                      {account.email}
-                    </span>
+                    <span className="truncate text-xs text-muted-foreground">{account.email}</span>
                     <CommandShortcut>
                       {t("dialogs:commandPalette.accountUnread", {
                         count: account.unreadCount,
@@ -540,9 +535,7 @@ export function CommandPalette({
                     )}
                     onSelect={() => runAndClose(() => onSelectCategory(category.id))}
                   >
-                    <span>
-                      {getLocalizedCategoryName(category.id, category.name)}
-                    </span>
+                    <span>{getLocalizedCategoryName(category.id, category.name)}</span>
                     <CommandShortcut>
                       {getUrgencyMeta(category.defaultUrgency).shortLabel}
                     </CommandShortcut>

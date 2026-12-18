@@ -1,7 +1,6 @@
-import { QueryClient } from "@tanstack/react-query";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { AppProviders } from "@/components/providers";
 import { BrowserMockTransport } from "@/services/transport";
 import { TuulikWorkbench } from "./tuulik-workbench";
@@ -11,17 +10,7 @@ import {
   MESSAGE_LIST_MIN_WIDTH_PX,
   MESSAGE_LIST_WIDTH_STORAGE_KEY,
 } from "./workbench-split-layout";
-
-function createTestQueryClient() {
-  return new QueryClient({
-    defaultOptions: {
-      queries: {
-        retry: false,
-        gcTime: 0,
-      },
-    },
-  });
-}
+import { createTestQueryClient } from "@/test/render";
 
 function mockMatchMediaForWidth(width: number) {
   const isMobile = width < 768;
@@ -88,23 +77,17 @@ describe("SidebarNav desktop collapsible icon rail vs mobile offcanvas drawer", 
     const nav = screen.getByRole("navigation", { name: "Tuulik 导航栏" });
 
     // Primary labels stay in the accessibility tree via sr-only for all 5 root folders + add account
-    expect(
-      within(nav).getByRole("button", { name: /^全部邮件/ }),
-    ).toBeInTheDocument();
+    expect(within(nav).getByRole("button", { name: /^全部邮件/ })).toBeInTheDocument();
     expect(within(nav).getByRole("button", { name: /^已加星标/ })).toBeInTheDocument();
     expect(within(nav).getByRole("button", { name: /^已归档/ })).toBeInTheDocument();
     expect(within(nav).getByRole("button", { name: /^垃圾信箱/ })).toBeInTheDocument();
     expect(within(nav).getByRole("button", { name: /^回收站/ })).toBeInTheDocument();
-    expect(
-      within(nav).getByRole("button", { name: /添加账号/ }),
-    ).toBeInTheDocument();
+    expect(within(nav).getByRole("button", { name: /添加账号/ })).toBeInTheDocument();
 
     // Collapsed icon rail hides sub-menus and accordion chevron toggles
     expect(nav.querySelector("[data-folder-sub]")).toBeNull();
     expect(nav.querySelector("[data-folder-toggle]")).toBeNull();
-    expect(
-      within(nav).getByRole("button", { name: /配置风铃通知策略/ }),
-    ).toBeInTheDocument();
+    expect(within(nav).getByRole("button", { name: /配置风铃通知策略/ })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /^待审批$/ })).toBeNull();
     expect(screen.queryByRole("button", { name: /AI 引擎与规则蒸馏/ })).toBeNull();
     expect(screen.queryByRole("button", { name: /规则与 AI 记忆/ })).toBeNull();
@@ -116,9 +99,7 @@ describe("SidebarNav desktop collapsible icon rail vs mobile offcanvas drawer", 
 
     // Clicking collapsed icon-rail folder switches active folder
     await user.click(within(nav).getByRole("button", { name: /^已归档/ }));
-    expect(
-      await screen.findByRole("heading", { level: 1, name: "已归档" }),
-    ).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { level: 1, name: "已归档" })).toBeInTheDocument();
 
     // Clicking collapsed Settings icon navigates to /settings?tab=general
     await user.click(screen.getByRole("button", { name: /^设置$/ }));
@@ -129,9 +110,7 @@ describe("SidebarNav desktop collapsible icon rail vs mobile offcanvas drawer", 
     expect(sidebarSlot).toHaveAttribute("data-state", "expanded");
     expect(screen.queryByText("凭据 · 策略")).not.toBeInTheDocument();
     expect(screen.queryByText("Review")).not.toBeInTheDocument();
-    expect(
-      screen.getByRole("button", { name: "新增 AI 分类" }),
-    ).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "新增 AI 分类" })).toBeInTheDocument();
   });
 
   it("keeps mobile sidebar as an offcanvas Sheet drawer rather than desktop icon rail", async () => {
@@ -160,14 +139,18 @@ describe("SidebarNav desktop collapsible icon rail vs mobile offcanvas drawer", 
 
     // Opening mobile drawer mounts Sheet with data-mobile="true"
     await user.click(screen.getByRole("button", { name: "展开或折叠侧边栏" }));
+
     const mobileSheet = await waitFor(() => {
       const el = document.querySelector('[data-mobile="true"]');
-      expect(el).not.toBeNull();
-      return el as HTMLElement;
+
+      if (!(el instanceof HTMLElement)) {
+        throw new Error("Expected mobile sheet element");
+      }
+
+      return el;
     });
-    expect(
-      within(mobileSheet).getByRole("button", { name: /^已加星标/ }),
-    ).toBeInTheDocument();
+
+    expect(within(mobileSheet).getByRole("button", { name: /^已加星标/ })).toBeInTheDocument();
   });
 
   it("keeps middle message list column width fixed across sidebar collapse/expand and supports dragging split handle", async () => {
@@ -273,21 +256,20 @@ describe("SidebarNav desktop collapsible icon rail vs mobile offcanvas drawer", 
 
     await user.click(screen.getByRole("button", { name: "展开或折叠侧边栏" }));
     const nav = screen.getByRole("navigation", { name: "Tuulik 导航栏" });
+
     const categoryBtn = await within(nav).findByRole("button", {
       name: /核心工作往来/,
     });
 
     fireEvent.contextMenu(categoryBtn);
+
     const editMenuItem = await screen.findByRole("menuitem", {
       name: "编辑当前分类",
     });
-    expect(
-      screen.getByRole("menuitem", { name: "删除当前分类" }),
-    ).toBeInTheDocument();
+
+    expect(screen.getByRole("menuitem", { name: "删除当前分类" })).toBeInTheDocument();
 
     await user.click(editMenuItem);
-    expect(
-      await screen.findByRole("dialog", { name: /编辑 AI 分类/ }),
-    ).toBeInTheDocument();
+    expect(await screen.findByRole("dialog", { name: /编辑 AI 分类/ })).toBeInTheDocument();
   });
 });

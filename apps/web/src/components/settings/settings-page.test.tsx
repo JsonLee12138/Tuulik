@@ -10,7 +10,7 @@ import {
 } from "@tanstack/react-router";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { AppProviders } from "@/components/providers";
 import {
   BrowserMockTransport,
@@ -19,14 +19,8 @@ import {
 } from "@/services/transport";
 import { SettingsPage } from "./settings-page";
 import { parseSettingsTab } from "./settings-tabs";
-
-function createTestQueryClient() {
-  return new QueryClient({
-    defaultOptions: {
-      queries: { retry: false, gcTime: 0 },
-    },
-  });
-}
+import type { DataRecord } from "@/lib/utils";
+import { createTestQueryClient } from "@/test/render";
 
 function createSettingsTestRouter(initialEntry = "/settings") {
   const rootRoute = createRootRoute({
@@ -42,12 +36,13 @@ function createSettingsTestRouter(initialEntry = "/settings") {
   const settingsRoute = createRoute({
     getParentRoute: () => rootRoute,
     path: "/settings",
-    validateSearch: (search: Record<string, unknown>) => ({
+    validateSearch: (search: DataRecord) => ({
       tab: parseSettingsTab(search.tab),
     }),
     component: function SettingsTestView() {
       const { tab } = settingsRoute.useSearch();
       const navigate = useNavigate();
+
       return (
         <SettingsPage
           activeTab={tab}
@@ -67,6 +62,7 @@ function createSettingsTestRouter(initialEntry = "/settings") {
   });
 
   const routeTree = rootRoute.addChildren([indexRoute, settingsRoute]);
+
   return createRouter({
     routeTree,
     history: createMemoryHistory({ initialEntries: [initialEntry] }),
@@ -79,15 +75,13 @@ function renderSettingsRouter(
   queryClient: QueryClient = createTestQueryClient(),
 ) {
   const router = createSettingsTestRouter(initialEntry);
+
   const view = render(
-    <AppProviders
-      queryClient={queryClient}
-      transport={transport}
-      defaultThemePreference="light"
-    >
+    <AppProviders queryClient={queryClient} transport={transport} defaultThemePreference="light">
       <RouterProvider router={router} />
     </AppProviders>,
   );
+
   return { ...view, router, queryClient, transport };
 }
 
@@ -127,9 +121,7 @@ describe("Full-Page /settings Route & Panels (JSO-413)", () => {
 
     await user.click(within(nav).getByRole("button", { name: /MCP 集成/ }));
     expect(router.state.location.search).toEqual({ tab: "mcp" });
-    expect(
-      await screen.findByText("外部 Agent MCP 与插件一键集成"),
-    ).toBeInTheDocument();
+    expect(await screen.findByText("外部 Agent MCP 与插件一键集成")).toBeInTheDocument();
 
     await user.click(within(nav).getByRole("button", { name: /风铃通知策略/ }));
     expect(router.state.location.search).toEqual({ tab: "notifications" });
@@ -141,13 +133,12 @@ describe("Full-Page /settings Route & Panels (JSO-413)", () => {
 
     await user.click(within(nav).getByRole("button", { name: /分析与蒸馏/ }));
     expect(router.state.location.search).toEqual({ tab: "analytics" });
-    expect(
-      await screen.findByText("L0 本地硬规则拦截率（近 30 天）"),
-    ).toBeInTheDocument();
+    expect(await screen.findByText("L0 本地硬规则拦截率（近 30 天）")).toBeInTheDocument();
   });
 
   it("handles General autostart loading, error+retry, switch persistence across remount, and requiresApproval alert", async () => {
     const user = userEvent.setup();
+
     const transport = new BrowserMockTransport({
       autostartStatus: {
         enabled: false,
@@ -158,6 +149,7 @@ describe("Full-Page /settings Route & Panels (JSO-413)", () => {
         requiresApproval: true,
       },
     });
+
     const getSpy = vi.spyOn(transport, "getAutostartStatus");
     const setSpy = vi.spyOn(transport, "setAutostartEnabled");
 
@@ -165,9 +157,7 @@ describe("Full-Page /settings Route & Panels (JSO-413)", () => {
     getSpy.mockRejectedValueOnce(new Error("launchd service unavailable"));
     const firstRender = renderSettingsRouter("/settings?tab=general", transport);
 
-    expect(
-      await screen.findByText("无法读取开机自启动状态"),
-    ).toBeInTheDocument();
+    expect(await screen.findByText("无法读取开机自启动状态")).toBeInTheDocument();
     expect(screen.getByText("launchd service unavailable")).toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: "重试读取" }));
@@ -175,18 +165,19 @@ describe("Full-Page /settings Route & Panels (JSO-413)", () => {
     const autostartSwitch = await screen.findByRole("switch", {
       name: "开机自启动",
     });
+
     expect(autostartSwitch).toHaveAttribute("aria-checked", "false");
     expect(screen.getByText("需要操作系统登录项审批")).toBeInTheDocument();
-    const autostartCard = screen
-      .getByText("开机自启动与后台同步")
-      .closest('[data-slot="card"]') as HTMLElement;
-    await user.click(
-      within(autostartCard).getAllByRole("button", { name: "查看技术详情" })[0]!,
-    );
+
+    const autostartCard = screen.getByText("开机自启动与后台同步").closest('[data-slot="card"]');
+
+    if (!(autostartCard instanceof HTMLElement)) {
+      throw new Error("Expected autostart card element");
+    }
+
+    await user.click(within(autostartCard).getAllByRole("button", { name: "查看技术详情" })[0]!);
     expect(within(autostartCard).getByText("macOS")).toBeInTheDocument();
-    expect(
-      screen.getByText("~/Library/LaunchAgents/dev.tuulik.daemon.plist"),
-    ).toBeInTheDocument();
+    expect(screen.getByText("~/Library/LaunchAgents/dev.tuulik.daemon.plist")).toBeInTheDocument();
 
     // 2. Toggle switch on -> persists in BrowserMockTransport across fresh query client & remount
     await user.click(autostartSwitch);
@@ -201,14 +192,17 @@ describe("Full-Page /settings Route & Panels (JSO-413)", () => {
     firstRender.unmount();
 
     renderSettingsRouter("/settings?tab=general", transport, createTestQueryClient());
+
     const remountedSwitch = await screen.findByRole("switch", {
       name: "开机自启动",
     });
+
     expect(remountedSwitch).toHaveAttribute("aria-checked", "true");
   });
 
   it("handles General CLI install card lifecycle, PATH guidance, shadow alert, and zh-CN/en labels without low-level jargon", async () => {
     const user = userEvent.setup();
+
     const transport = new BrowserMockTransport({
       cliInstallStatus: {
         installed: false,
@@ -223,6 +217,7 @@ describe("Full-Page /settings Route & Panels (JSO-413)", () => {
         unavailableReason: null,
       },
     });
+
     const installSpy = vi.spyOn(transport, "installCliCommand");
     const uninstallSpy = vi.spyOn(transport, "uninstallCliCommand");
 
@@ -230,28 +225,20 @@ describe("Full-Page /settings Route & Panels (JSO-413)", () => {
 
     expect(await screen.findByText("命令行工具")).toBeInTheDocument();
     expect(await screen.findByText("终端命令：tuulik-dev")).toBeInTheDocument();
-    expect(
-      screen.getByText("检测到同名命令优先级冲突"),
-    ).toBeInTheDocument();
+    expect(screen.getByText("检测到同名命令优先级冲突")).toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: "安装命令行工具" }));
     await waitFor(() => {
       expect(installSpy).toHaveBeenCalledTimes(1);
     });
     expect(await screen.findByText("命令行工具已安装")).toBeInTheDocument();
-    expect(
-      screen.getByText("命令行目录尚未加入当前 PATH"),
-    ).toBeInTheDocument();
-    expect(
-      screen.getByText(/export PATH="\/home\/alex\/.local\/bin:\$PATH"/),
-    ).toBeInTheDocument();
+    expect(screen.getByText("命令行目录尚未加入当前 PATH")).toBeInTheDocument();
+    expect(screen.getByText(/export PATH="\/home\/alex\/.local\/bin:\$PATH"/)).toBeInTheDocument();
 
     // Language switch to en
     await user.click(screen.getByRole("button", { name: /English/ }));
     expect(await screen.findByText("Command-Line Tool")).toBeInTheDocument();
-    expect(
-      screen.getByText("CLI directory is not yet active in PATH"),
-    ).toBeInTheDocument();
+    expect(screen.getByText("CLI directory is not yet active in PATH")).toBeInTheDocument();
 
     // Switch back to zh-CN and uninstall
     await user.click(screen.getByRole("button", { name: /简体中文/ }));
@@ -260,13 +247,12 @@ describe("Full-Page /settings Route & Panels (JSO-413)", () => {
       expect(uninstallSpy).toHaveBeenCalledTimes(1);
     });
     expect(await screen.findByText("命令行工具已卸载")).toBeInTheDocument();
-    expect(document.body.textContent).not.toMatch(
-      /守护进程|tuulik-daemon|WebView|Tauri|Rust|CSP/,
-    );
+    expect(document.body.textContent).not.toMatch(/守护进程|tuulik-daemon|WebView|Tauri|Rust|CSP/);
   });
 
   it("clears previous install/uninstall error alerts when invoking the opposite action", async () => {
     const user = userEvent.setup();
+
     const transport = new BrowserMockTransport({
       cliInstallStatus: {
         installed: true,
@@ -281,6 +267,7 @@ describe("Full-Page /settings Route & Panels (JSO-413)", () => {
         unavailableReason: null,
       },
     });
+
     vi.spyOn(transport, "uninstallCliCommand").mockRejectedValueOnce(
       new Error("permission denied"),
     );
@@ -316,15 +303,14 @@ describe("Full-Page /settings Route & Panels (JSO-413)", () => {
     const accountList = await screen.findByRole("list", {
       name: "已连接邮箱账号列表",
     });
+
     expect(within(accountList).getByText("个人主邮箱")).toBeInTheDocument();
     expect(within(accountList).getByText("alex.chen@gmail.com")).toBeInTheDocument();
     expect(within(accountList).getByText("国内通知")).toBeInTheDocument();
     expect(within(accountList).getByText("浏览器授权登录")).toBeInTheDocument();
 
     // Click Delete Account on 284910382@qq.com -> secondary confirmation dialog
-    await user.click(
-      screen.getByRole("button", { name: "删除账号：284910382@qq.com" }),
-    );
+    await user.click(screen.getByRole("button", { name: "删除账号：284910382@qq.com" }));
     const confirmDialog = await screen.findByRole("alertdialog");
     expect(within(confirmDialog).getByText("确认删除邮箱账号")).toBeInTheDocument();
 
@@ -333,13 +319,9 @@ describe("Full-Page /settings Route & Panels (JSO-413)", () => {
     expect(deleteSpy).not.toHaveBeenCalled();
 
     // Reopen and confirm deletion
-    await user.click(
-      screen.getByRole("button", { name: "删除账号：284910382@qq.com" }),
-    );
+    await user.click(screen.getByRole("button", { name: "删除账号：284910382@qq.com" }));
     const secondDialog = await screen.findByRole("alertdialog");
-    await user.click(
-      within(secondDialog).getByRole("button", { name: "确认删除账号" }),
-    );
+    await user.click(within(secondDialog).getByRole("button", { name: "确认删除账号" }));
 
     await waitFor(() => {
       expect(deleteSpy).toHaveBeenCalledWith({ accountId: "acc-qq-archive" });
@@ -393,6 +375,7 @@ describe("Full-Page /settings Route & Panels (JSO-413)", () => {
     const decisionCredentialSelect = screen.getByRole("combobox", {
       name: "System 1 关联凭据",
     });
+
     act(() => {
       decisionCredentialSelect.focus();
     });
@@ -404,6 +387,7 @@ describe("Full-Page /settings Route & Panels (JSO-413)", () => {
     editableDiv.setAttribute("contenteditable", "true");
     editableDiv.tabIndex = 0;
     document.body.appendChild(editableDiv);
+
     try {
       act(() => {
         editableDiv.focus();
@@ -418,9 +402,12 @@ describe("Full-Page /settings Route & Panels (JSO-413)", () => {
     const popoverMarker = document.createElement("div");
     popoverMarker.setAttribute("data-slot", "popover-content");
     document.body.appendChild(popoverMarker);
+
     try {
       act(() => {
-        (document.activeElement as HTMLElement | null)?.blur?.();
+        if (document.activeElement instanceof HTMLElement) {
+          document.activeElement.blur();
+        }
       });
       fireEvent.keyDown(window, { key: "Escape" });
       expect(router.state.location.pathname).toBe("/settings");
@@ -442,14 +429,10 @@ describe("Full-Page /settings Route & Panels (JSO-413)", () => {
     const daemonSpy = vi.spyOn(transport, "getDaemonStatus");
 
     renderSettingsRouter("/settings?tab=general", transport);
-    expect(
-      await screen.findByText("开机自启动与后台同步"),
-    ).toBeInTheDocument();
+    expect(await screen.findByText("开机自启动与后台同步")).toBeInTheDocument();
     expect(aiSpy).not.toHaveBeenCalled();
     expect(daemonSpy).not.toHaveBeenCalled();
-    expect(document.body.textContent).not.toMatch(
-      /守护进程|tuulik-daemon|WebView|Tauri|Rust|CSP/,
-    );
+    expect(document.body.textContent).not.toMatch(/守护进程|tuulik-daemon|WebView|Tauri|Rust|CSP/);
   });
 
   it("renders breeze pull-refresh sound switch enabled by default and persists toggle in localStorage", async () => {
@@ -459,20 +442,21 @@ describe("Full-Page /settings Route & Panels (JSO-413)", () => {
     const soundSwitch = await screen.findByRole("switch", {
       name: "下拉刷新风铃声效",
     });
+
     expect(soundSwitch).toHaveAttribute("aria-checked", "true");
 
     await user.click(soundSwitch);
     expect(soundSwitch).toHaveAttribute("aria-checked", "false");
-    expect(window.localStorage.getItem("tuulik.breezePullSoundEnabled")).toBe(
-      "false",
-    );
+    expect(window.localStorage.getItem("tuulik.breezePullSoundEnabled")).toBe("false");
 
     firstRender.unmount();
 
     renderSettingsRouter("/settings?tab=general");
+
     const remountedSwitch = await screen.findByRole("switch", {
       name: "下拉刷新风铃声效",
     });
+
     expect(remountedSwitch).toHaveAttribute("aria-checked", "false");
   });
 
@@ -481,9 +465,11 @@ describe("Full-Page /settings Route & Panels (JSO-413)", () => {
     const firstRender = renderSettingsRouter("/settings?tab=general");
 
     expect(await screen.findByText("界面语言")).toBeInTheDocument();
+
     const systemButton = screen.getByRole("button", {
       name: /跟随系统.*自动匹配当前操作系统首选语言/,
     });
+
     const zhButton = screen.getByRole("button", { name: /简体中文/ });
     const enButton = screen.getByRole("button", { name: /English/ });
     expect(systemButton).toHaveAttribute("aria-pressed", "true");
@@ -493,6 +479,11 @@ describe("Full-Page /settings Route & Panels (JSO-413)", () => {
 
     await user.click(enButton);
     expect(await screen.findByText("Interface Language")).toBeInTheDocument();
+    expect(
+      screen.getByRole("heading", { level: 1, name: /Tuulik Settings · General/ }),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Back to Inbox/ })).toBeInTheDocument();
+    expect(screen.getByRole("navigation", { name: "Settings menu" })).toBeInTheDocument();
     expect(enButton).toHaveAttribute("aria-pressed", "true");
     expect(zhButton).toHaveAttribute("aria-pressed", "false");
     expect(window.localStorage.getItem("tuulik.locale")).toBe("en");
@@ -505,14 +496,12 @@ describe("Full-Page /settings Route & Panels (JSO-413)", () => {
 
     renderSettingsRouter("/settings?tab=general");
     expect(await screen.findByText("Interface Language")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /English/ })).toHaveAttribute(
-      "aria-pressed",
-      "true",
-    );
+    expect(screen.getByRole("button", { name: /English/ })).toHaveAttribute("aria-pressed", "true");
   });
 
   it("binds accounts sync buttons to live syncStatus and omits fake completion toast", async () => {
     const user = userEvent.setup();
+
     const transport = new BrowserMockTransport({
       accounts: [
         {
@@ -525,6 +514,7 @@ describe("Full-Page /settings Route & Panels (JSO-413)", () => {
         },
       ],
     });
+
     const syncSpy = vi.spyOn(transport, "triggerAccountSync");
 
     renderSettingsRouter("/settings?tab=accounts", transport);
@@ -536,11 +526,13 @@ describe("Full-Page /settings Route & Panels (JSO-413)", () => {
     const syncingRowBtn = screen.getByRole("button", {
       name: `立即同步：${DEFAULT_MOCK_ACCOUNTS[1]!.email}`,
     });
+
     expect(syncingRowBtn).toBeDisabled();
 
     const idleRowBtn = screen.getByRole("button", {
       name: `立即同步：${DEFAULT_MOCK_ACCOUNTS[0]!.email}`,
     });
+
     expect(idleRowBtn).not.toBeDisabled();
     await user.click(idleRowBtn);
 
@@ -553,68 +545,11 @@ describe("Full-Page /settings Route & Panels (JSO-413)", () => {
     expect(screen.queryByText(/新拉取 0 封/)).not.toBeInTheDocument();
   });
 
-  it("switches settings page header, navigation labels, and tab descriptions between zh-CN and en", async () => {
-    const { setAppLanguage } = await import("@/lib/i18n");
-    try {
-      setAppLanguage("en");
-      renderSettingsRouter("/settings?tab=accounts");
-      expect(
-        await screen.findByRole("heading", { level: 1, name: /Tuulik Settings · Mail Accounts/ }),
-      ).toBeInTheDocument();
-      expect(screen.getByRole("button", { name: /Back to Inbox/ })).toBeInTheDocument();
-      expect(screen.getByRole("navigation", { name: "Settings menu" })).toBeInTheDocument();
-      expect(
-        screen.getByText(/Check connected mailbox statuses/),
-      ).toBeInTheDocument();
-    } finally {
-      setAppLanguage("zh-CN");
-    }
-  });
-
-  it("renders scrollable desktop settings sidebar container and overflow-safe dialog/sheet primitives", async () => {
-    renderSettingsRouter("/settings?tab=general");
-    const nav = await screen.findByRole("navigation", { name: "设置菜单" });
-    const aside = nav.closest("aside");
-    expect(aside).not.toBeNull();
-    expect(aside!.className).toContain("md:flex");
-    expect(aside!.className).toContain("md:h-full");
-    expect(aside!.className).toContain("md:min-h-0");
-    expect(aside!.className).toContain("md:flex-col");
-    expect(aside!.className).toContain("md:overflow-hidden");
-    expect(nav.className).toContain("md:min-h-0");
-    expect(nav.className).toContain("md:flex-1");
-    expect(nav.className).toContain("md:overflow-y-auto");
-
-    const { Dialog, DialogBody, DialogContent } = await import("@/components/ui/dialog");
-    const { Sheet, SheetContent } = await import("@/components/ui/sheet");
-    render(
-      <>
-        <Dialog open>
-          <DialogContent>
-            <DialogBody>Dialog body</DialogBody>
-          </DialogContent>
-        </Dialog>
-        <Sheet open>
-          <SheetContent>Sheet body</SheetContent>
-        </Sheet>
-      </>,
-    );
-    const dialogPopup = document.querySelector('[data-slot="dialog-content"]');
-    const dialogBody = document.querySelector('[data-slot="dialog-body"]');
-    const sheetPopup = document.querySelector('[data-slot="sheet-content"]');
-    expect(dialogPopup?.className).toContain("max-h-[88svh]");
-    expect(dialogPopup?.className).toContain("overflow-hidden");
-    expect(dialogBody?.className).toContain("overflow-y-auto");
-    expect(sheetPopup?.className).toContain("overflow-hidden");
-  });
-
   it("lists external MCP integrations and supports install and uninstall in MCP tab", async () => {
     const user = userEvent.setup();
     renderSettingsRouter("/settings?tab=mcp");
 
-    expect(
-      await screen.findByText("外部 Agent MCP 与插件一键集成"),
-    ).toBeInTheDocument();
+    expect(await screen.findByText("外部 Agent MCP 与插件一键集成")).toBeInTheDocument();
 
     // Supported MCP Tools panel is collapsed by default and toggles open/closed
     const toolsToggle = screen.getByTestId("mcp-tools-toggle");

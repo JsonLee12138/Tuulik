@@ -1,57 +1,37 @@
 import { useCallback, useSyncExternalStore } from "react";
+import { isFunction } from "@/lib/utils";
 
 export const BREEZE_PULL_SOUND_STORAGE_KEY = "tuulik.breezePullSoundEnabled";
 const BREEZE_SOUND_PREFERENCE_EVENT = "tuulik:breeze-pull-sound-change";
 const CHIME_COOLDOWN_MS = 400;
 
-export interface AudioParamLike {
-  setValueAtTime: (value: number, startTime: number) => void;
-  exponentialRampToValueAtTime: (value: number, endTime: number) => void;
-  linearRampToValueAtTime?: (value: number, endTime: number) => void;
+interface WindowWithWebkitAudio extends Window {
+  webkitAudioContext?: typeof AudioContext;
 }
 
-export interface OscillatorNodeLike {
-  type: OscillatorType;
-  frequency: AudioParamLike;
-  connect: (destination: unknown) => void;
-  start: (when?: number) => void;
-  stop: (when?: number) => void;
-}
-
-export interface GainNodeLike {
-  gain: AudioParamLike;
-  connect: (destination: unknown) => void;
-}
-
-export interface AudioContextLike {
-  currentTime: number;
-  state?: AudioContextState | string;
-  destination: unknown;
-  resume?: () => Promise<void> | void;
-  createOscillator: () => OscillatorNodeLike;
-  createGain: () => GainNodeLike;
-}
-
-export type AudioContextConstructor = new () => AudioContextLike;
-
-let sharedAudioContext: AudioContextLike | null = null;
+let sharedAudioContext: AudioContext | null = null;
 let lastChimePlayedAt = -Infinity;
 
 export function isBreezePullSoundEnabled(): boolean {
-  if (typeof window === "undefined") {
+  if (globalThis.window === undefined) {
     return true;
   }
+
   try {
     const raw = window.localStorage.getItem(BREEZE_PULL_SOUND_STORAGE_KEY);
+
     if (raw === null) {
       return true;
     }
+
     if (raw === "false" || raw === "0") {
       return false;
     }
+
     if (raw === "true" || raw === "1") {
       return true;
     }
+
     return true;
   } catch {
     return true;
@@ -59,61 +39,70 @@ export function isBreezePullSoundEnabled(): boolean {
 }
 
 export function setBreezePullSoundEnabled(enabled: boolean): void {
-  if (typeof window === "undefined") {
+  if (globalThis.window === undefined) {
     return;
   }
+
   try {
-    window.localStorage.setItem(
-      BREEZE_PULL_SOUND_STORAGE_KEY,
-      enabled ? "true" : "false",
-    );
+    window.localStorage.setItem(BREEZE_PULL_SOUND_STORAGE_KEY, enabled ? "true" : "false");
   } catch {
     // Ignore restricted storage environments.
   }
+
   window.dispatchEvent(new Event(BREEZE_SOUND_PREFERENCE_EVENT));
 }
 
 function subscribeBreezePullSoundPreference(callback: () => void): () => void {
-  if (typeof window === "undefined") {
+  if (globalThis.window === undefined) {
     return () => {};
   }
+
   const onStorage = (event: StorageEvent) => {
     if (event.key === null || event.key === BREEZE_PULL_SOUND_STORAGE_KEY) {
       callback();
     }
   };
+
   window.addEventListener(BREEZE_SOUND_PREFERENCE_EVENT, callback);
   window.addEventListener("storage", onStorage);
+
   return () => {
     window.removeEventListener(BREEZE_SOUND_PREFERENCE_EVENT, callback);
     window.removeEventListener("storage", onStorage);
   };
 }
 
-export function useBreezePullSoundPreference(): readonly [
-  boolean,
-  (next: boolean) => void,
-] {
+export function useBreezePullSoundPreference(): readonly [boolean, (next: boolean) => void] {
   const enabled = useSyncExternalStore(
     subscribeBreezePullSoundPreference,
     isBreezePullSoundEnabled,
     () => true,
   );
+
   const update = useCallback((next: boolean) => {
     setBreezePullSoundEnabled(next);
   }, []);
+
   return [enabled, update] as const;
 }
 
-function getAudioContextConstructor(): AudioContextConstructor | null {
-  if (typeof window === "undefined") {
+function getAudioContextConstructor(): typeof AudioContext | null {
+  if (globalThis.window === undefined) {
     return null;
   }
-  const win = window as unknown as {
-    AudioContext?: AudioContextConstructor;
-    webkitAudioContext?: AudioContextConstructor;
-  };
-  return win.AudioContext ?? win.webkitAudioContext ?? null;
+
+  // SAFETY: webkitAudioContext is a legacy WebKit property on Window when present.
+  const webkitCtor = (window as WindowWithWebkitAudio).webkitAudioContext;
+
+  if (isFunction(window.AudioContext)) {
+    return window.AudioContext;
+  }
+
+  if (isFunction(webkitCtor)) {
+    return webkitCtor;
+  }
+
+  return null;
 }
 
 export function resetBreezeChimeAudioForTest(): void {
@@ -150,13 +139,14 @@ export function playBreezeChimeSound(options: PlayBreezeChimeOptions = {}): bool
   }
 
   const nowMs =
-    options.nowMs ??
-    (typeof performance !== "undefined" ? performance.now() : Date.now());
+    options.nowMs ?? (globalThis.performance !== undefined ? performance.now() : Date.now());
+
   if (nowMs - lastChimePlayedAt < CHIME_COOLDOWN_MS) {
     return false;
   }
 
   const AudioCtx = getAudioContextConstructor();
+
   if (!AudioCtx) {
     return false;
   }
@@ -166,9 +156,10 @@ export function playBreezeChimeSound(options: PlayBreezeChimeOptions = {}): bool
       sharedAudioContext && sharedAudioContext.state !== "closed"
         ? sharedAudioContext
         : new AudioCtx();
+
     sharedAudioContext = ctx;
 
-    if (ctx.state === "suspended" && typeof ctx.resume === "function") {
+    if (ctx.state === "suspended") {
       try {
         void Promise.resolve(ctx.resume()).catch(() => {});
       } catch {
@@ -189,10 +180,7 @@ export function playBreezeChimeSound(options: PlayBreezeChimeOptions = {}): bool
       fundamental.frequency.setValueAtTime(note.freqHz, startAt);
 
       fundamentalGain.gain.setValueAtTime(0.0001, startAt);
-      fundamentalGain.gain.exponentialRampToValueAtTime(
-        note.peakGain,
-        startAt + 0.015,
-      );
+      fundamentalGain.gain.exponentialRampToValueAtTime(note.peakGain, startAt + 0.015);
       fundamentalGain.gain.exponentialRampToValueAtTime(0.0001, stopAt);
 
       fundamental.connect(fundamentalGain);
@@ -207,14 +195,8 @@ export function playBreezeChimeSound(options: PlayBreezeChimeOptions = {}): bool
       overtone.frequency.setValueAtTime(note.harmonicHz, startAt);
 
       overtoneGain.gain.setValueAtTime(0.0001, startAt);
-      overtoneGain.gain.exponentialRampToValueAtTime(
-        note.peakGain * 0.25,
-        startAt + 0.01,
-      );
-      overtoneGain.gain.exponentialRampToValueAtTime(
-        0.0001,
-        startAt + note.durationSec * 0.65,
-      );
+      overtoneGain.gain.exponentialRampToValueAtTime(note.peakGain * 0.25, startAt + 0.01);
+      overtoneGain.gain.exponentialRampToValueAtTime(0.0001, startAt + note.durationSec * 0.65);
 
       overtone.connect(overtoneGain);
       overtoneGain.connect(ctx.destination);

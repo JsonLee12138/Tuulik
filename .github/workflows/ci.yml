@@ -68,7 +68,7 @@ jobs:
           node --test infra/update-worker/tests/worker.test.mjs
 
   web:
-    name: Web (typecheck, lint, i18n, test, build)
+    name: Web (check, knip, i18n, test, build)
     needs: changes
     if: needs.changes.outputs.run_web == 'true'
     runs-on: ubuntu-24.04
@@ -78,7 +78,7 @@ jobs:
 
       - uses: pnpm/action-setup@v4
         with:
-          version: 10
+          version: 12
 
       - uses: actions/setup-node@v4
         with:
@@ -90,8 +90,8 @@ jobs:
         working-directory: apps/web
         run: |
           pnpm install --frozen-lockfile
-          pnpm typecheck
-          pnpm lint
+          pnpm check
+          pnpm knip
           pnpm i18n:check
           pnpm test
           pnpm build
@@ -139,7 +139,7 @@ jobs:
 
       - uses: pnpm/action-setup@v4
         with:
-          version: 10
+          version: 12
 
       - uses: actions/setup-node@v4
         with:

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { useRouter } from "@tanstack/react-router";
 import { toast } from "@/components/ui/toast";
+import { useOptionalRouter } from "@/hooks/use-optional-router";
+import { isBoolean } from "@/lib/utils";
 import {
   claimBatchTriageTerminalToast,
   getBatchTriageProgressSnapshot,
@@ -17,22 +18,22 @@ export function useBatchTriage(options?: {
   onNavigateToAiSettings?: () => void;
 }) {
   const transport = useTuulikTransport();
-  const maybeRouter = useRouter({ warn: false }) as
-    | ReturnType<typeof useRouter>
-    | undefined;
+  const maybeRouter = useOptionalRouter();
+
   const [progress, setProgress] = useState<BatchTriageProgressEvent | null>(() =>
     getBatchTriageProgressSnapshot(),
   );
+
   const [isStarting, setIsStarting] = useState(false);
-  const activeJobIdRef = useRef<string | null>(
-    getBatchTriageProgressSnapshot()?.jobId ?? null,
-  );
+  const activeJobIdRef = useRef<string | null>(getBatchTriageProgressSnapshot()?.jobId ?? null);
 
   const navigateToAiSettings = useCallback(() => {
     if (options?.onNavigateToAiSettings) {
       options.onNavigateToAiSettings();
+
       return;
     }
+
     if (maybeRouter?.navigate) {
       void maybeRouter.navigate({
         to: "/settings",
@@ -51,6 +52,7 @@ export function useBatchTriage(options?: {
           if (!active) {
             return;
           }
+
           if (status.running && status.jobId) {
             const next: BatchTriageProgressEvent = {
               jobId: status.jobId,
@@ -62,6 +64,7 @@ export function useBatchTriage(options?: {
               cancelled: false,
               error: null,
             };
+
             activeJobIdRef.current = status.jobId;
             setBatchTriageProgressSnapshot(next);
             setProgress(next);
@@ -79,11 +82,14 @@ export function useBatchTriage(options?: {
         if (activeJobIdRef.current === evt.jobId) {
           activeJobIdRef.current = null;
         }
+
         setBatchTriageProgressSnapshot(null);
         setProgress(null);
+
         if (!claimBatchTriageTerminalToast(evt.jobId)) {
           return;
         }
+
         if (evt.cancelled) {
           toast.add({
             type: "info",
@@ -148,22 +154,26 @@ export function useBatchTriage(options?: {
       if (isStarting || progress !== null) {
         return;
       }
+
       if (!transport.triageAllMessages) {
         return;
       }
-      const scope: BatchTriageScope =
-        typeof scopeOrIncludeAll === "boolean"
-          ? scopeOrIncludeAll
-            ? "all"
-            : "unclassified"
-          : scopeOrIncludeAll;
+
+      const scope: BatchTriageScope = isBoolean(scopeOrIncludeAll)
+        ? scopeOrIncludeAll
+          ? "all"
+          : "unclassified"
+        : scopeOrIncludeAll;
+
       setIsStarting(true);
+
       try {
         const res = await transport.triageAllMessages({
           accountId: accountId ?? undefined,
           scope,
           includeAlreadyTriaged: scope === "all",
         });
+
         if (!res.aiConfigured) {
           toast.add({
             type: "warning",
@@ -175,16 +185,20 @@ export function useBatchTriage(options?: {
               onClick: navigateToAiSettings,
             },
           });
+
           return;
         }
+
         if (!res.started) {
           toast.add({
             type: "info",
             title: i18n.t("sync:toolbar.batchTriageEmptyTitle"),
             description: res.message,
           });
+
           return;
         }
+
         if (res.jobId) {
           const initial: BatchTriageProgressEvent = {
             jobId: res.jobId,
@@ -196,6 +210,7 @@ export function useBatchTriage(options?: {
             cancelled: false,
             error: null,
           };
+
           activeJobIdRef.current = res.jobId;
           setBatchTriageProgressSnapshot(initial);
           setProgress(initial);
@@ -210,13 +225,7 @@ export function useBatchTriage(options?: {
         setIsStarting(false);
       }
     },
-    [
-      accountId,
-      isStarting,
-      navigateToAiSettings,
-      progress,
-      transport,
-    ],
+    [accountId, isStarting, navigateToAiSettings, progress, transport],
   );
 
   const cancelBatchTriage = useCallback(async () => {
@@ -225,18 +234,22 @@ export function useBatchTriage(options?: {
         type: "info",
         title: i18n.t("sync:toolbar.batchTriageCancelNone"),
       });
+
       return;
     }
+
     try {
       const res = await transport.cancelBatchTriage();
       const jobId = activeJobIdRef.current;
       activeJobIdRef.current = null;
       setBatchTriageProgressSnapshot(null);
       setProgress(null);
+
       if (res.cancelled) {
         if (jobId) {
           claimBatchTriageTerminalToast(jobId);
         }
+
         toast.add({
           type: "info",
           title: i18n.t("sync:toolbar.batchTriageCancelled"),

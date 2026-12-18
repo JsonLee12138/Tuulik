@@ -17,18 +17,12 @@ import { toast } from "@/components/ui/toast";
 import { formatDateTimeLabel } from "@/lib/format";
 import { useRollbackDistillationRun } from "@/services/queries/analytics";
 import { sanitizeCredentialError } from "@/services/queries/credentials";
-import type {
-  DistillationRunSummary,
-  RollbackDistillationRunResult,
-} from "@/services/transport";
+import type { DistillationRunSummary, RollbackDistillationRunResult } from "@/services/transport";
 
 export interface DistillationRollbackDialogProps {
   target: DistillationRunSummary | null;
   onClose: () => void;
-  onRolledBack: (
-    run: DistillationRunSummary,
-    result: RollbackDistillationRunResult,
-  ) => void;
+  onRolledBack: (run: DistillationRunSummary, result: RollbackDistillationRunResult) => void;
 }
 
 export function DistillationRollbackDialog({
@@ -40,11 +34,10 @@ export function DistillationRollbackDialog({
   const rollbackMutation = useRollbackDistillationRun();
   const inFlightRef = useRef(false);
   const [rollbackError, setRollbackError] = useState<string | null>(null);
-  const [prevTargetId, setPrevTargetId] = useState<string | null>(
-    target?.id ?? null,
-  );
+  const [prevTargetId, setPrevTargetId] = useState<string | null>(target?.id ?? null);
 
   const currentTargetId = target?.id ?? null;
+
   if (currentTargetId !== prevTargetId) {
     setPrevTargetId(currentTargetId);
     setRollbackError(null);
@@ -70,6 +63,7 @@ export function DistillationRollbackDialog({
       const result = await rollbackMutation.mutateAsync({
         runId: currentTarget.id,
       });
+
       onRolledBack(currentTarget, result);
       onClose();
 
@@ -80,6 +74,7 @@ export function DistillationRollbackDialog({
                 version: result.restoredProfileVersion,
               })
             : "";
+
         toast.add({
           type: "success",
           title: t("distillationRollback.toastRolledBackTitle"),
@@ -97,11 +92,7 @@ export function DistillationRollbackDialog({
       }
     } catch (error) {
       setRollbackError(
-        sanitizeCredentialError(
-          error,
-          undefined,
-          t("distillationRollback.errorFallback"),
-        ),
+        sanitizeCredentialError(error, undefined, t("distillationRollback.errorFallback")),
       );
     } finally {
       inFlightRef.current = false;
@@ -120,6 +111,7 @@ export function DistillationRollbackDialog({
         return tier;
     }
   };
+
   const tierLabel = target ? getTierLabel(target.tier) : null;
 
   return (
@@ -186,10 +178,7 @@ export function DistillationRollbackDialog({
           >
             {rollbackMutation.isPending ? (
               <>
-                <Loader2Icon
-                  className="size-3.5 animate-spin"
-                  aria-hidden="true"
-                />
+                <Loader2Icon className="size-3.5 animate-spin" aria-hidden="true" />
                 {t("distillationRollback.rollingBack")}
               </>
             ) : (

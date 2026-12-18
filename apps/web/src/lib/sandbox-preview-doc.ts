@@ -35,6 +35,7 @@ export function buildSanitizedMessageUrl(
   theme?: ResolvedTheme,
 ): string | null {
   const trimmed = rawUrl.trim();
+
   if (!trimmed || trimmed.startsWith("//") || trimmed.startsWith("/\\")) {
     return null;
   }
@@ -43,6 +44,7 @@ export function buildSanitizedMessageUrl(
     const parsed = new URL(trimmed);
     const protocol = parsed.protocol.toLowerCase();
     const isCustomMailProtocol = protocol === "tuulik-mail:";
+
     const isLocalhostMailProtocol =
       (protocol === "http:" || protocol === "https:") &&
       parsed.hostname.toLowerCase() === ALLOWED_HTTP_SANDBOX_HOST;
@@ -60,6 +62,7 @@ export function buildSanitizedMessageUrl(
     } else {
       parsed.searchParams.delete("remoteImages");
     }
+
     return parsed.toString();
   } catch {
     return null;
@@ -80,9 +83,7 @@ export function buildSandboxedPreviewSrcDoc(
   const muted = isDark ? "#a3a3a3" : "#525252";
   const surface = isDark ? "#171717" : "#fafafa";
   const border = isDark ? "rgba(255,255,255,0.10)" : "#e5e5e5";
-  const docLang = normalizeSupportedLocale(
-    locale ?? i18n.resolvedLanguage ?? i18n.language,
-  );
+  const docLang = normalizeSupportedLocale(locale ?? i18n.resolvedLanguage ?? i18n.language);
 
   const otpBlock = content.otpHint
     ? `<div style="margin:0 0 20px;padding:12px 16px;border-radius:8px;border:1px solid ${border};background:${surface};display:inline-flex;align-items:center;gap:12px;">
@@ -151,8 +152,7 @@ export function buildSandboxedMessageSrcDoc(
     .filter((block) => block.length > 0);
 
   const otpMatch = detail.subject.match(/\b(\d{6})\b/);
-  const otpHint =
-    detail.categoryId === "verification" && otpMatch ? otpMatch[1] : undefined;
+  const otpHint = detail.categoryId === "verification" && otpMatch ? otpMatch[1] : undefined;
 
   const remoteImageNote = detail.hasRemoteImages
     ? allowRemoteImages

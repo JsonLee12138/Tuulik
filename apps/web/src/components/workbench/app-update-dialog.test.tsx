@@ -1,7 +1,7 @@
 import { QueryClient } from "@tanstack/react-query";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { AppProviders } from "@/components/providers";
 import { AppUpdateDialog } from "@/components/workbench/app-update-dialog";
 import {
@@ -17,21 +17,9 @@ import {
   type DownloadAppUpdateResultDto,
   type TuulikTransport,
 } from "@/services/transport";
+import { createTestQueryClient } from "@/test/render";
 
-function createTestQueryClient() {
-  return new QueryClient({
-    defaultOptions: {
-      queries: {
-        retry: false,
-        gcTime: 0,
-      },
-    },
-  });
-}
-
-function makeUpdateDto(
-  overrides: Partial<AppUpdateCheckDto> = {},
-): AppUpdateCheckDto {
+function makeUpdateDto(overrides: Partial<AppUpdateCheckDto> = {}): AppUpdateCheckDto {
   return {
     currentVersion: "1.2.1",
     latestVersion: "1.3.0",
@@ -63,11 +51,7 @@ function renderDialog(
   return {
     queryClient,
     ...render(
-      <AppProviders
-        queryClient={queryClient}
-        transport={transport}
-        defaultThemePreference="light"
-      >
+      <AppProviders queryClient={queryClient} transport={transport} defaultThemePreference="light">
         <AppUpdateDialog />
       </AppProviders>,
     ),
@@ -83,21 +67,20 @@ describe("AppUpdateDialog", () => {
     const user = userEvent.setup();
     const transport = new BrowserMockTransport();
     let resolveDownload!: (result: DownloadAppUpdateResultDto) => void;
+
     const downloadPromise = new Promise<DownloadAppUpdateResultDto>((resolve) => {
       resolveDownload = resolve;
     });
-    const downloadSpy = vi
-      .spyOn(transport, "downloadAppUpdate")
-      .mockReturnValue(downloadPromise);
-    const applySpy = vi
-      .spyOn(transport, "applyAppUpdate")
-      .mockResolvedValue({
-        kind: "restartRequired",
-        message: null,
-        spawnedRelaunch: true,
-        command: null,
-        url: null,
-      });
+
+    const downloadSpy = vi.spyOn(transport, "downloadAppUpdate").mockReturnValue(downloadPromise);
+
+    const applySpy = vi.spyOn(transport, "applyAppUpdate").mockResolvedValue({
+      kind: "restartRequired",
+      message: null,
+      spawnedRelaunch: true,
+      command: null,
+      url: null,
+    });
 
     renderDialog(transport);
 
@@ -134,6 +117,7 @@ describe("AppUpdateDialog", () => {
     const installBtn = await screen.findByRole("button", {
       name: "立即重启并安装",
     });
+
     await user.click(installBtn);
 
     await waitFor(() => {
@@ -186,12 +170,8 @@ describe("AppUpdateDialog", () => {
       openAppUpdateDialog();
     });
 
-    expect(
-      await screen.findByText("brew upgrade --cask tuulik"),
-    ).toBeInTheDocument();
-    expect(
-      screen.queryByRole("button", { name: "下载并更新" }),
-    ).not.toBeInTheDocument();
+    expect(await screen.findByText("brew upgrade --cask tuulik")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "下载并更新" })).not.toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: "复制升级命令" }));
     expect(writeText).toHaveBeenCalledWith("brew upgrade --cask tuulik");
@@ -200,11 +180,13 @@ describe("AppUpdateDialog", () => {
   it("displays up-to-date status when no newer version is found", async () => {
     const user = userEvent.setup();
     const transport = new BrowserMockTransport();
+
     const upToDateDto = makeUpdateDto({
       updateAvailable: false,
       latestVersion: "1.2.1",
       asset: null,
     });
+
     vi.spyOn(transport, "checkForUpdates").mockResolvedValue(upToDateDto);
 
     const { queryClient } = renderDialog(transport);

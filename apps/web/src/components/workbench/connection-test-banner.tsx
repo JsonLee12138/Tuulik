@@ -15,11 +15,13 @@ export function ConnectionTestBanner({
   connectionError,
 }: ConnectionTestBannerProps) {
   const { t } = useTranslation("dialogs");
+
   if (!connectionResult && !connectionError) {
     return null;
   }
 
   const failed = Boolean(connectionError || !connectionResult?.ok);
+
   const description = failed
     ? formatUserFacingSyncError(
         connectionError ?? connectionResult?.message,

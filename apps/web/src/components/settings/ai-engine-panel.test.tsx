@@ -1,7 +1,7 @@
 import { QueryClient } from "@tanstack/react-query";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vite-plus/test";
 import { AppProviders } from "@/components/providers";
 import { useDaemonEvents } from "@/hooks/use-daemon-events";
 import {
@@ -11,20 +11,11 @@ import {
   type TuulikTransport,
 } from "@/services/transport";
 import { AiEnginePanel } from "./ai-engine-panel";
-
-function createTestQueryClient() {
-  return new QueryClient({
-    defaultOptions: {
-      queries: {
-        retry: false,
-        gcTime: 0,
-      },
-    },
-  });
-}
+import { createTestQueryClient } from "@/test/render";
 
 function DaemonEventsHost() {
   useDaemonEvents();
+
   return null;
 }
 
@@ -36,11 +27,7 @@ function renderWithProviders(
   return {
     queryClient,
     ...render(
-      <AppProviders
-        queryClient={queryClient}
-        transport={transport}
-        defaultThemePreference="light"
-      >
+      <AppProviders queryClient={queryClient} transport={transport} defaultThemePreference="light">
         <DaemonEventsHost />
         {ui}
       </AppProviders>,
@@ -50,9 +37,7 @@ function renderWithProviders(
 
 describe("AiEnginePanel", () => {
   it("renders dual slots with zero ACP options and write-only API key input", async () => {
-    renderWithProviders(
-      <AiEnginePanel aiRoutingStatus={DEFAULT_MOCK_AI_ROUTING} />,
-    );
+    renderWithProviders(<AiEnginePanel aiRoutingStatus={DEFAULT_MOCK_AI_ROUTING} />);
 
     expect(await screen.findByText("决策模型")).toBeInTheDocument();
     expect(screen.getByText("大模型")).toBeInTheDocument();
@@ -66,42 +51,39 @@ describe("AiEnginePanel", () => {
       "Ollama 本地",
       "本地 AI CLI",
     ];
+
     const genGroup = screen.getByRole("radiogroup", {
       name: "System 2 生成式提供方",
     });
+
     const genRadios = within(genGroup).getAllByRole("radio");
     expect(genRadios).toHaveLength(expectedGenLabels.length);
     expectedGenLabels.forEach((label, index) => {
       expect(genRadios[index]).toHaveAccessibleName(label);
       const isSelected = label === "OpenAI";
-      expect(genRadios[index]).toHaveAttribute(
-        "aria-checked",
-        isSelected ? "true" : "false",
-      );
-      expect(genRadios[index]).toHaveAttribute(
-        "tabindex",
-        isSelected ? "0" : "-1",
-      );
+      expect(genRadios[index]).toHaveAttribute("aria-checked", isSelected ? "true" : "false");
+      expect(genRadios[index]).toHaveAttribute("tabindex", isSelected ? "0" : "-1");
     });
 
     const expectedDecisionLabels = ["Laya 内置本地模型", "Jev API"];
+
     const decisionGroup = screen.getByRole("radiogroup", {
       name: "System 1 决策提供方",
     });
+
     const decisionRadios = within(decisionGroup).getAllByRole("radio");
     expect(decisionRadios).toHaveLength(expectedDecisionLabels.length);
     expectedDecisionLabels.forEach((label, index) => {
       expect(decisionRadios[index]).toHaveAccessibleName(label);
     });
-    expect(
-      within(decisionGroup).queryByRole("radio", { name: "关闭" }),
-    ).not.toBeInTheDocument();
+    expect(within(decisionGroup).queryByRole("radio", { name: "关闭" })).not.toBeInTheDocument();
     expect(document.body.textContent?.toLowerCase()).not.toContain("acp");
 
     // Top-right Decision switch is the single on/off toggle and disables radios cleanly
     const decisionSwitch = screen.getByRole("switch", {
       name: "启用 System 1 快速决策槽位",
     });
+
     expect(decisionSwitch).toBeChecked();
     await userEvent.click(decisionSwitch);
     expect(decisionSwitch).not.toBeChecked();
@@ -113,19 +95,19 @@ describe("AiEnginePanel", () => {
     // API key input stays masked (password) and empty (never echoes stored secrets)
     const passwordInputs = document.querySelectorAll('input[type="password"]');
     expect(passwordInputs).toHaveLength(1);
-    expect((passwordInputs[0] as HTMLInputElement).value).toBe("");
+    expect(passwordInputs[0]).toBeInstanceOf(HTMLInputElement);
+    expect(passwordInputs[0]).toHaveValue("");
 
     // Global preference prompt enforces 4000-char limit & live counter
     const promptArea = screen.getByLabelText("全局分类与提醒偏好说明");
     expect(promptArea).toHaveAttribute("maxlength", "4000");
-    expect(screen.getByLabelText("全局偏好提示词字数")).toHaveTextContent(
-      /\/ 4000/,
-    );
+    expect(screen.getByLabelText("全局偏好提示词字数")).toHaveTextContent(/\/ 4000/);
 
     // Credential dropdown lists configured credentials by ID reference
     const genCredTrigger = screen.getByRole("combobox", {
       name: "System 2 关联凭据",
     });
+
     expect(genCredTrigger).toHaveTextContent(/ai\.openai\.generative/);
     await userEvent.click(genCredTrigger);
     const credListbox = await screen.findByRole("listbox");
@@ -142,22 +124,19 @@ describe("AiEnginePanel", () => {
     const transport = new BrowserMockTransport();
 
     let resolveStaleProbe!: (value: AiProbeResult) => void;
-    const probeSpy = vi
-      .spyOn(transport, "probeAiSlot")
-      .mockImplementationOnce(
-        () =>
-          new Promise<AiProbeResult>((resolve) => {
-            resolveStaleProbe = resolve;
-          }),
-      );
+
+    const probeSpy = vi.spyOn(transport, "probeAiSlot").mockImplementationOnce(
+      () =>
+        new Promise<AiProbeResult>((resolve) => {
+          resolveStaleProbe = resolve;
+        }),
+    );
 
     renderWithProviders(<AiEnginePanel />, transport);
     await screen.findByRole("radiogroup", { name: "System 1 决策提供方" });
 
     // Trigger first slow probe on System 1
-    await user.click(
-      screen.getByRole("button", { name: "测试 System 1 连接与测速" }),
-    );
+    await user.click(screen.getByRole("button", { name: "测试 System 1 连接与测速" }));
     expect(probeSpy).toHaveBeenCalledWith({
       slot: "decision",
       modelOverride: "laya-triage-1.5b-q4",
@@ -165,9 +144,9 @@ describe("AiEnginePanel", () => {
 
     // Switch provider before first probe resolves -> must invalidate stale response
     await user.click(
-      within(
-        screen.getByRole("radiogroup", { name: "System 1 决策提供方" }),
-      ).getByRole("radio", { name: "Jev API" }),
+      within(screen.getByRole("radiogroup", { name: "System 1 决策提供方" })).getByRole("radio", {
+        name: "Jev API",
+      }),
     );
 
     resolveStaleProbe({
@@ -181,19 +160,13 @@ describe("AiEnginePanel", () => {
     });
 
     await waitFor(() => {
-      expect(
-        screen.queryByText("STALE_RESPONSE_SHOULD_NOT_APPEAR"),
-      ).not.toBeInTheDocument();
+      expect(screen.queryByText("STALE_RESPONSE_SHOULD_NOT_APPEAR")).not.toBeInTheDocument();
     });
 
     // Probe System 2 (default BrowserMockTransport implementation)
-    await user.click(
-      screen.getByRole("button", { name: "测试 System 2 连接与测速" }),
-    );
+    await user.click(screen.getByRole("button", { name: "测试 System 2 连接与测速" }));
     expect(await screen.findByText("142 ms")).toBeInTheDocument();
-    expect(
-      screen.getByText(/OpenAI API 连通性探针通过/),
-    ).toBeInTheDocument();
+    expect(screen.getByText(/OpenAI API 连通性探针通过/)).toBeInTheDocument();
 
     // Clicking a discovered model chip fills System 2 model input
     await user.click(screen.getByRole("button", { name: "gpt-4.1" }));
@@ -206,25 +179,20 @@ describe("AiEnginePanel", () => {
     const saveSpy = vi.spyOn(transport, "saveAiConfig");
 
     renderWithProviders(<AiEnginePanel />, transport);
+
     const genGroup = await screen.findByRole("radiogroup", {
       name: "System 2 生成式提供方",
     });
 
     // Switch System 2 to aiCli
-    await user.click(
-      within(genGroup).getByRole("radio", { name: "本地 AI CLI" }),
-    );
-    expect(
-      await screen.findByText("Antigravity CLI (agy 1.5.25)"),
-    ).toBeInTheDocument();
+    await user.click(within(genGroup).getByRole("radio", { name: "本地 AI CLI" }));
+    expect(await screen.findByText("Antigravity CLI (agy 1.5.25)")).toBeInTheDocument();
     expect(screen.getByLabelText("AI CLI 命令路径")).toHaveValue("agy");
 
     // Switch preset to codex & add extra CLI args
     await user.click(screen.getByRole("combobox", { name: "AI CLI 预设" }));
     expect(screen.queryByRole("option", { name: /gemini/i })).not.toBeInTheDocument();
-    await user.click(
-      await screen.findByRole("option", { name: "Codex CLI (codex 0.1.0)" }),
-    );
+    await user.click(await screen.findByRole("option", { name: "Codex CLI (codex 0.1.0)" }));
     expect(screen.getByLabelText("AI CLI 命令路径")).toHaveValue("codex");
 
     const argInput = screen.getByLabelText("新增 CLI 附加参数");
@@ -290,9 +258,11 @@ describe("AiEnginePanel", () => {
     await user.clear(decisionModelInput);
     await user.type(decisionModelInput, "laya-triage-3b-mlx");
     await user.keyboard("{Escape}");
+
     const decisionProbeBtn = screen.getByRole("button", {
       name: "测试 System 1 连接与测速",
     });
+
     expect(decisionProbeBtn).toBeEnabled();
     await user.click(decisionProbeBtn);
     expect(await screen.findByText("18 ms")).toBeInTheDocument();
@@ -302,12 +272,8 @@ describe("AiEnginePanel", () => {
     });
 
     // 2. Changing System 1 credentialId invalidates previous probe result and disables probing until saved
-    await user.click(
-      screen.getByRole("combobox", { name: "System 1 关联凭据" }),
-    );
-    await user.click(
-      await screen.findByRole("option", { name: /ai\.openai\.generative/ }),
-    );
+    await user.click(screen.getByRole("combobox", { name: "System 1 关联凭据" }));
+    await user.click(await screen.findByRole("option", { name: /ai\.openai\.generative/ }));
     expect(screen.queryByText("18 ms")).not.toBeInTheDocument();
     expect(decisionProbeBtn).toBeDisabled();
     expect(
@@ -318,12 +284,11 @@ describe("AiEnginePanel", () => {
     const genProbeBtn = screen.getByRole("button", {
       name: "测试 System 2 连接与测速",
     });
+
     await user.click(genProbeBtn);
     expect(await screen.findByText("142 ms")).toBeInTheDocument();
 
-    await user.click(
-      screen.getByRole("combobox", { name: "System 2 关联凭据" }),
-    );
+    await user.click(screen.getByRole("combobox", { name: "System 2 关联凭据" }));
     await user.click(
       await screen.findByRole("option", {
         name: "不关联凭据（Ollama / 本地免密钥）",
@@ -334,9 +299,9 @@ describe("AiEnginePanel", () => {
 
     // 4. Switch System 2 to aiCli, save config, then probe -> must pass modelOverride: null and render read-only target badge
     await user.click(
-      within(
-        screen.getByRole("radiogroup", { name: "System 2 生成式提供方" }),
-      ).getByRole("radio", { name: "本地 AI CLI" }),
+      within(screen.getByRole("radiogroup", { name: "System 2 生成式提供方" })).getByRole("radio", {
+        name: "本地 AI CLI",
+      }),
     );
     await user.click(screen.getByRole("button", { name: "保存 AI 配置" }));
     expect(await screen.findByText("AI 引擎配置已保存")).toBeInTheDocument();
@@ -349,12 +314,8 @@ describe("AiEnginePanel", () => {
       slot: "generative",
       modelOverride: null,
     });
-    expect(
-      screen.getByText("探测到可用模型（点击快速选用）："),
-    ).toBeInTheDocument();
-    expect(
-      screen.getByRole("button", { name: "gemini-2.5-flash" }),
-    ).toBeInTheDocument();
+    expect(screen.getByText("探测到可用模型（点击快速选用）：")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "gemini-2.5-flash" })).toBeInTheDocument();
 
     // 5. Adding cliExtraArgs invalidates probe result and disables probe until saved
     await user.type(screen.getByLabelText("新增 CLI 附加参数"), "--strict");
@@ -366,12 +327,11 @@ describe("AiEnginePanel", () => {
   it("fetches remote model catalog from configured endpoint/key and lets user pick from combobox", async () => {
     const user = userEvent.setup();
     const transport = new BrowserMockTransport();
-    const listModelsSpy = vi
-      .spyOn(transport, "listAiModels")
-      .mockResolvedValue({
-        models: ["mimo-v2.6-flash", "gpt-4.1-mini"],
-        latencyMs: 24,
-      });
+
+    const listModelsSpy = vi.spyOn(transport, "listAiModels").mockResolvedValue({
+      models: ["mimo-v2.6-flash", "gpt-4.1-mini"],
+      latencyMs: 24,
+    });
 
     renderWithProviders(<AiEnginePanel />, transport);
     await screen.findByRole("radiogroup", { name: "System 2 生成式提供方" });
@@ -379,6 +339,7 @@ describe("AiEnginePanel", () => {
     const refreshButtons = screen.getAllByRole("button", {
       name: "根据当前 API Key 和端点拉取可用模型列表",
     });
+
     await user.click(refreshButtons[1]!);
 
     await waitFor(() => {
@@ -389,19 +350,16 @@ describe("AiEnginePanel", () => {
         }),
       );
     });
-    const catalogHints = await screen.findAllByText(
-      "已获取 2 个可选模型，可直接点选或手动输入。",
-    );
+    const catalogHints = await screen.findAllByText("已获取 2 个可选模型，可直接点选或手动输入。");
     expect(catalogHints.length).toBeGreaterThanOrEqual(1);
 
     const genModelCombo = screen.getByRole("combobox", {
       name: "System 2 模型标识",
     });
+
     await user.click(genModelCombo);
     const listbox = await screen.findByRole("listbox");
-    await user.click(
-      within(listbox).getByRole("option", { name: "mimo-v2.6-flash" }),
-    );
+    await user.click(within(listbox).getByRole("option", { name: "mimo-v2.6-flash" }));
     expect(genModelCombo).toHaveValue("mimo-v2.6-flash");
   });
 
@@ -451,17 +409,12 @@ describe("AiEnginePanel", () => {
       totalBytes: null,
     });
 
-    renderWithProviders(
-      <AiEnginePanel aiRoutingStatus={DEFAULT_MOCK_AI_ROUTING} />,
-      transport,
-    );
+    renderWithProviders(<AiEnginePanel aiRoutingStatus={DEFAULT_MOCK_AI_ROUTING} />, transport);
 
     expect(await screen.findByText("一键部署laya")).toBeInTheDocument();
     expect(screen.getByText("本地决策模型, 增强AI思考速度")).toBeInTheDocument();
     expect(await screen.findByText("Laya 部署未能完成")).toBeInTheDocument();
-    expect(
-      screen.getByText("下载阶段 `runtime` 失败：TLS handshake reset"),
-    ).toBeInTheDocument();
+    expect(screen.getByText("下载阶段 `runtime` 失败：TLS handshake reset")).toBeInTheDocument();
   });
 
   it("clears downloading progress and surfaces feedback when cancelling Laya deployment", async () => {
@@ -482,14 +435,12 @@ describe("AiEnginePanel", () => {
       downloadedBytes: null,
       totalBytes: null,
     });
+
     const cancelSpy = vi
       .spyOn(transport, "cancelLayaDownload")
       .mockResolvedValue({ cancelled: true });
 
-    renderWithProviders(
-      <AiEnginePanel aiRoutingStatus={DEFAULT_MOCK_AI_ROUTING} />,
-      transport,
-    );
+    renderWithProviders(<AiEnginePanel aiRoutingStatus={DEFAULT_MOCK_AI_ROUTING} />, transport);
 
     const cancelBtn = await screen.findByRole("button", { name: "取消下载" });
     await user.click(cancelBtn);
@@ -497,9 +448,7 @@ describe("AiEnginePanel", () => {
     await waitFor(() => {
       expect(cancelSpy).toHaveBeenCalledTimes(1);
     });
-    expect(
-      await screen.findByText("正在取消 Laya 下载…"),
-    ).toBeInTheDocument();
+    expect(await screen.findByText("正在取消 Laya 下载…")).toBeInTheDocument();
   });
 
   it("discovers and selects CLI models for aiCli presets and clears stale options on preset switch", async () => {
@@ -524,6 +473,7 @@ describe("AiEnginePanel", () => {
     const refreshCliBtn = await screen.findByRole("button", {
       name: "检测当前 CLI 工具可用的模型列表",
     });
+
     await user.click(refreshCliBtn);
 
     await waitFor(() => {
@@ -543,6 +493,7 @@ describe("AiEnginePanel", () => {
     const genModelCombo = screen.getByRole("combobox", {
       name: "System 2 模型标识",
     });
+
     await user.click(genModelCombo);
     const listbox = await screen.findByRole("listbox");
     await user.click(within(listbox).getByRole("option", { name: "o4-mini" }));
@@ -551,6 +502,7 @@ describe("AiEnginePanel", () => {
     const genProbeBtn = screen.getByRole("button", {
       name: "测试 System 2 连接与测速",
     });
+
     await user.click(genProbeBtn);
     await waitFor(() => {
       expect(probeSpy).toHaveBeenCalledWith({
@@ -584,14 +536,13 @@ describe("AiEnginePanel", () => {
     const saveSpy = vi.spyOn(transport, "saveAiConfig");
 
     renderWithProviders(<AiEnginePanel />, transport);
+
     const genGroup = await screen.findByRole("radiogroup", {
       name: "System 2 生成式提供方",
     });
 
     // Switch System 2 to built-in localLlm
-    await user.click(
-      within(genGroup).getByRole("radio", { name: "内置本地模型" }),
-    );
+    await user.click(within(genGroup).getByRole("radio", { name: "内置本地模型" }));
 
     // Verify all 3 tiers + pros/cons + ModelScope default mirror are rendered
     expect(screen.getByTestId("local-llm-tier-lite")).toBeInTheDocument();
@@ -606,26 +557,25 @@ describe("AiEnginePanel", () => {
     expect(
       screen.getByText(/8 GB 轻薄本可流畅运行，中英文理解、纠错记忆泛化与日常摘要全面均衡/),
     ).toBeInTheDocument();
-    expect(
-      screen.getByText(/本地思考与摘要天花板性价比档/),
-    ).toBeInTheDocument();
+    expect(screen.getByText(/本地思考与摘要天花板性价比档/)).toBeInTheDocument();
 
     // Must-download guard blocks both Save and Probe before any tier is downloaded
     const mustDownloadMsg =
       "需先下载任意一档模型，下载完成后再点击下方「保存 AI 配置」正式启用；未下载前不可保存或测试该预设。";
+
     expect(screen.getByText(mustDownloadMsg)).toBeInTheDocument();
     const saveBtn = screen.getByRole("button", { name: "保存 AI 配置" });
+
     const genProbeBtn = screen.getByRole("button", {
       name: "测试 System 2 连接与测速",
     });
+
     expect(saveBtn).toBeDisabled();
     expect(genProbeBtn).toBeDisabled();
     expect(saveSpy).not.toHaveBeenCalled();
 
     // Trigger download for default balanced tier -> selects in draft without saving
-    await user.click(
-      screen.getByRole("button", { name: "下载模型 默认首选（8G）" }),
-    );
+    await user.click(screen.getByRole("button", { name: "下载模型 默认首选（8G）" }));
 
     expect(await screen.findByText("本地模型下载完成")).toBeInTheDocument();
     expect(await screen.findByText("已选择（待保存）")).toBeInTheDocument();
@@ -659,12 +609,8 @@ describe("AiEnginePanel", () => {
     expect(await screen.findByText("210 ms")).toBeInTheDocument();
 
     // Deleting the installed tier re-engages the un-downloaded state
-    await user.click(
-      screen.getByRole("button", { name: "删除 默认首选（8G）" }),
-    );
-    expect(
-      await screen.findByText("已删除本地模型文件"),
-    ).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "删除 默认首选（8G）" }));
+    expect(await screen.findByText("已删除本地模型文件")).toBeInTheDocument();
   });
 
   it("supports WAI-ARIA arrow-key navigation and roving tabIndex in provider radio groups", async () => {
@@ -673,7 +619,9 @@ describe("AiEnginePanel", () => {
     const genGroup = await screen.findByRole("radiogroup", {
       name: "System 2 生成式提供方",
     });
+
     const openAiRadio = within(genGroup).getByRole("radio", { name: "OpenAI" });
+
     const anthropicRadio = within(genGroup).getByRole("radio", {
       name: "Anthropic",
     });
@@ -696,6 +644,7 @@ describe("AiEnginePanel", () => {
     const user = userEvent.setup();
     const transport = new BrowserMockTransport();
     const baseCfg = await transport.getAiConfig();
+
     const untouchedLocalDefault = {
       ...baseCfg,
       decisionSlot: {
@@ -712,27 +661,30 @@ describe("AiEnginePanel", () => {
         cliExtraArgs: [],
       },
     };
+
     vi.spyOn(transport, "getAiConfig").mockResolvedValue(untouchedLocalDefault);
-    const saveSpy = vi
-      .spyOn(transport, "saveAiConfig")
-      .mockResolvedValueOnce({
-        ...untouchedLocalDefault,
-        globalPreferencePrompt: "验证码永远秒达",
-      });
+
+    const saveSpy = vi.spyOn(transport, "saveAiConfig").mockResolvedValueOnce({
+      ...untouchedLocalDefault,
+      globalPreferencePrompt: "验证码永远秒达",
+    });
 
     renderWithProviders(<AiEnginePanel />, transport);
 
     const genGroup = await screen.findByRole("radiogroup", {
       name: "System 2 生成式提供方",
     });
+
     const localRadio = within(genGroup).getByRole("radio", {
       name: "内置本地模型",
     });
+
     expect(localRadio).toHaveAttribute("aria-checked", "true");
 
     const genProbeBtn = screen.getByRole("button", {
       name: "测试 System 2 连接与测速",
     });
+
     expect(genProbeBtn).toBeDisabled();
 
     // Editing only global preference prompt must stay savable without downloading first
@@ -755,11 +707,7 @@ describe("AiEnginePanel", () => {
 
     // Switching away from built-in localLlm to OpenAI resets endpoint & model defaults cleanly
     await user.click(within(genGroup).getByRole("radio", { name: "OpenAI" }));
-    expect(screen.getByLabelText("System 2 API 端点")).toHaveValue(
-      "https://api.openai.com/v1",
-    );
-    expect(screen.getByLabelText("System 2 模型标识")).toHaveValue(
-      "gpt-4.1-mini",
-    );
+    expect(screen.getByLabelText("System 2 API 端点")).toHaveValue("https://api.openai.com/v1");
+    expect(screen.getByLabelText("System 2 模型标识")).toHaveValue("gpt-4.1-mini");
   });
 });

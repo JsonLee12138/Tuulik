@@ -3,7 +3,7 @@ import type * as React from "react";
 import { handleRadioGroupKeyDown } from "@/lib/radiogroup-key";
 import { cn } from "@/lib/utils";
 
-export interface ProviderRadioOption<T extends string> {
+interface ProviderRadioOption<T extends string> {
   value: T;
   label: string;
   description?: string;
@@ -43,14 +43,14 @@ export function ProviderRadioGroup<T extends string>({
           if (disabled) {
             return;
           }
+
           handleRadioGroupKeyDown(event, optionValues, currentIndex, onChange);
         }}
         className={cn("grid gap-2", columnsClassName)}
       >
         {options.map((option, index) => {
           const selected = option.value === value;
-          const isTabStop =
-            !disabled && (selected || (currentIndex === -1 && index === 0));
+          const isTabStop = !disabled && (selected || (currentIndex === -1 && index === 0));
           const titleId = `${baseId}-option-${option.value}-title`;
           const descId = `${baseId}-option-${option.value}-desc`;
 
@@ -81,9 +81,7 @@ export function ProviderRadioGroup<T extends string>({
                     : "border-muted-foreground/45 bg-background",
                 )}
               >
-                {selected && (
-                  <span className="size-1.5 rounded-full bg-primary-foreground" />
-                )}
+                {selected && <span className="size-1.5 rounded-full bg-primary-foreground" />}
               </span>
               <span className="min-w-0 flex-1 space-y-0.5">
                 <span

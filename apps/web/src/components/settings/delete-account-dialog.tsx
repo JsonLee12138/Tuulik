@@ -24,17 +24,14 @@ export interface DeleteAccountDialogProps {
   onDeleted?: (deletedId: string) => void;
 }
 
-export function DeleteAccountDialog({
-  target,
-  onClose,
-  onDeleted,
-}: DeleteAccountDialogProps) {
+export function DeleteAccountDialog({ target, onClose, onDeleted }: DeleteAccountDialogProps) {
   const { t } = useTranslation("dialogs");
   const deleteMutation = useDeleteAccount();
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const [prevTargetId, setPrevTargetId] = useState<string | null>(target?.id ?? null);
 
   const currentTargetId = target?.id ?? null;
+
   if (currentTargetId !== prevTargetId) {
     setPrevTargetId(currentTargetId);
     setDeleteError(null);
@@ -59,6 +56,7 @@ export function DeleteAccountDialog({
       const result = await deleteMutation.mutateAsync({
         accountId: currentTarget.id,
       });
+
       onDeleted?.(currentTarget.id);
       onClose();
 
@@ -82,9 +80,7 @@ export function DeleteAccountDialog({
         });
       }
     } catch (error) {
-      setDeleteError(
-        sanitizeCredentialError(error, undefined, t("deleteAccount.errorFallback")),
-      );
+      setDeleteError(sanitizeCredentialError(error, undefined, t("deleteAccount.errorFallback")));
     }
   };
 
@@ -104,9 +100,7 @@ export function DeleteAccountDialog({
             {target ? (
               <>
                 {t("deleteAccount.descriptionPrefix")}{" "}
-                <span className="font-medium text-foreground">
-                  「{target.displayName}」
-                </span>
+                <span className="font-medium text-foreground">「{target.displayName}」</span>
                 {t("deleteAccount.descriptionMiddle", {
                   provider: getProviderLabel(target.providerId),
                 })}

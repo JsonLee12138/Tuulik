@@ -37,14 +37,15 @@ const SCRIPT_TAG_REGEX = /<script\b([^>]*)>([\s\S]*?)<\/script>/gi;
  */
 export function isExecutableScriptAttrs(rawAttrs) {
   const attrs = String(rawAttrs ?? "");
-  const typeMatch = attrs.match(
-    /\btype\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/i,
-  );
+  const typeMatch = attrs.match(/\btype\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/i);
+
   if (!typeMatch) {
     return true;
   }
+
   const rawType = (typeMatch[1] ?? typeMatch[2] ?? typeMatch[3] ?? "").trim().toLowerCase();
   const mimeType = rawType.split(";")[0]?.trim() ?? "";
+
   return EXECUTABLE_SCRIPT_TYPES.has(mimeType);
 }
 
@@ -53,13 +54,16 @@ export function isExecutableScriptAttrs(rawAttrs) {
  */
 export function countExecutableInlineScripts(html) {
   let count = 0;
+
   for (const match of html.matchAll(SCRIPT_TAG_REGEX)) {
     const attrs = String(match[1] ?? "");
     const body = String(match[2] ?? "");
+
     if (!/\bsrc\s*=/i.test(attrs) && isExecutableScriptAttrs(attrs) && body.trim().length > 0) {
       count += 1;
     }
   }
+
   return count;
 }
 
@@ -78,14 +82,12 @@ export function externalizeInlineScripts(indexHtmlPath, distDir = path.dirname(i
   fs.mkdirSync(assetsDir, { recursive: true });
 
   let extractedCount = 0;
+
   const rewritten = html.replace(SCRIPT_TAG_REGEX, (fullMatch, rawAttrs, rawBody) => {
     const attrs = String(rawAttrs ?? "");
     const body = String(rawBody ?? "");
-    if (
-      /\bsrc\s*=/i.test(attrs) ||
-      !isExecutableScriptAttrs(attrs) ||
-      body.trim().length === 0
-    ) {
+
+    if (/\bsrc\s*=/i.test(attrs) || !isExecutableScriptAttrs(attrs) || body.trim().length === 0) {
       return fullMatch;
     }
 
@@ -96,10 +98,12 @@ export function externalizeInlineScripts(indexHtmlPath, distDir = path.dirname(i
     extractedCount += 1;
 
     const normalizedAttrs = attrs.trim().length > 0 ? ` ${attrs.trim()}` : "";
+
     return `<script${normalizedAttrs} src="/assets/${fileName}"></script>`;
   });
 
   const remainingExecutableInline = countExecutableInlineScripts(rewritten);
+
   if (remainingExecutableInline > 0) {
     throw new Error(
       `CSP violation guard: ${remainingExecutableInline} executable inline <script> tag(s) remain in ${indexHtmlPath}`,
@@ -109,6 +113,7 @@ export function externalizeInlineScripts(indexHtmlPath, distDir = path.dirname(i
   if (extractedCount > 0) {
     fs.writeFileSync(indexHtmlPath, rewritten, "utf8");
   }
+
   return extractedCount;
 }
 
@@ -155,6 +160,7 @@ export function promoteClientSpaBundle(distDir = defaultDistDir) {
     }
 
     const themeInitPath = path.join(distDir, "theme-init.js");
+
     if (!fs.existsSync(themeInitPath)) {
       throw new Error(`Expected external theme boot script at ${themeInitPath}`);
     }
@@ -177,6 +183,7 @@ export function promoteClientSpaBundle(distDir = defaultDistDir) {
         console.error("[tuulik-web] Failed to restore dist/ backup:", rollbackError);
       }
     }
+
     throw error;
   } finally {
     if (tempRoot && fs.existsSync(tempRoot)) {
@@ -186,6 +193,7 @@ export function promoteClientSpaBundle(distDir = defaultDistDir) {
 }
 
 const invokedPath = process.argv[1] ? path.resolve(process.argv[1]) : null;
+
 if (invokedPath === fileURLToPath(import.meta.url)) {
   promoteClientSpaBundle();
 }

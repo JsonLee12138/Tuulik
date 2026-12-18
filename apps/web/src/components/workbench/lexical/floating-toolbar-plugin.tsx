@@ -43,10 +43,7 @@ const INITIAL_FLOATING_STATE: FloatingToolbarState = {
   isLink: false,
 };
 
-function isSameFloatingState(
-  a: FloatingToolbarState,
-  b: FloatingToolbarState,
-): boolean {
+function isSameFloatingState(a: FloatingToolbarState, b: FloatingToolbarState): boolean {
   return (
     a.isVisible === b.isVisible &&
     a.isBold === b.isBold &&
@@ -64,214 +61,211 @@ export interface FloatingTextFormatToolbarPluginProps {
   mode?: LexicalEditorMode;
 }
 
-export const FloatingTextFormatToolbarPlugin = memo(
-  function FloatingTextFormatToolbarPlugin({
-    anchorElem,
-    suppressed,
-    mode = "email",
-  }: FloatingTextFormatToolbarPluginProps) {
-    const isPromptMode = mode === "prompt";
-    const { t } = useTranslation("composer");
-    const [editor] = useLexicalComposerContext();
+export const FloatingTextFormatToolbarPlugin = memo(function FloatingTextFormatToolbarPlugin({
+  anchorElem,
+  suppressed,
+  mode = "email",
+}: FloatingTextFormatToolbarPluginProps) {
+  const isPromptMode = mode === "prompt";
+  const { t } = useTranslation("composer");
+  const [editor] = useLexicalComposerContext();
 
-    const [toolbarState, setToolbarState] = useState<FloatingToolbarState>(
-      INITIAL_FLOATING_STATE,
-    );
-    const [coords, setCoords] = useState<{ top: number; left: number }>({
-      top: 0,
-      left: 0,
-    });
-    const positionRafRef = useRef<number | null>(null);
+  const [toolbarState, setToolbarState] = useState<FloatingToolbarState>(INITIAL_FLOATING_STATE);
 
-    const cancelPendingPosition = useCallback(() => {
-      if (positionRafRef.current !== null) {
-        cancelAnimationFrame(positionRafRef.current);
-        positionRafRef.current = null;
-      }
-    }, []);
+  const [coords, setCoords] = useState<{ top: number; left: number }>({
+    top: 0,
+    left: 0,
+  });
 
-    useEffect(() => {
-      return cancelPendingPosition;
-    }, [cancelPendingPosition]);
+  const positionRafRef = useRef<number | null>(null);
 
-    const hideToolbar = useCallback(() => {
-      cancelPendingPosition();
-      setToolbarState((prev) =>
-        prev.isVisible ? INITIAL_FLOATING_STATE : prev,
-      );
-    }, [cancelPendingPosition]);
+  const cancelPendingPosition = useCallback(() => {
+    if (positionRafRef.current !== null) {
+      cancelAnimationFrame(positionRafRef.current);
+      positionRafRef.current = null;
+    }
+  }, []);
 
-    const updateToolbar = useCallback(() => {
-      if (!anchorElem || suppressed) {
-        hideToolbar();
-        return;
-      }
+  useEffect(() => {
+    return cancelPendingPosition;
+  }, [cancelPendingPosition]);
 
-      const selection = $getSelection();
-      if (!$isRangeSelection(selection) || selection.isCollapsed()) {
-        hideToolbar();
-        return;
-      }
+  const hideToolbar = useCallback(() => {
+    cancelPendingPosition();
+    setToolbarState((prev) => (prev.isVisible ? INITIAL_FLOATING_STATE : prev));
+  }, [cancelPendingPosition]);
 
-      const rawText = selection.getTextContent();
-      if (!rawText.trim()) {
-        hideToolbar();
-        return;
-      }
+  const updateToolbar = useCallback(() => {
+    if (!anchorElem || suppressed) {
+      hideToolbar();
 
-      const anchorNode = selection.anchor.getNode();
-      const insideCodeBlock = Boolean(
-        $findMatchingParent(anchorNode, (parent) => $isCodeNode(parent)),
-      );
-      if (insideCodeBlock) {
-        hideToolbar();
-        return;
-      }
-
-      const nextState: FloatingToolbarState = {
-        isVisible: true,
-        isBold: selection.hasFormat("bold"),
-        isItalic: selection.hasFormat("italic"),
-        isUnderline: isPromptMode ? false : selection.hasFormat("underline"),
-        isStrikethrough: selection.hasFormat("strikethrough"),
-        isCode: selection.hasFormat("code"),
-        isLink: isPromptMode
-          ? false
-          : Boolean(
-              $findMatchingParent(anchorNode, (parent) => $isLinkNode(parent)),
-            ),
-      };
-
-      cancelPendingPosition();
-      positionRafRef.current = requestAnimationFrame(() => {
-        positionRafRef.current = null;
-        const nativeSelection = window.getSelection();
-        if (!nativeSelection || nativeSelection.rangeCount === 0) {
-          hideToolbar();
-          return;
-        }
-
-        const domRange = nativeSelection.getRangeAt(0);
-        if (typeof domRange.getBoundingClientRect !== "function") {
-          hideToolbar();
-          return;
-        }
-        const rect = domRange.getBoundingClientRect();
-        const anchorRect = anchorElem.getBoundingClientRect();
-        if (rect.width === 0 && rect.height === 0) {
-          hideToolbar();
-          return;
-        }
-
-        const toolbarWidth = isPromptMode ? 140 : 204;
-        const rawTop = rect.top - anchorRect.top - 40;
-        const clampedTop =
-          rawTop < 6 ? rect.bottom - anchorRect.top + 8 : rawTop;
-        const rawLeft =
-          rect.left - anchorRect.left + rect.width / 2 - toolbarWidth / 2;
-        const maxLeft = Math.max(8, anchorRect.width - toolbarWidth - 8);
-        const nextTop = Math.round(Math.max(6, clampedTop));
-        const nextLeft = Math.round(Math.min(Math.max(8, rawLeft), maxLeft));
-
-        setCoords((prev) =>
-          prev.top === nextTop && prev.left === nextLeft
-            ? prev
-            : { top: nextTop, left: nextLeft },
-        );
-        setToolbarState((prev) =>
-          isSameFloatingState(prev, nextState) ? prev : nextState,
-        );
-      });
-    }, [anchorElem, cancelPendingPosition, hideToolbar, isPromptMode, suppressed]);
-
-    useEffect(() => {
-      return mergeRegister(
-        editor.registerUpdateListener(({ editorState }) => {
-          editorState.read(() => {
-            updateToolbar();
-          });
-        }),
-        editor.registerCommand(
-          SELECTION_CHANGE_COMMAND,
-          () => {
-            updateToolbar();
-            return false;
-          },
-          COMMAND_PRIORITY_LOW,
-        ),
-      );
-    }, [editor, updateToolbar]);
-
-    if (!anchorElem || !toolbarState.isVisible || suppressed) {
-      return null;
+      return;
     }
 
-    const { isBold, isItalic, isUnderline, isStrikethrough, isCode, isLink } =
-      toolbarState;
+    const selection = $getSelection();
 
-    return createPortal(
-      <div
-        role="toolbar"
-        aria-label={t("modal.toolbar.floatingAria")}
-        data-testid="lexical-floating-toolbar"
-        style={{ top: `${coords.top}px`, left: `${coords.left}px` }}
-        onMouseDown={(event) => event.preventDefault()}
-        className="absolute z-40 flex items-center gap-0.5 rounded-lg border border-border bg-popover p-1 text-popover-foreground shadow-md"
-      >
-        <ToolbarIconButton
-          active={isBold}
-          label={t("modal.toolbar.bold")}
-          onClick={() => editor.dispatchCommand(FORMAT_TEXT_COMMAND, "bold")}
-        >
-          <BoldIcon className="size-3.5" aria-hidden="true" />
-        </ToolbarIconButton>
-        <ToolbarIconButton
-          active={isItalic}
-          label={t("modal.toolbar.italic")}
-          onClick={() => editor.dispatchCommand(FORMAT_TEXT_COMMAND, "italic")}
-        >
-          <ItalicIcon className="size-3.5" aria-hidden="true" />
-        </ToolbarIconButton>
-        {!isPromptMode && (
-          <ToolbarIconButton
-            active={isUnderline}
-            label={t("modal.toolbar.underline")}
-            onClick={() =>
-              editor.dispatchCommand(FORMAT_TEXT_COMMAND, "underline")
-            }
-          >
-            <UnderlineIcon className="size-3.5" aria-hidden="true" />
-          </ToolbarIconButton>
-        )}
-        <ToolbarIconButton
-          active={isStrikethrough}
-          label={t("modal.toolbar.strikethrough")}
-          onClick={() =>
-            editor.dispatchCommand(FORMAT_TEXT_COMMAND, "strikethrough")
-          }
-        >
-          <StrikethroughIcon className="size-3.5" aria-hidden="true" />
-        </ToolbarIconButton>
-        <ToolbarIconButton
-          active={isCode}
-          label={t("modal.toolbar.inlineCode")}
-          onClick={() => editor.dispatchCommand(FORMAT_TEXT_COMMAND, "code")}
-        >
-          <Code2Icon className="size-3.5" aria-hidden="true" />
-        </ToolbarIconButton>
-        {!isPromptMode && (
-          <ToolbarIconButton
-            active={isLink}
-            label={t("modal.toolbar.link")}
-            onClick={() =>
-              editor.dispatchCommand(OPEN_LINK_EDITOR_COMMAND, undefined)
-            }
-          >
-            <LinkIcon className="size-3.5" aria-hidden="true" />
-          </ToolbarIconButton>
-        )}
-      </div>,
-      anchorElem,
+    if (!$isRangeSelection(selection) || selection.isCollapsed()) {
+      hideToolbar();
+
+      return;
+    }
+
+    const rawText = selection.getTextContent();
+
+    if (!rawText.trim()) {
+      hideToolbar();
+
+      return;
+    }
+
+    const anchorNode = selection.anchor.getNode();
+
+    const insideCodeBlock = Boolean(
+      $findMatchingParent(anchorNode, (parent) => $isCodeNode(parent)),
     );
-  },
-);
+
+    if (insideCodeBlock) {
+      hideToolbar();
+
+      return;
+    }
+
+    const nextState: FloatingToolbarState = {
+      isVisible: true,
+      isBold: selection.hasFormat("bold"),
+      isItalic: selection.hasFormat("italic"),
+      isUnderline: isPromptMode ? false : selection.hasFormat("underline"),
+      isStrikethrough: selection.hasFormat("strikethrough"),
+      isCode: selection.hasFormat("code"),
+      isLink: isPromptMode
+        ? false
+        : Boolean($findMatchingParent(anchorNode, (parent) => $isLinkNode(parent))),
+    };
+
+    cancelPendingPosition();
+    positionRafRef.current = requestAnimationFrame(() => {
+      positionRafRef.current = null;
+      const nativeSelection = window.getSelection();
+
+      if (!nativeSelection || nativeSelection.rangeCount === 0) {
+        hideToolbar();
+
+        return;
+      }
+
+      const domRange = nativeSelection.getRangeAt(0);
+
+      if (!("getBoundingClientRect" in domRange)) {
+        hideToolbar();
+
+        return;
+      }
+
+      const rect = domRange.getBoundingClientRect();
+      const anchorRect = anchorElem.getBoundingClientRect();
+
+      if (rect.width === 0 && rect.height === 0) {
+        hideToolbar();
+
+        return;
+      }
+
+      const toolbarWidth = isPromptMode ? 140 : 204;
+      const rawTop = rect.top - anchorRect.top - 40;
+      const clampedTop = rawTop < 6 ? rect.bottom - anchorRect.top + 8 : rawTop;
+      const rawLeft = rect.left - anchorRect.left + rect.width / 2 - toolbarWidth / 2;
+      const maxLeft = Math.max(8, anchorRect.width - toolbarWidth - 8);
+      const nextTop = Math.round(Math.max(6, clampedTop));
+      const nextLeft = Math.round(Math.min(Math.max(8, rawLeft), maxLeft));
+
+      setCoords((prev) =>
+        prev.top === nextTop && prev.left === nextLeft ? prev : { top: nextTop, left: nextLeft },
+      );
+      setToolbarState((prev) => (isSameFloatingState(prev, nextState) ? prev : nextState));
+    });
+  }, [anchorElem, cancelPendingPosition, hideToolbar, isPromptMode, suppressed]);
+
+  useEffect(() => {
+    return mergeRegister(
+      editor.registerUpdateListener(({ editorState }) => {
+        editorState.read(() => {
+          updateToolbar();
+        });
+      }),
+      editor.registerCommand(
+        SELECTION_CHANGE_COMMAND,
+        () => {
+          updateToolbar();
+
+          return false;
+        },
+        COMMAND_PRIORITY_LOW,
+      ),
+    );
+  }, [editor, updateToolbar]);
+
+  if (!anchorElem || !toolbarState.isVisible || suppressed) {
+    return null;
+  }
+
+  const { isBold, isItalic, isUnderline, isStrikethrough, isCode, isLink } = toolbarState;
+
+  return createPortal(
+    <div
+      role="toolbar"
+      aria-label={t("modal.toolbar.floatingAria")}
+      data-testid="lexical-floating-toolbar"
+      style={{ top: `${coords.top}px`, left: `${coords.left}px` }}
+      onMouseDown={(event) => event.preventDefault()}
+      className="absolute z-40 flex items-center gap-0.5 rounded-lg border border-border bg-popover p-1 text-popover-foreground shadow-md"
+    >
+      <ToolbarIconButton
+        active={isBold}
+        label={t("modal.toolbar.bold")}
+        onClick={() => editor.dispatchCommand(FORMAT_TEXT_COMMAND, "bold")}
+      >
+        <BoldIcon className="size-3.5" aria-hidden="true" />
+      </ToolbarIconButton>
+      <ToolbarIconButton
+        active={isItalic}
+        label={t("modal.toolbar.italic")}
+        onClick={() => editor.dispatchCommand(FORMAT_TEXT_COMMAND, "italic")}
+      >
+        <ItalicIcon className="size-3.5" aria-hidden="true" />
+      </ToolbarIconButton>
+      {!isPromptMode && (
+        <ToolbarIconButton
+          active={isUnderline}
+          label={t("modal.toolbar.underline")}
+          onClick={() => editor.dispatchCommand(FORMAT_TEXT_COMMAND, "underline")}
+        >
+          <UnderlineIcon className="size-3.5" aria-hidden="true" />
+        </ToolbarIconButton>
+      )}
+      <ToolbarIconButton
+        active={isStrikethrough}
+        label={t("modal.toolbar.strikethrough")}
+        onClick={() => editor.dispatchCommand(FORMAT_TEXT_COMMAND, "strikethrough")}
+      >
+        <StrikethroughIcon className="size-3.5" aria-hidden="true" />
+      </ToolbarIconButton>
+      <ToolbarIconButton
+        active={isCode}
+        label={t("modal.toolbar.inlineCode")}
+        onClick={() => editor.dispatchCommand(FORMAT_TEXT_COMMAND, "code")}
+      >
+        <Code2Icon className="size-3.5" aria-hidden="true" />
+      </ToolbarIconButton>
+      {!isPromptMode && (
+        <ToolbarIconButton
+          active={isLink}
+          label={t("modal.toolbar.link")}
+          onClick={() => editor.dispatchCommand(OPEN_LINK_EDITOR_COMMAND, undefined)}
+        >
+          <LinkIcon className="size-3.5" aria-hidden="true" />
+        </ToolbarIconButton>
+      )}
+    </div>,
+    anchorElem,
+  );
+});

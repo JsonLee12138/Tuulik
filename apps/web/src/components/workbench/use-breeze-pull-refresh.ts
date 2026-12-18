@@ -1,11 +1,6 @@
-import {
-  useCallback,
-  useEffect,
-  useRef,
-  useState,
-  type RefObject,
-} from "react";
+import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
 import { playBreezeChimeSound } from "@/lib/breeze-chime-sound";
+import { isNumber } from "@/lib/utils";
 
 export const PULL_REST_HEIGHT = 44;
 export const PULL_TRIGGER_THRESHOLD = 88;
@@ -17,39 +12,28 @@ export const WHEEL_INERTIA_COOLDOWN_MS = 450;
 export const WHEEL_RELEASE_TIMEOUT_MS = 140;
 export const WHEEL_PULL_DEADZONE = 48;
 
-export type BreezePullPhase =
-  | "idle"
-  | "pulling"
-  | "ready"
-  | "refreshing"
-  | "done";
+export type BreezePullPhase = "idle" | "pulling" | "ready" | "refreshing" | "done";
 
-export function computePullDamping(
-  accum: number,
-  maxPull: number = PULL_MAX_DISTANCE,
-): number {
+function computePullDamping(accum: number, maxPull: number = PULL_MAX_DISTANCE): number {
   if (accum <= 0 || maxPull <= 0) {
     return 0;
   }
+
   return maxPull * (1 - Math.exp(-(accum * 0.28) / maxPull));
 }
 
-export function hasUnscrolledNestedScrollable(
+function hasUnscrolledNestedScrollable(
   target: EventTarget | null,
   container: HTMLElement,
 ): boolean {
   let current: HTMLElement | null =
-    target instanceof HTMLElement
-      ? target
-      : target instanceof Node
-        ? target.parentElement
-        : null;
+    target instanceof HTMLElement ? target : target instanceof Node ? target.parentElement : null;
 
   while (current && current !== container) {
     const style = window.getComputedStyle(current);
     const overflowY = style.overflowY;
-    const isScrollableY =
-      overflowY === "auto" || overflowY === "scroll" || overflowY === "overlay";
+    const isScrollableY = overflowY === "auto" || overflowY === "scroll" || overflowY === "overlay";
+
     if (
       isScrollableY &&
       current.scrollHeight > current.clientHeight + 1 &&
@@ -57,16 +41,19 @@ export function hasUnscrolledNestedScrollable(
     ) {
       return true;
     }
+
     current = current.parentElement;
   }
+
   return false;
 }
 
-export function usePrefersReducedMotion(): boolean {
+function usePrefersReducedMotion(): boolean {
   const [reducedMotion, setReducedMotion] = useState<boolean>(() => {
     if (typeof window === "undefined" || !window.matchMedia) {
       return false;
     }
+
     return window.matchMedia("(prefers-reduced-motion: reduce)").matches;
   });
 
@@ -74,15 +61,25 @@ export function usePrefersReducedMotion(): boolean {
     if (typeof window === "undefined" || !window.matchMedia) {
       return;
     }
+
     const mq = window.matchMedia("(prefers-reduced-motion: reduce)");
+
     const onChange = (event: MediaQueryListEvent) => {
       setReducedMotion(event.matches);
     };
-    if (typeof mq.addEventListener === "function") {
+
+    const maybeModernMq: {
+      addEventListener?: MediaQueryList["addEventListener"];
+    } = mq;
+
+    if (maybeModernMq.addEventListener !== undefined) {
       mq.addEventListener("change", onChange);
+
       return () => mq.removeEventListener("change", onChange);
     }
+
     mq.addListener(onChange);
+
     return () => mq.removeListener(onChange);
   }, []);
 
@@ -169,10 +166,12 @@ export function useBreezePullRefresh({
       clearTimeout(minDisplayTimerRef.current);
       minDisplayTimerRef.current = null;
     }
+
     if (doneTimerRef.current !== null) {
       clearTimeout(doneTimerRef.current);
       doneTimerRef.current = null;
     }
+
     if (safetyTimerRef.current !== null) {
       clearTimeout(safetyTimerRef.current);
       safetyTimerRef.current = null;
@@ -193,8 +192,10 @@ export function useBreezePullRefresh({
     if (safetyTimerRef.current !== null) {
       clearTimeout(safetyTimerRef.current);
     }
+
     safetyTimerRef.current = setTimeout(() => {
       safetyTimerRef.current = null;
+
       if (isMountedRef.current && phaseRef.current === "refreshing") {
         resetToIdle();
       }
@@ -206,18 +207,23 @@ export function useBreezePullRefresh({
       if (!isMountedRef.current) {
         return;
       }
+
       const elapsed = performance.now() - refreshStartedAtRef.current;
       const waitMinMs = Math.max(0, PULL_MIN_DISPLAY_MS - elapsed);
 
       const complete = () => {
         minDisplayPendingCountRef.current = null;
+
         if (!isMountedRef.current) {
           return;
         }
+
         if (!succeeded) {
           resetToIdle();
+
           return;
         }
+
         setFetchedCount(count);
         updatePhase("done");
         doneTimerRef.current = setTimeout(() => {
@@ -251,6 +257,7 @@ export function useBreezePullRefresh({
     if (isSyncingRef.current) {
       reusingRunningSyncRef.current = true;
       armSafetyFallbackTimer();
+
       return;
     }
 
@@ -260,25 +267,31 @@ export function useBreezePullRefresh({
       .then((result) => {
         if (result === false) {
           finishRefresh(null, false);
+
           return;
         }
+
         let nextCount: number | null = null;
-        if (typeof result === "object" && result !== null) {
+
+        if (isNumber(result)) {
+          nextCount = result;
+        } else if (result !== true && result !== undefined) {
           if (!result.ok) {
             finishRefresh(null, false);
+
             return;
           }
-          nextCount =
-            typeof result.fetchedCount === "number" ? result.fetchedCount : null;
-        } else if (typeof result === "number") {
-          nextCount = result;
+
+          nextCount = isNumber(result.fetchedCount) ? result.fetchedCount : null;
         }
 
         if (isSyncingRef.current) {
           pendingCompletionRef.current = { count: nextCount };
           armSafetyFallbackTimer();
+
           return;
         }
+
         finishRefresh(nextCount, true);
       })
       .catch(() => {
@@ -297,13 +310,17 @@ export function useBreezePullRefresh({
     clearReleaseTimer();
     releaseTimerRef.current = setTimeout(() => {
       releaseTimerRef.current = null;
+
       if (disabledRef.current) {
         resetToIdle();
+
         return;
       }
+
       if (phaseRef.current === "refreshing" || phaseRef.current === "done") {
         return;
       }
+
       if (pullDistanceRef.current >= PULL_TRIGGER_THRESHOLD) {
         triggerRefresh();
       } else {
@@ -313,10 +330,7 @@ export function useBreezePullRefresh({
   }, [clearReleaseTimer, resetToIdle, triggerRefresh]);
 
   useEffect(() => {
-    if (
-      disabled &&
-      (phaseRef.current === "pulling" || phaseRef.current === "ready")
-    ) {
+    if (disabled && (phaseRef.current === "pulling" || phaseRef.current === "ready")) {
       clearReleaseTimer();
       touchActiveRef.current = false;
       resetToIdle();
@@ -327,15 +341,18 @@ export function useBreezePullRefresh({
     if (phase !== "refreshing") {
       return;
     }
+
     if (isSyncing) {
       if (minDisplayTimerRef.current !== null) {
         clearTimeout(minDisplayTimerRef.current);
         minDisplayTimerRef.current = null;
+
         if (pendingCompletionRef.current === null) {
           pendingCompletionRef.current = {
             count: minDisplayPendingCountRef.current,
           };
         }
+
         minDisplayPendingCountRef.current = null;
         reusingRunningSyncRef.current = true;
         armSafetyFallbackTimer();
@@ -345,6 +362,7 @@ export function useBreezePullRefresh({
       ) {
         armSafetyFallbackTimer();
       }
+
       return;
     }
 
@@ -353,6 +371,7 @@ export function useBreezePullRefresh({
         clearTimeout(safetyTimerRef.current);
         safetyTimerRef.current = null;
       }
+
       const pendingCount = pendingCompletionRef.current?.count ?? null;
       reusingRunningSyncRef.current = false;
       pendingCompletionRef.current = null;
@@ -362,6 +381,7 @@ export function useBreezePullRefresh({
 
   useEffect(() => {
     isMountedRef.current = true;
+
     return () => {
       isMountedRef.current = false;
       clearReleaseTimer();
@@ -371,26 +391,29 @@ export function useBreezePullRefresh({
 
   useEffect(() => {
     const container = scrollRef.current;
+
     if (!container) {
       return;
     }
+
     lastKnownScrollTopRef.current = container.scrollTop;
 
     const syncTopCooldown = () => {
       const currentTop = container.scrollTop;
+
       if (lastKnownScrollTopRef.current > 1 && currentTop <= 0.5) {
         lastReachedTopAtRef.current = performance.now();
       }
+
       lastKnownScrollTopRef.current = currentTop;
+
       return currentTop;
     };
 
     const handleScroll = () => {
       const currentTop = syncTopCooldown();
-      if (
-        currentTop > 0.5 &&
-        (phaseRef.current === "pulling" || phaseRef.current === "ready")
-      ) {
+
+      if (currentTop > 0.5 && (phaseRef.current === "pulling" || phaseRef.current === "ready")) {
         clearReleaseTimer();
         resetToIdle();
       }
@@ -409,11 +432,13 @@ export function useBreezePullRefresh({
       }
 
       const currentTop = syncTopCooldown();
+
       if (currentTop > 0.5) {
         if (pullDistanceRef.current > 0) {
           clearReleaseTimer();
           resetToIdle();
         }
+
         return;
       }
 
@@ -422,21 +447,26 @@ export function useBreezePullRefresh({
       }
 
       const now = performance.now();
+
       if (event.deltaY < 0) {
         if (now - lastReachedTopAtRef.current < WHEEL_INERTIA_COOLDOWN_MS) {
           return;
         }
+
         accumRef.current = Math.min(960, accumRef.current + Math.abs(event.deltaY));
         const effectiveAccum = Math.max(0, accumRef.current - WHEEL_PULL_DEADZONE);
         const nextY = computePullDamping(effectiveAccum, PULL_MAX_DISTANCE);
         updateDistance(nextY);
+
         if (nextY <= 1) {
           updatePhase("idle");
         } else {
           updatePhase(nextY >= PULL_TRIGGER_THRESHOLD ? "ready" : "pulling");
           event.preventDefault();
         }
+
         scheduleWheelRelease();
+
         return;
       }
 
@@ -444,6 +474,7 @@ export function useBreezePullRefresh({
         accumRef.current = Math.max(0, accumRef.current - event.deltaY * 1.4);
         const effectiveAccum = Math.max(0, accumRef.current - WHEEL_PULL_DEADZONE);
         const nextY = computePullDamping(effectiveAccum, PULL_MAX_DISTANCE);
+
         if (nextY <= 1) {
           clearReleaseTimer();
           resetToIdle();
@@ -465,14 +496,15 @@ export function useBreezePullRefresh({
       ) {
         return;
       }
+
       const currentTop = syncTopCooldown();
-      if (
-        currentTop > 0.5 ||
-        hasUnscrolledNestedScrollable(event.target, container)
-      ) {
+
+      if (currentTop > 0.5 || hasUnscrolledNestedScrollable(event.target, container)) {
         touchActiveRef.current = false;
+
         return;
       }
+
       touchStartYRef.current = event.touches[0]?.clientY ?? 0;
       touchActiveRef.current = true;
     };
@@ -481,22 +513,30 @@ export function useBreezePullRefresh({
       if (!touchActiveRef.current || event.touches.length !== 1) {
         return;
       }
+
       const currentTop = syncTopCooldown();
+
       if (currentTop > 0.5) {
         touchActiveRef.current = false;
         resetToIdle();
+
         return;
       }
+
       const deltaY = (event.touches[0]?.clientY ?? 0) - touchStartYRef.current;
+
       if (deltaY <= 0) {
         if (pullDistanceRef.current > 0) {
           resetToIdle();
         }
+
         return;
       }
+
       const nextY = computePullDamping(deltaY * 1.4, PULL_MAX_DISTANCE);
       updateDistance(nextY);
       updatePhase(nextY >= PULL_TRIGGER_THRESHOLD ? "ready" : "pulling");
+
       if (nextY > 1 && event.cancelable) {
         event.preventDefault();
       }
@@ -506,7 +546,9 @@ export function useBreezePullRefresh({
       if (!touchActiveRef.current) {
         return;
       }
+
       touchActiveRef.current = false;
+
       if (pullDistanceRef.current >= PULL_TRIGGER_THRESHOLD) {
         triggerRefresh();
       } else if (pullDistanceRef.current > 0) {

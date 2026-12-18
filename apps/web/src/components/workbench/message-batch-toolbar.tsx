@@ -15,11 +15,7 @@ import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { useAnimatedIcon } from "@/hooks/use-animated-icon";
 import { resolveEffectiveMessageFolder } from "@/lib/format";
-import type {
-  CleanupAction,
-  FolderFilterRole,
-  MessageSummary,
-} from "@/services/transport";
+import type { CleanupAction, FolderFilterRole, MessageSummary } from "@/services/transport";
 import { UnsubscribeResultBanner } from "./unsubscribe-result-banner";
 import { useTargetUnsubscribe } from "./use-target-unsubscribe";
 
@@ -67,8 +63,8 @@ export function MessageBatchToolbar({
   const expungeIcon = useAnimatedIcon({ initial: true, hover: true });
   const unsubscribeIcon = useAnimatedIcon({ initial: true, hover: true });
   const selectedList = Array.from(selectedIds);
-  const singleSelectedId =
-    selectedIds.size === 1 ? (selectedList[0] ?? null) : null;
+  const singleSelectedId = selectedIds.size === 1 ? (selectedList[0] ?? null) : null;
+
   const {
     result: batchUnsubResult,
     error: batchUnsubError,
@@ -79,18 +75,19 @@ export function MessageBatchToolbar({
 
   const shouldStarSelection = selectedMessages.some((msg) => !msg.isStarred);
   const isMixedView = activeFolder === "starred" || activeFolder === "all";
+
   const archivableIds = isMixedView
     ? selectedMessages
         .filter((msg) => {
           const eff = resolveEffectiveMessageFolder(msg.folderRole, activeFolder);
+
           return eff !== "archive" && eff !== "trash" && eff !== "spam";
         })
         .map((msg) => msg.id)
     : selectedList;
+
   const archivedSelectedIds = isMixedView
-    ? selectedMessages
-        .filter((msg) => msg.folderRole === "archive")
-        .map((msg) => msg.id)
+    ? selectedMessages.filter((msg) => msg.folderRole === "archive").map((msg) => msg.id)
     : activeFolder === "archive"
       ? selectedList
       : [];
@@ -146,8 +143,7 @@ export function MessageBatchToolbar({
             </Button>
           )}
 
-          {(activeFolder === "archive" ||
-            (isMixedView && archivedSelectedIds.length > 0)) &&
+          {(activeFolder === "archive" || (isMixedView && archivedSelectedIds.length > 0)) &&
             onRestoreMessages && (
               <Button
                 type="button"
@@ -188,35 +184,25 @@ export function MessageBatchToolbar({
               {...notSpamIcon.triggerProps}
               className="h-6.5 gap-1 px-2 text-[11px]"
             >
-              <ShieldCheckIcon
-                size={12}
-                className="size-3"
-                {...notSpamIcon.iconProps}
-              />
+              <ShieldCheckIcon size={12} className="size-3" {...notSpamIcon.iconProps} />
               {t("batchToolbar.notSpam")}
             </Button>
           )}
 
-          {activeFolder !== "spam" &&
-            activeFolder !== "trash" &&
-            onReportSpam && (
-              <Button
-                type="button"
-                variant="outline"
-                size="xs"
-                disabled={selectedIds.size === 0}
-                onClick={() => onReportSpam(selectedList)}
-                {...reportSpamIcon.triggerProps}
-                className="h-6.5 gap-1 px-2 text-[11px]"
-              >
-                <TriangleAlertIcon
-                  size={12}
-                  className="size-3"
-                  {...reportSpamIcon.iconProps}
-                />
-                {t("batchToolbar.reportSpam")}
-              </Button>
-            )}
+          {activeFolder !== "spam" && activeFolder !== "trash" && onReportSpam && (
+            <Button
+              type="button"
+              variant="outline"
+              size="xs"
+              disabled={selectedIds.size === 0}
+              onClick={() => onReportSpam(selectedList)}
+              {...reportSpamIcon.triggerProps}
+              className="h-6.5 gap-1 px-2 text-[11px]"
+            >
+              <TriangleAlertIcon size={12} className="size-3" {...reportSpamIcon.iconProps} />
+              {t("batchToolbar.reportSpam")}
+            </Button>
+          )}
 
           {activeFolder !== "trash" && (
             <Button
@@ -248,9 +234,7 @@ export function MessageBatchToolbar({
               className="h-6.5 gap-1 px-2 text-[11px]"
             >
               <StarIcon size={12} className="size-3" {...starIcon.iconProps} />
-              {shouldStarSelection
-                ? t("batchToolbar.star")
-                : t("batchToolbar.unstar")}
+              {shouldStarSelection ? t("batchToolbar.star") : t("batchToolbar.unstar")}
             </Button>
           )}
 
@@ -265,11 +249,7 @@ export function MessageBatchToolbar({
                 {...markReadIcon.triggerProps}
                 className="h-6.5 gap-1 px-2 text-[11px]"
               >
-                <MailOpenIcon
-                  size={12}
-                  className="size-3"
-                  {...markReadIcon.iconProps}
-                />
+                <MailOpenIcon size={12} className="size-3" {...markReadIcon.iconProps} />
                 {t("batchToolbar.markRead")}
               </Button>
               <Button
@@ -281,11 +261,7 @@ export function MessageBatchToolbar({
                 {...markUnreadIcon.triggerProps}
                 className="h-6.5 gap-1 px-2 text-[11px]"
               >
-                <MailIcon
-                  size={12}
-                  className="size-3"
-                  {...markUnreadIcon.iconProps}
-                />
+                <MailIcon size={12} className="size-3" {...markUnreadIcon.iconProps} />
                 {t("batchToolbar.markUnread")}
               </Button>
             </>
@@ -296,9 +272,7 @@ export function MessageBatchToolbar({
             variant="outline"
             size="xs"
             disabled={selectedIds.size === 0}
-            onClick={() =>
-              onTriggerSelectedCleanup("expunge", t("batchToolbar.expunge"))
-            }
+            onClick={() => onTriggerSelectedCleanup("expunge", t("batchToolbar.expunge"))}
             {...expungeIcon.triggerProps}
             className="h-6.5 gap-1 border-destructive/30 px-2 text-[11px] text-destructive hover:bg-destructive/10 hover:text-destructive"
           >
@@ -318,11 +292,7 @@ export function MessageBatchToolbar({
               {isBatchUnsubscribing ? (
                 <Loader2Icon className="size-3 animate-spin" aria-hidden="true" />
               ) : (
-                <BellOffIcon
-                  size={12}
-                  className="size-3"
-                  {...unsubscribeIcon.iconProps}
-                />
+                <BellOffIcon size={12} className="size-3" {...unsubscribeIcon.iconProps} />
               )}
               {t("batchToolbar.unsubscribeSender")}
             </Button>

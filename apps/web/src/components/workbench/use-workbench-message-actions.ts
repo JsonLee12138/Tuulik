@@ -2,10 +2,7 @@ import { useCallback, type Dispatch, type SetStateAction } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { toast } from "@/components/ui/toast";
-import {
-  formatUserFacingSyncError,
-  resolveEffectiveMessageFolder,
-} from "@/lib/format";
+import { formatUserFacingSyncError, resolveEffectiveMessageFolder } from "@/lib/format";
 import { useExecuteCleanup } from "@/services/queries/cleanup";
 import {
   useMarkMessageRead,
@@ -36,12 +33,11 @@ export interface UseWorkbenchMessageActionsOptions {
 
 type RestorableOriginFolder = "inbox" | "archive" | "spam";
 
-function toRestorableOrigin(
-  folder: FolderFilterRole,
-): RestorableOriginFolder {
+function toRestorableOrigin(folder: FolderFilterRole): RestorableOriginFolder {
   if (folder === "archive" || folder === "spam") {
     return folder;
   }
+
   return "inbox";
 }
 
@@ -65,32 +61,36 @@ export function useWorkbenchMessageActions({
   const markNotSpamMutation = useMarkNotSpam();
 
   const clearAffectedSelection = useCallback(
-    (
-      appliedMessageIds: string[],
-      options?: { preserveReaderFocus?: boolean },
-    ) => {
+    (appliedMessageIds: string[], options?: { preserveReaderFocus?: boolean }) => {
       if (appliedMessageIds.length === 0) {
         return;
       }
+
       const appliedSet = new Set(appliedMessageIds);
       setSelectedIds((prev) => {
         if (prev.size === 0) {
           return prev;
         }
+
         const next = new Set<string>();
+
         for (const id of prev) {
           if (!appliedSet.has(id)) {
             next.add(id);
           }
         }
+
         return next.size === prev.size ? prev : next;
       });
+
       if (options?.preserveReaderFocus) {
         return;
       }
+
       if (selectedMessageId && appliedSet.has(selectedMessageId)) {
         setSelectedMessageId(null);
       }
+
       if (isMobile && activeMessageId && appliedSet.has(activeMessageId)) {
         setMobilePane("list");
       }
@@ -124,18 +124,18 @@ export function useWorkbenchMessageActions({
             if (undone) {
               return;
             }
+
             undone = true;
+
             if (toastId) {
               toast.close(toastId);
             }
-            void options.onUndo().catch((error: unknown) => {
+
+            void options.onUndo().catch((cause: unknown) => {
               toast.add({
                 type: "error",
                 title: options.undoErrorTitle,
-                description: formatUserFacingSyncError(
-                  error,
-                  t("messageActions.undoFallback"),
-                ),
+                description: formatUserFacingSyncError(cause, t("messageActions.undoFallback")),
               });
             });
           },
@@ -148,12 +148,12 @@ export function useWorkbenchMessageActions({
   const resolveMessageSummaryOrDetail = useCallback(
     (messageId: string): Pick<MessageSummary, "folderRole" | "isRead"> | undefined => {
       const visible = visibleMessages.find((item) => item.id === messageId);
+
       if (visible) {
         return visible;
       }
-      return queryClient.getQueryData<MessageDetail>(
-        tuulikQueryKeys.messageDetail(messageId),
-      );
+
+      return queryClient.getQueryData<MessageDetail>(tuulikQueryKeys.messageDetail(messageId));
     },
     [queryClient, visibleMessages],
   );
@@ -172,6 +172,7 @@ export function useWorkbenchMessageActions({
     ) => {
       const failedIds = new Set(result.errors.map((err) => err.messageId));
       const appliedIds = messageIds.filter((id) => !failedIds.has(id));
+
       if (appliedIds.length > 0) {
         clearAffectedSelection(appliedIds, {
           preserveReaderFocus: options.preserveReaderFocus,
@@ -182,6 +183,7 @@ export function useWorkbenchMessageActions({
           onUndo: () => options.onUndo(appliedIds),
         });
       }
+
       if (result.errors.length > 0) {
         toast.add({
           type: "warning",
@@ -207,22 +209,23 @@ export function useWorkbenchMessageActions({
     async (messageIds: string[]) => {
       const archivableIds = messageIds.filter((id) => {
         const record = resolveMessageSummaryOrDetail(id);
-        const eff = resolveEffectiveMessageFolder(
-          record?.folderRole,
-          selectedFolder,
-        );
+        const eff = resolveEffectiveMessageFolder(record?.folderRole, selectedFolder);
+
         return eff !== "archive" && eff !== "trash" && eff !== "spam";
       });
+
       if (archivableIds.length === 0) {
         return;
       }
-      const inPlaceFolder =
-        selectedFolder === "starred" || selectedFolder === "all";
+
+      const inPlaceFolder = selectedFolder === "starred" || selectedFolder === "all";
+
       try {
         const result = await executeCleanupMutation.mutateAsync({
           action: "archive",
           messageIds: archivableIds,
         });
+
         applyBatchResult(archivableIds, result, {
           errorTitle: t("messageActions.archivePartialError"),
           successTitle: (count) => t("messageActions.archiveSuccess", { count }),
@@ -239,10 +242,7 @@ export function useWorkbenchMessageActions({
         toast.add({
           type: "error",
           title: t("messageActions.archiveError"),
-          description: formatUserFacingSyncError(
-            error,
-            t("messageActions.archiveErrorDesc"),
-          ),
+          description: formatUserFacingSyncError(error, t("messageActions.archiveErrorDesc")),
         });
       }
     },
@@ -261,13 +261,12 @@ export function useWorkbenchMessageActions({
       if (messageIds.length === 0) {
         return;
       }
+
       const originById = new Map<string, RestorableOriginFolder>();
+
       for (const id of messageIds) {
         const record = resolveMessageSummaryOrDetail(id);
-        const eff = resolveEffectiveMessageFolder(
-          record?.folderRole,
-          selectedFolder,
-        );
+        const eff = resolveEffectiveMessageFolder(record?.folderRole, selectedFolder);
         originById.set(id, toRestorableOrigin(eff));
       }
 
@@ -276,18 +275,21 @@ export function useWorkbenchMessageActions({
           action: "trash",
           messageIds,
         });
+
         applyBatchResult(messageIds, result, {
           errorTitle: t("messageActions.trashPartialError"),
           successTitle: (count) => t("messageActions.trashSuccess", { count }),
           undoErrorTitle: t("messageActions.trashUndoError"),
           onUndo: async (appliedIds) => {
             const grouped = new Map<RestorableOriginFolder, string[]>();
+
             for (const id of appliedIds) {
               const target = originById.get(id) ?? "inbox";
               const bucket = grouped.get(target) ?? [];
               bucket.push(id);
               grouped.set(target, bucket);
             }
+
             await Promise.all(
               Array.from(grouped.entries()).map(([targetFolder, ids]) =>
                 restoreMessagesMutation.mutateAsync({
@@ -302,10 +304,7 @@ export function useWorkbenchMessageActions({
         toast.add({
           type: "error",
           title: t("messageActions.trashError"),
-          description: formatUserFacingSyncError(
-            error,
-            t("messageActions.trashErrorDesc"),
-          ),
+          description: formatUserFacingSyncError(error, t("messageActions.trashErrorDesc")),
         });
       }
     },
@@ -324,6 +323,7 @@ export function useWorkbenchMessageActions({
       if (messageIds.length === 0) {
         return;
       }
+
       try {
         const result = await reportSpamMutation.mutateAsync({ messageIds });
         applyBatchResult(messageIds, result, {
@@ -338,10 +338,7 @@ export function useWorkbenchMessageActions({
         toast.add({
           type: "error",
           title: t("messageActions.spamError"),
-          description: formatUserFacingSyncError(
-            error,
-            t("messageActions.spamErrorDesc"),
-          ),
+          description: formatUserFacingSyncError(error, t("messageActions.spamErrorDesc")),
         });
       }
     },
@@ -353,14 +350,14 @@ export function useWorkbenchMessageActions({
       if (messageIds.length === 0) {
         return;
       }
+
       try {
         const result = await markNotSpamMutation.mutateAsync({ messageIds });
         applyBatchResult(messageIds, result, {
           errorTitle: t("messageActions.notSpamPartialError"),
           successTitle: (count) => t("messageActions.notSpamSuccess", { count }),
           undoErrorTitle: t("messageActions.notSpamUndoError"),
-          preserveReaderFocus:
-            selectedFolder === "starred" || selectedFolder === "all",
+          preserveReaderFocus: selectedFolder === "starred" || selectedFolder === "all",
           onUndo: async (appliedIds) => {
             await reportSpamMutation.mutateAsync({ messageIds: appliedIds });
           },
@@ -369,20 +366,11 @@ export function useWorkbenchMessageActions({
         toast.add({
           type: "error",
           title: t("messageActions.notSpamError"),
-          description: formatUserFacingSyncError(
-            error,
-            t("messageActions.notSpamErrorDesc"),
-          ),
+          description: formatUserFacingSyncError(error, t("messageActions.notSpamErrorDesc")),
         });
       }
     },
-    [
-      applyBatchResult,
-      markNotSpamMutation,
-      reportSpamMutation,
-      selectedFolder,
-      t,
-    ],
+    [applyBatchResult, markNotSpamMutation, reportSpamMutation, selectedFolder, t],
   );
 
   const handleRestoreMessages = useCallback(
@@ -390,13 +378,15 @@ export function useWorkbenchMessageActions({
       if (messageIds.length === 0) {
         return;
       }
-      const inPlaceFolder =
-        selectedFolder === "starred" || selectedFolder === "all";
+
+      const inPlaceFolder = selectedFolder === "starred" || selectedFolder === "all";
+
       try {
         const result = await restoreMessagesMutation.mutateAsync({
           messageIds,
           targetFolder: "inbox",
         });
+
         applyBatchResult(messageIds, result, {
           errorTitle: t("messageActions.restorePartialError"),
           successTitle: (count) =>
@@ -423,20 +413,11 @@ export function useWorkbenchMessageActions({
         toast.add({
           type: "error",
           title: t("messageActions.restoreError"),
-          description: formatUserFacingSyncError(
-            error,
-            t("messageActions.restoreErrorDesc"),
-          ),
+          description: formatUserFacingSyncError(error, t("messageActions.restoreErrorDesc")),
         });
       }
     },
-    [
-      applyBatchResult,
-      executeCleanupMutation,
-      restoreMessagesMutation,
-      selectedFolder,
-      t,
-    ],
+    [applyBatchResult, executeCleanupMutation, restoreMessagesMutation, selectedFolder, t],
   );
 
   const handleToggleStar = useCallback(
@@ -444,11 +425,13 @@ export function useWorkbenchMessageActions({
       if (messageIds.length === 0) {
         return;
       }
+
       try {
         await setStarredMutation.mutateAsync({
           messageIds,
           isStarred: nextStarred,
         });
+
         if (selectedFolder === "starred" && !nextStarred) {
           clearAffectedSelection(messageIds);
           showUndoToast({
@@ -466,20 +449,11 @@ export function useWorkbenchMessageActions({
         toast.add({
           type: "error",
           title: t("messageActions.starError"),
-          description: formatUserFacingSyncError(
-            error,
-            t("messageActions.starErrorDesc"),
-          ),
+          description: formatUserFacingSyncError(error, t("messageActions.starErrorDesc")),
         });
       }
     },
-    [
-      clearAffectedSelection,
-      selectedFolder,
-      setStarredMutation,
-      showUndoToast,
-      t,
-    ],
+    [clearAffectedSelection, selectedFolder, setStarredMutation, showUndoToast, t],
   );
 
   const handleToggleMessageRead = useCallback(
@@ -491,10 +465,7 @@ export function useWorkbenchMessageActions({
             toast.add({
               type: "error",
               title: t("messageActions.markReadError"),
-              description: formatUserFacingSyncError(
-                error,
-                t("messageActions.markReadErrorDesc"),
-              ),
+              description: formatUserFacingSyncError(error, t("messageActions.markReadErrorDesc")),
             });
           },
         },
@@ -508,10 +479,13 @@ export function useWorkbenchMessageActions({
       if (messageIds.length === 0) {
         return;
       }
+
       const targetIds = messageIds.filter((messageId) => {
         const record = resolveMessageSummaryOrDetail(messageId);
+
         return record === undefined || record.isRead !== nextIsRead;
       });
+
       if (targetIds.length === 0) {
         return;
       }
@@ -521,9 +495,9 @@ export function useWorkbenchMessageActions({
           markReadMutation.mutateAsync({ messageId, isRead: nextIsRead }),
         ),
       );
-      const succeededIds = targetIds.filter(
-        (_, index) => results[index]?.status === "fulfilled",
-      );
+
+      const succeededIds = targetIds.filter((_, index) => results[index]?.status === "fulfilled");
+
       if (succeededIds.length > 0) {
         showUndoToast({
           title: nextIsRead
@@ -542,6 +516,7 @@ export function useWorkbenchMessageActions({
           },
         });
       }
+
       if (succeededIds.length < targetIds.length) {
         toast.add({
           type: "error",

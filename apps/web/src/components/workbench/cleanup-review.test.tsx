@@ -1,22 +1,11 @@
-import { QueryClient } from "@tanstack/react-query";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vite-plus/test";
 import { AppProviders } from "@/components/providers";
 import { BrowserMockTransport, type TuulikTransport } from "@/services/transport";
 import { ConfirmCleanupDialog } from "./confirm-cleanup-dialog";
 import { TuulikWorkbench } from "./tuulik-workbench";
-
-function createTestQueryClient() {
-  return new QueryClient({
-    defaultOptions: {
-      queries: {
-        retry: false,
-        gcTime: 0,
-      },
-    },
-  });
-}
+import { createTestQueryClient } from "@/test/render";
 
 function renderWorkbench(transport: TuulikTransport = new BrowserMockTransport()) {
   return render(
@@ -41,15 +30,15 @@ describe("Direct Confirmation Cleanup Flow (No Preview Modal or OS Password)", (
 
     // Sidebar footer no longer renders 清理回收站
     const nav = await screen.findByRole("navigation", { name: "Tuulik 导航栏" });
-    expect(
-      within(nav).queryByRole("button", { name: /清理回收站/ }),
-    ).toBeNull();
+    expect(within(nav).queryByRole("button", { name: /清理回收站/ })).toBeNull();
 
     // Navigate to Trash root folder -> 清理回收站 appears on active filter bar
     await user.click(within(nav).getByRole("button", { name: /^回收站/ }));
+
     const emptyTrashBtn = await screen.findByRole("button", {
       name: "清理回收站",
     });
+
     expect(emptyTrashBtn).toBeEnabled();
     expect(emptyTrashBtn.className).toContain("ml-auto");
 
@@ -81,16 +70,16 @@ describe("Direct Confirmation Cleanup Flow (No Preview Modal or OS Password)", (
   it("immediately resolves queued proposals without OS password confirmation", async () => {
     const user = userEvent.setup();
     const transport = new BrowserMockTransport();
-    const execSpy = vi
-      .spyOn(transport, "executeCleanup")
-      .mockResolvedValueOnce({
-        status: "queuedForReview",
-        affectedCount: 1,
-        queuedProposalId: "prop-q-1",
-        auditId: "audit-q-1",
-        scheduledWindow: null,
-        errors: [],
-      });
+
+    const execSpy = vi.spyOn(transport, "executeCleanup").mockResolvedValueOnce({
+      status: "queuedForReview",
+      affectedCount: 1,
+      queuedProposalId: "prop-q-1",
+      auditId: "audit-q-1",
+      scheduledWindow: null,
+      errors: [],
+    });
+
     const resolveSpy = vi.spyOn(transport, "resolveApprovalBatch");
 
     render(
@@ -131,6 +120,7 @@ describe("Direct Confirmation Cleanup Flow (No Preview Modal or OS Password)", (
 
   it("shows empty notice and closes cleanly when no eligible messages exist", async () => {
     const user = userEvent.setup();
+
     const transport = new BrowserMockTransport({
       trashedMessages: [],
     });

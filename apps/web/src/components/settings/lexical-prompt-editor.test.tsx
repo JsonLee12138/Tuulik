@@ -2,32 +2,35 @@ import { createRef } from "react";
 import { QueryClient } from "@tanstack/react-query";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeAll, describe, expect, it, vi } from "vitest";
+import { beforeAll, describe, expect, it, vi } from "vite-plus/test";
 import { AppProviders } from "@/components/providers";
 import { BrowserMockTransport } from "@/services/transport";
 import { estimateProfileTokens } from "@/components/workbench/lexical/editor-theme";
-import {
-  LexicalPromptEditor,
-  type LexicalPromptEditorHandle,
-} from "./lexical-prompt-editor";
+import { LexicalPromptEditor, type LexicalPromptEditorHandle } from "./lexical-prompt-editor";
 
 beforeAll(() => {
   if (typeof Range !== "undefined" && !Range.prototype.getBoundingClientRect) {
     Range.prototype.getBoundingClientRect = () => new DOMRect(16, 16, 120, 20);
   }
+
   if (typeof Range !== "undefined" && !Range.prototype.getClientRects) {
-    Range.prototype.getClientRects = () =>
-      [new DOMRect(16, 16, 120, 20)] as unknown as DOMRectList;
+    Range.prototype.getClientRects = () => {
+      const rect = new DOMRect(16, 16, 120, 20);
+
+      return Object.assign([rect], {
+        item: (index: number) => (index === 0 ? rect : null),
+      });
+    };
   }
 });
 
-function renderPromptEditor(
-  props: Partial<React.ComponentProps<typeof LexicalPromptEditor>> = {},
-) {
+function renderPromptEditor(props: Partial<React.ComponentProps<typeof LexicalPromptEditor>> = {}) {
   const editorRef = createRef<LexicalPromptEditorHandle>();
+
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, gcTime: 0 } },
   });
+
   const result = render(
     <AppProviders
       queryClient={queryClient}
@@ -47,6 +50,7 @@ function renderPromptEditor(
       />
     </AppProviders>,
   );
+
   return { ...result, editorRef: props.editorRef ?? editorRef };
 }
 
@@ -64,6 +68,7 @@ describe("LexicalPromptEditor", () => {
     const user = userEvent.setup();
     const onChange = vi.fn();
     const onEdit = vi.fn();
+
     const initialMarkdown = [
       "## 分类偏好",
       "",

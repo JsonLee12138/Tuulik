@@ -1,9 +1,5 @@
 import { AlertTriangleIcon } from "lucide-react";
-import {
-  CpuIcon,
-  DownloadIcon,
-  ShieldAlertIcon,
-} from "@animateicons/react/lucide";
+import { CpuIcon, DownloadIcon, ShieldAlertIcon } from "@animateicons/react/lucide";
 import { useTranslation } from "react-i18next";
 import { Separator } from "@/components/ui/separator";
 import { useAnimatedIcon } from "@/hooks/use-animated-icon";
@@ -13,10 +9,7 @@ import {
   formatScheduleLabel,
   formatTokenCount,
 } from "@/lib/format";
-import {
-  openAppUpdateDialog,
-  useAppUpdateStore,
-} from "@/services/queries/app-update";
+import { openAppUpdateDialog, useAppUpdateStore } from "@/services/queries/app-update";
 import type { AiRoutingStatus, DaemonStatus } from "@/services/transport";
 
 export interface StatusBarProps {
@@ -45,23 +38,27 @@ export function StatusBar({
   const updateIcon = useAnimatedIcon({ initial: true, hover: true });
   const approvalsIcon = useAnimatedIcon({ initial: true, hover: true });
   const aiIcon = useAnimatedIcon({ initial: true, hover: true });
+
   const hasSyncServiceError =
-    Boolean(daemonError) ||
-    (!daemonLoading && Boolean(daemonStatus) && !daemonStatus?.connected);
+    Boolean(daemonError) || (!daemonLoading && Boolean(daemonStatus) && !daemonStatus?.connected);
 
   const updateBadgeText = (() => {
     const { uiState, availableUpdate } = updateSnapshot;
+
     if (uiState.phase === "downloading") {
       return t("statusBar.updateDownloading", { percent: uiState.percent });
     }
+
     if (uiState.phase === "readyToInstall") {
       return t("statusBar.updateReady", { version: uiState.info.latestVersion });
     }
+
     if (availableUpdate && !availableUpdate.skippedByUser) {
       return t("statusBar.updateAvailable", {
         version: availableUpdate.latestVersion,
       });
     }
+
     return null;
   })();
 
@@ -79,9 +76,7 @@ export function StatusBar({
           >
             <AlertTriangleIcon className="size-3 shrink-0" aria-hidden="true" />
             <span>
-              {daemonError
-                ? t("statusBar.serviceUnavailable")
-                : t("statusBar.serviceDisconnected")}
+              {daemonError ? t("statusBar.serviceUnavailable") : t("statusBar.serviceDisconnected")}
             </span>
           </span>
         )}
@@ -121,11 +116,7 @@ export function StatusBar({
             {...approvalsIcon.triggerProps}
             className="hidden items-center gap-1 rounded px-1.5 py-0.5 text-amber-700 transition-colors hover:bg-muted dark:text-amber-300 sm:inline-flex"
           >
-            <ShieldAlertIcon
-              size={12}
-              className="size-3"
-              {...approvalsIcon.iconProps}
-            />
+            <ShieldAlertIcon size={12} className="size-3" {...approvalsIcon.iconProps} />
             <span className="tabular-nums">
               {t("statusBar.pendingApprovals", {
                 count: daemonStatus.pendingApprovalCount,
@@ -140,11 +131,7 @@ export function StatusBar({
           {...aiIcon.triggerProps}
           className="flex items-center gap-2 rounded px-1.5 py-0.5 transition-colors hover:bg-muted hover:text-foreground"
         >
-          <CpuIcon
-            size={12}
-            className="size-3 shrink-0"
-            {...aiIcon.iconProps}
-          />
+          <CpuIcon size={12} className="size-3 shrink-0" {...aiIcon.iconProps} />
           {aiLoading ? (
             <span>{t("statusBar.aiChecking")}</span>
           ) : aiError ? (

@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 import {
   buildSandboxedMessageSrcDoc,
   buildSandboxedPreviewSrcDoc,
@@ -41,7 +41,7 @@ describe("buildSandboxedPreviewSrcDoc", () => {
     );
 
     expect(html).toContain(
-      `content="default-src 'none'; base-uri 'none'; form-action 'none'; style-src 'unsafe-inline'; img-src data:; script-src 'none';"`
+      `content="default-src 'none'; base-uri 'none'; form-action 'none'; style-src 'unsafe-inline'; img-src data:; script-src 'none';"`,
     );
     expect(html).toContain("background: #0d0d0d;");
     expect(html).toContain("color: #e5e5e5;");
@@ -54,20 +54,21 @@ describe("buildSanitizedMessageUrl", () => {
       "tuulik-mail://localhost/messages/msg-1?theme=dark&v=2",
       true,
     );
-    expect(enabled).toBe(
-      "tuulik-mail://localhost/messages/msg-1?theme=dark&v=2&remoteImages=1",
-    );
+
+    expect(enabled).toBe("tuulik-mail://localhost/messages/msg-1?theme=dark&v=2&remoteImages=1");
 
     const disabled = buildSanitizedMessageUrl(
       "tuulik-mail://localhost/messages/msg-1?theme=dark&remoteImages=1",
       false,
     );
+
     expect(disabled).toBe("tuulik-mail://localhost/messages/msg-1?theme=dark");
 
     const httpLocal = buildSanitizedMessageUrl(
       "http://tuulik-mail.localhost/messages/msg-2?theme=light",
       true,
     );
+
     expect(httpLocal).toBe(
       "http://tuulik-mail.localhost/messages/msg-2?theme=light&remoteImages=1",
     );
@@ -76,6 +77,7 @@ describe("buildSanitizedMessageUrl", () => {
       "https://tuulik-mail.localhost/messages/msg-3?remoteImages=1&mode=strict",
       false,
     );
+
     expect(httpsLocal).toBe("https://tuulik-mail.localhost/messages/msg-3?mode=strict");
 
     const themed = buildSanitizedMessageUrl(
@@ -83,9 +85,8 @@ describe("buildSanitizedMessageUrl", () => {
       true,
       "dark",
     );
-    expect(themed).toBe(
-      "tuulik-mail://localhost/messages/msg-4?theme=dark&remoteImages=1",
-    );
+
+    expect(themed).toBe("tuulik-mail://localhost/messages/msg-4?theme=dark&remoteImages=1");
   });
 
   it("rejects protocol-relative URLs, external HTTP(S) domains, relative paths, and dangerous schemes", () => {
@@ -136,6 +137,7 @@ describe("buildSandboxedMessageSrcDoc", () => {
   it("renders English doc lang and remote image notes when locale is en", async () => {
     const { setAppLanguage } = await import("@/lib/i18n");
     setAppLanguage("en");
+
     const html = buildSandboxedMessageSrcDoc(
       {
         id: "msg-en",
@@ -161,6 +163,7 @@ describe("buildSandboxedMessageSrcDoc", () => {
       "light",
       false,
     );
+
     expect(html).toContain('<html lang="en">');
     expect(html).toContain("Detected verification code");
     expect(html).toContain("Remote images: blocked 2 remote images");

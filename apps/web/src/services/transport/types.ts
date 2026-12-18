@@ -10,7 +10,7 @@ export type ApprovalProposalKind =
   | "updateCategory"
   | "deleteCategory";
 
-export type ApprovalProposalSource =
+type ApprovalProposalSource =
   | "mcpClient"
   | "daemonDistill"
   | "bulkCleanup"
@@ -111,11 +111,7 @@ export interface AiRoutingStatus {
   totalTokens30d?: number;
 }
 
-export type CredentialKind =
-  | "mailPassword"
-  | "mailOauthToken"
-  | "aiApiKey"
-  | "custom";
+export type CredentialKind = "mailPassword" | "mailOauthToken" | "aiApiKey" | "custom";
 
 export interface CredentialSummary {
   id: string;
@@ -247,21 +243,9 @@ export interface CopyMessageOtpResult {
   fallbackToastRequired: boolean;
 }
 
-export type FolderFilterRole =
-  | "inbox"
-  | "starred"
-  | "archive"
-  | "trash"
-  | "spam"
-  | "all";
+export type FolderFilterRole = "inbox" | "starred" | "archive" | "trash" | "spam" | "all";
 
-export type MessageFolderRole =
-  | "inbox"
-  | "archive"
-  | "trash"
-  | "spam"
-  | "sent"
-  | "drafts";
+export type MessageFolderRole = "inbox" | "archive" | "trash" | "spam" | "sent" | "drafts";
 
 export interface ListMessagesInput {
   accountId?: string;
@@ -322,7 +306,7 @@ export interface GetMessageDetailInput {
   messageId: string;
 }
 
-export interface MessageAttachment {
+interface MessageAttachment {
   id: string;
   filename: string;
   mimeType: string;
@@ -443,7 +427,7 @@ export interface ProbeAcpConnectionInput {
   config?: AcpConfig | null;
 }
 
-export interface AcpAuthMethod {
+interface AcpAuthMethod {
   id: string;
   name: string;
   description?: string | null;
@@ -496,7 +480,7 @@ export interface AuthenticateAcpResult {
   message: string;
 }
 
-export type LocalToolInstallStatus = "installed" | "needsAdapter" | "notFound";
+type LocalToolInstallStatus = "installed" | "needsAdapter" | "notFound";
 
 export interface DetectedLocalTool {
   specId: string;
@@ -534,9 +518,9 @@ export interface OpenOsNotificationSettingsResult {
   opened: boolean;
 }
 
-export type HardRuleMatchType = "sender" | "domain" | "listId" | "subjectKeyword";
+type HardRuleMatchType = "sender" | "domain" | "listId" | "subjectKeyword";
 
-export type HardRuleSource =
+type HardRuleSource =
   | "userMark"
   | "dailyDistill"
   | "weeklyDistill"
@@ -571,11 +555,7 @@ export interface RuleListResponse {
   correctionMemories: CorrectionMemorySummary[];
 }
 
-export type TriageMarkScope =
-  | "singleMessage"
-  | "senderRule"
-  | "domainRule"
-  | "semanticMemory";
+export type TriageMarkScope = "singleMessage" | "senderRule" | "domainRule" | "semanticMemory";
 
 export interface MarkMessageTriageInput {
   messageId: string;
@@ -605,7 +585,7 @@ export interface DeleteRuleResult {
 
 export type DigestDeliveryMode = "nativeThreadStack" | "singleSummaryCard";
 
-export type NotificationActionIntent =
+type NotificationActionIntent =
   | "openMessage"
   | "openQuickReply"
   | "openDigestBatch"
@@ -623,10 +603,7 @@ export interface NotificationPolicy {
   digestDeliveryMode: DigestDeliveryMode;
 }
 
-export type SaveNotificationPolicyInput = Omit<
-  NotificationPolicy,
-  "digestDeliveryMode"
-> & {
+export type SaveNotificationPolicyInput = Omit<NotificationPolicy, "digestDeliveryMode"> & {
   digestDeliveryMode?: DigestDeliveryMode;
 };
 
@@ -636,8 +613,6 @@ export interface SendQuickReplyInput {
   idempotencyKey?: string | null;
 }
 
-export type SendQuickReplyRequest = SendQuickReplyInput;
-
 export interface SendQuickReplyResult {
   replyId: string;
   status: string;
@@ -646,8 +621,6 @@ export interface SendQuickReplyResult {
   rfcMessageId: string | null;
   errorMessage: string | null;
 }
-
-export type SendQuickReplyResponseDto = SendQuickReplyResult;
 
 export interface ListDigestBatchInput {
   batchId: string;
@@ -687,12 +660,7 @@ export interface FailedReplyDraftDto {
   createdAt: number;
 }
 
-export type MessageBehaviorAction =
-  | "opened"
-  | "archived"
-  | "trashed"
-  | "deleted"
-  | "ignored";
+export type MessageBehaviorAction = "opened" | "archived" | "trashed" | "deleted" | "ignored";
 
 export interface RecordMessageBehaviorInput {
   messageId: string;
@@ -825,7 +793,7 @@ export interface ExecuteCleanupInput {
   urgentInteractive?: boolean | null;
 }
 
-export type CleanupExecutionStatus = "completed" | "queuedForReview" | "partial";
+type CleanupExecutionStatus = "completed" | "queuedForReview" | "partial";
 
 export interface CleanupExecutionError {
   messageId: string;
@@ -851,11 +819,7 @@ export interface ResolveApprovalBatchInput {
   decisions: ApprovalBatchDecision[];
 }
 
-export type ApprovalResolutionStatus =
-  | "approved"
-  | "rejected"
-  | "executed"
-  | "failed";
+export type ApprovalResolutionStatus = "approved" | "rejected" | "executed" | "failed";
 
 export interface ApprovalResolutionItem {
   proposalId: string;
@@ -868,13 +832,9 @@ export interface ResolveApprovalBatchResult {
   results: ApprovalResolutionItem[];
 }
 
-export type UnsubscribeStatus =
-  | "unsubscribed"
-  | "mailtoRequired"
-  | "unsupported"
-  | "failed";
+type UnsubscribeStatus = "unsubscribed" | "mailtoRequired" | "unsupported" | "failed";
 
-export type UnsubscribeMethod = "rfc8058OneClick" | "mailto" | "none";
+type UnsubscribeMethod = "rfc8058OneClick" | "mailto" | "none";
 
 export interface UnsubscribeSenderInput {
   messageId: string;
@@ -927,7 +887,7 @@ export interface SetMessageStarredResult {
   updatedCount: number;
 }
 
-export type BatchMessageMutationStatus = "completed" | "partial";
+type BatchMessageMutationStatus = "completed" | "partial";
 
 export interface BatchMessageMutationError {
   messageId: string;
@@ -972,11 +932,7 @@ export interface TestAccountConnectionResult {
   message: string;
 }
 
-export type OAuthLoginStatus =
-  | "authorized"
-  | "clientIdRequired"
-  | "cancelled"
-  | "failed";
+type OAuthLoginStatus = "authorized" | "clientIdRequired" | "cancelled" | "failed";
 
 export interface StartOAuthLoginInput {
   providerId: string;
@@ -1122,10 +1078,7 @@ export interface McpIntegrationItem {
   commandPreview: string;
 }
 
-export type McpToolTier =
-  | "l1ReadOnly"
-  | "l2ReversibleWrite"
-  | "l3HighRiskApproval";
+export type McpToolTier = "l1ReadOnly" | "l2ReversibleWrite" | "l3HighRiskApproval";
 
 export interface McpToolInfo {
   name: string;
@@ -1244,9 +1197,9 @@ export interface StartOAuthLoginResult {
   message: string;
 }
 
-export type AppUpdateChannel = "stable" | "beta";
+type AppUpdateChannel = "stable" | "beta";
 
-export type AppInstallKind =
+type AppInstallKind =
   | "mac_app_bundle"
   | "windows_inno"
   | "windows_msi"
@@ -1277,7 +1230,7 @@ export interface CheckForUpdatesInput {
   lang?: string;
 }
 
-export interface AppUpdateAssetDto {
+interface AppUpdateAssetDto {
   filename: string;
   size: number;
   sha256: string;
@@ -1301,12 +1254,7 @@ export interface AppUpdateCheckDto {
   skippedByUser: boolean;
 }
 
-export type AppUpdateProgressPhase =
-  | "downloading"
-  | "verifying"
-  | "ready"
-  | "cancelled"
-  | "failed";
+type AppUpdateProgressPhase = "downloading" | "verifying" | "ready" | "cancelled" | "failed";
 
 export interface AppUpdateProgressEventDto {
   phase: AppUpdateProgressPhase;
@@ -1373,7 +1321,7 @@ export interface CliInstallStatus {
 
 export type FolderSyncPhase = "started" | "completed" | "failed";
 
-export type ApprovalReviewTrigger =
+type ApprovalReviewTrigger =
   | "scheduledWindow"
   | "thresholdReached"
   | "urgentInteractive"
@@ -1432,7 +1380,7 @@ export interface ListAuditLogsResult {
   items: AuditLogSummary[];
 }
 
-export type UndoAuditStatus = "undone" | "cancelledPending";
+type UndoAuditStatus = "undone" | "cancelledPending";
 
 export interface UndoAuditActionInput {
   undoToken: string;
@@ -1543,7 +1491,7 @@ export type DaemonEventPayload =
       error: string | null;
     };
 
-export type NotificationTargetKind = "message" | "digest" | "account";
+type NotificationTargetKind = "message" | "digest" | "account";
 
 export interface NotificationTarget {
   kind: NotificationTargetKind;
@@ -1561,11 +1509,7 @@ export interface NotificationNavigationEvent {
   target: NotificationTarget;
 }
 
-export type OsNotificationPermissionStatus =
-  | "granted"
-  | "denied"
-  | "notDetermined"
-  | "unsupported";
+export type OsNotificationPermissionStatus = "granted" | "denied" | "notDetermined" | "unsupported";
 
 export const TUULIK_COMMANDS = {
   getDaemonStatus: "get_daemon_status",
@@ -1675,8 +1619,6 @@ export const TUULIK_COMMANDS = {
   consumePendingUpdateEvent: "consume_pending_update_event",
 } as const;
 
-export type TuulikCommandName = (typeof TUULIK_COMMANDS)[keyof typeof TUULIK_COMMANDS];
-
 export type TransportMode = "tauri" | "browser-mock";
 
 export interface TuulikTransport {
@@ -1692,9 +1634,7 @@ export interface TuulikTransport {
   listCredentials(): Promise<CredentialSummary[]>;
   saveCredential(input: SaveCredentialInput): Promise<CredentialSummary>;
   deleteCredential(input: DeleteCredentialInput): Promise<DeleteCredentialResult>;
-  copyCredentialSecret(
-    input: CopyCredentialSecretInput,
-  ): Promise<CopyCredentialSecretResult>;
+  copyCredentialSecret(input: CopyCredentialSecretInput): Promise<CopyCredentialSecretResult>;
   detectMailProvider(input: DetectMailProviderInput): Promise<ProviderDetection>;
   createAccount(input: CreateAccountInput): Promise<AccountSummary>;
   triggerAccountSync(input?: TriggerAccountSyncInput): Promise<TriggerAccountSyncResult>;
@@ -1730,13 +1670,9 @@ export interface TuulikTransport {
   deleteRule(input: DeleteRuleInput): Promise<DeleteRuleResult>;
   getNotificationPolicy(): Promise<NotificationPolicy>;
   saveNotificationPolicy(input: SaveNotificationPolicyInput): Promise<NotificationPolicy>;
-  recordMessageBehavior(
-    input: RecordMessageBehaviorInput,
-  ): Promise<RecordMessageBehaviorResult>;
+  recordMessageBehavior(input: RecordMessageBehaviorInput): Promise<RecordMessageBehaviorResult>;
   getAnalysisStats(input?: GetAnalysisStatsInput): Promise<AnalysisStats>;
-  listDistillationRuns(
-    input?: ListDistillationRunsInput,
-  ): Promise<ListDistillationRunsResult>;
+  listDistillationRuns(input?: ListDistillationRunsInput): Promise<ListDistillationRunsResult>;
   runDistillation(input: RunDistillationInput): Promise<DistillationRunSummary>;
   rollbackDistillationRun(
     input: RollbackDistillationRunInput,
@@ -1746,18 +1682,14 @@ export interface TuulikTransport {
   ): Promise<UpdateUserProfilePromptResult>;
   planCleanup(input: PlanCleanupInput): Promise<CleanupPlan>;
   executeCleanup(input: ExecuteCleanupInput): Promise<CleanupExecutionResult>;
-  resolveApprovalBatch(
-    input: ResolveApprovalBatchInput,
-  ): Promise<ResolveApprovalBatchResult>;
+  resolveApprovalBatch(input: ResolveApprovalBatchInput): Promise<ResolveApprovalBatchResult>;
   unsubscribeSender(input: UnsubscribeSenderInput): Promise<UnsubscribeSenderResult>;
   getFolderCounts(input?: GetFolderCountsInput): Promise<FolderCounts>;
   setMessageStarred(input: SetMessageStarredInput): Promise<SetMessageStarredResult>;
   restoreMessages(input: RestoreMessagesInput): Promise<BatchMessageMutationResult>;
   reportSpam(input: ReportSpamInput): Promise<BatchMessageMutationResult>;
   markNotSpam(input: MarkNotSpamInput): Promise<BatchMessageMutationResult>;
-  testAccountConnection(
-    input: TestAccountConnectionInput,
-  ): Promise<TestAccountConnectionResult>;
+  testAccountConnection(input: TestAccountConnectionInput): Promise<TestAccountConnectionResult>;
   startOAuthLogin(input: StartOAuthLoginInput): Promise<StartOAuthLoginResult>;
   cancelOAuthLogin?(input: CancelOAuthLoginInput): Promise<CancelOAuthLoginResult>;
   reauthorizeAccount?(input: ReauthorizeAccountInput): Promise<AccountSummary>;
@@ -1777,15 +1709,9 @@ export interface TuulikTransport {
   downloadMessageAttachment?(
     input: DownloadMessageAttachmentInput,
   ): Promise<DownloadMessageAttachmentResult>;
-  listDigestBatchMessages(
-    input: ListDigestBatchInput,
-  ): Promise<ListDigestBatchResponseDto>;
-  getOutboundReply(
-    input: GetOutboundReplyInput,
-  ): Promise<FailedReplyDraftDto | null>;
-  listFolderSyncStates(
-    input?: ListFolderSyncStatesInput,
-  ): Promise<ListFolderSyncStatesResult>;
+  listDigestBatchMessages(input: ListDigestBatchInput): Promise<ListDigestBatchResponseDto>;
+  getOutboundReply(input: GetOutboundReplyInput): Promise<FailedReplyDraftDto | null>;
+  listFolderSyncStates(input?: ListFolderSyncStatesInput): Promise<ListFolderSyncStatesResult>;
   copyMessageOtp(input: CopyMessageOtpInput): Promise<CopyMessageOtpResult>;
   getApprovalPolicy(): Promise<ApprovalPolicy>;
   saveApprovalPolicy(input: SaveApprovalPolicyInput): Promise<ApprovalPolicy>;

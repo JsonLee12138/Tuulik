@@ -1,9 +1,4 @@
-import {
-  queryOptions,
-  useMutation,
-  useQuery,
-  useQueryClient,
-} from "@tanstack/react-query";
+import { queryOptions, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type {
   AnalysisStats,
   DistillationRunSummary,
@@ -20,10 +15,7 @@ import { i18n } from "@/lib/i18n";
 import { sanitizeCredentialError } from "./credentials";
 import { tuulikQueryKeys } from "./workbench";
 
-export function analysisStatsQueryOptions(
-  transport: TuulikTransport,
-  windowDays: number,
-) {
+function analysisStatsQueryOptions(transport: TuulikTransport, windowDays: number) {
   return queryOptions<AnalysisStats, Error>({
     queryKey: tuulikQueryKeys.analysisStats(windowDays),
     queryFn: async () => {
@@ -45,13 +37,11 @@ export function analysisStatsQueryOptions(
 
 export function useAnalysisStats(windowDays: number) {
   const transport = useTuulikTransport();
+
   return useQuery(analysisStatsQueryOptions(transport, windowDays));
 }
 
-export function distillationRunsQueryOptions(
-  transport: TuulikTransport,
-  limit: number | null = 20,
-) {
+function distillationRunsQueryOptions(transport: TuulikTransport, limit: number | null = 20) {
   return queryOptions<ListDistillationRunsResult, Error>({
     queryKey: tuulikQueryKeys.distillationRuns(limit),
     queryFn: async () => {
@@ -73,6 +63,7 @@ export function distillationRunsQueryOptions(
 
 export function useDistillationRuns(limit: number | null = 20) {
   const transport = useTuulikTransport();
+
   return useQuery(distillationRunsQueryOptions(transport, limit));
 }
 
@@ -112,11 +103,7 @@ export function useRollbackDistillationRun() {
   const transport = useTuulikTransport();
   const queryClient = useQueryClient();
 
-  return useMutation<
-    RollbackDistillationRunResult,
-    Error,
-    RollbackDistillationRunInput
-  >({
+  return useMutation<RollbackDistillationRunResult, Error, RollbackDistillationRunInput>({
     mutationFn: async (input) => {
       try {
         return await transport.rollbackDistillationRun(input);
@@ -144,16 +131,11 @@ export function useRollbackDistillationRun() {
   });
 }
 
-
 export function useUpdateUserProfilePrompt() {
   const transport = useTuulikTransport();
   const queryClient = useQueryClient();
 
-  return useMutation<
-    UpdateUserProfilePromptResult,
-    Error,
-    UpdateUserProfilePromptInput
-  >({
+  return useMutation<UpdateUserProfilePromptResult, Error, UpdateUserProfilePromptInput>({
     mutationFn: async (input) => {
       try {
         return await transport.updateUserProfilePrompt(input);

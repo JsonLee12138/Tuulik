@@ -10,11 +10,13 @@ import { Tooltip as BaseTooltip } from "@base-ui/react/tooltip";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 
-export const ACTIVE_TOOLBAR_BUTTON_CLASS =
+const ACTIVE_TOOLBAR_BUTTON_CLASS =
   "bg-primary/12 text-primary ring-1 ring-inset ring-primary/25 hover:bg-primary/18 hover:text-primary dark:bg-primary/20 dark:text-primary dark:ring-primary/35";
 
-export interface ToolbarIconButtonProps
-  extends Omit<ComponentPropsWithoutRef<typeof Button>, "children" | "size"> {
+export interface ToolbarIconButtonProps extends Omit<
+  ComponentPropsWithoutRef<typeof Button>,
+  "children" | "size"
+> {
   label: string;
   active?: boolean;
   children: ReactNode;
@@ -68,9 +70,9 @@ export const ToolbarIconButton = memo(function ToolbarIconButton({
             )}
             onMouseDown={(event: MouseEvent<HTMLButtonElement>) => {
               event.preventDefault();
-              onMouseDown?.(
-                event as Parameters<NonNullable<typeof onMouseDown>>[0],
-              );
+              // SAFETY: Base UI's `render` Button accepts standard React `MouseEvent<HTMLButtonElement>`.
+              onMouseDown?.(event as Parameters<NonNullable<typeof onMouseDown>>[0]);
+
               if (!disabled && event.button === 0 && onClick) {
                 skipNextClickRef.current = true;
                 clearSkipTimer();
@@ -78,6 +80,7 @@ export const ToolbarIconButton = memo(function ToolbarIconButton({
                   skipNextClickRef.current = false;
                   clearSkipTimerRef.current = null;
                 }, 400);
+                // SAFETY: Base UI's `render` Button accepts standard React `MouseEvent<HTMLButtonElement>`.
                 onClick(event as Parameters<NonNullable<typeof onClick>>[0]);
               }
             }}
@@ -85,10 +88,13 @@ export const ToolbarIconButton = memo(function ToolbarIconButton({
               if (skipNextClickRef.current && event.detail !== 0) {
                 skipNextClickRef.current = false;
                 clearSkipTimer();
+
                 return;
               }
+
               skipNextClickRef.current = false;
               clearSkipTimer();
+              // SAFETY: Base UI's `render` Button accepts standard React `MouseEvent<HTMLButtonElement>`.
               onClick?.(event as Parameters<NonNullable<typeof onClick>>[0]);
             }}
             {...buttonProps}

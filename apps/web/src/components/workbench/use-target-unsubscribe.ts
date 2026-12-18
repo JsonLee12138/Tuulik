@@ -43,6 +43,7 @@ export function useTargetUnsubscribe(
     activeIdentityRef.current = targetIdentity;
     seqRef.current += 1;
     inFlightRef.current = false;
+
     return () => {
       seqRef.current += 1;
     };
@@ -71,30 +72,18 @@ export function useTargetUnsubscribe(
       const response = await mutateAsync({
         messageId: capturedTargetId,
       });
-      if (
-        activeIdentityRef.current === capturedIdentity &&
-        seqRef.current === seq
-      ) {
+
+      if (activeIdentityRef.current === capturedIdentity && seqRef.current === seq) {
         setResult(response);
       }
     } catch (err) {
-      if (
-        activeIdentityRef.current === capturedIdentity &&
-        seqRef.current === seq
-      ) {
+      if (activeIdentityRef.current === capturedIdentity && seqRef.current === seq) {
         setError(
-          sanitizeCredentialError(
-            err,
-            undefined,
-            i18n.t("reading:unsubscribe.requestFallback"),
-          ),
+          sanitizeCredentialError(err, undefined, i18n.t("reading:unsubscribe.requestFallback")),
         );
       }
     } finally {
-      if (
-        activeIdentityRef.current === capturedIdentity &&
-        seqRef.current === seq
-      ) {
+      if (activeIdentityRef.current === capturedIdentity && seqRef.current === seq) {
         inFlightRef.current = false;
         setPendingSeq((current) => (current === seq ? null : current));
       }

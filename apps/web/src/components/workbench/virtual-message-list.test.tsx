@@ -1,8 +1,7 @@
 import { useState } from "react";
-import { QueryClient } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vite-plus/test";
 import { AppProviders } from "@/components/providers";
 import { SidebarProvider } from "@/components/ui/sidebar";
 import {
@@ -14,14 +13,14 @@ import {
 } from "@/services/transport";
 import { MessageListPane } from "./message-list-pane";
 import { TuulikWorkbench } from "./tuulik-workbench";
+import { createTestQueryClient } from "@/test/render";
 
-const CATEGORIES_BY_ID = new Map(
-  DEFAULT_MOCK_CATEGORIES.map((cat) => [cat.id, cat]),
-);
+const CATEGORIES_BY_ID = new Map(DEFAULT_MOCK_CATEGORIES.map((cat) => [cat.id, cat]));
 
 function makeMessages(count: number, prefix = "msg"): MessageSummary[] {
   return Array.from({ length: count }, (_, idx) => {
     const id = `${prefix}-${String(idx).padStart(3, "0")}`;
+
     return {
       id,
       accountId: "acc-1",
@@ -38,15 +37,6 @@ function makeMessages(count: number, prefix = "msg"): MessageSummary[] {
       hasAttachments: false,
       receivedAt: new Date(1_700_000_000_000 - idx * 60_000).toISOString(),
     };
-  });
-}
-
-function createTestQueryClient() {
-  return new QueryClient({
-    defaultOptions: {
-      queries: { retry: false, gcTime: 60_000 },
-      mutations: { retry: false },
-    },
   });
 }
 
@@ -68,20 +58,14 @@ function PaneHarness({
   const [messages, setMessages] = useState(initialMessages);
   const [prependBatch, setPrependBatch] = useState(1);
   const [searchQuery, setSearchQuery] = useState("");
-  const [selectedId, setSelectedId] = useState<string | null>(
-    initialMessages[0]?.id ?? null,
-  );
+  const [selectedId, setSelectedId] = useState<string | null>(initialMessages[0]?.id ?? null);
   const [unreadOnly, setUnreadOnly] = useState(false);
 
   const [queryClient] = useState(createTestQueryClient);
   const [transport] = useState(() => new BrowserMockTransport());
 
   return (
-    <AppProviders
-      queryClient={queryClient}
-      transport={transport}
-      defaultThemePreference="light"
-    >
+    <AppProviders queryClient={queryClient} transport={transport} defaultThemePreference="light">
       <div>
         <button
           type="button"
@@ -149,6 +133,7 @@ describe("Virtual Message List (@tanstack/react-virtual)", () => {
     const allItems = makeMessages(50);
     const baseTransport = new BrowserMockTransport();
     let failSecondPage = true;
+
     const listSpy = vi
       .spyOn(baseTransport, "listMessages")
       .mockImplementation(async (input: ListMessagesInput = {}): Promise<ListMessagesResult> => {
@@ -160,9 +145,11 @@ describe("Virtual Message List (@tanstack/react-virtual)", () => {
             nextCursor: "v1:1700000000:page1",
           };
         }
+
         if (failSecondPage) {
           throw new Error("page 2 timeout");
         }
+
         return {
           items: allItems.slice(40, 50),
           total: 50,
@@ -173,7 +160,7 @@ describe("Virtual Message List (@tanstack/react-virtual)", () => {
 
     render(
       <AppProviders
-        queryClient={createTestQueryClient()}
+        queryClient={createTestQueryClient({ gcTime: 60_000 })}
         transport={baseTransport}
         defaultThemePreference="light"
       >
@@ -229,9 +216,11 @@ describe("Virtual Message List (@tanstack/react-virtual)", () => {
     });
 
     const list = screen.getByRole("list", { name: "邮件会话列表" });
+
     const firstBtn = within(list)
       .getAllByRole("listitem")[0]
-      ?.querySelector<HTMLButtonElement>('button[data-message-id]');
+      ?.querySelector<HTMLButtonElement>("button[data-message-id]");
+
     expect(firstBtn).toBeTruthy();
     firstBtn?.focus();
 
@@ -243,9 +232,7 @@ describe("Virtual Message List (@tanstack/react-virtual)", () => {
     }
 
     await waitFor(() => {
-      const targetBtn = list.querySelector<HTMLButtonElement>(
-        'button[data-message-id="msg-016"]',
-      );
+      const targetBtn = list.querySelector<HTMLButtonElement>('button[data-message-id="msg-016"]');
       expect(targetBtn).toBeInTheDocument();
       expect(document.activeElement).toBe(targetBtn);
     });
@@ -255,9 +242,7 @@ describe("Virtual Message List (@tanstack/react-virtual)", () => {
       fireEvent.keyDown(list, { key: "ArrowUp" });
     });
     await waitFor(() => {
-      const prevBtn = list.querySelector<HTMLButtonElement>(
-        'button[data-message-id="msg-015"]',
-      );
+      const prevBtn = list.querySelector<HTMLButtonElement>('button[data-message-id="msg-015"]');
       expect(prevBtn).toBeInTheDocument();
       expect(document.activeElement).toBe(prevBtn);
     });

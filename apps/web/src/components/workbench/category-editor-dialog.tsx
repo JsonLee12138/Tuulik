@@ -34,15 +34,7 @@ import {
 } from "@/services/queries/workbench";
 import type { CategorySummary, UrgencyLevel } from "@/services/transport";
 
-const COLOR_TOKEN_OPTIONS = [
-  "rose",
-  "sky",
-  "indigo",
-  "amber",
-  "teal",
-  "emerald",
-  "slate",
-] as const;
+const COLOR_TOKEN_OPTIONS = ["rose", "sky", "indigo", "amber", "teal", "emerald", "slate"] as const;
 
 const URGENCY_OPTIONS: UrgencyLevel[] = ["instant", "digest", "silent"];
 
@@ -52,11 +44,7 @@ export interface CategoryEditorDialogProps {
   onClose: () => void;
 }
 
-export function CategoryEditorDialog({
-  mode,
-  target,
-  onClose,
-}: CategoryEditorDialogProps) {
+export function CategoryEditorDialog({ mode, target, onClose }: CategoryEditorDialogProps) {
   const { t } = useTranslation(["dialogs", "common"]);
   const createMutation = useCreateCategory();
   const updateMutation = useUpdateCategory();
@@ -66,41 +54,34 @@ export function CategoryEditorDialog({
   const [prevSessionKey, setPrevSessionKey] = useState(sessionKey);
 
   const [name, setName] = useState(() =>
-    mode === "edit" && target
-      ? getLocalizedCategoryName(target.id, target.name)
-      : "",
+    mode === "edit" && target ? getLocalizedCategoryName(target.id, target.name) : "",
   );
+
   const [descriptionPrompt, setDescriptionPrompt] = useState(() =>
     mode === "edit" && target ? (target.descriptionPrompt ?? "") : "",
   );
+
   const [defaultUrgency, setDefaultUrgency] = useState<UrgencyLevel>(() =>
     mode === "edit" && target ? target.defaultUrgency : "digest",
   );
+
   const [defaultMerge, setDefaultMerge] = useState<boolean>(() =>
     mode === "edit" && target ? Boolean(target.defaultMerge) : true,
   );
+
   const [colorToken, setColorToken] = useState<string>(() =>
     mode === "edit" && target ? target.colorToken : "sky",
   );
+
   const [confirmingEdit, setConfirmingEdit] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
 
   if (sessionKey !== prevSessionKey) {
     setPrevSessionKey(sessionKey);
-    setName(
-      mode === "edit" && target
-        ? getLocalizedCategoryName(target.id, target.name)
-        : "",
-    );
-    setDescriptionPrompt(
-      mode === "edit" && target ? (target.descriptionPrompt ?? "") : "",
-    );
-    setDefaultUrgency(
-      mode === "edit" && target ? target.defaultUrgency : "digest",
-    );
-    setDefaultMerge(
-      mode === "edit" && target ? Boolean(target.defaultMerge) : true,
-    );
+    setName(mode === "edit" && target ? getLocalizedCategoryName(target.id, target.name) : "");
+    setDescriptionPrompt(mode === "edit" && target ? (target.descriptionPrompt ?? "") : "");
+    setDefaultUrgency(mode === "edit" && target ? target.defaultUrgency : "digest");
+    setDefaultMerge(mode === "edit" && target ? Boolean(target.defaultMerge) : true);
     setColorToken(mode === "edit" && target ? target.colorToken : "sky");
     setConfirmingEdit(false);
     setFormError(null);
@@ -116,22 +97,26 @@ export function CategoryEditorDialog({
 
   const executeSave = async () => {
     const trimmedName = name.trim();
+
     if (!trimmedName) {
       setFormError(t("dialogs:categoryEditor.nameRequired"));
       setConfirmingEdit(false);
+
       return;
     }
 
     setFormError(null);
+
     try {
       if (mode === "create") {
-      const created = await createMutation.mutateAsync({
-        name: trimmedName,
-        descriptionPrompt: descriptionPrompt.trim(),
-        defaultUrgency,
-        defaultMerge,
-        colorToken,
-      });
+        const created = await createMutation.mutateAsync({
+          name: trimmedName,
+          descriptionPrompt: descriptionPrompt.trim(),
+          defaultUrgency,
+          defaultMerge,
+          colorToken,
+        });
+
         toast.add({
           type: "success",
           title: t("dialogs:categoryEditor.toastCreatedTitle"),
@@ -149,6 +134,7 @@ export function CategoryEditorDialog({
           defaultMerge,
           colorToken,
         });
+
         toast.add({
           type: "success",
           title: t("dialogs:categoryEditor.toastUpdatedTitle"),
@@ -161,29 +147,31 @@ export function CategoryEditorDialog({
     } catch (error) {
       setConfirmingEdit(false);
       setFormError(
-        sanitizeCredentialError(
-          error,
-          undefined,
-          t("dialogs:categoryEditor.saveErrorFallback"),
-        ),
+        sanitizeCredentialError(error, undefined, t("dialogs:categoryEditor.saveErrorFallback")),
       );
     }
-};
+  };
 
   const handlePrimarySubmit = () => {
     if (isPending) {
       return;
     }
+
     const trimmedName = name.trim();
+
     if (!trimmedName) {
       setFormError(t("dialogs:categoryEditor.nameRequired"));
+
       return;
     }
+
     if (mode === "edit" && !confirmingEdit) {
       setFormError(null);
       setConfirmingEdit(true);
+
       return;
     }
+
     void executeSave();
   };
 
@@ -227,10 +215,7 @@ export function CategoryEditorDialog({
           )}
 
           <div className="space-y-1.5">
-            <label
-              htmlFor="category-editor-name"
-              className="text-xs font-medium text-foreground"
-            >
+            <label htmlFor="category-editor-name" className="text-xs font-medium text-foreground">
               {t("dialogs:categoryEditor.nameLabel")}
             </label>
             <Input
@@ -244,10 +229,7 @@ export function CategoryEditorDialog({
           </div>
 
           <div className="space-y-1.5">
-            <label
-              htmlFor="category-editor-prompt"
-              className="text-xs font-medium text-foreground"
-            >
+            <label htmlFor="category-editor-prompt" className="text-xs font-medium text-foreground">
               {t("dialogs:categoryEditor.promptLabel")}
             </label>
             <Textarea
@@ -273,8 +255,8 @@ export function CategoryEditorDialog({
                 value={defaultUrgency}
                 disabled={isPending || confirmingEdit}
                 onValueChange={(next) => {
-                  if (next !== null) {
-                    setDefaultUrgency(next as UrgencyLevel);
+                  if (next === "instant" || next === "digest" || next === "silent") {
+                    setDefaultUrgency(next);
                   }
                 }}
               >
@@ -312,6 +294,7 @@ export function CategoryEditorDialog({
               <div className="flex flex-wrap items-center gap-1.5 pt-1">
                 {COLOR_TOKEN_OPTIONS.map((token) => {
                   const selected = colorToken === token;
+
                   return (
                     <button
                       key={token}
@@ -327,9 +310,7 @@ export function CategoryEditorDialog({
                           : "border-border hover:scale-105",
                       )}
                     >
-                      <span
-                        className={cn("size-3.5 rounded-full", getCategoryDotClass(token))}
-                      />
+                      <span className={cn("size-3.5 rounded-full", getCategoryDotClass(token))} />
                     </button>
                   );
                 })}
@@ -390,12 +371,7 @@ export function CategoryEditorDialog({
               >
                 {t("dialogs:common.cancel")}
               </Button>
-              <Button
-                type="button"
-                size="sm"
-                disabled={isPending}
-                onClick={handlePrimarySubmit}
-              >
+              <Button type="button" size="sm" disabled={isPending} onClick={handlePrimarySubmit}>
                 {isPending && (
                   <Loader2Icon className="mr-1.5 size-3.5 animate-spin" aria-hidden="true" />
                 )}
@@ -427,6 +403,7 @@ export function DeleteCategoryDialog({
   const { t } = useTranslation(["dialogs", "common"]);
   const deleteMutation = useDeleteCategory();
   const candidates = categories.filter((cat) => cat.id !== target?.id);
+
   const defaultFallback =
     candidates.find((cat) => cat.id === "work")?.id ?? candidates[0]?.id ?? "";
 
@@ -440,10 +417,9 @@ export function DeleteCategoryDialog({
     setDeleteError(null);
   }
 
-  const resolvedFallbackId =
-    candidates.some((c) => c.id === fallbackCategoryId)
-      ? fallbackCategoryId
-      : defaultFallback;
+  const resolvedFallbackId = candidates.some((c) => c.id === fallbackCategoryId)
+    ? fallbackCategoryId
+    : defaultFallback;
 
   const handleOpenChange = (open: boolean) => {
     if (!open && !deleteMutation.isPending) {
@@ -456,12 +432,15 @@ export function DeleteCategoryDialog({
     if (!target || deleteMutation.isPending || candidates.length === 0) {
       return;
     }
+
     setDeleteError(null);
+
     try {
       const result = await deleteMutation.mutateAsync({
         categoryId: target.id,
         fallbackCategoryId: resolvedFallbackId || undefined,
       });
+
       toast.add({
         type: "success",
         title: t("dialogs:deleteCategory.toastDeletedTitle"),
@@ -474,11 +453,7 @@ export function DeleteCategoryDialog({
       onClose();
     } catch (error) {
       setDeleteError(
-        sanitizeCredentialError(
-          error,
-          undefined,
-          t("dialogs:deleteCategory.errorFallback"),
-        ),
+        sanitizeCredentialError(error, undefined, t("dialogs:deleteCategory.errorFallback")),
       );
     }
   };
@@ -532,9 +507,8 @@ export function DeleteCategoryDialog({
                   >
                     <SelectValue>
                       {(() => {
-                        const chosen = candidates.find(
-                          (c) => c.id === resolvedFallbackId,
-                        );
+                        const chosen = candidates.find((c) => c.id === resolvedFallbackId);
+
                         return chosen
                           ? getLocalizedCategoryName(chosen.id, chosen.name)
                           : resolvedFallbackId;

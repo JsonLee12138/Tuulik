@@ -1,10 +1,4 @@
-import {
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  type KeyboardEvent,
-} from "react";
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { DownloadIcon, Trash2Icon, XIcon } from "@animateicons/react/lucide";
 import {
   AlertTriangleIcon,
@@ -28,13 +22,7 @@ import { PlusIcon as AnimatedPlusIcon } from "@/lib/animated-icons";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import {
   Select,
@@ -48,10 +36,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { useLocalAiTools } from "@/services/queries/ai-settings";
 import { tuulikQueryKeys } from "@/services/queries/workbench";
 import { useTuulikTransport } from "@/services/transport/context";
-import {
-  AI_CLI_PRESET_OPTIONS,
-  GENERATIVE_PROVIDER_OPTIONS,
-} from "@/lib/format";
+import { AI_CLI_PRESET_OPTIONS, GENERATIVE_PROVIDER_OPTIONS } from "@/lib/format";
 import type {
   AiCliPreset,
   CredentialSummary,
@@ -61,50 +46,28 @@ import type {
   LocalLlmRuntimeStatus,
   LocalLlmTier,
 } from "@/services/transport";
+import {
+  isLocalLlmModelInstalled,
+  LOCAL_LLM_ENDPOINT,
+  LOCAL_LLM_TIER_SPECS,
+  localLlmTierFromModelId,
+} from "./local-llm-tiers";
 import { AiModelCombobox } from "./ai-model-combobox";
 import { CredentialReferenceSelect } from "./credential-reference-select";
 import { ProviderRadioGroup } from "./provider-radio-group";
 import { SlotProbeBar, type SlotProbeState } from "./slot-probe-bar";
 
-export const LOCAL_LLM_ENDPOINT = "http://127.0.0.1:18422/v1";
-
-export const LOCAL_LLM_TIER_SPECS: ReadonlyArray<{
-  tier: LocalLlmTier;
-  modelId: string;
-  recommended?: boolean;
-}> = [
-  { tier: "lite", modelId: "qwen3.5-0.8b-q8_0" },
-  { tier: "balanced", modelId: "qwen3.5-2b-q4_k_m", recommended: true },
-  { tier: "pro", modelId: "qwen3.5-4b-q4_k_m" },
-];
-
-export function localLlmTierFromModelId(
-  modelId: string,
-): LocalLlmTier | null {
-  const normalized = modelId.trim().toLowerCase();
-  const hit = LOCAL_LLM_TIER_SPECS.find((spec) => spec.modelId === normalized);
-  return hit ? hit.tier : null;
-}
-
-export function isLocalLlmModelInstalled(
-  status: LocalLlmRuntimeStatus | undefined,
-  modelId: string,
-): boolean {
-  if (!status?.installed || status.installedTiers.length === 0) {
-    return false;
-  }
-  const tier = localLlmTierFromModelId(modelId);
-  return tier !== null && status.installedTiers.includes(tier);
-}
-
 function formatLocalLlmBytes(bytes: number | null | undefined): string {
   if (!bytes || bytes <= 0) {
     return "0 MB";
   }
+
   const mb = bytes / (1024 * 1024);
+
   if (mb >= 1024) {
     return `${(mb / 1024).toFixed(2)} GB`;
   }
+
   return `${Math.round(mb)} MB`;
 }
 
@@ -126,6 +89,7 @@ export interface GenerativeSlotCardProps {
 function isCliModelFlag(raw: string): boolean {
   const trimmed = raw.trim();
   const lower = trimmed.toLowerCase();
+
   return (
     trimmed === "-m" ||
     trimmed.startsWith("-m=") ||
@@ -153,23 +117,20 @@ export function GenerativeSlotCard({
   const queryClient = useQueryClient();
   const [newCliArg, setNewCliArg] = useState("");
   const [cliArgError, setCliArgError] = useState<string | null>(null);
-  const [selectedMirror, setSelectedMirror] =
-    useState<LocalLlmMirrorSource>("modelScope");
-  const [downloadProgress, setDownloadProgress] =
-    useState<LocalLlmDownloadProgressEvent | null>(null);
-  const [lastFailureMessage, setLastFailureMessage] = useState<string | null>(
+  const [selectedMirror, setSelectedMirror] = useState<LocalLlmMirrorSource>("modelScope");
+
+  const [downloadProgress, setDownloadProgress] = useState<LocalLlmDownloadProgressEvent | null>(
     null,
   );
+
+  const [lastFailureMessage, setLastFailureMessage] = useState<string | null>(null);
   const lastNotifiedDownloadRef = useRef<string | null>(null);
 
   const localToolsQuery = useLocalAiTools();
   const isAiCli = slot.provider === "aiCli";
   const isLocalLlm = slot.provider === "localLlm";
-  const selectedCredential = credentials.find(
-    (item) => item.id === slot.credentialId,
-  );
-  const supportsInlineApiKey =
-    !isAiCli && !isLocalLlm && slot.provider !== "ollama";
+  const selectedCredential = credentials.find((item) => item.id === slot.credentialId);
+  const supportsInlineApiKey = !isAiCli && !isLocalLlm && slot.provider !== "ollama";
 
   useEffect(() => {
     if (
@@ -200,6 +161,7 @@ export function GenerativeSlotCard({
             queryKey: tuulikQueryKeys.aiRoutingStatus(),
           }),
         ]);
+
         if (evt.error) {
           setLastFailureMessage(evt.error);
           toast.add({
@@ -216,10 +178,12 @@ export function GenerativeSlotCard({
           });
         } else {
           setLastFailureMessage(null);
+
           if (evt.tier) {
             lastNotifiedDownloadRef.current = evt.tier;
             onLocalLlmReady?.(evt.tier);
           }
+
           toast.add({
             type: "success",
             title: t("ai.generative.localLlm.toastReadyTitle"),
@@ -238,6 +202,7 @@ export function GenerativeSlotCard({
       if (!transport.downloadLocalLlm) {
         throw new Error(t("ai.generative.localLlm.unsupported"));
       }
+
       return transport.downloadLocalLlm({
         tier,
         mirror: selectedMirror,
@@ -285,6 +250,7 @@ export function GenerativeSlotCard({
       if (!transport.cancelLocalLlmDownload) {
         return { cancelled: false };
       }
+
       return transport.cancelLocalLlmDownload();
     },
     onSuccess: async (res) => {
@@ -314,6 +280,7 @@ export function GenerativeSlotCard({
       if (!transport.deleteLocalLlm) {
         return { deleted: false };
       }
+
       return transport.deleteLocalLlm({ tier });
     },
     onSuccess: async (res) => {
@@ -327,6 +294,7 @@ export function GenerativeSlotCard({
           queryKey: tuulikQueryKeys.aiRoutingStatus(),
         }),
       ]);
+
       if (res.deleted) {
         toast.add({
           type: "info",
@@ -344,39 +312,40 @@ export function GenerativeSlotCard({
     },
   });
 
-  const polledProgress: LocalLlmDownloadProgressEvent | null =
-    localLlmStatus?.downloading
-      ? {
-          tier: localLlmStatus.downloadingTier ?? "",
-          stage: localLlmStatus.progressStage ?? "model",
-          downloadedBytes: localLlmStatus.downloadedBytes ?? 0,
-          totalBytes: localLlmStatus.totalBytes ?? null,
-          percent: localLlmStatus.progressPercent ?? 1,
-          done: false,
-          error: null,
-        }
-      : null;
+  const polledProgress: LocalLlmDownloadProgressEvent | null = localLlmStatus?.downloading
+    ? {
+        tier: localLlmStatus.downloadingTier ?? "",
+        stage: localLlmStatus.progressStage ?? "model",
+        downloadedBytes: localLlmStatus.downloadedBytes ?? 0,
+        totalBytes: localLlmStatus.totalBytes ?? null,
+        percent: localLlmStatus.progressPercent ?? 1,
+        done: false,
+        error: null,
+      }
+    : null;
+
   const isDownloadProgressStale =
     downloadProgress !== null &&
     localLlmStatus !== undefined &&
     !localLlmStatus.downloading &&
     (localLlmStatus.lastError !== null ||
       isLocalLlmModelInstalled(localLlmStatus, downloadProgress.tier));
+
   const effectiveProgress =
-    downloadProgress && !isDownloadProgressStale
-      ? downloadProgress
-      : polledProgress;
-  const isDownloadingLocalLlm =
-    Boolean(effectiveProgress) || Boolean(localLlmStatus?.downloading);
+    downloadProgress && !isDownloadProgressStale ? downloadProgress : polledProgress;
+
+  const isDownloadingLocalLlm = Boolean(effectiveProgress) || Boolean(localLlmStatus?.downloading);
+
   const effectiveLocalLlmError = !isDownloadingLocalLlm
     ? (lastFailureMessage ?? localLlmStatus?.lastError ?? null)
     : null;
+
   const isSelectedLocalLlmInstalled = isLocalLlm
     ? isLocalLlmModelInstalled(localLlmStatus, slot.model)
     : true;
-  const selectedLocalLlmTier = isLocalLlm
-    ? localLlmTierFromModelId(slot.model)
-    : null;
+
+  const selectedLocalLlmTier = isLocalLlm ? localLlmTierFromModelId(slot.model) : null;
+
   const needsLocalLlmActivation =
     isLocalLlm &&
     isSelectedLocalLlmInstalled &&
@@ -391,35 +360,32 @@ export function GenerativeSlotCard({
   const cliPresetOptions = useMemo(() => {
     const items = detectedCliTools.map((tool) => ({
       value: tool.specId,
-      label: tool.version
-        ? `${tool.displayName} (${tool.version})`
-        : tool.displayName,
+      label: tool.version ? `${tool.displayName} (${tool.version})` : tool.displayName,
       defaultCommand:
         tool.defaultCommand ??
-        AI_CLI_PRESET_OPTIONS.find((item) => item.value === tool.specId)
-          ?.defaultCommand ??
+        AI_CLI_PRESET_OPTIONS.find((item) => item.value === tool.specId)?.defaultCommand ??
         tool.specId,
     }));
+
     const active = slot.cliPreset;
-    if (
-      active &&
-      active !== "custom" &&
-      !items.some((item) => item.value === active)
-    ) {
+
+    if (active && active !== "custom" && !items.some((item) => item.value === active)) {
       const fallbackCmd =
-        AI_CLI_PRESET_OPTIONS.find((item) => item.value === active)
-          ?.defaultCommand ?? active;
+        AI_CLI_PRESET_OPTIONS.find((item) => item.value === active)?.defaultCommand ?? active;
+
       items.push({
         value: active,
         label: `${active} (${t("ai.generative.notDetected")})`,
         defaultCommand: fallbackCmd,
       });
     }
+
     items.push({
       value: "custom",
       label: t("ai.generative.cliPresets.custom"),
       defaultCommand: "",
     });
+
     return items;
   }, [detectedCliTools, slot.cliPreset, t]);
 
@@ -456,14 +422,17 @@ export function GenerativeSlotCard({
       ...slot,
       provider,
     };
+
     if (provider === "aiCli") {
       const firstDetected = detectedCliTools[0]?.specId;
       const preset = nextSlot.cliPreset ?? firstDetected ?? "custom";
+
       const defaultCmd =
-        cliPresetOptions.find((item) => item.value === preset)?.defaultCommand ??
-        "";
+        cliPresetOptions.find((item) => item.value === preset)?.defaultCommand ?? "";
+
       nextSlot.cliPreset = preset;
       nextSlot.cliCommand = nextSlot.cliCommand || defaultCmd || null;
+
       if (slot.provider !== "aiCli") {
         nextSlot.model = "";
       }
@@ -473,11 +442,8 @@ export function GenerativeSlotCard({
       nextSlot.cliPreset = null;
       nextSlot.cliCommand = null;
       nextSlot.cliExtraArgs = [];
-      const activeTier =
-        localLlmStatus?.activeTier ?? localLlmStatus?.installedTiers[0] ?? null;
-      const activeSpec = LOCAL_LLM_TIER_SPECS.find(
-        (item) => item.tier === activeTier,
-      );
+      const activeTier = localLlmStatus?.activeTier ?? localLlmStatus?.installedTiers[0] ?? null;
+      const activeSpec = LOCAL_LLM_TIER_SPECS.find((item) => item.tier === activeTier);
       nextSlot.model = activeSpec?.modelId ?? "qwen3.5-2b-q4_k_m";
     } else if (slot.provider === "localLlm") {
       if (nextSlot.endpoint === LOCAL_LLM_ENDPOINT) {
@@ -496,10 +462,12 @@ export function GenerativeSlotCard({
             break;
         }
       }
+
       if (localLlmTierFromModelId(slot.model) !== null) {
         nextSlot.model = provider === "openai" ? "gpt-4.1-mini" : "";
       }
     }
+
     onChange(nextSlot, true);
   };
 
@@ -507,10 +475,12 @@ export function GenerativeSlotCard({
     const prevDefault = cliPresetOptions.find(
       (item) => item.value === slot.cliPreset,
     )?.defaultCommand;
+
     const nextDefault =
-      cliPresetOptions.find((item) => item.value === preset)?.defaultCommand ??
-      "";
+      cliPresetOptions.find((item) => item.value === preset)?.defaultCommand ?? "";
+
     const currentCmd = slot.cliCommand?.trim() ?? "";
+
     const shouldReplaceCommand =
       preset !== "custom" && (currentCmd.length === 0 || currentCmd === prevDefault);
 
@@ -526,13 +496,17 @@ export function GenerativeSlotCard({
 
   const handleAddCliArg = () => {
     const trimmed = newCliArg.trim();
+
     if (!trimmed) {
       return;
     }
+
     if (isCliModelFlag(trimmed)) {
       setCliArgError(t("ai.generative.cliExtraArgModelForbidden"));
+
       return;
     }
+
     setCliArgError(null);
     onChange(
       {
@@ -567,15 +541,10 @@ export function GenerativeSlotCard({
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="space-y-0.5">
             <CardTitle className="flex items-center gap-2 text-sm font-semibold">
-              <SparklesIcon
-                className="size-4 text-muted-foreground"
-                aria-hidden="true"
-              />
+              <SparklesIcon className="size-4 text-muted-foreground" aria-hidden="true" />
               {t("ai.generative.title")}
             </CardTitle>
-            <CardDescription className="text-xs">
-              {t("ai.generative.description")}
-            </CardDescription>
+            <CardDescription className="text-xs">{t("ai.generative.description")}</CardDescription>
           </div>
           {isAiCli && (
             <Badge variant="outline" className="rounded-sm text-[11px]">
@@ -611,11 +580,7 @@ export function GenerativeSlotCard({
               value={selectedMirror}
               disabled={isDownloadingLocalLlm}
               onValueChange={(next) => {
-                if (
-                  next === "modelScope" ||
-                  next === "hfMirror" ||
-                  next === "huggingFace"
-                ) {
+                if (next === "modelScope" || next === "hfMirror" || next === "huggingFace") {
                   setSelectedMirror(next);
                 }
               }}
@@ -625,9 +590,7 @@ export function GenerativeSlotCard({
                 aria-label={t("ai.generative.localLlm.mirrorLabel")}
                 className="h-8 w-full min-w-0 text-xs"
               >
-                <SelectValue>
-                  {t(`ai.generative.localLlm.mirrors.${selectedMirror}`)}
-                </SelectValue>
+                <SelectValue>{t(`ai.generative.localLlm.mirrors.${selectedMirror}`)}</SelectValue>
               </SelectTrigger>
               <SelectContent>
                 <SelectItem value="modelScope">
@@ -761,17 +724,15 @@ export function GenerativeSlotCard({
                 <div className="flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
                   <span className="truncate">
                     {t("ai.generative.localLlm.progressLabel", {
-                      stage: t(
-                        `ai.generative.localLlm.stages.${effectiveProgress.stage}`,
-                        { defaultValue: effectiveProgress.stage },
-                      ),
+                      stage: t(`ai.generative.localLlm.stages.${effectiveProgress.stage}`, {
+                        defaultValue: effectiveProgress.stage,
+                      }),
                       percent: effectiveProgress.percent,
                     })}
                   </span>
                   <div className="flex shrink-0 items-center gap-2">
                     <span className="tabular-nums">
-                      {effectiveProgress.totalBytes &&
-                      effectiveProgress.totalBytes > 0
+                      {effectiveProgress.totalBytes && effectiveProgress.totalBytes > 0
                         ? `${formatLocalLlmBytes(effectiveProgress.downloadedBytes)} / ${formatLocalLlmBytes(effectiveProgress.totalBytes)} (${effectiveProgress.percent}%)`
                         : `${effectiveProgress.percent}%`}
                     </span>
@@ -807,9 +768,7 @@ export function GenerativeSlotCard({
                 </AlertTitle>
                 <AlertDescription className="space-y-0.5 text-[11px]">
                   <p className="break-all">{effectiveLocalLlmError}</p>
-                  <p className="text-muted-foreground">
-                    {t("ai.generative.localLlm.errorHint")}
-                  </p>
+                  <p className="text-muted-foreground">{t("ai.generative.localLlm.errorHint")}</p>
                 </AlertDescription>
               </Alert>
             )}
@@ -817,17 +776,15 @@ export function GenerativeSlotCard({
             <div className="grid grid-cols-1 gap-2.5 md:grid-cols-3">
               {LOCAL_LLM_TIER_SPECS.map((spec) => {
                 const isInstalled = Boolean(
-                  localLlmStatus?.installed &&
-                    localLlmStatus.installedTiers.includes(spec.tier),
+                  localLlmStatus?.installed && localLlmStatus.installedTiers.includes(spec.tier),
                 );
-                const isActive = Boolean(
-                  isInstalled && localLlmStatus?.activeTier === spec.tier,
-                );
+
+                const isActive = Boolean(isInstalled && localLlmStatus?.activeTier === spec.tier);
+
                 const isSelectedDraft = Boolean(
-                  isInstalled &&
-                    !isActive &&
-                    slot.model.trim().toLowerCase() === spec.modelId,
+                  isInstalled && !isActive && slot.model.trim().toLowerCase() === spec.modelId,
                 );
+
                 const isDownloadingThis =
                   isDownloadingLocalLlm &&
                   (localLlmStatus?.downloadingTier === spec.tier ||
@@ -862,18 +819,10 @@ export function GenerativeSlotCard({
                         </div>
 
                         <Badge
-                          variant={
-                            isActive
-                              ? "default"
-                              : isInstalled
-                                ? "secondary"
-                                : "outline"
-                          }
+                          variant={isActive ? "default" : isInstalled ? "secondary" : "outline"}
                           className="h-5 gap-1 px-1.5 text-[10px]"
                         >
-                          {isActive && (
-                            <CheckCircle2Icon className="size-2.5" aria-hidden="true" />
-                          )}
+                          {isActive && <CheckCircle2Icon className="size-2.5" aria-hidden="true" />}
                           <span>
                             {isActive
                               ? t("ai.generative.localLlm.activeBadge")
@@ -910,24 +859,15 @@ export function GenerativeSlotCard({
                         <AnimatedIconButton
                           type="button"
                           size="xs"
-                          disabled={
-                            isDownloadingLocalLlm || downloadMutation.isPending
-                          }
+                          disabled={isDownloadingLocalLlm || downloadMutation.isPending}
                           onClick={() => downloadMutation.mutate(spec.tier)}
                           aria-label={`${t("ai.generative.localLlm.downloadModel")} ${t(`ai.generative.localLlm.tiers.${spec.tier}.name`)}`}
                           className="h-7 flex-1 gap-1.5 px-2.5 text-[11px]"
                           renderIcon={(iconProps) =>
                             isDownloadingThis ? (
-                              <Loader2Icon
-                                className="size-3 animate-spin"
-                                aria-hidden="true"
-                              />
+                              <Loader2Icon className="size-3 animate-spin" aria-hidden="true" />
                             ) : (
-                              <DownloadIcon
-                                size={12}
-                                className="size-3"
-                                {...iconProps}
-                              />
+                              <DownloadIcon size={12} className="size-3" {...iconProps} />
                             )
                           }
                         >
@@ -965,19 +905,12 @@ export function GenerativeSlotCard({
                             type="button"
                             variant="ghost"
                             size="xs"
-                            disabled={
-                              deleteTierMutation.isPending ||
-                              isDownloadingLocalLlm
-                            }
+                            disabled={deleteTierMutation.isPending || isDownloadingLocalLlm}
                             onClick={() => deleteTierMutation.mutate(spec.tier)}
                             aria-label={`${t("ai.generative.localLlm.deleteTier")} ${t(`ai.generative.localLlm.tiers.${spec.tier}.name`)}`}
                             className="ml-auto h-7 gap-1 px-2 text-[11px] text-destructive hover:bg-destructive/10 hover:text-destructive"
                             renderIcon={(iconProps) => (
-                              <Trash2Icon
-                                size={12}
-                                className="size-3"
-                                {...iconProps}
-                              />
+                              <Trash2Icon size={12} className="size-3" {...iconProps} />
                             )}
                           >
                             <span>{t("ai.generative.localLlm.deleteTier")}</span>
@@ -1011,11 +944,7 @@ export function GenerativeSlotCard({
                     className="size-5 text-muted-foreground hover:text-foreground"
                   >
                     <RefreshCwIcon
-                      className={
-                        localToolsQuery.isFetching
-                          ? "size-3 animate-spin"
-                          : "size-3"
-                      }
+                      className={localToolsQuery.isFetching ? "size-3 animate-spin" : "size-3"}
                       aria-hidden="true"
                     />
                   </Button>
@@ -1023,8 +952,12 @@ export function GenerativeSlotCard({
                 <Select
                   value={slot.cliPreset ?? "custom"}
                   onValueChange={(nextValue) => {
-                    if (nextValue) {
-                      handleCliPresetChange(nextValue as AiCliPreset);
+                    const matched = AI_CLI_PRESET_OPTIONS.find(
+                      (option) => option.value === nextValue,
+                    );
+
+                    if (matched) {
+                      handleCliPresetChange(matched.value);
                     }
                   }}
                 >
@@ -1035,8 +968,7 @@ export function GenerativeSlotCard({
                   >
                     <SelectValue>
                       {cliPresetOptions.find(
-                        (option) =>
-                          option.value === (slot.cliPreset ?? "custom"),
+                        (option) => option.value === (slot.cliPreset ?? "custom"),
                       )?.label ?? slot.cliPreset}
                     </SelectValue>
                   </SelectTrigger>
@@ -1062,10 +994,7 @@ export function GenerativeSlotCard({
                   aria-label={t("ai.generative.cliCommandAria")}
                   value={slot.cliCommand ?? ""}
                   onChange={(event) =>
-                    onChange(
-                      { ...slot, cliCommand: event.target.value || null },
-                      true,
-                    )
+                    onChange({ ...slot, cliCommand: event.target.value || null }, true)
                   }
                   placeholder={t("ai.generative.cliCommandPlaceholder")}
                   spellCheck={false}
@@ -1079,10 +1008,7 @@ export function GenerativeSlotCard({
                 htmlFor={ids.cliArgInput}
                 className="flex items-center gap-1.5 text-xs font-medium text-foreground"
               >
-                <TerminalIcon
-                  className="size-3.5 text-muted-foreground"
-                  aria-hidden="true"
-                />
+                <TerminalIcon className="size-3.5 text-muted-foreground" aria-hidden="true" />
                 {t("ai.generative.cliExtraArgsLabel")}
               </label>
               <div className="flex items-center gap-2">
@@ -1092,6 +1018,7 @@ export function GenerativeSlotCard({
                   value={newCliArg}
                   onChange={(event) => {
                     setNewCliArg(event.target.value);
+
                     if (cliArgError) {
                       setCliArgError(null);
                     }
@@ -1146,10 +1073,7 @@ export function GenerativeSlotCard({
             </div>
 
             <div className="space-y-1.5">
-              <label
-                htmlFor={ids.model}
-                className="block text-xs font-medium text-foreground"
-              >
+              <label htmlFor={ids.model} className="block text-xs font-medium text-foreground">
                 {t("ai.generative.modelLabel")}
               </label>
               <AiModelCombobox
@@ -1171,19 +1095,14 @@ export function GenerativeSlotCard({
         ) : (
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div className="space-y-1.5">
-              <label
-                htmlFor={ids.endpoint}
-                className="block text-xs font-medium text-foreground"
-              >
+              <label htmlFor={ids.endpoint} className="block text-xs font-medium text-foreground">
                 {t("ai.generative.endpointLabel")}
               </label>
               <Input
                 id={ids.endpoint}
                 aria-label={t("ai.generative.endpointAria")}
                 value={slot.endpoint}
-                onChange={(event) =>
-                  onChange({ ...slot, endpoint: event.target.value }, true)
-                }
+                onChange={(event) => onChange({ ...slot, endpoint: event.target.value }, true)}
                 placeholder={
                   slot.provider === "ollama"
                     ? "http://127.0.0.1:11434/v1"
@@ -1195,10 +1114,7 @@ export function GenerativeSlotCard({
             </div>
 
             <div className="space-y-1.5">
-              <label
-                htmlFor={ids.model}
-                className="block text-xs font-medium text-foreground"
-              >
+              <label htmlFor={ids.model} className="block text-xs font-medium text-foreground">
                 {t("ai.generative.modelLabel")}
               </label>
               <AiModelCombobox
@@ -1233,13 +1149,7 @@ export function GenerativeSlotCard({
   );
 }
 
-function RemoveArgChipButton({
-  ariaLabel,
-  onRemove,
-}: {
-  ariaLabel: string;
-  onRemove: () => void;
-}) {
+function RemoveArgChipButton({ ariaLabel, onRemove }: { ariaLabel: string; onRemove: () => void }) {
   const xAnim = useAnimatedIcon({ initial: true, hover: true });
 
   return (

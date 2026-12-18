@@ -78,29 +78,37 @@ const CHANGE_DEBOUNCE_MS = 150;
 
 function $hasNonWhitespaceText(): boolean {
   const root = $getRoot();
+
   if (root.getTextContentSize() === 0) {
     return false;
   }
+
   const stack: LexicalNode[] = [...root.getChildren()];
+
   while (stack.length > 0) {
     const node = stack.pop();
+
     if (!node) {
       continue;
     }
+
     if ($isTextNode(node)) {
       if (node.getTextContent().trim().length > 0) {
         return true;
       }
     } else if ($isElementNode(node)) {
       const children = node.getChildren();
+
       for (let i = children.length - 1; i >= 0; i -= 1) {
         const child = children[i];
+
         if (child) {
           stack.push(child);
         }
       }
     }
   }
+
   return false;
 }
 
@@ -109,6 +117,7 @@ function EditableSyncPlugin({ disabled }: { disabled?: boolean }) {
 
   useEffect(() => {
     const nextEditable = !disabled;
+
     if (editor.isEditable() !== nextEditable) {
       editor.setEditable(nextEditable);
     }
@@ -125,17 +134,21 @@ function HydrateInitialHtmlPlugin({ initialHtml }: { initialHtml?: string }) {
     if (hydratedRef.current) {
       return;
     }
+
     hydratedRef.current = true;
     const html = initialHtml?.trim();
+
     if (!html) {
       return;
     }
+
     editor.update(() => {
       const parser = new DOMParser();
       const dom = parser.parseFromString(html, "text/html");
       const nodes = $generateNodesFromDOM(editor, dom);
       const root = $getRoot();
       root.clear();
+
       if (nodes.length > 0) {
         root.append(...nodes);
       } else {
@@ -184,6 +197,7 @@ function EditorControllerPlugin({
       html = $generateHtmlFromNodes(editor);
       text = $getRoot().getTextContent();
     });
+
     return { html, text };
   }, [editor]);
 
@@ -191,6 +205,7 @@ function EditorControllerPlugin({
     if (!editorRef) {
       return;
     }
+
     editorRef.current = {
       getContent: readSnapshot,
       focus: () => {
@@ -201,15 +216,19 @@ function EditorControllerPlugin({
         editor.getEditorState().read(() => {
           hasSelection = $isRangeSelection($getSelection());
         });
+
         if (!hasSelection) {
           editor.getRootElement()?.focus();
         }
+
         editor.update(() => {
           let selection = $getSelection();
+
           if (!$isRangeSelection(selection)) {
             $getRoot().selectEnd();
             selection = $getSelection();
           }
+
           if ($isRangeSelection(selection)) {
             selection.insertText(text);
           }
@@ -224,6 +243,7 @@ function EditorControllerPlugin({
         );
       },
     };
+
     return () => {
       editorRef.current = null;
     };
@@ -234,6 +254,7 @@ function EditorControllerPlugin({
       if (debounceTimerRef.current !== null) {
         clearTimeout(debounceTimerRef.current);
         debounceTimerRef.current = null;
+
         if (onChangeRef.current) {
           onChangeRef.current(readSnapshot());
         }
@@ -244,6 +265,7 @@ function EditorControllerPlugin({
   const handleLexicalChange = useCallback(
     (editorState: EditorState, activeEditor: LexicalEditor) => {
       const hasText = editorState.read(() => $hasNonWhitespaceText());
+
       if (lastHasTextRef.current !== hasText) {
         lastHasTextRef.current = hasText;
         onDirtyChangeRef.current?.(hasText);
@@ -258,6 +280,7 @@ function EditorControllerPlugin({
       if (debounceTimerRef.current !== null) {
         clearTimeout(debounceTimerRef.current);
       }
+
       debounceTimerRef.current = setTimeout(() => {
         debounceTimerRef.current = null;
         let html = "<p></p>";
@@ -286,8 +309,7 @@ export const LexicalEmailEditor = memo(function LexicalEmailEditor({
   onDirtyChange,
   onSubmitShortcut,
 }: LexicalEmailEditorProps) {
-  const [floatingAnchorElem, setFloatingAnchorElem] =
-    useState<HTMLDivElement | null>(null);
+  const [floatingAnchorElem, setFloatingAnchorElem] = useState<HTMLDivElement | null>(null);
   const [isSlashMenuOpen, setIsSlashMenuOpen] = useState(false);
   const [isLinkEditMode, setIsLinkEditMode] = useState(false);
   const onSubmitShortcutRef = useRef(onSubmitShortcut);
@@ -312,8 +334,10 @@ export const LexicalEmailEditor = memo(function LexicalEmailEditor({
     if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
       event.preventDefault();
       onSubmitShortcutRef.current?.();
+
       return;
     }
+
     if (event.key === "Escape" && (isSlashMenuOpen || isLinkEditMode)) {
       event.stopPropagation();
     }
@@ -360,10 +384,7 @@ export const LexicalEmailEditor = memo(function LexicalEmailEditor({
           <TablePlugin hasCellMerge hasCellBackgroundColor hasTabHandler />
           <MarkdownShortcutPlugin transformers={EMAIL_MARKDOWN_TRANSFORMERS} />
           <EditableSyncPlugin disabled={disabled} />
-          <SlashCommandPlugin
-            anchorElem={floatingAnchorElem}
-            onOpenChange={setIsSlashMenuOpen}
-          />
+          <SlashCommandPlugin anchorElem={floatingAnchorElem} onOpenChange={setIsSlashMenuOpen} />
           <FloatingTextFormatToolbarPlugin
             anchorElem={floatingAnchorElem}
             suppressed={isSlashMenuOpen || isLinkEditMode}

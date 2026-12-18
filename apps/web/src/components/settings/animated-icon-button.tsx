@@ -1,9 +1,6 @@
 import type { ReactNode } from "react";
 import { Button, type ButtonProps } from "@/components/ui/button";
-import {
-  type AnimatedIconProps,
-  useAnimatedIcon,
-} from "@/hooks/use-animated-icon";
+import { type AnimatedIconProps, useAnimatedIcon } from "@/hooks/use-animated-icon";
 
 export interface AnimatedIconButtonProps extends ButtonProps {
   renderIcon: (iconProps: AnimatedIconProps) => ReactNode;
@@ -31,12 +28,7 @@ export function AnimatedIconButton({
   const iconNode = renderIcon(anim.iconProps);
 
   return (
-    <Button
-      disabled={disabled}
-      loading={loading}
-      {...props}
-      {...anim.triggerProps}
-    >
+    <Button disabled={disabled} loading={loading} {...props} {...anim.triggerProps}>
       {iconPosition === "start" && iconNode}
       {children}
       {iconPosition === "end" && iconNode}

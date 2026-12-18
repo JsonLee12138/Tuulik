@@ -2,6 +2,19 @@
 
 All notable changes to Tuulik are documented in this file.
 
+## [1.3.1] - 2026-12-18
+
+### Fixes
+
+- Fix Windows Clippy `clippy::missing_const_for_fn` failure in `tuulik-daemon::local_llm_manager::set_executable_if_unix` by splitting Unix and non-Unix implementations.
+- Fix flaky macOS `sync_supervisor_e2e` mock IMAP test race by tracking `INBOX_DONE` with a shared `AtomicBool` across accepted TCP connections.
+- Update `@jolio` Toast and Tooltip UI primitives (`DEFAULT_DESCRIPTION_MAX_LINES = 3`, text wrapping, overflow containment, tooltip `z-[150]` layering) and prevent OAuth unit tests from triggering real OS browser opens.
+- Update `.github/workflows/ci.yml` and `.github/workflows/release.yml` to run `pnpm@12`, `pnpm check`, and `pnpm knip` matching `apps/web/pnpm-lock.yaml`, and increase Vitest timeout headroom to `30_000` ms.
+
+### Improvements
+
+- Migrate `apps/web` to Vite+ (`vp check`, `@buildkitgg/oxlint-plugin-anti-slop`, and `knip`), remove ESLint and unused frontend exports/files, switch Vitest from `jsdom` to `happy-dom`, and simplify redundant/brittle frontend tests.
+
 ## [1.3.0] - 2026-12-18
 
 ### Features

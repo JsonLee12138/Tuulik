@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import {
   BREEZE_PULL_SOUND_STORAGE_KEY,
   isBreezePullSoundEnabled,
@@ -6,6 +6,34 @@ import {
   resetBreezeChimeAudioForTest,
   setBreezePullSoundEnabled,
 } from "./breeze-chime-sound";
+
+type MockAudioCtor = ReturnType<typeof createMockAudioContextClass>["MockAudioContext"];
+
+type WindowAudioValue =
+  | typeof window.AudioContext
+  | MockAudioCtor
+  | ReturnType<typeof vi.fn>
+  | (() => void)
+  | undefined;
+
+function setWindowProp(key: "AudioContext" | "webkitAudioContext", value: WindowAudioValue) {
+  if (value === undefined) {
+    Reflect.deleteProperty(window, key);
+  } else {
+    Object.defineProperty(window, key, {
+      configurable: true,
+      writable: true,
+      value,
+    });
+  }
+}
+
+function getWindowProp(key: "AudioContext" | "webkitAudioContext"): WindowAudioValue {
+  const desc = Object.getOwnPropertyDescriptor(window, key);
+
+  // SAFETY: Property descriptor value for AudioContext/webkitAudioContext matches WindowAudioValue in tests.
+  return desc?.value as WindowAudioValue;
+}
 
 function createMockAudioContextClass() {
   const createdOscillators: Array<{
@@ -15,6 +43,7 @@ function createMockAudioContextClass() {
     start: ReturnType<typeof vi.fn>;
     stop: ReturnType<typeof vi.fn>;
   }> = [];
+
   const createdGains: Array<{
     gain: {
       setValueAtTime: ReturnType<typeof vi.fn>;
@@ -47,7 +76,9 @@ function createMockAudioContextClass() {
         start: vi.fn(),
         stop: vi.fn(),
       };
+
       createdOscillators.push(osc);
+
       return osc;
     }
 
@@ -59,7 +90,9 @@ function createMockAudioContextClass() {
         },
         connect: vi.fn(),
       };
+
       createdGains.push(gainNode);
+
       return gainNode;
     }
   }
@@ -68,10 +101,8 @@ function createMockAudioContextClass() {
 }
 
 describe("breeze-chime-sound", () => {
-  const originalAudioContext = (window as unknown as { AudioContext?: unknown }).AudioContext;
-  const originalWebkitAudioContext = (
-    window as unknown as { webkitAudioContext?: unknown }
-  ).webkitAudioContext;
+  const originalAudioContext = getWindowProp("AudioContext");
+  const originalWebkitAudioContext = getWindowProp("webkitAudioContext");
 
   beforeEach(() => {
     window.localStorage.clear();
@@ -79,19 +110,8 @@ describe("breeze-chime-sound", () => {
   });
 
   afterEach(() => {
-    if (originalAudioContext === undefined) {
-      delete (window as unknown as { AudioContext?: unknown }).AudioContext;
-    } else {
-      (window as unknown as { AudioContext?: unknown }).AudioContext =
-        originalAudioContext;
-    }
-    if (originalWebkitAudioContext === undefined) {
-      delete (window as unknown as { webkitAudioContext?: unknown })
-        .webkitAudioContext;
-    } else {
-      (window as unknown as { webkitAudioContext?: unknown }).webkitAudioContext =
-        originalWebkitAudioContext;
-    }
+    setWindowProp("AudioContext", originalAudioContext);
+    setWindowProp("webkitAudioContext", originalWebkitAudioContext);
   });
 
   it("defaults to enabled and persists toggled preference in localStorage", () => {
@@ -108,8 +128,7 @@ describe("breeze-chime-sound", () => {
 
   it("plays gentle Web Audio chime when enabled and throttles rapid calls", () => {
     const mock = createMockAudioContextClass();
-    (window as unknown as { AudioContext: unknown }).AudioContext =
-      mock.MockAudioContext;
+    setWindowProp("AudioContext", mock.MockAudioContext);
 
     const played = playBreezeChimeSound({ nowMs: 1000 });
     expect(played).toBe(true);
@@ -129,7 +148,7 @@ describe("breeze-chime-sound", () => {
 
   it("does NOT construct AudioContext or emit sound when disabled", () => {
     const spyConstructor = vi.fn();
-    (window as unknown as { AudioContext: unknown }).AudioContext = spyConstructor;
+    setWindowProp("AudioContext", spyConstructor);
 
     setBreezePullSoundEnabled(false);
     const played = playBreezeChimeSound({ nowMs: 1000 });
@@ -139,24 +158,23 @@ describe("breeze-chime-sound", () => {
   });
 
   it("degrades silently without throwing when AudioContext is unavailable or throws", () => {
-    delete (window as unknown as { AudioContext?: unknown }).AudioContext;
-    delete (window as unknown as { webkitAudioContext?: unknown })
-      .webkitAudioContext;
+    setWindowProp("AudioContext", undefined);
+    setWindowProp("webkitAudioContext", undefined);
 
     expect(() => playBreezeChimeSound({ nowMs: 1000 })).not.toThrow();
     expect(playBreezeChimeSound({ nowMs: 1000 })).toBe(false);
 
-    (window as unknown as { AudioContext: unknown }).AudioContext = function () {
+    setWindowProp("AudioContext", function BlockedAudioContext() {
       throw new Error("AudioContext blocked");
-    };
+    });
+
     expect(() => playBreezeChimeSound({ nowMs: 2000 })).not.toThrow();
     expect(playBreezeChimeSound({ nowMs: 2000 })).toBe(false);
   });
 
   it("recreates AudioContext cleanly if the cached instance was closed", () => {
     const mock = createMockAudioContextClass();
-    (window as unknown as { AudioContext: unknown }).AudioContext =
-      mock.MockAudioContext;
+    setWindowProp("AudioContext", mock.MockAudioContext);
 
     expect(playBreezeChimeSound({ nowMs: 1000 })).toBe(true);
     expect(mock.instances).toHaveLength(1);
