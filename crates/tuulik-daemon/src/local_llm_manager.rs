@@ -1713,11 +1713,20 @@ mod tests {
             None,
         ));
 
-        let spec = resolve_llama_archive_spec(
+        let Some(spec) = resolve_llama_archive_spec(
             DesktopOs::current(),
             std::env::consts::ARCH,
-        )
-        .expect("supported platform runtime spec");
+        ) else {
+            // Targets without a prebuilt llama-server archive (e.g. Intel macOS)
+            // intentionally report local LLM as unavailable.
+            assert!(
+                !mgr.is_model_installed(Some(
+                    LocalLlmTier::Balanced.model_id()
+                ))
+            );
+            assert!(mgr.status().active_tier.is_none());
+            return;
+        };
         fs::create_dir_all(mgr.runtime_dir()).expect("mkdir runtime");
         fs::create_dir_all(mgr.models_dir()).expect("mkdir models");
         fs::write(mgr.runtime_dir().join(spec.server_bin), b"mock-bin")

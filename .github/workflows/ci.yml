@@ -213,7 +213,7 @@ jobs:
       - uses: pnpm/action-setup@v4
         if: needs.changes.outputs.run_macos_bundle == 'true'
         with:
-          version: 10
+          version: 12
 
       - uses: actions/setup-node@v4
         if: needs.changes.outputs.run_macos_bundle == 'true'
