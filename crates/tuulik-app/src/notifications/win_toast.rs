@@ -3,8 +3,8 @@
 //! `WindowsNotificationAdapter::render_toast_xml`.
 
 #![cfg_attr(
-    not(target_os = "windows"),
-    allow(
+    all(not(target_os = "windows"), not(test)),
+    expect(
         dead_code,
         reason = "Cross-platform unit tests exercise Windows Toast XML and group logic on non-Windows hosts"
     )

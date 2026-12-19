@@ -1724,7 +1724,7 @@ fn locate_tarball_root(
 
 #[cfg_attr(
     not(unix),
-    allow(
+    expect(
         clippy::missing_const_for_fn,
         clippy::unnecessary_wraps,
         reason = "Unix-only chmod; non-Unix keeps uniform Result signature"

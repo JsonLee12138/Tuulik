@@ -945,7 +945,7 @@ impl DaemonServer {
 
 #[cfg_attr(
     not(unix),
-    allow(
+    expect(
         clippy::missing_const_for_fn,
         clippy::unnecessary_wraps,
         reason = "unix path prepares filesystem socket and returns I/O errors"
@@ -1032,7 +1032,7 @@ fn bind_listener(endpoint: &IpcEndpoint) -> Result<Listener, IpcError> {
 
 #[cfg_attr(
     not(unix),
-    allow(
+    expect(
         clippy::missing_const_for_fn,
         reason = "unix path unlinks socket file on disk"
     )

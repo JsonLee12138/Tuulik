@@ -213,11 +213,14 @@ jobs:
           shared-key: "tuulik-${{ runner.os }}-${{ runner.arch }}"
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
-      - name: Workspace CI gates
-        run: |
-          cargo xtask clippy
-          cargo xtask test
-          cargo xtask check-secrets
+      - name: Clippy
+        run: cargo xtask clippy
+
+      - name: Test
+        run: cargo xtask test
+
+      - name: Check secrets
+        run: cargo xtask check-secrets
 
       - uses: pnpm/action-setup@v4
         if: needs.changes.outputs.run_macos_bundle == 'true'
@@ -268,11 +271,14 @@ jobs:
           shared-key: "tuulik-${{ runner.os }}-${{ runner.arch }}"
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
-      - name: Workspace CI gates
-        run: |
-          cargo xtask clippy
-          cargo xtask test
-          cargo xtask check-secrets
+      - name: Clippy
+        run: cargo xtask clippy
+
+      - name: Test
+        run: cargo xtask test
+
+      - name: Check secrets
+        run: cargo xtask check-secrets
 
   other-architectures:
     name: Test (${{ matrix.name }})

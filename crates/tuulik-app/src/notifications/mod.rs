@@ -398,7 +398,7 @@ impl GuiNotificationSink {
     /// thread before [`Self::attach_app_handle`] or any notification dispatch.
     #[cfg_attr(
         target_os = "linux",
-        allow(
+        expect(
             clippy::missing_const_for_fn,
             reason = "macOS and Windows register native delegates at runtime"
         )
@@ -994,7 +994,7 @@ fn run_activation_sequence<W, Ensure, Activate, Focus, Emit>(
 
 #[cfg_attr(
     not(target_os = "macos"),
-    allow(
+    expect(
         clippy::missing_const_for_fn,
         reason = "macOS activates NSApplication at runtime"
     )

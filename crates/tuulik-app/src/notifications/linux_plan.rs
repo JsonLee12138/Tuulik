@@ -2,8 +2,8 @@
 //! planners (`JSO-444`), testable on any host OS.
 
 #![cfg_attr(
-    not(target_os = "linux"),
-    allow(
+    all(not(target_os = "linux"), not(test)),
+    expect(
         dead_code,
         reason = "Cross-platform unit tests exercise Linux D-Bus action and clipboard plans on non-Linux hosts"
     )
