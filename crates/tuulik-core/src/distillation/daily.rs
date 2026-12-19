@@ -493,8 +493,9 @@ pub(crate) fn evaluate_consistent_bucket(
     if bucket.len() < min_samples {
         return None;
     }
-    let first_cat = &bucket[0].effective_category;
-    let first_urg = bucket[0].effective_urgency;
+    let first = bucket.first()?;
+    let first_cat = &first.effective_category;
+    let first_urg = first.effective_urgency;
     if !bucket.iter().all(|r| {
         r.effective_category == *first_cat && r.effective_urgency == first_urg
     }) {

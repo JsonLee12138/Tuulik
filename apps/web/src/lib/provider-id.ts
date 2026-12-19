@@ -2,7 +2,7 @@
  * Canonical mail provider identifiers shared across Rust backend detection
  * (`crates/tuulik-mail/src/provider.rs`) and web UI components.
  */
-export const CANONICAL_MAIL_PROVIDER_IDS = [
+const CANONICAL_MAIL_PROVIDER_IDS = [
   "gmail",
   "qq",
   "netease_163",

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 
-export const ONBOARDING_TOUR_STORAGE_KEY = "tuulik.onboardingTour.v1";
+const ONBOARDING_TOUR_STORAGE_KEY = "tuulik.onboardingTour.v1";
 const ONBOARDING_TOUR_STATUS_EVENT = "tuulik:onboarding-tour-status-changed";
 export const ONBOARDING_TOUR_REPLAY_EVENT = "tuulik:onboarding-tour-replay-requested";
 
@@ -65,10 +65,6 @@ export function consumeOnboardingTourReplay(): boolean {
   pendingOnboardingTourReplay = false;
 
   return true;
-}
-
-export function clearPendingOnboardingTourReplay(): void {
-  pendingOnboardingTourReplay = false;
 }
 
 export function useOnboardingTourStatus(): [

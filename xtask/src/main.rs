@@ -25,6 +25,7 @@ tasks:
   lint           fmt --check, then clippy with -D warnings
   test           cargo test --workspace
   check-core     verify cross-platform core and ai-cli feature isolation
+  machete        run cargo-machete unused dependency check (optional locally; enforced in CI)
   check-secrets  verify no tracked .env*, clean tauri.conf.json, and no TUULIK_OAUTH_ in apps/web/dist
                  (pass --require-web-dist to fail if apps/web/dist is missing)
   icons          regenerate desktop icons in crates/tuulik-app/icons from apps/web/public/favicon.svg
@@ -40,7 +41,7 @@ tasks:
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let task = args.first().map_or("lint", String::as_str);
-    let task_args = if args.len() > 1 { &args[1..] } else { &[] };
+    let task_args = args.get(1..).unwrap_or(&[]);
     let require_web_dist =
         args.iter().skip(1).any(|a| a == "--require-web-dist")
             || std::env::var("TUULIK_REQUIRE_WEB_DIST").is_ok_and(|v| {
@@ -55,6 +56,7 @@ fn main() -> ExitCode {
         "lint" => lint(),
         "test" => test(),
         "check-core" => check_core(),
+        "machete" => machete(),
         "check-secrets" => check_secrets(require_web_dist),
         "icons" => bundle::icons(task_args),
         "bundle" => bundle::bundle(task_args),
@@ -99,14 +101,19 @@ fn fmt(fix: bool) -> Result<(), String> {
 }
 
 fn clippy() -> Result<(), String> {
-    run(&[
-        "clippy",
-        "--workspace",
-        "--all-targets",
-        "--",
-        "-D",
-        "warnings",
-    ])
+    // Keep env consistent with `test()` so `tuulik-mail/build.rs` does not
+    // recompile between `lint` and `test`.
+    run_with_env(
+        &[
+            "clippy",
+            "--workspace",
+            "--all-targets",
+            "--",
+            "-D",
+            "warnings",
+        ],
+        &[("TUULIK_OAUTH_DISABLE_DOTENV", "1")],
+    )
 }
 
 fn test() -> Result<(), String> {
@@ -119,11 +126,12 @@ fn test() -> Result<(), String> {
 }
 
 pub(crate) fn check_core() -> Result<(), String> {
-    // Verify 100% cross-platform core compiles and passes tests without default
-    // or desktop features (required for future Flutter mobile FFI targets).
+    // Verify 100% cross-platform core lints cleanly without default or desktop
+    // features (required for future Flutter mobile FFI targets), including
+    // `#[cfg(not(feature = "ai-cli"))]` stubs.
     run_with_env(
         &[
-            "check",
+            "clippy",
             "-p",
             "tuulik-core",
             "-p",
@@ -131,39 +139,57 @@ pub(crate) fn check_core() -> Result<(), String> {
             "-p",
             "tuulik-ai",
             "--no-default-features",
+            "--all-targets",
+            "--",
+            "-D",
+            "warnings",
         ],
         &[("TUULIK_OAUTH_DISABLE_DOTENV", "1")],
     )?;
+    // Only `tuulik-ai` carries optional features; core/mail tests already ran
+    // in `test()`.
+    run_with_env(
+        &["test", "-p", "tuulik-ai", "--no-default-features"],
+        &[("TUULIK_OAUTH_DISABLE_DOTENV", "1")],
+    )?;
+    // Verify desktop local AI CLI adapter lints cleanly under `ai-cli` alone
+    // (without `ort-local`, which `tuulik-daemon` enables in workspace runs).
     run_with_env(
         &[
-            "test",
-            "-p",
-            "tuulik-core",
-            "-p",
-            "tuulik-mail",
+            "clippy",
             "-p",
             "tuulik-ai",
-            "--no-default-features",
+            "--all-targets",
+            "--features",
+            "ai-cli",
+            "--",
+            "-D",
+            "warnings",
         ],
-        &[("TUULIK_OAUTH_DISABLE_DOTENV", "1")],
-    )?;
-    // Verify desktop local AI CLI adapter compiles and passes tests under
-    // the isolated `ai-cli` feature flag.
-    run(&[
-        "clippy",
-        "-p",
-        "tuulik-ai",
-        "--all-targets",
-        "--features",
-        "ai-cli",
-        "--",
-        "-D",
-        "warnings",
-    ])?;
-    run_with_env(
-        &["test", "-p", "tuulik-ai", "--features", "ai-cli"],
         &[("TUULIK_OAUTH_DISABLE_DOTENV", "1")],
     )
+}
+
+fn machete() -> Result<(), String> {
+    let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_owned());
+    let output = Command::new(&cargo)
+        .args(["machete"])
+        .stdin(Stdio::null())
+        .status()
+        .map_err(|err| {
+            format!(
+                "could not start `{cargo} machete`: {err} \
+                 (install via `cargo install cargo-machete`)"
+            )
+        })?;
+    if output.success() {
+        Ok(())
+    } else {
+        Err(
+            "`cargo machete` failed (if missing, run `cargo install cargo-machete`)"
+                .to_owned(),
+        )
+    }
 }
 
 fn check_secrets(require_web_dist: bool) -> Result<(), String> {

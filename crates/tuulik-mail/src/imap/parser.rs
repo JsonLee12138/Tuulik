@@ -158,7 +158,7 @@ fn extract_unfolded_list_headers(
         .position(|w| w == b"\r\n\r\n")
         .or_else(|| raw.windows(2).position(|w| w == b"\n\n"))
         .unwrap_or(raw.len());
-    let header_block = &raw[..header_end];
+    let header_block = raw.get(..header_end).unwrap_or(raw);
 
     let mut list_id = None;
     let mut list_unsubscribe = None;
@@ -216,11 +216,14 @@ fn extract_unfolded_list_headers(
             &mut list_unsubscribe,
             &mut list_unsub_post,
         );
-        if let Some(colon) = line_bytes.iter().position(|&b| b == b':') {
-            let name = String::from_utf8_lossy(&line_bytes[..colon])
+        if let Some(colon) = line_bytes.iter().position(|&b| b == b':')
+            && let (Some(name_bytes), Some(val_bytes)) =
+                (line_bytes.get(..colon), line_bytes.get(colon + 1..))
+        {
+            let name = String::from_utf8_lossy(name_bytes)
                 .trim()
                 .to_ascii_lowercase();
-            let val = String::from_utf8_lossy(&line_bytes[colon + 1..]);
+            let val = String::from_utf8_lossy(val_bytes);
             current_key = Some(name);
             current_val.push_str(val.trim());
         }
@@ -786,10 +789,11 @@ fn parse_tz_offset_seconds(tz: &str) -> Option<i64> {
         return Some(0);
     }
     let bytes = tz.as_bytes();
+    let &sign_byte = bytes.first()?;
     if bytes.len() != 5 {
         return None;
     }
-    let sign: i64 = match bytes[0] {
+    let sign: i64 = match sign_byte {
         b'+' => 1,
         b'-' => -1,
         _ => return None,
@@ -987,9 +991,9 @@ fn percent_decode_ascii(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     let mut i = 0_usize;
     while i < bytes.len() {
-        if bytes[i] == b'%'
-            && i + 2 < bytes.len()
-            && let Ok(hex) = std::str::from_utf8(&bytes[i + 1..i + 3])
+        if bytes.get(i) == Some(&b'%')
+            && let Some(hex_bytes) = bytes.get(i + 1..i + 3)
+            && let Ok(hex) = std::str::from_utf8(hex_bytes)
             && let Ok(val) = u8::from_str_radix(hex, 16)
             && val.is_ascii()
             && !val.is_ascii_control()
@@ -998,7 +1002,7 @@ fn percent_decode_ascii(input: &str) -> String {
             i += 3;
             continue;
         }
-        if let Some(ch) = input[i..].chars().next() {
+        if let Some(ch) = input.get(i..).and_then(|s| s.chars().next()) {
             out.push(ch);
             i += ch.len_utf8();
         } else {
@@ -1058,8 +1062,8 @@ fn inline_cid_images_in_html(
         let src_pos = cursor + rel_src;
         let boundary_ok = src_pos > 0
             && matches!(
-                html.as_bytes()[src_pos - 1],
-                b' ' | b'\t' | b'\r' | b'\n'
+                html.as_bytes().get(src_pos - 1),
+                Some(b' ' | b'\t' | b'\r' | b'\n')
             );
         if !boundary_ok {
             out.push_str(&html[cursor..src_pos + 3]);

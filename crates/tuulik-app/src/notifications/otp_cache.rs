@@ -11,10 +11,10 @@ use tuulik_core::NotificationTarget;
 use zeroize::Zeroizing;
 
 /// Upper bound on retained `(notification_id -> OTP)` entries in memory.
-pub const MAX_OTP_CACHE_ENTRIES: usize = 64;
+pub(crate) const MAX_OTP_CACHE_ENTRIES: usize = 64;
 
 /// Maximum lifetime of an in-memory OTP quick-copy entry (5 minutes).
-pub const OTP_CACHE_TTL: Duration = Duration::from_mins(5);
+pub(crate) const OTP_CACHE_TTL: Duration = Duration::from_mins(5);
 
 #[derive(Debug)]
 struct OtpCacheEntry {
@@ -25,7 +25,7 @@ struct OtpCacheEntry {
 
 /// Outcome of consuming an OTP entry from [`BoundedOtpCache`].
 #[derive(Debug)]
-pub enum OtpCopyLookup {
+pub(crate) enum OtpCopyLookup {
     Hit {
         code: Zeroizing<String>,
         target: Option<NotificationTarget>,
@@ -39,7 +39,7 @@ pub enum OtpCopyLookup {
 /// Bounded FIFO + short-TTL in-memory OTP table with single-use consumption
 /// and automatic `Zeroizing` drop cleanup.
 #[derive(Debug, Default)]
-pub struct BoundedOtpCache {
+pub(crate) struct BoundedOtpCache {
     order: VecDeque<String>,
     entries: HashMap<String, OtpCacheEntry>,
 }
@@ -47,7 +47,7 @@ pub struct BoundedOtpCache {
 impl BoundedOtpCache {
     /// Remove all entries whose `expires_at <= now`, zeroizing their secret
     /// code buffers on drop.
-    pub fn prune_expired(&mut self, now: Instant) -> usize {
+    pub(crate) fn prune_expired(&mut self, now: Instant) -> usize {
         let mut removed = 0_usize;
         self.entries.retain(|_, entry| {
             let keep = entry.expires_at > now;
@@ -65,7 +65,7 @@ impl BoundedOtpCache {
     /// Insert a new OTP code bound to `notification_id` with a 300s TTL.
     ///
     /// Lazily prunes expired entries first, then enforces the 64-entry FIFO cap.
-    pub fn insert(
+    pub(crate) fn insert(
         &mut self,
         notification_id: String,
         code: String,
@@ -100,7 +100,7 @@ impl BoundedOtpCache {
     /// Always removes the entry immediately (even if expired) so secrets are
     /// zeroized on drop and cannot be replayed.
     #[cfg(test)]
-    pub fn take(
+    pub(crate) fn take(
         &mut self,
         notification_id: &str,
         now: Instant,
@@ -113,7 +113,7 @@ impl BoundedOtpCache {
 
     /// Single-use consumption returning either the active `Zeroizing<String>`
     /// code or any preserved navigation `target` on expiry.
-    pub fn take_for_copy(
+    pub(crate) fn take_for_copy(
         &mut self,
         notification_id: &str,
         now: Instant,
@@ -135,20 +135,20 @@ impl BoundedOtpCache {
     }
 
     /// Remove an entry without consuming it (e.g. if native delivery failed).
-    pub fn remove(&mut self, notification_id: &str) {
+    pub(crate) fn remove(&mut self, notification_id: &str) {
         let _ = self.entries.remove(notification_id);
         self.order.retain(|id| id != notification_id);
     }
 
     #[cfg(test)]
-    pub fn len(&self) -> usize {
+    pub(crate) fn len(&self) -> usize {
         self.entries.len()
     }
 }
 
 /// Platform clipboard writer enforcing transient/concealed history-opt-out
 /// metadata so copied OTP codes are not archived by OS clipboard history.
-pub trait ClipboardWriter: Send + Sync + fmt::Debug {
+pub(crate) trait ClipboardWriter: Send + Sync + fmt::Debug {
     fn write_concealed_text(
         &self,
         app_handle: Option<&tauri::AppHandle>,
@@ -158,7 +158,7 @@ pub trait ClipboardWriter: Send + Sync + fmt::Debug {
 
 /// Default OS-native [`ClipboardWriter`] implementation.
 #[derive(Clone, Copy, Debug, Default)]
-pub struct SystemClipboardWriter;
+pub(crate) struct SystemClipboardWriter;
 
 impl ClipboardWriter for SystemClipboardWriter {
     fn write_concealed_text(

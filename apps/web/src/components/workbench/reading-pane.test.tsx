@@ -577,4 +577,48 @@ describe("ReadingPane (Phase 2 Sandboxed Reader)", () => {
       unsubscribe();
     }
   });
+
+  it("triggers downloadMessageAttachment when clicking an attachment in ReadingPane", async () => {
+    const user = userEvent.setup();
+    const transport = new BrowserMockTransport();
+    const msgs = await transport.listMessages({ limit: 10 });
+    const msgWithAtt = msgs.items.find((m) => m.hasAttachments) ?? msgs.items[0]!;
+    const detail = await transport.getMessageDetail({ messageId: msgWithAtt.id });
+
+    if (detail.attachments.length === 0) {
+      return;
+    }
+
+    const downloadSpy = vi.spyOn(transport, "downloadMessageAttachment");
+    const createObjectUrlSpy = vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:mock-att");
+    const revokeSpy = vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
+
+    render(
+      <AppProviders
+        queryClient={createTestQueryClient()}
+        transport={transport}
+        defaultThemePreference="light"
+      >
+        <ReadingPane messageId={detail.id} categoriesById={new Map()} onToggleRead={vi.fn()} />
+      </AppProviders>,
+    );
+
+    const firstAtt = detail.attachments[0]!;
+
+    const attBtn = await screen.findByRole("button", {
+      name: firstAtt.filename,
+    });
+
+    await user.click(attBtn);
+
+    await waitFor(() => {
+      expect(downloadSpy).toHaveBeenCalledWith({
+        messageId: detail.id,
+        attachmentId: firstAtt.id,
+      });
+    });
+
+    createObjectUrlSpy.mockRestore();
+    revokeSpy.mockRestore();
+  });
 });

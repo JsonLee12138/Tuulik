@@ -112,7 +112,7 @@ fn parse_plain_email_parts(raw: &str) -> Option<(&str, &str)> {
 
 /// Decision recorded when routing a [`BellMailEvent`].
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[allow(
+#[expect(
     clippy::large_enum_variant,
     reason = "Keep unboxed NotificationPayload in public PR 0 routing outcome contract"
 )]
@@ -131,7 +131,7 @@ pub enum BellRouteOutcome {
 
 /// Outcome of a scheduled digest flush evaluation.
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[allow(
+#[expect(
     clippy::large_enum_variant,
     reason = "Keep unboxed NotificationPayload in public PR 0 digest outcome contract"
 )]
@@ -236,7 +236,7 @@ pub fn build_instant_payload(event: &BellMailEvent) -> NotificationPayload {
 /// Two-phase dispatch plan produced under the `Storage` lock so callers can
 /// invoke [`NotificationSink::send`] outside any database lock.
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[allow(
+#[expect(
     clippy::large_enum_variant,
     reason = "Keep unboxed NotificationPayload in internal two-phase bell plan"
 )]
@@ -257,7 +257,7 @@ pub enum PreparedBellAction {
 /// can invoke [`NotificationSink::send`] outside any database lock and mark
 /// flushed IDs in a brief follow-up transaction.
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[allow(
+#[expect(
     clippy::large_enum_variant,
     reason = "Keep unboxed NotificationPayload in internal two-phase digest plan"
 )]
@@ -378,7 +378,7 @@ pub fn dispatch_bell_event(
 /// database lock and mark flushed IDs (alongside stale rows) in a brief
 /// follow-up transaction.
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[allow(
+#[expect(
     clippy::large_enum_variant,
     reason = "Keep unboxed DigestBatchPayload in internal two-phase digest batch plan"
 )]

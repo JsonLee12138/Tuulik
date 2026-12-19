@@ -81,7 +81,7 @@ fn seed_account(storage: &Storage, id: &str, email: &str, now_secs: i64) {
         .expect("insert account");
 }
 
-#[allow(
+#[expect(
     clippy::too_many_arguments,
     reason = "test fixture builder for diverse message states"
 )]
@@ -136,7 +136,7 @@ fn seed_message(
         .expect("insert message");
 }
 
-#[allow(
+#[expect(
     clippy::too_many_arguments,
     reason = "test fixture builder for analysis_records ledger"
 )]

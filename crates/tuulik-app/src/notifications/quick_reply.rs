@@ -14,17 +14,17 @@ use super::GuiNotificationSink;
 
 /// macOS `UNNotificationCategory` identifier for reply-capable notifications.
 #[cfg(target_os = "macos")]
-pub const TUULIK_CAT_REPLY: &str = "TUULIK_CAT_REPLY";
+pub(crate) const TUULIK_CAT_REPLY: &str = "TUULIK_CAT_REPLY";
 
 /// macOS `UNTextInputNotificationAction` identifier for inline quick reply.
 #[cfg(target_os = "macos")]
-pub const TUULIK_ACT_QUICK_REPLY: &str = "TUULIK_ACT_QUICK_REPLY";
+pub(crate) const TUULIK_ACT_QUICK_REPLY: &str = "TUULIK_ACT_QUICK_REPLY";
 
 #[cfg(test)]
-pub use super::linux_plan::LINUX_ACT_QUICK_REPLY;
+pub(crate) use super::linux_plan::LINUX_ACT_QUICK_REPLY;
 
 /// Whether a notification payload should attach inline quick-reply controls.
-pub const fn supports_inline_quick_reply(
+pub(crate) const fn supports_inline_quick_reply(
     payload: &NotificationPayload,
 ) -> bool {
     payload.reply_capable && payload.otp_code.is_none()
@@ -34,7 +34,7 @@ pub const fn supports_inline_quick_reply(
 /// notification delegates (`completionHandler` / `WinRT` `Activated`) return
 /// immediately without stealing focus, and emit a failure/uncertain receipt
 /// notification if delivery does not settle cleanly to `"sent"`.
-pub fn dispatch_inline_quick_reply_bg(
+pub(crate) fn dispatch_inline_quick_reply_bg(
     sink_weak: Weak<GuiNotificationSink>,
     notification_id: String,
     fallback_target: Option<NotificationTarget>,

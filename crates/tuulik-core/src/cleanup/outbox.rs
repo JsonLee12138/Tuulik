@@ -780,7 +780,10 @@ impl Storage {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "transactional outbox enqueue mirrors mutation_queue columns directly"
+)]
 pub(super) fn enqueue_mutation_on_tx(
     tx: &rusqlite::Transaction<'_>,
     idempotency_key: &str,
@@ -806,7 +809,10 @@ pub(super) fn enqueue_mutation_on_tx(
     )
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "transactional outbox enqueue mirrors mutation_queue columns directly"
+)]
 pub(crate) fn enqueue_mutation_with_target_on_tx(
     tx: &rusqlite::Transaction<'_>,
     idempotency_key: &str,

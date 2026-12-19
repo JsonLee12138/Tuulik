@@ -332,7 +332,7 @@ pub async fn send_http_request(
     }
 }
 
-#[allow(
+#[expect(
     clippy::too_many_arguments,
     reason = "phased HTTP connect + idle-timeout transport helper passes parsed URL parts cleanly"
 )]
@@ -474,7 +474,7 @@ async fn resolve_and_connect(
     connect_first_addr(provider, &resolved).await
 }
 
-#[allow(
+#[expect(
     clippy::too_many_arguments,
     reason = "internal HTTP wire helper passes parsed URL parts and policy cleanly"
 )]
@@ -711,7 +711,10 @@ fn is_chunked_body_complete(mut body: &[u8]) -> Result<bool, AiError> {
         let Some(crlf) = body.windows(2).position(|w| w == b"\r\n") else {
             return Ok(false);
         };
-        let size_line = std::str::from_utf8(&body[..crlf]).map_err(|_| {
+        let size_bytes = body.get(..crlf).ok_or_else(|| {
+            AiError::InvalidResponse("invalid chunk size line".to_owned())
+        })?;
+        let size_line = std::str::from_utf8(size_bytes).map_err(|_| {
             AiError::InvalidResponse("invalid chunk size line".to_owned())
         })?;
         let size_hex = size_line.split(';').next().unwrap_or("").trim();
@@ -720,7 +723,7 @@ fn is_chunked_body_complete(mut body: &[u8]) -> Result<bool, AiError> {
                 "invalid HTTP chunk hex size `{size_hex}`"
             ))
         })?;
-        body = &body[crlf + 2..];
+        body = body.get(crlf + 2..).unwrap_or(b"");
         if size == 0 {
             return Ok(body.starts_with(b"\r\n")
                 || body.windows(4).any(|w| w == b"\r\n\r\n"));
@@ -731,12 +734,12 @@ fn is_chunked_body_complete(mut body: &[u8]) -> Result<bool, AiError> {
         if body.len() < needed {
             return Ok(false);
         }
-        if &body[size..needed] != b"\r\n" {
+        if body.get(size..needed) != Some(b"\r\n") {
             return Err(AiError::InvalidResponse(
                 "missing CRLF after HTTP chunk".to_owned(),
             ));
         }
-        body = &body[needed..];
+        body = body.get(needed..).unwrap_or(b"");
     }
 }
 
@@ -747,7 +750,9 @@ fn framing_satisfied_on_eof(
     let Some((body_start, framing)) = header_end else {
         return false;
     };
-    let body = &raw[body_start..];
+    let Some(body) = raw.get(body_start..) else {
+        return false;
+    };
     match framing {
         BodyFraming::Empty | BodyFraming::UntilEof => true,
         BodyFraming::ContentLength(expected) => body.len() >= expected,
@@ -862,13 +867,19 @@ where
                 "HTTP response exceeded {max_response_bytes} byte ceiling"
             )));
         }
-        raw.extend_from_slice(&buf[..n]);
+        let Some(chunk) = buf.get(..n) else {
+            return Err(AiError::InvalidResponse(
+                "HTTP reader returned byte count exceeding buffer".to_owned(),
+            ));
+        };
+        raw.extend_from_slice(chunk);
 
         if header_end.is_none()
             && let Some(split) = raw.windows(4).position(|w| w == b"\r\n\r\n")
         {
+            let header_bytes = raw.get(..split).unwrap_or(&raw);
             let framing = inspect_response_framing(
-                &raw[..split],
+                header_bytes,
                 method,
                 max_response_bytes,
             )?;
@@ -888,7 +899,9 @@ where
                     break;
                 }
                 BodyFraming::Chunked
-                    if is_chunked_body_complete(&raw[body_start..])? =>
+                    if is_chunked_body_complete(
+                        raw.get(body_start..).unwrap_or(b""),
+                    )? =>
                 {
                     break;
                 }
@@ -912,7 +925,9 @@ where
                 });
             }
             BodyFraming::Chunked
-                if !is_chunked_body_complete(&raw[body_start..])? =>
+                if !is_chunked_body_complete(
+                    raw.get(body_start..).unwrap_or(b""),
+                )? =>
             {
                 return Err(AiError::StreamDisconnected {
                     provider: provider.to_owned(),
@@ -975,10 +990,11 @@ fn parse_http1_response(raw: &[u8]) -> Result<HttpResponse, AiError> {
                         .to_owned(),
                 )
             })?;
-    let header_str = std::str::from_utf8(&raw[..split]).map_err(|_| {
+    let header_bytes = raw.get(..split).unwrap_or(raw);
+    let header_str = std::str::from_utf8(header_bytes).map_err(|_| {
         AiError::InvalidResponse("non-UTF-8 HTTP response headers".to_owned())
     })?;
-    let body_bytes = &raw[split + 4..];
+    let body_bytes = raw.get(split + 4..).unwrap_or(b"");
 
     let mut lines = header_str.lines();
     let status_line = lines.next().ok_or_else(|| {
@@ -1037,7 +1053,10 @@ fn decode_chunked_body(mut input: &[u8]) -> Result<Vec<u8>, AiError> {
     let mut out = Vec::new();
     let mut saw_terminator = false;
     while let Some(crlf) = input.windows(2).position(|w| w == b"\r\n") {
-        let size_line = std::str::from_utf8(&input[..crlf]).map_err(|_| {
+        let size_bytes = input.get(..crlf).ok_or_else(|| {
+            AiError::InvalidResponse("invalid chunk size line".to_owned())
+        })?;
+        let size_line = std::str::from_utf8(size_bytes).map_err(|_| {
             AiError::InvalidResponse("invalid chunk size line".to_owned())
         })?;
         let size_hex = size_line.split(';').next().unwrap_or("").trim();
@@ -1046,25 +1065,23 @@ fn decode_chunked_body(mut input: &[u8]) -> Result<Vec<u8>, AiError> {
                 "invalid HTTP chunk hex size `{size_hex}`"
             ))
         })?;
-        input = &input[crlf + 2..];
+        input = input.get(crlf + 2..).unwrap_or(b"");
         if size == 0 {
             saw_terminator = true;
             break;
         }
-        if input.len() < size {
+        let Some((chunk, rest)) = input.split_at_checked(size) else {
             return Err(AiError::InvalidResponse(
                 "truncated HTTP chunk body".to_owned(),
             ));
-        }
-        out.extend_from_slice(&input[..size]);
-        input = &input[size..];
-        if input.starts_with(b"\r\n") {
-            input = &input[2..];
-        } else {
+        };
+        out.extend_from_slice(chunk);
+        let Some(after_crlf) = rest.strip_prefix(b"\r\n") else {
             return Err(AiError::InvalidResponse(
                 "missing CRLF after HTTP chunk".to_owned(),
             ));
-        }
+        };
+        input = after_crlf;
     }
     if !saw_terminator {
         return Err(AiError::InvalidResponse(

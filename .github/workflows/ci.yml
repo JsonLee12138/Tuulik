@@ -24,6 +24,7 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
   CARGO_PROFILE_DEV_DEBUG: line-tables-only
   CI: "true"
   TUULIK_OAUTH_DISABLE_DOTENV: "1"
@@ -153,9 +154,14 @@ jobs:
           pnpm install --frozen-lockfile
           pnpm build
 
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-machete
+
       - name: Workspace CI gates and secret leak check
         run: |
           cargo xtask ci
+          cargo machete
           cargo xtask check-secrets --require-web-dist
           cargo check --manifest-path crates/tuulik-app/Cargo.toml --features custom-protocol
 
@@ -200,7 +206,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: "1.97"
-          components: clippy, rustfmt
+          components: clippy
 
       - uses: Swatinem/rust-cache@v2
         with:
@@ -208,7 +214,10 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Workspace CI gates
-        run: cargo xtask ci
+        run: |
+          cargo xtask clippy
+          cargo xtask test
+          cargo xtask check-secrets
 
       - uses: pnpm/action-setup@v4
         if: needs.changes.outputs.run_macos_bundle == 'true'
@@ -252,7 +261,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: "1.97"
-          components: clippy, rustfmt
+          components: clippy
 
       - uses: Swatinem/rust-cache@v2
         with:
@@ -260,7 +269,10 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Workspace CI gates
-        run: cargo xtask ci
+        run: |
+          cargo xtask clippy
+          cargo xtask test
+          cargo xtask check-secrets
 
   other-architectures:
     name: Test (${{ matrix.name }})

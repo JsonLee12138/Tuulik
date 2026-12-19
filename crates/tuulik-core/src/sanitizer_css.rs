@@ -11,7 +11,7 @@ use cssparser::{
 };
 
 /// Maximum cumulative CSS bytes retained per email message (256 KiB).
-pub const MAX_EMAIL_CSS_BYTES: usize = 256 * 1024;
+pub(crate) const MAX_EMAIL_CSS_BYTES: usize = 256 * 1024;
 const MAX_CSS_RULE_DEPTH: usize = 4;
 
 const SAFE_CSS_PROPERTIES: &[&str] = &[
@@ -171,7 +171,7 @@ impl CleanCssDecl {
 }
 
 /// Sanitize an inline `style="..."` attribute value using `cssparser`.
-pub fn sanitize_inline_style_css(raw: &str) -> String {
+pub(crate) fn sanitize_inline_style_css(raw: &str) -> String {
     if raw.trim().is_empty() || raw.len() > MAX_EMAIL_CSS_BYTES {
         return String::new();
     }
@@ -188,7 +188,7 @@ pub fn sanitize_inline_style_css(raw: &str) -> String {
 
 /// Sanitize a `<style>` stylesheet via `cssparser`, enforcing `budget_remaining`
 /// and returning `(sanitized_css, hidden_tracking_classes)`.
-pub fn sanitize_email_stylesheet(
+pub(crate) fn sanitize_email_stylesheet(
     raw_css: &str,
     budget_remaining: &mut usize,
 ) -> (String, HashSet<String>) {
@@ -227,7 +227,7 @@ pub fn sanitize_email_stylesheet(
 }
 
 /// Returns `true` if a normalized HTML color attribute (`bgcolor`/`color`) is safe.
-pub fn is_safe_html_color_attr(raw: &str) -> bool {
+pub(crate) fn is_safe_html_color_attr(raw: &str) -> bool {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed.len() > 32 {
         return false;
@@ -239,7 +239,7 @@ pub fn is_safe_html_color_attr(raw: &str) -> bool {
     trimmed.bytes().all(|b| b.is_ascii_alphabetic())
 }
 
-pub fn normalize_css_value(raw: &str) -> String {
+pub(crate) fn normalize_css_value(raw: &str) -> String {
     let lower = raw.trim().to_ascii_lowercase();
     let mut stripped = lower.as_str();
     loop {
@@ -255,12 +255,12 @@ pub fn normalize_css_value(raw: &str) -> String {
     stripped.trim().to_owned()
 }
 
-pub fn is_zero_opacity(val: &str) -> bool {
+pub(crate) fn is_zero_opacity(val: &str) -> bool {
     val.parse::<f64>()
         .is_ok_and(|num| num.is_finite() && num <= 0.0)
 }
 
-pub fn parse_css_dimension_px(raw: &str) -> Option<u32> {
+pub(crate) fn parse_css_dimension_px(raw: &str) -> Option<u32> {
     let normalized = normalize_css_value(raw);
     if normalized.is_empty() {
         return None;

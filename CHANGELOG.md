@@ -2,6 +2,18 @@
 
 All notable changes to Tuulik are documented in this file.
 
+## [1.3.1-beta.1] - 2026-12-19
+
+### Improvements
+
+- Optimize CI and Release workflows: set `CARGO_INCREMENTAL=0`, lower `[profile.dev]` `opt-level` to `0`, remove redundant `check-core` / `rustfmt` / pre-build `cargo test` work, parallelize macOS `aarch64` and `x86_64` release builds, add `tuulik --version` release smoke checks, pin `wrangler@4.176.0`, and enforce `cargo-machete` in Linux CI.
+- Consolidate 18 Rust integration test binaries into 5, extract `TestDaemonHarness` in `tuulik-app`, and simplify/parallelize `apps/web` tests (42 -> 41 files, 289 -> 234 tests, -4,111 test LOC) while preserving contract and security invariants.
+- Enforce `/rust-lint` workspace quality gates (`dead_code`, `unreachable_pub`, `unfulfilled_lint_expectations`, anti-slop `unwrap`/`expect`/`panic`/`todo`/`unimplemented`/`dbg_macro`/`wildcard_imports`/`indexing_slicing`, `#[expect(..., reason = "...")]`-only suppressions, `clippy.toml` test allowances, and `lefthook.yml`), removing 98 stale lint suppressions, 275 production indexing/slicing sites, and unused `tuulik-mail` dev-dependency `tempfile`.
+
+### Fixes
+
+- Detect partial `BufReader` IDLE lines and synchronize IDLE interrupt tests in `tuulik-mail` (`c61ffaf`).
+
 ## [1.3.0] - 2026-12-18
 
 ### Features

@@ -1163,15 +1163,15 @@ fn split_unix_path_entries(path_var: &str) -> Vec<String> {
     let parts: Vec<&str> = path_var.split(':').collect();
     let mut entries = Vec::new();
     let mut idx = 0;
-    while idx < parts.len() {
-        let cur = parts[idx].trim();
+    while let Some(part) = parts.get(idx) {
+        let cur = part.trim();
         // Keep `C:\...` Windows drive prefixes intact in cross-OS tests.
         if cur.len() == 1
-            && cur.as_bytes()[0].is_ascii_alphabetic()
-            && idx + 1 < parts.len()
-            && parts[idx + 1].starts_with('\\')
+            && cur.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
+            && let Some(next) = parts.get(idx + 1)
+            && next.starts_with('\\')
         {
-            entries.push(format!("{cur}:{}", parts[idx + 1].trim_end()));
+            entries.push(format!("{cur}:{}", next.trim_end()));
             idx += 2;
         } else {
             if !cur.is_empty() {
@@ -1193,16 +1193,15 @@ fn strip_trailing_slashes_unix(path: &Path) -> &str {
         return "/";
     }
     let bytes = trimmed.as_bytes();
-    if bytes.len() > 3
-        && bytes[0].is_ascii_alphabetic()
-        && bytes[1] == b':'
-        && bytes[2] == b'\\'
+    if let [drive, b':', b'\\', ..] = bytes
+        && bytes.len() > 3
+        && drive.is_ascii_alphabetic()
     {
         let mut end = trimmed.len();
-        while end > 3 && bytes[end - 1] == b'\\' {
+        while end > 3 && bytes.get(end - 1) == Some(&b'\\') {
             end -= 1;
         }
-        return &trimmed[..end];
+        return trimmed.get(..end).unwrap_or(trimmed);
     }
     trimmed
 }
@@ -1278,7 +1277,7 @@ fn normalize_windows_path(raw: &str) -> String {
     while s.len() > 1 && s.ends_with('/') {
         let bytes = s.as_bytes();
         // Preserve drive root like `C:/`.
-        if bytes.len() == 3 && bytes[1] == b':' {
+        if matches!(bytes, [_, b':', b'/']) {
             break;
         }
         s.pop();

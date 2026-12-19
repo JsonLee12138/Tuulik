@@ -168,7 +168,10 @@ impl SyncErrorNotifier {
         self.on_sync_completed(account_id);
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "failure notification API keeps account, error, and clock args explicit"
+    )]
     pub fn notify_failure(
         &self,
         service: &TuulikService,
@@ -197,7 +200,10 @@ impl SyncErrorNotifier {
     /// [`TuulikService::send_system_notification`].
     ///
     /// Returns `true` if an OS notification dispatch was attempted.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "failure notification API keeps account, error, and clock args explicit"
+    )]
     pub fn notify_failure_at(
         &self,
         service: &TuulikService,

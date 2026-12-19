@@ -435,7 +435,10 @@ impl Storage {
     /// Update an account's auth mode, optional server settings, clear prior
     /// sync errors, refresh credential metadata, and append audit records
     /// atomically when reauthorizing an expired account.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "atomic account update keeps endpoint, credential, and audit args explicit"
+    )]
     pub fn reauthorize_account_and_audit(
         &mut self,
         account_id: &str,
@@ -522,7 +525,10 @@ impl Storage {
 
     /// Atomically update account display name, auth mode, server endpoints,
     /// optional credential metadata, and audit logs.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "atomic account update keeps endpoint, credential, and audit args explicit"
+    )]
     pub fn update_account_and_audit(
         &mut self,
         account_id: &str,
@@ -1137,20 +1143,22 @@ fn redact_sensitive_kv(input: &str) -> String {
 
     while i < bytes.len() {
         let prev_boundary = i == 0
-            || !(bytes[i - 1].is_ascii_alphanumeric()
-                || bytes[i - 1] == b'_'
-                || bytes[i - 1] == b'-');
-        if prev_boundary {
-            if lower_bytes[i..].starts_with(b"bearer ") {
+            || bytes.get(i - 1).is_none_or(|&b| {
+                !(b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+            });
+        if prev_boundary && let Some(lower_rest) = lower_bytes.get(i..) {
+            if lower_rest.starts_with(b"bearer ") {
                 out.push_str("Bearer [REDACTED]");
                 i += 7;
-                while i < bytes.len() && bytes[i] == b' ' {
+                while bytes.get(i) == Some(&b' ') {
                     i += 1;
                 }
-                while i < bytes.len()
-                    && !bytes[i].is_ascii_whitespace()
-                    && !matches!(bytes[i], b',' | b';' | b'"' | b'\'')
-                {
+                while let Some(&b) = bytes.get(i) {
+                    if b.is_ascii_whitespace()
+                        || matches!(b, b',' | b';' | b'"' | b'\'')
+                    {
+                        break;
+                    }
                     i += 1;
                 }
                 continue;
@@ -1161,18 +1169,20 @@ fn redact_sensitive_kv(input: &str) -> String {
                 "authenticate xoauth2 ",
             ]
             .into_iter()
-            .find(|p| lower_bytes[i..].starts_with(p.as_bytes()))
+            .find(|p| lower_rest.starts_with(p.as_bytes()))
             {
-                out.push_str(&input[i..i + hdr.len()]);
+                if let Some(slice) = input.get(i..i + hdr.len()) {
+                    out.push_str(slice);
+                }
                 out.push_str(" [REDACTED]");
                 i += hdr.len();
-                while i < bytes.len() && bytes[i] == b' ' {
+                while bytes.get(i) == Some(&b' ') {
                     i += 1;
                 }
-                while i < bytes.len()
-                    && !matches!(bytes[i], b',' | b';' | b'\r' | b'\n')
-                {
-                    if hdr == "authenticate xoauth2 " && bytes[i] == b' ' {
+                while let Some(&b) = bytes.get(i) {
+                    if matches!(b, b',' | b';' | b'\r' | b'\n')
+                        || (hdr == "authenticate xoauth2 " && b == b' ')
+                    {
                         break;
                     }
                     i += 1;
@@ -1190,7 +1200,7 @@ fn redact_sensitive_kv(input: &str) -> String {
             ]
             .into_iter()
             .find_map(|k| {
-                if !lower_bytes[i..].starts_with(k.as_bytes()) {
+                if !lower_rest.starts_with(k.as_bytes()) {
                     return None;
                 }
                 let mut sep_pos = i + k.len();
@@ -1206,33 +1216,37 @@ fn redact_sensitive_kv(input: &str) -> String {
                     .then_some((i + k.len(), sep_pos))
             }) {
                 let _ = key_end_idx;
-                out.push_str(&input[i..=sep_idx]);
+                if let Some(slice) = input.get(i..=sep_idx) {
+                    out.push_str(slice);
+                }
                 i = sep_idx + 1;
-                while i < bytes.len() && bytes[i] == b' ' {
+                while bytes.get(i) == Some(&b' ') {
                     out.push(' ');
                     i += 1;
                 }
-                if bytes.get(i).is_some_and(|b| matches!(b, b'"' | b'\'')) {
-                    let quote = bytes[i];
+                if let Some(&quote @ (b'"' | b'\'')) = bytes.get(i) {
                     out.push(char::from(quote));
                     i += 1;
                     out.push_str("[REDACTED]");
-                    while i < bytes.len() && bytes[i] != quote {
-                        i += 1;
-                    }
-                    if i < bytes.len() && bytes[i] == quote {
-                        out.push(char::from(quote));
+                    while let Some(&b) = bytes.get(i) {
+                        if b == quote {
+                            out.push(char::from(quote));
+                            i += 1;
+                            break;
+                        }
                         i += 1;
                     }
                 } else {
                     out.push_str("[REDACTED]");
-                    while i < bytes.len()
-                        && !bytes[i].is_ascii_whitespace()
-                        && !matches!(
-                            bytes[i],
-                            b'&' | b',' | b';' | b')' | b']' | b'}'
-                        )
-                    {
+                    while let Some(&b) = bytes.get(i) {
+                        if b.is_ascii_whitespace()
+                            || matches!(
+                                b,
+                                b'&' | b',' | b';' | b')' | b']' | b'}'
+                            )
+                        {
+                            break;
+                        }
                         i += 1;
                     }
                 }
@@ -1281,7 +1295,9 @@ fn lookup_folder_role_in_messages(
     role_str.as_deref().and_then(FolderRole::from_db)
 }
 
-pub fn map_checkpoint_folder_to_role(folder: &str) -> Option<FolderRole> {
+pub(crate) fn map_checkpoint_folder_to_role(
+    folder: &str,
+) -> Option<FolderRole> {
     let trimmed = folder.trim();
     if let Some(role_suffix) = trimmed.strip_prefix("__absent__:") {
         return FolderRole::from_db(role_suffix);

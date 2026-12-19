@@ -40,12 +40,12 @@ MCP OPTIONS:
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    if args.is_empty() {
+    let Some((first, rest)) = args.split_first() else {
         eprintln!("{HELP_TEXT}");
         return ExitCode::FAILURE;
-    }
+    };
 
-    match args[0].as_str() {
+    match first.as_str() {
         "-V" | "--version" => {
             println!(
                 "tuulik {} ({})",
@@ -58,9 +58,9 @@ fn main() -> ExitCode {
             println!("{HELP_TEXT}");
             ExitCode::SUCCESS
         }
-        "mcp" => run_mcp_cmd(&args[1..]),
-        "daemon" => run_daemon_cli_from_args(&args[1..]),
-        "gui" => run_gui_cmd(&args[1..]),
+        "mcp" => run_mcp_cmd(rest),
+        "daemon" => run_daemon_cli_from_args(rest),
+        "gui" => run_gui_cmd(rest),
         other => {
             eprintln!("unknown subcommand `{other}`\n\n{HELP_TEXT}");
             ExitCode::FAILURE
@@ -84,8 +84,8 @@ fn run_mcp_cmd(args: &[String]) -> ExitCode {
     let mut data_dir: Option<PathBuf> = None;
     let mut channel: Option<AppChannel> = None;
     let mut idx = 0_usize;
-    while idx < args.len() {
-        match args[idx].as_str() {
+    while let Some(arg) = args.get(idx) {
+        match arg.as_str() {
             "-h" | "--help" => {
                 println!("{HELP_TEXT}");
                 return ExitCode::SUCCESS;
@@ -172,8 +172,7 @@ fn run_gui_cmd(args: &[String]) -> ExitCode {
     let mut data_dir: Option<PathBuf> = None;
     let mut pass_args = Vec::new();
     let mut idx = 0_usize;
-    while idx < args.len() {
-        let arg = &args[idx];
+    while let Some(arg) = args.get(idx) {
         if arg == "--data-dir" {
             let Some(val) = args.get(idx + 1) else {
                 eprintln!("tuulik gui: missing value after `--data-dir`");

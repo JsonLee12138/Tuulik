@@ -1,0 +1,8 @@
+pre-commit:
+  commands:
+    fmt:
+      glob: "*.rs"
+      run: cargo fmt --all -- --check
+    clippy:
+      glob: "*.rs"
+      run: TUULIK_OAUTH_DISABLE_DOTENV=1 cargo clippy --workspace --all-targets -- -D warnings

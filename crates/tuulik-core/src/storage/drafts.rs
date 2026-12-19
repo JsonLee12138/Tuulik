@@ -10,7 +10,7 @@ use crate::dto::{
 use crate::error::CoreError;
 
 /// Maximum aggregate decoded attachment bytes stored per compose draft or email (`25 MiB`).
-pub const MAX_COMPOSE_DRAFT_ATTACHMENTS_BYTES: u64 = 25 * 1024 * 1024;
+pub(crate) const MAX_COMPOSE_DRAFT_ATTACHMENTS_BYTES: u64 = 25 * 1024 * 1024;
 
 impl Storage {
     /// List persisted compose drafts newest-first, optionally filtered by `account_id`.

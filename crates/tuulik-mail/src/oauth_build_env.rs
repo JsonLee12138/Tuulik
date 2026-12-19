@@ -4,15 +4,15 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-pub const CI_ENV_KEY: &str = "CI";
-pub const DISABLE_DOTENV_KEY: &str = "TUULIK_OAUTH_DISABLE_DOTENV";
-pub const ALLOW_PUBLIC_GMAIL_BUILTIN_KEY: &str =
+pub(crate) const CI_ENV_KEY: &str = "CI";
+pub(crate) const DISABLE_DOTENV_KEY: &str = "TUULIK_OAUTH_DISABLE_DOTENV";
+pub(crate) const ALLOW_PUBLIC_GMAIL_BUILTIN_KEY: &str =
     "TUULIK_OAUTH_ALLOW_PUBLIC_GMAIL_BUILTIN";
 
-pub const OAUTH_PROVIDER_ENV_PREFIXES: &[&str] =
+pub(crate) const OAUTH_PROVIDER_ENV_PREFIXES: &[&str] =
     &["GMAIL", "OUTLOOK", "YAHOO", "FEISHU", "LARK"];
 
-pub const RERUN_ENV_KEYS: &[&str] = &[
+pub(crate) const RERUN_ENV_KEYS: &[&str] = &[
     CI_ENV_KEY,
     DISABLE_DOTENV_KEY,
     ALLOW_PUBLIC_GMAIL_BUILTIN_KEY,
@@ -30,14 +30,14 @@ pub const RERUN_ENV_KEYS: &[&str] = &[
 
 /// Return `true` when an environment flag is explicitly enabled (`"1"` or
 /// case-insensitive `"true"`).
-pub fn is_truthy_flag(value: &str) -> bool {
+pub(crate) fn is_truthy_flag(value: &str) -> bool {
     let trimmed = value.trim();
     trimmed == "1" || trimmed.eq_ignore_ascii_case("true")
 }
 
 /// Return `true` when build-time `.env` loading must be skipped (`CI=true` or
 /// `TUULIK_OAUTH_DISABLE_DOTENV=1`).
-pub fn should_skip_dotenv<F>(process_env: &F) -> bool
+pub(crate) fn should_skip_dotenv<F>(process_env: &F) -> bool
 where
     F: Fn(&str) -> Option<String>,
 {
@@ -62,7 +62,9 @@ fn is_whitelisted_dotenv_key(key: &str) -> bool {
 ///
 /// Supports `KEY=val`, `export KEY=val`, single/double quotes (preserving `#`
 /// inside quotes), and `#` comments. Non-whitelisted keys are ignored.
-pub fn parse_whitelisted_dotenv(contents: &str) -> HashMap<String, String> {
+pub(crate) fn parse_whitelisted_dotenv(
+    contents: &str,
+) -> HashMap<String, String> {
     let mut vars = HashMap::new();
     for (idx, raw_line) in contents.lines().enumerate() {
         let line = if idx == 0 {
@@ -150,7 +152,7 @@ fn parse_dotenv_value(raw_val: &str) -> String {
 ///   `.env` (never borrowing an orphan process env secret).
 /// - Client secrets are only emitted when their matching provider client ID is
 ///   present and non-empty.
-pub fn resolve_build_time_oauth_vars<F>(
+pub(crate) fn resolve_build_time_oauth_vars<F>(
     process_env: &F,
     dotenv_contents: Option<&str>,
 ) -> BTreeMap<String, String>

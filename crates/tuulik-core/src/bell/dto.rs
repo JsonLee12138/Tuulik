@@ -124,11 +124,11 @@ pub fn parse_hhmm_minutes(raw: &str) -> Option<u16> {
         return None;
     }
     let bytes = trimmed.as_bytes();
-    if bytes[2] != b':' {
+    if bytes.get(2) != Some(&b':') {
         return None;
     }
-    let hour: u16 = trimmed[0..2].parse().ok()?;
-    let minute: u16 = trimmed[3..5].parse().ok()?;
+    let hour: u16 = trimmed.get(0..2)?.parse().ok()?;
+    let minute: u16 = trimmed.get(3..5)?.parse().ok()?;
     if hour > 23 || minute > 59 {
         return None;
     }

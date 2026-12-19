@@ -6,12 +6,7 @@ import { AppProviders } from "@/components/providers";
 import { sanitizeCredentialError, useSaveCredential } from "@/services/queries/credentials";
 import {
   BrowserMockTransport,
-  DEFAULT_MOCK_ACCOUNTS,
-  DEFAULT_MOCK_AI_ROUTING,
-  DEFAULT_MOCK_APPROVALS,
-  DEFAULT_MOCK_CATEGORIES,
   DEFAULT_MOCK_CREDENTIALS,
-  DEFAULT_MOCK_DAEMON_STATUS,
   type CredentialSummary,
   type TuulikTransport,
 } from "@/services/transport";
@@ -19,81 +14,7 @@ import { CredentialsPanel } from "./credentials-panel";
 import { createTestQueryClient } from "@/test/render";
 
 function createTransportStub(overrides: Partial<TuulikTransport> = {}): TuulikTransport {
-  const mock = new BrowserMockTransport();
-
-  return {
-    mode: "tauri",
-    getDaemonStatus: vi.fn().mockResolvedValue(DEFAULT_MOCK_DAEMON_STATUS),
-    listAccounts: vi.fn().mockResolvedValue(DEFAULT_MOCK_ACCOUNTS),
-    listCategories: vi.fn().mockResolvedValue(DEFAULT_MOCK_CATEGORIES),
-    createCategory: vi.fn((input) => mock.createCategory(input)),
-    updateCategory: vi.fn((input) => mock.updateCategory(input)),
-    deleteCategory: vi.fn((input) => mock.deleteCategory(input)),
-    listPendingApprovals: vi.fn().mockResolvedValue(DEFAULT_MOCK_APPROVALS),
-    getAiRoutingStatus: vi.fn().mockResolvedValue(DEFAULT_MOCK_AI_ROUTING),
-    listCredentials: vi.fn().mockResolvedValue(DEFAULT_MOCK_CREDENTIALS),
-    saveCredential: vi.fn().mockResolvedValue(DEFAULT_MOCK_CREDENTIALS[0]),
-    deleteCredential: vi.fn().mockResolvedValue({ deleted: true }),
-    copyCredentialSecret: vi.fn((input) => mock.copyCredentialSecret(input)),
-    detectMailProvider: vi.fn((input) => mock.detectMailProvider(input)),
-    createAccount: vi.fn((input) => mock.createAccount(input)),
-    triggerAccountSync: vi.fn((input) => mock.triggerAccountSync(input)),
-    listMessages: vi.fn((input) => mock.listMessages(input)),
-    searchMessages: vi.fn((input) => mock.searchMessages(input)),
-    getMessageDetail: vi.fn((input) => mock.getMessageDetail(input)),
-    markMessageRead: vi.fn((input) => mock.markMessageRead(input)),
-    getAiConfig: vi.fn(() => mock.getAiConfig()),
-    saveAiConfig: vi.fn((input) => mock.saveAiConfig(input)),
-    probeAiSlot: vi.fn((input) => mock.probeAiSlot(input)),
-    listAiModels: vi.fn((input) => mock.listAiModels(input)),
-    getAcpConfig: vi.fn(() => mock.getAcpConfig()),
-    saveAcpConfig: vi.fn((input) => mock.saveAcpConfig(input)),
-    probeAcpConnection: vi.fn((input) => mock.probeAcpConnection(input)),
-    authenticateAcpAgent: vi.fn((input) => mock.authenticateAcpAgent(input)),
-    listRules: vi.fn(() => mock.listRules()),
-    markMessageTriage: vi.fn((input) => mock.markMessageTriage(input)),
-    deleteRule: vi.fn((input) => mock.deleteRule(input)),
-    getNotificationPolicy: vi.fn(() => mock.getNotificationPolicy()),
-    saveNotificationPolicy: vi.fn((input) => mock.saveNotificationPolicy(input)),
-    recordMessageBehavior: vi.fn((input) => mock.recordMessageBehavior(input)),
-    getAnalysisStats: vi.fn((input) => mock.getAnalysisStats(input)),
-    listDistillationRuns: vi.fn((input) => mock.listDistillationRuns(input)),
-    runDistillation: vi.fn((input) => mock.runDistillation(input)),
-    rollbackDistillationRun: vi.fn((input) => mock.rollbackDistillationRun(input)),
-    updateUserProfilePrompt: vi.fn((input) => mock.updateUserProfilePrompt(input)),
-    planCleanup: vi.fn((input) => mock.planCleanup(input)),
-    executeCleanup: vi.fn((input) => mock.executeCleanup(input)),
-    resolveApprovalBatch: vi.fn((input) => mock.resolveApprovalBatch(input)),
-    unsubscribeSender: vi.fn((input) => mock.unsubscribeSender(input)),
-    getFolderCounts: vi.fn((input) => mock.getFolderCounts(input)),
-    setMessageStarred: vi.fn((input) => mock.setMessageStarred(input)),
-    restoreMessages: vi.fn((input) => mock.restoreMessages(input)),
-    reportSpam: vi.fn((input) => mock.reportSpam(input)),
-    markNotSpam: vi.fn((input) => mock.markNotSpam(input)),
-    testAccountConnection: vi.fn((input) => mock.testAccountConnection(input)),
-    startOAuthLogin: vi.fn((input) => mock.startOAuthLogin(input)),
-    deleteAccount: vi.fn((input) => mock.deleteAccount(input)),
-    getAutostartStatus: vi.fn(() => mock.getAutostartStatus()),
-    setAutostartEnabled: vi.fn((input) => mock.setAutostartEnabled(input)),
-    consumePendingNotificationTarget: vi.fn(() => mock.consumePendingNotificationTarget()),
-    getOsNotificationPermissionStatus: vi.fn(() => mock.getOsNotificationPermissionStatus()),
-    requestOsNotificationPermission: vi.fn(() => mock.requestOsNotificationPermission()),
-    openOsNotificationSettings: vi.fn(() => mock.openOsNotificationSettings()),
-    sendQuickReply: vi.fn((input) => mock.sendQuickReply(input)),
-    listDigestBatchMessages: vi.fn((input) => mock.listDigestBatchMessages(input)),
-    getOutboundReply: vi.fn((input) => mock.getOutboundReply(input)),
-    listFolderSyncStates: vi.fn((input) => mock.listFolderSyncStates(input)),
-    copyMessageOtp: vi.fn((input) => mock.copyMessageOtp(input)),
-    getApprovalPolicy: vi.fn(() => mock.getApprovalPolicy()),
-    saveApprovalPolicy: vi.fn((input) => mock.saveApprovalPolicy(input)),
-    listAuditLogs: vi.fn((input) => mock.listAuditLogs(input)),
-    undoAuditAction: vi.fn((input) => mock.undoAuditAction(input)),
-    getCliInstallStatus: vi.fn(() => mock.getCliInstallStatus()),
-    installCliCommand: vi.fn(() => mock.installCliCommand()),
-    uninstallCliCommand: vi.fn(() => mock.uninstallCliCommand()),
-    consumePendingApprovalReview: vi.fn(() => mock.consumePendingApprovalReview()),
-    ...overrides,
-  };
+  return Object.assign(new BrowserMockTransport(), { mode: "tauri" as const }, overrides);
 }
 
 function renderCredentialsPanel(
@@ -293,88 +214,18 @@ describe("CredentialsPanel (JSO-377)", () => {
     let resolveSave!: (value: CredentialSummary) => void;
     let pendingSummary: CredentialSummary | undefined;
     const baseTransport = new BrowserMockTransport();
+    const originalSave = baseTransport.saveCredential.bind(baseTransport);
 
     const saveSpy = vi.fn((input) => {
       return new Promise<CredentialSummary>((resolve) => {
         resolveSave = resolve;
-        void baseTransport.saveCredential(input).then((summary) => {
+        void originalSave(input).then((summary) => {
           pendingSummary = summary;
         });
       });
     });
 
-    const transport: TuulikTransport = {
-      mode: "browser-mock",
-      getDaemonStatus: () => baseTransport.getDaemonStatus(),
-      listAccounts: () => baseTransport.listAccounts(),
-      listCategories: () => baseTransport.listCategories(),
-      createCategory: (input) => baseTransport.createCategory(input),
-      updateCategory: (input) => baseTransport.updateCategory(input),
-      deleteCategory: (input) => baseTransport.deleteCategory(input),
-      listPendingApprovals: () => baseTransport.listPendingApprovals(),
-      getAiRoutingStatus: () => baseTransport.getAiRoutingStatus(),
-      listCredentials: () => baseTransport.listCredentials(),
-      saveCredential: saveSpy,
-      deleteCredential: (input) => baseTransport.deleteCredential(input),
-      copyCredentialSecret: (input) => baseTransport.copyCredentialSecret(input),
-      detectMailProvider: (input) => baseTransport.detectMailProvider(input),
-      createAccount: (input) => baseTransport.createAccount(input),
-      triggerAccountSync: (input) => baseTransport.triggerAccountSync(input),
-      listMessages: (input) => baseTransport.listMessages(input),
-      searchMessages: (input) => baseTransport.searchMessages(input),
-      getMessageDetail: (input) => baseTransport.getMessageDetail(input),
-      markMessageRead: (input) => baseTransport.markMessageRead(input),
-      getAiConfig: () => baseTransport.getAiConfig(),
-      saveAiConfig: (input) => baseTransport.saveAiConfig(input),
-      probeAiSlot: (input) => baseTransport.probeAiSlot(input),
-      listAiModels: (input) => baseTransport.listAiModels(input),
-      getAcpConfig: () => baseTransport.getAcpConfig(),
-      saveAcpConfig: (input) => baseTransport.saveAcpConfig(input),
-      probeAcpConnection: (input) => baseTransport.probeAcpConnection(input),
-      authenticateAcpAgent: (input) => baseTransport.authenticateAcpAgent(input),
-      listRules: () => baseTransport.listRules(),
-      markMessageTriage: (input) => baseTransport.markMessageTriage(input),
-      deleteRule: (input) => baseTransport.deleteRule(input),
-      getNotificationPolicy: () => baseTransport.getNotificationPolicy(),
-      saveNotificationPolicy: (input) => baseTransport.saveNotificationPolicy(input),
-      recordMessageBehavior: (input) => baseTransport.recordMessageBehavior(input),
-      getAnalysisStats: (input) => baseTransport.getAnalysisStats(input),
-      listDistillationRuns: (input) => baseTransport.listDistillationRuns(input),
-      runDistillation: (input) => baseTransport.runDistillation(input),
-      rollbackDistillationRun: (input) => baseTransport.rollbackDistillationRun(input),
-      updateUserProfilePrompt: (input) => baseTransport.updateUserProfilePrompt(input),
-      planCleanup: (input) => baseTransport.planCleanup(input),
-      executeCleanup: (input) => baseTransport.executeCleanup(input),
-      resolveApprovalBatch: (input) => baseTransport.resolveApprovalBatch(input),
-      unsubscribeSender: (input) => baseTransport.unsubscribeSender(input),
-      getFolderCounts: (input) => baseTransport.getFolderCounts(input),
-      setMessageStarred: (input) => baseTransport.setMessageStarred(input),
-      restoreMessages: (input) => baseTransport.restoreMessages(input),
-      reportSpam: (input) => baseTransport.reportSpam(input),
-      markNotSpam: (input) => baseTransport.markNotSpam(input),
-      testAccountConnection: (input) => baseTransport.testAccountConnection(input),
-      startOAuthLogin: (input) => baseTransport.startOAuthLogin(input),
-      deleteAccount: (input) => baseTransport.deleteAccount(input),
-      getAutostartStatus: () => baseTransport.getAutostartStatus(),
-      setAutostartEnabled: (input) => baseTransport.setAutostartEnabled(input),
-      consumePendingNotificationTarget: () => baseTransport.consumePendingNotificationTarget(),
-      getOsNotificationPermissionStatus: () => baseTransport.getOsNotificationPermissionStatus(),
-      requestOsNotificationPermission: () => baseTransport.requestOsNotificationPermission(),
-      openOsNotificationSettings: () => baseTransport.openOsNotificationSettings(),
-      sendQuickReply: (input) => baseTransport.sendQuickReply(input),
-      listDigestBatchMessages: (input) => baseTransport.listDigestBatchMessages(input),
-      getOutboundReply: (input) => baseTransport.getOutboundReply(input),
-      listFolderSyncStates: (input) => baseTransport.listFolderSyncStates(input),
-      copyMessageOtp: (input) => baseTransport.copyMessageOtp(input),
-      getApprovalPolicy: () => baseTransport.getApprovalPolicy(),
-      saveApprovalPolicy: (input) => baseTransport.saveApprovalPolicy(input),
-      listAuditLogs: (input) => baseTransport.listAuditLogs(input),
-      undoAuditAction: (input) => baseTransport.undoAuditAction(input),
-      getCliInstallStatus: () => baseTransport.getCliInstallStatus(),
-      installCliCommand: () => baseTransport.installCliCommand(),
-      uninstallCliCommand: () => baseTransport.uninstallCliCommand(),
-      consumePendingApprovalReview: () => baseTransport.consumePendingApprovalReview(),
-    };
+    const transport = Object.assign(baseTransport, { saveCredential: saveSpy });
 
     const { queryClient } = renderCredentialsPanel(transport);
     await screen.findByRole("list", { name: "已配置凭据列表" });

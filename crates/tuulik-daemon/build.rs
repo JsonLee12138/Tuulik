@@ -18,9 +18,10 @@ fn main() {
     {
         "stable"
     } else {
-        panic!(
-            "unsupported TUULIK_RELEASE_CHANNEL `{trimmed}` (expected `dev`, `stable`, `beta`, or `release`)"
+        println!(
+            "cargo::error=unsupported TUULIK_RELEASE_CHANNEL `{trimmed}` (expected `dev`, `stable`, `beta`, or `release`)"
         );
+        std::process::exit(1);
     };
 
     let raw_signed = std::env::var("TUULIK_MACOS_SIGNED").unwrap_or_default();

@@ -338,7 +338,7 @@ pub(super) async fn run_wall_clock_watcher(
     }
 }
 
-pub fn format_account_notification_label(
+pub(crate) fn format_account_notification_label(
     account: &AccountSyncRecord,
 ) -> String {
     let provider_name =
@@ -1412,7 +1412,10 @@ fn poll_nonblocking_interrupt(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "internal sync slice helper passes session, checkpoint, and batch state explicitly"
+)]
 async fn fetch_slice_with_recovery(
     session_opt: &mut Option<ImapSession<Box<dyn AsyncImapStream>>>,
     folder: &str,
@@ -1541,7 +1544,10 @@ async fn fetch_slice_with_recovery(
     Ok((all_envelopes, max_modseq))
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "internal sync slice helper passes session, checkpoint, and batch state explicitly"
+)]
 async fn persist_and_publish_slice(
     account: &AccountSyncRecord,
     folder_name: &str,
@@ -1671,7 +1677,10 @@ enum SliceCheckpointMode {
     },
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "internal sync slice helper passes session, checkpoint, and batch state explicitly"
+)]
 async fn execute_planned_slices(
     session_opt: &mut Option<ImapSession<Box<dyn AsyncImapStream>>>,
     folder: &str,
@@ -1908,7 +1917,11 @@ async fn run_inbox_sync_and_backfill(
         saved_cp.as_ref().and_then(|c| c.backfill_target_uid)
     };
 
-    let session = session_opt.as_mut().expect("session");
+    let Some(session) = session_opt.as_mut() else {
+        return Err(MailError::Transport(
+            "IMAP session missing after folder select".to_owned(),
+        ));
+    };
     let use_condstore =
         session.has_capability("CONDSTORE") && effective_modseq.is_some();
     let use_gmail =

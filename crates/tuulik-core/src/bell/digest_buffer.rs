@@ -499,18 +499,19 @@ pub fn build_digest_summary_payload(
         ));
     }
 
-    let first_account_id = items[0].account_id.as_str();
+    let first_item = items.first()?;
+    let first_account_id = first_item.account_id.as_str();
     let single_account = items
         .iter()
         .all(|item| item.account_id == first_account_id)
         .then(|| first_account_id.to_owned());
-    let first_category_id = items[0].category_id.as_str();
+    let first_category_id = first_item.category_id.as_str();
     let single_category = items
         .iter()
         .all(|item| item.category_id == first_category_id)
         .then(|| first_category_id.to_owned());
     let single_message =
-        (items.len() == 1).then(|| items[0].message_id.clone());
+        (items.len() == 1).then(|| first_item.message_id.clone());
 
     Some(NotificationPayload {
         title,

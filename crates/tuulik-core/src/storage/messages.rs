@@ -40,7 +40,9 @@ const MESSAGE_CURSOR_PREFIX: &str = "v1";
 
 /// Normalize an optional `account_id` filter so `None`, `""`, whitespace-only,
 /// and case-insensitive `"all"` all map consistently to `None` (unified scope).
-pub fn normalize_optional_account_id(account_id: Option<&str>) -> Option<&str> {
+pub(crate) fn normalize_optional_account_id(
+    account_id: Option<&str>,
+) -> Option<&str> {
     account_id
         .map(str::trim)
         .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("all"))
@@ -1234,7 +1236,7 @@ fn build_list_messages_filter(
     Ok((clauses.join("\n               AND "), values))
 }
 
-pub fn build_list_messages_query_sql(
+pub(crate) fn build_list_messages_query_sql(
     req: &ListMessagesRequest,
     decoded_cursor: Option<&(i64, String)>,
     limit_plus_one: i64,

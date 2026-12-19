@@ -15,24 +15,24 @@ use tuulik_core::NotificationPayload;
 use tuulik_daemon::{escape_xml_text, sanitize_notification_text};
 
 /// Windows Toast `SetGroup` / `SetTag` hard length ceiling (64 characters).
-pub const MAX_WINDOWS_TOAST_GROUP_LEN: usize = 64;
+pub(crate) const MAX_WINDOWS_TOAST_GROUP_LEN: usize = 64;
 
 /// Fixed Tag for the 3-second ephemeral OTP copied confirmation toast.
-pub const WINDOWS_EPHEMERAL_TOAST_TAG: &str = "otp-copied";
+pub(crate) const WINDOWS_EPHEMERAL_TOAST_TAG: &str = "otp-copied";
 
 /// Fixed Group for ephemeral confirmation toasts (isolated from mail threads).
-pub const WINDOWS_EPHEMERAL_TOAST_GROUP: &str = "tuulik-ephemeral";
+pub(crate) const WINDOWS_EPHEMERAL_TOAST_GROUP: &str = "tuulik-ephemeral";
 
 /// Seconds between Windows FILETIME epoch (`1601-01-01T00:00:00Z`) and Unix
 /// epoch (`1970-01-01T00:00:00Z`).
-pub const WINDOWS_TO_UNIX_EPOCH_SECS: i64 = 11_644_473_600;
+pub(crate) const WINDOWS_TO_UNIX_EPOCH_SECS: i64 = 11_644_473_600;
 
 /// 100-nanosecond ticks per second used by `WinRT` `DateTime::UniversalTime`.
-pub const WINDOWS_TICKS_PER_SECOND: i64 = 10_000_000;
+pub(crate) const WINDOWS_TICKS_PER_SECOND: i64 = 10_000_000;
 
 /// Parsed Windows Toast `Activated` callback intent.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum ToastActivationAction {
+pub(crate) enum ToastActivationAction {
     CopyOtp { notification_id: String },
     QuickReply { notification_id: Option<String> },
     Noop,
@@ -41,24 +41,18 @@ pub enum ToastActivationAction {
 
 /// Deterministically truncate/hash `group_id` to at most 64 ASCII characters
 /// so long account IDs remain valid for `WinRT` `ToastNotification::SetGroup`.
-pub fn truncate_windows_toast_group(group_id: &str) -> String {
+pub(crate) fn truncate_windows_toast_group(group_id: &str) -> String {
     if group_id.len() <= MAX_WINDOWS_TOAST_GROUP_LEN && group_id.is_ascii() {
         return group_id.to_owned();
     }
     let mut hasher = Sha256::new();
     hasher.update(group_id.as_bytes());
     let digest = hasher.finalize();
-    let hex_suffix = format!(
-        "{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
-        digest[0],
-        digest[1],
-        digest[2],
-        digest[3],
-        digest[4],
-        digest[5],
-        digest[6],
-        digest[7]
-    );
+    let mut hex_suffix = String::with_capacity(16);
+    for byte in digest.iter().take(8) {
+        use std::fmt::Write as _;
+        let _ = write!(hex_suffix, "{byte:02x}");
+    }
     let prefix: String = group_id
         .chars()
         .filter(|ch| {
@@ -78,7 +72,7 @@ pub fn truncate_windows_toast_group(group_id: &str) -> String {
 /// Strictly separate from `WindowsNotificationAdapter::render_toast_xml` so
 /// headless fallback toasts never include unbacked `<action>` buttons, and
 /// NEVER embeds plaintext OTP inside `<action arguments="...">`.
-pub fn render_interactive_toast_xml(
+pub(crate) fn render_interactive_toast_xml(
     notification_id: &str,
     payload: &NotificationPayload,
 ) -> String {
@@ -118,7 +112,7 @@ pub fn render_interactive_toast_xml(
 
 /// Convert a Unix timestamp (`expire_unix_secs`, `subsec_nanos`) into
 /// Windows 1601-epoch `DateTime::UniversalTime` (100-ns intervals).
-pub fn unix_timestamp_to_windows_universal_time(
+pub(crate) fn unix_timestamp_to_windows_universal_time(
     expire_unix_secs: i64,
     subsec_nanos: u32,
 ) -> Option<i64> {
@@ -135,7 +129,7 @@ pub fn unix_timestamp_to_windows_universal_time(
 /// Explicitly sets `activationType="background"`, `launch="action=noop"`,
 /// `duration="short"`, and `<audio silent="true"/>` so clicking or dismissing
 /// never activates or steals focus to the main window.
-pub fn render_ephemeral_toast_xml(title: &str, body: &str) -> String {
+pub(crate) fn render_ephemeral_toast_xml(title: &str, body: &str) -> String {
     let safe_title = escape_xml_text(&sanitize_notification_text(title, 160));
     let safe_body = escape_xml_text(&sanitize_notification_text(body, 400));
     format!(
@@ -144,7 +138,9 @@ pub fn render_ephemeral_toast_xml(title: &str, body: &str) -> String {
 }
 
 /// Parse `WinRT` `ToastActivatedEventArgs::Arguments()` into a typed action.
-pub fn parse_toast_activation_args(arguments: &str) -> ToastActivationAction {
+pub(crate) fn parse_toast_activation_args(
+    arguments: &str,
+) -> ToastActivationAction {
     let mut action: Option<&str> = None;
     let mut nid: Option<&str> = None;
     for pair in arguments.split('&') {

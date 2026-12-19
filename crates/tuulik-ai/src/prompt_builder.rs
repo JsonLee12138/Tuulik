@@ -406,10 +406,12 @@ fn flush_cjk_bigrams(
 ) {
     if cjk_run.len() >= 2 {
         for win in cjk_run.windows(2) {
-            let mut bigram = String::with_capacity(8);
-            bigram.push(win[0]);
-            bigram.push(win[1]);
-            push_unique_token(tokens, seen, bigram);
+            if let &[a, b] = win {
+                let mut bigram = String::with_capacity(8);
+                bigram.push(a);
+                bigram.push(b);
+                push_unique_token(tokens, seen, bigram);
+            }
         }
     }
     cjk_run.clear();

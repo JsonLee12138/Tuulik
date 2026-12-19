@@ -542,7 +542,6 @@ impl Storage {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn execute_update_category_approval_tx(
     tx: rusqlite::Transaction<'_>,
     record: &ApprovalRecord,
@@ -640,7 +639,6 @@ fn execute_update_category_approval_tx(
     })
 }
 
-#[allow(clippy::too_many_arguments)]
 fn execute_delete_category_approval_tx(
     tx: rusqlite::Transaction<'_>,
     record: &ApprovalRecord,
@@ -740,7 +738,6 @@ fn execute_delete_category_approval_tx(
     })
 }
 
-#[allow(clippy::too_many_arguments)]
 fn execute_distill_approval_tx(
     tx: rusqlite::Transaction<'_>,
     record: &ApprovalRecord,
@@ -836,7 +833,6 @@ fn execute_distill_approval_tx(
     })
 }
 
-#[allow(clippy::too_many_arguments)]
 fn execute_expunge_approval_tx(
     tx: rusqlite::Transaction<'_>,
     record: &ApprovalRecord,

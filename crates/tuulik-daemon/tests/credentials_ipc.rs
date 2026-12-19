@@ -3,6 +3,11 @@
 //! security assertions across `SQLite`, ciphertext files, IPC responses, and
 //! captured `tracing` logs.
 
+#![expect(
+    clippy::expect_used,
+    reason = "clippy.toml allow-expect-in-tests does not cover non-#[test] helpers in integration test crates"
+)]
+
 use std::io::{self, Write};
 use std::sync::{Arc, Mutex};
 

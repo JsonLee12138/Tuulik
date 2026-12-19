@@ -272,32 +272,61 @@ fn daemon_launcher_connects_cold_started_daemon_and_times_out_structured() {
     }
 }
 
+struct TestDaemonHarness {
+    _dir: TempDir,
+    server: Option<DaemonServerHandle>,
+    spawner: Arc<CallbackSpawner>,
+    bridge: Arc<LiveDaemonBridge>,
+    state: AppState,
+}
+
+impl TestDaemonHarness {
+    fn start(configure: impl FnOnce(DaemonConfig) -> DaemonConfig) -> Self {
+        let dir = TempDir::new().expect("tempdir");
+        let cfg = configure(
+            DaemonConfig::for_data_dir(dir.path().to_path_buf())
+                .with_file_root_key(),
+        );
+        let server = DaemonServer::start(cfg).expect("start daemon server");
+        let spawner = Arc::new(CallbackSpawner::new(|_| {
+            Err("should not spawn when daemon is already running".to_owned())
+        }));
+        let launcher = DaemonLauncher::with_spawner(
+            DaemonLaunchConfig {
+                os: DesktopOs::current(),
+                data_dir: server.data_dir().to_path_buf(),
+                endpoint: server.endpoint().clone(),
+                daemon_bin: PathBuf::from("tuulik-daemon"),
+                connect_timeout: Duration::from_secs(2),
+                initial_backoff: Duration::from_millis(20),
+                max_backoff: Duration::from_millis(100),
+            },
+            spawner.clone(),
+        );
+        let bridge = Arc::new(LiveDaemonBridge::new(launcher));
+        let state = AppState::new(bridge.clone());
+        Self {
+            _dir: dir,
+            server: Some(server),
+            spawner,
+            bridge,
+            state,
+        }
+    }
+}
+
+impl Drop for TestDaemonHarness {
+    fn drop(&mut self) {
+        if let Some(server) = self.server.take() {
+            server.shutdown();
+        }
+    }
+}
+
 #[test]
 fn app_state_forwards_all_day1_and_day2_commands_over_real_daemon_ipc() {
-    let dir = TempDir::new().expect("tempdir");
-    let server = DaemonServer::start(
-        DaemonConfig::for_data_dir(dir.path().to_path_buf())
-            .with_file_root_key(),
-    )
-    .expect("start daemon server");
-
-    let spawner = Arc::new(CallbackSpawner::new(|_| {
-        Err("should not spawn when daemon is already running".to_owned())
-    }));
-    let launcher = DaemonLauncher::with_spawner(
-        DaemonLaunchConfig {
-            os: DesktopOs::current(),
-            data_dir: server.data_dir().to_path_buf(),
-            endpoint: server.endpoint().clone(),
-            daemon_bin: PathBuf::from("tuulik-daemon"),
-            connect_timeout: Duration::from_secs(2),
-            initial_backoff: Duration::from_millis(20),
-            max_backoff: Duration::from_millis(100),
-        },
-        spawner.clone(),
-    );
-    let bridge = Arc::new(LiveDaemonBridge::new(launcher));
-    let state = AppState::new(bridge);
+    let harness = TestDaemonHarness::start(|cfg| cfg);
+    let state = &harness.state;
 
     // Day-1 5 commands forwarded over Local IPC.
     let status = state.daemon_status().expect("get_daemon_status");
@@ -345,8 +374,7 @@ fn app_state_forwards_all_day1_and_day2_commands_over_real_daemon_ipc() {
     assert!(deleted.deleted);
     assert!(state.credentials().expect("empty after delete").is_empty());
 
-    assert_eq!(spawner.call_count(), 0);
-    server.shutdown();
+    assert_eq!(harness.spawner.call_count(), 0);
 }
 
 #[test]
@@ -802,30 +830,11 @@ impl AccountSyncExecutor for StaticSyncExecutor {
 #[test]
 fn app_state_forwards_all_seven_phase2_commands_and_mail_protocol_over_live_ipc()
  {
-    let dir = TempDir::new().expect("tempdir");
-    let server = DaemonServer::start(
-        DaemonConfig::for_data_dir(dir.path().to_path_buf())
-            .with_file_root_key()
-            .with_sync_executor(Arc::new(StaticSyncExecutor)),
-    )
-    .expect("start daemon server");
-
-    let spawner =
-        Arc::new(CallbackSpawner::new(|_| Err("should not spawn".to_owned())));
-    let launcher = DaemonLauncher::with_spawner(
-        DaemonLaunchConfig {
-            os: DesktopOs::current(),
-            data_dir: server.data_dir().to_path_buf(),
-            endpoint: server.endpoint().clone(),
-            daemon_bin: PathBuf::from("tuulik-daemon"),
-            connect_timeout: Duration::from_secs(2),
-            initial_backoff: Duration::from_millis(20),
-            max_backoff: Duration::from_millis(100),
-        },
-        spawner,
-    );
-    let bridge = Arc::new(LiveDaemonBridge::new(launcher));
-    let state = AppState::new(bridge.clone());
+    let harness = TestDaemonHarness::start(|cfg| {
+        cfg.with_sync_executor(Arc::new(StaticSyncExecutor))
+    });
+    let bridge = &harness.bridge;
+    let state = &harness.state;
 
     // 1. detect_mail_provider
     let detected = state
@@ -922,8 +931,6 @@ fn app_state_forwards_all_seven_phase2_commands_and_mail_protocol_over_live_ipc(
             .expect("detail after read")
             .is_read
     );
-
-    server.shutdown();
 }
 
 #[test]
@@ -1093,30 +1100,11 @@ fn app_state_forwards_autostart_and_tray_summary_while_webview_closed() {
         }
     }
 
-    let dir = TempDir::new().expect("tempdir");
-    let server = DaemonServer::start(
-        DaemonConfig::for_data_dir(dir.path().to_path_buf())
-            .with_file_root_key()
-            .with_autostart_manager(Arc::new(ToggleAutostart::default()))
-            .with_sync_executor(Arc::new(StaticSyncExecutor)),
-    )
-    .expect("start daemon server");
-
-    let spawner =
-        Arc::new(CallbackSpawner::new(|_| Err("should not spawn".to_owned())));
-    let launcher = DaemonLauncher::with_spawner(
-        DaemonLaunchConfig {
-            os: DesktopOs::current(),
-            data_dir: server.data_dir().to_path_buf(),
-            endpoint: server.endpoint().clone(),
-            daemon_bin: PathBuf::from("tuulik-daemon"),
-            connect_timeout: Duration::from_secs(2),
-            initial_backoff: Duration::from_millis(20),
-            max_backoff: Duration::from_millis(100),
-        },
-        spawner,
-    );
-    let state = AppState::new(Arc::new(LiveDaemonBridge::new(launcher)));
+    let harness = TestDaemonHarness::start(|cfg| {
+        cfg.with_autostart_manager(Arc::new(ToggleAutostart::default()))
+            .with_sync_executor(Arc::new(StaticSyncExecutor))
+    });
+    let state = &harness.state;
 
     // 1. Autostart get/set roundtrip through AppState -> LiveDaemonBridge -> IPC.
     let s0 = state.autostart_status().expect("autostart initial");
@@ -1150,37 +1138,16 @@ fn app_state_forwards_autostart_and_tray_summary_while_webview_closed() {
     );
     state.lifecycle.mark_main_window_opened();
     assert!(state.lifecycle.snapshot().main_window_open);
-
-    server.shutdown();
 }
 
 #[test]
 fn app_state_forwards_all_eight_phase3a_commands_over_live_ipc() {
     use tuulik_core::{AiSlotKind, TriageMarkScope, Urgency};
 
-    let dir = TempDir::new().expect("tempdir");
-    let server = DaemonServer::start(
-        DaemonConfig::for_data_dir(dir.path().to_path_buf())
-            .with_file_root_key()
-            .with_sync_executor(Arc::new(StaticSyncExecutor)),
-    )
-    .expect("start daemon server");
-
-    let spawner =
-        Arc::new(CallbackSpawner::new(|_| Err("should not spawn".to_owned())));
-    let launcher = DaemonLauncher::with_spawner(
-        DaemonLaunchConfig {
-            os: DesktopOs::current(),
-            data_dir: server.data_dir().to_path_buf(),
-            endpoint: server.endpoint().clone(),
-            daemon_bin: PathBuf::from("tuulik-daemon"),
-            connect_timeout: Duration::from_secs(2),
-            initial_backoff: Duration::from_millis(20),
-            max_backoff: Duration::from_millis(100),
-        },
-        spawner,
-    );
-    let state = AppState::new(Arc::new(LiveDaemonBridge::new(launcher)));
+    let harness = TestDaemonHarness::start(|cfg| {
+        cfg.with_sync_executor(Arc::new(StaticSyncExecutor))
+    });
+    let state = &harness.state;
 
     // 1 & 2. get_ai_config / save_ai_config
     let mut cfg = state.ai_config().expect("get_ai_config");
@@ -1265,8 +1232,6 @@ fn app_state_forwards_all_eight_phase3a_commands_over_live_ipc() {
             .hard_rules
             .is_empty()
     );
-
-    server.shutdown();
 }
 
 #[test]
@@ -1308,31 +1273,12 @@ fn app_state_forwards_analytics_distillation_cleanup_commands_over_live_ipc() {
         }
     }
 
-    let dir = TempDir::new().expect("tempdir");
-    let server = DaemonServer::start(
-        DaemonConfig::for_data_dir(dir.path().to_path_buf())
-            .with_file_root_key()
-            .with_sync_executor(Arc::new(StaticSyncExecutor))
+    let harness = TestDaemonHarness::start(|cfg| {
+        cfg.with_sync_executor(Arc::new(StaticSyncExecutor))
             .with_os_auth_verifier(Arc::new(AllowOsAuth))
-            .with_unsubscribe_executor(Arc::new(StubUnsubExecutor)),
-    )
-    .expect("start daemon server");
-
-    let spawner =
-        Arc::new(CallbackSpawner::new(|_| Err("should not spawn".to_owned())));
-    let launcher = DaemonLauncher::with_spawner(
-        DaemonLaunchConfig {
-            os: DesktopOs::current(),
-            data_dir: server.data_dir().to_path_buf(),
-            endpoint: server.endpoint().clone(),
-            daemon_bin: PathBuf::from("tuulik-daemon"),
-            connect_timeout: Duration::from_secs(2),
-            initial_backoff: Duration::from_millis(20),
-            max_backoff: Duration::from_millis(100),
-        },
-        spawner,
-    );
-    let state = AppState::new(Arc::new(LiveDaemonBridge::new(launcher)));
+            .with_unsubscribe_executor(Arc::new(StubUnsubExecutor))
+    });
+    let state = &harness.state;
 
     let acc = state
         .create_account(&CreateAccountRequest {
@@ -1365,6 +1311,7 @@ fn app_state_forwards_analytics_distillation_cleanup_commands_over_live_ipc() {
         })
         .expect("mark");
     assert_eq!(marked.category_id, "newsletter");
+    let server = harness.server.as_ref().expect("daemon server");
     server
         .service()
         .set_message_list_headers(
@@ -1475,8 +1422,6 @@ fn app_state_forwards_analytics_distillation_cleanup_commands_over_live_ipc() {
         BatchApprovalResultStatus::Executed
     );
     assert!(!resolved.results[0].os_auth_verified);
-
-    server.shutdown();
 }
 
 #[test]

@@ -1876,7 +1876,10 @@ impl Storage {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "transactional L3 cleanup approval helper keeps audit fields explicit"
+)]
 fn queue_l3_cleanup_approval_tx(
     tx: &Transaction<'_>,
     deduped_ids: &[String],
@@ -1976,7 +1979,10 @@ fn resolve_urgent_prompt_on_tx(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "transactional L3 cleanup approval helper keeps audit fields explicit"
+)]
 fn enqueue_cleanup_approval_row_tx(
     tx: &Transaction<'_>,
     eligible_ids: &[String],

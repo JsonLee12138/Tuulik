@@ -98,7 +98,7 @@ fn seed_account(svc: &TuulikService, id: &str, email: &str, now: i64) {
     .expect("seed account");
 }
 
-#[allow(
+#[expect(
     clippy::too_many_arguments,
     reason = "integration test message/analysis fixture helper"
 )]

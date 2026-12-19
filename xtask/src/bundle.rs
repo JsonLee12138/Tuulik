@@ -8,13 +8,13 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
-pub const FORMAL_APP_DIR_NAME: &str = "Tuulik.app";
-pub const FORMAL_BUNDLE_ID: &str = "io.github.jsonlee12138.tuulik";
-pub const FORMAL_DISPLAY_NAME: &str = "Tuulik";
+pub(crate) const FORMAL_APP_DIR_NAME: &str = "Tuulik.app";
+pub(crate) const FORMAL_BUNDLE_ID: &str = "io.github.jsonlee12138.tuulik";
+pub(crate) const FORMAL_DISPLAY_NAME: &str = "Tuulik";
 
-pub const DEV_APP_DIR_NAME: &str = "Tuulik Dev.app";
-pub const DEV_BUNDLE_ID: &str = "io.github.jsonlee12138.tuulik.dev";
-pub const DEV_DISPLAY_NAME: &str = "Tuulik Dev";
+pub(crate) const DEV_APP_DIR_NAME: &str = "Tuulik Dev.app";
+pub(crate) const DEV_BUNDLE_ID: &str = "io.github.jsonlee12138.tuulik.dev";
+pub(crate) const DEV_DISPLAY_NAME: &str = "Tuulik Dev";
 
 const EXECUTABLE_NAME: &str = "tuulik-app";
 const SIBLING_EXECUTABLES: [&str; 2] = ["tuulik", "tuulik-daemon"];
@@ -49,14 +49,14 @@ const ICO_FRAME_SIZES: [u32; 4] = [16, 32, 48, 256];
 
 /// Release/build channel shared between `bundle` and `package`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum BundleChannel {
+pub(crate) enum BundleChannel {
     #[default]
     Dev,
     Stable,
 }
 
 impl BundleChannel {
-    pub fn parse(raw: &str) -> Result<Self, String> {
+    pub(crate) fn parse(raw: &str) -> Result<Self, String> {
         match raw.trim().to_ascii_lowercase().as_str() {
             "dev" => Ok(Self::Dev),
             "stable" | "beta" | "release" => Ok(Self::Stable),
@@ -66,49 +66,49 @@ impl BundleChannel {
         }
     }
 
-    pub const fn as_str(self) -> &'static str {
+    pub(crate) const fn as_str(self) -> &'static str {
         match self {
             Self::Dev => "dev",
             Self::Stable => "stable",
         }
     }
 
-    pub const fn artifact_prefix(self) -> &'static str {
+    pub(crate) const fn artifact_prefix(self) -> &'static str {
         match self {
             Self::Dev => "tuulik-dev",
             Self::Stable => "tuulik",
         }
     }
 
-    pub const fn app_dir_name(self) -> &'static str {
+    pub(crate) const fn app_dir_name(self) -> &'static str {
         match self {
             Self::Dev => DEV_APP_DIR_NAME,
             Self::Stable => FORMAL_APP_DIR_NAME,
         }
     }
 
-    pub const fn bundle_id(self) -> &'static str {
+    pub(crate) const fn bundle_id(self) -> &'static str {
         match self {
             Self::Dev => DEV_BUNDLE_ID,
             Self::Stable => FORMAL_BUNDLE_ID,
         }
     }
 
-    pub const fn display_name(self) -> &'static str {
+    pub(crate) const fn display_name(self) -> &'static str {
         match self {
             Self::Dev => DEV_DISPLAY_NAME,
             Self::Stable => FORMAL_DISPLAY_NAME,
         }
     }
 
-    pub const fn linux_systemd_unit_name(self) -> &'static str {
+    pub(crate) const fn linux_systemd_unit_name(self) -> &'static str {
         match self {
             Self::Dev => "tuulik-dev-daemon.service",
             Self::Stable => "tuulik-daemon.service",
         }
     }
 
-    pub const fn tauri_override_config_json(self) -> &'static str {
+    pub(crate) const fn tauri_override_config_json(self) -> &'static str {
         match self {
             Self::Dev => TAURI_DEV_CONF_JSON,
             Self::Stable => TAURI_STABLE_CONF_JSON,
@@ -208,7 +208,7 @@ fn build_codesign_plan(
     steps
 }
 
-pub fn icons(args: &[String]) -> Result<(), String> {
+pub(crate) fn icons(args: &[String]) -> Result<(), String> {
     if !args.is_empty() {
         return Err(format!("unknown icons argument(s): {}", args.join(" ")));
     }
@@ -313,7 +313,9 @@ fn rasterize_svg_to_png(
     )
 }
 
-pub fn encode_png_ico(frames: &[(u32, Vec<u8>)]) -> Result<Vec<u8>, String> {
+pub(crate) fn encode_png_ico(
+    frames: &[(u32, Vec<u8>)],
+) -> Result<Vec<u8>, String> {
     if frames.is_empty() {
         return Err("cannot encode empty ICO without PNG frames".to_owned());
     }
@@ -365,7 +367,7 @@ pub fn encode_png_ico(frames: &[(u32, Vec<u8>)]) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
-pub fn render_info_plist(
+pub(crate) fn render_info_plist(
     template: &str,
     bundle_id: &str,
     display_name: &str,
@@ -513,7 +515,7 @@ fn release_bundle_cargo_env(
     Ok(envs)
 }
 
-pub fn bundle(args: &[String]) -> Result<(), String> {
+pub(crate) fn bundle(args: &[String]) -> Result<(), String> {
     if !cfg!(target_os = "macos") {
         return Err(
             "cargo xtask bundle builds macOS .app bundles on macOS only"
@@ -626,7 +628,7 @@ pub fn bundle(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-pub fn dev_app(args: &[String]) -> Result<(), String> {
+pub(crate) fn dev_app(args: &[String]) -> Result<(), String> {
     if !cfg!(target_os = "macos") {
         return Err(
             "cargo xtask dev-app builds and runs Tuulik Dev.app on macOS only"
@@ -707,7 +709,7 @@ pub fn dev_app(args: &[String]) -> Result<(), String> {
     }
 }
 
-#[allow(
+#[expect(
     clippy::too_many_arguments,
     reason = "explicit assembly parameters keep formal and dev bundle paths uniform without extra option structs"
 )]
@@ -943,7 +945,7 @@ fn create_applications_symlink(link: &Path) -> Result<(), String> {
 }
 
 #[cfg(not(unix))]
-#[allow(clippy::unnecessary_wraps, reason = "matches unix signature")]
+#[expect(clippy::unnecessary_wraps, reason = "matches unix signature")]
 const fn create_applications_symlink(_link: &Path) -> Result<(), String> {
     Ok(())
 }

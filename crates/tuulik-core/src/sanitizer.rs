@@ -838,11 +838,16 @@ fn has_safe_http_authority(authority_and_rest: &str) -> bool {
     let end = authority_and_rest
         .find(['/', '?', '#'])
         .unwrap_or(authority_and_rest.len());
-    let authority = &authority_and_rest[..end];
+    let Some(authority) = authority_and_rest.get(..end) else {
+        return false;
+    };
     !authority.is_empty()
         && !authority.contains('@')
         && !authority.contains('\\')
-        && authority.as_bytes()[0].is_ascii_alphanumeric()
+        && authority
+            .as_bytes()
+            .first()
+            .is_some_and(u8::is_ascii_alphanumeric)
 }
 
 fn normalize_safe_link_href(raw: &str) -> Option<String> {
@@ -900,13 +905,15 @@ fn normalize_safe_link_href(raw: &str) -> Option<String> {
         .get(..4)
         .is_some_and(|p| p.eq_ignore_ascii_case("www."))
     {
-        let rest = &trimmed[4..];
+        let rest = trimmed.get(4..)?;
         let end = trimmed.find(['/', '?', '#']).unwrap_or(trimmed.len());
-        let authority = &trimmed[..end];
+        let authority = trimmed.get(..end)?;
         if !has_safe_http_authority(trimmed)
-            || rest.is_empty()
-            || !rest.as_bytes()[0].is_ascii_alphanumeric()
-            || !authority[4..].contains('.')
+            || !rest
+                .as_bytes()
+                .first()
+                .is_some_and(u8::is_ascii_alphanumeric)
+            || !authority.get(4..).is_some_and(|a| a.contains('.'))
         {
             return None;
         }
@@ -1074,30 +1081,37 @@ fn match_bare_email_end(text: &str, start: usize) -> Option<usize> {
     }
     let bytes = text.as_bytes();
     let mut local_end = start;
-    while local_end < bytes.len() && is_email_local_byte(bytes[local_end]) {
+    while let Some(&b) = bytes.get(local_end) {
+        if !is_email_local_byte(b) {
+            break;
+        }
         local_end += 1;
     }
     if local_end == start || bytes.get(local_end) != Some(&b'@') {
         return None;
     }
-    let local = &text[start..local_end];
+    let local = text.get(start..local_end)?;
     if local.starts_with('.') || local.ends_with('.') || local.contains("..") {
         return None;
     }
     let domain_start = local_end + 1;
     let mut domain_end = domain_start;
-    while domain_end < bytes.len()
-        && (bytes[domain_end].is_ascii_alphanumeric()
-            || matches!(bytes[domain_end], b'.' | b'-'))
-    {
+    while let Some(&b) = bytes.get(domain_end) {
+        if !(b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-')) {
+            break;
+        }
         domain_end += 1;
     }
-    while domain_end > domain_start
-        && matches!(bytes[domain_end - 1], b'.' | b'-')
-    {
+    while domain_end > domain_start {
+        let Some(&prev) = bytes.get(domain_end - 1) else {
+            break;
+        };
+        if !matches!(prev, b'.' | b'-') {
+            break;
+        }
         domain_end -= 1;
     }
-    let domain = &text[domain_start..domain_end];
+    let domain = text.get(domain_start..domain_end)?;
     if domain.is_empty()
         || !domain.contains('.')
         || domain.starts_with('.')
@@ -1202,17 +1216,20 @@ fn linkify_text_to_html(text: &str, escape_quotes: bool) -> String {
             }
         }
 
-        if rest.as_bytes()[0] < 0x80 && is_email_local_byte(rest.as_bytes()[0])
+        if rest
+            .as_bytes()
+            .first()
+            .is_some_and(|&b| b < 0x80 && is_email_local_byte(b))
         {
-            while i < text.len()
-                && text.as_bytes()[i] < 0x80
-                && is_email_local_byte(text.as_bytes()[i])
-            {
+            while let Some(&b) = text.as_bytes().get(i) {
+                if b >= 0x80 || !is_email_local_byte(b) {
+                    break;
+                }
                 i += 1;
             }
             // If immediately followed by `@`, keep moving past `@` since
             // `match_bare_email_end` already ruled out a valid email at `start`.
-            if i < text.len() && text.as_bytes()[i] == b'@' {
+            if text.as_bytes().get(i) == Some(&b'@') {
                 i += 1;
             }
             continue;

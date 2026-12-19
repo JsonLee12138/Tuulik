@@ -151,7 +151,7 @@ impl Storage {
     }
 }
 
-pub fn apply_category_update_tx(
+pub(crate) fn apply_category_update_tx(
     tx: &Transaction<'_>,
     req: &UpdateCategoryRequest,
     actor: &str,
@@ -244,7 +244,7 @@ pub fn apply_category_update_tx(
     load_category_summary_tx(tx, cat_id)
 }
 
-pub fn apply_category_delete_tx(
+pub(crate) fn apply_category_delete_tx(
     tx: &Transaction<'_>,
     req: &DeleteCategoryRequest,
     actor: &str,
@@ -320,7 +320,7 @@ pub fn apply_category_delete_tx(
     })
 }
 
-pub fn resolve_fallback_category_tx(
+pub(crate) fn resolve_fallback_category_tx(
     tx: &Transaction<'_>,
     deleting_category_id: &str,
     explicit_fallback: Option<&str>,
@@ -381,7 +381,7 @@ pub fn resolve_fallback_category_tx(
     .map_err(CoreError::from)
 }
 
-pub fn load_category_summary_tx(
+pub(crate) fn load_category_summary_tx(
     tx: &Transaction<'_>,
     category_id: &str,
 ) -> Result<CategorySummaryDto, CoreError> {
@@ -447,7 +447,7 @@ fn load_category_summary_tx_opt(
     .map_err(CoreError::from)
 }
 
-pub fn validate_category_text(
+pub(crate) fn validate_category_text(
     field: &str,
     raw: &str,
     max_chars: usize,
@@ -471,7 +471,7 @@ pub fn validate_category_text(
     Ok(trimmed.to_owned())
 }
 
-pub fn validate_category_id(raw: &str) -> Result<&str, CoreError> {
+pub(crate) fn validate_category_id(raw: &str) -> Result<&str, CoreError> {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed.len() > 64 {
         return Err(CoreError::InvalidInput(

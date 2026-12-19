@@ -39,7 +39,10 @@ fn insert_test_account(storage: &Storage, now: i64) {
         .expect("insert account");
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "integration test fixture helper for seeding diverse messages"
+)]
 fn insert_test_msg(
     storage: &Storage,
     db_path: &std::path::Path,
@@ -259,7 +262,10 @@ fn send_lines(
         .collect()
 }
 
-#[allow(clippy::needless_pass_by_value)]
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "test helper accepts owned serde_json::Value directly from json!() macro"
+)]
 fn call_tool(
     server: &mut McpServer<ServiceMcpBackend>,
     id: u64,

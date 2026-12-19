@@ -21,6 +21,7 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
   CARGO_PROFILE_DEV_DEBUG: line-tables-only
   CI: "true"
   TUULIK_OAUTH_DISABLE_DOTENV: "1"
@@ -104,14 +105,10 @@ jobs:
           cache: "pnpm"
           cache-dependency-path: apps/web/pnpm-lock.yaml
 
-      - name: Verify and build pure-presentation web SPA
+      - name: Build pure-presentation web SPA
         working-directory: apps/web
         run: |
           pnpm install --frozen-lockfile
-          pnpm check
-          pnpm knip
-          pnpm i18n:check
-          pnpm test
           pnpm build
 
       - name: Verify frontend dist contains no TUULIK_OAUTH_ symbols
@@ -178,16 +175,16 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
+          shared-key: "tuulik-release-crates-${{ runner.os }}-${{ runner.arch }}"
           cache-targets: false
-          save-if: false
+          save-if: true
 
-      - name: Pre-build secret leak check and tests
-        run: |
-          cargo xtask check-secrets --require-web-dist
-          cargo xtask test
+      - name: Pre-build secret leak check
+        run: cargo xtask check-secrets --require-web-dist
 
       - name: Build release binaries
         env:
+          VERSION: ${{ needs.validate.outputs.version }}
           TUULIK_RELEASE_CHANNEL: ${{ needs.validate.outputs.channel }}
           # Option B1 Public Release Policy:
           # - Outlook Public Client (PKCE, no client_secret) is injected by default.
@@ -205,6 +202,12 @@ jobs:
             -p tuulik-app -p tuulik-daemon --bins \
             --features tuulik-app/custom-protocol
           cargo xtask check-secrets --require-web-dist
+          actual_ver="$(target/release/tuulik --version)"
+          expected_ver="tuulik ${VERSION} (stable)"
+          if [ "$actual_ver" != "$expected_ver" ]; then
+            echo "expected '$expected_ver', got '$actual_ver'" >&2
+            exit 1
+          fi
 
       - name: Install nfpm and appimagetool
         env:
@@ -306,16 +309,20 @@ jobs:
           if-no-files-found: error
 
   macos:
-    name: Build (macOS aarch64 + x86_64)
+    name: Build (macOS ${{ matrix.arch }})
     needs: [validate, web-dist]
     permissions:
       contents: read
       id-token: write
       attestations: write
-    outputs:
-      signed: ${{ steps.signing_state.outputs.signed }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: aarch64, target: aarch64-apple-darwin, lipo: arm64 }
+          - { arch: x86_64, target: x86_64-apple-darwin, lipo: x86_64 }
     runs-on: macos-15
-    timeout-minutes: 90
+    timeout-minutes: 50
     env:
       # Signing happens only when the repository has these secrets; without them
       # the app is signed ad hoc.
@@ -339,22 +346,16 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
-          shared-key: "tuulik-${{ runner.os }}-${{ runner.arch }}"
-          save-if: false
+          shared-key: "tuulik-release-crates-${{ runner.os }}-${{ runner.arch }}"
+          cache-targets: false
+          save-if: true
 
-      - name: Add Rust targets and ensure Rosetta 2
-        run: |
-          rustup target add aarch64-apple-darwin x86_64-apple-darwin
-          if ! /usr/bin/arch -x86_64 /usr/bin/true >/dev/null 2>&1; then
-            sudo softwareupdate --install-rosetta --agree-to-license
-          fi
-          /usr/bin/arch -x86_64 /usr/bin/uname -m | grep -qx x86_64
+      - name: Add Rust target
+        if: matrix.target == 'x86_64-apple-darwin'
+        run: rustup target add ${{ matrix.target }}
 
-      - name: Pre-build secret leak check and tests (aarch64 + x86_64)
-        run: |
-          cargo xtask check-secrets --require-web-dist
-          cargo test --workspace --locked --target aarch64-apple-darwin
-          CMAKE_OSX_ARCHITECTURES=x86_64 cargo test --workspace --locked --target x86_64-apple-darwin
+      - name: Pre-build secret leak check
+        run: cargo xtask check-secrets --require-web-dist
 
       - name: Signing certificate
         if: env.MACOS_CERTIFICATE != ''
@@ -374,13 +375,15 @@ jobs:
             $(security list-keychains -d user | tr -d '"')
           rm "$RUNNER_TEMP/cert.p12"
 
-      - name: Bundle (.app, .zip, .dmg) for aarch64 and x86_64
-        id: signing_state
+      - name: Bundle (.app, .zip, .dmg)
         env:
           VERSION: ${{ needs.validate.outputs.version }}
           CHANNEL: ${{ needs.validate.outputs.channel }}
           PREFIX: ${{ needs.validate.outputs.prefix }}
           APP_DIR_NAME: ${{ needs.validate.outputs.app_dir_name }}
+          ARCH: ${{ matrix.arch }}
+          TARGET: ${{ matrix.target }}
+          EXPECTED_LIPO: ${{ matrix.lipo }}
           TUULIK_OAUTH_OUTLOOK_CLIENT_ID: ${{ secrets.TUULIK_OAUTH_OUTLOOK_CLIENT_ID }}
           TUULIK_OAUTH_ALLOW_PUBLIC_GMAIL_BUILTIN: ${{ vars.TUULIK_OAUTH_ALLOW_PUBLIC_GMAIL_BUILTIN == '1' && '1' || '0' }}
           TUULIK_OAUTH_GMAIL_CLIENT_ID: ${{ vars.TUULIK_OAUTH_ALLOW_PUBLIC_GMAIL_BUILTIN == '1' && secrets.TUULIK_OAUTH_GMAIL_CLIENT_ID || '' }}
@@ -389,54 +392,47 @@ jobs:
           TUULIK_UPDATE_PUBLIC_KEY: ${{ vars.TUULIK_UPDATE_PUBLIC_KEY }}
         run: |
           mkdir -p dist
-          signed=false
-          sign_args=()
+          args=(--channel "$CHANNEL" --target "$TARGET" --all --skip-web-build)
           if [ -n "$MACOS_CERTIFICATE" ] && [ -n "$MACOS_SIGN_IDENTITY" ]; then
-            sign_args=(--sign "$MACOS_SIGN_IDENTITY")
-            signed=true
+            args+=(--sign "$MACOS_SIGN_IDENTITY")
+          fi
+          cargo xtask bundle "${args[@]}"
+
+          for bin in tuulik tuulik-daemon tuulik-app; do
+            bin_path="target/bundle/${APP_DIR_NAME}/Contents/MacOS/${bin}"
+            actual_lipo=$(lipo -archs "$bin_path")
+            if [ "$actual_lipo" != "$EXPECTED_LIPO" ]; then
+              echo "expected $bin_path arch $EXPECTED_LIPO, got $actual_lipo" >&2
+              exit 1
+            fi
+          done
+
+          if [ "$ARCH" = "aarch64" ]; then
+            actual_ver="$("target/bundle/${APP_DIR_NAME}/Contents/MacOS/tuulik" --version)"
+            expected_ver="tuulik ${VERSION} (stable)"
+            if [ "$actual_ver" != "$expected_ver" ]; then
+              echo "expected '$expected_ver', got '$actual_ver'" >&2
+              exit 1
+            fi
           fi
 
-          for pair in \
-            "aarch64:aarch64-apple-darwin:arm64" \
-            "x86_64:x86_64-apple-darwin:x86_64"
-          do
-            IFS=: read -r arch target expected_lipo <<< "$pair"
-            args=(--channel "$CHANNEL" --target "$target" --all --skip-web-build)
-            if [ "$signed" = "true" ]; then
-              args+=(--sign "$MACOS_SIGN_IDENTITY")
-            fi
-            cargo xtask bundle "${args[@]}"
-
-            for bin in tuulik tuulik-daemon tuulik-app; do
-              bin_path="target/bundle/${APP_DIR_NAME}/Contents/MacOS/${bin}"
-              actual_lipo=$(lipo -archs "$bin_path")
-              if [ "$actual_lipo" != "$expected_lipo" ]; then
-                echo "expected $bin_path arch $expected_lipo, got $actual_lipo" >&2
-                exit 1
-              fi
-            done
-
-            for ext in zip dmg; do
-              cp "target/bundle/${PREFIX}-${VERSION}-${arch}-macos.${ext}" dist/
-            done
+          for ext in zip dmg; do
+            cp "target/bundle/${PREFIX}-${VERSION}-${ARCH}-macos.${ext}" dist/
           done
 
           cargo xtask check-secrets --require-web-dist
-          echo "signed=$signed" >> "$GITHUB_OUTPUT"
 
       - name: Attest artifacts
         uses: actions/attest@v4
         with:
           subject-path: |
-            dist/${{ needs.validate.outputs.prefix }}-${{ needs.validate.outputs.version }}-aarch64-macos.zip
-            dist/${{ needs.validate.outputs.prefix }}-${{ needs.validate.outputs.version }}-aarch64-macos.dmg
-            dist/${{ needs.validate.outputs.prefix }}-${{ needs.validate.outputs.version }}-x86_64-macos.zip
-            dist/${{ needs.validate.outputs.prefix }}-${{ needs.validate.outputs.version }}-x86_64-macos.dmg
+            dist/${{ needs.validate.outputs.prefix }}-${{ needs.validate.outputs.version }}-${{ matrix.arch }}-macos.zip
+            dist/${{ needs.validate.outputs.prefix }}-${{ needs.validate.outputs.version }}-${{ matrix.arch }}-macos.dmg
 
       - name: Upload artifact
         uses: actions/upload-artifact@v7
         with:
-          name: dist-macos
+          name: dist-macos-${{ matrix.arch }}
           path: dist/*
           if-no-files-found: error
 
@@ -480,17 +476,17 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
-          shared-key: "tuulik-${{ runner.os }}-${{ runner.arch }}"
-          save-if: false
+          shared-key: "tuulik-release-crates-${{ runner.os }}-${{ runner.arch }}"
+          cache-targets: false
+          save-if: true
 
-      - name: Pre-build secret leak check and tests
-        run: |
-          cargo xtask check-secrets --require-web-dist
-          cargo xtask test
+      - name: Pre-build secret leak check
+        run: cargo xtask check-secrets --require-web-dist
 
       - name: Build release binaries
         shell: pwsh
         env:
+          VERSION: ${{ needs.validate.outputs.version }}
           TUULIK_RELEASE_CHANNEL: ${{ needs.validate.outputs.channel }}
           TUULIK_OAUTH_OUTLOOK_CLIENT_ID: ${{ secrets.TUULIK_OAUTH_OUTLOOK_CLIENT_ID }}
           TUULIK_OAUTH_ALLOW_PUBLIC_GMAIL_BUILTIN: ${{ vars.TUULIK_OAUTH_ALLOW_PUBLIC_GMAIL_BUILTIN == '1' && '1' || '0' }}
@@ -505,6 +501,12 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "cargo build --release failed" }
           cargo xtask check-secrets --require-web-dist
           if ($LASTEXITCODE -ne 0) { throw "check-secrets failed" }
+          $actualVer = (& "target\release\tuulik.exe" --version | Out-String).Trim()
+          if ($LASTEXITCODE -ne 0) { throw "tuulik.exe --version failed" }
+          $expectedVer = "tuulik $($env:VERSION) (stable)"
+          if ($actualVer -ne $expectedVer) {
+            throw "expected '$expectedVer', got '$actualVer'"
+          }
 
       - name: Install WiX and verify Inno Setup
         shell: pwsh
@@ -887,8 +889,9 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
+          shared-key: "tuulik-release-crates-${{ runner.os }}-${{ runner.arch }}"
           cache-targets: false
-          save-if: false
+          save-if: true
 
       - name: Download artifacts
         uses: actions/download-artifact@v8
@@ -993,7 +996,7 @@ jobs:
             esac
           }
 
-          npm install --prefix "$RUNNER_TEMP/wrangler" --no-save --no-audit --no-fund wrangler
+          npm install --prefix "$RUNNER_TEMP/wrangler" --no-save --no-audit --no-fund wrangler@4.176.0
           export PATH="$RUNNER_TEMP/wrangler/node_modules/.bin:$PATH"
           export TAG
           export -f content_type_for

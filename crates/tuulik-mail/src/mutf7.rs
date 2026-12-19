@@ -49,8 +49,7 @@ pub fn decode_mutf7(input: &str) -> Result<String, MailError> {
     let mut out = String::with_capacity(input.len());
     let mut i = 0_usize;
 
-    while i < bytes.len() {
-        let b = bytes[i];
+    while let Some(&b) = bytes.get(i) {
         if b != b'&' {
             if !(0x20..=0x7e).contains(&b) {
                 return Err(MailError::Encoding(format!(
@@ -64,19 +63,22 @@ pub fn decode_mutf7(input: &str) -> Result<String, MailError> {
 
         // Shift start `&`.
         i += 1;
-        if i >= bytes.len() {
+        let Some(&next) = bytes.get(i) else {
             return Err(MailError::Encoding(
                 "unterminated Modified UTF-7 shift sequence".to_owned(),
             ));
-        }
-        if bytes[i] == b'-' {
+        };
+        if next == b'-' {
             out.push('&');
             i += 1;
             continue;
         }
 
         let start = i;
-        while i < bytes.len() && bytes[i] != b'-' {
+        while let Some(&cur) = bytes.get(i) {
+            if cur == b'-' {
+                break;
+            }
             i += 1;
         }
         if i >= bytes.len() {
@@ -86,7 +88,11 @@ pub fn decode_mutf7(input: &str) -> Result<String, MailError> {
             ));
         }
 
-        let b64_slice = &bytes[start..i];
+        let Some(b64_slice) = bytes.get(start..i) else {
+            return Err(MailError::Encoding(
+                "unterminated Modified UTF-7 shift sequence".to_owned(),
+            ));
+        };
         i += 1; // consume closing `-`
 
         let raw_utf16be = decode_modified_base64(b64_slice)?;
@@ -99,7 +105,9 @@ pub fn decode_mutf7(input: &str) -> Result<String, MailError> {
 
         let mut units = Vec::with_capacity(raw_utf16be.len() / 2);
         for chunk in raw_utf16be.chunks_exact(2) {
-            units.push(u16::from_be_bytes([chunk[0], chunk[1]]));
+            if let &[hi, lo] = chunk {
+                units.push(u16::from_be_bytes([hi, lo]));
+            }
         }
 
         for decoded in char::decode_utf16(units) {
@@ -161,22 +169,29 @@ fn flush_utf16_segment(units: &mut Vec<u16>, out: &mut String) {
 
 fn encode_modified_base64(input: &[u8], out: &mut String) {
     let mut i = 0_usize;
-    while i < input.len() {
-        let b0 = input[i];
+    while let Some(&b0) = input.get(i) {
         let b1 = input.get(i + 1).copied();
         let b2 = input.get(i + 2).copied();
 
         let c0 = usize::from(b0 >> 2);
         let c1 = usize::from(((b0 & 0x03) << 4) | (b1.unwrap_or(0) >> 4));
-        out.push(char::from(MODIFIED_B64_ALPHABET[c0]));
-        out.push(char::from(MODIFIED_B64_ALPHABET[c1]));
+        if let Some(&ch0) = MODIFIED_B64_ALPHABET.get(c0) {
+            out.push(char::from(ch0));
+        }
+        if let Some(&ch1) = MODIFIED_B64_ALPHABET.get(c1) {
+            out.push(char::from(ch1));
+        }
 
         if let Some(v1) = b1 {
             let c2 = usize::from(((v1 & 0x0f) << 2) | (b2.unwrap_or(0) >> 6));
-            out.push(char::from(MODIFIED_B64_ALPHABET[c2]));
+            if let Some(&ch2) = MODIFIED_B64_ALPHABET.get(c2) {
+                out.push(char::from(ch2));
+            }
             if let Some(v2) = b2 {
                 let c3 = usize::from(v2 & 0x3f);
-                out.push(char::from(MODIFIED_B64_ALPHABET[c3]));
+                if let Some(&ch3) = MODIFIED_B64_ALPHABET.get(c3) {
+                    out.push(char::from(ch3));
+                }
             }
         }
         i += 3;
@@ -193,10 +208,15 @@ fn decode_modified_base64(input: &[u8]) -> Result<Vec<u8>, MailError> {
     let mut out = Vec::with_capacity((input.len() * 3) / 4);
     let mut chunks = input.chunks_exact(4);
     for chunk in &mut chunks {
-        let s0 = decode_b64_sextet(chunk[0])?;
-        let s1 = decode_b64_sextet(chunk[1])?;
-        let s2 = decode_b64_sextet(chunk[2])?;
-        let s3 = decode_b64_sextet(chunk[3])?;
+        let &[b0, b1, b2, b3] = chunk else {
+            return Err(MailError::Encoding(
+                "invalid Modified Base64 chunk".to_owned(),
+            ));
+        };
+        let s0 = decode_b64_sextet(b0)?;
+        let s1 = decode_b64_sextet(b1)?;
+        let s2 = decode_b64_sextet(b2)?;
+        let s3 = decode_b64_sextet(b3)?;
 
         out.push((s0 << 2) | (s1 >> 4));
         out.push((s1 << 4) | (s2 >> 2));
@@ -204,11 +224,11 @@ fn decode_modified_base64(input: &[u8]) -> Result<Vec<u8>, MailError> {
     }
 
     let rem = chunks.remainder();
-    match rem.len() {
-        0 => {}
-        2 => {
-            let s0 = decode_b64_sextet(rem[0])?;
-            let s1 = decode_b64_sextet(rem[1])?;
+    match rem {
+        [] => {}
+        &[b0, b1] => {
+            let s0 = decode_b64_sextet(b0)?;
+            let s1 = decode_b64_sextet(b1)?;
             if (s1 & 0x0f) != 0 {
                 return Err(MailError::Encoding(
                     "non-zero trailing padding bits in Modified UTF-7"
@@ -217,10 +237,10 @@ fn decode_modified_base64(input: &[u8]) -> Result<Vec<u8>, MailError> {
             }
             out.push((s0 << 2) | (s1 >> 4));
         }
-        3 => {
-            let s0 = decode_b64_sextet(rem[0])?;
-            let s1 = decode_b64_sextet(rem[1])?;
-            let s2 = decode_b64_sextet(rem[2])?;
+        &[b0, b1, b2] => {
+            let s0 = decode_b64_sextet(b0)?;
+            let s1 = decode_b64_sextet(b1)?;
+            let s2 = decode_b64_sextet(b2)?;
             if (s2 & 0x03) != 0 {
                 return Err(MailError::Encoding(
                     "non-zero trailing padding bits in Modified UTF-7"

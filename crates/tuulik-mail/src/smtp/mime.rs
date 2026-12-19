@@ -255,8 +255,10 @@ pub fn encode_rfc2047_utf8_base64(input: &str) -> String {
                 break;
             }
         }
-        let encoded = STANDARD.encode(&input.as_bytes()[start..end]);
-        words.push(format!("=?UTF-8?B?{encoded}?="));
+        if let Some(chunk) = input.as_bytes().get(start..end) {
+            let encoded = STANDARD.encode(chunk);
+            words.push(format!("=?UTF-8?B?{encoded}?="));
+        }
         start = end;
     }
     words.join("\r\n ")
@@ -295,12 +297,16 @@ pub fn build_references_header(
         return Ok(None);
     }
 
-    if ordered.len() > MAX_REFERENCES_IDS {
+    if ordered.len() > MAX_REFERENCES_IDS
+        && let Some(first) = ordered.first()
+    {
         // Preserve root thread anchor + most recent (MAX_REFERENCES_IDS - 1) IDs.
         let mut truncated = Vec::with_capacity(MAX_REFERENCES_IDS);
-        truncated.push(ordered[0].clone());
+        truncated.push(first.clone());
         let tail_start = ordered.len() - (MAX_REFERENCES_IDS - 1);
-        truncated.extend(ordered[tail_start..].iter().cloned());
+        if let Some(tail) = ordered.get(tail_start..) {
+            truncated.extend(tail.iter().cloned());
+        }
         ordered = truncated;
     }
 
@@ -349,8 +355,11 @@ pub fn format_rfc5322_date_utc(unix_secs: i64) -> String {
     let (year, month, day) = civil_from_days(days);
     // 1970-01-01 was Thursday (index 4).
     let weekday_idx = (days + 4).rem_euclid(7) as usize;
-    let weekday = WEEKDAYS[weekday_idx];
-    let month_name = MONTHS[(month - 1) as usize];
+    let weekday = WEEKDAYS.get(weekday_idx).copied().unwrap_or("Thu");
+    let month_name = MONTHS
+        .get((month.saturating_sub(1)) as usize)
+        .copied()
+        .unwrap_or("Jan");
     format!(
         "{weekday}, {day:02} {month_name} {year:04} {hour:02}:{minute:02}:{second:02} +0000"
     )

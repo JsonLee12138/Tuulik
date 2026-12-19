@@ -427,15 +427,15 @@ fn wait_child_with_timeout(
     }
 }
 
-#[allow(
+#[expect(
     clippy::unnecessary_wraps,
     reason = "matches tri-platform open_notification_settings Result signature"
 )]
 pub(super) fn open_notification_settings() -> Result<bool, String> {
     for (bin, args) in [
-        ("gnome-control-center", &["notifications"][..]),
-        ("kcmshell6", &["kcm_notifications"][..]),
-        ("kcmshell5", &["kcm_notifications"][..]),
+        ("gnome-control-center", ["notifications"].as_slice()),
+        ("kcmshell6", ["kcm_notifications"].as_slice()),
+        ("kcmshell5", ["kcm_notifications"].as_slice()),
     ] {
         if let Ok(mut child) = Command::new(bin)
             .args(args)

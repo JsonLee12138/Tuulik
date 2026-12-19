@@ -81,8 +81,7 @@ pub fn decode_hz_gb2312(input: &[u8]) -> String {
     let mut gb_buf: Vec<u8> = Vec::new();
     let mut i = 0_usize;
 
-    while i < input.len() {
-        let b = input[i];
+    while let Some(&b) = input.get(i) {
         if in_gb {
             if b == b'~' && input.get(i + 1) == Some(&b'}') {
                 flush_hz_gb_buffer(&mut gb_buf, &mut out);
@@ -97,12 +96,12 @@ pub fn decode_hz_gb2312(input: &[u8]) -> String {
                 i += 1;
                 continue;
             }
-            if i + 1 < input.len()
+            if let Some(&b2) = input.get(i + 1)
                 && (0x21..=0x7e).contains(&b)
-                && (0x21..=0x7e).contains(&input[i + 1])
+                && (0x21..=0x7e).contains(&b2)
             {
                 gb_buf.push(b | 0x80);
-                gb_buf.push(input[i + 1] | 0x80);
+                gb_buf.push(b2 | 0x80);
                 i += 2;
             } else {
                 flush_hz_gb_buffer(&mut gb_buf, &mut out);
@@ -110,8 +109,10 @@ pub fn decode_hz_gb2312(input: &[u8]) -> String {
                 i += 1;
             }
         } else {
-            if b == b'~' && i + 1 < input.len() {
-                match input[i + 1] {
+            if b == b'~'
+                && let Some(&next) = input.get(i + 1)
+            {
+                match next {
                     b'{' => {
                         in_gb = true;
                         i += 2;
@@ -139,11 +140,16 @@ pub fn decode_hz_gb2312(input: &[u8]) -> String {
             } else {
                 // Collect raw high bytes and decode via GB18030.
                 let start = i;
-                while i < input.len() && input[i] >= 0x80 {
+                while let Some(&cur) = input.get(i) {
+                    if cur < 0x80 {
+                        break;
+                    }
                     i += 1;
                 }
-                let (cow, _, _) = GB18030.decode(&input[start..i]);
-                out.push_str(&cow);
+                if let Some(chunk) = input.get(start..i) {
+                    let (cow, _, _) = GB18030.decode(chunk);
+                    out.push_str(&cow);
+                }
             }
         }
     }
@@ -212,12 +218,16 @@ pub fn decode_rfc2231_filename(
 
     for seg in segments {
         let trimmed = trim_ascii_bytes(seg);
-        let Some(eq_pos) = trimmed.iter().position(|&b| b == b'=') else {
+        let Some((key_raw, val_raw)) =
+            trimmed.iter().position(|&b| b == b'=').and_then(|eq_pos| {
+                Some((trimmed.get(..eq_pos)?, trimmed.get(eq_pos + 1..)?))
+            })
+        else {
             continue;
         };
-        let key = String::from_utf8_lossy(trim_ascii_bytes(&trimmed[..eq_pos]))
+        let key = String::from_utf8_lossy(trim_ascii_bytes(key_raw))
             .to_ascii_lowercase();
-        let val = unquote_param_bytes(trim_ascii_bytes(&trimmed[eq_pos + 1..]));
+        let val = unquote_param_bytes(trim_ascii_bytes(val_raw));
 
         if key == "filename*" || key == "name*" {
             if single_star.is_none() || key == "filename*" {
@@ -488,15 +498,21 @@ fn extract_all_part_filenames(
         let marker = format!("--{boundary}");
         let marker_bytes = marker.as_bytes();
         let mut cursor = 0_usize;
-        while let Some(pos) = find_subslice(&body[cursor..], marker_bytes) {
+        while let Some(tail) = body.get(cursor..)
+            && let Some(pos) = find_subslice(tail, marker_bytes)
+        {
             let after_marker = cursor + pos + marker_bytes.len();
             if body.get(after_marker..after_marker + 2) == Some(b"--") {
                 break;
             }
             let part_start = skip_crlf(body, after_marker);
-            let next_pos = find_subslice(&body[part_start..], marker_bytes)
+            let next_pos = body
+                .get(part_start..)
+                .and_then(|rest| find_subslice(rest, marker_bytes))
                 .map_or(body.len(), |rel| part_start + rel);
-            let part = &body[part_start..next_pos];
+            let Some(part) = body.get(part_start..next_pos) else {
+                break;
+            };
             let (part_hdr, _) = split_header_and_body(part);
             let part_headers = parse_raw_headers(part_hdr);
             let found = find_header(&part_headers, "content-disposition")
@@ -547,10 +563,14 @@ fn extract_charset_from_content_type(ct: &str) -> Option<String> {
 }
 
 fn split_header_and_body(raw: &[u8]) -> (&[u8], &[u8]) {
-    if let Some(pos) = find_subslice(raw, b"\r\n\r\n") {
-        (&raw[..pos], &raw[pos + 4..])
-    } else if let Some(pos) = find_subslice(raw, b"\n\n") {
-        (&raw[..pos], &raw[pos + 2..])
+    if let Some(pos) = find_subslice(raw, b"\r\n\r\n")
+        && let (Some(hdr), Some(body)) = (raw.get(..pos), raw.get(pos + 4..))
+    {
+        (hdr, body)
+    } else if let Some(pos) = find_subslice(raw, b"\n\n")
+        && let (Some(hdr), Some(body)) = (raw.get(..pos), raw.get(pos + 2..))
+    {
+        (hdr, body)
     } else {
         (raw, b"")
     }
@@ -570,11 +590,14 @@ fn parse_raw_headers(header_block: &[u8]) -> Vec<(String, Vec<u8>)> {
             }
             continue;
         }
-        if let Some(colon) = line.iter().position(|&b| b == b':') {
-            let name = String::from_utf8_lossy(&line[..colon])
+        if let Some(colon) = line.iter().position(|&b| b == b':')
+            && let (Some(name_bytes), Some(val_bytes)) =
+                (line.get(..colon), line.get(colon + 1..))
+        {
+            let name = String::from_utf8_lossy(name_bytes)
                 .trim()
                 .to_ascii_lowercase();
-            let val = trim_ascii_bytes(&line[colon + 1..]).to_vec();
+            let val = trim_ascii_bytes(val_bytes).to_vec();
             headers.push((name, val));
         }
     }
@@ -594,21 +617,21 @@ fn find_header<'a>(
 fn unfold_header_bytes(raw: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(raw.len());
     let mut i = 0_usize;
-    while i < raw.len() {
-        if raw[i] == b'\r' && raw.get(i + 1) == Some(&b'\n') {
+    while let Some(&b) = raw.get(i) {
+        if b == b'\r' && raw.get(i + 1) == Some(&b'\n') {
             i += 2;
-            while i < raw.len() && matches!(raw[i], b' ' | b'\t') {
+            while raw.get(i).is_some_and(|ch| matches!(ch, b' ' | b'\t')) {
                 i += 1;
             }
             out.push(b' ');
-        } else if raw[i] == b'\n' {
+        } else if b == b'\n' {
             i += 1;
-            while i < raw.len() && matches!(raw[i], b' ' | b'\t') {
+            while raw.get(i).is_some_and(|ch| matches!(ch, b' ' | b'\t')) {
                 i += 1;
             }
             out.push(b' ');
         } else {
-            out.push(raw[i]);
+            out.push(b);
             i += 1;
         }
     }
@@ -628,14 +651,16 @@ fn decode_rfc2047_bytes(
     let mut cursor = 0_usize;
     let mut last_was_encoded = false;
 
-    while cursor < input.len() {
-        let Some(rel_start) = find_subslice(&input[cursor..], b"=?") else {
-            let tail = &input[cursor..];
-            out.push_str(&decode_bytes_with_fallback(tail, fallback_charset));
+    while let Some(rest) = input.get(cursor..) {
+        if rest.is_empty() {
+            break;
+        }
+        let Some(rel_start) = find_subslice(rest, b"=?") else {
+            out.push_str(&decode_bytes_with_fallback(rest, fallback_charset));
             break;
         };
         let start = cursor + rel_start;
-        let between = &input[cursor..start];
+        let between = rest.get(..rel_start).unwrap_or(b"");
         let skip_inter_word_ws =
             last_was_encoded && between.iter().all(u8::is_ascii_whitespace);
         if !between.is_empty() && !skip_inter_word_ws {
@@ -645,8 +670,9 @@ fn decode_rfc2047_bytes(
             ));
         }
 
-        if let Some((decoded_word, next_pos)) =
-            parse_single_rfc2047_word(&input[start..])
+        if let Some(word_slice) = input.get(start..)
+            && let Some((decoded_word, next_pos)) =
+                parse_single_rfc2047_word(word_slice)
         {
             out.push_str(&decoded_word);
             cursor = start + next_pos;
@@ -664,13 +690,13 @@ fn decode_rfc2047_bytes(
 fn parse_single_rfc2047_word(slice: &[u8]) -> Option<(String, usize)> {
     let rest = slice.strip_prefix(b"=?")?;
     let q1 = rest.iter().position(|&b| b == b'?')?;
-    let charset = std::str::from_utf8(&rest[..q1]).ok()?;
-    let after_q1 = &rest[q1 + 1..];
+    let charset = std::str::from_utf8(rest.get(..q1)?).ok()?;
+    let after_q1 = rest.get(q1 + 1..)?;
     let q2 = after_q1.iter().position(|&b| b == b'?')?;
-    let encoding = std::str::from_utf8(&after_q1[..q2]).ok()?;
-    let after_q2 = &after_q1[q2 + 1..];
+    let encoding = std::str::from_utf8(after_q1.get(..q2)?).ok()?;
+    let after_q2 = after_q1.get(q2 + 1..)?;
     let end = find_subslice(after_q2, b"?=")?;
-    let payload = &after_q2[..end];
+    let payload = after_q2.get(..end)?;
 
     let decoded_bytes = if encoding.eq_ignore_ascii_case("B") {
         decode_base64_lenient(payload)
@@ -688,15 +714,17 @@ fn parse_single_rfc2047_word(slice: &[u8]) -> Option<(String, usize)> {
 fn decode_rfc2047_q(input: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(input.len());
     let mut i = 0_usize;
-    while i < input.len() {
-        match input[i] {
+    while let Some(&b) = input.get(i) {
+        match b {
             b'_' => {
                 out.push(b' ');
                 i += 1;
             }
-            b'=' if i + 2 < input.len() => {
-                if let (Some(hi), Some(lo)) =
-                    (hex_nibble(input[i + 1]), hex_nibble(input[i + 2]))
+            b'=' => {
+                if let (Some(&b1), Some(&b2)) =
+                    (input.get(i + 1), input.get(i + 2))
+                    && let (Some(hi), Some(lo)) =
+                        (hex_nibble(b1), hex_nibble(b2))
                 {
                     out.push((hi << 4) | lo);
                     i += 3;
@@ -705,8 +733,8 @@ fn decode_rfc2047_q(input: &[u8]) -> Vec<u8> {
                     i += 1;
                 }
             }
-            b => {
-                out.push(b);
+            other => {
+                out.push(other);
                 i += 1;
             }
         }
@@ -717,8 +745,8 @@ fn decode_rfc2047_q(input: &[u8]) -> Vec<u8> {
 fn decode_quoted_printable(input: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(input.len());
     let mut i = 0_usize;
-    while i < input.len() {
-        if input[i] == b'=' {
+    while let Some(&b) = input.get(i) {
+        if b == b'=' {
             if input.get(i + 1) == Some(&b'\r')
                 && input.get(i + 2) == Some(&b'\n')
             {
@@ -729,16 +757,15 @@ fn decode_quoted_printable(input: &[u8]) -> Vec<u8> {
                 i += 2;
                 continue;
             }
-            if i + 2 < input.len()
-                && let (Some(hi), Some(lo)) =
-                    (hex_nibble(input[i + 1]), hex_nibble(input[i + 2]))
+            if let (Some(&b1), Some(&b2)) = (input.get(i + 1), input.get(i + 2))
+                && let (Some(hi), Some(lo)) = (hex_nibble(b1), hex_nibble(b2))
             {
                 out.push((hi << 4) | lo);
                 i += 3;
                 continue;
             }
         }
-        out.push(input[i]);
+        out.push(b);
         i += 1;
     }
     out
@@ -770,38 +797,39 @@ fn split_semicolon_params(input: &[u8]) -> Vec<&[u8]> {
         if b == b'"' {
             in_quotes = !in_quotes;
         } else if b == b';' && !in_quotes {
-            out.push(&input[start..idx]);
+            if let Some(seg) = input.get(start..idx) {
+                out.push(seg);
+            }
             start = idx + 1;
         }
     }
-    if start <= input.len() {
-        out.push(&input[start..]);
+    if let Some(tail) = input.get(start..) {
+        out.push(tail);
     }
     out
 }
 
 fn split_rfc2231_charset_lang(raw: &[u8]) -> Option<(String, &[u8])> {
     let first = raw.iter().position(|&b| b == b'\'')?;
-    let rest = &raw[first + 1..];
+    let rest = raw.get(first + 1..)?;
     let second = rest.iter().position(|&b| b == b'\'')?;
-    let charset = String::from_utf8_lossy(&raw[..first]).trim().to_owned();
-    Some((charset, &rest[second + 1..]))
+    let charset = String::from_utf8_lossy(raw.get(..first)?).trim().to_owned();
+    Some((charset, rest.get(second + 1..)?))
 }
 
 fn percent_decode_bytes(input: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(input.len());
     let mut i = 0_usize;
-    while i < input.len() {
-        if input[i] == b'%'
-            && i + 2 < input.len()
-            && let (Some(hi), Some(lo)) =
-                (hex_nibble(input[i + 1]), hex_nibble(input[i + 2]))
+    while let Some(&b) = input.get(i) {
+        if b == b'%'
+            && let (Some(&b1), Some(&b2)) = (input.get(i + 1), input.get(i + 2))
+            && let (Some(hi), Some(lo)) = (hex_nibble(b1), hex_nibble(b2))
         {
             out.push((hi << 4) | lo);
             i += 3;
             continue;
         }
-        out.push(input[i]);
+        out.push(b);
         i += 1;
     }
     out
@@ -816,30 +844,14 @@ const fn hex_nibble(b: u8) -> Option<u8> {
     }
 }
 
-fn trim_ascii_bytes(mut s: &[u8]) -> &[u8] {
-    while let Some(&first) = s.first() {
-        if first.is_ascii_whitespace() {
-            s = &s[1..];
-        } else {
-            break;
-        }
-    }
-    while let Some(&last) = s.last() {
-        if last.is_ascii_whitespace() {
-            s = &s[..s.len() - 1];
-        } else {
-            break;
-        }
-    }
-    s
+const fn trim_ascii_bytes(s: &[u8]) -> &[u8] {
+    s.trim_ascii()
 }
 
 fn unquote_param_bytes(s: &[u8]) -> &[u8] {
-    if s.len() >= 2 && s.first() == Some(&b'"') && s.last() == Some(&b'"') {
-        &s[1..s.len() - 1]
-    } else {
-        s
-    }
+    s.strip_prefix(b"\"")
+        .and_then(|rest| rest.strip_suffix(b"\""))
+        .unwrap_or(s)
 }
 
 fn sanitize_filename(name: &str) -> String {

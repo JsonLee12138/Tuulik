@@ -55,7 +55,7 @@ pub fn register_local_llm_bridge(bridge: Arc<dyn LocalLlmBridge>) {
 
 /// Clear the process-wide [`LocalLlmBridge`] (primarily for tests).
 #[cfg(test)]
-pub fn clear_local_llm_bridge() {
+pub(crate) fn clear_local_llm_bridge() {
     if let Ok(mut guard) = LOCAL_LLM_BRIDGE.write() {
         *guard = None;
     }
@@ -215,9 +215,15 @@ impl ApiProbeHooks for LocalLlmProbeHooks {
 /// Return the process-wide `ai_dock::AiDock` instance configured with built-in
 /// and common API presets, Tuulik's HTTP endpoint policy, and desktop ACP
 /// specs.
-pub fn shared_ai_dock() -> Result<&'static AiDock, AiError> {
+pub(crate) fn shared_ai_dock() -> Result<&'static AiDock, AiError> {
     let entry = SHARED_DOCK.get_or_init(|| {
-        #[cfg_attr(not(feature = "ai-cli"), allow(unused_mut))]
+        #[cfg_attr(
+            not(feature = "ai-cli"),
+            expect(
+                unused_mut,
+                reason = "builder is mutated only when `ai-cli` registers ACP specs"
+            )
+        )]
         let mut builder = AiRegistry::with_builtins()
             .with_common_api_presets()
             .register_api_preset(
@@ -283,7 +289,7 @@ pub fn shared_ai_dock() -> Result<&'static AiDock, AiError> {
 /// RAII guard that aborts the background cancellation-forwarding task on drop
 /// so completed or timed-out dispatches never leak Tokio tasks.
 #[derive(Debug)]
-pub struct CancelBridgeGuard {
+pub(crate) struct CancelBridgeGuard {
     handle: Option<tokio::task::JoinHandle<()>>,
 }
 
@@ -296,7 +302,7 @@ impl Drop for CancelBridgeGuard {
 }
 
 /// Bridge a `tuulik_ai::CancelToken` into an `ai_dock::CancelToken`.
-pub fn bridge_cancel_token(
+pub(crate) fn bridge_cancel_token(
     cancel: &CancelToken,
 ) -> (ai_dock::CancelToken, CancelBridgeGuard) {
     let dock_cancel = ai_dock::CancelToken::new();
@@ -321,7 +327,7 @@ pub fn bridge_cancel_token(
 
 /// Map an `ai_dock::AiError` into Tuulik's typed [`AiError`] while redacting
 /// any sensitive credential material.
-pub fn map_dock_error(
+pub(crate) fn map_dock_error(
     err: ai_dock::AiError,
     provider: &str,
     secret: Option<&str>,
@@ -423,7 +429,7 @@ pub fn map_dock_error(
 
 /// Convert `ai_dock::TokenUsage` into saturating `(prompt_tokens,
 /// completion_tokens)` `u32` counters.
-pub fn tokens_u32(usage: Option<TokenUsage>) -> (u32, u32) {
+pub(crate) fn tokens_u32(usage: Option<TokenUsage>) -> (u32, u32) {
     match usage {
         Some(u) => (
             u32::try_from(u.prompt_tokens).unwrap_or(u32::MAX),
@@ -541,10 +547,6 @@ pub async fn detect_local_ai_tools_async(
 
 /// Core stub when `ai-cli` is disabled (mobile / core-only targets).
 #[cfg(not(feature = "ai-cli"))]
-#[allow(
-    clippy::unused_async,
-    reason = "matches async signature of the `ai-cli` feature implementation"
-)]
 pub async fn detect_local_ai_tools_async(
     cancel: &CancelToken,
 ) -> Result<DetectLocalAiToolsResponseDto, AiError> {

@@ -838,14 +838,17 @@ fn is_chunked_body_complete(mut body: &[u8]) -> Result<bool, MailError> {
         let Some(crlf) = body.windows(2).position(|w| w == b"\r\n") else {
             return Ok(false);
         };
-        let size_line = std::str::from_utf8(&body[..crlf]).map_err(|_| {
+        let size_bytes = body.get(..crlf).ok_or_else(|| {
+            MailError::Protocol("invalid chunk size line".to_owned())
+        })?;
+        let size_line = std::str::from_utf8(size_bytes).map_err(|_| {
             MailError::Protocol("invalid chunk size line".to_owned())
         })?;
         let size_hex = size_line.split(';').next().unwrap_or("").trim();
         let size = usize::from_str_radix(size_hex, 16).map_err(|_| {
             MailError::Protocol(format!("invalid chunk hex size `{size_hex}`"))
         })?;
-        body = &body[crlf + 2..];
+        body = body.get(crlf + 2..).unwrap_or(b"");
         if size == 0 {
             return Ok(body.starts_with(b"\r\n")
                 || body.windows(4).any(|w| w == b"\r\n\r\n"));
@@ -856,12 +859,12 @@ fn is_chunked_body_complete(mut body: &[u8]) -> Result<bool, MailError> {
         if body.len() < needed {
             return Ok(false);
         }
-        if &body[size..needed] != b"\r\n" {
+        if body.get(size..needed) != Some(b"\r\n") {
             return Err(MailError::Protocol(
                 "missing CRLF after HTTP chunk payload".to_owned(),
             ));
         }
-        body = &body[needed..];
+        body = body.get(needed..).unwrap_or(b"");
     }
 }
 
@@ -872,7 +875,9 @@ fn framing_satisfied_on_eof(
     let Some((body_start, framing)) = header_end else {
         return false;
     };
-    let body = &raw[body_start..];
+    let Some(body) = raw.get(body_start..) else {
+        return false;
+    };
     match framing {
         OAuthBodyFraming::Empty | OAuthBodyFraming::UntilEof => true,
         OAuthBodyFraming::ContentLength(expected) => body.len() >= expected,
@@ -929,13 +934,20 @@ where
                 "OAuth2 token response exceeded 256 KiB ceiling".to_owned(),
             ));
         }
-        raw.extend_from_slice(&buf[..n]);
+        let Some(chunk) = buf.get(..n) else {
+            return Err(MailError::Protocol(
+                "OAuth2 HTTP reader returned byte count exceeding buffer"
+                    .to_owned(),
+            ));
+        };
+        raw.extend_from_slice(chunk);
 
         while header_end.is_none()
             && let Some(split) = raw.windows(4).position(|w| w == b"\r\n\r\n")
         {
+            let header_bytes = raw.get(..split).unwrap_or(&raw);
             let (status, framing) =
-                inspect_oauth_response_framing(&raw[..split])?;
+                inspect_oauth_response_framing(header_bytes)?;
             if (100..=199).contains(&status) {
                 informational_count += 1;
                 if informational_count > MAX_INFORMATIONAL_RESPONSES {
@@ -963,7 +975,9 @@ where
                     break;
                 }
                 OAuthBodyFraming::Chunked
-                    if is_chunked_body_complete(&raw[body_start..])? =>
+                    if raw.get(body_start..).is_some_and(|b| {
+                        is_chunked_body_complete(b).unwrap_or(false)
+                    }) =>
                 {
                     break;
                 }
@@ -995,20 +1009,21 @@ fn parse_http1_response(raw: &[u8]) -> Result<OAuthHttpResponse, MailError> {
                     "malformed HTTP response from OAuth2 server".to_owned(),
                 )
             })?;
-    let (status, framing) = inspect_oauth_response_framing(&raw[..split])?;
-    let body_bytes = &raw[split + 4..];
+    let header_bytes = raw.get(..split).unwrap_or(raw);
+    let (status, framing) = inspect_oauth_response_framing(header_bytes)?;
+    let body_bytes = raw.get(split + 4..).unwrap_or(b"");
 
     let decoded = match framing {
         OAuthBodyFraming::Empty => Vec::new(),
         OAuthBodyFraming::Chunked => decode_chunked_body(body_bytes)?,
-        OAuthBodyFraming::ContentLength(expected) => {
-            if body_bytes.len() < expected {
-                return Err(MailError::Protocol(
+        OAuthBodyFraming::ContentLength(expected) => body_bytes
+            .get(..expected)
+            .ok_or_else(|| {
+                MailError::Protocol(
                     "truncated OAuth2 HTTP response body".to_owned(),
-                ));
-            }
-            body_bytes[..expected].to_vec()
-        }
+                )
+            })?
+            .to_vec(),
         OAuthBodyFraming::UntilEof => body_bytes.to_vec(),
     };
 
@@ -1022,30 +1037,31 @@ fn decode_chunked_body(mut input: &[u8]) -> Result<Vec<u8>, MailError> {
     let mut out = Vec::new();
     let mut saw_terminator = false;
     while let Some(crlf) = input.windows(2).position(|w| w == b"\r\n") {
-        let size_line = std::str::from_utf8(&input[..crlf]).map_err(|_| {
+        let size_bytes = input.get(..crlf).ok_or_else(|| {
+            MailError::Protocol("invalid chunk size line".to_owned())
+        })?;
+        let size_line = std::str::from_utf8(size_bytes).map_err(|_| {
             MailError::Protocol("invalid chunk size line".to_owned())
         })?;
         let size_hex = size_line.split(';').next().unwrap_or("").trim();
         let size = usize::from_str_radix(size_hex, 16).map_err(|_| {
             MailError::Protocol(format!("invalid chunk hex size `{size_hex}`"))
         })?;
-        input = &input[crlf + 2..];
+        input = input.get(crlf + 2..).unwrap_or(b"");
         if size == 0 {
             saw_terminator = true;
             break;
         }
-        if input.len() < size {
+        let Some((chunk, rest)) = input.split_at_checked(size) else {
             return Err(MailError::Protocol("truncated HTTP chunk".to_owned()));
-        }
-        out.extend_from_slice(&input[..size]);
-        input = &input[size..];
-        if input.starts_with(b"\r\n") {
-            input = &input[2..];
-        } else {
+        };
+        out.extend_from_slice(chunk);
+        let Some(after_crlf) = rest.strip_prefix(b"\r\n") else {
             return Err(MailError::Protocol(
                 "missing CRLF after HTTP chunk payload".to_owned(),
             ));
-        }
+        };
+        input = after_crlf;
     }
     if !saw_terminator {
         return Err(MailError::Protocol(
@@ -1246,8 +1262,9 @@ const fn is_kv_value_delimiter(b: u8) -> bool {
 }
 
 fn starts_with_ignore_ascii_case(haystack: &[u8], needle: &[u8]) -> bool {
-    haystack.len() >= needle.len()
-        && haystack[..needle.len()].eq_ignore_ascii_case(needle)
+    haystack
+        .get(..needle.len())
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(needle))
 }
 
 fn redact_bearer_and_oauth_keys(input: &str) -> String {
@@ -1255,24 +1272,29 @@ fn redact_bearer_and_oauth_keys(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     let mut i = 0;
 
-    while i < bytes.len() {
-        let prev_is_boundary = i == 0 || !is_ident_byte(bytes[i - 1]);
+    while let Some(&cur_b) = bytes.get(i) {
+        let prev_is_boundary =
+            i == 0 || bytes.get(i - 1).is_none_or(|&prev| !is_ident_byte(prev));
 
         // 1. `Bearer <token>` redaction.
         if prev_is_boundary
-            && starts_with_ignore_ascii_case(&bytes[i..], b"bearer")
+            && bytes.get(i..).is_some_and(|rest| {
+                starts_with_ignore_ascii_case(rest, b"bearer")
+            })
         {
             let mut j = i + 6;
-            if j < bytes.len() && bytes[j].is_ascii_whitespace() {
-                while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+            if bytes.get(j).is_some_and(u8::is_ascii_whitespace) {
+                while bytes.get(j).is_some_and(u8::is_ascii_whitespace) {
                     j += 1;
                 }
                 let tok_start = j;
-                while j < bytes.len() && is_bearer_token_byte(bytes[j]) {
+                while bytes.get(j).is_some_and(|&b| is_bearer_token_byte(b)) {
                     j += 1;
                 }
                 if j > tok_start {
-                    out.push_str(&input[i..i + 6]);
+                    if let Some(prefix) = input.get(i..i + 6) {
+                        out.push_str(prefix);
+                    }
                     out.push_str(" [REDACTED]");
                     i = j;
                     continue;
@@ -1281,43 +1303,43 @@ fn redact_bearer_and_oauth_keys(input: &str) -> String {
         }
 
         // 2. JSON `"<sensitive_key>": "<value>"` redaction.
-        if bytes[i] == b'"' {
+        if cur_b == b'"' {
             let mut matched_json = false;
             for &key in OAUTH_SENSITIVE_KEYS {
                 let klen = key.len();
                 let key_end = i + 1 + klen;
-                if key_end < bytes.len()
-                    && bytes[key_end] == b'"'
-                    && starts_with_ignore_ascii_case(
-                        &bytes[i + 1..],
-                        key.as_bytes(),
-                    )
+                if bytes.get(key_end) == Some(&b'"')
+                    && bytes.get(i + 1..).is_some_and(|rest| {
+                        starts_with_ignore_ascii_case(rest, key.as_bytes())
+                    })
                 {
                     let mut j = key_end + 1;
-                    while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                    while bytes.get(j).is_some_and(u8::is_ascii_whitespace) {
                         j += 1;
                     }
-                    if j < bytes.len() && bytes[j] == b':' {
+                    if bytes.get(j) == Some(&b':') {
                         j += 1;
-                        while j < bytes.len() && bytes[j].is_ascii_whitespace()
+                        while bytes.get(j).is_some_and(u8::is_ascii_whitespace)
                         {
                             j += 1;
                         }
-                        if j < bytes.len() && bytes[j] == b'"' {
+                        if bytes.get(j) == Some(&b'"') {
                             let val_open = j;
                             j += 1;
-                            while j < bytes.len() {
-                                if bytes[j] == b'\\' && j + 1 < bytes.len() {
+                            while let Some(&vb) = bytes.get(j) {
+                                if vb == b'\\' && j + 1 < bytes.len() {
                                     j += 2;
                                     continue;
                                 }
-                                if bytes[j] == b'"' {
+                                if vb == b'"' {
                                     j += 1;
                                     break;
                                 }
                                 j += 1;
                             }
-                            out.push_str(&input[i..=val_open]);
+                            if let Some(prefix) = input.get(i..=val_open) {
+                                out.push_str(prefix);
+                            }
                             out.push_str("[REDACTED]\"");
                             i = j;
                             matched_json = true;
@@ -1337,39 +1359,37 @@ fn redact_bearer_and_oauth_keys(input: &str) -> String {
             let mut matched_kv = false;
             for &key in OAUTH_SENSITIVE_KEYS {
                 let klen = key.len();
-                if i + klen < bytes.len()
-                    && bytes[i + klen] == b'='
-                    && starts_with_ignore_ascii_case(
-                        &bytes[i..],
-                        key.as_bytes(),
-                    )
+                let eq_idx = i + klen;
+                if bytes.get(eq_idx) == Some(&b'=')
+                    && bytes.get(i..).is_some_and(|rest| {
+                        starts_with_ignore_ascii_case(rest, key.as_bytes())
+                    })
                 {
-                    let eq_idx = i + klen;
                     let mut j = eq_idx + 1;
-                    if j < bytes.len()
-                        && (bytes[j] == b'"' || bytes[j] == b'\'')
-                    {
-                        let quote = bytes[j];
+                    if let Some(&quote @ (b'"' | b'\'')) = bytes.get(j) {
                         j += 1;
-                        while j < bytes.len() {
-                            if bytes[j] == b'\\' && j + 1 < bytes.len() {
+                        while let Some(&vb) = bytes.get(j) {
+                            if vb == b'\\' && j + 1 < bytes.len() {
                                 j += 2;
                                 continue;
                             }
-                            if bytes[j] == quote {
+                            if vb == quote {
                                 j += 1;
                                 break;
                             }
                             j += 1;
                         }
                     } else {
-                        while j < bytes.len()
-                            && !is_kv_value_delimiter(bytes[j])
+                        while bytes
+                            .get(j)
+                            .is_some_and(|&vb| !is_kv_value_delimiter(vb))
                         {
                             j += 1;
                         }
                     }
-                    out.push_str(&input[i..=eq_idx]);
+                    if let Some(prefix) = input.get(i..=eq_idx) {
+                        out.push_str(prefix);
+                    }
                     out.push_str("[REDACTED]");
                     i = j;
                     matched_kv = true;
@@ -2295,7 +2315,10 @@ pub async fn run_oauth_pkce_loopback_flow(
 ///
 /// Emits the live authorization URL (`on_auth_url`) right before opening the
 /// browser and honors cooperative cancellation via `cancel_rx`.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "public OAuth loopback PKCE entry point keeps hooks and cancel channel explicit"
+)]
 pub async fn run_oauth_pkce_loopback_flow_with_hooks(
     client: &dyn OAuthHttpClient,
     browser_opener: &dyn BrowserOpener,
@@ -2389,7 +2412,10 @@ async fn wait_for_oauth_cancel(
 
 /// Inner loopback PKCE runner with `on_auth_url` callback and cooperative
 /// cancellation channel.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "public OAuth loopback PKCE entry point keeps hooks and cancel channel explicit"
+)]
 pub async fn run_oauth_pkce_loopback_with_listener_hooks(
     listener: TcpListener,
     config: &OAuthProviderConfig,
@@ -2891,7 +2917,9 @@ async fn read_http_callback_headers(
                 if buf.len().saturating_add(n) > MAX_CALLBACK_REQUEST_BYTES {
                     return CallbackHeaderRead::HeaderTooLarge;
                 }
-                buf.extend_from_slice(&chunk[..n]);
+                if let Some(slice) = chunk.get(..n) {
+                    buf.extend_from_slice(slice);
+                }
                 if buf.windows(4).any(|w| w == b"\r\n\r\n")
                     || buf.windows(2).any(|w| w == b"\n\n")
                 {

@@ -18,7 +18,7 @@ usage: cargo xtask release-tag <version> [--remote <name>] [--push] [--skip-ci-c
 ";
 
 #[derive(Debug, PartialEq, Eq)]
-pub struct ReleaseTagOptions {
+pub(crate) struct ReleaseTagOptions {
     pub version: String,
     pub remote: String,
     pub push: bool,
@@ -27,7 +27,7 @@ pub struct ReleaseTagOptions {
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct GhCiRun {
+pub(crate) struct GhCiRun {
     pub database_id: u64,
     pub status: String,
     #[serde(default)]
@@ -38,7 +38,7 @@ pub struct GhCiRun {
 }
 
 /// Extracts the Markdown release notes body for `version` from `changelog`.
-pub fn extract_release_notes(
+pub(crate) fn extract_release_notes(
     changelog: &str,
     version: &str,
 ) -> Result<String, String> {
@@ -74,11 +74,11 @@ pub fn extract_release_notes(
         return Err(format!("release notes for `{target}` are empty"));
     };
 
-    Ok(lines[start..=end].join("\n"))
+    Ok(lines.get(start..=end).unwrap_or(&[]).join("\n"))
 }
 
 /// Updates `[workspace.package] version = "..."` in `Cargo.toml` text.
-pub fn update_workspace_version(
+pub(crate) fn update_workspace_version(
     cargo_toml: &str,
     new_version: &str,
 ) -> Result<String, String> {
@@ -124,7 +124,7 @@ pub fn update_workspace_version(
 }
 
 /// Updates `"version": "..."` in a JSON manifest while preserving formatting.
-pub fn update_json_version(
+pub(crate) fn update_json_version(
     json_text: &str,
     new_version: &str,
 ) -> Result<String, String> {
@@ -165,7 +165,7 @@ pub fn update_json_version(
 }
 
 /// Reads top-level `"version": "..."` from JSON text.
-pub fn read_json_version(json_text: &str) -> Result<String, String> {
+pub(crate) fn read_json_version(json_text: &str) -> Result<String, String> {
     let parsed: serde_json::Value = serde_json::from_str(json_text)
         .map_err(|err| format!("invalid JSON manifest: {err}"))?;
     parsed
@@ -178,7 +178,7 @@ pub fn read_json_version(json_text: &str) -> Result<String, String> {
 }
 
 /// Inserts a new release section at the top of `CHANGELOG.md` text if missing.
-pub fn prepend_changelog_draft(
+pub(crate) fn prepend_changelog_draft(
     changelog: &str,
     version: &str,
     date_ymd: &str,
@@ -221,7 +221,7 @@ pub fn prepend_changelog_draft(
 }
 
 /// Converts UNIX epoch seconds to `(year, month, day)` in UTC.
-pub const fn unix_secs_to_ymd(secs: u64) -> (i64, u32, u32) {
+pub(crate) const fn unix_secs_to_ymd(secs: u64) -> (i64, u32, u32) {
     let days = (secs / 86_400).cast_signed();
     let z = days + 719_468;
     let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
@@ -237,7 +237,7 @@ pub const fn unix_secs_to_ymd(secs: u64) -> (i64, u32, u32) {
 }
 
 /// Converts UNIX epoch seconds to an RFC 3339 UTC timestamp string.
-pub fn unix_secs_to_rfc3339(secs: u64) -> String {
+pub(crate) fn unix_secs_to_rfc3339(secs: u64) -> String {
     let (year, month, day) = unix_secs_to_ymd(secs);
     let day_secs = secs % 86_400;
     let hour = day_secs / 3_600;
@@ -247,14 +247,14 @@ pub fn unix_secs_to_rfc3339(secs: u64) -> String {
 }
 
 /// Returns current UNIX epoch seconds.
-pub fn now_unix_secs() -> u64 {
+pub(crate) fn now_unix_secs() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs())
 }
 
 /// Entry point for `cargo xtask release-notes`.
-pub fn release_notes(args: &[String]) -> Result<(), String> {
+pub(crate) fn release_notes(args: &[String]) -> Result<(), String> {
     if args
         .first()
         .is_some_and(|a| matches!(a.as_str(), "-h" | "--help" | "help"))
@@ -309,7 +309,7 @@ pub fn release_notes(args: &[String]) -> Result<(), String> {
 }
 
 /// Entry point for `cargo xtask release-prep`.
-pub fn release_prep(args: &[String]) -> Result<(), String> {
+pub(crate) fn release_prep(args: &[String]) -> Result<(), String> {
     if args
         .first()
         .is_some_and(|a| matches!(a.as_str(), "-h" | "--help" | "help"))
@@ -442,7 +442,7 @@ pub fn release_prep(args: &[String]) -> Result<(), String> {
 }
 
 /// Parses CLI options for `cargo xtask release-tag`.
-pub fn parse_release_tag_args(
+pub(crate) fn parse_release_tag_args(
     args: &[String],
 ) -> Result<Option<ReleaseTagOptions>, String> {
     let mut version: Option<String> = None;
@@ -488,7 +488,9 @@ pub fn parse_release_tag_args(
 }
 
 /// Reads `[workspace.package].version` from `Cargo.toml` text.
-pub fn read_workspace_version(cargo_toml: &str) -> Result<String, String> {
+pub(crate) fn read_workspace_version(
+    cargo_toml: &str,
+) -> Result<String, String> {
     let mut in_workspace_pkg = false;
     for line in cargo_toml.lines() {
         let trimmed = line.trim();
@@ -521,7 +523,7 @@ pub fn read_workspace_version(cargo_toml: &str) -> Result<String, String> {
 }
 
 /// Verifies that `[workspace.package].version` matches `expected_version`.
-pub fn verify_workspace_version(
+pub(crate) fn verify_workspace_version(
     cargo_toml: &str,
     expected_version: &str,
 ) -> Result<(), String> {
@@ -536,7 +538,7 @@ pub fn verify_workspace_version(
 }
 
 /// Selects a passing CI workflow run from `gh run list --json ...` output.
-pub fn select_ci_run_verdict(
+pub(crate) fn select_ci_run_verdict(
     runs_json: &str,
     commit_sha: &str,
 ) -> Result<GhCiRun, String> {
@@ -581,7 +583,9 @@ pub fn select_ci_run_verdict(
         ));
     }
 
-    let failed = &runs[0];
+    let Some(failed) = runs.first() else {
+        return Err(format!("no CI runs found for commit `{commit_sha}`"));
+    };
     let conclusion = failed.conclusion.as_deref().unwrap_or("unknown");
     Err(format!(
         "CI run {} for commit `{commit_sha}` did not succeed (status: `{}`, \
@@ -658,7 +662,7 @@ fn check_gh_ci_for_commit(
 }
 
 /// Entry point for `cargo xtask release-tag`.
-pub fn release_tag(args: &[String]) -> Result<(), String> {
+pub(crate) fn release_tag(args: &[String]) -> Result<(), String> {
     let Some(opts) = parse_release_tag_args(args)? else {
         return Ok(());
     };

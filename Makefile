@@ -39,7 +39,7 @@ define RUN_BUNDLE
 	TUULIK_RELEASE_CHANNEL="$$ch" TUULIK_BUNDLE_APP_DIR="$(APPS)" $(CARGO) xtask bundle "$$@"
 endef
 
-.PHONY: help build icons bundle install release-bundle dev-app lint test ci fmt check-core clean
+.PHONY: help build icons bundle install release-bundle dev-app lint test ci fmt check-core machete clean
 
 help:
 	@echo "Tuulik"
@@ -53,6 +53,7 @@ help:
 	@echo "  make lint            rustfmt --check and clippy -D warnings"
 	@echo "  make test            run full Rust workspace unit tests"
 	@echo "  make check-core      verify cross-platform core feature matrix"
+	@echo "  make machete         check for unused Rust dependencies (requires cargo-machete)"
 	@echo "  make ci              run full lint, test, and feature matrix gates"
 	@echo "  make fmt             format workspace in place"
 	@echo "  make clean           cargo clean"
@@ -97,6 +98,9 @@ test:
 
 check-core:
 	$(CARGO) xtask check-core
+
+machete:
+	$(CARGO) xtask machete
 
 ci:
 	$(CARGO) xtask ci

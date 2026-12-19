@@ -232,7 +232,10 @@ struct EncodedChoiceInputs {
     marker_pos: Vec<i64>,
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "internal ONNX choice tensor builder keeps tokenized inputs explicit"
+)]
 fn build_choice_inputs(
     tokenizer: &Tokenizer,
     max_len: usize,
@@ -411,7 +414,7 @@ fn softmax_with_temperature(
     (best_idx, best_prob.clamp(0.0, 1.0), probs)
 }
 
-#[allow(
+#[expect(
     clippy::needless_pass_by_value,
     reason = "used directly as Result::map_err adapter"
 )]

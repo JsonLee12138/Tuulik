@@ -5,12 +5,12 @@ import { isNumber } from "@/lib/utils";
 export const PULL_REST_HEIGHT = 44;
 export const PULL_TRIGGER_THRESHOLD = 88;
 export const PULL_MAX_DISTANCE = 112;
-export const PULL_MIN_DISPLAY_MS = 400;
-export const PULL_DONE_HOLD_MS = 220;
-export const PULL_SYNC_SAFETY_TIMEOUT_MS = 1500;
-export const WHEEL_INERTIA_COOLDOWN_MS = 450;
-export const WHEEL_RELEASE_TIMEOUT_MS = 140;
-export const WHEEL_PULL_DEADZONE = 48;
+const PULL_MIN_DISPLAY_MS = 400;
+const PULL_DONE_HOLD_MS = 220;
+const PULL_SYNC_SAFETY_TIMEOUT_MS = 1500;
+const WHEEL_INERTIA_COOLDOWN_MS = 450;
+const WHEEL_RELEASE_TIMEOUT_MS = 140;
+const WHEEL_PULL_DEADZONE = 48;
 
 export type BreezePullPhase = "idle" | "pulling" | "ready" | "refreshing" | "done";
 

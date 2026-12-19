@@ -211,7 +211,10 @@ impl LiveImapMutationExecutor {
         Ok(())
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "single outbox execution pass takes explicit account, creds, and session deps"
+    )]
     async fn run_once(
         &self,
         account: &AccountSyncRecord,

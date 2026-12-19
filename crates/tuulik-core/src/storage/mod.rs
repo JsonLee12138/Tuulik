@@ -347,7 +347,10 @@ pub(super) fn decode_imap_mutf7_lossy(raw: &str) -> String {
         Some(
             out_bytes
                 .chunks_exact(2)
-                .map(|c| u16::from_be_bytes([c[0], c[1]]))
+                .filter_map(|c| match c {
+                    &[hi, lo] => Some(u16::from_be_bytes([hi, lo])),
+                    _ => None,
+                })
                 .collect(),
         )
     }
@@ -358,27 +361,38 @@ pub(super) fn decode_imap_mutf7_lossy(raw: &str) -> String {
     let bytes = raw.as_bytes();
     let mut out = String::with_capacity(raw.len());
     let mut i = 0_usize;
-    while i < bytes.len() {
-        if bytes[i] != b'&' {
+    while let Some(&b) = bytes.get(i) {
+        if b != b'&' {
             let start = i;
-            while i < bytes.len() && bytes[i] != b'&' {
+            while let Some(&cur) = bytes.get(i) {
+                if cur == b'&' {
+                    break;
+                }
                 i += 1;
             }
-            out.push_str(&String::from_utf8_lossy(&bytes[start..i]));
+            if let Some(chunk) = bytes.get(start..i) {
+                out.push_str(&String::from_utf8_lossy(chunk));
+            }
             continue;
         }
-        let Some(rel_end) = bytes[i + 1..].iter().position(|&b| b == b'-')
-        else {
-            out.push_str(&String::from_utf8_lossy(&bytes[i..]));
+        let Some(after_amp) = bytes.get(i + 1..) else {
+            break;
+        };
+        let Some(rel_end) = after_amp.iter().position(|&ch| ch == b'-') else {
+            if let Some(tail) = bytes.get(i..) {
+                out.push_str(&String::from_utf8_lossy(tail));
+            }
             break;
         };
         let end = i + 1 + rel_end;
         if end == i + 1 {
             out.push('&');
-        } else if let Some(units) = decode_mod_b64(&bytes[i + 1..end]) {
+        } else if let Some(encoded) = bytes.get(i + 1..end)
+            && let Some(units) = decode_mod_b64(encoded)
+        {
             out.push_str(&String::from_utf16_lossy(&units));
-        } else {
-            out.push_str(&String::from_utf8_lossy(&bytes[i..=end]));
+        } else if let Some(raw_seq) = bytes.get(i..=end) {
+            out.push_str(&String::from_utf8_lossy(raw_seq));
         }
         i = end + 1;
     }

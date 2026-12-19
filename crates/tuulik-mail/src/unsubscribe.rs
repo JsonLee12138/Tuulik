@@ -203,11 +203,14 @@ where
             let max_append = MAX_UNSUBSCRIBE_RESPONSE_BYTES
                 .saturating_add(4)
                 .saturating_sub(prev_len);
-            raw.extend_from_slice(&buf[..n.min(max_append)]);
+            if let Some(chunk) = buf.get(..n.min(max_append)) {
+                raw.extend_from_slice(chunk);
+            }
 
             let scan_start = prev_len.saturating_sub(3);
-            if let Some(rel) =
-                raw[scan_start..].windows(4).position(|w| w == b"\r\n\r\n")
+            if let Some(scan_slice) = raw.get(scan_start..)
+                && let Some(rel) =
+                    scan_slice.windows(4).position(|w| w == b"\r\n\r\n")
             {
                 let split = scan_start + rel;
                 if split > MAX_UNSUBSCRIBE_RESPONSE_BYTES {
@@ -226,7 +229,8 @@ where
             }
         };
 
-        let status = parse_status_from_header_bytes(&raw[..header_end])?;
+        let header_bytes = raw.get(..header_end).unwrap_or(&raw);
+        let status = parse_status_from_header_bytes(header_bytes)?;
         Ok(UnsubscribeHttpResponse { status })
     })
     .await
@@ -426,7 +430,10 @@ pub async fn resolve_and_pin_public_addr<R: DnsResolver + ?Sized>(
         }
     }
 
-    Ok(SocketAddr::new(addrs[0].ip(), target.port))
+    let first = addrs.first().ok_or_else(|| {
+        MailError::Transport("DNS resolution returned no addresses".to_owned())
+    })?;
+    Ok(SocketAddr::new(first.ip(), target.port))
 }
 
 /// Execute RFC 8058 One-Click unsubscribe (or resolve `mailto:` / `unsupported`

@@ -255,8 +255,7 @@ fn resolve_daemon_cli_target(
     let mut explicit_dir: Option<PathBuf> = None;
     let mut channel = crate::platform::AppChannel::compiled();
     let mut idx = 0_usize;
-    while idx < args.len() {
-        let arg = &args[idx];
+    while let Some(arg) = args.get(idx) {
         if arg == "--data-dir" {
             let value = args
                 .get(idx + 1)

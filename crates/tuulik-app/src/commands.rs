@@ -541,10 +541,6 @@ where
 
 /// Day-1 Contract #1: `get_daemon_status`.
 #[tauri::command]
-#[allow(
-    clippy::needless_pass_by_value,
-    reason = "Tauri command macro injects tauri::State<'_, AppState> by value"
-)]
 pub async fn get_daemon_status(
     state: State<'_, AppState>,
 ) -> Result<DaemonStatusDto, String> {
@@ -554,10 +550,6 @@ pub async fn get_daemon_status(
 
 /// Day-1 Contract #2: `list_accounts`.
 #[tauri::command]
-#[allow(
-    clippy::needless_pass_by_value,
-    reason = "Tauri command macro injects tauri::State<'_, AppState> by value"
-)]
 pub async fn list_accounts(
     state: State<'_, AppState>,
 ) -> Result<Vec<AccountSummaryDto>, String> {
@@ -567,10 +559,6 @@ pub async fn list_accounts(
 
 /// Day-1 Contract #3: `list_categories`.
 #[tauri::command]
-#[allow(
-    clippy::needless_pass_by_value,
-    reason = "Tauri command macro injects tauri::State<'_, AppState> by value"
-)]
 pub async fn list_categories(
     state: State<'_, AppState>,
 ) -> Result<Vec<CategorySummaryDto>, String> {
@@ -580,8 +568,7 @@ pub async fn list_categories(
 
 /// Create a new dynamic AI triage category.
 #[tauri::command]
-#[allow(
-    clippy::needless_pass_by_value,
+#[expect(
     clippy::too_many_arguments,
     reason = "Tauri v2 flat camelCase command signature matches frontend contract"
 )]
@@ -610,8 +597,7 @@ pub async fn create_category(
 
 /// Update an existing AI triage category.
 #[tauri::command]
-#[allow(
-    clippy::needless_pass_by_value,
+#[expect(
     clippy::too_many_arguments,
     reason = "Tauri v2 flat camelCase command signature matches frontend contract"
 )]
@@ -640,10 +626,6 @@ pub async fn update_category(
 
 /// Delete an AI triage category and reassign its messages to a fallback category.
 #[tauri::command]
-#[allow(
-    clippy::needless_pass_by_value,
-    reason = "Tauri v2 flat camelCase command signature matches frontend contract"
-)]
 pub async fn delete_category(
     state: State<'_, AppState>,
     category_id: String,
@@ -659,10 +641,6 @@ pub async fn delete_category(
 
 /// Day-1 Contract #4: `list_pending_approvals`.
 #[tauri::command]
-#[allow(
-    clippy::needless_pass_by_value,
-    reason = "Tauri command macro injects tauri::State<'_, AppState> by value"
-)]
 pub async fn list_pending_approvals(
     state: State<'_, AppState>,
 ) -> Result<Vec<ApprovalProposalSummaryDto>, String> {
@@ -672,10 +650,6 @@ pub async fn list_pending_approvals(
 
 /// Day-1 Contract #5: `get_ai_routing_status`.
 #[tauri::command]
-#[allow(
-    clippy::needless_pass_by_value,
-    reason = "Tauri command macro injects tauri::State<'_, AppState> by value"
-)]
 pub async fn get_ai_routing_status(
     state: State<'_, AppState>,
 ) -> Result<AiRoutingStatusDto, String> {
@@ -685,10 +659,6 @@ pub async fn get_ai_routing_status(
 
 /// Day-2 Credentials Contract #1: `list_credentials`.
 #[tauri::command]
-#[allow(
-    clippy::needless_pass_by_value,
-    reason = "Tauri command macro injects tauri::State<'_, AppState> by value"
-)]
 pub async fn list_credentials(
     state: State<'_, AppState>,
 ) -> Result<Vec<CredentialSummaryDto>, String> {
@@ -698,10 +668,6 @@ pub async fn list_credentials(
 
 /// Day-2 Credentials Contract #2: `save_credential`.
 #[tauri::command]
-#[allow(
-    clippy::needless_pass_by_value,
-    reason = "Tauri command macro injects arguments and tauri::State by value"
-)]
 pub async fn save_credential(
     state: State<'_, AppState>,
     id: String,
@@ -728,10 +694,6 @@ pub async fn save_credential(
 
 /// Day-2 Credentials Contract #3: `delete_credential`.
 #[tauri::command]
-#[allow(
-    clippy::needless_pass_by_value,
-    reason = "Tauri command macro injects arguments and tauri::State by value"
-)]
 pub async fn delete_credential(
     state: State<'_, AppState>,
     id: String,
@@ -744,10 +706,6 @@ pub async fn delete_credential(
 /// process and return only `copied` + `maskedPreview` (zero plaintext secret
 /// ever enters `WebView` JS).
 #[tauri::command]
-#[allow(
-    clippy::needless_pass_by_value,
-    reason = "Tauri command macro injects arguments and tauri::State by value"
-)]
 pub async fn copy_credential_secret(
     state: State<'_, AppState>,
     id: String,
@@ -795,10 +753,6 @@ pub(crate) async fn copy_credential_secret_with_state(
 ///
 /// Matches frontend `invoke('detect_mail_provider', { email, providerId? })`.
 #[tauri::command]
-#[allow(
-    clippy::needless_pass_by_value,
-    reason = "Tauri command macro injects arguments and tauri::State by value"
-)]
 pub async fn detect_mail_provider(
     state: State<'_, AppState>,
     email: String,
@@ -817,8 +771,7 @@ pub async fn detect_mail_provider(
 /// providerId?, authMode, imapHost?, imapPort?, smtpHost?, smtpPort?,
 /// secret })`.
 #[tauri::command]
-#[allow(
-    clippy::needless_pass_by_value,
+#[expect(
     clippy::too_many_arguments,
     reason = "Tauri v2 flat camelCase command signature matches frontend contract"
 )]
@@ -858,10 +811,6 @@ pub async fn create_account(
 ///
 /// Matches frontend `invoke('trigger_account_sync', { accountId?, folderRole?, fetchOlder? })`.
 #[tauri::command]
-#[allow(
-    clippy::needless_pass_by_value,
-    reason = "Tauri command macro injects arguments and tauri::State by value"
-)]
 pub async fn trigger_account_sync(
     state: State<'_, AppState>,
     account_id: Option<String>,
@@ -881,10 +830,6 @@ pub async fn trigger_account_sync(
 /// Clear real-folder sync checkpoints and immediately trigger re-sync so
 /// cached message HTML bodies are refreshed with the latest sanitizer.
 #[tauri::command]
-#[allow(
-    clippy::needless_pass_by_value,
-    reason = "Tauri command macro injects arguments and tauri::State by value"
-)]
 pub async fn reset_message_cache(
     state: State<'_, AppState>,
     account_id: Option<String>,
@@ -898,10 +843,6 @@ pub async fn reset_message_cache(
 ///
 /// Matches frontend `invoke('list_folder_sync_states', { accountId? })`.
 #[tauri::command]
-#[allow(
-    clippy::needless_pass_by_value,
-    reason = "Tauri command macro injects arguments and tauri::State by value"
-)]
 pub async fn list_folder_sync_states(
     state: State<'_, AppState>,
     account_id: Option<String>,
@@ -916,8 +857,7 @@ pub async fn list_folder_sync_states(
 /// Matches frontend `invoke('list_messages', { accountId?, categoryId?,
 /// folderRole?, unreadOnly?, limit?, offset?, cursor? })`.
 #[tauri::command]
-#[allow(
-    clippy::needless_pass_by_value,
+#[expect(
     clippy::too_many_arguments,
     reason = "Tauri v2 flat camelCase command signature matches frontend contract"
 )]
@@ -949,10 +889,6 @@ pub async fn list_messages(
 /// Matches frontend `invoke('search_messages', { query, accountId?,
 /// categoryId?, limit? })`.
 #[tauri::command]
-#[allow(
-    clippy::needless_pass_by_value,
-    reason = "Tauri command macro injects arguments and tauri::State by value"
-)]
 pub async fn search_messages(
     state: State<'_, AppState>,
     query: String,
@@ -975,10 +911,6 @@ pub async fn search_messages(
 ///
 /// Matches frontend `invoke('get_message_detail', { messageId })`.
 #[tauri::command]
-#[allow(
-    clippy::needless_pass_by_value,
-    reason = "Tauri command macro injects arguments and tauri::State by value"
-)]
 pub async fn get_message_detail(
     state: State<'_, AppState>,
     message_id: String,
@@ -991,10 +923,6 @@ pub async fn get_message_detail(
 ///
 /// Matches frontend `invoke('mark_message_read', { messageId, isRead })`.
 #[tauri::command]
-#[allow(
-    clippy::needless_pass_by_value,
-    reason = "Tauri command macro injects arguments and tauri::State by value"
-)]
 pub async fn mark_message_read(
     state: State<'_, AppState>,
     message_id: String,
@@ -1007,10 +935,6 @@ pub async fn mark_message_read(
 
 /// Phase 2B Autostart Contract #1: `get_autostart_status`.
 #[tauri::command]
-#[allow(
-    clippy::needless_pass_by_value,
-    reason = "Tauri command macro injects tauri::State<'_, AppState> by value"
-)]
 pub async fn get_autostart_status(
     state: State<'_, AppState>,
 ) -> Result<AutostartStatusDto, String> {
@@ -1022,10 +946,6 @@ pub async fn get_autostart_status(
 ///
 /// Matches frontend `invoke('set_autostart_enabled', { enabled })`.
 #[tauri::command]
-#[allow(
-    clippy::needless_pass_by_value,
-    reason = "Tauri command macro injects arguments and tauri::State by value"
-)]
 pub async fn set_autostart_enabled(
     state: State<'_, AppState>,
     enabled: bool,
@@ -1036,10 +956,6 @@ pub async fn set_autostart_enabled(
 
 /// Phase 3A Contract #1: `get_ai_config`.
 #[tauri::command]
-#[allow(
-    clippy::needless_pass_by_value,
-    reason = "Tauri command macro injects tauri::State<'_, AppState> by value"
-)]
 pub async fn get_ai_config(
     state: State<'_, AppState>,
 ) -> Result<AiEngineConfigDto, String> {
@@ -1052,10 +968,6 @@ pub async fn get_ai_config(
 /// Matches frontend `invoke('save_ai_config', { decisionSlot, generativeSlot,
 /// globalPreferencePrompt, otpBypassSilent })`.
 #[tauri::command]
-#[allow(
-    clippy::needless_pass_by_value,
-    reason = "Tauri command macro injects arguments and tauri::State by value"
-)]
 pub async fn save_ai_config(
     state: State<'_, AppState>,
     decision_slot: DecisionSlotConfigDto,
@@ -1077,10 +989,6 @@ pub async fn save_ai_config(
 ///
 /// Matches frontend `invoke('probe_ai_slot', { slot, modelOverride? })`.
 #[tauri::command]
-#[allow(
-    clippy::needless_pass_by_value,
-    reason = "Tauri command macro injects arguments and tauri::State by value"
-)]
 pub async fn probe_ai_slot(
     state: State<'_, AppState>,
     slot: AiSlotKind,
@@ -1096,10 +1004,6 @@ pub async fn probe_ai_slot(
 
 /// Load persisted ACP forwarding configuration.
 #[tauri::command]
-#[allow(
-    clippy::needless_pass_by_value,
-    reason = "Tauri command macro injects tauri::State<'_, AppState> by value"
-)]
 pub async fn get_acp_config(
     state: State<'_, AppState>,
 ) -> Result<AcpConfigDto, String> {
@@ -1109,10 +1013,6 @@ pub async fn get_acp_config(
 
 /// Validate and save ACP forwarding configuration.
 #[tauri::command]
-#[allow(
-    clippy::needless_pass_by_value,
-    reason = "Tauri command macro injects arguments and tauri::State by value"
-)]
 pub async fn save_acp_config(
     state: State<'_, AppState>,
     config: AcpConfigDto,
@@ -1124,8 +1024,7 @@ pub async fn save_acp_config(
 /// List available model IDs for a slot using either inline `apiKey` or saved
 /// `credentialId` (inline `apiKey` is redacted and never persisted here).
 #[tauri::command]
-#[allow(
-    clippy::needless_pass_by_value,
+#[expect(
     clippy::too_many_arguments,
     reason = "Tauri command macro injects arguments and tauri::State by value"
 )]
@@ -1153,10 +1052,6 @@ pub async fn list_ai_models(
 }
 
 #[tauri::command]
-#[allow(
-    clippy::needless_pass_by_value,
-    reason = "Tauri command macro injects arguments and tauri::State by value"
-)]
 pub async fn triage_all_messages(
     state: State<'_, AppState>,
     account_id: Option<String>,
@@ -1175,10 +1070,6 @@ pub async fn triage_all_messages(
 }
 
 #[tauri::command]
-#[allow(
-    clippy::needless_pass_by_value,
-    reason = "Tauri command macro injects arguments and tauri::State by value"
-)]
 pub async fn get_batch_triage_status(
     state: State<'_, AppState>,
 ) -> Result<BatchTriageStatusDto, String> {
@@ -1187,10 +1078,6 @@ pub async fn get_batch_triage_status(
 }
 
 #[tauri::command]
-#[allow(
-    clippy::needless_pass_by_value,
-    reason = "Tauri command macro injects arguments and tauri::State by value"
-)]
 pub async fn cancel_batch_triage(
     state: State<'_, AppState>,
 ) -> Result<CancelBatchTriageResponseDto, String> {
@@ -1199,10 +1086,6 @@ pub async fn cancel_batch_triage(
 }
 
 #[tauri::command]
-#[allow(
-    clippy::needless_pass_by_value,
-    reason = "Tauri command macro injects arguments and tauri::State by value"
-)]
 pub async fn get_laya_runtime_status(
     state: State<'_, AppState>,
 ) -> Result<LayaRuntimeStatusDto, String> {
@@ -1211,10 +1094,6 @@ pub async fn get_laya_runtime_status(
 }
 
 #[tauri::command]
-#[allow(
-    clippy::needless_pass_by_value,
-    reason = "Tauri command macro injects arguments and tauri::State by value"
-)]
 pub async fn download_laya_model(
     state: State<'_, AppState>,
     variant: Option<LayaModelVariant>,
@@ -1229,10 +1108,6 @@ pub async fn download_laya_model(
 }
 
 #[tauri::command]
-#[allow(
-    clippy::needless_pass_by_value,
-    reason = "Tauri command macro injects arguments and tauri::State by value"
-)]
 pub async fn cancel_laya_download(
     state: State<'_, AppState>,
 ) -> Result<CancelLayaDownloadResponseDto, String> {
@@ -1241,10 +1116,6 @@ pub async fn cancel_laya_download(
 }
 
 #[tauri::command]
-#[allow(
-    clippy::needless_pass_by_value,
-    reason = "Tauri command macro injects arguments and tauri::State by value"
-)]
 pub async fn delete_laya_model(
     state: State<'_, AppState>,
 ) -> Result<DeleteLayaModelResponseDto, String> {
@@ -1253,10 +1124,6 @@ pub async fn delete_laya_model(
 }
 
 #[tauri::command]
-#[allow(
-    clippy::needless_pass_by_value,
-    reason = "Tauri command macro injects arguments and tauri::State by value"
-)]
 pub async fn get_local_llm_runtime_status(
     state: State<'_, AppState>,
 ) -> Result<LocalLlmRuntimeStatusDto, String> {
@@ -1265,10 +1132,6 @@ pub async fn get_local_llm_runtime_status(
 }
 
 #[tauri::command]
-#[allow(
-    clippy::needless_pass_by_value,
-    reason = "Tauri command macro injects arguments and tauri::State by value"
-)]
 pub async fn download_local_llm(
     state: State<'_, AppState>,
     tier: Option<LocalLlmTier>,
@@ -1283,10 +1146,6 @@ pub async fn download_local_llm(
 }
 
 #[tauri::command]
-#[allow(
-    clippy::needless_pass_by_value,
-    reason = "Tauri command macro injects arguments and tauri::State by value"
-)]
 pub async fn cancel_local_llm_download(
     state: State<'_, AppState>,
 ) -> Result<CancelLocalLlmDownloadResponseDto, String> {
@@ -1295,10 +1154,6 @@ pub async fn cancel_local_llm_download(
 }
 
 #[tauri::command]
-#[allow(
-    clippy::needless_pass_by_value,
-    reason = "Tauri command macro injects arguments and tauri::State by value"
-)]
 pub async fn delete_local_llm(
     state: State<'_, AppState>,
     tier: Option<LocalLlmTier>,
@@ -1310,10 +1165,6 @@ pub async fn delete_local_llm(
 
 /// Probe an ACP agent CLI over JSON-RPC 2.0 `initialize` + `session/new`.
 #[tauri::command]
-#[allow(
-    clippy::needless_pass_by_value,
-    reason = "Tauri command macro injects arguments and tauri::State by value"
-)]
 pub async fn probe_acp_connection(
     state: State<'_, AppState>,
     config: Option<AcpConfigDto>,
@@ -1326,10 +1177,6 @@ pub async fn probe_acp_connection(
 /// Trigger Orca-style interactive ACP authentication (`methodId`, e.g.
 /// `oauth-personal` for `agy`).
 #[tauri::command]
-#[allow(
-    clippy::needless_pass_by_value,
-    reason = "Tauri command macro injects arguments and tauri::State by value"
-)]
 pub async fn authenticate_acp_agent(
     state: State<'_, AppState>,
     method_id: String,
@@ -1342,10 +1189,6 @@ pub async fn authenticate_acp_agent(
 
 /// Detect locally installed AI CLI tools and ACP agents via `ai-dock`.
 #[tauri::command]
-#[allow(
-    clippy::needless_pass_by_value,
-    reason = "Tauri command macro injects tauri::State by value"
-)]
 pub async fn detect_local_ai_tools(
     state: State<'_, AppState>,
 ) -> Result<DetectLocalAiToolsResponseDto, String> {
@@ -1359,10 +1202,6 @@ pub async fn detect_local_ai_tools(
 
 /// Discover selectable models advertised by an ACP agent during `session/new`.
 #[tauri::command]
-#[allow(
-    clippy::needless_pass_by_value,
-    reason = "Tauri command macro injects arguments and tauri::State by value"
-)]
 pub async fn list_acp_models(
     state: State<'_, AppState>,
     config: Option<AcpConfigDto>,
@@ -1374,10 +1213,6 @@ pub async fn list_acp_models(
 
 /// Dispatch a simulated email notification event to the configured ACP agent.
 #[tauri::command]
-#[allow(
-    clippy::needless_pass_by_value,
-    reason = "Tauri command macro injects arguments and tauri::State by value"
-)]
 pub async fn send_acp_test_event(
     state: State<'_, AppState>,
     config: Option<AcpConfigDto>,
@@ -1393,10 +1228,6 @@ pub async fn send_acp_test_event(
 
 /// Phase 3A Contract #4: `list_rules`.
 #[tauri::command]
-#[allow(
-    clippy::needless_pass_by_value,
-    reason = "Tauri command macro injects tauri::State<'_, AppState> by value"
-)]
 pub async fn list_rules(
     state: State<'_, AppState>,
 ) -> Result<RulesListResponseDto, String> {
@@ -1409,10 +1240,6 @@ pub async fn list_rules(
 /// Matches frontend `invoke('mark_message_triage', { messageId, categoryId,
 /// urgency?, scope, userNote? })`.
 #[tauri::command]
-#[allow(
-    clippy::needless_pass_by_value,
-    reason = "Tauri command macro injects arguments and tauri::State by value"
-)]
 pub async fn mark_message_triage(
     state: State<'_, AppState>,
     message_id: String,
@@ -1436,10 +1263,6 @@ pub async fn mark_message_triage(
 ///
 /// Matches frontend `invoke('delete_rule', { ruleId })`.
 #[tauri::command]
-#[allow(
-    clippy::needless_pass_by_value,
-    reason = "Tauri command macro injects arguments and tauri::State by value"
-)]
 pub async fn delete_rule(
     state: State<'_, AppState>,
     rule_id: String,
@@ -1450,10 +1273,6 @@ pub async fn delete_rule(
 
 /// Phase 3A Contract #7: `get_notification_policy`.
 #[tauri::command]
-#[allow(
-    clippy::needless_pass_by_value,
-    reason = "Tauri command macro injects tauri::State<'_, AppState> by value"
-)]
 pub async fn get_notification_policy(
     state: State<'_, AppState>,
 ) -> Result<NotificationPolicyDto, String> {
@@ -1467,8 +1286,7 @@ pub async fn get_notification_policy(
 /// digestIntervalMinutes, digestFixedTimes, quietHoursEnabled,
 /// quietHoursStart, quietHoursEnd, otpBypassQuietHours, otpBypassSilent })`.
 #[tauri::command]
-#[allow(
-    clippy::needless_pass_by_value,
+#[expect(
     clippy::too_many_arguments,
     reason = "Tauri v2 flat camelCase command signature matches frontend contract"
 )]
@@ -1500,7 +1318,7 @@ pub async fn save_notification_policy(
     .await
 }
 
-#[allow(
+#[expect(
     clippy::too_many_arguments,
     reason = "Matches Tauri v2 flat camelCase save_notification_policy arguments"
 )]
@@ -1536,10 +1354,6 @@ pub(crate) fn save_notification_policy_preserving_mode(
 ///
 /// Matches frontend `invoke('record_message_behavior', { messageId, action })`.
 #[tauri::command]
-#[allow(
-    clippy::needless_pass_by_value,
-    reason = "Tauri command macro injects tauri::State<'_, AppState> by value"
-)]
 pub async fn record_message_behavior(
     state: State<'_, AppState>,
     message_id: String,
@@ -1554,10 +1368,6 @@ pub async fn record_message_behavior(
 ///
 /// Matches frontend `invoke('get_analysis_stats', { windowDays? })`.
 #[tauri::command]
-#[allow(
-    clippy::needless_pass_by_value,
-    reason = "Tauri command macro injects tauri::State<'_, AppState> by value"
-)]
 pub async fn get_analysis_stats(
     state: State<'_, AppState>,
     window_days: Option<u32>,
@@ -1570,10 +1380,6 @@ pub async fn get_analysis_stats(
 ///
 /// Matches frontend `invoke('list_distillation_runs', { limit? })`.
 #[tauri::command]
-#[allow(
-    clippy::needless_pass_by_value,
-    reason = "Tauri command macro injects tauri::State<'_, AppState> by value"
-)]
 pub async fn list_distillation_runs(
     state: State<'_, AppState>,
     limit: Option<u32>,
@@ -1586,10 +1392,6 @@ pub async fn list_distillation_runs(
 ///
 /// Matches frontend `invoke('run_distillation', { tier, locale })`.
 #[tauri::command]
-#[allow(
-    clippy::needless_pass_by_value,
-    reason = "Tauri command macro injects tauri::State<'_, AppState> by value"
-)]
 pub async fn run_distillation(
     state: State<'_, AppState>,
     tier: DistillationTier,
@@ -1604,10 +1406,6 @@ pub async fn run_distillation(
 ///
 /// Matches frontend `invoke('rollback_distillation_run', { runId })`.
 #[tauri::command]
-#[allow(
-    clippy::needless_pass_by_value,
-    reason = "Tauri command macro injects tauri::State<'_, AppState> by value"
-)]
 pub async fn rollback_distillation_run(
     state: State<'_, AppState>,
     run_id: String,
@@ -1621,10 +1419,6 @@ pub async fn rollback_distillation_run(
 ///
 /// Matches frontend `invoke('update_user_profile_prompt', { promptText })`.
 #[tauri::command]
-#[allow(
-    clippy::needless_pass_by_value,
-    reason = "Tauri command macro injects tauri::State<'_, AppState> by value"
-)]
 pub async fn update_user_profile_prompt(
     state: State<'_, AppState>,
     prompt_text: String,
@@ -1640,8 +1434,7 @@ pub async fn update_user_profile_prompt(
 /// messageIds?, olderThanDays?, senderEmail?, unreadOnly?, readOnly?, action
 /// })`.
 #[tauri::command]
-#[allow(
-    clippy::needless_pass_by_value,
+#[expect(
     clippy::too_many_arguments,
     reason = "Tauri v2 flat camelCase command signature matches frontend contract"
 )]
@@ -1677,10 +1470,6 @@ pub async fn plan_cleanup(
 /// Matches frontend `invoke('execute_cleanup', { action, messageIds, reason?,
 /// urgentInteractive? })`.
 #[tauri::command]
-#[allow(
-    clippy::needless_pass_by_value,
-    reason = "Tauri command macro injects tauri::State<'_, AppState> by value"
-)]
 pub async fn execute_cleanup(
     state: State<'_, AppState>,
     action: CleanupAction,
@@ -1702,10 +1491,6 @@ pub async fn execute_cleanup(
 ///
 /// Matches frontend `invoke('resolve_approval_batch', { decisions })`.
 #[tauri::command]
-#[allow(
-    clippy::needless_pass_by_value,
-    reason = "Tauri command macro injects tauri::State<'_, AppState> by value"
-)]
 pub async fn resolve_approval_batch(
     state: State<'_, AppState>,
     decisions: Vec<ApprovalDecisionDto>,
@@ -1719,10 +1504,6 @@ pub async fn resolve_approval_batch(
 ///
 /// Matches frontend `invoke('unsubscribe_sender', { messageId })`.
 #[tauri::command]
-#[allow(
-    clippy::needless_pass_by_value,
-    reason = "Tauri command macro injects tauri::State<'_, AppState> by value"
-)]
 pub async fn unsubscribe_sender(
     state: State<'_, AppState>,
     message_id: String,
@@ -1733,10 +1514,6 @@ pub async fn unsubscribe_sender(
 
 /// Polish Sprint Contract #1: `get_folder_counts`.
 #[tauri::command]
-#[allow(
-    clippy::needless_pass_by_value,
-    reason = "Tauri command macro injects arguments and tauri::State by value"
-)]
 pub async fn get_folder_counts(
     state: State<'_, AppState>,
     account_id: Option<String>,
@@ -1750,10 +1527,6 @@ pub async fn get_folder_counts(
 
 /// Polish Sprint Contract #2: `set_message_starred`.
 #[tauri::command]
-#[allow(
-    clippy::needless_pass_by_value,
-    reason = "Tauri command macro injects arguments and tauri::State by value"
-)]
 pub async fn set_message_starred(
     state: State<'_, AppState>,
     message_ids: Vec<String>,
@@ -1769,10 +1542,6 @@ pub async fn set_message_starred(
 
 /// Polish Sprint Contract #3: `restore_messages`.
 #[tauri::command]
-#[allow(
-    clippy::needless_pass_by_value,
-    reason = "Tauri command macro injects arguments and tauri::State by value"
-)]
 pub async fn restore_messages(
     state: State<'_, AppState>,
     message_ids: Vec<String>,
@@ -1788,10 +1557,6 @@ pub async fn restore_messages(
 
 /// Polish Sprint Contract #4: `report_spam`.
 #[tauri::command]
-#[allow(
-    clippy::needless_pass_by_value,
-    reason = "Tauri command macro injects arguments and tauri::State by value"
-)]
 pub async fn report_spam(
     state: State<'_, AppState>,
     message_ids: Vec<String>,
@@ -1803,10 +1568,6 @@ pub async fn report_spam(
 
 /// Polish Sprint Contract #5: `mark_not_spam`.
 #[tauri::command]
-#[allow(
-    clippy::needless_pass_by_value,
-    reason = "Tauri command macro injects arguments and tauri::State by value"
-)]
 pub async fn mark_not_spam(
     state: State<'_, AppState>,
     message_ids: Vec<String>,
@@ -1818,8 +1579,7 @@ pub async fn mark_not_spam(
 
 /// Polish Sprint Contract #6: `test_account_connection`.
 #[tauri::command]
-#[allow(
-    clippy::needless_pass_by_value,
+#[expect(
     clippy::too_many_arguments,
     reason = "Tauri v2 flat camelCase command signature matches frontend contract"
 )]
@@ -1855,8 +1615,7 @@ pub async fn test_account_connection(
 
 /// Polish Sprint Contract #7: `start_oauth_login`.
 #[tauri::command]
-#[allow(
-    clippy::needless_pass_by_value,
+#[expect(
     clippy::too_many_arguments,
     reason = "Tauri v2 flat camelCase command signature matches frontend contract"
 )]
@@ -1889,10 +1648,6 @@ pub async fn start_oauth_login(
 }
 
 #[tauri::command]
-#[allow(
-    clippy::needless_pass_by_value,
-    reason = "Tauri command macro injects arguments and tauri::State by value"
-)]
 pub async fn cancel_oauth_login(
     state: State<'_, AppState>,
     session_id: String,
@@ -1902,11 +1657,7 @@ pub async fn cancel_oauth_login(
 }
 
 #[tauri::command]
-#[allow(
-    clippy::needless_pass_by_value,
-    reason = "Tauri command macro injects arguments and tauri::State by value"
-)]
-#[allow(
+#[expect(
     clippy::too_many_arguments,
     reason = "Tauri IPC command exposes optional account server overrides individually for camelCase frontend args"
 )]
@@ -1940,8 +1691,7 @@ pub async fn reauthorize_account(
 
 /// Update account display name, auth mode, server endpoints, and optional secret.
 #[tauri::command]
-#[allow(
-    clippy::needless_pass_by_value,
+#[expect(
     clippy::too_many_arguments,
     reason = "Tauri command macro injects arguments by value and exposes camelCase optional overrides"
 )]
@@ -1977,10 +1727,6 @@ pub async fn update_account(
 
 /// Polish Sprint Contract #8: `delete_account`.
 #[tauri::command]
-#[allow(
-    clippy::needless_pass_by_value,
-    reason = "Tauri command macro injects arguments and tauri::State by value"
-)]
 pub async fn delete_account(
     state: State<'_, AppState>,
     account_id: String,
@@ -1992,10 +1738,6 @@ pub async fn delete_account(
 /// Notification deep-link: atomically consume any pending navigation target
 /// recorded when the user clicked a system notification (cold-start / Zero-WebView).
 #[tauri::command]
-#[allow(
-    clippy::needless_pass_by_value,
-    reason = "Tauri command macro injects tauri::State<'_, AppState> by value"
-)]
 pub async fn consume_pending_notification_target(
     state: State<'_, AppState>,
 ) -> Result<Option<NotificationNavigationEvent>, String> {
@@ -2004,10 +1746,6 @@ pub async fn consume_pending_notification_target(
 
 /// Query current OS notification permission status for the permission guide.
 #[tauri::command]
-#[allow(
-    clippy::needless_pass_by_value,
-    reason = "Tauri command macro injects tauri::State<'_, AppState> by value"
-)]
 pub async fn get_os_notification_permission_status(
     state: State<'_, AppState>,
 ) -> Result<OsNotificationPermissionStatus, String> {
@@ -2027,10 +1765,6 @@ pub struct OpenOsNotificationSettingsResponseDto {
 /// Open host OS notification settings pane for Tuulik so disabled notifications
 /// can be re-enabled directly from the toast action button.
 #[tauri::command]
-#[allow(
-    clippy::needless_pass_by_value,
-    reason = "Tauri command macro injects tauri::State<'_, AppState> by value"
-)]
 pub async fn open_os_notification_settings(
     state: State<'_, AppState>,
 ) -> Result<OpenOsNotificationSettingsResponseDto, String> {
@@ -2047,10 +1781,6 @@ pub async fn open_os_notification_settings(
 
 /// Request OS notification permission once when `notDetermined`.
 #[tauri::command]
-#[allow(
-    clippy::needless_pass_by_value,
-    reason = "Tauri command macro injects tauri::State<'_, AppState> by value"
-)]
 pub async fn request_os_notification_permission(
     state: State<'_, AppState>,
 ) -> Result<OsNotificationPermissionStatus, String> {
@@ -2062,10 +1792,6 @@ pub async fn request_os_notification_permission(
 
 /// PR 0 contract entry: `send_quick_reply` (`JSO-442` / `JSO-445`).
 #[tauri::command]
-#[allow(
-    clippy::needless_pass_by_value,
-    reason = "Tauri command macro injects arguments and tauri::State by value"
-)]
 pub async fn send_quick_reply(
     state: State<'_, AppState>,
     parent_message_id: String,
@@ -2083,10 +1809,6 @@ pub async fn send_quick_reply(
 
 /// List saved compose drafts ordered by most recently updated first.
 #[tauri::command]
-#[allow(
-    clippy::needless_pass_by_value,
-    reason = "Tauri command macro injects arguments and tauri::State by value"
-)]
 pub async fn list_compose_drafts(
     state: State<'_, AppState>,
 ) -> Result<Vec<ComposeDraftDto>, String> {
@@ -2096,8 +1818,7 @@ pub async fn list_compose_drafts(
 
 /// Create or update a compose draft in `SQLite`.
 #[tauri::command]
-#[allow(
-    clippy::needless_pass_by_value,
+#[expect(
     clippy::too_many_arguments,
     reason = "Tauri command macro binds camelCase JSON parameters directly"
 )]
@@ -2130,10 +1851,6 @@ pub async fn save_compose_draft(
 
 /// Delete a compose draft by ID.
 #[tauri::command]
-#[allow(
-    clippy::needless_pass_by_value,
-    reason = "Tauri command macro injects arguments and tauri::State by value"
-)]
 pub async fn delete_compose_draft(
     state: State<'_, AppState>,
     draft_id: String,
@@ -2145,8 +1862,7 @@ pub async fn delete_compose_draft(
 
 /// Compose and deliver an HTML/plaintext email with optional attachments over SMTP.
 #[tauri::command]
-#[allow(
-    clippy::needless_pass_by_value,
+#[expect(
     clippy::too_many_arguments,
     reason = "Tauri command macro binds camelCase JSON parameters directly"
 )]
@@ -2179,10 +1895,6 @@ pub async fn send_mail(
 
 /// Download a message attachment from daemon cache or IMAP and save to `~/Downloads`.
 #[tauri::command]
-#[allow(
-    clippy::needless_pass_by_value,
-    reason = "Tauri command macro injects arguments and tauri::State by value"
-)]
 pub async fn download_message_attachment(
     state: State<'_, AppState>,
     message_id: String,
@@ -2275,10 +1987,6 @@ fn collision_free_download_path(
 
 /// PR 0 contract entry: `list_digest_batch_messages` (`JSO-442` / `JSO-444`).
 #[tauri::command]
-#[allow(
-    clippy::needless_pass_by_value,
-    reason = "Tauri command macro injects arguments and tauri::State by value"
-)]
 pub async fn list_digest_batch_messages(
     state: State<'_, AppState>,
     batch_id: String,
@@ -2290,10 +1998,6 @@ pub async fn list_digest_batch_messages(
 
 /// PR 0 contract entry: `get_outbound_reply` (`JSO-442` / `JSO-445`).
 #[tauri::command]
-#[allow(
-    clippy::needless_pass_by_value,
-    reason = "Tauri command macro injects arguments and tauri::State by value"
-)]
 pub async fn get_outbound_reply(
     state: State<'_, AppState>,
     reply_id: String,
@@ -2304,10 +2008,6 @@ pub async fn get_outbound_reply(
 
 /// Phase 4B Wave 2 (`JSO-393`): read persisted batched approval policy.
 #[tauri::command]
-#[allow(
-    clippy::needless_pass_by_value,
-    reason = "Tauri command macro injects tauri::State by value"
-)]
 pub async fn get_approval_policy(
     state: State<'_, AppState>,
 ) -> Result<ApprovalPolicyDto, String> {
@@ -2317,11 +2017,6 @@ pub async fn get_approval_policy(
 
 /// Phase 4B Wave 2 (`JSO-393`): save user-configurable batched approval policy.
 #[tauri::command]
-#[allow(
-    clippy::needless_pass_by_value,
-    clippy::too_many_arguments,
-    reason = "Tauri v2 flat camelCase command signature matches frontend contract"
-)]
 pub async fn save_approval_policy(
     state: State<'_, AppState>,
     review_windows: Vec<String>,
@@ -2347,10 +2042,6 @@ pub async fn save_approval_policy(
 /// wake queued before the `WebView` mounted (cold `--confirm-cleanup` or
 /// Zero-WebView reconstruction).
 #[tauri::command]
-#[allow(
-    clippy::needless_pass_by_value,
-    reason = "Tauri command macro injects tauri::State by value"
-)]
 pub async fn consume_pending_approval_review(
     state: State<'_, AppState>,
 ) -> Result<Option<ApprovalReviewWakePayload>, String> {
@@ -2359,10 +2050,6 @@ pub async fn consume_pending_approval_review(
 
 /// Phase 4B Wave 1 (`JSO-392`): list `audit_logs` entries.
 #[tauri::command]
-#[allow(
-    clippy::needless_pass_by_value,
-    reason = "Tauri command macro injects arguments and tauri::State by value"
-)]
 pub async fn list_audit_logs(
     state: State<'_, AppState>,
     actor: Option<String>,
@@ -2383,10 +2070,6 @@ pub async fn list_audit_logs(
 /// Phase 4B Wave 1 (`JSO-392`): atomically undo an audited L2 MCP action by
 /// `undoToken`.
 #[tauri::command]
-#[allow(
-    clippy::needless_pass_by_value,
-    reason = "Tauri command macro injects arguments and tauri::State by value"
-)]
 pub async fn undo_audit_action(
     state: State<'_, AppState>,
     undo_token: String,
@@ -2401,10 +2084,6 @@ pub async fn undo_audit_action(
 /// and triggers the sanitized 3-second auto-dismiss confirmation notice (or
 /// signals an in-app fallback toast).
 #[tauri::command]
-#[allow(
-    clippy::needless_pass_by_value,
-    reason = "Tauri command macro injects arguments and tauri::State by value"
-)]
 pub async fn copy_message_otp(
     state: State<'_, AppState>,
     message_id: String,

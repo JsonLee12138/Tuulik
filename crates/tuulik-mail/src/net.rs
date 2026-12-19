@@ -425,17 +425,16 @@ fn percent_decode_utf8(input: &str) -> String {
     let bytes = input.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%'
-            && i + 2 < bytes.len()
-            && let (Some(hi), Some(lo)) =
-                (hex_nibble(bytes[i + 1]), hex_nibble(bytes[i + 2]))
+    while let Some(&b) = bytes.get(i) {
+        if b == b'%'
+            && let (Some(&b1), Some(&b2)) = (bytes.get(i + 1), bytes.get(i + 2))
+            && let (Some(hi), Some(lo)) = (hex_nibble(b1), hex_nibble(b2))
         {
             out.push((hi << 4) | lo);
             i += 3;
             continue;
         }
-        out.push(bytes[i]);
+        out.push(b);
         i += 1;
     }
     String::from_utf8_lossy(&out).into_owned()
@@ -514,7 +513,8 @@ pub(crate) fn should_bypass_proxy(
         } else if target == suffix
             || (target.len() > suffix.len()
                 && target.ends_with(suffix)
-                && target.as_bytes()[target.len() - suffix.len() - 1] == b'.')
+                && target.as_bytes().get(target.len() - suffix.len() - 1)
+                    == Some(&b'.'))
         {
             return true;
         }
@@ -943,10 +943,17 @@ where
                     .to_owned(),
             )));
         }
-        buf.extend_from_slice(&read_slice[..n]);
+        let Some(chunk) = read_slice.get(..n) else {
+            return Err(DialError::permanent(MailError::Protocol(
+                "HTTP proxy reader returned byte count exceeding buffer"
+                    .to_owned(),
+            )));
+        };
+        buf.extend_from_slice(chunk);
         if let Some(split) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+            let header_bytes = buf.get(..split).unwrap_or(&buf);
             let header_str =
-                std::str::from_utf8(&buf[..split]).map_err(|_| {
+                std::str::from_utf8(header_bytes).map_err(|_| {
                     DialError::permanent(MailError::Protocol(
                         "non-UTF-8 HTTP proxy CONNECT response headers"
                             .to_owned(),
@@ -2069,7 +2076,7 @@ pub(crate) struct SmtpReply {
 }
 
 impl SmtpReply {
-    pub fn joined_text(&self) -> String {
+    pub(crate) fn joined_text(&self) -> String {
         self.lines.join(" ")
     }
 }
@@ -2127,8 +2134,10 @@ pub(crate) async fn read_smtp_reply<S: AsyncRead + Unpin>(
             raw.pop();
         }
         let line = String::from_utf8_lossy(&raw).into_owned();
-        if line.len() < 3
-            || !line.as_bytes()[..3].iter().all(u8::is_ascii_digit)
+        if !line
+            .as_bytes()
+            .get(..3)
+            .is_some_and(|prefix| prefix.iter().all(u8::is_ascii_digit))
         {
             return Err(DialError::permanent(MailError::Protocol(format!(
                 "malformed SMTP reply line `{line}`"
@@ -2687,7 +2696,8 @@ pub(crate) mod tests {
         0x36, 0x33, 0x6e, 0x86, 0xcb, 0xcb,
     ];
 
-    pub fn test_tls_acceptor_and_connector() -> (TlsAcceptor, TlsConnector) {
+    pub(crate) fn test_tls_acceptor_and_connector()
+    -> (TlsAcceptor, TlsConnector) {
         let provider = Arc::new(rustls::crypto::ring::default_provider());
         let ca_cert = CertificateDer::from(TEST_CA_DER.to_vec());
         let leaf_cert = CertificateDer::from(TEST_CERT_DER.to_vec());

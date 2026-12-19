@@ -127,7 +127,8 @@ fn read_holder_pid(
     if file.seek(SeekFrom::Start(0)).is_ok()
         && let Ok(n) = file.read(&mut buf)
         && n > 0
-        && let Some(pid) = parse_pid_line(&String::from_utf8_lossy(&buf[..n]))
+        && let Some(slice) = buf.get(..n)
+        && let Some(pid) = parse_pid_line(&String::from_utf8_lossy(slice))
     {
         return Some(pid);
     }

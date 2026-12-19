@@ -321,7 +321,7 @@ fn slice_around_match_utf8_safe(
     if start > 0 {
         out.push('…');
     }
-    for &ch in &chars[start..end] {
+    for &ch in chars.get(start..end)? {
         if ch == '\r' || ch == '\n' {
             out.push(' ');
         } else {

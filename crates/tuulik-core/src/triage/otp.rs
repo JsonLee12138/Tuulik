@@ -217,13 +217,16 @@ fn scan_digit_candidates(text: &str) -> Vec<DigitCandidate> {
     let mut out = Vec::new();
     let mut i = 0;
 
-    while i < bytes.len() {
-        if !bytes[i].is_ascii_digit() {
+    while let Some(&b) = bytes.get(i) {
+        if !b.is_ascii_digit() {
             i += 1;
             continue;
         }
         let start = i;
-        while i < bytes.len() && bytes[i].is_ascii_digit() {
+        while let Some(&cur) = bytes.get(i) {
+            if !cur.is_ascii_digit() {
+                break;
+            }
             i += 1;
         }
         let end = i;
@@ -234,18 +237,22 @@ fn scan_digit_candidates(text: &str) -> Vec<DigitCandidate> {
         // Reject if immediately adjacent to ASCII alphabetic or underscore
         // (e.g. `abc12345`, `123456px`, `v2026`).
         let prev_is_ascii_alpha = start > 0
-            && (bytes[start - 1].is_ascii_alphabetic()
-                || bytes[start - 1] == b'_');
-        let next_is_ascii_alpha = end < bytes.len()
-            && (bytes[end].is_ascii_alphabetic() || bytes[end] == b'_');
+            && bytes
+                .get(start - 1)
+                .is_some_and(|&ch| ch.is_ascii_alphabetic() || ch == b'_');
+        let next_is_ascii_alpha = bytes
+            .get(end)
+            .is_some_and(|&ch| ch.is_ascii_alphabetic() || ch == b'_');
         if prev_is_ascii_alpha || next_is_ascii_alpha {
             continue;
         }
-        out.push(DigitCandidate {
-            digits: text[start..end].to_owned(),
-            byte_start: start,
-            byte_end: end,
-        });
+        if let Some(digits) = text.get(start..end) {
+            out.push(DigitCandidate {
+                digits: digits.to_owned(),
+                byte_start: start,
+                byte_end: end,
+            });
+        }
     }
     out
 }

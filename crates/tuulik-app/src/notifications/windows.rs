@@ -4,7 +4,7 @@
 //! typed event callback and strict XML entity escaping. Degrades cleanly without
 //! panicking when COM/AUMID/Toast services are unavailable.
 
-#![allow(
+#![expect(
     unsafe_code,
     reason = "Win32 COM initialization and AUMID process association require unsafe FFI"
 )]

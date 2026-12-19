@@ -31,7 +31,7 @@ fn windows_aumid_subkey() -> String {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct NotificationIconEnv {
+pub(crate) struct NotificationIconEnv {
     pub os: DesktopOs,
     pub app_data_dir: Option<PathBuf>,
     pub current_exe: Option<PathBuf>,
@@ -42,7 +42,7 @@ pub struct NotificationIconEnv {
 }
 
 impl NotificationIconEnv {
-    pub fn current() -> Self {
+    pub(crate) fn current() -> Self {
         #[cfg(target_os = "macos")]
         let bundle_id = super::macos::current_bundle_identifier();
         #[cfg(not(target_os = "macos"))]
@@ -75,18 +75,18 @@ impl Default for NotificationIconEnv {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct IconCommandOutput {
+pub(crate) struct IconCommandOutput {
     pub status_code: i32,
     pub stderr: String,
 }
 
 impl IconCommandOutput {
-    pub const fn success(&self) -> bool {
+    pub(crate) const fn success(&self) -> bool {
         self.status_code == 0
     }
 }
 
-pub trait IconCommandRunner {
+pub(crate) trait IconCommandRunner {
     fn run(
         &self,
         program: &Path,
@@ -95,7 +95,7 @@ pub trait IconCommandRunner {
 }
 
 #[derive(Clone, Copy, Debug, Default)]
-pub struct OsIconCommandRunner;
+pub(crate) struct OsIconCommandRunner;
 
 impl IconCommandRunner for OsIconCommandRunner {
     fn run(
@@ -123,7 +123,7 @@ impl IconCommandRunner for OsIconCommandRunner {
     }
 }
 
-pub trait WindowsRegistryWriter {
+pub(crate) trait WindowsRegistryWriter {
     fn write_hkcu_sz_values(
         &self,
         subkey: &str,
@@ -132,10 +132,10 @@ pub trait WindowsRegistryWriter {
 }
 
 #[derive(Clone, Copy, Debug, Default)]
-pub struct OsWindowsRegistryWriter;
+pub(crate) struct OsWindowsRegistryWriter;
 
 #[cfg(target_os = "windows")]
-#[allow(
+#[expect(
     unsafe_code,
     reason = "Win32 HKCU AppUserModelId registry registration uses Win32_System_Registry FFI"
 )]
@@ -247,7 +247,7 @@ pub fn sync_notification_icon() -> io::Result<bool> {
     )
 }
 
-pub fn sync_notification_icon_with_env(
+pub(crate) fn sync_notification_icon_with_env(
     env: &NotificationIconEnv,
     runner: &dyn IconCommandRunner,
     registry: &dyn WindowsRegistryWriter,
@@ -462,7 +462,7 @@ fn resolve_macos_app_bundle(exe: &Path) -> Option<PathBuf> {
 fn sha256_prefix16(bytes: &[u8]) -> String {
     let digest = Sha256::digest(bytes);
     let mut hex = String::with_capacity(16);
-    for byte in &digest[..8] {
+    for byte in digest.iter().take(8) {
         let _ = write!(hex, "{byte:02x}");
     }
     hex

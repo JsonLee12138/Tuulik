@@ -6,7 +6,7 @@
 //! `cargo run` / `cargo test` binaries never abort with
 //! `NSInternalInconsistencyException`.
 
-#![allow(
+#![expect(
     unsafe_code,
     reason = "objc2 define_class!, UNUserNotificationCenterDelegate, and NSApplication foreground APIs require FFI"
 )]
@@ -383,7 +383,7 @@ pub(super) fn activate_ns_application() {
     if let Some(mtm) = MainThreadMarker::new() {
         let app = NSApplication::sharedApplication(mtm);
         let _ = app.setActivationPolicy(NSApplicationActivationPolicy::Regular);
-        #[allow(
+        #[expect(
             deprecated,
             reason = "activateIgnoringOtherApps guarantees bringing Tuulik above other apps on click across macOS versions"
         )]

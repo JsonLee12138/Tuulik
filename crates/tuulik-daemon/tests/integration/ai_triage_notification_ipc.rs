@@ -28,7 +28,10 @@ fn spawn_blocking_mock_ai_server(expected_bearer: &'static str) -> String {
             let Ok(n) = stream.read(&mut buf) else {
                 continue;
             };
-            let req = String::from_utf8_lossy(&buf[..n]);
+            let Some(chunk) = buf.get(..n) else {
+                continue;
+            };
+            let req = String::from_utf8_lossy(chunk);
             let first = req.lines().next().unwrap_or("");
             let path = first.split_whitespace().nth(1).unwrap_or("/");
             let (status, content_type, body) = if path == "/v1/models" {

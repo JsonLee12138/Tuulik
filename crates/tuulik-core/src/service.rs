@@ -139,7 +139,10 @@ impl TuulikService {
     /// [`BatchedApprovalPolicy::default()`] so existing `SQLite`
     /// `approval_policy` settings remain the single source of truth across
     /// restarts while deterministic unit tests can inject custom policies.
-    #[allow(clippy::needless_pass_by_value)]
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "constructor accepts owned BatchedApprovalPolicy matching public service API"
+    )]
     pub fn new(
         storage: Storage,
         adapters: PlatformAdapters,
@@ -2658,7 +2661,10 @@ impl TuulikService {
     }
 
     /// Directly enqueue an idempotent mutation batch into `mutation_queue`.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "public idempotent enqueue mirrors mutation_queue fields explicitly"
+    )]
     pub fn enqueue_mutation_idempotent(
         &self,
         idempotency_key: &str,

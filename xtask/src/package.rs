@@ -39,13 +39,13 @@ subcommands:
 
 /// Target release CPU architecture.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Arch {
+pub(crate) enum Arch {
     X86_64,
     Aarch64,
 }
 
 impl Arch {
-    pub fn parse(value: &str) -> Result<Self, String> {
+    pub(crate) fn parse(value: &str) -> Result<Self, String> {
         match value.trim() {
             "x86_64" => Ok(Self::X86_64),
             "aarch64" => Ok(Self::Aarch64),
@@ -55,21 +55,21 @@ impl Arch {
         }
     }
 
-    pub const fn as_str(self) -> &'static str {
+    pub(crate) const fn as_str(self) -> &'static str {
         match self {
             Self::X86_64 => "x86_64",
             Self::Aarch64 => "aarch64",
         }
     }
 
-    pub const fn nfpm_arch(self) -> &'static str {
+    pub(crate) const fn nfpm_arch(self) -> &'static str {
         match self {
             Self::X86_64 => "amd64",
             Self::Aarch64 => "arm64",
         }
     }
 
-    pub const fn inno_arch(self) -> &'static str {
+    pub(crate) const fn inno_arch(self) -> &'static str {
         match self {
             Self::X86_64 => "x64compatible",
             Self::Aarch64 => "arm64",
@@ -78,7 +78,7 @@ impl Arch {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LinuxStageOptions {
+pub(crate) struct LinuxStageOptions {
     pub channel: BundleChannel,
     pub arch: Arch,
     pub out: PathBuf,
@@ -87,7 +87,7 @@ pub struct LinuxStageOptions {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct WindowsStageOptions {
+pub(crate) struct WindowsStageOptions {
     pub channel: BundleChannel,
     pub arch: Arch,
     pub out: PathBuf,
@@ -96,13 +96,13 @@ pub struct WindowsStageOptions {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ManifestChannel {
+pub(crate) enum ManifestChannel {
     Stable,
     Beta,
 }
 
 impl ManifestChannel {
-    pub fn parse(value: &str) -> Result<Self, String> {
+    pub(crate) fn parse(value: &str) -> Result<Self, String> {
         match value.trim() {
             "stable" => Ok(Self::Stable),
             "beta" => Ok(Self::Beta),
@@ -112,7 +112,7 @@ impl ManifestChannel {
         }
     }
 
-    pub const fn as_str(self) -> &'static str {
+    pub(crate) const fn as_str(self) -> &'static str {
         match self {
             Self::Stable => "stable",
             Self::Beta => "beta",
@@ -121,7 +121,7 @@ impl ManifestChannel {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ManifestOptions {
+pub(crate) struct ManifestOptions {
     pub version: String,
     pub tag: String,
     pub channel: ManifestChannel,
@@ -134,7 +134,7 @@ pub struct ManifestOptions {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct ManifestAsset {
+pub(crate) struct ManifestAsset {
     pub filename: String,
     pub path: String,
     pub fallback_url: String,
@@ -143,7 +143,7 @@ pub struct ManifestAsset {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct ReleaseManifest {
+pub(crate) struct ReleaseManifest {
     pub schema_version: u32,
     pub version: String,
     pub tag: String,
@@ -201,7 +201,7 @@ const fn windows_channel_guids(channel: BundleChannel) -> WindowsChannelGuids {
     }
 }
 
-pub fn package(args: &[String]) -> Result<(), String> {
+pub(crate) fn package(args: &[String]) -> Result<(), String> {
     if args
         .first()
         .is_some_and(|a| matches!(a.as_str(), "-h" | "--help" | "help"))
@@ -405,7 +405,7 @@ fn parse_manifest(args: &[String]) -> Result<ManifestOptions, String> {
 }
 
 /// Signs raw manifest UTF-8 bytes with a base64-encoded 32-byte Ed25519 seed.
-pub fn sign_manifest_bytes(
+pub(crate) fn sign_manifest_bytes(
     bytes: &[u8],
     seed_b64: &str,
 ) -> Result<String, String> {
@@ -425,7 +425,7 @@ pub fn sign_manifest_bytes(
 
 /// Verifies raw manifest UTF-8 bytes against a base64 signature and public key.
 #[cfg(test)]
-pub fn verify_manifest_bytes(
+pub(crate) fn verify_manifest_bytes(
     bytes: &[u8],
     sig_b64: &str,
     pub_b64: &str,
@@ -461,7 +461,7 @@ pub fn verify_manifest_bytes(
 
 /// Builds `manifest.json`, writes it to `opts.out`, and optionally signs it
 /// using the environment variable specified in `opts.sign_key_env`.
-pub fn build_and_write_manifest(
+pub(crate) fn build_and_write_manifest(
     opts: &ManifestOptions,
 ) -> Result<ReleaseManifest, String> {
     let env_seed = match &opts.sign_key_env {
@@ -476,7 +476,7 @@ pub fn build_and_write_manifest(
 
 /// Builds and writes `manifest.json`, writing `<out>.sig` when `signing_seed`
 /// is `Some`.
-pub fn build_manifest_with_signing_key(
+pub(crate) fn build_manifest_with_signing_key(
     opts: &ManifestOptions,
     signing_seed: Option<&str>,
 ) -> Result<ReleaseManifest, String> {
@@ -713,7 +713,7 @@ fn parse_sha256sums_map(
 }
 
 /// Normalizes a `SemVer` version string into an MSI `Major.Minor.Patch` string.
-pub fn normalize_msi_version(version: &str) -> Result<String, String> {
+pub(crate) fn normalize_msi_version(version: &str) -> Result<String, String> {
     let trimmed = version.trim();
     if trimmed.is_empty() {
         return Err("MSI version cannot be empty".to_owned());
@@ -741,18 +741,28 @@ pub fn normalize_msi_version(version: &str) -> Result<String, String> {
             }
             Ok(val)
         };
-    let major = parse_part(parts[0], 255, "major")?;
-    let minor = parse_part(parts[1], 255, "minor")?;
-    let patch = if parts.len() == 3 {
-        parse_part(parts[2], 65535, "patch")?
-    } else {
-        0
+    let (major, minor, patch) = match parts.as_slice() {
+        [maj, min] => (
+            parse_part(maj, 255, "major")?,
+            parse_part(min, 255, "minor")?,
+            0,
+        ),
+        [maj, min, pat] => (
+            parse_part(maj, 255, "major")?,
+            parse_part(min, 255, "minor")?,
+            parse_part(pat, 65535, "patch")?,
+        ),
+        _ => {
+            return Err(format!(
+                "invalid MSI version `{version}` (expected 2 or 3 components)"
+            ));
+        }
     };
     Ok(format!("{major}.{minor}.{patch}"))
 }
 
 /// Normalizes a `SemVer` string for `nfpm` so prerelease hyphens become `~`.
-pub fn normalize_nfpm_version(version: &str) -> Result<String, String> {
+pub(crate) fn normalize_nfpm_version(version: &str) -> Result<String, String> {
     let trimmed = version.trim();
     if trimmed.is_empty() || trimmed.chars().any(char::is_whitespace) {
         return Err(format!("invalid package version `{version}`"));
@@ -771,7 +781,7 @@ fn require_binary(bin_dir: &Path, filename: &str) -> Result<PathBuf, String> {
     Ok(path)
 }
 
-pub fn stage_linux(opts: &LinuxStageOptions) -> Result<(), String> {
+pub(crate) fn stage_linux(opts: &LinuxStageOptions) -> Result<(), String> {
     let root = workspace_root()?;
     let raw_bin_dir = opts
         .bin_dir
@@ -940,7 +950,7 @@ pub fn stage_linux(opts: &LinuxStageOptions) -> Result<(), String> {
     Ok(())
 }
 
-pub fn stage_windows(opts: &WindowsStageOptions) -> Result<(), String> {
+pub(crate) fn stage_windows(opts: &WindowsStageOptions) -> Result<(), String> {
     let root = workspace_root()?;
     let msi_version = normalize_msi_version(&opts.version)?;
     let raw_bin_dir = opts
@@ -1060,7 +1070,7 @@ fn collect_artifact_files(
 /// Generate `SHA256SUMS` (and per-file `.sha256` sidecars) in lexicographic
 /// order, rejecting empty artifact directories, then immediately run reverse
 /// integrity verification via [`verify_checksums`].
-pub fn generate_and_verify_checksums(
+pub(crate) fn generate_and_verify_checksums(
     dir: &Path,
 ) -> Result<Vec<(String, String)>, String> {
     let files = collect_artifact_files(dir)?;
@@ -1088,7 +1098,7 @@ pub fn generate_and_verify_checksums(
 
 /// Verify every entry in `SHA256SUMS` against the artifact files on disk and
 /// confirm complete bidirectional coverage.
-pub fn verify_checksums(dir: &Path) -> Result<(), String> {
+pub(crate) fn verify_checksums(dir: &Path) -> Result<(), String> {
     let sums_path = dir.join("SHA256SUMS");
     let raw = fs::read_to_string(&sums_path).map_err(|err| {
         format!("cannot read `{}`: {err}", sums_path.display())
@@ -1172,7 +1182,13 @@ fn sha256_file(path: &Path) -> Result<String, String> {
         if read == 0 {
             break;
         }
-        hasher.update(&buf[..read]);
+        let Some(chunk) = buf.get(..read) else {
+            return Err(format!(
+                "reader returned byte count exceeding buffer for `{}`",
+                path.display()
+            ));
+        };
+        hasher.update(chunk);
     }
     let digest = hasher.finalize();
     let mut hex = String::with_capacity(digest.len() * 2);
@@ -1277,7 +1293,7 @@ fn set_executable(path: &Path) -> Result<(), String> {
 }
 
 #[cfg(not(unix))]
-#[allow(clippy::unnecessary_wraps, reason = "matches unix signature")]
+#[expect(clippy::unnecessary_wraps, reason = "matches unix signature")]
 const fn set_executable(_path: &Path) -> Result<(), String> {
     Ok(())
 }

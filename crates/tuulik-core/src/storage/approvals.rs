@@ -470,7 +470,7 @@ impl Storage {
     }
 }
 
-pub fn get_approval_policy_on_conn(
+pub(crate) fn get_approval_policy_on_conn(
     conn: &Connection,
 ) -> Result<ApprovalPolicyDto, CoreError> {
     let row = conn
@@ -529,7 +529,7 @@ pub fn get_approval_policy_on_conn(
     Ok(row.unwrap_or_default())
 }
 
-pub fn expire_stale_approvals_tx(
+pub(crate) fn expire_stale_approvals_tx(
     tx: &Transaction<'_>,
     now_secs: i64,
 ) -> Result<Vec<String>, CoreError> {

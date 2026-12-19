@@ -172,10 +172,10 @@ impl RunningServer {
     fn stop(&mut self) {
         self.stop_flag.store(true, Ordering::Release);
         // Nudge blocking accept() with a quick loopback connect.
-        let _ = TcpStream::connect_timeout(
-            &LAYA_LISTEN_ADDR.parse().expect("valid loopback addr"),
-            Duration::from_millis(100),
-        );
+        if let Ok(addr) = LAYA_LISTEN_ADDR.parse() {
+            let _ =
+                TcpStream::connect_timeout(&addr, Duration::from_millis(100));
+        }
         if let Some(handle) = self.join_handle.take() {
             let _ = handle.join();
         }
@@ -756,7 +756,10 @@ impl LayaManager {
         Ok(())
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "download stream helper passes destination, checksum, and progress bounds explicitly"
+    )]
     fn stream_download_with_fallbacks(
         &self,
         urls: &[String],
@@ -805,7 +808,10 @@ impl LayaManager {
         Err(format!("下载阶段 `{stage}` 失败：{last_err}"))
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "download stream helper passes destination, checksum, and progress bounds explicitly"
+    )]
     fn stream_download(
         &self,
         url: &str,
@@ -857,22 +863,21 @@ impl LayaManager {
             if n == 0 {
                 break;
             }
-            file.write_all(&buf[..n]).map_err(|err| {
+            let Some(chunk) = buf.get(..n) else {
+                let _ = fs::remove_file(&part_path);
+                return Err("下载读取长度超出缓冲区".to_owned());
+            };
+            file.write_all(chunk).map_err(|err| {
                 let _ = fs::remove_file(&part_path);
                 format!("写入本地文件失败: {err}")
             })?;
-            hasher.update(&buf[..n]);
+            hasher.update(chunk);
             downloaded =
                 downloaded.saturating_add(u64::try_from(n).unwrap_or(0));
 
             if let Some(tot) = total.filter(|&v| v > 0) {
                 let span = f64::from(pct_end.saturating_sub(pct_start));
-                #[allow(clippy::cast_precision_loss)]
                 let frac = (downloaded as f64 / tot as f64).clamp(0.0, 1.0);
-                #[allow(
-                    clippy::cast_possible_truncation,
-                    clippy::cast_sign_loss
-                )]
                 let pct = pct_start.saturating_add((span * frac).round() as u8);
                 if pct > last_pct {
                     last_pct = pct;
@@ -921,7 +926,13 @@ fn verify_file_sha256(path: &Path, expected: &str) -> bool {
     loop {
         match file.read(&mut buf) {
             Ok(0) => break,
-            Ok(n) => hasher.update(&buf[..n]),
+            Ok(n) => {
+                if let Some(chunk) = buf.get(..n) {
+                    hasher.update(chunk);
+                } else {
+                    return false;
+                }
+            }
             Err(_) => return false,
         }
     }

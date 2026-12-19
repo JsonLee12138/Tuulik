@@ -955,7 +955,7 @@ async fn list_ai_cli_models(
 }
 
 #[cfg(not(feature = "ai-cli"))]
-#[allow(
+#[expect(
     clippy::unused_async,
     reason = "matches async signature of the `ai-cli` feature implementation"
 )]
@@ -971,7 +971,7 @@ async fn list_ai_cli_models(
 }
 
 #[cfg(not(feature = "ai-cli"))]
-#[allow(
+#[expect(
     clippy::unused_async,
     reason = "matches async signature of the `ai-cli` feature implementation"
 )]

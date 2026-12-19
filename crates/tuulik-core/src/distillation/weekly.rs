@@ -519,8 +519,10 @@ fn compact_correction_memory_tx(
             continue;
         }
         sort_memories_by_value(&mut group);
-        let rep = &group[0];
-        let dup_count = group.len() - 1;
+        let Some((rep, dups)) = group.split_first() else {
+            continue;
+        };
+        let dup_count = dups.len();
         let new_weight =
             0.25_f64.mul_add(dup_count as f64, rep.weight).min(5.0_f64);
         if (new_weight - rep.weight).abs() > f64::EPSILON {
@@ -532,7 +534,7 @@ fn compact_correction_memory_tx(
                 params![rep.id, new_weight],
             )?;
         }
-        for dup in &group[1..] {
+        for dup in dups {
             tx.execute(
                 "UPDATE correction_memory
                  SET active = 0, compacted_into_id = ?2
@@ -570,8 +572,12 @@ fn compact_correction_memory_tx(
                 continue;
             }
             sort_memories_by_value(&mut group);
-            let rep_id = group[0].id.clone();
-            for dup in group.into_iter().skip(1) {
+            let mut iter = group.into_iter();
+            let Some(rep) = iter.next() else {
+                continue;
+            };
+            let rep_id = rep.id;
+            for dup in iter {
                 if excess == 0 {
                     break;
                 }

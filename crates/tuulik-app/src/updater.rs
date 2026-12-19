@@ -294,7 +294,13 @@ fn sha256_file(path: &Path) -> io::Result<[u8; 32]> {
         if read == 0 {
             break;
         }
-        hasher.update(&buf[..read]);
+        let Some(chunk) = buf.get(..read) else {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "reader returned byte count exceeding buffer",
+            ));
+        };
+        hasher.update(chunk);
     }
     Ok(hasher.finalize().into())
 }

@@ -3,6 +3,11 @@
 //! `GenerativeSlot` (`OpenAI` / Anthropic / `OpenAI`-compatible / Ollama / `ai-cli`),
 //! `probe_ai_slot` benchmark + credential redaction, and bounded L2 prompt builder.
 
+#![expect(
+    clippy::expect_used,
+    reason = "clippy.toml allow-expect-in-tests does not cover non-#[test] helpers in integration test crates"
+)]
+
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -65,15 +70,20 @@ where
                     if n == 0 {
                         return;
                     }
-                    raw.extend_from_slice(&buf[..n]);
+                    let Some(chunk) = buf.get(..n) else {
+                        return;
+                    };
+                    raw.extend_from_slice(chunk);
                     if let Some(pos) =
                         raw.windows(4).position(|w| w == b"\r\n\r\n")
                     {
                         break pos;
                     }
                 };
-                let head =
-                    String::from_utf8_lossy(&raw[..header_end]).into_owned();
+                let head = String::from_utf8_lossy(
+                    raw.get(..header_end).unwrap_or(&raw),
+                )
+                .into_owned();
                 let mut lines = head.lines();
                 let first = lines.next().unwrap_or("");
                 let mut parts = first.split_whitespace();
@@ -94,10 +104,15 @@ where
                     if n == 0 {
                         break;
                     }
-                    raw.extend_from_slice(&buf[..n]);
+                    let Some(chunk) = buf.get(..n) else {
+                        return;
+                    };
+                    raw.extend_from_slice(chunk);
                 }
-                let body_str = String::from_utf8_lossy(&raw[header_end + 4..])
-                    .into_owned();
+                let body_str = String::from_utf8_lossy(
+                    raw.get(header_end + 4..).unwrap_or(b""),
+                )
+                .into_owned();
 
                 let (status, resp_body, extra_headers) =
                     h(&method, &path, &head);

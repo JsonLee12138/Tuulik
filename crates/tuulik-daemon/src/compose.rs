@@ -101,11 +101,7 @@ async fn send_mail_async(
     let first_rcpt = built.rcpt_to_list.first().cloned().ok_or_else(|| {
         CoreError::InvalidInput("missing recipient".to_owned())
     })?;
-    let extra_rcpts = if built.rcpt_to_list.len() > 1 {
-        &built.rcpt_to_list[1..]
-    } else {
-        &[]
-    };
+    let extra_rcpts = built.rcpt_to_list.get(1..).unwrap_or(&[]);
 
     let smtp_req = SmtpSendRequest {
         host: account.smtp_host.clone(),

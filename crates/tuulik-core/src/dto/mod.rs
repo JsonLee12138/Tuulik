@@ -134,24 +134,47 @@ pub mod rfc3339_unix_secs {
         }
         let bytes = s.as_bytes();
         // Minimum: `YYYY-MM-DDTHH:MM:SSZ` (20 bytes)
+        let Some((fixed, mut tz_part)) = s.split_at_checked(19) else {
+            return Err("invalid RFC-3339 timestamp length");
+        };
         if bytes.len() < 20 {
             return Err("invalid RFC-3339 timestamp length");
         }
-        if bytes[4] != b'-'
-            || bytes[7] != b'-'
-            || !matches!(bytes[10], b'T' | b't')
-            || bytes[13] != b':'
-            || bytes[16] != b':'
+        if bytes.get(4) != Some(&b'-')
+            || bytes.get(7) != Some(&b'-')
+            || !matches!(bytes.get(10), Some(b'T' | b't'))
+            || bytes.get(13) != Some(&b':')
+            || bytes.get(16) != Some(&b':')
         {
             return Err("invalid RFC-3339 separator format");
         }
 
-        let year = parse_digits(&s[0..4])?;
-        let month = parse_digits(&s[5..7])?;
-        let day = parse_digits(&s[8..10])?;
-        let hour = parse_digits(&s[11..13])?;
-        let minute = parse_digits(&s[14..16])?;
-        let second = parse_digits(&s[17..19])?;
+        let year = parse_digits(
+            fixed.get(0..4).ok_or("invalid RFC-3339 timestamp length")?,
+        )?;
+        let month = parse_digits(
+            fixed.get(5..7).ok_or("invalid RFC-3339 timestamp length")?,
+        )?;
+        let day = parse_digits(
+            fixed
+                .get(8..10)
+                .ok_or("invalid RFC-3339 timestamp length")?,
+        )?;
+        let hour = parse_digits(
+            fixed
+                .get(11..13)
+                .ok_or("invalid RFC-3339 timestamp length")?,
+        )?;
+        let minute = parse_digits(
+            fixed
+                .get(14..16)
+                .ok_or("invalid RFC-3339 timestamp length")?,
+        )?;
+        let second = parse_digits(
+            fixed
+                .get(17..19)
+                .ok_or("invalid RFC-3339 timestamp length")?,
+        )?;
 
         if !(1..=12).contains(&month) {
             return Err("RFC-3339 month out of range (1..=12)");
@@ -164,29 +187,38 @@ pub mod rfc3339_unix_secs {
             return Err("RFC-3339 time component out of range");
         }
 
-        let mut tz_part = &s[19..];
         if let Some(rest) = tz_part.strip_prefix('.') {
             let frac_len = rest.bytes().take_while(u8::is_ascii_digit).count();
             if frac_len == 0 {
                 return Err("RFC-3339 fractional seconds missing digits");
             }
-            tz_part = &rest[frac_len..];
+            tz_part = rest
+                .get(frac_len..)
+                .ok_or("invalid RFC-3339 fractional seconds")?;
         }
 
         let tz_offset_secs: i64 = match tz_part {
             "Z" | "z" => 0,
             _ => {
                 let tb = tz_part.as_bytes();
-                if tb.len() != 6 || tb[3] != b':' {
+                let &[sign_byte, _, _, b':', _, _] = tb else {
                     return Err("invalid RFC-3339 timezone offset");
-                }
-                let sign: i64 = match tb[0] {
+                };
+                let sign: i64 = match sign_byte {
                     b'+' => 1,
                     b'-' => -1,
                     _ => return Err("invalid RFC-3339 timezone sign"),
                 };
-                let off_h = i64::from(parse_digits(&tz_part[1..3])?);
-                let off_m = i64::from(parse_digits(&tz_part[4..6])?);
+                let off_h = i64::from(parse_digits(
+                    tz_part
+                        .get(1..3)
+                        .ok_or("invalid RFC-3339 timezone offset")?,
+                )?);
+                let off_m = i64::from(parse_digits(
+                    tz_part
+                        .get(4..6)
+                        .ok_or("invalid RFC-3339 timezone offset")?,
+                )?);
                 if off_h > 23 || off_m > 59 {
                     return Err("RFC-3339 timezone offset out of range");
                 }

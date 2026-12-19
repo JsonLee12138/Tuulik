@@ -134,9 +134,12 @@ impl fmt::Debug for PlatformHostSlot {
 /// On macOS this requires running inside a `.app` bundle with a
 /// `CFBundleIdentifier` so `UNUserNotificationCenter` never throws
 /// `NSInternalInconsistencyException`.
-#[allow(
-    clippy::missing_const_for_fn,
-    reason = "macOS checks NSBundle::mainBundle at runtime"
+#[cfg_attr(
+    not(target_os = "macos"),
+    expect(
+        clippy::missing_const_for_fn,
+        reason = "macOS checks NSBundle::mainBundle at runtime"
+    )
 )]
 pub fn has_native_notification_identity() -> bool {
     #[cfg(target_os = "macos")]
@@ -423,7 +426,7 @@ impl GuiNotificationSink {
     /// Stores only a [`Weak`] reference to `bridge` so `GuiNotificationSink`
     /// (held by `EmbeddedDaemonBridge` -> `TuulikService`) never forms a strong
     /// `Arc` cycle preventing `EmbeddedDaemonBridge::drop`.
-    #[allow(
+    #[expect(
         clippy::needless_pass_by_value,
         reason = "PR 0 attach_runtime contract accepts owned Arc<dyn DaemonBridge> before downgrading to Weak"
     )]
@@ -1168,7 +1171,7 @@ mod tests {
     }
 
     #[test]
-    #[allow(
+    #[expect(
         unsafe_code,
         reason = "scoped env var toggle in single-threaded test lock"
     )]

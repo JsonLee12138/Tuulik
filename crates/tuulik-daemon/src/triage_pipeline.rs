@@ -570,9 +570,9 @@ impl TriagePipeline {
                 }
                 let chunk_items: Vec<ChunkInputItem> = indices
                     .into_iter()
-                    .map(|idx| {
-                        let (snap, clean, otp) = &remaining_for_l2[idx];
-                        (idx, (*snap).clone(), clean.clone(), otp.clone())
+                    .filter_map(|idx| {
+                        let (snap, clean, otp) = remaining_for_l2.get(idx)?;
+                        Some((idx, (*snap).clone(), clean.clone(), otp.clone()))
                     })
                     .collect();
                 let permit_sem = Arc::clone(&semaphore);
@@ -617,7 +617,10 @@ impl TriagePipeline {
                             provider_name,
                         ) in classified
                         {
-                            let (msg, _, otp) = &remaining_for_l2[idx];
+                            let Some((msg, _, otp)) = remaining_for_l2.get(idx)
+                            else {
+                                continue;
+                            };
                             if let Some(item) = opt_item {
                                 let tuple = TriageTuple {
                                     category_id: item.category_id,

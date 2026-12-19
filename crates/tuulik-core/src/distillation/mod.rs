@@ -1117,7 +1117,10 @@ pub(crate) fn insert_running_run_tx(
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "transactional distillation ledger insert mirrors table columns directly"
+)]
 pub(crate) fn insert_completed_run_tx(
     tx: &rusqlite::Transaction<'_>,
     run_id: &str,

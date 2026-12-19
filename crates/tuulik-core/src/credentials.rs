@@ -62,12 +62,12 @@ pub fn mask_secret_preview(secret: &str) -> String {
     let chars: Vec<char> = trimmed.chars().collect();
     let len = chars.len();
     if len >= 12 {
-        let prefix: String = chars[..4].iter().collect();
-        let suffix: String = chars[len - 4..].iter().collect();
+        let prefix: String = chars.iter().take(4).collect();
+        let suffix: String = chars.iter().skip(len - 4).collect();
         format!("{prefix}••••{suffix}")
     } else if len >= 8 {
-        let prefix: String = chars[..2].iter().collect();
-        let suffix: String = chars[len - 2..].iter().collect();
+        let prefix: String = chars.iter().take(2).collect();
+        let suffix: String = chars.iter().skip(len - 2).collect();
         format!("{prefix}••••{suffix}")
     } else {
         "••••".to_owned()
@@ -303,28 +303,42 @@ impl LazyCredentialStore {
         subkey: &[u8; 32],
     ) -> Result<CredentialBundle, CoreError> {
         let raw = fs::read(&self.file_path)?;
-        if raw.len() <= HEADER_LEN || &raw[..4] != MAGIC {
+        let Some((header, msg)) = raw.split_at_checked(HEADER_LEN) else {
+            return Err(CoreError::Credential(
+                "invalid credential bundle header".to_owned(),
+            ));
+        };
+        let Some((magic, rest)) = header.split_at_checked(4) else {
+            return Err(CoreError::Credential(
+                "invalid credential bundle header".to_owned(),
+            ));
+        };
+        let Some((&version, nonce_bytes)) = rest.split_first() else {
+            return Err(CoreError::Credential(
+                "invalid credential bundle header".to_owned(),
+            ));
+        };
+        if msg.is_empty() || magic != MAGIC {
             return Err(CoreError::Credential(
                 "invalid credential bundle header".to_owned(),
             ));
         }
-        if raw[4] != FORMAT_VERSION {
+        if version != FORMAT_VERSION {
             return Err(CoreError::Credential(format!(
-                "unsupported credential bundle version {}",
-                raw[4]
+                "unsupported credential bundle version {version}"
             )));
         }
 
         let cipher = Aes256Gcm::new_from_slice(subkey).map_err(|e| {
             CoreError::Credential(format!("cipher init failed: {e}"))
         })?;
-        let nonce = Nonce::from_slice(&raw[5..HEADER_LEN]);
+        let nonce = Nonce::from_slice(nonce_bytes);
         let plaintext = Zeroizing::new(
             cipher
                 .decrypt(
                     nonce,
                     Payload {
-                        msg: &raw[HEADER_LEN..],
+                        msg,
                         aad: self.aad_binding.as_bytes(),
                     },
                 )

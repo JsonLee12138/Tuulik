@@ -10,20 +10,20 @@
 )]
 
 /// Linux D-Bus `org.freedesktop.Notifications` action key for quick reply.
-pub const LINUX_ACT_QUICK_REPLY: &str = "quick_reply";
+pub(crate) const LINUX_ACT_QUICK_REPLY: &str = "quick_reply";
 
 /// Default auto-dismiss timeout (ms) for Linux D-Bus ephemeral notifications.
-pub const LINUX_EPHEMERAL_EXPIRE_TIMEOUT_MS: i32 = 3_000;
+pub(crate) const LINUX_EPHEMERAL_EXPIRE_TIMEOUT_MS: i32 = 3_000;
 
 /// Empty action slice used by ephemeral OTP copied D-Bus notifications so no
 /// interactive buttons or window activation triggers appear.
-pub const fn build_linux_ephemeral_actions() -> Vec<&'static str> {
+pub(crate) const fn build_linux_ephemeral_actions() -> Vec<&'static str> {
     Vec::new()
 }
 
 /// Resolve `replaces_id` for Linux D-Bus `Notify` from the local ephemeral
 /// slot (returns `0` when no prior ephemeral notification ID is active).
-pub const fn next_ephemeral_replaces_id(current_id: Option<u32>) -> u32 {
+pub(crate) const fn next_ephemeral_replaces_id(current_id: Option<u32>) -> u32 {
     match current_id {
         Some(id) => id,
         None => 0,
@@ -31,7 +31,7 @@ pub const fn next_ephemeral_replaces_id(current_id: Option<u32>) -> u32 {
 }
 
 /// D-Bus boolean hints attached to Linux ephemeral OTP copied notices.
-pub const fn linux_ephemeral_bool_hints() -> [(&'static str, bool); 2] {
+pub(crate) const fn linux_ephemeral_bool_hints() -> [(&'static str, bool); 2] {
     [("transient", true), ("suppress-sound", true)]
 }
 
@@ -39,7 +39,7 @@ pub const fn linux_ephemeral_bool_hints() -> [(&'static str, bool); 2] {
 /// `GetCapabilities` `"actions"` support and whether the notification carries
 /// an OTP code.
 #[cfg(test)]
-pub fn build_linux_notify_actions(
+pub(crate) fn build_linux_notify_actions(
     supports_actions: bool,
     has_otp: bool,
 ) -> Vec<&'static str> {
@@ -48,7 +48,7 @@ pub fn build_linux_notify_actions(
 
 /// Construct `org.freedesktop.Notifications.Notify` action pairs supporting both
 /// OTP quick copy (`copy_otp`) and inline quick reply (`quick_reply`).
-pub fn build_linux_notify_actions_with_reply(
+pub(crate) fn build_linux_notify_actions_with_reply(
     supports_actions: bool,
     has_otp: bool,
     reply_capable: bool,
@@ -69,7 +69,7 @@ pub fn build_linux_notify_actions_with_reply(
 ///
 /// Plaintext secrets are strictly delivered over `stdin` pipes and NEVER via
 /// command-line arguments (preventing `/proc/<pid>/cmdline` leaks).
-pub fn linux_clipboard_command_candidates(
+pub(crate) fn linux_clipboard_command_candidates(
     wayland_display: Option<&str>,
 ) -> Vec<(&'static str, &'static [&'static str])> {
     let is_wayland = wayland_display.is_some_and(|v| !v.trim().is_empty());
