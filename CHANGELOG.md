@@ -2,6 +2,12 @@
 
 All notable changes to Tuulik are documented in this file.
 
+## [1.3.1-beta.2] - 2026-12-19
+
+### Improvements
+
+- Trigger the `tuulik-site` Cloudflare Deploy Hook (`SITE_DEPLOY_HOOK`) at the end of `.github/workflows/release.yml` after GitHub Release publication and R2 upload so static website assets stay in sync automatically.
+
 ## [1.3.1-beta.1] - 2026-12-19
 
 ### Improvements

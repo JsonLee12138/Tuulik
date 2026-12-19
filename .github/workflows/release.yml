@@ -1025,3 +1025,14 @@ jobs:
               --content-type "text/plain; charset=utf-8" \
               --remote
           fi
+
+      - name: Trigger website deploy hook
+        continue-on-error: true
+        env:
+          SITE_DEPLOY_HOOK: ${{ secrets.SITE_DEPLOY_HOOK }}
+        run: |
+          if [ -z "$SITE_DEPLOY_HOOK" ]; then
+            echo "::notice::SITE_DEPLOY_HOOK not configured; skipping tuulik-site deploy hook"
+            exit 0
+          fi
+          curl -fsS --retry 3 --retry-delay 5 --retry-all-errors -X POST "$SITE_DEPLOY_HOOK"
