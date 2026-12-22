@@ -5,6 +5,10 @@ import { AlertCircleIcon, CheckCircle2Icon, Loader2Icon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useAnimatedIcon } from "@/hooks/use-animated-icon";
+import {
+  notifyOnboardingTourAssistantOpenChange,
+  ONBOARDING_TOUR_PREPARE_WORKBENCH_EVENT,
+} from "@/lib/onboarding-tour";
 import type { AssistantContextSnapshot } from "@/services/transport";
 import { IDLE_ASSISTANT_RUN_STATUS, type AssistantRunStatusSnapshot } from "./assistant-run-status";
 import type { AssistantComposeDraftPrefill } from "./a2ui-tuulik-catalog";
@@ -96,7 +100,12 @@ export function AssistantDock({
   }, [dockBottomPx]);
 
   React.useEffect(() => {
+    const prevOpen = openRef.current;
     openRef.current = open;
+
+    if (prevOpen !== open) {
+      notifyOnboardingTourAssistantOpenChange(open);
+    }
   }, [open]);
 
   const handleRunStatusChange = React.useCallback((next: AssistantRunStatusSnapshot) => {
@@ -121,6 +130,18 @@ export function AssistantDock({
     setHasOpened(true);
     setOpen(true);
     setMinimizedCompletionPhase(null);
+  }, []);
+
+  React.useEffect(() => {
+    const handlePrepareWorkbench = () => {
+      setOpen(false);
+    };
+
+    window.addEventListener(ONBOARDING_TOUR_PREPARE_WORKBENCH_EVENT, handlePrepareWorkbench);
+
+    return () => {
+      window.removeEventListener(ONBOARDING_TOUR_PREPARE_WORKBENCH_EVENT, handlePrepareWorkbench);
+    };
   }, []);
 
   React.useEffect(() => {
@@ -225,6 +246,7 @@ export function AssistantDock({
       {!open && (
         <div
           ref={triggerWrapRef}
+          data-tour="assistant-dock-trigger"
           style={{
             bottom: `${dockBottomPx}px`,
             transform: `translate3d(${dragOffset.x}px, ${dragOffset.y}px, 0)`,

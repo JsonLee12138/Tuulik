@@ -2,6 +2,21 @@
 
 All notable changes to Tuulik are documented in this file.
 
+## [1.4.0] - 2026-12-22
+
+### Features
+
+- Smart AI Assistant dock & panel: draggable right-edge dock (`interact.js`), session restore and history popover, Markdown rendering, prompt attachments with image preview, quick suggestions, chain-of-thought pairing, soft-rollback and scroll-to-bottom control, and a minimized running status popover.
+- A2UI v1.0 & Tuulik catalog: `StatusBadge` (with `Badge` alias), `EmailCard`, `ActionConfirm`, `RuleForm`, and `OtpChip` components with deterministic recursive tree flattening (preserving templates and business IDs) and silent degradation on validation errors.
+- Threaded email reading, smart OTP folding, and background AI translation: Gmail-style reply threads combining sent and received messages, sender avatars, configurable OTP display masking (copy-safe in UI, redacted in MCP), and background AI translation with a localized target language selector.
+- Interactive cross-page Onboarding Tour v2: 9-step playable spotlight tour spanning the workbench and AI Settings (explaining Decision vs. Generative model roles), live in-tour control interaction with Pause & Resume across blocking dialogs, AI Assistant trials, and manual navigation, dual-state cold-start translation preview, `⌘K` Command Palette replay entry, and storage migration to `tuulik.onboardingTour.v2`.
+- AI CLI and ACP login status detection with guided authentication flow in Settings.
+- Unified diagnostics and Sentry error reporting: single Rust egress in `tuulik-app` (`ureq`/`rustls`) with PII scrubbing, allowlisted event codes, rate limiting, a Privacy toggle (Schema V23, enabled by default), local `.env` injection in `build.rs`, and CI/CD dotenv isolation with `apps/web/dist` secret scanning.
+
+### Fixes
+
+- Fix WKWebView spinner stutter by removing `content-visibility: auto` / `contain-content` from `MessageScroller` and hardening `.animate-spin` with GPU-composited `tuulik-spin` keyframes.
+
 ## [1.3.1-beta.2] - 2026-12-19
 
 ### Improvements

@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useState } from "react";
 
-const ONBOARDING_TOUR_STORAGE_KEY = "tuulik.onboardingTour.v1";
+const ONBOARDING_TOUR_STORAGE_KEY = "tuulik.onboardingTour.v2";
 const ONBOARDING_TOUR_STATUS_EVENT = "tuulik:onboarding-tour-status-changed";
 export const ONBOARDING_TOUR_REPLAY_EVENT = "tuulik:onboarding-tour-replay-requested";
+export const ONBOARDING_TOUR_PREPARE_WORKBENCH_EVENT = "tuulik:onboarding-tour-prepare-workbench";
+export const ONBOARDING_TOUR_ASSISTANT_OPEN_EVENT = "tuulik:onboarding-tour-assistant-open-changed";
 
 export type OnboardingTourStatus = "unseen" | "completed" | "skipped";
 
@@ -65,6 +67,22 @@ export function consumeOnboardingTourReplay(): boolean {
   pendingOnboardingTourReplay = false;
 
   return true;
+}
+
+export function requestOnboardingTourPrepareWorkbench(): void {
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new CustomEvent(ONBOARDING_TOUR_PREPARE_WORKBENCH_EVENT));
+  }
+}
+
+export function notifyOnboardingTourAssistantOpenChange(open: boolean): void {
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(
+      new CustomEvent<{ open: boolean }>(ONBOARDING_TOUR_ASSISTANT_OPEN_EVENT, {
+        detail: { open },
+      }),
+    );
+  }
 }
 
 export function useOnboardingTourStatus(): [

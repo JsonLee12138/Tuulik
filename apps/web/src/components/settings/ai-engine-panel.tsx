@@ -640,7 +640,10 @@ export function AiEnginePanel({ aiRoutingStatus, onOpenCredentialsTab }: AiEngin
         </CardContent>
       </Card>
 
-      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-muted/35 px-4 py-3">
+      <div
+        data-tour="ai-save-bar"
+        className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-muted/35 px-4 py-3"
+      >
         <div className="flex items-center gap-2 text-xs">
           {isDirty ? (
             <Badge

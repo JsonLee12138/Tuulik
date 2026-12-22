@@ -4,32 +4,71 @@
     "prev": "Previous",
     "done": "Done",
     "skip": "Skip tour",
-    "closeAria": "Close tour"
+    "closeAria": "Close tour",
+    "goToAiEngine": "Go to AI Engine",
+    "backToWorkbench": "Back to Workbench"
+  },
+  "resumeBar": {
+    "pausedLabel": "Tour paused ({{current}} / {{total}})",
+    "assistantLabel": "Trying AI Assistant ({{current}} / {{total}})",
+    "resume": "Resume",
+    "continueNext": "Continue",
+    "exit": "Exit"
   },
   "steps": {
     "welcome": {
       "title": "Welcome to Tuulik",
-      "description": "A privacy-first, multi-account intelligent email workbench. Here is a quick walkthrough of the key workflows—you can click \"Skip tour\" at any step."
+      "description": "A privacy-first, multi-account intelligent email workbench. In about a minute, we will walk through connecting accounts, setting up AI models, and key productivity tools—and you can click any highlighted area to try it live."
     },
     "mailboxes": {
       "title": "Connect Your Mail Accounts",
-      "description": "Click \"Add account\" to connect Gmail, Outlook, QQ, NetEase 163, iCloud, or custom IMAP/SMTP mailboxes, then browse unified folders by account."
+      "description": "Click \"Add account\" to connect Gmail, Outlook, QQ, NetEase 163, iCloud, or custom IMAP/SMTP mailboxes. Connect first so sync runs in the background while you configure AI models next.",
+      "tryHint": "Click \"Add account\" to try it—the tour resumes when you close the dialog"
+    },
+    "aiDecisionModel": {
+      "title": "AI Model 1: Decision Model",
+      "badge": "Optional Accelerator",
+      "description": "An optional millisecond pre-classifier. The built-in local Laya ONNX model (~326 MB INT8, HF-Mirror supported, mail never leaves your device) filters mail quickly and hands uncertain cases to the thinking model below. Everything still works if you leave this off.",
+      "tryHint": "Toggle the switch, pick a mirror, or start a download directly"
+    },
+    "aiGenerativeModel": {
+      "title": "AI Model 2: Thinking Model (LLM)",
+      "badge": "Core Required",
+      "description": "Powers deep classification, email translation, and the AI Assistant. Pick \"Built-in Local\" for one-click Qwen3.5 downloads via ModelScope (auto-sleeps to 0 MB after 5 min idle), or use a cloud API, Ollama, or a local AI CLI. Click \"Save AI Config\" below when ready.",
+      "compareThinkingLabel": "Thinking Model (LLM)",
+      "compareThinkingDesc": "Required core · Deep triage, translation & assistant chat",
+      "compareDecisionLabel": "Decision Model (Laya / Jev)",
+      "compareDecisionDesc": "Optional boost · Fast pre-filter, escalates when unsure",
+      "tryHint": "Download a model or enter a key, then click \"Save AI Config\" below"
     },
     "categories": {
-      "title": "Smart Categories & Wind-Chime Alerts",
-      "description": "Mail is organized by urgency: Instant alerts for critical items, Digest for bundled summaries, and Silent for quiet filing. You can also customize categories and alert policies."
+      "title": "Add & Edit AI Categories",
+      "description": "Click \"Add\" to create custom categories with triage prompts and alert levels (Instant, Digest, or Silent). Hover any category row to edit or delete it. Manual recategorizing also teaches future rules.",
+      "tryHint": "Click \"Add\" or edit a category—the tour resumes when you finish"
     },
     "batchTriage": {
-      "title": "One-Click AI Batch Triage",
-      "description": "After connecting an account, run one-click triage on unclassified, unread, or all mail. Manual category corrections automatically improve future sorting."
+      "title": "One-Click AI Classification",
+      "description": "Once an account and thinking model are ready, expand here to classify Unclassified, Unread, or All mail in one click and tidy up your inbox fast.",
+      "tryHint": "Click to expand and inspect the three cleanup scopes"
+    },
+    "translation": {
+      "title": "Email & Thread Translation",
+      "description": "Pick a target language and click \"Translate\" here to translate the current message or entire thread. Switch between Original and Translated anytime while translation runs in the background.",
+      "emptyDescription": "After opening any email, pick a target language and click \"Translate\" in the top-right corner of the reading pane to translate a message or full thread in the background with Original / Translated toggling.",
+      "previewLocation": "Preview · Reading pane top-right",
+      "previewLang": "English ▾",
+      "previewAction": "Translate",
+      "tryHint": "Pick a language or click \"Translate\" to try it right now"
+    },
+    "assistant": {
+      "title": "AI Assistant",
+      "description": "Drag this floating button vertically along the right edge to reposition it. It reads your active email context to summarize key points, draft replies, extract action items, search history, or propose rules—and keeps running when minimized.",
+      "tryHint": "Click to open and try the assistant—minimizing returns to the tour"
     },
     "commandPalette": {
       "title": "Global Command Palette ⌘K",
-      "description": "Press ⌘K anytime to search across all accounts, switch views or categories, trigger sync, or jump straight to any settings panel."
-    },
-    "settings": {
-      "title": "Settings & Replay Anytime",
-      "description": "Configure AI models, external assistant integrations, appearance, and privacy here. You can replay this tour anytime in Settings → General."
+      "description": "Press ⌘K (Ctrl+K on Windows / Linux) anytime to search across all accounts, switch views or categories, run sync or AI triage, or jump to settings. Search \"Onboarding Tour\" here or visit Settings → General to replay anytime.",
+      "tryHint": "Click to open ⌘K now—closing it returns to this step"
     }
   }
 }

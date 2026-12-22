@@ -730,7 +730,9 @@ export function SidebarNav({
                         key={folder.role}
                         open={isExpanded}
                         onOpenChange={(nextOpen) => handleAccordionChange(folder.role, nextOpen)}
-                        render={(props) => <SidebarMenuItem {...props} />}
+                        render={(props) => (
+                          <SidebarMenuItem data-tour="sidebar-batch-triage" {...props} />
+                        )}
                       >
                         {isCollapsed ? (
                           <div className="flex w-full min-w-0 items-center justify-center">
@@ -1243,12 +1245,11 @@ export function SidebarNav({
             <Collapsible.Root
               open={!isCollapsed && batchTriageExpanded}
               onOpenChange={setBatchTriageExpanded}
-              render={(props) => <SidebarMenuItem {...props} />}
+              render={(props) => <SidebarMenuItem data-tour="sidebar-batch-triage" {...props} />}
             >
               {isCollapsed ? (
                 <SidebarMenuButton
                   tooltip={t("sync:toolbar.batchTriageTooltip")}
-                  data-tour="sidebar-batch-triage"
                   disabled={isStartingBatchTriage || isBatchTriageRunning}
                   onClick={() => onStartBatchTriage("unclassified")}
                   {...batchTriageIcon.triggerProps}
@@ -1271,7 +1272,6 @@ export function SidebarNav({
               ) : (
                 <div
                   data-sidebar-batch-triage=""
-                  data-tour="sidebar-batch-triage"
                   className="flex h-8.5 w-full min-w-0 items-center rounded-md px-2.5 text-sm transition-colors hover:bg-sidebar-accent hover:text-sidebar-accent-foreground"
                 >
                   <Collapsible.Trigger

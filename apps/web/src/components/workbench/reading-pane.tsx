@@ -460,6 +460,7 @@ export function ReadingPane({
   if (!messageId) {
     return (
       <section
+        data-tour="reading-pane-empty"
         aria-label={t("regionLabel")}
         className="flex h-full min-h-0 flex-col items-center justify-center bg-background p-6"
       >
@@ -968,7 +969,7 @@ export function ReadingPane({
           {detail.hasOtp === true && <CopyOtpButton key={detail.id} messageId={detail.id} />}
 
           {transport.translateMessage && (
-            <div className="flex items-center gap-1">
+            <div data-tour="reading-translate" className="flex items-center gap-1">
               <Select
                 value={targetLang}
                 onValueChange={(next) => {

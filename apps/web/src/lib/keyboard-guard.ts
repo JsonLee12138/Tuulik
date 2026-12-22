@@ -3,14 +3,26 @@ const NON_CE_EDITABLE_SELECTOR =
 
 const OPEN_STATES_SUFFIX = ':not([hidden]):not([aria-hidden="true"]):not([data-closed])';
 
-const OPEN_OVERLAY_SELECTOR = [
-  `[role="dialog"]:not([data-slot="toast"])${OPEN_STATES_SUFFIX}`,
-  `[role="alertdialog"]:not([data-slot="toast"])${OPEN_STATES_SUFFIX}`,
+const BLOCKING_DIALOG_OVERLAY_SELECTORS = [
+  `[role="dialog"]:not([data-slot="toast"]):not(.driver-popover)${OPEN_STATES_SUFFIX}`,
+  `[role="alertdialog"]:not([data-slot="toast"]):not(.driver-popover)${OPEN_STATES_SUFFIX}`,
   `[data-slot="dialog-content"]${OPEN_STATES_SUFFIX}`,
-  `[data-slot="popover-content"]${OPEN_STATES_SUFFIX}`,
   `[data-slot="sheet-content"]${OPEN_STATES_SUFFIX}`,
+];
+
+const BLOCKING_DIALOG_OVERLAY_SELECTOR = BLOCKING_DIALOG_OVERLAY_SELECTORS.join(", ");
+
+const NON_TOUR_OVERLAY_SELECTORS = [
+  ...BLOCKING_DIALOG_OVERLAY_SELECTORS,
+  `[data-slot="popover-content"]${OPEN_STATES_SUFFIX}`,
   `[role="menu"]${OPEN_STATES_SUFFIX}`,
   `[role="listbox"]${OPEN_STATES_SUFFIX}`,
+];
+
+const NON_TOUR_OVERLAY_SELECTOR = NON_TOUR_OVERLAY_SELECTORS.join(", ");
+
+const OPEN_OVERLAY_SELECTOR = [
+  ...NON_TOUR_OVERLAY_SELECTORS,
   `.driver-popover${OPEN_STATES_SUFFIX}`,
 ].join(", ");
 
@@ -60,6 +72,35 @@ export function hasOpenModalOverlay(
   }
 
   return doc.querySelector(OPEN_OVERLAY_SELECTOR) !== null;
+}
+
+/**
+ * Returns true when any non-tour modal dialog, popover, sheet, menu, or listbox is open.
+ * Excludes `.driver-popover` so the onboarding tour does not block itself during transitions.
+ */
+export function hasOpenNonTourModalOverlay(
+  doc: Document | undefined = typeof document !== "undefined" ? document : undefined,
+): boolean {
+  if (!doc) {
+    return false;
+  }
+
+  return doc.querySelector(NON_TOUR_OVERLAY_SELECTOR) !== null;
+}
+
+/**
+ * Returns true only for blocking dialogs/alertdialogs/sheets (excluding inline
+ * popover/select/listbox portals and toasts) so an interactive tour pauses only
+ * when a true modal covers the workbench.
+ */
+export function hasOpenBlockingDialogOverlay(
+  doc: Document | undefined = typeof document !== "undefined" ? document : undefined,
+): boolean {
+  if (!doc) {
+    return false;
+  }
+
+  return doc.querySelector(BLOCKING_DIALOG_OVERLAY_SELECTOR) !== null;
 }
 
 /**

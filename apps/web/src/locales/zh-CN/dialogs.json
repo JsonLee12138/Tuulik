@@ -240,7 +240,8 @@
       "analytics": "查看分析台账与蒸馏面板",
       "notifications": "打开风铃通知策略",
       "rules": "管理 L0 规则与 AI 记忆",
-      "settings": "打开设置与凭据管理"
+      "settings": "打开设置与凭据管理",
+      "onboardingTour": "重新查看新手引导"
     }
   },
   "confirmCleanup": {

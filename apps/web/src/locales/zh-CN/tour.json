@@ -4,32 +4,71 @@
     "prev": "上一步",
     "done": "完成引导",
     "skip": "跳过引导",
-    "closeAria": "关闭引导"
+    "closeAria": "关闭引导",
+    "goToAiEngine": "前往 AI 引擎",
+    "backToWorkbench": "返回工作台"
+  },
+  "resumeBar": {
+    "pausedLabel": "新手引导已暂停（{{current}} / {{total}}）",
+    "assistantLabel": "正在体验 AI 小助手（{{current}} / {{total}}）",
+    "resume": "返回继续",
+    "continueNext": "继续下一步",
+    "exit": "退出"
   },
   "steps": {
     "welcome": {
       "title": "欢迎使用 Tuulik（风铃）",
-      "description": "这是一个注重隐私的多邮箱智能工作台。接下来将用简短几步带你了解核心功能，你可以随时点击「跳过引导」退出。"
+      "description": "这是一个注重隐私的多邮箱智能工作台。接下来将用约 1 分钟带你完成账号接入、AI 模型配置与核心提效功能，每一步高亮区域都可直接点击实操。"
     },
     "mailboxes": {
       "title": "连接你的邮箱账号",
-      "description": "点击「添加账号」即可接入 Gmail、Outlook、QQ、网易 163、iCloud 或企业邮局，并在下方按文件夹统一浏览多账号邮件。"
+      "description": "点击「添加账号」即可接入 Gmail、Outlook、QQ、网易 163、iCloud 或企业邮局。建议先连上邮箱让同步在后台跑起来，再进入下一步配置 AI 模型。",
+      "tryHint": "可直接点击「添加账号」试用；关闭弹窗后会自动回到本步"
+    },
+    "aiDecisionModel": {
+      "title": "AI 模型 ①：决策模型",
+      "badge": "可选加速器 · 非必选",
+      "description": "毫秒级前置初筛加速器。内置 Laya 本地 ONNX 模型（INT8 约 326 MB，支持 HF-Mirror 国内镜像，正文不出本机）；低置信度会自动交给下方大模型研判。不开启也能正常使用所有功能。",
+      "tryHint": "可直接切换开关、选择镜像源并点击下载"
+    },
+    "aiGenerativeModel": {
+      "title": "AI 模型 ②：思考模型（大模型）",
+      "badge": "核心必选",
+      "description": "驱动深度分类、邮件翻译与 AI 小助手的核心引擎。推荐选择「内置本地模型」，通过魔搭 ModelScope 免代理一键下载免费 Qwen3.5（空闲 5 分钟自动休眠至 0 MB）；也支持云端 API、Ollama 或本地 AI CLI。配置后直接点击下方「保存 AI 配置」即可。",
+      "compareThinkingLabel": "思考模型（大模型）",
+      "compareThinkingDesc": "必选主力 · 深度分类、翻译与小助手对话",
+      "compareDecisionLabel": "决策模型（Laya / Jev）",
+      "compareDecisionDesc": "可选加速 · 毫秒初筛，不确定时自动交棒思考模型",
+      "tryHint": "可直接下载模型或填 Key，并点击底部「保存 AI 配置」"
     },
     "categories": {
-      "title": "风铃智能分类与分级提醒",
-      "description": "邮件会按紧急度自动归类：Instant 即时提醒重要动态，Digest 合并摘要通知，Silent 静默收纳推广内容；你也可以自定义分类与通知节奏。"
+      "title": "添加与修改 AI 分类",
+      "description": "点击「新增」创建自定义分类，设置分流提示词与提醒级别（Instant 秒达 / Digest 摘要 / Silent 静默）。悬停任意分类行即可编辑或删除；阅读时手动改判也会自动沉淀规则。",
+      "tryHint": "可直接点击「新增」或编辑分类，完成后自动恢复引导"
     },
     "batchTriage": {
-      "title": "一键 AI 智能整理",
-      "description": "连接邮箱后，可在这里一键对未分类、未读或全部邮件运行智能分类；日常手动调整分类也会持续优化后续归类准确度。"
+      "title": "AI 一键分类",
+      "description": "连接邮箱并配好思考模型后，展开这里即可一键对「未分类」「未读」或「全部邮件」运行智能分类，快速让收件箱恢复清爽。",
+      "tryHint": "可直接点击展开查看三种整理范围"
+    },
+    "translation": {
+      "title": "邮件与会话翻译",
+      "description": "在这里选择目标语言并点击「翻译」，即可翻译当前邮件或整串多轮会话；支持「原文 / 译文」快速切换，后台翻译不中断阅读。",
+      "emptyDescription": "点开任意邮件后，在阅读区右上角选择目标语言并点击「翻译」，即可翻译单封或整串会话，支持「原文 / 译文」切换且后台翻译不中断。",
+      "previewLocation": "位置示意 · 阅读区右上角",
+      "previewLang": "简体中文 ▾",
+      "previewAction": "翻译",
+      "tryHint": "可直接切换目标语言或点击「翻译」体验"
+    },
+    "assistant": {
+      "title": "AI 小助手",
+      "description": "右下角悬浮球可沿边缘上下拖拽停靠。它会自动感知你正在阅读的邮件上下文，支持总结要点、起草回复、提取待办、检索历史信件与生成分类规则，收起后仍会在后台继续运行。",
+      "tryHint": "可直接点击打开小助手试用，收起后自动回到引导"
     },
     "commandPalette": {
       "title": "全局命令面板 ⌘K",
-      "description": "随时按 ⌘K 即可跨账号全文检索邮件、快速切换分类或文件夹、触发同步，并直达任意设置页。"
-    },
-    "settings": {
-      "title": "设置中心与随时重温",
-      "description": "在这里配置 AI 引擎、外部助手集成、外观主题与隐私选项。以后随时可以在「设置 → 通用与外观」中再次打开本引导。"
+      "description": "随时按 ⌘K（Windows / Linux 为 Ctrl+K）跨账号全文检索邮件、切换视图与分类、触发同步或 AI 分类并直达任意设置页。以后可在这里搜索「新手引导」或前往「设置 → 通用与外观」随时重温。",
+      "tryHint": "可直接点击打开 ⌘K 面板，关闭后自动回到本步"
     }
   }
 }

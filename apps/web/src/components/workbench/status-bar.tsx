@@ -127,6 +127,7 @@ export function StatusBar({
 
         <button
           type="button"
+          data-tour="statusbar-ai-routing"
           onClick={onOpenAiRouting}
           {...aiIcon.triggerProps}
           className="flex items-center gap-2 rounded px-1.5 py-0.5 transition-colors hover:bg-muted hover:text-foreground"

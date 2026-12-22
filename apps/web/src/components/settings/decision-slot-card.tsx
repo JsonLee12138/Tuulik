@@ -329,7 +329,7 @@ export function DecisionSlotCard({
   };
 
   return (
-    <Card className="gap-3.5 py-4 shadow-none">
+    <Card data-tour="ai-decision-slot" className="gap-3.5 py-4 shadow-none">
       <CardHeader className="px-4 py-0">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="space-y-0.5">

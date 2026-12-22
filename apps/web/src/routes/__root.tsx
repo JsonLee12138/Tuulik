@@ -5,6 +5,7 @@ import { NotificationNavigationProvider } from "@/contexts/notification-navigati
 import { GlobalApprovalDialogHost } from "@/components/workbench/approval-confirm-dialog";
 import { GlobalAppUpdateDialogHost } from "@/components/workbench/app-update-dialog";
 import { GlobalExternalLinkDialogHost } from "@/components/workbench/external-link-confirm-dialog";
+import { OnboardingTourController } from "@/components/workbench/onboarding-tour-controller";
 import { GlobalReauthorizeDialogHost } from "@/components/workbench/reauthorize-account-dialog";
 import { useDaemonEvents } from "@/hooks/use-daemon-events";
 import { i18n } from "@/lib/i18n";
@@ -42,6 +43,7 @@ function RootComponent() {
           <GlobalReauthorizeDialogHost />
           <GlobalExternalLinkDialogHost />
           <GlobalAppUpdateDialogHost />
+          <OnboardingTourController />
         </NotificationNavigationProvider>
       </AppProviders>
     </RootDocument>

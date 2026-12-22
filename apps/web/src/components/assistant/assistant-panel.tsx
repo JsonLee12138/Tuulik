@@ -1123,6 +1123,7 @@ export default function AssistantPanel({
   return (
     <div
       data-testid="assistant-dock-panel"
+      data-tour="assistant-dock-panel"
       style={{ bottom: `${dockBottomPx}px` }}
       aria-hidden={!open}
       className={`fixed right-4 z-40 h-[520px] w-[380px] max-w-[calc(100vw-2rem)] max-h-[calc(100vh-4rem)] flex-col overflow-hidden rounded-2xl border border-border bg-background shadow-2xl ${

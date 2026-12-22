@@ -6,7 +6,7 @@ import type { SettingsTab } from "@/components/settings/settings-tabs";
 import { DeleteAccountDialog } from "@/components/settings/delete-account-dialog";
 import { EditAccountDialog } from "@/components/settings/edit-account-dialog";
 import { Button } from "@/components/ui/button";
-import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar";
+import { SidebarInset, SidebarProvider, useSidebar } from "@/components/ui/sidebar";
 import { toast } from "@/components/ui/toast";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useNotificationNavigation } from "@/contexts/notification-navigation-context";
@@ -20,6 +20,10 @@ import { useBatchTriage } from "@/hooks/use-batch-triage";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { useOptionalRouter } from "@/hooks/use-optional-router";
 import { formatUserFacingSyncError } from "@/lib/format";
+import {
+  ONBOARDING_TOUR_PREPARE_WORKBENCH_EVENT,
+  requestOnboardingTourReplay,
+} from "@/lib/onboarding-tour";
 import { cn } from "@/lib/utils";
 import {
   DEFAULT_MESSAGE_PAGE_SIZE,
@@ -61,7 +65,6 @@ import { CommandPalette } from "./command-palette";
 import { ComposeMailDialog, type ComposeMailPrefill } from "./compose-mail-dialog";
 import { DigestBatchSheet } from "./digest-batch-sheet";
 import { MessageListPane } from "./message-list-pane";
-import { OnboardingTourController } from "./onboarding-tour-controller";
 import { ReadingPane } from "./reading-pane";
 import type { QuickReplyLaunchIntent } from "./quick-reply-composer";
 import { SidebarNav } from "./sidebar-nav";
@@ -73,7 +76,33 @@ import { useWorkbenchSplitLayout } from "./workbench-split-layout";
 
 export interface TuulikWorkbenchProps {
   onNavigateToSettings?: (tab: SettingsTab) => void;
-  autoStartOnboardingTour?: boolean;
+}
+
+function WorkbenchTourBridge() {
+  const { open, setOpen, isMobile } = useSidebar();
+  const latestSidebarRef = useRef({ open, isMobile });
+
+  useEffect(() => {
+    latestSidebarRef.current = { open, isMobile };
+  });
+
+  useEffect(() => {
+    const handlePrepareWorkbench = () => {
+      const current = latestSidebarRef.current;
+
+      if (!current.isMobile && !current.open) {
+        setOpen(true);
+      }
+    };
+
+    window.addEventListener(ONBOARDING_TOUR_PREPARE_WORKBENCH_EVENT, handlePrepareWorkbench);
+
+    return () => {
+      window.removeEventListener(ONBOARDING_TOUR_PREPARE_WORKBENCH_EVENT, handlePrepareWorkbench);
+    };
+  }, [setOpen]);
+
+  return null;
 }
 
 const NOTIFICATION_PERMISSION_GUIDE_KEY = "tuulik.notificationPermissionGuideSeen";
@@ -377,10 +406,7 @@ function failScopeInMap(
   };
 }
 
-export function TuulikWorkbench({
-  onNavigateToSettings,
-  autoStartOnboardingTour = import.meta.env.MODE !== "test",
-}: TuulikWorkbenchProps = {}) {
+export function TuulikWorkbench({ onNavigateToSettings }: TuulikWorkbenchProps = {}) {
   const { t } = useTranslation(["workbench", "sync"]);
   const transport = useTuulikTransport();
   const queryClient = useQueryClient();
@@ -464,17 +490,6 @@ export function TuulikWorkbench({
   const [cleanupOpen, setCleanupOpen] = useState(false);
   const [cleanupSessionKey, setCleanupSessionKey] = useState(0);
   const [cleanupRequest, setCleanupRequest] = useState<CleanupPlanRequest | null>(null);
-
-  const isTourBlockedByModal =
-    commandOpen ||
-    composeOpen ||
-    addAccountOpen ||
-    editAccountTarget !== null ||
-    deleteAccountTarget !== null ||
-    digestBatchOpen ||
-    cleanupOpen ||
-    categoryEditorMode !== null ||
-    deleteCategoryTarget !== null;
 
   const {
     splitContainerRef,
@@ -1779,10 +1794,7 @@ export function TuulikWorkbench({
           onRetryLoad={handleRetryAll}
         />
 
-        <OnboardingTourController
-          autoStartEnabled={autoStartOnboardingTour}
-          isBlockedByModal={isTourBlockedByModal}
-        />
+        <WorkbenchTourBridge />
 
         <SidebarInset className="min-h-0 min-w-0 flex-1 overflow-hidden">
           {isMobile ? (
@@ -2005,6 +2017,7 @@ export function TuulikWorkbench({
         onOpenNotifications={() => openSettingsAt("notifications")}
         onOpenRules={() => openSettingsAt("rules")}
         onOpenSettings={() => openSettingsAt("credentials")}
+        onReplayOnboardingTour={requestOnboardingTourReplay}
         onToggleBatchMode={handleToggleBatchMode}
       />
 

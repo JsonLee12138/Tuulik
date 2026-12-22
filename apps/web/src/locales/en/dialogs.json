@@ -240,7 +240,8 @@
       "analytics": "View Analytics Ledger & Distillation",
       "notifications": "Open Breeze Notification Policy",
       "rules": "Manage L0 Rules & AI Memory",
-      "settings": "Open Settings & Credentials"
+      "settings": "Open Settings & Credentials",
+      "onboardingTour": "Replay Onboarding Tour"
     }
   },
   "confirmCleanup": {

@@ -3,6 +3,7 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import {
   BellRingIcon,
   ChartColumnIcon,
+  CompassIcon,
   CpuIcon,
   InboxIcon,
   KeyRoundIcon,
@@ -70,6 +71,7 @@ export interface CommandPaletteProps {
   onOpenNotifications?: () => void;
   onOpenRules?: () => void;
   onOpenSettings: () => void;
+  onReplayOnboardingTour?: () => void;
   onToggleBatchMode: () => void;
 }
 
@@ -108,6 +110,7 @@ export function CommandPalette({
   onOpenNotifications,
   onOpenRules,
   onOpenSettings,
+  onReplayOnboardingTour,
   onToggleBatchMode,
 }: CommandPaletteProps) {
   const { t } = useTranslation(["dialogs", "categories"]);
@@ -308,6 +311,20 @@ export function CommandPalette({
       icon: (iconProps) => <KeyRoundIcon {...iconProps} size={16} className="size-4 shrink-0" />,
       onSelect: onOpenSettings,
     },
+    ...(onReplayOnboardingTour
+      ? [
+          {
+            id: "onboarding-tour",
+            label: t("dialogs:commandPalette.commands.onboardingTour"),
+            keywords: "新手引导 教程 指南 帮助 onboarding tour guide walkthrough",
+            shortcut: "Tour",
+            icon: (iconProps) => (
+              <CompassIcon {...iconProps} size={16} className="size-4 shrink-0" />
+            ),
+            onSelect: onReplayOnboardingTour,
+          } satisfies QuickCommandItem,
+        ]
+      : []),
   ];
 
   const quickCommands = allQuickCommands.filter((item) =>
