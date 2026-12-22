@@ -64,7 +64,10 @@ pub fn sanitize_email_html(
     allow_remote_images: bool,
 ) -> SanitizedHtmlResult {
     let ammonia_cleaned = run_ammonia_whitelist(raw_html);
-    postprocess_sanitized_html(&ammonia_cleaned, allow_remote_images)
+    let mut res =
+        postprocess_sanitized_html(&ammonia_cleaned, allow_remote_images);
+    res.html = fold_quoted_html_blocks(&res.html);
+    res
 }
 
 /// Render an untrusted HTML email body into a complete standalone sandboxed
@@ -90,6 +93,223 @@ pub fn render_sandboxed_email_document_with_theme(
     let mut result = sanitize_email_html(raw_html, allow_remote_images);
     result.html = wrap_email_document_with_theme(&result.html, theme, false);
     result
+}
+
+/// Split a plain-text email body into `(main_body, quoted_history)`.
+///
+/// Recognizes classic English/Chinese reply markers (`On ... wrote:`,
+/// `在 ... 写道：`, `-----Original Message-----`, and trailing `> ` blocks).
+#[must_use]
+pub fn split_quoted_plaintext(body_text: &str) -> (String, Option<String>) {
+    let lines: Vec<&str> = body_text.lines().collect();
+    let mut split_idx: Option<usize> = None;
+
+    for (idx, line) in lines.iter().enumerate() {
+        let trimmed = line.trim();
+        if idx == 0 {
+            continue;
+        }
+        let is_en_marker = trimmed.starts_with("On ")
+            && (trimmed.ends_with("wrote:") || trimmed.ends_with("wrote："));
+        let is_zh_marker = (trimmed.starts_with("在 ")
+            || trimmed.starts_with("在"))
+            && (trimmed.ends_with("写道:") || trimmed.ends_with("写道："));
+        let is_orig_marker = trimmed
+            .eq_ignore_ascii_case("-----Original Message-----")
+            || trimmed.starts_with("----- 原始邮件 -----")
+            || trimmed
+                .starts_with("------------------ 原始邮件 ------------------");
+        if is_en_marker || is_zh_marker || is_orig_marker {
+            split_idx = Some(idx);
+            break;
+        }
+    }
+
+    if split_idx.is_none() {
+        let mut idx = lines.len();
+        while idx > 0 {
+            let trimmed =
+                lines.get(idx - 1).copied().unwrap_or("").trim_start();
+            if trimmed.starts_with('>') || trimmed.is_empty() {
+                idx -= 1;
+            } else {
+                break;
+            }
+        }
+        if idx > 0
+            && idx < lines.len()
+            && lines
+                .get(idx..)
+                .unwrap_or(&[])
+                .iter()
+                .any(|l| l.trim_start().starts_with('>'))
+        {
+            split_idx = Some(idx);
+        }
+    }
+
+    let Some(cut) = split_idx else {
+        return (body_text.to_owned(), None);
+    };
+    let main = lines
+        .get(..cut)
+        .unwrap_or(&[])
+        .join("\n")
+        .trim_end()
+        .to_owned();
+    let quoted = lines.get(cut..).unwrap_or(&[]).join("\n").trim().to_owned();
+    if quoted.is_empty() || main.is_empty() {
+        (body_text.to_owned(), None)
+    } else {
+        (main, Some(quoted))
+    }
+}
+
+fn fold_quoted_html_blocks(html: &str) -> String {
+    if html.is_empty() {
+        return String::new();
+    }
+    let bytes = html.as_bytes();
+    let mut out = String::with_capacity(html.len());
+    let mut i = 0_usize;
+    let mut in_tuulik_quote_depth = 0_usize;
+
+    while i < bytes.len() {
+        if bytes.get(i) != Some(&b'<') {
+            let start = i;
+            while i < bytes.len() && bytes.get(i) != Some(&b'<') {
+                i += 1;
+            }
+            if let Some(chunk) = html.get(start..i) {
+                out.push_str(chunk);
+            }
+            continue;
+        }
+        let Some(tag_end) = find_html_tag_close(bytes, i) else {
+            if let Some(tail) = html.get(i..) {
+                out.push_str(tail);
+            }
+            break;
+        };
+        let tag_raw = html.get(i..=tag_end).unwrap_or("");
+        let lower = tag_raw.to_ascii_lowercase();
+
+        if lower.starts_with("<details") && lower.contains("tuulik-quote") {
+            in_tuulik_quote_depth += 1;
+            out.push_str(tag_raw);
+            i = tag_end + 1;
+            continue;
+        }
+        if lower.starts_with("</details") && in_tuulik_quote_depth > 0 {
+            in_tuulik_quote_depth -= 1;
+            out.push_str(tag_raw);
+            i = tag_end + 1;
+            continue;
+        }
+
+        if in_tuulik_quote_depth == 0
+            && let Some(target_tag) = detect_quoted_container_tag(&lower)
+            && let Some(close_end) =
+                find_matching_close_tag(html, tag_end + 1, target_tag)
+        {
+            let full_block = html.get(i..=close_end).unwrap_or("");
+            out.push_str(
+                r#"<details class="tuulik-quote"><summary>···</summary>"#,
+            );
+            out.push_str(full_block);
+            out.push_str("</details>");
+            i = close_end + 1;
+            continue;
+        }
+
+        out.push_str(tag_raw);
+        i = tag_end + 1;
+    }
+    out
+}
+
+fn find_html_tag_close(bytes: &[u8], open_idx: usize) -> Option<usize> {
+    let mut i = open_idx + 1;
+    let mut quote: Option<u8> = None;
+    while let Some(&b) = bytes.get(i) {
+        match quote {
+            Some(q) => {
+                if b == q {
+                    quote = None;
+                }
+            }
+            None => match b {
+                b'"' | b'\'' => quote = Some(b),
+                b'>' => return Some(i),
+                _ => {}
+            },
+        }
+        i += 1;
+    }
+    None
+}
+
+fn detect_quoted_container_tag(lower_tag: &str) -> Option<&'static str> {
+    if lower_tag.starts_with("</") || lower_tag.ends_with("/>") {
+        return None;
+    }
+    if lower_tag.starts_with("<div")
+        && (lower_tag.contains("gmail_quote")
+            || lower_tag.contains("yahoo_quoted")
+            || lower_tag.contains("divrplyfwdmsg"))
+    {
+        return Some("div");
+    }
+    if lower_tag.starts_with("<blockquote")
+        && (lower_tag.contains(r#"type="cite""#)
+            || lower_tag.contains("type='cite'")
+            || lower_tag.contains("gmail_quote"))
+    {
+        return Some("blockquote");
+    }
+    None
+}
+
+fn find_matching_close_tag(
+    html: &str,
+    start: usize,
+    target_tag: &str,
+) -> Option<usize> {
+    let bytes = html.as_bytes();
+    let open_prefix = format!("<{target_tag}");
+    let close_prefix = format!("</{target_tag}");
+    let mut depth = 1_usize;
+    let mut i = start;
+    while i < bytes.len() {
+        if bytes.get(i) != Some(&b'<') {
+            i += 1;
+            continue;
+        }
+        let tag_end = find_html_tag_close(bytes, i)?;
+        let raw = html.get(i..=tag_end).unwrap_or("");
+        let lower = raw.to_ascii_lowercase();
+        if lower.starts_with(&close_prefix)
+            && raw
+                .as_bytes()
+                .get(close_prefix.len())
+                .is_some_and(|b| b.is_ascii_whitespace() || *b == b'>')
+        {
+            depth -= 1;
+            if depth == 0 {
+                return Some(tag_end);
+            }
+        } else if lower.starts_with(&open_prefix)
+            && raw
+                .as_bytes()
+                .get(open_prefix.len())
+                .is_some_and(|b| b.is_ascii_whitespace() || *b == b'>')
+            && !lower.ends_with("/>")
+        {
+            depth += 1;
+        }
+        i = tag_end + 1;
+    }
+    None
 }
 
 /// Render a plain-text email body safely as an HTML fragment with full HTML
@@ -176,6 +396,9 @@ p,li,blockquote,pre,a{{overflow-wrap:break-word;}}\
 img{{max-width:100%;height:auto;}}\
 table{{max-width:100%;}}\
 blockquote{{border-left:3px solid #cbd5e1;margin:8px 0;padding-left:12px;}}\
+details.tuulik-quote{{margin-top:10px;}}\
+details.tuulik-quote>summary{{display:inline-flex;align-items:center;cursor:pointer;list-style:none;padding:1px 8px;border-radius:999px;background:#f1f5f9;color:#475569;font-size:12px;line-height:1.4;user-select:none;}}\
+details.tuulik-quote>summary::-webkit-details-marker{{display:none;}}\
 pre,code{{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;}}\
 {theme_css}\
 </style>\

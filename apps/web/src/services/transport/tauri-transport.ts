@@ -15,6 +15,8 @@ import {
   type ApprovalReviewWakePayload,
   type AuthenticateAcpInput,
   type AuthenticateAcpResult,
+  type LaunchAiCliLoginInput,
+  type LaunchAiCliLoginResult,
   type AutostartStatus,
   type BatchMessageMutationResult,
   type BatchTriageStatus,
@@ -160,6 +162,7 @@ type TauriCommandArgValue =
   | GenerativeSlotConfig
   | AcpConfig
   | ComposeAttachment[]
+  | TauriCommandArgs
   | TauriCommandArgs[];
 
 export interface TauriCommandArgs {
@@ -332,6 +335,7 @@ export class TauriTransport implements TuulikTransport {
         limit: input.limit,
         offset: input.offset,
         cursor: input.cursor ?? undefined,
+        groupByThread: input.groupByThread,
       }),
     );
   }
@@ -493,6 +497,17 @@ export class TauriTransport implements TuulikTransport {
       compactArgs({
         methodId: input.methodId,
         config: input.config ?? null,
+      }),
+    );
+  }
+
+  launchAiCliLogin(input: LaunchAiCliLoginInput): Promise<LaunchAiCliLoginResult> {
+    return this.invoker<LaunchAiCliLoginResult>(
+      TUULIK_COMMANDS.launchAiCliLogin,
+      compactArgs({
+        specId: input.specId,
+        commandOverride: input.commandOverride ?? null,
+        authMethodId: input.authMethodId ?? null,
       }),
     );
   }
@@ -1015,5 +1030,154 @@ export class TauriTransport implements TuulikTransport {
 
   consumePendingUpdateEvent(): Promise<PendingUpdateWakeDto> {
     return this.invoker<PendingUpdateWakeDto>(TUULIK_COMMANDS.consumePendingUpdateEvent);
+  }
+
+  getThreadMessages(
+    input: import("./types").GetThreadMessagesInput,
+  ): Promise<import("./types").ThreadMessagesResponse> {
+    return this.invoker(TUULIK_COMMANDS.getThreadMessages, {
+      req: compactArgs({
+        messageId: input.messageId ?? undefined,
+        threadId: input.threadId ?? undefined,
+        includeTrashedOrSpam: input.includeTrashedOrSpam,
+      }),
+    });
+  }
+
+  translateMessage(
+    input: import("./types").TranslateMessageInput,
+  ): Promise<import("./types").MessageTranslation> {
+    return this.invoker(TUULIK_COMMANDS.translateMessage, {
+      req: compactArgs({
+        messageId: input.messageId,
+        targetLang: input.targetLang ?? undefined,
+        force: input.force,
+      }),
+    });
+  }
+
+  getMessageTranslation(
+    input: import("./types").GetMessageTranslationInput,
+  ): Promise<import("./types").MessageTranslation | null> {
+    return this.invoker(TUULIK_COMMANDS.getMessageTranslation, {
+      req: {
+        messageId: input.messageId,
+        targetLang: input.targetLang,
+      },
+    });
+  }
+
+  listAssistantThreads(
+    input: { limit?: number } = {},
+  ): Promise<import("./types").AssistantThreadSummary[]> {
+    return this.invoker(TUULIK_COMMANDS.listAssistantThreads, {
+      req: compactArgs({ limit: input.limit }),
+    });
+  }
+
+  getAssistantThread(threadId: string): Promise<import("./types").AssistantThreadDetail> {
+    return this.invoker(TUULIK_COMMANDS.getAssistantThread, { threadId });
+  }
+
+  createAssistantThread(
+    input: {
+      title?: string | null;
+      boundMessageId?: string | null;
+      boundThreadId?: string | null;
+    } = {},
+  ): Promise<import("./types").AssistantThreadSummary> {
+    return this.invoker(TUULIK_COMMANDS.createAssistantThread, {
+      req: compactArgs({
+        title: input.title ?? undefined,
+        boundMessageId: input.boundMessageId ?? undefined,
+        boundThreadId: input.boundThreadId ?? undefined,
+      }),
+    });
+  }
+
+  deleteAssistantThread(threadId: string): Promise<{ deleted: boolean }> {
+    return this.invoker(TUULIK_COMMANDS.deleteAssistantThread, { threadId });
+  }
+
+  revertAssistantMessage(
+    input: import("./types").RevertAssistantMessageInput,
+  ): Promise<import("./types").RevertAssistantMessageResult> {
+    return this.invoker(TUULIK_COMMANDS.revertAssistantMessage, {
+      req: {
+        threadId: input.threadId,
+        messageId: input.messageId,
+      },
+    });
+  }
+
+  sendAssistantMessage(
+    input: import("./types").SendAssistantMessageInput,
+  ): Promise<import("./types").SendAssistantMessageResponse> {
+    return this.invoker(TUULIK_COMMANDS.sendAssistantMessage, {
+      req: compactArgs({
+        threadId: input.threadId ?? undefined,
+        prompt: input.prompt,
+        attachCurrentContext: input.attachCurrentContext,
+        contextSnapshot: input.contextSnapshot
+          ? compactArgs({
+              activeFolder: input.contextSnapshot.activeFolder ?? undefined,
+              activeCategoryId: input.contextSnapshot.activeCategoryId ?? undefined,
+              searchQuery: input.contextSnapshot.searchQuery ?? undefined,
+              messageId: input.contextSnapshot.messageId ?? undefined,
+              threadId: input.contextSnapshot.threadId ?? undefined,
+              subject: input.contextSnapshot.subject ?? undefined,
+            })
+          : undefined,
+      }),
+    });
+  }
+
+  cancelAssistantRun(runId: string): Promise<{ cancelled: boolean }> {
+    return this.invoker(TUULIK_COMMANDS.cancelAssistantRun, { runId });
+  }
+
+  executeAssistantA2uiAction(
+    input: import("./types").ExecuteAssistantA2uiActionInput,
+  ): Promise<import("./types").ExecuteAssistantA2uiActionResponse> {
+    return this.invoker(TUULIK_COMMANDS.executeAssistantA2uiAction, {
+      req: {
+        surfaceId: input.surfaceId,
+        actionName: input.actionName,
+        context: input.context,
+      },
+    });
+  }
+
+  getPrivacySettings(): Promise<import("./types").PrivacySettings> {
+    return this.invoker(TUULIK_COMMANDS.getPrivacySettings);
+  }
+
+  savePrivacySettings(
+    settings: import("./types").PrivacySettings,
+  ): Promise<import("./types").PrivacySettings> {
+    return this.invoker(TUULIK_COMMANDS.savePrivacySettings, {
+      settings: {
+        maskOtpInDisplay: settings.maskOtpInDisplay,
+        diagnosticsEnabled: settings.diagnosticsEnabled ?? true,
+      },
+    });
+  }
+
+  getMessageOtpDisplay(messageId: string): Promise<import("./types").MessageOtpDisplay> {
+    return this.invoker(TUULIK_COMMANDS.getMessageOtpDisplay, { messageId });
+  }
+
+  reportDiagnosticEvent(
+    input: import("./types").ReportDiagnosticEventInput,
+  ): Promise<import("./types").ReportDiagnosticEventResult> {
+    return this.invoker(TUULIK_COMMANDS.reportDiagnosticEvent, {
+      req: {
+        code: input.code,
+        level: input.level,
+        message: input.message,
+        fingerprint: input.fingerprint,
+        tags: input.tags,
+      },
+    });
   }
 }

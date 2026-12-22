@@ -6,13 +6,16 @@
 //! specific OS dependencies so desktop and future Flutter mobile targets share
 //! the exact same business logic and DTO contract (ADR-001).
 
+pub mod a2ui;
 pub mod acp;
 pub mod adapters;
 pub mod analytics;
 pub mod approval;
+pub mod assistant;
 pub mod bell;
 pub mod cleanup;
 pub mod credentials;
+pub mod diagnostics;
 pub mod distillation;
 pub mod domain;
 pub mod dto;
@@ -22,7 +25,19 @@ pub mod sanitizer;
 mod sanitizer_css;
 pub mod service;
 pub mod storage;
+pub mod translation;
 pub mod triage;
+
+pub use a2ui::{
+    A2UI_PROTOCOL_VERSION, A2UI_TUULIK_CATALOG_ID, A2uiSurfacePayload,
+    ALLOWED_A2UI_COMPONENTS, build_cleanup_plan_surface,
+    build_rule_proposal_surface, build_search_results_surface,
+    extract_and_validate_a2ui_blocks, validate_a2ui_messages,
+};
+pub use assistant::{
+    AssembledAssistantContext, AssistantContextInput,
+    build_assistant_context_prompt,
+};
 
 pub use acp::{
     AcpAgentPreset, AcpAuthMethodDto, AcpConfigDto, AcpPermissionPolicy,
@@ -87,6 +102,11 @@ pub use credentials::{
     LazyCredentialStore, MAIL_CREDENTIAL_SERVICE, SecretString,
     mask_secret_preview, write_atomic_private,
 };
+pub use diagnostics::{
+    DiagnosticEventCode, DiagnosticLevel, DiagnosticRateLimiter,
+    ReportDiagnosticEventRequest, ReportDiagnosticEventResponseDto,
+    ScrubbedDiagnosticEvent, scrub_diagnostic_event, scrub_diagnostic_text,
+};
 pub use distillation::{
     DAILY_MIN_CONFIDENCE, DAILY_MIN_SAMPLES, DORMANT_MIN_CLEAN_OR_IGNORE_RATIO,
     DORMANT_MIN_MESSAGES, DORMANT_MIN_UNOPENED_RATIO,
@@ -115,19 +135,26 @@ pub use domain::{
 };
 pub use dto::{
     AccountFolderCountsDto, AccountSummaryDto, AccountSyncErrorDto,
-    AiEngineConfigDto, AiModelOptionDto, AiRoutingStatusDto, AiSlotKind,
-    ApprovalDecisionDto, ApprovalProposalSummaryDto, ApprovalResolutionDto,
-    AutostartStatusDto, BatchItemErrorDto, CancelLayaDownloadResponseDto,
+    AiAuthStatus, AiEngineConfigDto, AiModelOptionDto, AiRoutingStatusDto,
+    AiSlotKind, ApprovalDecisionDto, ApprovalProposalSummaryDto,
+    ApprovalResolutionDto, AssistantBlockDto, AssistantContextSnapshotDto,
+    AssistantMessageDto, AssistantMessageRole, AssistantStreamEventDto,
+    AssistantStreamEventKind, AssistantThreadDetailDto,
+    AssistantThreadSummaryDto, AssistantToolStatus, AssistantTurnStatus,
+    AutostartStatusDto, BatchItemErrorDto, CancelAssistantRunRequest,
+    CancelAssistantRunResponseDto, CancelLayaDownloadResponseDto,
     CancelLocalLlmDownloadResponseDto, CancelOAuthLoginRequest,
     CancelOAuthLoginResponseDto, CategorySummaryDto, CliPreset,
     ComposeAttachmentDto, ComposeDraftDto, CopyCredentialSecretResponseDto,
-    CopyMessageOtpResponseDto, CreateAccountRequest, CreateCategoryRequest,
-    CredentialSummaryDto, DEFAULT_AI_CONFIDENCE_THRESHOLD,
-    DEFAULT_GENERATIVE_ENDPOINT, DEFAULT_GENERATIVE_MODEL,
-    DEFAULT_LAYA_ENDPOINT, DEFAULT_LAYA_MODEL, DEFAULT_LOCAL_LLM_ENDPOINT,
-    DEFAULT_LOCAL_LLM_MODEL, DTO_SCHEMA_VERSION, DaemonStatusDto,
-    DecisionSlotConfigDto, DecisionSlotProvider, DeleteAccountRequest,
-    DeleteAccountResponseDto, DeleteCategoryRequest, DeleteCategoryResponseDto,
+    CopyMessageOtpResponseDto, CreateAccountRequest,
+    CreateAssistantThreadRequest, CreateCategoryRequest, CredentialSummaryDto,
+    DEFAULT_AI_CONFIDENCE_THRESHOLD, DEFAULT_GENERATIVE_ENDPOINT,
+    DEFAULT_GENERATIVE_MODEL, DEFAULT_LAYA_ENDPOINT, DEFAULT_LAYA_MODEL,
+    DEFAULT_LOCAL_LLM_ENDPOINT, DEFAULT_LOCAL_LLM_MODEL, DTO_SCHEMA_VERSION,
+    DaemonStatusDto, DecisionSlotConfigDto, DecisionSlotProvider,
+    DeleteAccountRequest, DeleteAccountResponseDto,
+    DeleteAssistantThreadRequest, DeleteAssistantThreadResponseDto,
+    DeleteCategoryRequest, DeleteCategoryResponseDto,
     DeleteComposeDraftRequest, DeleteComposeDraftResponseDto,
     DeleteCredentialRequest, DeleteCredentialResponse,
     DeleteLayaModelResponseDto, DeleteLocalLlmRequest,
@@ -135,32 +162,42 @@ pub use dto::{
     DetectMailProviderRequest, DetectedLocalToolDto, DownloadAttachmentRequest,
     DownloadAttachmentResponseDto, DownloadLayaModelRequest,
     DownloadLayaModelResponseDto, DownloadLocalLlmRequest,
-    DownloadLocalLlmResponseDto, FolderCountsDto, FolderSyncStateDto,
-    GenerativeSlotConfigDto, GenerativeSlotProvider, GetFolderCountsRequest,
-    GetMessageDetailRequest, LayaMirrorSource, LayaModelVariant,
+    DownloadLocalLlmResponseDto, ExecuteAssistantA2uiActionRequest,
+    ExecuteAssistantA2uiActionResponseDto, FolderCountsDto, FolderSyncStateDto,
+    GenerativeSlotConfigDto, GenerativeSlotProvider, GetAssistantThreadRequest,
+    GetFolderCountsRequest, GetMessageDetailRequest,
+    GetMessageOtpDisplayRequest, GetMessageTranslationRequest,
+    GetThreadMessagesRequest, LaunchAiCliLoginRequest,
+    LaunchAiCliLoginResponseDto, LayaMirrorSource, LayaModelVariant,
     LayaRuntimeStatusDto, ListAiModelsRequest, ListAiModelsResponseDto,
-    ListFolderSyncStatesRequest, ListFolderSyncStatesResponseDto,
-    ListMessagesRequest, LocalLlmMirrorSource, LocalLlmRuntimeStatusDto,
-    LocalLlmTier, LocalToolInstallStatus, MarkMessageReadRequest,
-    MarkMessageReadResponseDto, MarkNotSpamRequest, MessageAttachmentDto,
-    MessageBatchActionStatus, MessageDetailDto, MessageFolderActionResponseDto,
-    MessageListResponseDto, MessageSearchHitDto, MessageSummaryDto, NewAccount,
-    NewAnalysisRecord, NewApprovalProposal, NewAuditLog, NewCategory,
-    NewCorrectionMemory, NewDistillationRun, NewMessage, NewMessageRecord,
-    NewRule, NewUserProfilePrompt, OAuthLoginStatus, ProbeAiSlotRequest,
+    ListAssistantThreadsRequest, ListFolderSyncStatesRequest,
+    ListFolderSyncStatesResponseDto, ListMessagesRequest, LocalLlmMirrorSource,
+    LocalLlmRuntimeStatusDto, LocalLlmTier, LocalToolInstallStatus,
+    MarkMessageReadRequest, MarkMessageReadResponseDto, MarkNotSpamRequest,
+    MessageAttachmentDto, MessageBatchActionStatus, MessageDetailDto,
+    MessageFolderActionResponseDto, MessageListResponseDto,
+    MessageOtpDisplayDto, MessageSearchHitDto, MessageSummaryDto,
+    MessageTranslationDto, NewAccount, NewAnalysisRecord, NewApprovalProposal,
+    NewAuditLog, NewCategory, NewCorrectionMemory, NewDistillationRun,
+    NewMessage, NewMessageRecord, NewRule, NewUserProfilePrompt,
+    OAuthLoginStatus, PrivacySettingsDto, ProbeAiSlotRequest,
     ProbeAiSlotResponseDto, ProviderDetectionDto, ReauthorizeAccountRequest,
     RenderMessageHtmlRequest, RenderedMessageHtmlDto, ReportSpamRequest,
     ResetMessageCacheRequest, ResetMessageCacheResponseDto,
-    RestoreMessagesRequest, SaveComposeDraftRequest, SaveCredentialRequest,
-    SaveUpdateSettingsRequest, SearchMessagesRequest, SendMailRequest,
-    SendMailResponseDto, SetAutostartEnabledRequest, SetMessageStarredRequest,
-    SetMessageStarredResponseDto, StartOAuthLoginRequest,
-    StartOAuthLoginResponseDto, TestAccountConnectionRequest,
-    TestAccountConnectionResponseDto, TraySyncSummaryDto,
-    TriggerAccountSyncRequest, TriggerSyncRequest, TriggerSyncResponseDto,
-    UpdateAccountRequest, UpdateCategoryRequest, UpdateSettingsDto,
-    is_cli_model_flag, validate_ai_engine_config,
-    validate_http_or_https_endpoint, validate_loopback_http_endpoint,
+    RestoreMessagesRequest, RevertAssistantMessageRequest,
+    RevertAssistantMessageResponseDto, SaveComposeDraftRequest,
+    SaveCredentialRequest, SaveUpdateSettingsRequest, SearchMessagesRequest,
+    SendAssistantMessageRequest, SendAssistantMessageResponseDto,
+    SendMailRequest, SendMailResponseDto, SetAutostartEnabledRequest,
+    SetMessageStarredRequest, SetMessageStarredResponseDto,
+    StartOAuthLoginRequest, StartOAuthLoginResponseDto,
+    TestAccountConnectionRequest, TestAccountConnectionResponseDto,
+    ThreadMessageDirection, ThreadMessageItemDto, ThreadMessagesResponseDto,
+    TranslateMessageRequest, TraySyncSummaryDto, TriggerAccountSyncRequest,
+    TriggerSyncRequest, TriggerSyncResponseDto, UpdateAccountRequest,
+    UpdateCategoryRequest, UpdateSettingsDto, is_cli_model_flag,
+    validate_ai_engine_config, validate_http_or_https_endpoint,
+    validate_loopback_http_endpoint,
 };
 pub use error::CoreError;
 pub use mcp::{
@@ -189,16 +226,22 @@ pub use sanitizer::{
     render_plaintext_as_email_document_with_theme,
     render_plaintext_as_html_fragment, render_sandboxed_email_document,
     render_sandboxed_email_document_with_theme, sanitize_email_html,
-    wrap_email_document_with_theme,
+    split_quoted_plaintext, wrap_email_document_with_theme,
 };
 pub use service::{ServiceRuntimeInfo, TuulikService, validate_message_id};
 pub use storage::{
     AccountSyncRecord, AiWindowStats, ApprovalRecord, AttachmentFetchContext,
     CredentialMetadataRecord, FinalizeQuickReplyInput,
     LOCAL_SENT_REMOTE_FOLDER, MAX_QUICK_REPLY_CHARS, MailEventRecord,
-    PrepareQuickReplyOutcome, PreparedQuickReply, Storage, StoredMessageHtml,
-    SyncCheckpointRecord, build_sanitized_html_url,
+    PrepareQuickReplyOutcome, PreparedQuickReply, SaveMessageTranslationRecord,
+    Storage, StoredMessageHtml, SyncCheckpointRecord, build_sanitized_html_url,
     sanitize_account_error_message, sanitize_account_sync_error_for_display,
+};
+pub use translation::{
+    DEFAULT_TRANSLATION_BATCH_MAX_CHARS, ParsedTranslationBatch,
+    TranslatableSegment, apply_translated_html_segments,
+    chunk_translation_segments, compute_translation_source_hash,
+    extract_translatable_html_segments, parse_translation_batch_output,
 };
 pub use triage::{
     BatchTriageScope, BatchTriageStatusDto, CURRENT_TRIAGE_CLEAN_VERSION,
@@ -207,12 +250,13 @@ pub use triage::{
     EnabledHardRule, HIGH_CONFIDENCE_OTP_THRESHOLD, HardRuleMatchType,
     HardRuleSource, HardRuleSummaryDto, L0EvalInput, L0RuleMatch,
     MAX_CACHED_CLEAN_BODY_CHARS, MarkMessageTriageRequest,
-    MarkMessageTriageResponseDto, OtpActionKind, OtpExtraction,
-    RulesListResponseDto, TriageAllMessagesRequest,
+    MarkMessageTriageResponseDto, OTP_DISPLAY_MASK, OtpActionKind,
+    OtpExtraction, RulesListResponseDto, TriageAllMessagesRequest,
     TriageAllMessagesResponseDto, TriageMarkScope, TriageMessageSnapshot,
     TriagePersistenceUpdate, clean_body_for_triage,
     clean_message_body_for_triage, compute_subject_fingerprint,
-    evaluate_l0_rules, extract_otp_heuristic, strip_html_to_plain_text,
+    evaluate_l0_rules, extract_otp_heuristic, mask_otp_in_html,
+    redact_otp_in_text, strip_html_to_plain_text,
 };
 
 #[cfg(test)]

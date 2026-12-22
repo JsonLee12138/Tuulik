@@ -98,5 +98,26 @@
     "remoteImagesBlocked": "Remote images: blocked {{count}} remote images and potential tracking pixels",
     "noRemoteImages": "This message contains no external remote image resources",
     "emptyBody": "(Empty body)"
+  },
+  "translation": {
+    "targetLangAria": "Translation target language",
+    "translate": "Translate",
+    "retranslate": "Retranslate",
+    "translating": "Translating…",
+    "translatingProgress": "Translating ({{done}}/{{total}})…",
+    "translateTooltip": "Translate current message or thread",
+    "retranslateTooltip": "Retranslate current message or thread",
+    "translatedTo": "Translated to {{language}}",
+    "showingOriginal": "Showing original",
+    "original": "Original",
+    "translated": "Translated",
+    "failedTitle": "Translation failed",
+    "failedFallback": "Check AI Engine settings and try again"
+  },
+  "thread": {
+    "outbound": "Sent",
+    "expandMessage": "Expand message",
+    "toggleQuote": "Show or hide quoted text",
+    "messageCount": "{{count}} messages"
   }
 }

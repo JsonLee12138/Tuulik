@@ -99,7 +99,7 @@ fn sqlite_migration_creates_all_ten_tables_and_fts5() {
     let db_path = dir.path().join("tuulik.db");
 
     let storage = Storage::open(&db_path).expect("open db");
-    assert_eq!(storage.schema_version().expect("version"), 20);
+    assert_eq!(storage.schema_version().expect("version"), 23);
 
     let tables = storage.list_table_names().expect("tables");
     for required in [
@@ -133,7 +133,7 @@ fn sqlite_migration_creates_all_ten_tables_and_fts5() {
     // Re-opening runs migration idempotently.
     drop(storage);
     let reopened = Storage::open(&db_path).expect("reopen db");
-    assert_eq!(reopened.schema_version().expect("version"), 20);
+    assert_eq!(reopened.schema_version().expect("version"), 23);
 
     // Verify auxiliary tables accept writes cleanly.
     reopened
@@ -1320,6 +1320,7 @@ fn phase2_message_dao_and_account_creation_enforce_camel_case_and_zero_plaintext
             limit: Some(10),
             offset: Some(0),
             cursor: None,
+            group_by_thread: None,
         })
         .expect("list messages");
     assert_eq!(list.total, 1);
@@ -2201,7 +2202,7 @@ fn migration_v8_clears_legacy_trash_deleted_local_flag() {
     drop(storage);
 
     let migrated = Storage::open(&db_path).expect("migrate v7 -> v8");
-    assert_eq!(migrated.schema_version().expect("version"), 20);
+    assert_eq!(migrated.schema_version().expect("version"), 23);
     let list = migrated
         .list_messages(&crate::dto::ListMessagesRequest {
             folder_role: Some("trash".to_owned()),
@@ -2234,6 +2235,14 @@ fn rfc3339_unix_secs_serializes_utc_and_validates_calendar_strictly() {
         folder_role: "inbox".to_owned(),
         has_attachments: false,
         received_at: 1_796_363_333,
+        thread_count: 1,
+        thread_unread_count: 1,
+        thread_has_starred: false,
+        thread_has_attachments: false,
+        thread_participants: Vec::new(),
+        subject_fingerprint: String::new(),
+        has_otp: false,
+        merge_eligible: true,
     };
 
     let json = serde_json::to_value(&summary).expect("serialize summary");
@@ -2562,7 +2571,7 @@ fn sqlite_v9_migration_adds_account_folder_and_starred_keyset_indexes() {
     drop(storage);
 
     let migrated = Storage::open(&db_path).expect("migrate v8 -> v9");
-    assert_eq!(migrated.schema_version().expect("version"), 20);
+    assert_eq!(migrated.schema_version().expect("version"), 23);
     let idx_count: i64 = migrated
         .conn
         .query_row(
@@ -2856,13 +2865,14 @@ fn sqlite_v10_migration_upgrades_v9_idempotently_and_enforces_constraints() {
     // Simulate a genuine V9 SQLite database without any V10 columns, table, or indexes.
     {
         let storage = Storage::open(&db_path).expect("open fresh v12");
-        assert_eq!(storage.schema_version().expect("v16"), 20);
+        assert_eq!(storage.schema_version().expect("v16"), 23);
     }
     {
         let conn = Connection::open(&db_path).expect("raw sqlite");
         conn.execute_batch(
             "PRAGMA foreign_keys = OFF;
              DROP INDEX IF EXISTS idx_messages_account_remote_msg_id;
+             DROP INDEX IF EXISTS idx_messages_account_rfc_id;
              DROP INDEX IF EXISTS idx_messages_rfc_message_id;
              DROP INDEX IF EXISTS idx_digest_buffer_batch;
              DROP INDEX IF EXISTS idx_outbound_replies_parent_created;
@@ -2885,7 +2895,7 @@ fn sqlite_v10_migration_upgrades_v9_idempotently_and_enforces_constraints() {
 
     // 1. Upgrade V9 -> V12 cleanly.
     let mut migrated = Storage::open(&db_path).expect("migrate v9 -> v12");
-    assert_eq!(migrated.schema_version().expect("version"), 20);
+    assert_eq!(migrated.schema_version().expect("version"), 23);
 
     let tables = migrated.list_table_names().expect("tables");
     assert!(
@@ -3013,7 +3023,7 @@ fn sqlite_v10_migration_upgrades_v9_idempotently_and_enforces_constraints() {
         .expect("drop v10+ markers");
     drop(migrated);
     let reopened = Storage::open(&db_path).expect("idempotent re-migration");
-    assert_eq!(reopened.schema_version().expect("version"), 20);
+    assert_eq!(reopened.schema_version().expect("version"), 23);
 }
 
 #[test]
@@ -3818,7 +3828,7 @@ fn jso451_schema_v11_migrates_checkpoints_messages_fts_and_enforces_foreign_keys
     //    messages (including OTP + FTS5 + child rows), then downgrade to v10.
     {
         let mut storage = Storage::open(&db_path).expect("open fresh");
-        assert_eq!(storage.schema_version().expect("v16"), 20);
+        assert_eq!(storage.schema_version().expect("v16"), 23);
 
         storage
             .insert_account(&NewAccount {
@@ -4079,7 +4089,7 @@ fn jso451_schema_v11_migrates_checkpoints_messages_fts_and_enforces_foreign_keys
         .expect("drop v11 marker");
     drop(migrated);
     let reopened = Storage::open(&db_path).expect("idempotent v11 re-run");
-    assert_eq!(reopened.schema_version().expect("version"), 20);
+    assert_eq!(reopened.schema_version().expect("version"), 23);
     assert_eq!(
         reopened
             .get_message_otp_secret("msg-v10-fts")
@@ -6788,7 +6798,7 @@ fn migration_v16_upgrades_untouched_categories_backfills_prompt_and_disables_leg
     let db_path = dir.path().join("v15.db");
     {
         let storage = Storage::open(&db_path).expect("open db");
-        assert_eq!(storage.schema_version().expect("version"), 20);
+        assert_eq!(storage.schema_version().expect("version"), 23);
     }
 
     // Downgrade DB to simulate V15 with old V1 category prompts, an active
@@ -6833,7 +6843,7 @@ fn migration_v16_upgrades_untouched_categories_backfills_prompt_and_disables_leg
     }
 
     let migrated = Storage::open(&db_path).expect("migrate v15 -> v16");
-    assert_eq!(migrated.schema_version().expect("version"), 20);
+    assert_eq!(migrated.schema_version().expect("version"), 23);
 
     let cats = migrated.list_categories_for_prompt().expect("cats");
     let collab = cats.iter().find(|c| c.id == "collab").expect("collab");
@@ -7086,7 +7096,7 @@ fn migration_v18_clears_real_sync_checkpoints_once_preserving_absent_and_triage(
     let db_path = dir.path().join("v17.db");
     {
         let storage = Storage::open(&db_path).expect("open db");
-        assert_eq!(storage.schema_version().expect("version"), 20);
+        assert_eq!(storage.schema_version().expect("version"), 23);
         storage
             .insert_account(&NewAccount {
                 id: "acc-v18".to_owned(),
@@ -7177,7 +7187,7 @@ fn migration_v18_clears_real_sync_checkpoints_once_preserving_absent_and_triage(
     // and preserves messages & triage decisions.
     {
         let upgraded = Storage::open(&db_path).expect("upgrade to v18");
-        assert_eq!(upgraded.schema_version().expect("version"), 20);
+        assert_eq!(upgraded.schema_version().expect("version"), 23);
         assert!(
             upgraded
                 .get_sync_checkpoint("acc-v18", "INBOX")

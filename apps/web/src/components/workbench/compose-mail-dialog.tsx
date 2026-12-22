@@ -58,11 +58,40 @@ import {
 const MAX_COMPOSE_ATTACHMENT_BYTES = 25 * 1024 * 1024;
 const EMAIL_PATTERN = /^[^\s<>@,;]+@[^\s<>@,;\s]+\.[^\s<>@,;\s]+$/;
 
+export interface ComposeMailPrefill {
+  to?: string[];
+  subject?: string;
+  bodyText?: string;
+}
+
 export interface ComposeMailDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   accounts: AccountSummary[];
   defaultAccountId?: string | null;
+  initialPrefill?: ComposeMailPrefill | null;
+}
+
+function escapeHtmlText(raw: string): string {
+  return raw
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+function plainTextToParagraphHtml(text: string): string {
+  const normalized = text.replace(/\r\n/g, "\n").trim();
+
+  if (!normalized) {
+    return "";
+  }
+
+  return normalized
+    .split(/\n{2,}/)
+    .map((block) => `<p>${escapeHtmlText(block).replace(/\n/g, "<br/>")}</p>`)
+    .join("");
 }
 
 function readFileAsBase64(file: File): Promise<string> {
@@ -214,6 +243,7 @@ export function ComposeMailDialog({
   onOpenChange,
   accounts,
   defaultAccountId,
+  initialPrefill = null,
 }: ComposeMailDialogProps) {
   const { t } = useTranslation("composer");
   const draftsQuery = useComposeDrafts(open);
@@ -244,6 +274,35 @@ export function ComposeMailDialog({
   const [formError, setFormError] = useState<string | null>(null);
   const [dirty, setDirty] = useState(false);
   const [lastSavedHint, setLastSavedHint] = useState(false);
+  const appliedPrefillRef = useRef<ComposeMailPrefill | null>(null);
+
+  useEffect(() => {
+    if (!open) {
+      appliedPrefillRef.current = null;
+
+      return;
+    }
+
+    if (!initialPrefill || appliedPrefillRef.current === initialPrefill) {
+      return;
+    }
+
+    appliedPrefillRef.current = initialPrefill;
+    const nextTo = (initialPrefill.to ?? []).map((item) => item.trim()).filter(Boolean);
+    const nextSubject = initialPrefill.subject ?? "";
+    const nextBodyText = initialPrefill.bodyText ?? "";
+    const nextHtml = plainTextToParagraphHtml(nextBodyText);
+
+    setDraftId(null);
+    setToList(nextTo);
+    setSubject(nextSubject);
+    setInitialHtml(nextHtml);
+    bodySnapshotRef.current = { html: nextHtml, text: nextBodyText };
+    setHasBodyText(nextBodyText.trim().length > 0);
+    setEditorSessionKey((k) => k + 1);
+    setDirty(nextTo.length > 0 || nextSubject.trim().length > 0 || nextBodyText.trim().length > 0);
+    setFormError(null);
+  }, [initialPrefill, open]);
 
   const preferredAccountId = useMemo(() => {
     if (defaultAccountId && accounts.some((a) => a.id === defaultAccountId)) {

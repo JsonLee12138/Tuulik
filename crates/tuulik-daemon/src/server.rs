@@ -721,7 +721,10 @@ impl DaemonServer {
                         let supervisor = SyncSupervisor::start(
                             sup_service.clone(),
                             sup_executor.clone(),
-                            SupervisorConfig::default(),
+                            SupervisorConfig {
+                                auto_sync_sent: true,
+                                ..SupervisorConfig::default()
+                            },
                             Arc::new(AlwaysReachableProbe),
                         );
                         let handle = supervisor.handle().clone();
@@ -877,6 +880,7 @@ impl DaemonServer {
         ));
         laya_manager.autostart_if_configured();
         raw_dispatcher = raw_dispatcher.with_laya_manager(laya_manager);
+        let assistant_bus = laya_bus.clone();
         let local_llm_manager =
             Arc::new(crate::local_llm_manager::LocalLlmManager::new(
                 config.data_dir.clone(),
@@ -886,6 +890,31 @@ impl DaemonServer {
         tuulik_ai::register_local_llm_bridge(local_llm_manager.clone());
         raw_dispatcher =
             raw_dispatcher.with_local_llm_manager(local_llm_manager);
+        let assistant_mcp = std::env::current_exe().ok().map(|exe| {
+            let bin = exe
+                .parent()
+                .map(|p| p.join("tuulik"))
+                .filter(|p| p.is_file())
+                .unwrap_or(exe);
+            tuulik_ai::AssistantMcpServer {
+                name: "tuulik".to_owned(),
+                command: bin.to_string_lossy().into_owned(),
+                args: vec!["mcp".to_owned()],
+                env: vec![(
+                    "TUULIK_DATA_DIR".to_owned(),
+                    config.data_dir.to_string_lossy().into_owned(),
+                )],
+            }
+        });
+        let assistant_runtime = Arc::new(
+            crate::assistant::AssistantRuntime::new(
+                service.clone(),
+                assistant_bus,
+            )
+            .with_mcp_server(assistant_mcp),
+        );
+        raw_dispatcher =
+            raw_dispatcher.with_assistant_runtime(assistant_runtime);
         if let Some(executor) = config.sync_executor_override {
             raw_dispatcher = raw_dispatcher.with_sync_executor(executor);
         }

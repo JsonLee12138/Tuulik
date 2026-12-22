@@ -199,6 +199,7 @@ pub enum DaemonEvent {
         done: bool,
         error: Option<String>,
     },
+    AssistantStream(tuulik_core::AssistantStreamEventDto),
 }
 
 /// Live per-account status snapshot maintained lock-free across `.await` points.
@@ -244,6 +245,9 @@ pub struct SupervisorConfig {
     pub wake_jump_threshold: Duration,
     pub io_timeout: Duration,
     pub event_bus_capacity: usize,
+    /// Automatically perform a bounded best-effort `Sent` folder sync after
+    /// `INBOX` sync passes so outbound replies appear in conversation threads.
+    pub auto_sync_sent: bool,
 }
 
 impl Default for SupervisorConfig {
@@ -257,6 +261,7 @@ impl Default for SupervisorConfig {
             wake_jump_threshold: DEFAULT_WAKE_JUMP_THRESHOLD,
             io_timeout: DEFAULT_IMAP_IO_TIMEOUT,
             event_bus_capacity: DEFAULT_EVENT_BUS_CAPACITY,
+            auto_sync_sent: false,
         }
     }
 }

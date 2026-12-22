@@ -26,6 +26,9 @@ const SCHEMA_VERSION_17: i64 = 17;
 const SCHEMA_VERSION_18: i64 = 18;
 const SCHEMA_VERSION_19: i64 = 19;
 const SCHEMA_VERSION_20: i64 = 20;
+const SCHEMA_VERSION_21: i64 = 21;
+const SCHEMA_VERSION_22: i64 = 22;
+const SCHEMA_VERSION_23: i64 = 23;
 
 const MIGRATION_V15_REBUILD_ACCOUNTS_SQL: &str = r"
 DROP TABLE IF EXISTS accounts_v15;
@@ -1309,6 +1312,118 @@ impl Storage {
                 "INSERT OR IGNORE INTO schema_migrations (version, applied_at)
                  VALUES (?1, strftime('%s', 'now'))",
                 params![SCHEMA_VERSION_20],
+            )?;
+            tx.commit()?;
+        }
+
+        if current_version < SCHEMA_VERSION_21
+            && max_version >= SCHEMA_VERSION_21
+        {
+            let tx = self.conn.transaction()?;
+            tx.execute_batch(
+                "CREATE TABLE IF NOT EXISTS message_translations (
+                    message_id                TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+                    target_lang               TEXT NOT NULL,
+                    source_hash               TEXT NOT NULL,
+                    translated_subject        TEXT NOT NULL,
+                    translated_body_text      TEXT NOT NULL,
+                    translated_html_sanitized TEXT,
+                    provider                  TEXT NOT NULL DEFAULT '',
+                    model                     TEXT NOT NULL DEFAULT '',
+                    created_at                INTEGER NOT NULL,
+                    updated_at                INTEGER NOT NULL,
+                    PRIMARY KEY (message_id, target_lang)
+                );
+
+                CREATE TABLE IF NOT EXISTS assistant_threads (
+                    id                 TEXT PRIMARY KEY,
+                    title              TEXT NOT NULL,
+                    bound_message_id   TEXT,
+                    bound_thread_id    TEXT,
+                    created_at         INTEGER NOT NULL,
+                    updated_at         INTEGER NOT NULL
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_assistant_threads_updated
+                    ON assistant_threads(updated_at DESC, id ASC);
+
+                CREATE TABLE IF NOT EXISTS assistant_messages (
+                    id                 TEXT PRIMARY KEY,
+                    thread_id          TEXT NOT NULL REFERENCES assistant_threads(id) ON DELETE CASCADE,
+                    role               TEXT NOT NULL,
+                    content_text       TEXT NOT NULL DEFAULT '',
+                    blocks_json        TEXT NOT NULL DEFAULT '[]',
+                    status             TEXT NOT NULL DEFAULT 'completed',
+                    context_json       TEXT,
+                    error_message      TEXT,
+                    created_at         INTEGER NOT NULL
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_assistant_messages_thread
+                    ON assistant_messages(thread_id, created_at ASC, id ASC);
+
+                CREATE TABLE IF NOT EXISTS privacy_settings (
+                    id                  INTEGER PRIMARY KEY CHECK (id = 1),
+                    mask_otp_in_display INTEGER NOT NULL DEFAULT 0,
+                    updated_at          INTEGER NOT NULL DEFAULT 0
+                );
+
+                INSERT OR IGNORE INTO privacy_settings (id, mask_otp_in_display, updated_at)
+                    VALUES (1, 0, 0);
+
+                CREATE INDEX IF NOT EXISTS idx_messages_account_rfc_id
+                    ON messages(account_id, rfc_message_id)
+                    WHERE rfc_message_id IS NOT NULL;",
+            )?;
+            super::messages::backfill_rfc5322_threads_on_tx(&tx)?;
+            tx.execute(
+                "INSERT OR IGNORE INTO schema_migrations (version, applied_at)
+                 VALUES (?1, strftime('%s', 'now'))",
+                params![SCHEMA_VERSION_21],
+            )?;
+            tx.commit()?;
+        }
+
+        if current_version < SCHEMA_VERSION_22
+            && max_version >= SCHEMA_VERSION_22
+        {
+            let tx = self.conn.transaction()?;
+            if !table_has_column(&tx, "assistant_messages", "reverted_at")? {
+                tx.execute_batch(
+                    "ALTER TABLE assistant_messages ADD COLUMN reverted_at INTEGER;",
+                )?;
+            }
+            tx.execute_batch(
+                "CREATE INDEX IF NOT EXISTS idx_assistant_messages_thread_active
+                    ON assistant_messages(thread_id, created_at ASC, id ASC)
+                    WHERE reverted_at IS NULL;",
+            )?;
+            tx.execute(
+                "INSERT OR IGNORE INTO schema_migrations (version, applied_at)
+                 VALUES (?1, strftime('%s', 'now'))",
+                params![SCHEMA_VERSION_22],
+            )?;
+            tx.commit()?;
+        }
+
+        if current_version < SCHEMA_VERSION_23
+            && max_version >= SCHEMA_VERSION_23
+        {
+            let tx = self.conn.transaction()?;
+            if !table_has_column(
+                &tx,
+                "privacy_settings",
+                "diagnostics_enabled",
+            )? {
+                tx.execute_batch(
+                    "ALTER TABLE privacy_settings
+                     ADD COLUMN diagnostics_enabled INTEGER NOT NULL DEFAULT 1;",
+                )?;
+            }
+            tx.execute(
+                "INSERT OR IGNORE INTO schema_migrations (version, applied_at)
+                 VALUES (?1, strftime('%s', 'now'))",
+                params![SCHEMA_VERSION_23],
             )?;
             tx.commit()?;
         }

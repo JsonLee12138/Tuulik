@@ -198,6 +198,8 @@ pub struct ProbeAcpConnectionResponseDto {
     pub auth_methods: Vec<AcpAuthMethodDto>,
     #[serde(default)]
     pub resolved_command: Option<String>,
+    #[serde(default)]
+    pub login_command: Option<String>,
 }
 
 /// Interactive authentication request for `authenticate_acp_agent` (`methodId`).

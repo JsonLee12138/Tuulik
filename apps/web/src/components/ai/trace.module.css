@@ -1,0 +1,22 @@
+@keyframes trace-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.42;
+  }
+}
+
+.traceLine[data-status="running"] > [data-slot="trace-title"] {
+  will-change: opacity;
+  animation: trace-pulse 1.6s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .traceLine[data-status="running"] > [data-slot="trace-title"] {
+    animation: none;
+    will-change: auto;
+    opacity: 1;
+  }
+}

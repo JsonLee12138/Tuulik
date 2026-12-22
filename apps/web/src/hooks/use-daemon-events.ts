@@ -17,7 +17,37 @@ import {
 import { useTuulikTransport } from "@/services/transport/context";
 
 const DAEMON_EVENT_NAME = "tuulik://daemon-event";
+const ASSISTANT_STREAM_EVENT_NAME = "tuulik://assistant-stream";
 const DAEMON_EVENT_THROTTLE_MS = 250;
+
+export type AssistantStreamListener = (
+  payload: import("@/services/transport").AssistantStreamEventPayload,
+) => void;
+
+const assistantStreamListeners = new Set<AssistantStreamListener>();
+let assistantUnlistenPromise: Promise<UnlistenFn> | null = null;
+
+/**
+ * Subscribe to real-time Orca assistant stream events (`tuulik://assistant-stream`).
+ */
+export function subscribeAssistantStream(listener: AssistantStreamListener): () => void {
+  assistantStreamListeners.add(listener);
+
+  if (isTauriRuntime() && assistantUnlistenPromise === null) {
+    assistantUnlistenPromise = listen<import("@/services/transport").AssistantStreamEventPayload>(
+      ASSISTANT_STREAM_EVENT_NAME,
+      (event) => {
+        for (const cb of Array.from(assistantStreamListeners)) {
+          cb(event.payload);
+        }
+      },
+    );
+  }
+
+  return () => {
+    assistantStreamListeners.delete(listener);
+  };
+}
 
 export type DaemonEventListener = (
   eventName: string,
@@ -739,6 +769,10 @@ export function useDaemonEvents(options: UseDaemonEventsOptions = {}): void {
                 }),
                 queryClient.invalidateQueries({
                   queryKey: tuulikQueryKeys.folderCountsAll(),
+                  refetchType: "active",
+                }),
+                queryClient.invalidateQueries({
+                  queryKey: ["thread-messages"],
                   refetchType: "active",
                 }),
               ]);

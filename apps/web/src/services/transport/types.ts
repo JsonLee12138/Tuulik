@@ -255,6 +255,7 @@ export interface ListMessagesInput {
   limit?: number;
   offset?: number;
   cursor?: string | null;
+  groupByThread?: boolean;
 }
 
 export interface MessageSummary {
@@ -272,6 +273,14 @@ export interface MessageSummary {
   isStarred: boolean;
   hasAttachments: boolean;
   receivedAt: string;
+  threadCount?: number;
+  threadUnreadCount?: number;
+  threadHasStarred?: boolean;
+  threadHasAttachments?: boolean;
+  threadParticipants?: string[];
+  subjectFingerprint?: string;
+  hasOtp?: boolean;
+  mergeEligible?: boolean;
 }
 
 export interface ListMessagesResult {
@@ -393,6 +402,22 @@ export interface ProbeAiSlotInput {
   modelOverride?: string | null;
 }
 
+type AiAuthStatus = "authenticated" | "unauthenticated" | "unknown";
+
+export interface LaunchAiCliLoginInput {
+  specId: string;
+  commandOverride?: string | null;
+  authMethodId?: string | null;
+}
+
+export interface LaunchAiCliLoginResult {
+  ok: boolean;
+  authenticated: boolean;
+  launchedTerminal: boolean;
+  loginCommand?: string | null;
+  message: string;
+}
+
 export interface AiProbeResult {
   ok: boolean;
   slot: AiSlotKind;
@@ -401,6 +426,9 @@ export interface AiProbeResult {
   latencyMs: number;
   message: string;
   availableModels: string[];
+  authStatus?: AiAuthStatus | null;
+  authMethods?: AcpAuthMethod[];
+  loginCommand?: string | null;
 }
 
 export type AcpAgentPreset = string;
@@ -443,6 +471,7 @@ export interface ProbeAcpConnectionResult {
   authenticated: boolean;
   authMethods: AcpAuthMethod[];
   resolvedCommand?: string | null;
+  loginCommand?: string | null;
 }
 
 export interface AiModelOption {
@@ -1550,6 +1579,7 @@ export const TUULIK_COMMANDS = {
   saveAcpConfig: "save_acp_config",
   probeAcpConnection: "probe_acp_connection",
   authenticateAcpAgent: "authenticate_acp_agent",
+  launchAiCliLogin: "launch_ai_cli_login",
   detectLocalAiTools: "detect_local_ai_tools",
   listAcpModels: "list_acp_models",
   sendAcpTestEvent: "send_acp_test_event",
@@ -1617,7 +1647,252 @@ export const TUULIK_COMMANDS = {
   applyAppUpdate: "apply_app_update",
   skipUpdateVersion: "skip_update_version",
   consumePendingUpdateEvent: "consume_pending_update_event",
+  getThreadMessages: "get_thread_messages",
+  translateMessage: "translate_message",
+  getMessageTranslation: "get_message_translation",
+  listAssistantThreads: "list_assistant_threads",
+  getAssistantThread: "get_assistant_thread",
+  createAssistantThread: "create_assistant_thread",
+  deleteAssistantThread: "delete_assistant_thread",
+  revertAssistantMessage: "revert_assistant_message",
+  sendAssistantMessage: "send_assistant_message",
+  cancelAssistantRun: "cancel_assistant_run",
+  executeAssistantA2uiAction: "execute_assistant_a2ui_action",
+  getPrivacySettings: "get_privacy_settings",
+  savePrivacySettings: "save_privacy_settings",
+  getMessageOtpDisplay: "get_message_otp_display",
+  reportDiagnosticEvent: "report_diagnostic_event",
 } as const;
+
+type ThreadMessageDirection = "inbound" | "outbound";
+
+export interface GetThreadMessagesInput {
+  messageId?: string | null;
+  threadId?: string | null;
+  includeTrashedOrSpam?: boolean;
+}
+
+export interface ThreadMessageItem {
+  id: string;
+  accountId: string;
+  threadId: string;
+  direction: ThreadMessageDirection;
+  fromName: string | null;
+  fromEmail: string;
+  toEmails: string[];
+  ccEmails: string[];
+  subject: string;
+  snippet: string;
+  categoryId: string;
+  urgency: UrgencyLevel;
+  isRead: boolean;
+  isStarred: boolean;
+  folderRole: string;
+  receivedAt: string;
+  bodyText: string;
+  bodyTextMain: string;
+  bodyTextQuoted?: string | null;
+  sanitizedHtmlUrl: string;
+  hasRemoteImages: boolean;
+  remoteImageCount: number;
+  attachments: MessageAttachment[];
+  hasOtp?: boolean;
+  bodyTruncated?: boolean;
+}
+
+export interface ThreadMessagesResponse {
+  threadId: string;
+  subject: string;
+  messageCount: number;
+  unreadCount: number;
+  messages: ThreadMessageItem[];
+}
+
+export interface TranslateMessageInput {
+  messageId: string;
+  targetLang?: string | null;
+  force?: boolean;
+}
+
+export interface GetMessageTranslationInput {
+  messageId: string;
+  targetLang: string;
+}
+
+export interface MessageTranslation {
+  messageId: string;
+  targetLang: string;
+  translatedSubject: string;
+  translatedBodyText: string;
+  hasTranslatedHtml: boolean;
+  cached: boolean;
+  provider: string;
+  model: string;
+  updatedAt: string;
+}
+
+export interface PrivacySettings {
+  maskOtpInDisplay: boolean;
+  diagnosticsEnabled?: boolean;
+}
+
+type DiagnosticEventCode =
+  | "a2ui.zod_validation_failed"
+  | "a2ui.validation_rejected"
+  | "ui.react_error_boundary"
+  | "ui.unhandled_rejection"
+  | "ipc.deserialization_failed"
+  | "storage.migration_anomaly"
+  | "translation.parse_failed"
+  | "diagnostics.smoke_test";
+
+type DiagnosticLevel = "warning" | "error" | "fatal";
+
+export interface ReportDiagnosticEventInput {
+  code: DiagnosticEventCode;
+  level?: DiagnosticLevel;
+  message: string;
+  fingerprint?: string;
+  tags?: Record<string, string>;
+}
+
+export interface ReportDiagnosticEventResult {
+  accepted: boolean;
+  droppedReason?: string | null;
+}
+
+export interface MessageOtpDisplay {
+  messageId: string;
+  hasOtp: boolean;
+  masked: boolean;
+  code: string | null;
+}
+
+type AssistantMessageRole = "user" | "assistant";
+
+type AssistantTurnStatus = "running" | "completed" | "cancelled" | "error";
+
+type AssistantToolStatus = "running" | "completed" | "error";
+
+export type AssistantBlock =
+  | { type: "thinking"; id: string; text: string; running?: boolean }
+  | {
+      type: "toolCall";
+      toolCallId: string;
+      name: string;
+      title: string;
+      status: AssistantToolStatus;
+      summary?: string | null;
+      undoToken?: string | null;
+    }
+  | { type: "text"; id: string; text: string }
+  | {
+      type: "a2uiSurface";
+      surfaceId: string;
+      messages: import("@/lib/utils").DataRecord[];
+    };
+
+export interface AssistantContextSnapshot {
+  activeFolder?: string | null;
+  activeCategoryId?: string | null;
+  searchQuery?: string | null;
+  messageId?: string | null;
+  threadId?: string | null;
+  subject?: string | null;
+}
+
+export interface AssistantThreadSummary {
+  id: string;
+  title: string;
+  boundMessageId?: string | null;
+  boundThreadId?: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AssistantMessage {
+  id: string;
+  threadId: string;
+  role: AssistantMessageRole;
+  contentText: string;
+  blocks: AssistantBlock[];
+  status: AssistantTurnStatus;
+  contextSnapshot?: AssistantContextSnapshot | null;
+  errorMessage?: string | null;
+  createdAt: string;
+}
+
+export interface AssistantThreadDetail {
+  thread: AssistantThreadSummary;
+  messages: AssistantMessage[];
+}
+
+export interface SendAssistantMessageInput {
+  threadId?: string | null;
+  prompt: string;
+  attachCurrentContext: boolean;
+  contextSnapshot?: AssistantContextSnapshot | null;
+}
+
+export interface SendAssistantMessageResponse {
+  runId: string;
+  threadId: string;
+  userMessageId: string;
+  assistantMessageId: string;
+}
+
+export interface RevertAssistantMessageInput {
+  threadId: string;
+  messageId: string;
+}
+
+export interface RevertAssistantMessageResult {
+  threadId: string;
+  revertedCount: number;
+  restoredPrompt: string;
+  messages: AssistantMessage[];
+}
+
+export interface ExecuteAssistantA2uiActionInput {
+  surfaceId: string;
+  actionName: string;
+  context: import("@/lib/utils").DataRecord;
+}
+
+export interface ExecuteAssistantA2uiActionResponse {
+  status: string;
+  message: string;
+  undoToken?: string | null;
+  approvalId?: string | null;
+}
+
+type AssistantStreamEventKind =
+  | { kind: "stageChanged"; stage: string }
+  | { kind: "thinkingDelta"; delta: string }
+  | { kind: "textDelta"; delta: string }
+  | {
+      kind: "toolCall";
+      toolCallId: string;
+      name: string;
+      title: string;
+      status: AssistantToolStatus;
+      summary?: string | null;
+      undoToken?: string | null;
+    }
+  | {
+      kind: "surface";
+      surfaceId: string;
+      messages: import("@/lib/utils").DataRecord[];
+    }
+  | { kind: "done"; status: AssistantTurnStatus }
+  | { kind: "error"; message: string; code?: string | null };
+
+export interface AssistantStreamEventPayload {
+  runId: string;
+  threadId: string;
+  messageId: string;
+  event: AssistantStreamEventKind;
+}
 
 export type TransportMode = "tauri" | "browser-mock";
 
@@ -1662,6 +1937,7 @@ export interface TuulikTransport {
   saveAcpConfig(input: SaveAcpConfigInput): Promise<AcpConfig>;
   probeAcpConnection(input?: ProbeAcpConnectionInput): Promise<ProbeAcpConnectionResult>;
   authenticateAcpAgent(input: AuthenticateAcpInput): Promise<AuthenticateAcpResult>;
+  launchAiCliLogin?(input: LaunchAiCliLoginInput): Promise<LaunchAiCliLoginResult>;
   detectLocalAiTools?(): Promise<DetectLocalAiToolsResult>;
   listAcpModels?(input?: ListAcpModelsInput): Promise<ListAiModelsResult>;
   sendAcpTestEvent?(input?: SendAcpTestEventInput): Promise<SendAcpTestEventResult>;
@@ -1737,4 +2013,27 @@ export interface TuulikTransport {
   subscribeDaemonEvents?(
     handler: (event: { payload: DaemonEventPayload }) => void,
   ): Promise<() => void> | (() => void);
+  getThreadMessages?(input: GetThreadMessagesInput): Promise<ThreadMessagesResponse>;
+  translateMessage?(input: TranslateMessageInput): Promise<MessageTranslation>;
+  getMessageTranslation?(input: GetMessageTranslationInput): Promise<MessageTranslation | null>;
+  listAssistantThreads?(input?: { limit?: number }): Promise<AssistantThreadSummary[]>;
+  getAssistantThread?(threadId: string): Promise<AssistantThreadDetail>;
+  createAssistantThread?(input?: {
+    title?: string | null;
+    boundMessageId?: string | null;
+    boundThreadId?: string | null;
+  }): Promise<AssistantThreadSummary>;
+  deleteAssistantThread?(threadId: string): Promise<{ deleted: boolean }>;
+  revertAssistantMessage?(
+    input: RevertAssistantMessageInput,
+  ): Promise<RevertAssistantMessageResult>;
+  sendAssistantMessage?(input: SendAssistantMessageInput): Promise<SendAssistantMessageResponse>;
+  cancelAssistantRun?(runId: string): Promise<{ cancelled: boolean }>;
+  executeAssistantA2uiAction?(
+    input: ExecuteAssistantA2uiActionInput,
+  ): Promise<ExecuteAssistantA2uiActionResponse>;
+  getPrivacySettings?(): Promise<PrivacySettings>;
+  savePrivacySettings?(settings: PrivacySettings): Promise<PrivacySettings>;
+  getMessageOtpDisplay?(messageId: string): Promise<MessageOtpDisplay>;
+  reportDiagnosticEvent?(input: ReportDiagnosticEventInput): Promise<ReportDiagnosticEventResult>;
 }

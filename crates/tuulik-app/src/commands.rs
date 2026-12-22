@@ -36,7 +36,8 @@ use tuulik_core::{
     DownloadLayaModelResponseDto, DownloadLocalLlmRequest,
     DownloadLocalLlmResponseDto, ExecuteCleanupRequest,
     ExecuteCleanupResponseDto, FailedReplyDraftDto, FolderCountsDto,
-    FolderRole, GenerativeSlotConfigDto, LayaMirrorSource, LayaModelVariant,
+    FolderRole, GenerativeSlotConfigDto, LaunchAiCliLoginRequest,
+    LaunchAiCliLoginResponseDto, LayaMirrorSource, LayaModelVariant,
     LayaRuntimeStatusDto, ListAcpModelsRequest, ListAiModelsRequest,
     ListAiModelsResponseDto, ListAuditLogsRequest, ListAuditLogsResponseDto,
     ListDigestBatchResponseDto, ListDistillationRunsResponseDto,
@@ -879,6 +880,7 @@ pub async fn list_messages(
         limit,
         offset,
         cursor,
+        group_by_thread: None,
     };
     let bridge = state.bridge.clone();
     run_blocking_ipc(bridge, move |b| b.list_messages(&request)).await
@@ -1185,6 +1187,23 @@ pub async fn authenticate_acp_agent(
     let request = AuthenticateAcpRequest { method_id, config };
     let bridge = state.bridge.clone();
     run_blocking_ipc(bridge, move |b| b.authenticate_acp_agent(&request)).await
+}
+
+/// Initiate login authentication for a local AI CLI tool or ACP agent.
+#[tauri::command]
+pub async fn launch_ai_cli_login(
+    state: State<'_, AppState>,
+    spec_id: String,
+    command_override: Option<String>,
+    auth_method_id: Option<String>,
+) -> Result<LaunchAiCliLoginResponseDto, String> {
+    let request = LaunchAiCliLoginRequest {
+        spec_id,
+        command_override,
+        auth_method_id,
+    };
+    let bridge = state.bridge.clone();
+    run_blocking_ipc(bridge, move |b| b.launch_ai_cli_login(&request)).await
 }
 
 /// Detect locally installed AI CLI tools and ACP agents via `ai-dock`.
@@ -2383,4 +2402,148 @@ pub async fn consume_pending_update_event(
     state: State<'_, AppState>,
 ) -> Result<PendingUpdateWakeDto, String> {
     Ok(state.updater.consume_pending_wake())
+}
+
+#[tauri::command]
+pub async fn get_thread_messages(
+    state: State<'_, AppState>,
+    req: tuulik_core::GetThreadMessagesRequest,
+) -> Result<tuulik_core::ThreadMessagesResponseDto, String> {
+    let bridge = state.bridge.clone();
+    run_blocking_ipc(bridge, move |b| b.get_thread_messages(&req)).await
+}
+
+#[tauri::command]
+pub async fn translate_message(
+    state: State<'_, AppState>,
+    req: tuulik_core::TranslateMessageRequest,
+) -> Result<tuulik_core::MessageTranslationDto, String> {
+    let bridge = state.bridge.clone();
+    run_blocking_ipc(bridge, move |b| b.translate_message(&req)).await
+}
+
+#[tauri::command]
+pub async fn get_message_translation(
+    state: State<'_, AppState>,
+    req: tuulik_core::GetMessageTranslationRequest,
+) -> Result<Option<tuulik_core::MessageTranslationDto>, String> {
+    let bridge = state.bridge.clone();
+    run_blocking_ipc(bridge, move |b| b.get_message_translation(&req)).await
+}
+
+#[tauri::command]
+pub async fn list_assistant_threads(
+    state: State<'_, AppState>,
+    req: Option<tuulik_core::ListAssistantThreadsRequest>,
+) -> Result<Vec<tuulik_core::AssistantThreadSummaryDto>, String> {
+    let bridge = state.bridge.clone();
+    let payload = req.unwrap_or_default();
+    run_blocking_ipc(bridge, move |b| b.list_assistant_threads(&payload)).await
+}
+
+#[tauri::command]
+pub async fn get_assistant_thread(
+    state: State<'_, AppState>,
+    thread_id: String,
+) -> Result<tuulik_core::AssistantThreadDetailDto, String> {
+    let bridge = state.bridge.clone();
+    run_blocking_ipc(bridge, move |b| b.get_assistant_thread(&thread_id)).await
+}
+
+#[tauri::command]
+pub async fn create_assistant_thread(
+    state: State<'_, AppState>,
+    req: Option<tuulik_core::CreateAssistantThreadRequest>,
+) -> Result<tuulik_core::AssistantThreadSummaryDto, String> {
+    let bridge = state.bridge.clone();
+    let payload = req.unwrap_or_default();
+    run_blocking_ipc(bridge, move |b| b.create_assistant_thread(&payload)).await
+}
+
+#[tauri::command]
+pub async fn delete_assistant_thread(
+    state: State<'_, AppState>,
+    thread_id: String,
+) -> Result<tuulik_core::DeleteAssistantThreadResponseDto, String> {
+    let bridge = state.bridge.clone();
+    run_blocking_ipc(bridge, move |b| b.delete_assistant_thread(&thread_id))
+        .await
+}
+
+#[tauri::command]
+pub async fn revert_assistant_message(
+    state: State<'_, AppState>,
+    req: tuulik_core::RevertAssistantMessageRequest,
+) -> Result<tuulik_core::RevertAssistantMessageResponseDto, String> {
+    let bridge = state.bridge.clone();
+    run_blocking_ipc(bridge, move |b| b.revert_assistant_message(&req)).await
+}
+
+#[tauri::command]
+pub async fn send_assistant_message(
+    state: State<'_, AppState>,
+    req: tuulik_core::SendAssistantMessageRequest,
+) -> Result<tuulik_core::SendAssistantMessageResponseDto, String> {
+    let bridge = state.bridge.clone();
+    run_blocking_ipc(bridge, move |b| b.send_assistant_message(&req)).await
+}
+
+#[tauri::command]
+pub async fn cancel_assistant_run(
+    state: State<'_, AppState>,
+    run_id: String,
+) -> Result<tuulik_core::CancelAssistantRunResponseDto, String> {
+    let bridge = state.bridge.clone();
+    run_blocking_ipc(bridge, move |b| b.cancel_assistant_run(&run_id)).await
+}
+
+#[tauri::command]
+pub async fn execute_assistant_a2ui_action(
+    state: State<'_, AppState>,
+    req: tuulik_core::ExecuteAssistantA2uiActionRequest,
+) -> Result<tuulik_core::ExecuteAssistantA2uiActionResponseDto, String> {
+    let bridge = state.bridge.clone();
+    run_blocking_ipc(bridge, move |b| b.execute_assistant_a2ui_action(&req))
+        .await
+}
+
+#[tauri::command]
+pub async fn get_privacy_settings(
+    state: State<'_, AppState>,
+) -> Result<tuulik_core::PrivacySettingsDto, String> {
+    let bridge = state.bridge.clone();
+    let res =
+        run_blocking_ipc(bridge, DaemonBridge::get_privacy_settings).await?;
+    crate::diagnostics::set_diagnostics_enabled(res.diagnostics_enabled);
+    Ok(res)
+}
+
+#[tauri::command]
+pub async fn save_privacy_settings(
+    state: State<'_, AppState>,
+    settings: tuulik_core::PrivacySettingsDto,
+) -> Result<tuulik_core::PrivacySettingsDto, String> {
+    let bridge = state.bridge.clone();
+    let res =
+        run_blocking_ipc(bridge, move |b| b.save_privacy_settings(&settings))
+            .await?;
+    crate::diagnostics::set_diagnostics_enabled(res.diagnostics_enabled);
+    Ok(res)
+}
+
+#[tauri::command]
+pub async fn report_diagnostic_event(
+    req: tuulik_core::ReportDiagnosticEventRequest,
+) -> Result<tuulik_core::ReportDiagnosticEventResponseDto, String> {
+    Ok(crate::diagnostics::report_diagnostic_event(&req))
+}
+
+#[tauri::command]
+pub async fn get_message_otp_display(
+    state: State<'_, AppState>,
+    message_id: String,
+) -> Result<tuulik_core::MessageOtpDisplayDto, String> {
+    let bridge = state.bridge.clone();
+    run_blocking_ipc(bridge, move |b| b.get_message_otp_display(&message_id))
+        .await
 }

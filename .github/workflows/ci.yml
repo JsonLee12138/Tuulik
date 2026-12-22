@@ -28,6 +28,7 @@ env:
   CARGO_PROFILE_DEV_DEBUG: line-tables-only
   CI: "true"
   TUULIK_OAUTH_DISABLE_DOTENV: "1"
+  TUULIK_SENTRY_DISABLE_DOTENV: "1"
 
 jobs:
   changes:
@@ -97,10 +98,10 @@ jobs:
           pnpm test
           pnpm build
 
-      - name: Verify frontend dist contains no TUULIK_OAUTH_ symbols
+      - name: Verify frontend dist contains no TUULIK_OAUTH_ or TUULIK_SENTRY_ symbols
         run: |
-          if grep -rn "TUULIK_OAUTH_" apps/web/dist; then
-            echo "forbidden TUULIK_OAUTH_ symbol found in apps/web/dist" >&2
+          if grep -rnE "TUULIK_OAUTH_|TUULIK_SENTRY_" apps/web/dist; then
+            echo "forbidden build-time secret symbol found in apps/web/dist" >&2
             exit 1
           fi
 

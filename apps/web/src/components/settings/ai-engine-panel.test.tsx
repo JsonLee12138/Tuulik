@@ -710,4 +710,62 @@ describe("AiEnginePanel", () => {
     expect(screen.getByLabelText("System 2 API 端点")).toHaveValue("https://api.openai.com/v1");
     expect(screen.getByLabelText("System 2 模型标识")).toHaveValue("gpt-4.1-mini");
   });
+
+  it("shows auth status badge and login actions when local AI CLI probe reports unauthenticated", async () => {
+    const user = userEvent.setup();
+    const transport = new BrowserMockTransport();
+    const baseCfg = await transport.getAiConfig();
+
+    vi.spyOn(transport, "getAiConfig").mockResolvedValue({
+      ...baseCfg,
+      generativeSlot: {
+        ...baseCfg.generativeSlot,
+        provider: "aiCli",
+        cliPreset: "agy",
+        cliCommand: "agy",
+        model: "",
+      },
+    });
+
+    vi.spyOn(transport, "probeAiSlot").mockResolvedValueOnce({
+      ok: false,
+      slot: "generative",
+      provider: "aiCli",
+      model: "",
+      latencyMs: 42,
+      message: "CLI 工具尚未登录，请先发起登录鉴权后再试",
+      availableModels: [],
+      authStatus: "unauthenticated",
+      authMethods: [{ id: "oauth-personal", name: "Log in with Google", description: null }],
+      loginCommand: "agy login",
+    });
+
+    const launchLoginSpy = vi.spyOn(transport, "launchAiCliLogin").mockResolvedValueOnce({
+      ok: true,
+      authenticated: false,
+      launchedTerminal: true,
+      loginCommand: "agy login",
+      message: "已在终端发起 `agy login`，完成登录后请点击重新检测",
+    });
+
+    renderWithProviders(<AiEnginePanel />, transport);
+
+    const probeBtn = await screen.findByRole("button", { name: "测试 System 2 连接与测速" });
+    await user.click(probeBtn);
+
+    expect(await screen.findByTestId("cli-auth-action-panel")).toBeInTheDocument();
+    expect(screen.getByText("需登录")).toBeInTheDocument();
+    expect(screen.getByText("agy login")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "发起登录鉴权" })).toBeInTheDocument();
+    expect(document.body.textContent?.toLowerCase()).not.toContain("acp");
+
+    await user.click(screen.getByRole("button", { name: "打开终端登录" }));
+    await waitFor(() => {
+      expect(launchLoginSpy).toHaveBeenCalledWith({
+        specId: "agy",
+        commandOverride: "agy",
+        authMethodId: null,
+      });
+    });
+  });
 });

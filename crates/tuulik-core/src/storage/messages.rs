@@ -1,7 +1,7 @@
 //! Category and message DAO operations (`list_messages`, `get_message_detail`,
 //! `mark_message_read`, rich upsert with HTML sanitization).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -14,10 +14,12 @@ use crate::cleanup::MessageUnsubscribeInfo;
 use crate::domain::{FolderRole, Urgency};
 use crate::dto::{
     AccountFolderCountsDto, BatchItemErrorDto, CategorySummaryDto,
-    FolderCountsDto, ListMessagesRequest, MessageAttachmentDto,
-    MessageBatchActionStatus, MessageDetailDto, MessageFolderActionResponseDto,
-    MessageListResponseDto, MessageSummaryDto, NewAuditLog, NewCategory,
-    NewMessage, NewMessageRecord, SetMessageStarredResponseDto,
+    FolderCountsDto, GetThreadMessagesRequest, ListMessagesRequest,
+    MessageAttachmentDto, MessageBatchActionStatus, MessageDetailDto,
+    MessageFolderActionResponseDto, MessageListResponseDto, MessageSummaryDto,
+    NewAuditLog, NewCategory, NewMessage, NewMessageRecord,
+    SetMessageStarredResponseDto, ThreadMessageDirection, ThreadMessageItemDto,
+    ThreadMessagesResponseDto,
 };
 use crate::error::CoreError;
 use crate::sanitizer::sanitize_email_html;
@@ -52,8 +54,10 @@ pub(crate) fn normalize_optional_account_id(
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StoredMessageHtml {
     pub id: String,
+    pub subject: String,
     pub body_text: String,
     pub body_html_sanitized: Option<String>,
+    pub extracted_otp: Option<String>,
 }
 
 /// Canonical `tuulik-mail://` URL for viewing message `message_id` inside the
@@ -207,6 +211,16 @@ impl Storage {
         upsert_message_on_conn(&self.conn, msg, "INBOX")
     }
 
+    /// Upsert a single message record into an explicit `remote_folder` (such as
+    /// `LOCAL_SENT`).
+    pub fn upsert_message_record_in_folder(
+        &self,
+        msg: &NewMessageRecord,
+        remote_folder: &str,
+    ) -> Result<(), CoreError> {
+        upsert_message_on_conn(&self.conn, msg, remote_folder)
+    }
+
     /// Atomically apply a synced folder batch inside a single `SQLite`
     /// transaction: optional `UIDVALIDITY` folder message reset, bulk message
     /// upserts (preserving existing local `category_id`/`urgency`), and
@@ -332,32 +346,131 @@ impl Storage {
             .clamp(1, MAX_LIST_LIMIT);
         let limit_plus_one = i64::from(limit) + 1;
 
-        let (count_where, count_params) =
-            build_list_messages_filter(req, None)?;
-        let count_sql = format!(
-            "SELECT COUNT(*)
-             FROM messages m
-             WHERE {count_where}"
-        );
-        let total_i64: i64 = self.conn.query_row(
-            &count_sql,
-            params_from_iter(count_params),
-            |row| row.get(0),
-        )?;
-        let total = total_i64.max(0) as u64;
+        let group_by_thread = req.group_by_thread.unwrap_or(false);
+        let mask_otp = self.get_privacy_settings()?.mask_otp_in_display;
 
-        let (list_sql, list_params) = build_list_messages_query_sql(
-            req,
-            decoded_cursor.as_ref(),
-            limit_plus_one,
-            offset,
-        )?;
-        let mut stmt = self.conn.prepare(&list_sql)?;
-        let rows = stmt.query_map(
-            params_from_iter(list_params),
-            map_message_summary_row,
-        )?;
-        let mut items = rows.collect::<Result<Vec<_>, _>>()?;
+        let (total, mut items) = if group_by_thread {
+            let (base_where, base_params) =
+                build_list_messages_filter(req, None)?;
+            let count_sql = format!(
+                "SELECT COUNT(DISTINCT m.account_id || char(31) || m.thread_id)
+                 FROM messages m
+                 WHERE {base_where}"
+            );
+            let total_i64: i64 = self.conn.query_row(
+                &count_sql,
+                params_from_iter(base_params),
+                |row| row.get(0),
+            )?;
+
+            let (rep_where, mut list_params) =
+                build_list_messages_filter(req, None)?;
+            let mut outer_where = String::from("r.rn = 1");
+            if let Some((c_ts, c_id)) = decoded_cursor.as_ref() {
+                outer_where.push_str(
+                    " AND (r.received_at < ? OR (r.received_at = ? AND r.id < ?))",
+                );
+                list_params.push(rusqlite::types::Value::Integer(*c_ts));
+                list_params.push(rusqlite::types::Value::Integer(*c_ts));
+                list_params.push(rusqlite::types::Value::Text(c_id.clone()));
+            }
+            list_params.push(rusqlite::types::Value::Integer(limit_plus_one));
+            let pagination_clause = if decoded_cursor.is_some() {
+                "LIMIT ?"
+            } else {
+                list_params
+                    .push(rusqlite::types::Value::Integer(i64::from(offset)));
+                "LIMIT ? OFFSET ?"
+            };
+            let list_sql = format!(
+                "WITH filtered AS (
+                    SELECT
+                        m.id, m.account_id, m.thread_id, m.from_name, m.from_email,
+                        m.subject, m.snippet, m.category_id, m.urgency, m.is_read,
+                        m.is_starred, m.attachments_json, m.received_at, m.folder_role,
+                        m.subject_fingerprint, m.extracted_otp, m.merge_eligible,
+                        ROW_NUMBER() OVER (
+                            PARTITION BY m.account_id, m.thread_id
+                            ORDER BY m.received_at DESC, m.id DESC
+                        ) AS rn
+                    FROM messages m
+                    WHERE {rep_where}
+                ),
+                agg AS (
+                    SELECT
+                        account_id,
+                        thread_id,
+                        COUNT(*) AS thread_count,
+                        SUM(CASE WHEN is_read = 0 THEN 1 ELSE 0 END) AS thread_unread_count,
+                        MAX(CASE WHEN is_starred != 0 THEN 1 ELSE 0 END) AS thread_has_starred,
+                        MAX(CASE WHEN attachments_json IS NOT NULL AND attachments_json != '[]' AND attachments_json != '' THEN 1 ELSE 0 END) AS thread_has_attachments
+                    FROM filtered
+                    GROUP BY account_id, thread_id
+                )
+                SELECT
+                    r.id, r.account_id, r.thread_id, r.from_name, r.from_email,
+                    r.subject, r.snippet, r.category_id, r.urgency, r.is_read,
+                    r.is_starred, r.attachments_json, r.received_at, r.folder_role,
+                    r.subject_fingerprint, r.extracted_otp, r.merge_eligible,
+                    a.thread_count, a.thread_unread_count, a.thread_has_starred,
+                    a.thread_has_attachments
+                FROM filtered r
+                JOIN agg a ON a.account_id = r.account_id AND a.thread_id = r.thread_id
+                WHERE {outer_where}
+                ORDER BY r.received_at DESC, r.id DESC
+                {pagination_clause}"
+            );
+            let mut stmt = self.conn.prepare(&list_sql)?;
+            let rows = stmt
+                .query_map(params_from_iter(list_params), |row| {
+                    map_grouped_message_summary_row(row, mask_otp)
+                })?;
+            let mut list = rows.collect::<Result<Vec<_>, _>>()?;
+            for item in &mut list {
+                if item.thread_count > 1 {
+                    item.thread_participants = self.load_thread_participants(
+                        &item.account_id,
+                        &item.thread_id,
+                    )?;
+                } else {
+                    let name = item
+                        .from_name
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or(&item.from_email);
+                    item.thread_participants = vec![name.to_owned()];
+                }
+            }
+            (total_i64.max(0) as u64, list)
+        } else {
+            let (count_where, count_params) =
+                build_list_messages_filter(req, None)?;
+            let count_sql = format!(
+                "SELECT COUNT(*)
+                 FROM messages m
+                 WHERE {count_where}"
+            );
+            let total_i64: i64 = self.conn.query_row(
+                &count_sql,
+                params_from_iter(count_params),
+                |row| row.get(0),
+            )?;
+
+            let (list_sql, list_params) = build_list_messages_query_sql(
+                req,
+                decoded_cursor.as_ref(),
+                limit_plus_one,
+                offset,
+            )?;
+            let mut stmt = self.conn.prepare(&list_sql)?;
+            let rows = stmt
+                .query_map(params_from_iter(list_params), |row| {
+                    map_message_summary_row_with_mask(row, mask_otp)
+                })?;
+            let list = rows.collect::<Result<Vec<_>, _>>()?;
+            (total_i64.max(0) as u64, list)
+        };
 
         let has_more = items.len() > limit as usize;
         if has_more {
@@ -387,7 +500,7 @@ impl Storage {
         &self,
         message_id: &str,
     ) -> Result<Option<MessageDetailDto>, CoreError> {
-        self.conn
+        let row_opt = self.conn
             .query_row(
                 "SELECT
                     id, account_id, thread_id, from_name, from_email,
@@ -396,7 +509,8 @@ impl Storage {
                     has_remote_images, remote_image_count, attachments_json,
                     folder_role,
                     (extracted_otp IS NOT NULL AND TRIM(extracted_otp) != '') AS has_otp,
-                    body_truncated
+                    body_truncated,
+                    extracted_otp
                  FROM messages
                  WHERE id = ?1 AND is_deleted_local = 0",
                 params![message_id],
@@ -412,6 +526,9 @@ impl Storage {
                     let att_raw: String = row.get(16)?;
                     let has_otp_int: i64 = row.get(18)?;
                     let body_truncated_int: i64 = row.get(19)?;
+                    let extracted_otp: Option<String> = row.get(20)?;
+                    let raw_subject: String = row.get(7)?;
+                    let raw_body: String = row.get(13)?;
 
                     let to_emails: Vec<String> =
                         serde_json::from_str(&to_raw).unwrap_or_default();
@@ -420,39 +537,74 @@ impl Storage {
                     let attachments: Vec<MessageAttachmentDto> =
                         serde_json::from_str(&att_raw).unwrap_or_default();
 
-                    Ok(MessageDetailDto {
-                        sanitized_html_url: build_sanitized_html_url(
-                            &id, false,
-                        ),
-                        id,
-                        account_id: row.get(1)?,
-                        thread_id: row.get(2)?,
-                        from_name: row.get(3)?,
-                        from_email: row.get(4)?,
-                        to_emails,
-                        cc_emails,
-                        subject: row.get(7)?,
-                        category_id: row.get(8)?,
-                        urgency: parse_db_enum(
-                            9,
-                            &urgency_raw,
-                            Urgency::from_db,
-                        )?,
-                        is_read: is_read_int != 0,
-                        is_starred: is_starred_int != 0,
-                        folder_role: row.get(17)?,
-                        received_at: row.get(12)?,
-                        body_text: row.get(13)?,
-                        has_remote_images: has_remote_int != 0,
-                        remote_image_count: remote_count_i64.max(0) as usize,
-                        attachments,
-                        has_otp: has_otp_int != 0,
-                        body_truncated: body_truncated_int != 0,
-                    })
+                    Ok((
+                        extracted_otp,
+                        MessageDetailDto {
+                            sanitized_html_url: build_sanitized_html_url(
+                                &id, false,
+                            ),
+                            id,
+                            account_id: row.get(1)?,
+                            thread_id: row.get(2)?,
+                            from_name: row.get(3)?,
+                            from_email: row.get(4)?,
+                            to_emails,
+                            cc_emails,
+                            subject: raw_subject,
+                            category_id: row.get(8)?,
+                            urgency: parse_db_enum(
+                                9,
+                                &urgency_raw,
+                                Urgency::from_db,
+                            )?,
+                            is_read: is_read_int != 0,
+                            is_starred: is_starred_int != 0,
+                            folder_role: row.get(17)?,
+                            received_at: row.get(12)?,
+                            body_text: raw_body,
+                            has_remote_images: has_remote_int != 0,
+                            remote_image_count: remote_count_i64.max(0) as usize,
+                            attachments,
+                            has_otp: has_otp_int != 0,
+                            body_truncated: body_truncated_int != 0,
+                        },
+                    ))
                 },
             )
-            .optional()
-            .map_err(CoreError::from)
+            .optional()?;
+        let Some((extracted_otp, mut detail)) = row_opt else {
+            return Ok(None);
+        };
+        if self.get_privacy_settings()?.mask_otp_in_display {
+            let subj_hint = detail.subject.clone();
+            let body_hint = detail.body_text.clone();
+            detail.subject = crate::triage::redact_otp_in_text(
+                &detail.subject,
+                extracted_otp.as_deref(),
+                crate::triage::OTP_DISPLAY_MASK,
+                &subj_hint,
+                &body_hint,
+            )
+            .0;
+            detail.body_text = crate::triage::redact_otp_in_text(
+                &detail.body_text,
+                extracted_otp.as_deref(),
+                crate::triage::OTP_DISPLAY_MASK,
+                &subj_hint,
+                &body_hint,
+            )
+            .0;
+        }
+        if is_generic_provider_sender_name(
+            detail.from_name.as_deref(),
+            &detail.from_email,
+        ) && let Some(resolved) = self.resolve_canonical_sender_name(
+            &detail.account_id,
+            &detail.from_email,
+        )? {
+            detail.from_name = Some(resolved);
+        }
+        Ok(Some(detail))
     }
 
     /// Load the stored plaintext OTP secret for `message_id` inside a
@@ -475,6 +627,316 @@ impl Storage {
             .flatten()
             .filter(|code| !code.trim().is_empty())
             .map(Zeroizing::new))
+    }
+
+    /// Query chronological messages belonging to a conversation thread.
+    pub fn get_thread_messages(
+        &self,
+        req: &GetThreadMessagesRequest,
+    ) -> Result<Option<ThreadMessagesResponseDto>, CoreError> {
+        let (account_id, thread_id): (String, String) = if let Some(mid) = req
+            .message_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            let valid = validate_message_id(mid)?;
+            let found = self
+                .conn
+                .query_row(
+                    "SELECT account_id, thread_id FROM messages
+                         WHERE id = ?1 AND is_deleted_local = 0",
+                    params![valid],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()?;
+            let Some(pair) = found else {
+                return Ok(None);
+            };
+            pair
+        } else if let Some(tid) = req
+            .thread_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            let found = self
+                .conn
+                .query_row(
+                    "SELECT account_id, thread_id FROM messages
+                         WHERE thread_id = ?1 AND is_deleted_local = 0
+                         ORDER BY received_at DESC
+                         LIMIT 1",
+                    params![tid],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()?;
+            let Some(pair) = found else {
+                return Ok(None);
+            };
+            pair
+        } else {
+            return Err(CoreError::InvalidInput(
+                "messageId or threadId is required".to_owned(),
+            ));
+        };
+
+        let account_email: String = self
+            .conn
+            .query_row(
+                "SELECT email FROM accounts WHERE id = ?1",
+                params![account_id],
+                |r| r.get(0),
+            )
+            .optional()?
+            .unwrap_or_default();
+        let mask_otp = self.get_privacy_settings()?.mask_otp_in_display;
+
+        let filter_clause = if req.include_trashed_or_spam {
+            "m.folder_role != 'expunged'"
+        } else {
+            "m.folder_role NOT IN ('trash', 'spam', 'expunged')"
+        };
+        let sql = format!(
+            "SELECT
+                m.id, m.account_id, m.thread_id, m.from_name, m.from_email,
+                m.to_json, m.cc_json, m.subject, m.snippet, m.category_id,
+                m.urgency, m.is_read, m.is_starred, m.folder_role,
+                m.received_at, m.body_text, m.has_remote_images,
+                m.remote_image_count, m.attachments_json, m.extracted_otp,
+                m.body_truncated
+             FROM messages m
+             WHERE m.account_id = ?1
+               AND m.thread_id = ?2
+               AND m.is_deleted_local = 0
+               AND {filter_clause}
+             ORDER BY m.received_at ASC, m.id ASC"
+        );
+        let mut stmt = self.conn.prepare(&sql)?;
+        let rows = stmt.query_map(params![account_id, thread_id], |row| {
+            let id: String = row.get(0)?;
+            let from_email: String = row.get(4)?;
+            let to_raw: String = row.get(5)?;
+            let cc_raw: String = row.get(6)?;
+            let urgency_raw: String = row.get(10)?;
+            let is_read_int: i64 = row.get(11)?;
+            let is_starred_int: i64 = row.get(12)?;
+            let folder_role: String = row.get(13)?;
+            let has_remote_int: i64 = row.get(16)?;
+            let remote_count_i64: i64 = row.get(17)?;
+            let att_raw: String = row.get(18)?;
+            let extracted_otp: Option<String> = row.get(19)?;
+            let body_truncated_int: i64 = row.get(20)?;
+            let raw_subject: String = row.get(7)?;
+            let raw_snippet: String = row.get(8)?;
+            let raw_body: String = row.get(15)?;
+            let to_emails: Vec<String> =
+                serde_json::from_str(&to_raw).unwrap_or_default();
+            let cc_emails: Vec<String> =
+                serde_json::from_str(&cc_raw).unwrap_or_default();
+            let attachments: Vec<MessageAttachmentDto> =
+                serde_json::from_str(&att_raw).unwrap_or_default();
+            let has_otp = extracted_otp
+                .as_deref()
+                .is_some_and(|s| !s.trim().is_empty());
+            let direction = if folder_role == "sent"
+                || (!account_email.is_empty()
+                    && from_email.eq_ignore_ascii_case(&account_email))
+            {
+                ThreadMessageDirection::Outbound
+            } else {
+                ThreadMessageDirection::Inbound
+            };
+
+            let (subject, snippet, body_text) = if mask_otp {
+                let s = crate::triage::redact_otp_in_text(
+                    &raw_subject,
+                    extracted_otp.as_deref(),
+                    crate::triage::OTP_DISPLAY_MASK,
+                    &raw_subject,
+                    &raw_body,
+                )
+                .0;
+                let sn = crate::triage::redact_otp_in_text(
+                    &raw_snippet,
+                    extracted_otp.as_deref(),
+                    crate::triage::OTP_DISPLAY_MASK,
+                    &raw_subject,
+                    &raw_body,
+                )
+                .0;
+                let b = crate::triage::redact_otp_in_text(
+                    &raw_body,
+                    extracted_otp.as_deref(),
+                    crate::triage::OTP_DISPLAY_MASK,
+                    &raw_subject,
+                    &raw_body,
+                )
+                .0;
+                (s, sn, b)
+            } else {
+                (raw_subject, raw_snippet, raw_body)
+            };
+            let (body_text_main, body_text_quoted) =
+                crate::sanitizer::split_quoted_plaintext(&body_text);
+
+            Ok(ThreadMessageItemDto {
+                sanitized_html_url: build_sanitized_html_url(&id, false),
+                id,
+                account_id: row.get(1)?,
+                thread_id: row.get(2)?,
+                direction,
+                from_name: row.get(3)?,
+                from_email,
+                to_emails,
+                cc_emails,
+                subject,
+                snippet,
+                category_id: row.get(9)?,
+                urgency: parse_db_enum(10, &urgency_raw, Urgency::from_db)?,
+                is_read: is_read_int != 0,
+                is_starred: is_starred_int != 0,
+                folder_role,
+                received_at: row.get(14)?,
+                body_text,
+                body_text_main,
+                body_text_quoted,
+                has_remote_images: has_remote_int != 0,
+                remote_image_count: remote_count_i64.max(0) as usize,
+                attachments,
+                has_otp,
+                body_truncated: body_truncated_int != 0,
+                cached_translation_langs: Vec::new(),
+            })
+        })?;
+        let mut messages = rows.collect::<Result<Vec<_>, _>>()?;
+        if messages.is_empty() {
+            return Ok(None);
+        }
+        let mut canonical_by_email: std::collections::HashMap<
+            String,
+            Option<String>,
+        > = std::collections::HashMap::new();
+        for msg in &messages {
+            let trimmed = msg.from_name.as_deref().map_or("", str::trim);
+            if !is_generic_provider_sender_name(Some(trimmed), &msg.from_email)
+            {
+                let key = msg.from_email.to_ascii_lowercase();
+                canonical_by_email
+                    .entry(key)
+                    .or_insert_with(|| Some(trimmed.to_owned()));
+            }
+        }
+        let mut participants = std::collections::BTreeSet::new();
+        for msg in &mut messages {
+            let email_key = msg.from_email.to_ascii_lowercase();
+            if is_generic_provider_sender_name(
+                msg.from_name.as_deref(),
+                &msg.from_email,
+            ) {
+                let resolved =
+                    if let Some(cached) = canonical_by_email.get(&email_key) {
+                        cached.clone()
+                    } else {
+                        let fetched = self.resolve_canonical_sender_name(
+                            &account_id,
+                            &msg.from_email,
+                        )?;
+                        canonical_by_email
+                            .insert(email_key.clone(), fetched.clone());
+                        fetched
+                    };
+                if let Some(real_name) = resolved {
+                    msg.from_name = Some(real_name);
+                }
+            }
+            participants.insert(email_key);
+            for to in &msg.to_emails {
+                participants.insert(to.to_ascii_lowercase());
+            }
+            msg.cached_translation_langs =
+                self.list_message_translation_langs(&msg.id)?;
+        }
+        let subject = messages
+            .first()
+            .map(|m| m.subject.clone())
+            .unwrap_or_default();
+        let oldest_received_at = messages.first().map_or(0, |m| m.received_at);
+        let message_count = messages.len();
+        Ok(Some(ThreadMessagesResponseDto {
+            thread_id,
+            account_id,
+            subject,
+            message_count,
+            participant_count: participants.len(),
+            oldest_received_at,
+            messages,
+        }))
+    }
+
+    fn resolve_canonical_sender_name(
+        &self,
+        account_id: &str,
+        from_email: &str,
+    ) -> Result<Option<String>, CoreError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT from_name FROM messages
+             WHERE account_id = ?1
+               AND LOWER(from_email) = LOWER(?2)
+               AND from_name IS NOT NULL
+               AND TRIM(from_name) != ''
+             ORDER BY received_at DESC
+             LIMIT 20",
+        )?;
+        let rows = stmt.query_map(params![account_id, from_email], |row| {
+            row.get::<_, String>(0)
+        })?;
+        for row in rows {
+            let candidate = row?;
+            let trimmed = candidate.trim();
+            if !is_generic_provider_sender_name(Some(trimmed), from_email) {
+                return Ok(Some(trimmed.to_owned()));
+            }
+        }
+        Ok(None)
+    }
+
+    fn load_thread_participants(
+        &self,
+        account_id: &str,
+        thread_id: &str,
+    ) -> Result<Vec<String>, CoreError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT from_name, from_email
+             FROM messages
+             WHERE account_id = ?1
+               AND thread_id = ?2
+               AND is_deleted_local = 0
+               AND folder_role NOT IN ('trash', 'spam', 'expunged')
+             ORDER BY received_at DESC, id DESC
+             LIMIT 10",
+        )?;
+        let rows = stmt.query_map(params![account_id, thread_id], |r| {
+            Ok((r.get::<_, Option<String>>(0)?, r.get::<_, String>(1)?))
+        })?;
+        let mut seen = std::collections::BTreeSet::new();
+        let mut out = Vec::new();
+        for pair in rows {
+            let (name, email) = pair?;
+            let key = email.to_ascii_lowercase();
+            if seen.insert(key) {
+                let display = name
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(&email);
+                out.push(display.to_owned());
+                if out.len() >= 3 {
+                    break;
+                }
+            }
+        }
+        Ok(out)
     }
 
     /// Fetch persisted attachment metadata and remote IMAP locator for `message_id`.
@@ -864,15 +1326,17 @@ impl Storage {
     ) -> Result<Option<StoredMessageHtml>, CoreError> {
         self.conn
             .query_row(
-                "SELECT id, body_text, body_html_sanitized
+                "SELECT id, subject, body_text, body_html_sanitized, extracted_otp
                  FROM messages
                  WHERE id = ?1 AND is_deleted_local = 0",
                 params![message_id],
                 |row| {
                     Ok(StoredMessageHtml {
                         id: row.get(0)?,
-                        body_text: row.get(1)?,
-                        body_html_sanitized: row.get(2)?,
+                        subject: row.get(1)?,
+                        body_text: row.get(2)?,
+                        body_html_sanitized: row.get(3)?,
+                        extracted_otp: row.get(4)?,
                     })
                 },
             )
@@ -1255,7 +1719,8 @@ pub(crate) fn build_list_messages_query_sql(
         "SELECT
             m.id, m.account_id, m.thread_id, m.from_name, m.from_email,
             m.subject, m.snippet, m.category_id, m.urgency, m.is_read,
-            m.is_starred, m.attachments_json, m.received_at, m.folder_role
+            m.is_starred, m.attachments_json, m.received_at, m.folder_role,
+            m.subject_fingerprint, m.extracted_otp, m.merge_eligible
          FROM messages m
          WHERE {where_clause}
          ORDER BY m.received_at DESC, m.id DESC
@@ -1264,27 +1729,113 @@ pub(crate) fn build_list_messages_query_sql(
     Ok((list_sql, values))
 }
 
+const GENERIC_PROVIDER_SENDER_NAMES: &[&str] = &[
+    "gmail",
+    "gmail / google workspace",
+    "google mail",
+    "outlook",
+    "outlook / microsoft 365",
+    "icloud",
+    "apple icloud mail",
+    "fastmail",
+    "yahoo",
+    "yahoo mail",
+    "qq",
+    "qq mail",
+    "qq 邮箱",
+    "qq邮箱",
+    "netease 163 mail",
+    "网易 163 邮箱",
+    "netease 126 mail",
+    "网易 126 邮箱",
+    "netease yeah mail",
+    "netease enterprise mail",
+    "feishu",
+    "feishu mail",
+    "飞书邮箱",
+    "lark",
+    "lark mail",
+    "alimail",
+    "aliyun personal mail",
+    "alibaba enterprise / dingtalk mail",
+    "阿里邮箱",
+    "exmail",
+    "tencent exmail",
+    "腾讯企业邮",
+    "sina",
+    "sina mail",
+    "新浪邮箱",
+    "sohu mail",
+    "china mobile 139 mail",
+];
+
+fn is_generic_provider_sender_name(
+    name: Option<&str>,
+    from_email: &str,
+) -> bool {
+    let Some(trimmed) = name.map(str::trim).filter(|s| !s.is_empty()) else {
+        return true;
+    };
+    if trimmed.eq_ignore_ascii_case(from_email.trim()) {
+        return true;
+    }
+    let lowered = trimmed.to_ascii_lowercase();
+    GENERIC_PROVIDER_SENDER_NAMES
+        .iter()
+        .any(|provider| lowered == *provider)
+}
+
 pub(super) fn parse_attachments_non_empty(att_json: &str) -> bool {
     serde_json::from_str::<Vec<MessageAttachmentDto>>(att_json)
         .is_ok_and(|list| !list.is_empty())
 }
 
-fn map_message_summary_row(
+fn map_message_summary_row_with_mask(
     row: &rusqlite::Row<'_>,
+    mask_otp: bool,
 ) -> rusqlite::Result<MessageSummaryDto> {
     let urgency_raw: String = row.get(8)?;
     let is_read_int: i64 = row.get(9)?;
     let is_starred_int: i64 = row.get(10)?;
     let att_json: String = row.get(11)?;
+    let subject_fingerprint: String = row.get(14).unwrap_or_default();
+    let extracted_otp: Option<String> = row.get(15).unwrap_or(None);
+    let merge_eligible_int: i64 = row.get(16).unwrap_or(1);
     let has_attachments = parse_attachments_non_empty(&att_json);
+    let raw_subject: String = row.get(5)?;
+    let raw_snippet: String = row.get(6)?;
+    let has_otp = extracted_otp
+        .as_deref()
+        .is_some_and(|s| !s.trim().is_empty());
+    let (subject, snippet) = if mask_otp {
+        let s = crate::triage::redact_otp_in_text(
+            &raw_subject,
+            extracted_otp.as_deref(),
+            crate::triage::OTP_DISPLAY_MASK,
+            &raw_subject,
+            &raw_snippet,
+        )
+        .0;
+        let sn = crate::triage::redact_otp_in_text(
+            &raw_snippet,
+            extracted_otp.as_deref(),
+            crate::triage::OTP_DISPLAY_MASK,
+            &raw_subject,
+            &raw_snippet,
+        )
+        .0;
+        (s, sn)
+    } else {
+        (raw_subject, raw_snippet)
+    };
     Ok(MessageSummaryDto {
         id: row.get(0)?,
         account_id: row.get(1)?,
         thread_id: row.get(2)?,
         from_name: row.get(3)?,
         from_email: row.get(4)?,
-        subject: row.get(5)?,
-        snippet: row.get(6)?,
+        subject,
+        snippet,
         category_id: row.get(7)?,
         urgency: parse_db_enum(8, &urgency_raw, Urgency::from_db)?,
         is_read: is_read_int != 0,
@@ -1292,7 +1843,32 @@ fn map_message_summary_row(
         folder_role: row.get(13)?,
         has_attachments,
         received_at: row.get(12)?,
+        thread_count: 1,
+        thread_unread_count: u32::from(is_read_int == 0),
+        thread_has_starred: is_starred_int != 0,
+        thread_has_attachments: has_attachments,
+        thread_participants: Vec::new(),
+        subject_fingerprint,
+        has_otp,
+        merge_eligible: merge_eligible_int != 0,
     })
+}
+
+fn map_grouped_message_summary_row(
+    row: &rusqlite::Row<'_>,
+    mask_otp: bool,
+) -> rusqlite::Result<MessageSummaryDto> {
+    let mut item = map_message_summary_row_with_mask(row, mask_otp)?;
+    let thread_count: i64 = row.get(17)?;
+    let thread_unread_count: i64 = row.get(18)?;
+    let thread_has_starred: i64 = row.get(19)?;
+    let thread_has_attachments: i64 = row.get(20)?;
+    item.thread_count = u32::try_from(thread_count.max(1)).unwrap_or(u32::MAX);
+    item.thread_unread_count =
+        u32::try_from(thread_unread_count.max(0)).unwrap_or(u32::MAX);
+    item.thread_has_starred = thread_has_starred != 0;
+    item.thread_has_attachments = thread_has_attachments != 0;
+    Ok(item)
 }
 
 fn encode_message_cursor(received_at: i64, id: &str) -> String {
@@ -1610,6 +2186,13 @@ fn upsert_message_on_conn(
         sanitized_html.as_deref().or(msg.body_html.as_deref()),
     );
     let folder_role = msg.folder_role.unwrap_or(FolderRole::Inbox).as_str();
+    let is_sent_folder = folder_role == "sent";
+    let effective_is_read = if is_sent_folder { true } else { msg.is_read };
+    let effective_urgency = if is_sent_folder {
+        Urgency::Silent
+    } else {
+        msg.urgency
+    };
     let incoming_remote_msg_id = msg
         .remote_msg_id
         .as_deref()
@@ -1693,13 +2276,27 @@ fn upsert_message_on_conn(
                 folder_role,
                 incoming_remote_msg_id,
                 i32::from(msg.body_truncated),
-                i32::from(msg.is_read),
+                i32::from(effective_is_read),
                 i32::from(msg.is_starred),
                 msg.category_id,
-                msg.urgency.as_str(),
+                effective_urgency.as_str(),
                 msg.triage_source.as_str(),
                 msg.received_at,
             ],
+        )?;
+        merge_threads_for_message_on_conn(
+            conn,
+            &msg.account_id,
+            &msg.id,
+            &msg.thread_id,
+            incoming_rfc_id,
+            msg.in_reply_to.as_deref(),
+            msg.references_header.as_deref(),
+            &msg.from_email,
+            &msg.to_emails,
+            &msg.subject,
+            &msg.category_id,
+            msg.received_at,
         )?;
         return Ok(());
     };
@@ -1759,6 +2356,19 @@ fn upsert_message_on_conn(
         )?;
     }
 
+    let preserve_existing_thread =
+        target.remote_folder == "LOCAL_SENT" && remote_folder != "LOCAL_SENT";
+    let resolved_thread_id: String = if preserve_existing_thread {
+        conn.query_row(
+            "SELECT thread_id FROM messages WHERE id = ?1",
+            params![target.id],
+            |r| r.get(0),
+        )
+        .unwrap_or_else(|_| msg.thread_id.clone())
+    } else {
+        msg.thread_id.clone()
+    };
+
     conn.execute(
         "UPDATE messages
          SET remote_folder = ?2,
@@ -1792,14 +2402,15 @@ fn upsert_message_on_conn(
              body_truncated = ?29,
              is_read = ?30,
              is_starred = ?31,
-             received_at = ?32
+             received_at = ?32,
+             urgency = CASE WHEN ?4 = 'sent' THEN 'silent' ELSE messages.urgency END
          WHERE id = ?1",
         params![
             target.id,
             remote_folder,
             msg.remote_uid,
             folder_role,
-            msg.thread_id,
+            resolved_thread_id,
             msg.rfc_message_id,
             msg.reply_to_email,
             msg.in_reply_to,
@@ -1824,10 +2435,565 @@ fn upsert_message_on_conn(
             msg.list_unsub_post,
             incoming_remote_msg_id,
             i32::from(msg.body_truncated),
-            i32::from(msg.is_read),
+            i32::from(effective_is_read),
             i32::from(msg.is_starred),
             msg.received_at,
         ],
     )?;
+    merge_threads_for_message_on_conn(
+        conn,
+        &msg.account_id,
+        &target.id,
+        &resolved_thread_id,
+        incoming_rfc_id,
+        msg.in_reply_to.as_deref(),
+        msg.references_header.as_deref(),
+        &msg.from_email,
+        &msg.to_emails,
+        &msg.subject,
+        &msg.category_id,
+        msg.received_at,
+    )?;
+    Ok(())
+}
+
+const SUBJECT_THREAD_FALLBACK_WINDOW_SECS: i64 = 14 * 86_400;
+
+fn normalize_message_id_token(raw: &str) -> Option<String> {
+    let trimmed = raw
+        .trim()
+        .trim_matches(|c: char| matches!(c, '<' | '>' | '"' | ',' | ';'));
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.len() < 3 || lower.len() > 256 || !lower.contains('@') {
+        return None;
+    }
+    Some(lower)
+}
+
+fn parse_message_id_tokens(header: Option<&str>) -> BTreeSet<String> {
+    let Some(raw) = header else {
+        return BTreeSet::new();
+    };
+    let mut out = BTreeSet::new();
+    let mut in_angle = false;
+    let mut start = 0_usize;
+    for (idx, ch) in raw.char_indices() {
+        if ch == '<' {
+            in_angle = true;
+            start = idx + 1;
+        } else if ch == '>' && in_angle {
+            if let Some(slice) = raw.get(start..idx)
+                && let Some(tok) = normalize_message_id_token(slice)
+            {
+                out.insert(tok);
+            }
+            in_angle = false;
+        }
+    }
+    if out.is_empty() {
+        for part in raw.split_whitespace() {
+            if let Some(tok) = normalize_message_id_token(part) {
+                out.insert(tok);
+            }
+        }
+    }
+    out
+}
+
+fn is_automated_sender(from_email: &str) -> bool {
+    let lower = from_email.trim().to_ascii_lowercase();
+    let local = lower.split_once('@').map_or(lower.as_str(), |(l, _)| l);
+    [
+        "noreply",
+        "no-reply",
+        "donotreply",
+        "do-not-reply",
+        "mailer-daemon",
+        "notification",
+        "notifications",
+        "postmaster",
+        "bounce",
+    ]
+    .iter()
+    .any(|kw| local.contains(kw))
+}
+
+fn pick_canonical_thread_id(
+    candidates: &[(String, i64, String)],
+    fallback_thread_id: &str,
+) -> String {
+    if let Some(gm) = candidates
+        .iter()
+        .map(|(tid, _, _)| tid.as_str())
+        .filter(|tid| tid.starts_with("gm-"))
+        .min()
+    {
+        return gm.to_owned();
+    }
+    candidates
+        .iter()
+        .min_by(|a, b| a.1.cmp(&b.1).then_with(|| a.2.cmp(&b.2)))
+        .map_or_else(
+            || fallback_thread_id.to_owned(),
+            |(tid, _, _)| tid.clone(),
+        )
+}
+
+fn normalize_conversation_subject(raw: &str) -> String {
+    let mut s = raw.trim();
+    loop {
+        let stripped = s
+            .strip_prefix("回复:")
+            .or_else(|| s.strip_prefix("回复："))
+            .or_else(|| s.strip_prefix("转发:"))
+            .or_else(|| s.strip_prefix("转发："))
+            .or_else(|| s.strip_prefix("答复:"))
+            .or_else(|| s.strip_prefix("答复："))
+            .or_else(|| {
+                ["re:", "fwd:", "fw:"].iter().find_map(|prefix| {
+                    let head = s.get(..prefix.len())?;
+                    head.eq_ignore_ascii_case(prefix)
+                        .then(|| s.get(prefix.len()..))
+                        .flatten()
+                })
+            });
+        match stripped {
+            Some(rest) => s = rest.trim_start(),
+            None => break,
+        }
+    }
+    s.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
+}
+
+fn parse_email_set(from_email: &str, to_emails: &[String]) -> BTreeSet<String> {
+    let mut set = BTreeSet::new();
+    let f = from_email.trim().to_ascii_lowercase();
+    if !f.is_empty() {
+        set.insert(f);
+    }
+    for to in to_emails {
+        let t = to.trim().to_ascii_lowercase();
+        if !t.is_empty() {
+            set.insert(t);
+        }
+    }
+    set
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "thread merge takes persisted message headers directly"
+)]
+fn merge_threads_for_message_on_conn(
+    conn: &rusqlite::Connection,
+    account_id: &str,
+    message_id: &str,
+    current_thread_id: &str,
+    rfc_message_id: Option<&str>,
+    in_reply_to: Option<&str>,
+    references_header: Option<&str>,
+    from_email: &str,
+    to_emails: &[String],
+    subject: &str,
+    category_id: &str,
+    received_at: i64,
+) -> Result<(), CoreError> {
+    let mut ref_tokens = BTreeSet::new();
+    if let Some(tok) = rfc_message_id.and_then(normalize_message_id_token) {
+        ref_tokens.insert(tok);
+    }
+    ref_tokens.extend(parse_message_id_tokens(in_reply_to));
+    ref_tokens.extend(parse_message_id_tokens(references_header));
+    let own_rfc_tok = rfc_message_id.and_then(normalize_message_id_token);
+
+    let mut matched_threads: BTreeSet<String> = BTreeSet::new();
+    matched_threads.insert(current_thread_id.to_owned());
+    let mut candidates: Vec<(String, i64, String)> = vec![(
+        current_thread_id.to_owned(),
+        received_at,
+        message_id.to_owned(),
+    )];
+
+    if !ref_tokens.is_empty() {
+        let mut clauses: Vec<String> = Vec::new();
+        let mut query_params: Vec<rusqlite::types::Value> = vec![
+            rusqlite::types::Value::Text(account_id.to_owned()),
+            rusqlite::types::Value::Text(message_id.to_owned()),
+        ];
+        // Indexed exact lookup on `rfc_message_id` (handles both angle-bracketed
+        // and bare normalized tokens).
+        let mut rfc_placeholders = Vec::new();
+        for tok in &ref_tokens {
+            rfc_placeholders.push("?");
+            query_params.push(rusqlite::types::Value::Text(tok.clone()));
+            rfc_placeholders.push("?");
+            query_params.push(rusqlite::types::Value::Text(format!("<{tok}>")));
+        }
+        if !rfc_placeholders.is_empty() {
+            clauses.push(format!(
+                "rfc_message_id IN ({})",
+                rfc_placeholders.join(", ")
+            ));
+        }
+        // Reverse & sibling lookup via `in_reply_to` / `references_header` LIKE.
+        for tok in ref_tokens.iter().take(12) {
+            let pat = format!("%{tok}%");
+            clauses.push(
+                "(in_reply_to LIKE ? OR references_header LIKE ?)".to_owned(),
+            );
+            query_params.push(rusqlite::types::Value::Text(pat.clone()));
+            query_params.push(rusqlite::types::Value::Text(pat));
+        }
+        let sql = format!(
+            "SELECT id, thread_id, received_at, rfc_message_id, in_reply_to,
+                    references_header
+             FROM messages
+             WHERE account_id = ?
+               AND id != ?
+               AND folder_role != 'expunged'
+               AND ({})",
+            clauses.join(" OR ")
+        );
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt.query_map(params_from_iter(query_params), |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, i64>(2)?,
+                row.get::<_, Option<String>>(3)?,
+                row.get::<_, Option<String>>(4)?,
+                row.get::<_, Option<String>>(5)?,
+            ))
+        })?;
+        for row_res in rows {
+            let (oid, otid, ots, orfc, oirt, orefs) = row_res?;
+            let other_rfc =
+                orfc.as_deref().and_then(normalize_message_id_token);
+            let other_irt = parse_message_id_tokens(oirt.as_deref());
+            let other_refs = parse_message_id_tokens(orefs.as_deref());
+            let mut matched =
+                other_rfc.as_ref().is_some_and(|tr| ref_tokens.contains(tr));
+            if !matched && let Some(ref my_rfc) = own_rfc_tok {
+                matched =
+                    other_irt.contains(my_rfc) || other_refs.contains(my_rfc);
+            }
+            if !matched {
+                // Sibling replies sharing the same referenced root/parent ID.
+                matched = other_irt.iter().any(|t| ref_tokens.contains(t))
+                    || other_refs.iter().any(|t| ref_tokens.contains(t));
+            }
+            if matched {
+                matched_threads.insert(otid.clone());
+                candidates.push((otid, ots, oid));
+            }
+        }
+    }
+
+    // Safe 14-day subject + overlapping non-self participant fallback when not
+    // OTP / verification / automated sender.
+    let self_has_otp = conn
+        .query_row(
+            "SELECT extracted_otp FROM messages WHERE id = ?1",
+            params![message_id],
+            |r| r.get::<_, Option<String>>(0),
+        )
+        .optional()?
+        .flatten()
+        .is_some_and(|s| !s.trim().is_empty());
+    let norm_subject = normalize_conversation_subject(subject);
+    if category_id != "verification"
+        && !self_has_otp
+        && !is_automated_sender(from_email)
+        && norm_subject.chars().count() >= 3
+        && matched_threads.len() == 1
+    {
+        let account_email: Option<String> = conn
+            .query_row(
+                "SELECT email FROM accounts WHERE id = ?1",
+                params![account_id],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()?
+            .map(|e| e.trim().to_ascii_lowercase());
+        let mut my_participants = parse_email_set(from_email, to_emails);
+        if let Some(ref own) = account_email {
+            my_participants.remove(own);
+        }
+        let min_ts =
+            received_at.saturating_sub(SUBJECT_THREAD_FALLBACK_WINDOW_SECS);
+        let max_ts =
+            received_at.saturating_add(SUBJECT_THREAD_FALLBACK_WINDOW_SECS);
+        let mut stmt = conn.prepare(
+            "SELECT id, thread_id, received_at, from_email, to_json,
+                    category_id, extracted_otp, subject
+             FROM messages
+             WHERE account_id = ?1
+               AND id != ?2
+               AND folder_role != 'expunged'
+               AND received_at BETWEEN ?3 AND ?4",
+        )?;
+        let rows = stmt.query_map(
+            params![account_id, message_id, min_ts, max_ts],
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, i64>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, String>(4)?,
+                    row.get::<_, String>(5)?,
+                    row.get::<_, Option<String>>(6)?,
+                    row.get::<_, String>(7)?,
+                ))
+            },
+        )?;
+        for row_res in rows {
+            let (oid, otid, ots, ofrom, oto_json, ocat, ootp, osubj) = row_res?;
+            if ocat == "verification"
+                || ootp.as_deref().is_some_and(|s| !s.trim().is_empty())
+                || is_automated_sender(&ofrom)
+                || normalize_conversation_subject(&osubj) != norm_subject
+            {
+                continue;
+            }
+            let oto: Vec<String> =
+                serde_json::from_str(&oto_json).unwrap_or_default();
+            let mut other_participants = parse_email_set(&ofrom, &oto);
+            if let Some(ref own) = account_email {
+                other_participants.remove(own);
+            }
+            if !my_participants.is_empty()
+                && my_participants
+                    .intersection(&other_participants)
+                    .next()
+                    .is_some()
+            {
+                matched_threads.insert(otid.clone());
+                candidates.push((otid, ots, oid));
+            }
+        }
+    }
+
+    if matched_threads.len() <= 1 {
+        return Ok(());
+    }
+
+    let canonical = pick_canonical_thread_id(&candidates, current_thread_id);
+    for old_tid in matched_threads {
+        if old_tid != canonical {
+            conn.execute(
+                "UPDATE messages
+                 SET thread_id = ?1
+                 WHERE account_id = ?2 AND thread_id = ?3",
+                params![canonical, account_id, old_tid],
+            )?;
+        }
+    }
+    conn.execute(
+        "UPDATE messages SET thread_id = ?1 WHERE id = ?2 AND thread_id != ?1",
+        params![canonical, message_id],
+    )?;
+    Ok(())
+}
+
+/// One-time migration backfill merging non-Gmail RFC 5322 threads per account
+/// in a single O(N log N) union-find pass.
+pub(super) fn backfill_rfc5322_threads_on_tx(
+    tx: &rusqlite::Transaction<'_>,
+) -> Result<(), CoreError> {
+    struct BackfillRow {
+        id: String,
+        account_id: String,
+        thread_id: String,
+        rfc_id: Option<String>,
+        in_reply_to: Option<String>,
+        refs: Option<String>,
+        from_email: String,
+        to_emails: Vec<String>,
+        subject: String,
+        category_id: String,
+        has_otp: bool,
+        received_at: i64,
+    }
+
+    fn uf_find(parent: &mut [usize], mut x: usize) -> usize {
+        while let Some(&p) = parent.get(x) {
+            if p == x {
+                break;
+            }
+            let gp = parent.get(p).copied().unwrap_or(p);
+            if let Some(slot) = parent.get_mut(x) {
+                *slot = gp;
+            }
+            x = p;
+        }
+        x
+    }
+
+    fn uf_union(parent: &mut [usize], a: usize, b: usize) {
+        let ra = uf_find(parent, a);
+        let rb = uf_find(parent, b);
+        if ra != rb
+            && let Some(slot) = parent.get_mut(rb)
+        {
+            *slot = ra;
+        }
+    }
+
+    let account_emails: std::collections::HashMap<String, String> = {
+        let mut stmt = tx.prepare("SELECT id, email FROM accounts")?;
+        stmt.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?.trim().to_ascii_lowercase(),
+            ))
+        })?
+        .collect::<Result<_, _>>()?
+    };
+
+    let mut stmt = tx.prepare(
+        "SELECT id, account_id, thread_id, rfc_message_id, in_reply_to,
+                references_header, from_email, to_json, subject, category_id,
+                extracted_otp, received_at
+         FROM messages
+         WHERE folder_role != 'expunged'
+         ORDER BY account_id ASC, received_at ASC, id ASC",
+    )?;
+    let rows = stmt
+        .query_map([], |row| {
+            let to_json: String = row.get(7)?;
+            let otp: Option<String> = row.get(10)?;
+            Ok(BackfillRow {
+                id: row.get(0)?,
+                account_id: row.get(1)?,
+                thread_id: row.get(2)?,
+                rfc_id: row.get(3)?,
+                in_reply_to: row.get(4)?,
+                refs: row.get(5)?,
+                from_email: row.get(6)?,
+                to_emails: serde_json::from_str(&to_json).unwrap_or_default(),
+                subject: row.get(8)?,
+                category_id: row.get(9)?,
+                has_otp: otp.as_deref().is_some_and(|s| !s.trim().is_empty()),
+                received_at: row.get(11)?,
+            })
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    drop(stmt);
+
+    let mut by_account: BTreeMap<String, Vec<BackfillRow>> = BTreeMap::new();
+    for r in rows {
+        by_account.entry(r.account_id.clone()).or_default().push(r);
+    }
+
+    for (acc_id, acc_rows) in by_account {
+        let n = acc_rows.len();
+        if n <= 1 {
+            continue;
+        }
+        let own_email = account_emails.get(&acc_id);
+        let mut parent: Vec<usize> = (0..n).collect();
+        let mut token_owner: std::collections::HashMap<String, usize> =
+            std::collections::HashMap::new();
+        let mut thread_owner: std::collections::HashMap<String, usize> =
+            std::collections::HashMap::new();
+        let mut by_subject: std::collections::HashMap<
+            String,
+            Vec<(usize, i64, BTreeSet<String>)>,
+        > = std::collections::HashMap::new();
+
+        for (idx, r) in acc_rows.iter().enumerate() {
+            if let Some(&prev) = thread_owner.get(&r.thread_id) {
+                uf_union(&mut parent, prev, idx);
+            } else {
+                thread_owner.insert(r.thread_id.clone(), idx);
+            }
+            let mut toks = BTreeSet::new();
+            if let Some(t) =
+                r.rfc_id.as_deref().and_then(normalize_message_id_token)
+            {
+                toks.insert(t);
+            }
+            toks.extend(parse_message_id_tokens(r.in_reply_to.as_deref()));
+            toks.extend(parse_message_id_tokens(r.refs.as_deref()));
+            for tok in toks {
+                if let Some(&prev) = token_owner.get(&tok) {
+                    uf_union(&mut parent, prev, idx);
+                } else {
+                    token_owner.insert(tok, idx);
+                }
+            }
+        }
+
+        // Safe 14-day subject + non-self participant fallback for non-OTP,
+        // non-automated messages that did not already join a multi-message RFC
+        // thread.
+        for (idx, r) in acc_rows.iter().enumerate() {
+            if r.category_id == "verification"
+                || r.has_otp
+                || is_automated_sender(&r.from_email)
+            {
+                continue;
+            }
+            let norm_subj = normalize_conversation_subject(&r.subject);
+            if norm_subj.chars().count() < 3 {
+                continue;
+            }
+            let mut parts = parse_email_set(&r.from_email, &r.to_emails);
+            if let Some(own) = own_email {
+                parts.remove(own);
+            }
+            if parts.is_empty() {
+                continue;
+            }
+            let entry = by_subject.entry(norm_subj).or_default();
+            for (prev_idx, prev_ts, prev_parts) in entry.iter().rev() {
+                if r.received_at.saturating_sub(*prev_ts)
+                    > SUBJECT_THREAD_FALLBACK_WINDOW_SECS
+                {
+                    break;
+                }
+                if parts.intersection(prev_parts).next().is_some() {
+                    uf_union(&mut parent, *prev_idx, idx);
+                }
+            }
+            entry.push((idx, r.received_at, parts));
+        }
+
+        let mut comps: BTreeMap<usize, Vec<(String, i64, String)>> =
+            BTreeMap::new();
+        let mut comp_members: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+        for (idx, r) in acc_rows.iter().enumerate() {
+            let root = uf_find(&mut parent, idx);
+            comps.entry(root).or_default().push((
+                r.thread_id.clone(),
+                r.received_at,
+                r.id.clone(),
+            ));
+            comp_members.entry(root).or_default().push(idx);
+        }
+
+        let mut update_stmt = tx.prepare(
+            "UPDATE messages SET thread_id = ?1 WHERE id = ?2 AND thread_id != ?1",
+        )?;
+        for (root, candidates) in comps {
+            if candidates.len() <= 1 {
+                continue;
+            }
+            let canonical = pick_canonical_thread_id(&candidates, "");
+            if let Some(members) = comp_members.get(&root) {
+                for &idx in members {
+                    if let Some(row) = acc_rows.get(idx)
+                        && row.thread_id != canonical
+                    {
+                        update_stmt.execute(params![canonical, row.id])?;
+                    }
+                }
+            }
+        }
+    }
     Ok(())
 }

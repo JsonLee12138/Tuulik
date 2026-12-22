@@ -7,3 +7,4 @@
 
 mod analytics_distillation_cleanup;
 mod mcp_stdio;
+mod smart_reading_assistant;

@@ -6,8 +6,11 @@
 
 pub mod account;
 pub mod ai;
+pub mod assistant;
 pub mod compose;
 pub mod mail;
+pub mod thread;
+pub mod translation;
 
 pub use self::account::{
     CancelOAuthLoginRequest, CancelOAuthLoginResponseDto, DeleteAccountRequest,
@@ -17,9 +20,10 @@ pub use self::account::{
     UpdateAccountRequest,
 };
 pub use self::ai::{
-    AiEngineConfigDto, AiModelOptionDto, AiRoutingStatusDto, AiSlotKind,
-    CancelLayaDownloadResponseDto, CancelLocalLlmDownloadResponseDto,
-    CliPreset, DEFAULT_AI_CONFIDENCE_THRESHOLD, DEFAULT_GENERATIVE_ENDPOINT,
+    AiAuthStatus, AiEngineConfigDto, AiModelOptionDto, AiRoutingStatusDto,
+    AiSlotKind, CancelLayaDownloadResponseDto,
+    CancelLocalLlmDownloadResponseDto, CliPreset,
+    DEFAULT_AI_CONFIDENCE_THRESHOLD, DEFAULT_GENERATIVE_ENDPOINT,
     DEFAULT_GENERATIVE_MODEL, DEFAULT_LAYA_ENDPOINT, DEFAULT_LAYA_MODEL,
     DEFAULT_LOCAL_LLM_ENDPOINT, DEFAULT_LOCAL_LLM_MODEL, DecisionSlotConfigDto,
     DecisionSlotProvider, DeleteLayaModelResponseDto, DeleteLocalLlmRequest,
@@ -27,12 +31,25 @@ pub use self::ai::{
     DetectedLocalToolDto, DownloadLayaModelRequest,
     DownloadLayaModelResponseDto, DownloadLocalLlmRequest,
     DownloadLocalLlmResponseDto, GenerativeSlotConfigDto,
-    GenerativeSlotProvider, LayaMirrorSource, LayaModelVariant,
+    GenerativeSlotProvider, LaunchAiCliLoginRequest,
+    LaunchAiCliLoginResponseDto, LayaMirrorSource, LayaModelVariant,
     LayaRuntimeStatusDto, ListAiModelsRequest, ListAiModelsResponseDto,
     LocalLlmMirrorSource, LocalLlmRuntimeStatusDto, LocalLlmTier,
     LocalToolInstallStatus, ProbeAiSlotRequest, ProbeAiSlotResponseDto,
     is_cli_model_flag, validate_ai_engine_config,
     validate_http_or_https_endpoint, validate_loopback_http_endpoint,
+};
+pub use self::assistant::{
+    AssistantBlockDto, AssistantContextSnapshotDto, AssistantMessageDto,
+    AssistantMessageRole, AssistantStreamEventDto, AssistantStreamEventKind,
+    AssistantThreadDetailDto, AssistantThreadSummaryDto, AssistantToolStatus,
+    AssistantTurnStatus, CancelAssistantRunRequest,
+    CancelAssistantRunResponseDto, CreateAssistantThreadRequest,
+    DeleteAssistantThreadRequest, DeleteAssistantThreadResponseDto,
+    ExecuteAssistantA2uiActionRequest, ExecuteAssistantA2uiActionResponseDto,
+    GetAssistantThreadRequest, ListAssistantThreadsRequest,
+    RevertAssistantMessageRequest, RevertAssistantMessageResponseDto,
+    SendAssistantMessageRequest, SendAssistantMessageResponseDto,
 };
 pub use self::compose::{
     ComposeAttachmentDto, ComposeDraftDto, DeleteComposeDraftRequest,
@@ -45,6 +62,15 @@ pub use self::mail::{
     GetFolderCountsRequest, MarkNotSpamRequest, MessageBatchActionStatus,
     MessageFolderActionResponseDto, ReportSpamRequest, RestoreMessagesRequest,
     SetMessageStarredRequest, SetMessageStarredResponseDto,
+};
+pub use self::thread::{
+    GetThreadMessagesRequest, ThreadMessageDirection, ThreadMessageItemDto,
+    ThreadMessagesResponseDto,
+};
+pub use self::translation::{
+    GetMessageOtpDisplayRequest, GetMessageTranslationRequest,
+    MessageOtpDisplayDto, MessageTranslationDto, PrivacySettingsDto,
+    TranslateMessageRequest,
 };
 
 use std::fmt;
@@ -573,6 +599,30 @@ pub struct MessageSummaryDto {
     pub has_attachments: bool,
     #[serde(with = "crate::dto::rfc3339_unix_secs")]
     pub received_at: i64,
+    #[serde(default = "default_thread_count")]
+    pub thread_count: u32,
+    #[serde(default)]
+    pub thread_unread_count: u32,
+    #[serde(default)]
+    pub thread_has_starred: bool,
+    #[serde(default)]
+    pub thread_has_attachments: bool,
+    #[serde(default)]
+    pub thread_participants: Vec<String>,
+    #[serde(default)]
+    pub subject_fingerprint: String,
+    #[serde(default)]
+    pub has_otp: bool,
+    #[serde(default = "default_merge_eligible")]
+    pub merge_eligible: bool,
+}
+
+const fn default_thread_count() -> u32 {
+    1
+}
+
+const fn default_merge_eligible() -> bool {
+    true
 }
 
 /// Phase 2 Contract #4 response: `list_messages`.
@@ -599,6 +649,8 @@ pub struct ListMessagesRequest {
     pub offset: Option<u32>,
     #[serde(default)]
     pub cursor: Option<String>,
+    #[serde(default)]
+    pub group_by_thread: Option<bool>,
 }
 
 /// Phase 2 Contract #5 request payload: `search_messages`.

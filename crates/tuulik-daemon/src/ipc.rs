@@ -59,9 +59,10 @@ use tuulik_core::{
     DownloadLocalLlmResponseDto, ExecuteCleanupRequest,
     ExecuteCleanupResponseDto, FailedReplyDraftDto, FolderCountsDto,
     GenerativeSlotProvider, GetAnalysisStatsRequest, GetFolderCountsRequest,
-    GetMessageDetailRequest, GetOutboundReplyRequest, LayaRuntimeStatusDto,
-    ListAcpModelsRequest, ListAiModelsRequest, ListAiModelsResponseDto,
-    ListAuditLogsRequest, ListAuditLogsResponseDto, ListDigestBatchRequest,
+    GetMessageDetailRequest, GetOutboundReplyRequest, LaunchAiCliLoginRequest,
+    LaunchAiCliLoginResponseDto, LayaRuntimeStatusDto, ListAcpModelsRequest,
+    ListAiModelsRequest, ListAiModelsResponseDto, ListAuditLogsRequest,
+    ListAuditLogsResponseDto, ListDigestBatchRequest,
     ListDigestBatchResponseDto, ListDistillationRunsRequest,
     ListDistillationRunsResponseDto, ListFolderSyncStatesRequest,
     ListFolderSyncStatesResponseDto, ListMessagesRequest,
@@ -74,26 +75,26 @@ use tuulik_core::{
     OAuthLoginStatus, PlanCleanupRequest, ProbeAcpConnectionResponseDto,
     ProbeAiSlotRequest, ProbeAiSlotResponseDto, ProviderDetectionDto,
     ReauthorizeAccountRequest, RecordMessageBehaviorRequest,
-    RecordMessageBehaviorResponseDto, RenderMessageHtmlRequest,
-    RenderedMessageHtmlDto, ReportSpamRequest, ResetMessageCacheRequest,
-    ResetMessageCacheResponseDto, ResolveApprovalBatchRequest,
-    ResolveApprovalBatchResponseDto, RestoreMessagesRequest,
-    RollbackDistillationRunRequest, RollbackDistillationRunResponseDto,
-    RulesListResponseDto, RunDistillationRequest, SaveApprovalPolicyRequest,
-    SaveComposeDraftRequest, SaveCredentialRequest, SaveUpdateSettingsRequest,
-    SearchMessagesRequest, SendMailRequest, SendMailResponseDto,
-    SendQuickReplyRequest, SendQuickReplyResponseDto,
-    SetAutostartEnabledRequest, SetMessageStarredRequest,
-    SetMessageStarredResponseDto, StartOAuthLoginRequest,
-    StartOAuthLoginResponseDto, TestAccountConnectionRequest,
-    TestAccountConnectionResponseDto, TestAcpEventRequest,
-    TestAcpEventResponseDto, TraySyncSummaryDto, TriageAllMessagesRequest,
-    TriageAllMessagesResponseDto, TriggerAccountSyncRequest,
-    TriggerSyncResponseDto, TuulikService, UndoAuditActionRequest,
-    UndoAuditActionResponseDto, UnsubscribeMethod, UnsubscribeSenderRequest,
-    UnsubscribeSenderResponseDto, UnsubscribeStatus, UpdateAccountRequest,
-    UpdateCategoryRequest, UpdateSettingsDto, UpdateUserProfilePromptRequest,
-    UpdateUserProfilePromptResponseDto, write_atomic_private,
+    RecordMessageBehaviorResponseDto, RenderedMessageHtmlDto,
+    ReportSpamRequest, ResetMessageCacheRequest, ResetMessageCacheResponseDto,
+    ResolveApprovalBatchRequest, ResolveApprovalBatchResponseDto,
+    RestoreMessagesRequest, RollbackDistillationRunRequest,
+    RollbackDistillationRunResponseDto, RulesListResponseDto,
+    RunDistillationRequest, SaveApprovalPolicyRequest, SaveComposeDraftRequest,
+    SaveCredentialRequest, SaveUpdateSettingsRequest, SearchMessagesRequest,
+    SendMailRequest, SendMailResponseDto, SendQuickReplyRequest,
+    SendQuickReplyResponseDto, SetAutostartEnabledRequest,
+    SetMessageStarredRequest, SetMessageStarredResponseDto,
+    StartOAuthLoginRequest, StartOAuthLoginResponseDto,
+    TestAccountConnectionRequest, TestAccountConnectionResponseDto,
+    TestAcpEventRequest, TestAcpEventResponseDto, TraySyncSummaryDto,
+    TriageAllMessagesRequest, TriageAllMessagesResponseDto,
+    TriggerAccountSyncRequest, TriggerSyncResponseDto, TuulikService,
+    UndoAuditActionRequest, UndoAuditActionResponseDto, UnsubscribeMethod,
+    UnsubscribeSenderRequest, UnsubscribeSenderResponseDto, UnsubscribeStatus,
+    UpdateAccountRequest, UpdateCategoryRequest, UpdateSettingsDto,
+    UpdateUserProfilePromptRequest, UpdateUserProfilePromptResponseDto,
+    write_atomic_private,
 };
 use tuulik_mail::{
     DEFAULT_OAUTH_CALLBACK_TIMEOUT, DEFAULT_SMTP_SEND_TIMEOUT,
@@ -601,6 +602,7 @@ pub struct IpcDispatcher {
     acp_dispatcher: Option<AcpDispatcher>,
     laya_manager: Option<Arc<crate::laya_manager::LayaManager>>,
     local_llm_manager: Option<Arc<crate::local_llm_manager::LocalLlmManager>>,
+    assistant_runtime: Option<Arc<crate::assistant::AssistantRuntime>>,
     in_flight_unsubscribes: Arc<Mutex<HashSet<String>>>,
     batch_triage_state: Arc<Mutex<Option<ActiveBatchTriage>>>,
     attachment_cache_dir: Option<PathBuf>,
@@ -688,6 +690,7 @@ impl IpcDispatcher {
             acp_dispatcher: None,
             laya_manager: None,
             local_llm_manager: None,
+            assistant_runtime: None,
             in_flight_unsubscribes: Arc::new(Mutex::new(HashSet::new())),
             batch_triage_state: Arc::new(Mutex::new(None)),
             attachment_cache_dir: None,
@@ -718,6 +721,7 @@ impl IpcDispatcher {
             acp_dispatcher: None,
             laya_manager: None,
             local_llm_manager: None,
+            assistant_runtime: None,
             in_flight_unsubscribes: Arc::new(Mutex::new(HashSet::new())),
             batch_triage_state: Arc::new(Mutex::new(None)),
             attachment_cache_dir: None,
@@ -778,6 +782,39 @@ impl IpcDispatcher {
     ) -> Self {
         self.quick_reply_executor = executor;
         self
+    }
+
+    /// Attach an [`crate::assistant::AssistantRuntime`] handling bottom-right
+    /// AI assistant streaming turns, cancellations, and A2UI actions.
+    #[must_use]
+    pub fn with_assistant_runtime(
+        mut self,
+        runtime: Arc<crate::assistant::AssistantRuntime>,
+    ) -> Self {
+        self.assistant_runtime = Some(runtime);
+        self
+    }
+
+    fn resolve_assistant_runtime(
+        &self,
+    ) -> Result<Arc<crate::assistant::AssistantRuntime>, CoreError> {
+        if let Some(rt) = &self.assistant_runtime {
+            return Ok(rt.clone());
+        }
+        let bus = self
+            .event_bus
+            .clone()
+            .or_else(|| self.supervisor.as_ref().map(|s| s.event_bus().clone()))
+            .ok_or_else(|| {
+                CoreError::Adapter(
+                    "assistant runtime requires an active daemon event bus"
+                        .to_owned(),
+                )
+            })?;
+        Ok(Arc::new(crate::assistant::AssistantRuntime::new(
+            self.service.clone(),
+            bus,
+        )))
     }
 
     /// Override the directory where fetched message attachments are cached.
@@ -1246,6 +1283,147 @@ impl IpcDispatcher {
         self.service.get_message_detail(message_id)
     }
 
+    pub fn get_thread_messages(
+        &self,
+        req: &tuulik_core::GetThreadMessagesRequest,
+    ) -> Result<tuulik_core::ThreadMessagesResponseDto, CoreError> {
+        let resp = self.service.get_thread_messages(req)?;
+        if let Some(sup) = &self.supervisor
+            && let Some(first) = resp.messages.first()
+        {
+            let has_sent_state = self
+                .service
+                .list_folder_sync_states(
+                    &tuulik_core::ListFolderSyncStatesRequest {
+                        account_id: Some(first.account_id.clone()),
+                    },
+                )
+                .ok()
+                .is_some_and(|list| {
+                    list.states
+                        .iter()
+                        .any(|s| s.folder_role == tuulik_core::FolderRole::Sent)
+                });
+            if !has_sent_state {
+                let _ = sup.request_sync_async(
+                    Some(&first.account_id),
+                    Some(tuulik_core::FolderRole::Sent),
+                    false,
+                );
+            }
+        }
+        Ok(resp)
+    }
+
+    pub fn translate_message(
+        &self,
+        req: &tuulik_core::TranslateMessageRequest,
+    ) -> Result<tuulik_core::MessageTranslationDto, CoreError> {
+        crate::translation::translate_message_blocking(&self.service, req)
+    }
+
+    pub fn get_message_translation(
+        &self,
+        req: &tuulik_core::GetMessageTranslationRequest,
+    ) -> Result<Option<tuulik_core::MessageTranslationDto>, CoreError> {
+        self.service.get_message_translation(req)
+    }
+
+    pub fn get_message_translated_html(
+        &self,
+        message_id: &str,
+        target_lang: &str,
+        mask_otp: bool,
+    ) -> Result<Option<String>, CoreError> {
+        self.service.get_message_translated_html_with_options(
+            message_id,
+            target_lang,
+            mask_otp,
+        )
+    }
+
+    pub fn list_assistant_threads(
+        &self,
+        req: &tuulik_core::ListAssistantThreadsRequest,
+    ) -> Result<Vec<tuulik_core::AssistantThreadSummaryDto>, CoreError> {
+        self.service.list_assistant_threads(req)
+    }
+
+    pub fn get_assistant_thread(
+        &self,
+        thread_id: &str,
+    ) -> Result<tuulik_core::AssistantThreadDetailDto, CoreError> {
+        self.service.get_assistant_thread(thread_id)
+    }
+
+    pub fn create_assistant_thread(
+        &self,
+        req: &tuulik_core::CreateAssistantThreadRequest,
+    ) -> Result<tuulik_core::AssistantThreadSummaryDto, CoreError> {
+        self.service.create_assistant_thread(req)
+    }
+
+    pub fn delete_assistant_thread(
+        &self,
+        thread_id: &str,
+    ) -> Result<tuulik_core::DeleteAssistantThreadResponseDto, CoreError> {
+        self.service.delete_assistant_thread(thread_id)
+    }
+
+    pub fn revert_assistant_message(
+        &self,
+        req: &tuulik_core::RevertAssistantMessageRequest,
+    ) -> Result<tuulik_core::RevertAssistantMessageResponseDto, CoreError> {
+        self.service.revert_assistant_message(req)
+    }
+
+    pub fn send_assistant_message(
+        &self,
+        req: &tuulik_core::SendAssistantMessageRequest,
+    ) -> Result<tuulik_core::SendAssistantMessageResponseDto, CoreError> {
+        self.resolve_assistant_runtime()?
+            .send_assistant_message(req)
+    }
+
+    pub fn cancel_assistant_run(
+        &self,
+        run_id: &str,
+    ) -> Result<tuulik_core::CancelAssistantRunResponseDto, CoreError> {
+        let cancelled = self
+            .resolve_assistant_runtime()?
+            .cancel_assistant_run(run_id);
+        Ok(tuulik_core::CancelAssistantRunResponseDto { cancelled })
+    }
+
+    pub fn execute_assistant_a2ui_action(
+        &self,
+        req: &tuulik_core::ExecuteAssistantA2uiActionRequest,
+    ) -> Result<tuulik_core::ExecuteAssistantA2uiActionResponseDto, CoreError>
+    {
+        self.resolve_assistant_runtime()?
+            .execute_assistant_a2ui_action(req)
+    }
+
+    pub fn get_privacy_settings(
+        &self,
+    ) -> Result<tuulik_core::PrivacySettingsDto, CoreError> {
+        self.service.get_privacy_settings()
+    }
+
+    pub fn save_privacy_settings(
+        &self,
+        settings: &tuulik_core::PrivacySettingsDto,
+    ) -> Result<tuulik_core::PrivacySettingsDto, CoreError> {
+        self.service.save_privacy_settings(*settings)
+    }
+
+    pub fn get_message_otp_display(
+        &self,
+        message_id: &str,
+    ) -> Result<tuulik_core::MessageOtpDisplayDto, CoreError> {
+        self.service.get_message_otp_display(message_id)
+    }
+
     pub fn mark_message_read(
         &self,
         message_id: &str,
@@ -1260,9 +1438,13 @@ impl IpcDispatcher {
         &self,
         message_id: &str,
         allow_remote_images: bool,
+        mask_otp: bool,
     ) -> Result<RenderedMessageHtmlDto, CoreError> {
-        self.service
-            .render_message_html(message_id, allow_remote_images)
+        self.service.render_message_html_with_options(
+            message_id,
+            allow_remote_images,
+            mask_otp,
+        )
     }
 
     pub fn get_folder_counts(
@@ -1674,6 +1856,9 @@ impl IpcDispatcher {
                     latency_ms: 0,
                     message: err.to_string(),
                     available_models: Vec::new(),
+                    auth_status: None,
+                    auth_methods: Vec::new(),
+                    login_command: None,
                 }
             }
         })
@@ -2022,6 +2207,7 @@ impl IpcDispatcher {
                     authenticated: false,
                     auth_methods: Vec::new(),
                     resolved_command: None,
+                    login_command: None,
                 });
             }
         };
@@ -2038,6 +2224,7 @@ impl IpcDispatcher {
                     authenticated: false,
                     auth_methods: Vec::new(),
                     resolved_command: None,
+                    login_command: None,
                 });
             }
         };
@@ -2075,6 +2262,13 @@ impl IpcDispatcher {
             }
         };
         Ok(backend.authenticate(&req.method_id))
+    }
+
+    pub fn launch_ai_cli_login(
+        &self,
+        req: &LaunchAiCliLoginRequest,
+    ) -> Result<LaunchAiCliLoginResponseDto, CoreError> {
+        Ok(tuulik_ai::launch_ai_cli_login(req))
     }
 
     pub fn detect_local_ai_tools(
@@ -2755,6 +2949,101 @@ impl IpcDispatcher {
                     self.get_message_detail(&payload.message_id)?,
                 )?
             }
+            "get_thread_messages" | "mail.get_thread" => {
+                let payload: tuulik_core::GetThreadMessagesRequest =
+                    parse_ipc_params(params)?;
+                serde_json::to_value(self.get_thread_messages(&payload)?)?
+            }
+            "translate_message" | "mail.translate_message" => {
+                let payload: tuulik_core::TranslateMessageRequest =
+                    parse_ipc_params(params)?;
+                serde_json::to_value(self.translate_message(&payload)?)?
+            }
+            "get_message_translation" | "mail.get_message_translation" => {
+                let payload: tuulik_core::GetMessageTranslationRequest =
+                    parse_ipc_params(params)?;
+                serde_json::to_value(self.get_message_translation(&payload)?)?
+            }
+            "get_message_translated_html" => {
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct Params {
+                    message_id: String,
+                    target_lang: String,
+                    #[serde(default)]
+                    mask_otp: bool,
+                }
+                let payload: Params = parse_ipc_params(params)?;
+                serde_json::to_value(self.get_message_translated_html(
+                    &payload.message_id,
+                    &payload.target_lang,
+                    payload.mask_otp,
+                )?)?
+            }
+            "list_assistant_threads" | "assistant.list_threads" => {
+                let payload: tuulik_core::ListAssistantThreadsRequest =
+                    parse_ipc_params(params)?;
+                serde_json::to_value(self.list_assistant_threads(&payload)?)?
+            }
+            "get_assistant_thread" | "assistant.get_thread" => {
+                let payload: tuulik_core::GetAssistantThreadRequest =
+                    parse_ipc_params(params)?;
+                serde_json::to_value(
+                    self.get_assistant_thread(&payload.thread_id)?,
+                )?
+            }
+            "create_assistant_thread" | "assistant.create_thread" => {
+                let payload: tuulik_core::CreateAssistantThreadRequest =
+                    parse_ipc_params(params)?;
+                serde_json::to_value(self.create_assistant_thread(&payload)?)?
+            }
+            "delete_assistant_thread" | "assistant.delete_thread" => {
+                let payload: tuulik_core::DeleteAssistantThreadRequest =
+                    parse_ipc_params(params)?;
+                serde_json::to_value(
+                    self.delete_assistant_thread(&payload.thread_id)?,
+                )?
+            }
+            "revert_assistant_message" | "assistant.revert_message" => {
+                let payload: tuulik_core::RevertAssistantMessageRequest =
+                    parse_ipc_params(params)?;
+                serde_json::to_value(self.revert_assistant_message(&payload)?)?
+            }
+            "send_assistant_message" | "assistant.send_message" => {
+                let payload: tuulik_core::SendAssistantMessageRequest =
+                    parse_ipc_params(params)?;
+                serde_json::to_value(self.send_assistant_message(&payload)?)?
+            }
+            "cancel_assistant_run" | "assistant.cancel_run" => {
+                let payload: tuulik_core::CancelAssistantRunRequest =
+                    parse_ipc_params(params)?;
+                serde_json::to_value(
+                    self.cancel_assistant_run(&payload.run_id)?,
+                )?
+            }
+            "execute_assistant_a2ui_action"
+            | "assistant.execute_a2ui_action" => {
+                let payload: tuulik_core::ExecuteAssistantA2uiActionRequest =
+                    parse_ipc_params(params)?;
+                serde_json::to_value(
+                    self.execute_assistant_a2ui_action(&payload)?,
+                )?
+            }
+            "get_privacy_settings" | "settings.get_privacy" => {
+                serde_json::to_value(self.get_privacy_settings()?)?
+            }
+            "save_privacy_settings" | "settings.save_privacy" => {
+                let payload: tuulik_core::PrivacySettingsDto =
+                    parse_ipc_params(params)?;
+                serde_json::to_value(self.save_privacy_settings(&payload)?)?
+            }
+            "get_message_otp_display" | "mail.get_otp_display" => {
+                let payload: tuulik_core::GetMessageOtpDisplayRequest =
+                    parse_ipc_params(params)?;
+                serde_json::to_value(
+                    self.get_message_otp_display(&payload.message_id)?,
+                )?
+            }
             "mark_message_read" | "mail.mark_read" => {
                 let payload: MarkMessageReadRequest = parse_ipc_params(params)?;
                 serde_json::to_value(
@@ -2765,11 +3054,19 @@ impl IpcDispatcher {
                 )?
             }
             "render_message_html" | "mail.render_html" => {
-                let payload: RenderMessageHtmlRequest =
-                    parse_ipc_params(params)?;
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct Params {
+                    message_id: String,
+                    allow_remote_images: bool,
+                    #[serde(default)]
+                    mask_otp: bool,
+                }
+                let payload: Params = parse_ipc_params(params)?;
                 serde_json::to_value(self.render_message_html(
                     &payload.message_id,
                     payload.allow_remote_images,
+                    payload.mask_otp,
                 )?)?
             }
             "get_ai_config" | "ai.get_config" => {
@@ -2848,6 +3145,11 @@ impl IpcDispatcher {
             "authenticate_acp_agent" | "acp.authenticate" => {
                 let payload: AuthenticateAcpRequest = parse_ipc_params(params)?;
                 serde_json::to_value(self.authenticate_acp_agent(&payload)?)?
+            }
+            "launch_ai_cli_login" | "ai.launch_cli_login" => {
+                let payload: LaunchAiCliLoginRequest =
+                    parse_ipc_params(params)?;
+                serde_json::to_value(self.launch_ai_cli_login(&payload)?)?
             }
             "detect_local_ai_tools" | "ai.detect_local_tools" => {
                 serde_json::to_value(self.detect_local_ai_tools()?)?
@@ -3403,6 +3705,149 @@ impl IpcClient {
         self.call("get_message_detail", params)
     }
 
+    pub fn get_thread_messages(
+        &mut self,
+        req: &tuulik_core::GetThreadMessagesRequest,
+    ) -> Result<tuulik_core::ThreadMessagesResponseDto, IpcError> {
+        let params = serde_json::to_value(req)?;
+        self.call("get_thread_messages", params)
+    }
+
+    pub fn translate_message(
+        &mut self,
+        req: &tuulik_core::TranslateMessageRequest,
+    ) -> Result<tuulik_core::MessageTranslationDto, IpcError> {
+        let params = serde_json::to_value(req)?;
+        self.set_io_timeout(Some(Duration::from_secs(90)))?;
+        let res = self.call("translate_message", params);
+        let _ = self.set_io_timeout(Some(DEFAULT_IPC_IO_TIMEOUT));
+        res
+    }
+
+    pub fn get_message_translation(
+        &mut self,
+        req: &tuulik_core::GetMessageTranslationRequest,
+    ) -> Result<Option<tuulik_core::MessageTranslationDto>, IpcError> {
+        let params = serde_json::to_value(req)?;
+        self.call("get_message_translation", params)
+    }
+
+    pub fn get_message_translated_html(
+        &mut self,
+        message_id: &str,
+        target_lang: &str,
+        mask_otp: bool,
+    ) -> Result<Option<String>, IpcError> {
+        let params = serde_json::json!({
+            "messageId": message_id,
+            "targetLang": target_lang,
+            "maskOtp": mask_otp,
+        });
+        self.call("get_message_translated_html", params)
+    }
+
+    pub fn list_assistant_threads(
+        &mut self,
+        req: &tuulik_core::ListAssistantThreadsRequest,
+    ) -> Result<Vec<tuulik_core::AssistantThreadSummaryDto>, IpcError> {
+        let params = serde_json::to_value(req)?;
+        self.call("list_assistant_threads", params)
+    }
+
+    pub fn get_assistant_thread(
+        &mut self,
+        thread_id: &str,
+    ) -> Result<tuulik_core::AssistantThreadDetailDto, IpcError> {
+        let params =
+            serde_json::to_value(tuulik_core::GetAssistantThreadRequest {
+                thread_id: thread_id.to_owned(),
+            })?;
+        self.call("get_assistant_thread", params)
+    }
+
+    pub fn create_assistant_thread(
+        &mut self,
+        req: &tuulik_core::CreateAssistantThreadRequest,
+    ) -> Result<tuulik_core::AssistantThreadSummaryDto, IpcError> {
+        let params = serde_json::to_value(req)?;
+        self.call("create_assistant_thread", params)
+    }
+
+    pub fn delete_assistant_thread(
+        &mut self,
+        thread_id: &str,
+    ) -> Result<tuulik_core::DeleteAssistantThreadResponseDto, IpcError> {
+        let params =
+            serde_json::to_value(tuulik_core::DeleteAssistantThreadRequest {
+                thread_id: thread_id.to_owned(),
+            })?;
+        self.call("delete_assistant_thread", params)
+    }
+
+    pub fn revert_assistant_message(
+        &mut self,
+        req: &tuulik_core::RevertAssistantMessageRequest,
+    ) -> Result<tuulik_core::RevertAssistantMessageResponseDto, IpcError> {
+        let params = serde_json::to_value(req)?;
+        self.call("revert_assistant_message", params)
+    }
+
+    pub fn send_assistant_message(
+        &mut self,
+        req: &tuulik_core::SendAssistantMessageRequest,
+    ) -> Result<tuulik_core::SendAssistantMessageResponseDto, IpcError> {
+        let params = serde_json::to_value(req)?;
+        self.call("send_assistant_message", params)
+    }
+
+    pub fn cancel_assistant_run(
+        &mut self,
+        run_id: &str,
+    ) -> Result<tuulik_core::CancelAssistantRunResponseDto, IpcError> {
+        let params =
+            serde_json::to_value(tuulik_core::CancelAssistantRunRequest {
+                run_id: run_id.to_owned(),
+            })?;
+        self.call("cancel_assistant_run", params)
+    }
+
+    pub fn execute_assistant_a2ui_action(
+        &mut self,
+        req: &tuulik_core::ExecuteAssistantA2uiActionRequest,
+    ) -> Result<tuulik_core::ExecuteAssistantA2uiActionResponseDto, IpcError>
+    {
+        let params = serde_json::to_value(req)?;
+        self.call("execute_assistant_a2ui_action", params)
+    }
+
+    pub fn get_privacy_settings(
+        &mut self,
+    ) -> Result<tuulik_core::PrivacySettingsDto, IpcError> {
+        self.call(
+            "get_privacy_settings",
+            Value::Object(serde_json::Map::new()),
+        )
+    }
+
+    pub fn save_privacy_settings(
+        &mut self,
+        settings: &tuulik_core::PrivacySettingsDto,
+    ) -> Result<tuulik_core::PrivacySettingsDto, IpcError> {
+        let params = serde_json::to_value(settings)?;
+        self.call("save_privacy_settings", params)
+    }
+
+    pub fn get_message_otp_display(
+        &mut self,
+        message_id: &str,
+    ) -> Result<tuulik_core::MessageOtpDisplayDto, IpcError> {
+        let params =
+            serde_json::to_value(tuulik_core::GetMessageOtpDisplayRequest {
+                message_id: message_id.to_owned(),
+            })?;
+        self.call("get_message_otp_display", params)
+    }
+
     pub fn mark_message_read(
         &mut self,
         message_id: &str,
@@ -3419,11 +3864,13 @@ impl IpcClient {
         &mut self,
         message_id: &str,
         allow_remote_images: bool,
+        mask_otp: bool,
     ) -> Result<RenderedMessageHtmlDto, IpcError> {
-        let params = serde_json::to_value(RenderMessageHtmlRequest {
-            message_id: message_id.to_owned(),
-            allow_remote_images,
-        })?;
+        let params = serde_json::json!({
+            "messageId": message_id,
+            "allowRemoteImages": allow_remote_images,
+            "maskOtp": mask_otp,
+        });
         self.call("render_message_html", params)
     }
 
@@ -3562,6 +4009,17 @@ impl IpcClient {
         let params = serde_json::to_value(req)?;
         self.set_io_timeout(Some(DEFAULT_OAUTH_IPC_TIMEOUT))?;
         let res = self.call("authenticate_acp_agent", params);
+        let _ = self.set_io_timeout(Some(DEFAULT_IPC_IO_TIMEOUT));
+        res
+    }
+
+    pub fn launch_ai_cli_login(
+        &mut self,
+        req: &LaunchAiCliLoginRequest,
+    ) -> Result<LaunchAiCliLoginResponseDto, IpcError> {
+        let params = serde_json::to_value(req)?;
+        self.set_io_timeout(Some(DEFAULT_OAUTH_IPC_TIMEOUT))?;
+        let res = self.call("launch_ai_cli_login", params);
         let _ = self.set_io_timeout(Some(DEFAULT_IPC_IO_TIMEOUT));
         res
     }

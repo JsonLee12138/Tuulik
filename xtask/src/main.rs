@@ -13,7 +13,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 
-const FORBIDDEN_FRONTEND_PATTERN: &[u8] = b"TUULIK_OAUTH_";
+const FORBIDDEN_FRONTEND_PATTERNS: &[(&[u8], &str)] = &[
+    (b"TUULIK_OAUTH_", "TUULIK_OAUTH_"),
+    (b"TUULIK_SENTRY_", "TUULIK_SENTRY_"),
+];
 
 const USAGE: &str = "\
 usage: cargo xtask <task> [flags]
@@ -112,7 +115,10 @@ fn clippy() -> Result<(), String> {
             "-D",
             "warnings",
         ],
-        &[("TUULIK_OAUTH_DISABLE_DOTENV", "1")],
+        &[
+            ("TUULIK_OAUTH_DISABLE_DOTENV", "1"),
+            ("TUULIK_SENTRY_DISABLE_DOTENV", "1"),
+        ],
     )
 }
 
@@ -121,7 +127,10 @@ fn test() -> Result<(), String> {
     // client IDs remain deterministic on developer machines.
     run_with_env(
         &["test", "--workspace"],
-        &[("TUULIK_OAUTH_DISABLE_DOTENV", "1")],
+        &[
+            ("TUULIK_OAUTH_DISABLE_DOTENV", "1"),
+            ("TUULIK_SENTRY_DISABLE_DOTENV", "1"),
+        ],
     )
 }
 
@@ -144,13 +153,19 @@ pub(crate) fn check_core() -> Result<(), String> {
             "-D",
             "warnings",
         ],
-        &[("TUULIK_OAUTH_DISABLE_DOTENV", "1")],
+        &[
+            ("TUULIK_OAUTH_DISABLE_DOTENV", "1"),
+            ("TUULIK_SENTRY_DISABLE_DOTENV", "1"),
+        ],
     )?;
     // Only `tuulik-ai` carries optional features; core/mail tests already ran
     // in `test()`.
     run_with_env(
         &["test", "-p", "tuulik-ai", "--no-default-features"],
-        &[("TUULIK_OAUTH_DISABLE_DOTENV", "1")],
+        &[
+            ("TUULIK_OAUTH_DISABLE_DOTENV", "1"),
+            ("TUULIK_SENTRY_DISABLE_DOTENV", "1"),
+        ],
     )?;
     // Verify desktop local AI CLI adapter lints cleanly under `ai-cli` alone
     // (without `ort-local`, which `tuulik-daemon` enables in workspace runs).
@@ -166,7 +181,10 @@ pub(crate) fn check_core() -> Result<(), String> {
             "-D",
             "warnings",
         ],
-        &[("TUULIK_OAUTH_DISABLE_DOTENV", "1")],
+        &[
+            ("TUULIK_OAUTH_DISABLE_DOTENV", "1"),
+            ("TUULIK_SENTRY_DISABLE_DOTENV", "1"),
+        ],
     )
 }
 
@@ -289,18 +307,24 @@ fn check_web_dist_bundle(
         return Ok(());
     }
 
-    match scan_dir_for_forbidden_pattern(&dist_dir, FORBIDDEN_FRONTEND_PATTERN)?
-    {
-        ScanOutcome::Empty => Err(format!(
-            "`{}` exists but contains no files to verify",
-            dist_dir.display()
-        )),
-        ScanOutcome::Clean => Ok(()),
-        ScanOutcome::Hit(hit) => Err(format!(
-            "forbidden `TUULIK_OAUTH_` symbol found in frontend dist artifact: {}",
-            hit.display()
-        )),
+    for &(pattern, label) in FORBIDDEN_FRONTEND_PATTERNS {
+        match scan_dir_for_forbidden_pattern(&dist_dir, pattern)? {
+            ScanOutcome::Empty => {
+                return Err(format!(
+                    "`{}` exists but contains no files to verify",
+                    dist_dir.display()
+                ));
+            }
+            ScanOutcome::Clean => {}
+            ScanOutcome::Hit(hit) => {
+                return Err(format!(
+                    "forbidden `{label}` symbol found in frontend dist artifact: {}",
+                    hit.display()
+                ));
+            }
+        }
     }
+    Ok(())
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -420,7 +444,7 @@ mod tests {
         let assets = tmp.join("assets");
         fs::create_dir_all(&assets).expect("create assets");
         assert_eq!(
-            scan_dir_for_forbidden_pattern(&tmp, FORBIDDEN_FRONTEND_PATTERN)
+            scan_dir_for_forbidden_pattern(&tmp, b"TUULIK_OAUTH_")
                 .expect("empty scan"),
             ScanOutcome::Empty
         );
@@ -431,7 +455,7 @@ mod tests {
             .expect("write clean js");
 
         assert_eq!(
-            scan_dir_for_forbidden_pattern(&tmp, FORBIDDEN_FRONTEND_PATTERN)
+            scan_dir_for_forbidden_pattern(&tmp, b"TUULIK_OAUTH_")
                 .expect("clean scan"),
             ScanOutcome::Clean
         );
@@ -439,9 +463,8 @@ mod tests {
         let leaked = assets.join("leaked.js");
         fs::write(&leaked, "const id = 'TUULIK_OAUTH_GMAIL_CLIENT_SECRET';")
             .expect("write leaked js");
-        let hit =
-            scan_dir_for_forbidden_pattern(&tmp, FORBIDDEN_FRONTEND_PATTERN)
-                .expect("leak scan");
+        let hit = scan_dir_for_forbidden_pattern(&tmp, b"TUULIK_OAUTH_")
+            .expect("leak scan");
         assert_eq!(hit, ScanOutcome::Hit(leaked));
 
         let _ = fs::remove_dir_all(&tmp);

@@ -28,12 +28,13 @@ use tuulik_core::{
     DownloadLayaModelRequest, DownloadLayaModelResponseDto,
     DownloadLocalLlmRequest, DownloadLocalLlmResponseDto,
     ExecuteCleanupRequest, ExecuteCleanupResponseDto, FailedReplyDraftDto,
-    FolderCountsDto, LayaRuntimeStatusDto, ListAcpModelsRequest,
-    ListAiModelsRequest, ListAiModelsResponseDto, ListAuditLogsRequest,
-    ListAuditLogsResponseDto, ListDigestBatchRequest,
-    ListDigestBatchResponseDto, ListDistillationRunsResponseDto,
-    ListFolderSyncStatesRequest, ListFolderSyncStatesResponseDto,
-    ListMessagesRequest, LocalLlmRuntimeStatusDto, MarkMessageReadResponseDto,
+    FolderCountsDto, LaunchAiCliLoginRequest, LaunchAiCliLoginResponseDto,
+    LayaRuntimeStatusDto, ListAcpModelsRequest, ListAiModelsRequest,
+    ListAiModelsResponseDto, ListAuditLogsRequest, ListAuditLogsResponseDto,
+    ListDigestBatchRequest, ListDigestBatchResponseDto,
+    ListDistillationRunsResponseDto, ListFolderSyncStatesRequest,
+    ListFolderSyncStatesResponseDto, ListMessagesRequest,
+    LocalLlmRuntimeStatusDto, MarkMessageReadResponseDto,
     MarkMessageTriageRequest, MarkMessageTriageResponseDto, MarkNotSpamRequest,
     MessageDetailDto, MessageFolderActionResponseDto, MessageListResponseDto,
     MessageSearchHitDto, NotificationPolicyDto, NotificationSink,
@@ -369,7 +370,155 @@ impl DaemonBridge for EmbeddedDaemonBridge {
         allow_remote_images: bool,
     ) -> Result<RenderedMessageHtmlDto, String> {
         self.dispatcher
-            .render_message_html(message_id, allow_remote_images)
+            .render_message_html(message_id, allow_remote_images, false)
+            .map_err(|err| err.to_string())
+    }
+
+    fn render_message_html_masked(
+        &self,
+        message_id: &str,
+        allow_remote_images: bool,
+        mask_otp: bool,
+    ) -> Result<RenderedMessageHtmlDto, String> {
+        self.dispatcher
+            .render_message_html(message_id, allow_remote_images, mask_otp)
+            .map_err(|err| err.to_string())
+    }
+
+    fn get_thread_messages(
+        &self,
+        req: &tuulik_core::GetThreadMessagesRequest,
+    ) -> Result<tuulik_core::ThreadMessagesResponseDto, String> {
+        self.dispatcher
+            .get_thread_messages(req)
+            .map_err(|err| err.to_string())
+    }
+
+    fn translate_message(
+        &self,
+        req: &tuulik_core::TranslateMessageRequest,
+    ) -> Result<tuulik_core::MessageTranslationDto, String> {
+        self.dispatcher
+            .translate_message(req)
+            .map_err(|err| err.to_string())
+    }
+
+    fn get_message_translation(
+        &self,
+        req: &tuulik_core::GetMessageTranslationRequest,
+    ) -> Result<Option<tuulik_core::MessageTranslationDto>, String> {
+        self.dispatcher
+            .get_message_translation(req)
+            .map_err(|err| err.to_string())
+    }
+
+    fn get_message_translated_html(
+        &self,
+        message_id: &str,
+        target_lang: &str,
+        mask_otp: bool,
+    ) -> Result<Option<String>, String> {
+        self.dispatcher
+            .get_message_translated_html(message_id, target_lang, mask_otp)
+            .map_err(|err| err.to_string())
+    }
+
+    fn list_assistant_threads(
+        &self,
+        req: &tuulik_core::ListAssistantThreadsRequest,
+    ) -> Result<Vec<tuulik_core::AssistantThreadSummaryDto>, String> {
+        self.dispatcher
+            .list_assistant_threads(req)
+            .map_err(|err| err.to_string())
+    }
+
+    fn get_assistant_thread(
+        &self,
+        thread_id: &str,
+    ) -> Result<tuulik_core::AssistantThreadDetailDto, String> {
+        self.dispatcher
+            .get_assistant_thread(thread_id)
+            .map_err(|err| err.to_string())
+    }
+
+    fn create_assistant_thread(
+        &self,
+        req: &tuulik_core::CreateAssistantThreadRequest,
+    ) -> Result<tuulik_core::AssistantThreadSummaryDto, String> {
+        self.dispatcher
+            .create_assistant_thread(req)
+            .map_err(|err| err.to_string())
+    }
+
+    fn delete_assistant_thread(
+        &self,
+        thread_id: &str,
+    ) -> Result<tuulik_core::DeleteAssistantThreadResponseDto, String> {
+        self.dispatcher
+            .delete_assistant_thread(thread_id)
+            .map_err(|err| err.to_string())
+    }
+
+    fn revert_assistant_message(
+        &self,
+        req: &tuulik_core::RevertAssistantMessageRequest,
+    ) -> Result<tuulik_core::RevertAssistantMessageResponseDto, String> {
+        self.dispatcher
+            .revert_assistant_message(req)
+            .map_err(|err| err.to_string())
+    }
+
+    fn send_assistant_message(
+        &self,
+        req: &tuulik_core::SendAssistantMessageRequest,
+    ) -> Result<tuulik_core::SendAssistantMessageResponseDto, String> {
+        self.dispatcher
+            .send_assistant_message(req)
+            .map_err(|err| err.to_string())
+    }
+
+    fn cancel_assistant_run(
+        &self,
+        run_id: &str,
+    ) -> Result<tuulik_core::CancelAssistantRunResponseDto, String> {
+        self.dispatcher
+            .cancel_assistant_run(run_id)
+            .map_err(|err| err.to_string())
+    }
+
+    fn execute_assistant_a2ui_action(
+        &self,
+        req: &tuulik_core::ExecuteAssistantA2uiActionRequest,
+    ) -> Result<tuulik_core::ExecuteAssistantA2uiActionResponseDto, String>
+    {
+        self.dispatcher
+            .execute_assistant_a2ui_action(req)
+            .map_err(|err| err.to_string())
+    }
+
+    fn get_privacy_settings(
+        &self,
+    ) -> Result<tuulik_core::PrivacySettingsDto, String> {
+        self.dispatcher
+            .get_privacy_settings()
+            .map_err(|err| err.to_string())
+    }
+
+    fn save_privacy_settings(
+        &self,
+        settings: &tuulik_core::PrivacySettingsDto,
+    ) -> Result<tuulik_core::PrivacySettingsDto, String> {
+        self.dispatcher
+            .save_privacy_settings(settings)
+            .map_err(|err| err.to_string())
+    }
+
+    fn get_message_otp_display(
+        &self,
+        message_id: &str,
+    ) -> Result<tuulik_core::MessageOtpDisplayDto, String> {
+        self.dispatcher
+            .get_message_otp_display(message_id)
             .map_err(|err| err.to_string())
     }
 
@@ -889,6 +1038,15 @@ impl DaemonBridge for EmbeddedDaemonBridge {
     ) -> Result<AuthenticateAcpResponseDto, String> {
         self.dispatcher
             .authenticate_acp_agent(req)
+            .map_err(|err| err.to_string())
+    }
+
+    fn launch_ai_cli_login(
+        &self,
+        req: &LaunchAiCliLoginRequest,
+    ) -> Result<LaunchAiCliLoginResponseDto, String> {
+        self.dispatcher
+            .launch_ai_cli_login(req)
             .map_err(|err| err.to_string())
     }
 

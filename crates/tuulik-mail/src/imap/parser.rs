@@ -609,9 +609,14 @@ pub(crate) fn parse_fetch_item(
     if let Some(thrid) = gm_thrid {
         env.thread_id = Some(format!("gm-{thrid}"));
     } else if env.thread_id.is_none() {
-        env.thread_id = env
-            .message_id
-            .clone()
+        let ref_root = env
+            .references_header
+            .as_deref()
+            .and_then(|raw| raw.split_whitespace().find(|tok| !tok.is_empty()))
+            .map(str::to_owned);
+        env.thread_id = ref_root
+            .or_else(|| env.in_reply_to.clone())
+            .or_else(|| env.message_id.clone())
             .or_else(|| Some(format!("uid-{uid}")));
     }
     env.gmail_labels = gm_labels;

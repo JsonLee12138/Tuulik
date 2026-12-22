@@ -25,6 +25,7 @@ env:
   CARGO_PROFILE_DEV_DEBUG: line-tables-only
   CI: "true"
   TUULIK_OAUTH_DISABLE_DOTENV: "1"
+  TUULIK_SENTRY_DISABLE_DOTENV: "1"
 
 jobs:
   validate:
@@ -111,10 +112,10 @@ jobs:
           pnpm install --frozen-lockfile
           pnpm build
 
-      - name: Verify frontend dist contains no TUULIK_OAUTH_ symbols
+      - name: Verify frontend dist contains no TUULIK_OAUTH_ or TUULIK_SENTRY_ symbols
         run: |
-          if grep -rn "TUULIK_OAUTH_" apps/web/dist; then
-            echo "forbidden TUULIK_OAUTH_ symbol found in apps/web/dist" >&2
+          if grep -rnE "TUULIK_OAUTH_|TUULIK_SENTRY_" apps/web/dist; then
+            echo "forbidden build-time secret symbol found in apps/web/dist" >&2
             exit 1
           fi
 
@@ -191,6 +192,7 @@ jobs:
           # - Gmail built-in injection is strictly gated behind repository variable
           #   `TUULIK_OAUTH_ALLOW_PUBLIC_GMAIL_BUILTIN == '1'`.
           TUULIK_OAUTH_OUTLOOK_CLIENT_ID: ${{ secrets.TUULIK_OAUTH_OUTLOOK_CLIENT_ID }}
+          TUULIK_SENTRY_DSN: ${{ secrets.TUULIK_SENTRY_DSN }}
           TUULIK_OAUTH_ALLOW_PUBLIC_GMAIL_BUILTIN: ${{ vars.TUULIK_OAUTH_ALLOW_PUBLIC_GMAIL_BUILTIN == '1' && '1' || '0' }}
           TUULIK_OAUTH_GMAIL_CLIENT_ID: ${{ vars.TUULIK_OAUTH_ALLOW_PUBLIC_GMAIL_BUILTIN == '1' && secrets.TUULIK_OAUTH_GMAIL_CLIENT_ID || '' }}
           TUULIK_OAUTH_GMAIL_CLIENT_SECRET: ${{ vars.TUULIK_OAUTH_ALLOW_PUBLIC_GMAIL_BUILTIN == '1' && secrets.TUULIK_OAUTH_GMAIL_CLIENT_SECRET || '' }}
@@ -385,6 +387,7 @@ jobs:
           TARGET: ${{ matrix.target }}
           EXPECTED_LIPO: ${{ matrix.lipo }}
           TUULIK_OAUTH_OUTLOOK_CLIENT_ID: ${{ secrets.TUULIK_OAUTH_OUTLOOK_CLIENT_ID }}
+          TUULIK_SENTRY_DSN: ${{ secrets.TUULIK_SENTRY_DSN }}
           TUULIK_OAUTH_ALLOW_PUBLIC_GMAIL_BUILTIN: ${{ vars.TUULIK_OAUTH_ALLOW_PUBLIC_GMAIL_BUILTIN == '1' && '1' || '0' }}
           TUULIK_OAUTH_GMAIL_CLIENT_ID: ${{ vars.TUULIK_OAUTH_ALLOW_PUBLIC_GMAIL_BUILTIN == '1' && secrets.TUULIK_OAUTH_GMAIL_CLIENT_ID || '' }}
           TUULIK_OAUTH_GMAIL_CLIENT_SECRET: ${{ vars.TUULIK_OAUTH_ALLOW_PUBLIC_GMAIL_BUILTIN == '1' && secrets.TUULIK_OAUTH_GMAIL_CLIENT_SECRET || '' }}
@@ -489,6 +492,7 @@ jobs:
           VERSION: ${{ needs.validate.outputs.version }}
           TUULIK_RELEASE_CHANNEL: ${{ needs.validate.outputs.channel }}
           TUULIK_OAUTH_OUTLOOK_CLIENT_ID: ${{ secrets.TUULIK_OAUTH_OUTLOOK_CLIENT_ID }}
+          TUULIK_SENTRY_DSN: ${{ secrets.TUULIK_SENTRY_DSN }}
           TUULIK_OAUTH_ALLOW_PUBLIC_GMAIL_BUILTIN: ${{ vars.TUULIK_OAUTH_ALLOW_PUBLIC_GMAIL_BUILTIN == '1' && '1' || '0' }}
           TUULIK_OAUTH_GMAIL_CLIENT_ID: ${{ vars.TUULIK_OAUTH_ALLOW_PUBLIC_GMAIL_BUILTIN == '1' && secrets.TUULIK_OAUTH_GMAIL_CLIENT_ID || '' }}
           TUULIK_OAUTH_GMAIL_CLIENT_SECRET: ${{ vars.TUULIK_OAUTH_ALLOW_PUBLIC_GMAIL_BUILTIN == '1' && secrets.TUULIK_OAUTH_GMAIL_CLIENT_SECRET || '' }}

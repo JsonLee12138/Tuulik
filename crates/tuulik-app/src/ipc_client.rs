@@ -27,12 +27,12 @@ use tuulik_core::{
     DownloadLayaModelRequest, DownloadLayaModelResponseDto,
     DownloadLocalLlmRequest, DownloadLocalLlmResponseDto,
     ExecuteCleanupRequest, ExecuteCleanupResponseDto, FailedReplyDraftDto,
-    FolderCountsDto, LayaRuntimeStatusDto, ListAcpModelsRequest,
-    ListAiModelsRequest, ListAiModelsResponseDto, ListAuditLogsRequest,
-    ListAuditLogsResponseDto, ListDigestBatchResponseDto,
-    ListDistillationRunsResponseDto, ListFolderSyncStatesRequest,
-    ListFolderSyncStatesResponseDto, ListMessagesRequest,
-    LocalLlmRuntimeStatusDto, MarkMessageReadResponseDto,
+    FolderCountsDto, LaunchAiCliLoginRequest, LaunchAiCliLoginResponseDto,
+    LayaRuntimeStatusDto, ListAcpModelsRequest, ListAiModelsRequest,
+    ListAiModelsResponseDto, ListAuditLogsRequest, ListAuditLogsResponseDto,
+    ListDigestBatchResponseDto, ListDistillationRunsResponseDto,
+    ListFolderSyncStatesRequest, ListFolderSyncStatesResponseDto,
+    ListMessagesRequest, LocalLlmRuntimeStatusDto, MarkMessageReadResponseDto,
     MarkMessageTriageRequest, MarkMessageTriageResponseDto, MarkNotSpamRequest,
     MessageDetailDto, MessageFolderActionResponseDto, MessageListResponseDto,
     MessageSearchHitDto, NotificationPolicyDto, PlanCleanupRequest,
@@ -177,6 +177,106 @@ pub trait DaemonBridge: Send + Sync + fmt::Debug {
         message_id: &str,
         allow_remote_images: bool,
     ) -> Result<RenderedMessageHtmlDto, String>;
+    fn render_message_html_masked(
+        &self,
+        message_id: &str,
+        allow_remote_images: bool,
+        _mask_otp: bool,
+    ) -> Result<RenderedMessageHtmlDto, String> {
+        self.render_message_html(message_id, allow_remote_images)
+    }
+    fn get_thread_messages(
+        &self,
+        _req: &tuulik_core::GetThreadMessagesRequest,
+    ) -> Result<tuulik_core::ThreadMessagesResponseDto, String> {
+        Err("unsupported".to_owned())
+    }
+    fn translate_message(
+        &self,
+        _req: &tuulik_core::TranslateMessageRequest,
+    ) -> Result<tuulik_core::MessageTranslationDto, String> {
+        Err("unsupported".to_owned())
+    }
+    fn get_message_translation(
+        &self,
+        _req: &tuulik_core::GetMessageTranslationRequest,
+    ) -> Result<Option<tuulik_core::MessageTranslationDto>, String> {
+        Ok(None)
+    }
+    fn get_message_translated_html(
+        &self,
+        _message_id: &str,
+        _target_lang: &str,
+        _mask_otp: bool,
+    ) -> Result<Option<String>, String> {
+        Ok(None)
+    }
+    fn list_assistant_threads(
+        &self,
+        _req: &tuulik_core::ListAssistantThreadsRequest,
+    ) -> Result<Vec<tuulik_core::AssistantThreadSummaryDto>, String> {
+        Ok(Vec::new())
+    }
+    fn get_assistant_thread(
+        &self,
+        _thread_id: &str,
+    ) -> Result<tuulik_core::AssistantThreadDetailDto, String> {
+        Err("unsupported".to_owned())
+    }
+    fn create_assistant_thread(
+        &self,
+        _req: &tuulik_core::CreateAssistantThreadRequest,
+    ) -> Result<tuulik_core::AssistantThreadSummaryDto, String> {
+        Err("unsupported".to_owned())
+    }
+    fn delete_assistant_thread(
+        &self,
+        _thread_id: &str,
+    ) -> Result<tuulik_core::DeleteAssistantThreadResponseDto, String> {
+        Err("unsupported".to_owned())
+    }
+    fn revert_assistant_message(
+        &self,
+        _req: &tuulik_core::RevertAssistantMessageRequest,
+    ) -> Result<tuulik_core::RevertAssistantMessageResponseDto, String> {
+        Err("unsupported".to_owned())
+    }
+    fn send_assistant_message(
+        &self,
+        _req: &tuulik_core::SendAssistantMessageRequest,
+    ) -> Result<tuulik_core::SendAssistantMessageResponseDto, String> {
+        Err("unsupported".to_owned())
+    }
+    fn cancel_assistant_run(
+        &self,
+        _run_id: &str,
+    ) -> Result<tuulik_core::CancelAssistantRunResponseDto, String> {
+        Err("unsupported".to_owned())
+    }
+    fn execute_assistant_a2ui_action(
+        &self,
+        _req: &tuulik_core::ExecuteAssistantA2uiActionRequest,
+    ) -> Result<tuulik_core::ExecuteAssistantA2uiActionResponseDto, String>
+    {
+        Err("unsupported".to_owned())
+    }
+    fn get_privacy_settings(
+        &self,
+    ) -> Result<tuulik_core::PrivacySettingsDto, String> {
+        Ok(tuulik_core::PrivacySettingsDto::default())
+    }
+    fn save_privacy_settings(
+        &self,
+        _settings: &tuulik_core::PrivacySettingsDto,
+    ) -> Result<tuulik_core::PrivacySettingsDto, String> {
+        Err("unsupported".to_owned())
+    }
+    fn get_message_otp_display(
+        &self,
+        _message_id: &str,
+    ) -> Result<tuulik_core::MessageOtpDisplayDto, String> {
+        Err("unsupported".to_owned())
+    }
     fn get_autostart_status(&self) -> Result<AutostartStatusDto, String>;
     fn set_autostart_enabled(
         &self,
@@ -493,6 +593,12 @@ pub trait DaemonBridge: Send + Sync + fmt::Debug {
         _req: &AuthenticateAcpRequest,
     ) -> Result<AuthenticateAcpResponseDto, String> {
         Err("authenticate_acp_agent is not supported on this bridge".to_owned())
+    }
+    fn launch_ai_cli_login(
+        &self,
+        _req: &LaunchAiCliLoginRequest,
+    ) -> Result<LaunchAiCliLoginResponseDto, String> {
+        Err("launch_ai_cli_login is not supported on this bridge".to_owned())
     }
     fn detect_local_ai_tools(
         &self,
@@ -822,8 +928,136 @@ impl DaemonBridge for LiveDaemonBridge {
         allow_remote_images: bool,
     ) -> Result<RenderedMessageHtmlDto, String> {
         self.execute(|client| {
-            client.render_message_html(message_id, allow_remote_images)
+            client.render_message_html(message_id, allow_remote_images, false)
         })
+    }
+
+    fn render_message_html_masked(
+        &self,
+        message_id: &str,
+        allow_remote_images: bool,
+        mask_otp: bool,
+    ) -> Result<RenderedMessageHtmlDto, String> {
+        self.execute(|client| {
+            client.render_message_html(
+                message_id,
+                allow_remote_images,
+                mask_otp,
+            )
+        })
+    }
+
+    fn get_thread_messages(
+        &self,
+        req: &tuulik_core::GetThreadMessagesRequest,
+    ) -> Result<tuulik_core::ThreadMessagesResponseDto, String> {
+        self.execute(|client| client.get_thread_messages(req))
+    }
+
+    fn translate_message(
+        &self,
+        req: &tuulik_core::TranslateMessageRequest,
+    ) -> Result<tuulik_core::MessageTranslationDto, String> {
+        self.execute(|client| client.translate_message(req))
+    }
+
+    fn get_message_translation(
+        &self,
+        req: &tuulik_core::GetMessageTranslationRequest,
+    ) -> Result<Option<tuulik_core::MessageTranslationDto>, String> {
+        self.execute(|client| client.get_message_translation(req))
+    }
+
+    fn get_message_translated_html(
+        &self,
+        message_id: &str,
+        target_lang: &str,
+        mask_otp: bool,
+    ) -> Result<Option<String>, String> {
+        self.execute(|client| {
+            client.get_message_translated_html(
+                message_id,
+                target_lang,
+                mask_otp,
+            )
+        })
+    }
+
+    fn list_assistant_threads(
+        &self,
+        req: &tuulik_core::ListAssistantThreadsRequest,
+    ) -> Result<Vec<tuulik_core::AssistantThreadSummaryDto>, String> {
+        self.execute(|client| client.list_assistant_threads(req))
+    }
+
+    fn get_assistant_thread(
+        &self,
+        thread_id: &str,
+    ) -> Result<tuulik_core::AssistantThreadDetailDto, String> {
+        self.execute(|client| client.get_assistant_thread(thread_id))
+    }
+
+    fn create_assistant_thread(
+        &self,
+        req: &tuulik_core::CreateAssistantThreadRequest,
+    ) -> Result<tuulik_core::AssistantThreadSummaryDto, String> {
+        self.execute(|client| client.create_assistant_thread(req))
+    }
+
+    fn delete_assistant_thread(
+        &self,
+        thread_id: &str,
+    ) -> Result<tuulik_core::DeleteAssistantThreadResponseDto, String> {
+        self.execute(|client| client.delete_assistant_thread(thread_id))
+    }
+
+    fn revert_assistant_message(
+        &self,
+        req: &tuulik_core::RevertAssistantMessageRequest,
+    ) -> Result<tuulik_core::RevertAssistantMessageResponseDto, String> {
+        self.execute(|client| client.revert_assistant_message(req))
+    }
+
+    fn send_assistant_message(
+        &self,
+        req: &tuulik_core::SendAssistantMessageRequest,
+    ) -> Result<tuulik_core::SendAssistantMessageResponseDto, String> {
+        self.execute(|client| client.send_assistant_message(req))
+    }
+
+    fn cancel_assistant_run(
+        &self,
+        run_id: &str,
+    ) -> Result<tuulik_core::CancelAssistantRunResponseDto, String> {
+        self.execute(|client| client.cancel_assistant_run(run_id))
+    }
+
+    fn execute_assistant_a2ui_action(
+        &self,
+        req: &tuulik_core::ExecuteAssistantA2uiActionRequest,
+    ) -> Result<tuulik_core::ExecuteAssistantA2uiActionResponseDto, String>
+    {
+        self.execute(|client| client.execute_assistant_a2ui_action(req))
+    }
+
+    fn get_privacy_settings(
+        &self,
+    ) -> Result<tuulik_core::PrivacySettingsDto, String> {
+        self.execute(IpcClient::get_privacy_settings)
+    }
+
+    fn save_privacy_settings(
+        &self,
+        settings: &tuulik_core::PrivacySettingsDto,
+    ) -> Result<tuulik_core::PrivacySettingsDto, String> {
+        self.execute(|client| client.save_privacy_settings(settings))
+    }
+
+    fn get_message_otp_display(
+        &self,
+        message_id: &str,
+    ) -> Result<tuulik_core::MessageOtpDisplayDto, String> {
+        self.execute(|client| client.get_message_otp_display(message_id))
     }
 
     fn get_autostart_status(&self) -> Result<AutostartStatusDto, String> {
@@ -1255,6 +1489,15 @@ impl DaemonBridge for LiveDaemonBridge {
     ) -> Result<AuthenticateAcpResponseDto, String> {
         self.execute_isolated(DEFAULT_OAUTH_IPC_TIMEOUT, |client| {
             client.authenticate_acp_agent(req)
+        })
+    }
+
+    fn launch_ai_cli_login(
+        &self,
+        req: &LaunchAiCliLoginRequest,
+    ) -> Result<LaunchAiCliLoginResponseDto, String> {
+        self.execute_isolated(DEFAULT_OAUTH_IPC_TIMEOUT, |client| {
+            client.launch_ai_cli_login(req)
         })
     }
 

@@ -6,6 +6,7 @@
 pub mod account_probe;
 pub mod acp_dispatcher;
 pub mod approval_scheduler;
+pub mod assistant;
 pub mod autostart;
 pub mod compose;
 pub mod distill_scheduler;
@@ -25,6 +26,7 @@ pub mod scheduler;
 pub mod server;
 pub mod sync_runner;
 pub mod sync_supervisor;
+pub mod translation;
 pub mod tray;
 pub mod triage_pipeline;
 

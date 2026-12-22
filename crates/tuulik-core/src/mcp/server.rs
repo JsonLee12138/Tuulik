@@ -15,8 +15,8 @@ pub const PROTOCOL_VERSION: &str = "2024-11-05";
 /// Hard upper bound for a single incoming NDJSON frame (`1 MiB`).
 pub const MAX_LINE: usize = 1 << 20;
 
-const READ_ONLY_INSTRUCTIONS: &str = "Tuulik MCP server is running in --read-only mode. Only the 9 L1 read-only inspection and dry-run planning tools are enabled; all L2/L3 write or approval-queueing tools are strictly disabled.";
-const READ_WRITE_INSTRUCTIONS: &str = "Tuulik MCP server exposes L1 read-only tools, L2 audited reversible tools (returning undoToken), and L3 batched-approval tools (queued into approval_queue for desktop confirmation).";
+const READ_ONLY_INSTRUCTIONS: &str = "Tuulik MCP server is running in --read-only mode. Only the 9 L1 read-only inspection and dry-run planning tools are enabled; all L2/L3 write or approval-queueing tools are strictly disabled. Verification codes are redacted to [[OTP:<messageId>]] placeholders; preserve them verbatim when referencing a code.";
+const READ_WRITE_INSTRUCTIONS: &str = "Tuulik MCP server exposes L1 read-only tools, L2 audited reversible tools (returning undoToken), and L3 batched-approval tools (queued into approval_queue for desktop confirmation). Verification codes are redacted to [[OTP:<messageId>]] placeholders; preserve them verbatim when referencing a code.";
 
 /// JSON-RPC 2.0 NDJSON transport server over arbitrary `BufRead` / `Write`.
 #[derive(Debug)]

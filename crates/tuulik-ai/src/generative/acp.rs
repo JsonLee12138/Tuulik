@@ -19,6 +19,7 @@ use tuulik_core::{
     validate_acp_config,
 };
 
+use super::cli_auth::{is_auth_error_text, resolve_cli_login_plan};
 use super::dock_bridge::{bridge_cancel_token, map_dock_error, shared_ai_dock};
 use super::{
     AgentBackend, AgentBackendKind, AgentTurnRequest, AgentTurnResponse,
@@ -191,6 +192,7 @@ impl AcpAgentBackend {
                 authenticated: false,
                 auth_methods: Vec::new(),
                 resolved_command: None,
+                login_command: None,
             };
         }
 
@@ -207,6 +209,7 @@ impl AcpAgentBackend {
                     authenticated: false,
                     auth_methods: Vec::new(),
                     resolved_command: None,
+                    login_command: None,
                 };
             }
         };
@@ -216,6 +219,11 @@ impl AcpAgentBackend {
         let opts = ProbeOptions::default()
             .with_timeout(self.timeout())
             .with_cancel(dock_cancel);
+        let cmd_override = (!self.config.command.trim().is_empty())
+            .then_some(self.config.command.as_str());
+        let fallback_login_cmd =
+            resolve_cli_login_plan(self.resolved_spec_id(), cmd_override)
+                .map(|plan| plan.display_command);
 
         match dock.probe_acp_auth(&profile, opts).await {
             Ok(status) => {
@@ -244,6 +252,11 @@ impl AcpAgentBackend {
                         "ACP connection failed".to_owned()
                     }
                 });
+                let login_command = if status.authenticated {
+                    None
+                } else {
+                    fallback_login_cmd
+                };
                 ProbeAcpConnectionResponseDto {
                     ok: status.handshake_ok,
                     agent_name,
@@ -254,19 +267,28 @@ impl AcpAgentBackend {
                     authenticated: status.authenticated,
                     auth_methods,
                     resolved_command,
+                    login_command,
                 }
             }
-            Err(err) => ProbeAcpConnectionResponseDto {
-                ok: false,
-                agent_name: None,
-                agent_version: None,
-                protocol_version: None,
-                latency_ms: latency_ms(),
-                message: map_dock_error(err, &self.label, None).to_string(),
-                authenticated: false,
-                auth_methods: Vec::new(),
-                resolved_command: None,
-            },
+            Err(err) => {
+                let message =
+                    map_dock_error(err, &self.label, None).to_string();
+                let login_command = is_auth_error_text(&message)
+                    .then_some(fallback_login_cmd)
+                    .flatten();
+                ProbeAcpConnectionResponseDto {
+                    ok: false,
+                    agent_name: None,
+                    agent_version: None,
+                    protocol_version: None,
+                    latency_ms: latency_ms(),
+                    message,
+                    authenticated: false,
+                    auth_methods: Vec::new(),
+                    resolved_command: None,
+                    login_command,
+                }
+            }
         }
     }
 
@@ -286,6 +308,7 @@ impl AcpAgentBackend {
             authenticated: false,
             auth_methods: Vec::new(),
             resolved_command: None,
+            login_command: None,
         })
     }
 
@@ -329,7 +352,7 @@ impl AcpAgentBackend {
         let profile = self.build_profile();
         let (dock_cancel, _guard) = bridge_cancel_token(cancel);
         let opts = ProbeOptions::default()
-            .with_timeout(self.timeout())
+            .with_timeout(self.timeout().max(Duration::from_mins(2)))
             .with_cancel(dock_cancel);
 
         match dock.authenticate_acp(&profile, method, opts).await {

@@ -12,6 +12,7 @@
 pub mod acp;
 #[cfg(feature = "ai-cli")]
 pub mod ai_cli;
+pub mod cli_auth;
 pub mod direct_api;
 pub(crate) mod dock_bridge;
 
@@ -25,6 +26,7 @@ use zeroize::Zeroizing;
 pub use self::acp::{AcpAgentBackend, AcpClientConfig};
 #[cfg(feature = "ai-cli")]
 pub use self::ai_cli::{AiCliBackend, AiCliConfig, AiCliSlot, AiCliTool};
+pub use self::cli_auth::{launch_ai_cli_login, launch_ai_cli_login_async};
 pub use self::direct_api::{DirectApiBackend, DirectApiSlot};
 pub use self::dock_bridge::{
     LocalLlmBridge, detect_local_ai_tools, detect_local_ai_tools_async,

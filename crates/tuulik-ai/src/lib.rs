@@ -7,6 +7,7 @@
 //! desktop and future Flutter mobile targets share the exact same crate.
 //! Desktop local AI CLI execution is isolated behind `feature = "ai-cli"`.
 
+pub mod assistant;
 pub mod benchmark;
 pub mod decision;
 pub mod error;
@@ -15,10 +16,15 @@ pub mod http;
 pub mod prompt_builder;
 pub mod retry;
 pub mod router;
+pub mod translation;
 
 #[cfg(feature = "ai-cli")]
 pub use crate::generative::ai_cli as cli_adapter;
 
+pub use assistant::{
+    AssistantBackendConfig, AssistantMcpServer, AssistantTurnInput,
+    AssistantTurnOutput, run_assistant_turn_async,
+};
 pub use benchmark::{
     DEFAULT_PROBE_TIMEOUT, list_ai_models_sync_with_secret,
     list_ai_models_with_secret, probe_ai_slot, probe_ai_slot_async,
@@ -48,8 +54,9 @@ pub use generative::{
     ParsedBatchTriageItem, ParsedTriageJson, RawPromptResponse,
     StructuredPromptRequest, StructuredPromptResponse, detect_local_ai_tools,
     detect_local_ai_tools_async, extract_batch_triage_json,
-    extract_structured_triage_json, local_llm_bridge,
-    register_local_llm_bridge, sanitize_raw_generative_text,
+    extract_structured_triage_json, launch_ai_cli_login,
+    launch_ai_cli_login_async, local_llm_bridge, register_local_llm_bridge,
+    sanitize_raw_generative_text,
 };
 pub use http::{
     CancelToken, DEFAULT_AI_CONNECT_TIMEOUT, DEFAULT_AI_HTTP_TIMEOUT,
@@ -70,6 +77,10 @@ pub use retry::{
 };
 pub use router::{
     AiRouter, DEFAULT_CONFIDENCE_THRESHOLD, RoutePath, RoutedTriageResult,
+};
+pub use translation::{
+    BatchTranslationResult, build_translation_system_instruction,
+    translate_batch_with_generative_slot,
 };
 
 #[cfg(test)]

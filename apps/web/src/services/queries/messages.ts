@@ -60,6 +60,7 @@ export function useInfiniteMessages(filters: Omit<ListMessagesInput, "offset" | 
     folderRole,
     unreadOnly: filters.unreadOnly,
     limit,
+    groupByThread: filters.groupByThread,
   };
 
   return useInfiniteQuery<
@@ -79,6 +80,7 @@ export function useInfiniteMessages(filters: Omit<ListMessagesInput, "offset" | 
         unreadOnly: normalizedFilters.unreadOnly,
         limit,
         cursor: pageParam ?? undefined,
+        groupByThread: normalizedFilters.groupByThread,
       }),
     getNextPageParam: (lastPage): MessageListPageParam | undefined => {
       if (!lastPage.hasMore || !lastPage.nextCursor) {

@@ -8,6 +8,7 @@ use tracing_subscriber::EnvFilter;
 
 fn main() -> ExitCode {
     init_tracing();
+    let _sentry_guard = tuulik_app::diagnostics::init_sentry();
 
     match tuulik_app::run() {
         Ok(()) => ExitCode::SUCCESS,

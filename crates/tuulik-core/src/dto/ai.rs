@@ -284,6 +284,38 @@ pub struct ProbeAiSlotRequest {
     pub model_override: Option<String>,
 }
 
+/// Authentication readiness status detected for a local AI CLI tool.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AiAuthStatus {
+    Authenticated,
+    Unauthenticated,
+    Unknown,
+}
+
+/// Request payload for `launch_ai_cli_login`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LaunchAiCliLoginRequest {
+    pub spec_id: String,
+    #[serde(default)]
+    pub command_override: Option<String>,
+    #[serde(default)]
+    pub auth_method_id: Option<String>,
+}
+
+/// Response payload for `launch_ai_cli_login`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LaunchAiCliLoginResponseDto {
+    pub ok: bool,
+    pub authenticated: bool,
+    pub launched_terminal: bool,
+    #[serde(default)]
+    pub login_command: Option<String>,
+    pub message: String,
+}
+
 /// Response payload for `probe_ai_slot`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -295,6 +327,12 @@ pub struct ProbeAiSlotResponseDto {
     pub latency_ms: u64,
     pub message: String,
     pub available_models: Vec<String>,
+    #[serde(default)]
+    pub auth_status: Option<AiAuthStatus>,
+    #[serde(default)]
+    pub auth_methods: Vec<crate::AcpAuthMethodDto>,
+    #[serde(default)]
+    pub login_command: Option<String>,
 }
 
 /// Structured model option metadata returned by model discovery.

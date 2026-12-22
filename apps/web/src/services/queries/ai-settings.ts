@@ -7,6 +7,8 @@ import type {
   AuthenticateAcpResult,
   DeleteRuleInput,
   DeleteRuleResult,
+  LaunchAiCliLoginInput,
+  LaunchAiCliLoginResult,
   ListAcpModelsInput,
   ListAiModelsInput,
   ListAiModelsResult,
@@ -361,6 +363,26 @@ export function useAuthenticateAcpAgent() {
       } catch (error) {
         throw new Error(
           sanitizeCredentialError(error, undefined, i18n.t("settings:queryErrors.acpProbeFailed")),
+        );
+      }
+    },
+  });
+}
+
+export function useLaunchAiCliLogin() {
+  const transport = useTuulikTransport();
+
+  return useMutation<LaunchAiCliLoginResult, Error, LaunchAiCliLoginInput>({
+    mutationFn: async (input) => {
+      if (!transport.launchAiCliLogin) {
+        throw new Error(i18n.t("settings:ai.probe.loginUnsupported"));
+      }
+
+      try {
+        return await transport.launchAiCliLogin(input);
+      } catch (error) {
+        throw new Error(
+          sanitizeCredentialError(error, undefined, i18n.t("settings:ai.probe.loginErrorTitle")),
         );
       }
     },

@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import {
   ArchiveIcon,
@@ -8,6 +9,7 @@ import {
   CopyIcon,
   DownloadIcon,
   FileTextIcon,
+  LanguagesIcon,
   MailIcon,
   MailOpenIcon,
   ShieldCheckIcon,
@@ -29,6 +31,13 @@ import {
   EmptyTitle,
 } from "@/components/ui/empty";
 import { ScrollArea } from "@/components/ui/scroll-area";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { Separator } from "@/components/ui/separator";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useAnimatedIcon } from "@/hooks/use-animated-icon";
@@ -49,14 +58,32 @@ import {
 import { getLocalizedCategoryName } from "@/lib/i18n-labels";
 import { buildSandboxedMessageSrcDoc, buildSanitizedMessageUrl } from "@/lib/sandbox-preview-doc";
 import { useTheme } from "@/lib/theme";
-import { cn } from "@/lib/utils";
+import {
+  setScopeShowTranslated,
+  startScopeTranslation,
+  useScopeTranslation,
+} from "@/lib/translation-manager";
+import { cn, isString } from "@/lib/utils";
 import { useRecordMessageBehavior } from "@/services/queries/cleanup";
 import { sanitizeCredentialError } from "@/services/queries/credentials";
 import { useDownloadMessageAttachment, useMessageDetail } from "@/services/queries/messages";
-import type { CategorySummary, FolderFilterRole, TuulikTransport } from "@/services/transport";
+import type {
+  CategorySummary,
+  FolderFilterRole,
+  MessageTranslation,
+  TuulikTransport,
+} from "@/services/transport";
 import { useTuulikTransport } from "@/services/transport/context";
 import type { CleanupPlanRequest } from "./confirm-cleanup-dialog";
 import { MarkTriagePopover } from "./mark-triage-popover";
+import { ThreadMessageCard } from "./thread-message-card";
+import {
+  getNativeLanguageLabel,
+  resolveInitialThreadExpandedSet,
+  resolveThreadSenderDisplayName,
+  toggleThreadExpandedSet,
+  TRANSLATION_LANGUAGE_OPTIONS,
+} from "./thread-view-helpers";
 import { UnsubscribeResultBanner } from "./unsubscribe-result-banner";
 import { useTargetUnsubscribe } from "./use-target-unsubscribe";
 
@@ -117,6 +144,18 @@ export function ReadingPane({
   } = useTargetUnsubscribe(messageId);
 
   const [viewMode, setViewMode] = useState<ReadingViewMode>("html");
+  const [targetLang, setTargetLang] = useState<string>("zh-CN");
+
+  const [expandedThreadState, setExpandedThreadState] = useState<{
+    scopeKey: string | null;
+    ids: Set<string>;
+  }>({ scopeKey: null, ids: new Set() });
+
+  const [expandedQuoteState, setExpandedQuoteState] = useState<{
+    scopeKey: string | null;
+    ids: Set<string>;
+  }>({ scopeKey: null, ids: new Set() });
+
   const { mutateAsync: downloadAttachment } = useDownloadMessageAttachment();
   const [downloadingAttachmentId, setDownloadingAttachmentId] = useState<string | null>(null);
   // Per-message consent map: allowing remote images on one message never leaks to other messages.
@@ -124,8 +163,112 @@ export function ReadingPane({
 
   const detail = detailQuery.data ?? null;
 
-  const handleDownloadAttachment = async (attachmentId: string, attachmentFilename: string) => {
-    if (!detail?.id || downloadingAttachmentId) {
+  const privacyQuery = useQuery({
+    queryKey: ["privacy-settings"],
+    queryFn: async () =>
+      transport.getPrivacySettings ? transport.getPrivacySettings() : { maskOtpInDisplay: false },
+    staleTime: 30_000,
+  });
+
+  const maskOtpInDisplay = privacyQuery.data?.maskOtpInDisplay ?? false;
+
+  const threadQuery = useQuery({
+    queryKey: ["thread-messages", messageId],
+    enabled: Boolean(messageId),
+    queryFn: async () => {
+      if (!messageId || !transport.getThreadMessages) {
+        return null;
+      }
+
+      return transport.getThreadMessages({ messageId });
+    },
+    staleTime: 15_000,
+  });
+
+  const threadMessages = useMemo(
+    () => (threadQuery.data && threadQuery.data.messageCount > 1 ? threadQuery.data.messages : []),
+    [threadQuery.data],
+  );
+
+  const isThreadView = threadMessages.length > 1;
+  const scopeKey = isThreadView && threadQuery.data ? threadQuery.data.threadId : messageId;
+
+  const scopeTranslation = useScopeTranslation(scopeKey);
+
+  const activeTranslations: Record<string, MessageTranslation> = useMemo(
+    () => scopeTranslation?.byMessageId ?? {},
+    [scopeTranslation],
+  );
+
+  const primaryTranslation =
+    (detail ? activeTranslations[detail.id] : undefined) ??
+    Object.values(activeTranslations)[0] ??
+    null;
+
+  const translateProgress = scopeTranslation?.progress ?? null;
+  const isTranslating = translateProgress !== null;
+  const showTranslated = Boolean(scopeTranslation?.showTranslated && primaryTranslation);
+
+  const expandedThreadIds = useMemo(() => {
+    if (!isThreadView) {
+      return new Set<string>();
+    }
+
+    if (expandedThreadState.scopeKey === scopeKey && expandedThreadState.ids.size > 0) {
+      return expandedThreadState.ids;
+    }
+
+    return resolveInitialThreadExpandedSet(threadMessages);
+  }, [
+    expandedThreadState.ids,
+    expandedThreadState.scopeKey,
+    isThreadView,
+    scopeKey,
+    threadMessages,
+  ]);
+
+  const expandedQuoteIds =
+    expandedQuoteState.scopeKey === scopeKey ? expandedQuoteState.ids : new Set<string>();
+
+  const setShowTranslated = (next: boolean) => {
+    if (!scopeKey) {
+      return;
+    }
+
+    setScopeShowTranslated(scopeKey, next);
+  };
+
+  const handleTranslate = (lang = targetLang, force = false) => {
+    if (!detail?.id || !scopeKey || !transport.translateMessage || isTranslating) {
+      return;
+    }
+
+    const targetIds = isThreadView ? threadMessages.map((m) => m.id) : [detail.id];
+    setTargetLang(lang);
+
+    startScopeTranslation({
+      transport,
+      scopeKey,
+      messageIds: targetIds,
+      targetLang: lang,
+      force,
+      fallbackErrorMessage: t("translation.failedFallback"),
+      onError: (firstErrorMessage) => {
+        toast.add({
+          type: "error",
+          title: t("translation.failedTitle"),
+          description: firstErrorMessage,
+        });
+      },
+    });
+  };
+
+  const handleDownloadAttachmentForMessage = async (
+    targetMessageId: string,
+    attachmentId: string,
+    attachmentFilename: string,
+  ) => {
+    if (!targetMessageId || downloadingAttachmentId) {
       return;
     }
 
@@ -133,7 +276,7 @@ export function ReadingPane({
 
     try {
       const res = await downloadAttachment({
-        messageId: detail.id,
+        messageId: targetMessageId,
         attachmentId,
       });
 
@@ -228,8 +371,18 @@ export function ReadingPane({
       return null;
     }
 
-    return buildSanitizedMessageUrl(detail.sanitizedHtmlUrl, allowRemoteImages, resolvedTheme);
-  }, [detail, allowRemoteImages, resolvedTheme]);
+    return buildSanitizedMessageUrl(detail.sanitizedHtmlUrl, allowRemoteImages, resolvedTheme, {
+      lang: showTranslated && primaryTranslation ? primaryTranslation.targetLang : null,
+      maskOtp: maskOtpInDisplay,
+    });
+  }, [
+    detail,
+    allowRemoteImages,
+    resolvedTheme,
+    showTranslated,
+    primaryTranslation,
+    maskOtpInDisplay,
+  ]);
 
   const useDirectSanitizedSrc = transport.mode === "tauri" && Boolean(resolvedHtmlUrl);
 
@@ -238,8 +391,30 @@ export function ReadingPane({
       return "";
     }
 
-    return buildSandboxedMessageSrcDoc(detail, resolvedTheme, allowRemoteImages, currentLocale);
-  }, [detail, useDirectSanitizedSrc, resolvedTheme, allowRemoteImages, currentLocale]);
+    const effectiveDetail =
+      showTranslated && primaryTranslation
+        ? {
+            ...detail,
+            subject: primaryTranslation.translatedSubject,
+            bodyText: primaryTranslation.translatedBodyText,
+          }
+        : detail;
+
+    return buildSandboxedMessageSrcDoc(
+      effectiveDetail,
+      resolvedTheme,
+      allowRemoteImages,
+      currentLocale,
+    );
+  }, [
+    detail,
+    useDirectSanitizedSrc,
+    resolvedTheme,
+    allowRemoteImages,
+    currentLocale,
+    showTranslated,
+    primaryTranslation,
+  ]);
 
   const plainTextSegments = useMemo(
     () => (detail ? tokenizePlainTextLinks(detail.bodyText) : []),
@@ -258,23 +433,28 @@ export function ReadingPane({
   const archiveIcon = useAnimatedIcon({ initial: true, hover: true });
   const reportSpamIcon = useAnimatedIcon({ initial: true, hover: true });
   const trashIcon = useAnimatedIcon({ initial: true, hover: true });
+  const translateIcon = useAnimatedIcon({ initial: true, hover: true });
+
+  const setRemoteImagesForMessage = (targetId: string, allow: boolean) => {
+    setAllowedRemoteImageIds((prev) => {
+      const next = new Set(prev);
+
+      if (allow) {
+        next.add(targetId);
+      } else {
+        next.delete(targetId);
+      }
+
+      return next;
+    });
+  };
 
   const setRemoteImagesForCurrentMessage = (allow: boolean) => {
     if (!detail) {
       return;
     }
 
-    setAllowedRemoteImageIds((prev) => {
-      const next = new Set(prev);
-
-      if (allow) {
-        next.add(detail.id);
-      } else {
-        next.delete(detail.id);
-      }
-
-      return next;
-    });
+    setRemoteImagesForMessage(detail.id, allow);
   };
 
   if (!messageId) {
@@ -786,194 +966,413 @@ export function ReadingPane({
           })()}
 
           {detail.hasOtp === true && <CopyOtpButton key={detail.id} messageId={detail.id} />}
+
+          {transport.translateMessage && (
+            <div className="flex items-center gap-1">
+              <Select
+                value={targetLang}
+                onValueChange={(next) => {
+                  if (isString(next) && next.length > 0) {
+                    setTargetLang(next);
+                  }
+                }}
+              >
+                <SelectTrigger
+                  size="sm"
+                  aria-label={t("translation.targetLangAria")}
+                  data-testid="reading-translate-lang-select"
+                  className="h-7 min-w-24 px-2 text-[11px]"
+                >
+                  <SelectValue>{getNativeLanguageLabel(targetLang)}</SelectValue>
+                </SelectTrigger>
+                <SelectContent align="end" alignItemWithTrigger={false}>
+                  {TRANSLATION_LANGUAGE_OPTIONS.map((opt) => (
+                    <SelectItem key={opt.code} value={opt.code} className="text-xs">
+                      {opt.nativeLabel}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+              <Tooltip>
+                <TooltipTrigger
+                  render={
+                    <Button
+                      type="button"
+                      variant={showTranslated ? "secondary" : "outline"}
+                      size="sm"
+                      className="h-7 gap-1 px-2 text-[11px]"
+                      disabled={isTranslating}
+                      onClick={() => handleTranslate(targetLang, showTranslated)}
+                      data-testid="reading-translate-btn"
+                      {...translateIcon.triggerProps}
+                    />
+                  }
+                >
+                  {isTranslating ? (
+                    <Loader2Icon className="size-3 animate-spin" aria-hidden="true" />
+                  ) : (
+                    <LanguagesIcon size={12} className="size-3" {...translateIcon.iconProps} />
+                  )}
+                  <span>
+                    {isTranslating && translateProgress && translateProgress.total > 1
+                      ? t("translation.translatingProgress", translateProgress)
+                      : isTranslating
+                        ? t("translation.translating")
+                        : showTranslated
+                          ? t("translation.retranslate")
+                          : t("translation.translate")}
+                  </span>
+                </TooltipTrigger>
+                <TooltipContent side="bottom">
+                  {showTranslated
+                    ? t("translation.retranslateTooltip")
+                    : t("translation.translateTooltip")}
+                </TooltipContent>
+              </Tooltip>
+            </div>
+          )}
         </div>
       </div>
 
-      {/* Message Metadata Header */}
-      <header className="max-h-[28svh] shrink-0 space-y-2.5 overflow-y-auto border-b border-border px-5 py-3.5">
-        <h2 className="break-words text-base font-semibold leading-snug tracking-tight text-foreground">
-          {detail.subject}
-        </h2>
-
-        <div className="flex flex-wrap items-start justify-between gap-2">
-          <div className="flex min-w-0 flex-1 items-start gap-2.5">
-            <span
-              aria-hidden="true"
-              className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-full border border-border bg-muted text-xs font-semibold text-foreground"
-            >
-              {senderInitial}
-            </span>
-            <div className="min-w-0 space-y-0.5">
-              <div className="flex flex-wrap items-baseline gap-1.5">
-                <span className="truncate text-sm font-medium text-foreground">
-                  {senderDisplayName}
-                </span>
-                <span className="truncate text-xs text-muted-foreground">
-                  &lt;{detail.fromEmail}&gt;
-                </span>
-              </div>
-              {detail.toEmails.length > 0 && (
-                <p className="truncate text-xs text-muted-foreground">
-                  {t("header.to", { list: detail.toEmails.join(", ") })}
-                </p>
-              )}
-              {detail.ccEmails.length > 0 && (
-                <p className="truncate text-xs text-muted-foreground">
-                  {t("header.cc", { list: detail.ccEmails.join(", ") })}
-                </p>
-              )}
-            </div>
-          </div>
-
-          <time
-            dateTime={detail.receivedAt}
-            title={formatDateTimeLabel(detail.receivedAt)}
-            className="shrink-0 text-xs tabular-nums text-muted-foreground"
-          >
-            {formatRelativeTime(detail.receivedAt)} · {formatDateTimeLabel(detail.receivedAt)}
-          </time>
-        </div>
-
-        {/* Attachments list */}
-        {detail.attachments.length > 0 && (
-          <div
-            aria-label={t("header.attachmentsAria")}
-            className="flex flex-wrap items-center gap-1.5 pt-1"
-          >
-            <span className="inline-flex items-center gap-1 text-[11px] font-medium text-muted-foreground">
-              <PaperclipIcon className="size-3" aria-hidden="true" />
-              {t("header.attachmentsCount", { count: detail.attachments.length })}
-            </span>
-            {detail.attachments.map((attachment) => (
-              <AttachmentDownloadButton
-                key={attachment.id}
-                attachment={attachment}
-                isDownloading={downloadingAttachmentId === attachment.id}
-                disabled={downloadingAttachmentId !== null}
-                downloadingLabel={t("header.downloadingAttachment", {
-                  filename: attachment.filename,
-                })}
-                onDownload={() => void handleDownloadAttachment(attachment.id, attachment.filename)}
-              />
-            ))}
-          </div>
-        )}
-
-        {(unsubResult || unsubError) && (
-          <div className="pt-1">
-            <UnsubscribeResultBanner
-              result={unsubResult}
-              error={unsubError}
-              isRetrying={isUnsubscribing}
-              onRetry={() => void handleUnsubscribeSender()}
-              onDismiss={dismissUnsubscribe}
-            />
-          </div>
-        )}
-      </header>
-
-      {/* Remote Images Anti-Tracking Banner (only shown when auto-load is disabled) */}
-      {!autoLoadRemoteImages && detail.hasRemoteImages && viewMode === "html" && (
+      {/* Original / Translated Toggle Bar */}
+      {primaryTranslation && (
         <div
-          role="status"
-          aria-live="polite"
-          aria-label={t("remoteImages.regionLabel")}
-          className={cn(
-            "flex shrink-0 flex-wrap items-center justify-between gap-2 border-b px-4 py-2 text-xs",
-            allowRemoteImages
-              ? "border-emerald-500/25 bg-emerald-500/8 text-emerald-900 dark:border-emerald-400/20 dark:bg-emerald-400/10 dark:text-emerald-200"
-              : "border-amber-500/25 bg-amber-500/8 text-amber-900 dark:border-amber-400/20 dark:bg-amber-400/10 dark:text-amber-200",
-          )}
+          data-testid="reading-translation-bar"
+          className="flex shrink-0 items-center justify-between gap-2 border-b border-border bg-muted/35 px-4 py-1.5 text-xs"
         >
-          <div className="flex min-w-0 items-center gap-2">
-            {allowRemoteImages ? (
-              <ImageIcon className="size-3.5 shrink-0" aria-hidden="true" />
-            ) : (
-              <ImageOffIcon className="size-3.5 shrink-0" aria-hidden="true" />
-            )}
-            <span className="truncate">
-              {allowRemoteImages
-                ? t("remoteImages.allowed", { count: detail.remoteImageCount })
-                : t("remoteImages.blocked", { count: detail.remoteImageCount })}
-            </span>
-          </div>
-
-          <div className="flex shrink-0 items-center gap-1.5">
-            {allowRemoteImages ? (
-              <Button
-                type="button"
-                variant="outline"
-                size="xs"
-                onClick={() => setRemoteImagesForCurrentMessage(false)}
-                className="h-6 bg-background/80 px-2 text-[11px]"
-              >
-                {t("remoteImages.reblock")}
-              </Button>
-            ) : (
-              <Button
-                type="button"
-                variant="outline"
-                size="xs"
-                onClick={() => setRemoteImagesForCurrentMessage(true)}
-                className="h-6 border-amber-600/30 bg-background/80 px-2 text-[11px] text-amber-950 hover:bg-background dark:border-amber-400/30 dark:text-amber-100"
-              >
-                {t("remoteImages.load")}
-              </Button>
-            )}
+          <span className="text-muted-foreground">
+            {showTranslated
+              ? t("translation.translatedTo", {
+                  language: getNativeLanguageLabel(primaryTranslation.targetLang),
+                })
+              : t("translation.showingOriginal")}
+          </span>
+          <div className="flex items-center gap-1">
+            <Button
+              type="button"
+              size="xs"
+              variant={!showTranslated ? "secondary" : "ghost"}
+              onClick={() => setShowTranslated(false)}
+            >
+              {t("translation.original")}
+            </Button>
+            <Button
+              type="button"
+              size="xs"
+              variant={showTranslated ? "secondary" : "ghost"}
+              onClick={() => setShowTranslated(true)}
+            >
+              {t("translation.translated")}
+            </Button>
           </div>
         </div>
       )}
 
-      {/* Body Container: Strict Sandboxed Iframe or Plain Text */}
-      {viewMode === "plain" ? (
+      {/* Unified Gmail-style Conversation View OR Single-Message View */}
+      {isThreadView ? (
         <ScrollArea className="min-h-0 flex-1 bg-background">
-          <div className="max-w-3xl px-6 py-5">
-            <pre className="whitespace-pre-wrap break-words font-sans text-sm leading-7 text-foreground">
-              {plainTextSegments.map((segment, index) =>
-                segment.kind === "link" ? (
-                  <a
-                    key={`${index}-${segment.href}`}
-                    href={segment.href}
-                    rel="noopener noreferrer"
-                    title={segment.href}
-                    onClick={(event) => {
-                      event.preventDefault();
-                      requestExternalLinkAction(segment.href);
-                    }}
-                    className="text-primary underline decoration-primary/50 underline-offset-2 hover:decoration-primary"
-                  >
-                    {segment.text}
-                  </a>
-                ) : (
-                  segment.text
-                ),
-              )}
-            </pre>
+          <div className="flex flex-col">
+            <header className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-5 py-3.5">
+              <div className="flex min-w-0 flex-1 items-center gap-2">
+                <h2 className="break-words text-base font-semibold leading-snug tracking-tight text-foreground">
+                  {showTranslated && primaryTranslation
+                    ? primaryTranslation.translatedSubject
+                    : detail.subject}
+                </h2>
+                <Badge variant="secondary" className="h-5 shrink-0 px-1.5 text-[11px]">
+                  {t("thread.messageCount", { count: threadMessages.length })}
+                </Badge>
+              </div>
+            </header>
+
+            {(unsubResult || unsubError) && (
+              <div className="border-b border-border px-5 py-2">
+                <UnsubscribeResultBanner
+                  result={unsubResult}
+                  error={unsubError}
+                  isRetrying={isUnsubscribing}
+                  onRetry={() => void handleUnsubscribeSender()}
+                  onDismiss={dismissUnsubscribe}
+                />
+              </div>
+            )}
+
+            <div data-testid="reading-thread-stack" className="divide-y divide-border">
+              {threadMessages.map((item) => {
+                const isExpanded = expandedThreadIds.has(item.id);
+                const resolvedSenderName = resolveThreadSenderDisplayName(item, threadMessages);
+
+                const itemAllowRemoteImages =
+                  autoLoadRemoteImages || allowedRemoteImageIds.has(item.id);
+
+                return (
+                  <ThreadMessageCard
+                    key={item.id}
+                    item={item}
+                    resolvedSenderName={resolvedSenderName}
+                    viewMode={viewMode}
+                    isExpanded={isExpanded}
+                    onToggleExpand={(id) =>
+                      setExpandedThreadState((prev) => {
+                        const current =
+                          prev.scopeKey === scopeKey && prev.ids.size > 0
+                            ? prev.ids
+                            : resolveInitialThreadExpandedSet(threadMessages);
+
+                        return {
+                          scopeKey,
+                          ids: toggleThreadExpandedSet(current, id),
+                        };
+                      })
+                    }
+                    showQuote={expandedQuoteIds.has(item.id)}
+                    onToggleQuote={(id) =>
+                      setExpandedQuoteState((prev) => {
+                        const base = prev.scopeKey === scopeKey ? prev.ids : new Set<string>();
+                        const next = new Set(base);
+
+                        if (next.has(id)) {
+                          next.delete(id);
+                        } else {
+                          next.add(id);
+                        }
+
+                        return { scopeKey, ids: next };
+                      })
+                    }
+                    translation={activeTranslations[item.id] ?? null}
+                    showTranslated={showTranslated}
+                    autoLoadRemoteImages={autoLoadRemoteImages}
+                    allowRemoteImages={itemAllowRemoteImages}
+                    onSetRemoteImages={setRemoteImagesForMessage}
+                    useDirectSanitizedSrc={useDirectSanitizedSrc}
+                    resolvedTheme={resolvedTheme}
+                    currentLocale={currentLocale}
+                    maskOtpInDisplay={maskOtpInDisplay}
+                    renderCopyOtpButton={(id) => <CopyOtpButton key={id} messageId={id} />}
+                    renderAttachmentButton={(msgId, attachment) => (
+                      <AttachmentDownloadButton
+                        key={attachment.id}
+                        attachment={attachment}
+                        isDownloading={downloadingAttachmentId === attachment.id}
+                        disabled={downloadingAttachmentId !== null}
+                        downloadingLabel={t("header.downloadingAttachment", {
+                          filename: attachment.filename,
+                        })}
+                        onDownload={() =>
+                          void handleDownloadAttachmentForMessage(
+                            msgId,
+                            attachment.id,
+                            attachment.filename,
+                          )
+                        }
+                      />
+                    )}
+                  />
+                );
+              })}
+            </div>
           </div>
         </ScrollArea>
       ) : (
-        <div className="relative flex min-h-0 flex-1 flex-col bg-background">
-          {useDirectSanitizedSrc && resolvedHtmlUrl ? (
-            <iframe
-              key={detail.id}
-              sandbox="allow-popups allow-popups-to-escape-sandbox"
-              referrerPolicy="no-referrer"
-              src={resolvedHtmlUrl}
-              title={t("iframeTitle", { subject: detail.subject })}
-              className="h-full w-full flex-1 border-0 bg-background"
-            />
-          ) : (
-            <iframe
-              key={detail.id}
-              sandbox=""
-              referrerPolicy="no-referrer"
-              srcDoc={fallbackSrcDoc}
-              data-resolved-html-url={resolvedHtmlUrl ?? undefined}
-              title={t("iframeTitle", { subject: detail.subject })}
-              className="h-full w-full flex-1 border-0 bg-background"
-            />
+        <>
+          {/* Message Metadata Header */}
+          <header className="max-h-[28svh] shrink-0 space-y-2.5 overflow-y-auto border-b border-border px-5 py-3.5">
+            <h2 className="break-words text-base font-semibold leading-snug tracking-tight text-foreground">
+              {showTranslated && primaryTranslation
+                ? primaryTranslation.translatedSubject
+                : detail.subject}
+            </h2>
+
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div className="flex min-w-0 flex-1 items-start gap-2.5">
+                <span
+                  aria-hidden="true"
+                  className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-full border border-border bg-muted text-xs font-semibold text-foreground"
+                >
+                  {senderInitial}
+                </span>
+                <div className="min-w-0 space-y-0.5">
+                  <div className="flex flex-wrap items-baseline gap-1.5">
+                    <span className="truncate text-sm font-medium text-foreground">
+                      {senderDisplayName}
+                    </span>
+                    <span className="truncate text-xs text-muted-foreground">
+                      &lt;{detail.fromEmail}&gt;
+                    </span>
+                  </div>
+                  {detail.toEmails.length > 0 && (
+                    <p className="truncate text-xs text-muted-foreground">
+                      {t("header.to", { list: detail.toEmails.join(", ") })}
+                    </p>
+                  )}
+                  {detail.ccEmails.length > 0 && (
+                    <p className="truncate text-xs text-muted-foreground">
+                      {t("header.cc", { list: detail.ccEmails.join(", ") })}
+                    </p>
+                  )}
+                </div>
+              </div>
+
+              <time
+                dateTime={detail.receivedAt}
+                title={formatDateTimeLabel(detail.receivedAt)}
+                className="shrink-0 text-xs tabular-nums text-muted-foreground"
+              >
+                {formatRelativeTime(detail.receivedAt)} · {formatDateTimeLabel(detail.receivedAt)}
+              </time>
+            </div>
+
+            {/* Attachments list */}
+            {detail.attachments.length > 0 && (
+              <div
+                aria-label={t("header.attachmentsAria")}
+                className="flex flex-wrap items-center gap-1.5 pt-1"
+              >
+                <span className="inline-flex items-center gap-1 text-[11px] font-medium text-muted-foreground">
+                  <PaperclipIcon className="size-3" aria-hidden="true" />
+                  {t("header.attachmentsCount", { count: detail.attachments.length })}
+                </span>
+                {detail.attachments.map((attachment) => (
+                  <AttachmentDownloadButton
+                    key={attachment.id}
+                    attachment={attachment}
+                    isDownloading={downloadingAttachmentId === attachment.id}
+                    disabled={downloadingAttachmentId !== null}
+                    downloadingLabel={t("header.downloadingAttachment", {
+                      filename: attachment.filename,
+                    })}
+                    onDownload={() =>
+                      void handleDownloadAttachmentForMessage(
+                        detail.id,
+                        attachment.id,
+                        attachment.filename,
+                      )
+                    }
+                  />
+                ))}
+              </div>
+            )}
+
+            {(unsubResult || unsubError) && (
+              <div className="pt-1">
+                <UnsubscribeResultBanner
+                  result={unsubResult}
+                  error={unsubError}
+                  isRetrying={isUnsubscribing}
+                  onRetry={() => void handleUnsubscribeSender()}
+                  onDismiss={dismissUnsubscribe}
+                />
+              </div>
+            )}
+          </header>
+
+          {/* Remote Images Anti-Tracking Banner (only shown when auto-load is disabled) */}
+          {!autoLoadRemoteImages && detail.hasRemoteImages && viewMode === "html" && (
+            <div
+              role="status"
+              aria-live="polite"
+              aria-label={t("remoteImages.regionLabel")}
+              className={cn(
+                "flex shrink-0 flex-wrap items-center justify-between gap-2 border-b px-4 py-2 text-xs",
+                allowRemoteImages
+                  ? "border-emerald-500/25 bg-emerald-500/8 text-emerald-900 dark:border-emerald-400/20 dark:bg-emerald-400/10 dark:text-emerald-200"
+                  : "border-amber-500/25 bg-amber-500/8 text-amber-900 dark:border-amber-400/20 dark:bg-amber-400/10 dark:text-amber-200",
+              )}
+            >
+              <div className="flex min-w-0 items-center gap-2">
+                {allowRemoteImages ? (
+                  <ImageIcon className="size-3.5 shrink-0" aria-hidden="true" />
+                ) : (
+                  <ImageOffIcon className="size-3.5 shrink-0" aria-hidden="true" />
+                )}
+                <span className="truncate">
+                  {allowRemoteImages
+                    ? t("remoteImages.allowed", { count: detail.remoteImageCount })
+                    : t("remoteImages.blocked", { count: detail.remoteImageCount })}
+                </span>
+              </div>
+
+              <div className="flex shrink-0 items-center gap-1.5">
+                {allowRemoteImages ? (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="xs"
+                    onClick={() => setRemoteImagesForCurrentMessage(false)}
+                    className="h-6 bg-background/80 px-2 text-[11px]"
+                  >
+                    {t("remoteImages.reblock")}
+                  </Button>
+                ) : (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="xs"
+                    onClick={() => setRemoteImagesForCurrentMessage(true)}
+                    className="h-6 border-amber-600/30 bg-background/80 px-2 text-[11px] text-amber-950 hover:bg-background dark:border-amber-400/30 dark:text-amber-100"
+                  >
+                    {t("remoteImages.load")}
+                  </Button>
+                )}
+              </div>
+            </div>
           )}
-        </div>
+
+          {/* Body Container: Strict Sandboxed Iframe or Plain Text */}
+          {viewMode === "plain" ? (
+            <ScrollArea className="min-h-0 flex-1 bg-background">
+              <div className="max-w-3xl px-6 py-5">
+                <pre className="whitespace-pre-wrap break-words font-sans text-sm leading-7 text-foreground">
+                  {showTranslated && primaryTranslation
+                    ? primaryTranslation.translatedBodyText
+                    : plainTextSegments.map((segment, index) =>
+                        segment.kind === "link" ? (
+                          <a
+                            key={`${index}-${segment.href}`}
+                            href={segment.href}
+                            rel="noopener noreferrer"
+                            title={segment.href}
+                            onClick={(event) => {
+                              event.preventDefault();
+                              requestExternalLinkAction(segment.href);
+                            }}
+                            className="text-primary underline decoration-primary/50 underline-offset-2 hover:decoration-primary"
+                          >
+                            {segment.text}
+                          </a>
+                        ) : (
+                          segment.text
+                        ),
+                      )}
+                </pre>
+              </div>
+            </ScrollArea>
+          ) : (
+            <div className="relative flex min-h-0 flex-1 flex-col bg-background">
+              {useDirectSanitizedSrc && resolvedHtmlUrl ? (
+                <iframe
+                  key={detail.id}
+                  sandbox="allow-popups allow-popups-to-escape-sandbox"
+                  referrerPolicy="no-referrer"
+                  src={resolvedHtmlUrl}
+                  title={t("iframeTitle", { subject: detail.subject })}
+                  className="h-full w-full flex-1 border-0 bg-background"
+                />
+              ) : (
+                <iframe
+                  key={detail.id}
+                  sandbox=""
+                  referrerPolicy="no-referrer"
+                  srcDoc={fallbackSrcDoc}
+                  data-resolved-html-url={resolvedHtmlUrl ?? undefined}
+                  title={t("iframeTitle", { subject: detail.subject })}
+                  className="h-full w-full flex-1 border-0 bg-background"
+                />
+              )}
+            </div>
+          )}
+        </>
       )}
       <QuickReplyComposer
         key={detail.id}

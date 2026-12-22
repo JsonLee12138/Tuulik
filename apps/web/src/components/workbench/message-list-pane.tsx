@@ -10,7 +10,11 @@ import {
 import { useVirtualizer } from "@tanstack/react-virtual";
 import {
   ArrowUpIcon,
+  ChevronDownIcon,
+  ChevronRightIcon,
   InboxIcon,
+  LayersIcon,
+  ListIcon,
   SearchIcon,
   SquareCheckIcon,
   Trash2Icon,
@@ -37,6 +41,11 @@ import { useAnimatedIcon } from "@/hooks/use-animated-icon";
 import { PlusIcon as AnimatedPlusIcon } from "@/lib/animated-icons";
 import { formatUserFacingSyncError, getUrgencyMeta } from "@/lib/format";
 import { getLocalizedCategoryName, getLocalizedFolderMeta } from "@/lib/i18n-labels";
+import {
+  foldMessageList,
+  type FoldedMessageListItem,
+  type MessageListViewMode,
+} from "@/lib/message-folding";
 import { cn, isNumber } from "@/lib/utils";
 import type {
   AccountSummary,
@@ -55,6 +64,7 @@ import { type BreezePullRefreshResult, useBreezePullRefresh } from "./use-breeze
 const TOP_ANCHOR_SILENT_THRESHOLD_PX = 32;
 const ESTIMATED_ROW_HEIGHT_PX = 88;
 const LOAD_MORE_LOOKAHEAD = 6;
+const LIST_VIEW_MODE_STORAGE_KEY = "tuulik.messageListViewMode";
 
 export interface MessageListPaneProps {
   messages: MessageSummary[];
@@ -103,6 +113,8 @@ export interface MessageListPaneProps {
   onOpenAddAccount: () => void;
   onRequestCleanup?: (request: CleanupPlanRequest) => void;
   onEmptyTrash?: () => void;
+  listViewMode?: MessageListViewMode;
+  onToggleListViewMode?: () => void;
 }
 
 export function MessageListPane({
@@ -152,13 +164,51 @@ export function MessageListPane({
   onEmptyTrash,
   onOpenAddAccount,
   onRequestCleanup,
+  listViewMode: controlledListViewMode,
+  onToggleListViewMode: controlledToggleListViewMode,
 }: MessageListPaneProps) {
   const { t } = useTranslation(["list", "sync", "categories", "folders"]);
   const folderMeta = getLocalizedFolderMeta(activeFolder);
 
+  const [internalListViewMode, setInternalListViewMode] = useState<MessageListViewMode>(() => {
+    try {
+      const saved = localStorage.getItem(LIST_VIEW_MODE_STORAGE_KEY);
+
+      return saved === "flat" ? "flat" : "grouped";
+    } catch {
+      return "grouped";
+    }
+  });
+
+  const listViewMode = controlledListViewMode ?? internalListViewMode;
+
+  const [expandedBurstKeys, setExpandedBurstKeys] = useState<Set<string>>(() => new Set());
+
+  const toggleListViewMode = useCallback(() => {
+    if (controlledToggleListViewMode) {
+      controlledToggleListViewMode();
+
+      return;
+    }
+
+    setInternalListViewMode((prev) => {
+      const next: MessageListViewMode = prev === "grouped" ? "flat" : "grouped";
+
+      try {
+        localStorage.setItem(LIST_VIEW_MODE_STORAGE_KEY, next);
+      } catch {
+        // Ignore storage quota errors in restricted webviews.
+      }
+
+      return next;
+    });
+  }, [controlledToggleListViewMode]);
+
   const localizedCategoryName = activeCategory
     ? getLocalizedCategoryName(activeCategory.id, activeCategory.name)
     : null;
+
+  const listViewIcon = useAnimatedIcon({ initial: true, hover: true });
 
   const scopeTitle = localizedCategoryName
     ? localizedCategoryName
@@ -243,14 +293,23 @@ export function MessageListPane({
     onRefresh: onSync,
   });
 
+  const foldedItems = useMemo<FoldedMessageListItem[]>(
+    () =>
+      foldMessageList(messages, {
+        viewMode: listViewMode,
+        isSearchActive,
+      }),
+    [messages, listViewMode, isSearchActive],
+  );
+
   const virtualizer = useVirtualizer({
-    count: messages.length,
+    count: foldedItems.length,
     getScrollElement: () => scrollRef.current,
     estimateSize: () => ESTIMATED_ROW_HEIGHT_PX,
     overscan: 6,
     useFlushSync: false,
     initialRect: { width: 360, height: 640 },
-    getItemKey: (index) => messages[index]?.id ?? index,
+    getItemKey: (index) => foldedItems[index]?.key ?? index,
     observeElementRect: (instance, cb) => {
       const el = instance.scrollElement;
 
@@ -733,6 +792,31 @@ export function MessageListPane({
             />
             <span>{t("pane.unreadOnly")}</span>
           </Button>
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <Button
+                  type="button"
+                  variant={listViewMode === "grouped" ? "secondary" : "outline"}
+                  size="icon-sm"
+                  aria-label={listViewMode === "grouped" ? "切换为平铺视图" : "切换为折叠视图"}
+                  aria-pressed={listViewMode === "grouped"}
+                  onClick={toggleListViewMode}
+                  className="h-8 w-8 shrink-0"
+                  {...listViewIcon.triggerProps}
+                />
+              }
+            >
+              {listViewMode === "grouped" ? (
+                <LayersIcon size={14} className="size-3.5" {...listViewIcon.iconProps} />
+              ) : (
+                <ListIcon size={14} className="size-3.5" {...listViewIcon.iconProps} />
+              )}
+            </TooltipTrigger>
+            <TooltipContent side="bottom">
+              {listViewMode === "grouped" ? "当前：会话与同源折叠" : "当前：平铺列表"}
+            </TooltipContent>
+          </Tooltip>
         </div>
 
         {/* Active filter indicators */}
@@ -992,10 +1076,116 @@ export function MessageListPane({
                 className="relative w-full"
               >
                 {virtualItems.map((virtualItem) => {
-                  const message = messages[virtualItem.index];
+                  const folded = foldedItems[virtualItem.index];
 
-                  if (!message) {
+                  if (!folded) {
                     return null;
+                  }
+
+                  const message = folded.kind === "burst" ? folded.primary : folded.message;
+
+                  if (folded.kind === "burst") {
+                    const isBurstOpen = expandedBurstKeys.has(folded.key);
+                    const restIds = folded.items.slice(1).map((m) => m.id);
+
+                    return (
+                      <li
+                        key={virtualItem.key}
+                        ref={virtualizer.measureElement}
+                        data-index={virtualItem.index}
+                        style={{
+                          position: "absolute",
+                          top: 0,
+                          left: 0,
+                          width: "100%",
+                          transform: `translateY(${virtualItem.start}px)`,
+                        }}
+                        className="border-b border-border/70 bg-muted/20"
+                      >
+                        <div className="flex items-center justify-between gap-2 px-3 py-2 text-xs">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setExpandedBurstKeys((prev) => {
+                                const next = new Set(prev);
+
+                                if (next.has(folded.key)) {
+                                  next.delete(folded.key);
+                                } else {
+                                  next.add(folded.key);
+                                }
+
+                                return next;
+                              })
+                            }
+                            className="flex min-w-0 flex-1 items-center gap-2 text-left"
+                          >
+                            {isBurstOpen ? (
+                              <ChevronDownIcon className="size-3.5 shrink-0 text-muted-foreground" />
+                            ) : (
+                              <ChevronRightIcon className="size-3.5 shrink-0 text-muted-foreground" />
+                            )}
+                            <Badge variant="secondary" className="h-4.5 px-1.5 text-[10px]">
+                              ×{folded.count}
+                            </Badge>
+                            <span className="truncate font-medium text-foreground">
+                              {folded.primary.fromName || folded.primary.fromEmail}
+                            </span>
+                            <span className="truncate text-muted-foreground">
+                              {folded.primary.subject}
+                            </span>
+                          </button>
+                          {isBurstOpen && onTrashMessages && restIds.length > 0 && (
+                            <Tooltip>
+                              <TooltipTrigger
+                                render={
+                                  <Button
+                                    type="button"
+                                    size="xs"
+                                    variant="outline"
+                                    onClick={() => onTrashMessages(restIds)}
+                                    className="h-6 shrink-0 px-2 text-[10px]"
+                                  />
+                                }
+                              >
+                                保留最新，清理其余 {restIds.length} 封
+                              </TooltipTrigger>
+                              <TooltipContent side="left">
+                                保留最新一封，将本组其余 {restIds.length} 封移入回收站
+                              </TooltipContent>
+                            </Tooltip>
+                          )}
+                        </div>
+                        {isBurstOpen && (
+                          <ul className="border-t border-border/50 bg-background pl-4">
+                            {folded.items.map((sub) => (
+                              <MessageListRow
+                                key={sub.id}
+                                message={sub}
+                                activeFolder={activeFolder}
+                                isSelected={sub.id === selectedMessageId}
+                                isChecked={selectedIds.has(sub.id)}
+                                forceShowCheckbox={batchMode || selectedIds.size > 0}
+                                categoryMeta={categoriesById.get(sub.categoryId)}
+                                categoryList={categoryList}
+                                onSelectMessage={onSelectMessage}
+                                onToggleMessageSelection={onToggleMessageSelection}
+                                onToggleMessageRead={onToggleMessageRead}
+                                onToggleStar={onToggleStar}
+                                onArchiveMessages={onArchiveMessages}
+                                onTrashMessages={onTrashMessages}
+                                onReportSpam={onReportSpam}
+                                onRestoreMessages={onRestoreMessages}
+                                onMarkNotSpam={onMarkNotSpam}
+                                onExpungeMessage={
+                                  onRequestCleanup ? handleExpungeRowMessage : undefined
+                                }
+                              />
+                            ))}
+                          </ul>
+                        )}
+                      </li>
+                    );
                   }
 
                   return (

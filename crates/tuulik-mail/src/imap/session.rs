@@ -975,6 +975,46 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> ImapSession<S> {
         })
     }
 
+    /// Query UIDs matching a Gmail `X-GM-THRID` thread identifier.
+    pub async fn search_uids_by_gmail_thread(
+        &mut self,
+        thrid: u64,
+    ) -> Result<Option<Vec<u32>>, MailError> {
+        self.run_uid_search_tolerant(&format!("UID SEARCH X-GM-THRID {thrid}"))
+            .await
+    }
+
+    /// Query UIDs whose `References` or `In-Reply-To` headers reference any of
+    /// `message_ids` (bounded to the latest 50 unique UIDs).
+    pub async fn search_uids_by_header_refs(
+        &mut self,
+        message_ids: &[String],
+    ) -> Result<Option<Vec<u32>>, MailError> {
+        let mut combined = BTreeSet::new();
+        for raw_id in message_ids.iter().take(10) {
+            let trimmed = raw_id.trim();
+            if trimmed.is_empty()
+                || trimmed
+                    .chars()
+                    .any(|c| c.is_control() || c == '"' || c == '\\')
+            {
+                continue;
+            }
+            for header in ["References", "In-Reply-To"] {
+                let cmd = format!("UID SEARCH HEADER {header} \"{trimmed}\"");
+                if let Some(uids) = self.run_uid_search_tolerant(&cmd).await? {
+                    combined.extend(uids);
+                }
+            }
+        }
+        let mut sorted: Vec<u32> = combined.into_iter().collect();
+        if sorted.len() > 50 {
+            let start = sorted.len() - 50;
+            sorted = sorted.split_off(start);
+        }
+        Ok(Some(sorted))
+    }
+
     /// Query existing UIDs at or above `start_uid` via
     /// `UID SEARCH UID <start_uid>:*`.
     ///

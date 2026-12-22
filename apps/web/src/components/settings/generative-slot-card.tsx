@@ -33,10 +33,11 @@ import {
 } from "@/components/ui/select";
 import { toast } from "@/components/ui/toast";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { useLocalAiTools } from "@/services/queries/ai-settings";
+import { useLaunchAiCliLogin, useLocalAiTools } from "@/services/queries/ai-settings";
 import { tuulikQueryKeys } from "@/services/queries/workbench";
 import { useTuulikTransport } from "@/services/transport/context";
 import { AI_CLI_PRESET_OPTIONS, GENERATIVE_PROVIDER_OPTIONS } from "@/lib/format";
+import { isString } from "@/lib/utils";
 import type {
   AiCliPreset,
   CredentialSummary,
@@ -127,6 +128,7 @@ export function GenerativeSlotCard({
   const lastNotifiedDownloadRef = useRef<string | null>(null);
 
   const localToolsQuery = useLocalAiTools();
+  const launchCliLoginMutation = useLaunchAiCliLogin();
   const isAiCli = slot.provider === "aiCli";
   const isLocalLlm = slot.provider === "localLlm";
   const selectedCredential = credentials.find((item) => item.id === slot.credentialId);
@@ -492,6 +494,45 @@ export function GenerativeSlotCard({
       },
       true,
     );
+  };
+
+  const handleLaunchCliLogin = async (authMethodId: string | null) => {
+    const specId = slot.cliPreset?.trim() || "custom";
+
+    try {
+      const result = await launchCliLoginMutation.mutateAsync({
+        specId,
+        commandOverride: slot.cliCommand?.trim() || null,
+        authMethodId,
+      });
+
+      if (result.authenticated) {
+        toast.add({
+          type: "success",
+          title: t("ai.probe.loginSuccessTitle"),
+          description: result.message,
+        });
+        onProbe();
+      } else if (result.ok && result.launchedTerminal) {
+        toast.add({
+          type: "info",
+          title: t("ai.probe.loginLaunchedTitle"),
+          description: result.message,
+        });
+      } else {
+        toast.add({
+          type: "error",
+          title: t("ai.probe.loginErrorTitle"),
+          description: result.message,
+        });
+      }
+    } catch (error) {
+      toast.add({
+        type: "error",
+        title: t("ai.probe.loginErrorTitle"),
+        description: error instanceof Error ? error.message : t("ai.probe.errorFallback"),
+      });
+    }
   };
 
   const handleAddCliArg = () => {
@@ -952,9 +993,11 @@ export function GenerativeSlotCard({
                 <Select
                   value={slot.cliPreset ?? "custom"}
                   onValueChange={(nextValue) => {
-                    const matched = AI_CLI_PRESET_OPTIONS.find(
-                      (option) => option.value === nextValue,
-                    );
+                    if (!isString(nextValue)) {
+                      return;
+                    }
+
+                    const matched = cliPresetOptions.find((option) => option.value === nextValue);
 
                     if (matched) {
                       handleCliPresetChange(matched.value);
@@ -1141,8 +1184,10 @@ export function GenerativeSlotCard({
           hasUnsavedSlotChanges={hasUnsavedSlotChanges}
           probeDisabled={isLocalLlm && !isSelectedLocalLlmInstalled}
           allowModelSelection={!isLocalLlm}
+          isLaunchingCliLogin={launchCliLoginMutation.isPending}
           onProbe={onProbe}
           onSelectModel={(model) => onChange({ ...slot, model }, false)}
+          onLaunchCliLogin={isAiCli ? (methodId) => void handleLaunchCliLogin(methodId) : undefined}
         />
       </CardContent>
     </Card>

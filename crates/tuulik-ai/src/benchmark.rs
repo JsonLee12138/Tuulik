@@ -108,6 +108,9 @@ pub async fn probe_ai_slot_async(
             latency_ms: 0,
             message: AiError::Cancelled.to_string(),
             available_models: Vec::new(),
+            auth_status: None,
+            auth_methods: Vec::new(),
+            login_command: None,
         };
     }
 
@@ -165,6 +168,9 @@ pub fn probe_ai_slot(
                 latency_ms: 0,
                 message: err.to_string(),
                 available_models: Vec::new(),
+                auth_status: None,
+                auth_methods: Vec::new(),
+                login_command: None,
             };
         }
     };
@@ -209,6 +215,9 @@ pub fn probe_ai_slot_sync_with_secret(
             latency_ms: 0,
             message: err.to_string(),
             available_models: Vec::new(),
+            auth_status: None,
+            auth_methods: Vec::new(),
+            login_command: None,
         },
     }
 }
@@ -259,6 +268,9 @@ async fn probe_decision_slot(
                 latency_ms: 0,
                 message: err.to_string(),
                 available_models: Vec::new(),
+                auth_status: None,
+                auth_methods: Vec::new(),
+                login_command: None,
             };
         }
     };
@@ -296,6 +308,9 @@ async fn probe_decision_with_secret(
             message: "decision slot is disabled; triage falls back to generative slot"
                 .to_owned(),
             available_models: Vec::new(),
+            auth_status: None,
+            auth_methods: Vec::new(),
+            login_command: None,
         };
     }
 
@@ -316,6 +331,9 @@ async fn probe_decision_with_secret(
                         latency_ms: 0,
                         message: err.to_string(),
                         available_models: Vec::new(),
+                        auth_status: None,
+                        auth_methods: Vec::new(),
+                        login_command: None,
                     };
                 }
             };
@@ -329,6 +347,9 @@ async fn probe_decision_with_secret(
                         .unwrap_or(u64::MAX),
                     message: health.detail,
                     available_models: models,
+                    auth_status: None,
+                    auth_methods: Vec::new(),
+                    login_command: None,
                 },
                 Err(err) => ProbeAiSlotResponseDto {
                     ok: false,
@@ -339,6 +360,9 @@ async fn probe_decision_with_secret(
                         .unwrap_or(u64::MAX),
                     message: err.to_string(),
                     available_models: Vec::new(),
+                    auth_status: None,
+                    auth_methods: Vec::new(),
+                    login_command: None,
                 },
             }
         }
@@ -359,6 +383,9 @@ async fn probe_decision_with_secret(
                         latency_ms: 0,
                         message: redact_secret(&err.to_string(), Some(api_key)),
                         available_models: Vec::new(),
+                        auth_status: None,
+                        auth_methods: Vec::new(),
+                        login_command: None,
                     };
                 }
             };
@@ -373,6 +400,9 @@ async fn probe_decision_with_secret(
                         .unwrap_or(u64::MAX),
                     message: redact_secret(&health.detail, Some(api_key)),
                     available_models: models,
+                    auth_status: None,
+                    auth_methods: Vec::new(),
+                    login_command: None,
                 },
                 Err(err) => ProbeAiSlotResponseDto {
                     ok: false,
@@ -383,6 +413,9 @@ async fn probe_decision_with_secret(
                         .unwrap_or(u64::MAX),
                     message: redact_secret(&err.to_string(), Some(api_key)),
                     available_models: Vec::new(),
+                    auth_status: None,
+                    auth_methods: Vec::new(),
+                    login_command: None,
                 },
             }
         }
@@ -394,6 +427,9 @@ async fn probe_decision_with_secret(
             latency_ms: 0,
             message: "decision slot is disabled".to_owned(),
             available_models: Vec::new(),
+            auth_status: None,
+            auth_methods: Vec::new(),
+            login_command: None,
         },
     }
 }
@@ -421,6 +457,9 @@ async fn probe_generative_slot(
                 latency_ms: 0,
                 message: err.to_string(),
                 available_models: Vec::new(),
+                auth_status: None,
+                auth_methods: Vec::new(),
+                login_command: None,
             };
         }
     };
@@ -472,6 +511,9 @@ async fn probe_generative_with_secret(
                 message: "内置本地模型尚未下载，请先下载一档模型后再测试或启用"
                     .to_owned(),
                 available_models: Vec::new(),
+                auth_status: None,
+                auth_methods: Vec::new(),
+                login_command: None,
             };
         }
     }
@@ -494,6 +536,9 @@ async fn probe_generative_with_secret(
                     latency_ms: 0,
                     message: redact_secret(&err.to_string(), Some(api_key)),
                     available_models: Vec::new(),
+                    auth_status: None,
+                    auth_methods: Vec::new(),
+                    login_command: None,
                 };
             }
         };
@@ -509,6 +554,9 @@ async fn probe_generative_with_secret(
                     .unwrap_or(u64::MAX),
                 message: AiError::Timeout { timeout_ms }.to_string(),
                 available_models: Vec::new(),
+                auth_status: None,
+                auth_methods: Vec::new(),
+                login_command: None,
             };
         }
         let available_models = match tokio::time::timeout(
@@ -530,6 +578,9 @@ async fn probe_generative_with_secret(
                         .unwrap_or(u64::MAX),
                     message: AiError::Cancelled.to_string(),
                     available_models: Vec::new(),
+                    auth_status: None,
+                    auth_methods: Vec::new(),
+                    login_command: None,
                 };
             }
             Ok(Err(err)) => {
@@ -542,6 +593,9 @@ async fn probe_generative_with_secret(
                         .unwrap_or(u64::MAX),
                     message: redact_secret(&err.to_string(), Some(api_key)),
                     available_models: Vec::new(),
+                    auth_status: None,
+                    auth_methods: Vec::new(),
+                    login_command: None,
                 };
             }
             Err(_) => {
@@ -554,6 +608,9 @@ async fn probe_generative_with_secret(
                         .unwrap_or(u64::MAX),
                     message: AiError::Timeout { timeout_ms }.to_string(),
                     available_models: Vec::new(),
+                    auth_status: None,
+                    auth_methods: Vec::new(),
+                    login_command: None,
                 };
             }
         };
@@ -576,6 +633,9 @@ async fn probe_generative_with_secret(
                     available_models.len()
                 ),
                 available_models,
+                auth_status: None,
+                auth_methods: Vec::new(),
+                login_command: None,
             };
         }
 
@@ -590,6 +650,9 @@ async fn probe_generative_with_secret(
                     .unwrap_or(u64::MAX),
                 message: AiError::Timeout { timeout_ms }.to_string(),
                 available_models,
+                auth_status: None,
+                auth_methods: Vec::new(),
+                login_command: None,
             };
         }
         let remaining_ms = u64::try_from(remaining.as_millis())
@@ -617,6 +680,9 @@ async fn probe_generative_with_secret(
                     available_models.len()
                 ),
                 available_models,
+                auth_status: None,
+                auth_methods: Vec::new(),
+                login_command: None,
             },
             Ok(Err(err)) => ProbeAiSlotResponseDto {
                 ok: false,
@@ -627,6 +693,9 @@ async fn probe_generative_with_secret(
                     .unwrap_or(u64::MAX),
                 message: redact_secret(&err.to_string(), Some(api_key)),
                 available_models,
+                auth_status: None,
+                auth_methods: Vec::new(),
+                login_command: None,
             },
             Err(_) => ProbeAiSlotResponseDto {
                 ok: false,
@@ -637,6 +706,9 @@ async fn probe_generative_with_secret(
                     .unwrap_or(u64::MAX),
                 message: AiError::Timeout { timeout_ms }.to_string(),
                 available_models,
+                auth_status: None,
+                auth_methods: Vec::new(),
+                login_command: None,
             },
         }
     } else {
@@ -652,14 +724,22 @@ async fn probe_ai_cli_slot(
     cancel: &CancelToken,
     timeout: Duration,
 ) -> ProbeAiSlotResponseDto {
+    use tuulik_core::AiAuthStatus;
+
+    use crate::generative::cli_auth::{
+        is_auth_error_text, probe_cli_auth_async,
+    };
     use crate::generative::{AiCliConfig, AiCliSlot, AiCliTool};
 
     let started = Instant::now();
+    let deadline = started + timeout;
     let tool =
         AiCliTool::from_core_preset(config.generative_slot.cli_preset.as_ref());
+    let spec_id = tool.spec_id().to_owned();
+    let binary_override = config.generative_slot.cli_command.clone();
     let cli_cfg = AiCliConfig {
         tool,
-        binary_override: config.generative_slot.cli_command.clone(),
+        binary_override: binary_override.clone(),
         model_id: (!model.is_empty()).then(|| model.to_owned()),
         extra_args: config.generative_slot.cli_extra_args.clone(),
     };
@@ -674,6 +754,9 @@ async fn probe_ai_cli_slot(
                 latency_ms: 0,
                 message: err.to_string(),
                 available_models: Vec::new(),
+                auth_status: None,
+                auth_methods: Vec::new(),
+                login_command: None,
             };
         }
     };
@@ -687,6 +770,34 @@ async fn probe_ai_cli_slot(
                 .unwrap_or(u64::MAX),
             message: err.to_string(),
             available_models: Vec::new(),
+            auth_status: None,
+            auth_methods: Vec::new(),
+            login_command: None,
+        };
+    }
+
+    let auth_remaining = deadline.saturating_duration_since(Instant::now());
+    let auth_report = probe_cli_auth_async(
+        &spec_id,
+        binary_override.as_deref(),
+        auth_remaining,
+        cancel,
+    )
+    .await;
+
+    if auth_report.status == AiAuthStatus::Unauthenticated {
+        return ProbeAiSlotResponseDto {
+            ok: false,
+            slot: AiSlotKind::Generative,
+            provider: provider.to_owned(),
+            model: model.to_owned(),
+            latency_ms: u64::try_from(started.elapsed().as_millis())
+                .unwrap_or(u64::MAX),
+            message: "CLI 工具尚未登录，请先发起登录鉴权后再试".to_owned(),
+            available_models: Vec::new(),
+            auth_status: Some(AiAuthStatus::Unauthenticated),
+            auth_methods: auth_report.auth_methods,
+            login_command: auth_report.login_command,
         };
     }
 
@@ -713,17 +824,39 @@ async fn probe_ai_cli_slot(
             latency_ms: u64::from(bench.latency_ms),
             message: format!("verified AI CLI in {}ms", bench.latency_ms),
             available_models,
+            auth_status: Some(AiAuthStatus::Authenticated),
+            auth_methods: Vec::new(),
+            login_command: None,
         },
-        Err(err) => ProbeAiSlotResponseDto {
-            ok: false,
-            slot: AiSlotKind::Generative,
-            provider: provider.to_owned(),
-            model: model.to_owned(),
-            latency_ms: u64::try_from(started.elapsed().as_millis())
-                .unwrap_or(u64::MAX),
-            message: err.to_string(),
-            available_models,
-        },
+        Err(err) => {
+            let message = err.to_string();
+            let unauth = is_auth_error_text(&message);
+            ProbeAiSlotResponseDto {
+                ok: false,
+                slot: AiSlotKind::Generative,
+                provider: provider.to_owned(),
+                model: model.to_owned(),
+                latency_ms: u64::try_from(started.elapsed().as_millis())
+                    .unwrap_or(u64::MAX),
+                message,
+                available_models,
+                auth_status: if unauth {
+                    Some(AiAuthStatus::Unauthenticated)
+                } else {
+                    Some(auth_report.status)
+                },
+                auth_methods: if unauth {
+                    auth_report.auth_methods
+                } else {
+                    Vec::new()
+                },
+                login_command: if unauth {
+                    auth_report.login_command
+                } else {
+                    None
+                },
+            }
+        }
     }
 }
 
@@ -990,6 +1123,9 @@ async fn probe_ai_cli_slot(
         latency_ms: 0,
         message: "local AI CLI requires desktop `ai-cli` feature".to_owned(),
         available_models: Vec::new(),
+        auth_status: None,
+        auth_methods: Vec::new(),
+        login_command: None,
     }
 }
 

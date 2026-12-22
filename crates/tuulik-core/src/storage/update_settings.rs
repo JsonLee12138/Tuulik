@@ -141,7 +141,7 @@ mod tests {
         }
 
         let mut storage = Storage::open(&db_path).expect("migrate to v20");
-        assert_eq!(storage.schema_version().expect("version"), 20);
+        assert_eq!(storage.schema_version().expect("version"), 23);
         assert!(
             storage
                 .list_table_names()

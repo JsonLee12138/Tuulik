@@ -877,6 +877,7 @@ fn app_state_forwards_all_seven_phase2_commands_and_mail_protocol_over_live_ipc(
             limit: Some(20),
             offset: Some(0),
             cursor: None,
+            group_by_thread: None,
         })
         .expect("list_messages");
     assert_eq!(list.total, 1);
@@ -1618,6 +1619,7 @@ fn embedded_daemon_bridge_dispatches_in_process_shares_ipc_v2_and_refuses_lock_c
             limit: None,
             offset: None,
             cursor: None,
+            group_by_thread: None,
         })
         .expect("default inbox");
     assert_eq!(inbox.total, 1);
@@ -1632,6 +1634,7 @@ fn embedded_daemon_bridge_dispatches_in_process_shares_ipc_v2_and_refuses_lock_c
             limit: None,
             offset: None,
             cursor: None,
+            group_by_thread: None,
         })
         .expect("starred");
     assert_eq!(starred.total, 1);

@@ -14,11 +14,55 @@ use crate::dto::{
     AiEngineConfigDto, CliPreset, DEFAULT_GENERATIVE_ENDPOINT,
     DEFAULT_GENERATIVE_MODEL, DEFAULT_LOCAL_LLM_ENDPOINT,
     DEFAULT_LOCAL_LLM_MODEL, DecisionSlotConfigDto, DecisionSlotProvider,
-    GenerativeSlotConfigDto, GenerativeSlotProvider,
+    GenerativeSlotConfigDto, GenerativeSlotProvider, PrivacySettingsDto,
 };
 use crate::error::CoreError;
 
 impl Storage {
+    /// Load persisted [`PrivacySettingsDto`] (defaults to `mask_otp_in_display = false`,
+    /// `diagnostics_enabled = true`).
+    pub fn get_privacy_settings(
+        &self,
+    ) -> Result<PrivacySettingsDto, CoreError> {
+        let row = self
+            .conn
+            .query_row(
+                "SELECT mask_otp_in_display, diagnostics_enabled FROM privacy_settings WHERE id = 1",
+                [],
+                |r| Ok((r.get::<_, i64>(0)? != 0, r.get::<_, i64>(1)? != 0)),
+            )
+            .optional()?;
+        Ok(row.map_or_else(
+            PrivacySettingsDto::default,
+            |(mask_otp_in_display, diagnostics_enabled)| PrivacySettingsDto {
+                mask_otp_in_display,
+                diagnostics_enabled,
+            },
+        ))
+    }
+
+    /// Persist [`PrivacySettingsDto`] into `privacy_settings` singleton row 1.
+    pub fn save_privacy_settings(
+        &self,
+        settings: PrivacySettingsDto,
+        updated_at: i64,
+    ) -> Result<PrivacySettingsDto, CoreError> {
+        self.conn.execute(
+            "INSERT INTO privacy_settings (id, mask_otp_in_display, diagnostics_enabled, updated_at)
+             VALUES (1, ?1, ?2, ?3)
+             ON CONFLICT(id) DO UPDATE SET
+                mask_otp_in_display = excluded.mask_otp_in_display,
+                diagnostics_enabled = excluded.diagnostics_enabled,
+                updated_at = excluded.updated_at",
+            params![
+                i32::from(settings.mask_otp_in_display),
+                i32::from(settings.diagnostics_enabled),
+                updated_at,
+            ],
+        )?;
+        Ok(settings)
+    }
+
     /// Load persisted [`AiEngineConfigDto`] (falls back to defaults if row 1
     /// is missing).
     pub fn get_ai_config(&self) -> Result<AiEngineConfigDto, CoreError> {

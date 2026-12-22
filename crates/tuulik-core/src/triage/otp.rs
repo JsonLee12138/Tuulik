@@ -477,6 +477,156 @@ fn slice_before_chars(text: &str, byte_end: usize, max_chars: usize) -> &str {
     &text[start..byte_end]
 }
 
+/// Visual mask displayed when `mask_otp_in_display` is enabled.
+pub const OTP_DISPLAY_MASK: &str = "••••••";
+
+/// Redact verification codes inside `text`, replacing exact digit-boundary
+/// occurrences with `replacement` (e.g. `[[OTP:<messageId>]]` or `••••••`).
+///
+/// Prefers `extracted_otp` when non-empty; otherwise runs
+/// [`extract_otp_heuristic`] against `(subject_hint, body_hint)` so years,
+/// order IDs, phone numbers, and amounts are never falsely redacted.
+#[must_use]
+pub fn redact_otp_in_text(
+    text: &str,
+    extracted_otp: Option<&str>,
+    replacement: &str,
+    subject_hint: &str,
+    body_hint: &str,
+) -> (String, bool) {
+    if text.is_empty() {
+        return (String::new(), false);
+    }
+    let resolved_code = extracted_otp
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+        .or_else(|| {
+            extract_otp_heuristic(subject_hint, body_hint, "")
+                .map(|hit| hit.code)
+        });
+    let Some(code) = resolved_code else {
+        return (text.to_owned(), false);
+    };
+    replace_digit_boundary_token(text, &code, replacement)
+}
+
+/// Mask verification codes inside visible HTML text nodes without modifying
+/// tags, attributes, or `<style>`/`<script>` blocks.
+#[must_use]
+pub fn mask_otp_in_html(
+    html: &str,
+    extracted_otp: Option<&str>,
+    subject_hint: &str,
+    body_hint: &str,
+) -> String {
+    let resolved_code = extracted_otp
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+        .or_else(|| {
+            extract_otp_heuristic(subject_hint, body_hint, "")
+                .map(|hit| hit.code)
+        });
+    let Some(code) = resolved_code else {
+        return html.to_owned();
+    };
+    let bytes = html.as_bytes();
+    let mut out = String::with_capacity(html.len());
+    let mut i = 0_usize;
+    let mut in_skip_tag = false;
+    while i < bytes.len() {
+        if bytes.get(i) == Some(&b'<') {
+            let start = i;
+            let mut quote: Option<u8> = None;
+            i += 1;
+            while let Some(&b) = bytes.get(i) {
+                match quote {
+                    Some(q) => {
+                        if b == q {
+                            quote = None;
+                        }
+                    }
+                    None => match b {
+                        b'"' | b'\'' => quote = Some(b),
+                        b'>' => {
+                            i += 1;
+                            break;
+                        }
+                        _ => {}
+                    },
+                }
+                i += 1;
+            }
+            if let Some(tag) = html.get(start..i) {
+                let lower = tag.to_ascii_lowercase();
+                if lower.starts_with("<style") || lower.starts_with("<script") {
+                    in_skip_tag = true;
+                } else if lower.starts_with("</style")
+                    || lower.starts_with("</script")
+                {
+                    in_skip_tag = false;
+                }
+                out.push_str(tag);
+            }
+            continue;
+        }
+        let start = i;
+        while i < bytes.len() && bytes.get(i) != Some(&b'<') {
+            i += 1;
+        }
+        if let Some(chunk) = html.get(start..i) {
+            if in_skip_tag {
+                out.push_str(chunk);
+            } else {
+                let (masked, _) = replace_digit_boundary_token(
+                    chunk,
+                    &code,
+                    OTP_DISPLAY_MASK,
+                );
+                out.push_str(&masked);
+            }
+        }
+    }
+    out
+}
+
+fn replace_digit_boundary_token(
+    text: &str,
+    code: &str,
+    replacement: &str,
+) -> (String, bool) {
+    if code.is_empty() || !text.contains(code) {
+        return (text.to_owned(), false);
+    }
+    let bytes = text.as_bytes();
+    let mut out = String::with_capacity(text.len());
+    let mut cursor = 0_usize;
+    let mut replaced = false;
+
+    while let Some(rel) = text.get(cursor..).and_then(|s| s.find(code)) {
+        let pos = cursor + rel;
+        let end = pos + code.len();
+        let prev_is_digit =
+            pos > 0 && bytes.get(pos - 1).is_some_and(u8::is_ascii_digit);
+        let next_is_digit = bytes.get(end).is_some_and(u8::is_ascii_digit);
+        if let Some(prefix) = text.get(cursor..pos) {
+            out.push_str(prefix);
+        }
+        if !prev_is_digit && !next_is_digit {
+            out.push_str(replacement);
+            replaced = true;
+        } else if let Some(raw) = text.get(pos..end) {
+            out.push_str(raw);
+        }
+        cursor = end;
+    }
+    if let Some(tail) = text.get(cursor..) {
+        out.push_str(tail);
+    }
+    (out, replaced)
+}
+
 fn slice_after_chars(text: &str, byte_start: usize, max_chars: usize) -> &str {
     let suffix = &text[byte_start..];
     let mut end = suffix.len();

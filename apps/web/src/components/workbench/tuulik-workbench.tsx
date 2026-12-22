@@ -53,11 +53,12 @@ import {
   type TriggerAccountSyncResult,
 } from "@/services/transport";
 import { useTuulikTransport } from "@/services/transport/context";
+import { AssistantDock } from "@/components/assistant/assistant-dock";
 import { AddAccountDialog } from "./add-account-dialog";
 import { CategoryEditorDialog, DeleteCategoryDialog } from "./category-editor-dialog";
 import { ConfirmCleanupDialog, type CleanupPlanRequest } from "./confirm-cleanup-dialog";
 import { CommandPalette } from "./command-palette";
-import { ComposeMailDialog } from "./compose-mail-dialog";
+import { ComposeMailDialog, type ComposeMailPrefill } from "./compose-mail-dialog";
 import { DigestBatchSheet } from "./digest-batch-sheet";
 import { MessageListPane } from "./message-list-pane";
 import { OnboardingTourController } from "./onboarding-tour-controller";
@@ -447,6 +448,7 @@ export function TuulikWorkbench({
 
   const [commandOpen, setCommandOpen] = useState(false);
   const [composeOpen, setComposeOpen] = useState(false);
+  const [composePrefill, setComposePrefill] = useState<ComposeMailPrefill | null>(null);
   const [addAccountOpen, setAddAccountOpen] = useState(false);
   const [editAccountTarget, setEditAccountTarget] = useState<AccountSummary | null>(null);
   const [deleteAccountTarget, setDeleteAccountTarget] = useState<AccountSummary | null>(null);
@@ -520,12 +522,37 @@ export function TuulikWorkbench({
   const trimmedDebouncedSearch = debouncedSearchQuery.trim();
   const isSearchActive = trimmedSearch.length > 0;
 
+  const [listViewMode, setListViewMode] = useState<"grouped" | "flat">(() => {
+    try {
+      const saved = localStorage.getItem("tuulik.messageListViewMode");
+
+      return saved === "flat" ? "flat" : "grouped";
+    } catch {
+      return "grouped";
+    }
+  });
+
+  const handleToggleListViewMode = useCallback(() => {
+    setListViewMode((prev) => {
+      const next = prev === "grouped" ? "flat" : "grouped";
+
+      try {
+        localStorage.setItem("tuulik.messageListViewMode", next);
+      } catch {
+        // Ignore storage quota errors in restricted webviews.
+      }
+
+      return next;
+    });
+  }, []);
+
   const messagesQuery = useInfiniteMessages({
     accountId: selectedAccountId ?? undefined,
     categoryId: selectedCategoryId ?? undefined,
     folderRole: selectedFolder,
     unreadOnly: unreadOnly || undefined,
     limit: DEFAULT_MESSAGE_PAGE_SIZE,
+    groupByThread: listViewMode === "grouped",
   });
 
   const inlineSearchQuery = useSearchMessages(
@@ -945,6 +972,11 @@ export function TuulikWorkbench({
     return visibleMessages[0]?.id ?? null;
   }, [selectedMessageId, visibleMessages]);
 
+  const activeMessageSummary = useMemo(
+    () => visibleMessages.find((msg) => msg.id === activeMessageId) ?? null,
+    [visibleMessages, activeMessageId],
+  );
+
   const clearSelection = useCallback(() => {
     setSelectedIds((prev) => (prev.size === 0 ? prev : new Set()));
   }, []);
@@ -1308,6 +1340,25 @@ export function TuulikWorkbench({
     [handleToggleMessageRead, isMobile],
   );
 
+  const handleOpenAssistantMessage = useCallback(
+    (messageId: string) => {
+      setSearchQuery("");
+      setQuickReplyIntent(null);
+      clearSelection();
+      setSelectedMessageId(messageId);
+
+      if (isMobile) {
+        setMobilePane("reader");
+      }
+    },
+    [clearSelection, isMobile],
+  );
+
+  const handleOpenComposeDraft = useCallback((draft: ComposeMailPrefill) => {
+    setComposePrefill(draft);
+    setComposeOpen(true);
+  }, []);
+
   const handleSelectSearchHit = useCallback(
     (hit: MessageSearchHit) => {
       if (selectedAccountId && selectedAccountId !== hit.accountId) {
@@ -1588,6 +1639,8 @@ export function TuulikWorkbench({
       totalCount={totalCount}
       hasMore={!isSearchActive && Boolean(messagesQuery.hasNextPage)}
       hasMoreRemote={!isSearchActive && hasMoreRemote}
+      listViewMode={listViewMode}
+      onToggleListViewMode={handleToggleListViewMode}
       isFetchingNextPage={messagesQuery.isFetchingNextPage}
       isFetchingOlderRemote={isFetchingOlderRemote}
       fetchOlderError={activeFetchOlderError}
@@ -1871,9 +1924,16 @@ export function TuulikWorkbench({
 
       <ComposeMailDialog
         open={composeOpen}
-        onOpenChange={setComposeOpen}
+        onOpenChange={(nextOpen) => {
+          setComposeOpen(nextOpen);
+
+          if (!nextOpen) {
+            setComposePrefill(null);
+          }
+        }}
         accounts={accounts}
         defaultAccountId={selectedAccountId}
+        initialPrefill={composePrefill}
       />
 
       <EditAccountDialog
@@ -1946,6 +2006,19 @@ export function TuulikWorkbench({
         onOpenRules={() => openSettingsAt("rules")}
         onOpenSettings={() => openSettingsAt("credentials")}
         onToggleBatchMode={handleToggleBatchMode}
+      />
+
+      <AssistantDock
+        contextSnapshot={{
+          activeFolder: selectedFolder,
+          activeCategoryId: selectedCategoryId,
+          searchQuery: debouncedSearchQuery || null,
+          messageId: activeMessageId,
+          threadId: activeMessageSummary?.threadId ?? deepLinkDetailQuery.data?.threadId ?? null,
+          subject: activeMessageSummary?.subject ?? deepLinkDetailQuery.data?.subject ?? null,
+        }}
+        onOpenMessage={handleOpenAssistantMessage}
+        onOpenComposeDraft={handleOpenComposeDraft}
       />
     </div>
   );

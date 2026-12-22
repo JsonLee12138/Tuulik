@@ -23,8 +23,8 @@ pub use self::l0_engine::{
     evaluate_l0_rules,
 };
 pub use self::otp::{
-    HIGH_CONFIDENCE_OTP_THRESHOLD, OtpActionKind, OtpExtraction,
-    extract_otp_heuristic,
+    HIGH_CONFIDENCE_OTP_THRESHOLD, OTP_DISPLAY_MASK, OtpActionKind,
+    OtpExtraction, extract_otp_heuristic, mask_otp_in_html, redact_otp_in_text,
 };
 pub use self::text_clean::{
     CURRENT_TRIAGE_CLEAN_VERSION, MAX_CACHED_CLEAN_BODY_CHARS,

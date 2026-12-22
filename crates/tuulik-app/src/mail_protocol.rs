@@ -37,6 +37,18 @@ pub struct MailProtocolTarget {
     pub message_id: String,
     pub allow_remote_images: bool,
     pub theme: EmailRenderTheme,
+    pub lang: Option<String>,
+    pub mask_otp: bool,
+}
+
+fn is_valid_bcp47_lang(raw: &str) -> bool {
+    if raw.len() < 2 || raw.len() > 32 {
+        return false;
+    }
+    raw.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        && !raw.starts_with('-')
+        && !raw.ends_with('-')
+        && !raw.contains("--")
 }
 
 /// Parse error for malformed or disallowed `tuulik-mail://` URLs.
@@ -114,6 +126,8 @@ pub fn parse_mail_protocol_url(
 
     let mut allow_remote_images = false;
     let mut theme = EmailRenderTheme::Auto;
+    let mut lang: Option<String> = None;
+    let mut mask_otp = false;
     for (k, v) in url.query_pairs() {
         if k == "remoteImages" || k == "allow_remote" {
             allow_remote_images = v == "1" || v.eq_ignore_ascii_case("true");
@@ -125,6 +139,18 @@ pub fn parse_mail_protocol_url(
             } else {
                 EmailRenderTheme::Auto
             };
+        } else if k == "lang" {
+            if !v.is_empty() {
+                if !is_valid_bcp47_lang(&v) {
+                    return Err(MailProtocolError {
+                        status: StatusCode::BAD_REQUEST,
+                        message: "invalid lang parameter".to_owned(),
+                    });
+                }
+                lang = Some(v.into_owned());
+            }
+        } else if k == "maskOtp" {
+            mask_otp = v == "1" || v.eq_ignore_ascii_case("true");
         }
     }
 
@@ -132,6 +158,8 @@ pub fn parse_mail_protocol_url(
         message_id: validated_id.to_owned(),
         allow_remote_images,
         theme,
+        lang,
+        mask_otp,
     })
 }
 
@@ -148,42 +176,63 @@ pub fn handle_mail_protocol_request(
         }
     };
 
-    let rendered = match bridge
-        .render_message_html(&target.message_id, target.allow_remote_images)
-    {
-        Ok(rendered) => rendered,
-        Err(err) => {
-            let lower = err.to_ascii_lowercase();
-            let status = if lower.contains("not found") {
-                StatusCode::NOT_FOUND
-            } else if lower.contains("invalid input") {
-                StatusCode::BAD_REQUEST
-            } else {
-                StatusCode::INTERNAL_SERVER_ERROR
-            };
-            let safe_msg = match status {
-                StatusCode::NOT_FOUND => "Message not found",
-                StatusCode::BAD_REQUEST => "Invalid message request",
-                _ => "Unable to render message",
-            };
-            return build_error_response(status, safe_msg);
-        }
+    let should_mask = target.mask_otp
+        || bridge
+            .get_privacy_settings()
+            .is_ok_and(|p| p.mask_otp_in_display);
+
+    let (raw_body_html, is_plaintext) = if let Some(ref lang) = target.lang
+        && let Ok(Some(translated)) = bridge.get_message_translated_html(
+            &target.message_id,
+            lang,
+            should_mask,
+        ) {
+        (translated, false)
+    } else {
+        let rendered = match bridge.render_message_html_masked(
+            &target.message_id,
+            target.allow_remote_images,
+            should_mask,
+        ) {
+            Ok(rendered) => rendered,
+            Err(err) => {
+                let lower = err.to_ascii_lowercase();
+                let status = if lower.contains("not found") {
+                    StatusCode::NOT_FOUND
+                } else if lower.contains("invalid input") {
+                    StatusCode::BAD_REQUEST
+                } else {
+                    StatusCode::INTERNAL_SERVER_ERROR
+                };
+                let safe_msg = match status {
+                    StatusCode::NOT_FOUND => "Message not found",
+                    StatusCode::BAD_REQUEST => "Invalid message request",
+                    _ => "Unable to render message",
+                };
+                return build_error_response(status, safe_msg);
+            }
+        };
+        (rendered.html, rendered.is_plaintext)
     };
 
     // Defense-in-depth: always pass the body through `tuulik-core`'s zero-trust
     // sanitizer before emitting the HTTP response bytes.
-    let html_bytes = if rendered.is_plaintext {
-        let cleaned = sanitize_email_html(&rendered.html, false);
+    let mut html_doc = if is_plaintext {
+        let cleaned = sanitize_email_html(&raw_body_html, false);
         wrap_email_document_with_theme(&cleaned.html, target.theme, true)
-            .into_bytes()
     } else {
         let doc = render_sandboxed_email_document_with_theme(
-            &rendered.html,
+            &raw_body_html,
             target.allow_remote_images,
             target.theme,
         );
-        doc.html.into_bytes()
+        doc.html
     };
+    if should_mask {
+        html_doc =
+            tuulik_core::mask_otp_in_html(&html_doc, None, "", &raw_body_html);
+    }
+    let html_bytes = html_doc.into_bytes();
     let csp = if target.allow_remote_images {
         CSP_REMOTE_IMAGES_ALLOWED
     } else {
@@ -731,5 +780,47 @@ mod tests {
         assert!(plain_html.contains(
             "<a href=\"https://example.com/plain\" rel=\"noopener noreferrer\" target=\"_blank\" title=\"https://example.com/plain\">https://example.com/plain</a>"
         ));
+    }
+
+    #[test]
+    fn tc_014_mail_protocol_validates_lang_double_sanitizes_and_masks_otp() {
+        let mut bridge = MockHtmlBridge::default();
+        bridge.bodies.insert(
+            "msg-tr".to_owned(),
+            "<p>Your verification code is 482910</p>".to_owned(),
+        );
+
+        let bad_lang = handle_mail_protocol_request(
+            "tuulik-mail://localhost/message/msg-tr?lang=../etc/passwd",
+            &bridge,
+        );
+        assert_eq!(bad_lang.status(), StatusCode::BAD_REQUEST);
+
+        let bad_lang_script = handle_mail_protocol_request(
+            "tuulik-mail://localhost/message/msg-tr?lang=zh<script>",
+            &bridge,
+        );
+        assert_eq!(bad_lang_script.status(), StatusCode::BAD_REQUEST);
+
+        let bad_lang_newline = handle_mail_protocol_request(
+            "tuulik-mail://localhost/message/msg-tr?lang=zh-CN%0a",
+            &bridge,
+        );
+        assert_eq!(bad_lang_newline.status(), StatusCode::BAD_REQUEST);
+
+        let masked = handle_mail_protocol_request(
+            "tuulik-mail://localhost/message/msg-tr?maskOtp=1",
+            &bridge,
+        );
+        assert_eq!(masked.status(), StatusCode::OK);
+        let csp = masked
+            .headers()
+            .get("Content-Security-Policy")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("");
+        assert!(csp.contains("script-src 'none'"));
+        let masked_html = String::from_utf8(masked.into_body()).expect("utf8");
+        assert!(!masked_html.contains("482910"));
+        assert!(masked_html.contains(tuulik_core::OTP_DISPLAY_MASK));
     }
 }

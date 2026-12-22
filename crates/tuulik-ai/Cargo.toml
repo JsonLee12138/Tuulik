@@ -12,7 +12,7 @@ default = []
 # Desktop-only local AI CLI & ACP adapters (backed by `ai-dock`).
 # Disabled by default so mobile (Flutter FFI) builds stay 100% pure Rust with
 # zero subprocess dependencies.
-ai-cli = ["tokio/process", "ai-dock/cli", "ai-dock/acp"]
+ai-cli = ["tokio/process", "ai-dock/cli", "ai-dock/acp", "ai-dock/adk-mcp"]
 # Optional in-process ONNX Runtime engine (zero heavy native deps in
 # default or mobile builds).
 ort-local = ["dep:ort", "dep:tokenizers"]

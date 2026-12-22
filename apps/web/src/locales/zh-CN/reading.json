@@ -98,5 +98,26 @@
     "remoteImagesBlocked": "远程图片状态：已阻断 {{count}} 张远程图片与潜在追踪像素",
     "noRemoteImages": "本封邮件不含远程外部图片资源",
     "emptyBody": "（空正文）"
+  },
+  "translation": {
+    "targetLangAria": "翻译目标语言",
+    "translate": "翻译",
+    "retranslate": "重新翻译",
+    "translating": "翻译中…",
+    "translatingProgress": "翻译中 ({{done}}/{{total}})…",
+    "translateTooltip": "翻译当前邮件或整个会话",
+    "retranslateTooltip": "重新翻译当前邮件或整个会话",
+    "translatedTo": "已翻译为 {{language}}",
+    "showingOriginal": "当前显示原文",
+    "original": "原文",
+    "translated": "译文",
+    "failedTitle": "翻译失败",
+    "failedFallback": "请检查 AI 引擎配置后重试"
+  },
+  "thread": {
+    "outbound": "已发",
+    "expandMessage": "展开此封邮件",
+    "toggleQuote": "显示或隐藏引用内容",
+    "messageCount": "{{count}} 封会话"
   }
 }

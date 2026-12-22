@@ -222,4 +222,56 @@ describe("AcpSettingsPanel", () => {
 
     expect(screen.getByRole("textbox", { name: "ACP 可执行命令" })).toBeInTheDocument();
   });
+
+  it("shows terminal login fallback when probe is unauthenticated without authMethods", async () => {
+    const user = userEvent.setup();
+    const transport = new BrowserMockTransport();
+
+    vi.spyOn(transport, "probeAcpConnection").mockResolvedValueOnce({
+      ok: true,
+      protocolVersion: "1",
+      agentName: "agy",
+      agentVersion: "1.5.25",
+      resolvedCommand: "/Users/jsonlee/.local/bin/agy",
+      authenticated: false,
+      authMethods: [],
+      loginCommand: "agy login",
+      latencyMs: 31,
+      message: "ACP 握手成功：需要终端登录",
+    });
+
+    const launchLoginSpy = vi.spyOn(transport, "launchAiCliLogin").mockResolvedValueOnce({
+      ok: true,
+      authenticated: false,
+      launchedTerminal: true,
+      loginCommand: "agy login",
+      message: "已在终端发起 `agy login`",
+    });
+
+    render(
+      <AppProviders
+        queryClient={createTestQueryClient()}
+        transport={transport}
+        defaultThemePreference="light"
+        defaultLanguage="zh-CN"
+      >
+        <AcpSettingsPanel />
+      </AppProviders>,
+    );
+
+    await screen.findByRole("switch", { name: "启用 ACP 外部智能体转发" });
+    await user.click(screen.getByRole("button", { name: "测试 ACP 握手连接" }));
+
+    expect(await screen.findByTestId("acp-terminal-login-panel")).toBeInTheDocument();
+    expect(screen.getByText("agy login")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "打开终端登录" }));
+    await waitFor(() => {
+      expect(launchLoginSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          authMethodId: null,
+        }),
+      );
+    });
+  });
 });

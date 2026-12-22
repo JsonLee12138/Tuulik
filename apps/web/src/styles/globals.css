@@ -256,6 +256,17 @@
       background-position: 0 0;
     }
   }
+
+  --animate-spin: tuulik-spin 1s linear infinite;
+
+  @keyframes tuulik-spin {
+    0% {
+      transform: rotate(0deg) translateZ(0);
+    }
+    100% {
+      transform: rotate(360deg) translateZ(0);
+    }
+  }
 }
 
 @utility no-scrollbar {
@@ -545,6 +556,15 @@
   }
   50% {
     transform: rotate(7deg);
+  }
+}
+
+@layer utilities {
+  .animate-spin {
+    animation: tuulik-spin 1s linear infinite;
+    transform-origin: center;
+    will-change: transform;
+    backface-visibility: hidden;
   }
 }
 

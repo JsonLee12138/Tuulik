@@ -676,6 +676,7 @@ fn polish_sprint_ipc_commands_folder_filtering_probe_oauth_and_delete() {
             limit: Some(20),
             offset: Some(0),
             cursor: None,
+            group_by_thread: None,
         })
         .expect("list inbox");
     assert_eq!(inbox.total, 1);
@@ -759,4 +760,486 @@ fn polish_sprint_ipc_commands_folder_filtering_probe_oauth_and_delete() {
 
     drop(client);
     server.shutdown();
+}
+
+/// [TC-019] Orca streaming state machine emits `ThinkingDelta` -> `ToolCall` ->
+/// `TextDelta` -> Done(completed), and `cancel_assistant_run` terminates cleanly
+/// with persisted `status = "cancelled"`.
+#[test]
+fn tc_019_assistant_stream_cancel_and_persistence() {
+    use std::future::Future;
+    use std::pin::Pin;
+    use std::sync::{Arc, Mutex};
+    use tokio::sync::Notify;
+    use tuulik_ai::{
+        AssistantBackendConfig, AssistantTurnInput, AssistantTurnOutput,
+        CancelToken,
+    };
+    use tuulik_core::{
+        AiEngineConfigDto, AssistantStreamEventKind, AssistantToolStatus,
+        AssistantTurnStatus, GenerativeSlotProvider,
+        SendAssistantMessageRequest, TuulikService,
+    };
+    use tuulik_daemon::assistant::{AssistantRuntime, AssistantTurnRunner};
+    use tuulik_daemon::{DaemonEvent, DaemonEventBus};
+
+    struct StubRunner {
+        block_for_cancel: bool,
+        started: Arc<Notify>,
+    }
+
+    impl AssistantTurnRunner for StubRunner {
+        fn run_turn<'a>(
+            &'a self,
+            _backend: &'a AssistantBackendConfig,
+            _input: AssistantTurnInput,
+            cancel: CancelToken,
+            on_event: Arc<dyn Fn(AssistantStreamEventKind) + Send + Sync>,
+        ) -> Pin<
+            Box<
+                dyn Future<Output = Result<AssistantTurnOutput, String>>
+                    + Send
+                    + 'a,
+            >,
+        > {
+            let block = self.block_for_cancel;
+            let started = self.started.clone();
+            Box::pin(async move {
+                on_event(AssistantStreamEventKind::ThinkingDelta {
+                    delta: "analyzing".to_owned(),
+                });
+                on_event(AssistantStreamEventKind::ToolCall {
+                    tool_call_id: "tc-1".to_owned(),
+                    name: "search_messages".to_owned(),
+                    title: "Search messages".to_owned(),
+                    status: AssistantToolStatus::Running,
+                    summary: None,
+                    undo_token: None,
+                });
+                started.notify_waiters();
+                if block {
+                    cancel.cancelled().await;
+                    return Err("cancelled".to_owned());
+                }
+                on_event(AssistantStreamEventKind::ToolCall {
+                    tool_call_id: "tc-1".to_owned(),
+                    name: "search_messages".to_owned(),
+                    title: "Search messages".to_owned(),
+                    status: AssistantToolStatus::Completed,
+                    summary: Some("2 hits".to_owned()),
+                    undo_token: None,
+                });
+                on_event(AssistantStreamEventKind::TextDelta {
+                    delta: "Found 2 emails.".to_owned(),
+                });
+                Ok(AssistantTurnOutput {
+                    text: "Found 2 emails.".to_owned(),
+                    reasoning: Some("analyzing".to_owned()),
+                    model: "stub".to_owned(),
+                    tool_calls_made: 1,
+                    warnings: Vec::new(),
+                })
+            })
+        }
+    }
+
+    let svc =
+        Arc::new(TuulikService::new_in_memory().expect("in-memory service"));
+    let mut ai_cfg = AiEngineConfigDto::default();
+    ai_cfg.generative_slot.provider = GenerativeSlotProvider::Ollama;
+    ai_cfg.generative_slot.endpoint = "http://127.0.0.1:11434/v1".to_owned();
+    ai_cfg.generative_slot.model = "stub-model".to_owned();
+    svc.save_ai_config(&ai_cfg).expect("save ollama config");
+
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .expect("tokio runtime");
+
+    // 1. Normal completion path.
+    let bus = DaemonEventBus::new(64);
+    let mut rx = bus.subscribe();
+    let started_ok = Arc::new(Notify::new());
+    let runtime_ok = AssistantRuntime::new(svc.clone(), bus).with_runner(
+        Arc::new(StubRunner {
+            block_for_cancel: false,
+            started: started_ok,
+        }),
+    );
+    let sent = runtime_ok
+        .send_assistant_message(&SendAssistantMessageRequest {
+            thread_id: None,
+            prompt: "Summarize inbox".to_owned(),
+            attach_current_context: false,
+            context_snapshot: None,
+        })
+        .expect("start normal run");
+
+    let events = rt.block_on(async {
+        let mut out = Vec::new();
+        while let Ok(evt) =
+            tokio::time::timeout(std::time::Duration::from_secs(3), rx.recv())
+                .await
+        {
+            if let Ok(DaemonEvent::AssistantStream(se)) = evt
+                && se.run_id == sent.run_id
+            {
+                let is_done = matches!(
+                    se.event,
+                    AssistantStreamEventKind::Done { .. }
+                        | AssistantStreamEventKind::Error { .. }
+                );
+                out.push(se.event);
+                if is_done {
+                    break;
+                }
+            }
+        }
+        out
+    });
+    assert!(
+        events.iter().any(|e| matches!(
+            e,
+            AssistantStreamEventKind::ThinkingDelta { .. }
+        ))
+    );
+    assert!(events.iter().any(|e| matches!(
+        e,
+        AssistantStreamEventKind::ToolCall {
+            status: AssistantToolStatus::Completed,
+            ..
+        }
+    )));
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, AssistantStreamEventKind::TextDelta { .. }))
+    );
+    assert!(matches!(
+        events.last(),
+        Some(AssistantStreamEventKind::Done {
+            status: AssistantTurnStatus::Completed
+        })
+    ));
+    let thread = svc
+        .get_assistant_thread(&sent.thread_id)
+        .expect("load completed thread");
+    let last_msg = thread.messages.last().expect("assistant msg");
+    assert_eq!(last_msg.status, AssistantTurnStatus::Completed);
+    assert_eq!(last_msg.content_text, "Found 2 emails.");
+
+    // 2. Cooperative cancellation path.
+    let bus_c = DaemonEventBus::new(64);
+    let mut rx_c = bus_c.subscribe();
+    let started_c = Arc::new(Notify::new());
+    let runtime_c = AssistantRuntime::new(svc.clone(), bus_c).with_runner(
+        Arc::new(StubRunner {
+            block_for_cancel: true,
+            started: started_c.clone(),
+        }),
+    );
+    let _guard = Arc::new(Mutex::new(0_u8));
+    let sent_c = runtime_c
+        .send_assistant_message(&SendAssistantMessageRequest {
+            thread_id: Some(sent.thread_id.clone()),
+            prompt: "Cancel me".to_owned(),
+            attach_current_context: false,
+            context_snapshot: None,
+        })
+        .expect("start cancel run");
+
+    let cancelled = rt.block_on(async {
+        tokio::time::timeout(
+            std::time::Duration::from_secs(3),
+            started_c.notified(),
+        )
+        .await
+        .expect("runner started");
+        let ok = runtime_c.cancel_assistant_run(&sent_c.run_id);
+        let mut terminal = None;
+        while let Ok(evt) =
+            tokio::time::timeout(std::time::Duration::from_secs(3), rx_c.recv())
+                .await
+        {
+            if let Ok(DaemonEvent::AssistantStream(se)) = evt
+                && se.run_id == sent_c.run_id
+                && matches!(
+                    se.event,
+                    AssistantStreamEventKind::Done { .. }
+                        | AssistantStreamEventKind::Error { .. }
+                )
+            {
+                terminal = Some(se.event);
+                break;
+            }
+        }
+        (ok, terminal)
+    });
+    assert!(cancelled.0);
+    assert!(matches!(
+        cancelled.1,
+        Some(AssistantStreamEventKind::Done {
+            status: AssistantTurnStatus::Cancelled
+        })
+    ));
+    let thread_c = svc
+        .get_assistant_thread(&sent.thread_id)
+        .expect("load cancelled thread");
+    let last_c = thread_c.messages.last().expect("cancelled msg");
+    assert_eq!(last_c.status, AssistantTurnStatus::Cancelled);
+}
+
+/// [TC-021] Unconfigured AI Engine fails cleanly with `status = "error"` and
+/// emits terminal Error event (zero zombie `running` rows).
+#[test]
+fn tc_021_assistant_unconfigured_ai_fails_clean() {
+    use std::sync::Arc;
+    use tuulik_core::{
+        AiEngineConfigDto, AssistantStreamEventKind, AssistantTurnStatus,
+        GenerativeSlotProvider, ListAssistantThreadsRequest,
+        SendAssistantMessageRequest, TuulikService,
+    };
+    use tuulik_daemon::assistant::AssistantRuntime;
+    use tuulik_daemon::{DaemonEvent, DaemonEventBus};
+
+    let svc =
+        Arc::new(TuulikService::new_in_memory().expect("in-memory service"));
+    let mut ai_cfg = AiEngineConfigDto::default();
+    ai_cfg.generative_slot.provider = GenerativeSlotProvider::OpenAi;
+    ai_cfg.generative_slot.endpoint = "https://api.openai.com/v1".to_owned();
+    ai_cfg.generative_slot.model = "gpt-4o-mini".to_owned();
+    ai_cfg.generative_slot.credential_id = None;
+    svc.save_ai_config(&ai_cfg)
+        .expect("save keyless openai config");
+
+    let bus = DaemonEventBus::new(16);
+    let mut rx = bus.subscribe();
+    let runtime = AssistantRuntime::new(svc.clone(), bus);
+
+    let err = runtime.send_assistant_message(&SendAssistantMessageRequest {
+        thread_id: None,
+        prompt: "Hello?".to_owned(),
+        attach_current_context: false,
+        context_snapshot: None,
+    });
+    assert!(err.is_err());
+
+    let evt = rx.try_recv().expect("terminal error event");
+    match evt {
+        DaemonEvent::AssistantStream(se) => {
+            assert!(matches!(se.event, AssistantStreamEventKind::Error { .. }));
+        }
+        other => panic!("unexpected event: {other:?}"),
+    }
+
+    let threads = svc
+        .list_assistant_threads(&ListAssistantThreadsRequest {
+            limit: Some(10),
+        })
+        .expect("list threads");
+    assert_eq!(threads.len(), 1);
+    let detail = svc
+        .get_assistant_thread(&threads[0].id)
+        .expect("thread detail");
+    let last_msg = detail.messages.last().expect("assistant msg");
+    assert_eq!(last_msg.status, AssistantTurnStatus::Error);
+    assert!(last_msg.error_message.is_some());
+}
+
+/// [TC-020][HOLDOUT] `OpenBot` 4-layer context omits workspace and email
+/// context completely when `attach_current_context` is `false`.
+#[test]
+fn tc_020_holdout_assistant_context_detach_omits_email_and_workspace() {
+    use tuulik_core::{
+        AssistantContextInput, AssistantContextSnapshotDto,
+        build_assistant_context_prompt,
+    };
+
+    let snap = AssistantContextSnapshotDto {
+        active_folder: Some("inbox".to_owned()),
+        active_category_id: Some("work".to_owned()),
+        search_query: Some("secret-term".to_owned()),
+        message_id: Some("m-secret".to_owned()),
+        thread_id: Some("t-secret".to_owned()),
+        subject: Some("Confidential Board Deck".to_owned()),
+    };
+    let detached = build_assistant_context_prompt(&AssistantContextInput {
+        accounts_summary: &["me@example.com (gmail)".to_owned()],
+        active_user_profile_prompt: Some("Prefer concise replies."),
+        global_preference_prompt: "Always answer in Chinese.",
+        attach_current_context: false,
+        workspace_snapshot: Some(&snap),
+        current_email_context_redacted: Some("TOP SECRET EMAIL BODY"),
+        history: &[],
+        user_prompt: "What can you do?",
+    });
+
+    assert!(detached.system_prompt.contains("Prefer concise replies."));
+    assert!(detached.system_prompt.contains("Always answer in Chinese."));
+    assert!(!detached.user_turn_prompt.contains("<workspace_state>"));
+    assert!(
+        !detached
+            .user_turn_prompt
+            .contains("Confidential Board Deck")
+    );
+    assert!(!detached.user_turn_prompt.contains("TOP SECRET EMAIL BODY"));
+}
+
+/// [TC-033][HOLDOUT] Malicious A2UI components are rejected and L3
+/// `expunge_messages` A2UI actions queue into `approval_queue` without
+/// deleting messages.
+#[test]
+fn tc_033_holdout_a2ui_rejects_dangerous_components_and_queues_l3() {
+    use std::sync::Arc;
+    use tuulik_core::{
+        AuthMode, ExecuteAssistantA2uiActionRequest, FolderRole, NewAccount,
+        NewMessageRecord, SyncStatus, TriageSource, TuulikService, Urgency,
+    };
+    use tuulik_daemon::DaemonEventBus;
+    use tuulik_daemon::assistant::AssistantRuntime;
+
+    let evil_surface = vec![serde_json::json!({
+        "version": "1.0",
+        "updateComponents": {
+            "surfaceId": "evil",
+            "components": [
+                { "id": "x", "component": "Script", "code": "alert(1)" }
+            ]
+        }
+    })];
+    assert!(AssistantRuntime::validate_surface(&evil_surface).is_err());
+
+    let svc =
+        Arc::new(TuulikService::new_in_memory().expect("in-memory service"));
+    svc.add_account(&NewAccount {
+        id: "acc-l3".to_owned(),
+        email: "me@example.com".to_owned(),
+        display_name: "Me".to_owned(),
+        provider_id: "gmail".to_owned(),
+        auth_mode: AuthMode::AppPassword,
+        credential_ref: "tuulik.mail:acc-l3".to_owned(),
+        imap_host: "imap.gmail.com".to_owned(),
+        imap_port: 993,
+        smtp_host: "smtp.gmail.com".to_owned(),
+        smtp_port: 465,
+        sync_status: SyncStatus::Idle,
+        last_sync_at: None,
+        created_at: 1_700_000_000,
+    })
+    .expect("seed account");
+    svc.upsert_message_record(&NewMessageRecord {
+        id: "m-keep".to_owned(),
+        account_id: "acc-l3".to_owned(),
+        remote_uid: 1,
+        thread_id: "thr-keep".to_owned(),
+        rfc_message_id: Some("<keep@example.com>".to_owned()),
+        reply_to_email: None,
+        in_reply_to: None,
+        references_header: None,
+        from_name: Some("Alice".to_owned()),
+        from_email: "alice@example.com".to_owned(),
+        from_domain: "example.com".to_owned(),
+        to_emails: vec!["me@example.com".to_owned()],
+        cc_emails: Vec::new(),
+        subject: "Keep me".to_owned(),
+        snippet: "Important".to_owned(),
+        body_text: "Do not delete silently.".to_owned(),
+        body_html: None,
+        attachments: Vec::new(),
+        list_id: None,
+        list_unsubscribe: None,
+        list_unsub_post: None,
+        folder_role: Some(FolderRole::Trash),
+        remote_msg_id: None,
+        body_truncated: false,
+        category_id: "work".to_owned(),
+        urgency: Urgency::Digest,
+        triage_source: TriageSource::Fallback,
+        is_read: true,
+        is_starred: false,
+        received_at: 1_700_000_100,
+    })
+    .expect("seed message");
+
+    let bus = DaemonEventBus::new(16);
+    let runtime = AssistantRuntime::new(svc.clone(), bus);
+    let res = runtime
+        .execute_assistant_a2ui_action(&ExecuteAssistantA2uiActionRequest {
+            surface_id: "surf-danger".to_owned(),
+            action_name: "expunge_messages".to_owned(),
+            context: serde_json::json!({
+                "messageIds": ["m-keep"],
+                "reason": "cleanup"
+            }),
+        })
+        .expect("l3 action must queue cleanly");
+    assert_eq!(res.status, "queued_for_approval");
+    assert!(
+        !svc.list_pending_approval_ids()
+            .expect("pending approvals")
+            .is_empty()
+    );
+    assert!(svc.get_message_detail("m-keep").is_ok());
+
+    // Deterministic `cleanup_confirm` with `action: "expunge"` also queues L3.
+    let exp_confirm = runtime
+        .execute_assistant_a2ui_action(&ExecuteAssistantA2uiActionRequest {
+            surface_id: "surf-cleanup-exp".to_owned(),
+            action_name: "cleanup_confirm".to_owned(),
+            context: serde_json::json!({
+                "action": "expunge",
+                "messageIds": ["m-keep"],
+            }),
+        })
+        .expect("cleanup_confirm expunge must queue cleanly");
+    assert_eq!(exp_confirm.status, "queued_for_approval");
+    assert!(svc.get_message_detail("m-keep").is_ok());
+
+    // Deterministic L2 `cleanup_confirm` (`action: "archive"`) returns a real
+    // `undoToken` that rolls back via `undo_audit_action`.
+    let arch_res = runtime
+        .execute_assistant_a2ui_action(&ExecuteAssistantA2uiActionRequest {
+            surface_id: "surf-cleanup-arch".to_owned(),
+            action_name: "cleanup_confirm".to_owned(),
+            context: serde_json::json!({
+                "action": "archive",
+                "messageIds": ["m-keep"],
+            }),
+        })
+        .expect("cleanup_confirm archive");
+    assert_eq!(arch_res.status, "executed");
+    let undo_token = arch_res
+        .undo_token
+        .expect("L2 archive must return real undoToken");
+    assert_eq!(
+        svc.get_message_detail("m-keep")
+            .expect("detail")
+            .folder_role,
+        "archive"
+    );
+    svc.undo_audit_action(&undo_token).expect("undo archive");
+    assert_eq!(
+        svc.get_message_detail("m-keep")
+            .expect("detail")
+            .folder_role,
+        "trash"
+    );
+
+    // Deterministic L2 `rule_apply` maps `urgency` -> `urgencyOverride` and
+    // returns a valid `undoToken`.
+    let rule_res = runtime
+        .execute_assistant_a2ui_action(&ExecuteAssistantA2uiActionRequest {
+            surface_id: "surf-rule-1".to_owned(),
+            action_name: "rule_apply".to_owned(),
+            context: serde_json::json!({
+                "matchType": "sender",
+                "matchValue": "news@example.com",
+                "targetCategoryId": "newsletter",
+                "urgency": "silent",
+            }),
+        })
+        .expect("rule_apply");
+    assert_eq!(rule_res.status, "executed");
+    assert!(rule_res.undo_token.is_some());
 }

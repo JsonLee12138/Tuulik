@@ -7,6 +7,7 @@
 mod accounts;
 mod analytics;
 mod approvals;
+mod assistant;
 mod categories;
 mod config;
 mod credentials;
@@ -15,6 +16,7 @@ mod messages;
 mod outbound_replies;
 mod schema;
 pub mod search;
+mod translations;
 mod triage;
 mod update_settings;
 
@@ -44,6 +46,7 @@ pub use self::outbound_replies::{
     PrepareQuickReplyOutcome, PreparedQuickReply,
 };
 pub use self::search::{build_safe_fts5_match_query, escape_sql_like};
+pub use self::translations::SaveMessageTranslationRecord;
 use crate::error::CoreError;
 
 /// Cross-platform `SQLite` + FTS5 repository for Tuulik.

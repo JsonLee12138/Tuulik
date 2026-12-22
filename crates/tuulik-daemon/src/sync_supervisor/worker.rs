@@ -890,6 +890,7 @@ async fn drive_connected_session(
     // Connected loop: service priority secondary-folder pulls or progressive
     // INBOX sync (+ interruptible Phase 2 backfill) -> IDLE wait -> repeat
     // without dropping the connection or acquiring a 2nd permit.
+    let mut last_sent_auto_sync: Option<Instant> = None;
     loop {
         if ctx.is_removed() {
             ctx.resolve_all_pending_manual_syncs(
@@ -928,7 +929,10 @@ async fn drive_connected_session(
                 && let Some(role) = req.folder_role
                 && matches!(
                     role,
-                    FolderRole::Spam | FolderRole::Archive | FolderRole::Trash
+                    FolderRole::Sent
+                        | FolderRole::Spam
+                        | FolderRole::Archive
+                        | FolderRole::Trash
                 )
             {
                 let page_res = run_secondary_folder_page(
@@ -1061,6 +1065,55 @@ async fn drive_connected_session(
                             .await;
                     }
                     return action;
+                }
+                // Best-effort automatic Sent sync after INBOX sync so outbound
+                // replies appear in Gmail-style conversation threads.
+                if ctx.config.auto_sync_sent
+                    && !matches!(
+                        active_folder_role,
+                        Some(
+                            FolderRole::Sent
+                                | FolderRole::Spam
+                                | FolderRole::Archive
+                                | FolderRole::Trash
+                        )
+                    )
+                    && last_sent_auto_sync.is_none_or(|prev| {
+                        (ingested > 0
+                            && prev.elapsed() >= Duration::from_mins(1))
+                            || prev.elapsed() >= Duration::from_mins(5)
+                    })
+                {
+                    if let Ok((sent_ingested, _)) = run_secondary_folder_page(
+                        &mut session_opt,
+                        account,
+                        profile,
+                        &creds,
+                        FolderRole::Sent,
+                        false,
+                        ctx,
+                    )
+                    .await
+                    {
+                        last_sent_auto_sync = Some(Instant::now());
+                        if sent_ingested > 0 {
+                            ctx.publish_folder_sync_event(
+                                &account.id,
+                                FolderRole::Sent,
+                                FolderSyncPhase::Completed,
+                                None,
+                            );
+                        }
+                    }
+                    let _ = ensure_inbox_watermark_after_switch(
+                        &mut session_opt,
+                        account,
+                        profile,
+                        &creds,
+                        fsm,
+                        ctx,
+                    )
+                    .await;
                 }
             }
             Err(MailError::AuthExpired(_)) => {
@@ -1625,7 +1678,9 @@ async fn persist_and_publish_slice(
         .cloned()
         .collect();
 
-    if !effective_newly_arrived.is_empty() || uid_validity_reset {
+    if explicit_role != Some(FolderRole::Sent)
+        && (!effective_newly_arrived.is_empty() || uid_validity_reset)
+    {
         let mut event = NewMailEvent::from_new_envelopes(
             &account.id,
             folder_name,

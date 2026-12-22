@@ -251,6 +251,13 @@ impl AiRouter {
         self.generative.provider_name()
     }
 
+    /// Borrow the underlying configured [`GenerativeSlot`] for translation or
+    /// auxiliary generation tasks.
+    #[must_use]
+    pub const fn generative_slot(&self) -> &Arc<dyn GenerativeSlot> {
+        &self.generative
+    }
+
     /// Generate free-form plain text through the configured L2
     /// [`GenerativeSlot`] while respecting cooperative cancellation, returning
     /// `(raw_response, provider_label)`.

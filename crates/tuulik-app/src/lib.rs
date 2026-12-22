@@ -5,6 +5,7 @@
 pub mod cli_install;
 pub mod commands;
 pub mod daemon_launcher;
+pub mod diagnostics;
 pub mod embedded_runtime;
 pub mod ipc_client;
 pub mod lifecycle;
@@ -33,40 +34,45 @@ use tuulik_daemon::{DaemonEvent, IpcClient, OpenApprovalReviewResponseDto};
 
 use crate::commands::{
     AppState, ApprovalReviewWakePayload, apply_app_update,
-    authenticate_acp_agent, cancel_app_update_download, cancel_batch_triage,
-    cancel_laya_download, cancel_local_llm_download, cancel_oauth_login,
-    check_for_updates, consume_pending_approval_review,
+    authenticate_acp_agent, cancel_app_update_download, cancel_assistant_run,
+    cancel_batch_triage, cancel_laya_download, cancel_local_llm_download,
+    cancel_oauth_login, check_for_updates, consume_pending_approval_review,
     consume_pending_notification_target, consume_pending_update_event,
     copy_credential_secret, copy_external_url, copy_message_otp,
-    create_account, create_category, delete_account, delete_category,
-    delete_compose_draft, delete_credential, delete_laya_model,
-    delete_local_llm, delete_rule, detect_local_ai_tools, detect_mail_provider,
-    download_app_update, download_laya_model, download_local_llm,
-    download_message_attachment, execute_cleanup, get_acp_config,
+    create_account, create_assistant_thread, create_category, delete_account,
+    delete_assistant_thread, delete_category, delete_compose_draft,
+    delete_credential, delete_laya_model, delete_local_llm, delete_rule,
+    detect_local_ai_tools, detect_mail_provider, download_app_update,
+    download_laya_model, download_local_llm, download_message_attachment,
+    execute_assistant_a2ui_action, execute_cleanup, get_acp_config,
     get_ai_config, get_ai_routing_status, get_analysis_stats,
-    get_approval_policy, get_autostart_status, get_batch_triage_status,
-    get_cli_install_status, get_daemon_status, get_folder_counts,
-    get_laya_runtime_status, get_local_llm_runtime_status, get_message_detail,
+    get_approval_policy, get_assistant_thread, get_autostart_status,
+    get_batch_triage_status, get_cli_install_status, get_daemon_status,
+    get_folder_counts, get_laya_runtime_status, get_local_llm_runtime_status,
+    get_message_detail, get_message_otp_display, get_message_translation,
     get_notification_policy, get_os_notification_permission_status,
-    get_outbound_reply, get_update_settings, install_cli_command,
-    install_mcp_integration, list_accounts, list_acp_models, list_ai_models,
-    list_audit_logs, list_categories, list_compose_drafts, list_credentials,
-    list_digest_batch_messages, list_distillation_runs,
-    list_folder_sync_states, list_mcp_integrations, list_messages,
-    list_pending_approvals, list_rules, mark_message_read, mark_message_triage,
-    mark_not_spam, open_external_url, open_os_notification_settings,
-    plan_cleanup, probe_acp_connection, probe_ai_slot, reauthorize_account,
-    record_message_behavior, report_spam, request_os_notification_permission,
+    get_outbound_reply, get_privacy_settings, get_thread_messages,
+    get_update_settings, install_cli_command, install_mcp_integration,
+    launch_ai_cli_login, list_accounts, list_acp_models, list_ai_models,
+    list_assistant_threads, list_audit_logs, list_categories,
+    list_compose_drafts, list_credentials, list_digest_batch_messages,
+    list_distillation_runs, list_folder_sync_states, list_mcp_integrations,
+    list_messages, list_pending_approvals, list_rules, mark_message_read,
+    mark_message_triage, mark_not_spam, open_external_url,
+    open_os_notification_settings, plan_cleanup, probe_acp_connection,
+    probe_ai_slot, reauthorize_account, record_message_behavior,
+    report_diagnostic_event, report_spam, request_os_notification_permission,
     reset_message_cache, resolve_approval_batch, restore_messages,
-    rollback_distillation_run, run_distillation, save_acp_config,
-    save_ai_config, save_approval_policy, save_compose_draft, save_credential,
-    save_notification_policy, save_update_settings, search_messages,
-    send_acp_test_event, send_mail, send_quick_reply, set_autostart_enabled,
+    revert_assistant_message, rollback_distillation_run, run_distillation,
+    save_acp_config, save_ai_config, save_approval_policy, save_compose_draft,
+    save_credential, save_notification_policy, save_privacy_settings,
+    save_update_settings, search_messages, send_acp_test_event,
+    send_assistant_message, send_mail, send_quick_reply, set_autostart_enabled,
     set_message_starred, skip_update_version, start_oauth_login,
-    test_account_connection, triage_all_messages, trigger_account_sync,
-    undo_audit_action, uninstall_cli_command, uninstall_mcp_integration,
-    unsubscribe_sender, update_account, update_category,
-    update_user_profile_prompt,
+    test_account_connection, translate_message, triage_all_messages,
+    trigger_account_sync, undo_audit_action, uninstall_cli_command,
+    uninstall_mcp_integration, unsubscribe_sender, update_account,
+    update_category, update_user_profile_prompt,
 };
 use crate::daemon_launcher::{DaemonLaunchConfig, DaemonLauncher};
 use crate::embedded_runtime::{EmbeddedDaemonBridge, EmbeddedDaemonError};
@@ -93,6 +99,7 @@ pub const EVENT_TOGGLE_COMMAND_PALETTE: &str =
     "tuulik://toggle-command-palette";
 pub const EVENT_EXTERNAL_LINK_REQUESTED: &str =
     "tuulik://external-link-requested";
+pub const EVENT_ASSISTANT_STREAM: &str = "tuulik://assistant-stream";
 
 /// Payload emitted when a user clicks an external link inside the main
 /// `WebView` or an embedded email `iframe`.
@@ -241,6 +248,7 @@ pub fn build_tauri_app(state: AppState) -> tauri::Builder<tauri::Wry> {
             save_acp_config,
             probe_acp_connection,
             authenticate_acp_agent,
+            launch_ai_cli_login,
             detect_local_ai_tools,
             list_acp_models,
             send_acp_test_event,
@@ -306,6 +314,21 @@ pub fn build_tauri_app(state: AppState) -> tauri::Builder<tauri::Wry> {
             apply_app_update,
             skip_update_version,
             consume_pending_update_event,
+            get_thread_messages,
+            translate_message,
+            get_message_translation,
+            list_assistant_threads,
+            get_assistant_thread,
+            create_assistant_thread,
+            delete_assistant_thread,
+            revert_assistant_message,
+            send_assistant_message,
+            cancel_assistant_run,
+            execute_assistant_a2ui_action,
+            get_privacy_settings,
+            save_privacy_settings,
+            get_message_otp_display,
+            report_diagnostic_event,
         ])
 }
 
@@ -447,6 +470,11 @@ pub fn wake_existing_instance_for_confirm_cleanup()
 pub fn run_with_state(
     state: AppState,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    if let Ok(privacy) = state.bridge.get_privacy_settings() {
+        crate::diagnostics::set_diagnostics_enabled(
+            privacy.diagnostics_enabled,
+        );
+    }
     let app = build_tauri_app(state).build(tauri_context())?;
     app.run(|app_handle, event| match event {
         RunEvent::ExitRequested { api, code, .. } => {
@@ -769,6 +797,11 @@ fn spawn_daemon_event_forwarder(
                             let _ = app_for_ui
                                 .emit(EVENT_DAEMON_EVENT, &evt_for_emit);
                         });
+                        continue;
+                    }
+                    if let DaemonEvent::AssistantStream(ref stream_evt) = evt {
+                        let _ =
+                            app_handle.emit(EVENT_ASSISTANT_STREAM, stream_evt);
                         continue;
                     }
                     let should_refresh_tray = matches!(

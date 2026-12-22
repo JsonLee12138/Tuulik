@@ -928,3 +928,125 @@ async fn imap_idle_phase1_continuation_interruptible_by_shutdown() {
         IdleWaitOutcome::Interrupted(IdleInterrupt::Shutdown)
     );
 }
+
+/// [TC-029] Gmail on-demand historical Sent backfill sends `UID SEARCH X-GM-THRID <id>`.
+#[tokio::test]
+async fn tc_029_gmail_thread_sent_search_command() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let cmds = Arc::new(Mutex::new(Vec::<String>::new()));
+    let cmds_srv = Arc::clone(&cmds);
+    tokio::spawn(async move {
+        if let Ok((stream, _)) = listener.accept().await {
+            let mut reader = BufReader::new(stream);
+            let _ = reader.get_mut().write_all(b"* OK Gmail mock\r\n").await;
+            let mut line = String::new();
+            while reader.read_line(&mut line).await.unwrap_or(0) > 0 {
+                let trimmed = line.trim().to_owned();
+                let tag = trimmed
+                    .split_whitespace()
+                    .next()
+                    .unwrap_or("T0")
+                    .to_owned();
+                cmds_srv.lock().expect("lock").push(trimmed.clone());
+                line.clear();
+                if trimmed
+                    .to_ascii_uppercase()
+                    .contains("UID SEARCH X-GM-THRID 999")
+                {
+                    let _ = reader
+                        .get_mut()
+                        .write_all(
+                            format!("* SEARCH 42 55\r\n{tag} OK\r\n")
+                                .as_bytes(),
+                        )
+                        .await;
+                } else {
+                    let _ = reader
+                        .get_mut()
+                        .write_all(format!("{tag} OK\r\n").as_bytes())
+                        .await;
+                }
+            }
+        }
+    });
+
+    let mut session = ImapSession::from_stream_with_timeout(
+        TcpStream::connect(addr).await.expect("connect"),
+        Duration::from_secs(2),
+    )
+    .await
+    .expect("session");
+    let uids = session
+        .search_uids_by_gmail_thread(999)
+        .await
+        .expect("search result")
+        .expect("some uids");
+    assert_eq!(uids, vec![42, 55]);
+    assert!(
+        cmds.lock().expect("lock").iter().any(|c| c
+            .to_ascii_uppercase()
+            .contains("UID SEARCH X-GM-THRID 999"))
+    );
+}
+
+/// [TC-030] Non-Gmail on-demand historical Sent backfill searches `References` / `In-Reply-To`.
+#[tokio::test]
+async fn tc_030_non_gmail_header_refs_sent_search_command() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let cmds = Arc::new(Mutex::new(Vec::<String>::new()));
+    let cmds_srv = Arc::clone(&cmds);
+    tokio::spawn(async move {
+        if let Ok((stream, _)) = listener.accept().await {
+            let mut reader = BufReader::new(stream);
+            let _ = reader.get_mut().write_all(b"* OK Generic mock\r\n").await;
+            let mut line = String::new();
+            while reader.read_line(&mut line).await.unwrap_or(0) > 0 {
+                let trimmed = line.trim().to_owned();
+                let tag = trimmed
+                    .split_whitespace()
+                    .next()
+                    .unwrap_or("T0")
+                    .to_owned();
+                let upper = trimmed.to_ascii_uppercase();
+                cmds_srv.lock().expect("lock").push(trimmed.clone());
+                line.clear();
+                if upper.contains("HEADER REFERENCES") {
+                    let _ = reader
+                        .get_mut()
+                        .write_all(
+                            format!("* SEARCH 12\r\n{tag} OK\r\n").as_bytes(),
+                        )
+                        .await;
+                } else if upper.contains("HEADER IN-REPLY-TO") {
+                    let _ = reader
+                        .get_mut()
+                        .write_all(
+                            format!("* SEARCH 12 19\r\n{tag} OK\r\n")
+                                .as_bytes(),
+                        )
+                        .await;
+                } else {
+                    let _ = reader
+                        .get_mut()
+                        .write_all(format!("{tag} OK\r\n").as_bytes())
+                        .await;
+                }
+            }
+        }
+    });
+
+    let mut session = ImapSession::from_stream_with_timeout(
+        TcpStream::connect(addr).await.expect("connect"),
+        Duration::from_secs(2),
+    )
+    .await
+    .expect("session");
+    let uids = session
+        .search_uids_by_header_refs(&["<old-root@example.com>".to_owned()])
+        .await
+        .expect("search result")
+        .expect("some uids");
+    assert_eq!(uids, vec![12, 19]);
+}

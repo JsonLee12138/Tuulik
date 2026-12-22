@@ -781,6 +781,288 @@ impl TuulikService {
         self.lock_storage()?.search_messages_filtered(req)
     }
 
+    /// Query chronological messages in a conversation thread (`get_thread_messages`).
+    pub fn get_thread_messages(
+        &self,
+        req: &crate::dto::GetThreadMessagesRequest,
+    ) -> Result<crate::dto::ThreadMessagesResponseDto, CoreError> {
+        self.lock_storage()?
+            .get_thread_messages(req)?
+            .ok_or_else(|| CoreError::NotFound("thread not found".to_owned()))
+    }
+
+    /// Load persisted privacy settings (`maskOtpInDisplay`).
+    pub fn get_privacy_settings(
+        &self,
+    ) -> Result<crate::dto::PrivacySettingsDto, CoreError> {
+        self.lock_storage()?.get_privacy_settings()
+    }
+
+    /// Save privacy settings (`maskOtpInDisplay`).
+    pub fn save_privacy_settings(
+        &self,
+        settings: crate::dto::PrivacySettingsDto,
+    ) -> Result<crate::dto::PrivacySettingsDto, CoreError> {
+        let now = unix_now_secs();
+        self.lock_storage()?.save_privacy_settings(settings, now)
+    }
+
+    /// Lookup cached message translation (`get_message_translation`).
+    pub fn get_message_translation(
+        &self,
+        req: &crate::dto::GetMessageTranslationRequest,
+    ) -> Result<Option<crate::dto::MessageTranslationDto>, CoreError> {
+        let id = validate_message_id(&req.message_id)?;
+        let storage = self.lock_storage()?;
+        storage.get_message_translation(id, req.target_lang.trim(), None)
+    }
+
+    /// Lookup cached message translation validating `source_hash` freshness.
+    pub fn get_message_translation_with_hash(
+        &self,
+        message_id: &str,
+        target_lang: &str,
+        expected_source_hash: &str,
+    ) -> Result<Option<crate::dto::MessageTranslationDto>, CoreError> {
+        let id = validate_message_id(message_id)?;
+        let storage = self.lock_storage()?;
+        storage.get_message_translation(
+            id,
+            target_lang.trim(),
+            Some(expected_source_hash),
+        )
+    }
+
+    /// Persist a message row into `LOCAL_SENT` after SMTP send succeeds.
+    pub fn record_local_sent_mail(
+        &self,
+        record: &crate::dto::NewMessageRecord,
+    ) -> Result<(), CoreError> {
+        let storage = self.lock_storage()?;
+        storage.upsert_message_record_in_folder(
+            record,
+            crate::storage::LOCAL_SENT_REMOTE_FOLDER,
+        )
+    }
+
+    /// Insert a user or assistant message row into an assistant thread.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "mirrors Storage::insert_assistant_message explicit columns"
+    )]
+    pub fn insert_assistant_message(
+        &self,
+        id: &str,
+        thread_id: &str,
+        role: crate::dto::AssistantMessageRole,
+        content_text: &str,
+        blocks: &[crate::dto::AssistantBlockDto],
+        status: crate::dto::AssistantTurnStatus,
+        context_snapshot: Option<&crate::dto::AssistantContextSnapshotDto>,
+        error_message: Option<&str>,
+    ) -> Result<crate::dto::AssistantMessageDto, CoreError> {
+        let now = unix_now_secs();
+        self.lock_storage()?.insert_assistant_message(
+            id,
+            thread_id,
+            role,
+            content_text,
+            blocks,
+            status,
+            context_snapshot,
+            error_message,
+            now,
+        )
+    }
+
+    /// Finalize an assistant message with accumulated text, trace blocks,
+    /// turn status, and optional error message.
+    pub fn update_assistant_message_result(
+        &self,
+        message_id: &str,
+        content_text: &str,
+        blocks: &[crate::dto::AssistantBlockDto],
+        status: crate::dto::AssistantTurnStatus,
+        error_message: Option<&str>,
+    ) -> Result<(), CoreError> {
+        let now = unix_now_secs();
+        self.lock_storage()?.update_assistant_message_result(
+            message_id,
+            content_text,
+            blocks,
+            status,
+            error_message,
+            now,
+        )
+    }
+
+    /// Save a translated message into `message_translations` cache.
+    pub fn save_message_translation(
+        &self,
+        rec: &crate::storage::SaveMessageTranslationRecord<'_>,
+    ) -> Result<crate::dto::MessageTranslationDto, CoreError> {
+        self.lock_storage()?.save_message_translation(rec)
+    }
+
+    /// Load sanitized translated HTML for `tuulik-mail://?lang=...`.
+    pub fn get_message_translated_html(
+        &self,
+        message_id: &str,
+        target_lang: &str,
+    ) -> Result<Option<String>, CoreError> {
+        self.get_message_translated_html_with_options(
+            message_id,
+            target_lang,
+            false,
+        )
+    }
+
+    /// Load sanitized translated HTML for `tuulik-mail://?lang=...`,
+    /// validating `source_hash` freshness and applying OTP masking when
+    /// `force_mask_otp || mask_otp_in_display`.
+    pub fn get_message_translated_html_with_options(
+        &self,
+        message_id: &str,
+        target_lang: &str,
+        force_mask_otp: bool,
+    ) -> Result<Option<String>, CoreError> {
+        let id = validate_message_id(message_id)?;
+        let (stored_opt, mask_otp, html_opt) = {
+            let storage = self.lock_storage()?;
+            let mask_setting =
+                storage.get_privacy_settings()?.mask_otp_in_display;
+            let stored_opt = storage.get_message_html_source(id)?;
+            let html_opt = if let Some(ref stored) = stored_opt {
+                let source_hash =
+                    crate::translation::compute_translation_source_hash(
+                        &stored.subject,
+                        &stored.body_text,
+                        stored.body_html_sanitized.as_deref(),
+                    );
+                storage.get_message_translated_html_checked(
+                    id,
+                    target_lang.trim(),
+                    Some(&source_hash),
+                )?
+            } else {
+                None
+            };
+            (stored_opt, force_mask_otp || mask_setting, html_opt)
+        };
+        Ok(match (html_opt, stored_opt) {
+            (Some(html), Some(stored)) if mask_otp => {
+                Some(crate::triage::mask_otp_in_html(
+                    &html,
+                    stored.extracted_otp.as_deref(),
+                    &stored.subject,
+                    &stored.body_text,
+                ))
+            }
+            (Some(html), _) => Some(html),
+            (None, _) => None,
+        })
+    }
+
+    /// Load stored HTML/text body source for translation or `tuulik-mail://`.
+    pub fn get_message_html_source(
+        &self,
+        message_id: &str,
+    ) -> Result<Option<crate::storage::StoredMessageHtml>, CoreError> {
+        let id = validate_message_id(message_id)?;
+        self.lock_storage()?.get_message_html_source(id)
+    }
+
+    /// List persisted assistant conversation threads.
+    pub fn list_assistant_threads(
+        &self,
+        req: &crate::dto::ListAssistantThreadsRequest,
+    ) -> Result<Vec<crate::dto::AssistantThreadSummaryDto>, CoreError> {
+        self.lock_storage()?.list_assistant_threads(req.limit)
+    }
+
+    /// Load full assistant thread detail with ordered messages and trace blocks.
+    pub fn get_assistant_thread(
+        &self,
+        thread_id: &str,
+    ) -> Result<crate::dto::AssistantThreadDetailDto, CoreError> {
+        self.lock_storage()?
+            .get_assistant_thread(thread_id.trim())?
+            .ok_or_else(|| {
+                CoreError::NotFound(format!("assistant thread `{thread_id}`"))
+            })
+    }
+
+    /// Create a new assistant conversation thread.
+    pub fn create_assistant_thread(
+        &self,
+        req: &crate::dto::CreateAssistantThreadRequest,
+    ) -> Result<crate::dto::AssistantThreadSummaryDto, CoreError> {
+        let now = unix_now_secs();
+        self.lock_storage()?.create_assistant_thread(req, now)
+    }
+
+    /// Delete an assistant conversation thread (cascades to messages).
+    pub fn delete_assistant_thread(
+        &self,
+        thread_id: &str,
+    ) -> Result<crate::dto::DeleteAssistantThreadResponseDto, CoreError> {
+        let deleted = self
+            .lock_storage()?
+            .delete_assistant_thread(thread_id.trim())?;
+        Ok(crate::dto::DeleteAssistantThreadResponseDto { deleted })
+    }
+
+    /// Soft-revert a user message and all subsequent messages in a thread.
+    pub fn revert_assistant_message(
+        &self,
+        req: &crate::dto::RevertAssistantMessageRequest,
+    ) -> Result<crate::dto::RevertAssistantMessageResponseDto, CoreError> {
+        let now = unix_now_secs();
+        let tid = req.thread_id.trim();
+        let (reverted_count, restored_prompt, messages) =
+            self.lock_storage()?.revert_assistant_thread_to_message(
+                tid,
+                req.message_id.trim(),
+                now,
+            )?;
+        Ok(crate::dto::RevertAssistantMessageResponseDto {
+            thread_id: tid.to_owned(),
+            reverted_count,
+            restored_prompt,
+            messages,
+        })
+    }
+
+    /// Return OTP display payload honoring `mask_otp_in_display`.
+    ///
+    /// When `mask_otp_in_display == true`, never returns plaintext `code`.
+    pub fn get_message_otp_display(
+        &self,
+        message_id: &str,
+    ) -> Result<crate::dto::MessageOtpDisplayDto, CoreError> {
+        let id = validate_message_id(message_id)?;
+        let storage = self.lock_storage()?;
+        let privacy = storage.get_privacy_settings()?;
+        let secret = storage.get_message_otp_secret(id)?;
+        drop(storage);
+        let has_otp = secret.is_some();
+        if privacy.mask_otp_in_display {
+            Ok(crate::dto::MessageOtpDisplayDto {
+                message_id: id.to_owned(),
+                has_otp,
+                masked: true,
+                code: None,
+            })
+        } else {
+            Ok(crate::dto::MessageOtpDisplayDto {
+                message_id: id.to_owned(),
+                has_otp,
+                masked: false,
+                code: secret.map(|s| s.as_str().to_owned()),
+            })
+        }
+    }
+
     /// Phase 2 Contract #6: `get_message_detail`.
     pub fn get_message_detail(
         &self,
@@ -844,13 +1126,35 @@ impl TuulikService {
         message_id: &str,
         allow_remote_images: bool,
     ) -> Result<RenderedMessageHtmlDto, CoreError> {
-        let id = validate_message_id(message_id)?;
-        let stored = self
-            .lock_storage()?
-            .get_message_html_source(id)?
-            .ok_or_else(|| CoreError::NotFound(format!("message `{id}`")))?;
+        self.render_message_html_with_options(
+            message_id,
+            allow_remote_images,
+            false,
+        )
+    }
 
-        let (rendered, is_plaintext) = match stored
+    /// Render a message's sanitized HTML document for `tuulik-mail://`,
+    /// masking OTPs server-side when `force_mask_otp || mask_otp_in_display`.
+    pub fn render_message_html_with_options(
+        &self,
+        message_id: &str,
+        allow_remote_images: bool,
+        force_mask_otp: bool,
+    ) -> Result<RenderedMessageHtmlDto, CoreError> {
+        let id = validate_message_id(message_id)?;
+        let (stored, mask_otp) = {
+            let storage = self.lock_storage()?;
+            let mask_setting =
+                storage.get_privacy_settings()?.mask_otp_in_display;
+            let stored =
+                storage.get_message_html_source(id)?.ok_or_else(|| {
+                    CoreError::NotFound(format!("message `{id}`"))
+                })?;
+            drop(storage);
+            (stored, force_mask_otp || mask_setting)
+        };
+
+        let (mut rendered, is_plaintext) = match stored
             .body_html_sanitized
             .as_deref()
         {
@@ -859,6 +1163,14 @@ impl TuulikService {
             }
             _ => (render_plaintext_as_html_fragment(&stored.body_text), true),
         };
+        if mask_otp {
+            rendered.html = crate::triage::mask_otp_in_html(
+                &rendered.html,
+                stored.extracted_otp.as_deref(),
+                &stored.subject,
+                &stored.body_text,
+            );
+        }
 
         Ok(RenderedMessageHtmlDto {
             message_id: stored.id,
@@ -1901,9 +2213,12 @@ impl TuulikService {
         event: &BellMailEvent,
         current_hhmm: &str,
     ) -> Result<BellRouteOutcome, CoreError> {
-        let action = {
+        let (action, mask_otp) = {
             let storage = self.lock_storage()?;
             let policy = storage.get_notification_policy()?;
+            let mask_otp = storage
+                .get_privacy_settings()
+                .is_ok_and(|p| p.mask_otp_in_display);
             let res = prepare_bell_dispatch(
                 &storage,
                 &policy,
@@ -1912,14 +2227,33 @@ impl TuulikService {
                 unix_now_secs(),
             );
             drop(storage);
-            res?
+            (res?, mask_otp)
         };
         match action {
             PreparedBellAction::SendInstant {
-                payload,
+                mut payload,
                 bypassed_silent,
                 bypassed_quiet_hours,
             } => {
+                if mask_otp {
+                    let known_otp = payload.otp_code.take();
+                    let (masked_title, _) = crate::triage::redact_otp_in_text(
+                        &payload.title,
+                        known_otp.as_deref(),
+                        crate::triage::OTP_DISPLAY_MASK,
+                        &event.subject,
+                        &payload.body,
+                    );
+                    let (masked_body, _) = crate::triage::redact_otp_in_text(
+                        &payload.body,
+                        known_otp.as_deref(),
+                        crate::triage::OTP_DISPLAY_MASK,
+                        &event.subject,
+                        &payload.body,
+                    );
+                    payload.title = masked_title;
+                    payload.body = masked_body;
+                }
                 self.adapters.notification_sink.send(&payload)?;
                 Ok(BellRouteOutcome::SentInstant {
                     payload,

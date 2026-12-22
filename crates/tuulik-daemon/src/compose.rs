@@ -124,6 +124,63 @@ async fn send_mail_async(
     )
     .await?;
 
+    let now_secs = crate::sync_runner::unix_now_secs();
+    let uid_uuid = uuid::Uuid::new_v4();
+    let local_sent_id = format!("local-sent-{uid_uuid}");
+    let uid_bytes = uid_uuid.as_bytes();
+    let uid_raw = uid_bytes
+        .first_chunk::<4>()
+        .copied()
+        .map_or(1_u32, u32::from_le_bytes);
+    let local_uid = -i64::from((uid_raw & 0x7fff_ffff) | 1);
+    let local_thread_id = format!(
+        "thr-{}",
+        built
+            .rfc_message_id
+            .trim_matches(|c| c == '<' || c == '>')
+            .chars()
+            .take(48)
+            .collect::<String>()
+    );
+    let snippet: String = req.body_text.chars().take(120).collect();
+    let local_record = tuulik_core::NewMessageRecord {
+        id: local_sent_id,
+        account_id: account.id.clone(),
+        remote_uid: local_uid,
+        thread_id: local_thread_id,
+        rfc_message_id: Some(built.rfc_message_id.clone()),
+        reply_to_email: None,
+        in_reply_to: None,
+        references_header: None,
+        from_name: Some(account.display_name.clone()),
+        from_email: account.email.clone(),
+        from_domain: account
+            .email
+            .split_once('@')
+            .map_or_else(String::new, |(_, d)| d.to_ascii_lowercase()),
+        to_emails: req.to.clone(),
+        cc_emails: req.cc.clone(),
+        subject: req.subject.clone(),
+        snippet,
+        body_text: req.body_text.clone(),
+        body_html: (!req.body_html.trim().is_empty())
+            .then(|| req.body_html.clone()),
+        attachments: Vec::new(),
+        list_id: None,
+        list_unsubscribe: None,
+        list_unsub_post: None,
+        folder_role: Some(tuulik_core::FolderRole::Sent),
+        remote_msg_id: None,
+        body_truncated: false,
+        category_id: "work".to_owned(),
+        urgency: tuulik_core::Urgency::Silent,
+        triage_source: tuulik_core::TriageSource::Fallback,
+        is_read: true,
+        is_starred: false,
+        received_at: now_secs,
+    };
+    let _ = service.record_local_sent_mail(&local_record);
+
     let deleted_draft_id = if let Some(raw_draft_id) = req
         .draft_id
         .as_deref()

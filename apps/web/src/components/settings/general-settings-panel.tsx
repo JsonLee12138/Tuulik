@@ -1,3 +1,4 @@
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useId, useState, type ReactNode } from "react";
 import {
   BellIcon,
@@ -64,6 +65,7 @@ import {
 } from "@/services/queries/cli-install";
 import { sanitizeCredentialError } from "@/services/queries/credentials";
 import { useResetMessageCache } from "@/services/queries/messages";
+import { useTuulikTransport } from "@/services/transport/context";
 
 function getPlatformDisplayName(platform: string, unknownLabel: string): string {
   const normalized = platform.trim().toLowerCase();
@@ -205,6 +207,66 @@ export function GeneralSettingsPanel({ onStartOnboardingTour }: GeneralSettingsP
   const [breezeSoundEnabled, setBreezeSoundEnabled] = useBreezePullSoundPreference();
   const [autoLoadRemoteImages, setAutoLoadRemoteImages] = useAutoLoadRemoteImages();
   const [externalLinkAction, setExternalLinkAction] = useExternalLinkActionPreference();
+  const transport = useTuulikTransport();
+  const queryClient = useQueryClient();
+  const maskOtpSwitchId = useId();
+  const diagnosticsSwitchId = useId();
+
+  const privacyQuery = useQuery({
+    queryKey: ["privacy-settings"],
+    queryFn: async () =>
+      transport.getPrivacySettings
+        ? transport.getPrivacySettings()
+        : { maskOtpInDisplay: false, diagnosticsEnabled: true },
+  });
+
+  const maskOtpInDisplay = privacyQuery.data?.maskOtpInDisplay ?? false;
+  const diagnosticsEnabled = privacyQuery.data?.diagnosticsEnabled ?? true;
+
+  const handleToggleMaskOtp = async (checked: boolean) => {
+    if (!transport.savePrivacySettings) {
+      return;
+    }
+
+    try {
+      await transport.savePrivacySettings({
+        maskOtpInDisplay: checked,
+        diagnosticsEnabled,
+      });
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["privacy-settings"] }),
+        queryClient.invalidateQueries({ queryKey: ["messages"] }),
+        queryClient.invalidateQueries({ queryKey: ["message-detail"] }),
+        queryClient.invalidateQueries({ queryKey: ["thread-messages"] }),
+      ]);
+      toast.add({
+        type: "success",
+        title: checked ? "已开启验证码显示脱敏（仅复制可获取真实值）" : "已关闭验证码显示脱敏",
+      });
+    } catch {
+      toast.add({ type: "error", title: "保存验证码脱敏设置失败" });
+    }
+  };
+
+  const handleToggleDiagnostics = async (checked: boolean) => {
+    if (!transport.savePrivacySettings) {
+      return;
+    }
+
+    try {
+      await transport.savePrivacySettings({
+        maskOtpInDisplay,
+        diagnosticsEnabled: checked,
+      });
+      await queryClient.invalidateQueries({ queryKey: ["privacy-settings"] });
+      toast.add({
+        type: "success",
+        title: checked ? "已开启匿名诊断与崩溃报告" : "已关闭匿名诊断与崩溃报告",
+      });
+    } catch {
+      toast.add({ type: "error", title: "保存诊断上报设置失败" });
+    }
+  };
 
   const externalLinkOptions: ReadonlyArray<{
     value: ExternalLinkActionPreference;
@@ -582,6 +644,61 @@ export function GeneralSettingsPanel({ onStartOnboardingTour }: GeneralSettingsP
               aria-label={t("settings:general.remoteImages.switchAria")}
               checked={autoLoadRemoteImages}
               onCheckedChange={(checked) => setAutoLoadRemoteImages(Boolean(checked))}
+            />
+          </label>
+
+          {/* OTP Display Masking */}
+          <label
+            htmlFor={maskOtpSwitchId}
+            className="flex cursor-pointer items-center justify-between gap-4 py-3.5 transition-colors hover:bg-muted/25 -mx-2 px-2 rounded-md"
+          >
+            <div className="min-w-0 space-y-0.5">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-xs font-medium text-foreground">显示时脱敏验证码</span>
+                <Badge
+                  variant={maskOtpInDisplay ? "default" : "secondary"}
+                  className="h-4.5 rounded-sm px-1.5 text-[10px]"
+                >
+                  {maskOtpInDisplay ? "已脱敏" : "默认显示"}
+                </Badge>
+              </div>
+              <p className="text-[11px] text-muted-foreground">
+                开启后列表、阅读页、翻译、通知与小助手回显均显示
+                ••••••，仅点击「复制验证码」可获取真实值。
+              </p>
+            </div>
+            <Switch
+              id={maskOtpSwitchId}
+              aria-label="显示时脱敏验证码"
+              checked={maskOtpInDisplay}
+              onCheckedChange={(checked) => void handleToggleMaskOtp(Boolean(checked))}
+            />
+          </label>
+
+          {/* Anonymous Diagnostics & Crash Reporting */}
+          <label
+            htmlFor={diagnosticsSwitchId}
+            className="flex cursor-pointer items-center justify-between gap-4 py-3.5 transition-colors hover:bg-muted/25 -mx-2 px-2 rounded-md"
+          >
+            <div className="min-w-0 space-y-0.5">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-xs font-medium text-foreground">发送匿名诊断与崩溃报告</span>
+                <Badge
+                  variant={diagnosticsEnabled ? "default" : "secondary"}
+                  className="h-4.5 rounded-sm px-1.5 text-[10px]"
+                >
+                  {diagnosticsEnabled ? "已开启" : "已关闭"}
+                </Badge>
+              </div>
+              <p className="text-[11px] text-muted-foreground">
+                仅上报脱敏后的崩溃堆栈与白名单结构错误码，绝不上报邮件正文、主题、邮箱地址、验证码或密钥。
+              </p>
+            </div>
+            <Switch
+              id={diagnosticsSwitchId}
+              aria-label="发送匿名诊断与崩溃报告"
+              checked={diagnosticsEnabled}
+              onCheckedChange={(checked) => void handleToggleDiagnostics(Boolean(checked))}
             />
           </label>
 

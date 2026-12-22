@@ -33,6 +33,7 @@ export function buildSanitizedMessageUrl(
   rawUrl: string,
   allowRemoteImages: boolean,
   theme?: ResolvedTheme,
+  options?: { lang?: string | null; maskOtp?: boolean },
 ): string | null {
   const trimmed = rawUrl.trim();
 
@@ -61,6 +62,20 @@ export function buildSanitizedMessageUrl(
       parsed.searchParams.set("remoteImages", "1");
     } else {
       parsed.searchParams.delete("remoteImages");
+    }
+
+    const lang = options?.lang?.trim();
+
+    if (lang && /^[A-Za-z0-9-]{2,32}$/.test(lang)) {
+      parsed.searchParams.set("lang", lang);
+    } else {
+      parsed.searchParams.delete("lang");
+    }
+
+    if (options?.maskOtp) {
+      parsed.searchParams.set("maskOtp", "1");
+    } else {
+      parsed.searchParams.delete("maskOtp");
     }
 
     return parsed.toString();

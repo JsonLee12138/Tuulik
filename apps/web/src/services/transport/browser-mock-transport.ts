@@ -16,6 +16,8 @@ import type {
   AuditLogSummary,
   AuthenticateAcpInput,
   AuthenticateAcpResult,
+  LaunchAiCliLoginInput,
+  LaunchAiCliLoginResult,
   AutostartStatus,
   BatchMessageMutationError,
   BatchMessageMutationResult,
@@ -3614,6 +3616,32 @@ export class BrowserMockTransport implements TuulikTransport {
     };
   }
 
+  async launchAiCliLogin(input: LaunchAiCliLoginInput): Promise<LaunchAiCliLoginResult> {
+    await wait(this.delayMs);
+    this.maybeThrow("launchAiCliLogin");
+
+    if (input.authMethodId?.trim()) {
+      return {
+        ok: true,
+        authenticated: true,
+        launchedTerminal: false,
+        loginCommand: null,
+        message: `登录鉴权成功（${input.authMethodId.trim()}）`,
+      };
+    }
+
+    const bin = input.commandOverride?.trim() || input.specId.trim() || "cli";
+    const loginCommand = `${bin} login`;
+
+    return {
+      ok: true,
+      authenticated: false,
+      launchedTerminal: true,
+      loginCommand,
+      message: `已在终端发起 \`${loginCommand}\`，完成登录后请点击重新检测`,
+    };
+  }
+
   async detectLocalAiTools(): Promise<DetectLocalAiToolsResult> {
     await wait(this.delayMs);
     this.maybeThrow("detectLocalAiTools");
@@ -6673,6 +6701,246 @@ export class BrowserMockTransport implements TuulikTransport {
     };
 
     return snapshot;
+  }
+
+  private privacySettings: import("./types").PrivacySettings = {
+    maskOtpInDisplay: false,
+    diagnosticsEnabled: true,
+  };
+  private mockAssistantThreads: import("./types").AssistantThreadDetail[] = [];
+
+  async getThreadMessages(
+    input: import("./types").GetThreadMessagesInput,
+  ): Promise<import("./types").ThreadMessagesResponse> {
+    await wait(this.delayMs);
+    const all = [...this.messages, ...this.archivedMessages, ...this.sentMessages];
+    const seed = input.messageId ? all.find((m) => m.id === input.messageId) : undefined;
+    const tid = input.threadId ?? seed?.threadId ?? input.messageId ?? "mock-thread";
+
+    const items = all
+      .filter((m) => m.threadId === tid)
+      .sort((a, b) => Date.parse(a.receivedAt) - Date.parse(b.receivedAt));
+
+    const list = items.length > 0 ? items : seed ? [seed] : [];
+
+    return {
+      threadId: tid,
+      subject: list[0]?.subject ?? "",
+      messageCount: list.length,
+      unreadCount: list.filter((m) => !m.isRead).length,
+      messages: list.map((m) => ({
+        id: m.id,
+        accountId: m.accountId,
+        threadId: m.threadId,
+        direction: m.folderRole === "sent" ? "outbound" : "inbound",
+        fromName: m.fromName,
+        fromEmail: m.fromEmail,
+        toEmails: m.toEmails,
+        ccEmails: m.ccEmails,
+        subject: m.subject,
+        snippet: m.bodyText.slice(0, 120),
+        categoryId: m.categoryId,
+        urgency:
+          m.urgency === "instant" || m.urgency === "digest" || m.urgency === "silent"
+            ? m.urgency
+            : "digest",
+        isRead: m.isRead,
+        isStarred: m.isStarred,
+        folderRole: m.folderRole,
+        receivedAt: m.receivedAt,
+        bodyText: m.bodyText,
+        bodyTextMain: m.bodyText,
+        bodyTextQuoted: null,
+        sanitizedHtmlUrl: m.sanitizedHtmlUrl,
+        hasRemoteImages: m.hasRemoteImages,
+        remoteImageCount: m.remoteImageCount,
+        attachments: m.attachments,
+        hasOtp: m.hasOtp,
+        bodyTruncated: m.bodyTruncated,
+      })),
+    };
+  }
+
+  async translateMessage(
+    input: import("./types").TranslateMessageInput,
+  ): Promise<import("./types").MessageTranslation> {
+    await wait(this.delayMs);
+    const all = [...this.messages, ...this.archivedMessages, ...this.sentMessages];
+    const msg = all.find((m) => m.id === input.messageId);
+    const lang = input.targetLang?.trim() || "zh-CN";
+
+    return {
+      messageId: input.messageId,
+      targetLang: lang,
+      translatedSubject: `[${lang}] ${msg?.subject ?? ""}`,
+      translatedBodyText: `[${lang}] ${msg?.bodyText ?? ""}`,
+      hasTranslatedHtml: false,
+      cached: false,
+      provider: "mock",
+      model: "mock-translator",
+      updatedAt: new Date().toISOString(),
+    };
+  }
+
+  async getMessageTranslation(): Promise<import("./types").MessageTranslation | null> {
+    return null;
+  }
+
+  async listAssistantThreads(): Promise<import("./types").AssistantThreadSummary[]> {
+    return this.mockAssistantThreads.map((t) => t.thread);
+  }
+
+  async getAssistantThread(threadId: string): Promise<import("./types").AssistantThreadDetail> {
+    const found = this.mockAssistantThreads.find((t) => t.thread.id === threadId);
+
+    if (!found) {
+      throw new Error(`Thread not found: ${threadId}`);
+    }
+
+    return found;
+  }
+
+  async createAssistantThread(
+    input: {
+      title?: string | null;
+      boundMessageId?: string | null;
+      boundThreadId?: string | null;
+    } = {},
+  ): Promise<import("./types").AssistantThreadSummary> {
+    const now = new Date().toISOString();
+
+    const summary: import("./types").AssistantThreadSummary = {
+      id: `athr-${Date.now()}`,
+      title: input.title?.trim() || "新对话",
+      boundMessageId: input.boundMessageId ?? null,
+      boundThreadId: input.boundThreadId ?? null,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    this.mockAssistantThreads.unshift({ thread: summary, messages: [] });
+
+    return summary;
+  }
+
+  async deleteAssistantThread(threadId: string): Promise<{ deleted: boolean }> {
+    const before = this.mockAssistantThreads.length;
+    this.mockAssistantThreads = this.mockAssistantThreads.filter((t) => t.thread.id !== threadId);
+
+    return { deleted: this.mockAssistantThreads.length < before };
+  }
+
+  async revertAssistantMessage(
+    input: import("./types").RevertAssistantMessageInput,
+  ): Promise<import("./types").RevertAssistantMessageResult> {
+    const entry = this.mockAssistantThreads.find((t) => t.thread.id === input.threadId);
+
+    if (!entry) {
+      throw new Error(`assistant thread \`${input.threadId}\` not found`);
+    }
+
+    const idx = entry.messages.findIndex((m) => m.id === input.messageId);
+
+    if (idx < 0) {
+      throw new Error(`assistant message \`${input.messageId}\` not found`);
+    }
+
+    const target = entry.messages[idx];
+
+    if (!target || target.role !== "user") {
+      throw new Error("only user messages can be reverted");
+    }
+
+    const revertedCount = entry.messages.length - idx;
+    entry.messages = entry.messages.slice(0, idx);
+    entry.thread = {
+      ...entry.thread,
+      updatedAt: new Date().toISOString(),
+    };
+
+    return {
+      threadId: entry.thread.id,
+      revertedCount,
+      restoredPrompt: target.contentText,
+      messages: [...entry.messages],
+    };
+  }
+
+  async sendAssistantMessage(
+    input: import("./types").SendAssistantMessageInput,
+  ): Promise<import("./types").SendAssistantMessageResponse> {
+    const thread =
+      this.mockAssistantThreads.find((t) => t.thread.id === input.threadId)?.thread ??
+      (await this.createAssistantThread({
+        title: input.prompt.slice(0, 32),
+        boundMessageId: input.contextSnapshot?.messageId ?? null,
+        boundThreadId: input.contextSnapshot?.threadId ?? null,
+      }));
+
+    const runId = `arun-${Date.now()}`;
+    const userMessageId = `amsg-u-${Date.now()}`;
+    const assistantMessageId = `amsg-a-${Date.now()}`;
+
+    return { runId, threadId: thread.id, userMessageId, assistantMessageId };
+  }
+
+  async cancelAssistantRun(): Promise<{ cancelled: boolean }> {
+    return { cancelled: true };
+  }
+
+  async executeAssistantA2uiAction(
+    input: import("./types").ExecuteAssistantA2uiActionInput,
+  ): Promise<import("./types").ExecuteAssistantA2uiActionResponse> {
+    if (
+      input.actionName === "expunge_messages" ||
+      input.actionName === "bulk_cross_category_delete" ||
+      input.actionName === "high_risk_unsubscribe"
+    ) {
+      return {
+        status: "queued_for_approval",
+        message: "高危操作已加入审批队列，等待桌面确认",
+        approvalId: `mock-appr-${Date.now()}`,
+      };
+    }
+
+    return {
+      status: "executed",
+      message: `已执行 ${input.actionName}`,
+      undoToken: `mock-undo-${Date.now()}`,
+    };
+  }
+
+  async getPrivacySettings(): Promise<import("./types").PrivacySettings> {
+    return { ...this.privacySettings };
+  }
+
+  async savePrivacySettings(
+    settings: import("./types").PrivacySettings,
+  ): Promise<import("./types").PrivacySettings> {
+    this.privacySettings = {
+      maskOtpInDisplay: Boolean(settings.maskOtpInDisplay),
+      diagnosticsEnabled:
+        settings.diagnosticsEnabled ?? this.privacySettings.diagnosticsEnabled ?? true,
+    };
+
+    return { ...this.privacySettings };
+  }
+
+  async getMessageOtpDisplay(messageId: string): Promise<import("./types").MessageOtpDisplay> {
+    const all = [...this.messages, ...this.archivedMessages, ...this.sentMessages];
+    const msg = all.find((m) => m.id === messageId);
+    const hasOtp = msg?.hasOtp === true;
+
+    return {
+      messageId,
+      hasOtp,
+      masked: this.privacySettings.maskOtpInDisplay,
+      code: hasOtp && !this.privacySettings.maskOtpInDisplay ? "482910" : null,
+    };
+  }
+
+  async reportDiagnosticEvent(): Promise<import("./types").ReportDiagnosticEventResult> {
+    return { accepted: true, droppedReason: null };
   }
 }
 

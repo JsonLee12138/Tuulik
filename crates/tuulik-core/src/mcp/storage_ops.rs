@@ -377,19 +377,59 @@ impl Storage {
         rows.collect::<Result<Vec<_>, _>>().map_err(CoreError::from)
     }
 
-    /// L1 #3: search messages with optional account/category/folderRole filters.
+    /// L1 #3: search messages with optional account/category/folderRole filters
+    /// and mandatory OTP redaction to `[[OTP:<messageId>]]`.
     pub fn mcp_search_messages(
         &self,
         req: &McpSearchMessagesRequest,
     ) -> Result<McpSearchMessagesResponseDto, CoreError> {
         let limit = req.limit.unwrap_or(25).clamp(1, 100);
-        let hits = self.search_messages_filtered(&SearchMessagesRequest {
-            query: req.query.clone(),
-            account_id: req.account_id.clone(),
-            category_id: req.category_id.clone(),
-            folder_role: req.folder_role.clone(),
-            limit: Some(limit),
-        })?;
+        let mut hits =
+            self.search_messages_filtered(&SearchMessagesRequest {
+                query: req.query.clone(),
+                account_id: req.account_id.clone(),
+                category_id: req.category_id.clone(),
+                folder_role: req.folder_role.clone(),
+                limit: Some(limit),
+            })?;
+        for hit in &mut hits {
+            let extracted_otp: Option<String> = self
+                .conn
+                .query_row(
+                    "SELECT extracted_otp FROM messages WHERE id = ?1",
+                    params![hit.id],
+                    |r| r.get(0),
+                )
+                .optional()?
+                .flatten();
+            let token = format!("[[OTP:{}]]", hit.id);
+            let subj_hint = hit.subject.clone();
+            let body_hint = hit.snippet.clone();
+            hit.subject = crate::triage::redact_otp_in_text(
+                &hit.subject,
+                extracted_otp.as_deref(),
+                &token,
+                &subj_hint,
+                &body_hint,
+            )
+            .0;
+            hit.snippet = crate::triage::redact_otp_in_text(
+                &hit.snippet,
+                extracted_otp.as_deref(),
+                &token,
+                &subj_hint,
+                &body_hint,
+            )
+            .0;
+            hit.matched_snippet = crate::triage::redact_otp_in_text(
+                &hit.matched_snippet,
+                extracted_otp.as_deref(),
+                &token,
+                &subj_hint,
+                &body_hint,
+            )
+            .0;
+        }
         let total_returned = hits.len();
         Ok(McpSearchMessagesResponseDto {
             hits,
@@ -397,8 +437,9 @@ impl Storage {
         })
     }
 
-    /// L1 #4: sanitized message detail (zero OTP plaintext, zero raw HTML),
-    /// truncating `body_text` safely to `maxBodyChars` (`256..=65536`).
+    /// L1 #4: sanitized message detail (mandatory OTP redaction to
+    /// `[[OTP:<messageId>]]`, zero raw HTML), truncating `body_text` safely to
+    /// `maxBodyChars` (`256..=65536`).
     pub fn mcp_get_message(
         &self,
         req: &McpGetMessageRequest,
@@ -408,6 +449,37 @@ impl Storage {
             self.get_message_detail(message_id)?.ok_or_else(|| {
                 CoreError::NotFound(format!("message `{message_id}`"))
             })?;
+        let extracted_otp: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT extracted_otp FROM messages WHERE id = ?1",
+                params![message_id],
+                |r| r.get(0),
+            )
+            .optional()?
+            .flatten();
+        let token = format!("[[OTP:{message_id}]]");
+        let subj_hint = detail.subject.clone();
+        let body_hint = detail.body_text.clone();
+        let (redacted_subj, hit_subj) = crate::triage::redact_otp_in_text(
+            &detail.subject,
+            extracted_otp.as_deref(),
+            &token,
+            &subj_hint,
+            &body_hint,
+        );
+        let (redacted_body, hit_body) = crate::triage::redact_otp_in_text(
+            &detail.body_text,
+            extracted_otp.as_deref(),
+            &token,
+            &subj_hint,
+            &body_hint,
+        );
+        detail.subject = redacted_subj;
+        detail.body_text = redacted_body;
+        if hit_subj || hit_body {
+            detail.has_otp = true;
+        }
         let cap = req
             .max_body_chars
             .unwrap_or(MAX_BODY_CHARS_DEFAULT)
@@ -487,7 +559,37 @@ impl Storage {
         let mut by_cat: BTreeMap<String, DigestAccumGroup> = BTreeMap::new();
         let mut total_items = 0_usize;
         for row in rows {
-            let (cat_id, cat_name, enqueued_epoch, item) = row?;
+            let (cat_id, cat_name, enqueued_epoch, mut item) = row?;
+            let extracted_otp: Option<String> = self
+                .conn
+                .query_row(
+                    "SELECT extracted_otp FROM messages WHERE id = ?1",
+                    params![item.message_id],
+                    |r| r.get(0),
+                )
+                .optional()?
+                .flatten();
+            let token = format!("[[OTP:{}]]", item.message_id);
+            let subj_hint = item.subject.clone();
+            let summary_hint = item.ai_summary.clone().unwrap_or_default();
+            item.subject = crate::triage::redact_otp_in_text(
+                &item.subject,
+                extracted_otp.as_deref(),
+                &token,
+                &subj_hint,
+                &summary_hint,
+            )
+            .0;
+            item.ai_summary = item.ai_summary.map(|summary| {
+                crate::triage::redact_otp_in_text(
+                    &summary,
+                    extracted_otp.as_deref(),
+                    &token,
+                    &subj_hint,
+                    &summary_hint,
+                )
+                .0
+            });
             total_items += 1;
             let entry =
                 by_cat.entry(cat_id).or_insert_with(|| DigestAccumGroup {

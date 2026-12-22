@@ -10,6 +10,7 @@ import {
   RefreshCwIcon,
   RotateCcwIcon,
   ShieldAlertIcon,
+  TerminalIcon,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { AnimatedIconButton } from "@/components/settings/animated-icon-button";
@@ -33,6 +34,7 @@ import { cn } from "@/lib/utils";
 import {
   useAcpConfig,
   useAuthenticateAcpAgent,
+  useLaunchAiCliLogin,
   useListAcpModels,
   useLocalAiTools,
   useProbeAcpConnection,
@@ -90,6 +92,7 @@ export function AcpSettingsPanel() {
   const saveMutation = useSaveAcpConfig();
   const probeMutation = useProbeAcpConnection();
   const authenticateMutation = useAuthenticateAcpAgent();
+  const launchCliLoginMutation = useLaunchAiCliLogin();
   const listAcpModelsMutation = useListAcpModels();
   const sendTestEventMutation = useSendAcpTestEvent();
 
@@ -282,6 +285,40 @@ export function AcpSettingsPanel() {
       toast.add({
         type: "error",
         title: t("acp.hintCopyFailed"),
+      });
+    }
+  };
+
+  const handleLaunchTerminalLogin = async () => {
+    if (!activeConfig || launchCliLoginMutation.isPending) {
+      return;
+    }
+
+    try {
+      const result = await launchCliLoginMutation.mutateAsync({
+        specId: activeConfig.agentPreset,
+        commandOverride: activeConfig.command.trim() || null,
+        authMethodId: null,
+      });
+
+      if (result.ok && result.launchedTerminal) {
+        toast.add({
+          type: "info",
+          title: t("ai.probe.loginLaunchedTitle"),
+          description: result.message,
+        });
+      } else {
+        toast.add({
+          type: "error",
+          title: t("acp.loginErrorTitle"),
+          description: result.message,
+        });
+      }
+    } catch (error) {
+      toast.add({
+        type: "error",
+        title: t("acp.loginErrorTitle"),
+        description: sanitizeCredentialError(error, undefined, t("acp.probeErrorFallback")),
       });
     }
   };
@@ -811,6 +848,57 @@ export function AcpSettingsPanel() {
                 >
                   {authenticateMutation.isPending ? t("acp.loggingIn") : t("acp.loginButton")}
                 </AnimatedIconButton>
+              </div>
+            </div>
+          )}
+          {probeResult && !probeResult.authenticated && probeResult.loginCommand && (
+            <div
+              data-testid="acp-terminal-login-panel"
+              className="space-y-1.5 rounded-lg border border-border/80 bg-muted/25 p-3"
+            >
+              <p className="text-[11px] text-muted-foreground">{t("acp.terminalLoginHint")}</p>
+              <div className="flex flex-wrap items-center gap-2">
+                <code className="rounded bg-background/80 px-2 py-1 font-mono text-[11px] text-foreground">
+                  {probeResult.loginCommand}
+                </code>
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  disabled={launchCliLoginMutation.isPending}
+                  onClick={() => void handleLaunchTerminalLogin()}
+                  className="h-7 gap-1.5 px-2.5 text-xs"
+                >
+                  {launchCliLoginMutation.isPending ? (
+                    <Loader2Icon className="size-3 animate-spin" aria-hidden="true" />
+                  ) : (
+                    <TerminalIcon className="size-3.5" aria-hidden="true" />
+                  )}
+                  <span>{t("acp.openTerminalLoginButton")}</span>
+                </Button>
+                <AnimatedIconButton
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => void handleCopyHint(probeResult.loginCommand ?? "")}
+                  className="h-7 gap-1 px-2 text-xs"
+                  renderIcon={(iconProps) => (
+                    <CopyIcon size={12} className="size-3" {...iconProps} />
+                  )}
+                >
+                  {t("acp.copyHintButton")}
+                </AnimatedIconButton>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  disabled={probeMutation.isPending}
+                  onClick={() => void handleProbe()}
+                  className="h-7 gap-1 px-2 text-xs"
+                >
+                  <RefreshCwIcon className="size-3" aria-hidden="true" />
+                  <span>{t("acp.recheckButton")}</span>
+                </Button>
               </div>
             </div>
           )}
