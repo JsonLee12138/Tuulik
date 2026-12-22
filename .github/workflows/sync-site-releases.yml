@@ -1,0 +1,48 @@
+name: Sync Site Releases to R2
+
+on:
+  release:
+    types: [published, edited, deleted, prereleased, released]
+  schedule:
+    - cron: "*/30 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sync-site-releases
+  cancel-in-progress: true
+
+jobs:
+  sync:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Build and upload site/releases.json to R2
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CF_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
+          CF_ACCOUNT_ID: ${{ secrets.CF_ACCOUNT_ID }}
+        run: |
+          if [ -z "$CF_API_TOKEN" ] || [ -z "$CF_ACCOUNT_ID" ]; then
+            echo "::notice::Cloudflare R2 credentials not configured; skipping site/releases.json sync"
+            exit 0
+          fi
+
+          node scripts/build-site-releases.mjs --out dist/site-releases.json
+
+          npm install --prefix "$RUNNER_TEMP/wrangler" --no-save --no-audit --no-fund wrangler@4.176.0
+          export CLOUDFLARE_API_TOKEN="$CF_API_TOKEN"
+          export CLOUDFLARE_ACCOUNT_ID="$CF_ACCOUNT_ID"
+          "$RUNNER_TEMP/wrangler/node_modules/.bin/wrangler" r2 object put \
+            "tuulik-releases/site/releases.json" \
+            --file "dist/site-releases.json" \
+            --content-type "application/json; charset=utf-8" \
+            --remote

@@ -980,6 +980,7 @@ jobs:
         env:
           TAG: ${{ needs.validate.outputs.tag }}
           CHANNEL: ${{ steps.release_meta.outputs.channel }}
+          GH_TOKEN: ${{ github.token }}
           CF_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
           CF_ACCOUNT_ID: ${{ secrets.CF_ACCOUNT_ID }}
         run: |
@@ -1029,6 +1030,13 @@ jobs:
               --content-type "text/plain; charset=utf-8" \
               --remote
           fi
+
+          node scripts/build-site-releases.mjs --out dist/site-releases.json
+          wrangler r2 object put \
+            "tuulik-releases/site/releases.json" \
+            --file "dist/site-releases.json" \
+            --content-type "application/json; charset=utf-8" \
+            --remote
 
       - name: Trigger website deploy hook
         continue-on-error: true
